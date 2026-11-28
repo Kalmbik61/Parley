@@ -4,6 +4,19 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## 0.39.10
+
+### Fixed
+
+- **A processed Chat message no longer stays a grey queue row.** The grey "Queued / Sent to terminal" line could hang forever in non-Claude sessions even after the agent read and answered the message: confirmation demanded the feed prompt to equal the sent text verbatim, while Qwen glues mid-turn input onto text left in the field, sends empty prompt hooks, and can stop sending hooks mid-session. ([#274](https://github.com/Kalmbik61/Parley/pull/274))
+  - Confirmation now recognises the send inside glued CLI receipts and inside Codex/Kimi batches (one batched record confirms every send it contains), and never confirms on a quote or a part of another message.
+  - A safety net retires the grey row at the end of the turn that processed the message: it becomes an ordinary prompt bubble with Copy and Send again. A late feed prompt attaches to that bubble without a duplicate row, and the row survives view switches and host restarts.
+- **Qwen Code cards in Chat answer fully.** MultiSelect picks and scoped permission rows are answered from Chat, and a question card shows even when the CLI dialog header is clipped. ([#271](https://github.com/Kalmbik61/Parley/pull/271), [#273](https://github.com/Kalmbik61/Parley/pull/273))
+
+### Added
+
+- **Kimi sign-in region.** Signing in to Kimi offers the choice between kimi.com and kimi.ai. ([#272](https://github.com/Kalmbik61/Parley/pull/272))
+
 ## 0.39.9
 
 ### Changed
