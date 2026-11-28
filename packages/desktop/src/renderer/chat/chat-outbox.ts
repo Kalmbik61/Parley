@@ -6,7 +6,7 @@
  * забрать (нет ×), а после Stop (Esc) Claude Code не отправляет её, а перекладывает в поле ввода — промпт не приходит,
  * серый «Queued» висел бы вечно. Окно отдаёт сообщение, когда ход закрылся (сам или по Stop). «Send now»
  * (`payload.now`) отдаёт сразу, как раньше: агент может подобрать его посреди хода, и отменить его уже нельзя.
- * При любой успешной отправке серый элемент остаётся в ленте до настоящего промпта (`ui-store.ts`, тот же `id`).
+ * После успешной отправки серый элемент ждёт промпта или завершения хода (`ui-store.ts`, тот же `id`).
  * Лента приходит хуком, независимо от ответа на отправку, поэтому сразу
  * после отправки без хода затвор ждёт промпт отправленного (не дольше `CHAT_AWAIT_PROMPT_MS`) — иначе следующее
  * сообщение прыгнуло бы в очередь CLI: слэш-команда, у которой промпта не будет, задерживает следующее не более чем
@@ -28,7 +28,6 @@ import type { FeedItem } from '@parley/core';
 import { KIMI_SHARED_TERMINAL_FEATURE, type SessionRef } from '@parley/protocol';
 import { hostFeatures } from '../lib/capabilities.js';
 import { createOutbox, type AttemptResult, type OutboxItem } from '../lib/outbox.js';
-import { isCompletePointerText } from '../lib/participant.js';
 import { activityFor, useActivityStore } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
 import { useWorksStore } from '../store/works.js';
@@ -57,45 +56,7 @@ export const CHAT_AWAIT_PROMPT_MS = 5000;
 export function promptMatches(receivedText: string, sentText: string): boolean {
   const received = receivedText.trim().replace(/\r\n/g, '\n');
   const wanted = sentText.trim().replace(/\r\n/g, '\n');
-  if (received === wanted) return true;
-  // Codex склеивает очередь Tab в один промпт. Убираем только служебные строки по краям:
-  // совпадения с цитатой или частью другого сообщения недостаточно для подтверждения.
-  const lines = received.split(/\r?\n/);
-  let start = 0;
-  let end = lines.length;
-  while (start < end && (lines[start]!.trim() === '' || isCompletePointerText(lines[start]!))) start += 1;
-  while (end > start && (lines[end - 1]!.trim() === '' || isCompletePointerText(lines[end - 1]!))) end -= 1;
-  return wanted !== '' && lines.slice(start, end).join('\n').trim() === wanted;
-}
-
-type PendingEcho = Exclude<ChatPromptEcho, { state: 'confirmed' }>;
-
-/** Native Kimi and Codex may join distinct sends into one user message. */
-function matchBatchedPrompt(received: string, eligible: PendingEcho[], provider: 'codex' | 'kimi'): PendingEcho[] {
-  const local = eligible.filter(entry => entry.batchProvider === provider && entry.text.trim() !== '');
-  if (local.length < 2) return [];
-  const candidates = local.map(entry => {
-    const text = entry.text.trim().replace(/\r\n/g, '\n');
-    return { entry, text, lines: text.split('\n').length };
-  });
-  // Prefer a whole multiline send over one of its prefix lines. Equal sends are used oldest first.
-  candidates.sort((a, b) => b.lines - a.lines);
-  const lines = received.split(/\r?\n/);
-  const matches: PendingEcho[] = [];
-  for (let start = 0; start < lines.length;) {
-    const index = candidates.findIndex(candidate => lines.slice(start, start + candidate.lines).join('\n').trim() === candidate.text);
-    if (index >= 0) {
-      const match = candidates[index]!;
-      candidates.splice(index, 1);
-      matches.push(match.entry);
-      start += match.lines;
-    } else if (!lines[start]!.trim() || isCompletePointerText(lines[start]!)) {
-      start++;
-    } else {
-      return [];
-    }
-  }
-  return matches.length >= 2 ? matches : [];
+  return wanted !== '' && received !== '' && received.includes(wanted);
 }
 
 const NO_ITEMS: readonly FeedItem[] = [];
@@ -160,32 +121,33 @@ function confirmPrompts(key: string, items: readonly FeedItem[]): void {
     if (was.length === 0) return was;
     const indices = new Map(items.map((item, index) => [item.id, index]));
     const used = new Set(was.flatMap(entry => entry.state === 'confirmed' ? [entry.promptId] : []));
-    const pending = was.filter((entry): entry is PendingEcho => entry.state !== 'confirmed');
-    const receipts = new Map<string, string>();
-    for (const [index, item] of items.entries()) {
-      if (receipts.size === pending.length) break;
-      if (item.kind !== 'prompt' || used.has(item.id)) continue;
-      const batchProvider = isNativeKimiPrompt(item.id) ? 'kimi' : 'codex';
-      const eligible = pending.filter(entry => {
-        if (entry.batchProvider !== undefined && entry.batchProvider !== batchProvider) return false;
-        const after = entry.afterId === null ? undefined : indices.get(entry.afterId);
-        return !receipts.has(entry.id) && (after === undefined ? Date.parse(item.at) >= entry.since : index > after);
-      });
-      const exact = eligible.find(entry => promptMatches(item.text, entry.text));
-      for (const entry of exact ? [exact] : matchBatchedPrompt(item.text, eligible, batchProvider)) receipts.set(entry.id, item.id);
-    }
-    if (!receipts.size && !was.some(entry => entry.state === 'confirmed' && !indices.has(entry.promptId))) return was;
-    return was.flatMap<ChatPromptEcho>(entry => {
-      if (entry.state === 'confirmed') return indices.has(entry.promptId) ? [entry] : [];
-      const promptId = receipts.get(entry.id);
-      return promptId === undefined ? [entry] : [{ id: entry.id, state: 'confirmed', promptId }];
+    let changed = false;
+    const pending = was.map<ChatPromptEcho>(entry => {
+      if (entry.state !== 'confirmed' || indices.has(entry.promptId)) return entry;
+      changed = true;
+      return { ...entry, state: 'local' };
     });
+    const next = pending.map<ChatPromptEcho>(entry => {
+      if (entry.state === 'confirmed') return entry;
+      const after = entry.afterId === null ? undefined : indices.get(entry.afterId);
+      const prompt = items.find((item, index) =>
+        item.kind === 'prompt' && !used.has(item.id) &&
+        (entry.batchProvider === undefined || entry.batchProvider === (isNativeKimiPrompt(item.id) ? 'kimi' : 'codex')) &&
+        promptMatches(item.text, entry.text) &&
+        (after === undefined ? Date.parse(item.at) >= entry.since : index > after),
+      );
+      if (prompt === undefined) return entry;
+      used.add(prompt.id);
+      changed = true;
+      return { ...entry, state: 'confirmed', promptId: prompt.id };
+    });
+    return changed ? next : was;
   });
 }
 
 function forgetEcho(key: string, id: string, onlyUnconfirmed = false): void {
   useChatUiStore.getState().updatePromptEchoes(key, (was) => {
-    const next = was.filter((entry) => entry.id !== id || (onlyUnconfirmed && entry.state === 'confirmed'));
+    const next = was.filter((entry) => entry.id !== id || (onlyUnconfirmed && (entry.state === 'confirmed' || entry.state === 'local')));
     return next.length === was.length ? was : next;
   });
 }
@@ -210,7 +172,11 @@ export async function attemptChatSend(key: string, item: OutboxItem<ChatOutboxPa
   if (!('error' in outcome) && outcome.submitted) {
     if (!active && item.payload.now !== true) awaitPrompt(key, item.id);
     useChatUiStore.getState().updatePromptEchoes(key, (was) =>
-      was.map((entry) => entry.id === item.id && entry.state === 'sending' ? { ...entry, state: active && outcome.steered !== true ? 'queued' : 'submitted' } : entry),
+      was.map((entry) => entry.id === item.id && entry.state === 'sending' ? {
+        ...entry,
+        state: active && outcome.steered !== true ? 'queued' : 'submitted',
+        workingSeen: turnActive(useFeedStore.getState().feeds[key]?.items ?? NO_ITEMS) || workingNow(ref),
+      } : entry),
     );
     // Локальные команды (например /clear) могут не оставить промпт вообще.
     if (/^\/[a-z][\w:-]*(?:\s|$)/i.test(text.trimStart())) {
@@ -272,7 +238,29 @@ useFeedStore.subscribe((state, previous) => {
   kickAll();
 });
 useWorksStore.subscribe(kickAll);
-useActivityStore.subscribe(kickAll);
+useActivityStore.subscribe((state, previous) => {
+  for (const [key, activity] of Object.entries(state.byRef)) {
+    if (activity === previous.byRef[key]) continue;
+    const value = activity.activity.activity;
+    useChatUiStore.getState().updatePromptEchoes(key, (was) => {
+      let changed = false;
+      const next = was.map<ChatPromptEcho>((entry) => {
+        if (entry.state !== 'submitted' && entry.state !== 'queued') return entry;
+        if (value === 'working' && !activity.activity.heldByBackground && !entry.workingSeen) {
+          changed = true;
+          return { ...entry, workingSeen: true };
+        }
+        if ((value === 'idle' || value === 'unseen') && entry.workingSeen) {
+          changed = true;
+          return { ...entry, state: 'local' };
+        }
+        return entry;
+      });
+      return changed ? next : was;
+    });
+  }
+  kickAll();
+});
 useHostStore.subscribe(({ status }, previous) => {
   if (hostFeatures(status).has(KIMI_SHARED_TERMINAL_FEATURE) !== hostFeatures(previous.status).has(KIMI_SHARED_TERMINAL_FEATURE)) kickAll();
 });
