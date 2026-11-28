@@ -67,7 +67,7 @@ const INITIAL_RECT = { width: 800, height: 600 };
 export interface QueuedPrompt {
   id: string;
   text: string;
-  state?: 'queued' | 'submitted' | 'awaiting-kimi';
+  state?: 'queued' | 'submitted' | 'awaiting-kimi' | 'local';
 }
 
 /** Сообщение в очереди окна (`chat-outbox.ts`): ждёт отправки или не ушло; `flying` — отправка уже идёт. */
@@ -500,7 +500,7 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
                       onToggle={() => toggleGroups([row.group.key], row.group.open)}
                     />
                   ) : 'queued' in row ? (
-                    <PromptItem text={row.queued.text} state={row.queued.state ?? 'queued'} />
+                    <PromptItem text={row.queued.text} {...(row.queued.state === 'local' ? {} : { state: row.queued.state ?? 'queued' })} />
                   ) : 'letter' in row ? (
                     <LetterItem from={row.letter.from} room={row.letter.room} text={row.letter.text} reason={row.letter.reason} />
                   ) : (

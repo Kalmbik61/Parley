@@ -36,10 +36,21 @@ export interface CardDraft {
 
 export const EMPTY_CARD_DRAFT: CardDraft = { message: '', step: 0, picked: {}, otherOn: {}, otherText: {} };
 
-/** Отправка из окна: до промпта — текст и граница истории, после — только связь локального id с id в ленте. */
-export type ChatPromptEcho =
-  | { id: string; state: 'sending' | 'submitted' | 'queued'; text: string; afterId: string | null; since: number; batchProvider?: 'codex' | 'kimi' }
-  | { id: string; state: 'confirmed'; promptId: string };
+export type PromptEchoState = 'sending' | 'submitted' | 'queued' | 'local';
+
+/** Текст и граница истории сохраняются после подтверждения на случай пересева ленты. */
+export type ChatPromptEcho = {
+  id: string;
+  text: string;
+  afterId: string | null;
+  since: number;
+  batchProvider?: 'codex' | 'kimi';
+  /** После успешного исхода видели ход; ближайший idle/unseen сохраняет обычный пузырь. */
+  workingSeen?: boolean;
+} & (
+  | { state: PromptEchoState }
+  | { state: 'confirmed'; promptId: string }
+);
 
 /**
  * Просьба «показать» в ленте (план 2026-10-01, кусок 4b): её ставят бейдж агентов, поповер, тулбар и клик по

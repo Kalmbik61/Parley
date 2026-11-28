@@ -77,11 +77,16 @@ describe('promptMatches — подтверждение принятого CLI с
     expect(promptMatches(`New messages (2) in r-01 "Review". Call check_inbox.\n\n${text}\n\n${pointer}`, text)).toBe(true);
   });
 
-  it('не считает принятым совпадение только с частью другого сообщения', () => {
+  it('подтверждает склейку по якорям, но не вхождение внутри чужой строки', () => {
     expect(promptMatches(`${pointer}\nquoted: next\n${pointer}`, 'next')).toBe(false);
-    expect(promptMatches(`${pointer}\nnext\nsomething else\n${pointer}`, 'next')).toBe(false);
+    expect(promptMatches(`${pointer}\nnext\nsomething else\n${pointer}`, 'next')).toBe(true);
     expect(promptMatches(pointer, 'next')).toBe(false);
     expect(promptMatches(pointer, pointer)).toBe(true);
+    expect(promptMatches('quoted next suffix', 'next')).toBe(false);
+    expect(promptMatches('Call check_inbox.next', 'next')).toBe(true);
+    expect(promptMatches('  next\r\nsuffix  ', ' next ')).toBe(true);
+    expect(promptMatches('', '')).toBe(false);
+    expect(promptMatches('other', '  ')).toBe(false);
   });
 });
 
@@ -106,6 +111,108 @@ describe('attemptChatSend', () => {
     setFeed([prompt('p0', 'next'), turn('u0'), prompt('p1', 'go')]);
     expect(await attemptChatSend(KEY, item('next'))).toEqual({ kind: 'sent' });
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'queued', text: 'next' }]);
+  });
+
+  it('склеенный текст подтверждает по одной отправке, пустые промпты не мешают', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    setFeed([]);
+    await attemptChatSend(KEY, item('  next  '));
+    await attemptChatSend(KEY, { ...item('next'), id: 'o2' });
+    setFeed([prompt('empty', '  '), prompt('p1', 'Call check_inbox.next')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([
+      { id: 'o1', state: 'confirmed', promptId: 'p1' }, { id: 'o2', state: 'submitted' },
+    ]);
+    setFeed([prompt('empty', ''), prompt('p1', 'Call check_inbox.next'), prompt('p2', ' next\nsuffix ')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([
+      { id: 'o1', state: 'confirmed', promptId: 'p1' }, { id: 'o2', state: 'confirmed', promptId: 'p2' },
+    ]);
+  });
+
+  it('пустая отправка не подтверждается даже непустым промптом', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    setFeed([]);
+    await attemptChatSend(KEY, item('  '));
+    setFeed([prompt('empty', ''), prompt('p1', 'other')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'submitted' }]);
+  });
+
+  it.each(['idle', 'unseen'] as const)('после working → %s сохраняет local и связывает поздний промпт', async (activity) => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    setFeed([]);
+    await attemptChatSend(KEY, item('next'));
+    const update = (value: 'working' | 'idle' | 'unseen'): void => {
+      useActivityStore.setState({ byRef: activityMap([makeActivity(REF, value)]), loaded: true });
+    };
+    update(activity);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'submitted' }]);
+    update('working');
+    // Событие другой сессии и повтор стора не завершают ход этой сессии.
+    useActivityStore.setState((state) => ({ byRef: { ...state.byRef, ...activityMap([makeActivity({ ...REF, sessionId: 's-other' }, 'idle')]) } }));
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'submitted' }]);
+    update(activity);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'local', text: 'next' }]);
+    setFeed([prompt('p1', 'prefix next')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'confirmed', promptId: 'p1' }]);
+    setFeed([]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'local', text: 'next' }]);
+    setFeed([prompt('p2', 'next')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'confirmed', promptId: 'p2' }]);
+  });
+
+  it('queued после активного хода становится local на первом idle', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    setFeed([prompt('p0', 'go')]);
+    await attemptChatSend(KEY, item('next'));
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true });
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'local' }]);
+  });
+
+  it('базис берётся при успешном исходе: working начался пока pty.send отвечал', async () => {
+    let answer!: (value: { inserted: boolean; submitted: boolean; reason: null }) => void;
+    bridge.setHandler('pty.send', () => new Promise((resolve) => { answer = resolve; }));
+    setFeed([]);
+    const sending = attemptChatSend(KEY, item('next'));
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true });
+    answer({ inserted: true, submitted: true, reason: null });
+    await sending;
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true });
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'local' }]);
+  });
+
+  it('sending не использует события активности до успешного исхода', async () => {
+    let answer!: (value: { inserted: boolean; submitted: boolean; reason: null }) => void;
+    bridge.setHandler('pty.send', () => new Promise((resolve) => { answer = resolve; }));
+    setFeed([]);
+    const sending = attemptChatSend(KEY, item('next'));
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true });
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true });
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'sending' }]);
+    answer({ inserted: true, submitted: true, reason: null });
+    await sending;
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true });
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'submitted' }]);
+  });
+
+  it('background-only working does not arm the idle fallback', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    setFeed([]);
+    await attemptChatSend(KEY, item('next'));
+    const activity = makeActivity(REF, 'working');
+    activity.activity.heldByBackground = true;
+    useActivityStore.setState({ byRef: activityMap([activity]), loaded: true });
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true });
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'submitted' }]);
+  });
+
+  it('local slash-command echoes survive the unconfirmed cleanup', async () => {
+    vi.useFakeTimers();
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    setFeed([]);
+    await attemptChatSend(KEY, item('/clear'));
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true });
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true });
+    await vi.advanceTimersByTimeAsync(CHAT_AWAIT_PROMPT_MS);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'local', text: '/clear' }]);
   });
 
   it('busy — retry без тоста; wait — ровно CHAT_RETRY_MS', async () => {
@@ -256,7 +363,7 @@ describe('chatOutbox — затвор на время хода', () => {
     await vi.advanceTimersByTimeAsync(2 * CHAT_AWAIT_PROMPT_MS);
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'submitted', text: 'slow' }]);
     setFeed([prompt('p1', 'slow')]);
-    expect(useChatUiStore.getState().promptEchoes[KEY]).toEqual([{ id, state: 'confirmed', promptId: 'p1' }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'p1' }]);
   });
 
   it.each(['codex', 'kimi'] as const)('a batched %s receipt releases the next send immediately, even before the PTY reply', async provider => {
@@ -281,13 +388,13 @@ describe('chatOutbox — затвор на время хода', () => {
     acknowledge();
     await flush();
     expect(sentTexts()).toEqual(['first', 'second', 'third']);
-    expect(useChatUiStore.getState().promptEchoes[KEY]?.slice(0, 2)).toEqual([
+    expect(useChatUiStore.getState().promptEchoes[KEY]?.slice(0, 2)).toMatchObject([
       { id: first, state: 'confirmed', promptId: batchId },
       { id: second, state: 'confirmed', promptId: batchId },
     ]);
   });
 
-  it.each(['codex', 'claude'] as const)('only complete, fresh Codex batches consume one local send per occurrence (%s)', async provider => {
+  it.each(['codex', 'claude', 'kimi'] as const)('batch receipts consume one identical send per occurrence (%s)', async provider => {
     deps.session = () => makeSession('s-01', provider, { provider });
     const old = prompt('old', 'again\nagain\nlast');
     setFeed([old]);
@@ -295,20 +402,16 @@ describe('chatOutbox — затвор на время хода', () => {
       await attemptChatSend(KEY, { ...item(value), id: String(id) });
     }
     const states = () => useChatUiStore.getState().promptEchoes[KEY]?.map(entry => entry.state);
-    const pending = ['queued', 'queued', 'queued', 'queued'];
-    const unrelated = prompt('other', 'again\nlast\nadditional user text');
-    setFeed([old, unrelated]);
-    expect(states()).toEqual(pending);
     const batch = prompt('new', 'again\r\nagain\r\nlast');
-    setFeed([old, unrelated, batch]);
-    setFeed([old, unrelated, batch, turn('done')]);
-    expect(states()).toEqual(provider === 'codex' ? ['confirmed', 'confirmed', 'queued', 'confirmed'] : pending);
-    setFeed([old, unrelated, batch, turn('done'), prompt('separate', 'again')]);
-    expect(states()).toEqual(provider === 'codex' ? Array(4).fill('confirmed') : ['confirmed', 'queued', 'queued', 'queued']);
+    setFeed([old, batch]);
+    setFeed([old, batch, turn('done')]);
+    expect(states()).toEqual(['confirmed', 'confirmed', 'queued', 'confirmed']);
+    setFeed([old, batch, turn('done'), prompt('separate', 'again')]);
+    expect(states()).toEqual(Array(4).fill('confirmed'));
     expect(sentTexts()).toEqual(['again', 'again', 'again', 'last']);
   });
 
-  it.each([true, false])('reserves native Kimi batch receipts for the shared terminal (shared=%s)', async shared => {
+  it.each([true, false])('batch receipts match distinct sends without a provider gate (shared=%s)', async shared => {
     useHostStore.setState({ status: { state: 'connected', methods: [], features: shared ? ['kimi-shared-terminal'] : [], hostVersion: 'test' } });
     deps.session = () => makeSession('s-01', 'Kimi', { provider: 'kimi' });
     const batch = 'attachment\n\nfeedback';
@@ -316,14 +419,13 @@ describe('chatOutbox — затвор на время хода', () => {
     setFeed([old]);
     await attemptChatSend(KEY, { ...item('attachment'), id: 'a' });
     await attemptChatSend(KEY, { ...item('feedback'), id: 'b' });
-    const wrongSource = prompt('prompt:other-provider', batch);
-    setFeed([old, wrongSource]);
-    const states = () => useChatUiStore.getState().promptEchoes[KEY]?.map(entry => entry.state);
-    expect(states()).toEqual(['queued', 'queued']);
-    const accepted = prompt('kimi-native:session_test:prompt:accepted', batch);
-    setFeed([old, wrongSource, accepted]);
-    setFeed([old, wrongSource, accepted, turn('done')]);
-    expect(states()).toEqual(shared ? ['confirmed', 'confirmed'] : ['queued', 'queued']);
+    const accepted = prompt('prompt:other-provider', batch);
+    setFeed([old, accepted]);
+    setFeed([old, accepted, turn('done')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([
+      { id: 'a', state: 'confirmed', promptId: accepted.id },
+      { id: 'b', state: 'confirmed', promptId: accepted.id },
+    ]);
     expect(sentTexts()).toEqual(['attachment', 'feedback']);
   });
 
@@ -334,7 +436,7 @@ describe('chatOutbox — затвор на время хода', () => {
     setFeed([prompt('p0', 'repeat'), turn('u0')]);
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'submitted' }]);
     setFeed([prompt('p0', 'repeat'), turn('u0'), { ...prompt('p1', 'repeat'), at: new Date().toISOString() }]);
-    expect(useChatUiStore.getState().promptEchoes[KEY]).toEqual([{ id, state: 'confirmed', promptId: 'p1' }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'p1' }]);
   });
 
   it('ленты нет, активность working: сообщение не уходит; activity стала idle — уходит', async () => {

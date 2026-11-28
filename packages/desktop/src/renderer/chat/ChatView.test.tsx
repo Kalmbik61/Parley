@@ -2238,6 +2238,34 @@ describe('ChatView — очередь отправки', () => {
     expect(sentTexts()).toEqual(['follow-up']);
   });
 
+  it('local — обычный пузырь с действиями, переживает размонтирование и позднее подтверждение', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    const session = makeSession('s-01', 'S01');
+    const view = renderBody(session);
+    setFeed([]);
+    type('follow-up');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await act(async () => {});
+    const bubble = screen.getByTestId('chat-queued');
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true }));
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true }));
+    expect(screen.getByTestId('chat-prompt')).toBe(bubble);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(within(bubble).getByRole('button', { name: S.chat.actions.copy })).not.toBeNull();
+    expect(within(bubble).getByRole('button', { name: S.chat.actions.sendAgain })).not.toBeNull();
+    view.rerender(body(session, 'terminal'));
+    view.rerender(body(session, 'chat'));
+    setFeed([]);
+    const restored = screen.getByTestId('chat-prompt');
+    expect(restored.textContent).toContain('follow-up');
+    setFeed([prompt('p1', 'Call check_inbox.follow-up')], 2);
+    expect(screen.getAllByTestId('chat-prompt')).toEqual([restored]);
+    setFeed([], 3);
+    expect(screen.getAllByTestId('chat-prompt')).toEqual([restored]);
+    expect(restored.textContent).toContain('follow-up');
+    expect(sentTexts()).toEqual(['follow-up']);
+  });
+
   it('промпт до ответа на pty.send сменяет серое состояние без дубля', async () => {
     let answer!: (result: SendResult) => void;
     bridge.setHandler('pty.send', () => new Promise<SendResult>((resolve) => (answer = resolve)));
