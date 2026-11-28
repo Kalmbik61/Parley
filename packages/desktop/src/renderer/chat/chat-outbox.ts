@@ -32,7 +32,7 @@ import { activityFor, useActivityStore } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
 import { useWorksStore } from '../store/works.js';
 import { sendToAgent, showSendToast, type SendWithToastDeps } from '../terminal/send.js';
-import { isNativeKimiPrompt, turnActive } from './feed-model.js';
+import { turnActive } from './feed-model.js';
 import { useFeedStore } from './store.js';
 import { useChatUiStore, type ChatPromptEcho } from './ui-store.js';
 
@@ -53,10 +53,26 @@ export const CHAT_RETRY_MS = 1000;
 /** Сколько после отправки без хода затвор ждёт промпт отправленного, прежде чем пустить следующее сообщение. */
 export const CHAT_AWAIT_PROMPT_MS = 5000;
 
-export function promptMatches(receivedText: string, sentText: string): boolean {
+/** Число отдельных вхождений: граница строки или конец склеенного CLI промпта. */
+function promptMatchCount(receivedText: string, sentText: string): number {
   const received = receivedText.trim().replace(/\r\n/g, '\n');
   const wanted = sentText.trim().replace(/\r\n/g, '\n');
-  return wanted !== '' && received !== '' && received.includes(wanted);
+  if (received === '' || wanted === '') return 0;
+  let count = 0;
+  for (let from = 0; from < received.length;) {
+    const start = received.indexOf(wanted, from);
+    if (start < 0) break;
+    const end = start + wanted.length;
+    const anchored = end === received.length ||
+      (start === 0 ? received[end] === '\n' : received[start - 1] === '\n');
+    if (anchored) count++;
+    from = anchored ? end : start + 1;
+  }
+  return count;
+}
+
+export function promptMatches(receivedText: string, sentText: string): boolean {
+  return promptMatchCount(receivedText, sentText) > 0;
 }
 
 const NO_ITEMS: readonly FeedItem[] = [];
@@ -127,19 +143,26 @@ function confirmPrompts(key: string, items: readonly FeedItem[]): void {
       changed = true;
       return { ...entry, state: 'local' };
     });
+    const receipts = new Map<string, string>();
+    for (const [index, item] of items.entries()) {
+      if (item.kind !== 'prompt' || used.has(item.id)) continue;
+      // Разные отправки могут прийти одной записью; одинаковые требуют отдельных вхождений.
+      const remaining = new Map<string, number>();
+      for (const entry of pending) {
+        if (entry.state === 'confirmed' || receipts.has(entry.id)) continue;
+        const after = entry.afterId === null ? undefined : indices.get(entry.afterId);
+        if (!(after === undefined ? Date.parse(item.at) >= entry.since : index > after)) continue;
+        const wanted = entry.text.trim().replace(/\r\n/g, '\n');
+        const count = remaining.get(wanted) ?? promptMatchCount(item.text, wanted);
+        remaining.set(wanted, Math.max(0, count - 1));
+        if (count > 0) receipts.set(entry.id, item.id);
+      }
+    }
     const next = pending.map<ChatPromptEcho>(entry => {
-      if (entry.state === 'confirmed') return entry;
-      const after = entry.afterId === null ? undefined : indices.get(entry.afterId);
-      const prompt = items.find((item, index) =>
-        item.kind === 'prompt' && !used.has(item.id) &&
-        (entry.batchProvider === undefined || entry.batchProvider === (isNativeKimiPrompt(item.id) ? 'kimi' : 'codex')) &&
-        promptMatches(item.text, entry.text) &&
-        (after === undefined ? Date.parse(item.at) >= entry.since : index > after),
-      );
-      if (prompt === undefined) return entry;
-      used.add(prompt.id);
+      const promptId = receipts.get(entry.id);
+      if (promptId === undefined) return entry;
       changed = true;
-      return { ...entry, state: 'confirmed', promptId: prompt.id };
+      return { ...entry, state: 'confirmed', promptId };
     });
     return changed ? next : was;
   });

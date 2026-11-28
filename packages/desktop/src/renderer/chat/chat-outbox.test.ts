@@ -77,11 +77,14 @@ describe('promptMatches — подтверждение принятого CLI с
     expect(promptMatches(`New messages (2) in r-01 "Review". Call check_inbox.\n\n${text}\n\n${pointer}`, text)).toBe(true);
   });
 
-  it('подтверждает вхождение непустого текста отправки', () => {
-    expect(promptMatches(`${pointer}\nquoted: next\n${pointer}`, 'next')).toBe(true);
+  it('подтверждает склейку по якорям, но не вхождение внутри чужой строки', () => {
+    expect(promptMatches(`${pointer}\nquoted: next\n${pointer}`, 'next')).toBe(false);
     expect(promptMatches(`${pointer}\nnext\nsomething else\n${pointer}`, 'next')).toBe(true);
     expect(promptMatches(pointer, 'next')).toBe(false);
     expect(promptMatches(pointer, pointer)).toBe(true);
+    expect(promptMatches('quoted next suffix', 'next')).toBe(false);
+    expect(promptMatches('Call check_inbox.next', 'next')).toBe(true);
+    expect(promptMatches('  next\r\nsuffix  ', ' next ')).toBe(true);
     expect(promptMatches('', '')).toBe(false);
     expect(promptMatches('other', '  ')).toBe(false);
   });
@@ -119,7 +122,7 @@ describe('attemptChatSend', () => {
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([
       { id: 'o1', state: 'confirmed', promptId: 'p1' }, { id: 'o2', state: 'submitted' },
     ]);
-    setFeed([prompt('empty', ''), prompt('p1', 'Call check_inbox.next'), prompt('p2', ' next suffix ')]);
+    setFeed([prompt('empty', ''), prompt('p1', 'Call check_inbox.next'), prompt('p2', ' next\nsuffix ')]);
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([
       { id: 'o1', state: 'confirmed', promptId: 'p1' }, { id: 'o2', state: 'confirmed', promptId: 'p2' },
     ]);
@@ -363,7 +366,7 @@ describe('chatOutbox — затвор на время хода', () => {
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'p1' }]);
   });
 
-  it.each(['codex', 'kimi'] as const)('a batched %s receipt confirms only the oldest send before the PTY reply', async provider => {
+  it.each(['codex', 'kimi'] as const)('a batched %s receipt releases the next send immediately, even before the PTY reply', async provider => {
     live();
     deps.session = () => makeSession('s-01', provider, { provider });
     useHostStore.setState({ status: { state: 'connected', methods: [], features: ['kimi-shared-terminal'], hostVersion: 'test' } });
@@ -384,14 +387,14 @@ describe('chatOutbox — затвор на время хода', () => {
     setFeed([earlier, turn('end'), prompt(batchId, 'second\nNew messages (1). Call check_inbox.\nfirst'), turn('done')]);
     acknowledge();
     await flush();
-    expect(sentTexts()).toEqual(['first', 'second']);
+    expect(sentTexts()).toEqual(['first', 'second', 'third']);
     expect(useChatUiStore.getState().promptEchoes[KEY]?.slice(0, 2)).toMatchObject([
       { id: first, state: 'confirmed', promptId: batchId },
-      { id: second, state: 'submitted' },
+      { id: second, state: 'confirmed', promptId: batchId },
     ]);
   });
 
-  it.each(['codex', 'claude'] as const)('fresh prompts consume at most one send each (%s)', async provider => {
+  it.each(['codex', 'claude', 'kimi'] as const)('batch receipts consume one identical send per occurrence (%s)', async provider => {
     deps.session = () => makeSession('s-01', provider, { provider });
     const old = prompt('old', 'again\nagain\nlast');
     setFeed([old]);
@@ -399,20 +402,16 @@ describe('chatOutbox — затвор на время хода', () => {
       await attemptChatSend(KEY, { ...item(value), id: String(id) });
     }
     const states = () => useChatUiStore.getState().promptEchoes[KEY]?.map(entry => entry.state);
-    const pending = ['queued', 'queued', 'queued', 'queued'];
-    const unrelated = prompt('other', 'again\nlast\nadditional user text');
-    setFeed([old, unrelated]);
-    expect(states()).toEqual(['confirmed', ...pending.slice(1)]);
     const batch = prompt('new', 'again\r\nagain\r\nlast');
-    setFeed([old, unrelated, batch]);
-    setFeed([old, unrelated, batch, turn('done')]);
-    expect(states()).toEqual(['confirmed', 'confirmed', 'queued', 'queued']);
-    setFeed([old, unrelated, batch, turn('done'), prompt('separate', 'again')]);
-    expect(states()).toEqual(['confirmed', 'confirmed', 'confirmed', 'queued']);
+    setFeed([old, batch]);
+    setFeed([old, batch, turn('done')]);
+    expect(states()).toEqual(['confirmed', 'confirmed', 'queued', 'confirmed']);
+    setFeed([old, batch, turn('done'), prompt('separate', 'again')]);
+    expect(states()).toEqual(Array(4).fill('confirmed'));
     expect(sentTexts()).toEqual(['again', 'again', 'again', 'last']);
   });
 
-  it.each([true, false])('reserves native Kimi batch receipts for the shared terminal (shared=%s)', async shared => {
+  it.each([true, false])('batch receipts match distinct sends without a provider gate (shared=%s)', async shared => {
     useHostStore.setState({ status: { state: 'connected', methods: [], features: shared ? ['kimi-shared-terminal'] : [], hostVersion: 'test' } });
     deps.session = () => makeSession('s-01', 'Kimi', { provider: 'kimi' });
     const batch = 'attachment\n\nfeedback';
@@ -420,14 +419,13 @@ describe('chatOutbox — затвор на время хода', () => {
     setFeed([old]);
     await attemptChatSend(KEY, { ...item('attachment'), id: 'a' });
     await attemptChatSend(KEY, { ...item('feedback'), id: 'b' });
-    const wrongSource = prompt('prompt:other-provider', batch);
-    setFeed([old, wrongSource]);
-    const states = () => useChatUiStore.getState().promptEchoes[KEY]?.map(entry => entry.state);
-    expect(states()).toEqual(shared ? ['queued', 'queued'] : ['confirmed', 'queued']);
-    const accepted = prompt('kimi-native:session_test:prompt:accepted', batch);
-    setFeed([old, wrongSource, accepted]);
-    setFeed([old, wrongSource, accepted, turn('done')]);
-    expect(states()).toEqual(shared ? ['confirmed', 'queued'] : ['confirmed', 'confirmed']);
+    const accepted = prompt('prompt:other-provider', batch);
+    setFeed([old, accepted]);
+    setFeed([old, accepted, turn('done')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([
+      { id: 'a', state: 'confirmed', promptId: accepted.id },
+      { id: 'b', state: 'confirmed', promptId: accepted.id },
+    ]);
     expect(sentTexts()).toEqual(['attachment', 'feedback']);
   });
 

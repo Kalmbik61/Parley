@@ -552,7 +552,7 @@ describe('ChatView — поле ввода и тулбар', () => {
     expect(screen.getAllByTestId('chat-prompt').at(-1)).toBe(bubble);
   });
 
-  it('confirms one Codex send per recorded prompt and clears the remainder on idle', async () => {
+  it('clears both Codex delivery indicators when a single recorded prompt contains both sends', async () => {
     const session = makeSession('s-01', 'Codex', { provider: 'codex' });
     sendDeps.session = () => session;
     useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: FEED_METHODS, features: ['feed-codex'] } });
@@ -575,18 +575,14 @@ describe('ChatView — поле ввода и тулбар', () => {
     const pending = screen.getAllByTestId('chat-queued');
     expect(pending.map(el => el.dataset.state)).toEqual(['queued', 'submitted']);
     setFeed([initial, turn('end'), prompt('batch', second + '\n' + first), text('reply', 'Answered both'), turn('complete')], 3);
-    expect(screen.queryAllByTestId('chat-queued')).toEqual([pending[1]]);
+    expect(screen.queryAllByTestId('chat-queued')).toHaveLength(0);
     expect(screen.getAllByTestId('chat-prompt')).toHaveLength(2);
     expect(screen.getAllByTestId('chat-prompt')[1]).toBe(pending[0]);
     expect(screen.getByText('Answered both')).toBeTruthy();
-    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true }));
-    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true }));
-    expect(screen.queryAllByTestId('chat-queued')).toHaveLength(0);
-    expect(screen.getAllByTestId('chat-prompt').at(-1)).toBe(pending[1]);
     expect(sends()).toHaveLength(2);
   });
 
-  it('confirms one native Kimi send and renders the remainder locally on idle', async () => {
+  it('confirms a delayed native Kimi attachment and feedback from one user-context message', async () => {
     const session = makeSession('s-01', 'Kimi', { provider: 'kimi' });
     sendDeps.session = () => session;
     useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: FEED_METHODS,
@@ -611,17 +607,13 @@ describe('ChatView — поле ввода и тулбар', () => {
     expect(pending).toHaveLength(2);
     const labels = pending.map(row => row.textContent);
     setFeed([prompt('kimi-native:session_test:prompt:msg_42', attachment + '\n\n' + feedback), text('reply', 'Checking the annotations')], 3);
-    expect(screen.queryAllByTestId('chat-queued')).toEqual([pending[1]]);
+    expect(screen.queryAllByTestId('chat-queued')).toHaveLength(0);
     expect(labels.every(label => label?.includes('Waiting for Kimi to accept the message'))).toBe(true);
     const recorded = screen.getByTestId('chat-prompt');
     expect(recorded).toBe(pending[0]);
     expect(within(recorded).getByTestId('chat-attachment').dataset.path).toBe(annotation);
     expect(recorded.textContent).toContain(feedback);
     expect(recorded.textContent).not.toContain('/tmp/');
-    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true }));
-    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true }));
-    expect(screen.queryAllByTestId('chat-queued')).toHaveLength(0);
-    expect(screen.getAllByTestId('chat-prompt').at(-1)).toBe(pending[1]);
     expect(sends()).toHaveLength(2);
   });
 
