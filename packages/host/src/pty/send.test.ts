@@ -748,3 +748,22 @@ describe('createSender: codex (спека комнат Organic, 3.6, «Ввод�
     expect(pty.writes).toEqual(['hi', '\r']);
   });
 });
+
+
+it('uses Grok ACP for submitted Chat text and never types a draft, steer or busy message into PTY', async () => {
+  const pty = fakePty();
+  pty.provider = 'grok';
+  const grokSubmit = vi.fn().mockReturnValueOnce('submitted').mockReturnValueOnce('busy');
+  const send = createSender({
+    pty: pty.manager,
+    activity: {} as ActivityService,
+    wake: { inFlight: () => false, enterDelayMs: 0 },
+    grokSubmit,
+  });
+  expect(await send({ ref, text: 'draft', submit: false })).toMatchObject({ submitted: false, reason: 'blocked' });
+  expect(await send({ ref, text: 'steer', submit: true, intent: 'steer' })).toMatchObject({ submitted: false, reason: 'blocked' });
+  expect(await send({ ref, text: 'hello', submit: true })).toMatchObject({ submitted: true });
+  expect(await send({ ref, text: 'next', submit: true })).toMatchObject({ submitted: false, reason: 'busy' });
+  expect(grokSubmit.mock.calls).toEqual([[ref, 'hello'], [ref, 'next']]);
+  expect(pty.writes).toEqual([]);
+});

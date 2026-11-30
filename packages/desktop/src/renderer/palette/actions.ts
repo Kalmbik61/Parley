@@ -23,6 +23,8 @@ import { useDevtoolsStore } from '../browser/devtools/store.js';
 import { BROWSER_LIMITS, browserTabCount, openBrowserTab, requestAddressFocus, toggleBrowserMode, useBrowserStore } from '../browser/store.js';
 import type { LayoutState } from '../layout/store.js';
 import { findTab, focusGroup, focusTab, groups, reopenClosed, updateTab } from '../layout/tree.js';
+import { hostMethods } from '../lib/capabilities.js';
+import { useHostStore } from '../store/host.js';
 import { effectiveView, feedAvailableNow, sessionStartedOrUnknown } from '../lib/feed-view.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
 import { runSaveDiagnostics } from '../shell/diagnostics-flow.js';
@@ -30,7 +32,7 @@ import { activityFor, useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { useChatUiStore } from '../chat/ui-store.js';
 import { neighborInOrder } from '../sidebar/sort.js';
-import type { TerminalSurfaceHandle } from '../terminal/surface-registry.js';
+import { terminalSurfaces, type TerminalSurfaceHandle } from '../terminal/surface-registry.js';
 import type { PaletteState } from './store.js';
 
 /**
@@ -392,9 +394,10 @@ function openChatFind(ctx: ActionContext): boolean {
   const session = entry?.map.sessions.find((candidate) => candidate.id === tab.sessionId);
   if (entry === undefined || session === undefined) return false;
   const ref = { projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: tab.sessionId };
+  if (session.provider === 'grok' && terminalSurfaces.has(refKey(ref))) return false;
   const { byRef, loaded } = useActivityStore.getState();
   const started = sessionStartedOrUnknown(loaded, activityFor(byRef, ref));
-  if (effectiveView(tab, feedAvailableNow(session.provider), started) !== 'chat') return false;
+  if (effectiveView(tab, feedAvailableNow(session.provider), started, session.provider) !== 'chat') return false;
   useChatUiStore.getState().openFind(refKey(ref));
   return true;
 }
@@ -411,6 +414,25 @@ function toggleChatView(ctx: ActionContext, key: string, layout: WorkLayout): vo
   const entry = useWorksStore.getState().entries.find((item) => workKeyOf(item.projectPath, item.map.work.id) === key);
   const session = entry?.map.sessions.find((candidate) => candidate.id === tab.sessionId);
   if (session === undefined) return;
+  if (session.provider === 'grok') {
+    if (!feedAvailableNow('grok') || !hostMethods(useHostStore.getState().status).has('grok.setOwner')) {
+      ctx.toast(S.chat.grok.terminalUnavailable);
+      return;
+    }
+    const ref = { projectPath: entry?.projectPath ?? '', workId: entry?.map.work.id ?? '', sessionId: tab.sessionId };
+    void ctx.bridge.call('grok.getState', { ref }).then((state) => {
+      if (state === null || state.sessionId === null || state.busy || state.owner === 'switching') {
+        ctx.toast(S.chat.grok.switchUnavailable);
+        return;
+      }
+      if (state.owner === 'terminal') {
+        ctx.toast(S.chat.grok.exitThenResume);
+        return;
+      }
+      return ctx.bridge.call('grok.setOwner', { ref, generation: state.generation, owner: 'terminal' });
+    }).catch(error => ctx.toast(S.chat.grok.transferFailed(decodeIpcError(error).message)));
+    return;
+  }
   const available = feedAvailableNow(session.provider);
   if (!available) {
     ctx.toast(S.chat.terminalOnlyFor(session.provider));
@@ -419,6 +441,6 @@ function toggleChatView(ctx: ActionContext, key: string, layout: WorkLayout): vo
   const ref = { projectPath: entry?.projectPath ?? '', workId: entry?.map.work.id ?? '', sessionId: tab.sessionId };
   const { byRef, loaded } = useActivityStore.getState();
   const started = sessionStartedOrUnknown(loaded, activityFor(byRef, ref));
-  const view = effectiveView(tab, available, started) === 'chat' ? 'terminal' : 'chat';
+  const view = effectiveView(tab, available, started, session.provider) === 'chat' ? 'terminal' : 'chat';
   ctx.layout.apply(key, (l) => updateTab(l, tab.id, { view }));
 }

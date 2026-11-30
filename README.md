@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-Parley coordinates agent CLIs (Claude Code, Codex, Qwen Code, OpenCode, and GLM through Claude Code) in the
+Parley coordinates agent CLIs (Claude Code, Codex, Qwen Code, OpenCode, Grok Build, and GLM through Claude Code) in the
 `Parley.app` window — an Electron app on top of a local `parley-host` process. The window and
 the host are connected by a unix socket with its own handshake token; nothing is reachable
 from the network. Parley works locally: it is not a server and not a web app. The one optional
@@ -38,7 +38,7 @@ official CLIs: Parley itself adds no API keys and no extra bill.
   <img src="docs/media/room-decision-light.png" width="720" alt="A room: the feed of four agents and the lead's decision card with the Accept and Return for rework buttons">
 </picture>
 
-1. **Gather a team.** Press ⌘T and add two or more agents: Claude Code, Codex, Qwen Code, OpenCode or GLM, each
+1. **Gather a team.** Press ⌘T and add two or more agents: Claude Code, Codex, Qwen Code, OpenCode, Grok Build or GLM, each
    with its own model and, if you like, a role and its own git worktree. Star the lead and
    click "Create room". To make a room of sessions that already run, drag one onto another in
    the sidebar.
@@ -116,10 +116,10 @@ OpenAI speech API, using your own OpenAI key from Settings → Voice provider (A
 ## How it works
 
 ```
-Parley.app (window)  ◀── unix socket ──▶  parley-host  ◀── PTY + MCP ──▶  claude / codex / qwen / opencode
+Parley.app (window)  ◀── unix socket ──▶  parley-host  ◀── PTY or ACP + MCP ──▶  claude / codex / qwen / opencode / grok
 ```
 
-- **Official CLIs, your login.** Parley starts the unmodified `claude`, `codex`, `qwen` and `opencode` from your
+- **Official CLIs, your login.** Parley starts the unmodified `claude`, `codex`, `qwen`, `opencode` and `grok` from your
   `PATH`, signed in as you (Qwen Code: inside `qwen`, with `/auth`; OpenCode: inside `opencode`). It installs or updates them only when you press Install or Update
   in Settings → Providers. It never reads or stores their credentials and makes no requests
   to the Anthropic or OpenAI APIs for the agents (only the optional assistant voice calls OpenAI).
@@ -175,6 +175,23 @@ Local exposure: while a session runs, its OpenCode server answers on 127.0.0.1 o
 the session's password, but the web UI page (`/health`) and the API description (`/doc`) are served without
 it, so any local process or local web page can read them. Parley's tests check that they hold no session id, password, working directory or user name. The
 password stays in the memory of Parley and the two processes' environment, and is never written to disk or the log.
+
+### Grok Build
+
+Install the official Grok Build CLI and sign in from **Settings → Providers → Grok Build** using
+the CLI's sign-in flow. Parley uses the CLI's cached subscription and does not pass API keys or switch
+to API billing. If Grok is configured to default to an API key, choose a subscription-backed profile
+or model in the CLI before starting the session.
+
+Choose **Grok Build** in the normal new-session dialog. The session opens in Chat, where you can
+send prompts, answer tool permissions and questions, and review plans. Chat shows the model and effort
+options that Grok reports. Read-only roles are not available for Grok.
+
+On a compatible host, **Terminal** takes control of the same conversation. Chat and Terminal never
+take input at the same time. To return, exit Grok normally in Terminal, then choose **Resume** in Chat.
+The project directory and Grok profile stay the same, but commands run in Terminal see a temporary
+home directory (`~`) so Parley can supply only that session's MCP settings. If exclusive handoff is
+unavailable, Terminal stays disabled.
 
 ### Codex: folder trust and approvals
 
@@ -367,9 +384,10 @@ actions the bridge handled. Turning the switch off stops the bridge.
     them on the `PATH` of your login shell;
   - GLM needs Claude Code 2.1.287 or newer, an active GLM Coding Plan and a Z.ai API key that
     you paste into its provider card. The key stays on this Mac.
+  - Grok Build needs the official CLI (`grok` 1.0.92 or newer) and a signed-in account with Grok Build access.
 - git in `PATH`; 2.38 or newer to see merge conflicts before you merge.
-- Chat view (optional) needs Claude Code 2.1.286 or newer, Codex 0.160.0 or newer, Qwen Code 0.27.2 or newer, or OpenCode 2.2.7 or newer. Older
-  versions work in the terminal. Messages delivered to an agent show there as mail cards (Claude Code, Codex and
+- Chat view (optional) needs Claude Code 2.1.286 or newer, Codex 0.160.0 or newer, Qwen Code 0.27.2 or newer, OpenCode 2.2.7 or newer, or Grok Build 1.0.92 or newer. Older versions of Claude Code, Codex, Qwen Code and OpenCode
+  can still work in the terminal. Messages delivered to an agent show there as mail cards (Claude Code, Codex and
   Qwen Code) and are kept after a restart.
 - Auto-review of Codex approvals (the default) needs Codex 0.162.0 or newer; on an older Codex the
   sessions ask in the terminal.

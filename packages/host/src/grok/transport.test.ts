@@ -60,10 +60,28 @@ describe('Grok ACP transport', () => {
     const onConfig = vi.fn();
     const transport = launch(mode, { onUpdate, onConfig });
     const error = await transport.connect().catch((failure: unknown) => failure);
-    expect(error).toMatchObject({ code: 'sign-in', method: 'session/new', rpcCode: -32000 });
+    expect(error).toMatchObject({ code: 'sign-in', reason: 'auth-required', method: 'session/new', rpcCode: -32000 });
     expect(String(error)).not.toContain('private-auth-diagnostic');
     expect(onUpdate).not.toHaveBeenCalled();
     expect(onConfig).not.toHaveBeenCalled();
+  });
+
+  it('does not infer sign-in from an ambiguous -32000 or auth words inside free text', async () => {
+    const error = await launch('ambiguous-open').connect().catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ code: 'rpc', method: 'session/new', rpcCode: -32000 });
+    expect(String(error)).not.toMatch(/Authentication required|private-diagnostic/);
+  });
+
+  it.each([
+    ['auth-code', 'sign-in'], ['billing-error', 'billing'], ['quota-error', 'quota'], ['rate-error', 'rate-limit'],
+  ])('classifies a structured signal without forwarding provider diagnostics (%s)', async (mode, code) => {
+    const transport = launch(mode);
+    await transport.connect();
+    const error = await transport.prompt('hello').catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ code, method: 'session/prompt', rpcCode: -32000,
+      ...(code === 'sign-in' ? { reason: 'auth-required' } : {}),
+    });
+    expect(String(error)).not.toMatch(/private-diagnostic|not-on-the-feed/);
   });
 
   it.each([false, true])('blocks an API-key default even with a cached subscription (restoring=%s)', async (restoring) => {
@@ -78,12 +96,19 @@ describe('Grok ACP transport', () => {
   it.each(['resume', 'load', 'load-fallback'])('uses the negotiated %s operation with the saved ID', async (mode) => {
     const onUpdate = vi.fn();
     const transport = launch(mode, { restore: { sessionId: 'saved-session', replayHistory: mode === 'load' }, onUpdate });
-    await expect(transport.connect()).resolves.toMatchObject({ sessionId: 'saved-session', method: mode === 'resume' ? 'session/resume' : 'session/load' });
+    await expect(transport.connect()).resolves.toMatchObject({ sessionId: 'saved-session',
+      ...(mode === 'resume' ? { method: 'session/resume' } : { method: 'session/load', turnCount: 1 }),
+    });
     if (mode === 'resume') {
       expect(onUpdate).not.toHaveBeenCalled();
     } else {
       expect(onUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ sessionId: 'saved-session', phase: 'history' }));
-      await vi.waitFor(() => expect(onUpdate).toHaveBeenNthCalledWith(2, expect.objectContaining({ sessionId: 'saved-session', phase: 'live' })));
+      expect(onUpdate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        sessionId: 'saved-session', phase: 'history',
+        update: expect.objectContaining({ sessionUpdate: 'turn_completed', prompt_id: 'old-prompt' }),
+      }));
+      await vi.waitFor(() => expect(onUpdate).toHaveBeenNthCalledWith(3, expect.objectContaining({ sessionId: 'saved-session', phase: 'live' })));
+      expect(onUpdate).toHaveBeenCalledTimes(3);
     }
   });
 
@@ -108,7 +133,7 @@ describe('Grok ACP transport', () => {
     if (question.method !== '_x.ai/ask_user_question') throw new Error('Expected a question');
     expect(question).toMatchObject({ sessionId: 'new-session', toolCallId: 'question-tool', mode: 'default', questions: [{
       question: 'Which color?', multiSelect: false,
-      options: [{ label: 'Blue', description: 'Blue color' }, { label: 'Red', description: 'Red color' }],
+      options: [{ label: 'Red', description: 'Choose red' }, { label: 'Blue', description: 'Choose blue' }],
     }] });
     expect(question.respond({})).toBe(false);
     expect(question.respond({ 'Which color?': ' ', 'Not asked': 'Blue' })).toBe(false);
@@ -129,6 +154,8 @@ describe('Grok ACP transport', () => {
     const nextQuestion = requests[2]!;
     if (nextQuestion.method !== '_x.ai/ask_user_question') throw new Error('Expected a question');
     expect(nextQuestion.rpcId).toBe(question.rpcId);
+    expect(nextQuestion.questions[0]?.multiSelect).toBe(false);
+    expect(nextQuestion.questions[0]?.options[1]).toEqual({ label: 'Blue' });
     expect(nextQuestion.requestId).not.toBe(question.requestId);
     expect(nextQuestion.respond({ 'Which color?': 'Sea green' })).toBe(true);
     await vi.waitFor(() => expect(requests).toHaveLength(4));
@@ -139,6 +166,14 @@ describe('Grok ACP transport', () => {
     expect(nextPlan.respond({ outcome: 'approved' })).toBe(true);
     await expect(second).resolves.toMatchObject({ stopReason: 'end_turn' });
     expect(onConfig).toHaveBeenLastCalledWith(expect.objectContaining({ currentModeId: 'default', source: 'session/update' }));
+  });
+
+  it('rejects non-null malformed question fields without showing a card', async () => {
+    const onRequest = vi.fn();
+    const transport = launch('bad-question', { onRequest });
+    await transport.connect();
+    await expect(transport.prompt('hello')).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(onRequest).not.toHaveBeenCalled();
   });
 
   it('cancels question and plan without treating lifecycle cancellation as a human choice', async () => {

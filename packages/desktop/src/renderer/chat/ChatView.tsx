@@ -117,6 +117,7 @@ import { currentModel, runningAgents, switchDividers, turnActive, type SwitchDiv
 import { FeedList, type PendingLetterRow, type QueuedPrompt } from './FeedList.js';
 import { ImagePreviewHost } from './ImagePreview.js';
 import { useKimiControl } from './kimi-control.js';
+import { GrokConfigMenu, useGrokState } from './GrokConfigMenu.js';
 import { KimiConfigMenu } from './KimiConfigMenu.js';
 import { pasteClipboardImage } from './paste-image.js';
 import { isSlashCommand, withQuote } from './reply.js';
@@ -132,6 +133,8 @@ import { TerminalPromptPanel } from './TerminalPromptPanel.js';
 export interface ChatViewProps {
   workKey: string;
   tab: TerminalTab;
+  grokState?: ReturnType<typeof useGrokState>;
+  grokOwnership?: { canSwitch: boolean; select(owner: 'chat' | 'terminal'): void };
   sessionRef: SessionRef;
   /** Работа активна; вкладка активна в группе по построению — тело рисуется только у активной. */
   visible: boolean;
@@ -213,11 +216,15 @@ function noteOf(feed: FeedEntry | null): string | null {
   return S.chat.empty;
 }
 
-export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort }: ChatViewProps): JSX.Element {
+export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort, grokState, grokOwnership }: ChatViewProps): JSX.Element {
   const feed = useFeed(sessionRef);
   const chatFold = useUiStore((state) => state.ui.chatFold);
   const codex = provider === 'codex';
   const kimi = provider === 'kimi';
+  const grok = provider === 'grok';
+  const canReadGrokState = useHostSupports('grok.getState');
+  const localGrokState = useGrokState(bridge, sessionRef, grok && canReadGrokState && grokState === undefined);
+  const grokControls = grokState ?? localGrokState;
   const providerInfo = useProvidersStore((state) => state.providers.find((item) => item.id === provider));
   const items = feed?.items ?? NO_ITEMS;
   const sent = useAssistantSent(bridge, sessionRef, useHostSupports('assistant.sent'));
@@ -231,16 +238,20 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
       ?.map.sessions.find((item) => item.id === sessionRef.sessionId),
   );
   const { readOnly: kimiReadOnly, shared: kimiShared } = useKimiControl(bridge, sessionRef, kimi, session?.kimiTerminal !== undefined, live);
+  const grokSwitching = grokControls.handingOff || grokControls.state?.owner === 'switching';
+  const grokReadOnly = grok && (grokSwitching || grokControls.state?.owner === 'terminal'
+    || (live && (grokControls.state === null || grokControls.state.sessionId === null)));
+  const readOnly = kimiReadOnly || grokReadOnly;
   const feedActive = turnActive(items);
   // Shared Kimi activity can arrive before the feed, including turns without a new prompt row.
   const nativeWorking = kimiShared && activity?.activity === 'working' && !activity.heldByBackground;
   const nativeEnded = kimiShared && (activity?.activity === 'idle' || activity?.activity === 'unseen') && activity.turnEndedAt !== null;
-  const active = live && (nativeWorking || (feedActive && !nativeEnded));
+  const active = live && (grokControls.state?.busy === true || nativeWorking || (feedActive && !nativeEnded));
   const kimiGenerationHost = useHostFeature(KIMI_PTY_GENERATION_FEATURE);
   const kimiWaitsForCard = kimi && (kimiGenerationHost || kimiShared);
   const sessionName = session === undefined ? null : sessionRowLabel(session.id, session.label);
   const activeCards = useMemo(() => pendingCards(items), [items]);
-  const showPendingCards = live && !kimiReadOnly && activeCards.length > 0;
+  const showPendingCards = live && !readOnly && activeCards.length > 0;
   const transcript = useMemo(() => {
     if (!showPendingCards) return items;
     const pinned = new Set(activeCards.map(card => card.id));
@@ -265,6 +276,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const dividers = useMemo(() => (session === undefined ? NO_DIVIDERS : switchDividers(session, providerLabel)), [session, providerLabel]);
   const canSetMode = useHostSupports('sessions.setMode');
   const canInterrupt = useHostSupports('feed.interrupt');
+  const canInterruptGrok = useHostSupports('grok.interrupt');
   const canSetModel = useHostSupports('sessions.setModel');
   const canSetEffort = useHostSupports('sessions.setEffort');
   const canReadKimiConfig = useHostSupports('kimi.getState');
@@ -277,7 +289,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   // Уровни модели из карты — тот же список, по которому хост проверит выбор; модели в карте нет — уровни «Default».
   const efforts = effortChoices(providerInfo, storedModel);
   // Подпись модели: что CLI запустил на деле (лента), иначе выбор из карты подписью каталога.
-  const modelLabel = kimi ? null : currentModel(items) ?? (storedModel === null ? null : modelCaption(models, storedModel));
+  const modelLabel = kimi || grok ? null : currentModel(items) ?? (storedModel === null ? null : modelCaption(models, storedModel));
   const occupied = useActivityStore((state) => occupation(activityFor(state.byRef, sessionRef)?.activity));
   const busyReason = occupied === 'agent' ? S.chat.choice.agentWorking : occupied === 'background' ? S.chat.choice.backgroundTasks : null;
   const kimiDisabled = canSetKimiConfig ? (active ? S.chat.choice.agentWorking : busyReason) : S.chat.kimi.readOnly;
@@ -285,7 +297,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   // ползунок самого CLI.
   const modelDisabled = live ? busyReason : null;
   const effortDisabled = live ? busyReason : S.chat.choice.notLive;
-  const showChoice = !codex && !kimi && canSetModel && canSetEffort && (models.length > 0 || efforts !== null);
+  const showChoice = !codex && !kimi && !grok && canSetModel && canSetEffort && (models.length > 0 || efforts !== null);
   // Карточка неживой сессии — то же правило, что у `TerminalSurface`.
   const showCard = useWorksStore((state) => {
     const entry = state.entries.find((item) => item.projectPath === sessionRef.projectPath && item.map.work.id === sessionRef.workId);
@@ -384,7 +396,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
 
   // Поле и вложения очищаются сразу; сообщение — в очередь окна (`chat-outbox.ts`): серым сразу, уходит строго по одному.
   const submit = (typed: string, paths: readonly string[]): void => {
-    if (kimiReadOnly) return;
+    if (readOnly) return;
     const { setDraft, setAttachments } = useChatUiStore.getState();
     const composed = codex ? composeRoomMessage(typed, paths) : composePrompt(typed, paths);
     // Слэш-команду CLI узнаёт только в начале строки: цитата перед ней сломала бы её — команда уходит как есть, плашка ждёт.
@@ -498,7 +510,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
 
   // Агент работает, а видимого признака в ленте нет: последний элемент не пишущийся текст и нет карточки.
   const lastItem = items.at(-1);
-  const showWorking = !kimiReadOnly && active && !(kimiShared && blocked) &&
+  const showWorking = !readOnly && active && !(kimiShared && blocked) &&
     !(lastItem?.kind === 'text' && lastItem.streaming) && activeCards.length === 0;
   const turnStart = (feedActive ? items.findLast((item) => item.kind === 'prompt')?.at : undefined) ??
     (nativeWorking ? activity?.lastEventAt ?? null : null);
@@ -506,6 +518,14 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   // Stop — метод хоста: он шлёт Esc и сам закрывает ход, который CLI бросил без записи (ответа ещё не было),
   // стирая возвращённый в поле терминала текст промпта. Хост без метода — прежний Esc в терминал.
   const stop = (): void => {
+    if (grok) {
+      if (canInterruptGrok && grokControls.state?.owner === 'chat') {
+        void bridge.call('grok.interrupt', { ref: sessionRef, generation: grokControls.state.generation }).catch((error: unknown) => {
+          console.warn('[parley] grok.interrupt', decodeIpcError(error).message);
+        });
+      }
+      return;
+    }
     if (!canInterrupt) {
       bridge.notify('pty.input', { ref: sessionRef, data: '\x1b' });
       return;
@@ -531,15 +551,16 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
     () => ({
       bridge,
       sessionRef,
+      provider,
       workKey,
       tabId: tab.id,
-      readOnly: kimiReadOnly,
-      ...(kimiReadOnly ? {} : { resend: (text: string) => {
+      readOnly,
+      ...(readOnly ? {} : { resend: (text: string) => {
         chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
       },
       reply: (text: string) => setReplyTo({ sessionKey, quote: text }) }),
     }),
-    [bridge, sessionKey, workKey, tab.id, sendDeps, kimiReadOnly],
+    [bridge, sessionKey, provider, workKey, tab.id, sendDeps, readOnly],
   );
 
   // Лента — цель броска карточки доски (письмо сессии); нативный drop файлов выше не затронут.
@@ -561,6 +582,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           view="chat"
           available
           provider={provider}
+          {...(grokOwnership === undefined ? {} : { grokOwnership })}
           processes={{ bridge, sessionRef, active: visible && live }}
           metrics={metrics}
           contextChip={
@@ -582,9 +604,11 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           sessionConfig={kimi && !kimiReadOnly && live && canReadKimiConfig && (!kimiShared || canSetKimiConfig) ? (
             <KimiConfigMenu key={sessionKey} bridge={bridge} sessionRef={sessionRef}
               disabledReason={kimiDisabled} />
+          ) : grokControls.state?.owner === 'chat' && grokControls.state.sessionId !== null ? (
+            <GrokConfigMenu state={grokControls.state} busy={active || grokControls.changing || grokSwitching} change={grokControls.change} />
           ) : undefined}
           {...(codex && feed?.mode != null ? { modeLabelText: modeLabel(feed.mode) } : {})}
-          {...(canSetMode && !codex && !kimi ? { modeMenu: { mode: feed?.mode ?? null, busy: modeBusy || !live, onSelect: setMode } } : {})}
+          {...(canSetMode && !codex && !kimi && !grok ? { modeMenu: { mode: feed?.mode ?? null, busy: modeBusy || !live, onSelect: setMode } } : {})}
           {...(showChoice
             ? {
                 choiceMenu: {
@@ -611,7 +635,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             queued={queued}
             outbox={outbox}
             localPromptIds={localPromptIds}
-            {...(kimiReadOnly ? {} : {
+            {...(readOnly ? {} : {
               onRetryOutbox: (id: string) => chatOutbox.retry(sessionKey, id, { requestedAt: Date.now() }),
               onSendNowOutbox: (id: string) => chatOutbox.prioritize(sessionKey, id, { now: true }),
             })}
@@ -629,9 +653,9 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
         </ImagePreviewHost>
         {showCard && !kimiReadOnly ? <NotRunningCard sessionRef={sessionRef} onResume={() => resumeSession(bridge, sessionRef)} /> : null}
         {switchKind !== null && session !== undefined ? <SwitchBanner session={session} kind={switchKind} sessionRef={sessionRef} label={providerLabel} /> : null}
-        {!kimiReadOnly && showBanner && kimiWaitsForCard ? (
+        {!readOnly && !grok && showBanner && kimiWaitsForCard ? (
           <WaitingBanner workKey={workKey} tabId={tab.id} text={S.chat.kimi.waitingForRequest} showTerminal={kimiShared} />
-        ) : !kimiReadOnly && showBanner && canReadScreen ? (
+        ) : !readOnly && !grok && showBanner && canReadScreen ? (
           <TerminalPromptPanel
             workKey={workKey}
             tabId={tab.id}
@@ -640,7 +664,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             title={need === null ? waitingText : needReason(need, new Date(), providerName(provider, providerInfo?.label ?? ''))}
             active={visible}
           />
-        ) : !kimiReadOnly && showBanner ? (
+        ) : !readOnly && !grok && showBanner ? (
           <WaitingBanner workKey={workKey} tabId={tab.id} {...(providerInfo?.family === 'qwen' || providerInfo?.family === 'opencode' ? { text: waitingText } : {})} />
         ) : null}
         {trustCard === undefined ? null : <WaitingForTrust cardId={trustCard.id} testId="chat-waiting-for-trust" className="mx-3 mb-2" />}
@@ -655,7 +679,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             </Button>
           </div>
         ) : null}
-        {quote === null || kimiReadOnly ? null : <ReplyPlate quote={quote} onRemove={() => setReplyTo(null)} />}
+        {quote === null || readOnly ? null : <ReplyPlate quote={quote} onRemove={() => setReplyTo(null)} />}
         {showPendingCards ? (
           <div data-testid="chat-pending-cards" className="mx-3 mb-2 flex max-h-[45%] min-h-0 shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain">
             {activeCards.map(card => (
@@ -665,19 +689,22 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             ))}
           </div>
         ) : null}
-        {kimiReadOnly ? (
+        {readOnly ? (
           <div className="mx-3 mb-3 flex items-center justify-between gap-2 rounded-lg bg-foreground/5 px-3 py-2 text-sm">
-            <span role="status">{S.chat.kimiNative.readOnly}</span>
-            <Button type="button" size="sm" variant="outline" onClick={showTerminal}>{S.chat.openTerminal}</Button>
+            <span role="status">{grokReadOnly ? (grokSwitching ? S.chat.grok.switching : grokControls.state?.owner === 'terminal' ? S.chat.grok.terminalOwns : S.chat.grok.starting) : S.chat.kimiNative.readOnly}</span>
+            {kimiReadOnly ? (
+              <Button type="button" size="sm" variant="outline" onClick={showTerminal}>{S.chat.openTerminal}</Button>
+            ) : null}
           </div>
         ) : <Composer
           history={history}
           source={suggestionSource}
-          slashCommands={!codex}
+          slashCommands={!codex && !grok}
           codex={codex}
           qwen={providerInfo?.family === 'qwen'}
           opencode={providerInfo?.family === 'opencode'}
           kimi={kimi}
+          grok={grok}
           onPickFiles={pickFiles}
           onPasteImage={pasteImage}
           dictationId={`chat:${sessionKey}`}
@@ -690,7 +717,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           attachments={attachments}
           onAttachmentsChange={(next) => useChatUiStore.getState().setAttachments(sessionKey, next)}
           onSubmit={submit}
-          {...(active && (!kimiShared || canInterrupt) ? { onStop: stop } : {})}
+          {...(active && (grok ? canInterruptGrok : !kimiShared || canInterrupt) ? { onStop: stop } : {})}
         />}
       </div>
     </ChatEnvContext.Provider>

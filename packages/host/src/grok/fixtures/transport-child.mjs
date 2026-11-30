@@ -1,6 +1,8 @@
 // Synthetic ACP v1 frames, not a recording from an authenticated Grok account.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createInterface } from 'node:readline';
+import { setTimeout } from 'node:timers';
 
 const mode = process.argv[2];
 const load = mode === 'load' || mode === 'load-fallback';
@@ -13,15 +15,16 @@ let reverseReplies = 0;
 let cancelled = false;
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
 const result = (id, payload = {}) => send({ id, result: payload });
-const error = (id, code, message) => send({ id, error: { code, message } });
+const error = (id, code, message, data) => send({ id, error: { code, message, data } });
 const update = (update, id = sessionId, meta) => send({
   method: 'session/update', params: { sessionId: id, update, ...(meta ? { _meta: meta } : {}) },
 });
 const question = (id, target = sessionId) => send({
   id, method: '_x.ai/ask_user_question',
   params: { sessionId: target, toolCallId: 'question-tool', mode: 'default', questions: [{
-    question: 'Which color?', multiSelect: false,
-    options: [{ label: 'Blue', description: 'Blue color' }, { label: 'Red', description: 'Red color' }],
+    question: 'Which color?',
+    ...(turns === 1 ? { multiSelect: null } : {}),
+    options: [{ label: 'Red', description: 'Choose red' }, { label: 'Blue', description: turns === 1 ? 'Choose blue' : null }],
   }] },
 });
 const plan = (id, planContent = '# Draft\nCheck lab') => send({
@@ -97,30 +100,63 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (mode === 'interactive-only' || mode === 'expired') {
         send({ method: '_x.ai/session/setup', params: { sessionId, phase: 'persistence_init' } });
         update(chunk('provisional output'));
-        error(id, -32000, 'private-auth-diagnostic');
+        error(id, -32000, 'Authentication required', { debug: 'private-auth-diagnostic' });
+      } else if (mode === 'ambiguous-open') {
+        error(id, -32000, 'Server error: Authentication required was not confirmed; private-diagnostic', { code: 'SERVER_ERROR' });
       } else if (mode === 'missing') error(id, -32002, 'private-session-diagnostic');
       else if (mode === 'mismatch') result(id, { _meta: { sessionId: 'some-other-session' } });
       else {
-        if (load) update(chunk('history'));
+        if (load) {
+          update(chunk('history'));
+          send({ method: '_x.ai/session/update', params: { sessionId,
+            update: { sessionUpdate: 'turn_completed', prompt_id: 'old-prompt', stop_reason: 'end_turn' },
+            _meta: { isReplay: true, eventId: 'replayed-turn' },
+          } });
+        }
         result(id, {
-          ...(existing ? { _meta: { sessionId } } : { sessionId }),
+          ...(existing ? { _meta: { sessionId, ...(load ? { 'x.ai/session/turnCount': 1 } : {}) } } : { sessionId }),
           ...(mode === 'mutations' ? { configOptions: configOptions('low') } : {
             modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] },
           }),
         });
-        if (load) update(chunk('live after load'));
+        if (load) {
+          send({ method: '_x.ai/session/update', params: { sessionId,
+            update: { sessionUpdate: 'turn_completed', prompt_id: 'private-live' },
+            _meta: { isReplay: false },
+          } });
+          update(chunk('live after load'));
+        }
       }
       break;
     case 'session/prompt': {
       promptId = id;
       turns++;
       assert.deepEqual(params, { sessionId, prompt: [{ type: 'text', text: 'hello' }] });
+      const explicit = {
+        'auth-code': { code: 'AUTH_REQUIRED' },
+        'billing-error': { error: { code: 'billing_hard_limit_reached' } },
+        'quota-error': { code: 'INSUFFICIENT_QUOTA', httpStatus: 429 },
+        'rate-error': { httpStatus: 429 },
+      }[mode];
+      if (explicit !== undefined) {
+        error(id, -32000, 'private-diagnostic', { ...explicit, secret: 'not-on-the-feed' });
+        break;
+      }
       if (mode === 'malformed') {
         process.stdout.write('not-json\n');
         break;
       }
       if (mode === 'reverse') {
         question('misbound', 'another-session');
+        break;
+      }
+      if (mode === 'bad-question') {
+        for (const [id, item] of [
+          ['bad-multi', { question: 'Color?', multiSelect: 'no', options: [{ label: 'Blue' }] }],
+          ['bad-description', { question: 'Color?', multiSelect: false, options: [{ label: 'Blue', description: 0 }] }],
+        ]) send({ id, method: '_x.ai/ask_user_question', params: {
+          sessionId, toolCallId: 'question-tool', mode: 'default', questions: [item],
+        } });
         break;
       }
       if (mode === 'reverse-cancel') {
@@ -171,7 +207,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       result(id);
       break;
     default:
-      if (id === 'misbound') {
+      if (id === 'bad-multi' || id === 'bad-description') {
+        assert.equal(failure.code, -32602);
+        if (++reverseReplies === 2) result(promptId, { stopReason: 'end_turn' });
+      } else if (id === 'misbound') {
         assert.equal(failure.code, -32002);
         question('question-1');
         question('question-1');

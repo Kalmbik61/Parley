@@ -6,20 +6,44 @@ import { GROK_ACP_ARGS, grokSubscriptionEnv } from '@parley/core';
 type JsonObject = Readonly<Record<string, unknown>>;
 type RpcId = number | string;
 type OpenMethod = 'session/new' | 'session/resume' | 'session/load';
-type ErrorCode = 'missing-cli' | 'sign-in' | 'not-ready' | 'disconnected' | 'protocol' | 'busy' | 'invalid' | 'restore' | 'timeout' | 'rpc';
+type AccountErrorCode = 'sign-in' | 'billing' | 'quota' | 'rate-limit';
+type ErrorCode = AccountErrorCode | 'missing-cli' | 'not-ready' | 'disconnected' | 'protocol' | 'busy' | 'invalid' | 'restore' | 'timeout' | 'rpc';
 
 const RPC_TIMEOUT_MS = 15_000;
 const CANCEL_TIMEOUT_MS = 3_000;
 const CLOSE_TIMEOUT_MS = 1_000;
 const MAX_LINE = 4 * 1024 * 1024;
 const SIGN_IN = 'Sign in using the Grok CLI terminal. No cached subscription authentication is available.';
+const API_KEY_PROFILE = 'Grok is configured to use an API key. Choose a subscription-backed Grok profile or model in the CLI, then reconnect.';
+const ACCOUNT_ERRORS = {
+  'sign-in': SIGN_IN,
+  billing: 'Grok reports a billing or subscription issue. Check your account in the Grok CLI.',
+  quota: 'Grok reports that the account has run out of quota for this request.',
+  'rate-limit': 'Grok is rate limiting requests. Wait a moment and try again.',
+} satisfies Record<AccountErrorCode, string>;
 const PERMISSION_CANCELLED = { result: { outcome: { outcome: 'cancelled' } } };
 const EXTENSION_CANCELLED = { error: { code: -32800, message: 'Grok ACP client request cancelled' } };
 
 export class GrokAcpError extends Error {
-  constructor(message: string, readonly code: ErrorCode, readonly method?: string, readonly rpcCode?: number) {
+  constructor(
+    message: string, readonly code: ErrorCode, readonly method?: string, readonly rpcCode?: number,
+    readonly reason?: 'auth-required' | 'api-key-profile',
+  ) {
     super(message);
     this.name = 'GrokAcpError';
+  }
+}
+
+export function grokAccountFailureMessage({ code, reason }: GrokAcpError): string | undefined {
+  if (code === 'sign-in' && reason === 'api-key-profile') return API_KEY_PROFILE;
+  switch (code) {
+    case 'sign-in':
+    case 'billing':
+    case 'quota':
+    case 'rate-limit':
+      return ACCOUNT_ERRORS[code];
+    default:
+      return undefined;
   }
 }
 
@@ -36,6 +60,8 @@ export interface GrokConnection {
   /** The CLI's pre-existing cached subscription, not an authenticate RPC. */
   readonly authMethod: 'cached_token';
   readonly agentCapabilities: JsonObject;
+  /** Complete turn count supplied by the provider for a successful history load. */
+  readonly turnCount?: number;
 }
 
 export interface GrokSessionUpdate {
@@ -180,25 +206,79 @@ function isPermissionOption(value: unknown): value is GrokPermissionOption {
     && (option.kind === 'allow_once' || option.kind === 'allow_always' || option.kind === 'reject_once' || option.kind === 'reject_always');
 }
 
-function isQuestionOption(value: unknown): value is GrokQuestionOption {
-  const option = object(value);
-  return typeof option?.label === 'string' && (option.description === undefined || typeof option.description === 'string');
+function parseQuestions(value: unknown): GrokQuestion[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const questions: GrokQuestion[] = [];
+  for (const item of value as unknown[]) {
+    const raw = object(item);
+    if (typeof raw?.question !== 'string' || raw.question.trim() === '' || !Array.isArray(raw.options)
+      || (raw.multiSelect != null && typeof raw.multiSelect !== 'boolean')) return undefined;
+    const choices: GrokQuestionOption[] = [];
+    for (const item of raw.options as unknown[]) {
+      const option = object(item);
+      if (typeof option?.label !== 'string' || (option.description != null && typeof option.description !== 'string')) return undefined;
+      choices.push({
+        label: option.label,
+        ...(typeof option.description === 'string' ? { description: option.description } : {}),
+      });
+    }
+    questions.push({ question: raw.question, multiSelect: raw.multiSelect ?? false, options: choices });
+  }
+  return questions;
 }
 
-function isQuestion(value: unknown): value is GrokQuestion {
-  const item = object(value);
-  return typeof item?.question === 'string' && item.question.trim() !== ''
-    && typeof item.multiSelect === 'boolean'
-    && Array.isArray(item.options) && item.options.every(isQuestionOption);
+function structuredAccountSignal(value: unknown): AccountErrorCode | undefined {
+  if (typeof value !== 'string' || value.length > 64) return undefined;
+  switch (value.toLowerCase()) {
+    case 'auth_required':
+    case 'authentication_required':
+      return 'sign-in';
+    case 'billing_required':
+    case 'billing_hard_limit_reached':
+    case 'payment_required':
+    case 'subscription_required':
+      return 'billing';
+    case 'insufficient_quota':
+    case 'quota_exceeded':
+    case 'usage_limit_reached':
+      return 'quota';
+    case 'rate_limit_exceeded':
+    case 'rate_limited':
+    case 'too_many_requests':
+      return 'rate-limit';
+    default:
+      return undefined;
+  }
 }
 
-function rpcError(method: string, rpcCode: number): GrokAcpError {
-  // Keep method and code for diagnostics, but not agent text/data (which can contain credentials).
-  if (rpcCode === -32000) return new GrokAcpError(SIGN_IN, 'sign-in', method, rpcCode);
+function accountSignal(rpcCode: number, error: JsonObject): AccountErrorCode | undefined {
+  const data = object(error.data);
+  const nested = object(data?.error);
+  // An explicit structured category takes precedence over a status such as 429.
+  const signal = structuredAccountSignal(data?.code) ?? structuredAccountSignal(data?.type)
+    ?? structuredAccountSignal(nested?.code) ?? structuredAccountSignal(nested?.type);
+  if (signal !== undefined) return signal;
+  const status = data?.httpStatus ?? data?.status;
+  if (status === 402) return 'billing';
+  if (status === 429) return 'rate-limit';
+  // The signed-out Grok Build probe returned this exact pair. -32000 alone is ambiguous.
+  const message = error.message;
+  if (rpcCode === -32000 && typeof message === 'string' && message.length <= 64 && message.trim() === 'Authentication required') {
+    return 'sign-in';
+  }
+  return undefined;
+}
+
+function rpcError(method: string, rpcCode: number, error: JsonObject): GrokAcpError {
+  // Only safe categories and client-owned method/code leave this boundary, never provider text or data.
+  const account = accountSignal(rpcCode, error);
+  if (account !== undefined) {
+    return new GrokAcpError(ACCOUNT_ERRORS[account], account, method, rpcCode, account === 'sign-in' ? 'auth-required' : undefined);
+  }
   if (method === 'session/resume' || method === 'session/load') {
     return new GrokAcpError('Grok could not restore the saved session', 'restore', method, rpcCode);
   }
-  return new GrokAcpError(`Grok ACP rejected ${method} (RPC ${rpcCode})`, 'rpc', method, rpcCode);
+  return new GrokAcpError('Grok ACP rejected ' + method + ' (RPC ' + rpcCode + ')', 'rpc', method, rpcCode);
 }
 
 /**
@@ -373,12 +453,15 @@ export function createGrokTransport(options: GrokTransportOptions) {
       const params = object(frame.params);
       if (isRpcId(id)) {
         receiveRequest(method, id, params);
-      } else if (id === undefined && method === 'session/update' && !closing) {
+      } else if (id === undefined && (method === 'session/update' || method === '_x.ai/session/update') && !closing) {
         const target = params?.sessionId;
         const update = object(params?.update);
         if (typeof target !== 'string' || (target !== sessionId && target !== historySession) || typeof update?.sessionUpdate !== 'string') return;
         const phase = historySession === target ? 'history' : 'live';
         const meta = object(params?._meta);
+        // Grok v1.0.92 sends replay boundaries on this vendor method. Never
+        // pass private live notifications through the standard update callback.
+        if (method !== 'session/update' && (phase !== 'history' || update.sessionUpdate !== 'turn_completed' || meta?.isReplay !== true)) return;
         notify(options.onUpdate, {
           sessionId: target, phase, update: { ...update, sessionUpdate: update.sessionUpdate },
           ...(meta === undefined ? {} : { meta }),
@@ -397,9 +480,10 @@ export function createGrokTransport(options: GrokTransportOptions) {
     if (waiter.method === 'session/prompt' && turn !== undefined) turn.accepting = false;
 
     const result = object(frame.result);
-    const code = object(frame.error)?.code;
-    if (frame.result === undefined && typeof code === 'number' && Number.isSafeInteger(code)) {
-      waiter.reject(rpcError(waiter.method, code));
+    const error = object(frame.error);
+    const code = error?.code;
+    if (frame.result === undefined && error !== undefined && typeof code === 'number' && Number.isSafeInteger(code)) {
+      waiter.reject(rpcError(waiter.method, code, error));
     } else if (result !== undefined && frame.error === undefined) {
       try {
         waiter.accept?.(result);
@@ -477,9 +561,9 @@ export function createGrokTransport(options: GrokTransportOptions) {
       return;
     }
     if (method === '_x.ai/ask_user_question') {
-      const questions = params?.questions;
+      const questions = parseQuestions(params?.questions);
       const mode = params?.mode;
-      if (typeof mode !== 'string' || !Array.isArray(questions) || questions.length === 0 || !questions.every(isQuestion)) {
+      if (typeof mode !== 'string' || questions === undefined) {
         invalid();
         return;
       }
@@ -554,8 +638,7 @@ export function createGrokTransport(options: GrokTransportOptions) {
         const saved = options.restore?.sessionId;
         if (defaultAuth === 'xai.api_key' || (!cached && authMethods.includes('xai.api_key'))) {
           throw new GrokAcpError(
-            'Grok is configured to use an API key. Choose a subscription-backed Grok profile or model in the CLI, then reconnect.',
-            'sign-in', 'initialize',
+            API_KEY_PROFILE, 'sign-in', 'initialize', undefined, 'api-key-profile',
           );
         }
         if (!cached && saved !== undefined) throw new GrokAcpError(SIGN_IN, 'sign-in', 'initialize');
@@ -570,7 +653,7 @@ export function createGrokTransport(options: GrokTransportOptions) {
           else throw new GrokAcpError('Grok CLI did not advertise the requested session restore capability', 'restore');
         }
         if (method === 'session/load') historySession = saved;
-        await request(method, {
+        const opened = await request(method, {
           cwd: options.cwd,
           mcpServers: options.mcpServers.map(({ name, command, args, env }) => ({ name, command, args, env })),
           ...(saved === undefined ? {} : { sessionId: saved }),
@@ -589,7 +672,11 @@ export function createGrokTransport(options: GrokTransportOptions) {
           ready = true;
           config(method, id, result);
         });
-        return { sessionId: sessionId!, method, authMethod: 'cached_token', agentCapabilities };
+        const count = method === 'session/load' ? object(opened._meta)?.['x.ai/session/turnCount'] : undefined;
+        return {
+          sessionId: sessionId!, method, authMethod: 'cached_token', agentCapabilities,
+          ...(typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? { turnCount: count } : {}),
+        };
       } catch (error) {
         if (error instanceof GrokAcpError) shutdown(error, true);
         throw error;
@@ -678,5 +765,5 @@ export function createGrokTransport(options: GrokTransportOptions) {
     return closing;
   }
 
-  return { connect, prompt, setMode, setConfigOption, cancel, close };
+  return { pid: child.pid, connect, prompt, setMode, setConfigOption, cancel, close };
 }

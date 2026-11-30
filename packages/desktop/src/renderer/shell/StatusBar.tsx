@@ -36,7 +36,7 @@ import { ProviderCard } from '../components/providers/ProviderCard.js';
 import { cn } from '../lib/cn.js';
 import { hostMethods, missingMethods, otherHostBuild } from '../lib/capabilities.js';
 import { useHostStore } from '../store/host.js';
-import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
+import { providerIsConnected, useProvidersStore, type ProviderInfo } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.js';
 import { CapacitySegment } from './CapacitySegment.js';
@@ -371,10 +371,10 @@ export function StatusBar({
       }
     };
   }, [connections, status.state]);
-  const canRefresh = hostMethods(status).has('providers.refreshLimits') && snapshot.some((provider) => provider.available);
+  const canRefresh = hostMethods(status).has('providers.refreshLimits') && snapshot.some(providerIsConnected);
   const providers = useMemo(() => [
-    ...CORE_PROVIDERS.flatMap((id) => snapshot.filter((provider) => provider.id === id && provider.available)),
-    ...snapshot.filter((provider) => provider.available && !CORE_PROVIDERS.some((id) => id === provider.id)),
+    ...CORE_PROVIDERS.flatMap((id) => snapshot.filter((provider) => provider.id === id && providerIsConnected(provider))),
+    ...snapshot.filter((provider) => providerIsConnected(provider) && !CORE_PROVIDERS.some((id) => id === provider.id)),
   ], [snapshot]);
   // Письма в счёт не входят: они в бейдже и на карточках, а клик ведёт только к сессиям.
   const attentionText = S.statusBar.attention(attention.needsYou, attention.unseen);

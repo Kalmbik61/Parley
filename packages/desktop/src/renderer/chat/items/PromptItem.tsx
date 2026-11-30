@@ -110,7 +110,7 @@ export function PromptItem({ text, images = 0, nativeKimi, state, onRetry, onSen
         ) : null}
         {state === 'queued' ? <span className="text-xs">{S.chat.queued}</span> : null}
         {state === 'awaiting-kimi' ? <span className="text-xs">{S.chat.awaitingKimi}</span> : null}
-        {state === 'submitted' ? <span className="text-xs">{S.chat.submitted}</span> : null}
+        {state === 'submitted' ? <span className="text-xs">{env?.provider === 'grok' ? S.chat.grok.submitted : S.chat.submitted}</span> : null}
         {state === 'waiting' && onSendNow === undefined && onRemove === undefined ? <span className="text-xs">{S.outbox.sending}</span> : null}
         {state === 'waiting' && (onSendNow !== undefined || onRemove !== undefined) ? (
           <span className="flex items-center gap-2 text-xs">

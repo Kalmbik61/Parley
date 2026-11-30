@@ -935,3 +935,36 @@ it('offers native Kimi sign-in only for an installed CLI on a host advertising t
   rerender(<ProviderCard provider={{ ...provider, needs: 'cli', kimiAuth: { signingIn: false } }} onReload={async () => {}} onRestartHost={() => {}} />);
   expect(screen.queryByText('kimi.ai')).toBeNull();
 });
+
+describe('Grok Build card', () => {
+  it('offers CLI installation but not sign-in for an unsupported binary', () => {
+    useHostStore.setState({
+      status: { state: 'connected', hostVersion: '0.39.11', methods: [...REQUIRED_METHODS, 'providers.install', 'providers.signIn'] },
+    });
+    render(<ProviderCard
+      provider={{ id: 'grok', label: 'Grok Build', available: false, needs: 'cli', version: '1.0.92', grokAuth: { signingIn: false, signedIn: null } }}
+      onReload={vi.fn(async () => {})} onRestartHost={() => {}}
+    />);
+    expect(screen.getByText(/Grok Build CLI with ACP support/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Install…' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sign in to Grok' })).toBeNull();
+  });
+
+  it('starts the native CLI terminal and leaves unknown sign-in explicitly unverified', async () => {
+    useHostStore.setState({
+      status: { state: 'connected', hostVersion: '0.39.11', methods: [
+        ...REQUIRED_METHODS, 'providers.signIn', 'providers.cancelSignIn', 'providers.signInInput', 'providers.signInResize',
+      ] },
+    });
+    bridge.setHandler('providers.signIn', () => ({ ok: true }));
+    const provider: Provider = { id: 'grok', label: 'Grok Build', available: true, needs: null, grokAuth: { signingIn: false, signedIn: null } };
+    useProvidersStore.setState({ providers: [{ ...provider, version: '1.0.92', limits: null }] });
+    render(<ProviderCard provider={provider} onReload={vi.fn(async () => {})} onRestartHost={() => {}} />);
+    expect(screen.getByText('Grok sign-in has not been verified.')).toBeTruthy();
+    expect(screen.queryByText('Connected')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Grok' }));
+    await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'providers.signIn', params: { provider: 'grok' } }));
+    expect(document.querySelector('[data-sign-in-terminal]')).not.toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});

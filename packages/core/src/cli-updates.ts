@@ -42,10 +42,11 @@ export async function fetchLatestVersion(
 ): Promise<string | null> {
   try {
     const response = await fetchImpl(LATEST_SOURCE_URLS[source.kind], {
-      headers: { accept: 'application/json' },
+      headers: { accept: source.kind === 'grok-stable' ? 'text/plain' : 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status !== 200) return null;
+    if (source.kind === 'grok-stable') return cleanVersion(await response.text());
     const body = asRecord(await response.json());
     if (body === null) return null;
     if (source.kind === 'codex-github') {

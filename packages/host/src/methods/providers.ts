@@ -4,6 +4,7 @@ import {
   clearSecret,
   syncApiKeyApproval,
   loadProviders,
+  providerCompatibilityError,
   providerReadiness,
   qwenAuthHints,
   readSecret,
@@ -43,6 +44,7 @@ export interface AccountAuth {
   status(id: string): boolean | null;
   /** Идёт ли вход этого аккаунта (процесс жив). */
   signingIn(id: string): boolean;
+  grokLoginHint?(): boolean;
 }
 
 /**
@@ -142,7 +144,7 @@ export function createProvidersList(
         // Состояние входа спрашивается только у аккаунта подписки.
         if (entry.id === 'kimi') kimiAuth?.refreshIfStale(entry.runner.command);
         const signedIn = entry.id === 'kimi' ? kimiAuth?.current() ?? null
-          : entry.account === undefined ? null : auth?.status(entry.id) ?? null;
+          : entry.family === 'grok' || entry.account !== undefined ? auth?.status(entry.id) ?? null : null;
         const readiness = await providerReadiness(entry, {
           keyPresent: key !== null,
           probeVersion,
@@ -171,6 +173,10 @@ export function createProvidersList(
           ...(check === undefined ? {} : { check }),
           ...(custom === undefined ? {} : { custom }),
           ...(entry.id === 'kimi' ? { kimiAuth: { signingIn: auth?.signingIn(entry.id) ?? false } } : {}),
+          ...(entry.family === 'grok' ? {
+            ...(readiness.error !== null ? {} : { grokAuth: { signingIn: auth?.signingIn(entry.id) ?? false, signedIn, cachedLogin: auth?.grokLoginHint?.() ?? false } }),
+            grokVersion: readiness.version,
+          } : {}),
           // Hints only, from `qwenAuthHints`: presence and two non-secret strings (spec 2026-11-11, 3.6).
           ...(entry.family === 'qwen' && entry.custom === undefined ? { qwenAuth: await qwenAuthHints() } : {}),
           // A count from `opencode auth list` (spec 2026-11-12, 4.12), asked for an installed 2.x only; the answer never waits for the probe.
@@ -185,10 +191,11 @@ export function createProvidersList(
     // старое значение.
     return {
       providers: await Promise.all(
-        providers.map(async (item) => {
-          const command = registry[item.id]!.runner.command;
+        providers.map(async ({ grokVersion, ...item }) => {
+          const entry = registry[item.id]!;
+          const command = entry.family === 'grok' && providerCompatibilityError(entry) !== null ? '' : entry.runner.command;
           // GLM's fresh probe refreshes the shared command before either family's row reads it.
-          const version = versions?.get(command) ?? null;
+          const version = grokVersion !== undefined ? grokVersion : versions?.get(command) ?? null;
           // `update` читает только кэш на диске: сеть спрашивает фоновая проверка, а не этот ответ.
           const update = updates === undefined ? undefined : await updates.current(command, version);
           // `cli` — состояние для строки «всегда видно» (спека Qwen, §4.4); тоже только из кэша.
@@ -214,7 +221,8 @@ export function createProvidersSkipUpdate(updates?: Pick<CliUpdates, 'skip'>): H
   return async ({ provider }, request) => {
     const registry = await loadProviders();
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
-    if (entry === undefined || updates === undefined || !(await updates.skip(entry.runner.command))) {
+    if (entry === undefined || updates === undefined || (provider === 'grok' && entry.runner.command !== 'grok')
+      || !(await updates.skip(entry.runner.command))) {
       throw new HostError('bad_request', 'Provider has no update to skip');
     }
     request.host.broadcast('providers.changed', { provider });
@@ -232,7 +240,7 @@ export function createProvidersUpdate(runner?: CliUpdateRunner): Handler<'provid
     const registry = await loadProviders();
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
     const command = entry?.runner.command as UpdateCommand | undefined;
-    if (runner === undefined || command === undefined || !UPDATE_COMMANDS.includes(command)) {
+    if (runner === undefined || command === undefined || !UPDATE_COMMANDS.includes(command) || (provider === 'grok' && command !== 'grok')) {
       throw new HostError('bad_request', 'Provider CLI cannot be updated from Parley');
     }
     let result;
@@ -256,7 +264,7 @@ export function createProvidersInstall(installer?: CliInstaller): Handler<'provi
     const registry = await loadProviders();
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
     const command = entry?.runner.command ?? provider;
-    if (installer === undefined || !Object.hasOwn(CLI_INSTALL_TOOLS, command)) {
+    if (installer === undefined || !Object.hasOwn(CLI_INSTALL_TOOLS, command) || (provider === 'grok' && command !== 'grok')) {
       throw new HostError('bad_request', 'Provider CLI cannot be installed from Parley');
     }
     let result;
@@ -288,7 +296,7 @@ export function createProvidersCheckUpdates(
     const registry = await loadProviders();
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
     const command = entry?.runner.command as UpdateCommand | undefined;
-    if (updates === undefined || command === undefined || !UPDATE_COMMANDS.includes(command)) {
+    if (updates === undefined || command === undefined || !UPDATE_COMMANDS.includes(command) || (provider === 'grok' && command !== 'grok')) {
       throw new HostError('bad_request', 'Provider CLI cannot be checked from Parley');
     }
     const previous = lastCheck.get(command);

@@ -267,3 +267,30 @@ describe('обновление CLI из Parley', () => {
     await expect(missing.run('codex', 'w')).rejects.toThrow();
   });
 });
+
+it.each([1, 2])('Grok stable update requires ACP v1 after it exits successfully (protocol %s)', async (protocolVersion) => {
+  const binary = path.join(root, '.grok/bin/grok');
+  await mkdir(path.dirname(binary), { recursive: true });
+  await writeFile(binary, `#!${process.execPath}
+if (process.env.XAI_API_KEY) process.exit(8);
+const args = process.argv.slice(2).join(' ');
+if (args === '--no-auto-update --version') console.log('grok 1.0.92 (b06756fd6256)');
+else if (args === 'update --stable') console.log('synthetic-untrusted-update-output');
+else if (args === '--no-auto-update agent --no-leader stdio') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id } = JSON.parse(line);
+    console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: ${protocolVersion} } }));
+  });
+} else process.exit(9);
+`, { mode: 0o700 });
+  const update = createCliUpdateRunner({
+    log, userHome: root,
+    versions: { get: () => '1.0.91', fresh: async () => '1.0.92' },
+    updates: { latest: async () => '1.0.92' },
+    runningSessions: async () => 0,
+    env: { HOME: root, PATH: '/usr/bin:/bin', XAI_API_KEY: 'synthetic-not-a-key' },
+  });
+  const verified = protocolVersion === 1;
+  expect(await update.run('grok', 'window')).toMatchObject({ ok: verified, output: '', smoke: { ok: verified } });
+  expect(JSON.stringify(log.info.mock.calls)).not.toContain('synthetic-untrusted-update-output');
+});

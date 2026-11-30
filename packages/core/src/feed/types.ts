@@ -239,6 +239,8 @@ export interface FeedPlanCard extends FeedCardBase {
   plan: string;
   planFilePath: string | null;
   choice?: 'auto-accept' | 'manual';
+  /** Native review is separate from Claude's edit-approval policy. */
+  review?: { revision: number; feedback?: string };
 }
 
 export type FeedCard = FeedPermissionCard | FeedQuestionCard | FeedPlanCard;
@@ -362,7 +364,9 @@ export type FeedItem =
 export type FeedDecision =
   | { kind: 'permission'; behavior: 'allow' | 'deny'; always?: true; message?: string; optionId?: string }
   | { kind: 'question'; answers: Record<string, string>; values?: Record<string, FeedQuestionValue> }
-  | { kind: 'plan'; choice: 'auto-accept' | 'manual' };
+  | { kind: 'plan'; choice: 'auto-accept' | 'manual' }
+  | { kind: 'plan-review'; action: 'approve'; choice?: never }
+  | { kind: 'plan-review'; action: 'return'; feedback: string; choice?: never };
 
 /**
  * Порции одного растущего текста по `index`: `MessageDisplay` приходят не по порядку (на стенде

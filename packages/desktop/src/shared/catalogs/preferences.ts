@@ -139,6 +139,15 @@ const en = {
       network: "Couldn't reach Z.ai. Check your internet connection, VPN or proxy.",
       unsupported_response: 'Z.ai answered in an unexpected format. Try again; if it repeats, the Z.ai API may have changed.',
     } satisfies Record<ProviderCheckReason, string>,
+    grok: {
+      unsupportedCli: 'Install or update the official Grok Build CLI with ACP support.',
+      signIn: 'Sign in to Grok',
+      unverified: 'Grok sign-in has not been verified.',
+      cachedLogin: 'Grok found a saved sign-in. Access will be checked when you start a session.',
+      required: 'Grok requires sign-in.',
+      readyCli: 'CLI ready',
+      canceled: 'Grok sign-in canceled.',
+    },
     kimi: {
       missingCli: 'Install the official Kimi Code CLI on the host, then check again.',
       signIn: 'Run kimi login in a terminal on the host, then check again.',
@@ -849,6 +858,15 @@ const ru = {
       timeout: 'Z.ai не ответил вовремя. Проверьте соединение и повторите попытку.',
       network: 'Не удалось связаться с Z.ai. Проверьте подключение, VPN или прокси.',
       unsupported_response: 'Z.ai ответил в неожиданном формате. Повторите попытку. Если ошибка повторится, возможно, API Z.ai изменился.',
+    },
+    grok: {
+      unsupportedCli: 'Установите или обновите официальный Grok Build CLI с поддержкой ACP.',
+      signIn: 'Войти в Grok',
+      unverified: 'Вход в Grok не подтверждён.',
+      cachedLogin: 'Grok нашёл сохранённый вход. Доступ будет проверен при запуске сессии.',
+      required: 'Grok запрашивает вход.',
+      readyCli: 'CLI готов',
+      canceled: 'Вход в Grok отменён.',
     },
     kimi: {
       missingCli: "Установите официальный CLI Kimi Code на хосте и повторите проверку.",

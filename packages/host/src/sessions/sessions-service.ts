@@ -16,6 +16,8 @@ import { hostText } from '../host-text.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '../grok/native-terminal.js';
+import type { GrokRuntimeState, GrokSessions } from '../grok/sessions.js';
 import {
   addSystemMessage,
   appendAgentBinding,
@@ -71,6 +73,8 @@ import {
   finishExited,
   findRunnerBinary,
   GitStateError,
+  grokSubscriptionEnv,
+  probeGrokCli,
   InvalidRevisionError,
   CODEX_AUTO_MIN_VERSION,
   codexFeedSupported,
@@ -80,6 +84,7 @@ import {
   isTrusted,
   loadConfig,
   loadProviders,
+  mcpConfig,
   byFamily,
   providerFamily,
   type ProviderFamily,
@@ -294,11 +299,14 @@ export interface LaunchChoice {
   handover?: string;
   /** Продолжение разговора форком: `resume` поднимает разговор с этим id как `--fork-session` (спека 5.4.1). */
   forkFrom?: string;
+  /** Only an exclusive Grok Terminal return can pass this runtime ownership ticket. */
+  grokHandoff?: number;
   model?: string | null;
   effort?: EffortLevel | null;
 }
 
 export interface SessionsService {
+  grokSetOwner(ref: SessionRef, owner: 'chat' | 'terminal', generation: number): Promise<GrokRuntimeState>;
   kimiControl(ref: SessionRef): Promise<KimiControl>;
   setKimiControl(ref: SessionRef, target: 'chat' | 'terminal', hasDraft?: boolean): Promise<KimiControl>;
   kimiBlocksChat(ref: SessionRef): boolean;
@@ -462,6 +470,9 @@ export interface SessionsFeedOptions {
   opencode?: Pick<OpencodeSupervisor, 'start' | 'stop' | 'onExit'>;
   /** OpenCode event bridge (spec 4.4, O6): attached once the TUI runs, detached before its server stops. */
   opencodeEvents?: Pick<OpencodeBridge, 'attach' | 'detach'>;
+  grok?: GrokSessions;
+  /** The feed can positively align replay with the saved prefix before accepting native Terminal turns. */
+  grokTerminalReplay?: true;
   kimiNative?: KimiNativeSessions;
   kimiHasHistory?(ref: SessionRef): boolean;
   kimiSeedCheckpoint?(ref: SessionRef, archive: string): Promise<void>;
@@ -846,6 +857,9 @@ export function createSessionsService(
   // Закрываемые сейчас: между остановкой PTY и записью `closed` сессия успевает
   // побыть `sleeping`, и письмо в этот миг подняло бы её обратно.
   const closing = new Set<string>();
+  const stoppedWhileStarting = new Set<string>();
+  const grokTransfers = new Map<string, { ticket: number; cancelled: boolean; done: Promise<void> }>();
+  const grokTerminals = new Map<string, { ticket: number; native: NativeGrokTerminal }>();
 
   // Прерванные посреди хода на старте хоста (спека 10) — до согласия человека.
   let interruptedRefs: SessionRef[] = [];
@@ -854,6 +868,12 @@ export function createSessionsService(
   // Итог `done`/`failed` — другая ось, выход процесса его не трогает.
   pty.on('exit', (ref, exit) => {
     const key = refKey(ref);
+    const terminal = grokTerminals.get(key);
+    if (terminal !== undefined) {
+      grokTerminals.delete(key);
+      if (grokTransfers.get(key)?.ticket !== terminal.ticket) feed.grok?.handoff.release(ref, terminal.ticket);
+      void terminal.native.dispose().catch(() => {});
+    }
     kimiClaims.delete(key);
     const issuedGitGrant = gitWriteGrants.get(key);
     const cause = exitCauses.get(key);
@@ -997,7 +1017,7 @@ export function createSessionsService(
     if (entry === undefined) throw new HostError('bad_request', hostText('unknownProvider', { provider, lookup: 'get_map {field: "providers"}' }));
     const readiness = await providerReadiness(entry, {
       ...(providerVersions === undefined ? {} : { probeVersion: (command) => providerVersions.fresh(command) }),
-      signedIn: entry.account === undefined ? null : ((await feed.signedIn?.(entry.id)) ?? null),
+      signedIn: entry.account === undefined && entry.family !== 'grok' ? null : ((await feed.signedIn?.(entry.id)) ?? null),
     });
     const refusal = providerReadinessError(entry, readiness);
     if (refusal !== null) throw new HostError('bad_request', refusal,
@@ -1048,7 +1068,7 @@ export function createSessionsService(
   ): Promise<{ outcome: LaunchOutcome; heldKind?: 'folder-trust' | 'project-mcp' }> {
     const key = refKey(ref);
     await afterSweep(ref);
-    if (launching.has(key) || closing.has(key)) return { outcome: 'started' };
+    if (launching.has(key) || closing.has(key) || grokTransfers.has(key)) return { outcome: 'started' };
     const live = pty.get(ref);
     if (live !== undefined) {
       await repairLive(ref, live);
@@ -1061,6 +1081,7 @@ export function createSessionsService(
       return heldKind === undefined ? { outcome } : { outcome, heldKind };
     } finally {
       launching.delete(key);
+      stoppedWhileStarting.delete(key);
       heldKinds.delete(key);
     }
   }
@@ -1151,6 +1172,9 @@ export function createSessionsService(
       // Before planned worktree creation, settings, skills and hook registration; repeated every launch.
       // Первым: отказ готовности провайдера не оставляет следа в карте, в том числе резерва бюджета.
       const entry = await timer.step('provider', () => readyProvider(session.provider, true));
+      if (entry.family === 'grok' && feed.grok === undefined) {
+        throw new HostError('conflict', 'The Grok ACP runtime is unavailable.');
+      }
 
       // Первый запуск после замены: роль могла остаться чужой для провайдера (карта 0.32.0, замена 0.35.0) или каталог
       // ролей сменился между заменой и запуском. Та же проверка, что в `runSwitch`; роль чинится в карте до плана запуска.
@@ -1469,6 +1493,7 @@ export function createSessionsService(
         : undefined;
       const plan = await timer.step('plan', () => planFn(ref.projectPath, ref.workId, session, {
         channel: false,
+        ...(entry.family === 'grok' ? { grokAcp: true as const } : {}),
         ...(trust === undefined ? {} : { trust }),
         ...(codexApprovals === undefined ? {} : { codexWriteApprovals: codexApprovals }),
         ...(projectMcp === undefined ? {} : { projectMcp }),
@@ -1487,7 +1512,12 @@ export function createSessionsService(
 
       let command: string;
       try {
-        command = await timer.step('binary', () => findRunnerBinary(plan.command, process.env));
+        command = await timer.step('binary', async () => {
+          if (!plan.grokAcp) return findRunnerBinary(plan.command, process.env);
+          const cli = await probeGrokCli();
+          if (cli.status === 'supported') return cli.binary;
+          throw new HostError('bad_request', 'The official Grok Build CLI is missing or does not support ACP v1.');
+        });
       } catch (error) {
         host.broadcast('host.notice', {
           kind: 'launch-failed',
@@ -1645,6 +1675,8 @@ export function createSessionsService(
       // `provider` — процессу не нужен, а хосту нужен: у codex состояние берётся из потока его терминала,
       // и ввод идёт своим порядком (спека комнат, 3.6).
       let handle: PtyHandle;
+      let grokOpened: Awaited<ReturnType<GrokSessions['open']>> | undefined;
+      let grokBinding: WorkSession['grokBinding'];
       const previousGitGrant = gitWriteGrants.get(key);
       try {
         // The hook token and inherited host environment are now final. No PTY starts on guard failure.
@@ -1652,7 +1684,39 @@ export function createSessionsService(
           validateSpawnBudget(command, args, env, await spawnLimits());
           gitWriteGrants.set(key, Boolean(session.provider === 'codex' && !session.workspace && session.worktree &&
             plan.args.some(arg => arg.startsWith('sandbox_workspace_write.writable_roots='))));
+          if (plan.grokAcp !== undefined) {
+            if (stoppedWhileStarting.has(key) || closing.has(key)) throw new HostError('conflict', 'Grok startup was stopped.');
+            if (feed.grok === undefined || agentChannel === undefined) throw new HostError('conflict', 'Grok requires its ACP and Parley MCP routes.');
+            const cwd = await realpath(plan.cwd);
+            const clean = grokSubscriptionEnv(env);
+            const home = await grokProfilePath(clean);
+            grokBinding = { cwd, home, ...(session.grokBinding?.replayRequired === true ? { replayRequired: true as const } : {}) };
+            const saved = session.grokBinding;
+            if (plan.grokAcp.savedId !== null && (saved?.cwd !== cwd || saved?.home !== home)) {
+              throw new HostError('conflict', 'This saved Grok conversation belongs to another directory or profile.');
+            }
+            const duplicate = (id: string) => works.snapshot().entries.some(({ projectPath, map }) =>
+              map.sessions.some(item => item.provider === 'grok' && item.providerSessionId === id && item.grokBinding?.home === home
+                && (projectPath !== ref.projectPath || map.work.id !== ref.workId || item.id !== ref.sessionId)));
+            if (plan.grokAcp.savedId !== null && duplicate(plan.grokAcp.savedId)) {
+              throw new HostError('conflict', 'Another Parley session already owns this Grok conversation.');
+            }
+            if (stoppedWhileStarting.has(key) || closing.has(key)) throw new HostError('conflict', 'Grok startup was stopped.');
+            const transfer = options.grokHandoff === undefined ? undefined : grokTransfers.get(key);
+            if (options.grokHandoff !== undefined && (transfer?.ticket !== options.grokHandoff || transfer.cancelled)) {
+              throw new HostError('conflict', 'Grok handoff was stopped.');
+            }
+            grokOpened = await feed.grok.open(ref, {
+              ...plan.grokAcp, cwd, command, env: { ...clean, GROK_HOME: home },
+              ...(grokBinding.replayRequired === true ? { replayHistory: true } : {}),
+              ...(options.grokHandoff === undefined ? {} : { handoff: options.grokHandoff }),
+            });
+            if (duplicate(grokOpened.sessionId)) {
+              throw new HostError('conflict', 'Grok returned a conversation already owned by another Parley session.');
+            }
+          }
           const spawned = pty.start(ref, {
+            ...(grokOpened === undefined ? {} : { process: grokOpened.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             command,
             args,
@@ -1670,6 +1734,7 @@ export function createSessionsService(
           return spawned;
         });
       } catch (error) {
+        if (grokOpened !== undefined) await feed.grok?.close(ref).catch(() => {});
         if (kimiBinding !== undefined) { feed.kimiNative?.abort(ref); kimiClaims.delete(key); }
         if (previousGitGrant === undefined) gitWriteGrants.delete(key);
         else gitWriteGrants.set(key, previousGitGrant);
@@ -1705,8 +1770,8 @@ export function createSessionsService(
           };
           for (let attempt = 1; ; attempt += 1) {
             try {
-              await startSession(ref.projectPath, ref.workId, ref.sessionId, plan.providerSessionId, stamp,
-                plan.env['PARLEY_NATIVE_CONTEXT_REVISION']);
+              await startSession(ref.projectPath, ref.workId, ref.sessionId, grokOpened?.sessionId ?? plan.providerSessionId, stamp,
+                plan.env['PARLEY_NATIVE_CONTEXT_REVISION'], grokBinding);
               break;
             } catch (error) {
               // Базу держат другие писатели карты — это пройдёт; прочий сбой повтором не лечится.
@@ -1721,7 +1786,7 @@ export function createSessionsService(
       })();
       // Выходу нужен только момент, а не результат: ошибку старта получит вызывающий.
       starting.set(key, started.catch(() => {}));
-      if (plan.deferredPrompt !== undefined) {
+      if (plan.deferredPrompt !== undefined && grokOpened === undefined) {
         try {
           feed.deferFirst?.(ref, handle.pid, plan.deferredPrompt);
         } catch (error) {
@@ -1730,6 +1795,7 @@ export function createSessionsService(
       }
       try {
         await timer.step('startWrite', () => started);
+        if (grokOpened !== undefined) feed.grok!.activate(ref, grokOpened.generation, plan.deferredPrompt);
         if (kimiBinding !== undefined) {
           const binding = kimiBinding;
           await updateMap(ref.projectPath, ref.workId, (map) => {
@@ -1914,7 +1980,7 @@ export function createSessionsService(
     // Аккаунт подписки отказывает так же рано: своя папка вместо ключа (спека подписок 5.5), и без входа
     // сессия не должна оставить в карте `pending`, которую нечем запустить.
     const early = (await timer.step('providers', () => loadProviders()))[provider]?.runner;
-    if (early?.secret !== undefined || early?.configDir !== undefined) {
+    if (provider === 'grok' || early?.secret !== undefined || early?.configDir !== undefined) {
       await timer.step('providers', () => readyProvider(provider));
     }
     // Модель и усилие — раньше всего: пара не из каталога провайдера отвергается до первой записи в карте (иначе
@@ -2064,15 +2130,142 @@ export function createSessionsService(
     }
   }
 
-  async function stop(ref: SessionRef, cause?: 'human'): Promise<void> {
+  async function stop(ref: SessionRef, cause?: 'human', preserveTransfer = false): Promise<void> {
+    if (!preserveTransfer) {
+      const transfer = grokTransfers.get(refKey(ref));
+      if (transfer !== undefined) transfer.cancelled = true;
+    }
     if (pty.get(ref) !== undefined) {
       feed.kimiNative?.interrupt(ref);
       exitCauses.set(refKey(ref), cause ?? 'quiet');
       await pty.stop(ref);
+    } else if (feed.grok !== undefined) {
+      // Close also owns the interval between reservation and ACP handshake.
+      const key = refKey(ref);
+      if (launching.has(key)) stoppedWhileStarting.add(key);
+      await feed.grok.close(ref);
     }
     // Само событие `exit` уже прошло (см. выше) — если запись карты ещё
     // пишется, дожидаемся её, чтобы вызывающая сторона не читала гонку.
     await finalizing.get(refKey(ref));
+  }
+
+  async function grokSetOwner(ref: SessionRef, owner: 'chat' | 'terminal', generation: number): Promise<GrokRuntimeState> {
+    const grok = feed.grok;
+    const agent = feed.agent;
+    if (!grok || !agent || feed.grokTerminalReplay !== true) {
+      throw new HostError('conflict', 'Grok Terminal handoff is not available on this host.');
+    }
+    return exclusive(ref, async () => {
+      const key = refKey(ref);
+      const state = grok.state(ref);
+      if (state?.generation !== generation || state.owner === 'switching' || state.busy || state.sessionId === null
+        || launching.has(key) || closing.has(key)) throw new HostError('conflict', 'Grok is busy or ownership changed.');
+      if (state.owner === owner) return state;
+      if (state.owner === 'terminal') {
+        // The native TUI does not expose authoritative idle state. An empty draft cannot prove a turn or prompt ended.
+        throw new HostError('conflict', 'Exit the native Grok Terminal, then resume in Chat.', { reason: 'grok-terminal-exit' });
+      }
+      if (process.platform === 'win32') throw new HostError('bad_request', 'Native Grok Terminal handoff is not available on Windows.');
+      const work = await readMap(ref.projectPath, ref.workId);
+      const session = work.sessions.find(item => item.id === ref.sessionId);
+      const handle = pty.get(ref);
+      const binding = session?.grokBinding;
+      if (work.work.status !== 'active' || session?.provider !== 'grok' || session.lifecycle !== 'active'
+        || session.providerSessionId !== state.sessionId || binding === undefined || session.pid !== handle?.pid
+        || handle.grokTerminal === true || handle.hasDraft()) {
+        throw new HostError('conflict', 'The saved Grok conversation no longer owns this process.');
+      }
+      const id = state.sessionId;
+      const ticket = grok.handoff.begin(ref, generation);
+      let complete = (): void => {};
+      const done = new Promise<void>(resolve => { complete = resolve; });
+      const transfer = { ticket, cancelled: false, done };
+      grokTransfers.set(key, transfer);
+      let native: NativeGrokTerminal | undefined;
+      let stopped = false;
+      let registered = false;
+      let opened = false;
+      const verifyTicket = () => {
+        if (transfer.cancelled || closing.has(key) || grok.state(ref)?.generation !== ticket) {
+          throw new HostError('conflict', 'Grok handoff was stopped.');
+        }
+      };
+      const restore = async () => {
+        verifyTicket();
+        const result = await launchHeld(ref, 'resume', { grokHandoff: ticket }, false);
+        const current = grok.state(ref);
+        if (result !== 'started' || current?.owner !== 'chat' || current.sessionId !== id) {
+          throw new HostError('conflict', 'Grok could not reopen the saved Chat conversation.');
+        }
+        return current;
+      };
+      try {
+        const cwd = await realpath(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath);
+        const home = await grokProfilePath();
+        if (cwd !== binding.cwd || home !== binding.home) throw new HostError('conflict', 'The saved Grok directory or profile changed.');
+        const cli = await probeGrokCli();
+        const url = agent.url();
+        if (cli.status !== 'supported' || url === null) throw new HostError('conflict', 'Grok Terminal requires the supported CLI and a local Parley MCP route.');
+        verifyTicket();
+        await stop(ref, undefined, true);
+        stopped = true;
+        verifyTicket();
+
+        const token = agent.register(ref);
+        registered = true;
+        const scoped = mcpConfig({
+          workDir: workPaths(ref.projectPath, ref.workId).dir, sessionId: ref.sessionId,
+          ...(session.agentRevision == null ? {} : { agentRevision: session.agentRevision }),
+          agent: { url, token },
+        }).mcpServers.parley;
+        if (scoped === undefined) throw new HostError('conflict', 'Could not build the scoped Parley MCP server.');
+        native = await prepareGrokTerminal({
+          command: cli.binary, cwd, profile: home, sessionId: id, env: process.env,
+          mcp: { name: 'parley', command: scoped.command, args: scoped.args,
+            env: Object.entries(scoped.env).map(([name, value]) => ({ name, value })) },
+        });
+        await native.verify();
+        verifyTicket();
+        const current = (await readMap(ref.projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId);
+        if (current?.lifecycle !== 'sleeping' || current.provider !== 'grok' || current.providerSessionId !== id || pty.get(ref) !== undefined) {
+          throw new HostError('conflict', 'Grok ownership changed before Terminal opened.');
+        }
+        verifyTicket();
+        const terminal = pty.start(ref, {
+          ...native.launch,
+          grokTerminalReady: () => {
+            const latest = grok.state(ref);
+            return latest?.owner === 'terminal' && latest.generation === ticket;
+          },
+        });
+        grokTerminals.set(key, { ticket, native });
+        opened = true;
+        const recorded = (async () => {
+          await startSession(ref.projectPath, ref.workId, ref.sessionId, id, {
+            pid: terminal.pid,
+            startedAtProcess: await processStartedAt(terminal.pid),
+            launchedBy: 'host',
+          }, undefined, { ...binding, replayRequired: true });
+        })();
+        starting.set(key, recorded.catch(() => {}));
+        try { await recorded; }
+        finally { starting.delete(key); }
+        verifyTicket();
+        if (pty.get(ref)?.pid !== terminal.pid) throw new HostError('conflict', 'Grok Terminal exited before ownership was confirmed.');
+        return grok.handoff.terminal(ref, ticket);
+      } catch (error) {
+        if (opened) await stop(ref, undefined, true).catch(() => {});
+        else if (native !== undefined) await native.dispose().catch(() => {});
+        if (registered && !opened) agent.unregister(ref);
+        if (stopped && !transfer.cancelled && !closing.has(key)) await restore().catch(() => {});
+        throw error instanceof HostError ? error : new HostError('conflict', 'Grok could not change owners. The saved conversation was kept.');
+      } finally {
+        grokTransfers.delete(key);
+        if (grok.state(ref)?.owner === 'switching') grok.handoff.release(ref, ticket);
+        complete();
+      }
+    });
   }
 
   async function setChoice(
@@ -2572,6 +2765,8 @@ export function createSessionsService(
         const fresh = current.sessions.find((candidate) => candidate.id === ref.sessionId);
         if (fresh?.switching?.id !== request.requestId) throw new HostError('conflict', 'the switch was cancelled');
         current.sessions = applyAgentSwitch(current, ref.sessionId, roleChanged ? { ...target, role: switchRole } : target, binding, randomUUID()).sessions;
+        const moved = current.sessions.find(item => item.id === ref.sessionId);
+        if (moved !== undefined) delete moved.grokBinding;
         const line = switchLine(ref.sessionId, targetLabel, target.model ?? null, previousLabel, reason);
         for (const room of roomsOfSession(current, ref.sessionId)) addSystemMessage(current, letters, room.id, line, endedAt);
       });
@@ -2908,6 +3103,7 @@ export function createSessionsService(
   }
 
   return {
+    grokSetOwner,
     checkWorktreeGit,
     kimiControl, setKimiControl: kimiControl, kimiBlocksChat, bindKimiNative, kimiBootstrap,
     kimiUnloadTurnEnd: kimiUnloadRecovery.turnEnd,
@@ -2937,7 +3133,9 @@ export function createSessionsService(
       }
     },
     async stopAll() {
-      await Promise.all(
+      const transfers = [...grokTransfers.values()];
+      for (const transfer of transfers) transfer.cancelled = true;
+      const running = Promise.all(
         pty.list().map((handle) =>
           stop(handle.ref).catch((error: unknown) => {
             host.log.error('остановка сессии на выключении хоста не удалась', {
@@ -2947,6 +3145,7 @@ export function createSessionsService(
           }),
         ),
       );
+      await Promise.all([running, feed.grok?.shutdown(), ...transfers.map(transfer => transfer.done)]);
     },
     async collectInterrupted() {
       interruptedRefs = await findInterrupted(works.snapshot().entries, (ref) =>

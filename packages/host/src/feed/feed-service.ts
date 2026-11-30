@@ -116,6 +116,12 @@ import { answerQwenPrompt, recogniseQwenPrompt, type QwenPrompt, type QwenPrompt
 import { createQwenTail } from './qwen-source.js';
 import { fetchOpencodeMessages, readOpencodeCache, writeOpencodeCache, type OpencodeAddress } from './opencode-source.js';
 import { createFeedImageStore } from './image-store.js';
+import type { GrokRequest, GrokRequestClosed, GrokSessionUpdate } from '../grok/transport.js';
+import {
+  finishGrokReplay, grokAnswer, grokCard, grokCardId, grokContextStamp, grokPrompt as projectGrokPrompt,
+  grokUpdate as projectGrokUpdate, newGrokReplay, putGrokItems, readGrokFeed, stageGrokReplay,
+  writeGrokFeed, type GrokContextStamp, type GrokFeedRun,
+} from './grok-feed.js';
 import { kimiInteraction, type KimiInteraction } from './kimi-interactions.js';
 import { stashClaudeRecord, stashCodexRecord, stashHookBody } from './stash.js';
 
@@ -256,6 +262,19 @@ export function withoutMail<D extends { upsert: FeedItem[]; removed: string[] }>
 }
 
 export interface FeedService {
+  /** Initialize Chat ownership before constructing a Grok transport. */
+  grokStart(ref: SessionRef, run: string, options?: {
+    mergeHistory?: boolean | undefined;
+    firstContext?: string | undefined;
+  }): Promise<{ replayHistory: boolean }>;
+  /** Commit only after a successful session/load for the same owned provider conversation. */
+  grokFinishHistory(ref: SessionRef, run: string, sessionId: string, turnCount: number | undefined): void;
+  grokPrompt(ref: SessionRef, run: string, text: string): void;
+  grokUpdate(ref: SessionRef, run: string, event: GrokSessionUpdate): void;
+  grokRequest(ref: SessionRef, run: string, request: GrokRequest): void;
+  grokRequestClosed(ref: SessionRef, run: string, request: GrokRequestClosed): void;
+  grokTurnEnd(ref: SessionRef, run: string, result: { stopReason: string; message?: string }): void;
+  grokDisconnect(ref: SessionRef, run: string): void;
   kimiHasHistory(ref: SessionRef): boolean;
   kimiArchive(ref: SessionRef, archive: string): Promise<void>;
   kimiRemoveArchive(ref: SessionRef, archive: string): Promise<void>;
@@ -455,6 +474,10 @@ interface SessionFeed {
   /** OpenCode 2.x: state of the feed read from the session's server or cache. */
   opencode?: OpencodeFeed;
   /** Only the live ACP process may resolve these cards. */
+  grok?: GrokFeedRun;
+  grokSessionId?: string;
+  grokFirstContext?: GrokContextStamp;
+  grokSavePending?: true;
   kimiInteractions?: Map<string, KimiInteraction>;
   kimiNative?: { id: string; seen: Set<string>; legacy?: { rows: { kind: 'prompt' | 'text'; text: string }[]; at: number; failed: boolean } };
   /**
@@ -607,6 +630,7 @@ export function createFeedService(
   /** Граница запуска живёт до удаления сессии, даже если feed ещё нет или pending уже подтверждён. */
   const progressStarts = new Map<string, ProgressStart>();
   const subscribers = new Map<string, Set<Client>>();
+  const grokWrites = new Map<string, Promise<void>>();
   const lastActivity = new Map<string, string>();
   /** Метки `markSent`: ключ сессии → время отправки, до первой пачки ленты (журнал задержек `feed.firstDelta`). */
   const sentAt = new Map<string, number>();
@@ -757,8 +781,14 @@ export function createFeedService(
     const items = feed.state.items;
     let drop = 0;
     const evicted: string[] = [];
-    while (drop < items.length - 1 && (items.length - drop > maxItems || feed.bytes > maxBytes)) {
-      const item = items[drop] as FeedItem;
+    const heldGrok: FeedItem[] = [];
+    while (drop < items.length - 1 && (items.length - drop + heldGrok.length > maxItems || feed.bytes > maxBytes)) {
+      const item = items[drop++] as FeedItem;
+      // A Grok reverse request still needs a visible card; only its transport can close it.
+      if (feed.grok !== undefined && isPendingCard(item) && feed.grok.pending.has(item.cardId)) {
+        heldGrok.push(item);
+        continue;
+      }
       feed.bytes -= feed.sizes.get(item.id) ?? 0;
       feed.sizes.delete(item.id);
       if (track) {
@@ -766,13 +796,12 @@ export function createFeedService(
         feed.batch.removed.add(item.id);
       }
       if (isPendingCard(item)) evicted.push(item.cardId);
-      drop += 1;
     }
-    if (drop === 0) {
+    if (drop === heldGrok.length) {
       pruneProgress(feed);
       return;
     }
-    feed.state = { ...feed.state, items: items.slice(drop) };
+    feed.state = { ...feed.state, items: [...heldGrok, ...items.slice(drop)] };
     // Ждущая карточка ушла из ленты — решить её окну уже нечем: хуку `{}`, диалог остаётся в терминале.
     if (evicted.length > 0) pending.settle(feed.ref, evicted);
     for (const id of evicted) {
@@ -849,6 +878,7 @@ export function createFeedService(
     const decisionsReset = feed.decisionsReset === true;
     delete feed.decisionsReset;
     feed.revision += 1;
+    if (feed.provider === 'grok' && feed.grokSessionId !== undefined) saveGrok(feed);
     // Журнал задержек (спека диагностики, A4): запись нужна и без открытого Chat, поэтому до проверки подписчиков.
     // Эхо промпта человека — не ответ агента: пачка только из промптов метку не снимает.
     const key = refKey(feed.ref);
@@ -1449,6 +1479,9 @@ export function createFeedService(
    */
   function seed(feed: SessionFeed, provider: string, foreground = false): Promise<void> {
     if (stopped) return Promise.resolve();
+    if (provider === 'grok') {
+      return (feed.seeding ??= seedGrok(feed).finally(() => { feed.seeding = undefined; }));
+    }
     if (provider === 'kimi') {
       const { kimiTerminal, kimiChatCheckpoint, kimiNativeBinding, providerSessionId } = sessionOf(feed.ref);
       if (kimiNativeBinding !== undefined && providerSessionId !== null && KIMI_SESSION_ID.test(providerSessionId)) {
@@ -2344,7 +2377,7 @@ export function createFeedService(
     if (!SAFE_AGENT_ID.test(agentId)) throw notFound();
     // Providers without a feed transcript reader must not fall through to the Claude layout.
     const provider = sessionOf(ref).provider;
-    if (provider === 'kimi' || byFamily(provider, { claude: false, codex: false, qwen: true, opencode: true, neutral: false })) throw notFound();
+    if (provider === 'kimi' || provider === 'grok' || byFamily(provider, { claude: false, codex: false, qwen: true, opencode: true, neutral: false })) throw notFound();
     if (provider === 'codex') {
       const file = deps.activity.childLogFile(ref, agentId);
       if (file === null) throw notFound();
@@ -2405,8 +2438,8 @@ export function createFeedService(
     // отдала бы хуку `{}`, Codex ушёл бы в окно TUI, и `exec` ждал бы там без срока (разбор 2026-10-16).
     try {
       const provider = sessionOf(feed.ref).provider;
-      // Kimi's ACP pending set is authoritative even if activity goes idle.
-      if (provider === 'codex' || provider === 'kimi') return;
+      // Native pending sets are authoritative even if activity goes idle.
+      if (provider === 'codex' || provider === 'kimi' || provider === 'grok') return;
       // Qwen Code has no feed cards to settle (approvals are answered in the terminal). Its journal going idle ends the turn.
       if (byFamily(provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false })) {
         if (turnActive(feed.state.items)) {
@@ -2464,8 +2497,8 @@ export function createFeedService(
   function evictable(feed: SessionFeed): 'closed' | 'idle' | null {
     const key = refKey(feed.ref);
     if ((subscribers.get(key)?.size ?? 0) > 0) return null;
-    if (feed.seeding !== undefined || coldReads.has(key)) return null;
-    if (deps.pty.get(feed.ref) !== undefined) return null;
+    if (feed.seeding !== undefined || coldReads.has(key) || grokWrites.has(key)) return null;
+    if (deps.pty.get(feed.ref) !== undefined || feed.grok !== undefined) return null;
     if (pending.list(feed.ref).length > 0) return null;
     if (sessionRetired(feed.ref)) return 'closed';
     return now() - feed.usedAt >= FEED_IDLE_EVICT_MS ? 'idle' : null;
@@ -2581,6 +2614,8 @@ export function createFeedService(
       pending.settle(ref);
       return;
     }
+    // Grok's ACP connection is not the separate sign-in terminal.
+    if (feed.provider === 'grok') return;
     clearCodexGrace(feed);
     dropTerminalState(refKey(ref));
     // Процесс вышел: висящим хукам `{}`, карточки — `stale` (терминал ответит уже новому процессу),
@@ -2614,7 +2649,7 @@ export function createFeedService(
         interruptQueue.clear();
         for (const key of keys) {
           const feed = feeds.get(key);
-          if (feed === undefined) continue;
+          if (feed === undefined || feed.provider === 'grok') continue;
           if (stopped) return;
           const started = feed.state.turnStartedAt;
           if (started === null) continue;
@@ -2668,6 +2703,83 @@ export function createFeedService(
     // Индекс узнал журнал позже снимка или запуска — ленты без сева сеются сейчас.
     for (const feed of woken) void seedAside(feed.ref);
   });
+
+  async function seedGrok(feed: SessionFeed): Promise<void> {
+    if (feed.live || feed.seeded) return;
+    const sessionId = sessionOf(feed.ref).providerSessionId;
+    if (!sessionId) return;
+    const key = refKey(feed.ref);
+    for (let saving = grokWrites.get(key); saving !== undefined; saving = grokWrites.get(key)) await saving;
+    const archive = await readGrokFeed(feed.ref, sessionId);
+    if (!feedCurrent(feed) || feed.live || sessionOf(feed.ref).providerSessionId !== sessionId) return;
+    feed.seeded = true;
+    if (archive === null) return;
+    const { items, firstContext } = archive;
+    feed.grokSessionId = sessionId;
+    if (firstContext !== undefined) feed.grokFirstContext = firstContext;
+    const seq = items.reduce((max, item) => {
+      const match = /^(?:grok:(?:prompt|text|error):|turn:#)(\d+)$/.exec(item.id);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, 0);
+    const time = at();
+    let state: FeedState = { ...emptyFeedState(), seq, items };
+    state = settleCards(state, 'stale', time).state;
+    state = closeFeedTurn(state, time).state;
+    commit(feed, { state, changes: [...state.items] });
+  }
+
+  function saveGrok(feed: SessionFeed): void {
+    const sessionId = feed.grokSessionId;
+    if (sessionId === undefined) return;
+    const key = refKey(feed.ref);
+    const previous = grokWrites.get(key);
+    // One queued writer per ref. It snapshots the latest feed state after the preceding write.
+    if (previous !== undefined) {
+      feed.grokSavePending = true;
+      return;
+    }
+    const run = writeGrokFeed(feed.ref, sessionId, feed.state.items, feed.grokFirstContext)
+      .catch(() => log.warn('Grok Chat cache could not be written', { sessionId: feed.ref.sessionId }))
+      .finally(() => {
+        grokWrites.delete(key);
+        const latest = feeds.get(key);
+        if (latest?.grokSavePending) {
+          delete latest.grokSavePending;
+          saveGrok(latest);
+        }
+      });
+    grokWrites.set(key, run);
+  }
+
+  function currentGrok(ref: SessionRef, run: string, sessionId?: string): (SessionFeed & { grok: GrokFeedRun }) | undefined {
+    const feed = feeds.get(refKey(ref));
+    if (feed?.provider !== 'grok' || feed.grok?.id !== run || !feedCurrent(feed)) return;
+    if (sessionId !== undefined) {
+      if (feed.grok.sessionId !== null && feed.grok.sessionId !== sessionId) return;
+      feed.grok.sessionId = sessionId;
+      feed.grokSessionId = sessionId;
+    }
+    return feed as SessionFeed & { grok: GrokFeedRun };
+  }
+
+  function closeGrokTurn(feed: SessionFeed & { grok: GrokFeedRun }, stopReason: string, message?: string): void {
+    const time = at();
+    const run = feed.grok;
+    const waiting = [...run.pending.keys()];
+    run.pending.clear();
+    if (waiting.length > 0) commit(feed, settleCards(feed.state, 'stale', time, waiting));
+    if (!run.promptActive && feed.state.turnStartedAt === null) return;
+    if (message !== undefined) {
+      const seq = feed.state.seq + 1;
+      commit(feed, putGrokItems({ ...feed.state, seq }, {
+        kind: 'error', id: `grok:error:${seq}`, at: time, error: 'grok-prompt', message: message.slice(0, FEED_TEXT_LIMIT),
+      }));
+    }
+    run.promptActive = false;
+    run.textId = undefined;
+    commit(feed, closeFeedTurn(feed.state, time, { interrupted: stopReason !== 'end_turn' }));
+    flush(feed);
+  }
 
   async function kimiArchiveFile(ref: SessionRef, archive: string, create = false): Promise<string | undefined> {
     if (!/^[0-9a-f-]{36}$/i.test(archive)) return undefined;
@@ -3015,6 +3127,122 @@ export function createFeedService(
 
   return {
     onHook,
+    async grokStart(ref, run, options) {
+      if (stopped) return { replayHistory: false };
+      const feed = feedOf(ref, 'grok');
+      if (feed.provider !== 'grok' || !feedCurrent(feed)) return { replayHistory: false };
+      if (feed.grok !== undefined && feed.grok.id !== run) {
+        closeGrokTurn(feed as SessionFeed & { grok: GrokFeedRun }, 'disconnected');
+      }
+      const sessionId = feed.grokSessionId ?? (() => {
+        try { return sessionOf(ref).providerSessionId ?? null; } catch { return null; }
+      })();
+      if (options?.mergeHistory === true && sessionId === null) {
+        throw new HostError('conflict', 'Grok history reconciliation requires a saved conversation.');
+      }
+      if (feed.grok?.id !== run) feed.grok = {
+        id: run, sessionId, seen: new Set(), pending: new Map(), textId: undefined, promptActive: false, turnSeq: 0,
+      };
+      if (sessionId !== null && !feed.live && !feed.seeded) await seed(feed, 'grok');
+      const live = currentGrok(ref, run);
+      if (live === undefined) return { replayHistory: false };
+      if (sessionId === null && options?.firstContext) live.grokFirstContext = grokContextStamp(options.firstContext);
+      const haveArchive = live.state.items.some(item => item.kind !== 'mail');
+      const replayHistory = sessionId !== null && (options?.mergeHistory === true || !haveArchive);
+      if (replayHistory) live.grok.replay ??= newGrokReplay();
+      return { replayHistory };
+    },
+
+    grokFinishHistory(ref, run, sessionId, turnCount) {
+      const feed = currentGrok(ref, run);
+      if (feed === undefined || feed.grok.sessionId !== sessionId || feed.grok.promptActive ||
+          sessionOf(ref).providerSessionId !== sessionId) {
+        throw new HostError('conflict', 'Grok history does not belong to the active Chat attachment.');
+      }
+      const replay = feed.grok.replay ?? newGrokReplay();
+      delete feed.grok.replay;
+      const update = finishGrokReplay(feed.state, feed.grok, replay, turnCount, at(), feed.grokFirstContext);
+      if (update.changes.length > 0) {
+        feed.grokSessionId = sessionId;
+        feed.live = true;
+        commit(feed, update);
+        flush(feed);
+      }
+    },
+
+    grokPrompt(ref, run, text) {
+      const feed = currentGrok(ref, run);
+      if (feed === undefined || feed.grok.promptActive || feed.grok.replay !== undefined) return;
+      if (feed.grokSessionId === undefined) {
+        try {
+          const id = sessionOf(ref).providerSessionId;
+          if (id) {
+            feed.grokSessionId = id;
+            feed.grok.sessionId = id;
+          }
+        } catch { /* Native output may precede registration. */ }
+      }
+      feed.live = true;
+      feed.grok.promptActive = true;
+      commit(feed, projectGrokPrompt(feed.state, feed.grok, text, at()));
+    },
+
+    grokUpdate(ref, run, event) {
+      if (event.phase === 'history') {
+        const feed = currentGrok(ref, run);
+        if (feed?.grok.sessionId === event.sessionId && !feed.grok.promptActive) {
+          stageGrokReplay(feed.grok.replay ??= newGrokReplay(), event);
+        }
+        return;
+      }
+      if (event.meta?.isReplay === true) return;
+      const feed = currentGrok(ref, run, event.sessionId);
+      if (feed === undefined || !feed.grok.promptActive) return;
+      const update = projectGrokUpdate(feed.state, feed.grok, event, at());
+      if (update === undefined) return;
+      feed.live = true;
+      commit(feed, update);
+    },
+
+    grokRequest(ref, run, request) {
+      const feed = currentGrok(ref, run, request.sessionId);
+      if (feed === undefined || !feed.grok.promptActive) return;
+      const id = grokCardId(feed.grok, request.requestId);
+      if (feed.grok.pending.has(id) || feed.state.items.some(item => item.id === id)) return;
+      const time = at();
+      const card = grokCard(feed.state, feed.grok, request, time);
+      if (card === undefined) {
+        commit(feed, putGrokItems(feed.state, {
+          kind: 'error', id, at: time, error: 'grok-interaction-limit',
+          message: 'This Grok request exceeds the Chat card limits. Stop the turn to continue.',
+        }));
+        return;
+      }
+      feed.grok.pending.set(id, request);
+      commit(feed, putGrokItems(feed.state, card));
+    },
+
+    grokRequestClosed(ref, run, request) {
+      const feed = currentGrok(ref, run, request.sessionId);
+      if (feed === undefined) return;
+      const id = grokCardId(feed.grok, request.requestId);
+      if (!feed.grok.pending.delete(id)) return;
+      commit(feed, settleCards(feed.state, request.reason === 'selected' ? 'elsewhere' : 'stale', at(), [id]));
+    },
+
+    grokTurnEnd(ref, run, result) {
+      const feed = currentGrok(ref, run);
+      if (feed !== undefined) closeGrokTurn(feed, result.stopReason, result.message);
+    },
+
+    grokDisconnect(ref, run) {
+      const feed = currentGrok(ref, run);
+      if (feed === undefined) return;
+      closeGrokTurn(feed, 'disconnected');
+      flush(feed);
+      delete (feed as SessionFeed).grok;
+    },
+
     kimiHasHistory(ref) {
       return feeds.get(refKey(ref))?.state.items.some((item) => item.kind === 'prompt' || item.kind === 'text') ?? false;
     },
@@ -3403,6 +3631,23 @@ export function createFeedService(
       }
       const current: FeedCardState = card.state;
       if (current !== 'pending') return { applied: false, state: current };
+      if (feed.provider === 'grok') {
+        const request = feed.grok?.pending.get(cardId);
+        if (!feedCurrent(feed) || request === undefined || feed.grok === undefined) return { applied: false, state: current };
+        const time = at();
+        const answer = grokAnswer(card, request, decision, time);
+        if (answer === undefined) return { applied: false, state: current };
+        // A response can synchronously publish request closure. Unlink before sending.
+        feed.grok.pending.delete(cardId);
+        let applied = false;
+        try { applied = answer.answer(); } finally {
+          if (!applied) commit(feed, settleCards(feed.state, 'stale', time, [cardId]));
+        }
+        if (!applied) return { applied: false, state: 'stale' };
+        commit(feed, answer.decision === undefined ? putGrokItems(feed.state, answer.next)
+          : applyDecision(feed.state, cardId, answer.decision, time));
+        return { applied: true, state: answer.next.state };
+      }
       if (options.kimiNativeDecide !== undefined && feed.provider === 'kimi' && cardId.startsWith('kimi:')) {
         const result = options.kimiNativeDecide(ref, cardId.slice(5), decision);
         // A startup decision precedes the wire session, so no wire event can settle this card.
@@ -3476,6 +3721,7 @@ export function createFeedService(
     },
 
     interrupt(ref) {
+      if (sessionOf(ref).provider === 'grok') throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');
       if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Use the Kimi Terminal to interrupt the native process');
       const handle = deps.pty.get(ref);
       if (handle === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
@@ -3501,6 +3747,10 @@ export function createFeedService(
 
     async stop() {
       if (stopped) return;
+      for (const feed of feeds.values()) {
+        if (feed.grok !== undefined) closeGrokTurn(feed as SessionFeed & { grok: GrokFeedRun }, 'disconnected');
+        if (feed.provider === 'grok') flush(feed);
+      }
       stopped = true;
       progressStarts.clear();
       for (const state of progressClients.values()) state.active?.cancel();
@@ -3528,6 +3778,7 @@ export function createFeedService(
       for (const timer of interruptTimers) clearTimeout(timer);
       interruptTimers.clear();
       pending.settleAll();
+      while (grokWrites.size > 0) await Promise.all(grokWrites.values());
     },
   };
 }

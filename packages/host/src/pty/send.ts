@@ -54,6 +54,7 @@ export function createSender(deps: {
   wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
   /** Замок смены модели и effort этой сессии занят: клавиши смены идут в PTY, текст среди них не нужен. */
   switching?: (ref: SessionRef) => boolean;
+  grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
   kimiSendTarget?: (ref: SessionRef, draft: boolean, steer: boolean) => KimiSendTarget | undefined;
 }): (
   params: { ref: SessionRef; text: string; submit: boolean; requestedAt?: number | undefined; intent?: 'steer' | undefined },
@@ -102,6 +103,14 @@ export function createSender(deps: {
       note(reason, Math.round(performance.now() - startedAt), null);
       return refused(reason);
     };
+
+    if (handle.provider === 'grok') {
+      if (!submit || intent === 'steer' || deps.switching?.(ref) === true) return refuse('blocked');
+      const result = deps.grokSubmit?.(ref, clean) ?? 'blocked';
+      if (result !== 'submitted') return refuse(result);
+      note('submitted', Math.round(performance.now() - startedAt), null);
+      return { inserted: true, submitted: true, reason: null };
+    }
 
     // Ползунок `/effort`: Enter в нём сохраняет уровень умолчанием в настройках CLI, а текст стал бы его вводом. Хост
     // закрывает ползунок сам (Esc), но поздний, открывшийся после паузы, мог остаться на экране; пока идёт смена,

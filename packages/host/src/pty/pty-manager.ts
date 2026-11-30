@@ -38,6 +38,7 @@ export interface PtyHandle {
   provider: string | null;
   generation?: string;
   kimiNative?: true;
+  grokTerminal?: true;
   /** Changes on every physical input or resize, even when the draft boolean does not change. */
   inputRevision?(): number;
   /** Physical input only. Startup revalidates the repainted screen after a resize without treating it as typing. */
@@ -105,6 +106,8 @@ interface Session {
   provider: string | null;
   generation?: string;
   kimiNative?: true;
+  grokTerminal?: true;
+  grokTerminalReady?: () => boolean;
   inputRevision: number;
   rawInputRevision: number;
   submittedAt: number;
@@ -112,6 +115,10 @@ interface Session {
   terminal: { feed(data: string): PtyTerminalReport[] } | null;
   /** Ждущие завершения процесса вызовы `stop()` — резолвятся общим обработчиком `onExit`. */
   stopWaiters: Array<(exit: ExitInfo) => void>;
+}
+
+function terminalOwnsInput(session: Session): boolean {
+  return session.grokTerminal === true && session.grokTerminalReady?.() === true;
 }
 
 function toHandle(session: Session): PtyHandle {
@@ -124,6 +131,7 @@ function toHandle(session: Session): PtyHandle {
     provider: session.provider,
     ...(session.generation === undefined ? {} : { generation: session.generation }),
     ...(session.kimiNative === true ? { kimiNative: true } : {}),
+    ...(terminalOwnsInput(session) ? { grokTerminal: true } : {}),
     rawInputRevision: () => session.rawInputRevision,
     ...(session.kimiNative === true || session.provider === 'codex' ? { inputRevision: () => session.inputRevision } : {}),
     ...(session.kimiNative === true ? { submittedAt: () => session.submittedAt } : {}),
@@ -177,6 +185,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     // До spawn: хук процесса пишется в журнал только после, и его mtime не раньше этой метки.
     const startedAt = Date.now();
     // Не `process`: имя затенило бы глобальный `process` до конца функции.
+    if (launch.provider === 'grok' && launch.process === undefined && launch.grokTerminal !== true) throw new Error('Grok must run through the host ACP runtime.');
     const ptyProcess = launch.process ?? spawnPty(launch, size);
     const screen = createScreen(size.cols, size.rows);
     const batcher = new OutputBatcher((data) => {
@@ -196,8 +205,10 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       cols: size.cols,
       rows: size.rows,
       provider,
-      ...(launch.provider === 'kimi' ? { generation: randomUUID() } : {}),
+      ...(launch.provider === 'kimi' || launch.grokTerminal === true ? { generation: randomUUID() } : {}),
       ...(launch.kimiNative === true ? { kimiNative: true } : {}),
+      ...(launch.grokTerminal === true ? { grokTerminal: true } : {}),
+      ...(launch.grokTerminalReady === undefined ? {} : { grokTerminalReady: launch.grokTerminalReady }),
       inputRevision: 0,
       rawInputRevision: 0,
       submittedAt: 0,
@@ -376,12 +387,14 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
 
     write(ref, data) {
       const session = requireSession(ref);
+      if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
       if (session.kimiNative === true && isKimiSubmitKey(data)) session.submittedAt = Date.now();
       session.process.write(data);
     },
 
     input(ref, data) {
       const session = requireSession(ref);
+      if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
       session.inputRevision++;
       session.rawInputRevision++;
       const kimiSubmit = session.kimiNative === true && isKimiSubmitKey(data);
@@ -406,6 +419,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
 
     resize(ref, cols, rows) {
       const session = requireSession(ref);
+      if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
       session.inputRevision++;
       session.cols = cols;
       session.rows = rows;

@@ -994,6 +994,8 @@ export type { AssistantMcpParams } from './assistant/launch.js';
 export { JOB_CANCEL_SAFE_TOOLS, JOB_ONLY_TOOLS, JOB_TOKEN_PREFIX, JOB_TOOL_ALLOWLIST } from './mcp/assistant.js';
 export type { AgentPlanStatus, AgentPlanItem, AgentPlanState, AgentPlanSummary, AgentPlan, PlanCall } from './agent-plan.js';
 export { fetchLatestVersion, installMethod, isNewer } from './cli-updates.js';
+export { GROK_ACP_ARGS, grokSubscriptionEnv, probeGrokCli, probeGrokLoginHint, probeGrokVersion } from './grok-cli.js';
+export type { GrokCliProbe } from './grok-cli.js';
 export type { CliUpdateProvider, InstallMethod, LatestVersionSource } from './cli-updates.js';
 export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
 export type {

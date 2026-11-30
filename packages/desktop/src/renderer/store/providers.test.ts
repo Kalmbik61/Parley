@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderLimits, Result } from '@parley/protocol';
 import { encodeIpcError } from '../../shared/ipc-error.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
-import { useProvidersStore } from './providers.js';
+import { providerIsConnected, useProvidersStore } from './providers.js';
 
 beforeEach(() => {
   useProvidersStore.setState({ providers: [], loaded: false });
@@ -604,4 +604,32 @@ describe('useProvidersStore — вход в аккаунт', () => {
     bridge.emit('providers.signInOutput', { provider: 'custom-claude-2', data: 'late' });
     expect(useProvidersStore.getState().signInOutput).toEqual({});
   });
+});
+
+
+it('Grok keeps login output only until exit and does not treat ACP readiness as a signed-in account', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [{
+    id: 'grok', label: 'Grok Build', available: true, family: 'grok',
+    grokAuth: { signingIn: false, signedIn: null, cachedLogin: true },
+  }] }));
+  const dispose = useProvidersStore.getState().init(bridge);
+  try {
+    await flush();
+    const row = () => useProvidersStore.getState().providers[0]!;
+    expect(providerIsConnected(row())).toBe(false);
+    bridge.emit('providers.signInOutput', { provider: 'grok', data: 'synthetic-ephemeral-login-output' });
+    expect(useProvidersStore.getState().signInOutput.grok).toBe('synthetic-ephemeral-login-output');
+    expect(row().grokAuth?.signingIn).toBe(true);
+    bridge.emit('providers.signInExit', { provider: 'grok', exitCode: 0, signedIn: null });
+    expect(useProvidersStore.getState().signInOutput.grok).toBeUndefined();
+    expect(useProvidersStore.getState().signInResult.grok).toEqual({ exitCode: 0, signedIn: null });
+    expect(row().grokAuth?.signingIn).toBe(false);
+    expect(providerIsConnected(row())).toBe(false);
+    expect(providerIsConnected({ ...row(), grokAuth: { signingIn: false, signedIn: true } })).toBe(true);
+    bridge.emit('providers.signInOutput', { provider: 'grok', data: 'synthetic-next-login-output' });
+  } finally {
+    dispose();
+  }
+  expect(useProvidersStore.getState().signInOutput.grok).toBeUndefined();
 });

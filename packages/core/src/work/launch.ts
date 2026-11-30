@@ -18,6 +18,7 @@ import { codexHookFlags } from './codex-hooks.js';
 import { codexPolicyArgs, trustArgs } from './codex-policy.js';
 import { syncClaudeTrust } from './trust.js';
 import { prepareWorktreeGitWrites } from './worktree.js';
+import { GROK_ACP_ARGS } from '../grok-cli.js';
 import { findRunnerBinary } from './find-binary.js';
 import { CLAUDE_LEAN_ENV, CLAUDE_LEAN_FLAGS, codexLeanFlags, readCodexMcpServerIds, readUserPluginIds } from './lean.js';
 import { writeNativeContext, writeNativeSkillCatalog, stampNativeContext, type NativeContextDescriptor } from './native-context.js';
@@ -70,6 +71,8 @@ import type { KimiPermissionMode, LaunchedBy, WorkMap, WorkSession } from './typ
 
 /** Чего хочет запуск сверх самой сессии. */
 export interface LaunchOptions {
+  /** Host ownership for Grok's structured transport. Standalone terminal launch must not use this plan. */
+  grokAcp?: true;
   /**
    * Будить ли сессию звонком: флаг канала в команде и `PARLEY_CHANNEL` (с прежней
    * `HARNAS_CHANNEL`) в конфиге MCP. Панель берёт значение из настроек и пробы версии (4.4).
@@ -176,6 +179,12 @@ export interface LaunchPlan {
    * host puts the server's address; the password is the host's own and never in the plan.
    */
   opencodeServer?: { env: Record<string, string> };
+  /** Owned by the host's Grok ACP runtime; never spawn a Terminal from this plan. */
+  grokAcp?: {
+    mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>;
+    savedId: string | null;
+    firstContext?: string;
+  };
   /** Session-scoped values for the native Kimi PTY and its inherited MCP environment. */
   kimiNative?: {
     permissionMode?: KimiPermissionMode;
@@ -334,6 +343,10 @@ async function plan(
     ...(options.effort === undefined && session.effort === undefined ? {} : { effort: options.effort === undefined ? session.effort! : options.effort }),
     ...(!workspace && options.requiredPermissions ? { requiredPermissions: options.requiredPermissions } : {}),
   }, options.roleCatalog);
+  const grok = entry.family === 'grok';
+  if (grok && options.grokAcp !== true) throw new Error('Grok Build sessions require the Parley host ACP runtime.');
+  if (grok && role.readOnly) throw new Error('Grok Build does not support read-only roles.');
+  if (grok && role.warnings.some(warning => warning.code === 'role-missing')) throw new Error('The saved Grok role could not be verified.');
   if (workspace && role.nativeAgent !== null) throw new Error('confinement-unavailable: autonomous roles must be delivered as text');
 
   // Тихий старт: задачи у сессии нет — бриф уходит контекстом в системный
@@ -348,7 +361,7 @@ async function plan(
   const forkFrom = mode === 'resume' && isClaudeCode(entry) ? options.forkFrom : undefined;
   const resuming =
     forkFrom !== undefined ||
-    (mode === 'resume' &&
+    ((mode === 'resume' || grok) &&
       session.providerSessionId !== null &&
       (isClaudeCode(entry)
         ? await claudeConversationExists(session.providerSessionId, conversationRoots(entry))
@@ -377,7 +390,7 @@ async function plan(
   // `{mcpConfig}`, системный файл настроек Qwen Code — окружением процесса, без подстановки.
   const opencode = entry.runner.mcpConfig === 'opencode-server';
   const kimi = entry.runner.mcpConfig === 'kimi-native';
-  const mcpRoute = entry.runner.mcpConfig === 'qwen-system-settings' || opencode || kimi
+  const mcpRoute = entry.runner.mcpConfig === 'qwen-system-settings' || opencode || kimi || grok
     || (entry.runner.mcpConfig !== undefined && template.includes('{mcpConfig}'));
 
   // Доверие к папке — только Codex, только то, что выдал хост (`options.trust`), и только если шаблон несёт `{trust}`:
@@ -584,7 +597,7 @@ async function plan(
   if (options.layer?.role?.trim()) {
     const deliverable = nativeClaudeRole
       ? role.nativeAgent !== null && template.includes('{agent}')
-      : hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer;
+      : hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer || grok;
     if (!deliverable) throw new Error('role-delivery-unavailable: this runner cannot deliver the required role.');
   }
   if (entry.id === 'codex' && !hasDeveloperLayer) {
@@ -604,7 +617,8 @@ async function plan(
   // One current layer for launch/new/resume; only its provider channel differs.
   let blockBytes;
   let instructionsFile: string | undefined;
-  const hasSessionLayer = hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer;
+  let grokContext: string | undefined;
+  const hasSessionLayer = hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer || grok;
   const [globalParley, parley] = hasSessionLayer || kimi
     ? await Promise.all([readGlobalParleyMd(parleyHome()), readParleyMd(projectPath)])
     : [];
@@ -663,6 +677,7 @@ async function plan(
     });
     blockBytes = layer.blockBytes;
     diagnostics.push(...layer.warnings);
+    if (grok && !resuming && layer.text !== '') grokContext = layer.text;
     if (hasSystemLayer) subs.systemPrompt = layer.text;
     if (hasDeveloperLayer) subs.developerInstructions = developerInstructions(layer.text);
     if (hasInstructionsLayer) {
@@ -690,14 +705,14 @@ async function plan(
     // комнаты, роли, решения) — одна строка с новой ревизией и отсылкой к карте. Без изменений и без нового
     // поручения указатель на письма уходит как был, и повторного подбора скилла ему не навязывают.
     let notice = '';
-    if (!quiet && (template.includes('{prompt}') || kimi)) {
+    if (!quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
         notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): the task, rooms, roles or decisions were amended. Call get_map for the current state before continuing.`;
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');
-    if (prompt !== '' && (template.includes('{prompt}') || kimi)) subs.prompt = prompt;
+    if (prompt !== '' && (template.includes('{prompt}') || kimi || grok)) subs.prompt = prompt;
   } else {
     // Быстрая сессия стартует без промпта: карту и правила агент получает
     // через MCP, бриф ей не пишется (5.1). Тихая — тоже: её бриф уже уехал
@@ -709,7 +724,7 @@ async function plan(
     const handover = mode === 'launch' ? (options.handover ?? '') : '';
     const first = [brief, handover, pointer].filter((part) => part !== '').join('\n\n');
     if (first !== '') subs.prompt = first;
-    if (entry.linkBy === 'session-id') {
+    if (entry.linkBy === 'session-id' && !grok) {
       // OpenCode takes only ids that start with `ses` (spike §6); `-s` creates the session or continues it.
       providerSessionId = session.providerSessionId ?? (opencode ? `ses_${randomUUID()}` : randomUUID());
       subs.sessionUuid = providerSessionId;
@@ -740,7 +755,14 @@ async function plan(
     ...(kimiInstructions === '' ? {} : { instructions: kimiInstructions }),
   } : undefined;
 
-  const { command, args } = resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
+  const grokAcp: LaunchPlan['grokAcp'] = grok ? {
+    mcpServers: Object.entries(mcpConfig(params).mcpServers).map(([name, { command, args, env }]) =>
+      ({ name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) })),
+    savedId: session.providerSessionId,
+    ...(grokContext === undefined ? {} : { firstContext: grokContext }),
+  } : undefined;
+  const { command, args } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
+    : resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
   if (kimi) {
     if (resuming) providerSessionId = subs.providerSessionId ?? null;
     else {
@@ -749,7 +771,7 @@ async function plan(
       if (subs.model !== undefined) args.push('--model', subs.model);
     }
   }
-  const deferredPrompt = kimi || ((entry.runner.mcpConfig === 'qwen-system-settings' || opencode) && !resuming && !template.includes('{prompt}'))
+  const deferredPrompt = grok || kimi || ((entry.runner.mcpConfig === 'qwen-system-settings' || opencode) && !resuming && !template.includes('{prompt}'))
     ? subs.prompt : undefined;
   if (forkFrom !== undefined) {
     // Форк, а не продолжение копии (5.4.1, п. 1): у нового агента свой id, и один разговор не живёт в двух корнях.
@@ -793,6 +815,7 @@ async function plan(
     ...(deferredPrompt === undefined ? {} : { deferredPrompt }),
     ...(opencodeServer === undefined ? {} : { opencodeServer }),
     ...(kimiNative === undefined ? {} : { kimiNative }),
+    ...(grokAcp === undefined ? {} : { grokAcp }),
   };
 }
 
@@ -1022,6 +1045,7 @@ export async function startSession(
   providerSessionId: string | null,
   started?: StartedProcess,
   nativeContextRevision?: string,
+  grokBinding?: WorkSession['grokBinding'],
 ): Promise<void> {
   await updateMap(projectPath, workId, (map) => {
     const current = map.sessions.find((candidate) => candidate.id === sessionId);
@@ -1030,6 +1054,16 @@ export async function startSession(
     // записать приметы процесса.
     const session =
       current?.lifecycle === 'active' ? current : transitionSession(map, sessionId, 'active');
+    if (grokBinding !== undefined) {
+      const before = session.grokBinding;
+      if (session.provider !== 'grok' || providerSessionId === null || (session.providerSessionId !== null && session.providerSessionId !== providerSessionId)
+        || (before !== undefined && (before.cwd !== grokBinding.cwd || before.home !== grokBinding.home))
+        || map.sessions.some(item => item.id !== sessionId && item.provider === 'grok' && item.providerSessionId === providerSessionId
+          && item.grokBinding?.home === grokBinding.home)) {
+        throw new Error('Grok session ID or saved profile no longer belongs to this Parley session.');
+      }
+      session.grokBinding = grokBinding;
+    }
     if (providerSessionId !== null) session.providerSessionId = providerSessionId;
     if (session.provider === 'codex') {
       const previous = session.codexThreadBinding;

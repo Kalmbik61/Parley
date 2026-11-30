@@ -4,7 +4,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROVIDERS } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
-import type { HostContext } from '../context.js';
+import { createProvidersList } from '../methods/providers.js';
+import type { HostContext, RequestInfo } from '../context.js';
 import type { ExitInfo, PtyLaunch, PtyProcess } from '../pty/pty-process.js';
 import { accountEntry, authCommands, createAuthService } from './auth-service.js';
 import type { AuthExec, AuthService, AuthServiceOptions, PtySpawn } from './auth-service.js';
@@ -800,4 +801,130 @@ printf 'fixture-login-complete\n'
   await exited(events);
   expect(output()).toContain('fixture-login-complete');
   expect(eventsOf(events, 'providers.signInExit')).toEqual([{ provider: 'kimi', exitCode: 0, signedIn: true }]);
+});
+
+describe('Grok Build official login', () => {
+  async function grokStub(signal?: string): Promise<string> {
+    const binary = path.join(home, 'grok');
+    await writeFile(binary, `#!${process.execPath}
+if (process.argv.includes('--version')) console.log('grok 1.0.92 (b06756fd6256)');
+else require('node:readline').createInterface({input: process.stdin}).on('line', (line) => {
+  const { id } = JSON.parse(line);
+  const signal = ${JSON.stringify(signal)};
+  const state = signal && require('node:fs').readFileSync(signal, 'utf8');
+  if (state === 'failure' && process.env.GROK_HOME === ${JSON.stringify(home)}) process.exit(1);
+  const cached = !signal || state === 'cached';
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result: {
+    protocolVersion: 1, authMethods: [{ id: 'grok.com' }, ...(cached ? [{ id: 'cached_token' }] : [])]
+  } }));
+});
+`, { mode: 0o700 });
+    return binary;
+  }
+
+  it('runs the official OAuth command and does not infer verified auth from PTY exit 0', async () => {
+    const binary = await grokStub();
+    vi.stubEnv('PARLEY_GROK_BIN', binary);
+    vi.stubEnv('XAI_API_KEY', 'synthetic-not-a-key');
+    vi.stubEnv('GROK_API_KEY', 'synthetic-not-a-key');
+    try {
+      const { spawn, processes } = fakeSpawn();
+      const { auth, events, fields } = boot({ spawn });
+      await auth.signIn('grok');
+      const process_ = processes[0]!;
+      expect(process_.launch).toMatchObject({ command: binary, args: ['--no-auto-update', 'login', '--oauth'] });
+      expect(process_.launch.env).not.toHaveProperty('XAI_API_KEY');
+      expect(process_.launch.env).not.toHaveProperty('GROK_API_KEY');
+      expect(process_.launch.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+      process_.emit('synthetic-ephemeral-terminal-output');
+      process_.exit();
+      await exited(events);
+      expect(eventsOf(events, 'providers.signInExit')).toEqual([{ provider: 'grok', exitCode: 0, signedIn: null }]);
+      expect(auth.status('grok')).toBeNull();
+      expect(auth.grokLoginHint()).toBe(true);
+      expect(fields).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('tracks explicit session results and invalidates old rejections after login', async () => {
+    vi.stubEnv('PARLEY_GROK_BIN', await grokStub());
+    try {
+      const { spawn, processes } = fakeSpawn();
+      const { auth, events } = boot({ spawn });
+      auth.observeGrokAuth(true);
+      expect(auth.status('grok')).toBe(true);
+      auth.observeGrokAuth(false);
+      expect(auth.status('grok')).toBe(false);
+      await auth.signIn('grok');
+      processes[0]!.exit();
+      await exited(events);
+      expect(auth.status('grok')).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('lists a supported CLI separately from the observed account state', async () => {
+    vi.stubEnv('PARLEY_GROK_BIN', await grokStub());
+    try {
+      const { auth } = boot();
+      const list = createProvidersList(undefined, undefined, undefined, undefined, undefined, auth);
+      const row = async () => (await list({}, {} as RequestInfo)).providers.find((provider) => provider.id === 'grok');
+      expect(await row()).toMatchObject({
+        family: 'grok', version: '1.0.92', available: true, needs: null, models: null,
+        grokAuth: { signedIn: null, signingIn: false },
+      });
+      auth.observeGrokAuth(false);
+      expect(await row()).toMatchObject({ available: false, needs: 'sign-in', grokAuth: { signedIn: false } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('releases stale auth on external login and logout, without inferring a result from probe errors', async () => {
+    const signal = path.join(home, 'synthetic-status');
+    await writeFile(signal, 'empty');
+    vi.stubEnv('GROK_HOME', home);
+    vi.stubEnv('PARLEY_GROK_BIN', await grokStub(signal));
+    try {
+      const { auth } = boot();
+      await auth.refresh('grok', true);
+      auth.observeGrokAuth(false);
+      await writeFile(signal, 'cached');
+      await auth.refresh('grok', true);
+      expect(auth.grokLoginHint()).toBe(true);
+      expect(auth.status('grok')).toBeNull();
+
+      auth.observeGrokAuth(true);
+      await writeFile(signal, 'failure');
+      await auth.refresh('grok', true);
+      expect(auth.grokLoginHint()).toBe(true);
+      expect(auth.status('grok')).toBe(true);
+
+      await writeFile(signal, 'empty');
+      await auth.refresh('grok', true);
+      expect(auth.grokLoginHint()).toBe(false);
+      expect(auth.status('grok')).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 15000);
+
+  it('cancels the Grok PTY without treating a signal as signed in', async () => {
+    const binary = await grokStub();
+    vi.stubEnv('PARLEY_GROK_BIN', binary);
+    try {
+      const { spawn, processes } = fakeSpawn();
+      const { auth, events } = boot({ spawn });
+      await auth.signIn('grok');
+      auth.cancel('grok');
+      expect(processes[0]?.signals).toEqual(['SIGHUP']);
+      await exited(events);
+      expect(eventsOf(events, 'providers.signInExit')).toEqual([{ provider: 'grok', exitCode: 129, signedIn: null }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

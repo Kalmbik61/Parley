@@ -299,6 +299,8 @@ export interface WorkSession {
    */
   model?: string | null;
   effort?: EffortLevel | null;
+  /** The profile and working directory that own this Grok provider session ID. */
+  grokBinding?: { cwd: string; home: string; replayRequired?: true };
   /** Historical Kimi creation preference, never reapplied to an existing provider conversation. */
   kimiPermissionMode?: KimiPermissionMode;
   /** Durable Chat exclusion from before ACP exit until a completed handback. */

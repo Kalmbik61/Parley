@@ -6,6 +6,7 @@ import type { LetterJournal, Message } from '@parley/core';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { HostContext } from '../context.js';
 import type { WindowCounters } from '../health/window-counters.js';
+import { fakePty } from '../../test/fake-pty.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { MailNotice, WorksService } from '../works/works-service.js';
@@ -167,4 +168,52 @@ describe('будильник и onMail', () => {
     change();
     expect(recompute).toHaveBeenCalledTimes(3);
   });
+});
+
+
+it('wakes an idle Grok room member with exactly one ACP pointer and without terminal input', async () => {
+  const { work } = await createWork(project, { title: 'Active Grok room' });
+  const workId = work.id;
+  const ref = { projectPath: project, workId, sessionId: 's-01' };
+  let roomId = '';
+  await updateMap(project, workId, map => {
+    addSession(map, { provider: 'grok', label: 'Grok', task: '' });
+    transitionSession(map, ref.sessionId, 'active');
+    roomId = addRoom(map, { title: 'Grok room', creator: HUMAN, members: [ref.sessionId], lead: ref.sessionId }).id;
+  });
+  const pty = fakePty();
+  pty.provider = 'grok';
+  const entry = () => ({ projectPath: project, map: readStoredMap(project, workId) });
+  let mail: (notice: MailNotice) => void = () => {};
+  const works = {
+    snapshot: () => ({ entries: [entry()], branches: {} }),
+    entry,
+    onChange: () => () => {},
+    onMail: (listener: typeof mail) => { mail = listener; return () => {}; },
+  } as unknown as WorksService;
+  const activity = {
+    onChange: () => () => {},
+    mailWaiting: vi.fn(),
+    get: () => ({ activity: { activity: 'idle' } }),
+  } as unknown as ActivityService;
+  const submit = vi.fn().mockReturnValue('submitted');
+  const host = { log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, broadcast: vi.fn() } as unknown as HostContext;
+  const wake = createWakeService(host, works, activity, pty.manager, {
+    launch: vi.fn(),
+  } as unknown as SessionsService, { grokReady: () => true, grokSubmit: submit, settleMs: 0, settleMaxMs: 0 });
+  try {
+    wake.start();
+    await updateMap(project, workId, (_map, letters) => {
+      letters.add({ roomId, kind: 'note', from: HUMAN, to: [ref.sessionId], text: 'A synthetic room message' });
+    });
+    mail(noticeOf(workId, { added: [letter('m-01', HUMAN, [ref.sessionId], roomId)] }));
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit).toHaveBeenCalledWith(ref, expect.stringContaining('Call check_inbox.'));
+    wake.grokReadyChanged(ref);
+    await tick();
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(pty.writes).toEqual([]);
+  } finally {
+    wake.stop();
+  }
 });

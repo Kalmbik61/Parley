@@ -49,6 +49,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { toast } from 'sonner';
 import type { WindowWorkEntry } from '@parley/core';
+import { refKey } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import type { RoomView } from '../../../shared/layout-types.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
@@ -81,6 +82,7 @@ import { ContextChip } from '../context/ContextChip.js';
 import { fitDefaultInstructions } from '../../lib/context-format.js';
 import { Decisions } from '../mail/Decisions.js';
 import { roomOutbox, useMailLanded } from './room-outbox.js';
+import { RoomGrokActions } from './RoomGrokActions.js';
 import { RoomPendingMessage } from './RoomPendingMessage.js';
 import { Composer, type ComposerSubmission } from './Composer.js';
 import { useHostStore } from '../../store/host.js';
@@ -156,6 +158,13 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
   const now = useNow(NOW_PERIOD_MS);
   const canResolve = useHostSupports('rooms.resolveProposal') && entry.map.work.status === 'active' && !archived;
   const canReopen = useHostSupports('rooms.reopen');
+  const canListGrokActions = useHostSupports('grok.roomActions');
+  const canDecideGrokAction = useHostSupports('grok.decideRoomAction');
+  const showGrokActions = canListGrokActions && canDecideGrokAction && active && !boardOpen
+    && !archived && entry.map.work.status === 'active' && entry.map.sessions.some(
+      session => session.provider === 'grok' && session.lifecycle === 'active' && roomRecord?.members.includes(session.id)
+        && activity[refKey({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id })]?.activity.activity === 'blocked',
+    );
   // История старше хвоста, который прислал хост (P35): кнопка над лентой подгружает страницу `context.messages`.
   const canLoadEarlier = useHostSupports('context.messages');
   // Снимок без писем (`compact` версии 2, спека rooms.mail 6.9): окно читает последнюю страницу при открытии комнаты, а
@@ -597,6 +606,10 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
           )
         }
         usageChip={<RoomUsageChip bridge={bridge} entry={entry} roomId={roomId} active={active} providers={providers}/>} recipeChip={recipe == null ? undefined : <RoomRecipeChip recipe={recipe}/>} modeControl={<RoomModeControl key={draftKey} entry={entry} roomId={roomId} bridge={bridge}/>} title={model.title} subtitle={model.subtitle} archived={archived} participants={model.participants} now={now} onOpenSession={onOpenSession} onOpenPlan={(id) => openPlanInPanel({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: id })} />
+      {showGrokActions && status === 'connected' ? (
+        <RoomGrokActions key={connection + ':' + draftKey} bridge={bridge} projectPath={entry.projectPath}
+          workId={entry.map.work.id} roomId={roomId} labelOf={labelOf} />
+      ) : null}
       <div data-room-feed-stack="" className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={feedAreaRef}

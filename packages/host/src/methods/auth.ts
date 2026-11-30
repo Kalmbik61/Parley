@@ -14,7 +14,7 @@ function requireSignIn(auth: AuthService, provider: string): void {
  * из браузера, размер терминала, отмена и выход. Состояние, вход и выход берут аккаунт из реестра: встроенный `claude`,
  * GLM, свой провайдер с адресом и неизвестный id получают `bad_request` (`<id> is not an account`). Ввод, размер и
  * отмена реестр не читают: им нужен идущий вход этого id, иначе `bad_request` (`no sign-in is running for <id>`). Вывод
- * Native Kimi additionally supports status and sign-in; sign-out stays account-only.
+ * Native Kimi and Grok additionally support status and sign-in; sign-out stays account-only.
  * и выход процесса входа окно получает событиями `providers.signInOutput` и `providers.signInExit`, не ответом.
  */
 export function createAuthHandlers(auth: AuthService): {
@@ -28,8 +28,8 @@ export function createAuthHandlers(auth: AuthService): {
   return {
     'providers.authStatus': async ({ provider }) => {
       await signInEntry(provider);
-      const signedIn = await auth.refresh(provider);
-      return { signedIn, detail: signedIn ? auth.detail(provider) : null };
+      const signedIn = await (provider === 'grok' ? auth.refresh(provider, true) : auth.refresh(provider));
+      return { signedIn: provider === 'grok' ? auth.status(provider) : signedIn, detail: signedIn ? auth.detail(provider) : null };
     },
     'providers.signIn': async ({ provider, region }) => {
       await signInEntry(provider);

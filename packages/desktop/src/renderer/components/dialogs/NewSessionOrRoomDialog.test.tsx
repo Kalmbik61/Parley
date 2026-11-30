@@ -2618,6 +2618,23 @@ describe('OpenCode in the dialog (spec 2026-11-12, 4.8)', () => {
   });
 });
 
+it('starts Grok Build from the regular dialog and disables unsupported read-only roles', async () => {
+  bridge.setHandler('providers.list', async () => ({ providers: [...PROVIDERS,
+    { id: 'grok', label: 'Grok Build', family: 'grok', available: true, version: '1.0.92' }] }));
+  bridge.setHandler('roles.list', async () => ({ roles: [
+    { id: 'builtin:planner', name: 'Planner', source: 'builtin', provider: 'claude', description: '',
+      model: null, effort: null, readOnly: true, models: { claude: null, codex: null } },
+  ], diagnostics: [], partial: false }));
+  await renderDialog();
+  fireEvent.click(providerRadio(0, 'Grok Build'));
+  fireEvent.keyDown(within(rows()[0]!).getByRole('combobox', { name: 'Role' }), { key: 'ArrowDown' });
+  expect((await screen.findByText(/Planner/)).closest('[role=option]')?.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  fireEvent.click(button('Start session'));
+  await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+  expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'grok' });
+});
+
 describe('Kimi Code in the dialog', () => {
   const nativeKimi = {
     id: 'kimi', label: 'Kimi Code', available: true, version: '2.7.3', effort: true,

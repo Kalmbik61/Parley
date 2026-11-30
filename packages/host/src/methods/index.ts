@@ -57,6 +57,7 @@ import { createConsentHandlers } from './consents.js';
 import { contextLetter, contextMessages, contextText } from './context-pages.js';
 import { createChangesHandlers } from './changes.js';
 import { createDiagnosticsHandlers } from './diagnostics.js';
+import { createGrokHandlers, type GrokMethodRuntime, type GrokSetOwner } from './grok.js';
 import { createFeedHandlers } from './feed.js';
 import { createHistoryHandlers } from './history.js';
 import { createJournalHandlers } from './journal.js';
@@ -118,6 +119,8 @@ export interface MethodDeps {
   sweeper?: WorktreeSweeper;
   /** Лента вида «Chat» (`feed.*`); без неё методов ленты у хоста нет. */
   feed?: FeedService;
+  grok?: GrokMethodRuntime;
+  grokSetOwner?: GrokSetOwner;
   /** Процессы PTY сессий для тулбара (`processes.*`); без монитора методов у хоста нет. */
   processMonitor?: Pick<ProcessMonitor, 'subscribe' | 'refresh'>;
   /**
@@ -243,6 +246,13 @@ export const WORKS_GATED_METHODS = [
   'feed.unsubscribe',
   'feed.decide',
   'feed.interrupt',
+  'grok.getState',
+  'grok.setMode',
+  'grok.setConfigOption',
+  'grok.setOwner',
+  'grok.interrupt',
+  'grok.roomActions',
+  'grok.decideRoomAction',
   'kimi.getState',
   'kimi.setConfig',
   'kimi.getControl',
@@ -432,6 +442,18 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     methods['feed.unsubscribe'] = feed.feedUnsubscribe as AnyHandler;
     methods['feed.decide'] = feed.feedDecide as AnyHandler;
     methods['feed.interrupt'] = feed.feedInterrupt as AnyHandler;
+  }
+  if (deps.grok !== undefined) {
+    const grok = createGrokHandlers(deps.grok, deps.feed, deps.grokSetOwner);
+    methods['grok.getState'] = grok.getState as AnyHandler;
+    methods['grok.setMode'] = grok.setMode as AnyHandler;
+    methods['grok.setConfigOption'] = grok.setConfigOption as AnyHandler;
+    methods['grok.interrupt'] = grok.interrupt as AnyHandler;
+    if (deps.grokSetOwner !== undefined) methods['grok.setOwner'] = grok.setOwner as AnyHandler;
+    if (deps.feed !== undefined) {
+      methods['grok.roomActions'] = grok.roomActions as AnyHandler;
+      methods['grok.decideRoomAction'] = grok.decideRoomAction as AnyHandler;
+    }
   }
   const processes = deps.processMonitor === undefined
     ? undefined

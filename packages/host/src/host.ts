@@ -152,6 +152,8 @@ import { ensurePacketHookLauncher } from './hooks/packet-hook-launcher.js';
 import { createInlineMail, hookWithInlineMail } from './hooks/inline-mail.js';
 import { appendMailJournal } from './feed/mail-journal.js';
 import { createSilentEndings } from './endings/silent-endings.js';
+import { createGrokSessions } from './grok/sessions.js';
+import { grokSessionState } from './methods/grok.js';
 import { createSessionsService } from './sessions/sessions-service.js';
 import { createOpencodeSupervisor } from './opencode/server.js';
 import { createOpencodeBridge } from './opencode/events.js';
@@ -496,7 +498,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Вошёл ли аккаунт для запуска сессии и помощника: кэш службы входа, а пока он пуст (старт хоста, первая проверка ещё
   // идёт) — исход самой проверки, общей с фоновой. Иначе вошедший аккаунт отказывал бы первые секунды после старта (спека
   // подписок 10); упавшая проверка пишет `false`, а не оставляет «не знаем» навсегда.
-  const accountSignedIn = (id: string): boolean | Promise<boolean> => authService.status(id) ?? authService.refresh(id);
+  const accountSignedIn = (id: string): boolean | null | Promise<boolean | null> => id === 'grok'
+    ? authService.refresh(id).then(() => authService.status(id))
+    : authService.status(id) ?? authService.refresh(id);
 
   // Служба «застрял» (спека застрявших 4.4): эпизоды ожидания человека — в карту, в ленту комнаты и письмом ведущему.
   // Альтернативы для письма о лимите (спека подписок 5.8) — другие вошедшие аккаунты того же CLI, подтверждённые службой
@@ -887,6 +891,17 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
     fence: (ref) => { browserEndpoint.unregister(ref); toolsEndpoint.forget(ref); },
   });
+  const grokTerminalReady = process.platform !== 'win32' && 'grokFinishHistory' in feedService
+    && typeof feedService.grokFinishHistory === 'function';
+  const grok = createGrokSessions({
+    feed: feedService,
+    observeAuth: authService.observeGrokAuth,
+    activity: activityService.grokActivity,
+    onState: (ref, state) => {
+      handle.context.broadcast('grok.stateChanged', { ref, state: grokSessionState(state) });
+      if (state?.owner === 'chat' && !state.busy) wakeService.grokReadyChanged(ref);
+    },
+  });
   sessionsService = createSessionsService(
     handle.context,
     worksService,
@@ -900,6 +915,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       hooks: hookServer,
       opencode: opencodeSupervisor,
       opencodeEvents,
+      grok,
+      ...(grokTerminalReady ? { grokTerminalReplay: true as const } : {}),
       kimiNative,
       kimiHasHistory: feedService.kimiHasHistory,
       kimiSeedCheckpoint: feedService.kimiSeedCheckpoint,
@@ -970,6 +987,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       compacting: (ref) => compactionService?.holds(ref) === true,
       windowCounters,
       kimiReady: kimiNative.ready,
+      grokReady: (ref) => {
+        const state = grok.state(ref);
+        return state?.owner === 'chat' && !state.busy;
+      },
+      grokOwnedByTerminal: (ref) => {
+        const owner = grok.state(ref)?.owner;
+        return owner === 'switching' || owner === 'terminal';
+      },
+      grokSubmit: grok.submit,
       // Возврат после сброса лимита (спека застрявших 6.3): окно провайдера из службы лимитов, сроки — рычаги E2E.
       limits: limitsService,
       limitReturn: limitReturnFromEnv(process.env),
@@ -1010,6 +1036,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     wake: wakeService,
     switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
     kimiSendTarget: kimiNative.sendTarget,
+    grokSubmit: grok.submit,
   });
   const secretOf = (entry: ProviderEntry): Promise<string | null> =>
     entry.runner.secret === undefined ? Promise.resolve(null) : readSecret(entry.runner.secret);
@@ -1021,7 +1048,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       keyPresent: key !== null,
       probeVersion: (command) => providerVersions.fresh(command),
       // Аккаунт подписки готов только со входом (спека подписок 5.5): без этого помощник отказывал бы и вошедшему.
-      signedIn: entry.account === undefined ? null : await accountSignedIn(entry.id),
+      signedIn: entry.account === undefined && entry.family !== 'grok' ? null : await accountSignedIn(entry.id),
     });
     if (readiness.needs !== null || readiness.error !== null) return providerReadinessError(entry, readiness) ?? `${entry.label} is not ready`;
     return null;
@@ -1403,6 +1430,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     activity: activityService,
     pty: ptyManager,
     sessions: sessionsService,
+    grok,
+    ...(grokTerminalReady ? { grokSetOwner: sessionsService.grokSetOwner } : {}),
     kimiAuth,
     swarms: swarmsService,
     wake: wakeService,

@@ -185,6 +185,11 @@ export function assertRoleDelivery(entry: ProviderEntry, choice: ResolvedRoleCho
   // of the per-session config (`opencodeRoleLaunch`), the role text travels with the session guidance, and the start mode
   // is decided by `opencodeRoleLaunch` too, so the template carries no role channel to prove. A Claude or Codex native role
   // does not carry over.
+  if (providerFamily(entry) === 'grok') {
+    // Writable text roles use the first ACP prompt. Neither Plan nor CLI capabilities prove read-only confinement.
+    if (choice.nativeAgent !== null || choice.readOnly || sandboxRequired) throw new RoleChoiceError('role-permissions-unavailable');
+    return;
+  }
   if (providerFamily(entry) === 'opencode') {
     if (choice.nativeAgent !== null) throw new RoleChoiceError('role-permissions-unavailable');
     return;

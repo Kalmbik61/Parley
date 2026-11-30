@@ -29,6 +29,7 @@ import { activityMap, makeActivity, makeLetter, makeMailEvent, makeMailRoom, mak
 import { composeRoomMessage } from './attachments.js';
 import { FilePathLinksContext } from './FilePathText.js';
 import { RoomPanel, type RoomPanelProps } from './RoomPanel.js';
+import { resetFeedStoreForTests, useFeedStore } from '../../chat/store.js';
 import { roomOutbox } from './room-outbox.js';
 
 vi.mock('sonner', async (importOriginal) => ({ ...(await importOriginal<typeof import('sonner')>()), toast: vi.fn() }));
@@ -159,6 +160,50 @@ const liveLine = (): HTMLElement | null => document.querySelector('[data-room-li
 const newBelow = (): HTMLElement | null => document.querySelector('[data-room-new-below]');
 const messageRow = (id: string): HTMLElement => document.querySelector(`[data-message-id="${id}"]`) as HTMLElement;
 const REF = (sessionId: string) => ({ projectPath: PROJECT, workId: WORK_ID, sessionId });
+
+it('shows pending Grok member cards privately and routes a click to the exact room and member', async () => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+    methods: [...REQUIRED_METHODS, 'feed.decide', 'grok.roomActions', 'grok.decideRoomAction'] } });
+  const card = {
+    kind: 'permission' as const, id: 'same-wire-id', cardId: 'same-wire-id', state: 'pending' as const,
+    at: '2026-11-30T00:00:00Z', toolUseId: 'edit', toolName: 'Private operation', toolInput: {},
+    suggestions: [], notified: false,
+    permissionOptions: [{ optionId: 'allow-wire', kind: 'allow_once' as const, name: 'Allow this operation' }],
+  };
+  bridge.setHandler('grok.roomActions', () => ({ actions: [{ sessionId: 's-01', card }, { sessionId: 's-02', card }] }));
+  let answer = () => { throw new Error('No pending room decision'); };
+  bridge.setHandler('grok.decideRoomAction', () => new Promise(resolve => {
+    answer = () => resolve({ applied: true, state: 'allowed' });
+  }));
+  const dispose = useFeedStore.getState().init(bridge);
+  try {
+    renderPanel(entryOf({ sessions: [makeSession('s-01', 'First Grok', { provider: 'grok' }),
+      makeSession('s-02', 'Second Grok', { provider: 'grok' })] }), {
+      activity: activityMap([makeActivity(REF('s-01'), 'blocked'), makeActivity(REF('s-02'), 'blocked')]),
+    });
+    const panel = await screen.findByRole('complementary', { name: S.chat.grok.roomActions });
+    expect(feed().contains(panel)).toBe(false);
+    expect(feed().textContent).not.toContain('Private operation');
+    const selected = panel.querySelector('[data-grok-action-session="s-02"]') as HTMLElement;
+    const button = within(selected).getByRole('button', { name: 'Allow this operation' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    // A concurrently open Chat holds the same renderer decision key, not a separate permit path.
+    await act(async () => useFeedStore.getState().decide(REF('s-02'), card.cardId,
+      { kind: 'permission', behavior: 'allow', optionId: 'allow-wire' }));
+    expect(bridge.calls.filter(call => call.method === 'grok.decideRoomAction')).toEqual([{
+      method: 'grok.decideRoomAction', params: { ref: REF('s-02'), roomId: 'r-01', cardId: card.cardId,
+        decision: { kind: 'permission', behavior: 'allow', optionId: 'allow-wire' } },
+    }]);
+    expect(bridge.calls.filter(call => call.method === 'rooms.resolveProposal' || call.method === 'feed.decide')).toHaveLength(0);
+    await act(async () => answer());
+    expect(panel.querySelector('[data-grok-action-session="s-02"]')).toBeNull();
+    expect(panel.querySelector('[data-grok-action-session="s-01"]')).toBeTruthy();
+  } finally {
+    dispose();
+    resetFeedStoreForTests();
+  }
+});
 
 describe('RoomPanel — шапка (1.3)', () => {
   it('название и подзаголовок: кто создал, сколько агентов, ведущий, работа', () => {
