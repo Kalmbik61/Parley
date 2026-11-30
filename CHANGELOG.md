@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## 0.39.11
+
+### Fixed
+
+- **Provider errors name the environment variable that hides the CLI.** When a provider's binary override (`PARLEY_<CMD>_BIN`, or the legacy variable it replaces) is set but does not point to an executable file, the "not found" error, the provider readiness refusal and the installer result now name the variable and its value and say to unset it or point it at the real binary — instead of blaming PATH and suggesting a reinstall in vain. ([#276](https://github.com/Kalmbik61/Parley/pull/276))
+
 ## 0.39.10
 
 ### Fixed
