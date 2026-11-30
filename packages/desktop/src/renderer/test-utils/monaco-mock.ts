@@ -19,7 +19,15 @@ import { createElement, useEffect, useRef, useState, type ReactElement } from 'r
 
 /** Значения — как у настоящего Monaco 0.52: тест сверяет число, а не имя. */
 export const KeyMod = { CtrlCmd: 2048, Shift: 1024, Alt: 512, WinCtrl: 256 } as const;
-export const KeyCode = { KeyA: 31, KeyD: 34, KeyF: 36, KeyK: 41, KeyS: 49, KeyZ: 56, Slash: 90 } as const;
+export const KeyCode = {
+  KeyA: 31,
+  KeyD: 34,
+  KeyF: 36,
+  KeyK: 41,
+  KeyS: 49,
+  KeyZ: 56,
+  Slash: 90,
+} as const;
 /** Номер опции не важен: `getOption` поддельного редактора на любой номер отвечает высотой строки (8.4b). */
 export const EditorOption = { lineHeight: 75 } as const;
 /** Высота строки поддельного редактора: `getTopForLineNumber(n)` — (n − 1) × 20 (8.4b). */
@@ -55,6 +63,29 @@ export interface FakeEditor {
   zones: Array<{ afterLineNumber: number; domNode: HTMLElement }>;
   /** `getSelection` (8.4b): выделение строк; `null` — нет. */
   selection: { startLineNumber: number; endLineNumber: number } | null;
+  /**
+   * Подсветка строк целого добавленного или удалённого файла: `createDecorationsCollection`.
+   * У диффа не используется.
+   */
+  decorations: Array<{
+    range: {
+      startLineNumber: number;
+      startColumn: number;
+      endLineNumber: number;
+      endColumn: number;
+    };
+    options: Record<string, unknown>;
+  }>;
+}
+
+/** Диапазон, как `monaco.Range`: целый файл красит строки с 1 по `getLineCount`. */
+class Range {
+  constructor(
+    readonly startLineNumber: number,
+    readonly startColumn: number,
+    readonly endLineNumber: number,
+    readonly endColumn: number,
+  ) {}
 }
 
 export interface FakeDiffEditor {
@@ -75,7 +106,11 @@ interface EditorApi extends FakeEditor {
   revealLineInCenter(line: number): void;
   revealPositionInCenter(position: Position): void;
   focus(): void;
-  getModel(): { getValue(): string; setValue(text: string): void } | null;
+  getModel(): { getValue(): string; getLineCount(): number; setValue(text: string): void } | null;
+  createDecorationsCollection(list?: FakeEditor['decorations']): {
+    clear(): void;
+    set(next: FakeEditor['decorations']): void;
+  };
   saveViewState(): { position: Position | null } | null;
   restoreViewState(state: { position: Position | null } | null): void;
   getScrollTop(): number;
@@ -85,10 +120,28 @@ interface EditorApi extends FakeEditor {
   dispose(): void;
   changeViewZones(callback: (accessor: ZoneAccessor) => void): void;
   getTopForLineNumber(line: number): number;
-  getSelection(): { startLineNumber: number; endLineNumber: number; startColumn: number; endColumn: number } | null;
-  addAction(descriptor: { id: string; label: string; keybindings?: number[]; keybindingContext?: string; run(editor: unknown): void }): { dispose(): void };
+  getSelection(): {
+    startLineNumber: number;
+    endLineNumber: number;
+    startColumn: number;
+    endColumn: number;
+  } | null;
+  addAction(descriptor: {
+    id: string;
+    label: string;
+    keybindings?: number[];
+    keybindingContext?: string;
+    run(editor: unknown): void;
+  }): { dispose(): void };
   getOption(id: number): unknown;
-  getLayoutInfo(): { width: number; height: number; contentLeft: number; contentWidth: number; lineNumbersLeft: number; lineNumbersWidth: number };
+  getLayoutInfo(): {
+    width: number;
+    height: number;
+    contentLeft: number;
+    contentWidth: number;
+    lineNumbersLeft: number;
+    lineNumbersWidth: number;
+  };
   onDidLayoutChange(listener: () => void): { dispose(): void };
   onDidScrollChange(listener: () => void): { dispose(): void };
   getDomNode(): HTMLElement;
@@ -117,7 +170,12 @@ let renderError: Error | null = null;
  * `width()` — ширина стороны: у настоящего diff-редактора в одной колонке левый редактор сжат до
  * полосы номеров (`diffEditorWidget.js`), по ней 8.4b узнаёт, видна ли старая сторона.
  */
-function fakeEditor(initial: string, options: Record<string, unknown>, setText: (text: string) => void, width: () => number = () => 400): EditorApi {
+function fakeEditor(
+  initial: string,
+  options: Record<string, unknown>,
+  setText: (text: string) => void,
+  width: () => number = () => 400,
+): EditorApi {
   const commands = new Map<number, () => void>();
   const layoutListeners = new Set<() => void>();
   // Хозяин зон — в DOM редактора: `DiffEditor` ниже вставляет его в свою разметку.
@@ -132,6 +190,7 @@ function fakeEditor(initial: string, options: Record<string, unknown>, setText: 
     disposed: false,
     zones: [],
     selection: null,
+    decorations: [],
     text: initial,
     scrollTop: 0,
     press: (keybinding) => (commands.get(keybinding) ?? globalCommands.get(keybinding))?.(),
@@ -156,11 +215,29 @@ function fakeEditor(initial: string, options: Record<string, unknown>, setText: 
     focus: () => {},
     getModel: () => ({
       getValue: () => api.text,
+      getLineCount: () => api.text.split(/\r?\n/).length,
       setValue: (next) => {
         api.text = next;
         setText(next);
       },
     }),
+    createDecorationsCollection: (list: FakeEditor['decorations'] = []) => {
+      api.decorations = list.map((item) => ({
+        range: { ...item.range },
+        options: { ...item.options },
+      }));
+      return {
+        clear: () => {
+          api.decorations = [];
+        },
+        set: (next: FakeEditor['decorations']) => {
+          api.decorations = next.map((item) => ({
+            range: { ...item.range },
+            options: { ...item.options },
+          }));
+        },
+      };
+    },
     saveViewState: () => ({ position: api.position }),
     restoreViewState: (state) => {
       api.position = state?.position ?? null;
@@ -209,7 +286,14 @@ function fakeEditor(initial: string, options: Record<string, unknown>, setText: 
       };
     },
     getOption: () => FAKE_LINE_HEIGHT,
-    getLayoutInfo: () => ({ width: width(), height: 400, contentLeft: 50, contentWidth: Math.max(0, width() - 50), lineNumbersLeft: 0, lineNumbersWidth: 40 }),
+    getLayoutInfo: () => ({
+      width: width(),
+      height: 400,
+      contentLeft: 50,
+      contentWidth: Math.max(0, width() - 50),
+      lineNumbersLeft: 0,
+      lineNumbersWidth: 40,
+    }),
     onDidLayoutChange: (listener) => {
       layoutListeners.add(listener);
       return { dispose: () => layoutListeners.delete(listener) };
@@ -248,16 +332,19 @@ function Editor(props: EditorProps): ReactElement {
   // Бросает на каждом рендере, пока тест не снимет: React повторяет упавший рендер сам.
   if (renderError !== null) throw renderError;
   const [text, setText] = useState(props.value ?? props.defaultValue ?? '');
-  const [editor] = useState(() => fakeEditor(props.value ?? props.defaultValue ?? '', props.options ?? {}, setText));
+  const [editor] = useState(() =>
+    fakeEditor(props.value ?? props.defaultValue ?? '', props.options ?? {}, setText),
+  );
   useEffect(() => {
     editors.push(editor);
-    props.onMount?.(editor, { KeyMod, KeyCode });
+    props.onMount?.(editor, { KeyMod, KeyCode, Range });
     return () => editor.dispose();
     // Монтирование — один раз, как у настоящего `Editor`.
   }, []);
   // Управляемое значение, как у `@monaco-editor/react`: новое `value` уходит в модель.
   useEffect(() => {
-    if (props.value !== undefined && props.value !== editor.getValue()) editor.getModel()?.setValue(props.value);
+    if (props.value !== undefined && props.value !== editor.getValue())
+      editor.getModel()?.setValue(props.value);
   }, [props.value, editor]);
   return createElement(
     'div',
@@ -271,6 +358,13 @@ function Editor(props: EditorProps): ReactElement {
         (editor as EditorApi & { typed(next: string): void }).typed(next);
         setText(next);
         props.onChange?.(next);
+      },
+    }),
+    // Хозяин зон — в DOM, как у `DiffEditor`: карточка заметки целого файла порталится сюда.
+    createElement('div', {
+      ref: (element: HTMLElement | null) => {
+        const host = editor.getDomNode();
+        if (element !== null && host.parentElement !== element) element.appendChild(host);
       },
     }),
   );
@@ -288,7 +382,12 @@ function DiffEditor(props: DiffEditorProps): ReactElement {
   const [diff] = useState(() => {
     let attached = true;
     // Одна колонка — левый редактор сжат до полосы номеров, как у настоящего diff-редактора.
-    const original = fakeEditor(props.original ?? '', { readOnly: true }, () => {}, () => (api.options['renderSideBySide'] === false ? 5 : 400));
+    const original = fakeEditor(
+      props.original ?? '',
+      { readOnly: true },
+      () => {},
+      () => (api.options['renderSideBySide'] === false ? 5 : 400),
+    );
     const modified = fakeEditor(props.modified ?? '', props.options ?? {}, () => {});
     const api: FakeDiffEditor & Record<string, unknown> = {
       options: { ...props.options },
@@ -297,14 +396,21 @@ function DiffEditor(props: DiffEditorProps): ReactElement {
       disposed: false,
       getOriginalEditor: () => original,
       getModifiedEditor: () => modified,
-      getModel: () => (attached ? { original: { ...original.getModel(), dispose: () => {} }, modified: { ...modified.getModel(), dispose: () => {} } } : null),
+      getModel: () =>
+        attached
+          ? {
+              original: { ...original.getModel(), dispose: () => {} },
+              modified: { ...modified.getModel(), dispose: () => {} },
+            }
+          : null,
       // `setModel(null)` — отвязка моделей перед размонтированием (FileDiffSection).
       setModel: (next: unknown) => {
         attached = next !== null;
       },
       updateOptions: (next: Record<string, unknown>) => {
         api.options = { ...api.options, ...next };
-        for (const side of [original, modified]) (side as EditorApi & { relayout(): void }).relayout();
+        for (const side of [original, modified])
+          (side as EditorApi & { relayout(): void }).relayout();
       },
       dispose: () => {
         api.disposed = true;
@@ -314,7 +420,7 @@ function DiffEditor(props: DiffEditorProps): ReactElement {
   });
   useEffect(() => {
     diffEditors.push(diff);
-    props.onMount?.(diff, { KeyMod, KeyCode });
+    props.onMount?.(diff, { KeyMod, KeyCode, Range });
     return () => {
       diff.disposed = true;
     };
@@ -331,8 +437,16 @@ function DiffEditor(props: DiffEditorProps): ReactElement {
   return createElement(
     'div',
     { className: 'monaco-editor', 'data-testid': 'monaco-diff-editor' },
-    createElement('textarea', { 'data-testid': 'monaco-diff-original', value: props.original ?? '', readOnly: true }),
-    createElement('textarea', { 'data-testid': 'monaco-diff-modified', value: props.modified ?? '', readOnly: true }),
+    createElement('textarea', {
+      'data-testid': 'monaco-diff-original',
+      value: props.original ?? '',
+      readOnly: true,
+    }),
+    createElement('textarea', {
+      'data-testid': 'monaco-diff-modified',
+      value: props.modified ?? '',
+      readOnly: true,
+    }),
     // Хозяева зон сторон (8.4b) — в DOM редактора; React их не пересоздаёт.
     createElement('div', {
       'data-side': 'original',
@@ -361,11 +475,21 @@ const loader = {
   },
 };
 
-export const monacoReactMock: Record<string, unknown> = { default: Editor, Editor, DiffEditor, loader };
+export const monacoReactMock: Record<string, unknown> = {
+  default: Editor,
+  Editor,
+  DiffEditor,
+  loader,
+};
 
 export const monacoSetupMock: Record<string, unknown> = {
   // `languages` — язык модели диффа по имени файла (8.3); у мока языков нет.
-  setupMonaco: () => ({ KeyMod, KeyCode, languages: { getLanguages: () => [] }, editor: { EditorOption } }),
+  setupMonaco: () => ({
+    KeyMod,
+    KeyCode,
+    languages: { getLanguages: () => [] },
+    editor: { EditorOption },
+  }),
   applyEditorTheme: (dark: boolean) => {
     themes.push(dark);
   },

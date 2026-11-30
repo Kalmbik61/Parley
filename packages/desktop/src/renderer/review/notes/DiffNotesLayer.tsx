@@ -10,6 +10,9 @@
  *
  * В режиме коммита слоя нет вовсе (решение сверки M22): заметки ставятся и показываются только в
  * диффе ветки.
+ *
+ * Добавленный или удалённый файл целиком (`onlySide`) — один редактор и одна сторона заметок,
+ * без проверки ширины колонок: сравнивать не с чем.
  */
 
 import { Fragment, useLayoutEffect, useState } from 'react';
@@ -58,12 +61,31 @@ export interface DiffNotesLayerProps extends NoteHandlers {
   notes: DiffNote[];
   draft: NoteDraft | null;
   lineCount: Record<NoteSide, number>;
+  /**
+   * Файл целиком добавлен (`modified`) или удалён (`original`): заметки только на этой стороне.
+   * Редактор один — обе колонки `getOriginalEditor` / `getModifiedEditor` отдают его.
+   */
+  onlySide?: NoteSide;
 }
 
 /** Карточка или поле заметки — одно и то же в зоне и в полосе одной колонки. */
-export function NoteBody({ note, handlers, caption }: { note: DiffNote; handlers: NoteHandlers; caption?: string }): JSX.Element {
+export function NoteBody({
+  note,
+  handlers,
+  caption,
+}: {
+  note: DiffNote;
+  handlers: NoteHandlers;
+  caption?: string;
+}): JSX.Element {
   if (handlers.editing === note.id) {
-    return <NoteEditor initial={note.body} onSave={(body) => handlers.onSaveEdit(note.id, body)} onCancel={handlers.onCancelEdit} />;
+    return (
+      <NoteEditor
+        initial={note.body}
+        onSave={(body) => handlers.onSaveEdit(note.id, body)}
+        onCancel={handlers.onCancelEdit}
+      />
+    );
   }
   return (
     <NoteZone
@@ -80,7 +102,15 @@ export function NoteBody({ note, handlers, caption }: { note: DiffNote; handlers
 
 const DRAFT = 'draft';
 
-function SideNotes({ side, editor, props }: { side: NoteSide; editor: SideEditor; props: DiffNotesLayerProps }): JSX.Element {
+function SideNotes({
+  side,
+  editor,
+  props,
+}: {
+  side: NoteSide;
+  editor: SideEditor;
+  props: DiffNotesLayerProps;
+}): JSX.Element {
   const notes = props.notes.filter((note) => note.side === side);
   const draft = props.draft?.side === side ? props.draft : null;
   const specs = notes.map((note) => ({ key: note.id, afterLineNumber: note.endLine }));
@@ -94,24 +124,39 @@ function SideNotes({ side, editor, props }: { side: NoteSide; editor: SideEditor
   const nodes = useViewZones(editor, specs, width);
   return (
     <>
-      <GutterAdd editor={editor} side={side} lineCount={props.lineCount[side]} onPick={(start, end) => props.onPick(side, start, end)} />
+      <GutterAdd
+        editor={editor}
+        side={side}
+        lineCount={props.lineCount[side]}
+        onPick={(start, end) => props.onPick(side, start, end)}
+      />
       {notes.map((note) => {
         const node = nodes.get(note.id);
-        return node === undefined ? null : <Fragment key={note.id}>{createPortal(<NoteBody note={note} handlers={props} />, node)}</Fragment>;
+        return node === undefined ? null : (
+          <Fragment key={note.id}>
+            {createPortal(<NoteBody note={note} handlers={props} />, node)}
+          </Fragment>
+        );
       })}
       {draft === null || nodes.get(DRAFT) === undefined
         ? null
-        : createPortal(<NoteEditor initial="" onSave={props.onSaveDraft} onCancel={props.onCancelDraft} />, nodes.get(DRAFT) as HTMLElement)}
+        : createPortal(
+            <NoteEditor initial="" onSave={props.onSaveDraft} onCancel={props.onCancelDraft} />,
+            nodes.get(DRAFT) as HTMLElement,
+          )}
     </>
   );
 }
 
 export function DiffNotesLayer(props: DiffNotesLayerProps): JSX.Element {
+  const onlySide = props.onlySide;
   const original = props.editor.getOriginalEditor() as SideEditor;
   const modified = props.editor.getModifiedEditor() as SideEditor;
   const { onSideBySide } = props;
 
   useLayoutEffect(() => {
+    // Целый файл — одна сторона, колонки нет: ширину левого редактора не меряем.
+    if (onlySide !== undefined) return;
     // В одной колонке левый редактор — только полоса номеров: ширина не больше начала текста.
     const check = (): void => {
       const info = original.getLayoutInfo();
@@ -120,7 +165,17 @@ export function DiffNotesLayer(props: DiffNotesLayerProps): JSX.Element {
     check();
     const layout = original.onDidLayoutChange(check);
     return () => layout.dispose();
-  }, [original, onSideBySide]);
+  }, [original, onSideBySide, onlySide]);
+
+  if (onlySide !== undefined) {
+    return (
+      <SideNotes
+        side={onlySide}
+        editor={onlySide === 'original' ? original : modified}
+        props={props}
+      />
+    );
+  }
 
   return (
     <>

@@ -1,0 +1,46 @@
+/*
+ * Целый добавленный или удалённый файл во вкладке диффа (TODOS: фантомные пустые строки).
+ * Это не diff-редактор: Monaco красит каждую строку модели классом декорации.
+ * Подложка и полоса — те же токены, что у строк обычного диффа.
+ */
+
+.monaco-editor .parley-diff-added-line {
+  background-color: var(--diff-added-ground);
+}
+
+.monaco-editor .parley-diff-removed-line {
+  background-color: var(--diff-removed-ground);
+}
+
+.monaco-editor .parley-diff-added-margin {
+  background-color: var(--diff-added-gutter);
+}
+
+.monaco-editor .parley-diff-removed-margin {
+  background-color: var(--diff-removed-gutter);
+}
+
+.monaco-editor .parley-diff-added-glyph,
+.monaco-editor .parley-diff-removed-glyph {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  text-align: center;
+}
+
+.monaco-editor .parley-diff-added-glyph {
+  background-color: var(--diff-added-gutter);
+}
+
+.monaco-editor .parley-diff-removed-glyph {
+  background-color: var(--diff-removed-gutter);
+}
+
+.monaco-editor .parley-diff-added-glyph::before {
+  content: '+';
+  color: var(--git-decoration-added);
+}
+
+.monaco-editor .parley-diff-removed-glyph::before {
+  content: '−';
+  color: var(--git-decoration-deleted);
+}
