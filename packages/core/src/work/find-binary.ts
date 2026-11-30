@@ -2,21 +2,28 @@ import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { CLI_INSTALL_TOOLS, type CliInstallTool } from '../cli-tools.js';
-import { ENV_PREFIX, envRaw } from '../names.js';
+import { ENV_PREFIX, LEGACY_ENV_PREFIX } from '../names.js';
 
 /**
  * Бинаря нет в PATH. Отдельный класс, чтобы UI мог показать внятный экран вместо
  * стектрейса: без `claude` правая панель работать не может в принципе.
  */
 export class BinaryNotFoundError extends Error {
-  constructor(readonly binary: string) {
+  constructor(readonly binary: string, readonly overrideName?: string) {
     super(
-      `Binary "${binary}" was not found in PATH.\n` +
-        `Parley runs only the official, unmodified ${binary} — ` +
-        `install it and make sure it is available in PATH.`,
+      overrideName === undefined
+        ? `Binary "${binary}" was not found in PATH.\n` +
+          `Parley runs only the official, unmodified ${binary} — ` +
+          `install it and make sure it is available in PATH.`
+        : overrideMessage(overrideName, binary),
     );
     this.name = 'BinaryNotFoundError';
   }
+}
+
+export function overrideMessage(variable: string, value: string): string {
+  return `Parley uses ${variable}=${JSON.stringify(value)} instead of the default PATH lookup. ` +
+    `Unset ${variable} or point it at an executable file.`;
 }
 
 async function isExecutableFile(candidate: string): Promise<boolean> {
@@ -39,12 +46,13 @@ async function isExecutableFile(candidate: string): Promise<boolean> {
 export async function findBinary(
   binary: string,
   env: NodeJS.ProcessEnv = process.env,
+  overrideName?: string,
 ): Promise<string> {
   // Явный путь — проверяем как есть, PATH не при делах.
   if (binary.includes(path.sep)) {
     const resolved = path.resolve(binary);
     if (await isExecutableFile(resolved)) return resolved;
-    throw new BinaryNotFoundError(binary);
+    throw new BinaryNotFoundError(binary, overrideName);
   }
 
   for (const dir of (env['PATH'] ?? '').split(path.delimiter)) {
@@ -53,7 +61,7 @@ export async function findBinary(
     if (await isExecutableFile(candidate)) return candidate;
   }
 
-  throw new BinaryNotFoundError(binary);
+  throw new BinaryNotFoundError(binary, overrideName);
 }
 
 /** Ключ переменной-оверрайда без префикса: `claude` → `CLAUDE_BIN`. */
@@ -64,13 +72,23 @@ export function overrideVariable(command: string): string {
   return `${ENV_PREFIX}${overrideKey(command)}`;
 }
 
+export function binaryOverride(command: string, env: NodeJS.ProcessEnv): { name: string; value: string } | undefined {
+  const key = overrideKey(command);
+  for (const prefix of [ENV_PREFIX, LEGACY_ENV_PREFIX]) {
+    const name = prefix + key;
+    const value = env[name];
+    if (value !== undefined) return { name, value };
+  }
+  return undefined;
+}
+
 /**
  * Значение оверрайда бинаря из окружения; `undefined` — подмены нет. Сначала `PARLEY_<КОМАНДА>_BIN`, потом
  * прежнее `HARNAS_<КОМАНДА>_BIN`. Пустая строка — заданное значение («бинаря нет»: так тест отключает
  * провайдера), а не отсутствие подмены.
  */
 export function overrideValue(command: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return envRaw(env, overrideKey(command));
+  return binaryOverride(command, env)?.value;
 }
 
 /**
@@ -113,8 +131,8 @@ export async function resolveRunnerBinary(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<RunnerBinary> {
-  const override = overrideValue(command, env);
-  if (override !== undefined) return { path: await findBinary(override, env), source: 'override' };
+  const override = binaryOverride(command, env);
+  if (override !== undefined) return { path: await findBinary(override.value, env, override.name), source: 'override' };
   try {
     return { path: await findBinary(command, env), source: 'path' };
   } catch (error) {

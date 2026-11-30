@@ -29,6 +29,18 @@ describe('findBinary: бинаря нет', () => {
   });
 });
 
+describe('resolveRunnerBinary: неверный оверрайд', () => {
+  it.each([
+    ['PARLEY_CLAUDE_BIN', '/dev/null', { PARLEY_CLAUDE_BIN: '/dev/null' }],
+    ['HARNAS_CLAUDE_BIN', '/dev/null', { HARNAS_CLAUDE_BIN: '/dev/null' }],
+    ['PARLEY_CLAUDE_BIN', '', { PARLEY_CLAUDE_BIN: '', HARNAS_CLAUDE_BIN: '/bin/sh' }],
+  ] as const)('отказ называет %s и его значение "%s"', async (variable, value, env) => {
+    const failure = await resolveRunnerBinary('claude', env).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(BinaryNotFoundError);
+    expect((failure as BinaryNotFoundError).message).toContain(`${variable}="${value}"`);
+  });
+});
+
 describe('resolveRunnerBinary: точный ожидаемый бинарь (спека 2026-11-11, §4.2 п. 6)', () => {
   const make = async (): Promise<{ home: string; bin: string; cleanup: () => Promise<void> }> => {
     const home = await mkdtemp(path.join(tmpdir(), 'parley-expected-'));

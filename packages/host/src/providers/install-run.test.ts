@@ -437,6 +437,12 @@ describe('установка CLI: процесс', () => {
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('was not found') });
   });
 
+  it('выход 0, но оверрайд скрывает установленный бинарь — отказ называет переменную', async () => {
+    routes.set('claude.ai/install.sh', { body: installerScript('claude') });
+    const result = await installer({ env: { PARLEY_CLAUDE_BIN: '/dev/null' } }).instance.install('claude', 'w');
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('PARLEY_CLAUDE_BIN="/dev/null"') });
+  });
+
   it('версия не узнана или проба упала — отказ', async () => {
     routes.set('claude.ai/install.sh', { body: installerScript('claude') });
     expect(await installer({ version: null }).instance.install('claude', 'w')).toMatchObject({ ok: false, version: null, error: expect.stringContaining('version') });
