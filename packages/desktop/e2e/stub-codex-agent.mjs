@@ -436,6 +436,8 @@ function submit(text, key) {
   } else if (text === 'STUB_QUESTION_SCREEN') {
     stopSpinner();
     printQuestionScreen();
+  } else if (text === 'STUB_ASYNC_QUESTION') {
+    openAsyncQuestion();
   } else if (text === 'STUB_QUESTION') {
     stopSpinner();
     questionOpen = 'raw';
@@ -476,6 +478,23 @@ out('\x1b[?2004h');
 line('stub-codex готов');
 if (process.env.STUB_CODEX_NO_TITLE === '1') line('Do you trust the contents of this directory?');
 else title(`Ready | ${THREAD}`);
+
+let asyncQuestion = null;
+const asyncTitle = 'Which color should we use after both delays?';
+const asyncId = JSON.stringify(['request_user_input_async', 'call-delayed-answer', 0]);
+
+function followUpScreen(rows) {
+  out('\x1b[2J\x1b[H');
+  line(rows.join('\n'));
+}
+
+function openAsyncQuestion() {
+  ensureTurn();
+  asyncQuestion = 'collapsed';
+  main?.write('response_item', { type: 'function_call', name: 'request_user_input_async', call_id: 'call-delayed-answer',
+    arguments: JSON.stringify({ questions: [{ title: asyncTitle, options: ['Blue', 'Green'] }] }) });
+  followUpScreen(['• Queued follow-up inputs', '? 1 question', '⇧← to answer', '', '› Ask Codex to do anything']);
+}
 
 let composer = '';
 let pasting = false;
@@ -529,6 +548,30 @@ function interrupt() {
 
 /** Нажатия вне вставки: Enter отправляет, Tab — в очередь, остальное — набор. */
 function typed(text) {
+  if (text === '\x1b[1;2D' && asyncQuestion === 'collapsed') {
+    asyncQuestion = 'opening';
+    setTimeout(() => {
+      asyncQuestion = 'editor';
+      followUpScreen(['• Queued follow-up inputs', '', asyncTitle, '', '› 1. Blue', '2. Green', '3. Other',
+        '', 'enter submit   ⌃] skip   ⇧→ main prompt']);
+    }, 1_800);
+    return;
+  }
+  if (text === '2' && (asyncQuestion === 'editor' || asyncQuestion === 'confirming')) {
+    if (SESSIONS) appendFileSync(path.join(SESSIONS, 'follow-up-answer-keys.log'), '2\n');
+    if (asyncQuestion === 'editor') {
+      asyncQuestion = 'confirming';
+      setTimeout(() => {
+        asyncQuestion = null;
+        followUpScreen(['› Ask Codex to do anything']);
+        endTurn('task_complete');
+        main?.write('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text',
+          text: '<send_user_message_question_reply>\n' + JSON.stringify([{ questionItemId: asyncId, answer: 'Green' }])
+            + '\n</send_user_message_question_reply>' }] });
+      }, 2_400);
+    }
+    return;
+  }
   const [first, ...rest] = text.split(ARROW_DOWN);
   typeCharacters(first);
   for (const chunk of rest) {

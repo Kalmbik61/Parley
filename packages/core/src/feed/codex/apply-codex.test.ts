@@ -185,6 +185,16 @@ describe('асинхронные вопросы Codex в Chat', () => {
     expect(ofKind(again.update.state.items, 'question').map((card) => card.state)).toEqual(['answered', 'stale']);
   });
 
+  it('settles only the exact question when the native receipt is recorded after turn closure', () => {
+    const records = [native(), record({ type: 'task_complete' }, 'event_msg'), record({
+      type: 'message', role: 'user', content: [{ type: 'input_text', text: reply([answer(0, 'Ответ')]) }],
+    })];
+    const { update } = applyCodexRecords(emptyFeedState(), records, emptyCodexCursor());
+    expect(ofKind(update.state.items, 'question').map(card => [card.id, card.state])).toEqual([
+      [id(0), 'answered'], [id(2), 'stale'],
+    ]);
+  });
+
   it('обычные сообщения и повреждённые конверты сохраняются, дочерние вопросы и ответы игнорируются', () => {
     const ordinary = completed({ type: 'UserMessage', id: 'ordinary', content: [{ type: 'text', text: 'Hello' }] });
     const malformed = completed({ type: 'UserMessage', id: 'bad', content: [{ type: 'text', text: '<send_user_message_question_reply>oops</send_user_message_question_reply>' }] });
