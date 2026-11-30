@@ -8,7 +8,7 @@ All notable changes to Parley are documented in this file.
 
 ### Fixed
 
-- **Provider errors name the environment variable that hides the CLI.** When `PARLEY_<CMD>_BIN` (or the legacy `HARNAS_<CMD>_BIN`) is set but does not point to an executable file, the "not found" error, the provider readiness refusal and the installer result now name the variable and its value and say to unset it or point it at the real binary — instead of blaming PATH and suggesting a reinstall in vain. ([#276](https://github.com/Kalmbik61/Parley/pull/276))
+- **Provider errors name the environment variable that hides the CLI.** When a provider's binary override (`PARLEY_<CMD>_BIN`, or the legacy variable it replaces) is set but does not point to an executable file, the "not found" error, the provider readiness refusal and the installer result now name the variable and its value and say to unset it or point it at the real binary — instead of blaming PATH and suggesting a reinstall in vain. ([#276](https://github.com/Kalmbik61/Parley/pull/276))
 
 ## 0.39.10
 
