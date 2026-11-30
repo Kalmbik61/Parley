@@ -1,6 +1,6 @@
 {
   "name": "@parley/noise",
-  "version": "0.39.10",
+  "version": "0.39.11",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
