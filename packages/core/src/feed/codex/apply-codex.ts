@@ -373,9 +373,11 @@ function onAsyncReply(draft: FeedDraft, text: string, at: string): boolean {
     if (card?.kind !== 'question' || card.toolName !== ASYNC_QUESTION_TOOL
       || (card.state !== 'pending' && card.state !== 'stale')) continue;
     // Codex может записать точный ответ уже в следующем ходе. Replay должен показать тот же результат.
-    const { codexAnswerPending: _, ...settled } = card;
     const question = card.questions[0];
-    if (question !== undefined) draft.put({ ...settled, state: 'answered', answers: { [question.question]: reply.answer }, settledAt: at });
+    if (question === undefined) continue;
+    const settled = { ...card, state: 'answered' as const, answers: { [question.question]: reply.answer }, settledAt: at };
+    delete settled.codexAnswerPending;
+    draft.put(settled);
   }
   // Конверт повторяется в response_item и UserMessage; сырой текст в ленте не нужен.
   return true;
@@ -384,8 +386,9 @@ function onAsyncReply(draft: FeedDraft, text: string, at: string): boolean {
 function expireAsyncQuestions(draft: FeedDraft, at: string): void {
   for (const item of draft.items) {
     if (item.kind === 'question' && item.toolName === ASYNC_QUESTION_TOOL && item.state === 'pending') {
-      const { codexAnswerPending: _, ...settled } = item;
-      draft.put({ ...settled, state: 'stale', settledAt: at });
+      const settled = { ...item, state: 'stale' as const, settledAt: at };
+      delete settled.codexAnswerPending;
+      draft.put(settled);
     }
   }
 }
