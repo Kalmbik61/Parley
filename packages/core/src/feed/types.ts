@@ -229,6 +229,8 @@ export interface FeedQuestionCard extends FeedCardBase {
   kind: 'question';
   questions: FeedQuestion[];
   formPrompt?: string;
+  /** Клавиша ответа ушла в Codex, но подтверждения из журнала ещё нет. */
+  codexAnswerPending?: true;
   /** Ответ — из окна или из `PostToolUse`, если ответили в терминале. */
   answers?: Record<string, string>;
 }

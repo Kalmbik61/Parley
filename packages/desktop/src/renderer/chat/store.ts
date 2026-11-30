@@ -344,8 +344,8 @@ export const useFeedStore = create<FeedState>((set, get) => {
         }));
       try {
         const result = await current.call('feed.decide', { ref, cardId, decision });
-        // Применено — карточка сменит состояние дельтой, она же снимет `deciding`.
-        if (result.applied) return;
+        // Подтверждённый ответ или отправка в Codex — ждём дельту ленты, не разрешаем второй вызов.
+        if (result.applied || result.awaitingConfirmation) return;
         release(result.state === 'pending' ? 'not-applied' : null);
       } catch (error: unknown) {
         console.warn('[parley] feed.decide', decodeIpcError(error).message);

@@ -4685,6 +4685,29 @@ describe('Codex asynchronous question in the session feed', () => {
     expect((await service.snapshot(REF)).items.filter(item => item.kind === 'question')).toMatchObject([{ answers: decision.answers }]);
   });
 
+  it('keeps a sent answer pending without writing it twice and settles it from a late reply', async () => {
+    const file = await open();
+    // Leave even the matching editor visible to prove deduplication is by card, not by screen repaint.
+    fakes.setScreen(['• Queued follow-up inputs', '', question, '', '› 1. Blue', '2. Green', '3. Other', '', 'enter submit   ⌃] skip   ⇧→ main prompt']);
+    const submitted = service.decide(REF, itemId, decision);
+    await vi.waitFor(() => expect(fakes.writes).toEqual(['2']));
+    expect((await service.snapshot(REF)).items).toContainEqual(expect.objectContaining({
+      id: itemId, state: 'pending', codexAnswerPending: true,
+    }));
+    expect(await submitted).toEqual({ applied: false, state: 'pending', awaitingConfirmation: true });
+    expect(await service.decide(REF, itemId, decision)).toEqual({ applied: false, state: 'pending', awaitingConfirmation: true });
+    expect(fakes.writes).toEqual(['2']);
+
+    await writeFile(file, reply('Green'), { flag: 'a' });
+    fakes.emitLog();
+    await vi.waitFor(async () => {
+      const { items } = await service.snapshot(REF);
+      const card = items.find(item => item.id === itemId);
+      expect(card).toMatchObject({ state: 'answered', answers: decision.answers });
+      expect(card).not.toHaveProperty('codexAnswerPending');
+    });
+  });
+
   it('expires replayed follow-ups when their process is gone, even without a turn-start record', async () => {
     const file = path.join(await tempRoot(), 'rollout.jsonl');
     await writeFile(file, request);

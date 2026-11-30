@@ -680,7 +680,7 @@ export interface Results extends KimiMethodResults, AssistantMethodResults, Voic
   'feed.subscribe': { ok: true };
   'feed.unsubscribe': { ok: true };
   /** `applied: false` — карточка уже не ждёт (ответили в терминале, второе нажатие); `state` — её состояние. */
-  'feed.decide': { applied: boolean; state: FeedCardState };
+  'feed.decide': { applied: boolean; state: FeedCardState; awaitingConfirmation?: true };
   'feed.interrupt': { ok: true };
   /** `accepted: false` — операция уже закрыта (срок, уход окна) или ушла другому клиенту. */
   'browser.agentResult': { accepted: boolean };

@@ -1294,6 +1294,8 @@ export function createFeedService(
     const process = deps.pty.get(feed.ref);
     const question = card.questions[0];
     const answer = question && decision.kind === 'question' ? decision.answers[question.question] : undefined;
+    const awaiting = { applied: false, state: 'pending', awaitingConfirmation: true } as const;
+    if (card.codexAnswerPending) return awaiting;
     if (!codex || codex.answeringFollowUp || !process || !question || !answer) return { applied: false, state: card.state };
     const currentCard = () => feed.state.items.find((item): item is FeedQuestionCard => item.id === card.id && isCodexFollowUp(item));
     const sameSession = () => {
@@ -1311,8 +1313,14 @@ export function createFeedService(
         write: key => deps.pty.write(feed.ref, key),
         sleep,
       }, question, answer, feed.state.items.filter(isCodexFollowUp).filter(item => item.state === 'pending').flatMap(item => item.questions));
-      // A repaint or a changed prompt is not a receipt. The native response identifies the exact question.
-      if (sent) {
+      // A repaint is not a receipt. Prevent a second write while the live transcript is still catching up.
+      const pendingCard = sent && sameSession() ? currentCard() : undefined;
+      if (pendingCard?.state === 'pending') {
+        const submitted: FeedQuestionCard = { ...pendingCard, codexAnswerPending: true };
+        commit(feed, {
+          state: { ...feed.state, items: feed.state.items.map(item => item.id === submitted.id ? submitted : item) },
+          changes: [submitted],
+        });
         for (let elapsed = 0; elapsed <= ANSWER_STEP_MAX_MS && sameSession(); elapsed += ANSWER_POLL_MS) {
           await pollCodex(feed);
           if (currentCard()?.state !== 'pending') break;
@@ -1320,6 +1328,8 @@ export function createFeedService(
         }
       }
       const result = sameSession() ? currentCard() : undefined;
+      // Beyond the short RPC wait, the regular feed poll keeps looking for the exact native reply.
+      if (result?.state === 'pending' && result.codexAnswerPending) return awaiting;
       return { applied: sent && result?.state === 'answered' && result.answers?.[question.question] === answer, state: result?.state ?? 'stale' };
     } finally {
       delete codex.answeringFollowUp;

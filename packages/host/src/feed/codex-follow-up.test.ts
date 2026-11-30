@@ -32,6 +32,18 @@ describe('submitCodexFollowUp', () => {
     expect(writes).toEqual([shiftLeft, '2']);
   });
 
+  it('sends the answer when the native editor opens after the old 1.5 s deadline', async () => {
+    let elapsed = 0;
+    const writes: string[] = [];
+    const io = {
+      read: () => elapsed < 1_750 ? collapsed : editor(),
+      write: (key: string) => { writes.push(key); },
+      sleep: async (ms: number) => { elapsed += ms; },
+    };
+    expect(await submitCodexFollowUp(io, choices, 'Forest green', [choices])).toBe(true);
+    expect(writes).toEqual([shiftLeft, '2']);
+  });
+
   it('verifies Other and the entire pasted answer before Enter', async () => {
     const selected = editor().map(line => line.replace('› 1.', '  1.').replace('  3.', '› 3.'));
     const typed = selected.map(line => line.replace('3. Other', '3. 24 items'));

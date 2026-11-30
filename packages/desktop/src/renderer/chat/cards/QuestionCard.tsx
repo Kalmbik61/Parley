@@ -50,6 +50,11 @@ export function QuestionCard({ item }: { item: FeedQuestionCard }): JSX.Element 
   const { workKey, tabId } = useChatEnv();
   const { key, deciding, note, decide } = useCardDecision(item.cardId);
   const draft = useChatUiStore((state) => state.cardDrafts[key] ?? EMPTY_CARD_DRAFT);
+  const openTerminal = (): void => {
+    if (workKey !== undefined && tabId !== undefined) {
+      useLayoutStore.getState().apply(workKey, layout => updateTab(layout, tabId, { view: 'terminal' }));
+    }
+  };
   if (item.state !== 'pending') {
     const answers = item.answers === undefined ? [] : Object.entries(item.answers);
     const openedHookInspector = item.state === 'answered' && item.via === 'terminal' &&
@@ -65,10 +70,19 @@ export function QuestionCard({ item }: { item: FeedQuestionCard }): JSX.Element 
         )}
         {openedHookInspector && workKey !== undefined && tabId !== undefined ? (
           <Button type="button" size="xs" variant="outline" className="self-start"
-            onClick={() => useLayoutStore.getState().apply(workKey, layout => updateTab(layout, tabId, { view: 'terminal' }))}>
+            onClick={openTerminal}>
             {S.chat.openTerminal}
           </Button>
         ) : null}
+      </CardFrame>
+    );
+  }
+
+  if (item.codexAnswerPending) {
+    return (
+      <CardFrame item={item} status={null}>
+        <p className="m-0 [overflow-wrap:anywhere]">{item.questions[0]?.question}</p>
+        <p role="status" className="m-0 text-xs text-muted-foreground">{S.chat.card.codexAnswerPending}</p>
       </CardFrame>
     );
   }
@@ -181,7 +195,14 @@ export function QuestionCard({ item }: { item: FeedQuestionCard }): JSX.Element 
           </Button>
         )}
       </div>
-      <CardNote note={note} />
+      {item.toolName === 'request_user_input_async' && note === 'not-applied' ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p data-testid="card-note" role="alert" className="m-0 text-xs text-[var(--status-warning-text)]">{S.chat.card.codexAnswerNotSent}</p>
+          {workKey === undefined || tabId === undefined ? null : (
+            <Button type="button" size="xs" variant="outline" onClick={openTerminal}>{S.chat.openTerminal}</Button>
+          )}
+        </div>
+      ) : <CardNote note={note} />}
     </CardFrame>
   );
 }

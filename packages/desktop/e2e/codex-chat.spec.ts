@@ -475,6 +475,26 @@ test.describe('вид Chat у Codex на журнале (план 2026-10-07, Ta
     expect(errors).toEqual([]);
   });
 
+  test('одно нажатие отвечает на асинхронный вопрос с задержкой редактора и подтверждения', async () => {
+    const { window, ref } = await open(1400, 900, '0.166.0');
+    const chat = await toChat(window);
+    const question = 'Which color should we use after both delays?';
+    const cardId = JSON.stringify(['request_user_input_async', 'call-delayed-answer', 0]);
+    const card = chat.getByTestId('chat-card').filter({ hasText: question });
+    await stub(window, ref, 'STUB_ASYNC_QUESTION');
+    await card.locator('[data-option-label="Green"]').check();
+    await card.getByTestId('card-submit').click();
+
+    await expect(card.getByText('Waiting for Codex to confirm')).toBeVisible();
+    await expect(card.getByTestId('card-submit')).toHaveCount(0);
+    await expect(card.getByTestId('card-note')).toHaveCount(0);
+    const duplicate = await call(window, 'feed.decide', { ref, cardId, decision: { kind: 'question', answers: { [question]: 'Green' } } });
+    expect(duplicate).toEqual({ applied: false, state: 'pending', awaitingConfirmation: true });
+    await expect(card).toHaveAttribute('data-card-state', 'answered');
+    await expect(card.getByTestId('card-answers')).toContainText('Green');
+    expect(await readFile(path.join(codexRoot, 'follow-up-answer-keys.log'), 'utf8')).toBe('2\n');
+  });
+
   test('вопрос на экране терминала: панель в Chat показывает его, Enter с кнопки и текст из поля доходят до агента', async () => {
     const { window, ref, errors } = await open(1400, 900);
     const chat = await toChat(window);
