@@ -195,7 +195,10 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
     try {
       found = await resolveRunnerBinary(command, source());
     } catch (error) {
-      if (error instanceof BinaryNotFoundError) return fail(`The installer finished, but ${command} was not found`, output);
+      if (error instanceof BinaryNotFoundError) {
+        const message = `The installer finished, but ${command} was not found`;
+        return fail(error.overrideName === undefined ? message : `${message}. ${error.message}`, output);
+      }
       throw error;
     }
     const pathNote =

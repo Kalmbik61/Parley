@@ -20,6 +20,7 @@ import {
   isClaudeCode,
   modelChoiceError,
   printCommand,
+  providerReadinessError,
   providersFile,
   providersWithHistory,
   resolveModelEffort,
@@ -1448,6 +1449,26 @@ describe('commandBinary', () => {
     expect(overrideVariable('claude')).toBe('PARLEY_CLAUDE_BIN');
     expect(overrideValue('claude', { HARNAS_CLAUDE_BIN: '/old' })).toBe('/old');
     expect(overrideValue('claude', {})).toBeUndefined();
+  });
+});
+
+describe('providerReadinessError: бинарь не найден', () => {
+  const readiness = { needs: 'cli', error: null, version: null } as const;
+
+  it('называет оверрайд и его значение', () => {
+    expect(providerReadinessError(PROVIDERS.claude, readiness, { PARLEY_CLAUDE_BIN: '/dev/null' }))
+      .toContain('PARLEY_CLAUDE_BIN="/dev/null"');
+  });
+
+  it('без оверрайда сохраняет сообщение о PATH', () => {
+    expect(providerReadinessError(PROVIDERS.claude, readiness, {}))
+      .toBe('command claude is not in PATH — provider claude is unavailable');
+  });
+
+  it('при неизвестной версии сохраняет требование к версии рядом с оверрайдом', () => {
+    const message = providerReadinessError(PROVIDERS.glm, readiness, { PARLEY_CLAUDE_BIN: '/dev/null' });
+    expect(message).toContain('Claude Code 2.1.287 or newer');
+    expect(message).toContain('PARLEY_CLAUDE_BIN="/dev/null"');
   });
 });
 

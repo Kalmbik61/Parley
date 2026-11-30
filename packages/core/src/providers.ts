@@ -8,7 +8,7 @@ import { readSecret, type SecretId } from './secrets.js';
 import { isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
 import { parseVersion } from './work/channel.js';
 import type { Provider } from './session-index.js';
-import { expectedRunnerBinary, overrideValue, resolveRunnerBinary } from './work/find-binary.js';
+import { binaryOverride, expectedRunnerBinary, overrideMessage, overrideValue, resolveRunnerBinary } from './work/find-binary.js';
 import { parleyHome } from './work/store.js';
 import type { WorkProvider } from './work/types.js';
 
@@ -985,7 +985,7 @@ export async function providerReadiness(entry: ProviderEntry, options: ProviderR
 }
 
 /** Safe refusal text shared by MCP and host; includes no credentials. */
-export function providerReadinessError(entry: ProviderEntry, readiness: ProviderReadiness): string | null {
+export function providerReadinessError(entry: ProviderEntry, readiness: ProviderReadiness, env: NodeJS.ProcessEnv = process.env): string | null {
   if (readiness.error !== null) return readiness.error;
   // Провайдер окна называется своим именем (`entry.label`: у аккаунта с пустой меткой стандартное уже посчитано).
   const name = isManagedEntry(entry) || entry.family === 'qwen' ? entry.label : 'GLM';
@@ -993,13 +993,20 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   const cli = entry.family === 'qwen' ? entry.runner.command : 'Claude Code';
   if (readiness.needs === 'sign-in' && entry.id === 'kimi') return 'Kimi Code is not signed in. Run kimi login and try again.';
   if (readiness.needs === 'sign-in') return `${name} is not signed in: open Settings → Providers and press Sign in`;
-  // DO1: a 1.x OpenCode is found but never run; the card says what to do instead of a generic "newer required".
-  if (readiness.needs === 'cli' && entry.family === 'opencode' && readiness.version !== null && isOpenCodeLegacy(readiness.version)) {
-    return `OpenCode 1.x found (${readiness.version}); Parley supports 2.x: install OpenCode 2 and check again`;
+  if (readiness.needs === 'cli') {
+    const override = binaryOverride(entry.runner.command, env);
+    const hint = override === undefined ? '' : overrideMessage(override.name, override.value);
+    // DO1: a 1.x OpenCode is found but never run; the card says what to do instead of a generic "newer required".
+    if (entry.family === 'opencode' && readiness.version !== null && isOpenCodeLegacy(readiness.version)) {
+      const message = `OpenCode 1.x found (${readiness.version}); Parley supports 2.x: install OpenCode 2 and check again`;
+      return hint ? `${message}. ${hint}` : message;
+    }
+    if (entry.runner.minVersion === undefined) {
+      return hint || `command ${entry.runner.command} is not in PATH — provider ${entry.id} is unavailable`;
+    }
+    const requirement = `${name} requires ${cli} ${entry.runner.minVersion} or newer`;
+    return hint ? `${requirement}. ${hint}` : `${requirement}; install or update the CLI and check again`;
   }
-  if (readiness.needs === 'cli') return entry.runner.minVersion === undefined
-    ? `command ${entry.runner.command} is not in PATH — provider ${entry.id} is unavailable`
-    : `${name} requires ${cli} ${entry.runner.minVersion} or newer; install or update the CLI and check again`;
   if (readiness.needs !== 'key') return null;
   return entry.custom === undefined
     ? 'GLM requires a saved Z.ai key in Providers'
