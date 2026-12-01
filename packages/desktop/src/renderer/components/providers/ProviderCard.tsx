@@ -14,6 +14,7 @@ import { AgentIcon } from '../AgentIcon.js';
 import { CheckLine, knownReason, maskedHint, newerCheck } from './check-line.js';
 import { accountOf } from './custom-provider-draft.js';
 import { GrokSignIn } from './GrokSignIn.js';
+import { NativeSignIn } from './NativeSignIn.js';
 import { NativeKimiSignIn } from './NativeKimiSignIn.js';
 import { ProviderInstall } from './ProviderInstall.js';
 import { GLM_KEY_URL, installableId, INSTALL_CONFIRM, PROVIDER_INSTALL } from './provider-install.js';
@@ -67,15 +68,15 @@ export function ProviderCard({
         : null;
   const showInstall =
     install !== null &&
-    (isGlm ? provider.needs === 'cli' || provider.version == null : !provider.available);
+    (isGlm ? provider.needs === 'cli' || provider.version == null : !provider.available && provider.needs !== 'sign-in');
   // Установка из окна (спека 2026-11-11): у GLM своей установки нет — он делит CLI Claude; нужен хост с `providers.install`.
   const installId = isGlm ? null : installableId(provider.id);
   const canInstall = installId !== null && methods.has('providers.install');
   // Qwen Code has no copy-paste command block here: its install is the host's `Install…` (spec 2026-11-11, §4.2).
-  const qwenMissing = provider.id === 'qwen' && !provider.available;
+  const qwenMissing = provider.id === 'qwen' && !provider.available && provider.needs !== 'sign-in';
   // OpenCode: not installed (no version), or a 1.x found (a version, but readiness refuses it): both offer the host's `Install…`.
   const opencodeMissing = provider.id === 'opencode' && !provider.available && provider.version == null;
-  const opencodeLegacy = provider.id === 'opencode' && !provider.available && provider.version != null;
+  const opencodeLegacy = provider.id === 'opencode' && !provider.available && provider.version != null && provider.needs !== 'sign-in';
   const kimiMissing = provider.id === 'kimi' && !provider.available && provider.needs === 'cli';
   const grokMissing = isGrok && provider.needs === 'cli';
   const missingCli = grokMissing || (showInstall && !isGlm) || qwenMissing || opencodeMissing || opencodeLegacy || kimiMissing;
@@ -292,6 +293,7 @@ export function ProviderCard({
     if (verifies && checking) return S.providerCard.checking;
     if (isGrok && provider.available && provider.grokAuth?.signedIn !== true) return S.providerCard.grok.readyCli;
     if (!provider.available) return S.providerCard.notConnected;
+    if (provider.nativeSignIn !== undefined) return S.providerCard.nativeLogin.readyCli;
     if (!verifies) return S.providerCard.connected;
     if (check === null) return S.providerCard.notVerified;
     return check.state === 'ok'
@@ -401,6 +403,7 @@ export function ProviderCard({
       {provider.id === 'qwen' && provider.available ? (
         // Qwen Code signs in inside its terminal (`/auth`): the card shows hints from local files, never a verdict.
         <div data-qwen-auth={qwenAuth?.hint ?? 'unknown'} className="space-y-1">
+          {provider.nativeSignIn === undefined || (qwenAuth !== null && qwenAuth.hint !== 'not-detected') ? <>
           <p className="text-xs text-muted-foreground">
             {qwenAuth === null
               ? S.providerCard.qwen.hint['not-detected']
@@ -409,6 +412,7 @@ export function ProviderCard({
                 : S.providerCard.qwen.hint[qwenAuth.hint]}
           </p>
           <p className="text-xs text-muted-foreground">{S.providerCard.qwen.hintNote}</p>
+          </> : null}
           <p data-qwen-model="" className="text-xs text-muted-foreground">{S.providerCard.qwen.model(qwenAuth?.model ?? null)}</p>
           <p className="text-xs text-muted-foreground">{S.providerCard.qwen.modelHelp}</p>
         </div>
@@ -429,10 +433,10 @@ export function ProviderCard({
           ) : null}
         </div>
       ) : null}
-      {provider.id === 'kimi' && provider.kimiAuth !== undefined && provider.needs !== 'cli' && (!provider.available || provider.kimiAuth.signingIn) ? (
+      {provider.id === 'kimi' && provider.kimiAuth !== undefined && provider.needs !== 'cli' ? (
         <NativeKimiSignIn running={provider.kimiAuth.signingIn} onReload={onReload} />
       ) : null}
-      {provider.id === 'opencode' && provider.available ? (
+      {provider.id === 'opencode' && provider.available && (provider.nativeSignIn === undefined || (opencodeConnected !== null && opencodeConnected > 0)) ? (
         // OpenCode signs in inside its own TUI: the card shows how many integrations `opencode auth list` reports, never a verdict.
         <div data-opencode-auth={opencodeConnected === null ? 'unknown' : opencodeConnected > 0 ? 'signed-in' : 'signed-out'} className="space-y-1">
           <p className="text-xs text-muted-foreground">
@@ -441,7 +445,10 @@ export function ProviderCard({
           <p className="text-xs text-muted-foreground">{S.providerCard.opencode.hintNote}</p>
         </div>
       ) : null}
-      {!isGlm && install !== null ? (
+      {provider.nativeSignIn !== undefined && !missingCli && methods.has('providers.signIn') ? (
+        <NativeSignIn key={`${provider.id}:${connections}`} provider={provider.id} running={provider.nativeSignIn.signingIn} onReload={onReload} />
+      ) : null}
+      {!isGlm && install !== null && provider.nativeSignIn === undefined ? (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">{S.providerCard.signIn}</p>
           {provider.available ? (

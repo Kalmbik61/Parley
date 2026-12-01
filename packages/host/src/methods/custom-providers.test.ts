@@ -419,6 +419,21 @@ async function eventNamed(client: TestClient, name: string): Promise<unknown> {
 }
 
 describe('вход в аккаунт по RPC (спека подписок 5.5, К5, К14, К17)', () => {
+  it('встроенный Claude входит через RPC; Qwen/OpenCode не подтверждают вход по установке CLI', async () => {
+    const { spawn, processes } = stubSpawn();
+    const client = await boot({ auth: { spawn, exec: async () => ({ code: 1, stdout: SIGNED_OUT }) } });
+    for (const provider of ['qwen', 'opencode']) {
+      expect((await rpc(client, 'providers.authStatus', { provider })).at(-1)?.result)
+        .toEqual({ signedIn: null, detail: null });
+    }
+    expect((await rpc(client, 'providers.signIn', { provider: 'claude' })).at(-1)?.result).toEqual({ ok: true });
+    expect(processes[0]!.launch.args).toEqual(['auth', 'login', '--claudeai']);
+    expect(await item(client, 'claude')).toMatchObject({ nativeSignIn: { signingIn: true } });
+    await rpc(client, 'providers.cancelSignIn', { provider: 'claude' });
+    expect(await eventNamed(client, 'providers.signInExit')).toMatchObject({ provider: 'claude', signedIn: false });
+    expect(await item(client, 'claude')).toMatchObject({ nativeSignIn: { signingIn: false } });
+  });
+
   it('saveCustom проверяет вход в фоне: providers.list — signedIn из службы, authStatus — signedIn и подпись', async () => {
     const calls: string[][] = [];
     const exec: AuthExec = async (_command, args) => (calls.push(args), { code: 0, stdout: SIGNED_IN });
@@ -473,7 +488,7 @@ describe('вход в аккаунт по RPC (спека подписок 5.5, 
     expect(processes).toHaveLength(1);
   });
 
-  it('состояние, вход и выход отказывают не аккаунту: встроенный claude, свой провайдер с адресом, неизвестный id — bad_request', async () => {
+  it('состояние, вход и выход отказывают API-провайдерам и неизвестным id; выход встроенного остаётся недоступен', async () => {
     const client = await boot({ version: '2.1.306' });
     await rpc(client, 'providers.saveCustom', draft);
     const calls: Array<[string, Record<string, unknown>]> = [
@@ -481,12 +496,14 @@ describe('вход в аккаунт по RPC (спека подписок 5.5, 
       ['providers.signIn', {}],
       ['providers.signOut', {}],
     ];
-    for (const provider of ['claude', 'glm', 'custom-kimi', 'custom-nothing']) {
+    for (const provider of ['glm', 'custom-kimi', 'custom-nothing']) {
       for (const [method, extra] of calls) {
         const seen = await rpc(client, method, { provider, ...extra });
         expect(seen.at(-1)?.error, `${method} ${provider}`).toMatchObject({ code: 'bad_request', message: `${provider} is not an account` });
       }
     }
+    expect((await rpc(client, 'providers.signOut', { provider: 'claude' })).at(-1)?.error)
+      .toMatchObject({ code: 'bad_request', message: 'claude is not an account' });
   });
 
   it('ввод, размер и отмена реестр не читают: без идущего входа этого id — bad_request, у не-аккаунта тоже', async () => {

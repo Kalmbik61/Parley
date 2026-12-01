@@ -124,6 +124,7 @@ interface Options {
   downloadTimeoutMs?: number;
   platform?: NodeJS.Platform;
   cli?: ReturnType<typeof createCliRun>;
+  onChange?: (command: string) => void;
 }
 
 function installer(options: Options = {}) {
@@ -135,6 +136,7 @@ function installer(options: Options = {}) {
   const instance = createCliInstaller({
     log,
     cli,
+    ...(options.onChange === undefined ? {} : { onChange: options.onChange }),
     versions: { fresh },
     updates: { checkOne },
     env,
@@ -516,5 +518,79 @@ describe('установка CLI: занятость и платформа', () 
     const { instance, exec } = installer();
     await expect(instance.install('mystery' as 'qwen', 'w')).rejects.toThrow('unsupported');
     expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe('host-owned install activity', () => {
+  it('publishes synchronous download, execution, verification and terminal snapshots without output or paths', async () => {
+    routes.set('claude.ai/install.sh', { body: installerScript('claude') });
+    const phases: unknown[] = [];
+    const { instance } = installer({
+      onChange: (command) => phases.push({ command, ...instance.current?.(command) }),
+    });
+    expect(instance.current?.('claude')).toBeUndefined();
+    const pending = instance.install('claude', 'window');
+    expect(instance.current?.('claude')).toEqual({ phase: 'downloading' });
+    expect(await instance.install('claude', 'duplicate')).toEqual({ state: 'busy' });
+    expect(phases).toHaveLength(1);
+    expect(await pending).toMatchObject({ ok: true });
+    expect(phases).toEqual(
+      ['downloading', 'installing', 'verifying', 'succeeded'].map((phase) => ({
+        command: 'claude',
+        phase,
+      })),
+    );
+    const snapshot = instance.current?.('claude');
+    expect(snapshot).toEqual({ phase: 'succeeded' });
+    if (snapshot !== undefined) snapshot.phase = 'failed';
+    expect(instance.current?.('claude')).toEqual({ phase: 'succeeded' });
+  });
+
+  it('keeps concurrent providers independent and retains failures for a retry', async () => {
+    routes.set('claude.ai/install.sh', { hang: true });
+    routes.set('chatgpt.com/codex/install.sh', { hang: true });
+    const { instance } = installer({ downloadTimeoutMs: 100 });
+    const first = instance.install('claude', 'window');
+    const second = instance.install('codex', 'window');
+    expect(instance.current?.('claude')).toEqual({ phase: 'downloading' });
+    expect(instance.current?.('codex')).toEqual({ phase: 'downloading' });
+    await Promise.all([first, second]);
+    expect(instance.current?.('claude')).toEqual({ phase: 'failed' });
+    expect(instance.current?.('codex')).toEqual({ phase: 'failed' });
+    routes.set('claude.ai/install.sh', { body: installerScript('claude') });
+    const retry = instance.install('claude', 'window');
+    expect(instance.current?.('claude')).toEqual({ phase: 'downloading' });
+    expect(instance.current?.('codex')).toEqual({ phase: 'failed' });
+    expect(await retry).toMatchObject({ ok: true });
+  });
+
+  it('marks exceptions and stopped processes failed and leaves update-busy activity untouched', async () => {
+    const cli = createCliRun();
+    let release!: () => void;
+    const update = cli.exclusive(
+      'claude',
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { instance, fresh } = installer({ cli });
+    expect(await instance.install('claude', 'window')).toEqual({ state: 'busy' });
+    expect(instance.current?.('claude')).toBeUndefined();
+    release();
+    await update;
+    routes.set('claude.ai/install.sh', { body: installerScript('claude') });
+    fresh.mockRejectedValueOnce(new Error('probe failed'));
+    await expect(instance.install('claude', 'window')).rejects.toThrow('probe failed');
+    expect(instance.current?.('claude')).toEqual({ phase: 'failed' });
+    cli.stop();
+    expect(await instance.install('claude', 'window')).toMatchObject({ ok: false });
+    expect(instance.current?.('claude')).toEqual({ phase: 'failed' });
+  });
+
+  it('records Windows refusal as a terminal failure', async () => {
+    const { instance } = installer({ platform: 'win32' });
+    await instance.install('claude', 'window');
+    expect(instance.current?.('claude')).toEqual({ phase: 'failed' });
   });
 });

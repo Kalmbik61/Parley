@@ -160,3 +160,18 @@ describe('ProvidersSettings: Qwen Code pill', () => {
     expect(document.querySelector('[data-provider-update="qwen"]')).toBeNull();
   });
 });
+
+it.each(['claude', 'codex', 'qwen', 'opencode', 'kimi', 'grok'])('opens %s settings with its native login controls', (id) => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.40.0', methods: [...REQUIRED_METHODS, 'providers.signIn'] } });
+  useProvidersStore.setState({ providers: [{ ...base(id, id, true), version: '2.4',
+    ...(id === 'kimi' ? { kimiAuth: { signingIn: false } }
+      : id === 'grok' ? { grokAuth: { signingIn: false, signedIn: true, cachedLogin: true } }
+        : { nativeSignIn: { signingIn: false } }),
+  }], signInOutput: {}, signInResult: {} });
+  useUiStore.getState().openSettingsDialog('providers', { provider: id });
+  render(<ProvidersSettings />);
+  const card = document.querySelector(`[data-provider-card="${id}"]`);
+  expect(card).not.toBeNull();
+  expect(card!.textContent).toContain(id === 'kimi' ? 'kimi.ai' : id === 'grok' ? 'Sign in to Grok' : 'Sign in');
+  if (id !== 'kimi' && id !== 'grok') expect(card!.textContent).toContain('CLI ready');
+});

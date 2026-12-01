@@ -81,3 +81,14 @@ it('allows retry after the login process fails to start', async () => {
     expect(bridge.calls.filter((c) => c.method === 'providers.signIn')).toHaveLength(2),
   );
 });
+
+
+it.each([
+  { exitCode: 129, signedIn: true, message: () => S.accounts.signInFailed },
+  { exitCode: 0, signedIn: true, message: () => S.accounts.signInDone },
+  { exitCode: 0, signedIn: null, message: () => S.providerCard.nativeLogin.unverified },
+])('shows the login outcome for exit $exitCode with account state $signedIn', ({ exitCode, signedIn, message }) => {
+  useProvidersStore.setState({ providers: [], signInOutput: {}, signInResult: { kimi: { exitCode, signedIn } } });
+  render(<NativeKimiSignIn running={false} onReload={async () => {}} />);
+  expect(screen.getByRole('status').textContent).toBe(message());
+});

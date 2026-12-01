@@ -39,7 +39,8 @@ export interface OpencodeAuthHint {
   /** The count is older than the age and no probe runs: a new probe in the background. `providers.list` does not wait for it. */
   refreshIfStale(): void;
   /** Probe now (one at a time). Never rejects. */
-  refresh(): Promise<void>;
+  /** `force` after sign-in waits for an older probe, then starts a fresh one. */
+  refresh(force?: boolean): Promise<void>;
 }
 
 export const OPENCODE_AUTH_MAX_AGE_MS = 30_000;
@@ -61,8 +62,9 @@ export function startOpencodeAuthHint(
   let asked = false;
   let inflight: Promise<void> | null = null;
 
-  const refresh = (): Promise<void> => {
+  const refresh = (force = false): Promise<void> => {
     if (probe === undefined) return Promise.resolve();
+    if (force && inflight !== null) return inflight.then(() => refresh());
     if (inflight === null) {
       probedAt = now();
       asked = true;

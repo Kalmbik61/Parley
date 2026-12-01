@@ -15,6 +15,7 @@ import https from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { BinaryNotFoundError, CLI_INSTALL_TOOLS, grokSubscriptionEnv, probeGrokCli, resolveRunnerBinary, type CliInstallPlan, type CliInstallTool } from '@parley/core';
+import type { Result } from '@parley/protocol';
 import type { Log } from '../log.js';
 import { cliEnv, createCliRun, installerEnv, type CliRun } from './cli-run.js';
 import type { CliUpdates } from './updates.js';
@@ -56,12 +57,17 @@ export interface CliInstallOutcome {
 }
 export type CliInstallResult = { state: 'busy' } | CliInstallOutcome;
 
+type InstallActivity = NonNullable<Result<'providers.list'>['providers'][number]['installActivity']>;
+
 export interface CliInstaller {
+  /** A copy of the latest host-lifetime snapshot, without output, environment or paths. */
+  current?(command: string): InstallActivity | undefined;
   install(command: CliInstallTool, who: string): Promise<CliInstallResult>;
 }
 
 export interface CliInstallerOptions {
   log: Log;
+  onChange?: (command: CliInstallTool) => void;
   /** Общий раннер: флаг занятости на CLI делят установка и обновление. */
   cli?: CliRun;
   versions: Pick<ProviderVersions, 'fresh'>;
@@ -152,6 +158,11 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
   const timeoutMs = options.timeoutMs ?? CLI_INSTALL_TIMEOUT_MS;
   const smokeTimeoutMs = options.smokeTimeoutMs ?? CLI_INSTALL_SMOKE_TIMEOUT_MS;
   const source = (): NodeJS.ProcessEnv => options.env ?? process.env;
+  const activities = new Map<string, InstallActivity>();
+  const setPhase = (command: CliInstallTool, phase: InstallActivity['phase']): void => {
+    activities.set(command, { phase });
+    options.onChange?.(command);
+  };
 
   const install = async (command: CliInstallTool, who: string): Promise<CliInstallOutcome> => {
     const descriptor = CLI_INSTALL_TOOLS[command];
@@ -185,6 +196,7 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
       const [interpreter, ...flags] = plan.interpreter;
       if (interpreter === undefined) return fail('No interpreter for this installer');
       const env = command === 'grok' ? { ...grokSubscriptionEnv(source()), GROK_CHANNEL: 'stable' } : installerEnv(source());
+      setPhase(command, 'installing');
       result = await cli.exec(interpreter, [...flags, file, ...plan.args], env, timeoutMs);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -193,6 +205,7 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
     if (result.timedOut) return fail('The installer timed out and was stopped', output);
     if (result.code !== 0) return fail(`The installer exited with code ${result.code ?? 'unknown'}`, output);
 
+    setPhase(command, 'verifying');
     let found;
     try {
       found = await resolveRunnerBinary(command, source());
@@ -230,9 +243,14 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
   };
 
   return {
+    current(command) {
+      const activity = activities.get(command);
+      return activity === undefined ? undefined : { ...activity };
+    },
     install(command, who) {
       if (!Object.hasOwn(CLI_INSTALL_TOOLS, command)) return Promise.reject(new Error(`unsupported command: ${command}`));
       if (platform === 'win32') {
+        setPhase(command, 'failed');
         options.log.info('provider CLI install', { who, command, ok: false, error: 'windows' });
         return Promise.resolve({
           state: 'done',
@@ -243,7 +261,17 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
           manualCommand: WINDOWS_COMMANDS[command],
         });
       }
-      return cli.exclusive(command, () => install(command, who));
+      return cli.exclusive(command, async () => {
+        setPhase(command, 'downloading');
+        try {
+          const result = await install(command, who);
+          setPhase(command, result.ok ? 'succeeded' : 'failed');
+          return result;
+        } catch (error) {
+          setPhase(command, 'failed');
+          throw error;
+        }
+      });
     },
   };
 }

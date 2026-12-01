@@ -33,7 +33,8 @@ export interface QwenCatalog {
   /** Каталог старше срока и проба не идёт — новая проба в фоне; `providers.list` её не ждёт. */
   refreshIfStale(): void;
   /** Проба сейчас: идущая делится (вызов присоединяется к ней), иначе стартует новая. Не отказывает. */
-  refresh(): Promise<void>;
+  /** `force` после входа ждёт прежнюю пробу и запускает новую. */
+  refresh(force?: boolean): Promise<void>;
 }
 
 /** Срок каталога: старше — `providers.list` просит пробу заново. */
@@ -145,8 +146,9 @@ export function startQwenCatalog(
     }
   };
 
-  const refresh = (): Promise<void> => {
+  const refresh = (force = false): Promise<void> => {
     if (probe === undefined) return Promise.resolve();
+    if (force && inflight !== null) return inflight.then(() => refresh());
     if (inflight === null) {
       const current: Promise<void> = run().finally(() => {
         if (inflight === current) inflight = null;

@@ -23,6 +23,7 @@ import type { GlmCheckService } from '../limits/glm-check.js';
 import type { LimitsService } from '../limits/limits-service.js';
 import { ZaiQuotaError } from '../limits/zai-quota.js';
 import type { AuthService } from '../providers/auth-service.js';
+import { supportsNativeSignIn } from '../providers/auth-service.js';
 import type { CustomCheckService } from '../providers/custom-check.js';
 import { serialized } from './custom-providers.js';
 import type { CodexCatalog } from '../providers/codex-catalog.js';
@@ -113,6 +114,7 @@ export function createProvidersList(
   opencodeAuth?: Pick<OpencodeAuthHint, 'current' | 'refreshIfStale'>,
   kimiAuth?: Pick<KimiAuth, 'current' | 'refreshIfStale'>,
   kimiCatalog?: Pick<import('../providers/kimi-catalog.js').KimiCatalog, 'refreshIfStale'>,
+  installer?: Pick<CliInstaller, 'current'>,
 ): Handler<'providers.list'> {
   return async () => {
     catalog?.refreshIfStale();
@@ -172,6 +174,7 @@ export function createProvidersList(
           argsOverridden: entry.argsOverridden === true,
           ...(check === undefined ? {} : { check }),
           ...(custom === undefined ? {} : { custom }),
+          ...(supportsNativeSignIn(entry) && auth !== undefined ? { nativeSignIn: { signingIn: auth.signingIn(entry.id) } } : {}),
           ...(entry.id === 'kimi' ? { kimiAuth: { signingIn: auth?.signingIn(entry.id) ?? false } } : {}),
           ...(entry.family === 'grok' ? {
             ...(readiness.error !== null ? {} : { grokAuth: { signingIn: auth?.signingIn(entry.id) ?? false, signedIn, cachedLogin: auth?.grokLoginHint?.() ?? false } }),
@@ -189,26 +192,35 @@ export function createProvidersList(
     // Лимиты берутся последними и разом, уже после всех ожиданий: событие `providers.limitsChanged`,
     // пришедшее пока список собирался, окно получило раньше ответа, и ответ не должен вернуть ему
     // старое значение.
+    const snapshot = await Promise.all(
+      providers.map(async ({ grokVersion, ...item }) => {
+        const entry = registry[item.id]!;
+        const command = entry.family === 'grok' && providerCompatibilityError(entry) !== null ? '' : entry.runner.command;
+        // GLM's fresh probe refreshes the shared command before either family's row reads it.
+        const version = grokVersion !== undefined ? grokVersion : versions?.get(command) ?? null;
+        // `update` читает только кэш на диске: сеть спрашивает фоновая проверка, а не этот ответ.
+        const update = updates === undefined ? undefined : await updates.current(command, version);
+        // `cli` — состояние для строки «всегда видно» (спека Qwen, §4.4); тоже только из кэша.
+        const cli = (await updates?.status?.(command, version)) ?? undefined;
+        return {
+          ...item,
+          version,
+          limits: limits?.get(item.id) ?? null,
+          ...(update === undefined ? {} : { update }),
+          ...(cli === undefined ? {} : { cli }),
+        };
+      }),
+    );
+    // Read host-owned activity after every asynchronous field: an earlier changed event must not be overwritten.
     return {
-      providers: await Promise.all(
-        providers.map(async ({ grokVersion, ...item }) => {
-          const entry = registry[item.id]!;
-          const command = entry.family === 'grok' && providerCompatibilityError(entry) !== null ? '' : entry.runner.command;
-          // GLM's fresh probe refreshes the shared command before either family's row reads it.
-          const version = grokVersion !== undefined ? grokVersion : versions?.get(command) ?? null;
-          // `update` читает только кэш на диске: сеть спрашивает фоновая проверка, а не этот ответ.
-          const update = updates === undefined ? undefined : await updates.current(command, version);
-          // `cli` — состояние для строки «всегда видно» (спека Qwen, §4.4); тоже только из кэша.
-          const cli = (await updates?.status?.(command, version)) ?? undefined;
-          return {
-            ...item,
-            version,
-            limits: limits?.get(item.id) ?? null,
-            ...(update === undefined ? {} : { update }),
-            ...(cli === undefined ? {} : { cli }),
-          };
-        }),
-      ),
+      providers: snapshot.map((item) => {
+        const entry = registry[item.id]!;
+        const command = entry.runner.command;
+        const installActivity = entry.custom === undefined && item.id === command && Object.hasOwn(CLI_INSTALL_TOOLS, command)
+          ? installer?.current?.(command)
+          : undefined;
+        return { ...item, ...(installActivity === undefined ? {} : { installActivity }) };
+      }),
     };
   };
 }

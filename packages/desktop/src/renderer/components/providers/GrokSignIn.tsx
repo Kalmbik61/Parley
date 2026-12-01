@@ -39,9 +39,9 @@ export function GrokSignIn({ auth, onReload }: { auth: GrokAuth; onReload: () =>
     }
   };
 
-  if (signedIn === true && !signingIn) return null;
   const message = result !== undefined && result.exitCode >= 128 ? S.providerCard.grok.canceled
     : result !== undefined && result.exitCode !== 0 ? S.accounts.signInFailed
+    : signedIn === true ? S.accounts.signInDone
     : signedIn === false ? S.providerCard.grok.required
     : cachedLogin === true ? S.providerCard.grok.cachedLogin : S.providerCard.grok.unverified;
   return (

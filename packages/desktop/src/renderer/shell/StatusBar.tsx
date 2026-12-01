@@ -39,6 +39,7 @@ import { useHostStore } from '../store/host.js';
 import { providerIsConnected, useProvidersStore, type ProviderInfo } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.js';
+import { InstallActivitySegment } from './InstallActivitySegment.js';
 import { CapacitySegment } from './CapacitySegment.js';
 import { DiagnosticsSegment } from './DiagnosticsSegment.js';
 import { SEGMENT_BUTTON } from './segment.js';
@@ -403,6 +404,7 @@ export function StatusBar({
         <RefreshCw aria-hidden size={14} className={cn(refreshBusy && 'animate-spin motion-reduce:animate-none motion-reduce:hidden')} />
         {refreshBusy ? <Hourglass aria-hidden size={14} className="hidden motion-reduce:block" /> : null}
       </button>
+      {status.state === 'connected' ? <InstallActivitySegment /> : null}
       <ConnectedProviders providers={providers} resets={roomy} onRestartHost={() => onRestartHostOpenChange(true)} />
       {/* Уведомление хоста — заполнитель: берёт то, что осталось, и уступает первым. */}
       <span className="min-w-0 flex-1 truncate text-right">{noticeLine}</span>

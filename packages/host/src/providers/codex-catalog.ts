@@ -38,6 +38,8 @@ export interface CodexCatalog {
   current(): ModelOption[] | null;
   /** Каталог старше срока и проба не идёт — новая проба в фоне; новый список — в файл и `onChange`. */
   refreshIfStale(): void;
+  /** Recheck after native sign-in even while the previous catalog is fresh. */
+  refresh(force?: boolean): Promise<void>;
 }
 
 /** Срок каталога (спека 5.2): старше — `providers.list` просит пробу заново. */
@@ -214,12 +216,23 @@ export function startCodexCatalog(
     }
   };
 
+  let inflight: Promise<void> | null = null;
+  const refresh = (force = false): Promise<void> => {
+    if (force && inflight !== null) return inflight.then(() => refresh());
+    if (inflight === null) {
+      const current = run().finally(() => { if (inflight === current) inflight = null; });
+      inflight = current;
+    }
+    return inflight;
+  };
+
   return {
-    ready: run(),
+    ready: refresh(),
     current: () => models,
+    refresh,
     refreshIfStale() {
       if (probe === undefined || running || now() - probedAt < maxAgeMs) return;
-      void run();
+      void refresh();
     },
   };
 }
