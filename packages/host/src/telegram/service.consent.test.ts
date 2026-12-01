@@ -4,9 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_CONFIG } from '@parley/core';
+import { DEFAULT_CONFIG, openMemoryDb } from '@parley/core';
 import type { ParleyConfig } from '@parley/core';
 import type { AssistantSettings, AssistantState, ConsentCard, WorksSnapshot } from '@parley/protocol';
+import { createRouter } from '../notifications/router.js';
+import { createNotificationStore, type NotificationStore } from '../notifications/store.js';
 import { createTelegramService } from './service.js';
 import type { TelegramService, TelegramServiceDeps } from './service.js';
 import { T } from './texts.js';
@@ -109,7 +111,11 @@ const auditLines = (): any[] =>
 
 const emit = (change: Partial<Change>): void => consentListener?.({ upsert: [], removed: [], ...change });
 
+/** Реальный store на памяти и роутер TELEGRAM_ONLY: общие часы с сервисом (`Date.now`). */
+let notifyStore: NotificationStore;
 function make(): TelegramService {
+  notifyStore = createNotificationStore(openMemoryDb());
+  const notifyRouter = createRouter({ store: notifyStore, mode: () => 'TELEGRAM_ONLY', presence: () => ({ appActive: false, telegramAllowed: true }) });
   const works = { snapshot: () => ({ entries: [], branches: {} }) as unknown as WorksSnapshot, onChange: () => () => undefined, onMail: () => () => undefined };
   const activity = { get: () => undefined, onChange: () => () => undefined };
   const assistant = {
@@ -118,6 +124,8 @@ function make(): TelegramService {
     reset: vi.fn(),
     decide: vi.fn(async () => ({ applied: true, error: null })),
     onState: () => () => undefined,
+    card: () => null,
+    onCardChanged: () => () => undefined,
     settings: () => SETTINGS,
     state: () => IDLE_STATE,
   };
@@ -145,6 +153,7 @@ function make(): TelegramService {
     fetch: fakeFetch,
     engine: null,
     macName: 'MacBook',
+    notifications: { store: notifyStore, router: notifyRouter, hostId: 'local' },
     log: () => undefined,
   } as unknown as TelegramServiceDeps);
 }
@@ -346,5 +355,72 @@ describe('telegram: карточка согласия на папку', () => {
     await settle();
     expect(consents.decide).not.toHaveBeenCalled();
     expect(calls('answerCallbackQuery').at(-1)!.params.text).toBe(T.noLongerCurrent);
+  });
+});
+
+describe('telegram: карточка agent-switch', () => {
+  const SWITCH: ConsentCard = {
+    id: 'c-05',
+    kind: 'agent-switch',
+    projectPath: '/Users/me/code/my_harnas',
+    ref: { projectPath: '/Users/me/code/my_harnas', workId: 'w-01', sessionId: 's-03' },
+    provider: 'codex',
+    providerLabel: 'Codex',
+    model: 'gpt-6-astra',
+    reason: 'the Claude limit is near',
+    requestedBy: { sessionId: 's-11', label: 'Greta' },
+    at: '2026-10-30T10:00:00Z',
+    state: 'pending',
+  };
+
+  it('уходит текстом «@s11 asks to continue @s03 on Codex (model): reason» с кнопками Allow/Deny', async () => {
+    await bootLinked();
+    const message = await sendCard(SWITCH);
+    expect(message.params.text).toBe(
+      '<b>Continue on another provider?</b>\n@s11 asks to continue @s03 on Codex (gpt-6-astra): the Claude limit is near. Allow stops @s03 now and continues it there.\nRequested by Greta · my_harnas',
+    );
+    const shortId = shortIdOf(message);
+    expect(buttons(message).map((b) => [b.text, b.callback_data])).toEqual([['Allow', `pc1:${shortId}:a`], ['Deny', `pc1:${shortId}:d`]]);
+  });
+
+  it('нажатие Allow: consents.decide(id, allow), квитанция «Allowed ✓»', async () => {
+    pending = [SWITCH];
+    await bootLinked();
+    const message = await sendCard(SWITCH);
+    push([tap(messageIdOf(shortIdOf(message)), `pc1:${shortIdOf(message)}:a`)]);
+    await settle();
+    expect(consents.decide).toHaveBeenCalledWith('c-05', 'allow');
+    expect(edits()[0]!.params.text).toBe(`${message.params.text}\n\nAllowed ✓`);
+  });
+
+  const ROLE: ConsentCard = {
+    ...SWITCH,
+    id: 'c-06',
+    provider: 'qwen',
+    providerLabel: 'Qwen Code',
+    model: null,
+    roleChange: {
+      from: 'builtin:architect',
+      to: null,
+      readOnlyLost: true,
+      text: 'Architect is a read-only role and does not run on Qwen Code. The session will continue without a role, and can edit files and run commands.',
+    },
+  } as ConsentCard;
+
+  it('смена роли — своей строкой карточки (спека 2026-11-12, 2.4)', async () => {
+    await bootLinked();
+    const message = await sendCard(ROLE);
+    expect(message.params.text).toBe(
+      '<b>Continue on another provider?</b>\n@s11 asks to continue @s03 on Qwen Code: the Claude limit is near. Allow stops @s03 now and continues it there.\nArchitect is a read-only role and does not run on Qwen Code. The session will continue without a role, and can edit files and run commands.\nRequested by Greta · my_harnas',
+    );
+  });
+
+  it('Allow карточки со сменой роли передаёт её подтверждение', async () => {
+    pending = [ROLE];
+    await bootLinked();
+    const message = await sendCard(ROLE);
+    push([tap(messageIdOf(shortIdOf(message)), `pc1:${shortIdOf(message)}:a`)]);
+    await settle();
+    expect(consents.decide).toHaveBeenCalledWith('c-06', 'allow', { from: 'builtin:architect', to: null });
   });
 });

@@ -32,6 +32,10 @@ describe('sanitizeForSend', () => {
     expect(sanitizeForSend('a\x07b\x7fc\td\ne')).toBe('abc\td\ne');
   });
 
+  it('C1 (в том числе 0x9b — CSI восьмибитных терминалов) вырезан', () => {
+    expect(sanitizeForSend('a\x9b31mb')).not.toContain('\x9b');
+  });
+
   it('OSC 52 вырезается целиком, тело не остаётся мусором', () => {
     expect(sanitizeForSend('\x1b]52;c;aGVsbG8=\x07rest')).toBe('rest');
     expect(sanitizeForSend('a\x1b]0;title\x1b\\b')).toBe('ab');
@@ -56,6 +60,8 @@ describe('createSender', () => {
   /** Последнее событие хуков; по умолчанию — после запуска процесса (fake: startedAt 0). */
   let lastEventAt: string | null;
   let wakeInFlight: boolean;
+  /** The Qwen process reports OSC 7501 `blocked` (`ActivityService.qwenBlocked`). */
+  let qwenBlocked = false;
   /** Замок смены модели и effort этой сессии занят (`SessionsService.exclusive.held`). */
   let switching: boolean;
 
@@ -66,6 +72,7 @@ describe('createSender', () => {
     activityState = 'idle';
     lastEventAt = new Date(1000).toISOString();
     wakeInFlight = false;
+    qwenBlocked = false;
   });
 
   afterEach(() => {
@@ -75,6 +82,7 @@ describe('createSender', () => {
   function sender() {
     const activity = {
       get: () => ({ activity: { activity: activityState, lastEventAt } }),
+      qwenBlocked: () => qwenBlocked,
     } as unknown as ActivityService;
     return createSender({
       pty: pty.manager,
@@ -89,6 +97,146 @@ describe('createSender', () => {
     await expect(sender()({ ref, text: 'hi', submit: true })).rejects.toMatchObject({
       code: 'not_found',
       message: 'session is not running',
+    });
+  });
+
+  it('qwen: typed, not pasted, even with paragraphs and the paste mode on; a Tab becomes spaces', async () => {
+    pty.provider = 'qwen';
+    pty.paste = true;
+    const sending = sender()({ ref, text: 'line one\n\tline two', submit: true });
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(sending).resolves.toEqual({ inserted: true, submitted: true, reason: null });
+    expect(pty.writes).toEqual(['line one\n  line two', '\r']);
+  });
+
+  it('qwen OSC blocked (a dialog in its terminal) — refused, nothing written; one opening before Enter withholds Enter', async () => {
+    pty.provider = 'qwen';
+    pty.paste = true;
+    qwenBlocked = true;
+    await expect(sender()({ ref, text: 'hi', submit: true })).resolves.toEqual({ inserted: false, submitted: false, reason: 'blocked' });
+    expect(pty.writes).toEqual([]);
+    qwenBlocked = false;
+    const sending = sender()({ ref, text: 'hi', submit: true });
+    qwenBlocked = true;
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(sending).resolves.toEqual({ inserted: true, submitted: false, reason: 'blocked-before-enter' });
+    expect(pty.writes).toEqual(['hi']);
+  });
+
+  it('Kimi uses its native gate before the first provider hook and rechecks before sending Return', async () => {
+    const get = pty.manager.get;
+    pty.manager.get = (target) => {
+      const handle = get(target);
+      return handle === undefined ? undefined : { ...handle, kimiNative: true, generation: 'g' };
+    };
+    pty.paste = true;
+    let ready = false;
+    const send = createSender({
+      pty: pty.manager,
+      activity: { get: () => undefined, qwenBlocked: () => false } as unknown as ActivityService,
+      wake: { inFlight: () => false, enterDelayMs: 500 },
+      kimiSendTarget: () => ready ? { id: null, mode: 'idle' } : undefined,
+    });
+    expect(await send({ ref, text: 'hello', submit: true })).toMatchObject({ inserted: false });
+    ready = true;
+    const pending = send({ ref, text: 'hello', submit: true });
+    ready = false;
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await pending).toMatchObject({ inserted: true, submitted: false, reason: 'blocked-before-enter' });
+    expect(pty.writes).toEqual(['\x1b[200~hello\x1b[201~']);
+    expect(pty.hostDraft).toBe(true);
+  });
+
+  describe('explicit Kimi send', () => {
+    let id: string;
+    let generation: string;
+    let revision: number;
+    let pendingDialog: boolean;
+    let steerKey: '\x13' | '\x1b[13;5u' | '\r';
+    let compaction: 'pending' | 'running' | null;
+
+    beforeEach(() => {
+      const get = pty.manager.get;
+      pty.manager.get = (target) => {
+        const handle = get(target);
+        return handle === undefined ? undefined : {
+          ...handle, kimiNative: true, generation, inputRevision: () => revision,
+        };
+      };
+      pty.paste = true;
+      id = 'session_a';
+      generation = 'generation_a';
+      revision = 0;
+      pendingDialog = false;
+      steerKey = '\x13';
+      compaction = null;
+      activityState = 'working';
+    });
+
+    function kimiSender() {
+      return createSender({
+        pty: pty.manager,
+        activity: {
+          get: () => ({ activity: { activity: activityState }, metrics: { compaction } }),
+          qwenBlocked: () => false,
+        } as unknown as ActivityService,
+        wake: { inFlight: () => wakeInFlight, enterDelayMs: 500 },
+        switching: () => switching,
+        kimiSendTarget: (_ref, _draft, steer) => {
+          if (pendingDialog) return;
+          if (activityState === 'working') return steer ? { id, mode: 'steer', key: steerKey } : undefined;
+          return { id, mode: 'idle' };
+        },
+      });
+    }
+
+    it('only the explicit action writes Ctrl+S while busy; idle sends Return', async () => {
+      const send = kimiSender();
+      const prompt = { ref, text: 'change direction', submit: true };
+      expect(await send(prompt)).toMatchObject({ inserted: false, reason: 'blocked' });
+      const explicit = send({ ...prompt, intent: 'steer' });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await explicit).toMatchObject({ submitted: true, steered: true });
+      expect(pty.writes).toEqual(['\x1b[200~change direction\x1b[201~', '\x13']);
+      expect(pty.hostDraft).toBe(false);
+      activityState = 'idle';
+      const idle = send({ ...prompt, intent: 'steer' });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await idle).toEqual({ inserted: true, submitted: true, reason: null });
+      expect(pty.writes.at(-1)).toBe('\r');
+    });
+
+    it.each(['\x1b[13;5u', '\r'] as const)('submits only the native selective key %j', async (key) => {
+      steerKey = key;
+      const result = kimiSender()({ ref, text: 'selected', submit: true, intent: 'steer' });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await result).toMatchObject({ submitted: true, steered: true });
+      expect(pty.writes).toEqual(['\x1b[200~selected\x1b[201~', key]);
+    });
+
+    it('does not add to a human draft or write during a pending compaction', async () => {
+      const send = kimiSender();
+      const prompt = { ref, text: 'change direction', submit: true, intent: 'steer' } as const;
+      pty.humanDraft = true;
+      expect(await send(prompt)).toMatchObject({ inserted: false, reason: 'blocked' });
+      pty.humanDraft = false;
+      compaction = 'pending';
+      expect(await send(prompt)).toMatchObject({ inserted: false, reason: 'blocked' });
+      expect(pty.writes).toEqual([]);
+    });
+
+    it.each([
+      ['a native dialog opens', () => { pendingDialog = true; }, 'blocked-before-enter'],
+      ['compaction starts', () => { compaction = 'running'; switching = true; }, 'blocked-before-enter'],
+      ['the provider switches session in the same PTY', () => { id = 'session_b'; }, 'blocked-before-enter'],
+      ['the human presses a key without changing draft presence', () => { revision++; }, 'input'],
+      ['the PTY generation changes with the same PID', () => { generation = 'generation_b'; }, 'restarted'],
+    ] as const)('does not send a second write when %s', async (_label, race, reason) => {
+      const attempt = kimiSender()({ ref, text: 'change direction', submit: true, intent: 'steer' });
+      race();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await attempt).toEqual({ inserted: true, submitted: false, reason });
+      expect(pty.writes).toEqual(['\x1b[200~change direction\x1b[201~']);
     });
   });
 
@@ -462,6 +610,7 @@ describe('createSender: codex (спека комнат Organic, 3.6, «Ввод�
   function sender() {
     const activity = {
       get: () => ({ activity: { activity: activityState, lastEventAt } }),
+      qwenBlocked: () => false,
     } as unknown as ActivityService;
     return createSender({
       pty: pty.manager,
@@ -495,6 +644,19 @@ describe('createSender: codex (спека комнат Organic, 3.6, «Ввод�
     await expect(result).resolves.toEqual({ inserted: true, submitted: true, reason: null });
     expect(pty.writes).toEqual([PASTE('письмо занятому'), '\t']);
     expect(pty.hostDraft).toBe(false);
+  });
+
+  it('explicit Send now steers with Enter only while Codex is working', async () => {
+    const send = sender();
+    activityState = 'working';
+    const busy = send({ ref, text: 'first', submit: true, intent: 'steer' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await busy).toEqual({ inserted: true, submitted: true, reason: null, steered: true });
+    activityState = 'idle';
+    const idle = send({ ref, text: 'second', submit: true, intent: 'steer' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await idle).toEqual({ inserted: true, submitted: true, reason: null });
+    expect(pty.writes).toEqual([PASTE('first'), '\r', PASTE('second'), '\r']);
   });
 
   it('клавиша решается на отправке: ход кончился за паузу — Enter, начался — Tab', async () => {

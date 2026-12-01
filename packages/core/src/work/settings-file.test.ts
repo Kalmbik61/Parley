@@ -10,12 +10,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BROWSER_TOOLS } from '../mcp/browser-tools.js';
+import { TOOLS } from '../mcp/tools.js';
 import { MCP_SERVER_NAME } from '../names.js';
 import {
   BROWSER_PERMISSIONS,
+  CLOSE_SESSION_PERMISSION,
   FEED_HOOK_EVENTS,
   HOOK_COMMAND,
   HOOK_EVENTS,
+  PACKET_BRIDGE_TIMEOUT_SEC,
+  packetBridgeCommand,
   workSettings,
   workSettingsJson,
   writeWorkSettings,
@@ -65,6 +69,46 @@ describe('workSettings', () => {
   });
 });
 
+describe('мост пакета состояния комнаты на SessionStart (спека 2026-11-16, 3.5)', () => {
+  const url = 'http://127.0.0.1:4242/hooks';
+  const bridge = packetBridgeCommand('/home/me/.parley/bin/parley-packet-hook', 'http://127.0.0.1:4242/hooks/packet', 'PARLEY_HOOK_TOKEN');
+
+  it('без моста файл побайтно прежний: поле packetBridge ничего не меняет, когда его нет', () => {
+    const before = workSettingsJson({ hookUrl: url });
+    expect(workSettingsJson({ hookUrl: url, packetBridge: undefined })).toBe(before);
+    expect(workSettingsJson()).toBe(workSettingsJson({ packetBridge: undefined }));
+    const group = workSettings({ hookUrl: url }).hooks['SessionStart']?.[0]?.hooks ?? [];
+    expect(group.map((hook) => hook.type)).toEqual(['command', 'http']);
+  });
+
+  it('с мостом в группе SessionStart два командных хука, второй с пределом 2 секунды; остальные события и группы не тронуты', () => {
+    const plain = workSettings({ hookUrl: url });
+    const withBridge = workSettings({ hookUrl: url, packetBridge: bridge });
+    const hooks = withBridge.hooks['SessionStart']?.[0]?.hooks ?? [];
+    expect(hooks.filter((hook) => hook.type === 'command')).toEqual([
+      { type: 'command', command: HOOK_COMMAND },
+      { type: 'command', command: bridge, timeout: PACKET_BRIDGE_TIMEOUT_SEC },
+    ]);
+    expect(PACKET_BRIDGE_TIMEOUT_SEC).toBe(2);
+    expect(hooks).toHaveLength(3);
+    expect(withBridge.hooks['SessionStart']).toHaveLength(1);
+    // Всё, кроме этой одной записи, совпадает с файлом без моста.
+    const stripped = structuredClone(withBridge);
+    stripped.hooks['SessionStart']?.[0]?.hooks.splice(1, 1);
+    expect(stripped).toEqual(plain);
+  });
+
+  it('без регистрации хуков (нет hookUrl) моста в файле нет', () => {
+    expect(workSettingsJson({ packetBridge: bridge })).toBe(workSettingsJson());
+    expect(workSettings({ packetBridge: bridge }).hooks['SessionStart']?.[0]?.hooks).toHaveLength(1);
+  });
+
+  it('команда: запускатель, адрес и имя переменной с токеном; путь с кавычкой и долларом экранируется', () => {
+    expect(bridge).toBe('"/home/me/.parley/bin/parley-packet-hook" "http://127.0.0.1:4242/hooks/packet" PARLEY_HOOK_TOKEN');
+    expect(packetBridgeCommand('/a "b"/$x/hook', 'http://h/p', 'PARLEY_HOOK_CAPABILITY')).toBe('"/a \\"b\\"/\\$x/hook" "http://h/p" PARLEY_HOOK_CAPABILITY');
+  });
+});
+
 describe('выключение плагинов в сессии (сокращение списка скиллов)', () => {
   it('без disablePlugins файл побайтно прежний, поля enabledPlugins нет', () => {
     expect(workSettingsJson({ disablePlugins: [] })).toBe(workSettingsJson());
@@ -86,6 +130,24 @@ describe('выключение плагинов в сессии (сокраще�
     expect(off.enabledPlugins).toEqual({ 'superpowers@official': false, 'omc@market': false, 'figma@official': false });
     expect(Object.keys(off).sort()).toEqual(['enabledPlugins', 'hooks', 'statusLine']);
     expect(workSettingsJson({ disablePlugins: ids })).not.toMatch(/disableAllHooks|permissions/);
+  });
+});
+
+describe('решения о серверах MCP проекта (спека 2026-11-02, 7)', () => {
+  it('без projectMcp или с пустыми списками файл побайтно прежний', () => {
+    const plain = workSettingsJson({});
+    expect(workSettingsJson({ projectMcp: { enabled: [], disabled: [] } })).toBe(plain);
+    expect(workSettings({}) as unknown as Record<string, unknown>).not.toHaveProperty('enabledMcpjsonServers');
+  });
+
+  it('enabledMcpjsonServers и disabledMcpjsonServers — только эти два ключа добавляются, хуки и statusLine на месте', () => {
+    const base = workSettings({ model: 'sonnet' });
+    const withMcp = workSettings({ model: 'sonnet', projectMcp: { enabled: ['a', 'a'], disabled: ['b'] } });
+    expect(withMcp).toEqual({ ...base, enabledMcpjsonServers: ['a'], disabledMcpjsonServers: ['b'] });
+  });
+
+  it('только выключенные: enabledMcpjsonServers — пустой список, а не отсутствие ключа', () => {
+    expect(workSettings({ projectMcp: { enabled: [], disabled: ['a', 'b'] } })).toMatchObject({ enabledMcpjsonServers: [], disabledMcpjsonServers: ['a', 'b'] });
   });
 });
 
@@ -394,7 +456,7 @@ describe('writeWorkSettings', () => {
     const settings = JSON.parse(await readFile(file, 'utf8'));
     const allow = [
       ...(autonomous ? [`mcp__${MCP_SERVER_NAME}`] : []),
-      ...(allowBrowser ? BROWSER_PERMISSIONS : []),
+      ...(allowBrowser ? [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] : []),
     ];
     expect(settings.permissions).toEqual(allow.length ? { allow } : undefined);
     expect(settings.sandbox).toEqual(autonomous
@@ -533,14 +595,14 @@ describe('токен хуков, заданный явно (спека подп�
 });
 
 describe('все инструменты браузера разрешены заранее, browser_evaluate, browser_cookies и browser_storage тоже (решение владельца 2026-10-21, 5.4)', () => {
-  const ALLOWED = ['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads'].map((op) => `mcp__parley__browser_${op}`);
+  const ALLOWED = ['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close'].map((op) => `mcp__parley__browser_${op}`);
 
   it('без канала агента правил нет', () => {
     expect(workSettings()).not.toHaveProperty('permissions');
   });
 
-  it('с каналом — четырнадцать правил allow и никакого ask (правило ask сильнее allow и спрашивало бы при каждом вызове); без канала — поля нет', () => {
-    expect(workSettings({ allowBrowser: true }).permissions).toEqual({ allow: ALLOWED });
+  it('с каналом — четырнадцать правил браузера и close_session в allow и никакого ask (правило ask сильнее allow и спрашивало бы при каждом вызове); без канала — поля нет', () => {
+    expect(workSettings({ allowBrowser: true }).permissions).toEqual({ allow: [...ALLOWED, 'mcp__parley__close_session'] });
     for (const op of ['evaluate', 'cookies', 'storage']) expect(workSettings({ allowBrowser: true }).permissions?.allow).toContain(`mcp__parley__browser_${op}`);
     expect(workSettingsJson({ allowBrowser: true })).not.toContain('"ask"');
     expect(workSettings({ allowBrowser: false })).not.toHaveProperty('permissions');
@@ -548,6 +610,14 @@ describe('все инструменты браузера разрешены за
 
   it('имена правил собраны из настоящих имён сервера и инструментов', () => {
     expect(BROWSER_PERMISSIONS).toEqual(BROWSER_TOOLS.map((tool) => `mcp__${MCP_SERVER_NAME}__${tool.name}`));
+    const close = TOOLS.find((tool) => tool.name === 'close_session');
+    expect(close).toBeDefined();
+    expect(CLOSE_SESSION_PERMISSION).toBe(`mcp__${MCP_SERVER_NAME}__${close?.name}`);
+  });
+
+  it('close_session разрешён сессии с каналом без вопроса; у сессии без канала правила нет', () => {
+    expect(workSettings({ allowBrowser: true }).permissions?.allow).toContain(CLOSE_SESSION_PERMISSION);
+    expect(workSettings({ allowBrowser: false })).not.toHaveProperty('permissions');
   });
 });
 

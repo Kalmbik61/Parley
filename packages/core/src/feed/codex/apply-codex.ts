@@ -10,6 +10,8 @@
  *
  * `Reasoning` пропускается (thinking у Claude тоже не показывается); `ContextCompaction` — заметка `compact`; запись
  * `compacted` её не дублирует. Незнакомый тип элемента — пропуск и счётчик `skipped` для `host.log`.
+ * Нативные async-вопросы из `response_item` и `item_completed` объединяются по questionItemId.
+ * Ответы из диалога Codex снимают карточки по тому же id; оставшиеся вопросы истекают с концом хода.
  *
  * Картинки (план 2026-10-09): записи приходят после обхода картинок хоста (`stash.ts`), поэтому картинка `McpToolCall`
  * в `result.content` — блок со ссылкой, а не base64; сводку вызова собирает `toolResponseOf`. `ImageView` хост снабжает
@@ -26,12 +28,14 @@ import {
   FeedDraft,
   finishAgent,
   finishTool,
+  putMail,
   limitText,
   newText,
   newTool,
   withChild,
 } from '../reduce.js';
 import {
+  FEED_INPUT_LIMIT,
   FEED_TEXT_LIMIT,
   type FeedAgent,
   type FeedError,
@@ -39,6 +43,7 @@ import {
   type FeedNotice,
   type FeedNoticeData,
   type FeedPrompt,
+  type FeedQuestionCard,
   type FeedState,
   type FeedTool,
   type FeedToolStatus,
@@ -71,6 +76,7 @@ const msAt = (value: unknown, fallback: string): string =>
   typeof value === 'number' && Number.isFinite(value) ? new Date(value).toISOString() : fallback;
 
 function contentText(content: unknown): string {
+  if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
     .filter(isRecord)
@@ -163,7 +169,7 @@ function onTurnContext(draft: FeedDraft, record: RolloutRecord): void {
   draft.put(item);
 }
 
-function onItem(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, agentId: string | null): void {
+function onItem(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, agentId: string | null, mail: boolean): void {
   const item = record.payload['item'];
   if (!isRecord(item)) return;
   const type = str(item, 'type');
@@ -177,13 +183,19 @@ function onItem(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, ag
       return;
     case 'UserMessage': {
       if (agentId !== null) return;
-      const { text } = limitText(contentText(item['content']), FEED_TEXT_LIMIT);
+      const message = contentText(item['content']);
+      if (onAsyncReply(draft, message, endAt)) return;
+      const { text } = limitText(message, FEED_TEXT_LIMIT);
       const prompt: FeedPrompt = { id: `prompt:${id}`, at: startAt, kind: 'prompt', text, images: imageCount(item['content']) };
       draft.put(prompt);
       return;
     }
     case 'AgentMessage': {
       if (agentId !== null) return;
+      if (item['delivery'] === 'async' && Array.isArray(item['questions'])) {
+        putAsyncQuestions(draft, id, item['questions'], endAt);
+        return;
+      }
       const text = contentText(item['content']);
       if (text !== '') draft.put(newText(`text:${id}`, endAt, id, text, false));
       return;
@@ -230,7 +242,9 @@ function onItem(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, ag
       const args = isRecord(item['arguments']) ? item['arguments'] : {};
       const result = isRecord(item['result']) ? mcpResult(item['result']) : undefined;
       const error = isRecord(item['error']) ? str(item['error'], 'message') : str(item, 'error');
-      putTool(draft, agentId, finishTool(newTool(id, `mcp__${server}__${name}`, args, startAt, agentId), statusOf(item), result ?? error ?? undefined, endAt));
+      const finished = finishTool(newTool(id, `mcp__${server}__${name}`, args, startAt, agentId), statusOf(item), result ?? error ?? undefined, endAt);
+      putTool(draft, agentId, finished);
+      if (mail && agentId === null) putMail(draft, finished);
       return;
     }
     case 'Extension': {
@@ -299,25 +313,116 @@ function onItem(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, ag
   cursor.skipped += 1;
 }
 
-function applyRecord(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, agentId: string | null): void {
+const ASYNC_QUESTION_TOOL = 'request_user_input_async';
+
+function putAsyncQuestions(draft: FeedDraft, callId: string, questions: unknown[], at: string): void {
+  questions.forEach((raw, index) => {
+    if (!isRecord(raw)) return;
+    const title = str(raw, 'title');
+    if (title === null || title.trim() === '') return;
+    const id = JSON.stringify([ASYNC_QUESTION_TOOL, callId, index]);
+    // Оба формата журнала и replay описывают ту же карточку, включая уже снятую.
+    if (draft.has(id)) return;
+    const options = Array.isArray(raw['options'])
+      ? raw['options'].filter((option): option is string => typeof option === 'string' && option.trim() !== '')
+      : [];
+    const question = title.slice(0, FEED_INPUT_LIMIT);
+    const labels = options.map(label => label.slice(0, FEED_INPUT_LIMIT));
+    const truncated = title.length > FEED_INPUT_LIMIT || options.some(label => label.length > FEED_INPUT_LIMIT);
+    const card: FeedQuestionCard = {
+      id, cardId: id, at, kind: 'question', state: 'pending', via: 'terminal',
+      toolUseId: callId, toolName: ASYNC_QUESTION_TOOL,
+      toolInput: { questions: [{ title: question, options: labels }] },
+      questions: [{ question, header: null, options: labels.map(label => ({ label, description: null })), multiSelect: false }],
+      ...(truncated ? { truncated: true } : {}),
+    };
+    draft.put(card);
+  });
+}
+
+function onAsyncQuestion(draft: FeedDraft, record: RolloutRecord): void {
+  const payload = record.payload;
+  const type = str(payload, 'type');
+  if ((type !== 'function_call' && type !== 'custom_tool_call') || str(payload, 'name') !== ASYNC_QUESTION_TOOL) return;
+  const callId = str(payload, 'call_id');
+  const args = str(payload, type === 'function_call' ? 'arguments' : 'input');
+  if (callId === null || args === null) return;
+  let input: unknown;
+  try {
+    input = JSON.parse(args);
+  } catch {
+    return;
+  }
+  if (isRecord(input) && Array.isArray(input['questions'])) putAsyncQuestions(draft, callId, input['questions'], record.at);
+}
+
+/** Заголовок в ответе TUI может быть обрезан: связываем только по полному questionItemId. */
+function onAsyncReply(draft: FeedDraft, text: string, at: string): boolean {
+  const match = /^\s*<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>\s*$/.exec(text);
+  if (match === null) return false;
+  let replies: unknown;
+  try {
+    replies = JSON.parse(match[1] as string);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(replies) || !replies.every((reply) => isRecord(reply)
+    && typeof reply['questionItemId'] === 'string' && typeof reply['answer'] === 'string')) return false;
+  for (const reply of replies as Array<{ questionItemId: string; answer: string }>) {
+    const card = draft.get(reply.questionItemId);
+    if (card?.kind !== 'question' || card.toolName !== ASYNC_QUESTION_TOOL
+      || (card.state !== 'pending' && card.state !== 'stale')) continue;
+    // Codex может записать точный ответ уже в следующем ходе. Replay должен показать тот же результат.
+    const question = card.questions[0];
+    if (question === undefined) continue;
+    const settled = { ...card, state: 'answered' as const, answers: { [question.question]: reply.answer }, settledAt: at };
+    delete settled.codexAnswerPending;
+    draft.put(settled);
+  }
+  // Конверт повторяется в response_item и UserMessage; сырой текст в ленте не нужен.
+  return true;
+}
+
+function expireAsyncQuestions(draft: FeedDraft, at: string): void {
+  for (const item of draft.items) {
+    if (item.kind === 'question' && item.toolName === ASYNC_QUESTION_TOOL && item.state === 'pending') {
+      const settled = { ...item, state: 'stale' as const, settledAt: at };
+      delete settled.codexAnswerPending;
+      draft.put(settled);
+    }
+  }
+}
+
+function applyRecord(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, agentId: string | null, mail: boolean): void {
   if (record.type === 'turn_context') {
     if (agentId === null) onTurnContext(draft, record);
+    return;
+  }
+  if (record.type === 'response_item') {
+    if (agentId === null) {
+      onAsyncQuestion(draft, record);
+      if (record.payload['type'] === 'message' && record.payload['role'] === 'user') {
+        onAsyncReply(draft, contentText(record.payload['content']), record.at);
+      }
+    }
     return;
   }
   if (record.type !== 'event_msg') return;
   const kind = str(record.payload, 'type');
   if (kind === 'item_completed') {
     cursor.modern = true;
-    onItem(draft, record, cursor, agentId);
+    onItem(draft, record, cursor, agentId, mail);
     return;
   }
   if (agentId !== null) return;
   if (kind === 'task_started') draft.turnStartedAt = record.at;
   // Ход мог уже закрыть хук `Stop`: повторное закрытие по журналу не даёт второй черты.
-  // Ждущие карточки не снимаем: запрос одобрения Codex идёт из ячейки code mode, которая переживает ход; пустой
+  // Карточки одобрения не снимаем: запрос Codex идёт из ячейки code mode, которая переживает ход; пустой
   // ответ хуку уводит Codex в окно TUI, где `exec` ждёт без срока (разбор 2026-10-16).
-  else if (kind === 'task_complete' && draft.turnStartedAt !== null) closeTurn(draft, record.at, false, true);
-  else if (kind === 'turn_aborted' && draft.turnStartedAt !== null) closeTurn(draft, record.at, true, true);
+  else if (kind === 'task_complete' || kind === 'turn_aborted') {
+    expireAsyncQuestions(draft, record.at);
+    if (draft.turnStartedAt !== null) closeTurn(draft, record.at, kind === 'turn_aborted', true);
+  }
 }
 
 export function applyCodexRecords(
@@ -325,6 +430,7 @@ export function applyCodexRecords(
   records: readonly RolloutRecord[],
   cursor: CodexCursor,
   agentId: string | null = null,
+  mail = true,
 ): { update: FeedUpdate; cursor: CodexCursor } {
   const draft = new FeedDraft(state);
   const next: CodexCursor = { ...cursor };
@@ -333,17 +439,17 @@ export function applyCodexRecords(
       if (record.ordinal <= next.lastOrdinal) continue;
       next.lastOrdinal = record.ordinal;
     }
-    applyRecord(draft, record, next, agentId);
+    applyRecord(draft, record, next, agentId, mail);
   }
   return { update: draft.done(), cursor: next };
 }
 
 export function feedFromCodexRollout(
   records: readonly RolloutRecord[],
-  options: { limit?: number; historyStart?: number } = {},
+  options: { limit?: number; historyStart?: number; context?: 'root' | 'child' } = {},
 ): { state: FeedState; cursor: CodexCursor } {
   const start: CodexCursor = { ...emptyCodexCursor(), lastOrdinal: (options.historyStart ?? 0) - 1 };
-  const { update, cursor } = applyCodexRecords(emptyFeedState(), records, start);
+  const { update, cursor } = applyCodexRecords(emptyFeedState(), records, start, null, options.context !== 'child');
   let { state } = update;
   const conversational = records.some((record) => record.type === 'response_item' || (record.type === 'event_msg' && str(record.payload, 'type') !== 'token_count'));
   if (!cursor.modern && conversational) {

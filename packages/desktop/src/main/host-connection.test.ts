@@ -1,12 +1,13 @@
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { HostPaths } from '@parley/host';
-import { BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, COMPACT_WORKS_FEATURE, encodeLine, LineDecoder, PROTOCOL_VERSION, ROOMS_MAIL_FEATURE } from '@parley/protocol';
+import { ASSISTANT_ACTIONS_FEATURE, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, COMPACT_WORKS_FEATURE, encodeLine, LineDecoder, PROTOCOL_VERSION, ROOMS_MAIL_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../shared/strings.js';
-import { answerBrowserAgentOps, HostConnection } from './host-connection.js';
+import { answerBrowserAgentOps, HostConnection, realProcesses } from './host-connection.js';
 
 interface FakeServerOptions {
   hostVersion?: string;
@@ -14,6 +15,7 @@ interface FakeServerOptions {
   liveSessions?: number;
   /** Список методов в ответе `hello`; не задан — поля нет, как у хоста до этапа 3. */
   methods?: string[];
+  features?: string[];
   /** События сразу после ответа `hello` — как повтор активности настоящего хоста. */
   afterHello?: unknown[];
   /** Всё, что клиент прислал: `hello`, вызовы методов (этап B2: что окно шлёт хосту). */
@@ -26,6 +28,10 @@ interface FakeServerOptions {
   shutdownHangs?: boolean;
   /** На `host.info` не отвечает вовсе. */
   infoHangs?: boolean;
+  /** Подключения для управляемого выхода фейкового процесса. */
+  sockets?: Socket[];
+  /** Рукопожатие зависло, но shutdown хост ещё принимает. */
+  helloHangs?: boolean;
 }
 
 /**
@@ -40,12 +46,15 @@ function startFakeServer(paths: HostPaths, options: FakeServerOptions = {}): Pro
   const protocolOk = options.protocolOk ?? true;
   return new Promise((resolve, reject) => {
     const server = createServer((socket: Socket) => {
+      options.sockets?.push(socket);
+      socket.on('error', () => {});
       const decoder = new LineDecoder();
       socket.on('data', (chunk: Buffer) => {
         for (const raw of decoder.push(chunk)) {
           options.received?.push(raw);
           const message = raw as { id?: number; method?: string };
           if (message.method === 'hello' && typeof message.id === 'number') {
+            if (options.helloHangs) continue;
             if (!protocolOk) {
               socket.write(
                 encodeLine({
@@ -68,6 +77,7 @@ function startFakeServer(paths: HostPaths, options: FakeServerOptions = {}): Pro
                   protocol: PROTOCOL_VERSION,
                   pid: options.pid ?? process.pid,
                   ...(options.methods === undefined ? {} : { methods: options.methods }),
+                  ...(options.features === undefined ? {} : { features: options.features }),
                 },
               }),
             );
@@ -96,6 +106,12 @@ function startFakeServer(paths: HostPaths, options: FakeServerOptions = {}): Pro
                 },
               }),
             );
+          }
+          if (message.method === 'sessions.create' && typeof message.id === 'number') {
+            socket.write(encodeLine({ id: message.id, result: { ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-01' } } }));
+          }
+          if (message.method === 'browser.agentResult' && typeof message.id === 'number') {
+            socket.write(encodeLine({ id: message.id, result: { ok: true } }));
           }
         }
       });
@@ -229,21 +245,45 @@ describe('HostConnection', () => {
     fresh.close();
   });
 
+  it.each([false, true])('guards a Kimi mode on the socket before writing it (host support: %s)', async (supported) => {
+    await writeToken(paths);
+    const received: unknown[] = [];
+    const server = await startFakeServer(paths, { received, features: supported ? ['kimi-launch-modes'] : [] });
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000 });
+    try {
+      await connection.connect();
+      const params = { projectPath: '/p', workId: 'w-1', provider: 'kimi', label: '', task: '', parent: null };
+      const launch = connection.call('sessions.create', { ...params, kimiPermissionMode: 'manual' });
+      if (supported) {
+        await expect(launch).resolves.toHaveProperty('ref');
+        expect(received).toContainEqual(expect.objectContaining({ method: 'sessions.create', params: { ...params, kimiPermissionMode: 'manual' } }));
+      } else {
+        await expect(launch).rejects.toMatchObject({ data: { reason: 'kimi-launch-modes-unsupported' } });
+        expect(received).not.toContainEqual(expect.objectContaining({ method: 'sessions.create' }));
+      }
+      await expect(connection.call('sessions.create', params)).resolves.toHaveProperty('ref');
+    } finally {
+      connection.close();
+      server.close();
+    }
+  });
+
   it('activity.changed до подписки окна копится по сессии; новое подключение начинает снимок заново', async () => {
-    const activity = (sessionId: string, state: string): unknown => ({
+    const activity = (sessionId: string, state: string, terminalStatus?: { state: 'blocked' }): unknown => ({
       event: 'activity.changed',
       data: {
         ref: { projectPath: '/p', workId: 'w-0001', sessionId },
         activity: { activity: state },
         metrics: null,
+        ...(terminalStatus === undefined ? {} : { terminalStatus }),
       },
     });
     await writeToken(paths);
     let server = await startFakeServer(paths, {
-      afterHello: [activity('s-1', 'idle'), activity('s-2', 'working'), activity('s-1', 'blocked')],
+      afterHello: [activity('s-1', 'idle'), activity('s-2', 'working'), activity('s-1', 'blocked', { state: 'blocked' })],
     });
     const spawn = vi.fn(() => {
-      void startFakeServer(paths, { afterHello: [activity('s-2', 'idle')] }).then((s) => {
+      void startFakeServer(paths, { hostVersion: '0.39.8-old', afterHello: [activity('s-2', 'idle')] }).then((s) => {
         server = s;
       });
     });
@@ -259,12 +299,57 @@ describe('HostConnection', () => {
       );
     expect(states()).toEqual({ 's-1': 'blocked', 's-2': 'working' });
 
+    expect(connection.activitySnapshot().find(({ ref }) => ref.sessionId === 's-1')?.terminalStatus)
+      .toEqual({ state: 'blocked' });
+    const disconnectedSnapshots: unknown[][] = [];
+    const off = connection.onStatus((status) => {
+      if (status.state !== 'connected') disconnectedSnapshots.push(connection.activitySnapshot());
+    });
     await connection.restartHost();
+    off();
+    expect(disconnectedSnapshots.length).toBeGreaterThan(0);
+    expect(disconnectedSnapshots.every((entries) => entries.length === 0)).toBe(true);
     await vi.waitFor(() => expect(states()).toEqual({ 's-2': 'idle' }));
 
+    expect(connection.activitySnapshot()[0]?.terminalStatus).toBeUndefined();
     connection.close();
     server.close();
   }, 10000);
+
+  it('never exposes disconnected activity, and accepts replay from a legacy host', async () => {
+    const ref = { projectPath: '/p', workId: 'w-0001', sessionId: 's-1' };
+    const legacy = { ref, activity: { activity: 'idle' }, metrics: null };
+    function socket(hostVersion: string, data: unknown) {
+      const emitter = new EventEmitter();
+      return Object.assign(emitter, {
+        destroy: () => emitter.emit('close'),
+        write: (request: Buffer) => {
+          const { id } = JSON.parse(request.toString()) as { id: number };
+          const hello = { id, result: { hostVersion, protocol: PROTOCOL_VERSION, pid: process.pid } };
+          const replay = { event: 'activity.changed', data };
+          emitter.emit('data', Buffer.from(encodeLine(hello) + encodeLine(replay)));
+          return true;
+        },
+      });
+    }
+    await writeToken(paths);
+    const current = socket('new', { ...legacy, terminalStatus: { state: 'blocked', kind: 'question' } });
+    const older = socket('old', legacy);
+    const connection = new HostConnection({ paths, env: process.env, spawn: () => null });
+    // Model only the two ends of the socket. The real hello, framing, cache and connection lifecycle still run.
+    vi.spyOn(connection as unknown as { tryConnectSocket(): Promise<unknown> }, 'tryConnectSocket')
+      .mockResolvedValueOnce(current).mockResolvedValueOnce(older);
+    try {
+      await connection.connect();
+      expect(connection.activitySnapshot()[0]?.terminalStatus).toEqual({ state: 'blocked', kind: 'question' });
+      current.emit('close');
+      expect(connection.activitySnapshot()).toEqual([]);
+      await connection.connect();
+      expect(connection.activitySnapshot()).toEqual([legacy]);
+    } finally {
+      connection.close();
+    }
+  });
 
   it('host.notice до подписки окна копится на подключении; новое подключение начинает снимок заново', async () => {
     const notice = (text: string): unknown => ({
@@ -653,14 +738,14 @@ describe('операции агента над браузером (этап B2, 
     data: { opId, ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-02' }, label: 'S02', op: 'open', args: { url: 'http://localhost:5173/' } },
   });
 
-  it('hello заявляет compact-works, rooms-mail, browser-agent и browser-agent:<op> на каждую операцию', async () => {
+  it('hello заявляет compact-works, rooms-mail, browser-agent, browser-agent:<op> на каждую операцию и assistant-actions', async () => {
     await writeToken(paths);
     const received: unknown[] = [];
     const server = await startFakeServer(paths, { received });
     const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000 });
     await connection.connect();
     const hello = received.find((message) => (message as { method?: string }).method === 'hello') as { params: { features: string[] } };
-    expect(hello.params.features).toEqual([COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE)]);
+    expect(hello.params.features).toEqual([COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE]);
     connection.close();
     server.close();
   });
@@ -684,6 +769,7 @@ describe('операции агента над браузером (этап B2, 
         { opId: 'op-2', ok: false, error: { code: 'unsupported', message: 'boom' } },
       ]),
     );
+    await vi.waitFor(() => expect(connection.recentCalls().filter((call) => call.error === 'pending')).toEqual([]));
     connection.close();
     server.close();
   });
@@ -728,7 +814,11 @@ describe('HostConnection: остановка хоста при выходе', ()
   });
 
   /** Процессы-заглушки: `alive` решает, жив ли pid; сигналы — в журнал. */
-  function fakeProcesses(alive: (pid: number) => boolean, isHost: (pid: number) => boolean = () => true) {
+  function fakeProcesses(
+    alive: (pid: number) => boolean,
+    isHost: (pid: number) => boolean = () => true,
+    identity: (pid: number) => string | null = (pid) => `${pid}:t0`,
+  ) {
     const signals: Array<[number, string]> = [];
     return {
       signals,
@@ -738,6 +828,7 @@ describe('HostConnection: остановка хоста при выходе', ()
         }),
         isAlive: vi.fn(alive),
         isHost: vi.fn(isHost),
+        identity: vi.fn(identity),
       },
     };
   }
@@ -835,6 +926,54 @@ describe('HostConnection: остановка хоста при выходе', ()
     expect(foreign.signals).toEqual([]);
   }, 10_000);
 
+  it('pid жив, isHost истинно, но поколение процесса сменилось после shutdown: сигнала нет — «none»', async () => {
+    await writeToken(paths);
+    const server = await startFakeServer(paths, { pid: 999_010, ignoreShutdown: true });
+    let generation = 't0';
+    const { processes, signals } = fakeProcesses(() => true, () => true, (pid) => `${pid}:${generation}`);
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000, processes });
+    await connection.connect();
+    // Старый хост вышел, а его pid занял другой Parley-хост: жив, команда та же, время старта другое.
+    const timer = setTimeout(() => { generation = 't1'; }, 50);
+
+    await expect(connection.stopHost({ timeoutMs: 200, killGraceMs: 100 })).resolves.toBe('none');
+    clearTimeout(timer);
+    expect(signals).toEqual([]);
+    connection.close();
+    server.close();
+  }, 10_000);
+
+  it('время старта живого pid установить нельзя: сигнала нет — «none»', async () => {
+    await writeToken(paths);
+    const server = await startFakeServer(paths, { pid: 999_011, ignoreShutdown: true });
+    const { processes, signals } = fakeProcesses(() => true, () => true, () => null);
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000, processes });
+    await connection.connect();
+
+    await expect(connection.stopHost({ timeoutMs: 200, killGraceMs: 100 })).resolves.toBe('none');
+    expect(signals).toEqual([]);
+    connection.close();
+    server.close();
+  }, 10_000);
+
+  it('поколение сменилось между SIGTERM и SIGKILL: SIGKILL не шлётся', async () => {
+    await writeToken(paths);
+    const server = await startFakeServer(paths, { pid: 999_012, ignoreShutdown: true });
+    let generation = 't0';
+    const { processes, signals } = fakeProcesses(() => true, () => true, (pid) => `${pid}:${generation}`);
+    processes.kill.mockImplementation((pid: number, signal: NodeJS.Signals) => {
+      signals.push([pid, signal]);
+      generation = 't1';
+    });
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000, processes });
+    await connection.connect();
+
+    await expect(connection.stopHost({ timeoutMs: 200, killGraceMs: 100 })).resolves.toBe('killed');
+    expect(signals).toEqual([[999_012, 'SIGTERM']]);
+    connection.close();
+    server.close();
+  }, 10_000);
+
   it('связи нет и pid-файла нет — «none», сигналов нет', async () => {
     const { processes, signals } = fakeProcesses(() => true);
     const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 300, processes });
@@ -873,5 +1012,360 @@ describe('HostConnection: остановка хоста при выходе', ()
     const alive = fakeProcesses(() => true);
     const other = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 300, processes: alive.processes });
     await expect(other.liveSessions(200)).resolves.toBeNull();
+  });
+});
+
+/** Короткие сроки и вымышленные pid: проверяем остановку, не посылая сигналы процессам машины. */
+describe('HostConnection: ограниченный Restart Host', () => {
+  let home: string;
+  let paths: HostPaths;
+  let connection: HostConnection;
+  let servers: Server[];
+  let sockets: Socket[];
+  const deadlines = { timeoutMs: 60, killGraceMs: 40, killWaitMs: 40 };
+  const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), 'hr-'));
+    paths = {
+      dir: path.join(home, 'host'), socket: path.join(home, 'host', 'host.sock'),
+      token: path.join(home, 'host', 'host.token'), pid: path.join(home, 'host', 'host.pid'),
+      log: path.join(home, 'host', 'host.log'),
+    };
+    servers = [];
+    sockets = [];
+    await writeToken(paths);
+  });
+
+  afterEach(async () => {
+    connection?.close();
+    for (const socket of sockets) socket.destroy();
+    for (const server of servers) server.close();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  async function host(options: FakeServerOptions = {}) {
+    const server = await startFakeServer(paths, { ...options, sockets });
+    servers.push(server);
+    return server;
+  }
+
+  function processes() {
+    let alive = true;
+    let isHost = true;
+    let generation: string | null = 't0';
+    const signals: NodeJS.Signals[] = [];
+    return {
+      signals,
+      exit() {
+        alive = false;
+        for (const socket of sockets) socket.destroy();
+        for (const server of servers) server.close();
+      },
+      foreign() { isHost = false; },
+      /** Тот же pid и та же команда, но другое время старта процесса. */
+      regenerate() { generation = 't1'; },
+      /** Время старта установить нельзя (`ps` не ответил). */
+      unknownIdentity() { generation = null; },
+      hooks: {
+        isAlive: vi.fn(() => alive),
+        isHost: vi.fn(() => isHost),
+        identity: vi.fn((pid: number) => (alive && generation !== null ? `${pid}:${generation}` : null)),
+        kill: vi.fn((_pid: number, signal: NodeJS.Signals) => { signals.push(signal); }),
+      },
+    };
+  }
+
+  function replacement(proc: ReturnType<typeof processes>) {
+    return vi.fn(async () => {
+      expect(proc.hooks.isAlive()).toBe(false);
+      await host({ pid: 999_202 });
+      return null;
+    });
+  }
+
+  it('молчащий shutdown: TERM, KILL, подтверждённый выход и ровно одно новое подключение', async () => {
+    const received: unknown[] = [];
+    await host({ pid: 999_201, shutdownHangs: true, received });
+    const proc = processes();
+    proc.hooks.kill.mockImplementation((_pid, signal) => {
+      proc.signals.push(signal);
+      if (signal === 'SIGKILL') proc.exit();
+    });
+    const spawn = replacement(proc);
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const pending = connection.call('pty.send', {}).catch((error: Error) => error);
+    const started = Date.now();
+    const first = connection.restartHost(deadlines);
+    const second = connection.restartHost(deadlines);
+    expect(second).toBe(first);
+    await Promise.all([first, connection.connect()]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(proc.signals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(proc.hooks.kill.mock.calls).toEqual([[999_201, 'SIGTERM'], [999_201, 'SIGKILL']]);
+    expect(received.filter((raw) => (raw as { method: string }).method === 'host.shutdown')).toHaveLength(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(await pending).toBeInstanceOf(Error);
+    expect(connection.recentCalls().filter((call) => call.error === 'pending')).toEqual([]);
+  });
+
+  it.each(['reply', 'socket'] as const)('одного %s недостаточно: живой старый pid после KILL даёт ограниченный отказ', async (mode) => {
+    await host({ pid: 999_201, ignoreShutdown: mode === 'reply' });
+    const proc = processes();
+    const spawn = vi.fn();
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const started = Date.now();
+    await expect(connection.restartHost(deadlines)).rejects.toThrow(/exit|teardown/i);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(proc.signals).toEqual(['SIGTERM', 'SIGKILL']);
+    await settle(600);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(connection.recentCalls().filter((call) => call.error === 'pending')).toEqual([]);
+  });
+
+  it.each(['graceful', 'term'] as const)('%s: после подтверждённого выхода лишних сигналов нет', async (mode) => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    proc.hooks.kill.mockImplementation((_pid, signal) => { proc.signals.push(signal); proc.exit(); });
+    const spawn = replacement(proc);
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const timer = mode === 'graceful' ? setTimeout(() => proc.exit(), 20) : undefined;
+    try { await connection.restartHost(deadlines); } finally { clearTimeout(timer); }
+    expect(proc.signals).toEqual(mode === 'term' ? ['SIGTERM'] : []);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['close', 'stop'] as const)('%s во время teardown отменяет restart без нового процесса', async (mode) => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    const spawn = vi.fn();
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const restart = connection.restartHost(deadlines);
+    const rejected = expect(restart).rejects.toThrow();
+    if (mode === 'close') connection.close();
+    else await connection.stopHost({ timeoutMs: 20, killGraceMs: 20 });
+    await rejected;
+    await settle(600);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('restart во время зависшего hello: старое рукопожатие отменено, shutdown отправлен, второго spawn нет', async () => {
+    const received: unknown[] = [];
+    await host({ helloHangs: true, received });
+    const spawn = vi.fn(async () => { await host(); return null; });
+    connection = new HostConnection({ paths, env: process.env, spawn, connectTimeoutMs: 500 });
+    const connecting = connection.connect().catch((error: Error) => error);
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    await connection.restartHost(deadlines);
+    expect(await connecting).toBeInstanceOf(Error);
+    expect(received.filter((raw) => (raw as { method: string }).method === 'host.shutdown')).toHaveLength(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('restart при незавершённом spawn ограниченно отказывает, поздний результат не запускает новую петлю', async () => {
+    let finish!: (host: null) => void;
+    const spawn = vi.fn(() => new Promise<null>((resolve) => { finish = resolve; }));
+    connection = new HostConnection({ paths, env: process.env, spawn, connectTimeoutMs: 200 });
+    const connecting = connection.connect().catch((error: Error) => error);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+    const started = Date.now();
+    await expect(connection.restartHost(deadlines)).rejects.toThrow(/pending spawn/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    finish(null);
+    expect(await connecting).toBeInstanceOf(Error);
+    await settle(600);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(connection.recentCalls().filter((call) => call.error === 'pending')).toEqual([]);
+  });
+
+  it.each(['SIGTERM', 'SIGKILL'] as const)('pid перешёл чужому процессу перед %s: этот сигнал не отправляется', async (signalToSkip) => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    const replacePid = () => {
+      proc.foreign();
+      for (const socket of sockets) socket.destroy();
+      for (const server of servers) server.close();
+    };
+    proc.hooks.kill.mockImplementation((_pid, signal) => { proc.signals.push(signal); replacePid(); });
+    const spawn = vi.fn(async () => { await host(); return null; });
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const timer = signalToSkip === 'SIGTERM' ? setTimeout(replacePid, 20) : undefined;
+    try { await connection.restartHost(deadlines); } finally { clearTimeout(timer); }
+    expect(proc.signals).toEqual(signalToSkip === 'SIGTERM' ? [] : ['SIGTERM']);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['SIGTERM', 'SIGKILL'] as const)('pid жив и isHost истинно, но поколение сменилось перед %s: этот сигнал не отправляется', async (signalToSkip) => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    const replacePid = () => {
+      proc.regenerate();
+      for (const socket of sockets) socket.destroy();
+      for (const server of servers) server.close();
+    };
+    proc.hooks.kill.mockImplementation((_pid, signal) => { proc.signals.push(signal); replacePid(); });
+    const spawn = vi.fn(async () => { await host(); return null; });
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const timer = signalToSkip === 'SIGTERM' ? setTimeout(replacePid, 20) : undefined;
+    try { await connection.restartHost(deadlines); } finally { clearTimeout(timer); }
+    expect(proc.signals).toEqual(signalToSkip === 'SIGTERM' ? [] : ['SIGTERM']);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('время старта живого pid установить нельзя: сигналов нет, ограниченный отказ без нового процесса', async () => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    proc.unknownIdentity();
+    const spawn = vi.fn();
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const started = Date.now();
+    await expect(connection.restartHost(deadlines)).rejects.toThrow(/teardown/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(proc.signals).toEqual([]);
+    await settle(600);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('живой pid с неустановленным временем старта не считается ушедшим: отказ, а не второй хост', async () => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    const spawn = vi.fn();
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    // Тождество при подключении снято; теперь `ps` перестал отвечать при живом pid.
+    proc.unknownIdentity();
+    await expect(connection.restartHost(deadlines)).rejects.toThrow(/did not exit/);
+    expect(proc.signals).toEqual([]);
+    await settle(600);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('тождество hello снято при подключении: pid, занятый другим поколением позже, не получает сигналов', async () => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    // Первое чтение — при hello; всё, что позже, видит уже другое поколение под тем же pid.
+    let reads = 0;
+    proc.hooks.identity.mockImplementation((pid: number) => `${pid}:${reads++ === 0 ? 't0' : 't1'}`);
+    const spawn = vi.fn(async () => { await host(); return null; });
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    expect(proc.hooks.identity).toHaveBeenCalledTimes(1);
+    for (const socket of sockets) socket.destroy();
+    for (const server of servers) server.close();
+    await connection.restartHost(deadlines);
+    expect(proc.signals).toEqual([]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('pid из pid-файла: тождество читается до host.shutdown, а не после', async () => {
+    await host({ pid: 999_299, protocolOk: false, shutdownHangs: true });
+    await writeFile(paths.pid, '999201\n2026-10-30T00:00:00.000Z\n');
+    const proc = processes();
+    proc.hooks.isHost.mockImplementation((pid?: number) => pid === 999_201);
+    // Для pid-файла первое чтение — до shutdown (t0); позже под pid уже другое поколение (t1).
+    const reads: number[] = [];
+    proc.hooks.identity.mockImplementation((pid: number) => {
+      if (pid !== 999_201) return `${pid}:t0`;
+      reads.push(pid);
+      return `${pid}:${reads.length === 1 ? 't0' : 't1'}`;
+    });
+    const spawn = vi.fn(async () => { await host(); return null; });
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    // Хост принял shutdown и закрыл сокет; новый hello идёт уже к заменившему серверу.
+    const closing = setTimeout(() => {
+      for (const socket of sockets) socket.destroy();
+      for (const server of servers) server.close();
+    }, 20);
+    try { await connection.restartHost(deadlines); } finally { clearTimeout(closing); }
+    expect(proc.signals).toEqual([]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('неизвестный/чужой pid и открытый сокет: ограниченный отказ без сигналов и автоповтора', async () => {
+    const received: unknown[] = [];
+    await host({ pid: 999_201, shutdownHangs: true, received });
+    const proc = processes();
+    proc.foreign();
+    const spawn = vi.fn();
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    await expect(connection.restartHost(deadlines)).rejects.toThrow(/without a host PID/);
+    await expect(connection.connect()).rejects.toThrow(/unresolved/);
+    // Собственное destroy после отказа не превращается в доказательство выхода при следующем restart.
+    await expect(connection.restartHost(deadlines)).rejects.toThrow(/without a host PID/);
+    await settle(600);
+    expect(proc.signals).toEqual([]);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(received.filter((raw) => (raw as { method: string }).method === 'hello')).toHaveLength(1);
+  });
+
+  it.each(['mismatch', 'foreign-hello'] as const)('%s: только проверенный pid-файл используется для сигналов', async (mode) => {
+    await host({ pid: 999_299, protocolOk: mode !== 'mismatch', shutdownHangs: true });
+    await writeFile(paths.pid, '999201\n2026-10-30T00:00:00.000Z\n');
+    const proc = processes();
+    proc.hooks.isHost.mockImplementation((pid?: number) => pid === 999_201);
+    proc.hooks.kill.mockImplementation((_pid, signal) => { proc.signals.push(signal); proc.exit(); });
+    const spawn = replacement(proc);
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    await connection.restartHost(deadlines);
+    expect(proc.hooks.kill).toHaveBeenCalledTimes(1);
+    expect(proc.hooks.kill).toHaveBeenCalledWith(999_201, 'SIGTERM');
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('после отказа старый pid не забыт: следующий restart снова проверяет его и может завершиться', async () => {
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    const spawn = replacement(proc);
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    await expect(connection.restartHost(deadlines)).rejects.toThrow(/did not exit/);
+    proc.hooks.kill.mockImplementation((_pid, signal) => { proc.signals.push(signal); proc.exit(); });
+    await connection.restartHost(deadlines);
+    expect(proc.signals).toEqual(['SIGTERM', 'SIGKILL', 'SIGTERM']);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['close', 'stop'] as const)('%s во время нового hello запрещает позднее подключение и автоповтор', async (mode) => {
+    const received: unknown[] = [];
+    await host({ pid: 999_201, shutdownHangs: true });
+    const proc = processes();
+    proc.hooks.kill.mockImplementation((_pid, signal) => { proc.signals.push(signal); proc.exit(); });
+    const spawn = vi.fn(async () => { await host({ helloHangs: true, received }); return null; });
+    const statuses: string[] = [];
+    connection = new HostConnection({ paths, env: process.env, spawn, processes: proc.hooks, connectTimeoutMs: 500 });
+    await connection.connect();
+    const restart = connection.restartHost(deadlines);
+    const rejected = expect(restart).rejects.toThrow();
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 2000 });
+    connection.onStatus((status) => statuses.push(status.state));
+    if (mode === 'close') connection.close();
+    else await connection.stopHost({ timeoutMs: 20, killGraceMs: 20 });
+    await rejected;
+    await settle(600);
+    expect(statuses).not.toContain('connected');
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(connection.recentCalls().filter((call) => call.error === 'pending')).toEqual([]);
+  });
+});
+
+describe('realProcesses.identity', () => {
+  it('у живого процесса — "pid:время старта", и оно стабильно между чтениями', () => {
+    const first = realProcesses.identity(process.pid);
+    expect(first).toMatch(/^\d+:.+/);
+    expect(realProcesses.identity(process.pid)).toBe(first);
+  });
+
+  it('у несуществующего pid — null', () => {
+    expect(realProcesses.identity(2 ** 22 + 1)).toBeNull();
   });
 });

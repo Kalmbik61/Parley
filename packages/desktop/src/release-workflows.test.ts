@@ -22,6 +22,7 @@ const names = readdirSync(workflowsDir).filter((name) => /\.ya?ml$/.test(name));
 const read = (name: string): string => readFileSync(path.join(workflowsDir, name), 'utf8');
 const ci = read('ci.yml');
 const release = read('release.yml');
+const pages = read('pages.yml');
 
 /**
  * Действия, которые workflow вправе брать: каждое — по полному SHA коммита, версия — в комментарии рядом. Подвижный
@@ -32,8 +33,15 @@ const release = read('release.yml');
 const ALLOWED_ACTIONS: Record<string, { sha: string; version: string }> = {
   'actions/cache': { sha: '0057852bfaa89a56745cba8c7296529d2fc39830', version: 'v4.3.0' },
   'actions/checkout': { sha: '11d5960a326750d5838078e36cf38b85af677262', version: 'v4.4.0' },
+  'actions/deploy-pages': { sha: '368f82528645a54fb793d4d04e342629a3f51346', version: 'v5.0.1' },
   'actions/setup-node': { sha: '49933ea5288caeca8642d1e84afbd3f7d6820020', version: 'v4.4.0' },
   'actions/upload-artifact': { sha: 'ea165f8d65b6e75b540449e92b4886f43607fa02', version: 'v4.6.2' },
+  'actions/upload-pages-artifact': {
+    sha: 'fc324d3547104276b827a68afc52ff2a11cc49c9',
+    version: 'v5.0.0',
+  },
+  'docker/setup-buildx-action': { sha: 'e468171a9de216ec08956ac3ada2f0791b6bd435', version: 'v3.11.1' },
+  'docker/setup-qemu-action': { sha: '29109295f81e9208d7d86ff1c6c12d2833863392', version: 'v3.6.0' },
   'pnpm/action-setup': { sha: 'b906affcce14559ad1aafd4ab0e942779e9f58b1', version: 'v4.3.0' },
 };
 
@@ -81,8 +89,8 @@ function stepsOf(job: string): string[] {
 const stepName = (step: string): string => /^ {6}- name: (.+)$/m.exec(step)?.[1] ?? '(без имени)';
 
 describe('workflow: общие правила безопасности', () => {
-  it('есть ci.yml и release.yml', () => {
-    expect(names).toEqual(expect.arrayContaining(['ci.yml', 'release.yml']));
+  it('есть ci.yml, release.yml и pages.yml', () => {
+    expect(names).toEqual(expect.arrayContaining(['ci.yml', 'release.yml', 'pages.yml']));
   });
 
   it.each(names)(
@@ -183,29 +191,43 @@ describe('release.yml (V5)', () => {
     expect(release).toMatch(
       /^ {6}dry_run:\n(?: {8}.*\n)*? {8}type: boolean\n(?: {8}.*\n)*? {8}default: true\n/m,
     );
+    expect(release).toMatch(/^ {6}release_tag:\n(?: {8}.*\n)*? {8}type: string\n/m);
   });
 
-  it('права: по умолчанию чтение, запись — у трёх задач, и каждая просит её у себя; один прогон на ref, прерывать нельзя', () => {
+  it('права: по умолчанию чтение, запись — у трёх задач, packages: write — только у relay-image; один прогон на ref, прерывать нельзя', () => {
     expect(release).toMatch(/^permissions:\n {2}contents: read\n(?! )/m);
     const jobs = jobsOf(release);
-    expect([...jobs.keys()]).toEqual(['create-release', 'build-mac', 'publish-release']);
+    expect([...jobs.keys()]).toEqual([
+      'create-release',
+      'relay-image',
+      'build-mac',
+      'publish-release',
+    ]);
     for (const [name, job] of jobs) {
       expect(job, `${name}: права задачи`).toMatch(
-        /^ {4}permissions:\n {6}contents: write\n(?! {6})/m,
+        name === 'relay-image'
+          ? /^ {4}permissions:\n {6}contents: read\n {6}packages: write\n(?! {6})/m
+          : /^ {4}permissions:\n {6}contents: write\n(?! {6})/m,
       );
     }
+    expect(release.match(/packages: write/g)).toHaveLength(1);
     expect(release).toMatch(
-      /^concurrency:\n {2}group: release-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: false\n/m,
+      /^concurrency:\n {2}group: release-\$\{\{ inputs\.release_tag \|\| github\.ref \}\}\n {2}cancel-in-progress: false\n/m,
     );
   });
 
-  it('три задачи по цепочке: create-release → build-mac → publish-release', () => {
+  it('четыре задачи по цепочке: create-release → relay-image → build-mac → publish-release', () => {
     expect(release).toMatch(
-      /^ {2}create-release:\n[\s\S]*\n {2}build-mac:\n[\s\S]*\n {2}publish-release:\n/m,
+      /^ {2}create-release:\n[\s\S]*\n {2}relay-image:\n[\s\S]*\n {2}build-mac:\n[\s\S]*\n {2}publish-release:\n/m,
     );
-    expect(release).toMatch(/^ {2}build-mac:\n(?: {4}.*\n| *\n)*? {4}needs: create-release\n/m);
     expect(release).toMatch(
-      /^ {2}publish-release:\n(?: {4}.*\n| *\n)*? {4}needs: \[create-release, build-mac\]\n/m,
+      /^ {2}relay-image:\n(?: {4}.*\n| *\n)*? {4}needs: create-release\n/m,
+    );
+    expect(release).toMatch(
+      /^ {2}build-mac:\n(?: {4}.*\n| *\n)*? {4}needs: \[create-release, relay-image\]\n/m,
+    );
+    expect(release).toMatch(
+      /^ {2}publish-release:\n(?: {4}.*\n| *\n)*? {4}needs: \[create-release, relay-image, build-mac\]\n/m,
     );
     // Пробный прогон: create-release пропущена, и publish-release тоже; условия на publish-release нет.
     expect(release).toMatch(
@@ -216,9 +238,23 @@ describe('release.yml (V5)', () => {
 
   it('тег — только значением TAG в env, никогда в run', () => {
     for (const line of release.split('\n').filter((item) => item.includes('github.ref_name'))) {
-      expect(line).toMatch(/^ {10}TAG: \$\{\{ github\.ref_name \}\}$/);
+      expect(line).toMatch(/^ {10}TAG: \$\{\{ inputs\.release_tag \|\| github\.ref_name \}\}$/);
     }
     expect(release).toMatch(/node scripts\/release\/prepare-release\.mjs/);
+  });
+
+  it('manual recovery builds the exact validated tag and raises macOS nofile before packaging', () => {
+    const buildCheckout = stepsOf(jobsOf(release).get('build-mac') ?? '').find(
+      (step) => stepName(step) === 'Checkout',
+    );
+    const packaging = stepsOf(jobsOf(release).get('build-mac') ?? '').find(
+      (step) => stepName(step) === 'Package for macOS',
+    );
+
+    expect(buildCheckout).toMatch(/^ {10}ref: \$\{\{ inputs\.release_tag \|\| github\.ref \}\}$/m);
+    expect(packaging).toContain('sudo sysctl -w kern.maxfiles=524288 kern.maxfilesperproc=262144');
+    expect(packaging).toContain('ulimit -n 262144');
+    expect(packaging).toContain('pnpm --filter @parley/desktop dist --mac --arm64 --x64 --publish never');
   });
 
   it('сборка на macos-15: install с повтором, build, fetch-node для двух архитектур, dist с электрон-билдером', () => {
@@ -273,12 +309,12 @@ describe('release.yml (V5)', () => {
         withToken += 1;
         const script = runScripts(step).join('\n');
         const where = `${jobName} / ${stepName(step)}`;
-        expect(script, where).toMatch(/\bgh (?:api|release) |node scripts\/release\//);
+        expect(script, where).toMatch(/\bgh (?:api|release) |node scripts\/release\/|\bdocker login /);
         expect(script, where).not.toMatch(/\b(?:pnpm|npm|npx|yarn|electron-builder)\b/);
       }
     }
-    // create-release (черновик), build-mac (загрузка, гейт), publish-release (проверка, публикация).
-    expect(withToken).toBe(5);
+    // create-release (черновик), relay-image (вход в GHCR), build-mac (загрузка, гейт), publish-release (проверка, публикация).
+    expect(withToken).toBe(6);
   });
 
   it('загрузка в черновик — после сборки, проверки собранного и SHA256SUMS.txt: битые файлы в релиз не попадают', () => {
@@ -358,6 +394,94 @@ describe('release.yml (V5)', () => {
     expect(check).toBeLessThan(names.indexOf('Create the draft release'));
   });
 
+  describe('relay-image', () => {
+    const job = (): string => jobsOf(release).get('relay-image') ?? '';
+    const step = (name: string): string =>
+      stepsOf(job()).find((item) => stepName(item) === name) ?? '';
+
+    it('собирает packages/relay/Dockerfile для amd64 и arm64 с меткой source и пушит тег версии', () => {
+      const script = runScripts(step('Build and push the image')).join('\n');
+
+      expect(job()).toMatch(/^ {4}runs-on: ubuntu-latest$/m);
+      expect(script).toContain('--platform linux/amd64,linux/arm64');
+      expect(script).toContain('--file packages/relay/Dockerfile');
+      expect(script).toContain(
+        'org.opencontainers.image.source=https://github.com/Kalmbik61/Parley',
+      );
+      expect(script).toContain('--tag "ghcr.io/kalmbik61/parley-relay:$VERSION"');
+      expect(script).toContain('--push');
+      expect(job()).toMatch(/^ {6}digest: \$\{\{ steps\.push\.outputs\.digest \}\}$/m);
+    });
+
+    it('digest проверяется регулярным выражением sha256:<64 hex> до записи в output', () => {
+      const script = runScripts(step('Build and push the image')).join('\n');
+
+      expect(script).toContain('^sha256:[0-9a-f]{64}$');
+      expect(script.indexOf('^sha256:[0-9a-f]{64}$')).toBeLessThan(
+        script.indexOf('echo "digest=$digest"'),
+      );
+    });
+
+    it('пробный прогон: вход и push пропускаются, digest пуст', () => {
+      expect(step('Log in to GHCR')).toMatch(/^ {8}if: needs\.create-release\.result == 'success'$/m);
+      const script = runScripts(step('Build and push the image')).join('\n');
+      const dry = script.slice(0, script.indexOf('--push'));
+
+      expect(step('Build and push the image')).toMatch(
+        /^ {10}PUSH: \$\{\{ needs\.create-release\.result == 'success' \}\}$/m,
+      );
+      expect(dry).toContain('if [ "$PUSH" != "true" ]; then');
+      expect(dry).toContain('echo "digest=" >> "$GITHUB_OUTPUT"');
+    });
+
+    it('образы QEMU и BuildKit закреплены по digest, а не по подвижному тегу', () => {
+      expect(step('Set up QEMU')).toMatch(/^ {10}image: tonistiigi\/binfmt@sha256:[0-9a-f]{64}$/m);
+      expect(step('Set up Buildx')).toMatch(
+        /^ {10}driver-opts: image=moby\/buildkit@sha256:[0-9a-f]{64}$/m,
+      );
+    });
+
+    it('токен — только у шага входа; сборка и push его не получают', () => {
+      expect(step('Log in to GHCR')).toContain('GH_TOKEN');
+      expect(step('Build and push the image')).not.toContain('GH_TOKEN');
+      expect(step('Build and push the image')).not.toContain('secrets.');
+    });
+  });
+
+  it('build-mac берёт digest образа через env сборки и в настоящем выпуске падает без него', () => {
+    const steps = stepsOf(jobsOf(release).get('build-mac') ?? '');
+    const find = (name: string): string => steps.find((item) => stepName(item) === name) ?? '';
+    const env = /^ {10}PARLEY_RELAY_IMAGE_DIGEST: \$\{\{ needs\.relay-image\.outputs\.digest \}\}$/m;
+
+    expect(find('Build')).toMatch(env);
+    expect(find('Package for macOS')).toMatch(env);
+    const check = find('Check the relay image digest');
+    expect(check).toMatch(/^ {8}if: needs\.create-release\.result == 'success'$/m);
+    expect(runScripts(check).join('\n')).toContain('^sha256:[0-9a-f]{64}$');
+    expect(steps.map(stepName).indexOf('Check the relay image digest')).toBeLessThan(
+      steps.map(stepName).indexOf('Build'),
+    );
+    expect(find('Check the relay image digest is baked into the app')).toContain(
+      'grep -rqF "$DIGEST" packages/desktop/out/main',
+    );
+  });
+
+  it('publish-release перед публикацией проверяет, что образ тянется без входа', () => {
+    const steps = stepsOf(jobsOf(release).get('publish-release') ?? '');
+    const names = steps.map(stepName);
+    const gate = steps[names.indexOf('Check the relay image is public')] ?? '';
+    const script = runScripts(gate).join('\n');
+
+    expect(names.indexOf('Check the relay image is public')).toBeGreaterThanOrEqual(0);
+    expect(names.indexOf('Check the relay image is public')).toBeLessThan(
+      names.indexOf('Publish the release'),
+    );
+    expect(script).toContain('docker logout ghcr.io');
+    expect(script).toContain('docker buildx imagetools inspect "ghcr.io/kalmbik61/parley-relay@$DIGEST"');
+    expect(script).toContain('make the parley-relay package public');
+    expect(gate).not.toContain('GH_TOKEN');
+  });
+
   it('все скрипты, которые зовут workflow, лежат в репозитории', () => {
     const referenced = new Set(
       [...runScripts(release), ...runScripts(ci)].flatMap(
@@ -368,6 +492,80 @@ describe('release.yml (V5)', () => {
     expect(referenced.size).toBeGreaterThanOrEqual(4);
     for (const script of referenced)
       expect(existsSync(path.join(repoRoot, script)), script).toBe(true);
+  });
+});
+
+describe('pages.yml (сайт на GitHub Pages)', () => {
+  it('запускается на push в master с изменениями сайта, на pull request, после Release и вручную', () => {
+    expect(pages).toMatch(
+      /^on:\n {2}push:\n {4}branches: \[master\]\n {4}paths: \['site\/\*\*', 'scripts\/site\/\*\*', '\.github\/workflows\/pages\.yml'\]\n {2}pull_request:\n {4}paths: \[[^\n]*'site\/\*\*'[^\n]*\]\n/m,
+    );
+    // Событие release от токена репозитория других workflow не запускает, а завершение Release — запускает.
+    expect(pages).toMatch(
+      /^ {2}workflow_run:\n {4}workflows: \[Release\]\n {4}types: \[completed\]\n/m,
+    );
+    expect(pages).toMatch(/^ {2}workflow_dispatch:\n/m);
+    expect(pages).toMatch(/^permissions:\n {2}contents: read\n(?! )/m);
+  });
+
+  it('задачи: test, затем deploy; test гоняет тесты разбора заметок релиза', () => {
+    const jobs = jobsOf(pages);
+
+    expect([...jobs.keys()]).toEqual(['test', 'deploy']);
+    expect(runScripts(jobs.get('test') ?? '')).toEqual([
+      'node --test scripts/site/releases.test.mjs',
+    ]);
+  });
+
+  it('deploy: после test, только не на pull request и только из master, права pages и id-token, окружение github-pages', () => {
+    const deploy = jobsOf(pages).get('deploy') ?? '';
+
+    expect(deploy).toMatch(/^ {4}needs: test$/m);
+    expect(deploy).toMatch(
+      /^ {4}if: github\.ref == 'refs\/heads\/master' && github\.event_name != 'pull_request'$/m,
+    );
+    expect(deploy).toMatch(
+      /^ {4}permissions:\n {6}contents: read\n {6}pages: write\n {6}id-token: write\n(?! {6})/m,
+    );
+    expect(deploy).toMatch(/^ {4}environment:\n {6}name: github-pages\n/m);
+  });
+
+  it('в Pages уходит папка site; шаги deploy идут по порядку: снимок релизов, загрузка, выкладка', () => {
+    const steps = stepsOf(jobsOf(pages).get('deploy') ?? '');
+
+    expect(steps.map(stepName)).toEqual([
+      'Checkout',
+      'Snapshot the release list',
+      'Upload the site',
+      'Deploy',
+    ]);
+    expect(steps[2]).toMatch(/^ {10}path: site$/m);
+  });
+
+  it('снимок релизов отсекает черновики и пререлизы в jq и пишется токеном только в этом шаге', () => {
+    const step =
+      stepsOf(jobsOf(pages).get('deploy') ?? '').find(
+        (item) => stepName(item) === 'Snapshot the release list',
+      ) ?? '';
+    const script = runScripts(step).join('\n');
+
+    expect(script).toContain('select((.draft or .prerelease) | not)');
+    expect(script).toContain('> site/releases.json');
+    expect(step).toMatch(/^ {10}GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}$/m);
+    expect(pages.match(/secrets\./g)).toHaveLength(1);
+  });
+
+  it('один прогон на ref, выкладку не прерываем', () => {
+    expect(pages).toMatch(
+      /^concurrency:\n {2}group: pages-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: false\n/m,
+    );
+  });
+
+  it('тест, который гоняет workflow, и снимок в .gitignore лежат в репозитории', () => {
+    expect(existsSync(path.join(repoRoot, 'scripts', 'site', 'releases.test.mjs'))).toBe(true);
+    expect(readFileSync(path.join(repoRoot, '.gitignore'), 'utf8')).toMatch(
+      /^site\/releases\.json$/m,
+    );
   });
 });
 
@@ -396,7 +594,8 @@ describe('release.yml: шаг «коммит тега лежит в master» —
     git('commit', '-q', '-m', file);
     return git('rev-parse', 'HEAD');
   };
-  const runStep = () => spawnSync('bash', ['-c', script], { cwd: repo, env, encoding: 'utf8' });
+  const runStep = (tag = 'v1.0.0') =>
+    spawnSync('bash', ['-c', script], { cwd: repo, env: { ...env, TAG: tag }, encoding: 'utf8' });
 
   beforeEach(() => {
     repo = mkdtempSync(path.join(tmpdir(), 'rel-master-'));
@@ -409,19 +608,20 @@ describe('release.yml: шаг «коммит тега лежит в master» —
   });
 
   it('шаг в файле есть', () => {
-    expect(script).toContain('git merge-base --is-ancestor HEAD origin/master');
+    expect(script).toContain('git rev-parse --verify "${TAG}^{commit}"');
+    expect(script).toContain('git merge-base --is-ancestor "$tagged_commit" origin/master');
   });
 
   it('тег на коммите из истории master (и на его конце) — проходит', () => {
     const first = commit('a');
     commit('b');
+    git('tag', 'v1.0.0', first);
+    git('tag', 'v1.0.1', 'master');
     // Так выглядит master после `actions/checkout` с `fetch-depth: 0`: ветка — как удалённая `origin/master`.
     git('update-ref', 'refs/remotes/origin/master', 'HEAD');
 
-    git('checkout', '-q', '--detach', first);
-    expect(runStep().status).toBe(0);
-    git('checkout', '-q', '--detach', 'master');
-    expect(runStep().status).toBe(0);
+    expect(runStep('v1.0.0').status).toBe(0);
+    expect(runStep('v1.0.1').status).toBe(0);
   });
 
   it('тег на коммите ветки, которой нет в master, — релиз не создаётся', () => {
@@ -429,6 +629,7 @@ describe('release.yml: шаг «коммит тега лежит в master» —
     git('update-ref', 'refs/remotes/origin/master', 'HEAD');
     git('checkout', '-q', '-b', 'feat/release');
     commit('c');
+    git('tag', 'v1.0.0', 'HEAD');
 
     const result = runStep();
 
@@ -438,6 +639,7 @@ describe('release.yml: шаг «коммит тега лежит в master» —
 
   it('master не найден (нет origin/master) — тоже отказ, а не тихий пропуск', () => {
     commit('a');
+    git('tag', 'v1.0.0', 'HEAD');
 
     expect(runStep().status).not.toBe(0);
   });

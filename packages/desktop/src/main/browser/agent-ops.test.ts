@@ -15,7 +15,9 @@ import { createEmulation } from './emulation.js';
 import { createPageRegistry } from './agent-pages.js';
 import { createAgentWindow } from './agent-window.js';
 import { createTypingClock } from './human-typing.js';
-import { captureSpec, createAgentOps, NOT_MOUNTED_NOTE, openableHref, type AgentOps } from './agent-ops.js';
+import { captureSpec, createAgentOps, NOT_MOUNTED_NOTE, openableHref, openableTarget, resolveAgentTarget, type AgentOps } from './agent-ops.js';
+import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
+import { CLIENT_CERT_HINT, type ClientCert } from './client-cert.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const OTHER_REF = { projectPath: '/proj', workId: 'w-2', sessionId: 's-01' };
@@ -60,7 +62,7 @@ function sendWith(options: { viewport?: { width: number; height: number }; conte
 }
 
 /** Окно отвечает на просьбу своим ответом (если он задан) сразу после неё, как ответил бы рендерер. */
-function setup(overrides: { allowed?: boolean; reply?: AgentOpenTabResult | null; sent?: boolean; openMs?: number; owners?: BrowserAgentOwner[]; confirmSurface?: boolean; captureReadyMs?: number; windowHeight?: number; screenDpr?: number; screenDprHangs?: boolean; screenDprRejects?: boolean; guestCallMs?: number; opTimeoutMs?: number } = {}) {
+function setup(overrides: { allowed?: boolean; reply?: AgentOpenTabResult | null; sent?: boolean; openMs?: number; owners?: BrowserAgentOwner[]; confirmSurface?: boolean; captureReadyMs?: number; windowHeight?: number; screenDpr?: number; screenDprHangs?: boolean; screenDprRejects?: boolean; guestCallMs?: number; opTimeoutMs?: number; basicAuth?: Pick<BasicAuth, 'remember' | 'holdForPage' | 'dropPage' | 'isPending' | 'onPending'>; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'> } = {}) {
   const asked: AgentOpenTab[] = [];
   const state = { allowed: overrides.allowed ?? true, reply: overrides.reply === undefined ? { tabId: 'browser:aaaaaa', reused: false, mounted: true } : overrides.reply };
   const openTab = vi.fn((e: AgentOpenTab): boolean => {
@@ -79,6 +81,8 @@ function setup(overrides: { allowed?: boolean; reply?: AgentOpenTabResult | null
     snapshot: vi.fn((id: number): DevtoolsSnapshot | null => snapshots.get(id) ?? EMPTY),
     send: vi.fn(sendWith() as <T>(id: number, method: string, params?: Record<string, unknown>) => Promise<T>),
     responseBody: vi.fn(async (): Promise<{ text: string; base64: boolean; truncated: boolean } | null> => null),
+    // Пути с окном операции (`open`, `navigate`, `action`) подписываются на события гостя: файловый диалог (`createWindowHooks`).
+    onEvent: vi.fn((): (() => void) => () => undefined),
   };
   const emulation = {
     current: vi.fn((): ViewportSpec | null => null),
@@ -123,6 +127,8 @@ function setup(overrides: { allowed?: boolean; reply?: AgentOpenTabResult | null
     ...(overrides.screenDprHangs === true ? { screenDpr: () => new Promise<number | null>(() => undefined) } : {}),
     ...(overrides.screenDprRejects === true ? { screenDpr: () => Promise.reject(new Error('Script failed to execute')) } : {}),
     ...(overrides.guestCallMs === undefined ? {} : { guestCallMs: overrides.guestCallMs }),
+    ...(overrides.basicAuth === undefined ? {} : { basicAuth: overrides.basicAuth }),
+    ...(overrides.clientCert === undefined ? {} : { clientCert: overrides.clientCert }),
   };
   const ops: AgentOps = createAgentOps(deps);
   // Окно всегда начинает с `hello`: записи до него реестр пропускает.
@@ -237,6 +243,108 @@ describe('open (спека 5.1 browser_open)', () => {
     expect(openableHref('https://example.com/')).toBe('https://example.com/');
     expect(openableHref('file:///etc/hosts')).toBeNull();
     expect(openableHref('javascript:alert(1)')).toBeNull();
+  });
+
+  it('openableTarget: пара user:pass отделена от адреса; openableHref и resolveAgentTarget — тот же контракт', () => {
+    expect(openableTarget('https://admin:p%40ss@stand.example.test/a?b=1#c')).toEqual({
+      href: 'https://stand.example.test/a?b=1#c',
+      credentials: { username: 'admin', password: 'p@ss' },
+    });
+    expect(openableTarget('http://localhost:5173/')).toEqual({ href: 'http://localhost:5173/', credentials: null });
+    expect(openableTarget('file://u:p@host/x')).toBeNull();
+    expect(openableHref('https://admin:pw@stand.example.test/')).toBe('https://stand.example.test/');
+    expect(resolveAgentTarget('https://u:p@h.test/x', 'http://localhost/')).toEqual({ href: 'https://h.test/x', credentials: { username: 'u', password: 'p' } });
+    expect(resolveAgentTarget('/x', 'https://app.test/a')).toEqual({ href: 'https://app.test/x', credentials: null });
+  });
+
+  const authMock = () => ({ remember: vi.fn(), holdForPage: vi.fn(), dropPage: vi.fn(), isPending: () => false, onPending: () => () => undefined });
+
+  it('open с user:pass@: пара ложится за страницей, названной окном, и только в basic-auth main; окно и ответ агенту — без пароля', async () => {
+    const basicAuth = authMock();
+    const { run, asked } = setup({ basicAuth });
+    const result = await run({ url: 'http://admin:s3cret@127.0.0.1:8080/secret' });
+    expect(basicAuth.holdForPage).toHaveBeenCalledWith('browser:aaaaaa', 'http://127.0.0.1:8080', { username: 'admin', password: 's3cret' });
+    expect(basicAuth.remember).not.toHaveBeenCalled();
+    expect(asked[0]?.url).toBe('http://127.0.0.1:8080/secret');
+    expect(JSON.stringify(asked)).not.toContain('s3cret');
+    expect(JSON.stringify(result)).not.toContain('s3cret');
+  });
+
+  it('отказанный open (чужой хозяин, ответ окна «предел» или «нет работы», нет окна) пару не кладёт', async () => {
+    const url = 'http://admin:s3cret@127.0.0.1:8080/secret';
+    const denied = authMock();
+    expect(codeOf(await setup({ basicAuth: denied, owners: [] }).run({ url }))).toBe('access_denied');
+    const limit = authMock();
+    expect(codeOf(await setup({ basicAuth: limit, reply: { error: 'limit' } }).run({ url }))).toBe('bad_request');
+    const none = authMock();
+    expect(codeOf(await setup({ basicAuth: none, reply: { error: 'no_work' } }).run({ url }))).toBe('window_not_connected');
+    const silent = authMock();
+    expect(codeOf(await setup({ basicAuth: silent, sent: false }).run({ url }))).toBe('window_not_connected');
+    for (const mock of [denied, limit, none, silent]) expect(mock.holdForPage).not.toHaveBeenCalled();
+  });
+
+  it('параллельные open одного origin держат пары за своими страницами, а не перезаписывают друг друга', async () => {
+    const basicAuth = authMock();
+    const { run, state } = setup({ basicAuth });
+    state.reply = { tabId: 'browser:aaaaaa', reused: false, mounted: false };
+    await run({ url: 'http://one:p1@127.0.0.1:8080/a' });
+    state.reply = { tabId: 'browser:bbbbbb', reused: false, mounted: false };
+    await run({ url: 'http://two:p2@127.0.0.1:8080/b' });
+    expect(basicAuth.holdForPage.mock.calls).toEqual([
+      ['browser:aaaaaa', 'http://127.0.0.1:8080', { username: 'one', password: 'p1' }],
+      ['browser:bbbbbb', 'http://127.0.0.1:8080', { username: 'two', password: 'p2' }],
+    ]);
+  });
+
+  it('страница не смонтирована — пара остаётся за страницей (без срока); закрытие страницы (gone) её снимает', async () => {
+    const basicAuth = authMock();
+    const { ops, run, state } = setup({ basicAuth });
+    state.reply = { tabId: 'browser:aaaaaa', reused: false, mounted: false };
+    okResult(await run({ url: 'http://admin:s3cret@127.0.0.1:8080/' }));
+    expect(basicAuth.holdForPage).toHaveBeenCalledTimes(1);
+    ops.registerTab({ kind: 'gone', generation: GEN, workKey: WORK, pageId: 'browser:aaaaaa' });
+    expect(basicAuth.dropPage).toHaveBeenCalledWith('browser:aaaaaa');
+  });
+
+  it('open переиспользует смонтированную страницу: пара — её гостю (отвечает ждущему вызову), а не в общий «лоток»', async () => {
+    const basicAuth = authMock();
+    const { ops, run, state } = setup({ basicAuth, openMs: 200 });
+    register(ops, { pageId: 'browser:aaaaaa' });
+    state.reply = { tabId: 'browser:aaaaaa', reused: true, mounted: true };
+    okResult(await run({ url: 'http://admin:s3cret@127.0.0.1:8080/' }));
+    expect(basicAuth.remember).toHaveBeenCalledWith(7, 'http://127.0.0.1:8080', { username: 'admin', password: 's3cret' });
+    expect(basicAuth.holdForPage).not.toHaveBeenCalled();
+  });
+
+  it('open при висящем выборе сертификата: loaded false сразу и CLIENT_CERT_HINT в notes; при висящих обоих basic-auth первой', async () => {
+    const clientCert = { isPending: () => true, onPending: () => () => undefined };
+    const { ops, run, state, guests } = setup({ clientCert, openMs: 200 });
+    register(ops, { pageId: 'browser:aaaaaa' });
+    state.reply = { tabId: 'browser:aaaaaa', reused: true, mounted: true };
+    guests.get(7)?.isLoading.mockReturnValue(true);
+    const started = Date.now();
+    const result = okResult(await run({ url: PAGE }));
+    expect(result.loaded).toBe(false);
+    expect(result.notes).toContain(CLIENT_CERT_HINT);
+    expect(Date.now() - started).toBeLessThan(AGENT_LIMITS.loadMs);
+
+    const both = setup({ clientCert, basicAuth: { ...authMock(), isPending: () => true }, openMs: 200 });
+    register(both.ops, { pageId: 'browser:aaaaaa' });
+    both.state.reply = { tabId: 'browser:aaaaaa', reused: true, mounted: true };
+    both.guests.get(7)?.isLoading.mockReturnValue(true);
+    const twice = okResult(await both.run({ url: PAGE }));
+    expect(twice.notes.slice(0, 2)).toEqual([BASIC_AUTH_HINT, CLIENT_CERT_HINT]);
+  });
+
+  it('navigate при висящем выборе сертификата — CLIENT_CERT_HINT в notes', async () => {
+    const clientCert = { isPending: () => true, onPending: () => () => undefined };
+    const { ops, runOp, guests } = setup({ clientCert });
+    register(ops, {});
+    const guest = guests.get(7);
+    if (guest === undefined) throw new Error('нет гостя 7');
+    Object.assign(guest, { reload: vi.fn() });
+    const result = okResult<{ notes: string[] }>(await runOp('navigate', { tab: 't1', reload: true }));
+    expect(result.notes).toContain(CLIENT_CERT_HINT);
   });
 
   it('общий выключатель «Let agents use the browser» — access_denied, окну ничего', async () => {
@@ -571,6 +679,66 @@ function networkEntry(patch: Partial<NetworkEntry>): NetworkEntry {
     requestHeaders: [], responseHeaders: [], hasPostData: false, postData: null, ...patch,
   };
 }
+
+describe('close (browser_close)', () => {
+  /** Страница t1 зарегистрирована (гость 7); окно отвечает на просьбу закрыть своим ответом. */
+  async function ready(reply: AgentOpenTabResult | null) {
+    const kit = setup();
+    kit.state.reply = { tabId: 'bp-aaaaaa', reused: false, mounted: true };
+    await kit.runOp('open', { url: 'http://localhost:5173/' });
+    register(kit.ops, {});
+    kit.guests.set(7, fakeGuest(7, 'https://example.test/a?sid=SECRET9'));
+    kit.asked.length = 0;
+    kit.state.reply = reply;
+    return kit;
+  }
+
+  it('закрывает страницу агента: окну уходит closePage с id страницы раскладки; ответ — адрес с маской', async () => {
+    const { runOp, asked } = await ready({ closed: true });
+    const result = okResult<{ tab: string; url: string; done: string }>(await runOp('close', { tab: 't1' }));
+    expect(result).toEqual({ tab: 't1', url: 'https://example.test/a?sid=<redacted>', done: 'Closed t1.' });
+    expect(asked).toEqual([{ requestId: expect.any(String) as unknown as string, workKey: WORK, url: '', sessionId: 's-02', session: 'S02', owner: OWN, closePage: 'bp-aaaaaa' }]);
+  });
+
+  it('страница человека (окно: not_agent) — access_denied с понятным текстом', async () => {
+    const { runOp } = await ready({ error: 'not_agent' });
+    const result = await runOp('close', { tab: 't1' });
+    expect(codeOf(result)).toBe('access_denied');
+    expect(messageOf(result)).toContain('opened by the human');
+  });
+
+  it('страницы уже нет в раскладке — no_tab; нет такой t9 — no_tab, окну ничего', async () => {
+    const { runOp, asked } = await ready({ error: 'no_page' });
+    expect(codeOf(await runOp('close', { tab: 't1' }))).toBe('no_tab');
+    asked.length = 0;
+    expect(codeOf(await runOp('close', { tab: 't9' }))).toBe('no_tab');
+    expect(asked).toEqual([]);
+  });
+
+  it('человек занят Select/Annotate — human_busy, окну ничего; пауза панели — access_denied', async () => {
+    const { ops, runOp, asked } = await ready({ closed: true });
+    register(ops, { humanBusy: true });
+    expect(codeOf(await runOp('close', { tab: 't1' }))).toBe('human_busy');
+    register(ops, { humanBusy: false });
+    ops.registerTab({ kind: 'paused', generation: GEN, workKey: WORK, owner: OWN, paused: true });
+    expect(codeOf(await runOp('close', { tab: 't1' }))).toBe('access_denied');
+    expect(asked).toEqual([]);
+  });
+
+  it('окна нет или молчит; лишние поля и нет tab — bad_request', async () => {
+    const quiet = await ready(null);
+    expect(codeOf(await quiet.runOp('close', { tab: 't1' }))).toBe('timeout');
+    const bad = await ready({ closed: true });
+    expect(codeOf(await bad.runOp('close', {}))).toBe('bad_request');
+    expect(codeOf(await bad.runOp('close', { tab: 't1', force: true }))).toBe('bad_request');
+  });
+
+  it('предел страниц у open называет browser_close', async () => {
+    const { runOp, state } = setup();
+    state.reply = { error: 'limit' };
+    expect(messageOf(await runOp('open', { url: PAGE }))).toContain('Close one of your pages with browser_close');
+  });
+});
 
 describe('проверки страницы (спека 5.2)', () => {
   it('внешняя страница читается; страница упала, гость уничтожен или его нет — tab_not_loaded', async () => {

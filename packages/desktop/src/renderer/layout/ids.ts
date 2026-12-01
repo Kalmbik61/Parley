@@ -17,6 +17,7 @@ function randomHex(length: number, random: () => number): string {
 export const tabId: {
   terminal(sessionId: string): string;
   mail(): 'mail';
+  board(): 'board';
   room(roomId: string): string;
   diff(sessionId: string, commit: string | null): string;
   file(root: FileRootSpec, path: string): string;
@@ -24,9 +25,11 @@ export const tabId: {
 } = {
   terminal: (sessionId) => `terminal:${sessionId}`,
   mail: () => 'mail',
+  board: () => 'board',
   room: (roomId) => `room:${roomId}`,
   diff: (sessionId, commit) => (commit === null ? `diff:${sessionId}` : `diff:${sessionId}:${commit}`),
-  file: (root, path) => (root.kind === 'project' ? `file:p:${path}` : `file:w:${root.sessionId}:${path}`),
+  file: (root, path) =>
+    root.kind === 'project' ? `file:p:${path}` : root.kind === 'external' ? `file:x:${path}` : `file:w:${root.sessionId}:${path}`,
   browser: (random = Math.random) => `browser:${randomHex(6, random)}`,
 };
 

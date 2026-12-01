@@ -1,16 +1,20 @@
+import { hostText } from '../host-text.js';
 import {
   createWork,
   deleteWorkFiles,
   isAlive,
   readMap,
   renameWork,
+  setWorkCloseFinished,
   setWorkStatus,
   WorkNotFoundError,
   workExists,
 } from '@parley/core';
 import { COMPACT_WORKS_FEATURE, HOST_ERROR_REASONS, ROOMS_MAIL_FEATURE } from '@parley/protocol';
 import type { WorksSnapshot } from '@parley/protocol';
-import type { Handler } from '../context.js';
+import type { AnyHandler, Handler } from '../context.js';
+import { prepareWorksMailStateReply, prepareWorksSyncReply } from '../works/works-sync.js';
+import type { Params } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import type { WorksService } from '../works/works-service.js';
 import type { HistoryService } from '../rooms/history-service.js';
@@ -22,11 +26,13 @@ import type { HistoryService } from '../rooms/history-service.js';
 export function worksList(works: WorksService): Handler<'works.list'> {
   const required = (snapshot: WorksSnapshot | null): WorksSnapshot => {
     if (snapshot === null) {
-      throw new HostError('internal', 'The workspace snapshot does not fit into one frame.', { reason: HOST_ERROR_REASONS.snapshotTooLarge });
+      throw new HostError('internal', hostText('workspaceSnapshotTooLarge'), { reason: HOST_ERROR_REASONS.snapshotTooLarge });
     }
     return snapshot;
   };
   return async (_params, request) => {
+    // Мост телефона читает снимок без писем, ужатый до того, что он читает (`remoteSnapshot`); тот же вариант, что в works.changed.
+    if (request.client.role === 'remote' && request.client.features.has(ROOMS_MAIL_FEATURE)) return required(works.remoteSnapshot());
     // Окно с `rooms-mail` читает снимок без писем (спека rooms.mail 6.8): письма оно берёт страницами и событиями.
     if (request.client.features.has(ROOMS_MAIL_FEATURE)) return required(works.mailSnapshot());
     // Окно с `compact-works` читает компактный снимок (P35): письма хвостом, длинные тексты сокращены.
@@ -35,11 +41,25 @@ export function worksList(works: WorksService): Handler<'works.list'> {
     // а не строка, на которой декодер окна оборвёт соединение и начнёт переподключаться по кругу.
     const legacy = works.legacySnapshot();
     if (legacy === null) {
-      throw new HostError('conflict', 'The workspace data is too large for this version of the window: update Parley.', {
+      throw new HostError('conflict', hostText('workspaceUpdateRequired'), {
         reason: HOST_ERROR_REASONS.clientUpgradeRequired,
       });
     }
     return legacy;
+  };
+}
+
+/** Доверенный результат готовится сервером с фактическим RPC id, не клиентским raw JSON. */
+export function worksSync(works: WorksService): AnyHandler {
+  return async (params, request) => {
+    if (works.sync === undefined) throw new HostError('bad_request', 'Works sync is not enabled.');
+    return prepareWorksSyncReply(works.sync, request.client, params as Params<'works.sync'>);
+  };
+}
+export function worksMailState(works: WorksService): AnyHandler {
+  return async (params, request) => {
+    if (works.sync === undefined) throw new HostError('bad_request', 'Works sync is not enabled.');
+    return prepareWorksMailStateReply(works.sync, request.client, params as Params<'works.mailState'>);
   };
 }
 
@@ -57,7 +77,7 @@ export function createWorksDelete(history?: Pick<HistoryService, 'removeWork'>):
     (session) => session.lifecycle === 'active' && session.pid !== null && isAlive(session.pid),
   );
   if (busy === true) {
-    throw new HostError('conflict', `workspace ${params.workId} has a live session`);
+    throw new HostError('conflict', hostText('workspaceHasLiveSession', { workId: params.workId }));
   }
   await deleteWorkFiles(params.projectPath, params.workId);
   // Cleanup is a derivative effect: deletion has already committed and cannot be retried as a mutation.
@@ -75,7 +95,7 @@ export const worksDelete: Handler<'works.delete'> = createWorksDelete();
  * она всплывает как `internal` из последующего чтения или записи.
  */
 export function requireWork(projectPath: string, workId: string): void {
-  if (!workExists(projectPath, workId)) throw new HostError('not_found', `workspace ${workId} does not exist`);
+  if (!workExists(projectPath, workId)) throw new HostError('not_found', hostText('workspaceDoesNotExist', { workId }));
 }
 
 export function notFoundOnGone(error: unknown): never {
@@ -94,5 +114,11 @@ export const worksRename: Handler<'works.rename'> = async (params) => {
 export const worksSetStatus: Handler<'works.setStatus'> = async (params) => {
   requireWork(params.projectPath, params.workId);
   await setWorkStatus(params.projectPath, params.workId, params.status).catch(notFoundOnGone);
+  return { ok: true };
+};
+
+export const worksSetCloseFinished: Handler<'works.setCloseFinished'> = async (params) => {
+  requireWork(params.projectPath, params.workId);
+  await setWorkCloseFinished(params.projectPath, params.workId, params.closeFinished).catch(notFoundOnGone);
   return { ok: true };
 };

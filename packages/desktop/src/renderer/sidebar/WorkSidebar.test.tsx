@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import type { Room, WindowWorkEntry } from '@parley/core';
+import { setAppLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { EMPTY_HISTORY } from '../layout/history.js';
@@ -107,12 +108,31 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setAppLocale('en');
   disposeHost();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('WorkSidebar — состав (тест 5)', () => {
+  it.each([
+    ['en', ['1 session', '2 sessions', '5 sessions', '11 sessions', '21 sessions', '22 sessions']],
+    ['ru', ['1 сессия', '2 сессии', '5 сессий', '11 сессий', '21 сессия', '22 сессии']],
+  ] as const)('показывает формы счётчика для %s', (locale, expected) => {
+    setAppLocale(locale);
+    const entries = [1, 2, 5, 11, 21, 22].map((count) => makeWork(`w-${count}`, {
+      title: `Work ${count}`,
+      sessions: Array.from({ length: count }, (_, index) => makeSession(`s-${index + 1}`, `Worker ${index + 1}`)),
+    }));
+    setWorks(entries);
+    render(<Harness />);
+
+    entries.forEach((entry, index) => {
+      const card = screen.getByText(entry.map.work.title).closest('[role="treeitem"]');
+      expect(card?.textContent).toContain(expected[index]);
+    });
+  });
+
   it('Pinned наверху, свёрнутый проект без карточек, архивных нет', () => {
     const pinned = makeWork('w-pin', { projectPath: '/p/zeta', title: 'Закреплённая' });
     const open = makeWork('w-open', { projectPath: '/p/alpha', title: 'Открытая' });
@@ -513,9 +533,9 @@ describe('WorkSidebar — клавиатура (спека 6.5, кусок 3.4)'
     expect(screen.getByText('Pin')).toBeTruthy();
   });
 
-  it('→ и ← на карточке раскрывают и сворачивают ещё и архивные комнаты (архив комнат, 5.1)', () => {
+  it('→ и ← на карточке раскрывают и сворачивают оба блока разом: «Closed sessions» и «Archived rooms» (архив комнат, 5.1)', () => {
     const entry = makeWork('w-ka', {
-      sessions: [makeSession('s-01', 'open'), makeSession('s-02', 'asleep', { lifecycle: 'sleeping' })],
+      sessions: [makeSession('s-01', 'open'), makeSession('s-02', 'asleep', { lifecycle: 'sleeping' }), makeSession('s-03', 'gone', { lifecycle: 'closed' })],
       rooms: [{ ...makeRoom('r-01', 'Old room'), members: ['s-02'], lead: 's-02', archivedAt: '2026-10-08T12:00:00.000Z' }],
     });
     setWorks([entry]);
@@ -523,13 +543,23 @@ describe('WorkSidebar — клавиатура (спека 6.5, кусок 3.4)'
     render(<Harness />);
     const card = document.querySelector<HTMLElement>(`[data-work-key="${keyOf(entry)}"]`) as HTMLElement;
     act(() => card.focus());
-    expect(card.querySelector('[data-archived-rooms]')?.textContent).toBe('1 archived room');
+    const closed = (): HTMLElement | null => card.querySelector<HTMLElement>('[data-closed-sessions]');
+    const archived = (): HTMLElement | null => card.querySelector<HTMLElement>('[data-archived-rooms]');
+    expect(closed()?.textContent).toBe('Closed sessions1');
+    expect(archived()?.textContent).toBe('Archived rooms1');
     expect(card.querySelector('[data-room-row]')).toBeNull();
+    expect(card.querySelector('[data-session-id="s-03"]')).toBeNull();
 
     fireEvent.keyDown(card, { key: 'ArrowRight' });
     expect(card.querySelector('[data-room-row="r-01"]')).not.toBeNull();
+    expect(card.querySelector('[data-closed-sessions-list] [data-session-id="s-03"]')).not.toBeNull();
+    expect(closed()?.getAttribute('aria-expanded')).toBe('true');
+    expect(archived()?.getAttribute('aria-expanded')).toBe('true');
     fireEvent.keyDown(card, { key: 'ArrowLeft' });
     expect(card.querySelector('[data-room-row]')).toBeNull();
+    expect(card.querySelector('[data-session-id="s-03"]')).toBeNull();
+    expect(closed()?.getAttribute('aria-expanded')).toBe('false');
+    expect(archived()?.getAttribute('aria-expanded')).toBe('false');
   });
 });
 
@@ -1037,6 +1067,20 @@ describe('WorkSidebar — множественный выбор (T7)', () => {
     expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
     expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
     expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+  });
+
+  it('Shift+клик по видимой закрытой сессии включает строки основного списка и блока Closed sessions', () => {
+    const entry = makeWork('w-closed-selection', {
+      sessions: [makeSession('s-01', 'open'), makeSession('s-02', 'closed', { lifecycle: 'closed' })],
+    });
+    setWorks([entry]);
+    useLayoutStore.setState({ activeWorkKey: keyOf(entry) });
+    render(<Harness />);
+    fireEvent.click(cardOf(entry).querySelector('[data-closed-sessions]') as HTMLElement);
+    fireEvent.click(rowOf(entry, 's-01'));
+    fireEvent.click(rowOf(entry, 's-02'), { shiftKey: true });
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+    expect(useMultiSelectionStore.getState().ids).toHaveLength(2);
   });
 
   it('выбор комнаты участников не включает: смешанный набор считает сессии и комнаты раздельно', () => {

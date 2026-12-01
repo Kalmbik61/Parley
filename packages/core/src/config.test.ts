@@ -40,6 +40,9 @@ describe('loadConfig', () => {
       channelPush: true,
       messageRate: 20,
       resumeRate: 6,
+      sleepAfterMinutes: 60,
+      sleepUnderPressureMinutes: 15,
+      machineConcurrent: 'auto',
       agentSkills: true,
       skillNavigator: true,
       codexWriteApprovals: 'auto',
@@ -49,6 +52,11 @@ describe('loadConfig', () => {
       telegramMail: true,
       telegramCards: true,
       leanAgents: true,
+      remoteCreate: true,
+      assistantAutonomy: false,
+      roomPacket: false,
+      roomPacketTrial: '',
+      voiceDailyMinutes: 30,
       fontFamily: "'SF Mono', Menlo, monospace",
       fontSize: 14,
       worktreeRoot: '~/parley/worktrees',
@@ -81,6 +89,9 @@ describe('loadConfig', () => {
       channelPush: false,
       messageRate: 5,
       resumeRate: 6,
+      sleepAfterMinutes: 60,
+      sleepUnderPressureMinutes: 15,
+      machineConcurrent: 'auto',
       agentSkills: true,
       skillNavigator: true,
       codexWriteApprovals: 'auto',
@@ -90,6 +101,11 @@ describe('loadConfig', () => {
       telegramMail: true,
       telegramCards: true,
       leanAgents: true,
+      remoteCreate: true,
+      assistantAutonomy: false,
+      roomPacket: false,
+      roomPacketTrial: '',
+      voiceDailyMinutes: 30,
       fontFamily: "'SF Mono', Menlo, monospace",
       fontSize: 14,
       worktreeRoot: '~/parley/worktrees',
@@ -107,6 +123,9 @@ describe('loadConfig', () => {
       channelPush: true,
       messageRate: 7,
       resumeRate: 6,
+      sleepAfterMinutes: 60,
+      sleepUnderPressureMinutes: 15,
+      machineConcurrent: 'auto',
       agentSkills: true,
       skillNavigator: true,
       codexWriteApprovals: 'auto',
@@ -116,6 +135,11 @@ describe('loadConfig', () => {
       telegramMail: true,
       telegramCards: true,
       leanAgents: true,
+      remoteCreate: true,
+      assistantAutonomy: false,
+      roomPacket: false,
+      roomPacketTrial: '',
+      voiceDailyMinutes: 30,
       fontFamily: "'SF Mono', Menlo, monospace",
       fontSize: 14,
       worktreeRoot: '~/parley/worktrees',
@@ -365,6 +389,9 @@ describe('переменные окружения: PARLEY_* и прежние HA
     ['channelPush', 'CHANNEL_PUSH', '0', false],
     ['messageRate', 'MESSAGE_RATE', '9', 9],
     ['resumeRate', 'RESUME_RATE', '3', 3],
+    ['sleepAfterMinutes', 'SLEEP_AFTER_MINUTES', '30', 30],
+    ['sleepUnderPressureMinutes', 'SLEEP_UNDER_PRESSURE_MINUTES', '10', 10],
+    ['machineConcurrent', 'MACHINE_CONCURRENT', 'auto', 'auto'],
     ['agentSkills', 'AGENT_SKILLS', 'off', false],
     ['agentSkills', 'AGENT_SKILLS', 'no', false],
     ['skillNavigator', 'SKILL_NAVIGATOR', 'off', false],
@@ -375,6 +402,11 @@ describe('переменные окружения: PARLEY_* и прежние HA
     ['telegramMail', 'TELEGRAM_MAIL', 'off', false],
     ['telegramCards', 'TELEGRAM_CARDS', 'off', false],
     ['leanAgents', 'LEAN_AGENTS', 'off', false],
+    ['remoteCreate', 'REMOTE_CREATE', 'off', false],
+    ['assistantAutonomy', 'ASSISTANT_AUTONOMY', 'on', true],
+    ['roomPacket', 'ROOM_PACKET', 'on', true],
+    ['roomPacketTrial', 'ROOM_PACKET_TRIAL', '2026-11', '2026-11'],
+    ['voiceDailyMinutes', 'VOICE_DAILY_MINUTES', '45', 45],
     ['fontFamily', 'FONT_FAMILY', 'Menlo', 'Menlo'],
     ['fontSize', 'FONT_SIZE', '18', 18],
     ['worktreeRoot', 'WORKTREE_ROOT', '/tmp/wt', '/tmp/wt'],
@@ -387,6 +419,11 @@ describe('переменные окружения: PARLEY_* и прежние HA
     ['workMessages', 'WORK_MESSAGES', '300', 300],
     ['roomMessages', 'ROOM_MESSAGES', '150', 150],
     ['fanout', 'FANOUT', '500', 500],
+    ['swarmSessions', 'SWARM_SESSIONS', '10', 10],
+    ['swarmConcurrent', 'SWARM_CONCURRENT', '4', 4],
+    ['workSwarmSessions', 'WORK_SWARM_SESSIONS', '0', 0],
+    ['workSwarms', 'WORK_SWARMS', '2', 2],
+    ['swarmMinutes', 'SWARM_MINUTES', '0', 0],
   ] as const;
 
   it('ключи таблицы ENV_NAMES — соответствуют всем настройкам', () => {
@@ -524,6 +561,28 @@ describe('parseSetting', () => {
     expect(fromEnv.fromEnv).toContain('resumeRate');
   });
 
+  it('parseSetting resumeRate: пустая строка и пробелы — ошибка, а не 0 (Number("") === 0)', () => {
+    for (const blank of ['', '  ']) {
+      expect(parseSetting('resumeRate', blank)).toEqual({
+        error: 'resumeRate: expected an integer from 0 to 60',
+      });
+    }
+  });
+
+  it('PARLEY_RESUME_RATE из пробелов — жалоба, значение по умолчанию, ключ не заперт', async () => {
+    // Number('  ') === 0: без проверки такая переменная молча заперла бы будильник на «выключен».
+    const loaded = await loadConfig(file(), { PARLEY_RESUME_RATE: '  ' });
+    expect(loaded.config.resumeRate).toBe(6);
+    expect(loaded.warning).toBe('PARLEY_RESUME_RATE: expected an integer from 0 to 60');
+    expect(loaded.fromEnv).toEqual([]);
+
+    // Значение из файла пробелы тоже не сбрасывают в ноль.
+    await write({ resumeRate: 3 });
+    const withFile = await loadConfig(file(), { PARLEY_RESUME_RATE: '  ' });
+    expect(withFile.config.resumeRate).toBe(3);
+    expect(withFile.warning).toBe('PARLEY_RESUME_RATE: expected an integer from 0 to 60');
+  });
+
   it('agentSkills — булев ключ: да/нет теми же словами', () => {
     expect(parseSetting('agentSkills', 'false')).toEqual({ value: false });
     expect(parseSetting('agentSkills', '1')).toEqual({ value: true });
@@ -605,6 +664,105 @@ describe('skillNavigator setting', () => {
   });
 });
 
+describe('remoteCreate setting (mobile spec 4.2, decision 5)', () => {
+  it('is on by default and settable through parseSetting', () => {
+    expect(DEFAULT_CONFIG.remoteCreate).toBe(true);
+    expect(parseSetting('remoteCreate', '0')).toEqual({ value: false });
+    expect(parseSetting('remoteCreate', 'on')).toEqual({ value: true });
+    expect(parseSetting('remoteCreate', 'maybe')).toEqual({ error: 'remoteCreate: expected 0 or 1' });
+  });
+});
+
+describe('assistantAutonomy setting', () => {
+  it('выключен по умолчанию; parseSetting принимает булево и отвергает остальное', () => {
+    expect(DEFAULT_CONFIG.assistantAutonomy).toBe(false);
+    expect(parseSetting('assistantAutonomy', 'true')).toEqual({ value: true });
+    expect(parseSetting('assistantAutonomy', 'maybe')).toEqual({ error: 'assistantAutonomy: expected 0 or 1' });
+  });
+  it('окружение включает и запирает ключ; файл читается; неверное значение — предупреждение', async () => {
+    expect((await loadConfig(file(), {})).config.assistantAutonomy).toBe(false);
+    const fromEnv = await loadConfig(file(), { PARLEY_ASSISTANT_AUTONOMY: '1' });
+    expect(fromEnv.config.assistantAutonomy).toBe(true);
+    expect(fromEnv.fromEnv).toContain('assistantAutonomy');
+    await write({ assistantAutonomy: true });
+    expect((await loadConfig(file(), {})).config.assistantAutonomy).toBe(true);
+    await write({ assistantAutonomy: 'yes please' });
+    const bad = await loadConfig(file(), {});
+    expect(bad.config.assistantAutonomy).toBe(false);
+    expect(bad.warning).toContain('assistantAutonomy');
+  });
+});
+
+describe('roomPacket setting', () => {
+  it('выключен по умолчанию; parseSetting (settings.set) принимает булево и отвергает остальное', () => {
+    expect(DEFAULT_CONFIG.roomPacket).toBe(false);
+    expect(parseSetting('roomPacket', '1')).toEqual({ value: true });
+    expect(parseSetting('roomPacket', 'off')).toEqual({ value: false });
+    expect(parseSetting('roomPacket', 'maybe')).toEqual({ error: 'roomPacket: expected 0 or 1' });
+  });
+  it('окружение PARLEY_ROOM_PACKET включает и запирает ключ; файл читается; неверное значение — предупреждение', async () => {
+    expect((await loadConfig(file(), {})).config.roomPacket).toBe(false);
+    const fromEnv = await loadConfig(file(), { PARLEY_ROOM_PACKET: '1' });
+    expect(fromEnv.config.roomPacket).toBe(true);
+    expect(fromEnv.fromEnv).toContain('roomPacket');
+    await write({ roomPacket: true });
+    expect((await loadConfig(file(), {})).config.roomPacket).toBe(true);
+    await write({ roomPacket: 'yes please' });
+    const badFile = await loadConfig(file(), {});
+    expect(badFile.config.roomPacket).toBe(false);
+    expect(badFile.warning).toContain('roomPacket');
+    const badEnv = await loadConfig(file(), { PARLEY_ROOM_PACKET: 'sometimes' });
+    expect(badEnv.config.roomPacket).toBe(false);
+    expect(badEnv.warning).toContain('PARLEY_ROOM_PACKET');
+  });
+});
+
+describe('roomPacketTrial setting', () => {
+  it('пустая строка по умолчанию; parseSetting принимает имя опыта и пустую строку, отвергает остальное', () => {
+    expect(DEFAULT_CONFIG.roomPacketTrial).toBe('');
+    expect(parseSetting('roomPacketTrial', '2026-11')).toEqual({ value: '2026-11' });
+    expect(parseSetting('roomPacketTrial', '')).toEqual({ value: '' });
+    expect(parseSetting('roomPacketTrial', 'a'.repeat(32))).toEqual({ value: 'a'.repeat(32) });
+    for (const bad of ['Trial', 'a b', 'a_b', 'a'.repeat(33), 'опыт', ' x']) {
+      expect(parseSetting('roomPacketTrial', bad)).toHaveProperty('error');
+    }
+  });
+  it('читается из файла и окружения; неверное значение — предупреждение, значение по умолчанию', async () => {
+    expect((await loadConfig(file(), {})).config.roomPacketTrial).toBe('');
+    await write({ roomPacketTrial: '2026-11' });
+    expect((await loadConfig(file(), {})).config.roomPacketTrial).toBe('2026-11');
+    const fromEnv = await loadConfig(file(), { PARLEY_ROOM_PACKET_TRIAL: 'next-one' });
+    expect(fromEnv.config.roomPacketTrial).toBe('next-one');
+    expect(fromEnv.fromEnv).toContain('roomPacketTrial');
+    await write({ roomPacketTrial: 'Bad Name' });
+    const badFile = await loadConfig(file(), {});
+    expect(badFile.config.roomPacketTrial).toBe('');
+    expect(badFile.warning).toContain('roomPacketTrial');
+    await write({ roomPacketTrial: true });
+    expect((await loadConfig(file(), {})).warning).toContain('roomPacketTrial');
+    const badEnv = await loadConfig(file(), { PARLEY_ROOM_PACKET_TRIAL: 'UPPER' });
+    expect(badEnv.config.roomPacketTrial).toBe('');
+    expect(badEnv.warning).toContain('PARLEY_ROOM_PACKET_TRIAL');
+  });
+});
+
+describe('voiceDailyMinutes setting', () => {
+  it('the daily limit is bounded', () => {
+    expect(DEFAULT_CONFIG.voiceDailyMinutes).toBe(30);
+    expect(parseSetting('voiceDailyMinutes', '90')).toEqual({ value: 90 });
+    expect(parseSetting('voiceDailyMinutes', '0')).toHaveProperty('error');
+    expect(parseSetting('voiceDailyMinutes', '')).toHaveProperty('error');
+  });
+
+  it('ignores a stored remoteVoice from an older version without a warning', async () => {
+    await write({ remoteVoice: true, remoteCreate: false });
+    const loaded = await loadConfig(file(), {});
+    expect(loaded.warning).toBeNull();
+    expect(loaded.config.remoteCreate).toBe(false);
+    expect(loaded.config).not.toHaveProperty('remoteVoice');
+  });
+});
+
 describe('leanAgents setting', () => {
   it('включён по умолчанию; выключается файлом, окружение сильнее файла', async () => {
     expect(DEFAULT_CONFIG.leanAgents).toBe(true);
@@ -626,6 +784,230 @@ describe('leanAgents setting', () => {
     const value = await loadConfig(file(), {});
     expect(value.config.leanAgents).toBe(true);
     expect(value.warning).toContain('leanAgents');
+  });
+});
+
+describe('sleepAfterMinutes setting', () => {
+  it('по умолчанию 60 — сон включён; файл и окружение задают порог, окружение запирает ключ', async () => {
+    expect(DEFAULT_CONFIG.sleepAfterMinutes).toBe(60);
+    expect((await loadConfig(file(), {})).config.sleepAfterMinutes).toBe(60);
+
+    // Путь `settings.set` хоста: parseSetting → saveConfig → loadConfig.
+    expect(parseSetting('sleepAfterMinutes', '30')).toEqual({ value: 30 });
+    await saveConfig({ sleepAfterMinutes: 30 }, file());
+    const fromFile = await loadConfig(file(), {});
+    expect(fromFile.config.sleepAfterMinutes).toBe(30);
+    expect(fromFile.warning).toBeNull();
+    expect(fromFile.fromEnv).toEqual([]);
+
+    const fromEnv = await loadConfig(file(), { PARLEY_SLEEP_AFTER_MINUTES: '30' });
+    expect(fromEnv.config.sleepAfterMinutes).toBe(30);
+    // Ключ пришёл из окружения: файл его не перекроет, хост покажет замок с именем переменной.
+    expect(fromEnv.fromEnv).toEqual(['sleepAfterMinutes']);
+    expect(fromEnv.warning).toBeNull();
+  });
+
+  it('parseSetting: целое от 0 до 1440, ноль — своей веткой, остальное — ошибка с границами', () => {
+    expect(parseSetting('sleepAfterMinutes', '0')).toEqual({ value: 0 });
+    expect(parseSetting('sleepAfterMinutes', '1440')).toEqual({ value: 1440 });
+    for (const bad of ['1441', '-1', 'abc', '2.5']) {
+      expect(parseSetting('sleepAfterMinutes', bad)).toEqual({
+        error: 'sleepAfterMinutes: expected an integer from 0 to 1440',
+      });
+    }
+  });
+
+  it('parseSetting: пустая строка и пробелы — ошибка, а не молчаливый ноль (Number("") === 0)', () => {
+    for (const blank of ['', '  ']) {
+      expect(parseSetting('sleepAfterMinutes', blank)).toEqual({
+        error: 'sleepAfterMinutes: expected an integer from 0 to 1440',
+      });
+    }
+  });
+
+  it('пробелы вместо числа в окружении — жалоба с именем, значение без переменной, ключ не заперт', async () => {
+    // Number('  ') === 0: без проверки такая переменная молча заперла бы сон на «выключен».
+    const noFile = await loadConfig(file(), { PARLEY_SLEEP_AFTER_MINUTES: '  ' });
+    expect(noFile.config.sleepAfterMinutes).toBe(60);
+    expect(noFile.warning).toBe('PARLEY_SLEEP_AFTER_MINUTES: expected an integer from 0 to 1440');
+    expect(noFile.fromEnv).toEqual([]);
+
+    // Порог из файла переменная с пробелами не сбрасывает в ноль.
+    await write({ sleepAfterMinutes: 60 });
+    const withFile = await loadConfig(file(), { HARNAS_SLEEP_AFTER_MINUTES: '  ' });
+    expect(withFile.config.sleepAfterMinutes).toBe(60);
+    expect(withFile.warning).toBe('HARNAS_SLEEP_AFTER_MINUTES: expected an integer from 0 to 1440');
+    expect(withFile.fromEnv).toEqual([]);
+  });
+
+  it('переменная нулевой длины — то же, что незаданная, как у всех настроек (envValue): без жалобы и замка', async () => {
+    await write({ sleepAfterMinutes: 60 });
+    const empty = await loadConfig(file(), { PARLEY_SLEEP_AFTER_MINUTES: '' });
+    expect(empty.config.sleepAfterMinutes).toBe(60);
+    expect(empty.warning).toBeNull();
+    expect(empty.fromEnv).toEqual([]);
+  });
+
+  it('вне границ в файле и в окружении — жалоба с именем и умолчание 60; ключ в окружении не запирается', async () => {
+    await write({ sleepAfterMinutes: 1441 });
+    const fromFile = await loadConfig(file(), {});
+    expect(fromFile.config.sleepAfterMinutes).toBe(60);
+    expect(fromFile.warning).toBe('sleepAfterMinutes: expected an integer from 0 to 1440');
+
+    await write({});
+    const fromEnv = await loadConfig(file(), { PARLEY_SLEEP_AFTER_MINUTES: 'abc' });
+    expect(fromEnv.config.sleepAfterMinutes).toBe(60);
+    expect(fromEnv.warning).toBe('PARLEY_SLEEP_AFTER_MINUTES: expected an integer from 0 to 1440');
+    expect(fromEnv.fromEnv).toEqual([]);
+  });
+
+  it('ноль разрешён и в файле, и в окружении: окружение выключает сон поверх файла', async () => {
+    await write({ sleepAfterMinutes: 0 });
+    const zeroFile = await loadConfig(file(), {});
+    expect(zeroFile.config.sleepAfterMinutes).toBe(0);
+    expect(zeroFile.warning).toBeNull();
+
+    await write({ sleepAfterMinutes: 60 });
+    const zeroEnv = await loadConfig(file(), { PARLEY_SLEEP_AFTER_MINUTES: '0' });
+    expect(zeroEnv.config.sleepAfterMinutes).toBe(0);
+    expect(zeroEnv.fromEnv).toEqual(['sleepAfterMinutes']);
+    expect(zeroEnv.warning).toBeNull();
+  });
+});
+
+describe('sleepUnderPressureMinutes setting', () => {
+  const EXPECTED = 'expected an integer from 1 to 60';
+
+  it('по умолчанию 15; файл и окружение задают порог, окружение запирает ключ', async () => {
+    expect(DEFAULT_CONFIG.sleepUnderPressureMinutes).toBe(15);
+    expect((await loadConfig(file(), {})).config.sleepUnderPressureMinutes).toBe(15);
+
+    // Путь `settings.set` хоста: parseSetting → saveConfig → loadConfig.
+    expect(parseSetting('sleepUnderPressureMinutes', '20')).toEqual({ value: 20 });
+    await saveConfig({ sleepUnderPressureMinutes: 20 }, file());
+    const fromFile = await loadConfig(file(), {});
+    expect(fromFile.config.sleepUnderPressureMinutes).toBe(20);
+    expect(fromFile.warning).toBeNull();
+    expect(fromFile.fromEnv).toEqual([]);
+
+    const fromEnv = await loadConfig(file(), { PARLEY_SLEEP_UNDER_PRESSURE_MINUTES: '25' });
+    expect(fromEnv.config.sleepUnderPressureMinutes).toBe(25);
+    // Ключ пришёл из окружения: файл его не перекроет, хост покажет замок с именем переменной.
+    expect(fromEnv.fromEnv).toEqual(['sleepUnderPressureMinutes']);
+    expect(fromEnv.warning).toBeNull();
+  });
+
+  it('parseSetting: целое от 1 до 60; ноль, пустая строка и всё вне границ — ошибка с границами', () => {
+    expect(parseSetting('sleepUnderPressureMinutes', '1')).toEqual({ value: 1 });
+    expect(parseSetting('sleepUnderPressureMinutes', '60')).toEqual({ value: 60 });
+    // Ноль здесь не «выключено»: сон выключает один ключ, `sleepAfterMinutes`. Пустая строка — не ноль (Number('') === 0).
+    for (const bad of ['0', '61', '-1', 'abc', '2.5', '', '  ']) {
+      expect(parseSetting('sleepUnderPressureMinutes', bad), JSON.stringify(bad)).toEqual({
+        error: `sleepUnderPressureMinutes: ${EXPECTED}`,
+      });
+    }
+  });
+
+  it('вне границ в файле и в окружении — жалоба с именем и умолчание 5; ключ в окружении не запирается', async () => {
+    for (const bad of [0, 61]) {
+      await write({ sleepUnderPressureMinutes: bad });
+      const fromFile = await loadConfig(file(), {});
+      expect(fromFile.config.sleepUnderPressureMinutes, String(bad)).toBe(15);
+      expect(fromFile.warning, String(bad)).toBe(`sleepUnderPressureMinutes: ${EXPECTED}`);
+    }
+
+    await write({});
+    // Пробелы вместо числа — не ноль и не «выключено»: Number('  ') === 0 вне границ.
+    for (const bad of ['0', 'abc', '  ']) {
+      const fromEnv = await loadConfig(file(), { PARLEY_SLEEP_UNDER_PRESSURE_MINUTES: bad });
+      expect(fromEnv.config.sleepUnderPressureMinutes, JSON.stringify(bad)).toBe(15);
+      expect(fromEnv.warning, JSON.stringify(bad)).toBe(`PARLEY_SLEEP_UNDER_PRESSURE_MINUTES: ${EXPECTED}`);
+      expect(fromEnv.fromEnv, JSON.stringify(bad)).toEqual([]);
+    }
+  });
+});
+
+describe('machineConcurrent setting', () => {
+  const EXPECTED = 'expected "off", "auto" or an integer from 1 to 128';
+
+  it('по умолчанию auto — потолок, очередь и допуск включены', async () => {
+    expect(DEFAULT_CONFIG.machineConcurrent).toBe('auto');
+    const loaded = await loadConfig(file(), {});
+    expect(loaded.config.machineConcurrent).toBe('auto');
+    expect(loaded.warning).toBeNull();
+  });
+
+  it('из файла: auto, off и целое от 1 до 128', async () => {
+    for (const value of ['auto', 'off', 1, 12, 128]) {
+      await write({ machineConcurrent: value });
+      const loaded = await loadConfig(file(), {});
+      expect(loaded.config.machineConcurrent, String(value)).toBe(value);
+      expect(loaded.warning, String(value)).toBeNull();
+      expect(loaded.fromEnv, String(value)).toEqual([]);
+    }
+  });
+
+  it('из файла: регистр и пробелы разбираются как у parseSetting, значение хранится строчным', async () => {
+    for (const [raw, stored] of [[' AUTO ', 'auto'], ['Off', 'off'], [' 12 ', 12]] as const) {
+      await write({ machineConcurrent: raw });
+      const loaded = await loadConfig(file(), {});
+      expect(loaded.config.machineConcurrent, raw).toBe(stored);
+      expect(loaded.warning, raw).toBeNull();
+    }
+  });
+
+  it('вне границ или не того вида в файле — жалоба с именем и умолчание auto', async () => {
+    for (const bad of [0, 129, 1.5, -3, 'max', '', '  ', true, null, [8], { n: 8 }]) {
+      await write({ machineConcurrent: bad });
+      const loaded = await loadConfig(file(), {});
+      expect(loaded.config.machineConcurrent, JSON.stringify(bad)).toBe('auto');
+      expect(loaded.warning, JSON.stringify(bad)).toBe(`machineConcurrent: ${EXPECTED}`);
+    }
+  });
+
+  it('parseSetting: off и auto без учёта регистра и пробелов, целое 1–128, остальное — ошибка с границами', () => {
+    expect(parseSetting('machineConcurrent', ' AUTO ')).toEqual({ value: 'auto' });
+    expect(parseSetting('machineConcurrent', 'Off')).toEqual({ value: 'off' });
+    expect(parseSetting('machineConcurrent', '1')).toEqual({ value: 1 });
+    expect(parseSetting('machineConcurrent', '64')).toEqual({ value: 64 });
+    expect(parseSetting('machineConcurrent', '128')).toEqual({ value: 128 });
+    // Пустая строка и пробелы — ошибка, а не молчаливый «выключено» или ноль (Number('') === 0).
+    for (const bad of ['', '  ', '0', '129', '-1', '1.5', 'max', 'on', 'true']) {
+      expect(parseSetting('machineConcurrent', bad), JSON.stringify(bad)).toEqual({
+        error: `machineConcurrent: ${EXPECTED}`,
+      });
+    }
+  });
+
+  it('путь settings.set: parseSetting → saveConfig → loadConfig, число и слово переживают файл', async () => {
+    for (const text of ['auto', '24']) {
+      const parsed = parseSetting('machineConcurrent', text);
+      if ('error' in parsed) throw new Error(parsed.error);
+      await saveConfig({ machineConcurrent: parsed.value }, file());
+      const loaded = await loadConfig(file(), {});
+      expect(loaded.config.machineConcurrent, text).toBe(parsed.value);
+      expect(loaded.warning, text).toBeNull();
+    }
+  });
+
+  it('PARLEY_MACHINE_CONCURRENT: auto, off и число; ключ попадает в fromEnv и перекрывает файл', async () => {
+    await write({ machineConcurrent: 12 });
+    for (const [raw, parsed] of [['auto', 'auto'], [' OFF ', 'off'], ['32', 32]] as const) {
+      const loaded = await loadConfig(file(), { PARLEY_MACHINE_CONCURRENT: raw });
+      expect(loaded.config.machineConcurrent, raw).toBe(parsed);
+      expect(loaded.fromEnv, raw).toEqual(['machineConcurrent']);
+      expect(loaded.warning, raw).toBeNull();
+    }
+  });
+
+  it('битое значение в окружении — жалоба с именем переменной, файл не перекрыт, ключ не заперт', async () => {
+    await write({ machineConcurrent: 12 });
+    for (const bad of ['max', '0', '129', '  ']) {
+      const loaded = await loadConfig(file(), { HARNAS_MACHINE_CONCURRENT: bad });
+      expect(loaded.config.machineConcurrent, JSON.stringify(bad)).toBe(12);
+      expect(loaded.warning, JSON.stringify(bad)).toBe(`HARNAS_MACHINE_CONCURRENT: ${EXPECTED}`);
+      expect(loaded.fromEnv, JSON.stringify(bad)).toEqual([]);
+    }
   });
 });
 

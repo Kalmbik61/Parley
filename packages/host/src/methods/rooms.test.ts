@@ -138,6 +138,32 @@ describe('rooms.create / rooms.send', () => {
     expect(invites.every((message) => message.from === HUMAN)).toBe(true);
   });
 
+  it('rooms.send replyTo: сохраняется у письма комнаты; чужой id, другая комната и прямое письмо — bad_request', async () => {
+    const { client, dir, workId, ids } = await setup();
+    const [a, b] = ids as [string, string];
+    const created = await call(client, 'rooms.create', { projectPath: dir, workId, title: 'Ответы', members: [a, b] });
+    expect(created.error).toBeUndefined();
+    const base = { projectPath: dir, workId, kind: 'note' as const };
+    const original = await call(client, 'rooms.send', { ...base, roomId: 'r-01', to: [a], text: 'исходное' });
+    const originalId = (original.result as { messageId: string }).messageId;
+
+    const ok = await call(client, 'rooms.send', { ...base, roomId: 'r-01', to: [a], text: 'ответ', replyTo: originalId });
+    expect(ok.error).toBeUndefined();
+    const stored = readStoredMap(dir, workId).messages.find((message) => message.id === (ok.result as { messageId: string }).messageId);
+    expect(stored?.replyTo).toBe(originalId);
+
+    const missing = await call(client, 'rooms.send', { ...base, roomId: 'r-01', to: [a], text: 'x', replyTo: 'm-9999' });
+    expect(missing.error).toMatchObject({ code: 'bad_request', message: 'message m-9999 is not in room r-01' });
+
+    const other = await call(client, 'rooms.create', { projectPath: dir, workId, title: 'Другая', members: [a] });
+    expect(other.error).toBeUndefined();
+    const foreign = await call(client, 'rooms.send', { ...base, roomId: 'r-02', to: [a], text: 'x', replyTo: originalId });
+    expect(foreign.error).toMatchObject({ code: 'bad_request' });
+
+    const direct = await call(client, 'rooms.send', { ...base, roomId: null, to: [a], text: 'x', replyTo: originalId });
+    expect(direct.error).toMatchObject({ code: 'bad_request', message: 'replyTo works only together with a room' });
+  });
+
   it('rooms.send: письмо от human, без лимита; без комнаты — ровно один адресат', async () => {
     const { client, dir, workId, ids } = await setup();
     const [a, b] = ids as [string, string];
@@ -611,7 +637,8 @@ describe('rooms.addMember', () => {
 
     const map = readStoredMap(dir, workId);
     expect(map.rooms[0]?.members).toContain(fourth);
-    const line = map.messages.find((message) => message.from === SYSTEM);
+    // Первым от system идёт прямая записка новичку (roomId null), строка ленты — в комнате.
+    const line = map.messages.find((message) => message.from === SYSTEM && message.roomId === 'r-01');
     expect(response.result).toEqual({ messageId: line?.id });
     expect(line).toMatchObject({ roomId: 'r-01', kind: 'note', text: '@s04 joined the room' });
   });
@@ -629,17 +656,21 @@ describe('rooms.addMember', () => {
     expect(homes.map((room) => room.id)).toEqual(['r-02']);
   });
 
-  it('системная строка никого не будит: непрочитанных у сессий не прибавилось', async () => {
+  it('системная строка никого не будит; новичку приходит одна записка от system, остальным непрочитанного не прибавилось', async () => {
     const { client, dir, workId, ids, fourth } = await withRooms();
     const before = (readStoredMap(dir, workId)).messages.length;
 
     await call(client, 'rooms.addMember', { projectPath: dir, workId, roomId: 'r-01', sessionId: fourth });
 
     const map = readStoredMap(dir, workId);
-    expect(map.messages).toHaveLength(before + 1);
-    for (const id of [...ids, fourth]) {
+    // Два письма: записка новичку и строка ленты.
+    expect(map.messages).toHaveLength(before + 2);
+    for (const id of ids) {
       expect(unreadFor(map, id).every((message) => message.from !== SYSTEM)).toBe(true);
     }
+    const mine = unreadFor(map, fourth);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ from: SYSTEM, roomId: null, to: [fourth] });
   });
 
   it('уже участник, закрытая сессия, нет комнаты, сессии или работы — bad_request, карта не тронута', async () => {
@@ -946,13 +977,17 @@ describe('rooms.rename / rooms.setLead / rooms.delete: управление ко
     const assigned = readStoredMap(dir, workId);
     expect(assigned.rooms[0]).toEqual({ ...before.rooms[0], ownerId: owner });
     expect(assigned.sessions).toEqual(before.sessions);
-    expect(assigned.messages).toEqual(before.messages);
+    // Смена владельца — строка в ленте и письмо новому владельцу (спека замены агента, T7); прежняя переписка цела.
+    expect(assigned.messages.slice(0, before.messages.length)).toEqual(before.messages);
+    expect(assigned.messages.slice(before.messages.length).map((message) => message.to)).toEqual([[HUMAN], [owner]]);
     expect((await call(client, 'rooms.setOwner', { ...base, sessionId: null })).result).toEqual({ ok: true });
-    expect((readStoredMap(dir, workId)).rooms).toEqual(before.rooms);
+    const cleared = readStoredMap(dir, workId);
+    expect(cleared.rooms).toEqual(before.rooms);
+    expect(cleared.messages.slice(assigned.messages.length).map((message) => message.to)).toEqual([[HUMAN], [owner]]);
     for (const extra of [{ sessionId: 's-99' }, { sessionId: owner, roomId: 'r-99' }]) {
       expect((await call(client, 'rooms.setOwner', { ...base, ...extra })).error?.code).toBe('bad_request');
     }
-    expect(readStoredMap(dir, workId)).toEqual(before);
+    expect(readStoredMap(dir, workId)).toEqual(cleared);
   });
 
   it('rooms.rename: края обрезаются, updatedAt работы стоит на месте; пустое, чужая комната и работа — bad_request', async () => {
@@ -1252,6 +1287,7 @@ describe('rooms.archive: живые процессы (стаб вместо clau
     start: async () => {},
     get: () => undefined,
     markSeen: () => {},
+    logFile: () => null,
     onChange: () => () => {},
     stop: async () => {},
   });

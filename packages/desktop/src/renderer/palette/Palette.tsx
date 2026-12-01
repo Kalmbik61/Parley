@@ -21,7 +21,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Command as CommandPrimitive } from 'cmdk';
 import { toast } from 'sonner';
-import { Command as CommandIcon, File as FileIcon, Folder, GitCompare, Globe, Hash, Mail, Plus, Search, SquareTerminal } from 'lucide-react';
+import { Command as CommandIcon, File as FileIcon, Folder, GitCompare, Globe, Hash, Kanban, Mail, Plus, Search, SquareTerminal } from 'lucide-react';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import type { FileList, FileRoot } from '../../shared/files-types.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
@@ -61,6 +61,7 @@ const MORE_PREFIX = 'more:';
 
 const ICONS: Record<Exclude<PaletteIcon, 'terminal'>, typeof Folder> = {
   mail: Mail,
+  board: Kanban,
   room: Hash,
   diff: GitCompare,
   file: FileIcon,
@@ -119,7 +120,7 @@ function useQuickOpenFiles(
   const focused = useLayoutStore((state) => (activeWorkKey === null ? null : focusedSessionOf(state, activeWorkKey)));
   const entry = activeWorkKey === null ? undefined : works.find((item) => workKeyOf(item.projectPath, item.map.work.id) === activeWorkKey);
   const spec = entry === undefined ? null : filesRootSpec(rootByWork, entry, focused);
-  const specKey = spec === null ? null : spec.kind === 'project' ? 'project' : spec.sessionId;
+  const specKey = spec === null ? null : spec.kind === 'project' ? 'project' : spec.kind === 'worktree' ? spec.sessionId : 'external';
   // Одна ссылка на корень, пока тот же ключ: от неё зависят запрос и документы.
   const root = useMemo<FileRoot | null>(
     () => (activeWorkKey === null || spec === null ? null : { workKey: activeWorkKey, spec }),

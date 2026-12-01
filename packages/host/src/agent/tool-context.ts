@@ -1,4 +1,4 @@
-import { loadConfig, workPaths, type McpContext, type ProviderRow, type RoleCatalog, type SessionActivity, type ToolLaunch } from '@parley/core';
+import { loadConfig, workPaths, type CapacityFacts, type McpContext, type ProviderRow, type RoleCatalog, type SessionActivity, type ToolLaunch } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { WorksService } from '../works/works-service.js';
@@ -71,17 +71,23 @@ export async function hostToolContext(
     attempts?: (ref: SessionRef, request: unknown, signal?: AbortSignal) => Promise<unknown>;
     /** Границы хода для брошенного `wait_for` (только Codex, см. `TurnBoundarySource`); нет — вызов всегда живой. */
     turnBoundary?: TurnBoundarySource;
+    /** Числа машины и активность сессии для `get_capacity`; `null` — хост не смог ответить. Нет — поля `capacity` нет. */
+    capacity?: (ref: SessionRef) => Promise<CapacityFacts | null>;
+    /** Есть ли у сессии зарегистрированный канал агента (регистрация хоста, не запрос): от этого зависят имена инструментов канала в пакете. */
+    agentChannel?: (ref: SessionRef) => boolean;
   },
 ): Promise<McpContext> {
   const { config } = await loadConfig();
   return {
     ...launch,
+    ...(deps.agentChannel?.(ref) === true ? { hasAgentChannel: true } : {}),
     projectPath: ref.projectPath,
     workId: ref.workId,
     workDir: workPaths(ref.projectPath, ref.workId).dir,
     sessionId: ref.sessionId,
     channel: false,
     messageRate: config.messageRate,
+    resumeRate: config.resumeRate,
     worktreeRoot: config.worktreeRoot,
     // Исключение — «строки неизвестны»: `get_map {field: "providers"}` отдаст локальный реестр с пометкой, а не откажет целиком.
     providerRows: async () => {
@@ -93,6 +99,7 @@ export async function hostToolContext(
     },
     mapChanges: deps.onWorksChange,
     ...(deps.roleCatalog === undefined ? {} : { roleCatalog: deps.roleCatalog }),
+    ...(deps.capacity === undefined ? {} : { capacity: () => deps.capacity!(ref) }),
     ...(deps.attempts === undefined ? {} : { attempts: (request, signal) => deps.attempts!(ref, request, signal) }),
     // Граница хода новее начала вызова — вызов брошен (`wait_for`). Провайдер решает, есть ли проверка вообще; активность
     // читается в момент вопроса, а не при создании контекста.

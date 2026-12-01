@@ -224,6 +224,7 @@ describe('исключения рамки: statusline.ts среди них бо�
       'packages/host/src/capabilities/native-targets.ts | запись в каталоги агентов',
       'packages/host/src/capabilities/snapshot.ts | запись в каталоги агентов',
       'packages/core/src/custom-provider-dir.ts | запись в каталоги агентов',
+      'packages/core/src/work/claude-trust.ts | запись в каталоги агентов',
       'packages/host/src/limits/zai-quota.ts | API провайдеров',
       'packages/host/src/limits/zai-check.ts | API провайдеров',
       'packages/core/src/providers.ts | API провайдеров',
@@ -386,7 +387,7 @@ describe('рамочный тест репозитория (тест 6)', () => 
     expect(hits, report).toEqual([]);
   });
 
-  // Нынешних «близких» совпадений в исходниках шесть (без явных исключений FRAME_EXCEPTIONS), все в комментариях — сверено
+  // Нынешних «близких» совпадений в исходниках восемь (без явных исключений FRAME_EXCEPTIONS), все в комментариях — сверено
   // по факту (raw-скан без фильтра комментариев) при написании этого раунда
   // исправлений. Если список изменится, этот тест укажет ровно на новую строку,
   // не пропустив её молча в общем «all clean».
@@ -418,9 +419,13 @@ describe('рамочный тест репозитория (тест 6)', () => 
       [
         'packages/core/src/codex/discover.ts:10',
         'packages/core/src/codex/discover.ts:9',
-        'packages/core/src/providers.ts:18',
-        'packages/core/src/providers.ts:350',
-        'packages/core/src/work/mcp-config.ts:206',
+        'packages/core/src/providers.ts:19',
+        'packages/core/src/providers.ts:368',
+        'packages/core/src/work/mcp-config.ts:229',
+        // Комментарии кэша каталога ролей: правка `.codex/config.toml` (строка 21) и список проектных `.codex/config.toml`
+        // (строка 44) — слова в описании подписи входов; сама подпись собирает путь из частей и регэксп не задевает.
+        'packages/host/src/methods/role-catalog-cache.ts:21',
+        'packages/host/src/methods/role-catalog-cache.ts:44',
         // Комментарий службы входа: «Parley не читает … `.credentials.json`» (спека подписок 5.5 и анти-цели раздела 2).
         'packages/host/src/providers/auth-service.ts:4',
       ].sort(),
@@ -496,7 +501,7 @@ describe('строка статуса не пишет в каталоги аге
 });
 
 describe('скилл агентов не пишет в каталоги агента (юридическая рамка, кусок 10)', () => {
-  // Скиллы `parley`, `minimal-development` и `parley-browser` кладутся в проект и в worktree сессий, а `~/.claude`, `~/.codex`, `~/.agents` и
+  // Скиллы `parley`, `minimal-development`, `parley-browser` и `research-swarm` кладутся в проект и в worktree сессий, а `~/.claude`, `~/.codex`, `~/.agents` и
   // `~/.claude.json` не трогаются ни при каких условиях: ни установкой, ни учётом, ни строками exclude.
   it('домашняя папка после установки в проект и в worktree не изменилась ни на байт', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'frame-skill-'));
@@ -523,17 +528,19 @@ describe('скилл агентов не пишет в каталоги аген
       await installAgentSkill({ projectPath: path.join(home, '.claude') });
 
       expect(await snapshot(home)).toEqual(before);
-      // А в проекте и в worktree скиллы легли (parley, внутренний minimal-development, P39, и parley-browser, этап D браузера):
+      // А в проекте и в worktree скиллы легли (parley, внутренний minimal-development, P39, parley-browser, этап D браузера, и research-swarm, рой v1):
       // проверка не прошла бы на пустом месте.
       expect(await readdir(path.join(project, '.agents', 'skills'))).toEqual([
         'minimal-development',
         'parley',
         'parley-browser',
+        'research-swarm',
       ]);
       expect(await readdir(path.join(worktree, '.claude', 'skills'))).toEqual([
         'minimal-development',
         'parley',
         'parley-browser',
+        'research-swarm',
       ]);
     } finally {
       if (savedHome === undefined) delete process.env['HOME'];

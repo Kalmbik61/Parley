@@ -35,8 +35,10 @@ const DESTROY: Hints = { readOnlyHint: false, destructiveHint: true, openWorldHi
 
 const TABLE: Record<string, Hints> = {
   get_map: READ,
+  get_capacity: READ,
   backlog_list: READ,
   backlog_suggest: WRITE,
+  backlog_take: WRITE,
   remember: WRITE,
   memory_read: READ,
   search_history: READ,
@@ -59,6 +61,8 @@ const TABLE: Record<string, Hints> = {
   plan_update: WRITE,
   plan_submit: WRITE,
   plan_verify: WRITE,
+  plan_progress: WRITE,
+  plan_tasks: READ,
   propose_completion: WRITE,
   close_session: DESTROY,
 };
@@ -189,9 +193,11 @@ describe('аннотации инструментов parley: таблица', (
     expect(readOnly.map((tool) => tool.name).sort()).toEqual([
       'attempt_status',
       'backlog_list',
+      'get_capacity',
       'get_map',
       'list_roles',
       'memory_read',
+      'plan_tasks',
       'read_guide',
       'read_room',
       'search_history',
@@ -211,9 +217,11 @@ describe('аннотации инструментов parley: правда по 
     const before = await snapshotAll();
 
     await callOk(client, 'get_map');
+    await callOk(client, 'get_capacity');
     await callOk(client, 'backlog_list');
     await callOk(client, 'memory_read');
     await callOk(client, 'search_history', { query: 'делаем' });
+    await callOk(client, 'plan_tasks');
     await callOk(client, 'read_guide');
     await callOk(client, 'read_guide', { topic: 'letters' });
     await callOk(client, 'read_room', { room: 'r-01' });

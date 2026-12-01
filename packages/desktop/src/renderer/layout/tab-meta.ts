@@ -35,7 +35,7 @@ export type TabTint = 'accent' | 'accent-2';
 
 export interface TabMeta {
   title: string;
-  icon: 'terminal' | 'mail' | 'room' | 'diff' | 'file' | 'browser';
+  icon: 'terminal' | 'mail' | 'board' | 'room' | 'diff' | 'file' | 'browser';
   /** Для точки состояния (`Tab.tsx`, спека 4.2) — только у `terminal`. */
   session: WorkSession | null;
   /** Сессия вкладки-терминала в `needs-you` или `unseen` (спека 7.3): пометка `data-unread`. */
@@ -86,11 +86,14 @@ function withParent(path: string): string {
 
 /** Метка корня файла (раунд fix-live, D5): `S02` — worktree сессии, `Project` — папка проекта, как в выборе корня. */
 export function fileRootLabel(root: FileRootSpec): string {
+  if (root.kind === 'external') return S.files.external;
   return root.kind === 'project' ? S.files.project : sessionTag(root.sessionId);
 }
 
 /** Подсказка файловой вкладки: путь и метка корня — всегда, даже без тёзок (раунд fix-live, D5). */
 export function fileTabHint(tab: Extract<TabSpec, { kind: 'file' }>): string {
+  // Внешний файл (2026-10-31): подсказка — полный путь, метка корня не нужна.
+  if (tab.root.kind === 'external') return tab.path;
   return S.tabs.fileWithRoot(tab.path, fileRootLabel(tab.root));
 }
 
@@ -164,6 +167,8 @@ export function tabMeta(tab: TabSpec, entry: WindowWorkEntry | null, extras: Tab
       const unread = entry !== null && humanUnreadDirect(entry.map) > 0;
       return { title: truncateTitle(S.tabs.mail), icon: 'mail', session: null, ...empty, tint: unread ? 'accent' : null };
     }
+    case 'board':
+      return { title: truncateTitle(S.tabs.board), icon: 'board', session: null, ...empty };
     case 'room': {
       const room = entry?.map.rooms.find((candidate) => candidate.id === tab.roomId) ?? null;
       // Решение ждёт человека — то же правило, что у строки комнаты и карточки (`roomAwaitsDecision`).

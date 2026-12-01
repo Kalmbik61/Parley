@@ -19,6 +19,9 @@ import {
   keepNewestWithin,
   listPage,
   mailWorkMap,
+  mailWorkMapCooperative,
+  captureWindowMail,
+  projectWindowMail,
   mapTopology as mapTopologyOf,
   messagePage as messagePageOf,
   type MessagePageOptions,
@@ -28,6 +31,9 @@ import {
   seqOf,
   textPage,
   viewBytes,
+  mapOverview,
+  topologyListPage,
+  mcpResultBytes,
 } from './context-pages.js';
 import { closeWorkDb, workDb } from './db.js';
 import { mapLetterReader, storeLetterReader, writeLetters, type LetterQuery } from './letter-store.js';
@@ -72,6 +78,181 @@ function fill(map: WorkMap, count: number, textLength: number, init: Partial<Par
 
 const frameBytes = (value: unknown): number => Buffer.byteLength(`${JSON.stringify(value)}\n`, 'utf8');
 const ids = (messages: readonly { id: string }[]): string[] => messages.map((message) => message.id);
+
+describe('бюджет агентской карты', () => {
+  it.each([0, 119, 1000])('весь MCP-ответ при %i сессиях укладывается в 48 КиБ', (count) => {
+    const map = emptyMap();
+    for (let i = 0; i < count; i += 1) {
+      const session = addSession(map, { provider: 'codex', label: '\u0000"\\😀'.repeat(500), task: 'я'.repeat(10000) });
+      session.contextFrom = Array(100).fill('s-01');
+      session.summary = '\ud800\n'.repeat(5000);
+      session.worktree = { path: 'x'.repeat(10000), branch: 'b', base: 'master' };
+      // Название длиннее предела addRoom — как в старой карте: бюджет должен держаться и на таких данных.
+      addRoom(map, { creator: HUMAN, title: 'р', members: [session.id] }).title = 'р'.repeat(1000);
+    }
+    map.work.deletedSessions = Array.from({ length: 1000 }, (_, i) => `s-${i + 2000}`);
+    const result = mapOverview(map, 's-01', mapLetterReader(map));
+    expect(mcpResultBytes(result)).toBeLessThanOrEqual(49152);
+    expect(result.map.collections.sessions.total).toBe(count);
+    expect(result.map.collections.deletedSessions.total).toBe(1000);
+    expect(result.map.sessions[0]?.id).toBe(count === 0 ? undefined : 's-01');
+  });
+
+  it('обход полон; курсоры связаны с запросом, читателем, работой и содержимым', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 119; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(1000) });
+    const letters = mapLetterReader(map);
+    map.sessions[0]!.model = 'model'.repeat(1000);
+    map.sessions[0]!.effort = 'high';
+    const stats = vi.spyOn(letters, 'channelStats');
+    const unread = vi.spyOn(letters, 'unreadCount');
+    const overview = mapOverview(map, 's-80', letters);
+    expect(stats).toHaveBeenCalledTimes(1);
+    expect(unread).toHaveBeenCalledTimes(1);
+    const continued = overview.map.sessions.map((row) => row.id);
+    let overviewCursor = overview.map.collections.sessions.next;
+    expect(overviewCursor).not.toBeNull();
+    while (overviewCursor !== null) {
+      const page = topologyListPage(map, 's-80', letters, { field: 'sessions', cursor: overviewCursor });
+      continued.push(...page.items.map((row) => row.id));
+      overviewCursor = page.page.next;
+    }
+    expect(continued).toHaveLength(119);
+    expect(new Set(continued).size).toBe(119);
+    expect(JSON.stringify(continued)).not.toContain('model');
+    const models = topologyListPage(map, 's-01', letters, { field: 'sessions' });
+    expect(models.items[0]).toMatchObject({ effort: 'high' });
+    expect((models.items[0]!.model as string).length).toBeLessThan(100);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const result = topologyListPage(map, 's-80', letters, { field: 'sessions', maxBytes: 2048, ...(cursor ? { cursor } : {}) });
+      expect(mcpResultBytes(result)).toBeLessThanOrEqual(2048);
+      seen.push(...result.items.map((item) => (item as { id: string }).id));
+      cursor = result.page.next ?? undefined;
+    } while (cursor);
+    expect(seen[0]).toBe('s-80');
+    expect(new Set(seen).size).toBe(119);
+    expect(seen).toHaveLength(119);
+    const first = topologyListPage(map, 's-80', letters, { field: 'sessions', maxBytes: 2048 });
+    const next = first.page.next!;
+    for (const options of [{ field: 'rooms' as const }, { field: 'sessions' as const, maxBytes: 4096 }]) {
+      expect(() => topologyListPage(map, 's-80', letters, { maxBytes: 2048, ...options, cursor: next })).toThrow('invalid-cursor');
+    }
+    expect(() => topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048, cursor: next })).toThrow('invalid-cursor');
+    expect(() => topologyListPage({ ...map, work: { ...map.work, id: 'w-9999' } }, 's-80', letters, { field: 'sessions', maxBytes: 2048, cursor: next })).toThrow('invalid-cursor');
+    // Правка строки не рвёт курсор: страницы продолжаются от якоря, 119 id без повторов и пропусков.
+    map.sessions[0]!.label = 'другое содержимое с прежним updatedAt';
+    const resumed = [...first.items.map((item) => (item as { id: string }).id)];
+    let resumeCursor: string | null = next;
+    while (resumeCursor !== null) {
+      const page = topologyListPage(map, 's-80', letters, { field: 'sessions', maxBytes: 2048, cursor: resumeCursor });
+      resumed.push(...page.items.map((item) => (item as { id: string }).id));
+      resumeCursor = page.page.next;
+    }
+    expect(resumed).toHaveLength(119);
+    expect(new Set(resumed).size).toBe(119);
+    expect(() => topologyListPage(map, 's-80', letters, { field: 'sessions', cursor: 'broken' })).toThrow('invalid-cursor');
+  });
+
+  it('растущие планы, метаданные и непрочитанные комнаты не раздувают обзор; все списки достижимы', () => {
+    const map = baseMap() as WindowWorkMap;
+    const huge = '\u0000\\"😀\ud800'.repeat(1000);
+    map.sessions[0]!.role = { source: 'builtin', name: huge };
+    map.sessions[0]!.stuck = { kind: 'approval', since: 'x', detail: huge, resetsAt: null, window: null, account: null };
+    map.sessions[0]!.worktree = { path: huge, branch: huge, base: huge };
+    map.rooms[0]!.members = Array(1000).fill('s-01');
+    map.rooms[0]!.recipe = { id: 'project:x', name: huge, playbook: 'SECRET' };
+    map.rooms[0]!.proposal = { id: 'p-01', from: 's-01', rev: 0, at: 'x', text: huge };
+    map.rooms = Array.from({ length: 119 }, (_, i) => ({ ...map.rooms[0]!, id: `r-${i + 1}` }));
+    map.work.deletedSessions = Array.from({ length: 1000 }, (_, i) => `s-${i + 2000}`);
+    map.plans = Array.from({ length: 119 }, (_, i) => ({ id: `pl-${i + 1}`, roomId: 'r-01', rev: i, status: 'active', mode: 'checklist', goal: huge, backlog: [],
+      acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null,
+      items: [{ id: 1, owner: 's-01', title: huge, scope: huge, criteria: [huge], after: [], verifier: null, status: 'waiting', evidence: { text: huge, artifacts: Array(100).fill('evidence') }, note: huge,
+        log: Array.from({ length: 100 }, () => ({ at: 'x', by: 's-01', status: 'waiting', note: huge.slice(0, 64) })) }] }));
+    const reader = mapLetterReader(map);
+    const unread = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`r-${i + 1}`, 1]));
+    const letters = { ...reader, unreadCount: () => ({ total: 1000, byRoom: unread }) };
+    const result = mapOverview(map, 's-01', letters);
+    expect(mcpResultBytes(result)).toBeLessThanOrEqual(49152);
+    expect(result.map.collections.plans.total).toBe(119);
+    expect(result.map.collections.unreadRooms.total).toBe(1000);
+    expect(JSON.stringify(result)).not.toContain('SECRET');
+    for (const field of ['rooms', 'plans', 'unreadRooms', 'deletedSessions'] as const) {
+      const seen: unknown[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = topologyListPage(map, 's-01', letters, { field, maxBytes: field === 'rooms' ? 4096 : 49152, ...(cursor ? { cursor } : {}) });
+        seen.push(...page.items.map((r) => r.id));
+        cursor = page.page.next ?? undefined;
+      } while (cursor);
+      expect(new Set(seen).size).toBe(result.map.collections[field].total);
+    }
+    const first = topologyListPage(map, 's-01', letters, { field: 'plans', maxBytes: 2048 });
+    const anchor = first.items[first.items.length - 1]!.id;
+    map.plans.pop();
+    const resumed = topologyListPage(map, 's-01', letters, { field: 'plans', maxBytes: 2048, cursor: first.page.next! });
+    expect(resumed.items[0]!.id).not.toBe(anchor);
+    expect(resumed.page.total).toBe(118);
+    // Якорь удалён — продолжать не от чего.
+    map.plans = map.plans.filter((plan) => plan.id !== anchor);
+    expect(() => topologyListPage(map, 's-01', letters, { field: 'plans', maxBytes: 2048, cursor: first.page.next! })).toThrow('stale-cursor');
+    try {
+      topologyListPage(map, 's-01', letters, { field: 'plans', maxBytes: 2048, cursor: first.page.next! });
+    } catch (error) {
+      expect(error).toBeInstanceOf(PageError);
+      expect((error as Error).message).toContain('restart this collection without a cursor');
+    }
+  });
+
+  it('письмо в другой комнате не рвёт курсор sessions', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 40; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
+    const letters = mapLetterReader(map);
+    const first = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048 });
+    expect(first.page.next).not.toBeNull();
+    const busy = { ...letters, channelStats: () => ({ 'r-99': { total: 5, latestId: 'm-05' } }) };
+    const second = topologyListPage(map, 's-01', busy, { field: 'sessions', maxBytes: 2048, cursor: first.page.next! });
+    expect(second.items[0]!.id).toBe(`s-${String(first.items.length + 1).padStart(2, '0')}`);
+  });
+
+  it('курсор у конца списка, когда строки после якоря исчезли, даёт пустую завершённую страницу', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 40; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
+    const letters = mapLetterReader(map);
+    const first = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048 });
+    map.sessions.length = first.items.length;
+    const last = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048, cursor: first.page.next! });
+    expect(last.items).toEqual([]);
+    expect(last.page).toMatchObject({ returned: 0, complete: true, next: null, total: first.items.length });
+  });
+
+  it('курсор прежней сборки с хешем карты устаревает, а не продолжается с чужого места', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 40; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
+    const letters = mapLetterReader(map);
+    const first = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048 });
+    const raw = JSON.parse(Buffer.from(first.page.next!.slice(9), 'base64url').toString('utf8')) as [string, string, number];
+    const old = `topology:${Buffer.from(JSON.stringify([raw[0], '0123456789ab', raw[2]])).toString('base64url')}`;
+    expect(() => topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048, cursor: old })).toThrow(/stale-cursor|invalid-cursor/);
+  });
+
+  it('обзор не сериализует карту целиком', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 30; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
+    const letters = mapLetterReader(map);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      mapOverview(map, 's-01', letters);
+      for (const [value] of stringify.mock.calls) {
+        expect(value).not.toBe(map);
+        expect(Array.isArray(value) && value.includes(map)).toBe(false);
+      }
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+});
 
 describe('курсор', () => {
   it('разбирается и называет ошибку понятно', () => {
@@ -509,6 +690,49 @@ describe('карта окна', () => {
     expect(frameBytes(compact)).toBeLessThan(64 * 1024);
   });
 
+  it('рои: хвост не больше WINDOW_LIST_MAX с числом опущенных, длинные тексты сокращены; без роёв ключа omitted нет', () => {
+    const map = baseMap();
+    const at = '2026-10-28T10:00:00.000Z';
+    map.swarms = Array.from({ length: 130 }, (_, i) => ({
+      id: `sw-${String(i + 1).padStart(3, '0')}`, tag: 'Research', creator: { kind: 'human' as const }, objective: 'Audit', queen: 's-01',
+      members: [{ sessionId: 's-01', role: 'queen' as const, n: 1, addedAt: at, handedAt: null }],
+      status: 'done' as const, createdAt: at, endedAt: at, result: { summary: 'итог', at, deliveredAt: null }, failure: null, seenAt: null, expiredAt: null,
+    }));
+    map.swarms[129]!.objective = 'ж'.repeat(100_000);
+    map.swarms[129]!.result!.summary = 'ж'.repeat(100_000);
+
+    const compact = compactWorkMap(map, { messageBytes: 1024 });
+    expect(compact.swarms).toHaveLength(100);
+    expect(compact.swarms?.[0]?.id).toBe('sw-031');
+    expect(compact.swarms?.[99]?.id).toBe('sw-130');
+    expect(compact.compact?.omitted['swarms']).toBe(30);
+    expect(compact.swarms?.[99]?.objective).toContain('cut: ');
+    expect(compact.swarms?.[99]?.result?.summary).toContain('cut: ');
+    const cuts = compact.compact?.cut.map((cut) => cut.path) ?? [];
+    expect(cuts).toContain('swarms[99].objective');
+    expect(cuts).toContain('swarms[99].result.summary');
+
+    const few = baseMap();
+    few.swarms = map.swarms.slice(0, 3);
+    const small = compactWorkMap(few, { messageBytes: 1024 });
+    expect(small.swarms).toHaveLength(3);
+    expect(small.compact?.omitted['swarms']).toBeUndefined();
+    expect(compactWorkMap(baseMap(), { messageBytes: 1024 }).swarms).toBeUndefined();
+  });
+
+  it('агентская топология (get_map) роёв не показывает', () => {
+    const map = baseMap();
+    const at = '2026-10-28T10:00:00.000Z';
+    map.swarms = [{
+      id: 'sw-01', tag: 'Research', creator: { kind: 'human' }, objective: 'Audit', queen: 's-01',
+      members: [{ sessionId: 's-01', role: 'queen', n: 1, addedAt: at, handedAt: null }],
+      status: 'running', createdAt: at, endedAt: null, result: null, failure: null, seenAt: null, expiredAt: null,
+    }];
+    const text = JSON.stringify(mapTopology(map, 's-01'));
+    expect(text).not.toContain('sw-01');
+    expect(text).not.toContain('swarms');
+  });
+
   it('бюджет писем 0 — только итоги и точные счётчики (архивная работа)', () => {
     const map = baseMap();
     fill(map, 50, 20);
@@ -782,6 +1006,18 @@ describe('топология для агента', () => {
     expect(mapTopology(map, 's-01').sessions[1]).toHaveProperty('stuck', null);
   });
 
+  it('status: усыплённая хостом сессия без итога — asleep, остановленная человеком — exited, итог важнее сна', () => {
+    const map = baseMap();
+    map.sessions[0]!.lifecycle = 'sleeping';
+    map.sessions[0]!.autoSleep = { reason: 'idle', at: '2026-10-31T12:00:00.000Z', waitTarget: null };
+    map.sessions[1]!.lifecycle = 'sleeping';
+
+    expect(mapTopology(map, 's-01').sessions.map((session) => session.status)).toEqual(['asleep', 'exited']);
+
+    map.sessions[0]!.result = 'done';
+    expect(mapTopology(map, 's-01').sessions[0]?.status).toBe('done');
+  });
+
   it('комната: плейбук рецепта не виден, ждущее решение сокращено; в планах только действующие ревизии с хвостом журнала', () => {
     const map = baseMap();
     map.rooms[0]!.recipe = { id: 'project:x', name: 'X', playbook: 'SECRET PLAYBOOK' };
@@ -800,6 +1036,25 @@ describe('топология для агента', () => {
     expect(topology.rooms[0]?.proposal?.cut).toEqual({ text: 10_000 });
     expect(topology.plans.map((row) => row.id)).toEqual(['pl-2']);
     expect(topology.plans[0]?.items[0]?.log).toHaveLength(3);
+  });
+
+  it('комната: в обзоре плана у пункта не больше одной сдачи, полная история — в field: plan', () => {
+    const map = baseMap();
+    const evidence = { text: 'e', artifacts: [] };
+    const submission = (n: number) => ({ n, by: 's-02', at: 'x', evidence, verdict: null, verdictBy: null, verdictAt: null, note: null });
+    const item = (id: number, submissions?: ReturnType<typeof submission>[]) => ({
+      id, title: 't', owner: 's-02', scope: 's', after: [], criteria: [], verifier: null, status: 'in_progress' as const,
+      evidence: null, note: null, log: [], ...(submissions ? { submissions } : {}),
+    });
+    map.plans = [{
+      id: 'pl-1', roomId: 'r-01', mode: 'checklist' as const, status: 'active' as const, rev: 1, goal: 'g', backlog: [],
+      items: [item(1, [submission(1), submission(2), submission(3)]), item(2)],
+      acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null,
+    }];
+    const items = mapTopology(map, 's-01').plans[0]!.items;
+    expect(items[0]!.submissions?.map((entry) => entry.n)).toEqual([3]);
+    expect(items[1]).not.toHaveProperty('submissions');
+    expect(map.plans[0]!.items[0]!.submissions).toHaveLength(3);
   });
 });
 
@@ -1060,5 +1315,55 @@ describe('снимок без писем (rooms.mail 6.8)', () => {
         expect(plan.join('\n')).not.toMatch(/SCAN|TEMP B-TREE/);
       }
     });
+  });
+});
+
+
+describe('кооперативная проекция окна', () => {
+  it('точно сохраняет старую проекцию, опциональные поля и скрывает приватную привязку', async () => {
+    const map = windowFixture() as WindowWorkMap;
+    map.sessions[0]!.task = '😀'.repeat(40000);
+    map.sessions[0]!.codexThreadBinding = { threadId: 'private' } as never;
+    map.work.deletedSessions = ['s-old'];
+    map.planExports = [{ file: 'p.md', planId: 'pl-1', rev: 1, event: 'accepted', content: 'secret', status: 'pending' }];
+    const expected = structuredClone(mailWorkMap(map, arrayReader(map.messages)));
+    const actual = await mailWorkMapCooperative(map, arrayReader(map.messages));
+    expect(actual).toEqual(expected);
+    map.sessions[0]!.history.push({ event: 'active', at: 'later' });
+    map.work.deletedSessions.push('s-new');
+    expect(actual).toEqual(expected);
+    expect(Object.isFrozen(actual.sessions[0]!.history)).toBe(true);
+  });
+
+  it.each([500, WINDOW_TEXT_MAX])('сохраняет ограничения массивов, неизвестные и явно пустые поля (%i)', async (textMax) => {
+    const map = windowFixture() as WindowWorkMap;
+    const session = map.sessions[0]!;
+    session.history = Array.from({ length: 150 }, () => ({ event: 'active' as const, at: 'x'.repeat(2000) }));
+    session.artifacts = Array.from({ length: 150 }, () => ({ kind: 'file', path: 'я'.repeat(2000) }));
+    map.planEffects = [{ future: 'я'.repeat(2000) }] as never;
+    map.swarms = Array.from({ length: 130 }, (_, i) => ({ id: `sw-${i}`, objective: 'я'.repeat(2000) })) as never;
+    Object.assign(map, { future: { empty: [], value: null }, plans: undefined });
+    const expected = mailWorkMap(map, arrayReader(map.messages), { textMax });
+    expect(await mailWorkMapCooperative(map, arrayReader(map.messages), { textMax })).toEqual(expected);
+  });
+
+  it('захватывает почтовые данные до первой уступки, затем уступает на 3k сессиях', async () => {
+    const map = emptyMap();
+    for (let i = 0; i < 3000; i += 1) addSession(map, { provider: 'codex', label: 'session', task: 'task' });
+    let yielded = false;
+    const reader = arrayReader([]);
+    for (const key of ['page', 'count', 'unreadCount', 'humanUnread'] as const) {
+      const original = reader[key].bind(reader);
+      vi.spyOn(reader, key).mockImplementation(((...args: never[]) => {
+        expect(yielded).toBe(false);
+        return (original as (...args: never[]) => unknown)(...args);
+      }) as never);
+    }
+    const stats = { yields: 0, maxSliceMs: 0 };
+    const captured = captureWindowMail(map, reader);
+    const actual = await projectWindowMail(map, captured, { batchSize: 128, stats, yield: async () => { yielded = true; } });
+    expect(actual).toEqual(mailWorkMap(map, arrayReader([])));
+    expect(stats.yields).toBeGreaterThan(0);
+    expect(stats.maxSliceMs).toBeGreaterThanOrEqual(0);
   });
 });

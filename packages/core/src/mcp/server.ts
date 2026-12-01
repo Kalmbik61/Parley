@@ -7,6 +7,7 @@ import { loadConfig } from '../config.js';
 import { envValue } from '../names.js';
 import { createAssistantServer } from './assistant.js';
 import { contextFromEnv } from './context.js';
+import { createKimiNativeMcp, KIMI_MCP_SERVER_FLAG } from './kimi-native.js';
 import { createRemoteToolRunner, launchOf } from './remote-tools.js';
 import { createParleyServer, createToolRunner } from './tools.js';
 
@@ -14,9 +15,11 @@ async function main(): Promise<number> {
   let server;
   try {
     const assistantUrl = envValue(process.env, 'ASSISTANT_URL');
-    if (assistantUrl !== undefined) {
+    if (process.argv[2] === KIMI_MCP_SERVER_FLAG) {
+      server = createKimiNativeMcp(process.env);
+    } else if (assistantUrl !== undefined) {
       // Режим помощника (спека 2026-10-14, 7.1): своя пара инструментов, карта работ не нужна.
-      server = createAssistantServer({ url: assistantUrl, token: envValue(process.env, 'ASSISTANT_TOKEN') ?? '' });
+      server = createAssistantServer({ url: assistantUrl, token: envValue(process.env, 'ASSISTANT_TOKEN') ?? '', ...(envValue(process.env, 'ASSISTANT_MODE') === 'auto' ? { mode: 'auto' as const } : {}) });
     } else {
       // Потолок писем живёт в настройках, а не в окружении: сервер читает их сам
       // при старте, на время жизни процесса значение не меняется (4.7).
@@ -24,6 +27,7 @@ async function main(): Promise<number> {
       const context = {
         ...contextFromEnv(),
         messageRate: config.messageRate,
+        resumeRate: config.resumeRate,
         worktreeRoot: config.worktreeRoot,
       };
       // Сессия запущена хостом (есть канал агента и id): инструменты исполняет он, и этот процесс карту не открывает

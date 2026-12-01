@@ -6,6 +6,7 @@ import type { RecipeSnapshot } from '../recipes/types.js';
 import type { SessionNeed } from './stuck.js';
 import type { FrozenUsage } from './usage-ledger.js';
 import type { SessionLifecycle, SessionResult } from './session-state.js';
+import type { WorkSwarm } from './swarms.js';
 
 // Типы статуса сессии объявлены в `session-state.ts` вместе с функциями, которые их выводят.
 export type { SessionStatus, SessionLifecycle, SessionResult } from './session-state.js';
@@ -14,6 +15,45 @@ export type { SessionStatus, SessionLifecycle, SessionResult } from './session-s
 export interface SessionRole { source: 'builtin' | 'claude' | 'codex'; name: string }
 
 export type WorkStatus = 'active' | 'done' | 'archived';
+
+/**
+ * Почему хост усыпил сессию: простой, конец роя, давление памяти или освобождение слота под запуск из очереди
+ * (спека сна агентов и ёмкости 2026-10-30, 4.1 и 4.2).
+ */
+export type AutoSleepReason = 'idle' | 'swarm-done' | 'pressure' | 'slot';
+
+/** Сон по решению хоста: что и когда решено. Поле `autoSleep` сессии; тот же вид у отметки `autoSleepPending`. */
+export interface AutoSleep {
+  reason: AutoSleepReason;
+  /** Когда хост решил усыпить (ISO). */
+  at: string;
+  /** Цель `wait_for(<id>)` в момент сна; `null` — ждала письма или не ждала. */
+  waitTarget: string | null;
+}
+
+/** Давление памяти машины; `unknown` — данных нет, и он ведёт себя как `normal` (спека 4.2, «Давление памяти»). */
+export type MemoryPressure = 'normal' | 'warn' | 'critical' | 'unknown';
+
+/** Класс запуска для допуска под потолок машины (спека 4.2, «Классы запусков»); очередь движка не касается. */
+export type LaunchClass = 'human' | 'mail' | 'agent' | 'engine';
+
+/** Почему запуск встал в очередь: потолок живых CLI полон или давление памяти `critical`. */
+export type QueueReason = 'machine-limit' | 'memory-critical';
+
+/** Запись очереди машины в карте сессии (спека 4.2, «Очередь»): запуск отложен, процесса и worktree ещё нет. */
+export interface QueuedLaunch {
+  class: Exclude<LaunchClass, 'engine'>;
+  /** Вид отложенного запуска — с ним запуск и продолжится. */
+  mode: 'launch' | 'resume' | 'new';
+  /** `LaunchChoice.by` отложенного запуска: `human`, `wake` или id сессии. */
+  by: string;
+  /** Когда запуск впервые встал в очередь (ISO); при повторной постановке остаётся прежним. */
+  at: string;
+  reason: QueueReason;
+  /** Сколько CLI было живо и зарезервировано в момент постановки, и потолок: для слова «limit 18/18». */
+  live: number;
+  limit: number | null;
+}
 
 /**
  * Одна ступень жизни сессии: переход по оси процесса или поставленный итог.
@@ -26,6 +66,8 @@ export interface HistoryEntry {
   /** Код выхода; `null` — процесс завершился без нас и код неизвестен. */
   exitCode?: number | null;
   signal?: number;
+  /** Причина сна: только у записи `sleeping`, если сессию усыпил хост (`AutoSleep.reason`). */
+  reason?: AutoSleepReason;
 }
 
 /**
@@ -62,6 +104,12 @@ export interface SessionMetrics {
  */
 export type WorkProvider = string;
 
+export type KimiPermissionMode = 'manual' | 'yolo' | 'auto';
+
+export function isKimiPermissionMode(value: unknown): value is KimiPermissionMode {
+  return value === 'manual' || value === 'yolo' || value === 'auto';
+}
+
 export interface ArtifactsWorkspace {
   kind: 'artifacts';
   path: string;
@@ -72,6 +120,22 @@ export interface CloneWorkspace {
   path: string;
   branch: string;
   sha: string;
+}
+
+/** Итог шага клона зависимостей в новую копию; хранится в карте, поэтому короткий: число и исключения, не все пути. */
+export interface WorktreeSeed {
+  /** ISO-время шага. */
+  at: string;
+  /** Сколько путей склонировано. */
+  cloned: number;
+  /** Первый склонированный путь; `null` — ничего не склонировано. */
+  first: string | null;
+  /** Не склонированные пути с причиной; не больше 5; нет ключа — отказов не было. */
+  skipped?: { path: string; reason: 'entries' | 'timeout' | 'failed' }[];
+  /** Lock-файлы копии, не совпавшие с основной копией; не больше 3; нет ключа — совпали. */
+  lockMismatch?: string[];
+  /** Склонированные зависимости pnpm старше lock-файла копии. */
+  stale?: true;
 }
 
 /**
@@ -87,6 +151,13 @@ export interface WorktreeInfo {
   base: string;
   /** `null` — worktree только запланирован, хост ещё не создал его на диске. */
   createdAt: string | null;
+  /**
+   * ISO-время, когда Parley убрал каталог копии (ветка осталась); нет поля или `null` — не убирал.
+   * `createdAt` при уборке не трогается: `null` в нём по-прежнему значит «ещё не создан».
+   */
+  removedAt?: string | null;
+  /** Итог клона зависимостей; нет поля или `null` — клона не было (старые карты читаются так же). */
+  seed?: WorktreeSeed | null;
 }
 
 /** Приватное evidence запуска Codex: не входит в agent/public works/island projections. */
@@ -97,6 +168,60 @@ export interface CodexThreadBinding {
   /** null — launch/fallback ещё не подтверждён root MCP вызовом. */
   threadId: string | null;
 }
+
+/** Прежний агент сессии: что был за провайдер и разговор, почему сменён (спека 2026-10-30, 5.1). */
+export interface AgentBinding {
+  provider: string;
+  model: string | null;
+  effort: string | null;
+  providerSessionId: string | null;
+  /** Первый старт этого агента. */
+  startedAt: string | null;
+  /** Момент замены. */
+  endedAt: string;
+  reason: 'limit' | 'sign-in' | 'provider-missing' | 'manual' | 'model';
+  /** `human` или id сессии, чей запрос одобрен. */
+  requestedBy: string;
+  carried: 'handover' | 'transcript';
+  /** Снимок расхода отрезка `[startedAt, endedAt)`. */
+  usage?: FrozenUsage;
+  /** Стоимость отрезка по данным лога провайдера; `null` или нет поля — лог её не сообщает. */
+  costUsd?: number | null;
+  /** Роль прежнего агента; есть только если замена её сменила. Нет поля — роль не менялась. */
+  role?: SessionRole | null;
+}
+
+/** Вид тихой концовки: выход процесса, Stop, Close человеком, конец хода без `report`. */
+export type SilentEndingKind = 'exit' | 'stop' | 'close' | 'turn';
+
+/**
+ * Отметка «уже сказано»: `assignment` — id письма-задания, под которое она стоит (`null` — задание из создания);
+ * `told` — виды, о которых получатели уже знают; `nudgedAt` — когда сессию саму попросили сдать итог.
+ */
+export interface SilentEndingMark { assignment: string | null; told: SilentEndingKind[]; nudgedAt: string | null }
+
+/** Плечо опыта с пакетом состояния: «пакет» — мост после сжатия установлен, «контроль» — моста нет никогда. */
+export type TrialArm = 'packet' | 'control';
+export const TRIAL_ARMS: readonly TrialArm[] = ['packet', 'control'];
+
+/** Имя опыта: строчные латинские буквы, цифры и дефис, до 32 знаков. Один разбор для настройки и для записи сессии. */
+export const TRIAL_NAME_PATTERN = /^[a-z0-9-]{1,32}$/;
+export const isTrialName = (value: unknown): value is string => typeof value === 'string' && TRIAL_NAME_PATTERN.test(value);
+
+/** Метка назначения: 128 случайных бит строчным hex. По ней, а не по номерам, сверяются карта, след и список назначений. */
+export const TRIAL_TAG_PATTERN = /^[0-9a-f]{32}$/;
+export const isTrialTag = (value: unknown): value is string => typeof value === 'string' && TRIAL_TAG_PATTERN.test(value);
+
+/** Назначение плеча сессии: имя опыта, плечо, время назначения и метка. Пишет только хост при создании; агент его не видит. */
+export interface SessionTrial { name: string; arm: TrialArm; at: string; tag: string }
+
+/**
+ * Повреждённое назначение: запись плеча не прошла проверку при чтении. Это явное состояние, а не «плеча нет»: оно
+ * сохраняется при последующих записях карты, и такая сессия не получает ни моста, ни пакета при любых настройках.
+ */
+export interface DamagedTrial { damaged: true }
+export const isDamagedTrial = (value: SessionTrial | DamagedTrial | undefined): value is DamagedTrial =>
+  value !== undefined && 'damaged' in value;
 
 export interface WorkSession {
   id: string;
@@ -115,6 +240,12 @@ export interface WorkSession {
   task: string;
   /** Сессия-родитель, если её породил агент; у ручной — null. */
   parent: string | null;
+  /**
+   * Сессия, чей `create_session` завёл эту: сайдбар ставит её под создателем, а `close_session` создателя (и его
+   * предков по этой цепочке) может её закрыть. Ничего не наследует: ни почту, ни лимиты, ни бриф. Нет поля или
+   * `null` — сессию завели человек, окно, CLI или движок.
+   */
+  createdBy?: string | null;
   /** Сессии, чьи резюме и артефакты попали в бриф. */
   contextFrom: string[];
   lifecycle: SessionLifecycle;
@@ -137,6 +268,8 @@ export interface WorkSession {
   /** Id сессии у провайдера: для Claude — uuid jsonl-файла. */
   providerSessionId: string | null;
   codexThreadBinding?: CodexThreadBinding;
+  /** Qwen Code only: transcript path from `SessionStart`'s `transcript_path`; trusted only after its records' `sessionId` and `cwd` match. Private, like `codexThreadBinding`. */
+  qwenTranscript?: { path: string; cwd: string };
   metrics: SessionMetrics | null;
   summary: string | null;
   summarySource: SummarySource | null;
@@ -166,6 +299,16 @@ export interface WorkSession {
    */
   model?: string | null;
   effort?: EffortLevel | null;
+  /** Historical Kimi creation preference, never reapplied to an existing provider conversation. */
+  kimiPermissionMode?: KimiPermissionMode;
+  /** Durable Chat exclusion from before ACP exit until a completed handback. */
+  kimiTerminal?: { archive: string; cwd: string; home: string };
+  /** Immutable Chat projection and its original evidence, selected atomically with handback. */
+  kimiChatCheckpoint?: { archive: string; priorArchive: string; cwd: string; home: string };
+  /** Exact native data root and working directory, plus any retained evidence from the old handoff path. */
+  kimiNativeBinding?: { cwd: string; home: string; legacyArchive?: string; legacyProviderId?: string };
+  /** Durable ownership fence for first-turn native startup. Never carried to another provider. */
+  kimiNativeBootstrap?: { nonce: string; phase: 'reserved' | 'rotating' };
   /**
    * Облегчённый запуск (спека «меньше ходов и легче контекст», C2.2): решение принимается один раз при создании
    * сессии и одинаково применяется при `resume`. Нет поля = `false`: карты до этого куска читаются без миграции.
@@ -177,6 +320,47 @@ export interface WorkSession {
    * Нет поля — то же, что `null`: миграции карты не нужно.
    */
   stuck?: SessionNeed | null;
+  /** Прежние агенты, новые в конце, не больше 20. Нет поля — сессию не переводили. */
+  previousAgents?: AgentBinding[];
+  /** Идёт замена агента: `wait_for` не считает сессию уснувшей, будильник её не поднимает. Снимает оркестратор. */
+  switching?: { id: string; to: string; since: string } | null;
+  /** Ревизия текущего запуска (= `NATIVE_CONTEXT_REVISION`): ограда записей MCP от прежнего процесса. */
+  agentRevision?: string | null;
+  /**
+   * Сессию усыпил хост (простой, конец роя): процесса нет, письмо поднимает её обычным путём будильника, а подъём не
+   * тратит лимиты запусков. Пишет `transitionSession` из отметки `autoSleepPending` при уходе в `sleeping`; подъём и
+   * закрытие снимают. Нет поля — то же, что `null`: сессию остановил человек или она не спала, миграции карты не нужно.
+   */
+  autoSleep?: AutoSleep | null;
+  /**
+   * Отметка «засыпает»: хост ставит её под замком карты перед остановкой процесса, и пока она есть, `check_inbox` и
+   * `wait_for` этой сессии писем не выдают. Нет поля — то же, что `null`.
+   */
+  autoSleepPending?: AutoSleep | null;
+  /** Человек запретил сон («Keep awake»); агент этот флаг не ставит. Нет поля — то же, что `false`. */
+  keepAwake?: boolean;
+  /**
+   * Запуск ждёт свободного слота машины (спека 4.2, «Очередь»): процесса и worktree нет, а по записи хост после
+   * перезапуска собирает очередь заново. Пишет хост под замком карты; `transitionSession` снимает запись при подъёме
+   * и закрытии. Нет поля — то же, что `null`: сессия не в очереди, миграции карты не нужно.
+   */
+  queued?: QueuedLaunch | null;
+  /**
+   * Будильник не может поднять сессию (подряд сбои подъёма): письма ей держатся, пока человек не поднимет её сам
+   * или не сменит агента. Пишет только будильник; `transitionSession` в `active` и `closed` и замена агента
+   * снимают поле. Нет поля — то же, что `null`: старые карты читаются как есть.
+   */
+  wakeBlocked?: { since: string; reason: string } | null;
+  /**
+   * Что о тихих концовках сессии уже сказано (`silent-endings.ts`): под какое задание и какие виды. Пишет только хост
+   * под замком карты. Нет поля — то же, что `null`: ничего не сказано, миграции карты не нужно.
+   */
+  silentEnding?: SilentEndingMark | null;
+  /**
+   * Плечо опыта с пакетом состояния (план опыта 2026-11-17, 1.1): разыгрывается один раз при создании сессии Claude и не
+   * меняется. Нет поля — сессия вне опыта; `{ damaged: true }` — запись была повреждена. Закрытое поле: в `get_map` и в историю сессии не попадает.
+   */
+  trial?: SessionTrial | DamagedTrial;
 }
 
 /**
@@ -201,6 +385,18 @@ export type PlanMode = Exclude<RoomMode, 'free' | 'discussion'>;
 export type PlanStatus = 'proposed' | 'active' | 'completing' | 'completed' | 'cancelled';
 export type PlanItemStatus = 'waiting' | 'ready' | 'in_progress' | 'done' | 'blocked' | 'verified' | 'returned';
 export interface PlanEvidence { text: string; artifacts: string[] }
+/** Last saved position of one participant on one plan item; latest only, never a history. */
+export interface PlanCheckpoint {
+  by: string;                 // s-NN
+  at: string;                 // ISO
+  /** Verifier: planSubmission(item) at save time; owner: null. */
+  submission: number | null;
+  done: string;               // 1..600 chars
+  next: string;               // 1..300 chars, the resume point
+  artifacts: string[];        // ≤ 5 paths, each 1..256 chars
+  /** Soft obstacle without status change; verifier: why the review waits. ≤ 300 chars. */
+  blocker: string | null;
+}
 export interface PlanItemInput {
   id: number; title: string; owner: string; scope: string; after?: number[];
   criteria?: string[]; verifier?: string | null;
@@ -228,11 +424,22 @@ export type AttemptChannelRequest =
   | { action: 'propose-plan'; roomId: string; planId?: string; rev?: number; requestKey: string; text: string; plan: PlanDraft & { autonomous: AutonomousDraft } }
   | { action: 'submit'; attemptId: string; submissionKey?: string; manifest: Omit<HandoffManifestInput, 'sha'> }
   | { action: 'verify'; attemptId: string; sha: string; criterion: number; verdict: CheckResult['verdict']; note: string };
+/** Одна сдача пункта плана: что принесли и что ответил проверяющий (или человек при возврате). */
+export interface PlanSubmission {
+  n: number; by: string; at: string; evidence: PlanEvidence;
+  verdict: 'verified' | 'returned' | null; verdictBy: string | null; verdictAt: string | null; note: string | null;
+  /** Возврат человеком пишется отдельно и не затирает вердикт проверяющего; нет поля — null. */
+  returnedBy?: string | null; returnedAt?: string | null; returnNote?: string | null;
+}
 export interface PlanItem extends PlanItemInput {
   after: number[]; criteria: string[]; verifier: string | null; status: PlanItemStatus;
   evidence: PlanEvidence | null; note: string | null;
+  /** История последних сдач, старые первыми; нет поля — пусто (карты читаются без миграции). `evidence` остаётся указателем на последнюю. */
+  submissions?: PlanSubmission[];
   /** Human-accepted Checklist completion retained on promotion; never a verification claim. */
   acceptedChecklistRevision?: number;
+  /** Resume points kept outside `log`, so saving one never changes a submission or a plan effect. */
+  progress?: { owner?: PlanCheckpoint; verifier?: PlanCheckpoint };
   log: { at: string; by: string; status: PlanItemStatus; note: string | null }[];
 }
 export interface RoomPlan {
@@ -453,6 +660,8 @@ export interface Room {
    * история восстанавливается по ленте (`roomMembership`). Битый журнал `parseMap` убирает.
    */
   memberLog?: RoomMembership[];
+  /** Номер новейшего письма комнаты при входе участника; рассылки с номером не больше него ему не адресованы (`recipientsOf`). */
+  joinedSeq?: Record<string, number>;
 }
 
 /** Через кого человек отправил письмо (спека 2026-10-14, 7.4); нет поля — сам, в окне. */
@@ -571,7 +780,15 @@ export interface ResourceAttempt {
   room: string | null;
   /** Поколение владельца резерва: чужой нерешённый резерв неоднозначен и сам по сроку не снимается. */
   owner: string;
+  /**
+   * Подъём будильником сессии, которую усыпил хост: окна запусков он не тратит, слот одновременных сессий занимает
+   * как обычно, а час частоты возобновлений сессии (`resumeRate`) его считает. Нет поля — попытка считается в окнах.
+   */
+  windowFree?: true;
 }
+
+/** Что создал агент: сессию, сессию роя (королева включена) или рой. Пороги создания считают каждый вид отдельно. */
+export type CreationKind = 'session' | 'swarm-session' | 'swarm';
 
 /**
  * Журнал ресурсов работы: переживает перезапуск хоста, потому что лежит в карте и меняется под тем же замком, что и
@@ -579,9 +796,15 @@ export interface ResourceAttempt {
  */
 export interface WorkResources {
   seq: number;
-  /** Сколько новых сессий агенты завели за всё время работы; удаление сессии счётчик не уменьшает. */
+  /** Сколько новых сессий агенты завели за всё время работы; удаление сессии счётчик не уменьшает. Только история: пороги читают `recent`. */
   spawned: number;
   spawnedByRoom: Record<string, number>;
+  /** Сессии роёв, созданные по вызову агента, за всё время работы (королева агента включена); нет поля — 0. Только история: пороги читают `recent`. */
+  swarmSpawned?: number;
+  /** Рои, созданные агентами, за всё время работы; нет поля — 0. Только история: пороги читают `recent`. */
+  swarmsCreated?: number;
+  /** Создания агентами за последние сутки; старше выбрасываются при записи. Нет поля — пусто. */
+  recent?: Array<{ kind: CreationKind; at: string; room: string | null }>;
   /** Только попытки в пределах окна и нерешённые: старые свёрнуты в счётчики. */
   attempts: ResourceAttempt[];
 }
@@ -613,12 +836,60 @@ export interface Work {
    */
   proposalSeq?: number;
   planSeq?: number;
+  /** Сколько номеров роёв уже выдано: id роя (`sw-NN`) не переиспользуется. */
+  swarmSeq?: number;
   /**
    * Нижняя граница номеров писем: удалённая комната уносит из карты свои письма (`deleteRoom`), и по одному
    * списку следующий `m-NN` повторил бы id уже ушедшего — а по id письма окно ставит отметки прочтения и рисует
    * цитаты, будильник помнит указанные письма. Пишет только удаление комнаты; в картах до него поля нет.
    */
   messageSeq?: number;
+  /** Человек разрешил агентам закрывать завершённые сессии (sg-12). Нет поля — false. Пишет только окно. */
+  closeFinished?: boolean;
+  /**
+   * След опыта с пакетом состояния (план опыта 2026-11-17, Э-1б): что стирают удаление сессии и комнаты, а подсчёту
+   * нужно. Закрытое поле: в `get_map` не попадает. Нет поля — удалений сессий с назначением и комнат с их участием не было.
+   */
+  trialTrace?: TrialTrace;
+}
+
+/** Повреждённая запись следа: запись не прошла проверку при чтении; состояние явное и переживает чтение и запись карты. */
+export interface DamagedTrace { damaged: true }
+
+/** Отрезок работы сессии на одном провайдере: поля, по которым подсчёт решает о транскриптах. */
+export interface TrialSegment {
+  provider: string;
+  providerSessionId: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+}
+
+/** След удалённой сессии с назначением. Поля отрезков названы как в `WorkSession`: разбор живой записи и следа один. */
+export interface TrialSessionTrace {
+  session: string;
+  trial: SessionTrial | DamagedTrial;
+  provider: string;
+  providerSessionId: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  closedAt: string | null;
+  /** Прежние отрезки; нет поля — сессию не переводили. */
+  previousAgents?: TrialSegment[];
+  /** Комнаты без журнала участия, где у сессии была строка входа или членство. Нет поля — таких не было. */
+  unjournaledRooms?: string[];
+  deletedAt: string;
+}
+
+/** Строка журнала участия удалённой комнаты; открытый выход закрыт временем удаления. */
+export interface TrialRoomRow { room: string; session: string; from: string; to: string }
+
+/** Отметка «участие неизвестно»: комната без журнала удалена, сессия опыта входила в неё. */
+export interface TrialUnknownParticipation { room: string; session: string }
+
+export interface TrialTrace {
+  sessions: Array<TrialSessionTrace | DamagedTrace>;
+  rooms: Array<TrialRoomRow | DamagedTrace>;
+  unknownParticipation: Array<TrialUnknownParticipation | DamagedTrace>;
 }
 
 /**
@@ -637,6 +908,8 @@ export interface WorkMap {
   decisionExports?: DecisionJournalIntent[];
   planEffects?: PlanEffect[];
   planBacklogIntents?: PlanBacklogIntent[];
+  /** Рои работы (`swarms.ts`); читая карту, `normalizeMap` ставит `[]`, а пустой список в хранилище не пишется. */
+  swarms?: WorkSwarm[];
   /** Журнал ресурсов (`resource-policy.ts`); нет поля — карта до P37, бюджет начинается с нуля. */
   resources?: WorkResources;
 }

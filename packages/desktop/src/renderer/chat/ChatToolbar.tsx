@@ -11,18 +11,32 @@ import { useFeedUnavailableReason } from '../lib/feed-view.js';
  * методов — подпись модели простым текстом («Stop» ушёл в поле ввода).
  * Левее них, пока в ленте есть работающие карточки агентов, — «N agents running» (кусок 4b): клик ведёт ленту к первой из
  * них. Высота фиксирована и строки не переносятся: от неё зависит отступ поверхности терминала. Правее всего — кнопка
- * «Browser» панели браузера сессии (`browser/panel/PanelToggle.tsx`, этап B2).
+ * «Browser» панели браузера сессии (`browser/panel/PanelToggle.tsx`, этап B2). По центру — где человек: тег и ярлык
+ * сессии, как в строке сайдбара (`sessionRowLabel`); длинный обрезается многоточием с полным текстом в подсказке и
+ * занимает только свободное место между соседями: на узкой вкладке пропадает она, а не модель (ярлык виден во вкладке).
+ *
+ * Левее подписи, после чипа роли, — чип ветки сессии (`BranchChip`): у worktree её ветка, у клона ветка клона, у сессии в
+ * папке проекта — живая ветка проекта (`useWorksStore().branches`). Значок красится слотом базы, как в сайдбаре
+ * (`lib/branch-colors.ts`). Чип занимает не больше 30% шапки; на узкой вкладке место теряет сначала подпись (обёртка `flex-1` с нулевой базой), и лишь затем чип сжимается до этого потолка.
  */
 
 import type { ReactNode } from 'react';
-import { ChevronDown, LoaderCircle } from 'lucide-react';
+import { ChevronDown, GitBranch, LoaderCircle } from 'lucide-react';
 
-import type { EffortOption, LiveMetrics, ModelOption } from '@parley/protocol';
+import type { WorkSession } from '@parley/core';
+import { refKey, type EffortOption, type LiveMetrics, type ModelOption, type SessionRef } from '@parley/protocol';
+import type { ParleyBridge } from '../../shared/bridge.js';
 import type { TerminalView } from '../../shared/layout-types.js';
 import { S } from '../../shared/strings.js';
 import { useLayoutStore } from '../layout/store.js';
+import { BRANCH_COLOR_CLASS, branchColors, sessionBranchColor } from '../lib/branch-colors.js';
+import { sessionRowLabel } from '../lib/participant.js';
 import { RoleChip } from '../lib/role-summary.js';
+import { swarmOfSession } from '@parley/core/swarms';
+import { useActivityStore } from '../store/activity.js';
+import { terminalStatusLabel } from '../lib/terminal-status-label.js';
 import { useWorksStore } from '../store/works.js';
+import { SwarmChip } from './SwarmChip.js';
 import { workKey as keyOf } from '../lib/tree-order.js';
 import { updateTab, findTab } from '../layout/tree.js';
 import { PanelToggle } from '../browser/panel/PanelToggle.js';
@@ -38,10 +52,29 @@ import {
 } from '../ui/dropdown-menu.js';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group.js';
 import { MicButton } from '../voice/MicButton.js';
+import { SessionProcessesChip } from './SessionProcessesChip.js';
 import { SessionUsageChip } from './SessionUsageChip.js';
 
 /** Высота тулбара: на столько поверхность терминала опускается под ним. */
 export const TAB_TOOLBAR_PX = 36;
+
+// Плашка заголовка: крыло — левый край формы от x = -22 до 26 при высоте 36; правое — его зеркало.
+const PLATE_H = 36;
+const WING_PATH = `M 26 0 L -22 0 C -7.7 0, 0 ${0.15 * PLATE_H}, 6 ${0.55 * PLATE_H} C 10 ${0.9 * PLATE_H}, 16 ${PLATE_H}, 26 ${PLATE_H} Z`;
+
+function TitleWing({ mirrored = false }: { mirrored?: boolean }): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      width={48}
+      height={PLATE_H}
+      viewBox={`-22 0 48 ${PLATE_H}`}
+      className={mirrored ? 'shrink-0 -scale-x-100 fill-(--session-title-fill)' : 'shrink-0 fill-(--session-title-fill)'}
+    >
+      <path d={WING_PATH} />
+    </svg>
+  );
+}
 
 /**
  * Режимы меню: значения `sessions.setMode` и подписи. Auto — когда модель его даёт (у модели без auto
@@ -112,8 +145,12 @@ export interface ChatToolbarProps {
   model?: string | null;
   /** Меню «модель · effort»; есть — вместо подписи модели. */
   choiceMenu?: ChoiceMenuProps;
+  /** Настройки активной ACP-сессии. */
+  sessionConfig?: ReactNode;
   /** Сколько карточек агентов ещё работает; нет — кнопки «N agents running» нет. Клик ведёт ленту к первой из них. */
   agents?: { running: number; onShow: () => void };
+  /** Чип «N shell» (процессы PTY сессии); нет — чипа нет. `active`: вкладка на экране и сессия живая. */
+  processes?: { bridge: ParleyBridge; sessionRef: SessionRef; active: boolean };
   /** Цель диктовки вида Terminal (`terminal:<refKey>`, спека 3.2); нет — кнопки нет. */
   micTargetId?: string;
   /** Живые цифры сессии: значок расхода токенов (спека расхода токенов, 3.4); нет или `null` — значка нет. */
@@ -211,7 +248,32 @@ function ChoiceMenu({ menu }: { menu: ChoiceMenuProps }): JSX.Element {
   );
 }
 
-export function ChatToolbar({ workKey, tabId, view, available, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, agents, micTargetId, metrics = null, contextChip }: ChatToolbarProps): JSX.Element {
+/** Чип ветки сессии в шапке: значок и имя `font-mono`, имя обрезается многоточием; тултип — откуда ветка. */
+function BranchChip({ branch, title, colorClass }: { branch: string; title: string; colorClass: string }): JSX.Element {
+  return (
+    <span data-testid="chat-branch" title={title} className="flex min-w-0 max-w-[30%] shrink items-center gap-1 text-xs text-muted-foreground">
+      <GitBranch data-testid="chat-branch-icon" className={`size-3 shrink-0 ${colorClass}`} aria-hidden="true" />
+      <span className="min-w-0 truncate font-mono">{branch}</span>
+    </span>
+  );
+}
+
+/**
+ * Чип ветки сессии: worktree — сохранённая ветка и база; клон — ветка клона; сессия в папке проекта — живая ветка проекта;
+ * папка артефактов и неизвестная ветка проекта (`null`) — чипа нет.
+ */
+function renderBranchChip(session: WorkSession, sessions: readonly WorkSession[], projectBranch: string | null): JSX.Element | null {
+  if (session.worktree !== null) {
+    const slot = sessionBranchColor(branchColors(sessions), session);
+    return <BranchChip branch={session.worktree.branch} title={S.sidebar.ownWorktree(session.worktree.branch, session.worktree.base)} colorClass={slot === null ? '' : (BRANCH_COLOR_CLASS[slot] ?? '')} />;
+  }
+  const workspace = session.workspace ?? null;
+  if (workspace?.kind === 'clone') return <BranchChip branch={workspace.branch} title={S.chat.branch.clone(workspace.branch)} colorClass="" />;
+  if (workspace !== null || projectBranch === null) return null;
+  return <BranchChip branch={projectBranch} title={S.chat.branch.projectFolder(projectBranch)} colorClass="" />;
+}
+
+export function ChatToolbar({ workKey, tabId, view, available, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip }: ChatToolbarProps): JSX.Element {
   const reason = useFeedUnavailableReason(provider);
   const unavailableTitle = reason === 'unknown-version' ? S.chat.versionUnknown
     : reason === 'host-unsupported' ? S.chat.hostFeedUnsupported
@@ -222,6 +284,14 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
   const tab = found?.group.tabs[found.index];
   const entry = entries.find(item => keyOf(item.projectPath, item.map.work.id) === workKey);
   const session = tab?.kind === 'terminal' ? entry?.map.sessions.find(item => item.id === tab.sessionId) : undefined;
+  const sessionKey = entry && session
+    ? refKey({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id })
+    : null;
+  const activity = useActivityStore(state => sessionKey === null ? null : state.byRef[sessionKey] ?? null);
+  const cliStatus = session === undefined ? null : terminalStatusLabel(session, activity);
+  const title = session === undefined ? null : sessionRowLabel(session.id, session.label);
+  const projectBranch = useWorksStore(state => (entry === undefined ? null : state.branches[entry.projectPath] ?? null));
+  const inSwarm = session === undefined || entry === undefined ? null : swarmOfSession(entry.map, session.id);
   const choose = (value: string): void => {
     // Повторный клик по выбранному снял бы выбор: пустое значение пропускаем.
     if (value !== 'chat' && value !== 'terminal') return;
@@ -251,8 +321,25 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
           </ToggleGroupItem>
         </ToggleGroup>
       </span>
-      {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} revision={`${session.pid}:${session.startedAtProcess}:${session.lifecycle}:${session.worktree?.path}`} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
-      <span className="min-w-0 flex-1" />
+      {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
+      {session && entry ? renderBranchChip(session, entry.map.sessions, projectBranch) : null}
+      <div className="flex min-w-0 flex-1 items-start justify-center self-start">
+        <div data-testid="chat-toolbar-plate" className="flex min-w-0 items-start" style={{ height: PLATE_H }}>
+          <TitleWing />
+          <span
+            data-testid="chat-toolbar-title"
+            title={title ?? undefined}
+            className="min-w-0 truncate bg-(--session-title-fill) px-2 pb-[9px] pt-[7px] font-sans text-[20px] font-semibold leading-none text-(--session-title-ink)"
+          >
+            {title}
+          </span>
+          <TitleWing mirrored />
+        </div>
+      </div>
+      {inSwarm === null || entry === undefined ? null : <SwarmChip swarm={inSwarm.swarm} member={inSwarm.member} projectPath={entry.projectPath} workId={entry.map.work.id} />}
+      {cliStatus === null ? null : (
+        <span title={cliStatus} className="max-w-[24ch] truncate text-xs text-muted-foreground">{cliStatus}</span>
+      )}
       {metrics === null ? null : <SessionUsageChip metrics={metrics} />}
       {contextChip}
       {agents === undefined ? null : (
@@ -261,6 +348,8 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
           {S.chat.agent.running(agents.running)}
         </Button>
       )}
+      {processes === undefined ? null : <SessionProcessesChip bridge={processes.bridge} sessionRef={processes.sessionRef} active={processes.active} />}
+      {sessionConfig}
       {modeMenu === undefined && modeLabelText !== null ? (
         <span data-testid="chat-mode" title={S.chat.mode.label} className="shrink-0 text-xs text-muted-foreground">
           {modeLabelText}

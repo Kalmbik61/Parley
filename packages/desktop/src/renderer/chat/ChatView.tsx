@@ -10,13 +10,14 @@
  * Ввод (решение 8, очередь — спека 2026-10-16, 4.3): поле и вложения очищаются сразу, а сообщение встаёт в очередь
  * окна (`chat-outbox.ts`) — серым в конце ленты — и уходит `pty.send` с Enter строго по одному. Пока идёт ход, сообщение
  * держит окно (серый «Queued» с «Send now» и ×) и уходит само, когда ход закрылся, в том числе по Stop; «Send now»
- * отдаёт его в CLI сразу — тогда это серый «Queued» CLI, пока не придёт промпт с тем же текстом, и отменить его
- * нельзя. Очередь сама повторяет `busy` и `blocked`; окончательный отказ — «Not sent» с Retry и ×, тост прежний
+ * отдаёт его в CLI сразу. После Enter тот же пузырь остаётся серым до записи промпта и уже не отменяется.
+ * Очередь сама повторяет `busy` и `blocked`; окончательный отказ — «Not sent» с Retry и ×, тост прежний
  * (`showSendToast`). Поле больше не возвращает набранное: не ушедшее видно в ленте. Очередь живёт вне вида, поэтому
- * переживает смену вида и вкладки.
+ * переживает смену вида и вкладки. За очередью окна — письма этой сессии, которые она ещё не забрала
+ * (`metrics.pendingLetters`): серые, без кнопок, с причиной ожидания; письмо доставит хост.
  * «Stop» — `feed.interrupt` хоста (Esc агенту и присмотр за исходом); у хоста без метода — Esc в терминал (`pty.input`).
  * Тоста «Sent to S01» в чате нет — отправленное видно в самой ленте; отказы и их тосты прежние.
- * Черновик и серые «Queued» живут в `ui-store.ts` по сессии, очередь окна — в `lib/outbox.ts`; всё переживает смену вида и вкладки.
+ * Черновик и привязки отправленных промптов живут в `ui-store.ts` по сессии, очередь окна — в `lib/outbox.ts`; всё переживает смену вида и вкладки.
  *
  * Codex (спека 2026-10-07, 5.4): лента из журнала; меню модели, effort и режима — подписи; подсказок `/` нет;
  * вложения — списком путей, как в комнате.
@@ -65,23 +66,29 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
 import { toast } from 'sonner';
 import type { FeedItem } from '@parley/core';
-import { HOST_ERROR_REASONS, refKey, type ModelOption, type SessionRef } from '@parley/protocol';
+import { pendingCards } from '@parley/core/card-gist';
+import { needReason } from '@parley/core/stuck';
+import { HOST_ERROR_REASONS, KIMI_PTY_GENERATION_FEATURE, isCustomProviderId, refKey, type ModelOption, type PendingLetter, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
-import { errorText, S } from '../../shared/strings.js';
+import { errorText, providerName, S } from '../../shared/strings.js';
 import type { FileRoot } from '../../shared/files-types.js';
 import type { TerminalTab } from '../lib/feed-view.js';
-import { useHostSupports } from '../lib/capabilities.js';
+import { useHostFeature, useHostSupports } from '../lib/capabilities.js';
 import { useLayoutStore } from '../layout/store.js';
 import { updateTab } from '../layout/tree.js';
+import { claimCardDraft } from '../board/board-drafts.js';
+import { useFeedDropTarget } from '../sidebar/use-drop-target.js';
 import { Button } from '../ui/button.js';
 import { defaultRoot } from '../files/store.js';
 import { cn } from '../lib/cn.js';
 import { effortChoices } from '../lib/effort-choices.js';
 import { sessionRowLabel } from '../lib/participant.js';
+import { mailWaitText } from '../attention/derive.js';
 import { activityFor, useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { useHostConfigStore } from '../store/config.js';
 import { trustCardFor, useConsentsStore } from '../store/consents.js';
+import { useProviderMissing } from '../store/provider-missing.js';
 import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
@@ -93,24 +100,34 @@ import { ContextChip } from '../components/context/ContextChip.js';
 import { WaitingForTrust } from '../components/WaitingForTrust.js';
 import { fitDefaultInstructions } from '../lib/context-format.js';
 import { addAttachments, composePrompt } from './attachments.js';
+import { isImagePath } from '../../shared/image-path.js';
 import { useAssistantSent, viaAssistantIds } from './assistant-sent.js';
 import { ChatEnvContext, type ChatEnv } from './chat-env.js';
-import { chatOutbox, promptCount } from './chat-outbox.js';
+import { chatOutbox } from './chat-outbox.js';
 import { promptHistory } from './history.js';
 import { useOutboxFlying, useOutboxItems } from '../lib/outbox.js';
+import { ChatFindBar, type FindView } from './ChatFindBar.js';
 import { ChatToolbar, modeLabel, type ModeChoice } from './ChatToolbar.js';
 import { openAgentsPanel } from '../agents/open-agents.js';
+import { focusComposer } from '../keys/type-to-focus.js';
 import { useCapabilitiesStore } from './capabilities-store.js';
+import { CardItem } from './items/CardItem.js';
 import { Composer } from './Composer.js';
-import { currentModel, hasPendingCard, runningAgents, turnActive } from './feed-model.js';
-import { FeedList } from './FeedList.js';
+import { currentModel, runningAgents, switchDividers, turnActive, type SwitchDivider } from './feed-model.js';
+import { FeedList, type PendingLetterRow, type QueuedPrompt } from './FeedList.js';
 import { ImagePreviewHost } from './ImagePreview.js';
+import { useKimiControl } from './kimi-control.js';
+import { KimiConfigMenu } from './KimiConfigMenu.js';
 import { pasteClipboardImage } from './paste-image.js';
+import { isSlashCommand, withQuote } from './reply.js';
+import { ReplyPlate } from './ReplyPlate.js';
 import { useFeedStore, type FeedEntry } from './store.js';
 import type { SuggestionSource } from './use-suggestions.js';
-import { useChatUiStore, type Queued } from './ui-store.js';
+import { useChatUiStore, type ChatPromptEcho } from './ui-store.js';
 import { useFeed } from './use-feed.js';
+import { SwitchBanner, switchBannerKind } from './SwitchBanner.js';
 import { WaitingBanner } from './WaitingBanner.js';
+import { TerminalPromptPanel } from './TerminalPromptPanel.js';
 
 export interface ChatViewProps {
   workKey: string;
@@ -152,7 +169,13 @@ function useHeldFor(condition: boolean, delayMs: number): boolean {
 }
 
 const NO_ITEMS: readonly FeedItem[] = [];
-const NO_QUEUED: readonly Queued[] = [];
+const NO_DIVIDERS: readonly SwitchDivider[] = [];
+const NO_ECHOES: readonly ChatPromptEcho[] = [];
+const NO_PENDING: readonly PendingLetter[] = [];
+const NO_LETTERS: readonly PendingLetterRow[] = [];
+// Те же литералы, что `HUMAN` и `SYSTEM` в `core/work/types.ts`: из корня core рендерер берёт только типы.
+const HUMAN = 'human';
+const SYSTEM = 'system';
 const NO_MODELS: readonly ModelOption[] = [];
 const NO_PATHS: readonly string[] = [];
 
@@ -192,40 +215,77 @@ function noteOf(feed: FeedEntry | null): string | null {
 
 export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort }: ChatViewProps): JSX.Element {
   const feed = useFeed(sessionRef);
+  const chatFold = useUiStore((state) => state.ui.chatFold);
   const codex = provider === 'codex';
+  const kimi = provider === 'kimi';
+  const providerInfo = useProvidersStore((state) => state.providers.find((item) => item.id === provider));
   const items = feed?.items ?? NO_ITEMS;
   const sent = useAssistantSent(bridge, sessionRef, useHostSupports('assistant.sent'));
   const viaIds = useMemo(() => viaAssistantIds(items, sent), [items, sent]);
-  const active = live && turnActive(items);
-  const blocked = useActivityStore((state) => activityFor(state.byRef, sessionRef)?.activity.activity === 'blocked');
+  const activity = useActivityStore((state) => activityFor(state.byRef, sessionRef)?.activity);
+  const blocked = activity?.activity === 'blocked';
   const metrics = useActivityStore((state) => activityFor(state.byRef, sessionRef)?.metrics ?? null);
   const session = useWorksStore((state) =>
     state.entries
       .find((item) => item.projectPath === sessionRef.projectPath && item.map.work.id === sessionRef.workId)
       ?.map.sessions.find((item) => item.id === sessionRef.sessionId),
   );
+  const { readOnly: kimiReadOnly, shared: kimiShared } = useKimiControl(bridge, sessionRef, kimi, session?.kimiTerminal !== undefined, live);
+  const feedActive = turnActive(items);
+  // Shared Kimi activity can arrive before the feed, including turns without a new prompt row.
+  const nativeWorking = kimiShared && activity?.activity === 'working' && !activity.heldByBackground;
+  const nativeEnded = kimiShared && (activity?.activity === 'idle' || activity?.activity === 'unseen') && activity.turnEndedAt !== null;
+  const active = live && (nativeWorking || (feedActive && !nativeEnded));
+  const kimiGenerationHost = useHostFeature(KIMI_PTY_GENERATION_FEATURE);
+  const kimiWaitsForCard = kimi && (kimiGenerationHost || kimiShared);
   const sessionName = session === undefined ? null : sessionRowLabel(session.id, session.label);
-  const waiting = blocked && !hasPendingCard(items);
-  const showBanner = useHeldFor(waiting, BANNER_DELAY_MS);
+  const activeCards = useMemo(() => pendingCards(items), [items]);
+  const showPendingCards = live && !kimiReadOnly && activeCards.length > 0;
+  const transcript = useMemo(() => {
+    if (!showPendingCards) return items;
+    const pinned = new Set(activeCards.map(card => card.id));
+    return items.filter(item => !pinned.has(item.id));
+  }, [items, activeCards, showPendingCards]);
+  const waiting = blocked && activeCards.length === 0;
+  // Панель вопроса терминала: когда хост умеет читать экран; вопрос старта (доверие папке, вход) её тоже показывает.
+  const canReadScreen = useHostSupports('pty.screenText');
+  const need = useActivityStore((state) => activityFor(state.byRef, sessionRef)?.activity.need ?? null);
+  // Общая нужда blocked приходит раньше классификации вопроса и метаданных провайдера. У Qwen
+  // экран автоматически открывается лишь для старта, входа и лимита; вопрос молча ждёт карточку, вкладка Terminal доступна.
+  const qwenWaitsForCard = canReadScreen && (provider === 'qwen' || providerInfo?.family === 'qwen' ||
+    (isCustomProviderId(provider) && providerInfo?.family == null)) &&
+    need?.kind !== 'startup' && need?.kind !== 'sign-in' && need?.kind !== 'limit';
+  const startupWait = (kimiShared || (!kimiWaitsForCard && canReadScreen)) && need?.kind === 'startup' && activeCards.length === 0;
+  const showBanner = useHeldFor((waiting || startupWait) && !qwenWaitsForCard, BANNER_DELAY_MS);
+  const canSwitch = useHostSupports('sessions.switchAgent');
+  const providerMissing = useProviderMissing(provider);
+  const providerList = useProvidersStore((state) => state.providers);
+  const providerLabel = useCallback((id: string): string => providerName(id, providerList.find((item) => item.id === id)?.label ?? ''), [providerList]);
+  const switchKind = canSwitch && session !== undefined ? switchBannerKind(session, providerMissing) : null;
+  const dividers = useMemo(() => (session === undefined ? NO_DIVIDERS : switchDividers(session, providerLabel)), [session, providerLabel]);
   const canSetMode = useHostSupports('sessions.setMode');
   const canInterrupt = useHostSupports('feed.interrupt');
   const canSetModel = useHostSupports('sessions.setModel');
   const canSetEffort = useHostSupports('sessions.setEffort');
+  const canReadKimiConfig = useHostSupports('kimi.getState');
+  const canSetKimiConfig = useHostSupports('kimi.setConfig');
   const [modeBusy, setModeBusy] = useState(false);
   const [choiceBusy, setChoiceBusy] = useState(false);
-  const providerInfo = useProvidersStore((state) => state.providers.find((item) => item.id === provider));
+  // Текст ожидания без известной нужды: у Qwen и OpenCode свой (одобрения идут в терминале), у прочих общий.
+  const waitingText = providerInfo?.family === 'qwen' ? S.chat.waitingBanner.qwenApproval : providerInfo?.family === 'opencode' ? S.chat.waitingBanner.opencodeApproval : S.chat.waitingBanner.text;
   const models = providerInfo?.models ?? NO_MODELS;
   // Уровни модели из карты — тот же список, по которому хост проверит выбор; модели в карте нет — уровни «Default».
   const efforts = effortChoices(providerInfo, storedModel);
   // Подпись модели: что CLI запустил на деле (лента), иначе выбор из карты подписью каталога.
-  const modelLabel = currentModel(items) ?? (storedModel === null ? null : modelCaption(models, storedModel));
+  const modelLabel = kimi ? null : currentModel(items) ?? (storedModel === null ? null : modelCaption(models, storedModel));
   const occupied = useActivityStore((state) => occupation(activityFor(state.byRef, sessionRef)?.activity));
   const busyReason = occupied === 'agent' ? S.chat.choice.agentWorking : occupied === 'background' ? S.chat.choice.backgroundTasks : null;
+  const kimiDisabled = canSetKimiConfig ? (active ? S.chat.choice.agentWorking : busyReason) : S.chat.kimi.readOnly;
   // Модель неживой сессии меняется только в карте (хост ответит `restarted: false`), уровень — только у живой: его ставит
   // ползунок самого CLI.
   const modelDisabled = live ? busyReason : null;
   const effortDisabled = live ? busyReason : S.chat.choice.notLive;
-  const showChoice = !codex && canSetModel && canSetEffort && (models.length > 0 || efforts !== null);
+  const showChoice = !codex && !kimi && canSetModel && canSetEffort && (models.length > 0 || efforts !== null);
   // Карточка неживой сессии — то же правило, что у `TerminalSurface`.
   const showCard = useWorksStore((state) => {
     const entry = state.entries.find((item) => item.projectPath === sessionRef.projectPath && item.map.work.id === sessionRef.workId);
@@ -252,41 +312,90 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const [dropping, setDropping] = useState(false);
   const draft = useChatUiStore((state) => state.drafts[sessionKey] ?? '');
   const attachments = useChatUiStore((state) => state.attachments[sessionKey] ?? NO_PATHS);
-  const queued = useChatUiStore((state) => state.queued[sessionKey] ?? NO_QUEUED);
+  const echoes = useChatUiStore((state) => state.promptEchoes[sessionKey] ?? NO_ECHOES);
   const outboxItems = useOutboxItems(chatOutbox, sessionKey);
   const flyingId = useOutboxFlying(chatOutbox, sessionKey);
-  const outbox = useMemo(
-    () => outboxItems.map((item) => ({ id: item.id, text: item.payload.text, failed: item.status === 'failed', flying: item.id === flyingId })),
-    [outboxItems, flyingId],
-  );
+  const { queued, localPromptIds, outbox } = useMemo(() => {
+    const queued: QueuedPrompt[] = [];
+    const localPromptIds = new Map<string, string>();
+    const sentIds = new Set<string>();
+    for (const echo of echoes) {
+      if (echo.state === 'sending') continue;
+      sentIds.add(echo.id);
+      if (echo.state === 'confirmed') {
+        // A confirmed prompt keeps its local bubble's React key.
+        if (!localPromptIds.has(echo.promptId)) localPromptIds.set(echo.promptId, echo.id);
+      } else queued.push({ id: echo.id, text: echo.text, state: echo.batchProvider === 'kimi' && echo.state !== 'local' ? 'awaiting-kimi' : echo.state });
+    }
+    // Лента может подтвердить промпт раньше ответа на pty.send. Не показываем вторую строку из очереди.
+    const outbox = outboxItems.filter((item) => !sentIds.has(item.id)).map((item) => ({
+      id: item.id, text: item.payload.text, failed: item.status === 'failed', flying: item.id === flyingId,
+    }));
+    return { queued, localPromptIds, outbox };
+  }, [echoes, outboxItems, flyingId]);
+  // Письма, которые сессия ещё не забрала, — серыми за очередью окна. Причина та же, что в строке доставки комнаты, а пока
+  // сжатие ждёт или идёт — сжатие: будильник тогда пишет просто `busy`.
+  const letters = useMemo(() => {
+    const pending = metrics?.pendingLetters ?? NO_PENDING;
+    if (pending.length === 0) return NO_LETTERS;
+    const compacting = metrics?.compaction === 'pending' || metrics?.compaction === 'running';
+    const reason = compacting ? S.chat.letter.compacting : mailWaitText(metrics?.mailWaiting ?? null, need, Date.now());
+    const sender = (from: string): string => {
+      if (from === HUMAN) return S.chat.letter.you;
+      if (from === SYSTEM) return S.participants.system;
+      const author = entry?.map.sessions.find((item) => item.id === from);
+      return author === undefined ? from : sessionRowLabel(author.id, author.label);
+    };
+    return pending.map((letter) => ({
+      id: letter.id,
+      from: sender(letter.from),
+      room: letter.roomId === null ? null : (entry?.map.rooms.find((room) => room.id === letter.roomId)?.title ?? null),
+      text: letter.text,
+      reason,
+    }));
+  }, [metrics, need, entry]);
   const history = useMemo(
-    () => promptHistory(items, [...queued.map((entry) => entry.text), ...outboxItems.map((item) => item.payload.text)]),
-    [items, queued, outboxItems],
+    () => promptHistory(items, [...queued.map((entry) => entry.text), ...outbox.map((item) => item.text)]),
+    [items, queued, outbox],
   );
   // Просьба показать карточку агента — только про эту сессию (бейдж в сайдбаре и комнате, тулбар); исполняет лента.
   const reveal = useChatUiStore((state) => (state.reveal?.sessionKey === sessionKey ? state.reveal : null));
   const clearReveal = useChatUiStore((state) => state.clearReveal);
+  // Поиск ⌘F по ленте (`ChatFindBar`): открыта ли полоса — в сторе (⌘F и палитра ставят её снаружи), запрос и цель — здесь.
+  // Подсветка общая на окно, а ChatView скрытой вкладки живёт дальше: красит только видимая, скрытая лента `find` не получает.
+  const findOpen = useChatUiStore((state) => state.find[sessionKey]?.open === true);
+  const findFocusNonce = useChatUiStore((state) => state.find[sessionKey]?.focusNonce ?? 0);
+  const [findView, setFindView] = useState<FindView | null>(null);
+  const setFindQuery = useCallback((query: string): void => useChatUiStore.getState().setFindQuery(sessionKey, query), [sessionKey]);
+  const closeFind = useCallback((): void => {
+    useChatUiStore.getState().closeFind(sessionKey);
+    setFindView(null);
+    focusComposer();
+  }, [sessionKey]);
   const agents = runningAgents(items);
   useEffect(() => {
     useUiStore.getState().setSessionVisible(sessionKey, visible);
   }, [sessionKey, visible]);
   useEffect(() => () => useUiStore.getState().setSessionVisible(sessionKey, false), [sessionKey]);
 
-  // Настоящий промпт с тем же текстом пришёл — серый элемент уходит.
-  useEffect(() => {
-    useChatUiStore.getState().updateQueued(sessionKey, (was) => {
-      const left = was.filter((entry) => promptCount(items, entry.text) <= entry.seen);
-      return left.length === was.length ? was : left;
-    });
-  }, [items, sessionKey]);
+  // Цитата Reply (`reply.ts`) — своя у сессии вида: другая сессия во вкладке её не видит.
+  const [replyTo, setReplyTo] = useState<{ sessionKey: string; quote: string } | null>(null);
+  const quote = replyTo?.sessionKey === sessionKey ? replyTo.quote : null;
 
   // Поле и вложения очищаются сразу; сообщение — в очередь окна (`chat-outbox.ts`): серым сразу, уходит строго по одному.
   const submit = (typed: string, paths: readonly string[]): void => {
+    if (kimiReadOnly) return;
     const { setDraft, setAttachments } = useChatUiStore.getState();
-    const text = codex ? composeRoomMessage(typed, paths) : composePrompt(typed, paths);
+    const composed = codex ? composeRoomMessage(typed, paths) : composePrompt(typed, paths);
+    // Слэш-команду CLI узнаёт только в начале строки: цитата перед ней сломала бы её — команда уходит как есть, плашка ждёт.
+    const quoting = quote !== null && !isSlashCommand(typed);
+    const text = quoting ? withQuote(quote, composed) : composed;
     setDraft(sessionKey, '');
     if (paths.length > 0) setAttachments(sessionKey, []);
+    if (quoting) setReplyTo(null);
     chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
+    // Карточка доски, лежавшая в поле черновиком, уходит в работу, если её номер остался в тексте.
+    void claimCardDraft(bridge, sessionKey, text, { projectPath: sessionRef.projectPath, workId: sessionRef.workId, sessionId: sessionRef.sessionId });
   };
 
   const setMode = (mode: ModeChoice): void => {
@@ -337,14 +446,29 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
 
   // Скриншот из буфера → drops/ (main) → путь; отказы — теми же тостами, что у терминала.
   const pasteImage = useCallback((): Promise<string | null> => pasteClipboardImage(bridge), [bridge]);
+  // Codex читает вложение инструментом по пути; контейнер исходного приложения может быть недоступен CLI.
+  const importImages = useCallback(async (paths: string[]): Promise<string[]> => {
+    if (!codex) return paths;
+    const saved: string[] = [];
+    for (const path of paths) {
+      try {
+        saved.push(isImagePath(path) ? await bridge.app.importDropImage(path) : path);
+      } catch (error) {
+        const { code, message } = decodeIpcError(error);
+        console.warn('[parley] importDropImage', message);
+        toast.error(code === 'drops:too-large' ? S.terminal.imageTooLarge : S.terminal.imageImportFailed);
+      }
+    }
+    return saved;
+  }, [bridge, codex]);
   const pickFiles = useCallback(async (): Promise<string[]> => {
     try {
-      return await bridge.app.chooseFiles();
+      return await importImages(await bridge.app.chooseFiles());
     } catch (error) {
       console.warn('[parley] chooseFiles', decodeIpcError(error).message);
       return [];
     }
-  }, [bridge]);
+  }, [bridge, importImages]);
 
   // Файлы из Finder на весь вид: подсветка, затем пути вложениями над полем ввода.
   const onDragOver = (event: DragEvent<HTMLDivElement>): void => {
@@ -364,13 +488,20 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
     const paths = Array.from(event.dataTransfer.files)
       .map((file) => bridge.app.pathForFile(file))
       .filter((path) => path !== '');
-    useChatUiStore.getState().setAttachments(sessionKey, addAttachments(attachments, paths));
+    const attach = (saved: string[]): void => {
+      const state = useChatUiStore.getState();
+      state.setAttachments(sessionKey, addAttachments(state.attachments[sessionKey] ?? [], saved));
+    };
+    if (codex) void importImages(paths).then(attach);
+    else attach(paths);
   };
 
   // Агент работает, а видимого признака в ленте нет: последний элемент не пишущийся текст и нет карточки.
   const lastItem = items.at(-1);
-  const showWorking = active && !(lastItem?.kind === 'text' && lastItem.streaming) && !hasPendingCard(items);
-  const turnStart = items.findLast((item) => item.kind === 'prompt')?.at ?? null;
+  const showWorking = !kimiReadOnly && active && !(kimiShared && blocked) &&
+    !(lastItem?.kind === 'text' && lastItem.streaming) && activeCards.length === 0;
+  const turnStart = (feedActive ? items.findLast((item) => item.kind === 'prompt')?.at : undefined) ??
+    (nativeWorking ? activity?.lastEventAt ?? null : null);
 
   // Stop — метод хоста: он шлёт Esc и сам закрывает ход, который CLI бросил без записи (ответа ещё не было),
   // стирая возвращённый в поле терминала текст промпта. Хост без метода — прежний Esc в терминал.
@@ -402,22 +533,27 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
       sessionRef,
       workKey,
       tabId: tab.id,
-      resend: (text: string) => {
+      readOnly: kimiReadOnly,
+      ...(kimiReadOnly ? {} : { resend: (text: string) => {
         chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
       },
+      reply: (text: string) => setReplyTo({ sessionKey, quote: text }) }),
     }),
-    [bridge, sessionKey, workKey, tab.id, sendDeps],
+    [bridge, sessionKey, workKey, tab.id, sendDeps, kimiReadOnly],
   );
 
+  // Лента — цель броска карточки доски (письмо сессии); нативный drop файлов выше не затронут.
+  const { setNodeRef: setFeedRef, over: cardOver } = useFeedDropTarget(workKey, { sessionId: sessionRef.sessionId });
   return (
     <ChatEnvContext.Provider value={env}>
       <div
-        data-testid="chat-view"
+        ref={setFeedRef}
+        data-testid="chat-view" data-chat-feed-root=""
         {...(dropping ? { 'data-dropping': '' } : {})}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        className={cn('flex h-full min-h-0 w-full min-w-0 flex-col', dropping && 'ring-2 ring-inset ring-ring')}
+        className={cn('flex h-full min-h-0 w-full min-w-0 flex-col', (dropping || cardOver) && 'ring-2 ring-inset ring-ring')}
       >
         <ChatToolbar
           workKey={workKey}
@@ -425,6 +561,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           view="chat"
           available
           provider={provider}
+          processes={{ bridge, sessionRef, active: visible && live }}
           metrics={metrics}
           contextChip={
             metrics === null || session === undefined || sessionName === null ? undefined : (
@@ -442,8 +579,12 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             )
           }
           model={codex && modelLabel !== null && storedEffort !== null ? `${modelLabel} · ${storedEffort}` : modelLabel}
+          sessionConfig={kimi && !kimiReadOnly && live && canReadKimiConfig && (!kimiShared || canSetKimiConfig) ? (
+            <KimiConfigMenu key={sessionKey} bridge={bridge} sessionRef={sessionRef}
+              disabledReason={kimiDisabled} />
+          ) : undefined}
           {...(codex && feed?.mode != null ? { modeLabelText: modeLabel(feed.mode) } : {})}
-          {...(canSetMode && !codex ? { modeMenu: { mode: feed?.mode ?? null, busy: modeBusy || !live, onSelect: setMode } } : {})}
+          {...(canSetMode && !codex && !kimi ? { modeMenu: { mode: feed?.mode ?? null, busy: modeBusy || !live, onSelect: setMode } } : {})}
           {...(showChoice
             ? {
                 choiceMenu: {
@@ -464,21 +605,44 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
         />
         <ImagePreviewHost bridge={bridge} sessionKey={sessionKey} visible={visible}>
           <FeedList
-            items={items}
+            items={transcript}
+            dividers={dividers}
             viaIds={viaIds}
             queued={queued}
             outbox={outbox}
-            onRetryOutbox={(id) => chatOutbox.retry(sessionKey, id, { requestedAt: Date.now() })}
-            onSendNowOutbox={(id) => chatOutbox.prioritize(sessionKey, id, { now: true })}
+            localPromptIds={localPromptIds}
+            {...(kimiReadOnly ? {} : {
+              onRetryOutbox: (id: string) => chatOutbox.retry(sessionKey, id, { requestedAt: Date.now() }),
+              onSendNowOutbox: (id: string) => chatOutbox.prioritize(sessionKey, id, { now: true }),
+            })}
             onRemoveOutbox={(id) => chatOutbox.remove(sessionKey, id)}
-            note={noteOf(feed)}
+            letters={letters}
+            note={showPendingCards && feed?.status === 'ready' ? null : noteOf(feed)}
             {...(feed?.status === 'error' ? { onRetry: () => useFeedStore.getState().retry(sessionRef) } : {})}
             {...(showWorking ? { working: { since: turnStart } } : {})}
             {...(reveal === null ? {} : { reveal, onRevealed: clearReveal })}
-          />
+            fold={chatFold}
+            {...(findOpen && visible && findView !== null ? { find: findView } : {})}
+          >
+            {findOpen ? <ChatFindBar items={items} focusNonce={findFocusNonce} onChange={setFindView} initialQuery={useChatUiStore.getState().find[sessionKey]?.query ?? ''} onQueryChange={setFindQuery} onClose={closeFind} /> : null}
+          </FeedList>
         </ImagePreviewHost>
-        {showCard ? <NotRunningCard sessionRef={sessionRef} onResume={() => resumeSession(bridge, sessionRef)} /> : null}
-        {showBanner ? <WaitingBanner workKey={workKey} tabId={tab.id} /> : null}
+        {showCard && !kimiReadOnly ? <NotRunningCard sessionRef={sessionRef} onResume={() => resumeSession(bridge, sessionRef)} /> : null}
+        {switchKind !== null && session !== undefined ? <SwitchBanner session={session} kind={switchKind} sessionRef={sessionRef} label={providerLabel} /> : null}
+        {!kimiReadOnly && showBanner && kimiWaitsForCard ? (
+          <WaitingBanner workKey={workKey} tabId={tab.id} text={S.chat.kimi.waitingForRequest} showTerminal={kimiShared} />
+        ) : !kimiReadOnly && showBanner && canReadScreen ? (
+          <TerminalPromptPanel
+            workKey={workKey}
+            tabId={tab.id}
+            sessionRef={sessionRef}
+            bridge={bridge}
+            title={need === null ? waitingText : needReason(need, new Date(), providerName(provider, providerInfo?.label ?? ''))}
+            active={visible}
+          />
+        ) : !kimiReadOnly && showBanner ? (
+          <WaitingBanner workKey={workKey} tabId={tab.id} {...(providerInfo?.family === 'qwen' || providerInfo?.family === 'opencode' ? { text: waitingText } : {})} />
+        ) : null}
         {trustCard === undefined ? null : <WaitingForTrust cardId={trustCard.id} testId="chat-waiting-for-trust" className="mx-3 mb-2" />}
         {showHooksHint ? (
           <div data-testid="codex-hooks-hint" className="mx-3 mb-2 flex min-w-0 items-center gap-2 rounded-lg bg-foreground/5 px-3 py-2 text-xs">
@@ -491,14 +655,33 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             </Button>
           </div>
         ) : null}
-        <Composer
+        {quote === null || kimiReadOnly ? null : <ReplyPlate quote={quote} onRemove={() => setReplyTo(null)} />}
+        {showPendingCards ? (
+          <div data-testid="chat-pending-cards" className="mx-3 mb-2 flex max-h-[45%] min-h-0 shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain">
+            {activeCards.map(card => (
+              <div key={card.id} data-pending-card="" data-feed-id={card.id}>
+                <CardItem item={card} />
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {kimiReadOnly ? (
+          <div className="mx-3 mb-3 flex items-center justify-between gap-2 rounded-lg bg-foreground/5 px-3 py-2 text-sm">
+            <span role="status">{S.chat.kimiNative.readOnly}</span>
+            <Button type="button" size="sm" variant="outline" onClick={showTerminal}>{S.chat.openTerminal}</Button>
+          </div>
+        ) : <Composer
           history={history}
           source={suggestionSource}
           slashCommands={!codex}
           codex={codex}
+          qwen={providerInfo?.family === 'qwen'}
+          opencode={providerInfo?.family === 'opencode'}
+          kimi={kimi}
           onPickFiles={pickFiles}
           onPasteImage={pasteImage}
           dictationId={`chat:${sessionKey}`}
+          dropSession={sessionRef}
           bridge={bridge}
           busy={active || outboxItems.length > 0}
           visible={visible}
@@ -507,8 +690,8 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           attachments={attachments}
           onAttachmentsChange={(next) => useChatUiStore.getState().setAttachments(sessionKey, next)}
           onSubmit={submit}
-          {...(active ? { onStop: stop } : {})}
-        />
+          {...(active && (!kimiShared || canInterrupt) ? { onStop: stop } : {})}
+        />}
       </div>
     </ChatEnvContext.Provider>
   );

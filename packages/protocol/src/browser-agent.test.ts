@@ -26,13 +26,14 @@ import { parseIncoming } from './framing.js';
 describe('канал агента к браузеру: константы (спека 3.7, 5.1, раздел 8; этап B2)', () => {
   it('возможность окна и операции: чтения C, open, управление D', () => {
     expect(BROWSER_AGENT_FEATURE).toBe('browser-agent');
-    expect(BROWSER_AGENT_OPS).toEqual(['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads']);
+    expect(BROWSER_AGENT_OPS).toEqual(['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close']);
   });
 
-  it('одиннадцать кодов: девять прежних, human_busy и stale_ref (спека 5.1)', () => {
+  it('двенадцать кодов: одиннадцать прежних и covered (спека 5.1, этап точности 1)', () => {
     expect([...BROWSER_AGENT_ERROR_CODES].sort()).toEqual([
       'access_denied',
       'bad_request',
+      'covered',
       'human_busy',
       'no_tab',
       'not_loopback',
@@ -71,6 +72,13 @@ describe('канал агента к браузеру: константы (сп�
       snapshotBytes: 51_200,
       guardTailMs: 2_000,
       settleMs: 300,
+      settleQuietMs: 100,
+      settleCapMs: 1_000,
+      settleFreshRequestMs: 1_500,
+      steps: 10,
+      stepReserveMs: 3_000,
+      frames: 20,
+      frameDepth: 3,
       pollMs: 500,
       resizeMs: 2_000,
       clickDotMs: 600,
@@ -275,6 +283,39 @@ describe('операции управления (этап D)', () => {
     ]);
   });
 
+  it('action: список steps — до 10 шагов, snapshot; поля шага проверяются теми же правилами, что одиночное действие', () => {
+    const step = { action: 'click', ref: 'e1' };
+    for (const args of [
+      { tab: 't1', steps: [step] },
+      { tab: 't1', steps: Array.from({ length: 10 }, () => step), snapshot: 'interactive' },
+      { tab: 't1', steps: [{ action: 'type', ref: 'e2', text: 'Ann' }, { action: 'press', key: 'Enter' }], snapshot: 'full' },
+      { tab: 't1', action: 'click', ref: 'e1', snapshot: 'full' },
+    ]) {
+      expect(ok('action', args), JSON.stringify(args).slice(0, 80)).toBe(true);
+    }
+    bad('action', [
+      { tab: 't1', steps: [] },
+      { tab: 't1', steps: Array.from({ length: 11 }, () => step) },
+      { tab: 't1', steps: [{ action: 'type' }] },
+      { tab: 't1', steps: [{ action: 'click' }] },
+      { tab: 't1', steps: [{ tab: 't1', action: 'click', ref: 'e1' }] },
+      { tab: 't1', steps: [step], snapshot: 'none' },
+    ]);
+  });
+
+  it('action и steps: отказы называют причину теми же словами', () => {
+    const messages = (args: unknown): string[] => {
+      const parsed = browserAgentArgs.action.safeParse(args);
+      return parsed.success ? [] : parsed.error.issues.map((issue) => issue.message);
+    };
+    expect(messages({ tab: 't1', action: 'click', ref: 'e1', steps: [{ action: 'click', ref: 'e1' }] })).toEqual(['Pass action or steps, not both.']);
+    expect(messages({ tab: 't1' })).toEqual(['Pass action or steps.']);
+    expect(messages({ tab: 't1', snapshot: 'full' })).toEqual(['Pass action or steps.']);
+    expect(messages({ tab: 't1', ref: 'e1', steps: [{ action: 'click', ref: 'e1' }] })).toEqual(['With steps, put ref, text and the other fields inside each step.']);
+    expect(messages({ tab: 't1', steps: [{ action: 'type' }] })).toEqual(['type needs text.']);
+    expect(messages({ tab: 't1', action: 'type' })).toEqual(['type needs text.']);
+  });
+
   it('wait_for: ровно одно из text, gone, ms; ms до 10 000', () => {
     for (const args of [{ tab: 't1', text: 'Saved' }, { tab: 't1', gone: 'Loading' }, { tab: 't1', ms: 10_000 }]) expect(ok('wait_for', args)).toBe(true);
     bad('wait_for', [{ tab: 't1' }, { tab: 't1', text: 'a', ms: 5 }, { tab: 't1', ms: 10_001 }, { tab: 't1', text: '' }]);
@@ -334,13 +375,18 @@ describe('операции управления (этап D)', () => {
     bad('storage', [{ tab: 't1', action: 'list' }, { tab: 't1', area: 'indexeddb', action: 'list' }, { tab: 't1', area: 'local', action: 'get' }, { tab: 't1', area: 'local', action: 'set', key: 'a' }, { tab: 't1', area: 'local', action: 'clear', key: 'a' }, { tab: 't1', area: 'local', action: 'list', origin: 'https://github.com' }]);
   });
 
+  it('close — только tab', () => {
+    expect(ok('close', { tab: 't1' })).toBe(true);
+    bad('close', [{}, { tab: 'x' }, { tab: 't1', force: true }]);
+  });
+
   it('downloads — пустой объект', () => {
     expect(ok('downloads', {})).toBe(true);
     bad('downloads', [{ tab: 't1' }]);
   });
 
   it('запрос агента принимает все операции этапа D', () => {
-    for (const op of ['navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads']) {
+    for (const op of ['navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close']) {
       expect(browserAgentRequest.safeParse({ op, args: {} }).success, op).toBe(true);
     }
   });

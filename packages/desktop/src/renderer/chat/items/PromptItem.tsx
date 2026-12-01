@@ -1,13 +1,15 @@
 /**
  * Промпт человека в ленте (план 2026-10-01, решение 3): справа, на подложке. Число картинок — из
- * журнала (хуки картинок не отдают). Серый вариант (`queued`) — сообщение, отправленное во время хода:
- * оно ждёт в очереди CLI, пока не придёт настоящий промпт с тем же текстом (решение 8).
+ * журнала (хуки картинок не отдают). Серый вариант (`queued` / `submitted`) — сообщение передано в CLI,
+ * но ещё не подтверждено лентой.
  *
  * Хвостовые упоминания `@"путь"` — вложения, которые окно дописало при отправке (`attachments.ts`): в
- * пузыре они над текстом чипами (картинка — миниатюрой), самих путей в тексте нет. Снимок файла-контекста
- * браузера с тем же именем, что у его `.md`, отдельным чипом не показывается: его миниатюра — в чипе `.md`.
+ * пузыре они над текстом чипами (картинка — миниатюрой, клик открывает её: `open-attachment.ts`), самих путей в
+ * тексте нет. У Codex вложения уходят списком «Attachments:» (`components/rooms/attachments.ts`) — он разбирается
+ * так же. Снимок файла-контекста браузера с тем же именем, что у его `.md`, отдельным чипом не показывается: его
+ * миниатюра — в чипе `.md`. Цитата Reply (`> …` в начале, `chat/reply.ts`) — над текстом, свёрнутая до трёх строк.
  *
- * Очередь окна (спека 2026-10-16, 4.3): серый элемент бывает трёх видов — `queued` (уже в очереди CLI во время хода),
+ * Очередь окна (спека 2026-10-16, 4.3): серый элемент — `queued` (в очереди CLI), `submitted` (передан в CLI),
  * `waiting` (ждёт отправки окном: пока не ушло, у него «Send now» и ×; в полёте — «Sending…») и `failed` («Not sent» с Retry и ×). У всех `data-testid="chat-queued"` и `data-state`.
  *
  * Под настоящим промптом — Copy и Send again (`MessageActions`, спека 2026-10-16, 3.1): Copy кладёт текст как
@@ -21,16 +23,20 @@ import { cn } from '../../lib/cn.js';
 import { Button } from '../../ui/button.js';
 import { AssistantMark } from '../../components/AssistantMark.js';
 import { AttachmentChip } from '../AttachmentChip.js';
-import { splitAttachments } from '../attachments.js';
+import { splitRoomAttachments } from '../../components/rooms/attachments.js';
+import { splitAttachments, splitKimiAttachments } from '../attachments.js';
 import { ChatEnvContext } from '../chat-env.js';
 import { pairContextAttachments } from '../context-attachments.js';
+import { useOpenAttachmentImage } from '../open-attachment.js';
+import { splitQuote } from '../reply.js';
 import { MessageActions } from './MessageActions.js';
 
 export interface PromptItemProps {
   text: string;
   images?: number;
-  /** Серый элемент: `queued` — в очереди CLI, `waiting` — ждёт отправки окном, `failed` — не ушло. Нет — настоящий промпт. */
-  state?: 'queued' | 'waiting' | 'failed';
+  /** Серый элемент: `queued` / `submitted` — передан в CLI, `waiting` — ждёт отправки окном, `failed` — не ушло. */
+  nativeKimi?: boolean;
+  state?: 'queued' | 'submitted' | 'awaiting-kimi' | 'waiting' | 'failed';
   /** `failed`: Retry. */
   onRetry?: () => void;
   /** `waiting`: «Send now» — отдать в CLI, не дожидаясь конца хода. */
@@ -41,13 +47,18 @@ export interface PromptItemProps {
   via?: boolean;
 }
 
-export function PromptItem({ text, images = 0, state, onRetry, onSendNow, onRemove, via }: PromptItemProps): JSX.Element {
+export function PromptItem({ text, images = 0, nativeKimi, state, onRetry, onSendNow, onRemove, via }: PromptItemProps): JSX.Element {
   // Мост — только для миниатюр: `useChatEnv()` вне окружения бросает, а промпт без него рисуется (чипы без картинок).
   const env = useContext(ChatEnvContext);
   const bridge = env?.bridge ?? null;
   const resend = env?.resend;
+  const openImage = useOpenAttachmentImage();
   // Вставка в CLI оставляет в промпте пустые строки по краям — в пузыре они только место.
-  const { text: body, attachments } = splitAttachments(text);
+  // Вложения Claude — хвостовые `@"путь"`; у Codex окно шлёт их списком «Attachments:» (`composeRoomMessage`).
+  const mentions = nativeKimi ? splitKimiAttachments(text) : splitAttachments(text);
+  const { text: rest, attachments } = mentions.attachments.length > 0 ? mentions : splitRoomAttachments(mentions.text);
+  // Цитата Reply (`reply.ts`) — в начале текста блоком `> …`: в пузыре она свёрнута до трёх строк.
+  const { quote, text: body } = splitQuote(rest);
   const shown = pairContextAttachments(attachments);
   const grey = state !== undefined;
   return (
@@ -71,10 +82,25 @@ export function PromptItem({ text, images = 0, state, onRetry, onSendNow, onRemo
         {shown.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">
             {shown.map((path, index) => (
-              <AttachmentChip key={`${index}:${path}`} path={path} bridge={bridge} size="feed" />
+              <AttachmentChip
+                key={`${index}:${path}`}
+                path={path}
+                bridge={bridge}
+                size="feed"
+                {...(openImage === null ? {} : { onOpen: openImage })}
+              />
             ))}
           </div>
         ) : null}
+        {quote === null ? null : (
+          <span
+            data-testid="chat-prompt-quote"
+            title={quote}
+            className="line-clamp-3 whitespace-pre-wrap border-l-[3px] border-muted-foreground/50 pl-2 text-xs opacity-75 [overflow-wrap:anywhere]"
+          >
+            {quote}
+          </span>
+        )}
         {body === '' ? null : <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</span>}
         {images > 0 ? (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -83,6 +109,8 @@ export function PromptItem({ text, images = 0, state, onRetry, onSendNow, onRemo
           </span>
         ) : null}
         {state === 'queued' ? <span className="text-xs">{S.chat.queued}</span> : null}
+        {state === 'awaiting-kimi' ? <span className="text-xs">{S.chat.awaitingKimi}</span> : null}
+        {state === 'submitted' ? <span className="text-xs">{S.chat.submitted}</span> : null}
         {state === 'waiting' && onSendNow === undefined && onRemove === undefined ? <span className="text-xs">{S.outbox.sending}</span> : null}
         {state === 'waiting' && (onSendNow !== undefined || onRemove !== undefined) ? (
           <span className="flex items-center gap-2 text-xs">

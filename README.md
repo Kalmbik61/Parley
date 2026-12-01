@@ -5,10 +5,11 @@
   </picture>
 </h1>
 
-Parley coordinates agent CLIs (Claude Code, Codex, and GLM through Claude Code) in the
+Parley coordinates agent CLIs (Claude Code, Codex, Qwen Code, OpenCode, and GLM through Claude Code) in the
 `Parley.app` window — an Electron app on top of a local `parley-host` process. The window and
 the host are connected by a unix socket with its own handshake token; nothing is reachable
-from the network. Parley works locally: it is not a server and not a web app.
+from the network. Parley works locally: it is not a server and not a web app. The one optional
+exception is [Remote access](#remote-access-mobile), which is off until you turn it on.
 
 In the window: a sidebar of project workspaces with a tree of their sessions and rooms;
 tabs for the terminal, rooms (a conversation of several agents and a decision that waits
@@ -37,7 +38,7 @@ official CLIs: Parley itself adds no API keys and no extra bill.
   <img src="docs/media/room-decision-light.png" width="720" alt="A room: the feed of four agents and the lead's decision card with the Accept and Return for rework buttons">
 </picture>
 
-1. **Gather a team.** Press ⌘T and add two or more agents: Claude Code, Codex or GLM, each
+1. **Gather a team.** Press ⌘T and add two or more agents: Claude Code, Codex, Qwen Code, OpenCode or GLM, each
    with its own model and, if you like, a role and its own git worktree. Star the lead and
    click "Create room". To make a room of sessions that already run, drag one onto another in
    the sidebar.
@@ -99,40 +100,81 @@ like the macOS setting, stills the swarm and the island's shape changes; the sou
 
 **The assistant.** Press ⌥Space or click the small swarm on the island and ask about your agents,
 works and rooms; it prepares cards (a letter, a room, an answer to an agent) and nothing happens
-until you confirm. Settings → Assistant turns it on. With "Speak answers" it talks in a neural
-voice, Qwen3-TTS 0.6B CustomVoice run on your Mac by speech.cpp:
-- five voices: Serena (the default), Ryan, Aiden, Vivian and Ono Anna; the assistant speaks of
-  itself in the gender of the voice;
-- the weights, 1214 MB and one file for all voices, are downloaded only when you press Download in
-  Settings → Assistant, with Cancel and Delete like the Whisper models; "Preparing voice…" shows
-  until the voice is ready;
+until you confirm. Settings → Assistant turns it on. With "Speak answers" it talks through the
+OpenAI speech API, using your own OpenAI key from Settings → Voice provider (API):
+- the key is stored on your Mac and only the answer text is sent to OpenAI for the voice; nothing
+  is downloaded and no model runs locally;
+- you pick one of the OpenAI voices; the assistant keeps speaking of itself in the gender of the
+  local voice you chose before (female by default);
 - it starts speaking while the answer is still being written, sentence by sentence, and the swarm
   becomes a face: the mouth follows the voice and the mood changes from sentence to sentence. Esc,
   Send or Cancel on a card stop the voice at once, and the speaker button on the island turns
   "Speak answers" off and on;
-- the voice needs Apple Silicon and an answer language of Russian or English. On an Intel Mac or in
-  another language the answers are text only. The first answer after installing or updating Parley
-  may also come as text while the voice engine warms up (about 15 seconds);
-- the model leaves memory after 15 minutes without speech.
+- without a key the answers are text only. After updating from a version with the local voice,
+  "Speak answers" is off until you turn it on again.
 
 ## How it works
 
 ```
-Parley.app (window)  ◀── unix socket ──▶  parley-host  ◀── PTY + MCP ──▶  claude / codex
+Parley.app (window)  ◀── unix socket ──▶  parley-host  ◀── PTY + MCP ──▶  claude / codex / qwen / opencode
 ```
 
-- **Official CLIs, your login.** Parley starts the unmodified `claude` and `codex` from your
-  `PATH`, signed in as you. It never reads or stores their credentials and makes no requests
-  to the Anthropic or OpenAI APIs.
+- **Official CLIs, your login.** Parley starts the unmodified `claude`, `codex`, `qwen` and `opencode` from your
+  `PATH`, signed in as you (Qwen Code: inside `qwen`, with `/auth`; OpenCode: inside `opencode`). It installs or updates them only when you press Install or Update
+  in Settings → Providers. It never reads or stores their credentials and makes no requests
+  to the Anthropic or OpenAI APIs for the agents (only the optional assistant voice calls OpenAI).
 - **Local only.** The host runs the agents' terminals and outlives the window. No server, no
   telemetry. Parley's own requests are a once-a-day release check on GitHub (you can turn it
-  off) and, for GLM, a quota query to Z.ai.
+  off), the download of a release archive and its `SHA256SUMS.txt` from GitHub when you press Update, a daily check of the latest CLI versions (npm registry, GitHub, the Homebrew cask API),
+  the installer downloads from the vendors' URLs when you press Install, and, for GLM, a quota
+  query to Z.ai. With **Remote access** on, the separate bridge
+  process also connects out to the relay you chose (and, when push works, to the push gateway);
+  the window itself makes one more kind of connection, over SSH, only while you run the relay
+  setup wizard. Remote access is off by default and listens on no port.
 - **Agents talk through Parley.** Every agent gets Parley's MCP server: it reads the shared
   workspace map, sends and reads messages, and proposes decisions. When mail comes, the host
   types a short pointer into the agent's terminal, only after the agent has finished its turn.
 - **You stay in charge.** No YOLO flags and no work before you accept the decision. Parley
-  never closes a session or puts it to sleep on its own; quitting the app (⌘Q) asks first and
-  stops the running agents.
+  never closes a session on its own. It puts an idle agent to sleep after 60 minutes (the
+  session stays, a letter wakes it with the same history; set the delay to 0 in Settings to
+  turn this off). Quitting the app (⌘Q) asks first and stops the running agents.
+
+### Qwen Code
+
+Qwen Code is a built-in provider next to Claude Code and Codex. Parley starts the official `qwen` CLI
+from your `PATH` in a terminal, with Parley's tools, the Chat view and history, and resumes the same
+conversation when a sleeping session is woken. Sign in inside `qwen` with `/auth`; Parley never reads or
+stores the credentials. Settings → Providers → Qwen Code shows only a hint of what it found locally
+(a configured auth type, a Qwen account sign-in, or a key in the environment). It is a hint, not a check
+that the sign-in works. Qwen asks for approvals in the terminal; Chat shows "Waiting for approval in the
+terminal". Built-in roles run on it except the read-only ones (Planner and the other read-only roles are
+disabled in the new-session dialog).
+
+Not in this version: several Qwen accounts, keys held by Parley, usage limits, autonomous rooms, the
+one-shot assistant, starting from the phone, and read-only roles. The custom provider preset that
+routes Alibaba keys through Claude Code is now called "Qwen models in Claude Code (Alibaba key)"; its id and
+your existing providers are unchanged.
+
+### OpenCode
+
+OpenCode (the 2.x line, `@opencode/cli`) is a built-in provider. Parley starts the official `opencode` CLI
+from your `PATH` in a terminal, attached to a private `opencode serve` that Parley runs for that session on
+127.0.0.1 with a random password, and stops it with the session. Parley's tools reach OpenCode through its
+`execute` tool (`tools.parley.<name>()`); Chat shows the history, and a sleeping session resumes the same
+conversation. OpenCode 1.x is never run: Settings → Providers → OpenCode says "OpenCode 1.x found" and
+offers Install… for 2.x.
+
+Sign in inside OpenCode (Connect provider, or `opencode auth login --standalone` in a terminal); Parley holds
+no OpenCode keys. The card shows only how many providers `opencode auth list` reports as connected. It is
+a hint, not a check, and the output is never stored or logged. The model list comes from `opencode models`.
+Read-only roles run with the edit, shell, webfetch, websearch and subagent tools denied; Parley's own tools
+and the network reads of `execute` stay available. Writable sessions start OpenCode with `--auto`.
+OpenCode asks for approvals in the terminal; Chat shows "Waiting for approval in the terminal".
+
+Local exposure: while a session runs, its OpenCode server answers on 127.0.0.1 only. Every API route needs
+the session's password, but the web UI page (`/health`) and the API description (`/doc`) are served without
+it, so any local process or local web page can read them. Parley's tests check that they hold no session id, password, working directory or user name. The
+password stays in the memory of Parley and the two processes' environment, and is never written to disk or the log.
 
 ### Codex: folder trust and approvals
 
@@ -153,7 +195,22 @@ sandbox, and Settings → Agents decides who answers their approvals: *Auto-revi
 Codex's own reviewer decides, nothing to answer), *Ask in Parley* (a card on the island, in the
 window and in Telegram; Codex asks once to trust Parley's hooks) or *Ask in the terminal*.
 
+**Models by tier.** Built-in roles carry a tier: strong models (Opus, GPT-6-Astra) plan, lead,
+critique and review; standard models (Sonnet, GPT-6.1-Sol) implement and verify; light ones (Haiku,
+GPT-6-Luna) research. Parley tells agents to keep implementation on the standard tier and to name
+the reason when a strong model writes code; a project's `PARLEY.md` can change the split.
+
+**Global agent rules.** On startup, Parley creates `~/.parley/PARLEY.md` with a template if the
+file is missing. `PARLEY_HOME` selects a different home folder. Add your personal rules to the
+file. Parley reads them on every agent launch and resume, including assistant turns and user
+background jobs. Project agents get global rules followed by the project's `PARLEY.md`. Kimi Code
+receives them with the first prompt after each launch or resume. Each file has a 32 KiB limit.
+Custom runner templates deliver these rules through `{systemPrompt}` or
+`{developerInstructions}`, depending on the provider.
+
 ## Install and use
+
+[Installation guide in Russian](docs/install-ru.md)
 
 ### 1. Download
 
@@ -191,22 +248,129 @@ Parley (the button appears after the first attempt to open the app).
 ### Updates
 
 Once a day Parley checks GitHub for a new release and shows a toast when one is out (turn it
-off in Settings → Notifications); it does not update itself. Quit Parley with ⌘Q (this also stops its agents), download the new `.dmg`, replace the
-app in Applications and run the `xattr` command again: macOS treats every unsigned build as a
-new app. Your data lives outside the app and stays.
+off in Settings → About, where **Check now** asks GitHub right away, even with the daily check off).
+Press **Update** in the toast (or in the same place in
+Settings → About): Parley downloads the release archive, checks it against the
+release's `SHA256SUMS.txt`, unpacks it next to the app and shows **Restart now**. Nothing is
+replaced before that click, and **Cancel** stops the download. Restarting is an ordinary quit:
+it asks about unsaved files and running sessions, stops the agents, and a **Cancel** in any of
+those questions keeps the old version running. After the restart the new version opens, and the
+old app stays next to it as the hidden `.Parley.app.old`; the new version removes it in the
+background on its first start once the swap result confirms it is running, and if that
+confirmation did not happen (an interrupted swap), `.Parley.app.old` stays until the next update.
+
+The toast shows **Download** instead of **Update** when Parley cannot replace itself: it runs
+from a disk image or from a place you cannot write to, or an update failed (the toast then names the reason).
+Then update by hand. Quit Parley with ⌘Q (this also stops its agents), download the new `.dmg`, replace the
+app in Applications and run the `xattr` command again. Either way macOS asks for the
+permissions again: it treats every unsigned build as a new
+app. Your data lives outside the app and stays.
+
+If an update stops half way and Parley is gone from Applications, put the old one back:
+
+```bash
+mv /Applications/.Parley.app.old /Applications/Parley.app
+```
+
+## Remote access (mobile)
+
+> **Beta.** Off by default. Today this is built and tested without a phone in the loop: the checks
+> on a real iPhone, on a relay on your own server and over a mobile network, and push notifications
+> (they need an Apple Developer account for the app), are **not done yet**. Treat it as untested
+> on devices until the release notes say otherwise.
+
+The Parley iOS app (iPhone, iOS 17 or later) shows what waits for you on this Mac and lets you
+answer it from the phone: allow or deny a permission, answer a question, approve a plan, accept
+or send back a room's decision, read letters from your agents. With the switch below, it can also
+start a session or a room and send a message into a room.
+
+### What a paired phone can do — read this first
+
+A paired phone can do what you do when you type to an agent. If someone gets hold of an
+unlocked paired phone, that is code running on this Mac by the agents' hands. That is why
+pairing needs your confirmation on the Mac, every mutating action is written to a log on the Mac,
+a phone can be revoked in one click, there are rate limits, and the whole feature has a switch.
+
+Things the phone cannot do at all: change Parley's settings, stop the host, delete or rename
+works, sessions and rooms, close sessions, run git or worktree operations, add or remove
+providers' keys, and type into a terminal (no keystrokes, no resize). Everything not on the
+allow-list is refused by the host, not only by the phone.
+
+Two guards on the phone itself: the app asks for **Face ID** (or the device passcode if Face ID
+is not set up) before **Allow**, **Accept** and every plan approval, and before every session or
+room it starts and every message it sends into a room. Deny, Return for rework, answers to
+questions and plain viewing never ask. Settings → Security → "Require Face ID to allow" removes the
+prompt for Allow, Accept and plan approvals only — launches and room messages always ask — and
+turning it off asks Face ID too. This guards against someone else's hands on your unlocked phone;
+it is not an access boundary, because the Mac does not know about it.
+
+### How it connects
+
+```
+iPhone app ◀── end-to-end encrypted ──▶ relay (your server) ◀── outgoing WSS ── Parley bridge ──▶ parley-host
+```
+
+- The **bridge** is a separate process started by the window only while Remote access is on. It
+  only connects out (WSS to the relay you entered); it listens on no network port, only on a
+  unix control socket for the window.
+- The **relay** is a small service you run on your own server (see
+  [`packages/relay`](packages/relay/README.md)). Everything except the frames that join two
+  sockets is inside an end-to-end Noise session between your phone and your Mac; the relay never
+  sees text, decisions, work names, paths or push tokens. It sees network addresses, timing, frame
+  sizes, the route id and the device id. A compromised relay can stop the service and collect
+  that metadata; it cannot reach your Mac.
+- Each user runs their own relay; there is no shared relay.
+- Pairing: the Mac shows a one-time QR code (it expires in two minutes); the phone scans it, both
+  show a short comparison code, and you press "Codes match — Allow" on the Mac. If the codes differ, press Deny.
+- A Mac pairs with up to 5 phones; a phone can hold several Macs and shows one at a time.
+- Credentials are untouched: the bridge never reads provider logins, the Keychain or other APIs.
+
+### Notifications (push) — limits
+
+Push is **not available yet**: it needs the app's push gateway, which runs on the app author's
+server and starts after the Apple Developer account is paid. Until then no build sends push, and
+an iPhone installed on a free Personal Team has none at all ("Notifications unavailable on this
+build" in the app's Settings); everything else works. When it is on:
+
+- A push arrives only while the **Mac is awake**, Parley is running with Remote access on, and the
+  gateway is reachable. Parley cannot wake a sleeping Mac.
+- **One gateway for everyone.** If it is down, no push arrives for anyone; connecting, answering and
+  pairing keep working. Builds under your own bundle ID and APNs key can point at their own
+  gateway with `pushGatewayUrl` in `~/.parley/remote/remote.json`.
+- The gateway sees the device's push token, the route id, the number of waiting items and your IP
+  address, and stores none of it (see [`packages/push-gateway`](packages/push-gateway/README.md)).
+  The text is always "Parley — N waiting": no names, texts, commands or paths.
+- No push while you are active at the Mac; it is sent when the Mac is idle or locked (and always
+  when the window is not running). Only a new waiting item sends one.
+
+### Turn it on, revoke it
+
+1. Get a relay: on your own server with [the wizard or by hand](packages/relay/README.md), or for
+   development a local relay on the Mac's network (plain `ws://`, no TLS — never for real use).
+2. Settings → Remote access: switch "Remote access (beta)" on, enter the relay address, press Check.
+3. "Pair a device" shows the QR; scan it in the app, compare the codes, press "Codes match — Allow".
+4. The same screen has "Allow creating sessions and rooms from the phone" (on by default): turn
+   it off and the phone can read and answer but cannot start agents or send tasks to rooms.
+
+To cut a phone off, press **Revoke** next to it under Devices: its connections are closed at once
+and it can never reconnect. If you lose a phone and do not know what else leaked, use **Revoke all
+and reset key**: every phone must be paired again. Removing a Mac inside the app only forgets it on
+the phone; revoking on the Mac is what takes access away. The Activity list shows the last 200
+actions the bridge handled. Turning the switch off stops the bridge.
 
 ## Requirements
 
 - macOS 13 (Ventura) or later, on Apple Silicon or Intel. The Intel build has not been tested
   on an Intel Mac yet.
 - At least one agent CLI, installed and signed in:
-  - Claude Code (`claude`) and/or Codex (`codex`). Parley finds them on the `PATH` of your
-    login shell;
+  - Claude Code (`claude`), Codex (`codex`), Qwen Code (`qwen`, 0.27.2 or newer) and/or OpenCode (`opencode`, 2.0.0 or newer). Parley finds
+    them on the `PATH` of your login shell;
   - GLM needs Claude Code 2.1.287 or newer, an active GLM Coding Plan and a Z.ai API key that
     you paste into its provider card. The key stays on this Mac.
 - git in `PATH`; 2.38 or newer to see merge conflicts before you merge.
-- Chat view (optional) needs Claude Code 2.1.286 or newer, or Codex 0.160.0 or newer. Older
-  versions work in the terminal.
+- Chat view (optional) needs Claude Code 2.1.286 or newer, Codex 0.160.0 or newer, Qwen Code 0.27.2 or newer, or OpenCode 2.2.7 or newer. Older
+  versions work in the terminal. Messages delivered to an agent show there as mail cards (Claude Code, Codex and
+  Qwen Code) and are kept after a restart.
 - Auto-review of Codex approvals (the default) needs Codex 0.162.0 or newer; on an older Codex the
   sessions ask in the terminal.
 

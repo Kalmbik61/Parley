@@ -6,6 +6,8 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import type { KimiPermissionMode } from '@parley/core';
+import { roleProvider } from '@parley/core/role-choice';
 import type { Result, RoleSummary } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
@@ -34,6 +36,7 @@ export interface AgentRow {
   model: string | null;
   /** Уровень из списка модели; `null` — `Default`, без флага. */
   effort: string | null;
+  kimiPermissionMode?: KimiPermissionMode | undefined;
   role: string | null;
   /** Роль из рецепта, которой на этой машине нет: строка не запускается, пока её не поправят. */
   roleMissing: string | null;
@@ -58,6 +61,8 @@ export const blankRow = (key: number, provider: string | null = null): AgentRow 
  * диалогом (`providers.changed`): исчезнувшая модель не показывается выбранной и не уходит в `sessions.create`.
  */
 export function chosenModel(row: Pick<AgentRow, 'model'>, info: ProviderOption | undefined): string | null {
+  // Qwen Code has no model catalog: a typed model id goes as typed (spec 2026-11-11, 3.6); the host checks its syntax.
+  if (info?.family === 'qwen' && (info.models ?? []).length === 0) return row.model;
   return row.model !== null && (info?.models ?? []).some((option) => option.id === row.model) ? row.model : null;
 }
 
@@ -80,8 +85,7 @@ export interface AgentEnv {
 export const roleOf = (env: AgentEnv, row: AgentRow): RoleSummary | undefined => env.roles.find((role) => role.id === row.role);
 
 export function providerIdOf(env: AgentEnv, row: AgentRow): string | null {
-  const role = roleOf(env, row);
-  return role?.source !== undefined && role.source !== 'builtin' ? role.provider : row.provider ?? role?.provider ?? env.defaultId;
+  return roleProvider(roleOf(env, row), row.provider, env.defaultId);
 }
 
 export function infoOf(env: AgentEnv, row: AgentRow): ProviderOption | undefined {

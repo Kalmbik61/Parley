@@ -9,6 +9,8 @@ import { spawn } from 'node-pty';
 import type { IPty } from 'node-pty';
 
 export interface PtyLaunch {
+  /** Interactive stock Kimi shared by the host sender and native Terminal. */
+  kimiNative?: boolean;
   command: string;
   args: string[];
   cwd: string;
@@ -19,6 +21,8 @@ export interface PtyLaunch {
    * (`codex-input.ts`). Не задан — обычный агент, состояние которого ведут хуки.
    */
   provider?: string;
+  /** A structured provider can register its already-open process with the session lifecycle. */
+  process?: PtyProcess;
 }
 
 export interface ExitInfo {

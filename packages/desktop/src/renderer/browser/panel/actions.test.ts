@@ -19,6 +19,7 @@ import {
   handleAgentOpenTab,
   moveTabToPanel,
   openAgentPage,
+  openLinkInPanel,
   openPageInPanel,
   resizePanel,
   togglePanel,
@@ -251,6 +252,30 @@ describe('openAgentPage — browser_open агента, повтор страни
   });
 });
 
+describe('openLinkInPanel — клик человека по ссылке в ленте хозяина', () => {
+  it('закрытая или новая панель открывается со страницей; тот же адрес — переиспользуется; вкладки не трогаются', () => {
+    const before = layoutNow();
+    openLinkInPanel(KEY, CHAT, 'https://example.com/pr');
+    expect(panelNow()).toMatchObject({ open: true, pages: [{ url: 'https://example.com/pr' }] });
+    closePanel(KEY, CHAT);
+    openLinkInPanel(KEY, CHAT, 'https://example.com/pr#files');
+    expect(panelNow()).toMatchObject({ open: true });
+    expect(panelNow()?.pages).toHaveLength(1);
+    expect(layoutNow().root).toBe(before.root);
+    expect(layoutNow().activeGroupId).toBe(before.activeGroupId);
+  });
+
+  it('шестая новая страница — тост предела, раскладка прежняя; повтор адреса на полной панели работает', () => {
+    for (let i = 0; i < PANEL_LIMITS.pages; i += 1) openLinkInPanel(KEY, CHAT, `https://example.com/${i}`);
+    vi.mocked(toast).mockClear();
+    openLinkInPanel(KEY, CHAT, 'https://example.com/2');
+    expect(toast).not.toHaveBeenCalled();
+    openLinkInPanel(KEY, CHAT, 'https://example.com/new');
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(panelNow()?.pages).toHaveLength(PANEL_LIMITS.pages);
+  });
+});
+
 describe('handleAgentOpenTab — ответ окна на browser:agent-open-tab', () => {
   const event = (url: string, owner: BrowserOwner = CHAT, workKey = KEY) => ({ requestId: 'r1', workKey, url, sessionId: 's-01', session: 'S01', owner });
 
@@ -267,6 +292,58 @@ describe('handleAgentOpenTab — ответ окна на browser:agent-open-tab
     for (let i = 0; i < PANEL_LIMITS.pages; i += 1) handleAgentOpenTab(event(`http://localhost:${3000 + i}/`));
     expect(handleAgentOpenTab(event('http://localhost:4000/'))).toEqual({ error: 'limit' });
     expect(handleAgentOpenTab(event('http://localhost:4000/', CHAT, '/tmp/other'))).toEqual({ error: 'no_work' });
+  });
+});
+
+describe('browser_close — закрытие страницы агента через browser:agent-open-tab (closePage)', () => {
+  const event = (url: string) => ({ requestId: 'r1', workKey: KEY, url, sessionId: 's-01', session: 'S01', owner: CHAT });
+  const close = (pageId: string, owner: BrowserOwner = CHAT, workKey = KEY) => handleAgentOpenTab({ ...event(''), workKey, owner, closePage: pageId });
+
+  it('страница агента помечена openedBy; страница человека («+», ссылка ленты) — нет', () => {
+    const agent = handleAgentOpenTab(event('http://localhost:5173/')) as { tabId: string };
+    addBlankPage(KEY, CHAT);
+    openLinkInPanel(KEY, CHAT, 'http://localhost:5199/');
+    const pages = panelNow()?.pages ?? [];
+    expect(pages.find((page) => page.id === agent.tabId)?.openedBy).toBe('agent');
+    expect(pages.filter((page) => page.id !== agent.tabId).every((page) => page.openedBy === undefined)).toBe(true);
+  });
+
+  it('закрывает свою страницу: активная переходит к соседу, фокус и активная вкладка не меняются', () => {
+    const first = handleAgentOpenTab(event('http://localhost:5173/')) as { tabId: string };
+    const second = handleAgentOpenTab(event('http://localhost:5174/')) as { tabId: string };
+    expect(panelNow()?.active).toBe(second.tabId);
+    const before = layoutNow();
+    expect(close(second.tabId)).toEqual({ closed: true });
+    expect(panelNow()?.pages.map((page) => page.id)).toEqual([first.tabId]);
+    expect(panelNow()?.active).toBe(first.tabId);
+    expect(layoutNow().activeGroupId).toBe(before.activeGroupId);
+    expect(layoutNow().root).toEqual(before.root);
+  });
+
+  it('последняя страница уносит панель вместе с шириной', () => {
+    const only = handleAgentOpenTab(event('http://localhost:5173/')) as { tabId: string };
+    expect(close(only.tabId)).toEqual({ closed: true });
+    expect(panelNow()).toBeUndefined();
+  });
+
+  it('страница человека — not_agent и остаётся; старая раскладка без поля читается как страница человека', () => {
+    addBlankPage(KEY, CHAT);
+    const human = panelNow()?.pages[0]?.id ?? '';
+    expect(close(human)).toEqual({ error: 'not_agent' });
+    expect(panelNow()?.pages.map((page) => page.id)).toEqual([human]);
+  });
+
+  it('нет такой страницы — no_page, неизвестная работа — no_work', () => {
+    handleAgentOpenTab(event('http://localhost:5173/'));
+    expect(close('bp-nope')).toEqual({ error: 'no_page' });
+    expect(close('bp-nope', CHAT, '/tmp/other')).toEqual({ error: 'no_work' });
+  });
+
+  it('освободившееся место позволяет открыть шестую страницу', () => {
+    const ids = Array.from({ length: PANEL_LIMITS.pages }, (_, i) => (handleAgentOpenTab(event(`http://localhost:${3000 + i}/`)) as { tabId: string }).tabId);
+    expect(handleAgentOpenTab(event('http://localhost:4000/'))).toEqual({ error: 'limit' });
+    close(ids[0] ?? '');
+    expect(handleAgentOpenTab(event('http://localhost:4000/'))).toMatchObject({ reused: false });
   });
 });
 

@@ -1,4 +1,5 @@
 import type { SkillCatalog } from '../skills/catalog.js';
+import type { CapacityFacts } from '../work/capacity-report.js';
 import type { ResourceLimits } from '../work/resource-policy.js';
 import type { AttemptChannelRequest, WorkSession } from '../work/types.js';
 import path from 'node:path';
@@ -23,6 +24,11 @@ export interface McpContext {
   /** Родной список скиллов этого запуска сокращён (снимок запуска, как и `skillNavigator`). */
   skillListReduced?: boolean;
   nativeContextRevision?: string;
+  /**
+   * Ревизия агента, с которой запущен процесс (`PARLEY_AGENT_REVISION`; спека передачи сессии 6.1). Не совпала с
+   * `WorkSession.agentRevision` в карте — процесс остался от прежнего агента, и пишущие инструменты ему отказывают.
+   */
+  agentRevision?: string;
   /** Профиль инструментов запуска (снимок окружения): `short` прячет три инструмента памяти; нет — полный набор. */
   toolProfile?: ToolProfile;
   /** Internal isolated adapter fixture; never protocol/environment input. */
@@ -43,6 +49,12 @@ export interface McpContext {
    * `browser_open` не объявляется (сессия до обновления или хост без эндпоинта).
    */
   agent?: AgentChannel;
+  /**
+   * У сессии есть канал агента, а самого канала в этом контексте нет: так устроен исполнитель в хосте (`hostToolContext`),
+   * которому адрес и токен канала не нужны, но имена инструментов канала — браузер и создание сессий, их объявляет сервер
+   * процесса MCP — в пакете состояния комнаты должны совпасть с ними. Выставляет только хост, из регистрации канала.
+   */
+  hasAgentChannel?: boolean;
   /** Внутренний канал попыток для исполнителя в хосте; в окружении и протоколе его нет. */
   attempts?: (request: AttemptChannelRequest, signal?: AbortSignal) => Promise<unknown>;
   /** Как часто сверять версию работы в базе: карта перечитывается, только когда версия сменилась (спека хранилища 6.9). Тесты ускоряют. */
@@ -59,6 +71,8 @@ export interface McpContext {
    * окружении его нет: `server.ts` берёт значение из настроек при старте.
    */
   messageRate?: number;
+  /** Потолок подъёмов спящей сессии за час (`resumeRate`): для предупреждения `send_message`; нет — `DEFAULT_CONFIG.resumeRate`. */
+  resumeRate?: number;
   /**
    * Корень worktree для `spawn_session { worktree: true }` (спецификация 8.1).
    * В окружении его тоже нет — `server.ts` берёт из настроек, как и `messageRate`.
@@ -92,6 +106,11 @@ export interface McpContext {
    * остаётся непрочитанным. В окружении его нет.
    */
   turnBoundarySince?: (sinceMs: number) => boolean;
+  /**
+   * Числа машины и активность вызывающей сессии от хоста (спека 4.3). Нет поля — путь без канала: в ответе
+   * `machine: null`. `null` из функции — хост не смог ответить, то же. В окружении его нет.
+   */
+  capacity?: (signal?: AbortSignal) => Promise<CapacityFacts | null>;
 }
 
 /**
@@ -147,6 +166,7 @@ export function contextFromEnv(env: NodeJS.ProcessEnv = process.env): McpContext
     skillNavigator: envValue(env, 'SKILL_NAVIGATOR') === '1',
     ...(envValue(env, 'SKILL_LIST_REDUCED') === '1' ? { skillListReduced: true } : {}),
     ...(envValue(env, 'NATIVE_CONTEXT_REVISION') === undefined ? {} : { nativeContextRevision: envValue(env, 'NATIVE_CONTEXT_REVISION')! }),
+    ...(envValue(env, 'AGENT_REVISION') === undefined ? {} : { agentRevision: envValue(env, 'AGENT_REVISION')! }),
     // Только точное `short`: чужое значение — не наша настройка, и сервер объявляет полный набор.
     ...(envValue(env, 'TOOL_PROFILE') === 'short' ? { toolProfile: 'short' as const } : {}),
     ...(agent === undefined ? {} : { agent }),

@@ -22,8 +22,6 @@ import {
   ENGINE,
   resume,
   settleOp,
-  DEFAULT_CONFIG,
-  loadConfig,
   capturePlanNotice,
   reservePlanEffects,
   PlanConflictError,
@@ -41,30 +39,31 @@ import {
   setRoomOwner,
   updateMap,
   workExists,
-  writeLetters,
+  writeLettersAsync,
   type MessageVia,
   type Room,
   type WorkMap,
 } from '@parley/core';
 import type { Params, SessionRef } from '@parley/protocol';
+import { hostText, type HostText } from '../host-text.js';
 import { HostError } from '../errors.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 
-const bad = (message: string): HostError => new HostError('bad_request', message);
+const bad = (message: string | HostText): HostError => new HostError('bad_request', message);
 
 /**
  * Работы нет — отказ до `updateMap`: иначе его общий `Error` ушёл бы клиенту
  * как `internal`, хотя ошибся запрос, а не хост.
  */
 function assertWork(projectPath: string, workId: string): void {
-  if (!workExists(projectPath, workId)) throw bad(`workspace ${workId} does not exist`);
+  if (!workExists(projectPath, workId)) throw bad(hostText('workspaceDoesNotExist', { workId }));
 }
 
 /** Сессия есть в карте и не закрыта — закрытая писем не получает (спека 7.1). */
 function assertDeliverable(map: WorkMap, sessionId: string): void {
   const session = map.sessions.find((candidate) => candidate.id === sessionId);
-  if (session === undefined) throw bad(`session ${sessionId} is not in the map`);
-  if (session.lifecycle === 'closed') throw bad(`session ${sessionId} is closed`);
+  if (session === undefined) throw bad(hostText('sessionNotInMap', { sessionId }));
+  if (session.lifecycle === 'closed') throw bad(hostText('sessionClosed', { sessionId }));
 }
 
 /**
@@ -103,17 +102,17 @@ export async function createHumanRoom(input: Params<'rooms.create'>): Promise<st
   await updateMap(input.projectPath, input.workId, (map, letters) => {
     // Человек — участник всегда и в список не пишется (спека 6.1); повторы схлопнуты.
     const members = [...new Set(input.members)].filter((id) => id !== HUMAN);
-    if (members.length === 0) throw bad('a room needs at least one session');
+    if (members.length === 0) throw bad(hostText('roomNeedsSession'));
     for (const id of members) assertDeliverable(map, id);
 
     const lead = input.lead ?? (members[0] as string);
-    if (!members.includes(lead)) throw bad(`lead ${lead} is not a participant of the room`);
+    if (!members.includes(lead)) throw bad(hostText('roomLeadMustParticipate', { lead }));
     const { origin } = input;
     if (
       origin !== undefined &&
       (origin[0] === origin[1] || !origin.every((id) => members.includes(id)))
     ) {
-      throw bad('origin: two different sessions among the room participants');
+      throw bad(hostText('roomInvalidOrigin'));
     }
 
     const room = addRoom(map, {
@@ -170,16 +169,20 @@ export async function deliverRecipeToNewLeads(projectPath: string, map: WorkMap)
  * должны быть её участниками, пустой `to` — рассылка всем (`recipientsOf`). Комната в архиве — отказ.
  */
 export async function sendHumanLetter(input: Params<'rooms.send'>, options: { via?: MessageVia } = {}): Promise<string> {
-  const { projectPath, workId, roomId, to, text, kind } = input;
+  const { projectPath, workId, roomId, to, text, kind, replyTo } = input;
   assertWork(projectPath, workId);
-  // Письмо человека — только письма, без разбора карты (спека хранилища 6.2): `writeLetters` кладёт одну строку.
-  return writeLetters(projectPath, workId, (letters, map) => {
+  // Письмо человека — только письма, без разбора карты (спека хранилища 6.2): `writeLettersAsync` кладёт одну строку.
+  return await writeLettersAsync(projectPath, workId, (letters, map) => {
     if (roomId !== null) {
       // Нет комнаты или она в архиве — `bad_request`: писать в архивную нельзя, пока человек не вернёт её (`rooms.reopen`).
       const room = openRoom(map, roomId);
       for (const id of to) {
-        if (!isMember(room, id)) throw bad(`session ${id} is not a participant of room ${roomId}`);
+        if (!isMember(room, id)) throw bad(hostText('roomSessionNotMember', { id, roomId }));
         assertDeliverable(map, id);
+      }
+      // Как у `send_message replyTo` агента: цитировать можно только сообщение этой же комнаты.
+      if (replyTo !== undefined && letters.byId(replyTo)?.roomId !== roomId) {
+        throw bad(`message ${replyTo} is not in room ${roomId}`);
       }
       return letters.add({
         from: HUMAN,
@@ -187,11 +190,13 @@ export async function sendHumanLetter(input: Params<'rooms.send'>, options: { vi
         text,
         kind,
         roomId,
+        ...(replyTo === undefined ? {} : { replyTo }),
         ...(options.via === undefined ? {} : { via: options.via }),
       }).id;
     }
 
-    if (to.length !== 1) throw bad('without a room, exactly one addressee in to is required');
+    if (replyTo !== undefined) throw bad(hostText('replyToNeedsRoom'));
+    if (to.length !== 1) throw bad(hostText('directLetterNeedsOneRecipient'));
     const target = to[0] as string;
     assertDeliverable(map, target);
     return letters.add({
@@ -236,7 +241,6 @@ export async function addRoomMember(input: Params<'rooms.addMember'>): Promise<s
  */
 export async function resolveRoomProposal(input: Params<'rooms.resolveProposal'>): Promise<string> {
   const { projectPath, workId, roomId, proposalId, action, note, rev, planId, planRev } = input;
-  const rate = (await loadConfig()).config.messageRate ?? DEFAULT_CONFIG.messageRate;
   assertWork(projectPath, workId);
   let messageId = '';
   await updateMap(projectPath, workId, (map, letters) => {
@@ -245,7 +249,7 @@ export async function resolveRoomProposal(input: Params<'rooms.resolveProposal'>
       messageId = resolveAutonomousProposal(map, letters, roomId, proposalId, action, { note, rev, ...(planId === undefined ? {} : { planId }), ...(planRev === undefined ? {} : { planRev }) });
       if (action === 'return' && completion?.kind === 'completion')
         capturePlanNotice(map, letters, roomId, 'completion-returned', messageId, completion.planId);
-      reservePlanEffects(map, letters, rate);
+      reservePlanEffects(map, letters);
     } catch (error) {
       throw asHostError(error);
     }
@@ -297,9 +301,9 @@ export async function renameHumanRoom(input: Params<'rooms.rename'>): Promise<vo
 export async function setHumanRoomOwner(input: Params<'rooms.setOwner'>): Promise<void> {
   const { projectPath, workId, roomId, sessionId } = input;
   assertWork(projectPath, workId);
-  await updateMap(projectPath, workId, (map) => {
+  await updateMap(projectPath, workId, (map, letters) => {
     try {
-      setRoomOwner(map, roomId, sessionId);
+      setRoomOwner(map, roomId, sessionId, letters);
     } catch (error) {
       throw asHostError(error);
     }

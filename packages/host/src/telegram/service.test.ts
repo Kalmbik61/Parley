@@ -4,13 +4,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_CONFIG, mapLetterTx, telegramBotId, telegramTokenFingerprint } from '@parley/core';
+import { DEFAULT_CONFIG, mapLetterTx, openMemoryDb, telegramBotId, telegramTokenFingerprint } from '@parley/core';
 import type { FeedCard, FeedItem, Message, ParleyConfig, SessionNeed, WorkEntry } from '@parley/core';
-import type { AssistantProposal, AssistantSettings, AssistantState, SessionRef, WorksSnapshot } from '@parley/protocol';
+import type { AssistantCardChanged, AssistantProposal, AssistantSettings, AssistantState, SessionRef, WorksSnapshot } from '@parley/protocol';
 import type { Client } from '../client.js';
 import { HostError } from '../errors.js';
 import type { TriggerLetters } from './notify.js';
 import type { MailNotice } from '../works/works-service.js';
+import { createIngest } from '../notifications/ingest.js';
+import { createRouter, type Router } from '../notifications/router.js';
+import { createNotificationStore, type NotificationStore } from '../notifications/store.js';
 import { createTelegramService } from './service.js';
 import type { TelegramService, TelegramServiceDeps } from './service.js';
 import { T } from './texts.js';
@@ -65,6 +68,7 @@ let snapshot: WorksSnapshot;
 let live: Record<string, string>;
 /** Чего ждёт сессия `s-01` (`SessionActivity.need`); `null` — ничего. */
 let liveNeed: SessionNeed | null;
+let liveQuiet = false;
 let feedItems: FeedItem[];
 let feedTerminal: boolean;
 let worksListener: ((next: WorksSnapshot, previous: WorksSnapshot) => void) | null;
@@ -77,6 +81,7 @@ let host: { broadcast: ReturnType<typeof vi.fn>; hold: ReturnType<typeof vi.fn>;
 let feed: { snapshot: ReturnType<typeof vi.fn>; decide: ReturnType<typeof vi.fn>; subscribe: ReturnType<typeof vi.fn>; unsubscribe: ReturnType<typeof vi.fn> };
 let assistant: { ask: ReturnType<typeof vi.fn>; decide: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>; [key: string]: unknown };
 let assistantListener: ((next: AssistantState) => void) | null;
+let assistantCardListener: ((change: AssistantCardChanged) => void) | null;
 let sendLetter: ReturnType<typeof vi.fn>;
 let resolveRoomProposal: ReturnType<typeof vi.fn>;
 let secret: { read: ReturnType<typeof vi.fn>; write: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> };
@@ -172,10 +177,11 @@ const snap = (over: Record<string, unknown> = {}): WorksSnapshot => ({ entries: 
 const letter = (): unknown => ({ id: 'm-01', roomId: null, from: 's-01', to: ['human'], at: AT, text: 'hello', kind: 'note', readBy: {} });
 const decisionRoom = (): unknown => ({ id: 'r-01', title: 'Auth', members: ['s-01'], proposal: { id: 'p-01', from: 's-01', text: 'ship it', rev: 0, at: AT } });
 
-const setActivity = (value: string, need: SessionNeed | null = null): void => {
+const setActivity = (value: string, need: SessionNeed | null = null, quietTurn = false): void => {
   live['s-01'] = value;
   liveNeed = need;
-  activityListener?.(REF, { activity: { activity: value, need }, metrics: null });
+  liveQuiet = quietTurn;
+  activityListener?.(REF, { activity: { activity: value, need, ...(quietTurn ? { quietTurn: true } : {}) }, metrics: null });
 };
 /** Потребность сессии (спека застрявших 3.1) с умолчаниями. */
 const needOf = (kind: SessionNeed['kind'], over: Partial<SessionNeed> = {}): SessionNeed => ({
@@ -207,7 +213,14 @@ const sendMail = (added: unknown[]): void =>
     journal: { added: added as Message[], reads: [], deleted: [], droppedRooms: [], rereadRooms: [] },
   });
 
+/** Реальный store на памяти и роутер TELEGRAM_ONLY: общие часы с сервисом (`Date.now`). */
+let notifyStore: NotificationStore;
+let notifyDb: ReturnType<typeof openMemoryDb>;
+let notifyRouter: Router;
 function make(): TelegramService {
+  notifyDb = openMemoryDb();
+  notifyStore = createNotificationStore(notifyDb);
+  notifyRouter = createRouter({ store: notifyStore, mode: () => 'TELEGRAM_ONLY', presence: () => ({ appActive: false, telegramAllowed: true }) });
   return createTelegramService({
     home,
     host,
@@ -219,7 +232,7 @@ function make(): TelegramService {
     letters: memoryLetters,
     activity: {
       get: (ref: SessionRef) =>
-        live[ref.sessionId] === undefined ? undefined : { activity: { activity: live[ref.sessionId], need: liveNeed }, metrics: null },
+        live[ref.sessionId] === undefined ? undefined : { activity: { activity: live[ref.sessionId], need: liveNeed, ...(liveQuiet ? { quietTurn: true } : {}) }, metrics: null },
       onChange: (listener: any) => ((activityListener = listener), () => (activityListener = null)),
     },
     feed,
@@ -233,6 +246,7 @@ function make(): TelegramService {
     fetch: fakeFetch,
     engine: null,
     macName: 'MacBook',
+    notifications: { store: notifyStore, router: notifyRouter, hostId: 'local' },
     log: (line: string) => logs.push(line),
   } as unknown as TelegramServiceDeps);
 }
@@ -275,6 +289,7 @@ beforeEach(async () => {
   snapshot = snap();
   live = { 's-01': 'working' };
   liveNeed = null;
+  liveQuiet = false;
   feedItems = [];
   feedTerminal = false;
   worksListener = null;
@@ -282,6 +297,7 @@ beforeEach(async () => {
   activityListener = null;
   feedClient = null;
   assistantListener = null;
+  assistantCardListener = null;
   voiceMock.transcribe.mockReset();
   logs = [];
   host = { broadcast: vi.fn(), hold: vi.fn(), log: { info: () => {}, warn: () => {}, error: () => {} } };
@@ -307,6 +323,11 @@ beforeEach(async () => {
     },
     settings: () => SETTINGS,
     state: () => IDLE_STATE,
+    card: () => null,
+    onCardChanged: (listener: (change: AssistantCardChanged) => void) => {
+      assistantCardListener = listener;
+      return () => undefined;
+    },
   };
   sendLetter = vi.fn(async () => 'm-9');
   resolveRoomProposal = vi.fn(async () => 'm-8');
@@ -766,6 +787,21 @@ describe('createTelegramService: комнаты, письма, помощник'
     expect(sent()[0]?.params.disable_notification).toBe(true);
   });
 
+  it('тишина открытого хода не шлёт «finished»; настоящий Stop — шлёт (false-done, пункт 11)', async () => {
+    await bootLinked();
+    service.configChanged({ ...cfg, telegramFinished: true });
+    setActivity('working');
+    // Сырое unseen с quietTurn: ход открыт, хост отдаёт показанное working.
+    setActivity('unseen', null, true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sent()).toEqual([]);
+
+    setActivity('unseen');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]?.params.text).toContain(T.finished('Backend', WHERE));
+  });
+
   it('напоминание при выключенном помощнике доходит до чата', async () => {
     await bootLinked();
     service.reminderWhileOff({ id: 'rem-1', what: 'check CI' });
@@ -841,8 +877,9 @@ describe('createTelegramService: перехват, отвязка, переза�
     service = make();
     await service.start();
     await settle();
-    expect(edits()[0]?.params).toMatchObject({ chat_id: CHAT, message_id: 77, reply_markup: { inline_keyboard: [] } });
-    expect(edits()[0]?.params.text).toContain(T.restarted);
+    expect(edits()).toEqual([]);
+    expect(calls('editMessageReplyMarkup')[0]?.params).toMatchObject({ chat_id: CHAT, message_id: 77, reply_markup: { inline_keyboard: [] } });
+    expect(sent()[0]?.params).toMatchObject({ text: T.restarted, reply_parameters: { message_id: 77 } });
     expect(host.hold).toHaveBeenCalledWith('telegram', true);
   });
 
@@ -1019,6 +1056,86 @@ describe('createTelegramService: очередь, гонки, отвязка', ()
   });
 });
 
+describe('createTelegramService: локаль без открытого окна', () => {
+  function selectLocale(locale: 'en' | 'ru'): void {
+    mkdirSync(path.join(home, 'desktop'), { recursive: true });
+    writeFileSync(path.join(home, 'desktop', 'ui.json'), JSON.stringify({ locale }));
+  }
+
+  it.each([
+    ['en', 'Allow', 'Deny', 'Allowed', 'Denied', 'This request is no longer current', 'Could not do that'],
+    ['ru', 'Разрешить', 'Отказать', 'Разрешено', 'Отказано', 'Этот запрос больше не актуален', 'Не удалось выполнить действие'],
+  ] as const)('доводит разрешение, отказ, устаревшую кнопку и ошибку на %s', async (locale, allow, deny, allowed, denied, stale, failed) => {
+    selectLocale(locale);
+    await bootLinked();
+    const command = 'printf "<данные & data>"';
+    const first = { ...PERMISSION, toolInput: { command } } as FeedCard;
+    const message = await blockWith(first);
+    const firstId = lastOutId;
+    const [allowButton, denyButton] = buttons(message);
+    expect(allowButton).toEqual({ text: allow, callback_data: expect.stringMatching(/^pc1:[^:]+:a$/) });
+    expect(denyButton).toEqual({ text: deny, callback_data: expect.stringMatching(/^pc1:[^:]+:d$/) });
+    expect(message.params.text).toContain('printf &quot;&lt;данные &amp; data&gt;&quot;');
+
+    push([tap(firstId, allowButton!.callback_data)]);
+    await settle();
+    expect(feed.decide).toHaveBeenCalledWith(REF, 'c1', { kind: 'permission', behavior: 'allow' });
+    expect(edits().at(-1)?.params.text).toContain(message.params.text);
+    expect(edits().at(-1)?.params.text).toContain(allowed);
+
+    push([tap(firstId, allowButton!.callback_data)]);
+    await settle();
+    expect(calls('answerCallbackQuery').at(-1)?.params.text).toContain(stale);
+    expect(feed.decide).toHaveBeenCalledTimes(1);
+
+    setActivity('working');
+    const second = { ...first, id: 'c2', cardId: 'c2' };
+    const next = await blockWith(second);
+    feed.decide.mockReturnValueOnce({ applied: true, state: 'denied' });
+    push([tap(lastOutId, buttons(next)[1]!.callback_data)]);
+    await settle();
+    expect(feed.decide).toHaveBeenCalledWith(REF, 'c2', { kind: 'permission', behavior: 'deny' });
+    expect(edits().at(-1)?.params.text).toContain(denied);
+
+    const raw = 'external: /project/payload <данные>';
+    sendMail([letter()]);
+    await settle();
+    const noticeId = lastOutId;
+    sendLetter.mockRejectedValueOnce(new HostError('bad_request', raw));
+    push([textUpdate('my reply', { reply_to_message: { message_id: noticeId } })]);
+    await settle();
+    expect(sent().at(-1)?.params.text).toBe(`${failed}: ${raw}`);
+  });
+
+  it('сохраняет сообщение и обновляет меню на русском после отдельного перезапуска хоста', async () => {
+    selectLocale('en');
+    await bootLinked();
+    await blockWith(PERMISSION);
+    const cardMessageId = lastOutId;
+    await service.stop();
+    selectLocale('ru');
+    journal.length = 0;
+
+    service = make();
+    await service.start();
+    await settle();
+
+    expect(edits()).toEqual([]);
+    expect(calls('editMessageReplyMarkup')[0]?.params).toMatchObject({ message_id: cardMessageId, reply_markup: { inline_keyboard: [] } });
+    expect(sent()[0]?.params).toMatchObject({
+      text: 'Parley перезапустился. Открытые карточки закрыты.',
+      reply_parameters: { message_id: cardMessageId },
+    });
+    expect(calls('setMyCommands').at(-1)?.params.commands[0]).toEqual({ command: 'status', description: 'Чем заняты агенты' });
+
+    selectLocale('en');
+    push([textUpdate('/help')]);
+    await settle();
+    expect(sent().at(-1)?.params.text).toBe(T.help);
+    expect(calls('setMyCommands').at(-1)?.params.commands[0]).toEqual({ command: 'status', description: 'What the agents are doing' });
+  });
+});
+
 describe('createTelegramService: финальное ревью', () => {
   it('карточка, появившаяся в ленте только к 1500 мс, уходит с кнопками, а уведомление без кнопок не шлётся', async () => {
     await bootLinked();
@@ -1065,6 +1182,7 @@ describe('createTelegramService: финальное ревью', () => {
     emitAssistant({ phase: 'awaiting-confirm', proposal: PROPOSAL });
     await settle();
     emitAssistant({ phase: 'idle', proposal: null, outcome: 'sent' });
+    assistantCardListener?.({ cardId: 'p1', kind: 'message', state: 'decided', revision: 3, expiresAt: 0, decidedVia: 'island', outcome: 'sent' });
     expect(edits()).toEqual([]);
 
     ungateSends();
@@ -1086,7 +1204,7 @@ describe('createTelegramService: финальное ревью', () => {
 
     push([tap(recorded, 'pa1:p1:send')]);
     await settle();
-    expect(assistant.decide).toHaveBeenCalledWith('p1', 'send');
+    expect(assistant.decide).toHaveBeenCalledWith('p1', 'send', undefined, 'telegram');
   });
 
   it('/help не обещает /unlink, называет /new и отвязку на Mac; /start владельца даёт ту же справку', async () => {
@@ -1217,5 +1335,176 @@ describe('createTelegramService: финальное ревью', () => {
     finish({ text: 'first the voice' });
     await settle();
     expect(assistant.ask.mock.calls.map((call) => (call[0] as { text: string }).text)).toEqual(['first the voice', 'and then this']);
+  });
+});
+
+/** Повторная привязка после unlink: токен остался, код нового /start. */
+async function bootRelink(): Promise<void> {
+  const link = await service.link();
+  push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'kalmbik' } })]);
+  await settle();
+}
+
+describe('createTelegramService: уведомления через store (T3b)', () => {
+  const outboxStates = (): string[] =>
+    (notifyDb.prepare(`SELECT state FROM notification_outbox WHERE channel = 'telegram' ORDER BY id`).all() as Array<{ state: string }>).map((r) => r.state);
+  const rowCount = (): number => Number((notifyDb.prepare('SELECT COUNT(*) AS c FROM notifications').get() as { c: number }).c);
+  const decisionKey = 'room_decision:w-01:r-01:p-01:0';
+  const foreignRow = (type: string, key: string) => ({
+    dedupeKey: key,
+    eventId: key,
+    hostId: 'local',
+    entityRef: 'room:w-01:r-01',
+    type,
+    severity: 'warning' as const,
+    channels: ['telegram'],
+  });
+
+  it('решение комнаты: одна строка, одна запись sent, одно сообщение; повтор снимка ничего не добавляет', async () => {
+    await bootLinked();
+    setWorks(snap({ rooms: [decisionRoom()] }));
+    await settle();
+    expect(sent()).toHaveLength(1);
+    expect(buttons(sent()[0]!)).toHaveLength(2);
+    expect(notifyStore.get(decisionKey)?.type).toBe('room-decision');
+    expect(outboxStates()).toEqual(['sent']);
+    setWorks(snap({ rooms: [decisionRoom()] }));
+    await settle();
+    expect(rowCount()).toBe(1);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('Accept в Telegram: строка acked через telegram; closed accepted её не меняет', async () => {
+    await bootLinked();
+    setWorks(snap({ rooms: [decisionRoom()] }));
+    await settle();
+    push([tap(lastOutId, `pc1:${shortIdOf(sent().at(-1)!)}:y`)]);
+    await settle();
+    expect(notifyStore.get(decisionKey)).toMatchObject({ state: 'acked', ackedVia: 'telegram' });
+    setWorks(snap({ rooms: [] }));
+    await settle();
+    expect(notifyStore.get(decisionKey)).toMatchObject({ state: 'acked', ackedVia: 'telegram' });
+  });
+
+  it('слот опустел без Accept из бота (gone) и пересмотр: строка expired', async () => {
+    await bootLinked();
+    setWorks(snap({ rooms: [decisionRoom()] }));
+    await settle();
+    setWorks(snap({ rooms: [] }));
+    await settle();
+    expect(notifyStore.get(decisionKey)?.state).toBe('expired');
+  });
+
+  it('запись telegram без payload (прошлый процесс, needs-confirmation) закрывается sent без сообщения', async () => {
+    await bootLinked();
+    notifyStore.write(foreignRow('needs-confirmation', 'needs_confirmation:c-1'), Date.now());
+    notifyStore.write(foreignRow('room-decision', 'room_decision:w-09:r-01:p-01:0'), Date.now());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(outboxStates()).toEqual(['sent', 'sent']);
+    expect(sent()).toEqual([]);
+  });
+
+  it('canSend ложен: dueOutbox не зовётся, аренда не взята', async () => {
+    service = make();
+    await service.start();
+    await service.setToken(TOKEN);
+    const row = notifyStore.write(foreignRow('room-decision', 'room_decision:w-09:r-01:p-01:0'), 1_000);
+    const spy = vi.spyOn(notifyStore, 'dueOutbox');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(spy).not.toHaveBeenCalled();
+    expect((notifyDb.prepare('SELECT next_attempt_at AS n FROM notification_outbox').get() as { n: number }).n).toBe(1_000);
+    expect(row.created).toBe(true);
+  });
+
+  it('тумблер выключен в момент триггера — строки нет', async () => {
+    cfg.telegramNeedsYou = false;
+    await bootLinked();
+    setWorks(snap({ rooms: [decisionRoom()] }));
+    await settle();
+    expect(rowCount()).toBe(0);
+    expect(sent()).toEqual([]);
+  });
+
+  it('store.write бросает: сообщение уходит напрямую, ошибка в логе', async () => {
+    await bootLinked();
+    vi.spyOn(notifyStore, 'write').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    sendMail([letter()]);
+    await settle();
+    expect(sent().filter((call) => String(call.params.text).includes('Letter from'))).toHaveLength(1);
+    expect(logs.some((l) => l.includes('notification write failed: disk full'))).toBe(true);
+  });
+
+  it('письмо и «нужен ты» дают строки нужного вида', async () => {
+    await bootLinked();
+    sendMail([letter()]);
+    setActivity('blocked');
+    await settle();
+    expect(notifyStore.get('letter:w-01:m-01')?.type).toBe('mail-letter');
+    expect(rowCount()).toBe(2);
+  });
+
+  it('unlink между записью и drain, затем relink: сообщение не уходит (показ забыт)', async () => {
+    await bootLinked();
+    // Первый drain (из publish) пропускаем: строка остаётся pending вместе с показом в payloads.
+    vi.spyOn(notifyStore, 'dueOutbox').mockReturnValueOnce([]);
+    sendMail([letter()]);
+    await settle();
+    expect(outboxStates()).toEqual(['pending']);
+    await service.unlink();
+    await bootRelink();
+    journal.length = 0;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sent().filter((call) => String(call.params.text).includes('Letter from'))).toHaveLength(0);
+    expect(outboxStates()).toEqual(['sent']);
+  });
+
+  it('тумблер выключен между записью и drain: сообщения нет, запись sent', async () => {
+    await bootLinked();
+    vi.spyOn(notifyStore, 'dueOutbox').mockReturnValueOnce([]);
+    setWorks(snap({ rooms: [decisionRoom()] }));
+    await settle();
+    expect(outboxStates()).toEqual(['pending']);
+    service.configChanged({ ...cfg, telegramNeedsYou: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sent()).toEqual([]);
+    expect(outboxStates()).toEqual(['sent']);
+  });
+
+  it('needs-confirmation, как её заводит host.ts (ingest → роутер): drain закрывает sent без сообщения', async () => {
+    await bootLinked();
+    const ingest = createIngest({ store: notifyStore, hostId: 'local', dispatch: (row, inline) => notifyRouter.dispatch(row, inline) });
+    ingest.onCard({ cardId: 'c-9', kind: 'run', state: 'needs_confirmation', revision: 1, expiresAt: Date.now() + 60_000, decidedVia: null, outcome: null } as any);
+    expect(outboxStates()).toEqual(['pending']);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(outboxStates()).toEqual(['sent']);
+    expect(sent()).toEqual([]);
+  });
+
+  it('dispatch бросает после записи строки: показ прямой один раз, drain повтор не шлёт', async () => {
+    await bootLinked();
+    const real = notifyRouter.dispatch.bind(notifyRouter);
+    vi.spyOn(notifyRouter, 'dispatch').mockImplementation((row, inline) => {
+      real(row, inline);
+      throw new Error('router down');
+    });
+    sendMail([letter()]);
+    await settle();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sent().filter((call) => String(call.params.text).includes('Letter from'))).toHaveLength(1);
+    expect(logs.some((l) => l.includes('notification write failed: router down'))).toBe(true);
+  });
+
+  it('markSent бросает после успешного показа: повтор не шлёт сообщение второй раз', async () => {
+    await bootLinked();
+    vi.spyOn(notifyStore, 'markSent').mockImplementationOnce(() => {
+      throw new Error('db locked');
+    });
+    sendMail([letter()]);
+    await settle();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sent().filter((call) => String(call.params.text).includes('Letter from'))).toHaveLength(1);
+    expect(logs.some((l) => l.includes('markSent failed: db locked'))).toBe(true);
   });
 });

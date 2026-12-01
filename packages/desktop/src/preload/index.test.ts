@@ -50,6 +50,48 @@ function emit(channel: string, ...args: unknown[]): void {
 
 const CONNECTED: HostStatus = { state: 'connected', hostVersion: '0.1.1', methods: null };
 
+it('works sync preload acknowledges only after its consumer completes', async () => {
+  const bridge = await loadPreload();
+  const { ipcRenderer } = await import('electron');
+  vi.mocked(ipcRenderer.send).mockClear();
+  let complete!: () => void;
+  const handled = new Promise<void>((resolve) => { complete = resolve; });
+  const stop = bridge.worksSync.subscribe(() => handled, () => {});
+  const stream = vi.mocked(ipcRenderer.send).mock.calls[0]?.[1];
+  handlers.get('works-sync:batch')?.({}, stream, 1, { index: 0, records: [] });
+  expect(ipcRenderer.send).not.toHaveBeenCalledWith('works-sync:ack', stream, 1);
+  complete();
+  await vi.waitFor(() => expect(ipcRenderer.send).toHaveBeenCalledWith('works-sync:ack', stream, 1));
+  stop();
+});
+
+it('works sync consumer failure stays visible and explicit repair resubscribes without acknowledging invalid batches', async () => {
+  const bridge = await loadPreload();
+  const { ipcRenderer } = await import('electron');
+  const send = vi.mocked(ipcRenderer.send);
+  send.mockClear();
+  const batch = vi.fn().mockRejectedValueOnce(new Error('reducer rejected')).mockResolvedValue(undefined);
+  const status = vi.fn();
+  bridge.worksSync.subscribe(batch, status);
+  const oldStream = send.mock.calls[0]?.[1];
+  const payload = { kind: 'works-sync-batch', transaction: { mode: 'reset', epoch: 'a', base: 0, target: 1 }, index: 0, records: [], commit: true };
+  handlers.get('works-sync:batch')?.({}, oldStream, 1, payload);
+  await vi.waitFor(() => expect(status).toHaveBeenCalledWith(expect.objectContaining({ state: 'error', retryable: true })));
+  expect(send).not.toHaveBeenCalledWith('works-sync:ack', oldStream, 1);
+  handlers.get('works-sync:status')?.({}, oldStream, { state: 'current', epoch: 'a', applied: 1 });
+  expect(status).toHaveBeenCalledTimes(1);
+  bridge.worksSync.retry();
+  const streams = send.mock.calls.filter(([channel]) => channel === 'works-sync:subscribe');
+  expect(streams).toHaveLength(2);
+  const newStream = streams[1]?.[1];
+  expect(newStream).not.toBe(oldStream);
+  handlers.get('works-sync:batch')?.({}, oldStream, 2, payload);
+  handlers.get('works-sync:batch')?.({}, newStream, 3, payload);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith('works-sync:ack', newStream, 3));
+  expect(batch).toHaveBeenCalledTimes(2);
+  expect(send).not.toHaveBeenCalledWith('works-sync:ack', oldStream, 2);
+});
+
 describe('preload: последний статус и тема', () => {
   let bridge: ParleyBridge;
 
@@ -102,37 +144,21 @@ describe('preload: последний статус и тема', () => {
     expect(listener).toHaveBeenCalledWith({ id: 'base', receivedBytes: 1, totalBytes: 2 });
   });
 
-  it('нейроголос помощника (план 3b, B15): каталог, скачивание, отмена, удаление и состояние — свои каналы app:assistant-voice*', async () => {
+  it('озвучка помощника: состояние — канал app:assistant-voice-state; события приходят подписчикам, отписка снимает их; каналов весов нет', async () => {
     const bridge = await loadPreload();
     const { ipcRenderer } = await import('electron');
-    void bridge.app.assistantVoices();
-    void bridge.app.assistantVoiceDownload();
-    void bridge.app.assistantVoiceCancel();
-    void bridge.app.assistantVoiceRemove();
     void bridge.app.assistantVoiceState();
-    expect(vi.mocked(ipcRenderer.invoke).mock.calls.slice(-5)).toEqual([
-      ['app:assistant-voices'],
-      ['app:assistant-voice-download'],
-      ['app:assistant-voice-cancel'],
-      ['app:assistant-voice-remove'],
-      ['app:assistant-voice-state'],
-    ]);
-  });
-
-  it('нейроголос: прогресс скачивания и состояние движка приходят подписчикам, отписка снимает их', async () => {
-    const bridge = await loadPreload();
-    const progress = vi.fn();
+    expect(vi.mocked(ipcRenderer.invoke).mock.calls.slice(-1)).toEqual([['app:assistant-voice-state']]);
+    const app = bridge.app as unknown as Record<string, unknown>;
+    for (const name of ['assistantVoices', 'assistantVoiceModels', 'assistantVoiceDownload', 'assistantVoiceCancel', 'assistantVoiceRemove', 'onAssistantVoiceProgress']) {
+      expect(app[name], name).toBeUndefined();
+    }
     const state = vi.fn();
-    const offProgress = bridge.app.onAssistantVoiceProgress(progress);
     const offState = bridge.app.onAssistantVoiceState(state);
-    emit('app:assistant-voice-progress', { id: 'qwen3-tts-0.6b-q8_0', receivedBytes: 1, totalBytes: 2 });
-    emit('app:assistant-voice-state', { state: 'warming' });
-    offProgress();
+    emit('app:assistant-voice-state', { state: 'speaking' });
     offState();
-    emit('app:assistant-voice-progress', { id: 'qwen3-tts-0.6b-q8_0', receivedBytes: 2, totalBytes: 2 });
     emit('app:assistant-voice-state', { state: 'ready' });
-    expect(progress.mock.calls).toEqual([[{ id: 'qwen3-tts-0.6b-q8_0', receivedBytes: 1, totalBytes: 2 }]]);
-    expect(state.mock.calls).toEqual([[{ state: 'warming' }]]);
+    expect(state.mock.calls).toEqual([[{ state: 'speaking' }]]);
   });
 
   it('app.imageThumbnail: путь и необязательная сторона миниатюры уходят в канал app:image-thumbnail, ответ main возвращается как есть', async () => {
@@ -218,5 +244,60 @@ describe('preload: последний статус и тема', () => {
     off();
     emit('browser:agent-activity', { webContentsId: 7, session: 'S02', op: 'tabs', phase: 'end' });
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('app.onUpdateState: подписчик получает состояние main сразу, событие app:update-state — дальше; отписка снимает его', async () => {
+    const bridge = await loadPreload();
+    const { ipcRenderer } = await import('electron');
+    const available = { phase: 'available', version: '0.2.0', url: 'https://github.com/x', canInstall: true } as const;
+    vi.mocked(ipcRenderer.invoke).mockResolvedValueOnce(available);
+    const listener = vi.fn();
+
+    const off = bridge.app.onUpdateState(listener);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(available));
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('app:get-update-state');
+    emit('app:update-state', { phase: 'ready', version: '0.2.0', url: 'https://github.com/x' });
+    off();
+    emit('app:update-state', { phase: 'idle' });
+
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenLastCalledWith({ phase: 'ready', version: '0.2.0', url: 'https://github.com/x' });
+  });
+
+  it('app.onUpdateState: событие, пришедшее раньше ответа на запрос, ответ не затирает', async () => {
+    const bridge = await loadPreload();
+    const { ipcRenderer } = await import('electron');
+    let reply!: (state: unknown) => void;
+    vi.mocked(ipcRenderer.invoke).mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+    const listener = vi.fn();
+
+    bridge.app.onUpdateState(listener);
+    emit('app:update-state', { phase: 'verifying', version: '0.2.0', url: 'https://github.com/x' });
+    reply({ phase: 'idle' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith({ phase: 'verifying', version: '0.2.0', url: 'https://github.com/x' });
+  });
+
+  it('SU-08: downloadUpdate, cancelUpdateDownload, installUpdate, takeUpdateResult идут в main без параметров', async () => {
+    const bridge = await loadPreload();
+    const { ipcRenderer } = await import('electron');
+    vi.mocked(ipcRenderer.invoke).mockClear();
+
+    await bridge.app.downloadUpdate();
+    await bridge.app.cancelUpdateDownload();
+    await bridge.app.installUpdate();
+    await bridge.app.takeUpdateResult();
+    await bridge.app.getUpdateState();
+
+    expect(vi.mocked(ipcRenderer.invoke).mock.calls).toEqual([
+      ['app:download-update'],
+      ['app:cancel-update-download'],
+      ['app:install-update'],
+      ['app:take-update-result'],
+      ['app:get-update-state'],
+    ]);
   });
 });

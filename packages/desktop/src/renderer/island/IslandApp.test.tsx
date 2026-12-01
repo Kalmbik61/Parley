@@ -24,16 +24,21 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FeedCard, FeedPlanCard, FeedQuestionCard } from '@parley/core';
 import { encodeIpcError } from '../../shared/ipc-error.js';
-import { refKey, type ConsentCard, type ProgressResult } from '@parley/protocol';
+import { KIMI_SHARED_TERMINAL_FEATURE, refKey, type ConsentCard, type ProgressResult } from '@parley/protocol';
 import { ISLAND_TTS_PORT, type IslandApi, type IslandBridge, type IslandConfig, type IslandPresentationOutcome, type IslandSpeakRequest, type IslandTtsMessage, type TtsEngineState } from '../../shared/island.js';
 import { useActivityStore } from '../store/activity.js';
+import { useProvidersStore } from '../store/providers.js';
 import { useWorksStore } from '../store/works.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { worksSyncLifecycle } from '../test-utils/works-sync-lifecycle.js';
+import { S } from '../../shared/strings.js';
 import { makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { DONE_HOLD_MS, IDLE_RETRACT_MS, INITIAL_CONFIG, IslandApp, presentationEvent, RETRACT_MORPH_MS } from './IslandApp.js';
+import { DONE_HOLD_MS, IDLE_RETRACT_MS, INITIAL_CONFIG, IslandApp, presentationEvent, REQUEST_REVALIDATE_MS, RETRACT_MORPH_MS } from './IslandApp.js';
 import { createSpeaker } from './assistant/speaker.js';
 import { HOST_IDLE, useAssistantStore } from './assistant/store.js';
-import { createVoiceAnalysis } from './assistant/voice-features.js';
+import type { LiveController, LiveControllerEvent, LiveStartResult } from './live/controller.js';
+import { useLiveStore } from './live/store.js';
+import { createVoiceAnalysis } from '@parley/core/swarm';
 import { useConsentsStore } from './consents/store.js';
 import { sessionLabels } from './model.js';
 import { PULL_EXPAND_PX } from './IslandTab.js';
@@ -41,7 +46,9 @@ import { useIslandReplies } from './replies.js';
 import { useIslandRequests } from './requests.js';
 import { CUE_COOLDOWN_MS, CUE_GAP_MS } from './sound/cues.js';
 import { islandSound } from './sound/graph.js';
-import * as engineModule from './swarm/engine.js';
+import * as engineModule from '@parley/core/swarm';
+import { createIslandController, HOVER_POLL_MS } from '../../main/island/window.js';
+import type { Rect } from '../../main/island/placement.js';
 
 vi.mock('./sound/graph.js', () => ({
   islandSound: { graph: vi.fn(() => null), play: vi.fn(), setVolume: vi.fn(), setPalette: vi.fn(), duckVoice: vi.fn() },
@@ -66,8 +73,8 @@ vi.mock('./assistant/speaker.js', () => ({
     };
   }),
 }));
-vi.mock('./assistant/voice-features.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./assistant/voice-features.js')>();
+vi.mock('@parley/core/swarm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@parley/core/swarm')>();
   return { ...actual, createVoiceAnalysis: vi.fn(actual.createVoiceAnalysis) };
 });
 
@@ -173,19 +180,20 @@ function islandApi(config: Partial<IslandConfig> = {}): IslandApi {
     onNavigatePending: vi.fn((listener: () => void) => { pendingNavigationHandler = listener; return () => { pendingNavigationHandler = null; }; }),
     onKeyboardBlur: vi.fn(() => () => undefined),
     voice: { transcribe: vi.fn(), micStatus: vi.fn(), requestMic: vi.fn() },
-    speech: { connect: vi.fn(), speak: vi.fn(async () => ({ state: 'not-downloaded' as const })), cancel: vi.fn(), warmup: vi.fn(async () => ({ state: 'not-downloaded' as const })), setSpeak: vi.fn(async () => undefined) },
+    speech: { connect: vi.fn(), speak: vi.fn(async () => ({ state: 'no-key' as const })), cancel: vi.fn(), warmup: vi.fn(async () => ({ state: 'no-key' as const })), setSpeak: vi.fn(async () => undefined) },
   };
 }
 let pendingNavigationHandler: (() => void) | null = null;
 
 /** Мост острова поверх подставного моста окна: хост «подключён», `works.list` и `feed.snapshot` отвечают из таблиц выше. */
-function setup(config: Partial<IslandConfig> = {}, entries = ENTRIES, consents: ConsentCard[] = []) {
+function setup(config: Partial<IslandConfig> = {}, entries = ENTRIES, consents: ConsentCard[] = [], providers: unknown[] = []) {
   const fake = createFakeBridge();
   fake.setHandler('works.list', () => ({ entries, branches: {} }) as never);
+  fake.setHandler('providers.list', () => ({ providers }) as never);
   fake.setHandler('consents.list', () => ({ items: consents }));
   fake.setHandler('feed.snapshot', ({ ref: target }) => ({ items: CARDS[target.sessionId] ?? [], revision: 1, mode: null, decisions: 'window' }) as never);
   const island = islandApi(config);
-  const bridge: IslandBridge = { call: fake.call, on: fake.on, onStatus: fake.onStatus, activitySnapshot: fake.activitySnapshot, island };
+  const bridge: IslandBridge = { locale: fake.locale, call: fake.call, on: fake.on, onStatus: fake.onStatus, activitySnapshot: fake.activitySnapshot, island };
   const blocked = (sessionId: string): void => {
     act(() => {
       fake.emit('activity.changed', makeActivity(ref(sessionId), 'blocked'));
@@ -266,18 +274,140 @@ beforeEach(() => {
   useConsentsStore.getState().replace([]);
   useWorksStore.setState({ entries: [], branches: {}, loading: true, error: null });
   useActivityStore.setState({ byRef: {}, loaded: false });
+  useProvidersStore.setState({ providers: [], loaded: false });
   useAssistantStore.setState({ host: HOST_IDLE, open: false, collapsed: false, byHover: false, input: 'idle', level: 0, draft: '', notice: null, cardError: null });
 });
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, '', '/');
   clock?.mockRestore();
   clock = null;
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
+describe('island opt-in sync recovery lifetime', () => {
+  it.each(['default', 'old-host'])('preserves legacy hide/reconnect behavior for %s', async mode => {
+    window.history.replaceState({}, '', mode === 'old-host' ? '/?worksSync=1' : '/');
+    const { bridge, fake, island, disconnect, reconnect } = setup();
+    const { unmount } = render(<IslandApp bridge={bridge} />);
+    await act(async () => {});
+    expect(fake.calls.filter(call => call.method === 'works.list')).toHaveLength(1);
+    disconnect();
+    expect(island.setVisible).toHaveBeenLastCalledWith(false);
+    reconnect();
+    await act(async () => {});
+    expect(fake.calls.filter(call => call.method === 'works.list')).toHaveLength(2);
+    unmount();
+    reconnect();
+    expect(fake.calls.filter(call => call.method === 'works.list')).toHaveLength(2);
+  });
+
+  it('keeps the failed-recovery island visible with live Retry until recovery/unmount', async () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, '', '/?worksSync=1');
+    const fake = createFakeBridge();
+    const main = worksSyncLifecycle(fake);
+    const island = islandApi();
+    const bridge: IslandBridge = { call: fake.call, on: fake.on, onStatus: fake.onStatus, activitySnapshot: fake.activitySnapshot,
+      worksSync: fake.worksSync, island };
+    const { unmount } = render(<IslandApp bridge={bridge} />);
+    await act(async () => { await main.reset(); });
+    await act(async () => { main.failAutomaticRecovery(); });
+    expect(main.automaticAttempts).toBe(1);
+    expect(useWorksStore.getState().entries).toHaveLength(1);
+    expect(island.setVisible).toHaveBeenLastCalledWith(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(IDLE_RETRACT_MS + 1); });
+    expect(island.setVisible).toHaveBeenLastCalledWith(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.common.retry })); });
+    expect(main.explicitAttempts).toBe(1);
+    expect(main.subscriptions).toBe(1);
+    expect(main.unsubscribes).toBe(0);
+    expect(useWorksStore.getState().ready).toBe(true);
+    expect(useWorksStore.getState().mailRepairFailed).toBe(false);
+    expect(useWorksStore.getState().entries[0]?.map.compact?.unread.letters).toBe(3);
+    unmount();
+    expect(main.unsubscribes).toBe(1);
+    useWorksStore.getState().retrySync();
+    expect(main.explicitAttempts).toBe(1);
+  });
+  it.each([false, true])('keeps disconnected sync Retry in the measured native mouse region while outside stays click-through (notch=%s)', async notched => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, '', '/?worksSync=1');
+    const fake = createFakeBridge(); const main = worksSyncLifecycle(fake);
+    const notch = notched ? { width: 185, height: 32, centerX: 240 } : null;
+    const island = islandApi({ notch, topInset: notched ? 32 : 0 });
+    let bounds: Rect = { x: 0, y: 0, width: 480, height: 520 };
+    let visible = false, destroyed = false, ignored = true;
+    let cursor = { x: -100, y: -100 };
+    const mouse = vi.fn((ignore: boolean) => { ignored = ignore; });
+    const hover = vi.fn();
+    const native = { webContents: { on: vi.fn(), send: vi.fn() },
+      setBounds: (value: Rect) => { bounds = value; }, getBounds: () => bounds,
+      setAlwaysOnTop: vi.fn(), showInactive: () => { visible = true; }, hide: () => { visible = false; },
+      setIgnoreMouseEvents: mouse, setFocusable: vi.fn(), focus: vi.fn(), isVisible: () => visible,
+      destroy: () => { destroyed = true; }, isDestroyed: () => destroyed, on: vi.fn(),
+    };
+    const display = { id: 1, bounds: { x: 0, y: 0, width: 1000, height: 800 }, workArea: { x: 0, y: 25, width: 1000, height: 775 }, internal: false };
+    const controller = createIslandController({ createWindow: () => native, displays: () => [display], primaryDisplayId: () => 1,
+      placement: () => ({ displayId: 1, anchor: 'center' }), savePlacement: () => {}, notch: () => notch,
+      cursor: () => cursor, onHover: hover, onKeyboardLost: () => {}, onCreated: () => {}, log: () => {},
+    });
+    controller.open();
+    vi.mocked(island.setVisible).mockImplementation(value => controller.setVisible(value));
+    vi.mocked(island.setHitRect).mockImplementation(rect => controller.setHitRect(rect));
+    const shape = { x: 100, y: 0, width: 280, height: 140 };
+    const retryBox = { x: 120, y: notched ? 42 : 25, width: 90, height: 24 };
+    const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return ((this as HTMLElement).dataset.testid === 'island' ? shape
+        : this.tagName === 'BUTTON' && this.textContent === S.common.retry ? retryBox
+          : { x: 0, y: 0, width: 0, height: 0 }) as DOMRect;
+    });
+    try {
+      const bridge: IslandBridge = { call: fake.call, on: fake.on, onStatus: fake.onStatus, activitySnapshot: fake.activitySnapshot, worksSync: fake.worksSync, island };
+      render(<IslandApp bridge={bridge} />);
+      await act(async () => { await main.reset(); main.failAutomaticRecovery(); });
+      const retry = screen.getByRole('button', { name: S.common.retry });
+      const box = retry.getBoundingClientRect();
+      expect(vi.mocked(island.setHitRect).mock.calls.at(-1)?.[0]).toEqual(shape);
+      expect(box.x >= shape.x && box.y >= shape.y && box.x + box.width <= shape.x + shape.width && box.y + box.height <= shape.y + shape.height).toBe(true);
+      cursor = { x: bounds.x + box.x + box.width / 2, y: bounds.y + box.y + box.height / 2 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(HOVER_POLL_MS); });
+      expect(visible).toBe(true);
+      expect(hover).toHaveBeenLastCalledWith(true);
+      expect(mouse).toHaveBeenLastCalledWith(false, { forward: false });
+      expect(ignored).toBe(false);
+      cursor = { x: bounds.x + 479, y: bounds.y + 519 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(HOVER_POLL_MS); });
+      expect(hover).toHaveBeenLastCalledWith(false);
+      expect(mouse).toHaveBeenLastCalledWith(true, { forward: false });
+      cursor = { x: bounds.x + box.x + 1, y: bounds.y + box.y + 1 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(HOVER_POLL_MS); });
+      // DOM dispatch occurs only after the actual native controller admits this pointer.
+      expect(ignored).toBe(false);
+      await act(async () => { if (!ignored) fireEvent.click(retry); });
+      expect(main.explicitAttempts).toBe(1);
+      expect(useWorksStore.getState().ready).toBe(true);
+      expect(useWorksStore.getState().mailRepairFailed).toBe(false);
+    } finally { measure.mockRestore(); controller.close(); }
+  });
+
+});
+
 describe('проводка острова', () => {
+  it('значок своего провайдера по пресету: остров сам читает providers.list, а не рисует значок Parley', async () => {
+    const entries = [makeWork('w-1', { projectPath: PROJECT, sessions: [makeSession('s-01', 'a', { provider: 'custom-ds' })] })];
+    const deepseek = { id: 'custom-ds', label: 'DeepSeek', available: true, family: 'claude', version: null, limits: null,
+      custom: { kind: 'endpoint', preset: 'deepseek', baseUrl: 'https://api.deepseek.com/anthropic', auth: 'bearer', models: {}, contextWindow: null, linkClaude: true, folder: '/x' } };
+    const { bridge, fake, working } = setup({}, entries, [], [deepseek]);
+    render(<IslandApp bridge={bridge} />);
+    await act(async () => { await Promise.resolve(); });
+    working('s-01');
+    await waitFor(() => expect(screen.getByTestId('island-counters').querySelector('img')?.getAttribute('src')).toMatch(/deepseek\.svg$/));
+    expect(fake.calls.some((call) => call.method === 'providers.list')).toBe(true);
+  });
+
   it('shows a brief empty-queue message and immediately returns keyboard focus', async () => {
     const { bridge, fake, island } = setup();
     render(<IslandApp bridge={bridge} />);
@@ -757,6 +887,54 @@ describe('проводка острова', () => {
       expect(island.keyboard).toHaveBeenLastCalledWith(false);
     });
 
+    describe('Live-диалог (V4)', () => {
+      const startLive = async (phase: 'connecting' | 'live' = 'live') => {
+        const ctx = await renderAssistant();
+        ctx.assistantOpen({ listen: false });
+        await screen.findByTestId('assistant-view');
+        const controller = useLiveStore.getState().controller!;
+        const stop = vi.spyOn(controller, 'stop').mockResolvedValue(undefined);
+        act(() => useLiveStore.setState({ phase }));
+        return { ...ctx, stop };
+      };
+
+      it('вид компактный: ни поля ввода, ни подсказок', async () => {
+        await startLive();
+        expect(screen.getByTestId('assistant-view').dataset.compact).toBe('true');
+        expect(screen.queryByTestId('assistant-input')).toBeNull();
+      });
+
+      it.each(['live', 'connecting'] as const)('Esc в фазе %s завершает диалог и не закрывает режим', async (phase) => {
+        const { stop } = await startLive(phase);
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('assistant-view')).toBeTruthy();
+        expect(useAssistantStore.getState().open).toBe(true);
+      });
+
+      it('потеря фокуса панели сворачивает вид, а диалог продолжается', async () => {
+        const { island, assistantBlur, stop } = await startLive();
+        assistantBlur();
+        expect(screen.queryByTestId('assistant-view')).toBeNull();
+        expect(useAssistantStore.getState()).toMatchObject({ open: true, collapsed: true });
+        expect(useLiveStore.getState().phase).toBe('live');
+        expect(stop).not.toHaveBeenCalled();
+        expect(island.keyboard).toHaveBeenLastCalledWith(false);
+        act(() => useAssistantStore.getState().expand(false));
+        expect(screen.getByTestId('assistant-view').dataset.compact).toBe('true');
+      });
+
+      it('после idle обычный вид возвращается с черновиком', async () => {
+        await startLive();
+        act(() => useAssistantStore.getState().setDraft('half-typed'));
+        act(() => useLiveStore.setState({ phase: 'idle' }));
+        expect((screen.getByTestId('assistant-input') as HTMLInputElement).value).toBe('half-typed');
+        expect(screen.getByTestId('assistant-view').dataset.compact).toBeUndefined();
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(screen.queryByTestId('assistant-view')).toBeNull();
+      });
+    });
+
     it('потеря фокуса панели во время хода сворачивает вид в мини-вид', async () => {
       const { island, assistantOpen, assistantBlur } = await renderAssistant();
       assistantOpen({ listen: false });
@@ -986,7 +1164,88 @@ describe('речь помощника (план 3b B22)', () => {
   });
 
   it('до прихода настроек речь выключена и голоса нет', () => {
-    expect(INITIAL_CONFIG.assistant.speech).toEqual({ enabled: false, voice: 'qwen3-0.6b/serena', gender: 'female', available: false });
+    expect(INITIAL_CONFIG.assistant.speech).toEqual({ enabled: false, voice: 'alloy', gender: 'female', available: false });
+  });
+
+  describe('хоткей: Live или Whisper (V3)', () => {
+    /** Подставной контроллер вместо настоящего: фазы идут через стор, как у настоящего. */
+    function hotkeyController(startResult: LiveStartResult) {
+      const listeners = new Set<(event: LiveControllerEvent) => void>();
+      const emit = (event: LiveControllerEvent): void => listeners.forEach((listener) => listener(event));
+      return {
+        start: vi.fn(async () => {
+          emit({ type: 'phase', phase: 'connecting' });
+          emit({ type: 'phase', phase: startResult.ok ? 'live' : 'idle' });
+          return startResult;
+        }),
+        stop: vi.fn(async () => {
+          emit({ type: 'sessionClosed', reason: 'close_requested' });
+          emit({ type: 'phase', phase: 'idle' });
+        }),
+        sendAppend: vi.fn(() => true),
+        readVoice: vi.fn(() => false),
+        subscribe: (listener: (event: LiveControllerEvent) => void) => {
+          listeners.add(listener);
+          return () => void listeners.delete(listener);
+        },
+        snapshot: () => ({ phase: 'idle' as const, voiceSessionId: null, humanSpeaking: false, modelPlaying: false }),
+        dispose: vi.fn(),
+      } satisfies LiveController;
+    }
+    async function renderHotkey(assistant: typeof ASSISTANT_ON, startResult: LiveStartResult = { ok: true, voiceSessionId: 'live_1' }) {
+      const ctx = setup({ assistant });
+      render(<IslandApp bridge={ctx.bridge} />);
+      await waitFor(() => expect(ctx.island.onAssistantOpen).toHaveBeenCalled());
+      // Настройки (речь) приходят отдельно от подписки: ждём, пока они дойдут до хоткея.
+      await act(async () => { await Promise.resolve(); });
+      const controller = hotkeyController(startResult);
+      act(() => void useLiveStore.getState().bind(controller));
+      return { ...ctx, controller };
+    }
+    const press = async (ctx: { assistantOpen: (request: { listen: boolean }) => void }): Promise<void> => {
+      ctx.assistantOpen({ listen: true });
+      await act(async () => { await Promise.resolve(); });
+    };
+
+    it('«Speak answers» включено: хоткей открывает вид и запускает Live, второе нажатие его завершает', async () => {
+      const ctx = await renderHotkey(ASSISTANT_SPEAKS);
+      await press(ctx);
+      expect(await screen.findByTestId('assistant-view')).toBeTruthy();
+      expect(ctx.controller.start).toHaveBeenCalledTimes(1);
+      expect(useLiveStore.getState().phase).toBe('live');
+      expect(screen.queryByText(S.assistant.voiceOff)).toBeNull();
+      await press(ctx);
+      expect(ctx.controller.stop).toHaveBeenCalledTimes(1);
+      expect(useLiveStore.getState().phase).toBe('idle');
+    });
+
+    it('«Speak answers» выключено: хоткей начинает запись Whisper, Live не трогается', async () => {
+      const ctx = await renderHotkey(ASSISTANT_ON);
+      await press(ctx);
+      expect(await screen.findByTestId('assistant-view')).toBeTruthy();
+      expect(ctx.controller.start).not.toHaveBeenCalled();
+      // Голос в настройках выключен: запись началась и сразу сказала об этом, значит путь Whisper выбран.
+      expect(screen.getByText(S.assistant.voiceOff)).toBeTruthy();
+    });
+
+    it('Live отказал (нет ключа): запись Whisper и причина одной строкой', async () => {
+      const ctx = await renderHotkey(ASSISTANT_SPEAKS, { ok: false, code: 'no_key', message: S.assistant.live.noKey });
+      await press(ctx);
+      expect(await screen.findByTestId('assistant-view')).toBeTruthy();
+      expect(ctx.controller.start).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('assistant-live-notice').textContent).toBe(S.assistant.live.noKey);
+      expect(screen.getByText(S.assistant.voiceOff)).toBeTruthy();
+    });
+
+    it('кнопка «Start Live voice» работает как раньше', async () => {
+      const ctx = await renderHotkey(ASSISTANT_ON);
+      ctx.assistantOpen({ listen: false });
+      await screen.findByTestId('assistant-view');
+      fireEvent.click(screen.getByTestId('assistant-live'));
+      await act(async () => { await Promise.resolve(); });
+      expect(ctx.controller.start).toHaveBeenCalledTimes(1);
+      expect(useLiveStore.getState().phase).toBe('live');
+    });
   });
 });
 
@@ -1517,6 +1776,40 @@ describe('единый keyboard owner T1c', () => {
   });
 });
 
+it('uses the shared Kimi capability for waiting cards and status despite a stale ownership marker', async () => {
+  const entries = [makeWork('w-1', { projectPath: PROJECT, sessions: [makeSession('s-01', 'Kimi', {
+    provider: 'kimi',
+    kimiTerminal: { archive: 'aeb8f1a3-87b2-41fc-819b-6aa010f1a2ec', cwd: PROJECT, home: '/tmp/kimi' },
+  })] })];
+  const { fake, bridge, blocked, working } = setup({}, entries);
+  fake.setHandler('feed.snapshot', () => ({ mode: null, revision: 1, decisions: 'window', items: [{
+    id: 'native-permission', cardId: 'native-permission', kind: 'permission', at: '2026-10-12T10:00:00.000Z',
+    state: 'pending', toolUseId: null, toolName: 'Read notes', toolInput: {}, suggestions: [], notified: false,
+    permissionOptions: [
+      { kind: 'allow_once', optionId: 'read-once', name: 'Read this once' },
+      { kind: 'reject_once', optionId: 'skip-notes', name: 'Skip these notes' },
+    ],
+  }] }));
+  fake.setHandler('feed.decide', () => ({ applied: true, state: 'allowed' }));
+  render(<IslandApp bridge={bridge} />);
+  await waitFor(() => expect(screen.getByTestId('island-pill').textContent).toContain('Kimi Terminal'));
+  blocked('s-01');
+  expect(fake.calls.some(({ method }) => method === 'feed.snapshot')).toBe(false);
+
+  act(() => fake.emitStatus({ state: 'connected', hostVersion: 'shared', methods: ['feed.snapshot', 'feed.decide'],
+    features: [KIMI_SHARED_TERMINAL_FEATURE] }));
+  const accept = await screen.findByRole<HTMLButtonElement>('button', { name: 'Read this once' });
+  expect(screen.getByRole('button', { name: 'Skip these notes' })).toBeDefined();
+  await waitFor(() => expect(accept.disabled).toBe(false));
+  fireEvent.click(accept);
+  await waitFor(() => expect(fake.calls).toContainEqual({ method: 'feed.decide', params: {
+    ref: ref('s-01'), cardId: 'native-permission', decision: { kind: 'permission', behavior: 'allow', optionId: 'read-once' },
+  } }));
+  working('s-01');
+  await waitFor(() => expect(screen.getByTestId('island-pill').textContent).toContain('1 working'));
+  expect(screen.getByTestId('island-pill').textContent).not.toContain('Kimi Terminal');
+});
+
 describe('перепроверка выбранного запроса T1a', () => {
   beforeEach(() => vi.useFakeTimers());
   const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -1535,7 +1828,7 @@ describe('перепроверка выбранного запроса T1a', () 
     expect(screen.getByText('1 of 2')).toBeTruthy();
   });
 
-  it('раз в 1000ms замечает ответ извне, хотя та же сессия всё ещё ждёт другую карточку', async () => {
+  it('раз в REQUEST_REVALIDATE_MS замечает ответ извне, хотя та же сессия всё ещё ждёт другую карточку', async () => {
     const { fake, bridge, blocked } = setup();
     let cards = [permission('c-1', 'first'), permission('c-2', 'second')];
     fake.setHandler('feed.snapshot', () => ({ items: cards, revision: 1, mode: null, decisions: 'window' }));
@@ -1545,9 +1838,16 @@ describe('перепроверка выбранного запроса T1a', () 
     await flush();
     expect(screen.queryByTitle('Run: first')).not.toBeNull();
     cards = [cards[1]!];
-    await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+    const snapshots = () => fake.calls.filter((call) => call.method === 'feed.snapshot').length;
+    const before = snapshots();
+    await act(async () => { await vi.advanceTimersByTimeAsync(REQUEST_REVALIDATE_MS - 1); });
+    // За 14,999 с нового снимка нет, карточка прежняя.
+    expect(snapshots()).toBe(before);
     expect(screen.queryByTitle('Run: first')).not.toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    // Два запроса: опрос раз в REQUEST_REVALIDATE_MS и сразу за ним проверка новой выбранной карточки — когда `first`
+    // ушла, выбор перешёл на `second`, и эффект опроса (зависит от `selectedKey`) запускается заново с немедленным `revalidate`.
+    expect(snapshots()).toBe(before + 2);
     expect(screen.queryByTitle('Run: first')).toBeNull();
     expect(screen.queryByTitle('Run: second')).not.toBeNull();
     expect(fake.calls.filter((call) => call.method === 'feed.decide')).toHaveLength(0);
@@ -2820,5 +3120,48 @@ describe('остров в вырезе (#9 §12, план 3b B28)', () => {
     push(island, base);
     expect(morph()).toBeUndefined();
     expect(screen.getByTestId('island-notch')).toBeTruthy();
+  });
+});
+
+
+describe('actual notice presence in compact modes', () => {
+  it.each(['bare', 'capsule', 'non-notch'] as const)('expands %s for loading/stale/error/mail repair and restores compact content', async mode => {
+    const notch = mode === 'non-notch' ? null : { width: 185, height: 32, centerX: 240 };
+    const { bridge, working, fake } = setup({ notch, topInset: notch?.height ?? 0 }, ENTRIES);
+    render(<IslandApp bridge={bridge} />);
+    await act(async () => {});
+    if (mode === 'capsule') working('s-01');
+    const retry = vi.fn();
+    const retained = useWorksStore.getState().entries;
+    const compact = () => {
+      if (mode === 'bare') expect(screen.getByTestId('island-notch')).toBeTruthy();
+      if (mode === 'capsule') expect(screen.getByTestId('island-capsule')).toBeTruthy();
+    };
+    compact(); // WorksErrorBanner element exists, but healthy state renders null.
+    const cases = [
+      { syncStatus: { state: 'loading' as const, epoch: null, applied: 0, wanted: 1, pages: 0, rows: 0 }, pending: 0, failed: false, retry: false },
+      { syncStatus: { state: 'stale' as const, epoch: 'a', applied: 1, wanted: 2, reason: 'no-page-progress' as const }, pending: 0, failed: false, retry: true },
+      { syncStatus: { state: 'error' as const, epoch: 'a', applied: 1, error: 'connection' as const, retryable: true }, pending: 0, failed: false, retry: true },
+      { syncStatus: { state: 'current' as const, epoch: 'a', applied: 1 }, pending: 1, failed: false, retry: false },
+      { syncStatus: { state: 'current' as const, epoch: 'a', applied: 1 }, pending: 1, failed: true, retry: true },
+    ];
+    for (const value of cases) {
+      act(() => { useWorksStore.setState({ syncStatus: value.syncStatus, mailRepairPending: value.pending, mailRepairFailed: value.failed, retrySync: retry }); });
+      const notice = screen.getByRole(value.retry ? 'alert' : 'status');
+      const shape = screen.getByTestId('island');
+      expect(shape.contains(notice)).toBe(true); expect(isRetracted()).toBe(false);
+      expect(screen.queryByTestId('island-notch')).toBeNull(); expect(screen.queryByTestId('island-capsule')).toBeNull();
+      expect(useWorksStore.getState().entries).toBe(retained);
+      if (notch !== null) {
+        expect(screen.getByTestId('island-content').style.paddingTop).toBe('32px');
+        expect(screen.getByTestId('island-content').style.minWidth).toBe('257px');
+      }
+      if (value.retry) fireEvent.click(screen.getByRole('button', { name: S.common.retry }));
+      else expect(screen.queryByRole('button', { name: S.common.retry })).toBeNull();
+    }
+    expect(retry).toHaveBeenCalledTimes(3);
+    act(() => { useWorksStore.setState({ syncStatus: { state: 'current', epoch: 'a', applied: 1 }, mailRepairPending: 0, mailRepairFailed: true }); });
+    expect(screen.queryByRole('alert')).toBeNull(); expect(screen.queryByRole('status')).toBeNull(); compact();
+    expect(fake.calls.filter(call => call.method === 'works.list')).toHaveLength(1);
   });
 });

@@ -12,90 +12,25 @@ import {
   stat,
   type FileHandle,
 } from 'node:fs/promises';
-import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { CONTEXT_DIR, contextFile } from '../context-fill.js';
 import { LIMITS_DIR, limitsFile } from '../limits.js';
-import { envValue, ENV_PREFIX, HOME_DIR, LEGACY_ENV_PREFIX, LEGACY_HOME_DIR, type Env } from '../names.js';
+import { parleyHome } from '../home.js';
 import { BUSY_TIMEOUT_MS, WORK_DB_FILE, workDb } from './db.js';
 import { diffRows, isPlainJsonTree, mapToRows, rowIndex, rowsToMap, type StoredRow } from './map-rows.js';
 import { bumpWorkId, nextWorkId, normalizeMap } from './map.js';
 import type { LetterJournal, LetterTx } from './letter-store.js';
-import { createTableLetterTx, loadAllLetters, replaceLetters } from './letter-tables.js';
+import { createTableLetterTx, dropReaderCandidates, loadAllLetters, replaceLetters } from './letter-tables.js';
 import { isAlive } from './pid-alive.js';
+import { kimiArchiveDirectory } from './kimi-archive.js';
 import { sql } from './sql-statements.js';
-import { PRE_JOURNAL_STATE_IGNORE, PRE_MEMORY_STATE_IGNORE, PRE_RECIPES_STATE_IGNORE, ensureStateDir, isDirectorySync, stateDir, SHARED_STATE_IGNORE } from './state-dir.js';
+import { PRE_JOURNAL_STATE_IGNORE, PRE_MEMORY_STATE_IGNORE, PRE_RECIPES_STATE_IGNORE, ensureStateDir, stateDir, SHARED_STATE_IGNORE } from './state-dir.js';
 import { resolveSharedProjectContext, sharedPathIgnored } from './project-context.js';
 import type { ProjectContextOptions, SharedProjectContext } from './project-context.js';
 import type { WindowWorkMap, WorkIndexEntry, WorkMap, WorksIndex, WorkStatus } from './types.js';
 
-/** Найденный дом и снимок входов, под которым он найден (`parleyHome`). */
-let homeMemo: { snapshot: string; home: string } | undefined;
-
-/**
- * Домашняя папка Parley (R4), первое подходящее:
- * 1. `PARLEY_HOME`; 2. `HARNAS_HOME` — этим живут тесты и второй дом;
- * 3. `~/.parley`, если он есть; 4. `~/.harnas`, если он есть — данные человека со времён имени harnas;
- * 5. иначе `~/.parley`.
- * Пустая переменная — то же, что незаданная. `env` и `userHome` подменяет тест.
- */
-export function parleyHome(env: Env = process.env, userHome: string = homedir()): string {
-  // Дом процесса ищут на каждой записи, чтении версии и подготовке запроса, а без переменных это два `stat`: найденное
-  // помним, пока не сменились сами входы — `PARLEY_HOME`, `HARNAS_HOME`, домашний каталог и признак теста. Каталоги
-  // `~/.parley` и `~/.harnas` при этом смотрятся один раз на снимок: перенос дома (`migrateHome`) идёт, пока процессы
-  // его агентов не живы (спека хранилища 6.9, план 4, задача 5). Чужое окружение (`env` из теста) не запоминается.
-  if (env !== process.env) return checkedHome(env, userHome);
-  const snapshot = [
-    env[ENV_PREFIX + 'HOME'],
-    env[LEGACY_ENV_PREFIX + 'HOME'],
-    env['VITEST'],
-    userHome,
-  ].join('\u0000');
-  if (homeMemo?.snapshot === snapshot) return homeMemo.home;
-  const home = checkedHome(env, userHome);
-  homeMemo = { snapshot, home };
-  return home;
-}
-
-/** Забывает найденный дом: после переноса `~/.harnas` → `~/.parley` (`migrateHome`) прежний ответ уже неверен. */
-export function forgetParleyHome(): void {
-  homeMemo = undefined;
-}
-
-function checkedHome(env: Env, userHome: string): string {
-  const resolved = resolveParleyHome(env, userHome);
-  refuseRealHomeUnderTest(resolved);
-  return resolved;
-}
-
-function resolveParleyHome(env: Env, userHome: string): string {
-  const explicit = envValue(env, 'HOME');
-  if (explicit !== undefined) return explicit;
-  const current = path.join(userHome, HOME_DIR);
-  if (isDirectorySync(current)) return current;
-  const legacy = path.join(userHome, LEGACY_HOME_DIR);
-  return isDirectorySync(legacy) ? legacy : current;
-}
-
-/**
- * Предохранитель: под vitest (настоящее окружение процесса, не параметр `env`) дом не может оказаться настоящим
- * `~/.parley` или `~/.harnas` — иначе тест писал бы в данные человека (инцидент 17.10.2026). Домашний каталог берётся
- * из базы пользователей: `HOME` песочницы его не подменяет.
- */
-function refuseRealHomeUnderTest(resolved: string): void {
-  if (process.env['VITEST'] === undefined) return;
-  const target = path.resolve(resolved);
-  for (const dir of [HOME_DIR, LEGACY_HOME_DIR]) {
-    const real = path.join(userInfo().homedir, dir);
-    const relative = path.relative(real, target);
-    const outside = relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
-    if (!outside)
-      throw new Error(
-        `A test resolved the real Parley home (${target}): the sandbox test/sandbox-home.ts is not applied — was vitest run outside the package config?`,
-      );
-  }
-}
+export { forgetParleyHome, parleyHome } from '../home.js';
 
 /**
  * Прежний глобальный индекс работ `works-index.json`. Список работ теперь — таблица `works` (`readWorksIndex`); путь
@@ -116,6 +51,8 @@ export interface WorkPaths {
   mcp: string;
   /** Журналы событий хуков: `events/<session-id>.jsonl`, пишет сам хук. */
   events: string;
+  /** Журналы почты, доставленной вместе с указателем: `mail/<session-id>.jsonl`, строки `{at, text}` (спека 2026-11-12, 3.2a). */
+  mail: string;
   /** Лимиты подписки от строки статуса Claude Code: `limits/<session-id>.json`, пишет её скрипт. */
   limits: string;
   /** Заполненность контекста сессий от строки статуса (спека 2026-10-15). */
@@ -134,6 +71,7 @@ export function workPaths(projectPath: string, workId: string): WorkPaths {
     artifacts: path.join(dir, 'artifacts'),
     mcp: path.join(dir, 'mcp'),
     events: path.join(dir, 'events'),
+    mail: path.join(dir, 'mail'),
     limits: path.join(dir, LIMITS_DIR),
     context: path.join(dir, CONTEXT_DIR),
     settings: path.join(dir, 'settings.json'),
@@ -344,15 +282,20 @@ function asLockTimeout(error: unknown, timeoutMs: number): unknown {
  * (в том числе после отказа) возвращается к `BUSY_TIMEOUT_MS`: иначе чтения и следующие записи ждали бы столько, сколько
  * попросила последняя.
  */
-function writeTransaction<T>(db: DatabaseSync, lockTimeoutMs: number, body: () => T): T {
+function writeTransaction<T>(db: DatabaseSync, lockTimeoutMs: number, body: () => T, sliceMs?: number): T {
   const timeoutMs = Number.isFinite(lockTimeoutMs)
     ? Math.max(0, Math.trunc(lockTimeoutMs))
     : DEFAULT_LOCK_TIMEOUT_MS;
   try {
     try {
-      db.exec(`PRAGMA busy_timeout = ${timeoutMs}`);
+      // С `sliceMs` (`retryLocked`) попытка ждёт чужой замок не дольше среза и при отказе бросает `LockNotTakenError`:
+      // тело не исполнялось, и повторить попытку безопасно. Без него — прежнее ожидание до `lockTimeoutMs`.
+      db.exec(`PRAGMA busy_timeout = ${sliceMs === undefined ? timeoutMs : Math.max(0, Math.trunc(sliceMs))}`);
       db.exec('BEGIN IMMEDIATE');
     } catch (error) {
+      if (sliceMs !== undefined && (sqliteCode(error) & 0xff) === SQLITE_BUSY) {
+        throw new LockNotTakenError(path.join(parleyHome(), WORK_DB_FILE), sliceMs);
+      }
       throw asLockTimeout(error, timeoutMs);
     }
     try {
@@ -369,6 +312,37 @@ function writeTransaction<T>(db: DatabaseSync, lockTimeoutMs: number, body: () =
     }
   } finally {
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  }
+}
+
+/** Срез одной попытки записи хоста и пауза между попытками (`retryLocked`): дольше цикл событий не спит. */
+const LOCK_SLICE_MS = 10;
+const LOCK_RETRY_MS = 10;
+
+/** Отказ `BEGIN IMMEDIATE` за срез: замок не взят, тело не исполнялось. Не экспортируется — наружу идёт `MapLockTimeoutError`. */
+class LockNotTakenError extends MapLockTimeoutError {}
+
+/**
+ * Запись хоста под чужим замком без сна цикла событий: `node:sqlite` синхронен, и `busy_timeout` внутри `BEGIN IMMEDIATE` держал
+ * бы весь хост. Попытка ждёт не дольше `LOCK_SLICE_MS`, между попытками — асинхронная пауза, общий срок прежний (`lockTimeoutMs`,
+ * по умолчанию 3000). Повторяется только `LockNotTakenError`; ошибки тела и прочие отказы идут как есть. Срок вышел — тот же
+ * `MapLockTimeoutError`, что у синхронной записи. Писатели одного процесса не мешают друг другу: тело живёт между `BEGIN` и
+ * `COMMIT` без `await`.
+ */
+export async function retryLocked<T>(lockTimeoutMs: number | undefined, attempt: (sliceMs: number) => T): Promise<T> {
+  const timeoutMs = lockTimeoutMs !== undefined && Number.isFinite(lockTimeoutMs)
+    ? Math.max(0, Math.trunc(lockTimeoutMs))
+    : DEFAULT_LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return attempt(Math.max(0, Math.min(LOCK_SLICE_MS, deadline - Date.now())));
+    } catch (error) {
+      if (!(error instanceof LockNotTakenError)) throw error;
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) throw new MapLockTimeoutError(path.join(parleyHome(), WORK_DB_FILE), timeoutMs);
+    await delay(Math.min(LOCK_RETRY_MS, left));
   }
 }
 
@@ -397,6 +371,9 @@ export const DELETE_ENTRY =
   'DELETE FROM entries WHERE project_path = ? AND work_id = ? AND kind = ? AND key = ?';
 const INSERT_WORK = `INSERT INTO works (project_path, id, title, status, updated_at, version, work_json, extra_json)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+/** Запись только писем: от них зависят `updated_at` и `work_json` (`updatedAt`, `messageSeq`); название, статус и `extra` те же. */
+const UPDATE_WORK_HEAD = `UPDATE works SET updated_at = ?, work_json = ?, version = version + 1
+  WHERE project_path = ? AND id = ? RETURNING version`;
 const UPDATE_WORK = `UPDATE works SET title = ?, status = ?, updated_at = ?, work_json = ?, extra_json = ?,
   version = version + 1 WHERE project_path = ? AND id = ? RETURNING version`;
 
@@ -420,23 +397,30 @@ function versionOf(db: DatabaseSync, projectPath: string, workId: string): numbe
  * читатель узнаёт, что его копия карты устарела (спека хранилища 6.9). Версию берут до чтения карты: запись между ними
  * даст запоздавший ключ и лишнюю загрузку, а не устаревшую карту под свежим ключом.
  */
+/** Версия и устойчивый номер создания из одной строки/снимка. */
+export function workIdentity(projectPath: string, workId: string): { version: number; incarnation: number } | undefined {
+  const row = sql(storeDb(), 'SELECT version, incarnation FROM works WHERE project_path = ? AND id = ?').get(projectPath, workId);
+  return row === undefined ? undefined : { version: Number(row['version']), incarnation: Number(row['incarnation']) };
+}
+
 export function workVersion(projectPath: string, workId: string): number | undefined {
   return versionOf(storeDb(), projectPath, workId);
 }
 
 /**
- * Личность работы для ожидания (спека хранилища 6.9): версия строки текстом, `null` — работы в базе нет. Файла карты,
+ * Личность работы для ожидания: устойчивый номер создания и версия строки текстом, `null` — работы в базе нет. Файла карты,
  * по `stat` которого ожидание узнавало запись, больше нет; версию растит каждая запись любого процесса, и один запрос по
  * ключу строки дешевле разбора карты, так что ею можно сверяться на каждом тике опроса.
  */
 export function workVersionKey(projectPath: string, workId: string): string | null {
-  const version = workVersion(projectPath, workId);
-  return version === undefined ? null : `${version}`;
+  const identity = workIdentity(projectPath, workId);
+  return identity === undefined ? null : `${identity.incarnation}:${identity.version}`;
 }
 
 /** То, что лежит в базе про одну работу: версия, запись работы, `extra` и строки списков. */
 interface Stored {
   version: number;
+  incarnation: number;
   work: string;
   extra: string;
   rows: StoredRow[];
@@ -447,7 +431,7 @@ function loadStored(db: DatabaseSync, projectPath: string, workId: string): Stor
   return readTransaction(db, () => {
     const head = sql(
       db,
-      'SELECT version, work_json, extra_json FROM works WHERE project_path = ? AND id = ?',
+      'SELECT version, incarnation, work_json, extra_json FROM works WHERE project_path = ? AND id = ?',
     ).get(projectPath, workId);
     if (head === undefined) return undefined;
     const rows = sql(
@@ -456,6 +440,7 @@ function loadStored(db: DatabaseSync, projectPath: string, workId: string): Stor
     ).all(projectPath, workId) as unknown as StoredRow[];
     return {
       version: Number(head['version']),
+      incarnation: Number(head['incarnation']),
       work: String(head['work_json']),
       extra: String(head['extra_json']),
       rows,
@@ -481,10 +466,17 @@ export const MAP_CACHE_LIMIT = 32;
 
 interface CachedMap {
   version: number;
+  incarnation: number;
   map: WorkMap;
   work: string;
   extra: string;
   index: ReadonlyMap<string, StoredRow>;
+  /**
+   * `true` — `work`, `extra` и `index` записи равны тому, что дал бы `mapToRows(map)`: запись положила кэш после своей записи,
+   * строки в базе — ровно эти. У записи, разобранной из базы (`loadMap`), признака нет: `normalizeMap` мог перевести старую
+   * карту в другой вид, и общая запись должна сперва записать его. Запись только писем идёт по кэшу лишь при признаке.
+   */
+  clean?: true;
 }
 
 const mapCache = new Map<string, CachedMap>();
@@ -510,9 +502,9 @@ export function storeDb(): DatabaseSync {
 }
 
 /** Запись кэша, если версия в базе всё та же; иначе `undefined`. Попадания и промахи считаются здесь. */
-function cachedEntry(key: string, version: number): CachedMap | undefined {
+function cachedEntry(key: string, version: number, incarnation: number): CachedMap | undefined {
   const entry = mapCache.get(key);
-  if (entry === undefined || entry.version !== version) {
+  if (entry === undefined || entry.version !== version || entry.incarnation !== incarnation) {
     mapCacheMisses += 1;
     return undefined;
   }
@@ -552,6 +544,8 @@ export function storedMapBytes(projectPath: string, workId: string): number | un
  * письмами такая запись не разбирается, подписчик обязан пересчитать всё.
  */
 export interface MapWrittenEvent {
+  /** Захвачена внутри записавшей транзакции; не перечитывается после коммита. */
+  incarnation?: number;
   projectPath: string;
   workId: string;
   version: number;
@@ -611,13 +605,14 @@ export function workDataVersion(): number {
 }
 
 /** Версии всех работ базы одним запросом: после чужой записи хост сверяет их с прошлым снимком (спека хранилища 6.9). */
-export function listWorkVersions(): Array<{ projectPath: string; id: string; version: number }> {
-  return sql(storeDb(), 'SELECT project_path, id, version FROM works')
+export function listWorkVersions(): Array<{ projectPath: string; id: string; version: number; incarnation: number }> {
+  return sql(storeDb(), 'SELECT project_path, id, version, incarnation FROM works')
     .all()
     .map((row) => ({
       projectPath: String(row['project_path']),
       id: String(row['id']),
       version: Number(row['version']),
+      incarnation: Number(row['incarnation']),
     }));
 }
 
@@ -671,9 +666,9 @@ export function replaceStoredMap(projectPath: string, workId: string, data: unkn
       projectPath,
       workId,
     );
-    return Number(updated?.['version']);
+    return { version: Number(updated?.['version']), incarnation: workIdentity(projectPath, workId)!.incarnation };
   });
-  emitMapWritten({ projectPath, workId, version });
+  emitMapWritten({ projectPath, workId, ...version });
 }
 
 /**
@@ -709,9 +704,9 @@ export function insertMigratedMap(
     }
     replaceLetters(db, projectPath, workId, map);
     check();
-    return at;
+    return { version: at, incarnation: workIdentity(projectPath, workId)!.incarnation };
   });
-  emitMapWritten({ projectPath, workId, version });
+  emitMapWritten({ projectPath, workId, ...version });
 }
 
 /**
@@ -744,12 +739,13 @@ export function viewMap<T>(projectPath: string, workId: string, read: (map: Read
 function loadMap(projectPath: string, workId: string, copy: boolean): WorkMap {
   const db = storeDb();
   const key = cacheKey(projectPath, workId);
-  const version = versionOf(db, projectPath, workId);
+  const identity = workIdentity(projectPath, workId);
+  const version = identity?.version;
   if (version === undefined) {
     mapCache.delete(key);
     throw notFound(projectPath, workId);
   }
-  const cached = cachedEntry(key, version);
+  const cached = cachedEntry(key, version, identity!.incarnation);
   if (cached !== undefined) return copy ? structuredClone(cached.map) : cached.map;
   // Версию в запись кэша берём из той же загрузки, что и строки: запись между запросами не перепутает их.
   const stored = loadStored(db, projectPath, workId);
@@ -763,6 +759,7 @@ function loadMap(projectPath: string, workId: string, copy: boolean): WorkMap {
   );
   rememberMap(key, {
     version: stored.version,
+    incarnation: stored.incarnation,
     map,
     work: stored.work,
     extra: stored.extra,
@@ -794,6 +791,8 @@ export async function deleteSessionFiles(
     contextFile(paths.dir, sessionId),
   ];
   await Promise.all(files.map((file) => rm(file, { force: true })));
+  const archive = await kimiArchiveDirectory(projectPath, workId, sessionId);
+  if (archive !== undefined) await rm(archive, { recursive: true, force: true });
 }
 
 /**
@@ -808,11 +807,11 @@ export async function deleteWorkFiles(
   { lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS }: WriteOptions = {},
 ): Promise<void> {
   const db = storeDb();
-  const version = writeTransaction(db, lockTimeoutMs, () => {
+  const version = await retryLocked(lockTimeoutMs, (sliceMs) => writeTransaction(db, lockTimeoutMs, () => {
     const last = versionOf(db, projectPath, workId);
     sql(db, 'DELETE FROM works WHERE project_path = ? AND id = ?').run(projectPath, workId);
     return last;
-  });
+  }, sliceMs));
   mapCache.delete(cacheKey(projectPath, workId));
   // Снятие — тоже запись базы: без события хост этого процесса не узнал бы об удалении (файлов, за которыми он следил, нет).
   if (version !== undefined) emitMapWritten({ projectPath, workId, version, removed: true });
@@ -890,25 +889,34 @@ export async function pruneWorksIndex({
   }
   if (gone.length === 0) return gone;
   const removed: WorkIndexEntry[] = [];
+  // Копия — до замка (чтение и запись файла не держат писателей), с версией и номером создания, под которыми она снята.
+  const copied: { entry: WorkIndexEntry; version: number; incarnation: number }[] = [];
+  for (const entry of gone) {
+    try {
+      const at = savePrunedCopy(entry);
+      copied.push({ entry, version: at.version, incarnation: at.incarnation });
+    } catch (error) {
+      report(`workspace ${entry.id} (${entry.projectPath}) kept: its copy could not be saved (${(error as Error).message})`);
+    }
+  }
   const events = writeTransaction(db, lockTimeoutMs, () => {
     const versions: MapWrittenEvent[] = [];
-    for (const entry of gone) {
-      // Копия и снятие в одной транзакции записи: между ними карту никто не изменит.
-      try {
-        savePrunedCopy(entry);
-      } catch (error) {
-        report(`workspace ${entry.id} (${entry.projectPath}) kept: its copy could not be saved (${(error as Error).message})`);
+    for (const { entry, version: copiedVersion, incarnation: copiedIncarnation } of copied) {
+      const identity = workIdentity(entry.projectPath, entry.id);
+      // Работа изменилась между копией и замком: копия устарела, а снятие стёрло бы свежее. Остаётся (файл копии лежит в
+      // `pruned/` как был: это снимок прежней версии, лишним он не мешает). Работы уже нет — снимать нечего, как и раньше.
+      if (identity !== undefined && (identity.version !== copiedVersion || identity.incarnation !== copiedIncarnation)) {
+        report(`workspace ${entry.id} (${entry.projectPath}) kept: it changed while its copy was saved`);
         continue;
       }
-      const version = versionOf(db, entry.projectPath, entry.id);
       sql(db, 'DELETE FROM works WHERE project_path = ? AND id = ?').run(
         entry.projectPath,
         entry.id,
       );
       mapCache.delete(cacheKey(entry.projectPath, entry.id));
       removed.push(entry);
-      if (version !== undefined) {
-        versions.push({ projectPath: entry.projectPath, workId: entry.id, version, removed: true });
+      if (identity !== undefined) {
+        versions.push({ projectPath: entry.projectPath, workId: entry.id, version: identity.version, removed: true });
       }
     }
     return versions;
@@ -919,14 +927,22 @@ export async function pruneWorksIndex({
 
 /**
  * Пишет карту работы (то, что отдаёт `readStoredMap`) в `<дом>/pruned/<номер>-<время UTC без двоеточий>.json`; существующий
- * файл не затирает. Вызывается внутри транзакции записи — читает на её снимке.
+ * файл не затирает. Карту и личность работы (версия, номер создания) читает с одного снимка базы и возвращает личность:
+ * `pruneWorksIndex` сверяет её под замком.
  */
-function savePrunedCopy(entry: WorkIndexEntry): void {
-  const map = readStoredMap(entry.projectPath, entry.id);
+function savePrunedCopy(entry: WorkIndexEntry): { version: number; incarnation: number } {
+  const db = storeDb();
+  const { map, at } = readTransaction(db, () => {
+    const identity = workIdentity(entry.projectPath, entry.id);
+    const stored = readStoredMap(entry.projectPath, entry.id);
+    if (identity === undefined) throw notFound(entry.projectPath, entry.id);
+    return { map: stored, at: identity };
+  });
   const dir = path.join(parleyHome(), PRUNED_DIR);
   mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/:/g, '');
   writeFileSync(path.join(dir, `${entry.id}-${stamp}.json`), `${JSON.stringify(map, null, 2)}\n`, { flag: 'wx' });
+  return at;
 }
 
 export interface NewWork {
@@ -962,13 +978,13 @@ export async function createWork(
   // Каталог состояния — до путей работы: новый `.parley` получает свой `.gitignore` (R5).
   await ensureStateDir(projectPath);
   const db = storeDb();
-  const created = writeTransaction(db, lockTimeoutMs, () => {
+  const created = await retryLocked(lockTimeoutMs, (sliceMs) => writeTransaction(db, lockTimeoutMs, () => {
     let id = nextWorkId({ schemaVersion: 1, works: listWorks(db) });
     while (existsSync(workPaths(projectPath, id).map)) id = bumpWorkId(id);
     map.work.id = id;
     const rows = mapToRows(map);
-    // Версия новой работы — часы, а не 0: удалённый и созданный заново id (`nextWorkId` берёт максимум по базе) иначе
-    // совпал бы с версией в кэше другого процесса, и тот отдал бы карту прежней работы (спека хранилища 6.9).
+    // Числовая версия остаётся совместимой с прежними читателями. Личность новой работы
+    // назначает INSERT trigger: часы могут совпасть с удалённой работой или оказаться ниже её версии.
     const version = Date.now();
     try {
       sql(db, INSERT_WORK).run(
@@ -993,8 +1009,8 @@ export async function createWork(
     const paths = workPaths(projectPath, id);
     mkdirSync(paths.briefs, { recursive: true });
     mkdirSync(paths.artifacts, { recursive: true });
-    return { workId: id, version };
-  });
+    return { workId: id, version, incarnation: workIdentity(projectPath, id)!.incarnation };
+  }, sliceMs));
   emitMapWritten({ projectPath, ...created });
   return map;
 }
@@ -1025,8 +1041,32 @@ export async function updateMap(
   options: UpdateMapOptions = {},
 ): Promise<WorkMap> {
   // Карта уходит вызывающему, и он её меняет: кэшу нужен свой объект — свежая сборка строк, а не эта карта.
-  const update = applyMapUpdate(projectPath, workId, mutate, { ...options, keepResult: true });
+  const carry: PreloadCarry = {};
+  const update = await retryLocked(options.lockTimeoutMs, (sliceMs) =>
+    applyMapUpdate(projectPath, workId, mutate, { ...options, keepResult: true, sliceMs, carry }),
+  );
   return update.shared ? structuredClone(update.map) : update.map;
+}
+
+/**
+ * Асинхронная `writeLetters` для хоста: то же тело, но чужой замок ждётся срезами с паузой цикла событий (`retryLocked`).
+ * Мутатор письма исполняется только внутри взятой транзакции, неудачная попытка следов не оставляет.
+ */
+export function applyLettersAsync(
+  projectPath: string,
+  workId: string,
+  mutate: (map: WorkMap, letters: LetterTx) => void,
+  options: Pick<UpdateMapOptions, 'touch' | 'lockTimeoutMs'> = {},
+): Promise<MapUpdate> {
+  const carry: PreloadCarry = {};
+  return retryLocked(options.lockTimeoutMs, (sliceMs) =>
+    applyMapUpdate(projectPath, workId, mutate, { ...options, lettersOnly: true, sliceMs, carry }),
+  );
+}
+
+/** Разобранная до замка карта, переживающая повторные попытки одной записи: промах кэша не парсит карту на каждой паузе. */
+interface PreloadCarry {
+  preloaded?: { stored: Stored; map: WorkMap } | undefined;
 }
 
 /** Результат `applyMapUpdate`: карта и признак, что объект принадлежит кэшу (запись была пустой или кэш взял саму карту) и наружу идёт копией. */
@@ -1044,6 +1084,16 @@ interface ApplyMapOptions extends UpdateMapOptions {
    * разбираются (спека хранилища 6.9, план 4, задача 5).
    */
   keepResult?: boolean;
+  /**
+   * `true` (`writeLetters`) — мутатор пишет только письма и карту не меняет, кроме `work.messageSeq` через `LetterTx`. При
+   * попадании в кэш с признаком `clean` запись не зовёт `normalizeMap`, `mapToRows`, `rowsToMap` и `isPlainJsonTree` и
+   * пишет письма и одну строку `works`. Без попадания или без признака идёт общий путь.
+   */
+  lettersOnly?: boolean;
+  /** Срез ожидания чужого замка одной попыткой (`retryLocked`); без него — ожидание до `lockTimeoutMs`, как раньше. */
+  sliceMs?: number;
+  /** Предзагрузка, общая для попыток одной асинхронной записи. */
+  carry?: PreloadCarry;
 }
 
 /**
@@ -1074,26 +1124,86 @@ export function applyMapUpdate(
   projectPath: string,
   workId: string,
   mutate: (map: WorkMap, letters: LetterTx) => void,
-  { lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS, touch = true, keepResult = false }: ApplyMapOptions = {},
+  { lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS, touch = true, keepResult = false, lettersOnly = false, sliceMs, carry }: ApplyMapOptions = {},
 ): MapUpdate {
   const db = storeDb();
   const key = cacheKey(projectPath, workId);
   const source = mapSource(projectPath, workId);
 
+  // Промах кэша: карта грузится и разбирается до замка (чтение в WAL писателей не ждёт). Под замком версия и номер создания
+  // сверяются заново: совпали — это та же карта, что прочла бы загрузка под замком; нет — загрузка под замком, как раньше.
+  // Отказ загрузки (работы нет, битая строка) здесь не разбирается: причину назовёт загрузка под замком. Кэш не считаем.
+  let preloaded: { stored: Stored; map: WorkMap } | undefined = carry?.preloaded;
+  const before = workIdentity(projectPath, workId);
+  if (before !== undefined && preloaded === undefined) {
+    const entry = mapCache.get(key);
+    if (entry === undefined || entry.version !== before.version || entry.incarnation !== before.incarnation) {
+      try {
+        const loaded = loadStored(db, projectPath, workId);
+        if (loaded !== undefined) {
+          preloaded = { stored: loaded, map: normalizeMap(rowsToMap(loaded.work, loaded.extra, loaded.rows), source) };
+        }
+      } catch {
+        preloaded = undefined;
+      }
+      if (carry !== undefined) carry.preloaded = preloaded;
+    }
+  }
+
   const written = writeTransaction(db, lockTimeoutMs, () => {
-    const stored = versionOf(db, projectPath, workId);
+    const identity = workIdentity(projectPath, workId);
+    const stored = identity?.version;
     if (stored === undefined) {
       mapCache.delete(key);
       throw notFound(projectPath, workId);
     }
+    const hit = cachedEntry(key, stored, identity!.incarnation);
+    // Быстрый путь писем (`lettersOnly`): карта из кэша без `normalizeMap`, `mapToRows` и `isPlainJsonTree`. Закрыть сессию и
+    // изменить строки списков мутатор писем не может (карту он только читает), поэтому не нужны ни `dropReaderCandidates`, ни
+    // дифф строк; от писем меняются лишь `work.updatedAt` и `work.messageSeq` (`LetterTx.deleteRoom`).
+    if (lettersOnly && hit !== undefined && hit.clean === true) {
+      mapCache.delete(key);
+      const { letters, wrote, journal } = createTableLetterTx(db, projectPath, workId, hit.map);
+      mutate(hit.map, letters);
+      if (!wrote()) {
+        // Карта в кэше: мутатор писем её не менял (откат `savepoint` возвращает `messageSeq`).
+        rememberMap(key, hit);
+        return { empty: true as const, current: hit.map, shared: true };
+      }
+      // До `touch`: сдвиг `updatedAt` запись структурной не делает, как и в общем пути.
+      const structural = JSON.stringify(hit.map.work) !== hit.work;
+      if (touch) hit.map.work.updatedAt = new Date().toISOString();
+      const work = JSON.stringify(hit.map.work);
+      const updated = sql(db, UPDATE_WORK_HEAD).get(hit.map.work.updatedAt, work, projectPath, workId);
+      return {
+        empty: false as const,
+        current: hit.map,
+        fast: true as const,
+        work,
+        entry: hit,
+        version: Number(updated?.['version']),
+        incarnation: identity!.incarnation,
+        prevVersion: stored,
+        structural,
+        journal: journal(),
+      };
+    }
     // Карта из кэша процесса — без загрузки и без копии: запись из кэша снимается, после записи ниже кэш получит новую.
     let current: WorkMap;
     let previous: { work: string; extra: string; index: ReadonlyMap<string, StoredRow> };
-    const hit = cachedEntry(key, stored);
     if (hit !== undefined) {
       mapCache.delete(key);
       current = hit.map;
       previous = hit;
+    } else if (
+      preloaded !== undefined &&
+      preloaded.stored.version === stored &&
+      preloaded.stored.incarnation === identity!.incarnation
+    ) {
+      const { stored: loaded, map } = preloaded;
+      preloaded = undefined;
+      current = map;
+      previous = { work: loaded.work, extra: loaded.extra, index: rowIndex(loaded.rows) };
     } else {
       const loaded = loadStored(db, projectPath, workId);
       if (loaded === undefined) {
@@ -1108,9 +1218,13 @@ export function applyMapUpdate(
       throw new Error(`map ${source} belongs to workspace ${current.work.id}, not ${workId}`);
     }
     const { letters, wrote, journal } = createTableLetterTx(db, projectPath, workId, current);
+    const closedBefore = new Set(current.sessions.filter((session) => session.lifecycle === 'closed').map((session) => session.id));
     mutate(current, letters);
     // Мутация могла дать карту, которую нормализация не примет: бросает — запись откатывается.
     normalizeMap(current, source);
+    // Закрытая сессия писем не читает и не копит: её кандидаты уходят в той же записи, где она закрылась.
+    const closedNow = current.sessions.filter((session) => session.lifecycle === 'closed' && !closedBefore.has(session.id)).map((session) => session.id);
+    dropReaderCandidates(db, projectPath, workId, closedNow);
 
     // Сдвиг `updatedAt` — после проверки на пустоту: пустая запись его не трогает (спека хранилища 6.2).
     const next = mapToRows(current, previous.index);
@@ -1145,15 +1259,32 @@ export function applyMapUpdate(
     );
     return {
       empty: false as const,
+      fast: false as const,
       current,
       next,
       version: Number(updated?.['version']),
+      incarnation: identity!.incarnation,
       prevVersion: stored,
       structural,
       journal: journal(),
     };
-  });
+  }, sliceMs);
   if (written.empty) return { map: written.current, shared: written.shared };
+
+  if (written.fast) {
+    // Карта и строки те же, что были, — новы только версия и текст работы.
+    rememberMap(key, { ...written.entry, version: written.version, work: written.work });
+    emitMapWritten({
+      projectPath,
+      workId,
+      version: written.version,
+      incarnation: written.incarnation,
+      prevVersion: written.prevVersion,
+      structural: written.structural,
+      journal: written.journal,
+    });
+    return { map: written.current, shared: true };
+  }
 
   // В кэш — после коммита (спека хранилища 6.9): карта, структурно равная свежему разбору записанных строк, иначе писавший
   // процесс читал бы карту иначе, чем любой другой. Не вышло — запись снимаем и молчим: карта уже записана, ошибка заставила бы
@@ -1168,10 +1299,12 @@ export function applyMapUpdate(
       : normalizeMap(rowsToMap(written.next.work, written.next.extra, written.next.rows), source);
     rememberMap(key, {
       version: written.version,
+      incarnation: written.incarnation,
       map,
       work: written.next.work,
       extra: written.next.extra,
       index: rowIndex(written.next.rows),
+      clean: true,
     });
     shared = own;
   } catch {
@@ -1181,6 +1314,7 @@ export function applyMapUpdate(
     projectPath,
     workId,
     version: written.version,
+    incarnation: written.incarnation,
     prevVersion: written.prevVersion,
     structural: written.structural,
     journal: written.journal,
@@ -1226,6 +1360,26 @@ export async function setWorkStatus(
   status: WorkStatus,
 ): Promise<WorkMap> {
   return updateMap(projectPath, workId, (map) => (map.work.status = status), { touch: false });
+}
+
+/**
+ * Ставит или снимает разрешение агентам закрывать завершённые сессии (sg-12); `false` удаляет поле, миграций карты нет.
+ * Как смена статуса — не событие работы: `updatedAt` стоит на месте. Пишет только человек, через окно.
+ */
+export async function setWorkCloseFinished(
+  projectPath: string,
+  workId: string,
+  closeFinished: boolean,
+): Promise<void> {
+  await updateMap(
+    projectPath,
+    workId,
+    (map) => {
+      if (closeFinished) map.work.closeFinished = true;
+      else delete map.work.closeFinished;
+    },
+    { touch: false },
+  );
 }
 
 

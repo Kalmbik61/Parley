@@ -7,16 +7,17 @@
 import path from 'node:path';
 import {
   maskTelegramTokens,
-  needReason,
   participantLabel,
   pendingCards,
   planRefOf,
   providerLabel,
   secretHint,
   TELEGRAM_TOKEN_RE,
+  presentedActivity,
   telegramBotId,
   telegramTokenFingerprint,
 } from '@parley/core';
+import type { AppLocale } from '@parley/core/i18n';
 import { sessionNeed } from '@parley/core/attention';
 import type {
   FeedCard,
@@ -37,6 +38,8 @@ import type { AssistantService } from '../assistant/assistant-service.js';
 import type { Client } from '../client.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
+import { hostText } from '../host-text.js';
+import { hostLocaleReader } from '../locale.js';
 import type { FeedService } from '../feed/feed-service.js';
 import type { MailNotice, WorksService } from '../works/works-service.js';
 import { BotApiError, createBotApi } from './api.js';
@@ -48,16 +51,35 @@ import { assistantCardMessage, consentCardMessage, feedCardMessage, feedDecision
 import { clipText, escapeHtml, lastLines } from './format.js';
 import { classify } from './ingress.js';
 import { createLinkCode, deepLink, LINK_ATTEMPTS, matchLinkCode } from './link.js';
-import { activityTransition, emptyMemory, mailTriggers, sessionWhere, worksTriggers, type TriggerLetters } from './notify.js';
+import {
+  activityTransition,
+  emptyMemory,
+  finishedEvent,
+  letterEvent,
+  mailTriggers,
+  needsYouEvent,
+  roomDecisionEvent,
+  roomDecisionKey,
+  sessionWhere,
+  worksTriggers,
+  type TriggerLetters,
+} from './notify.js';
+import type { NewNotification, NotificationStore } from '../notifications/store.js';
+import type { Router } from '../notifications/router.js';
 import { createOutbox } from './outbox.js';
 import type { Outbox, Priority } from './outbox.js';
 import { createPoller } from './poller.js';
 import type { Poller } from './poller.js';
 import { createTelegramState } from './state.js';
-import { T } from './texts.js';
+import { telegramTexts } from './texts.js';
+import { notificationReason } from './notification-reason.js';
 import type { ReceiptKind } from './texts.js';
 import type { CardRecord, InlineKeyboard, TgUpdate } from './types.js';
 import { createVoiceTranscriber } from './voice.js';
+
+/** Показанная активность: тишина открытого хода — `working`, а не конец хода (false-done). */
+const presentedOf = (activity: SessionActivity | undefined): SessionActivity | undefined =>
+  activity === undefined ? undefined : presentedActivity(activity);
 
 export interface TelegramServiceDeps {
   home: string;
@@ -72,11 +94,11 @@ export interface TelegramServiceDeps {
    * или id не найден — имя строится по одному id.
    */
   providers?(): Promise<Record<string, Pick<ProviderEntry, 'id' | 'label'>>>;
-  assistant: Pick<AssistantService, 'ask' | 'cancel' | 'reset' | 'decide' | 'onState' | 'settings' | 'state'>;
+  assistant: Pick<AssistantService, 'ask' | 'cancel' | 'reset' | 'decide' | 'onState' | 'settings' | 'state' | 'card' | 'onCardChanged'>;
   /** Карточки согласия на папку (`ConsentsService` хоста): структурно, без импорта модуля согласий. */
   consents?: {
     list(): ConsentCard[];
-    decide(id: string, decision: 'allow' | 'deny'): Promise<{ applied: boolean; state: ConsentCard['state'] }>;
+    decide(id: string, decision: 'allow' | 'deny', roleChange?: { from: string; to: string | null }): Promise<{ applied: boolean; state: ConsentCard['state'] }>;
     onChange(listener: (change: { upsert: ConsentCard[]; removed: string[] }) => void): () => void;
   };
   /** `sendHumanLetter(input, { via: 'telegram' })`. */
@@ -90,6 +112,12 @@ export interface TelegramServiceDeps {
   /** `whisper-cli` и модель VAD, что передаёт окно; `null` — голос не распознаётся. */
   engine: { bin: string; vadModel: string } | null;
   macName: string;
+  /** Store уведомлений и роутер: повод пишется конвертом, доставку в Telegram ведёт drain (дизайн T3). */
+  notifications: {
+    store: Pick<NotificationStore, 'write' | 'ack' | 'markExpired' | 'dueOutbox' | 'markSent' | 'markFailed'>;
+    router: Pick<Router, 'dispatch'>;
+    hostId: string;
+  };
   now?(): number;
   log(line: string): void;
 }
@@ -111,7 +139,7 @@ export interface TelegramService {
 type FeedRecord = Extract<CardRecord, { kind: 'feed' }>;
 type RoomRecord = Extract<CardRecord, { kind: 'room' }>;
 type ConsentRecord = Extract<CardRecord, { kind: 'consent' }>;
-type SendOptions = { keyboard?: InlineKeyboard | null; silent?: boolean; plain?: boolean };
+type SendOptions = { keyboard?: InlineKeyboard | null; silent?: boolean; plain?: boolean; replyTo?: number };
 type FeedSnapshot = Result<'feed.snapshot'>;
 
 const WAIT_MS = 10 * 60_000;
@@ -122,6 +150,8 @@ const SNAPSHOT_RETRY_MS = [500, 1_500, 4_000] as const;
 const GETME_ATTEMPTS = 3;
 const GETME_TIMEOUT_MS = 15_000;
 const NOTE_MAX = 4_000;
+/** Как часто drain добирает записи: повторы `markFailed` и строки, заведённые ingest вне сервиса. */
+const DRAIN_MS = 30_000;
 
 const EMOJI: Partial<Record<ReceiptKind, string>> = {
   allowed: '✅',
@@ -164,12 +194,17 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
   const now = deps.now ?? Date.now;
   const log = (line: string): void => deps.log(maskTelegramTokens(line));
   const state = createTelegramState({ home: deps.home, now, log });
+  const locale = hostLocaleReader(deps.home);
+  const texts = () => telegramTexts(locale());
   const iso = (): string => new Date(now()).toISOString();
-  const clock = (): string => new Date(now()).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  const line = (kind: ReceiptKind): string => `${EMOJI[kind] ?? ''} ${T.receipt(kind, clock())}`.trim();
+  const line = (kind: ReceiptKind): string => {
+    const language = locale();
+    const clock = new Date(now()).toLocaleTimeString(language === 'en' ? 'en-GB' : language, { hour: '2-digit', minute: '2-digit' });
+    return `${EMOJI[kind] ?? ''} ${telegramTexts(language).receipt(kind, clock)}`.trim();
+  };
   const stateLine = (value: FeedCardState): string => {
     if (value === 'allowed' || value === 'denied' || value === 'answered') return line(value);
-    return value === 'elsewhere' ? T.answeredAtMac : T.expired;
+    return value === 'elsewhere' ? texts().answeredAtMac : texts().expired;
   };
 
   let cfg: ParleyConfig | null = null;
@@ -208,6 +243,9 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
   let noticeBuffer: string[] = [];
   let noticeSilent = true;
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Показ сообщения по notificationId: в store текста нет, он собирается в момент отправки. После рестарта пуст. */
+  const payloads = new Map<string, () => void>();
+  let drainTimer: ReturnType<typeof setInterval> | null = null;
 
   const owner = () => state.get().owner;
   const canSend = (): boolean => cfg?.telegramEnabled === true && token !== null && api !== null && owner() !== null && polling !== 'conflict';
@@ -273,6 +311,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     const base = {
       chat_id: chatId,
       ...(options.keyboard ? { reply_markup: { inline_keyboard: options.keyboard } } : {}),
+      ...(options.replyTo === undefined ? {} : { reply_parameters: { message_id: options.replyTo, allow_sending_without_reply: true } }),
       ...(options.silent === true ? { disable_notification: true } : {}),
     };
     try {
@@ -373,7 +412,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
 
   const cardHeader = (record: CardRecord): string => {
     if (record.kind === 'feed') return `<b>${escapeHtml(record.sessionName)}</b>`;
-    if (record.kind === 'consent') return `<b>${escapeHtml(T.consentHeader)}</b>`;
+    if (record.kind === 'consent') return `<b>${escapeHtml(texts().consentHeader)}</b>`;
     return record.kind === 'room' ? `<b>${escapeHtml(record.roomTitle)}</b>` : '';
   };
   const closedText = (shortId: string, record: CardRecord, text: string): string => {
@@ -442,8 +481,8 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       if (inflight.has(item.cardId)) closeEarly.set(`feed:${item.cardId}`, stateLine(item.state));
     }
     for (const id of data.removed) {
-      for (const [shortId, record] of open) if (record.cardId === id) closeCard(shortId, T.expired);
-      if (inflight.has(id)) closeEarly.set(`feed:${id}`, T.expired);
+      for (const [shortId, record] of open) if (record.cardId === id) closeCard(shortId, texts().expired);
+      if (inflight.has(id)) closeEarly.set(`feed:${id}`, texts().expired);
     }
     // Новый запрос подписанной сессии (второй подряд, запоздавший хук) уходит и без повода от активности.
     if (fresh.length === 0 || cfg?.telegramNeedsYou !== true || !canSend() || !subscribed.has(key)) return;
@@ -471,9 +510,61 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     return found === null ? path.basename(ref.projectPath) : sessionWhere(found.entry);
   };
 
+  /** Отправка записей outbox канала `telegram`: показ — замыкание из `payloads`, нет его — запись закрывается без сообщения. */
+  function drainNotifications(): void {
+    if (!canSend()) return;
+    const { store } = deps.notifications;
+    let skipped = 0;
+    try {
+      for (const row of store.dueOutbox(now(), 'telegram')) {
+        const present = payloads.get(row.notificationId);
+        payloads.delete(row.notificationId);
+        if (present === undefined) {
+          store.markSent(row.id, now());
+          skipped += 1;
+          continue;
+        }
+        try {
+          present();
+        } catch (error) {
+          log(`telegram: notification delivery failed: ${(error as Error).message}`);
+          // Исчерпанные попытки (state 'failed') — показ отбрасываем, иначе он остался бы в памяти навсегда.
+          if (store.markFailed(row.id, now())?.state !== 'failed') payloads.set(row.notificationId, present);
+          continue;
+        }
+        // Сообщение уже ушло: сбой отметки не должен вести к повторной отправке.
+        try {
+          store.markSent(row.id, now());
+        } catch (error) {
+          log(`telegram: notification markSent failed: ${(error as Error).message}`);
+        }
+      }
+    } catch (error) {
+      log(`telegram: notification drain failed: ${(error as Error).message}`);
+    }
+    if (skipped > 0) log(`telegram: ${skipped} notification(s) without payload marked handled`);
+  }
+
+  /** Повод → store → роутер → drain. Не вышло записать — показ идёт напрямую, Telegram не молчит из-за store. */
+  function publish(event: NewNotification, present: () => void): void {
+    const { store, router } = deps.notifications;
+    try {
+      const { row, created } = store.write(event, now());
+      if (!created) return;
+      router.dispatch(row, false);
+      payloads.set(row.notificationId, present);
+    } catch (error) {
+      log(`telegram: notification write failed: ${(error as Error).message}`);
+      present();
+      return;
+    }
+    drainNotifications();
+  }
+
   /** Базовая линия поводов: что уже есть сейчас, о том бот не пишет. */
   function rebase(): void {
     cancelWatches();
+    payloads.clear();
     memory = emptyMemory();
     if (owner() === null) return;
     const snapshot = deps.works.snapshot();
@@ -481,7 +572,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     for (const entry of snapshot.entries) {
       for (const session of entry.map.sessions) {
         const ref: SessionRef = { projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id };
-        activityTransition(memory, ref, session, deps.activity.get(ref)?.activity ?? null);
+        activityTransition(memory, ref, session, presentedOf(deps.activity.get(ref)?.activity) ?? null);
       }
     }
   }
@@ -501,7 +592,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
 
   function sendFeedCard(ref: SessionRef, name: string, where: string, card: FeedCard, buttons: boolean): void {
     const shortId = state.newShortId();
-    const message = feedCardMessage(card, { sessionName: name, where, projectPath: ref.projectPath, shortId, buttons }, 0);
+    const message = feedCardMessage(card, { sessionName: name, where, projectPath: ref.projectPath, shortId, buttons }, 0, locale());
     inflight.set(card.cardId, ref);
     subscribe(ref);
     send(
@@ -546,9 +637,9 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       if (next < card.questions.length) {
         const answered = card.questions[record.question]?.question ?? '';
         const [answer = ''] = Object.values(decision.answers);
-        const message = feedCardMessage(card, { sessionName: record.sessionName, where: whereOf(record.ref), projectPath: record.ref.projectPath, shortId, buttons: true }, next);
+        const message = feedCardMessage(card, { sessionName: record.sessionName, where: whereOf(record.ref), projectPath: record.ref.projectPath, shortId, buttons: true }, next, locale());
         const base = originals.get(shortId) ?? cardHeader(record);
-        edit(record.chatId, record.messageId, receiptText(base, escapeHtml(`✅ ${T.assistantAnswerLine(answered.split('\n')[0] ?? '', answer)}`)));
+        edit(record.chatId, record.messageId, receiptText(base, escapeHtml(`✅ ${texts().assistantAnswerLine(answered.split('\n')[0] ?? '', answer)}`)));
         advancing.add(shortId);
         send(
           'card',
@@ -570,10 +661,10 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     }
     let result: Result<'feed.decide'>;
     try {
-      result = deps.feed.decide(record.ref, record.cardId, final);
+      result = await deps.feed.decide(record.ref, record.cardId, final);
     } catch (error) {
       if (error instanceof HostError && error.code === 'not_found') {
-        closeCard(shortId, T.expired);
+        closeCard(shortId, texts().expired);
         return '';
       }
       throw error;
@@ -585,8 +676,8 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       return '';
     }
     // Хук ещё не удержан: карточка в окне жива, пусть нажмут позже. Любое решённое состояние — ответили у Mac.
-    if (result.state === 'pending') return T.notReadyYet;
-    closeCard(shortId, T.answeredAtMac);
+    if (result.state === 'pending') return texts().notReadyYet;
+    closeCard(shortId, texts().answeredAtMac);
     return '';
   }
 
@@ -596,14 +687,14 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     const fresh = freshFeed(shortId);
     if (fresh === null || advancing.has(shortId)) return '';
     if (card === null) {
-      closeCard(shortId, T.expired);
+      closeCard(shortId, texts().expired);
       return '';
     }
     const decision = feedDecisionFor(card, code, undefined, fresh.question);
     if (decision === null) return '';
     if (decision === 'other') {
       state.putCard(shortId, { ...fresh, wait: { kind: 'other', until: new Date(now() + WAIT_MS).toISOString() } });
-      send('notice', T.otherPrompt, { plain: true });
+      send('notice', texts().otherPrompt, { plain: true });
       return '';
     }
     return applyFeedDecision(shortId, fresh, card, decision);
@@ -617,7 +708,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     if (room === undefined || proposal === null || proposal === undefined) return;
     const shortId = state.newShortId();
     const from = participantLabel(entry.map, proposal.from);
-    const message = roomCardMessage({ roomTitle: room.title, where: sessionWhere(entry), proposal: { ...proposal, from }, shortId });
+    const message = roomCardMessage({ roomTitle: room.title, where: sessionWhere(entry), proposal: { ...proposal, from }, shortId }, locale());
     const sendKey = roomKey(entry.projectPath, entry.map.work.id, room.id, proposal.id, proposal.rev);
     sending.add(sendKey);
     send('card', message.text, { keyboard: message.keyboard }, (messageId, chatId) => {
@@ -665,13 +756,18 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       }
       if (error instanceof HostError) {
         log(`telegram: room decision failed: ${error.message}`);
-        closeCard(shortId, T.expired);
+        closeCard(shortId, texts().expired);
         return false;
       }
       throw error;
     }
     state.audit({ kind: 'decision', shortId, result: action });
     closeCard(shortId, line(action === 'accept' ? 'accepted' : 'returned'));
+    try {
+      deps.notifications.store.ack(roomDecisionKey(record.workId, record.roomId, record.proposalId, record.rev), 'telegram', now());
+    } catch (error) {
+      log(`telegram: notification ack failed: ${(error as Error).message}`);
+    }
     return true;
   }
 
@@ -684,7 +780,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     const fresh = state.get().cards[shortId];
     if (fresh === undefined || fresh.kind !== 'room') return;
     state.putCard(shortId, { ...fresh, wait: { kind: 'note', until: new Date(now() + WAIT_MS).toISOString() } });
-    send('notice', T.returnNotePrompt(record.from), { plain: true });
+    send('notice', texts().returnNotePrompt(record.from), { plain: true });
   }
 
   // ── Поводы ──────────────────────────────────────────────────────────────────────────────────────
@@ -735,17 +831,17 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
      * берётся на момент сообщения, а не перехода: хук и время сброса ложатся чуть позже активности. Без `need` — пусто.
      */
     const reason = async (): Promise<string> => {
-      const need = sessionNeed(session, deps.activity.get(ref)?.activity ?? triggered);
+      const need = sessionNeed(session, presentedOf(deps.activity.get(ref)?.activity) ?? triggered);
       if (need === null) return '';
       const registry = await deps.providers?.().catch(() => undefined);
-      return ` — ${needReason(need, new Date(now()), providerLabel(registry?.[session.provider] ?? { id: session.provider, label: '' }))}`;
+      return ` — ${notificationReason(need, new Date(now()), providerLabel(registry?.[session.provider] ?? { id: session.provider, label: '' }), locale())}`;
     };
     const tell = async (last: FeedText | undefined): Promise<void> => {
       const why = await reason();
       // Пока читался реестр, человек мог ответить: «нужен ты» уже снят.
       if (!canSend() || memory.levels.get(key) !== 'blocked') return;
       const tail = last === undefined ? '' : `\n<pre>${escapeHtml(lastLines(last.text))}</pre>`;
-      notice(`${escapeHtml(`${T.needsYou(name, where)}${why}`)}${tail}`, false);
+      notice(`${escapeHtml(`${texts().needsYou(name, where)}${why}`)}${tail}`, false);
     };
     const fail = (error: unknown): void => log(`telegram: needs-you failed: ${(error as Error).message}`);
     if (deps.feed === undefined) {
@@ -777,7 +873,13 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     const trigger = activityTransition(memory, ref, found.session, live.activity);
     const key = refKey(ref);
     if (trigger === 'needs-you') {
-      watchBlocked(ref, found.entry, found.session, live.activity);
+      const { entry, session } = found;
+      // Тумблер проверяется и при записи, и перед показом: он мог смениться между ними.
+      if (cfg?.telegramNeedsYou === true) {
+        publish(needsYouEvent(ref, now(), deps.notifications.hostId), () => {
+          if (cfg?.telegramNeedsYou === true) watchBlocked(ref, entry, session, live.activity);
+        });
+      }
     } else if (memory.levels.get(key) === 'blocked') {
       // Сессия всё ещё ждёт: это может быть следующий запрос подряд или запоздавший хук.
       if (cfg?.telegramNeedsYou === true) {
@@ -786,7 +888,10 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     } else {
       cancelWatch(key);
       if (trigger === 'unseen' && cfg?.telegramFinished === true) {
-        notice(escapeHtml(T.finished(found.session.label, sessionWhere(found.entry))), true);
+        const { entry, session } = found;
+        publish(finishedEvent(ref, now(), deps.notifications.hostId), () => {
+          if (cfg?.telegramFinished === true) notice(escapeHtml(texts().finished(session.label, sessionWhere(entry))), true);
+        });
       }
     }
   }
@@ -798,12 +903,26 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       const open = state.cardsFor(
         (card) => card.kind === 'room' && card.projectPath === entry.projectPath && card.workId === entry.map.work.id && card.roomId === roomId && card.proposalId === previous.id && card.rev === previous.rev,
       );
-      const text = result === 'gone' ? T.expired : line(result);
+      const text = result === 'gone' ? texts().expired : line(result);
       for (const [shortId] of open) closeCard(shortId, text);
       const sendKey = roomKey(entry.projectPath, entry.map.work.id, roomId, previous.id, previous.rev);
       if (sending.has(sendKey)) closeEarly.set(sendKey, text);
+      // Окно действия закрылось: решение в окне — ack (false, если Telegram уже закрыл строку), иначе строка истекает.
+      const rowKey = roomDecisionKey(entry.map.work.id, roomId, previous.id, previous.rev);
+      try {
+        if (result === 'accepted' || result === 'returned') deps.notifications.store.ack(rowKey, 'island', now());
+        else deps.notifications.store.markExpired(rowKey);
+      } catch (error) {
+        log(`telegram: notification close failed: ${(error as Error).message}`);
+      }
     }
-    if (cfg?.telegramNeedsYou === true) for (const { entry, room } of triggers.decisions) sendRoomCard(entry, room.id);
+    if (cfg?.telegramNeedsYou === true) {
+      for (const { entry, room } of triggers.decisions) {
+        publish(roomDecisionEvent(entry, room, deps.notifications.hostId), () => {
+          if (cfg?.telegramNeedsYou === true) sendRoomCard(entry, room.id);
+        });
+      }
+    }
   }
 
   /**
@@ -821,8 +940,11 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       const from = participantLabel(entry.map, message.from);
       const roomTitle = message.roomId === null ? null : entry.map.rooms.find((room) => room.id === message.roomId)?.title;
       const where = roomTitle === undefined || roomTitle === null ? sessionWhere(entry) : `${roomTitle} · ${sessionWhere(entry)}`;
-      send('card', `<b>${escapeHtml(T.letter(from, where))}</b>\n<pre>${escapeHtml(clipText(message.text))}</pre>`, {}, (messageId) => {
-        state.putLetter(messageId, { projectPath: entry.projectPath, workId: entry.map.work.id, roomId: message.roomId, from: message.from, at: iso() });
+      publish(letterEvent(entry, message, deps.notifications.hostId), () => {
+        if (cfg?.telegramMail !== true) return;
+        send('card', `<b>${escapeHtml(texts().letter(from, where))}</b>\n<pre>${escapeHtml(clipText(message.text, undefined, locale()))}</pre>`, {}, (messageId) => {
+          state.putLetter(messageId, { projectPath: entry.projectPath, workId: entry.map.work.id, roomId: message.roomId, from: message.from, at: iso() });
+        });
       });
     }
   }
@@ -832,7 +954,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
   function sendAssistantCard(proposal: AssistantProposal): void {
     if (!canSend()) return;
     const shortId = state.newShortId();
-    const message = assistantCardMessage(proposal);
+    const message = assistantCardMessage(proposal, locale());
     const sendKey = `assistant:${proposal.id}`;
     sending.add(sendKey);
     send(
@@ -852,8 +974,10 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     );
   }
 
-  function closeAssistantCard(proposalId: string, receipt: 'sent' | 'done' | 'cancelled' | 'current'): void {
-    const text = receipt === 'current' ? T.noLongerCurrent : line(receipt);
+  function closeAssistantCard(proposalId: string, receipt: 'sent' | 'done' | 'stopped' | 'cancelled' | 'current', extra?: string): void {
+    const head = receipt === 'current' ? texts().noLongerCurrent : line(receipt);
+    // Экранирует `closeCard` (`closedText`) — один раз на всё, в том числе на `extra`.
+    const text = extra === undefined || extra === '' ? head : `${head}\n${extra}`;
     for (const [shortId] of state.cardsFor((card) => card.kind === 'assistant' && card.proposalId === proposalId)) closeCard(shortId, text);
     if (sending.has(`assistant:${proposalId}`)) closeEarly.set(`assistant:${proposalId}`, text);
   }
@@ -861,17 +985,22 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
   // ── Карточки согласия на папку ─────────────────────────────────────────────────────────────────
 
   /** `S03 Ruslan (agent)`; без названной сессии — только источник запуска. */
-  const consentLabel = ({ requestedBy }: ConsentCard): string => {
+  const consentLabel = (card: ConsentCard): string => {
+    if (card.kind === 'agent-switch') return card.requestedBy.label;
+    const { requestedBy } = card;
     const who = requestedBy.label ?? requestedBy.sessionId;
     return who === undefined ? requestedBy.source : `${who} (${requestedBy.source})`;
   };
 
   function sendConsentCard(card: ConsentCard): void {
     const sendKey = `consent:${card.id}`;
+    // Карточка серверов MCP (спека 2026-11-02, 7) в Telegram не уходит: выбор серверов делает окно или остров, а кнопка
+    // «Trust» без выбора включила бы не то, что человек ожидает.
+    if (card.kind === 'project-mcp') return;
     if (cfg?.telegramCards !== true || sending.has(sendKey)) return;
     if (state.cardsFor((record) => record.kind === 'consent' && record.consentId === card.id).length > 0) return;
     const shortId = state.newShortId();
-    const message = consentCardMessage({ card, projectName: path.basename(card.projectPath), requestedByLabel: consentLabel(card), shortId });
+    const message = consentCardMessage({ card, projectName: path.basename(card.projectPath), requestedByLabel: consentLabel(card), shortId }, locale());
     sending.add(sendKey);
     send(
       'card',
@@ -893,9 +1022,9 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
   /** Карточка закрыта решением в другом месте (окно, остров) или убрана хостом. */
   function closeConsentCard(consentId: string): void {
     if (deciding.has(consentId)) return;
-    for (const [shortId] of state.cardsFor((card) => card.kind === 'consent' && card.consentId === consentId)) closeCard(shortId, T.answeredAtMac);
+    for (const [shortId] of state.cardsFor((card) => card.kind === 'consent' && card.consentId === consentId)) closeCard(shortId, texts().answeredAtMac);
     const sendKey = `consent:${consentId}`;
-    if (sending.has(sendKey)) closeEarly.set(sendKey, T.answeredAtMac);
+    if (sending.has(sendKey)) closeEarly.set(sendKey, texts().answeredAtMac);
   }
 
   function onConsentsChanged(change: { upsert: ConsentCard[]; removed: string[] }): void {
@@ -915,20 +1044,26 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
 
   async function consentAction(shortId: string, record: ConsentRecord, code: string): Promise<void> {
     if (deps.consents === undefined) {
-      closeCard(shortId, T.noLongerCurrent);
+      closeCard(shortId, texts().noLongerCurrent);
       return;
     }
     if (deciding.has(record.consentId)) return;
     const decision = code === CALLBACK_CODES.allow ? 'allow' : 'deny';
     deciding.add(record.consentId);
     let result: { applied: boolean; state: ConsentCard['state'] };
+    const card = deps.consents.list().find((candidate) => candidate.id === record.consentId);
+    const isSwitch = card?.kind === 'agent-switch';
+    // Смена роли была строкой карточки в чате (спека 2026-11-12, 2.4): Allow её подтверждает.
+    const ack = decision === 'allow' && card?.kind === 'agent-switch' && card.roleChange !== undefined
+      ? { from: card.roleChange.from, to: card.roleChange.to }
+      : undefined;
     try {
-      result = await deps.consents.decide(record.consentId, decision);
+      result = ack === undefined ? await deps.consents.decide(record.consentId, decision) : await deps.consents.decide(record.consentId, decision, ack);
     } finally {
       deciding.delete(record.consentId);
     }
     state.audit({ kind: 'decision', shortId, result: result.applied ? decision : `not applied (${result.state})` });
-    closeCard(shortId, !result.applied ? T.answeredAtMac : decision === 'allow' ? T.trusted : T.denied);
+    closeCard(shortId, !result.applied ? texts().answeredAtMac : decision === 'allow' ? (isSwitch ? texts().switchAllowed : texts().trusted) : texts().denied);
   }
 
   // ── Входящие ────────────────────────────────────────────────────────────────────────────────────
@@ -941,7 +1076,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
 
   async function answerWaiting(shortId: string, record: FeedRecord | RoomRecord, text: string): Promise<void> {
     if (record.kind === 'room') {
-      if (await resolveRoom(shortId, record, 'return', text)) send('notice', T.sentAsNote(record.from), { plain: true });
+      if (await resolveRoom(shortId, record, 'return', text)) send('notice', texts().sentAsNote(record.from), { plain: true });
       return;
     }
     if (advancing.has(shortId)) return;
@@ -949,12 +1084,12 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     const fresh = freshFeed(shortId);
     if (fresh === null) return;
     if (card === null) {
-      closeCard(shortId, T.expired);
+      closeCard(shortId, texts().expired);
       return;
     }
     const decision = feedDecisionFor(card, CALLBACK_CODES.other, text, fresh.question);
     if (decision === null || decision === 'other') return;
-    const toast = await applyFeedDecision(shortId, fresh, card, decision, () => send('notice', T.sentAsAnswer(fresh.sessionName), { plain: true }));
+    const toast = await applyFeedDecision(shortId, fresh, card, decision, () => send('notice', texts().sentAsAnswer(fresh.sessionName), { plain: true }));
     if (toast !== '') send('notice', toast, { plain: true });
   }
 
@@ -967,7 +1102,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       await requireApi().call('setMessageReaction', { chat_id: chatId, message_id: messageId, reaction: [{ type: 'emoji', emoji: '👍' }] });
     } catch {
       const entry = entryOf(letter.projectPath, letter.workId);
-      send('notice', T.sentTo(entry === undefined ? letter.from : participantLabel(entry.map, letter.from)), { plain: true });
+      send('notice', texts().sentTo(entry === undefined ? letter.from : participantLabel(entry.map, letter.from)), { plain: true });
     }
     return true;
   }
@@ -991,18 +1126,18 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     if (!canSend()) return;
     if ('error' in result) {
       state.audit({ kind: 'voice', result: result.error });
-      const text = result.error === 'off' ? T.voiceOff : result.error === 'too-long' ? T.voiceTooLong : T.voiceFailed;
+      const text = result.error === 'off' ? texts().voiceOff : result.error === 'too-long' ? texts().voiceTooLong : texts().voiceFailed;
       send('notice', text, { plain: true });
       return;
     }
     state.audit({ kind: 'voice', text: result.text, result: 'heard' });
-    send('notice', T.heard(result.text), { plain: true });
+    send('notice', texts().heard(result.text), { plain: true });
     await onText(result.text, messageId, null);
   }
 
   async function onCommand(name: 'status' | 'new' | 'help' | 'skip' | 'start'): Promise<void> {
     if (name === 'help' || name === 'start') {
-      send('notice', T.help, { plain: true });
+      send('notice', texts().help, { plain: true });
       return;
     }
     if (name === 'skip') {
@@ -1014,12 +1149,12 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
         return;
       }
       state.putCard(shortId, withoutWait(record));
-      send('notice', T.waitCancelled, { plain: true });
+      send('notice', texts().waitCancelled, { plain: true });
       return;
     }
     if (name === 'new') {
       // Карточка прежнего разговора больше ничего не решает.
-      for (const [shortId] of state.cardsFor((card) => card.kind === 'assistant')) closeCard(shortId, T.noLongerCurrent);
+      for (const [shortId] of state.cardsFor((card) => card.kind === 'assistant')) closeCard(shortId, texts().noLongerCurrent);
     }
     await bridge?.onCommand(name);
   }
@@ -1046,11 +1181,22 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     rebase();
     syncHold();
     state.audit({ kind: 'link', result: 'linked' });
-    await requireApi()
-      .call('setMyCommands', { commands: T.commands })
-      .catch((error: unknown) => log(`telegram: setMyCommands failed: ${(error as Error).message}`));
-    send('notice', T.linked(deps.macName), { plain: true });
+    await registerCommands(requireApi());
+    send('notice', texts().linked(deps.macName), { plain: true });
     changed();
+  }
+
+  let commandsLocale: AppLocale | null = null;
+  async function registerCommands(bot: BotApi): Promise<void> {
+    const language = locale();
+    if (commandsLocale === language) return;
+    commandsLocale = language;
+    try {
+      await bot.call('setMyCommands', { commands: telegramTexts(language).commands });
+    } catch (error) {
+      if (api === bot && commandsLocale === language) commandsLocale = null;
+      log(`telegram: setMyCommands failed: ${(error as Error).message}`);
+    }
   }
 
   async function onCallback(inbound: { id: string; data: string; messageId: number | null }): Promise<void> {
@@ -1062,7 +1208,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     const forget = (): string => {
       // Записи нет: текст сообщения мог быть честной квитанцией, поэтому снимаем только кнопки.
       if (chatId !== undefined && inbound.messageId !== null) stripKeyboard(chatId, inbound.messageId);
-      return T.noLongerCurrent;
+      return texts().noLongerCurrent;
     };
     if (parsed?.family === 'pa1') {
       const recorded = state
@@ -1087,7 +1233,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
 
   const detached = (task: () => Promise<void>): void => {
     voiceTail = voiceTail.then(task).catch((error: unknown) => {
-      if (error instanceof HostError && canSend()) send('notice', T.couldNot(maskTelegramTokens(error.message)), { plain: true });
+      if (error instanceof HostError && canSend()) send('notice', texts().couldNot(maskTelegramTokens(error.displayMessage(locale()))), { plain: true });
       else log(`telegram: voice failed: ${error instanceof Error ? error.message : String(error)}`);
     });
   };
@@ -1123,7 +1269,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     } catch (error) {
       if (!(error instanceof HostError)) throw error;
       log(`telegram: update failed: ${error.message}`);
-      send('notice', T.couldNot(maskTelegramTokens(error.message)), { plain: true });
+      send('notice', texts().couldNot(maskTelegramTokens(error.displayMessage(locale()))), { plain: true });
     }
   }
 
@@ -1137,6 +1283,9 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     noticeTimer = null;
     noticeBuffer = [];
     noticeSilent = true;
+    payloads.clear();
+    if (drainTimer !== null) clearInterval(drainTimer);
+    drainTimer = null;
     poller?.stop();
     poller = null;
     outbox?.clear();
@@ -1153,9 +1302,16 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
   function closeStaleCards(text: string): void {
     state.pruneCards();
     for (const [shortId, record] of state.cardsFor(() => true)) {
-      const html = closedText(shortId, record, text);
+      const original = originals.get(shortId);
       state.dropCard(shortId);
-      edit(record.chatId, record.messageId, html);
+      originals.delete(shortId);
+      if (original !== undefined) {
+        edit(record.chatId, record.messageId, receiptText(original, escapeHtml(text)));
+      } else {
+        // После перезапуска есть только ID сообщения. Снимаем кнопки, сохраняя исходную карточку.
+        stripKeyboard(record.chatId, record.messageId);
+        if (owner()?.chatId === record.chatId) send('card', text, { plain: true, replyTo: record.messageId });
+      }
     }
   }
 
@@ -1169,6 +1325,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       ...(deps.apiBase === undefined ? {} : { baseUrl: deps.apiBase }),
     });
     api = bot;
+    commandsLocale = null;
     outbox = createOutbox({ log });
     voice = createVoiceTranscriber({
       api: bot,
@@ -1179,16 +1336,27 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       log,
     });
     rebase();
-    if (owner() !== null) closeStaleCards(staleText);
+    if (drainTimer !== null) clearInterval(drainTimer);
+    drainTimer = setInterval(drainNotifications, DRAIN_MS);
+    drainTimer.unref?.();
+    if (owner() !== null) {
+      closeStaleCards(staleText);
+      enqueue('notice', async (bot) => { await registerCommands(bot); });
+    }
     poller = createPoller({
       api: bot,
+      locale,
       offset: () => state.get().offset,
       setOffset: (next) => {
         if (mine === generation) state.update({ offset: next });
       },
       seen: (updateId) => state.seen(updateId),
       onUpdate: async (update) => {
-        if (mine === generation) await onUpdate(update);
+        if (mine !== generation) return;
+        if (owner() !== null && commandsLocale !== locale()) {
+          enqueue('notice', async (bot) => { await registerCommands(bot); }, 'commands');
+        }
+        await onUpdate(update);
       },
       onStatus: (next, error) => setPolling(next, error === null ? null : maskTelegramTokens(error)),
       log,
@@ -1204,9 +1372,9 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
         const me = await bot.call<{ username?: string }>('getMe', {}, { timeoutMs: GETME_TIMEOUT_MS });
         return { username: me.username ?? '' };
       } catch (error) {
-        if (error instanceof BotApiError && (error.status === 401 || error.status === 404)) throw new HostError('bad_request', 'Telegram rejected the token');
+        if (error instanceof BotApiError && (error.status === 401 || error.status === 404)) throw new HostError('bad_request', hostText('telegramTokenRejected'));
         if (error instanceof BotApiError && error.status === 0 && attempt < GETME_ATTEMPTS) continue;
-        throw new HostError('internal', maskTelegramTokens(`Could not reach Telegram: ${error instanceof Error ? error.message : String(error)}`));
+        throw new HostError('internal', hostText('telegramUnreachable', { detail: maskTelegramTokens(error instanceof Error ? error.message : String(error)) }));
       }
     }
   }
@@ -1223,11 +1391,12 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       }
       bridge = createAssistantBridge({
         assistant: deps.assistant,
+        locale,
         sendText: async (text) => {
           if (canSend()) send('notice', text, { plain: true });
         },
         sendCard: async (proposal) => sendAssistantCard(proposal),
-        closeCard: async (proposalId, receipt) => closeAssistantCard(proposalId, receipt),
+        closeCard: async (proposalId, receipt, extra) => closeAssistantCard(proposalId, receipt, extra),
         typing: () => {
           const chatId = owner()?.chatId;
           if (chatId === undefined || !canSend()) return;
@@ -1246,10 +1415,10 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       unsubs.push(
         deps.works.onChange((snapshot) => onWorks(snapshot)),
         deps.works.onMail((notice) => onMail(notice)),
-        deps.activity.onChange((ref, live) => onActivity(ref, live)),
+        deps.activity.onChange((ref, live) => onActivity(ref, { activity: presentedActivity(live.activity) })),
       );
       if (deps.consents !== undefined) unsubs.push(deps.consents.onChange((change) => onConsentsChanged(change)));
-      begin(T.restarted);
+      begin(texts().restarted);
       // База для `changed()`: окно уже знает это состояние из `telegram.status`, повторять его событием незачем.
       lastBroadcast = statusKey();
     },
@@ -1266,7 +1435,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
 
     async setToken(raw) {
       const candidate = raw.trim();
-      if (!TELEGRAM_TOKEN_RE.test(candidate)) throw new HostError('bad_request', 'Token looks wrong');
+      if (!TELEGRAM_TOKEN_RE.test(candidate)) throw new HostError('bad_request', hostText('telegramInvalidToken'));
       const me = await getMe(
         createBotApi({
           token: candidate,
@@ -1285,7 +1454,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       }
       disable();
       token = candidate;
-      begin(T.noLongerCurrent);
+      begin(texts().noLongerCurrent);
       changed();
       return { botUsername: me.username, hint: savedHint };
     },
@@ -1300,8 +1469,8 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     },
 
     async link() {
-      if (token === null) throw new HostError('conflict', 'Set the bot token first');
-      if (owner() !== null) throw new HostError('conflict', 'Unlink first');
+      if (token === null) throw new HostError('conflict', hostText('telegramMissingToken'));
+      if (owner() !== null) throw new HostError('conflict', hostText('telegramUnlinkFirst'));
       const { code, pending } = createLinkCode(now());
       state.update({ pendingLink: pending });
       changed();
@@ -1317,6 +1486,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       noticeBuffer = [];
       noticeSilent = true;
       outbox?.clear();
+      payloads.clear();
       unsubscribeAll();
       inflight.clear();
       originals.clear();
@@ -1324,7 +1494,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
         state.dropCard(shortId);
         edit(record.chatId, record.messageId, html);
       }
-      if (chatId !== undefined) send('notice', T.unlinked, { plain: true });
+      if (chatId !== undefined) send('notice', texts().unlinked, { plain: true });
       state.clearLetters();
       state.update({ owner: null, pendingLink: null });
       memory = emptyMemory();
@@ -1334,9 +1504,9 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     },
 
     async takeOver() {
-      if (cfg?.telegramEnabled !== true || token === null) throw new HostError('conflict', 'Telegram is not active');
+      if (cfg?.telegramEnabled !== true || token === null) throw new HostError('conflict', hostText('telegramInactive'));
       rebase();
-      if (poller === null) begin(T.noLongerCurrent);
+      if (poller === null) begin(texts().noLongerCurrent);
       else poller.start({ skipBacklog: true });
       syncHold();
     },
@@ -1347,12 +1517,12 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       if (!started) return;
       if (!config.telegramEnabled) {
         if (was || poller !== null) disable();
-      } else if (!was || poller === null) begin(T.noLongerCurrent);
+      } else if (!was || poller === null) begin(texts().noLongerCurrent);
       changed();
     },
 
     reminderWhileOff(reminder) {
-      if (canSend()) send('notice', T.reminderOff(reminder.id, reminder.what), { plain: true });
+      if (canSend()) send('notice', texts().reminderOff(reminder.id, reminder.what), { plain: true });
     },
   };
 }

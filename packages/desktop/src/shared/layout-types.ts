@@ -32,10 +32,17 @@ export interface SplitNode {
   children: [LayoutNode, LayoutNode];
 }
 
-export type FileRootSpec = { kind: 'project' } | { kind: 'worktree'; sessionId: string };
+/**
+ * `external` — файл вне корней работ (⌘-клик по пути вне корней, 2026-10-31: только чтение). Вкладка с таким
+ * корнем хранит в `path` абсолютный realpath, который вернул main; запись и git для неё закрыты.
+ */
+export type FileRootSpec = { kind: 'project' } | { kind: 'worktree'; sessionId: string } | { kind: 'external' };
 
 /** Вид вкладки сессии (план 2026-10-01, решение 6): лента «Chat» или терминал. */
 export type TerminalView = 'chat' | 'terminal';
+
+/** Вид вкладки комнаты: лента или доска плана. */
+export type RoomView = 'feed' | 'board';
 
 /**
  * Цель «To» вкладки браузера (спека браузера 4.5): куда ложатся файлы-контексты — сессия или комната работы. В
@@ -48,10 +55,11 @@ export type TabSpec =
   // view: нет поля — умолчание по сессии (`renderer/lib/feed-view.ts`); есть — выбор человека переключателем.
   | { kind: 'terminal'; id: string; sessionId: string; view?: TerminalView }
   | { kind: 'mail'; id: 'mail' }
-  | { kind: 'room'; id: string; roomId: string }
+  | { kind: 'board'; id: 'board' }
+  | { kind: 'room'; id: string; roomId: string; view?: 'board' }
   // commit: null — все изменения ветки, иначе один коммит.
   | { kind: 'diff'; id: string; sessionId: string; commit: string | null }
-  // path — относительный.
+  // path — относительный; у корня `external` — абсолютный.
   | { kind: 'file'; id: string; root: FileRootSpec; path: string }
   // viewport: нет поля — Fit (спека 2026-10-07-browser-devtools-agent-design.md, 4.2); размер переживает перезапуск.
   // target: нет поля — умолчание, сессия в фокусе работы (спека браузера 4.5).
@@ -68,6 +76,8 @@ export interface BrowserPanelPage {
   id: string;
   url: string;
   viewport?: ViewportSpec;
+  /** Страницу открыл агент (`browser_open`): только такую `browser_close` закрывает. Нет поля — открыл человек (так читаются и старые раскладки). */
+  openedBy?: 'agent';
 }
 
 /**

@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -11,12 +11,16 @@ import {
   assistantCommand,
   codexModelsFile,
   commandInPath,
+  probeCliVersion,
+  qwenModelsFile,
+  opencodeModelsFile,
   commandBinary,
   effortsFor,
   loadProviders,
   isClaudeCode,
   modelChoiceError,
   printCommand,
+  providerReadinessError,
   providersFile,
   providersWithHistory,
   resolveModelEffort,
@@ -47,6 +51,8 @@ const CODEX_TUI_ARGS = [
   'tui.notification_method="osc9"',
   '-c',
   'tui.notification_condition="always"',
+  '-c',
+  'check_for_update_on_startup=false',
 ];
 /** Всё, что codex получает при запуске без единой подстановки. */
 const CODEX_STATIC_ARGS = ['--no-daemon', ...CODEX_TUI_ARGS];
@@ -68,6 +74,17 @@ describe('реестр провайдеров', () => {
     });
   });
 
+  it('codex: и запуск, и resume несут -c check_for_update_on_startup=false парой', () => {
+    for (const args of [
+      startCommand(PROVIDERS.codex).args,
+      resumeCommand(PROVIDERS.codex, { providerSessionId: 'uuid-1' }).args,
+    ]) {
+      const i = args.indexOf('check_for_update_on_startup=false');
+      expect(i).toBeGreaterThan(0);
+      expect(args[i - 1]).toBe('-c');
+    }
+  });
+
   it('GLM resumes through official Claude Code', () => {
     expect(resumeCommand(PROVIDERS.glm, { providerSessionId: 'что-угодно' })).toEqual({
       command: 'claude',
@@ -87,7 +104,25 @@ describe('реестр провайдеров', () => {
       providersWithHistory()
         .map((p) => p.id)
         .sort(),
-    ).toEqual(['claude', 'codex', 'glm']);
+    ).toEqual(['claude', 'codex', 'glm', 'opencode', 'qwen']);
+  });
+
+  it('qwen: the spec 3.3 entry, the system-settings MCP route, no first prompt and no --yolo', () => {
+    const qwen = PROVIDERS.qwen;
+    expect(qwen).toMatchObject({ id: 'qwen', family: 'qwen', label: 'Qwen Code', linkBy: 'session-id', hasHistory: true });
+    expect(qwen.runner).toMatchObject({ command: 'qwen', minVersion: '0.27.2', mcpConfig: 'qwen-system-settings' });
+    expect(qwen.runner.args).toEqual(['--session-id', '{sessionUuid}', '--approval-mode', '{approvalMode}',
+      '--append-system-prompt', '{systemPrompt}', '-m', '{model}']);
+    expect(qwen.runner.resumeArgs).toEqual(['--resume', '{providerSessionId}', '--approval-mode', '{approvalMode}',
+      '--append-system-prompt', '{systemPrompt}', '-m', '{model}']);
+    // No first-prompt flag (spec 3.4 amendment): the brief is typed once the session is ready.
+    for (const template of [qwen.runner.args, qwen.runner.resumeArgs]) {
+      expect(template).not.toContain('--yolo');
+      expect(template).not.toContain('{prompt}');
+    }
+    expect(startCommand(qwen, { sessionUuid: 'u', approvalMode: 'default' })).toEqual({
+      command: 'qwen', args: ['--session-id', 'u', '--approval-mode', 'default'],
+    });
   });
 
   it('у каждого провайдера есть подпись и команда', () => {
@@ -166,6 +201,15 @@ describe('подстановка аргументов запуска', () => {
     expect(resumeCommand(PROVIDERS.claude, { providerSessionId: 'bb2137cb' }).args).not.toContain(
       '--append-system-prompt',
     );
+  });
+
+  it.each(['claude', 'glm'] as const)('%s: промпт после --disallowedTools отделён `--`, без промпта `--` выпадает', provider => {
+    const subs = { disallowedTools: 'Edit,Write', providerSessionId: 'bb2137cb' };
+    for (const command of [startCommand, resumeCommand]) {
+      const withPrompt = command(PROVIDERS[provider], { ...subs, prompt: 'хочу два слова' }).args;
+      expect(withPrompt.slice(-4)).toEqual(['--disallowedTools', 'Edit,Write', '--', 'хочу два слова']);
+      expect(command(PROVIDERS[provider], subs).args).not.toContain('--');
+    }
   });
 
   it('провайдеру без такой возможности вставка не достаётся', () => {
@@ -767,6 +811,34 @@ describe('commandInPath', () => {
     expect(await commandInPath('стаб-агент', env())).toBe(true);
   });
 
+  it('CLI из таблицы по точному ожидаемому пути ~/.local/bin находится и без PATH; подмена важнее; чужая команда туда не смотрит', async () => {
+    const bin = path.join(dir, 'home/.local/bin');
+    await mkdir(bin, { recursive: true });
+    for (const name of ['qwen', 'opencode']) {
+      await writeFile(path.join(bin, name), '#!/bin/sh\necho 0.28.0\n', 'utf8');
+      await chmod(path.join(bin, name), 0o755);
+    }
+    const home = { HOME: path.join(dir, 'home'), PATH: '' };
+    expect(await commandInPath('qwen', home)).toBe(true);
+    expect(await probeCliVersion('qwen', 5000, home)).toBe('0.28.0');
+    expect(await commandInPath('opencode', home)).toBe(false);
+    expect(await commandInPath('qwen', { ...home, PARLEY_QWEN_BIN: path.join(dir, 'нет') })).toBe(false);
+  });
+
+  it('opencode: probeCliVersion reads `opencode v2.2.7` and a bare 1.x version, and nothing from other output', async () => {
+    const bin = path.join(dir, 'oc');
+    await mkdir(bin, { recursive: true });
+    const script = path.join(bin, 'opencode');
+    const run = async (output: string): Promise<string | null> => {
+      await writeFile(script, `#!/bin/sh\necho '${output}'\n`, 'utf8');
+      await chmod(script, 0o755);
+      return probeCliVersion('opencode', 5000, { PARLEY_OPENCODE_BIN: script, PATH: '' });
+    };
+    expect(await run('opencode v2.2.7')).toBe('2.2.7');
+    expect(await run('1.19.5')).toBe('1.19.5');
+    expect(await run('opencode: warning 2.2.7 ignored')).toBeNull();
+  });
+
   it('неисполняемый файл и отсутствующая команда — нет в PATH', async () => {
     const file = path.join(dir, 'не-исполняемый');
     await writeFile(file, 'текст', 'utf8');
@@ -806,7 +878,7 @@ describe('переопределения из PARLEY_HOME/providers.json', () =>
 
   it('файла нет — работает встроенный реестр', async () => {
     const registry = await loadProviders();
-    expect(Object.keys(registry).sort()).toEqual(['claude', 'codex', 'glm']);
+    expect(Object.keys(registry).sort()).toEqual(['claude', 'codex', 'glm', 'kimi', 'opencode', 'qwen']);
     expect(registry['claude']?.runner.command).toBe('claude');
   });
 
@@ -823,6 +895,8 @@ describe('переопределения из PARLEY_HOME/providers.json', () =>
     });
     expect(entry.runner.env).toMatchObject({
       ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+      // Серверных проверок режима auto через Z.ai нет: без этого Claude Code держит действие на уведомлении.
+      CLAUDE_CODE_AUTO_MODE_SERVER: '0',
     });
     expect(entry.runner.env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
   });
@@ -847,27 +921,27 @@ describe('переопределения из PARLEY_HOME/providers.json', () =>
 
   it('свой провайдер добавляется целиком', async () => {
     await write({
-      opencode: {
-        badge: 'OpenCode',
-        command: 'opencode',
+      crush: {
+        badge: 'Crush',
+        command: 'crush',
         args: ['{prompt}'],
       },
     });
     const registry = await loadProviders();
-    const opencode = registry['opencode'];
-    if (opencode === undefined) throw new Error('свой провайдер не попал в реестр');
+    const crush = registry['crush'];
+    if (crush === undefined) throw new Error('свой провайдер не попал в реестр');
 
-    expect(opencode).toEqual({
-      id: 'opencode',
-      label: 'OpenCode',
-      mark: 'Op',
+    expect(crush).toEqual({
+      id: 'crush',
+      label: 'Crush',
+      mark: 'Cr',
       hasHistory: false,
       linkBy: 'cwd+time',
-      runner: { command: 'opencode', args: ['{prompt}'] },
+      runner: { command: 'crush', args: ['{prompt}'] },
       argsOverridden: true,
     });
-    expect(startCommand(opencode, { prompt: 'бриф' })).toEqual({
-      command: 'opencode',
+    expect(startCommand(crush, { prompt: 'бриф' })).toEqual({
+      command: 'crush',
       args: ['бриф'],
     });
   });
@@ -1096,6 +1170,91 @@ describe('переопределения из PARLEY_HOME/providers.json', () =>
     });
   });
 
+  describe('Qwen Code model catalog from the host file (spec 2026-11-12, 8.4)', () => {
+    const LIVE: ModelOption[] = [
+      { id: 'qwen-demo-max', label: 'qwen-demo-max', efforts: null },
+      { id: 'qwen-demo-flash', label: 'qwen-demo-flash', efforts: null },
+      { id: 'qwen-demo-preview', label: 'qwen-demo-preview', efforts: null },
+    ];
+    const writeLive = (data: unknown): Promise<void> => writeFile(qwenModelsFile(), JSON.stringify(data), 'utf8');
+
+    it('the file lives in the Parley home; no file means models stay null', async () => {
+      expect(qwenModelsFile()).toBe(path.join(home, 'qwen-models.json'));
+      expect(selectableModels((await loadProviders())['qwen'] as ProviderEntry)).toBeNull();
+    });
+
+    it('a valid file gives the qwen entry its models in file order; other providers are untouched', async () => {
+      await writeLive({ fetchedAt: '2030-01-05T10:00:00.000Z', models: LIVE });
+      const registry = await loadProviders();
+      expect(selectableModels(registry['qwen'] as ProviderEntry)).toStrictEqual(LIVE);
+      expect(selectableModels(registry['claude'] as ProviderEntry)).toEqual(selectableModels(PROVIDERS.claude));
+      expect(selectableModels(registry['codex'] as ProviderEntry)).toEqual(selectableModels(PROVIDERS.codex));
+      expect(modelChoiceError(registry['qwen'] as ProviderEntry, 'qwen-demo-flash')).toBeNull();
+      expect(modelChoiceError(registry['qwen'] as ProviderEntry, 'not-listed')).toContain('not in the list');
+    });
+
+    it.each([
+      ['malformed JSON', '{not json'],
+      ['an empty list', JSON.stringify({ models: [] })],
+      ['a model of the wrong shape', JSON.stringify({ models: [{ id: 'ok', label: 'Ok' }, { id: 'bad id', label: 'Bad' }] })],
+    ])('%s: models stay null', async (_title, body) => {
+      await writeFile(qwenModelsFile(), body, 'utf8');
+      expect(selectableModels((await loadProviders())['qwen'] as ProviderEntry)).toBeNull();
+    });
+
+    it('models from providers.json win over the host file', async () => {
+      await writeLive({ models: LIVE });
+      await write({ qwen: { models: [{ id: 'mine', label: 'Mine' }] } });
+      expect(selectableModels((await loadProviders())['qwen'] as ProviderEntry)).toStrictEqual([{ id: 'mine', label: 'Mine' }]);
+    });
+  });
+
+  describe('OpenCode model catalog from the host file (spec 2026-11-12, 4.7)', () => {
+    const LIVE: ModelOption[] = [
+      { id: 'opencode/big-pickle', label: 'opencode/big-pickle', efforts: null },
+      { id: 'demo/nested/model-1', label: 'demo/nested/model-1', efforts: null },
+    ];
+    const writeLive = (data: unknown): Promise<void> => writeFile(opencodeModelsFile(), JSON.stringify(data), 'utf8');
+
+    it('the file lives in the Parley home; no file means models stay null', async () => {
+      expect(opencodeModelsFile()).toBe(path.join(home, 'opencode-models.json'));
+      expect(selectableModels((await loadProviders())['opencode'] as ProviderEntry)).toBeNull();
+    });
+
+    it('a valid file gives the opencode entry its models in file order; other providers are untouched', async () => {
+      await writeLive({ fetchedAt: '2030-01-05T10:00:00.000Z', models: LIVE });
+      const registry = await loadProviders();
+      expect(selectableModels(registry['opencode'] as ProviderEntry)).toStrictEqual(LIVE);
+      expect(selectableModels(registry['qwen'] as ProviderEntry)).toEqual(selectableModels(PROVIDERS.qwen));
+      expect(modelChoiceError(registry['opencode'] as ProviderEntry, 'opencode/big-pickle')).toBeNull();
+      expect(modelChoiceError(registry['opencode'] as ProviderEntry, 'not/listed')).toContain('not in the list');
+    });
+
+    it.each([
+      ['malformed JSON', '{not json'],
+      ['an empty list', JSON.stringify({ models: [] })],
+      ['a model of the wrong shape', JSON.stringify({ models: [{ id: 'ok/one', label: 'Ok' }, { id: 'bad id', label: 'Bad' }] })],
+    ])('%s: models stay null', async (_title, body) => {
+      await writeFile(opencodeModelsFile(), body, 'utf8');
+      expect(selectableModels((await loadProviders())['opencode'] as ProviderEntry)).toBeNull();
+    });
+
+    it('the entry takes a model although its args have no {model}: the choice survives resolveModelEffort', async () => {
+      await writeLive({ models: LIVE });
+      const entry = (await loadProviders())['opencode'] as ProviderEntry;
+      expect(supportsModel(entry)).toBe(true);
+      expect(resolveModelEffort(entry, { model: 'opencode/big-pickle' })).toStrictEqual({ choice: { model: 'opencode/big-pickle' } });
+      expect(resolveModelEffort(entry, { model: 'not/listed' })).toHaveProperty('error');
+      expect(supportsModel(PROVIDERS.claude)).toBe(true);
+    });
+
+    it('models from providers.json win over the host file', async () => {
+      await writeLive({ models: LIVE });
+      await write({ opencode: { models: [{ id: 'mine/one', label: 'Mine' }] } });
+      expect(selectableModels((await loadProviders())['opencode'] as ProviderEntry)).toStrictEqual([{ id: 'mine/one', label: 'Mine' }]);
+    });
+  });
+
   describe('каталог Codex из файла хоста (спека нормалайзера модели и effort, 5.2)', () => {
     /** Модели, как их пишет хост из `codex debug models`: подписи — `display_name`, описания уровней — каталога. */
     const LIVE = [
@@ -1293,6 +1452,26 @@ describe('commandBinary', () => {
   });
 });
 
+describe('providerReadinessError: бинарь не найден', () => {
+  const readiness = { needs: 'cli', error: null, version: null } as const;
+
+  it('называет оверрайд и его значение', () => {
+    expect(providerReadinessError(PROVIDERS.claude, readiness, { PARLEY_CLAUDE_BIN: '/dev/null' }))
+      .toContain('PARLEY_CLAUDE_BIN="/dev/null"');
+  });
+
+  it('без оверрайда сохраняет сообщение о PATH', () => {
+    expect(providerReadinessError(PROVIDERS.claude, readiness, {}))
+      .toBe('command claude is not in PATH — provider claude is unavailable');
+  });
+
+  it('при неизвестной версии сохраняет требование к версии рядом с оверрайдом', () => {
+    const message = providerReadinessError(PROVIDERS.glm, readiness, { PARLEY_CLAUDE_BIN: '/dev/null' });
+    expect(message).toContain('Claude Code 2.1.287 or newer');
+    expect(message).toContain('PARLEY_CLAUDE_BIN="/dev/null"');
+  });
+});
+
 describe('codex: запуск и возобновление (спека комнат Organic, 3.6)', () => {
   /** Что launch кладёт в подстановки: MCP — готовое значение `-c`. */
   const subs = {
@@ -1319,6 +1498,8 @@ describe('codex: запуск и возобновление (спека комн
         'tui.notification_method="osc9"',
         '-c',
         'tui.notification_condition="always"',
+        '-c',
+        'check_for_update_on_startup=false',
         '--model',
         'gpt-6-sol',
         '-c',
@@ -1352,6 +1533,8 @@ describe('codex: запуск и возобновление (спека комн
         'tui.notification_method="osc9"',
         '-c',
         'tui.notification_condition="always"',
+        '-c',
+        'check_for_update_on_startup=false',
         'New messages (1). Call check_inbox.',
       ],
     });
@@ -1363,7 +1546,7 @@ describe('codex: запуск и возобновление (спека комн
       providerSessionId: 'uuid-1',
       prompt: undefined,
     } as never).args;
-    expect(args.at(-1)).toBe('tui.notification_condition="always"');
+    expect(args.at(-1)).toBe('check_for_update_on_startup=false');
     expect(args).not.toContain('--model');
     expect(args).not.toContain('model_reasoning_effort="high"');
   });
@@ -1794,6 +1977,20 @@ describe('resolveModelEffort: пара модели и effort для окна и
     const haikuOnly: ProviderEntry = { ...PROVIDERS.claude, models: [{ id: 'haiku', label: 'Haiku', efforts: null }] };
     expect(resolveModelEffort(haikuOnly, { effort: 'low' })).toEqual({
       error: 'the default model has no effort levels; omit effort',
+    });
+  });
+
+  it('Kimi не теряет явный effort, когда каталог не содержит уровней', () => {
+    for (const models of [[], [{ id: 'plain', label: 'Plain', efforts: null }]]) {
+      const kimi: ProviderEntry = { ...PROVIDERS.kimi, models };
+      expect(resolveModelEffort(kimi, { effort: 'high' })).toEqual({
+        error: 'the default model has no effort levels; omit effort',
+      });
+      expect(resolveModelEffort(kimi, {})).toEqual({ choice: {} });
+    }
+    const kimi: ProviderEntry = { ...PROVIDERS.kimi, models: [{ id: 'plain', label: 'Plain', efforts: null }] };
+    expect(resolveModelEffort(kimi, { model: 'plain', effort: 'high' })).toEqual({
+      error: 'plain has no effort levels; omit effort',
     });
   });
 

@@ -5,6 +5,7 @@
  * протокола и правила отказа, которых у core нет (там нет понятия «сессии»).
  */
 
+import { hostText } from '../host-text.js';
 import { stat } from 'node:fs/promises';
 import {
   commitProject,
@@ -14,15 +15,18 @@ import {
   GitStateError,
   InvalidRevisionError,
   isGitRepo,
+  isGitRoot,
   mergeCheck,
   mergeWorktree,
   NothingToCommitError,
   projectChanges,
+  projectVersion,
   readMap,
   sessionTag,
   transitionSession,
   updateMap,
   worktreeDiff,
+  worktreeVersion,
   type MergeCheck,
   type MergeResult,
   type ProjectChanges,
@@ -30,7 +34,7 @@ import {
   type WorktreeInfo,
   type WorkSession,
 } from '@parley/core';
-import { HOST_ERROR_REASONS } from '@parley/protocol';
+import { HOST_ERROR_REASONS, refKey } from '@parley/protocol';
 import type { HostErrorReason, SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
@@ -38,8 +42,12 @@ import type { SessionsService } from '../sessions/sessions-service.js';
 export interface WorktreesService {
   /** Флажок «в своём worktree» в диалоге живёт, только пока проект — git-репозиторий. */
   available(projectPath: string): Promise<boolean>;
+  /** Папка проекта — сам корень репозитория: автономному режиму нужен корень, а не подкаталог чужого репозитория. */
+  gitRoot(projectPath: string): Promise<boolean>;
   /** `patch: false` — без текста патча: окну этапа 8 он не нужен, а строка протокола ограничена 8 МБ. */
   diff(ref: SessionRef, patch?: boolean): Promise<WorktreeDiff>;
+  /** Дешёвая версия набора изменений worktree (см. `worktreeVersion` core): окно перечитывает дифф, только если она сменилась. */
+  version(ref: SessionRef): Promise<string>;
   commit(ref: SessionRef, message: string): Promise<string>;
   merge(ref: SessionRef): Promise<MergeResult>;
   /** `force` — грязный worktree отбрасывается вместе с незакоммиченным (второе подтверждение окна). */
@@ -48,6 +56,8 @@ export interface WorktreesService {
   mergeCheck(ref: SessionRef): Promise<MergeCheck>;
   /** Изменения папки проекта — только у сессии без своего worktree (спека 11.5). */
   projectChanges(ref: SessionRef, patch?: boolean): Promise<ProjectChanges>;
+  /** То же для папки проекта сессии без своего worktree. */
+  projectVersion(ref: SessionRef): Promise<string>;
   /** «Закоммитить всё в папке» — по кнопке человека, без каталога состояния (`.parley/`, `.harnas/`). */
   commitProject(ref: SessionRef, message: string): Promise<{ commit: string }>;
 }
@@ -68,7 +78,7 @@ export function gitFailure(error: unknown): HostError {
     // satisfies — причина core обязана быть в общем списке протокола: новая причина git без него не соберётся.
     return new HostError(code, error.message, { reason: error.reason satisfies HostErrorReason });
   }
-  if (error instanceof NothingToCommitError) return new HostError('conflict', 'nothing to commit');
+  if (error instanceof NothingToCommitError) return new HostError('conflict', hostText('nothingToCommit'));
   if (error instanceof InvalidRevisionError) return new HostError('bad_request', error.message);
   return new HostError('internal', error instanceof Error ? error.message : String(error));
 }
@@ -85,7 +95,7 @@ async function viaGit<T>(action: () => Promise<T>): Promise<T> {
 async function requireSession(ref: SessionRef): Promise<WorkSession> {
   const map = await readMap(ref.projectPath, ref.workId);
   const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
-  if (session === undefined) throw new HostError('not_found', `session ${ref.sessionId} is not in the map`);
+  if (session === undefined) throw new HostError('not_found', hostText('sessionNotInMap', { sessionId: ref.sessionId }));
   return session;
 }
 
@@ -95,7 +105,7 @@ async function requireWorktree(
 ): Promise<{ label: string; worktree: WorktreeInfo }> {
   const session = await requireSession(ref);
   if (session.worktree === null) {
-    throw new HostError('bad_request', `session ${ref.sessionId} has no worktree of its own`);
+    throw new HostError('bad_request', hostText('sessionNoWorktree', { sessionId: ref.sessionId }));
   }
   return { label: session.label, worktree: session.worktree };
 }
@@ -106,12 +116,15 @@ async function requireWorktree(
  * git отказал бы `internal` без причины — окно не отличило бы это от сбоя и показывало бы ошибку
  * вместо «worktree отброшен» (раунд исправлений 8, пункт 1). Причина — по пути, не по тексту git.
  * Заявка, ещё не созданная (`createdAt: null`), — не «отсутствует».
+ * Копия, убранная самим хостом (`removedAt`), — не ошибка: папки нет намеренно, ветка осталась, и
+ * core отдаёт дифф, слияние и сброс по одной ветке; отказывает только `commit` (ему нужна папка).
  */
 async function requirePresentWorktree(
   ref: SessionRef,
 ): Promise<{ label: string; worktree: WorktreeInfo }> {
   const found = await requireWorktree(ref);
-  if (found.worktree.createdAt !== null) {
+  const removed = found.worktree.removedAt != null && found.worktree.removedAt !== '';
+  if (found.worktree.createdAt !== null && !removed) {
     // «Нет папки» — только ENOENT/ENOTDIR или не каталог: временный отказ (EACCES, EMFILE, сетевой
     // том) идёт прежним путём ошибки хоста, иначе живой worktree на время выглядел бы отброшенным.
     const present = await stat(found.worktree.path).then(
@@ -123,7 +136,7 @@ async function requirePresentWorktree(
       },
     );
     if (!present) {
-      throw new HostError('bad_request', `worktree of session ${ref.sessionId} is missing: ${found.worktree.path}`, {
+      throw new HostError('bad_request', hostText('worktreeMissing', { sessionId: ref.sessionId, path: found.worktree.path }), {
         reason: HOST_ERROR_REASONS.worktreeMissing,
       });
     }
@@ -135,29 +148,63 @@ async function requirePresentWorktree(
 async function requireNoWorktree(ref: SessionRef): Promise<void> {
   const session = await requireSession(ref);
   if (session.worktree !== null) {
-    throw new HostError('bad_request', `session ${ref.sessionId} has its own worktree — see worktrees.diff`);
+    throw new HostError('bad_request', hostText('sessionOwnWorktree', { sessionId: ref.sessionId }));
   }
 }
 
 export function createWorktreesService(
-  sessions: Pick<SessionsService, 'stop' | 'checkWorktreeGit'>,
+  sessions: Pick<SessionsService, 'stop' | 'checkWorktreeGit' | 'afterSweep'>,
 ): WorktreesService {
+  // Один запуск git на ref и `patch`: параллельные вызовы (панель и вкладка диффа не делят `useChanges`) получают один Promise.
+  // Запись живёт, пока запрос в полёте; отказ не запоминается; вызов после конца запроса стартует новый.
+  const inFlight = new Map<string, Promise<unknown>>();
+  const shared = <T>(kind: string, ref: SessionRef, patch: boolean | undefined, start: () => Promise<T>): Promise<T> => {
+    const key = `${kind}\u0000${refKey(ref)}\u0000${patch === undefined ? '' : String(patch)}`;
+    const running = inFlight.get(key);
+    if (running !== undefined) return running as Promise<T>;
+    const promise = start().finally(() => {
+      if (inFlight.get(key) === promise) inFlight.delete(key);
+    });
+    inFlight.set(key, promise);
+    return promise;
+  };
+  // Запись, идущая во время коммита, слияния или сброса, не должна достаться вызову после них: он стартует свою.
+  const forget = (ref: SessionRef): void => {
+    const marker = `\u0000${refKey(ref)}\u0000`;
+    for (const key of [...inFlight.keys()]) if (key.includes(marker)) inFlight.delete(key);
+  };
+
   return {
     available: (projectPath) => isGitRepo(projectPath),
+    gitRoot: (projectPath) => isGitRoot(projectPath),
 
-    async diff(ref, patch) {
+    diff(ref, patch) {
+      return shared('diff', ref, patch, async () => {
+        const { worktree } = await requirePresentWorktree(ref);
+        return viaGit(() => worktreeDiff(ref.projectPath, worktree, patch === undefined ? {} : { patch }));
+      });
+    },
+
+    async version(ref) {
       const { worktree } = await requirePresentWorktree(ref);
-      return viaGit(() => worktreeDiff(ref.projectPath, worktree, patch === undefined ? {} : { patch }));
+      return worktreeVersion(ref.projectPath, worktree);
     },
 
     async commit(ref, message) {
       const { worktree } = await requirePresentWorktree(ref);
+      if (worktree.removedAt != null && worktree.removedAt !== '') {
+        throw new HostError('bad_request', `worktree of session ${ref.sessionId} was removed: ${worktree.path}`, {
+          reason: HOST_ERROR_REASONS.worktreeMissing,
+        });
+      }
       // Только worktree-corrupt — с причиной; прочий сбой коммита идёт как раньше.
       try {
         return await commitWorktree(ref.projectPath, worktree, message);
       } catch (error) {
         if (error instanceof GitStateError) throw gitFailure(error);
         throw error;
+      } finally {
+        forget(ref);
       }
     },
 
@@ -171,10 +218,15 @@ export function createWorktreesService(
         // (internal с логом сервера).
         if (error instanceof InvalidRevisionError || error instanceof GitStateError) throw gitFailure(error);
         throw error;
+      } finally {
+        forget(ref);
       }
     },
 
     async discard(ref, force) {
+      // Идущая уборка копии кончается раньше: сброс не должен убирать папку вместе с ней.
+      await sessions.afterSweep(ref);
+      // Запись читаем после ожидания: уборка успела проставить removedAt.
       const { worktree } = await requireWorktree(ref);
       // Сначала процесс: работающий агент с открытой рабочей копией под ногами
       // пережил бы удаление своего же каталога (спека 8.3).
@@ -186,6 +238,8 @@ export function createWorktreesService(
           if (error instanceof DirtyWorktreeError) throw new HostError('conflict', error.message);
           if (error instanceof InvalidRevisionError || error instanceof GitStateError) throw gitFailure(error);
           throw error;
+        } finally {
+          forget(ref);
         }
       }
       await updateMap(ref.projectPath, ref.workId, (map) => {
@@ -202,14 +256,25 @@ export function createWorktreesService(
       return viaGit(() => mergeCheck(ref.projectPath, worktree));
     },
 
-    async projectChanges(ref, patch) {
+    projectChanges(ref, patch) {
+      return shared('project', ref, patch, async () => {
+        await requireNoWorktree(ref);
+        return viaGit(() => projectChanges(ref.projectPath, patch === undefined ? {} : { patch }));
+      });
+    },
+
+    async projectVersion(ref) {
       await requireNoWorktree(ref);
-      return viaGit(() => projectChanges(ref.projectPath, patch === undefined ? {} : { patch }));
+      return projectVersion(ref.projectPath);
     },
 
     async commitProject(ref, message) {
       await requireNoWorktree(ref);
-      return viaGit(() => commitProject(ref.projectPath, message));
+      try {
+        return await viaGit(() => commitProject(ref.projectPath, message));
+      } finally {
+        forget(ref);
+      }
     },
   };
 }

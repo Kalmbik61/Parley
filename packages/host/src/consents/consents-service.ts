@@ -1,3 +1,4 @@
+import { hostText } from '../host-text.js';
 /**
  * Согласия человека на папку (спека 2026-10-21, 4.2 и 4.4): запуск Codex в проекте без записи в `trust.json`
  * останавливается до решения, а хост хранит карточку «доверять ли папке агентам» и удержанные запуски. Карточка одна
@@ -13,8 +14,10 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { refKey } from '@parley/protocol';
-import type { ConsentCard, SessionRef, TrustRecord } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, FolderTrustCard, ProjectMcpCard, RoleChange, RoleChangeAck, SessionRef, TrustRecord } from '@parley/protocol';
 import type { HostContext } from '../context.js';
+import { HostError } from '../errors.js';
+import type { McpConsentStore } from './project-mcp.js';
 
 /** Запуск, остановленный до согласия: его продолжает или отвергает решение человека. */
 export interface HeldLaunch {
@@ -34,18 +37,38 @@ export interface ConsentsService {
   list(): ConsentCard[];
   /** Одна карточка на `folder`: второй запрос добавляет удержание к ждущей карточке. */
   request(
-    input: { projectPath: string; folder: string; requestedBy: ConsentCard['requestedBy'] },
+    input: { projectPath: string; folder: string; requestedBy: FolderTrustCard['requestedBy'] },
     hold: HeldLaunch,
   ): ConsentCard;
   /**
+   * Просьба агента продолжить сессию на другом провайдере (`request_agent_switch`): карточка `agent-switch`, ничего
+   * больше не меняется. Повтор той же просьбы (цель, провайдер, модель), пока карточка ждёт, — та же карточка.
+   */
+  requestSwitch(input: Omit<AgentSwitchCard, 'id' | 'kind' | 'projectPath' | 'at' | 'state'>): ConsentCard;
+  /**
+   * Новые серверы MCP из `.mcp.json` перед запуском Claude (спека 2026-11-02, 7): одна карточка `project-mcp` на репозиторий,
+   * второй запуск добавляет к ней своё удержание и недостающие серверы (`revision` растёт). Запуск ждёт решения человека.
+   * Серверы, о которых решение уже записано (человек решил, пока запуск шёл), в карточку не попадают; не осталось ни
+   * одного — `null`: спрашивать нечего, запуск идёт сразу.
+   */
+  requestProjectMcp(
+    input: { projectPath: string; repo: string; servers: ProjectMcpCard['servers']; requestedBy: ProjectMcpCard['requestedBy'] },
+    hold: HeldLaunch,
+  ): ConsentCard | null;
+  /**
    * `by` — откуда пришло решение (запись в `trust.json`); окно и остров — `window`. Второе решение по той же
    * карточке — `applied: false`. Продолжение или отказ удержанных запусков идут в фоне: ответ не ждёт запуска
-   * процессов.
+   * процессов. `enabled` — только для `project-mcp`: пары имя и отпечаток ровно из нынешней карточки; несовпавшая пара —
+   * `bad_request`, до всякого изменения. `roleChange` — смена роли, которую человек видел на карточке `agent-switch`
+   * (спека 2026-11-12, 2.4): `allow` карточки, теряющей read-only, без совпадающей смены — `bad_request`, карточка ждёт.
    */
   decide(
     id: string,
     decision: 'allow' | 'deny',
     by?: TrustRecord['by'],
+    enabled?: ReadonlyArray<{ name: string; fingerprint: string }>,
+    revision?: number,
+    roleChange?: RoleChangeAck,
   ): Promise<{ applied: boolean; state: ConsentCard['state'] }>;
   onChange(listener: (change: ConsentChange) => void): () => void;
   stop(): void;
@@ -55,8 +78,19 @@ export interface ConsentsDeps {
   home: string;
   host: Pick<HostContext, 'broadcast' | 'log'>;
   trust: { grant(folder: string, by: TrustRecord['by']): Promise<unknown> };
+  /** Решения о серверах MCP (`mcp-consent.json`): сюда решение `project-mcp` записывается перед продолжением запуска. */
+  projectMcp?: Pick<McpConsentStore, 'record' | 'lookup'>;
   continueLaunch(hold: HeldLaunch): Promise<void>;
   refuseLaunch(hold: HeldLaunch): Promise<void>;
+  /** Замена агента от имени человека: `allow` карточки `agent-switch` (`requestId` — id карточки). */
+  switchAgent(
+    ref: SessionRef,
+    request: { requestId: string; provider: string; model?: string; force?: boolean; by: string; roleChange?: RoleChangeAck },
+  ): Promise<unknown>;
+  /** Письмо `parley` просившему агенту: отказ человека или ошибка замены. */
+  tellRequester(ref: SessionRef, to: string, text: string): Promise<void>;
+  /** Уведомление окну: замена, которую человек разрешил, не удалась. */
+  noticeFailure(ref: SessionRef, text: string): void;
   /** Держать больше нечего: сессия уже жива, закрыта или исчезла. На старте такие удержания снимаются. */
   isLive(ref: SessionRef): Promise<boolean>;
 }
@@ -93,16 +127,42 @@ function validHold(value: unknown): value is HeldLaunch {
   );
 }
 
+function validRoleChange(value: unknown): value is RoleChange {
+  return (
+    isRecord(value) &&
+    typeof value['from'] === 'string' &&
+    (value['to'] === null || typeof value['to'] === 'string') &&
+    typeof value['readOnlyLost'] === 'boolean' &&
+    typeof value['text'] === 'string'
+  );
+}
+
 function validCard(value: unknown): value is ConsentCard {
   return (
     isRecord(value) &&
     typeof value['id'] === 'string' &&
-    value['kind'] === 'folder-trust' &&
-    typeof value['folder'] === 'string' &&
     typeof value['projectPath'] === 'string' &&
     isRecord(value['requestedBy']) &&
     typeof value['at'] === 'string' &&
-    (value['state'] === 'pending' || value['state'] === 'allowed' || value['state'] === 'denied')
+    (value['state'] === 'pending' || value['state'] === 'allowed' || value['state'] === 'denied') &&
+    (value['kind'] === 'agent-switch'
+      ? validRef(value['ref']) &&
+        typeof value['provider'] === 'string' &&
+        typeof value['providerLabel'] === 'string' &&
+        (value['model'] === null || typeof value['model'] === 'string') &&
+        typeof value['reason'] === 'string' &&
+        typeof value['requestedBy']['sessionId'] === 'string' &&
+        (value['roleChange'] === undefined || validRoleChange(value['roleChange']))
+      : value['kind'] === 'project-mcp'
+        ? value['version'] === 1 &&
+          Number.isInteger(value['revision']) &&
+          (value['revision'] as number) >= 1 &&
+          typeof value['repo'] === 'string' &&
+          Array.isArray(value['servers']) &&
+          value['servers'].every(
+            (server) => isRecord(server) && typeof server['name'] === 'string' && typeof server['fingerprint'] === 'string' && typeof server['command'] === 'string',
+          )
+        : value['kind'] === 'folder-trust' && typeof value['folder'] === 'string')
   );
 }
 
@@ -232,11 +292,42 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     }
   }
 
+  /** Исход карточки `agent-switch`: `allow` — замена от имени человека, `deny` — письмо просившему. */
+  async function answerSwitch(card: AgentSwitchCard, decision: 'allow' | 'deny'): Promise<void> {
+    const { ref, requestedBy } = card;
+    const target = `@${ref.sessionId.replace('-', '')}`;
+    const tell = (text: string): Promise<void> =>
+      deps.tellRequester(ref, requestedBy.sessionId, text).catch((error: unknown) => {
+        deps.host.log.warn('consents: письмо о замене не записано', { ref, error: String(error) });
+      });
+    if (decision === 'deny') {
+      await tell(`@human declined to continue ${target} on ${card.providerLabel}. Nothing changed.`);
+      return;
+    }
+    try {
+      // `allow` — согласие остановить работающего агента (`force`); без модели в карточке умолчание роли не перебивается.
+      await deps.switchAgent(ref, {
+        requestId: card.id,
+        provider: card.provider,
+        ...(card.model === null ? {} : { model: card.model }),
+        force: true,
+        by: requestedBy.sessionId,
+        // Смена роли, которую человек разрешил (2.4): хост сверит её с нынешней, иное — отказ замены с текстом.
+        ...(card.roleChange === undefined ? {} : { roleChange: { from: card.roleChange.from, to: card.roleChange.to } }),
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      deps.host.log.warn('consents: замена агента не удалась', { ref, error: reason });
+      deps.noticeFailure(ref, `continuing ${ref.sessionId} on ${card.providerLabel} failed: ${reason}`);
+      await tell(`@human allowed continuing ${target} on ${card.providerLabel}, but the switch failed: ${reason}`);
+    }
+  }
+
   return {
     list: () => pending().map((card) => ({ ...card })),
 
     request(input, hold) {
-      const existing = pending().find((card) => card.folder === input.folder);
+      const existing = pending().find((card) => card.kind === 'folder-trust' && card.folder === input.folder);
       if (existing !== undefined) {
         const holds = state.holds[existing.id] ?? [];
         const same = (candidate: HeldLaunch): boolean =>
@@ -264,13 +355,121 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
       return { ...card };
     },
 
-    async decide(id, decision, by = 'window') {
+    requestSwitch(input) {
+      const existing = pending().find(
+        (card) =>
+          card.kind === 'agent-switch' &&
+          refKey(card.ref) === refKey(input.ref) &&
+          card.provider === input.provider &&
+          card.model === input.model,
+      );
+      if (existing !== undefined) return { ...existing };
+      state.seq += 1;
+      const card: AgentSwitchCard = {
+        ...input,
+        id: `c-${String(state.seq).padStart(2, '0')}`,
+        kind: 'agent-switch',
+        projectPath: input.ref.projectPath,
+        at: new Date().toISOString(),
+        state: 'pending',
+      };
+      state.cards.push(card);
+      save();
+      emit({ upsert: [{ ...card }], removed: [] });
+      return { ...card };
+    },
+
+    requestProjectMcp(input, hold) {
+      // Решение могло быть записано, пока запуск готовился (гонка с карточкой, которую только что закрыли): такие серверы
+      // не спрашиваем, а если спрашивать нечего — не держим запуск.
+      const servers = input.servers.filter((server) => deps.projectMcp?.lookup(input.repo, server.name, server.fingerprint) === undefined);
+      if (servers.length === 0) return null;
+      const existing = pending().find((card): card is ProjectMcpCard => card.kind === 'project-mcp' && card.repo === input.repo);
+      if (existing !== undefined) {
+        // Событие — только когда у карточки изменился список серверов; новое удержание окно не касается.
+        let changed = false;
+        for (const server of servers) {
+          if (!existing.servers.some((known) => known.name === server.name && known.fingerprint === server.fingerprint)) {
+            // Тот же сервер с другим отпечатком заменяет прежнюю строку: решение будет о нынешнем.
+            existing.servers = [...existing.servers.filter((known) => known.name !== server.name), server];
+            changed = true;
+          }
+        }
+        const holds = state.holds[existing.id] ?? [];
+        const same = (candidate: HeldLaunch): boolean => refKey(candidate.ref) === refKey(hold.ref) && candidate.mode === hold.mode;
+        if (!holds.some(same)) state.holds[existing.id] = [...holds, hold];
+        if (changed) existing.revision += 1;
+        save();
+        if (changed) emit({ upsert: [{ ...existing }], removed: [] });
+        return { ...existing };
+      }
+      state.seq += 1;
+      const card: ProjectMcpCard = {
+        id: `c-${String(state.seq).padStart(2, '0')}`,
+        kind: 'project-mcp',
+        version: 1,
+        revision: 1,
+        repo: input.repo,
+        servers: servers.map((server) => ({ ...server })),
+        projectPath: input.projectPath,
+        requestedBy: input.requestedBy,
+        at: new Date().toISOString(),
+        state: 'pending',
+      };
+      state.cards.push(card);
+      state.holds[card.id] = [hold];
+      save();
+      emit({ upsert: [{ ...card }], removed: [] });
+      return { ...card };
+    },
+
+    async decide(id, decision, by = 'window', enabled, revision, roleChange) {
       const card = state.cards.find((candidate) => candidate.id === id);
       // Незнакомая карточка — уже закрытая (решена давно и забыта): «уже решено», а не ошибка.
       if (card === undefined) return { applied: false, state: 'denied' };
       if (card.state !== 'pending') return { applied: false, state: card.state };
+      // Потеря read-only разрешается только тем, кто её видел (спека 2026-11-12, 2.4): до всякого изменения, карточка ждёт.
+      if (
+        card.kind === 'agent-switch' &&
+        decision === 'allow' &&
+        card.roleChange?.readOnlyLost === true &&
+        (roleChange?.from !== card.roleChange.from || roleChange?.to !== card.roleChange.to)
+      ) {
+        throw new HostError('bad_request', hostText('roleAckInUpdatedWindow', { change: card.roleChange.text }));
+      }
+      if (card.kind === 'project-mcp') {
+        // Включается только то, что человек назвал и что есть в карточке; отказ и ответ без списка — всё выключено.
+        // Чужое имя отвергается до любого изменения: карточка остаётся ждать.
+        // Решение привязано к тому, что человек видел: имя И отпечаток должны совпасть с нынешней карточкой (список мог
+        // смениться, пока он смотрел). Всё остальное в карточке записывается выключенным.
+        // Ещё и номер списка: решение о карточке, которую человек видел, а не о той, что стала другой за это время.
+        if (revision !== card.revision) throw new HostError('bad_request', hostText('mcpConsentChanged'));
+        const pairs = decision === 'allow' ? (enabled ?? []) : [];
+        const current = new Map(card.servers.map((server) => [server.name, server.fingerprint]));
+        if (pairs.some((pair) => current.get(pair.name) !== pair.fingerprint)) throw new HostError('bad_request', 'Unknown or changed MCP server in the decision');
+        const chosen = new Set(pairs.map((pair) => pair.name));
+        card.state = decision === 'allow' ? 'allowed' : 'denied';
+        // Решение о каждом названном в карточке сервере, и о выключенных тоже: иначе вопрос повторялся бы.
+        deps.projectMcp?.record(card.repo, card.servers.map((server) => ({ name: server.name, fingerprint: server.fingerprint, enabled: chosen.has(server.name) })), by);
+        const heldLaunches = state.holds[id] ?? [];
+        delete state.holds[id];
+        trimDecided();
+        save();
+        // Запуск идёт в любом случае: отказ значит «без этих серверов», а не «без сессии».
+        for (const hold of heldLaunches) void run('continuation', hold, deps.continueLaunch);
+        emit({ upsert: [], removed: [id] });
+        return { applied: true, state: card.state };
+      }
       // Решение занимается синхронно: второе нажатие, пришедшее за время записи доверия, получит `applied: false`.
       card.state = decision === 'allow' ? 'allowed' : 'denied';
+      if (card.kind === 'agent-switch') {
+        // Карточка сама ничего не запускает: замену выполняет только `allow`, и в фоне — как удержанные запуски.
+        trimDecided();
+        save();
+        void answerSwitch(card, decision);
+        emit({ upsert: [], removed: [id] });
+        return { applied: true, state: card.state };
+      }
       if (decision === 'allow') {
         try {
           await deps.trust.grant(card.folder, by);

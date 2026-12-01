@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FeedCard } from '@parley/core';
+import type { FeedCard, FeedPermissionOption } from '@parley/core';
 import type { ConsentCard } from '@parley/protocol';
 import type { IslandApi } from '../../shared/island.js';
 import * as QuestionFormModule from './QuestionForm.js';
@@ -24,7 +24,7 @@ import { useIslandReplies } from './replies.js';
 import type { IslandRequest } from './requests.js';
 import { SWIPE_UP_PX } from './drag.js';
 import { HOST_IDLE } from './assistant/store.js';
-import * as engineModule from './swarm/engine.js';
+import * as engineModule from '@parley/core/swarm';
 import { CARD_ARM_MS, IslandView, type IslandAssistantProps, type IslandViewProps } from './IslandView.js';
 
 /**
@@ -57,6 +57,18 @@ function api(): IslandApi {
 function permissionItem(patch: Partial<IslandRequest> = {}, suggestions: unknown[] = []): IslandRequest {
   const card = { id: 'c-1', at: '', kind: 'permission', cardId: 'c-1', state: 'pending', toolUseId: null, toolName: 'Bash', toolInput: { command: 'rm -rf build' }, suggestions, notified: false } as unknown as FeedCard;
   return { key: 'k\u0000c-1', ref: REF, card, summary: 'Run: rm -rf build', inWindow: true, since: 1, deciding: false, note: null, ...patch };
+}
+
+const KIMI_OPTIONS: FeedPermissionOption[] = [
+  { optionId: 'once', name: 'Allow this action once and ask me before running it again', kind: 'allow_once' },
+  { optionId: 'session', name: 'Allow this action for the rest of the current Kimi session', kind: 'allow_always' },
+  { optionId: 'reject', name: 'Reject this request and continue without running the action', kind: 'reject_once' },
+];
+
+function kimiPermissionItem(permissionOptions: FeedPermissionOption[], patch: Partial<IslandRequest> = {}): IslandRequest {
+  const item = permissionItem(patch, [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'ls' }] }]);
+  if (item.card?.kind !== 'permission') throw new Error('Expected a permission card');
+  return { ...item, card: { ...item.card, permissionOptions } };
 }
 
 function questionItem(options: string[]): IslandRequest {
@@ -312,11 +324,78 @@ describe('вид острова', () => {
     expect(props.onDecide).toHaveBeenCalledWith('k\u0000c-1', { kind: 'permission', behavior: 'deny' });
   });
 
+  it('Kimi permission buttons preserve exact labels, order and decision payloads', () => {
+    const item = kimiPermissionItem(KIMI_OPTIONS);
+    const props = view({ items: [item] });
+    const card = within(screen.getByTestId('island-card'));
+    const buttons = card.getAllByRole('button');
+    expect(buttons.map((button) => button.textContent)).toEqual(KIMI_OPTIONS.map(({ name }) => name));
+    buttons.forEach((button) => fireEvent.click(button));
+    expect(vi.mocked(props.onDecide).mock.calls).toEqual([
+      [item.key, { kind: 'permission', behavior: 'allow', optionId: 'once' }],
+      [item.key, { kind: 'permission', behavior: 'allow', optionId: 'session' }],
+      [item.key, { kind: 'permission', behavior: 'deny', optionId: 'reject' }],
+    ]);
+  });
+
+  it('an explicitly empty option list does not fall back to generic permission actions', () => {
+    const props = view({ items: [kimiPermissionItem([])] });
+    const card = within(screen.getByTestId('island-card'));
+    for (const action of ['island-allow', 'island-always', 'island-deny']) {
+      expect(card.queryByTestId(action)).toBeNull();
+    }
+    expect(props.onDecide).not.toHaveBeenCalled();
+  });
+
+  it('Kimi option refresh re-arms the same card and respects deciding', () => {
+    const first = kimiPermissionItem(KIMI_OPTIONS, { fingerprint: 'first' });
+    const props = viewProps({ items: [first] });
+    const { rerender } = render(<IslandView {...props} />);
+    const click = (name: string): void => { fireEvent.click(screen.getByRole('button', { name })); };
+    click(KIMI_OPTIONS[0]!.name);
+    expect(props.onDecide).not.toHaveBeenCalled();
+    arm();
+    const replacement = { ...KIMI_OPTIONS[0]!, optionId: 'updated', name: 'New approval choice' };
+    const next = kimiPermissionItem([replacement, ...KIMI_OPTIONS.slice(1)], { fingerprint: 'second' });
+    rerender(<IslandView {...props} items={[next]} />);
+    expect(screen.queryByRole('button', { name: KIMI_OPTIONS[0]!.name })).toBeNull();
+    click(replacement.name);
+    expect(props.onDecide).not.toHaveBeenCalled();
+    arm();
+    click(replacement.name);
+    rerender(<IslandView {...props} items={[{ ...next, deciding: true }]} />);
+    click(replacement.name);
+    click(KIMI_OPTIONS[2]!.name);
+    expect(vi.mocked(props.onDecide).mock.calls).toEqual([
+      [next.key, { kind: 'permission', behavior: 'allow', optionId: 'updated' }],
+    ]);
+  });
+
   it('правила есть — Always с подсказкой правил', () => {
     const props = view({ items: [permissionItem({}, [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'rm -rf build' }] }])] });
     expect(screen.getByTestId('island-always').getAttribute('title')).toBe('Bash(rm -rf build)');
     fireEvent.click(screen.getByTestId('island-always'));
     expect(props.onDecide).toHaveBeenCalledWith('k\u0000c-1', { kind: 'permission', behavior: 'allow', always: true });
+  });
+
+  it('карточка по вопросу терминала Codex (via terminal): Allow, Always с правилом варианта 2 и Deny', () => {
+    const rule = "Yes, and don't ask again for commands that start with `touch created.txt`";
+    const base = permissionItem({}, [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: rule }] }]);
+    const card = { ...base.card!, via: 'terminal' } as FeedCard;
+    const props = view({ items: [{ ...base, card }] });
+    expect(screen.getByTestId('island-allow')).toBeTruthy();
+    expect(screen.getByTestId('island-always').getAttribute('title')).toBe(`Bash(${rule})`);
+    expect(screen.getByTestId('island-deny')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('island-always'));
+    expect(props.onDecide).toHaveBeenCalledWith('k\u0000c-1', { kind: 'permission', behavior: 'allow', always: true });
+  });
+
+  it('карточка вопроса терминала Codex (via terminal): форма вопроса с вариантами и Submit', () => {
+    const base = questionItem(['Red (Recommended)', 'Green', 'Blue']);
+    const card = { ...base.card!, via: 'terminal' } as FeedCard;
+    view({ items: [{ ...base, card }] });
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeTruthy();
+    expect(screen.queryByTestId('island-allow')).toBeNull();
   });
 
   it('вопрос выбирает вариант, но отправляется только явным Submit', () => {
@@ -354,6 +433,22 @@ describe('вид острова', () => {
     expect(screen.queryByTestId('island-allow')).toBeNull();
     fireEvent.click(screen.getByTestId('island-open'));
     expect(props.api.open).toHaveBeenCalledWith({ kind: 'session', ref: REF });
+  });
+
+  it('запись без карточки: хост читает экран (inWindow) — «Open in Parley» ведёт в сессию явно в виде Chat; без метода — «Open terminal»', () => {
+    const withScreen = view({ items: [permissionItem({ card: null, inWindow: true })] });
+    expect(screen.getByTestId('island-open').textContent).toBe(S.island.openInParley);
+    expect(screen.queryByTestId('island-allow')).toBeNull();
+    fireEvent.click(screen.getByTestId('island-open'));
+    expect(withScreen.api.open).toHaveBeenCalledTimes(1);
+    // Явно Chat: уже открытая вкладка в виде Terminal иначе осталась бы в терминале.
+    expect(withScreen.api.open).toHaveBeenCalledWith({ kind: 'session', ref: REF, view: 'chat' });
+    cleanup();
+
+    const withoutScreen = view({ items: [permissionItem({ card: null, inWindow: false })] });
+    expect(screen.getByTestId('island-open').textContent).toBe(S.island.openTerminal);
+    fireEvent.click(screen.getByTestId('island-open'));
+    expect(withoutScreen.api.open).toHaveBeenCalledWith({ kind: 'session', ref: REF });
   });
 
   it('решается — кнопки выключены', () => {
@@ -1477,20 +1572,67 @@ describe('помощник на острове', () => {
     return engines;
   }
 
-  it('мини при речи: сфера без эмоции, палитра лица звучащего предложения, подпись «Speaking·»', () => {
-    const engines = spyEngines();
-    const speaking = (sentenceMood: 'error' | null): IslandAssistantProps => {
-      const base = assistantProps({ open: true, collapsed: true, busy: true, mini: S.assistant.miniSpeaking });
-      return { ...base, view: { ...base.view, input: 'speaking', host: { ...HOST_IDLE, mood: 'joy' }, sentenceMood } };
+  /** Подставные контекст и rAF: кадры роя идут в jsdom, `run()` гоняет накопленные колбэки. */
+  function runFrames(): () => void {
+    const ctx = {
+      setTransform: vi.fn(), clearRect: vi.fn(), drawImage: vi.fn(), fillRect: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+      fillStyle: '', globalAlpha: 1, globalCompositeOperation: '', createRadialGradient: () => ({ addColorStop: vi.fn() }),
     };
-    const { rerender } = render(<IslandView {...viewProps({ assistant: speaking(null) })} />);
-    const mini = within(screen.getByTestId('assistant-dot')).getByTestId('swarm');
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    let frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    return () => {
+      for (let t = 1000; t < 1200; t += 40) {
+        const run = frames;
+        frames = [];
+        act(() => run.forEach((cb) => cb(t)));
+      }
+    };
+  }
+
+  /** Помощник свёрнут в пилюлю полосы: говорит или думает; `sentenceMood` — эмоция звучащего предложения. */
+  function collapsed(speaking: boolean, voice: () => null, sentenceMood: 'joy' | 'error' | null = 'joy'): IslandAssistantProps {
+    const base = assistantProps({ open: true, collapsed: true, busy: true, mini: speaking ? S.assistant.miniSpeaking : 'Thinking·' });
+    const host = speaking ? { ...HOST_IDLE, mood: 'joy' as const } : { ...HOST_IDLE, phase: 'thinking' as const };
+    return { ...base, view: { ...base.view, input: speaking ? 'speaking' : 'idle', host, sentenceMood, voice } };
+  }
+
+  it('полоса, помощник говорит: в пилюле лицо капсулы — эмоция предложения, рот читает кадр голоса; не говорит — сфера', () => {
+    const run = runFrames();
+    const voice = vi.fn(() => null);
+    const { rerender } = render(<IslandView {...viewProps({ assistant: collapsed(true, voice) })} />);
+    let mini = within(screen.getByTestId('assistant-dot')).getByTestId('swarm');
+    expect(mini.getAttribute('data-shape')).toBe('face');
+    expect(mini.getAttribute('data-emo')).toBe('joy');
+    expect(mini.style.width).toBe('28px');
+    expect(screen.getByTestId('assistant-mini').textContent).toBe('Speaking·');
+    // Без кольца вокруг лица: у кнопки нет обводки фокуса.
+    expect(screen.getByTestId('assistant-dot').className).toContain('outline-none');
+    run();
+    expect(voice).toHaveBeenCalled();
+    // Эмоция идёт по предложению.
+    rerender(<IslandView {...viewProps({ assistant: collapsed(true, voice, 'error') })} />);
+    expect(within(screen.getByTestId('assistant-dot')).getByTestId('swarm').getAttribute('data-emo')).toBe('error');
+    // Не говорит — сегодняшняя сфера без эмоции, голос больше не читается.
+    rerender(<IslandView {...viewProps({ assistant: collapsed(false, voice) })} />);
+    mini = within(screen.getByTestId('assistant-dot')).getByTestId('swarm');
     expect(mini.getAttribute('data-shape')).toBe('sphere');
     expect(mini.getAttribute('data-emo')).toBeNull();
-    expect(screen.getByTestId('assistant-mini').textContent).toBe('Speaking·');
-    expect(engines[0]!.setSpec).toHaveBeenLastCalledWith(expect.objectContaining({ shape: 'sphere', pal: 'amber' }), expect.any(Number), false);
-    rerender(<IslandView {...viewProps({ assistant: speaking('error') })} />);
-    expect(engines[0]!.setSpec).toHaveBeenLastCalledWith(expect.objectContaining({ shape: 'sphere', pal: 'coral' }), expect.any(Number), false);
+    voice.mockClear();
+    run();
+    expect(voice).not.toHaveBeenCalled();
+  });
+
+  it('«Reduce motion»: лицо в пилюле стоит — кадров по голосу нет', () => {
+    const run = runFrames();
+    const voice = vi.fn(() => null);
+    render(<IslandView {...viewProps({ config: { ...ISLAND_BASE, topInset: 0, anchor: 'center', motion: 'reduce' }, assistant: collapsed(true, voice) })} />);
+    expect(within(screen.getByTestId('assistant-dot')).getByTestId('swarm').getAttribute('data-shape')).toBe('face');
+    run();
+    expect(voice).not.toHaveBeenCalled();
   });
 
   it('реакция мини-роя (#9 §4.1): pulse уходит в движок один раз на событие, новое событие — снова', () => {
@@ -1924,4 +2066,48 @@ describe('остров в вырезе (#9 §12, план 3b B28)', () => {
       expect(shape().getAttribute('data-motion')).toBe('reduce');
     });
   });
+});
+
+
+describe('explicit notice presence across compact island modes', () => {
+  const notch = { width: 185, height: 32, centerX: 240 };
+  it.each(['bare', 'capsule', 'non-notch'] as const)('expands %s for an active notice and restores the prior compact mode when it clears', mode => {
+    const retry = vi.fn();
+    const props = viewProps({ model: mode === 'capsule' ? MODEL : IDLE_MODEL, retracted: mode !== 'capsule',
+      config: { ...ISLAND_BASE, anchor: 'center', topInset: mode === 'non-notch' ? 0 : 32, notch: mode === 'non-notch' ? null : notch },
+      syncNoticeActive: true, syncNotice: <div role="alert">Sync failure<button onClick={retry}>Retry notice</button></div> });
+    const { rerender } = render(<IslandView {...props} />);
+    const shape = screen.getByTestId('island'), button = screen.getByRole('button', { name: 'Retry notice' });
+    expect(shape.contains(button)).toBe(true); expect(shape.getAttribute('aria-hidden')).toBeNull();
+    expect(screen.queryByTestId('island-notch')).toBeNull(); expect(screen.queryByTestId('island-capsule')).toBeNull();
+    if (mode !== 'non-notch') {
+      expect(screen.getByTestId('island-content').style.paddingTop).toBe('32px');
+      expect(screen.getByTestId('island-content').style.minWidth).toBe('257px');
+    }
+    fireEvent.click(button); expect(retry).toHaveBeenCalledOnce();
+    rerender(<IslandView {...props} syncNoticeActive={false} syncNotice={null} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    if (mode === 'bare') expect(screen.getByTestId('island-notch')).toBeTruthy();
+    else if (mode === 'capsule') expect(screen.getByTestId('island-capsule')).toBeTruthy();
+    else expect(shape.getAttribute('data-retracted')).toBe('true');
+  });
+
+  it.each([IDLE_MODEL, MODEL])('a React element that renders null is not an active notice', model => {
+    const Empty = () => null;
+    view({ model, config: { ...ISLAND_BASE, anchor: 'center', topInset: 32, notch }, syncNotice: <Empty />, syncNoticeActive: false });
+    expect(screen.getByTestId(model.active ? 'island-capsule' : 'island-notch')).toBeTruthy();
+    expect(screen.getByTestId('island-content').style.paddingTop).toBe('0px');
+  });
+});
+
+it('opens a native Kimi row explicitly in Terminal without claiming a pending approval', () => {
+  const props = viewProps({ listOpen: true, model: {
+    ...IDLE_MODEL, active: true, groups: [{ key: 'fixture', project: 'local', title: 'Fixture',
+      rows: [{ kind: 'session', ref: REF, key: 'native', label: 'Kimi', provider: 'kimi', state: 'native', inTerminal: true }],
+    }],
+  } });
+  render(<IslandView {...props} />);
+  fireEvent.click(screen.getByRole('button', { name: /Kimi.*Open terminal/i }));
+  expect(props.api.open).toHaveBeenCalledWith({ kind: 'session', ref: REF, view: 'terminal' });
+  expect(screen.queryByText(/1 waiting/)).toBeNull();
 });

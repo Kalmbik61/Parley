@@ -4,7 +4,8 @@
  * «Вид» (`ui.json.appearance`, спека 4.7), «Терминал» и «Агенты» (прежние
  * поля `config.json` через `settings.set`, как раньше), «Уведомления»
  * (`ui.json.notifications` и переключатель острова `ui.json.island.enabled`, блок «Island» — звук и движение острова
- * `ui.json.island.sound`/`motion`, #9 §5, — а под ними — переключатель проверки новой версии `ui.json.checkForUpdates`, V6 плана релиза 0.1.0). Поля «Тема» (палитры ушедшего TUI) нет: тему
+ * `ui.json.island.sound`/`motion`, #9 §5), «About» (версия, сборка, «Check now», переключатель проверки новой версии
+ * `ui.json.checkForUpdates` и строка самообновления — с 0.38; V6 плана релиза 0.1.0). Поля «Тема» (палитры ушедшего TUI) нет: тему
  * окна задаёт «Вид» (спека 4.9).
  *
  * Заблокированное переменной окружения поле неактивно и подписано «задано
@@ -26,11 +27,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { ParleyConfig } from '@parley/core';
+import { isLocalePreference, LOCALE_PREFERENCES, type LocalePreference } from '@parley/core/i18n';
 import { RESOURCE_LIMIT_BOUNDS, RESOURCE_LIMIT_KEYS } from '@parley/core/resource-policy';
+import { appI18n } from '../../../shared/app-locale.js';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { errorText, S } from '../../../shared/strings.js';
-import type { Appearance, IslandSoundPalette, IslandSoundUi, UiFile } from '../../../shared/ui-types.js';
+import type { Appearance, ChatFold, IslandSoundPalette, IslandSoundUi, UiFile } from '../../../shared/ui-types.js';
 import type { AssistantShortcutStatus } from '../../../shared/island.js';
 import { playCue } from '../../island/sound/synth.js';
 import { useUiStore, type SettingsSection } from '../../store/ui.js';
@@ -43,9 +46,11 @@ import { ToggleGroup, ToggleGroupItem } from '../../ui/toggle-group.js';
 import { VoiceSettings } from '../../voice/VoiceSettings.js';
 import { hostMethods } from '../../lib/capabilities.js';
 import { useHostStore } from '../../store/host.js';
+import { AboutSettings } from './AboutSettings.js';
 import { AssistantSettings } from './AssistantSettings.js';
 import { ProjectsSettings } from './ProjectsSettings.js';
 import { ProvidersSettings } from './ProvidersSettings.js';
+import { RemoteSettings } from './RemoteSettings.js';
 import { TelegramSettings } from './TelegramSettings.js';
 import { ShortcutField } from './ShortcutField.js';
 
@@ -67,9 +72,11 @@ const SECTION_LABELS: Record<SettingsSection, string> = {
   assistant: S.settings.sections.assistant,
   providers: S.settings.sections.providers,
   projects: S.settings.sections.projects,
+  remote: S.settings.sections.remote,
+  about: S.settings.sections.about,
 };
 
-const SECTION_ORDER: readonly SettingsSection[] = ['appearance', 'terminal', 'agents', 'projects', 'providers', 'notifications', 'browser', 'voice', 'assistant'];
+const SECTION_ORDER: readonly SettingsSection[] = ['appearance', 'terminal', 'agents', 'projects', 'providers', 'notifications', 'browser', 'voice', 'assistant', 'remote', 'about'];
 
 type FieldErrors = Partial<Record<keyof ParleyConfig, string>>;
 
@@ -160,12 +167,15 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
   const [locked, setLocked] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<FieldErrors>({});
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [savingLocale, setSavingLocale] = useState(false);
+  const [localeSaveFailed, setLocaleSaveFailed] = useState(false);
   const [islandShortcutStatus, setIslandShortcutStatus] = useState<AssistantShortcutStatus>({ accelerator: null, ok: true });
 
   const ui = useUiStore((state) => state.ui);
   const uiLoaded = useUiStore((state) => state.uiLoaded);
   const settingsSection = useUiStore((state) => state.settingsSection);
   const setAppearance = useUiStore((state) => state.setAppearance);
+  const setLocale = useUiStore((state) => state.setLocale);
   const patchUi = useUiStore((state) => state.patchUi);
   const hostStatus = useHostStore((state) => state.status);
   const refreshIslandShortcut = (): void => {
@@ -228,6 +238,18 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
     setAppearance(mode);
   };
 
+  const changeLocale = async (locale: LocalePreference): Promise<void> => {
+    setSavingLocale(true);
+    setLocaleSaveFailed(false);
+    try {
+      await setLocale(locale);
+    } catch {
+      setLocaleSaveFailed(true);
+    } finally {
+      setSavingLocale(false);
+    }
+  };
+
   const toggleNotification = (key: keyof UiFile['notifications'], value: boolean): void => {
     patchUi({ notifications: { ...ui.notifications, [key]: value } });
   };
@@ -282,19 +304,62 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
           </TabsList>
 
           <div data-testid="settings-pane" className="min-h-0 flex-1 overflow-y-auto pr-1">
-          <TabsContent value="appearance" className="mt-0">
+          <TabsContent value="appearance" className="mt-0 flex flex-col gap-4">
             {uiLoaded ? (
-              <ToggleGroup
-                type="single"
-                value={ui.appearance}
-                onValueChange={(value) => {
-                  if (value !== '') changeAppearance(value as Appearance);
-                }}
-              >
-                <ToggleGroupItem value="system">{S.settings.appearanceSystem}</ToggleGroupItem>
-                <ToggleGroupItem value="dark">{S.settings.appearanceDark}</ToggleGroupItem>
-                <ToggleGroupItem value="light">{S.settings.appearanceLight}</ToggleGroupItem>
-              </ToggleGroup>
+              <>
+                <ToggleGroup
+                  type="single"
+                  value={ui.appearance}
+                  onValueChange={(value) => {
+                    if (value !== '') changeAppearance(value as Appearance);
+                  }}
+                >
+                  <ToggleGroupItem value="system">{S.settings.appearanceSystem}</ToggleGroupItem>
+                  <ToggleGroupItem value="dark">{S.settings.appearanceDark}</ToggleGroupItem>
+                  <ToggleGroupItem value="light">{S.settings.appearanceLight}</ToggleGroupItem>
+                </ToggleGroup>
+                <div className="flex flex-col items-start gap-1 text-sm">
+                  <label htmlFor="interface-language">{appI18n.t('settings.language')}</label>
+                  <select
+                    id="interface-language"
+                    aria-describedby="interface-language-restart"
+                    className="rounded-md border border-border bg-background px-2 py-1"
+                    value={ui.locale}
+                    disabled={savingLocale}
+                    onChange={(event) => {
+                      const value = event.currentTarget.value;
+                      if (isLocalePreference(value)) void changeLocale(value);
+                    }}
+                  >
+                    {LOCALE_PREFERENCES.map((locale) => (
+                      <option key={locale} value={locale} lang={locale}>
+                        {appI18n.t(`settings.language.${locale}`)}
+                      </option>
+                    ))}
+                  </select>
+                  <span id="interface-language-restart" className="text-xs text-muted-foreground">
+                    {appI18n.t('settings.language.restart')}
+                  </span>
+                  {localeSaveFailed ? <span role="alert" className="text-xs text-destructive">{appI18n.t('settings.language.error')}</span> : null}
+                </div>
+              </>
+            ) : null}
+            {uiLoaded ? (
+              <div className="flex flex-col gap-1 text-sm">
+                <span id="finished-turns-label">{S.settings.finishedTurns}</span>
+                <ToggleGroup
+                  type="single"
+                  aria-labelledby="finished-turns-label"
+                  value={ui.chatFold}
+                  onValueChange={(value) => {
+                    if (value !== '') patchUi({ chatFold: value as ChatFold });
+                  }}
+                >
+                  <ToggleGroupItem value="off">{S.settings.finishedTurnsExpanded}</ToggleGroupItem>
+                  <ToggleGroupItem value="replies">{S.settings.finishedTurnsFold}</ToggleGroupItem>
+                  <ToggleGroupItem value="final">{S.settings.finishedTurnsFinal}</ToggleGroupItem>
+                </ToggleGroup>
+              </div>
             ) : null}
           </TabsContent>
 
@@ -354,6 +419,62 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
                     onBlur={(event) => void save('resumeRate', event.target.value)}
                   />
                 </FieldRow>
+
+                {/* Ключа нет у хоста, оставшегося от прежней версии: поле показало бы «undefined», а `settings.set` такой
+                    хост отклонил бы. */}
+                {config.sleepAfterMinutes !== undefined ? (
+                  <FieldRow
+                    label={S.settings.sleepAfterMinutes}
+                    lockedBy={locked.sleepAfterMinutes ?? null}
+                    error={errors.sleepAfterMinutes}
+                  >
+                    <Input
+                      defaultValue={String(config.sleepAfterMinutes)}
+                      disabled={locked.sleepAfterMinutes !== undefined}
+                      onBlur={(event) => void save('sleepAfterMinutes', event.target.value)}
+                    />
+                  </FieldRow>
+                ) : null}
+
+                {/* Потолок машины и порог сна под давлением (спека ёмкости 4.4). Ключей нет у хоста, оставшегося от прежней
+                    версии: поля показали бы «undefined», а `settings.set` такой хост отклонил бы. */}
+                {config.sleepUnderPressureMinutes !== undefined ? (
+                  <FieldRow
+                    label={S.settings.sleepUnderPressureMinutes}
+                    lockedBy={locked.sleepUnderPressureMinutes ?? null}
+                    error={errors.sleepUnderPressureMinutes}
+                  >
+                    <Input
+                      defaultValue={String(config.sleepUnderPressureMinutes)}
+                      disabled={locked.sleepUnderPressureMinutes !== undefined}
+                      onBlur={(event) => void save('sleepUnderPressureMinutes', event.target.value)}
+                    />
+                  </FieldRow>
+                ) : null}
+
+                {config.machineConcurrent !== undefined ? (
+                  <>
+                    <FieldRow
+                      label={S.settings.machineConcurrent}
+                      lockedBy={locked.machineConcurrent ?? null}
+                      error={errors.machineConcurrent}
+                    >
+                      <Input
+                        defaultValue={String(config.machineConcurrent)}
+                        disabled={locked.machineConcurrent !== undefined}
+                        onBlur={(event) => void save('machineConcurrent', event.target.value)}
+                      />
+                    </FieldRow>
+                    <span className="text-xs text-muted-foreground">{S.settings.machineConcurrentHint}</span>
+                    {/* Потолок без сна опасен: простаивающие агенты слотов не отдают (спека 4.2, «Включение»). Внутри проверки
+                        ключа, иначе у хоста прежней версии `undefined !== 'off'` показал бы предупреждение про потолок, которого нет. */}
+                    {config.machineConcurrent !== 'off' && config.sleepAfterMinutes === 0 ? (
+                      <span role="status" className="text-xs text-status-warning-text">
+                        {S.settings.machineLimitWithoutSleep}
+                      </span>
+                    ) : null}
+                  </>
+                ) : null}
 
                 {/* Ключа нет у хоста, оставшегося от прежней версии: он lean-запуск не знает, переключатель врал бы. */}
                 {config.leanAgents !== undefined ? (
@@ -618,17 +739,6 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
             ) : null}
             {/* Electron на macOS не сообщает о запрете уведомлений — подсказка стоит всегда (спека 7.4). */}
             <p className="text-xs text-muted-foreground">{S.settings.notificationsHint}</p>
-            {/* Проверка новой версии (V6 плана релиза 0.1.0): строка та же, что у уведомлений, а смысл свой — сеть. */}
-            {uiLoaded ? (
-              <>
-                <NotificationRow
-                  label={S.settings.checkForUpdates}
-                  checked={ui.checkForUpdates}
-                  onCheckedChange={(checked) => patchUi({ checkForUpdates: checked })}
-                />
-                <p className="text-xs text-muted-foreground">{S.settings.checkForUpdatesHint}</p>
-              </>
-            ) : null}
             {config !== null ? (
               <TelegramSettings bridge={bridge} config={config} locked={locked} save={save} hostMethods={hostMethods(hostStatus)} />
             ) : null}
@@ -657,7 +767,17 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
 
           <TabsContent value="providers" className="mt-0"><ProvidersSettings /></TabsContent>
 
-          <TabsContent value="assistant" className="mt-0">{uiLoaded ? <AssistantSettings /> : null}</TabsContent>
+          <TabsContent value="assistant" className="mt-0">{uiLoaded ? (
+              <AssistantSettings bridge={bridge} config={config} locked={locked} save={save} error={errors.assistantAutonomy} />
+            ) : null}</TabsContent>
+
+          <TabsContent value="about" className="mt-0">
+            <AboutSettings bridge={bridge} />
+          </TabsContent>
+
+          <TabsContent value="remote" className="mt-0">
+            <RemoteSettings bridge={bridge} config={config} locked={locked} save={save} error={errors.remoteCreate} />
+          </TabsContent>
           </div>
         </Tabs>
 

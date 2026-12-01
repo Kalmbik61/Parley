@@ -1,15 +1,20 @@
 /**
  * Приёмник инструментов помощника (спека 2026-10-14, 7.1): `POST /assistant/<tool>` на том же сервере 127.0.0.1, что
  * принимает хуки (`hooks/hook-server.ts`, параметр `routes`) — по одному точному пути на инструмент, как у
- * `/agent/browser`. Токен один — у текущего разговора (`setToken`); сравнение в постоянное время; `null` — маршруты
- * закрыты. Отказы доступа — без тела, как у хуков: токен — 401, тело больше 1 МиБ — 413, не JSON-объект — 400.
+ * `/agent/browser`. Токен хода — один на попытку хода (`setToken`, спека автономии §5.2); у каждого job свой токен
+ * (`jobTokens`), привязанный к `jobId` (план голоса, T1). Каждый токен приводит к неизменяемой записи допуска своего
+ * запуска (`RunAdmission`), её получает обработчик. Сравнение в постоянное время; `null` — маршруты хода закрыты. Токен job вызывает только
+ * инструменты из `JOB_TOOL_ALLOWLIST`, остальное — 403 без вызова сервиса: токен разговора job не получает; `link_request` и `request_status` — наоборот, только для токена job. Отказы доступа — без тела, как у хуков: токен — 401, тело больше 1 МиБ — 413, не JSON-объект — 400.
  * Ответ обработчика уходит как есть: `200 {text}` или не-200 `{error}` (режим помощника `parley-mcp` читает оба).
  *
  * Журнал — одна строка на вызов: инструмент и статус; аргументов (там текст человека) и токена в нём нет.
  */
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { JOB_ONLY_TOOLS, JOB_TOOL_ALLOWLIST } from '@parley/core';
+import type { AssistantJobOrigin, AssistantOrigin } from '@parley/protocol';
 import type { Log } from '../log.js';
+import type { JobTokens } from './job-tokens.js';
 
 /** Основа путей приёмника; адрес для `PARLEY_ASSISTANT_URL` — `<origin сервера хуков>/assistant`. */
 export const ASSISTANT_PATH = '/assistant';
@@ -17,17 +22,48 @@ export const ASSISTANT_PATH = '/assistant';
 export const ASSISTANT_TOOL_NAMES = [
   'parley_overview',
   'parley_detail',
+  'parley_find',
+  'parley_room',
+  'parley_session',
   'propose_message',
   'propose_room',
   'propose_decision',
   'propose_room_decision',
+  'propose_actions',
+  'action_status',
   'schedule_check',
   'list_reminders',
   'cancel_reminder',
   'end_conversation',
+  'link_request',
+  'request_status',
 ] as const;
 /** Предел тела вызова: аргументы инструментов — короткие строки. */
 export const ASSISTANT_BODY_LIMIT = 1024 * 1024;
+
+/**
+ * Запись допуска запуска (спека автономии §5.2): кто вызывает — попытка хода разговора или прогон job. Хост создаёт её
+ * вместе с токеном запуска и не меняет; модель её не видит. `jobId` хост знает по токену, не со слов модели.
+ */
+export interface TurnAdmission {
+  readonly kind: 'turn';
+  readonly runId: string;
+  /** Происхождение хода (`Ask.origin`). */
+  readonly origin: AssistantOrigin;
+  /** `assistantAutonomy` был включён при выпуске токена и `origin === 'island'`; исполнение без клика — по правилу §5.2 (A3). */
+  readonly autoAtStart: boolean;
+}
+export interface JobAdmission {
+  readonly kind: 'job';
+  readonly runId: string;
+  readonly jobId: string;
+  readonly origin: AssistantJobOrigin;
+  readonly autoAtStart: boolean;
+}
+export type RunAdmission = TurnAdmission | JobAdmission;
+
+/** `autoAtStart` запуска: флаг на старте запуска и происхождение `island` (спека автономии §5.2). */
+export const autoAtStartOf = (origin: AssistantOrigin | AssistantJobOrigin, autonomy: boolean): boolean => autonomy && origin === 'island';
 
 /** Ответ инструмента: статус и тело для MCP-сервера помощника. */
 export interface AssistantReply {
@@ -37,15 +73,17 @@ export interface AssistantReply {
 
 export interface AssistantEndpointOptions {
   log: Log;
-  /** Вызов инструмента текущего разговора (`assistant-service.tool`). */
-  tool(name: string, args: unknown): Promise<AssistantReply>;
+  /** Вызов инструмента (`assistant-service.tool`) с записью допуска вызывающего запуска. */
+  tool(name: string, args: unknown, caller: RunAdmission): Promise<AssistantReply>;
+  /** Токены job; без них маршруты принимают только токен хода. */
+  jobTokens?: Pick<JobTokens, 'admissionOf'>;
 }
 
 export interface AssistantEndpoint {
   /** Маршруты для `routes` сервера хуков: `/assistant/<tool>` → обработчик. */
   routes(): Record<string, (req: IncomingMessage, res: ServerResponse) => void>;
-  /** Токен текущего разговора; `null` — маршруты закрыты (разговора нет). */
-  setToken(token: string | null): void;
+  /** Токен идущей попытки хода и её запись допуска; прежний токен перестаёт действовать сразу. `null` — хода нет. */
+  setToken(run: { token: string; admission: TurnAdmission } | null): void;
 }
 
 const headerOf = (req: IncomingMessage, name: string): string | undefined => {
@@ -58,16 +96,18 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 export function createAssistantEndpoint(options: AssistantEndpointOptions): AssistantEndpoint {
   const { log } = options;
-  let token: Buffer | null = null;
+  let turn: { token: Buffer; admission: TurnAdmission } | null = null;
 
-  const allowed = (header: string | undefined): boolean => {
-    if (token === null) return false;
-    const given = Buffer.from(header?.startsWith('Bearer ') === true ? header.slice('Bearer '.length).trim() : '');
-    return given.length === token.length && timingSafeEqual(given, token);
+  /** Запись допуска владельца токена; `null` — токен ничей или его запуск кончился. */
+  const authenticate = (header: string | undefined): RunAdmission | null => {
+    const bearer = header?.startsWith('Bearer ') === true ? header.slice('Bearer '.length).trim() : '';
+    const given = Buffer.from(bearer);
+    if (turn !== null && given.length === turn.token.length && timingSafeEqual(given, turn.token)) return turn.admission;
+    return bearer === '' ? null : (options.jobTokens?.admissionOf(bearer) ?? null);
   };
 
   /** Отказ без тела; соединение закрывается — недочитанное тело дальше не читается. */
-  function refuse(req: IncomingMessage, res: ServerResponse, status: 400 | 401 | 413, reason: string): void {
+  function refuse(req: IncomingMessage, res: ServerResponse, status: 400 | 401 | 403 | 413, reason: string): void {
     if (!res.headersSent) {
       log.warn('вызов инструмента помощника отклонён', { status, reason });
       res.writeHead(status, { 'Content-Length': '0', Connection: 'close' });
@@ -83,8 +123,18 @@ export function createAssistantEndpoint(options: AssistantEndpointOptions): Assi
   }
 
   function handle(name: string, req: IncomingMessage, res: ServerResponse): void {
-    if (!allowed(headerOf(req, 'authorization'))) {
+    const caller = authenticate(headerOf(req, 'authorization'));
+    if (caller === null) {
       refuse(req, res, 401, 'token');
+      return;
+    }
+    if (caller.kind === 'job' && !JOB_TOOL_ALLOWLIST.includes(name)) {
+      refuse(req, res, 403, 'job-tool');
+      return;
+    }
+    // `link_request` и `request_status` принадлежат job: токен хода их не вызывает.
+    if (caller.kind === 'turn' && JOB_ONLY_TOOLS.includes(name)) {
+      refuse(req, res, 403, 'job-only-tool');
       return;
     }
     const declared = Number(headerOf(req, 'content-length') ?? '0');
@@ -125,7 +175,7 @@ export function createAssistantEndpoint(options: AssistantEndpointOptions): Assi
         return;
       }
       void options
-        .tool(name, args)
+        .tool(name, args, caller)
         .catch((error: unknown): AssistantReply => ({ status: 500, body: { error: error instanceof Error ? error.message : String(error) } }))
         .then((result) => {
           log.info('инструмент помощника', { tool: name, status: result.status });
@@ -140,7 +190,7 @@ export function createAssistantEndpoint(options: AssistantEndpointOptions): Assi
         ASSISTANT_TOOL_NAMES.map((name) => [`${ASSISTANT_PATH}/${name}`, (req: IncomingMessage, res: ServerResponse) => handle(name, req, res)]),
       ),
     setToken: (next) => {
-      token = next === null ? null : Buffer.from(next);
+      turn = next === null ? null : { token: Buffer.from(next.token), admission: next.admission };
     },
   };
 }

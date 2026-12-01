@@ -10,13 +10,17 @@
  * все запуски.
  */
 
+import { homedir } from 'node:os';
+import { hostText } from '../host-text.js';
 import { execFile } from 'node:child_process';
-import { commandBinary, isManagedProviderId, loadProviders } from '@parley/core';
+import { commandBinary, findRunnerBinary, isManagedProviderId, loadProviders } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
+import type { KimiLoginRegion } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import { spawnPty } from '../pty/pty-process.js';
 import type { ExitInfo, PtyLaunch, PtyProcess } from '../pty/pty-process.js';
+import { kimiLoginEnv } from './kimi-env.js';
 import { providerLaunchEnv } from '../sessions/provider-env.js';
 
 /** Тот же спавн node-pty, что у сессий; подмена — в тестах. */
@@ -32,6 +36,8 @@ export type AuthExec = (
 
 export interface AuthServiceOptions {
   spawn?: PtySpawn;
+  /** Force the native Kimi ACP authentication probe after login exits. */
+  refreshKimi?: () => Promise<boolean>;
   exec?: AuthExec;
   now?: () => number;
   /** Сколько ждать входа, мс; потом процесс убивается, как по `cancel`. По умолчанию десять минут (спека подписок 5.5). */
@@ -40,6 +46,8 @@ export interface AuthServiceOptions {
   minGapMs?: number;
   /** Сколько ждать выхода после SIGHUP, мс, прежде чем добить процесс входа SIGKILL. По умолчанию 3 секунды, как у сессий. */
   killGraceMs?: number;
+  /** Вход закончился (после `providers.signInExit`): нужно, например, каталогу моделей Qwen, который после входа спрашивают заново. */
+  onSignInExit?: (provider: string, signedIn: boolean) => void;
 }
 
 export interface AuthService {
@@ -56,8 +64,11 @@ export interface AuthService {
   refresh(id: string, force?: boolean): Promise<boolean>;
   /** `refresh` для каждого аккаунта реестра: старт хоста и ручное обновление. Не отказывает. */
   refreshAll(): Promise<void>;
-  /** Поднимает PTY входа; `conflict`, если вход (любого аккаунта) уже идёт. Возвращается сразу после старта процесса. */
-  signIn(id: string, size?: { cols: number; rows: number }): Promise<void>;
+  /**
+   * Поднимает PTY входа; `conflict`, если вход (любого аккаунта) уже идёт. Возвращается сразу после старта процесса.
+   * `region` — только для Kimi: `kimi login --region` выбирает kimi.com или kimi.ai; без него — выбор самого CLI.
+   */
+  signIn(id: string, size?: { cols: number; rows: number }, region?: KimiLoginRegion): Promise<void>;
   /** Вставка кода из браузера в терминал входа; нет входа этого аккаунта — ничего. */
   input(id: string, data: string): void;
   resize(id: string, cols: number, rows: number): void;
@@ -134,14 +145,24 @@ async function findAccount(id: string): Promise<ProviderEntry | undefined> {
 /** То же для методов окна: не аккаунт — `bad_request`. */
 export async function accountEntry(id: string): Promise<ProviderEntry> {
   const entry = await findAccount(id);
-  if (entry === undefined) throw new HostError('bad_request', `${id} is not an account`);
+  if (entry === undefined) throw new HostError('bad_request', hostText('notAnAccount', { id }));
+  return entry;
+}
+
+/** Native Kimi alone shares the login terminal; other built-ins still require an account. */
+export async function signInEntry(id: string): Promise<ProviderEntry> {
+  if (id !== 'kimi') return accountEntry(id);
+  const entry = (await loadProviders()).kimi;
+  if (entry === undefined || entry.custom !== undefined || entry.runner.mcpConfig !== 'kimi-native') {
+    throw new HostError('bad_request', 'native Kimi is unavailable');
+  }
   return entry;
 }
 
 /** Команда, папка и окружение аккаунта: без ключей и токена хоста, с `CLAUDE_CONFIG_DIR` его папки (спека подписок 5.3). */
 function launchOf(entry: ProviderEntry): { binary: string; cwd: string; env: NodeJS.ProcessEnv } {
   const cwd = entry.runner.configDir;
-  if (cwd === undefined) throw new HostError('internal', 'The account has no folder');
+  if (cwd === undefined) throw new HostError('internal', hostText('accountFolderMissing'));
   return { binary: commandBinary(entry.runner.command), cwd, env: providerLaunchEnv(entry, process.env, {}, null) };
 }
 
@@ -207,6 +228,13 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
   async function run(id: string): Promise<boolean> {
     // До чтения реестра: `forget` во время чтения тоже должен отменить запись исхода.
     const started = generation(id);
+    if (id === 'kimi') {
+      const signedIn = await options.refreshKimi?.() ?? false;
+      if (!stopped && started === generation(id)) {
+        states.set(id, { signedIn, detail: null, at: now() });
+      }
+      return signedIn;
+    }
     const entry = await findAccount(id);
     if (entry === undefined) {
       states.delete(id);
@@ -258,10 +286,16 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
     finished.exited = true;
     clearTimeout(finished.timer);
     clearTimeout(finished.killTimer);
-    if (lock === finished) lock = null;
+    if (finished.id !== 'kimi' && lock === finished) lock = null;
     if (stopped) return;
     const signedIn = await check(finished.id, true);
+    if (lock === finished) lock = null;
     host.broadcast('providers.signInExit', { provider: finished.id, exitCode: exitCodeOf(exit), signedIn });
+    try {
+      options.onSignInExit?.(finished.id, signedIn);
+    } catch (error) {
+      host.log.warn('вход аккаунта: обработчик конца входа упал', { id: finished.id, error: String(error) });
+    }
     // `signingIn` стал false, даже если состояние входа не изменилось (отмена): окно перечитывает строку провайдера.
     host.broadcast('providers.changed', { provider: finished.id });
   }
@@ -312,23 +346,29 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
       }
     },
 
-    async signIn(id, size = DEFAULT_SIZE) {
-      if (stopped) throw new HostError('conflict', 'the host is shutting down');
+    async signIn(id, size = DEFAULT_SIZE, region) {
+      if (stopped) throw new HostError('conflict', hostText('hostShuttingDown'));
       // Замок занимается до первого await: два вызова подряд не пройдут оба.
-      if (lock !== null) throw new HostError('conflict', 'another sign-in is running');
+      if (lock !== null) throw new HostError('conflict', hostText('anotherSignIn'));
       const started: SignInRun = { id, process: null, timer: undefined, killTimer: undefined, exited: false };
       lock = started;
       let child: PtyProcess;
       try {
-        const entry = await accountEntry(id);
-        if (lock !== started) throw new HostError('conflict', 'the sign-in was cancelled');
-        const { binary, cwd, env } = launchOf(entry);
-        child = spawn({ command: binary, args: authCommands(entry).login, cwd, env }, size);
+        const entry = await signInEntry(id);
+        if (lock !== started) throw new HostError('conflict', hostText('signInCancelled'));
+        const { binary, cwd, env } = id === 'kimi'
+          ? { binary: await findRunnerBinary(entry.runner.command), cwd: homedir(), env: kimiLoginEnv(process.env) }
+          : launchOf(entry);
+        if (lock !== started || stopped) throw new HostError('conflict', hostText('signInCancelled'));
+        const loginArgs = id === 'kimi'
+          ? ['login', ...(region === undefined ? [] : ['--region', region])]
+          : authCommands(entry).login;
+        child = spawn({ command: binary, args: loginArgs, cwd, env }, size);
       } catch (error) {
         if (lock === started) lock = null;
         if (error instanceof HostError) throw error;
         host.log.warn('вход аккаунта: процесс не запустился', { id, ...describeFailure(error) });
-        throw new HostError('internal', 'Unable to start the sign-in');
+        throw new HostError('internal', hostText('signInFailed'));
       }
       started.process = child;
       started.timer = setTimeout(() => cancel(id), timeoutMs);
@@ -358,14 +398,14 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
 
     async signOut(id) {
       const entry = await accountEntry(id);
-      if (lock !== null && lock.id === id) throw new HostError('conflict', 'a sign-in is running for this account');
+      if (lock !== null && lock.id === id) throw new HostError('conflict', hostText('accountSigningIn'));
       const commands = authCommands(entry);
       const { binary, cwd, env } = launchOf(entry);
       try {
         await exec(binary, commands.logout, env, cwd);
       } catch (error) {
         host.log.warn('вход аккаунта: logout не удался', { id, ...describeFailure(error) });
-        throw new HostError('internal', 'Unable to sign out');
+        throw new HostError('internal', hostText('signOutFailed'));
       } finally {
         // Что бы ни случилось с `logout`, правду говорит свежая проверка.
         await check(id, true);

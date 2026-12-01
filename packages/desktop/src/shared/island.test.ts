@@ -8,7 +8,21 @@ describe('остров: белый список методов хоста', () =
   it('добавляет только progress чтение без подписок или новых событий', () => {
     expect(ISLAND_METHODS.has('feed.progress')).toBe(true);
     for (const method of ['feed.subscribe', 'feed.unsubscribe', 'pty.attach', 'pty.input', 'rooms.resolve', 'plans.submit']) expect(ISLAND_METHODS.has(method)).toBe(false);
-    expect([...ISLAND_EVENTS]).toEqual(['works.changed', 'rooms.mail', 'activity.changed', 'assistant.changed', 'consents.changed']);
+    expect([...ISLAND_EVENTS]).toEqual(['works.changed', 'rooms.mail', 'activity.changed', 'assistant.changed', 'consents.changed', 'providers.changed', 'voice.session.closed', 'assistant.job.changed']);
+  });
+
+  it('пропускает providers.list: без строк провайдеров значки своих провайдеров на острове — значок Parley', () => {
+    expect(ISLAND_METHODS.has('providers.list')).toBe(true);
+    // Установка, обновление и проверка версий CLI запускают процессы и ходят в сеть: острову не открыты (спека Qwen, §4.2 п. 9).
+    for (const method of ['providers.install', 'providers.update', 'providers.checkUpdates']) expect(ISLAND_METHODS.has(method)).toBe(false);
+    expect(ISLAND_EVENTS.has('providers.changed')).toBe(true);
+  });
+
+  it('Live-голос: остров вызывает prepare/close/usage и получает закрытие сессии', () => {
+    for (const method of ['voice.session.prepare', 'voice.session.close', 'voice.usage.get']) expect(ISLAND_METHODS.has(method)).toBe(true);
+    for (const method of ['requests.submit', 'requests.list', 'requests.ack', 'jobs.ackInline', 'voice.telemetry.record']) expect(ISLAND_METHODS.has(method)).toBe(true);
+    expect(ISLAND_METHODS.has('voice.telemetry.list')).toBe(false);
+    expect(ISLAND_EVENTS.has('voice.session.closed')).toBe(true);
   });
 
   it('каждое имя из ISLAND_METHODS — метод протокола (опечатка не оставит остров без данных молча)', () => {
@@ -50,11 +64,10 @@ describe('markSeenBatches: длинный Clear уходит порциями (2
 });
 
 describe('нейроголос острова (план 3b, B15)', () => {
-  it('голос доступен, пока движок готов, говорит или прогревается; без весов и при отказе — нет (G3, E6)', () => {
+  it('голос доступен, пока движок готов или говорит; без ключа и при отказе — нет (G3, E6)', () => {
     expect(ttsAvailable({ state: 'ready' })).toBe(true);
     expect(ttsAvailable({ state: 'speaking' })).toBe(true);
-    expect(ttsAvailable({ state: 'warming' })).toBe(true);
-    expect(ttsAvailable({ state: 'not-downloaded' })).toBe(false);
+    expect(ttsAvailable({ state: 'no-key' })).toBe(false);
     expect(ttsAvailable({ state: 'unavailable', reason: 'the voice engine needs Apple Silicon' })).toBe(false);
   });
 

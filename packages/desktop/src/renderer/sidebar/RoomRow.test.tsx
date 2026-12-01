@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Message, Proposal, Room, WindowWorkEntry, WorkSession } from '@parley/core';
-import { refKey } from '@parley/protocol';
+import { refKey, type LiveMetrics } from '@parley/protocol';
 import type { LayoutNode, TabSpec, WorkLayout } from '../../shared/layout-types.js';
 import { S } from '../../shared/strings.js';
 import { useLayoutStore } from '../layout/store.js';
@@ -48,14 +48,13 @@ const message = (id: string, at: string, patch: Partial<Message> = {}): Message 
  * Строка комнаты из настоящих `cardRows` и `archivedRows`: тесты берут ту же форму данных, что даёт карточка. Без
  * `roomId` — первая из основных строк (архивные идут после них).
  */
-function roomRowOf(entry: WindowWorkEntry, showClosed = false, roomId?: string): CardRoomRow {
-  const found = [...cardRows(entry.map, showClosed), ...archivedRows(entry.map, showClosed)].find((row): row is CardRoomRow => row.kind === 'room' && (roomId === undefined || row.room.id === roomId));
+function roomRowOf(entry: WindowWorkEntry, roomId?: string): CardRoomRow {
+  const found = [...cardRows(entry.map), ...archivedRows(entry.map)].find((row): row is CardRoomRow => row.kind === 'room' && (roomId === undefined || row.room.id === roomId));
   if (found === undefined) throw new Error('строки комнаты нет');
   return found;
 }
 
 interface Options extends Partial<Omit<RoomRowProps, 'row'>> {
-  showClosed?: boolean;
   /** Какая из комнат карты — строка (по умолчанию первая). */
   roomId?: string;
   /** Обработчик клика предка — карточки: строка комнаты не должна отдавать ему клики шеврона и участников. */
@@ -63,7 +62,7 @@ interface Options extends Partial<Omit<RoomRowProps, 'row'>> {
 }
 
 function renderRow(entry: WindowWorkEntry, options: Options = {}) {
-  const { showClosed, roomId, onParentClick, ...props } = options;
+  const { roomId, onParentClick, ...props } = options;
   return render(
     <div onClick={onParentClick}>
       <RoomRow
@@ -71,8 +70,7 @@ function renderRow(entry: WindowWorkEntry, options: Options = {}) {
         projectPath={PROJECT}
         workId={WORK}
         bridge={BRIDGE}
-        row={roomRowOf(entry, showClosed, roomId)}
-        unread={0}
+        row={roomRowOf(entry, roomId)}
         mentioned={false}
         activity={{}}
         now={NOW}
@@ -93,6 +91,7 @@ const rowEl = (): HTMLElement => {
 };
 const header = (): HTMLElement => rowEl().firstElementChild as HTMLElement;
 const memberRows = (): HTMLElement[] => [...rowEl().querySelectorAll<HTMLElement>('[data-session-id]')];
+const chip = (): HTMLElement | null => rowEl().querySelector<HTMLElement>('[data-sidebar-room-context]');
 const badges = (): HTMLElement[] => [...rowEl().querySelectorAll<HTMLElement>('[data-provider-badge]')];
 
 // ── раскладки для правила 2.6 ─────────────────────────────────────────────────────────────────────────────────────────
@@ -215,7 +214,7 @@ describe('RoomRow — свёрнутая (1.2)', () => {
     }
   });
 
-  it('счётчик — число ВСЕХ агентов провайдера в комнате, не только запущенных (решение 7); тултип — «N Claude Code agents»', () => {
+  it('счётчик — агенты провайдера, что стоят строками развёрнутой комнаты: не только запущенные (решение 7), закрытых среди них нет (они в блоке «Closed sessions»); тултип — «N Claude Code agents»', () => {
     const mixed = fourAgents(
       { members: ['s-01', 's-02', 's-03', 's-04'] },
       {
@@ -227,14 +226,20 @@ describe('RoomRow — свёрнутая (1.2)', () => {
         ],
       },
     );
+    const counts = (): number => badges().reduce((sum, badge) => sum + Number(badge.querySelector('[data-provider-count]')?.textContent), 0);
     renderRow(mixed);
     const [claude, codex] = badges();
     expect(claude?.getAttribute('data-provider-badge')).toBe('claude');
-    expect(claude?.querySelector('[data-provider-count]')?.textContent).toBe('3');
-    expect(claude?.getAttribute('title')).toBe('3 Claude Code agents');
+    expect(claude?.querySelector('[data-provider-count]')?.textContent).toBe('2');
+    expect(claude?.getAttribute('title')).toBe('2 Claude Code agents');
     expect(codex?.getAttribute('data-provider-badge')).toBe('codex');
     expect(codex?.querySelector('[data-provider-count]')?.textContent).toBe('1');
     expect(codex?.getAttribute('title')).toBe('1 Codex agent');
+    const collapsedTotal = counts();
+    cleanup();
+    useUiStore.getState().setRoomExpanded(roomKey(KEY, 'r-01'), true);
+    renderRow(mixed);
+    expect(memberRows()).toHaveLength(collapsedTotal);
   });
 
   it('значок провайдера без слова рядом называет себя для скринридера (alt = тултип); провайдеры — по алфавиту, порядок записи не важен', () => {
@@ -316,6 +321,30 @@ describe('RoomRow — свёрнутая (1.2)', () => {
 describe('RoomRow — развёрнутая (1.2)', () => {
   const expand = (): void => useUiStore.getState().setRoomExpanded(roomKey(KEY, 'r-01'), true);
 
+  it('участник получает цвет значка ветки из branchColors, без карты значок вторичный', () => {
+    expand();
+    const wt = (id: string) => ({ path: `/tmp/${id}`, branch: `parley/w/${id}`, base: 'main', createdAt: null });
+    const entry = fourAgents(
+      {},
+      {
+        sessions: [
+          makeSession('s-01', 'a', { worktree: wt('s-01') }),
+          makeSession('s-02', 'b', { worktree: wt('s-02') }),
+          makeSession('s-03', 'c'),
+          makeSession('s-04', 'd'),
+        ],
+      },
+    );
+    const badgeOf = (id: string): Element | null => memberRows().find((row) => row.getAttribute('data-session-id') === id)?.querySelector('[data-worktree]') ?? null;
+    renderRow(entry, { branchColors: new Map([['main', 4]]) });
+    expect(badgeOf('s-01')?.getAttribute('data-branch-color')).toBe('5');
+    expect(badgeOf('s-02')?.getAttribute('data-branch-color')).toBe('5');
+    expect(badgeOf('s-03')).toBeNull();
+    cleanup();
+    renderRow(entry);
+    expect(badgeOf('s-01')?.hasAttribute('data-branch-color')).toBe(false);
+  });
+
   it('строки участников 26px, как строки сессий, но с отступом слева 18 и без правого поля; значков-счётчиков нет', () => {
     expand();
     renderRow(fourAgents());
@@ -349,7 +378,7 @@ describe('RoomRow — развёрнутая (1.2)', () => {
   it('ведущий — roomLiveLead: закрытого назначенного подменяет первый живой; у старой карты без lead — первый из members', () => {
     expand();
     const closedLead = fourAgents({ lead: 's-01' }, { sessions: [makeSession('s-01', 'a', { lifecycle: 'closed' }), ...sessions('s-02', 's-03', 's-04')] });
-    renderRow(closedLead, { showClosed: true });
+    renderRow(closedLead);
     expect(rowEl().querySelector('[data-lead]')?.closest('[data-session-id]')?.getAttribute('data-session-id')).toBe('s-02');
     cleanup();
     renderRow(fourAgents({ lead: null, members: ['s-03', 's-02'] }));
@@ -373,15 +402,11 @@ describe('RoomRow — развёрнутая (1.2)', () => {
     expect(useUiStore.getState().roomExpanded[roomKey(KEY, 'r-01')]).toBe(true);
   });
 
-  it('закрытые участники — строками только при показанных закрытых (showClosed)', () => {
+  it('закрытые участники строками комнаты не выводятся — они в блоке «Closed sessions»', () => {
     expand();
     const entry = fourAgents({}, { sessions: [...sessions('s-01', 's-02', 's-03'), makeSession('s-04', 'd', { lifecycle: 'closed' })] });
     renderRow(entry);
     expect(memberRows().map((row) => row.getAttribute('data-session-id'))).toEqual(['s-01', 's-02', 's-03']);
-    cleanup();
-    renderRow(entry, { showClosed: true });
-    expect(memberRows().map((row) => row.getAttribute('data-session-id'))).toEqual(['s-01', 's-02', 's-03', 's-04']);
-    expect(memberRows()[3]?.getAttribute('data-dimmed')).toBe('row');
   });
 
   it('участники тащатся только в активной работе, выбранный помечен', () => {
@@ -407,22 +432,15 @@ describe('RoomRow — фон и слово состояния (1.2)', () => {
     expect(screen.getByText('Возвраты').className).toContain('font-bold');
   });
 
-  it('непрочитанное — слово «N new» neutral-800 и жирное название; иначе слова нет, название обычное', () => {
-    renderRow(fourAgents(), { unread: 3 });
-    const word = screen.getByText('3 new');
-    expect(word.className).toContain('text-neutral-800');
-    expect(screen.getByText('Возвраты').className).toContain('font-bold');
-    cleanup();
+  it('без упоминания и решения слова нет, название обычное; упоминание — жирное название', () => {
     renderRow(fourAgents());
     expect(header().textContent).not.toContain('new');
+    expect(header().textContent).not.toContain('@you');
     expect(screen.getByText('Возвраты').className).not.toContain('font-bold');
     expect(screen.getByText('Возвраты').className).toContain('font-normal');
-  });
-
-  it('решение важнее непрочитанного: слово «decision», а не «N new»', () => {
-    renderRow(fourAgents({ proposal }), { unread: 2 });
-    expect(header().textContent).toContain('decision');
-    expect(header().textContent).not.toContain('2 new');
+    cleanup();
+    renderRow(fourAgents(), { mentioned: true });
+    expect(screen.getByText('Возвраты').className).toContain('font-bold');
   });
 
   // Спека застрявших 7.3: комната подсвечивается и тогда, когда живому участнику нужен человек (`need`), а решения нет.
@@ -441,14 +459,14 @@ describe('RoomRow — фон и слово состояния (1.2)', () => {
       expect(screen.getByText('Возвраты').className).toContain('font-bold');
     });
 
-    it('решение важнее: слово «decision»; необходимость человека важнее «N new» и упоминания', () => {
+    it('решение важнее: слово «decision»; необходимость человека важнее упоминания', () => {
       renderRow(fourAgents({ proposal }), { activity: stuckActivity() });
       expect(header().textContent).toContain('decision');
       expect(header().textContent).not.toContain(S.states.blocked);
       cleanup();
-      renderRow(fourAgents(), { activity: stuckActivity(), unread: 2, mentioned: true });
+      renderRow(fourAgents(), { activity: stuckActivity(), mentioned: true });
       expect(header().textContent).toContain(S.states.blocked);
-      expect(header().textContent).not.toContain('new');
+      expect(header().textContent).not.toContain('@you');
     });
 
     it('без need — прежний вид; need у закрытого и у спящего участника не считается', () => {
@@ -662,7 +680,7 @@ describe('RoomRow — длинные значения', () => {
       sessions: [makeSession('s-01', label), makeSession('s-02', 'b')],
       rooms: [{ ...room({ members: ['s-01', 's-02'], lead: 's-01' }), title }],
     });
-    renderRow(entry, { unread: 12 });
+    renderRow(entry, { mentioned: true });
     const name = screen.getByText(title);
     expect(name.textContent).toBe(title);
     expect(name.className).toContain('truncate');
@@ -671,7 +689,7 @@ describe('RoomRow — длинные значения', () => {
     const labelEl = screen.getByText(`S01 ${label}`);
     expect(labelEl.className).toContain('truncate');
     // Слово, шеврон и время не сжимаются: сжимается только название.
-    expect(screen.getByText('12 new').className).toContain('shrink-0');
+    expect(screen.getByText('@you').className).toContain('shrink-0');
     expect(screen.getByRole('button', { name: 'Hide agents' }).className).toContain('shrink-0');
     expect(rowEl().className).toContain('min-w-0');
   });
@@ -690,47 +708,156 @@ describe('RoomRow — активность и время', () => {
   });
 });
 
-// Parley 0.3.0: в комнате назвали человека (`@human`) — слово справа `@you · N new`; решение, что ждёт ответа, важнее.
+const ctxRef = (sessionId: string) => ({ projectPath: PROJECT, workId: WORK, sessionId });
+/** Срез активности: у s-01 известен контекст (и, если нужно, ждущая просьба сжатия). */
+function contextActivity(usedPercent: number, compaction: 'pending' | null = null) {
+  const context = { usedPercent, windowTokens: 200_000, usedTokens: Math.round(usedPercent * 2000), at: '2026-10-15T10:00:00.000Z' };
+  const metrics = { tokensIn: 1, tokensOut: 1, durationMs: null, unread: 0, subagents: 0, model: null, context, compaction } as unknown as LiveMetrics;
+  return activityMap([makeActivity(ctxRef('s-01'), 'idle', { metrics })]);
+}
+
+// Parley 0.3.0: в комнате назвали человека (`@human`) — слово справа `@you` (без числа); решение, что ждёт ответа, важнее.
 describe('RoomRow — упоминание человека (Parley 0.3.0)', () => {
-  it('словом строки становится «@you · N new»: N — все новые сообщения комнаты, а не только упоминания', () => {
-    renderRow(fourAgents(), { unread: 3, mentioned: true });
-    const word = screen.getByText('@you \u00b7 3 new');
+  it('словом строки становится «@you» и название жирное', () => {
+    renderRow(fourAgents(), { mentioned: true });
+    const word = screen.getByText('@you');
     expect(word.className).toContain('text-neutral-800');
     expect(word.className).toContain('text-[11px]');
     expect(word.className).toContain('shrink-0');
     expect(screen.getByText('Возвраты').className).toContain('font-bold');
-    // Слово заменило простое «N new», а не дополнило его.
-    expect(header().textContent?.match(/new/g)).toHaveLength(1);
-  });
-
-  it('тот же текст, что даёт строка окна: S.sidebar.roomMentioned', () => {
-    expect(S.sidebar.roomMentioned(1)).toBe('@you \u00b7 1 new');
-    renderRow(fourAgents(), { unread: 1, mentioned: true });
-    expect(header().textContent).toContain(S.sidebar.roomMentioned(1));
-  });
-
-  it('без упоминания — прежнее «N new»; без непрочитанного слова нет', () => {
-    renderRow(fourAgents(), { unread: 2, mentioned: false });
-    expect(header().textContent).toContain('2 new');
-    expect(header().textContent).not.toContain('@you');
-    cleanup();
-    renderRow(fourAgents());
-    expect(header().textContent).not.toContain('@you');
     expect(header().textContent).not.toContain('new');
   });
 
-  it('решение ждёт — слово «decision», а не «@you · N new»', () => {
-    renderRow(fourAgents({ proposal }), { unread: 2, mentioned: true });
+  it('тот же текст, что даёт строка окна: S.sidebar.roomMentioned', () => {
+    expect(S.sidebar.roomMentioned).toBe('@you');
+    renderRow(fourAgents(), { mentioned: true });
+    expect(header().textContent).toContain(S.sidebar.roomMentioned);
+  });
+
+  it('решение ждёт — слово «decision», а не «@you»', () => {
+    renderRow(fourAgents({ proposal }), { mentioned: true });
     expect(screen.getByText(S.sidebar.roomDecision).className).toContain('text-accent-800');
     expect(header().textContent).not.toContain('@you');
-    expect(header().textContent).not.toContain('2 new');
+  });
+
+  it('при упоминании значка контекста нет: слово вытесняет его', () => {
+    renderRow(fourAgents(), { mentioned: true, activity: contextActivity(72) });
+    expect(chip()).toBeNull();
   });
 });
 
-it('shows done progress without changing the room title or decision/unread indicators',()=>{
+// Значок контекста в строке комнаты: тот же `RoomContextChip`, что в шапке комнаты, вариант `sidebar`.
+describe('RoomRow — значок контекста', () => {
+  beforeEach(() => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods: ['sessions.compact', 'sessions.cancelCompact'] } });
+  });
+  afterEach(() => useHostStore.setState({ status: { state: 'connecting' } }));
+
+  it('живой участник с 72 % — «Ctx 72%», уровень warn; 90 % — critical; 30 % — normal', () => {
+    renderRow(fourAgents(), { activity: contextActivity(72) });
+    expect(chip()?.textContent).toBe('Ctx 72%');
+    expect(chip()?.getAttribute('data-level')).toBe('warn');
+    expect(header().contains(chip())).toBe(true);
+    expect(document.querySelector('[data-testid="room-context-chip"]')).toBeNull();
+    cleanup();
+    renderRow(fourAgents(), { activity: contextActivity(90) });
+    expect(chip()?.getAttribute('data-level')).toBe('critical');
+    cleanup();
+    renderRow(fourAgents(), { activity: contextActivity(30) });
+    expect(chip()?.getAttribute('data-level')).toBe('normal');
+    expect(chip()?.className).toContain('text-neutral-800');
+  });
+
+  it('ждущая просьба сжатия — «⏳»', () => {
+    renderRow(fourAgents(), { activity: contextActivity(50, 'pending') });
+    expect(chip()?.textContent).toBe('Ctx 50% ⏳');
+  });
+
+  it('клик по значку открывает поповер, комната не открывается и строка не сворачивается', () => {
+    const onOpen = vi.fn();
+    const onParentClick = vi.fn();
+    renderRow(fourAgents(), { activity: contextActivity(72), onOpen, onParentClick });
+    const before = useUiStore.getState().roomExpanded;
+    fireEvent.click(chip()!);
+    expect(screen.getByTestId('room-context-popover')).toBeTruthy();
+    expect(screen.getByTestId('room-compact-all')).toBeTruthy();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onParentClick).not.toHaveBeenCalled();
+    expect(useUiStore.getState().roomExpanded).toBe(before);
+  });
+
+  it('правый клик внутри поповера не открывает меню комнаты (событие не всплывает к RoomRowMenu)', () => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods: ['sessions.compact', 'sessions.cancelCompact', 'rooms.rename', 'rooms.delete'] } });
+    // Контроль: на самой строке тот же жест меню открывает.
+    renderRow(fourAgents(), { activity: contextActivity(72) });
+    fireEvent.contextMenu(header());
+    expect(screen.queryByText('Rename')).not.toBeNull();
+    cleanup();
+    renderRow(fourAgents(), { activity: contextActivity(72) });
+    fireEvent.click(chip()!);
+    fireEvent.contextMenu(screen.getByTestId('room-compact-instructions'));
+    expect(screen.queryByText('Rename')).toBeNull();
+  });
+
+  it('значка нет: архивная комната; ни у кого нет поля context (старый хост); нет метрик', () => {
+    renderRow(fourAgents({ archivedAt: '2026-09-29T09:00:00.000Z' }), { activity: contextActivity(72) });
+    expect(chip()).toBeNull();
+    cleanup();
+    renderRow(fourAgents(), { activity: activityMap(['s-01', 's-02'].map((id) => makeActivity(ctxRef(id), 'idle', { metrics: { tokensIn: 1, tokensOut: 1 } as unknown as LiveMetrics }))) });
+    expect(chip()).toBeNull();
+    cleanup();
+    renderRow(fourAgents());
+    expect(chip()).toBeNull();
+  });
+
+});
+
+it('shows done progress without changing the room title or decision/mention indicators',()=>{
  const entry=makeWork('w-01',{projectPath:PROJECT,rooms:[room()],sessions:sessions('s-01')});
  const plan: import('@parley/core').RoomPlan={id:'pl-01',roomId:'r-01',rev:1,mode:'checklist',status:'active',goal:'Ship',items:[{id:1,title:'One',owner:'s-01',scope:'x',after:[],criteria:[],verifier:null,status:'done',evidence:null,note:null,log:[]}],backlog:[],acceptedAt:'x',completedAt:null,cancelledAt:null,completionSummary:null};
- renderRow(entry,{plan,unread:2}); expect(screen.getByText('1/1 done')).toBeTruthy();expect(screen.getByText('Возвраты')).toBeTruthy();expect(screen.getByText('2 new')).toBeTruthy();
+ renderRow(entry,{plan,mentioned:true}); expect(screen.getByText('1/1 done')).toBeTruthy();expect(screen.getByText('Возвраты')).toBeTruthy();expect(screen.getByText('@you')).toBeTruthy();
+});
+
+describe('RoomRow — пункты плана, ждущие проверки', () => {
+  const planWith = (statuses: import('@parley/core').PlanItemStatus[], mode: 'verified' | 'checklist' = 'verified'): import('@parley/core').RoomPlan => ({
+    id: 'pl-01', roomId: 'r-01', rev: 2, mode, status: 'active', goal: 'Ship', backlog: [],
+    acceptedAt: 'x', completedAt: null, cancelledAt: null, completionSummary: null,
+    items: statuses.map((status, index) => ({ id: index + 1, title: `Item ${index + 1}`, owner: 's-01', scope: 'x', after: [], criteria: [], verifier: mode === 'verified' ? 's-02' : null, status, evidence: null, note: null, log: [] })),
+  });
+  const entryOf = () => makeWork('w-01', { projectPath: PROJECT, rooms: [room()], sessions: sessions('s-01') });
+
+  it('4 verified и 2 на проверке: verified не раздувается, «ждут проверки» — отдельный счётчик', () => {
+    const plan = planWith(['verified', 'verified', 'verified', 'verified', 'done', 'done', 'ready']);
+    const { container } = renderRow(entryOf(), { plan });
+    expect(container.querySelector('[data-room-plan-progress]')?.textContent).toBe('4/7 verified');
+    const awaiting = container.querySelector('[data-room-plan-awaiting]');
+    expect(awaiting?.textContent).toBe('2 awaiting verification');
+  });
+
+  it('счётчик не выталкивает название и время: он на своей строке, а полный текст — в подсказке', () => {
+    const plan = planWith(['done', 'ready']);
+    const { container } = renderRow(entryOf(), { plan });
+    const awaiting = container.querySelector<HTMLElement>('[data-room-plan-awaiting]')!;
+    expect(awaiting.textContent).toBe('1 awaiting verification');
+    expect(awaiting.getAttribute('title')).toBe('1 awaiting verification');
+    expect(header().contains(awaiting)).toBe(false);
+    expect(rowEl().contains(awaiting)).toBe(true);
+  });
+
+  it('нет пунктов на проверке — счётчика нет; в checklist done это сделано, а не ждёт', () => {
+    const { container } = renderRow(entryOf(), { plan: planWith(['verified', 'ready']) });
+    expect(container.querySelector('[data-room-plan-awaiting]')).toBeNull();
+    cleanup();
+    const checklist = renderRow(entryOf(), { plan: planWith(['done', 'ready'], 'checklist') });
+    expect(checklist.container.querySelector('[data-room-plan-progress]')?.textContent).toBe('1/2 done');
+    expect(checklist.container.querySelector('[data-room-plan-awaiting]')).toBeNull();
+  });
+
+  it('без плана у комнаты ни прогресса, ни счётчика', () => {
+    const { container } = renderRow(entryOf());
+    expect(container.querySelector('[data-room-plan-progress]')).toBeNull();
+    expect(container.querySelector('[data-room-plan-awaiting]')).toBeNull();
+  });
 });
 
 describe('RoomRow — меню строки: Rename и Make lead участника', () => {

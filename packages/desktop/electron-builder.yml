@@ -1,6 +1,6 @@
 # Раздаваемая сборка macOS (план релиза 0.1.0, V2): dmg и zip под arm64 и x64, подпись ad-hoc, без
-# сертификата Apple и нотаризации. Без подписи Apple автообновления на macOS нет — окно только
-# сообщает о новой версии. `appId` после первого публичного релиза не менять: пропадут настройки
+# сертификата Apple и нотаризации. Без подписи Apple нет и автообновления Electron: Parley обновляет
+# себя сам (спека 2026-11-15-self-update-design.md) — скачивает релиз по клику и заменяет приложение сценарием. `appId` после первого публичного релиза не менять: пропадут настройки
 # и разрешения macOS, выданные приложению.
 # Быстрая локальная сборка — только .app этой машины, без dmg и zip: `pnpm --filter @parley/desktop dist --dir`.
 appId: dev.parley.desktop
@@ -16,13 +16,19 @@ files:
   - out/renderer/**
   - package.json
   - '!node_modules/@parley/host/**'
+  - '!node_modules/@parley/remote/**'
   - '!node_modules/node-pty/**'
   - '!node_modules/.pnpm/@parley+host@**'
+  - '!node_modules/.pnpm/@parley+remote@**'
   - '!node_modules/.pnpm/node-pty@**'
 # node-pty хоста собран под системный Node (спека §3.2) — Electron его вообще
 # не грузит, поэтому пересобирать нативные модули под ABI Electron незачем.
 npmRebuild: false
 extraResources:
+  - from: build/locales/en.lproj/InfoPlist.strings
+    to: en.lproj/InfoPlist.strings
+  - from: build/locales/ru.lproj/InfoPlist.strings
+    to: ru.lproj/InfoPlist.strings
   - from: out/host
     to: host
   # `createFilter` в electron-builder жёстко режет каталог `node_modules`,
@@ -33,6 +39,12 @@ extraResources:
   # отдельной записью, где он уже не верхний уровень своего `from`.
   - from: out/host/node_modules
     to: host/node_modules
+  # Мост Remote access едет так же (mobile plan A23): `Resources/remote/dist/main.js` и его node_modules; запускается
+  # тем же встроенным node, что и хост (`src/main/remote-launcher.ts`).
+  - from: out/remote
+    to: remote
+  - from: out/remote/node_modules
+    to: remote/node_modules
   # NOTICE и лицензии шрифтов Figtree и Caprasimo — в Contents/Resources (ревью M7): MIT Orca и
   # shadcn/ui требует уведомления в копиях, OFL — текста лицензии рядом со шрифтом, а `files` берёт
   # только out/** и package.json.
@@ -42,9 +54,6 @@ extraResources:
     to: licenses/Figtree-OFL.txt
   - from: src/renderer/assets/fonts/Caprasimo-OFL.txt
     to: licenses/Caprasimo-OFL.txt
-  # Текст Apache-2.0 Qwen3-TTS — модели голосов помощника (план 3b, B03); источник и коммит названы в NOTICE.
-  - from: src/main/assistant/licenses/Qwen3-TTS-LICENSE.txt
-    to: licenses/Qwen3-TTS-LICENSE.txt
   # Встроенный Node 22: `scripts/fetch-node.mjs` кладёт его в build/node/darwin-<arch>/bin/node, сюда он
   # попадает как Contents/Resources/node/bin/node — окно запускает им хост (`src/main/host-launcher.ts`),
   # и человеку свой node не нужен. Рядом едет LICENSE из архива Node (Contents/Resources/node/LICENSE): бинарь
@@ -57,11 +66,6 @@ extraResources:
   # голосовой ввод в такой сборке скажет «Voice engine not found».
   - from: build/whisper/darwin-${arch}
     to: whisper
-  # Движок нейроголоса помощника (план 3b, B03): `scripts/fetch-speech.mjs` кладёт `bin/speech`, LICENSE
-  # speech.cpp и лицензии сторонних частей в build/speech/darwin-arm64. Для x64 движок не собирается (Intel — только
-  # текст): каталога нет, electron-builder только предупреждает, и помощник отвечает текстом.
-  - from: build/speech/darwin-${arch}
-    to: speech
 mac:
   target:
     - target: dmg
@@ -74,6 +78,7 @@ mac:
   hardenedRuntime: false
   # Текст системного запроса доступа к микрофону (голосовой ввод): без него macOS показала бы заглушку Electron.
   extendInfo:
+    CFBundleLocalizations: [en, ru]
     NSMicrophoneUsageDescription: Parley uses the microphone for voice dictation. Audio is transcribed on this Mac and never leaves it.
   # Один шаблон для dmg и zip, без версии: так работают ссылки `releases/latest/download/<имя>`.
   artifactName: parley-macos-${arch}.${ext}

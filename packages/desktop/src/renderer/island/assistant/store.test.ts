@@ -4,7 +4,7 @@ import type { AssistantState } from '@parley/protocol';
 import type { IslandSpeakRequest, IslandSpeechConfig, TtsEngineState } from '../../../shared/island.js';
 import type { Speaker } from './speaker.js';
 import { assistantBusy, createAssistantStore, HOST_IDLE, SENT_DELAY_MS, SETTLE_MS, SPEAK_FINAL_GRACE_MS, SPEECH_START_TIMEOUT_MS, type AssistantDeps } from './store.js';
-import type { VoiceAnalysis, VoiceFrame } from './voice-features.js';
+import type { VoiceAnalysis, VoiceFrame } from '@parley/core/swarm';
 
 const CONFIG = {
   enabled: true, provider: null, model: null, language: 'ru' as const, hotkey: 'Alt+Space', voice: { enabled: true, model: 'small' as const },
@@ -55,6 +55,48 @@ describe('стор помощника', () => {
     await store.getState().submit('Да, отправляй');
     expect(deps.call).toHaveBeenCalledWith('assistant.decide', { proposalId: 'p1', decision: 'send' });
     expect(deps.call).not.toHaveBeenCalledWith('assistant.ask', expect.anything());
+  });
+  const ACTIONS_CARD = {
+    action: 'actions' as const,
+    id: 'p7',
+    target: '2 steps',
+    where: 'Parley · my_harnas',
+    text: 'Update Parley to confirm this card.',
+    steps: [
+      { verb: 'sleep' as const, line: 'Put S03 Ruslan to sleep', text: null, danger: false },
+      { verb: 'close' as const, line: 'Close S05 Vera for good', text: null, danger: true },
+    ],
+  };
+  it('«да» при карточке actions — вопрос, а не решение', async () => {
+    const { store, deps } = setup();
+    store.getState().applyHost({ ...HOST_IDLE, phase: 'awaiting-confirm', proposal: ACTIONS_CARD, turn: 1 });
+    await store.getState().submit('да');
+    expect(deps.call).not.toHaveBeenCalledWith('assistant.decide', expect.anything());
+    expect(deps.call).toHaveBeenCalledWith('assistant.ask', expect.objectContaining({ text: 'да' }));
+  });
+  it('«нет» при карточке actions — отмена, как у письма', async () => {
+    const { store, deps } = setup();
+    store.getState().applyHost({ ...HOST_IDLE, phase: 'awaiting-confirm', proposal: ACTIONS_CARD, turn: 1 });
+    await store.getState().submit('нет');
+    expect(deps.call).toHaveBeenCalledWith('assistant.decide', { proposalId: 'p7', decision: 'cancel', action: 'actions' });
+    expect(deps.call).not.toHaveBeenCalledWith('assistant.ask', expect.anything());
+  });
+  it('решение по карточке actions — с action: actions', async () => {
+    const { store, deps } = setup();
+    store.getState().applyHost({ ...HOST_IDLE, phase: 'awaiting-confirm', proposal: ACTIONS_CARD, turn: 1 });
+    await store.getState().decide('send');
+    expect(deps.call).toHaveBeenCalledWith('assistant.decide', { proposalId: 'p7', decision: 'send', action: 'actions' });
+  });
+  it('stopPlan зовёт assistant.stopPlan с id плана', async () => {
+    const { store, deps } = setup();
+    await store.getState().stopPlan('p7');
+    expect(deps.call).toHaveBeenCalledWith('assistant.stopPlan', { proposalId: 'p7' });
+  });
+  it('решение по письму — без поля action', async () => {
+    const { store, deps } = setup();
+    store.getState().applyHost({ ...HOST_IDLE, phase: 'awaiting-confirm', proposal: { id: 'p1', target: 'Auth', where: 'w', kind: 'note', text: 't', wake: false }, turn: 1 });
+    await store.getState().decide('send');
+    expect(deps.call).toHaveBeenCalledWith('assistant.decide', { proposalId: 'p1', decision: 'send' });
   });
   it('ответ раскрывает свёрнутый вид', () => {
     const { store } = setup();
@@ -642,10 +684,11 @@ describe('стор помощника: речь (план 3b B22)', () => {
     off.store.getState().speechConfig({ ...SPEECH_ON, enabled: false });
     expect(off.api.warmup).not.toHaveBeenCalled();
 
-    const missing = speechSetup({ engine: { state: 'not-downloaded' } });
+    const missing = speechSetup({ engine: { state: 'no-key' } });
     missing.store.getState().speechConfig({ ...SPEECH_ON, enabled: false });
     missing.store.getState().speechConfig(SPEECH_ON);
-    expect(missing.api.warmup).not.toHaveBeenCalled();
+    // Без ключа прогрев идёт один раз — при открытии режима: это чтение секрета, оно вернёт движок в ready после сохранения ключа.
+    expect(missing.api.warmup).toHaveBeenCalledTimes(1);
   });
 
   it('первое значение настройки — точка отсчёта, а не включение: прогрева нет', () => {
@@ -759,12 +802,12 @@ describe('стор помощника: речь (план 3b B22)', () => {
     expect(t.store.getState()).toMatchObject({ input: 'idle', notice: null, sentence: null });
   });
 
-  it('голос не скачан — ответ текстом без речи; строка про голос один раз за сессию; после загрузки следующий ответ звучит (G3)', () => {
-    const t = speechSetup({ engine: { state: 'not-downloaded' }, speech: { available: false } });
+  it('нет ключа — ответ текстом без речи; строка про голос один раз за сессию; после загрузки следующий ответ звучит (G3)', () => {
+    const t = speechSetup({ engine: { state: 'no-key' }, speech: { available: false } });
     t.host({ phase: 'thinking', question: 'q' });
     t.host({ phase: 'idle', answer: 'Two agents are busy.' });
     expect(t.api.speak).not.toHaveBeenCalled();
-    expect(t.store.getState().notice).toBe('Voice "Serena" isn\'t downloaded — open Settings');
+    expect(t.store.getState().notice).toBe('Add an OpenAI key in Settings → Assistant to hear answers');
     t.store.setState({ notice: null });
     t.host({ phase: 'thinking', question: 'q2', turn: 2 });
     t.host({ phase: 'idle', answer: 'Still busy.', turn: 2 });
@@ -783,13 +826,6 @@ describe('стор помощника: речь (план 3b B22)', () => {
     expect(t.store.getState().notice).toBeNull();
   });
 
-  it('нет голоса для языка помощника (uk) — ответ текстом, без речи и без строки (Р8)', () => {
-    const t = speechSetup({ language: 'uk' });
-    t.host({ phase: 'thinking', question: 'q' });
-    t.host({ phase: 'idle', answer: 'Two agents are busy.' });
-    expect(t.api.speak).not.toHaveBeenCalled();
-    expect(t.store.getState().notice).toBeNull();
-  });
 
   it('голос не начал звучать за тайм-аут — отмена, ответ текстом без лица', () => {
     vi.useFakeTimers();
@@ -835,5 +871,82 @@ describe('стор помощника: речь (план 3b B22)', () => {
     t.store.getState().voiceFrame();
     expect(t.step).toHaveBeenLastCalledWith(expect.any(Float32Array), expect.any(Float32Array), 0.016, 1032, true);
     expect(t.analysis).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('стор помощника: Live-голос и пошаговый голос (T3)', () => {
+  it('пока Live идёт, ответ не озвучивается; идущая речь глушится; после остановки Live озвучка возвращается', () => {
+    const t = speechSetup();
+    t.host({ phase: 'thinking', question: 'q' });
+    t.host({ phase: 'answering', answer: 'The room is working. Two agents' });
+    expect(t.texts()).toEqual(['The room is working.']);
+    t.store.getState().setLiveActive(true);
+    expect(t.api.cancel).toHaveBeenCalled();
+    expect(t.speaker.stop).toHaveBeenCalled();
+    const spoken = t.texts().length;
+    t.host({ phase: 'answering', answer: 'The room is working. Two agents are busy now. All fine here.' });
+    t.host({ phase: 'idle', answer: 'The room is working. Two agents are busy now. All fine here.' });
+    expect(t.texts()).toHaveLength(spoken);
+    t.store.getState().setLiveActive(false);
+    t.host({ phase: 'thinking', question: 'q2', turn: 2 });
+    t.host({ phase: 'answering', answer: 'Back to normal. Voice works.', turn: 2 });
+    t.host({ phase: 'idle', answer: 'Back to normal. Voice works.', turn: 2 });
+    expect(t.texts().slice(spoken).length).toBeGreaterThan(0);
+  });
+
+  it('пока Live идёт, пошаговая запись не стартует (кнопка и хоткей); после остановки работает', () => {
+    const listen = vi.fn(() => ({ stop: vi.fn(), cancel: vi.fn(), result: new Promise<never>(() => {}) }));
+    const { store } = setup({ listen });
+    store.getState().setLiveActive(true);
+    store.getState().toggleListening();
+    store.getState().openMode({ listen: true });
+    expect(listen).not.toHaveBeenCalled();
+    expect(store.getState().input).toBe('idle');
+    store.getState().setLiveActive(false);
+    store.getState().toggleListening();
+    expect(listen).toHaveBeenCalledTimes(1);
+    expect(store.getState().input).toBe('listening');
+  });
+
+  it('Live стартует во время пошаговой записи: запись отменяется', () => {
+    const cancel = vi.fn();
+    const { store } = setup({ listen: vi.fn(() => ({ stop: vi.fn(), cancel, result: new Promise<never>(() => {}) })) });
+    store.getState().toggleListening();
+    store.getState().setLiveActive(true);
+    expect(cancel).toHaveBeenCalled();
+  });
+});
+
+
+describe('deliverService: второй путь служебного итога', () => {
+  it('открывает остров и озвучивает текст обычной озвучкой один раз; клавиатуру не берёт', () => {
+    const t = speechSetup();
+    t.store.getState().close();
+    t.deps.keyboard.mockClear?.();
+    t.store.getState().deliverService('Design review answered. It needs your check.');
+    expect(t.store.getState()).toMatchObject({ open: true, collapsed: false });
+    expect(t.texts()).toEqual(['Design review answered.', 'It needs your check.']);
+    expect(t.deps.keyboard).not.toHaveBeenCalledWith(true);
+  });
+
+  it('«Speak answers» выключено — остров открывается, озвучки нет', () => {
+    const t = speechSetup({ speech: { enabled: false } });
+    t.store.getState().close();
+    t.store.getState().deliverService('Design review answered.');
+    expect(t.store.getState().open).toBe(true);
+    expect(t.texts()).toEqual([]);
+  });
+
+  it('Live активен — озвучка молчит; идущая речь ответа не обрывается', () => {
+    const t = speechSetup();
+    t.store.getState().setLiveActive(true);
+    t.store.getState().deliverService('Design review answered.');
+    expect(t.texts()).toEqual([]);
+    t.store.getState().setLiveActive(false);
+    spokenTurn(t);
+    const before = t.texts().length;
+    t.store.getState().deliverService('Another thing.');
+    expect(t.texts()).toHaveLength(before);
+    expect(t.speaker.stop).not.toHaveBeenCalled();
   });
 });

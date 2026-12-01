@@ -10,9 +10,10 @@
 
 import { create } from 'zustand';
 import type { WindowWorkEntry } from '@parley/core';
-import type { ConsentCard } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, FolderTrustCard } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { isKnownConsent } from '../lib/known-consent.js';
 import { sessionRowLabel } from '../lib/participant.js';
 
 type ConsentBridge = Pick<ParleyBridge, 'call' | 'on'>;
@@ -25,7 +26,8 @@ export interface ConsentsState {
   /** Подписывается на мост и один раз запрашивает `consents.list`; возвращает отписку. */
   init: (bridge: ConsentBridge) => () => void;
   /** `consents.decide`; ошибку хоста бросает вызывающему (тост — у него). */
-  decide: (id: string, decision: 'allow' | 'deny') => Promise<{ applied: boolean }>;
+  /** `enabled` и `revision` — только для карточки `project-mcp`: включённые пары и номер списка, который видел человек. */
+  decide: (id: string, decision: 'allow' | 'deny', enabled?: Array<{ name: string; fingerprint: string }>, revision?: number) => Promise<{ applied: boolean }>;
   ask: (id: string) => void;
   stopAsking: () => void;
 }
@@ -33,7 +35,7 @@ export interface ConsentsState {
 /** Мост текущего подключения: `decide` без него звать некому. */
 let current: ConsentBridge | null = null;
 
-export const useConsentsStore = create<ConsentsState>((set) => ({
+export const useConsentsStore = create<ConsentsState>((set, get) => ({
   cards: [],
   asking: null,
   init: (bridge) => {
@@ -45,11 +47,11 @@ export const useConsentsStore = create<ConsentsState>((set) => ({
     const gone = new Set<string>();
     const apply = (upsert: readonly ConsentCard[], removed: readonly string[]): void => {
       for (const id of removed) gone.add(id);
-      for (const card of upsert) if (card.state !== 'pending') gone.add(card.id);
+      for (const card of upsert) if (card.state !== 'pending' || !isKnownConsent(card)) gone.add(card.id);
       set((state) => {
         const next = new Map(state.cards.map((card) => [card.id, card]));
         for (const id of gone) next.delete(id);
-        for (const card of upsert) if (card.state === 'pending') next.set(card.id, card);
+        for (const card of upsert) if (card.state === 'pending' && isKnownConsent(card)) next.set(card.id, card);
         return { cards: [...next.values()] };
       });
     };
@@ -60,7 +62,7 @@ export const useConsentsStore = create<ConsentsState>((set) => ({
         // Событие свежее снимка: карточка, что уже пришла событием, остаётся его версией.
         set((state) => {
           const known = new Set(state.cards.map((card) => card.id));
-          const fresh = result.items.filter((card) => card.state === 'pending' && !gone.has(card.id) && !known.has(card.id));
+          const fresh = result.items.filter((card) => card.state === 'pending' && isKnownConsent(card) && !gone.has(card.id) && !known.has(card.id));
           return { cards: [...fresh, ...state.cards] };
         });
       },
@@ -76,9 +78,12 @@ export const useConsentsStore = create<ConsentsState>((set) => ({
       unsubscribe();
     };
   },
-  decide: async (id, decision) => {
+  decide: async (id, decision, enabled, revision) => {
     if (current === null) throw new Error('consents: not connected');
-    const { applied } = await current.call('consents.decide', { id, decision });
+    const card = get().cards.find((item) => item.id === id);
+    // `allow` on a card that changes the role carries the change the human saw (spec 2026-11-12, 2.4).
+    const roleChange = decision === 'allow' && card?.kind === 'agent-switch' && card.roleChange !== undefined ? { from: card.roleChange.from, to: card.roleChange.to } : undefined;
+    const { applied } = await current.call('consents.decide', { id, decision, ...(enabled === undefined ? {} : { enabled }), ...(revision === undefined ? {} : { revision }), ...(roleChange === undefined ? {} : { roleChange }) });
     return { applied };
   },
   ask: (id) => set({ asking: id }),
@@ -95,16 +100,16 @@ export function trustCardFor(
   projectPath: string,
   lifecycle: string | undefined,
   provider: string,
-): ConsentCard | undefined {
+): FolderTrustCard | undefined {
   if (provider !== 'codex' || (lifecycle !== 'pending' && lifecycle !== 'sleeping')) return undefined;
-  return cards.find((card) => card.projectPath === projectPath);
+  return cards.find((card): card is FolderTrustCard => card.kind === 'folder-trust' && card.projectPath === projectPath);
 }
 
 /**
  * Кто просил, для диалога: «S03 Ruslan · create_session». Просившая сессия берётся из карты работы карточки, нет её
  * (человек, автозапуск, сессия уже ушла) — ярлык карточки, нет и его — один источник.
  */
-export function consentRequester(card: ConsentCard, entries: readonly WindowWorkEntry[]): string {
+export function consentRequester(card: Pick<FolderTrustCard, 'requestedBy' | 'projectPath'>, entries: readonly WindowWorkEntry[]): string {
   const { requestedBy } = card;
   const via = S.dialogs.trustFolder.via[requestedBy.source];
   const session =
@@ -115,4 +120,15 @@ export function consentRequester(card: ConsentCard, entries: readonly WindowWork
           ?.map.sessions.find((item) => item.id === requestedBy.sessionId);
   const who = session === undefined ? requestedBy.label : sessionRowLabel(session.id, session.label);
   return who === undefined || who === '' ? via : `${who} · ${via}`;
+}
+
+/** `s-03` → `@s03`: упоминание сессии, как в письмах агентов. */
+const mention = (sessionId: string): string => `@${sessionId.replace('-', '')}`;
+
+/** Просьба агента одной строкой: «@s11 asks to continue @s03 on Codex (gpt-6-astra): the Claude limit is near». */
+export function switchRequestText(card: AgentSwitchCard): string {
+  const model = card.model === null ? '' : ` (${card.model})`;
+  const asks = S.dialogs.agentSwitch.asks(mention(card.requestedBy.sessionId), mention(card.ref.sessionId), `${card.providerLabel}${model}`, card.reason);
+  // The role change is its own line (spec 2026-11-12, 2.4); renderers keep the line break (`whitespace-pre-line`).
+  return card.roleChange === undefined ? asks : `${asks}\n${card.roleChange.text}`;
 }

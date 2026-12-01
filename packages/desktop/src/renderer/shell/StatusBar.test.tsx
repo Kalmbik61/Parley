@@ -15,7 +15,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { toast } from 'sonner';
 import { encodeIpcError } from '../../shared/ipc-error.js';
 import type { LimitWindow, ProviderLimits } from '@parley/protocol';
@@ -92,6 +92,13 @@ describe('StatusBar: хост от другой сборки окна (0.2.0)', 
 });
 
 describe('StatusBar: хост старее окна', () => {
+  it('хост без capacity.get: сегмента «Agents» нет, тоста нет, строка предлагает перезапуск', () => {
+    renderBar({ state: 'connected', hostVersion: '1.0.0', methods: REQUIRED_METHODS.filter((method) => method !== 'capacity.get') });
+    expect(screen.getByRole('button', { name: S.statusBar.hostOutdated })).toBeTruthy();
+    expect(document.querySelector('[data-capacity-segment]')).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
   it('Restart в подтверждении зовёт onRestartHost один раз', () => {
     const onRestartHost = renderBar(old);
     fireEvent.click(screen.getByRole('button', { name: 'Host is outdated — restart' }));
@@ -212,6 +219,70 @@ function renderPlain(props: Partial<StatusBarProps> = {}) {
 
 const segments = (container: HTMLElement): HTMLElement[] => [...container.querySelectorAll<HTMLElement>('[data-provider-segment]')];
 
+describe('StatusBar — метка «↑» новой версии CLI (спека 2026-11-02, P2)', () => {
+  const update = { latest: '0.166.0', method: 'standalone', checkedAt: '2026-11-02T00:00:00.000Z' };
+  const mark = (container: HTMLElement, id: string): HTMLElement | null =>
+    container.querySelector<HTMLElement>(`[data-provider-segment="${id}"] [data-update-mark]`);
+
+  it('рядом с версией: тихая «↑» с подсказкой «0.166.0 available»', () => {
+    useProvidersStore.setState({ providers: [provider({ id: 'codex', label: 'Codex', version: '0.162.0', update })] });
+    const { container } = renderPlain();
+    const el = mark(container, 'codex')!;
+    expect(el.textContent).toBe('↑');
+    expect(el.getAttribute('title')).toBe('0.166.0 available');
+    const segment = container.querySelector('[data-provider-segment="codex"]')!;
+    expect(segment.textContent).toContain('0.162.0');
+  });
+
+  it('у Qwen Code с update метка «↑» тоже есть', () => {
+    useProvidersStore.setState({ providers: [provider({ id: 'qwen', label: 'Qwen Code', version: '0.27.2', update: { ...update, latest: '0.28.0' } })] });
+    const el = mark(renderPlain().container, 'qwen')!;
+    expect(el.textContent).toBe('↑');
+    expect(el.getAttribute('title')).toBe('0.28.0 available');
+  });
+
+  it('у OpenCode с update метка «↑» тоже есть, и сегмент стоит после Qwen Code', () => {
+    useProvidersStore.setState({
+      providers: [
+        provider({ id: 'opencode', label: 'OpenCode', version: '2.2.7', update: { ...update, latest: '2.3.0' } }),
+        provider({ id: 'qwen', label: 'Qwen Code', version: '0.27.2' }),
+      ],
+    });
+    const { container } = renderPlain();
+    const el = mark(container, 'opencode')!;
+    expect(el.textContent).toBe('↑');
+    expect(el.getAttribute('title')).toBe('2.3.0 available');
+    const ids = [...container.querySelectorAll('[data-provider-segment]')].map((node) => node.getAttribute('data-provider-segment'));
+    expect(ids).toEqual(['qwen', 'opencode']);
+  });
+
+  it('без update, с update: null, у GLM и у недоступного провайдера метки нет', () => {
+    useProvidersStore.setState({
+      providers: [
+        provider({ id: 'claude', label: 'Claude Code', version: '2.1.0' }),
+        provider({ id: 'codex', label: 'Codex', version: '0.162.0', update: null }),
+        provider({ id: 'glm', label: 'GLM', update }),
+      ],
+    });
+    const { container } = renderPlain();
+    expect(container.querySelectorAll('[data-update-mark]')).toHaveLength(0);
+    cleanup();
+    useProvidersStore.setState({ providers: [provider({ id: 'codex', label: 'Codex', available: false, update })] });
+    expect(mark(renderPlain().container, 'codex')).toBeNull();
+  });
+
+  it('щелчок по метке открывает Settings → Providers этого провайдера, поповер сегмента не открывается', () => {
+    useUiStore.getState().closeSettingsDialog();
+    useProvidersStore.setState({ providers: [provider({ id: 'codex', label: 'Codex', version: '0.162.0', update })] });
+    const { container } = renderPlain();
+    fireEvent.click(mark(container, 'codex')!);
+    expect(useUiStore.getState().dialogs.settings).toBe(true);
+    expect(useUiStore.getState().settingsSection).toBe('providers');
+    expect(useUiStore.getState().settingsProvider).toBe('codex');
+    expect(screen.queryByRole('dialog', { name: 'Codex' })).toBeNull();
+  });
+});
+
 describe('StatusBar — провайдеры слева (Organic, 1.1)', () => {
   it.each([false, true])('основные кнопки в обеих темах открывают общую карточку; GLM лимитов не имеет (%s)', (dark) => {
     useUiStore.setState({ dark });
@@ -222,7 +293,7 @@ describe('StatusBar — провайдеры слева (Organic, 1.1)', () => {
     expect(screen.getByRole('dialog', { name: 'GLM' })).toBeTruthy();
     expect(screen.getByText('Requires an active GLM Coding Plan.')).toBeTruthy();
   });
-  it('Claude/Codex/GLM всегда в порядке продукта, за ними только найденные свои провайдеры', () => {
+  it('подключённые основные провайдеры идут в порядке продукта', () => {
     useProvidersStore.setState({
       providers: [
         provider({ id: 'codex', label: 'Codex', version: '0.44.0' }),
@@ -231,32 +302,18 @@ describe('StatusBar — провайдеры слева (Organic, 1.1)', () => {
       ],
     });
     const { container } = renderPlain();
-    expect(segments(container).map((el) => el.getAttribute('data-provider-segment'))).toEqual(['claude', 'codex', 'glm']);
+    expect(segments(container).map((el) => el.getAttribute('data-provider-segment'))).toEqual(['claude', 'codex']);
   });
 
-  it('недоступные сегменты приглушены, без not found, версии и лимитов; доступны с клавиатуры', () => {
-    useProvidersStore.setState({
-      providers: [
-        provider({ id: 'claude', label: 'Claude', version: '2.1.276' }),
-        provider({ id: 'codex', label: 'Codex', available: false, version: '0.44.0' }),
-        provider({ id: 'glm', label: 'GLM', available: false }),
-      ],
-    });
+  it('неподключённые основные провайдеры не отображаются', () => {
+    useProvidersStore.setState({ providers: [
+      provider({ id: 'claude', label: 'Claude', version: '2.1.276' }),
+      provider({ id: 'codex', label: 'Codex', available: false, version: '0.44.0' }),
+      provider({ id: 'glm', label: 'GLM', available: false }),
+    ] });
     const { container } = renderPlain();
-    expect(segments(container).map((el) => el.getAttribute('data-provider-segment'))).toEqual([
-      'claude',
-      'codex',
-      'glm',
-    ]);
-    const codex = segments(container)[1];
-    // Версии и лимитов у ненайденного нет: версия из прошлой пробы о нынешнем CLI ничего не говорит.
-    expect(codex?.textContent).toBe('Codex');
-    expect(codex?.className).toContain('opacity-50');
-    const button = screen.getByRole('button', { name: 'Codex — not connected. Click to connect' });
-    expect(button.getAttribute('title')).toBe(button.getAttribute('aria-label'));
-    expect(button.getAttribute('type')).toBe('button');
-    expect(button.getAttribute('aria-haspopup')).toBe('dialog');
-    expect(screen.queryByText('not found')).toBeNull();
+    expect(segments(container).map((el) => el.dataset.providerSegment)).toEqual(['claude']);
+    expect(screen.queryByRole('button', { name: /not connected/ })).toBeNull();
   });
 
   it('значок 14, имя по handoff — «Claude Code» и «Codex», версия — моноширинным 11px neutral-700', () => {
@@ -287,13 +344,13 @@ describe('StatusBar — провайдеры слева (Organic, 1.1)', () => {
   it('прочий провайдер — метка хоста и буквенный значок, как прежде', () => {
     useProvidersStore.setState({ providers: [provider({ id: 'gemini', label: 'Gemini CLI', version: '1.2.3' })] });
     const { container } = renderPlain();
-    expect(segments(container)[3]?.textContent).toBe('GGemini CLI1.2.3');
-    expect(segments(container)[3]?.querySelector('img')).toBeNull();
+    expect(segments(container)[0]?.textContent).toBe('GGemini CLI1.2.3');
+    expect(segments(container)[0]?.querySelector('img')).toBeNull();
   });
 
-  it('пустой список старого хоста сохраняет три основные кнопки и остальную строку', () => {
+  it('пустой список не создаёт кнопок провайдеров; остальная строка сохранена', () => {
     const { container } = renderPlain({ noticeLine: 'Что-то случилось' });
-    expect(segments(container)).toHaveLength(3);
+    expect(segments(container)).toHaveLength(0);
     expect(screen.getByText('Host 1.0.0')).toBeTruthy();
     expect(screen.getByText('Что-то случилось')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Auto-wake on' })).toBeTruthy();
@@ -477,7 +534,7 @@ describe('StatusBar — лимиты подписок: сегмент прова
     });
     const { container } = renderPlain();
     expect(container.querySelector('[data-limits]')).toBeNull();
-    expect(segments(container).map((el) => el.textContent)).toEqual(['Claude Code2.1.276', 'Codex0.44.0', 'GGLM', 'GGemini CLI1.2.3']);
+    expect(segments(container).map((el) => el.textContent)).toEqual(['Claude Code2.1.276', 'Codex0.44.0', 'GGemini CLI1.2.3']);
   });
 
   it('проценты целые, округление вниз: 58.7 → 58 %, 41.99 → 41 %, 99.9 → 99 %, 0.4 → 0 %; полоска по тому же числу', () => {
@@ -638,6 +695,192 @@ describe('StatusBar — лимиты подписок: тултип (кусок 
   });
 });
 
+describe('S.statusBar: время сброса в тексте лимитов (P7)', () => {
+  it('одно окно: «58% 5h», «↻9:30 PM» отдельно, с пробелом впереди; у недели день и время', () => {
+    expect(S.statusBar.limitWindowText(58, '5h')).toBe('58% 5h');
+    expect(S.statusBar.limitWindowText(41, 'wk')).toBe('41% wk');
+    expect(S.statusBar.limitReset('9:30 PM', null)).toBe(' ↻9:30 PM');
+    expect(S.statusBar.limitReset('9:30 PM', 'Sat')).toBe(' ↻Sat 9:30 PM');
+  });
+});
+
+// Время сброса рядом с процентами (P7): те же `resetsAt`, что и в тултипе, но прямо в строке. Только в широкой строке
+// (ширину меряет `ResizeObserver`, как в `BrowserChrome`; контейнерного запроса нет), проценты и сбросы — отдельные спаны:
+// при нехватке места первыми сжимаются сбросы. Вёрстку jsdom не считает — здесь структура и классы; геометрию в живом окне
+// проверяет E2E `limits.spec.ts`.
+describe('StatusBar — лимиты подписок: время сброса рядом с процентами (P7)', () => {
+  type Entry = { callback: ResizeObserverCallback; target: Element | null; disconnected: boolean };
+  const observers: Entry[] = [];
+
+  beforeEach(() => {
+    observers.length = 0;
+    class ResizeObserverStub {
+      private readonly entry: Entry;
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, target: null, disconnected: false };
+        observers.push(this.entry);
+      }
+      observe(target: Element): void {
+        this.entry.target = target;
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        this.entry.disconnected = true;
+      }
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Строке сообщили новую ширину содержимого (без отступов). */
+  function resizeRow(contentWidth: number): void {
+    act(() => {
+      for (const entry of observers) {
+        entry.callback([{ target: entry.target, contentRect: { width: contentWidth } } as ResizeObserverEntry], {} as ResizeObserver);
+      }
+    });
+  }
+
+  /** Момент по местному времени, как ISO: тест не зависит от часового пояса машины. */
+  const local = (month: number, day: number, hour: number, minute: number): string => new Date(2026, month - 1, day, hour, minute).toISOString();
+  /** Пробел перед AM/PM в зависимости от ICU бывает узким неразрывным — тест его не различает. */
+  const spaced = (text: string | null | undefined): string => (text ?? '').replace(/\s/g, ' ');
+  const resetsIn = (container: HTMLElement, id = 'claude'): HTMLElement[] =>
+    [...(limitsIn(container, id)?.querySelectorAll<HTMLElement>('[data-limit-reset]') ?? [])];
+  const textIn = (container: HTMLElement, id = 'claude'): HTMLElement => limitsIn(container, id)?.lastElementChild as HTMLElement;
+  const at = local(9, 29, 18, 20);
+  // Суббота, 3 октября 2026.
+  const fiveHour = limitWindow(58, local(9, 29, 21, 30));
+  const week = limitWindow(41, local(10, 3, 9, 5));
+
+  it('оба окна в широкой строке: «58% 5h ↻9:30 PM · 41% wk ↻Sat 9:05 AM» — время у пяти часов, день и время у недели', () => {
+    useProvidersStore.setState({ providers: [provider({ id: 'claude', label: 'Claude', limits: { fiveHour, week, at } })] });
+    const { container } = renderPlain();
+    resizeRow(1400);
+    expect(spaced(limitsIn(container)?.textContent)).toBe('58% 5h ↻9:30 PM · 41% wk ↻Sat 9:05 AM');
+    expect(resetsIn(container).map((el) => spaced(el.textContent))).toEqual([' ↻9:30 PM', ' ↻Sat 9:05 AM']);
+  });
+
+  it('строка уже порога (1059 px содержимого) или меры ещё нет — только проценты; 1060 и шире — со сбросами; порог пересекают в обе стороны', () => {
+    useProvidersStore.setState({ providers: [provider({ id: 'claude', label: 'Claude', limits: { fiveHour, week, at } })] });
+    const { container } = renderPlain();
+    expect(limitsIn(container)?.textContent).toBe('58% 5h · 41% wk');
+    expect(resetsIn(container)).toHaveLength(0);
+    resizeRow(1059);
+    expect(limitsIn(container)?.textContent).toBe('58% 5h · 41% wk');
+    resizeRow(1060);
+    expect(spaced(limitsIn(container)?.textContent)).toBe('58% 5h ↻9:30 PM · 41% wk ↻Sat 9:05 AM');
+    resizeRow(800);
+    expect(limitsIn(container)?.textContent).toBe('58% 5h · 41% wk');
+  });
+
+  it('узкая строка — текст прежний: одна строка с многоточием (truncate), как до P7', () => {
+    useProvidersStore.setState({ providers: [provider({ id: 'claude', label: 'Claude', limits: { fiveHour, week, at } })] });
+    const { container } = renderPlain();
+    resizeRow(800);
+    expect(textIn(container).className).toContain('truncate');
+    expect(textIn(container).className).not.toMatch(/(^|\s)flex(\s|$)/);
+  });
+
+  it('время местное, а не UTC: полночь и полдень пишутся 12:05 AM и 12:00 PM', () => {
+    useProvidersStore.setState({
+      providers: [
+        provider({ id: 'claude', label: 'Claude', limits: { fiveHour: limitWindow(58, local(9, 30, 0, 5)), week: limitWindow(41, local(10, 4, 12, 0)), at } }),
+      ],
+    });
+    const { container } = renderPlain();
+    resizeRow(1400);
+    expect(spaced(limitsIn(container)?.textContent)).toBe('58% 5h ↻12:05 AM · 41% wk ↻Sun 12:00 PM');
+  });
+
+  it('окно без resetsAt — только процент: сброс пятичасового неизвестен, недельного известен, и наоборот', () => {
+    useProvidersStore.setState({
+      providers: [
+        provider({ id: 'claude', label: 'Claude', limits: { fiveHour: limitWindow(58, null), week, at } }),
+        provider({ id: 'codex', label: 'Codex', limits: { fiveHour, week: limitWindow(41, null), at } }),
+      ],
+    });
+    const { container } = renderPlain();
+    resizeRow(1400);
+    expect(spaced(limitsIn(container, 'claude')?.textContent)).toBe('58% 5h · 41% wk ↻Sat 9:05 AM');
+    expect(resetsIn(container, 'claude')).toHaveLength(1);
+    expect(spaced(limitsIn(container, 'codex')?.textContent)).toBe('58% 5h ↻9:30 PM · 41% wk');
+    expect(resetsIn(container, 'codex')).toHaveLength(1);
+  });
+
+  it('одно окно: у единственного пятичасового время, у единственного недельного день и время; ни у одного нет сброса — «42% 5h»', () => {
+    useProvidersStore.setState({
+      providers: [
+        provider({ id: 'claude', label: 'Claude', limits: { fiveHour, week: null, at } }),
+        provider({ id: 'codex', label: 'Codex', limits: { fiveHour: null, week, at } }),
+        provider({ id: 'glm', label: 'GLM', limits: { source: 'zai', fiveHour: limitWindow(42.9, null), week: null, at } }),
+      ],
+    });
+    const { container } = renderPlain();
+    resizeRow(1400);
+    expect(spaced(limitsIn(container, 'claude')?.textContent)).toBe('58% 5h ↻9:30 PM');
+    expect(spaced(limitsIn(container, 'codex')?.textContent)).toBe('41% wk ↻Sat 9:05 AM');
+    expect(limitsIn(container, 'glm')?.textContent).toBe('42% 5h');
+    expect(resetsIn(container, 'glm')).toHaveLength(0);
+  });
+
+  it('проценты и сбросы — отдельные спаны: проценты не сжимаются, сбросы с многоточием и на порядки сильнее сжимаются', () => {
+    useProvidersStore.setState({ providers: [provider({ id: 'claude', label: 'Claude', limits: { fiveHour, week, at } })] });
+    const { container } = renderPlain();
+    resizeRow(1400);
+    const text = textIn(container);
+    const classes = text.className.split(/\s+/);
+    for (const cls of ['flex', 'min-w-0', 'grow', 'basis-[4.5ch]', 'overflow-hidden', 'whitespace-nowrap', 'tabular-nums']) expect(classes, cls).toContain(cls);
+    const percents = [...text.children].filter((el) => !el.hasAttribute('data-limit-reset') && /%/.test(el.textContent ?? ''));
+    expect(percents.map((el) => el.textContent)).toEqual(['58% 5h', '41% wk']);
+    for (const el of percents) expect(el.className).toContain('shrink-0');
+    const weight = (el: Element): number => Number(/\bshrink-\[(\d+)\]/.exec(el.className)?.[1] ?? 1);
+    for (const el of resetsIn(container)) {
+      for (const cls of ['min-w-0', 'overflow-hidden', 'text-ellipsis', 'whitespace-pre']) expect(el.className, cls).toContain(cls);
+      expect(weight(el)).toBeGreaterThanOrEqual(1_000_000);
+    }
+    // Разделитель с пробелами — тоже не сжимается и не схлопывает пробелы.
+    const separator = [...text.children].find((el) => el.textContent === ' · ') as HTMLElement;
+    expect(separator.className).toContain('shrink-0');
+    expect(separator.className).toContain('whitespace-pre');
+  });
+
+  it('тултип прежний в обеих строках: те же времена сброса и «Updated»', () => {
+    useProvidersStore.setState({ providers: [provider({ id: 'claude', label: 'Claude', limits: { fiveHour, week, at } })] });
+    const { container } = renderPlain();
+    const expected = '5-hour window resets at 9:30 PM · Weekly window resets Sat 9:05 AM · Updated 6:20 PM';
+    expect(spaced(limitsIn(container)?.getAttribute('title'))).toBe(expected);
+    resizeRow(1400);
+    expect(spaced(limitsIn(container)?.getAttribute('title'))).toBe(expected);
+  });
+
+  it('цвет предупреждения прежний: от 80 % красится весь текст вместе со сбросами, ниже — нет; полоска как была', () => {
+    useProvidersStore.setState({
+      providers: [
+        provider({ id: 'claude', label: 'Claude', limits: { fiveHour: limitWindow(79, local(9, 29, 21, 30)), week, at } }),
+        provider({ id: 'codex', label: 'Codex', limits: { fiveHour: limitWindow(80, local(9, 29, 21, 30)), week, at } }),
+      ],
+    });
+    const { container } = renderPlain();
+    resizeRow(1400);
+    expect(textIn(container, 'claude').className).not.toContain('accent-700');
+    expect(textIn(container, 'codex').className).toContain('text-accent-700');
+    // Сброс — внутри этого же текста и наследует цвет, своего цвета у него нет.
+    expect(textIn(container, 'codex').contains(resetsIn(container, 'codex')[0] as HTMLElement)).toBe(true);
+    expect(resetsIn(container, 'codex')[0]?.className).not.toMatch(/\btext-(?!ellipsis)/);
+    expect(fillIn(container, 'claude').className).toContain('bg-neutral-800');
+    expect(fillIn(container, 'codex').className).toContain('bg-accent-700');
+  });
+
+  it('наблюдатель ширины снимается вместе со строкой', () => {
+    const { unmount } = renderPlain();
+    expect(observers).toHaveLength(1);
+    unmount();
+    expect(observers[0]?.disconnected).toBe(true);
+  });
+});
+
 // Длинные значения (кусок 9b, решение контролёра 3): в 800×500 имя и версия провайдера не выталкивают лимиты, при
 // нехватке места первым сжимается текст лимитов (многоточие), полоска остаётся, правые сегменты не уезжают. Вёрстку
 // jsdom не считает — здесь классы; геометрию в живом окне проверяют E2E `limits.spec.ts`.
@@ -654,7 +897,7 @@ describe('StatusBar — длинные значения (кусок 9b)', () => 
     expect(zeta?.className).toContain('min-w-0');
     expect(codex?.className).toContain('min-w-0');
     const bar = container.firstElementChild as HTMLElement;
-    expect(zeta?.parentElement).toBe(bar);
+    expect(zeta?.closest('[data-connected-providers]')?.parentElement).toBe(bar);
     expect(zeta?.children).toHaveLength(4);
     // У провайдера без данных лимитов сжимать нечего: значок и имя, без блока лимитов.
     expect(codex?.children).toHaveLength(2);
@@ -686,14 +929,14 @@ describe('StatusBar — длинные значения (кусок 9b)', () => 
   });
 
   // Сегмент — кнопка поповера, и строка делит нехватку между кнопками целиком, пропорционально вес × ширина: порядок «лимиты,
-  // версия, имя» держится только внутри кнопки. Сегмент, которому нечего отдать, кроме имени (недоступный GLM), получал свою
+  // версия, имя» держится только внутри кнопки. Сегмент, которому нечего отдать, кроме имени (GLM без лимитов), получал свою
   // долю и терял имя, пока у соседей текст лимитов ещё широк (E2E `limits.spec.ts`, 800×500 с тремя провайдерами).
-  it('сегмент из значка и имени (недоступный GLM) сжимается последним: у сегментов с лимитами или версией вес на порядки больше', () => {
+  it('сегмент из значка и имени (GLM без лимитов) сжимается последним: у сегментов с лимитами или версией вес на порядки больше', () => {
     useProvidersStore.setState({
       providers: [
         provider({ id: 'claude', label: 'Claude', limits: both }),
         provider({ id: 'codex', label: 'Codex', version: '0.44.0' }),
-        provider({ id: 'glm', label: 'GLM', available: false }),
+        provider({ id: 'glm', label: 'GLM' }),
       ],
     });
     const { container } = renderPlain();
@@ -722,7 +965,6 @@ describe('StatusBar — длинные значения (кусок 9b)', () => 
     expect(floor('codex')).toBe(`${14 + 7 * 2 + 4 + 44}px`);
     expect(floor('zeta')).toBe(`${14 + 7 * 2}px`);
     expect(floor('omega')).toBe('');
-    expect(floor('glm')).toBe('');
   });
 
   it('у имени и версии нет потолков ширины: длинная метка показывается целиком, пока место есть; порядок сжатия держат веса и min-w-0', () => {
@@ -1071,31 +1313,85 @@ describe('StatusBar — сегмент Diagnostics', () => {
   });
 });
 
-describe('StatusBar: свои провайдеры и «+» (спека своих провайдеров, раздел 4)', () => {
+describe('StatusBar: переполнение подключённых провайдеров', () => {
+  let width: number;
+  const observers = new Set<ResizeObserverCallback>();
+  const resize = (next: number): void => {
+    width = next;
+    act(() => { for (const callback of observers) callback([], {} as ResizeObserver); });
+  };
+  beforeEach(() => {
+    width = 400;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { width: this.hasAttribute('data-provider-slot') ? 100 : this.hasAttribute('data-connected-providers') ? width : 0 } as DOMRect;
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) { observers.add(callback); }
+      observe(): void {}
+      disconnect(): void { observers.delete(this.callback); }
+    });
+    useProvidersStore.setState({ providers: [
+      provider({ id: 'claude', label: 'Claude' }),
+      provider({ id: 'codex', label: 'Codex' }),
+      provider({ id: 'glm', label: 'GLM' }),
+      provider({ id: 'offline', label: 'Offline', available: false }),
+    ] });
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); observers.clear(); });
+
+  it('при сужении показывает только поместившиеся; клик на «…» открывает остальные, расширение возвращает их', () => {
+    const { container } = renderPlain();
+    expect(segments(container)).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: S.statusBar.moreProviders })).toBeNull();
+    resize(280);
+    expect(segments(container).map((item) => item.dataset.providerSegment)).toEqual(['claude', 'codex']);
+    fireEvent.click(screen.getByRole('button', { name: S.statusBar.moreProviders }));
+    const popup = screen.getByRole('dialog', { name: S.statusBar.moreProviders });
+    expect(within(popup).getByRole('button', { name: 'GLM — connected' })).toBeTruthy();
+    expect(within(popup).queryByText('Claude Code')).toBeNull();
+    expect(within(popup).queryByText('Offline')).toBeNull();
+    fireEvent.keyDown(popup, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: S.statusBar.moreProviders })).toBeNull();
+    resize(400);
+    expect(segments(container)).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: S.statusBar.moreProviders })).toBeNull();
+  });
+
+  it('если не помещается ни один, все доступны в «…»; отключение обновляет открытый список', () => {
+    width = 30;
+    const { container } = renderPlain();
+    expect(segments(container)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: S.statusBar.moreProviders }));
+    expect(within(screen.getByRole('dialog', { name: S.statusBar.moreProviders })).getAllByRole('button')).toHaveLength(3);
+    act(() => useProvidersStore.setState({ providers: [provider({ id: 'codex', label: 'Codex' })] }));
+    expect(within(screen.getByRole('dialog', { name: S.statusBar.moreProviders })).getAllByRole('button')).toHaveLength(1);
+    act(() => useProvidersStore.setState({ providers: [] }));
+    expect(screen.queryByRole('dialog', { name: S.statusBar.moreProviders })).toBeNull();
+    expect(screen.queryByRole('button', { name: S.statusBar.moreProviders })).toBeNull();
+  });
+});
+
+describe('StatusBar: свои подключённые провайдеры', () => {
   const connected: HostStatus = { state: 'connected', hostVersion: '1.0.0', methods: [...REQUIRED_METHODS] };
   const customInfo = {
     preset: null, baseUrl: 'https://example.test', auth: 'bearer' as const,
     models: { opus: 'm', sonnet: 'm', haiku: 'm', subagent: 'm' }, contextWindow: null, linkClaude: false, folder: '/tmp/x',
   };
 
-  it('«+» в конце строки статуса открывает Settings на Providers с выбором вендора', () => {
-    useUiStore.getState().closeSettingsDialog();
+  it('кнопки добавления нет: подключение доступно в настройках', () => {
     renderBar(connected);
-    fireEvent.click(screen.getByRole('button', { name: 'Add provider' }));
-    expect(useUiStore.getState()).toMatchObject({ settingsSection: 'providers', settingsProvider: 'new' });
-    expect(useUiStore.getState().dialogs.settings).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Add provider' })).toBeNull();
   });
 
-  it('свой провайдер без ключа виден приглушённым; клик открывает Settings на нём', () => {
+  it.each([false, true])('свой провайдер виден только подключённым (%s)', (available) => {
     useUiStore.getState().closeSettingsDialog();
-    useProvidersStore.setState({
-      providers: [{ id: 'custom-kimi', label: 'Kimi', available: false, version: null, limits: null, custom: customInfo }],
-    });
+    useProvidersStore.setState({ providers: [
+      { id: 'custom-kimi', label: 'Kimi', available, version: null, limits: null, custom: customInfo },
+    ] });
     renderBar(connected);
-    const segment = document.querySelector('[data-provider-segment="custom-kimi"]') as HTMLElement;
-    expect(segment).toBeTruthy();
-    expect(segment.className).toContain('opacity-50');
-    fireEvent.click(segment);
+    const segment = document.querySelector('[data-provider-segment="custom-kimi"]');
+    if (!available) { expect(segment).toBeNull(); return; }
+    fireEvent.click(segment!);
     expect(useUiStore.getState()).toMatchObject({ settingsSection: 'providers', settingsProvider: 'custom-kimi' });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
@@ -1126,13 +1422,10 @@ describe('StatusBar: сегмент аккаунта подписки (спек�
     useUiStore.getState().closeSettingsDialog();
   });
 
-  it('стоит после трёх основных; не вошёл — приглушён, без версии и лимитов', () => {
+  it('аккаунт без входа не показывается', () => {
     useProvidersStore.setState({ providers: [account({}, { limits })] });
     const { container } = renderPlain();
-    expect(segments(container).map((el) => el.getAttribute('data-provider-segment'))).toEqual(['claude', 'codex', 'glm', 'custom-claude-2']);
-    const segment = container.querySelector<HTMLElement>('[data-provider-segment="custom-claude-2"]')!;
-    expect(segment.className).toContain('opacity-50');
-    expect(segment.textContent).toBe('Claude Code 2');
+    expect(segments(container)).toHaveLength(0);
   });
 
   it('вошёл: брендовый значок Claude, версия CLI и лимиты наравне с основными', () => {
@@ -1146,23 +1439,13 @@ describe('StatusBar: сегмент аккаунта подписки (спек�
   });
 
   it('клик открывает поповер с карточкой аккаунта, а не Settings', () => {
-    useProvidersStore.setState({ providers: [account()] });
+    useProvidersStore.setState({ providers: [account({ signedIn: true }, { available: true, needs: null })] });
     renderPlain();
     fireEvent.click(document.querySelector('[data-provider-segment="custom-claude-2"]')!);
     const card = screen.getByRole('dialog', { name: 'Claude Code 2' });
     expect(card.querySelector('[data-provider-card="custom-claude-2"]')).toBeTruthy();
-    expect(screen.getByText('Not signed in')).toBeTruthy();
+    expect(screen.queryByText('Not signed in')).toBeNull();
     expect(useUiStore.getState().dialogs.settings).toBe(false);
-  });
-
-  it('Sign in в поповере закрывает его и открывает Settings на аккаунте с просьбой войти', () => {
-    useProvidersStore.setState({ providers: [account()] });
-    renderPlain();
-    fireEvent.click(document.querySelector('[data-provider-segment="custom-claude-2"]')!);
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect(screen.queryByRole('dialog', { name: 'Claude Code 2' })).toBeNull();
-    expect(useUiStore.getState()).toMatchObject({ settingsSection: 'providers', settingsProvider: 'custom-claude-2', settingsSignIn: true });
-    expect(useUiStore.getState().dialogs.settings).toBe(true);
   });
 
   it('Open in Settings в поповере закрывает его и открывает Settings на аккаунте', () => {

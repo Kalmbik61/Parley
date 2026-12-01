@@ -13,12 +13,16 @@
  *
  * «Rename» — первым пунктом, когда хост знает `sessions.rename`: поле на месте ярлыка открывает строка (`SessionInlineRename`),
  * меню лишь зовёт `onRename`. Закрытую сессию тоже можно переименовать.
+ *
+ * «Keep awake» — галочка у незакрытой сессии, когда хост знает `sessions.setKeepAwake`: человек запрещает хосту усыплять
+ * сессию (спека сна агентов, 4.1). Галочка стоит по карте (`session.keepAwake`), клик шлёт обратное значение без подтверждения.
  */
 
 import { useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { SessionStatus, WorkSession } from '@parley/core';
 import { liveStatus } from '@parley/core/session-state';
+import { HOST_ERROR_REASONS } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import type { TabSpec } from '../../shared/layout-types.js';
@@ -29,12 +33,17 @@ import { tabId } from '../layout/ids.js';
 import { measureGroupSizes } from '../layout/measure.js';
 import { useLayoutStore } from '../layout/store.js';
 import { splitGroup } from '../layout/tree.js';
+import { cn } from '../lib/cn.js';
 import { useHostSupports } from '../lib/capabilities.js';
 import { sessionRowLabel } from '../lib/participant.js';
 import { useReviewStore } from '../review/store.js';
+import { useProviderMissing } from '../store/provider-missing.js';
+import { openSwitchAgent } from '../store/switch-agent.js';
 import { useUiStore } from '../store/ui.js';
+import { canResume } from '../terminal/send.js';
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -44,7 +53,6 @@ import { DESTRUCTIVE_ITEM } from './CardMenu.js';
 import { useSidebarHold } from './use-sidebar-hold.js';
 import { focusSidebarItem, returnCursorFocus } from './use-sidebar-keys.js';
 
-const RESUMABLE: ReadonlySet<SessionStatus> = new Set(['exited', 'done', 'failed']);
 const STOPPABLE: ReadonlySet<SessionStatus> = new Set(['active', 'pending']);
 
 export interface SessionRowMenuProps {
@@ -73,17 +81,26 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
 
   const canRename = useHostSupports('sessions.rename');
   const canSetLead = useHostSupports('rooms.setLead');
+  const canKeepAwake = useHostSupports('sessions.setKeepAwake');
+  const canSwitch = useHostSupports('sessions.switchAgent');
+  // Провайдера сессии нет в списке окна (удалён): пункт подсвечен. Пока список не пришёл, судить рано.
+  const providerMissing = useProviderMissing(session.provider);
   const status = liveStatus(session);
   const closed = session.lifecycle === 'closed';
+  // Сессии движка autonomous заменять нельзя (спека 6.7); подсвечены те, кому нужен другой аккаунт.
+  const canContinueElsewhere = canSwitch && !closed && (session.workspace ?? null) === null;
+  const needsSwitch = session.stuck?.kind === 'limit' || session.stuck?.kind === 'sign-in' || providerMissing;
   const label = sessionRowLabel(session.id, session.label);
   const ref = { projectPath, workId, sessionId: session.id };
   // Ошибки управления сессией — как у прежнего меню: в консоль, строка сама покажет исход.
   const call = (method: 'sessions.resume' | 'sessions.stop' | 'sessions.close' | 'sessions.delete'): void => {
     bridge.call(method, { ref }).catch((error: unknown) => {
       console.warn(`[parley] ${method}`, error);
-      // Возобновление отказывает по бюджету: человеку нужна причина и что делать, строка её не покажет.
+      // Возобновление отказывает по бюджету или по роли после замены агента: человеку нужна причина и что делать,
+      // строка её не покажет.
       const failure = decodeIpcError(error);
-      if (method === 'sessions.resume' && failure.data?.['code'] === 'resource-budget') toast(startErrorText(failure, S.errors.actions.resumeNamed(label)));
+      const explained = failure.data?.['code'] === 'resource-budget' || failure.data?.['reason'] === HOST_ERROR_REASONS.roleChange;
+      if (method === 'sessions.resume' && explained) toast(startErrorText(failure, S.errors.actions.resumeNamed(label)));
     });
   };
 
@@ -126,6 +143,13 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
     });
   };
 
+  // Ошибки — в консоль, как у `call`: пункта у закрытой сессии нет, отказ возможен лишь при гонке, а галочка стоит по карте.
+  const setKeepAwake = (keepAwake: boolean): void => {
+    bridge.call('sessions.setKeepAwake', { ref, keepAwake }).catch((error: unknown) => {
+      console.warn('[parley] sessions.setKeepAwake', error);
+    });
+  };
+
   const makeLead = (roomId: string): void => {
     bridge.call('rooms.setLead', { projectPath, workId, roomId, sessionId: session.id }).catch((error: unknown) => {
       console.warn('[parley] rooms.setLead', error);
@@ -164,7 +188,8 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
           ) : null}
           <ContextMenuItem onSelect={onOpen}>{S.sidebar.sessionMenu.open}</ContextMenuItem>
           <ContextMenuItem onSelect={openBeside}>{S.sidebar.sessionMenu.openBeside}</ContextMenuItem>
-          {RESUMABLE.has(status) ? (
+          {/* Resume — по `canResume`: у закрытой хост `sessions.resume` отвергает, пункт ей не показываем. */}
+          {canResume(session) ? (
             <ContextMenuItem onSelect={() => call('sessions.resume')}>{S.sidebar.sessionMenu.resume}</ContextMenuItem>
           ) : null}
           {STOPPABLE.has(status) ? (
@@ -173,8 +198,23 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
           {!closed ? (
             <ContextMenuItem onSelect={() => setConfirm('close')}>{S.sidebar.sessionMenu.closeEllipsis}</ContextMenuItem>
           ) : null}
+          {canKeepAwake && !closed ? (
+            <ContextMenuCheckboxItem checked={session.keepAwake === true} onCheckedChange={setKeepAwake}>
+              {S.sidebar.sessionMenu.keepAwake}
+            </ContextMenuCheckboxItem>
+          ) : null}
           {room !== undefined && !room.lead && !closed && canSetLead ? (
             <ContextMenuItem onSelect={() => makeLead(room.id)}>{S.sidebar.sessionMenu.makeLead}</ContextMenuItem>
+          ) : null}
+          {canContinueElsewhere ? (
+            <ContextMenuItem
+              data-session-action="continue-elsewhere"
+              data-highlight={needsSwitch ? 'true' : undefined}
+              className={cn(needsSwitch && 'font-medium text-ring')}
+              onSelect={() => openSwitchAgent(ref)}
+            >
+              {S.sidebar.sessionMenu.continueElsewhere}
+            </ContextMenuItem>
           ) : null}
           <ContextMenuItem onSelect={openChanges}>{S.sidebar.sessionMenu.changes}</ContextMenuItem>
           {worktree !== null ? (

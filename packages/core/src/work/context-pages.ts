@@ -2,7 +2,7 @@ import { humanDecisionOutcome, plainHumanMention } from './attention.js';
 import { markedExcerpt, textHash } from './context-budget.js';
 import type { LetterQuery } from './letter-store.js';
 import { isRoomArchived } from './rooms.js';
-import { reportedStatus } from './session-state.js';
+import { agentStatus } from './session-state.js';
 import type { SessionNeed } from './stuck.js';
 import { HUMAN, type Message, type MapCompact, type MapCompactMail, type RoomPlan, type WindowWorkMap, type WorkMap, type WorkSession } from './types.js';
 
@@ -499,6 +499,7 @@ function windowMapBase(map: WorkMap, textMax: number, cuts: CutRecord[], omitted
   const sessions = map.sessions.map((session) => {
     let next: WorkSession = { ...session };
     delete next.codexThreadBinding;
+    delete next.qwenTranscript;
     if (session.history.length > WINDOW_LIST_MAX) {
       omitted[`sessions.${session.id}.history`] = session.history.length - WINDOW_LIST_MAX;
       next = { ...next, history: session.history.slice(-WINDOW_LIST_MAX) };
@@ -516,12 +517,16 @@ function windowMapBase(map: WorkMap, textMax: number, cuts: CutRecord[], omitted
   const roomList = capStrings(map.rooms, textMax, 'rooms', cuts);
   const plans = map.plans === undefined ? undefined : capStrings(map.plans, textMax, 'plans', cuts);
   const effects = map.planEffects === undefined ? undefined : capStrings(map.planEffects, 1024, 'planEffects', cuts);
+  // Терминальные рои копятся, а `objective` и `result.summary` длинные: как история сессии — хвост и число опущенных.
+  if (map.swarms !== undefined && map.swarms.length > WINDOW_LIST_MAX) omitted['swarms'] = map.swarms.length - WINDOW_LIST_MAX;
+  const swarms = map.swarms === undefined ? undefined : capStrings(map.swarms.slice(-WINDOW_LIST_MAX), textMax, 'swarms', cuts);
   return {
     ...base,
     work,
     sessions,
     rooms: roomList,
     ...(plans === undefined ? {} : { plans }),
+    ...(swarms === undefined ? {} : { swarms }),
     // Окно читает только состояние снимков (`pending`/`written`): тело — целый Markdown плана — ему не нужно.
     ...(planExports === undefined ? {} : { planExports: planExports.map((intent) => ({ ...intent, content: '' })) }),
     ...(effects === undefined ? {} : { planEffects: effects }),
@@ -669,21 +674,81 @@ function lastHumanDecision(letters: LetterReader, roomId: string): MapCompactMai
   return null;
 }
 
-/**
- * Карта для окна с признаком `rooms-mail` (спека rooms.mail 6.8): та же форма `WorkMap` и те же ужатые сессии, комнаты и
- * планы, что у `compactWorkMap`, но писем нет совсем (`messages: []`), а в `compact` (версия 2, `MapCompactMail`) на каждую
- * комнату и на прямые письма — `total`, `top`, `lastAt`, непрочитанное человеком и итог его последнего ответа на решение.
- * Размер не зависит от числа писем: всё берётся запросами по индексам — `count`, одно новейшее письмо канала, `unreadCount`
- * и хвост непрочитанного, а не `channelStats` с группировкой по всей истории. `top` и `lastAt` даёт одно новейшее письмо
- * канала (`page` с `newestFirst`): так читаются и прямые письма, которых `roomLetterTops` не умеет. Кандидаты в упоминания —
- * `humanMentionCandidates` над хвостом непрочитанного человека.
- *
- * `options.textMax` — предел текстов, как у `compactWorkMap`: сокращает длинные поля карты и письма кандидатов.
- */
-export function mailWorkMap(map: WorkMap, letters: LetterReader, options: { textMax?: number } = {}): WindowWorkMap {
+/** Метрики чистого обхода; maxSliceMs — наблюдение, а не гарантия максимума. */
+export interface CooperativeWorkStats { yields: number; maxSliceMs: number }
+export interface CooperativeWorkOptions {
+  sliceMs?: number;
+  batchSize?: number;
+  stats?: CooperativeWorkStats;
+  now?: () => number;
+  yield?: () => Promise<void>;
+}
+
+/** Один ограниченный обход без await на каждом свойстве. Используется также сравнением строк хоста. */
+export class CooperativeWork {
+  readonly stats: CooperativeWorkStats;
+  private readonly now: () => number;
+  private readonly pause: () => Promise<void>;
+  private readonly sliceMs: number;
+  private readonly batchSize: number;
+  constructor(options: CooperativeWorkOptions = {}) {
+    this.stats = options.stats ?? { yields: 0, maxSliceMs: 0 };
+    this.now = options.now ?? (() => performance.now());
+    this.pause = options.yield ?? (() => new Promise(resolve => setImmediate(resolve)));
+    this.sliceMs = Math.max(0, options.sliceMs ?? 4);
+    this.batchSize = Math.max(1, options.batchSize ?? 128);
+  }
+  async run<T>(steps: Generator<void, T>): Promise<T> {
+    let start = this.now();
+    let count = 0;
+    for (;;) {
+      const next = steps.next();
+      const elapsed = this.now() - start;
+      this.stats.maxSliceMs = Math.max(this.stats.maxSliceMs, elapsed);
+      if (next.done) return next.value;
+      count += 1;
+      if (count >= this.batchSize || elapsed >= this.sliceMs) {
+        this.stats.yields += 1;
+        await this.pause();
+        start = this.now();
+        count = 0;
+      }
+    }
+  }
+}
+
+function* copyWindowSteps<T>(value: T, maxBytes: number, path: string, cuts: CutRecord[]): Generator<void, T> {
+  yield;
+  if (typeof value === 'string') return capStrings(value, maxBytes, path, cuts);
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    for (let i = 0; i < value.length; i += 1) copy.push(yield* copyWindowSteps(value[i], maxBytes, `${path}[${i}]`, cuts));
+    return Object.freeze(copy) as T;
+  }
+  if (isPlain(value)) {
+    const copy: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      // defineProperty сохраняет собственный __proto__ как данные, без изменения прототипа.
+      Object.defineProperty(copy, key, { value: yield* copyWindowSteps(value[key], maxBytes, path === '' ? key : `${path}.${key}`, cuts), enumerable: true });
+    }
+    return Object.freeze(copy) as T;
+  }
+  return value;
+}
+
+/** Отсоединённая неизменяемая копия JSON-подобного значения, без кодирования. */
+export function cloneWindowValue<T>(value: T, work = new CooperativeWork()): Promise<T> {
+  return work.run(copyWindowSteps(value, Infinity, '', []));
+}
+
+export interface CapturedWindowMail {
+  textMax: number;
+  mail: Pick<MapCompactMail, 'rooms' | 'unread' | 'mentionCandidates'>;
+}
+
+/** Общие синхронные чтения для обычной и кооперативной проекции. */
+function readWindowMail(map: WorkMap, letters: LetterReader, options: { textMax?: number } = {}): CapturedWindowMail {
   const textMax = options.textMax ?? WINDOW_TEXT_MAX;
-  const cuts: CutRecord[] = [];
-  const omitted: Record<string, number> = {};
 
   const unread = letters.unreadCount(HUMAN);
   const channels: Array<{ key: string; roomId: string | null }> = [{ key: '', roomId: null }];
@@ -702,18 +767,96 @@ export function mailWorkMap(map: WorkMap, letters: LetterReader, options: { text
   }
   const mentionCandidates = humanMentionCandidates(letters.humanUnread(WINDOW_UNREAD_MAX), textMax);
 
+  return { textMax, mail: { rooms, unread: { letters: unread.total, rooms: unread.byRoom }, mentionCandidates } };
+}
+
+/** Вызывать внутри withLetterSnapshot: обычное отсоединённое значение, ни одного await/Promise в снимке БД. */
+export function captureWindowMail(map: WorkMap, letters: LetterReader, options: { textMax?: number } = {}): CapturedWindowMail {
+  return structuredClone(readWindowMail(map, letters, options));
+}
+
+/**
+ * Карта для окна с признаком `rooms-mail` (спека rooms.mail 6.8): та же форма `WorkMap` и те же ужатые сессии, комнаты и
+ * планы, что у `compactWorkMap`, но писем нет совсем (`messages: []`), а в `compact` (версия 2, `MapCompactMail`) на каждую
+ * комнату и на прямые письма — `total`, `top`, `lastAt`, непрочитанное человеком и итог его последнего ответа на решение.
+ * Размер не зависит от числа писем: всё берётся запросами по индексам — `count`, одно новейшее письмо канала, `unreadCount`
+ * и хвост непрочитанного, а не `channelStats` с группировкой по всей истории. `top` и `lastAt` даёт одно новейшее письмо
+ * канала (`page` с `newestFirst`): так читаются и прямые письма, которых `roomLetterTops` не умеет. Кандидаты в упоминания —
+ * `humanMentionCandidates` над хвостом непрочитанного человека.
+ *
+ * `options.textMax` — предел текстов, как у `compactWorkMap`: сокращает длинные поля карты и письма кандидатов.
+ */
+export function mailWorkMap(map: WorkMap, letters: LetterReader, options: { textMax?: number } = {}): WindowWorkMap {
+  const { textMax, mail } = readWindowMail(map, letters, options);
+  const cuts: CutRecord[] = [];
+  const omitted: Record<string, number> = {};
   return {
     ...windowMapBase(map, textMax, cuts, omitted),
     messages: [],
-    compact: {
-      version: 2,
-      rooms,
-      unread: { letters: unread.total, rooms: unread.byRoom },
-      mentionCandidates,
-      cut: cuts.slice(0, MAX_CUT_RECORDS),
-      omitted,
-    },
+    compact: { version: 2, ...mail, cut: cuts.slice(0, MAX_CUT_RECORDS), omitted },
   };
+}
+
+/**
+ * Чистая проекция после закрытия снимка БД. Source — принадлежащая вызывающему версия карты:
+ * до завершения обхода её не меняют. Результат полностью отсоединён и заморожен.
+ */
+export function projectWindowMail(map: WorkMap, captured: CapturedWindowMail, options: CooperativeWorkOptions = {}): Promise<WindowWorkMap> {
+  const work = new CooperativeWork(options);
+  function* project(): Generator<void, WindowWorkMap> {
+    const { textMax, mail } = captured;
+    const cuts: CutRecord[] = [];
+    const omitted: Record<string, number> = {};
+    const copy = <T>(value: T, max: number, path: string) => copyWindowSteps(value, max, path, cuts);
+    const sessions: WorkSession[] = [];
+    for (const session of map.sessions) {
+      const next = { ...session };
+      delete next.codexThreadBinding;
+      delete next.qwenTranscript;
+      if (session.history.length > WINDOW_LIST_MAX) {
+        omitted[`sessions.${session.id}.history`] = session.history.length - WINDOW_LIST_MAX;
+        next.history = session.history.slice(-WINDOW_LIST_MAX);
+      }
+      if (session.artifacts.length > WINDOW_LIST_MAX) {
+        omitted[`sessions.${session.id}.artifacts`] = session.artifacts.length - WINDOW_LIST_MAX;
+        next.artifacts = session.artifacts.slice(0, WINDOW_LIST_MAX);
+      }
+      sessions.push(yield* copy(next, textMax, `sessions.${session.id}`));
+    }
+    if (map.decisionExports !== undefined && map.decisionExports.length > 0) omitted.decisionExports = map.decisionExports.length;
+    const projectedWork = yield* copy(map.work, textMax, 'work');
+    const rooms = yield* copy(map.rooms, textMax, 'rooms');
+    const plans = map.plans === undefined ? undefined : yield* copy(map.plans, textMax, 'plans');
+    const effects = map.planEffects === undefined ? undefined : yield* copy(map.planEffects, 1024, 'planEffects');
+    if (map.swarms !== undefined && map.swarms.length > WINDOW_LIST_MAX) omitted.swarms = map.swarms.length - WINDOW_LIST_MAX;
+    const swarms = map.swarms === undefined ? undefined : yield* copy(map.swarms.slice(-WINDOW_LIST_MAX), textMax, 'swarms');
+    const base: Record<string, unknown> = {};
+    const replaced = new Set(['work', 'sessions', 'rooms', 'plans', 'planEffects', 'swarms', 'planExports', 'decisionExports', 'messages', 'compact']);
+    for (const field of Object.keys(map)) {
+      if (!replaced.has(field)) Object.defineProperty(base, field, { value: yield* copy((map as unknown as Record<string, unknown>)[field], Infinity, field), enumerable: true });
+    }
+    const planExports = [];
+    for (const intent of map.planExports ?? []) planExports.push(yield* copy({ ...intent, content: '' }, Infinity, ''));
+    // Явное undefined также сохраняется как у windowMapBase (обычные карты его не содержат).
+    for (const field of ['plans', 'planEffects', 'swarms', 'planExports'] as const) {
+      if (Object.hasOwn(map, field) && map[field] === undefined) Object.defineProperty(base, field, { value: undefined, enumerable: true });
+    }
+    const compact = yield* copy({ version: 2, ...mail, cut: cuts.slice(0, MAX_CUT_RECORDS), omitted }, Infinity, 'compact');
+    return Object.freeze({
+      ...base, work: projectedWork, sessions: Object.freeze(sessions), rooms,
+      ...(plans === undefined ? {} : { plans }),
+      ...(swarms === undefined ? {} : { swarms }),
+      ...(map.planExports === undefined ? {} : { planExports: Object.freeze(planExports) }),
+      ...(effects === undefined ? {} : { planEffects: effects }),
+      messages: Object.freeze([]), compact,
+    }) as unknown as WindowWorkMap;
+  }
+  return work.run(project());
+}
+
+/** Удобный путь без БД; хост использует отдельные capture/project по разные стороны snapshot. */
+export function mailWorkMapCooperative(map: WorkMap, letters: LetterReader, options: CooperativeWorkOptions & { textMax?: number } = {}): Promise<WindowWorkMap> {
+  return projectWindowMail(map, captureWindowMail(map, letters, options), options);
 }
 
 /** Пределы текстов в топологии для агента: длинное читается по полю, а не лежит в каждом ответе `get_map`. */
@@ -745,7 +888,7 @@ export interface SessionTopology {
   contextFrom: string[];
   lifecycle: WorkSession['lifecycle'];
   result: WorkSession['result'];
-  /** Единый статус для разговора с человеком: `reportedStatus`. */
+  /** Единый статус для разговора с человеком: `agentStatus` (у усыплённой хостом — `asleep`). */
   status: string;
   resultAt: string | null;
   closedAt: string | null;
@@ -825,10 +968,11 @@ const PLAN_LIVE = new Set<RoomPlan['status']>(['proposed', 'active', 'completing
 
 /** Страницы и поля `get_map` одной строкой: ссылка из ответа, а не пересказ правил. */
 export const TOPOLOGY_PAGES =
-  'get_map {field: goal|title} reads the workspace text; {session, field: task|summary|history|artifacts|contextFrom} one session field; {room} one room in full; {field: messages, room?, kind?, cursor?, maxBytes?} message pages (newest first, `next` continues); {field: message, id} one message text; {field: summaries} summaries of all sessions; {field: archive} other workspaces of this project. A cut field names its full size in `cut`.';
+  'Partial overview: collections[field] gives total/returned/complete/next. Continue with {field: sessions|rooms|plans|deletedSessions|unreadRooms, cursor: next}; lists use page.next, at most 48 KiB per MCP result. {session} gives detail; {room} gives authorized full room detail; {field: plan, id, rev} pages full current plan JSON as text (concatenate text chunks). {field: goal|title} reads workspace text; {session, field: task|summary|history|artifacts|contextFrom} reads one session field; {field: messages, room?, kind?, cursor?, maxBytes?} pages messages; {field: message, id} pages one message text; {field: summaries|archive|providers} reads other catalogs. Letter/text pages retain 64 KiB default/256 KiB maximum. A cut field names its full size in cut.';
 
 /**
- * Топология для агента: участники, статусы, комнаты, действующие ревизии планов, счётчики и курсоры. Размер
+ * Расширенная проекция для адресного чтения и прежних потребителей; бюджетный обзор строит `mapOverview`.
+ * Участники, статусы, комнаты, действующие ревизии планов, счётчики и курсоры. Размер
  * зависит от числа сессий и комнат, а не от длины переписки; письма, история и артефакты — страницами. Счётчики и
  * курсоры писем даёт `letters` (спека хранилища 6.2): итоги каналов и непрочитанное вызывающей сессии.
  */
@@ -848,7 +992,7 @@ export function mapTopology(map: WorkMap, callerId: string | null, letters: Lett
       contextFrom: session.contextFrom,
       lifecycle: session.lifecycle,
       result: session.result,
-      status: reportedStatus(session),
+      status: agentStatus(session),
       resultAt: session.resultAt,
       closedAt: session.closedAt,
       startedAt: session.startedAt,
@@ -913,7 +1057,12 @@ export function mapTopology(map: WorkMap, callerId: string | null, letters: Lett
       // Журнал шагов растёт с работой и агенту для следующего действия не нужен: хвост и счёт остаются.
       return {
         ...capped,
-        items: capped.items.map((item) => ({ ...item, log: item.log.slice(-3) })),
+        // Из сдач в обзоре — только последняя; вся история — в `get_map {field: "plan"}`.
+        items: capped.items.map(({ submissions, ...item }) => ({
+          ...item,
+          log: item.log.slice(-3),
+          ...(submissions ? { submissions: submissions.slice(-1) } : {}),
+        })),
       };
     });
 
@@ -959,4 +1108,152 @@ export function listPage<T, V>(
     ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
     ...(options.maxItems === undefined ? {} : { maxItems: options.maxItems }),
   });
+}
+
+/** Бюджет всего результата MCP, включая повторное экранирование content[].text. */
+export const TOPOLOGY_MAX_BYTES = 48 * 1024;
+export function mcpResultBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify({ content: [{ type: 'text', text: `${JSON.stringify(value, null, 2)}\n` }] }), 'utf8');
+}
+
+export const TOPOLOGY_FIELDS = ['sessions', 'rooms', 'plans', 'deletedSessions', 'unreadRooms'] as const;
+export type TopologyField = typeof TOPOLOGY_FIELDS[number];
+type SummaryRow = Record<string, unknown>;
+
+/** Счётчики вычисляются один раз на запрос, в том числе для всех пяти частей обзора. Карта целиком не хешируется. */
+function topologySnapshot(caller: string | null, letters: LetterReader) {
+  const stats = letters.channelStats();
+  const unread = caller === null ? { total: 0, byRoom: {} as Record<string, number> } : letters.unreadCount(caller);
+  return { stats, unread };
+}
+type TopologySnapshot = ReturnType<typeof topologySnapshot>;
+
+/** Короткие строки считаются уже с экранированием; вложенные растущие данные в строки обзора не попадают. */
+function summaryText(value: string, max = 96): string {
+  if (Buffer.byteLength(JSON.stringify(value), 'utf8') <= max) return value;
+  let length = Math.min(value.length, max);
+  for (;;) {
+    let prefix = value.slice(0, length);
+    if (/[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
+    const text = `${prefix}…`;
+    if (Buffer.byteLength(JSON.stringify(text), 'utf8') <= max) return text;
+    length = Math.floor(length / 2);
+  }
+}
+
+/** Номер id задаёт полный порядок; приоритет вызывающего/его комнаты сохраняется и при продолжении. */
+function topologyRows(map: WorkMap, caller: string | null, field: TopologyField, snapshot: TopologySnapshot): SummaryRow[] {
+  const order = <T extends { id: string }>(rows: readonly T[], priority: (row: T) => boolean): T[] =>
+    [...rows].sort((a, b) => Number(priority(b)) - Number(priority(a)) || a.id.localeCompare(b.id, 'en', { numeric: true }));
+  if (field === 'sessions') return order(map.sessions, (s) => s.id === caller).map((s) => ({
+    id: s.id, label: summaryText(s.label), provider: summaryText(s.provider), lifecycle: s.lifecycle, result: s.result,
+    ...(s.model === undefined ? {} : { model: s.model === null ? null : summaryText(s.model) }),
+    ...(s.effort === undefined ? {} : { effort: s.effort === null ? null : summaryText(s.effort) }),
+    status: agentStatus(s), parent: s.parent, role: s.role == null ? null : summaryText(s.role.name),
+    task: summaryText(s.task), summary: s.summary === null ? null : summaryText(s.summary),
+    contextFromCount: s.contextFrom.length, historyCount: s.history.length, artifactCount: s.artifacts.length,
+    stuck: s.stuck?.kind ?? null, hasWorktree: s.worktree != null,
+  }));
+  if (field === 'rooms') {
+    const { stats, unread: { byRoom: unread } } = snapshot;
+    return order(map.rooms, (r) => caller !== null && r.members.includes(caller)).map((r) => ({
+      id: r.id, title: summaryText(r.title), ownerId: r.ownerId, lead: r.lead ?? null, mode: r.mode ?? 'free',
+      memberCount: r.members.length, ...(isRoomArchived(r) ? { archived: true } : {}),
+      recipe: r.recipe == null ? null : { id: summaryText(r.recipe.id), name: summaryText(r.recipe.name) },
+      proposal: r.proposal === null || r.proposal === undefined ? null : {
+        id: r.proposal.id, rev: r.proposal.rev, kind: r.proposal.kind ?? 'decision',
+        ...(r.proposal.planId === undefined ? {} : { planId: r.proposal.planId, planRev: r.proposal.planRev }),
+      },
+      messages: { ...(stats[r.id] ?? { total: 0, latestId: null }), unreadForYou: unread[r.id] ?? 0 },
+    }));
+  }
+  if (field === 'plans') return order(map.plans ?? [], (p) => map.rooms.some((r) => r.id === p.roomId && caller !== null && r.members.includes(caller))).map((p) => ({
+    id: p.id, rev: p.rev, status: p.status, roomId: p.roomId, mode: p.mode, goal: summaryText(p.goal), itemCount: p.items.length,
+  }));
+  if (field === 'deletedSessions') return [...(map.work.deletedSessions ?? [])].sort().map((id) => ({ id }));
+  return Object.entries(snapshot.unread.byRoom).filter(([id]) => id !== '').sort(([a], [b]) => a.localeCompare(b)).map(([id, count]) => ({ id, count }));
+}
+
+interface TopologyQuery { field: TopologyField; cursor?: string; maxBytes?: number }
+
+/** Собственная версия курсора списков: старые before/after и текстовые offset не меняются. */
+function topologySelection(map: WorkMap, caller: string | null, query: TopologyQuery, snapshot: TopologySnapshot) {
+  const maxBytes = Math.min(TOPOLOGY_MAX_BYTES, clampPageBytes(query.maxBytes));
+  const binding = textHash(JSON.stringify([map.work.id, caller, query.field, maxBytes]));
+  const rows = topologyRows(map, caller, query.field, snapshot);
+  // Курсор держит id последней отданной строки (якорь): вставка или удаление до неё сдвигает позицию, а не рвёт курсор.
+  let offset = 0;
+  if (query.cursor !== undefined) {
+    try {
+      if (!/^topology:[A-Za-z0-9_-]{1,512}$/.test(query.cursor)) throw new Error();
+      const decoded = Buffer.from(query.cursor.slice(9), 'base64url').toString('utf8');
+      if (Buffer.from(decoded).toString('base64url') !== query.cursor.slice(9)) throw new Error();
+      const raw = JSON.parse(decoded) as unknown;
+      if (!Array.isArray(raw) || raw.length !== 3 || raw[0] !== binding || typeof raw[1] !== 'string' || raw[1].length < 1 || raw[1].length > 128 || !Number.isSafeInteger(raw[2]) || raw[2] <= 0) throw new Error();
+      const lastId = raw[1];
+      if (rows[(raw[2] as number) - 1]?.['id'] === lastId) offset = raw[2] as number;
+      else {
+        // Курсор прежней сборки несёт хеш карты вместо id: такого якоря в списке нет, и он честно устаревает.
+        const at = rows.findIndex((row) => row['id'] === lastId);
+        if (at < 0) throw new PageError('stale-cursor', 'stale-cursor: The row this page ended on is gone; restart this collection without a cursor.');
+        offset = at + 1;
+      }
+    } catch (error) {
+      if (error instanceof PageError) throw error;
+      throw new PageError('invalid-cursor', 'invalid-cursor: Use page.next with the same workspace, caller, field and maxBytes.');
+    }
+  }
+  const next = (at: number) => `topology:${Buffer.from(JSON.stringify([binding, String(rows[at - 1]?.['id']), at])).toString('base64url')}`;
+  return { rows, offset, maxBytes, next };
+}
+
+/** Страница новых списков ограничена всем MCP-ответом, а не суммой размеров строк. */
+export function topologyListPage(map: WorkMap, caller: string | null, letters: LetterReader, query: TopologyQuery, budget?: number, snapshot = topologySnapshot(caller, letters)) {
+  const { rows, offset, maxBytes, next } = topologySelection(map, caller, query, snapshot);
+  const items: SummaryRow[] = [];
+  const result = { field: query.field, items, page: { total: rows.length, returned: 0, complete: false, next: null as string | null, bytes: 0, cut: 0 } };
+  const update = () => {
+    result.page.returned = items.length;
+    result.page.complete = offset + items.length >= rows.length;
+    result.page.next = result.page.complete ? null : next(offset + items.length);
+    result.page.bytes = Buffer.byteLength(JSON.stringify(items), 'utf8');
+  };
+  update();
+  for (const row of rows.slice(offset, offset + PAGE_MAX_ITEMS)) {
+    items.push(row);
+    update();
+    if (mcpResultBytes(result) > (budget ?? maxBytes)) {
+      items.pop();
+      update();
+      if (items.length === 0) throw new PageError('unknown-target', 'A summary row exceeds maxBytes; request a larger page.');
+      break;
+    }
+  }
+  return result;
+}
+
+/** Обзор — пять ограниченных коллекций с точными итогами; полные данные остаются в адресных страницах. */
+export function mapOverview(map: WorkMap, caller: string | null, letters: LetterReader) {
+  const cut: Cut = {};
+  const snapshot = topologySnapshot(caller, letters);
+  const { stats, unread } = snapshot;
+  const pages = Object.fromEntries(TOPOLOGY_FIELDS.map((field) => [field, topologyListPage(map, caller, letters, { field }, 6000, snapshot)])) as Record<TopologyField, ReturnType<typeof topologyListPage>>;
+  const result = {
+    sessionId: caller,
+    map: {
+      schemaVersion: 3,
+      work: { id: map.work.id, title: bounded(map.work.title, 256, 'title', cut), goal: bounded(map.work.goal, 256, 'goal', cut), status: map.work.status,
+        createdAt: summaryText(map.work.createdAt), updatedAt: summaryText(map.work.updatedAt), deletedSessions: pages.deletedSessions.items.map((r) => r.id),
+        ...(map.work.closeFinished === true ? { closeFinished: true } : {}),
+        ...(Object.keys(cut).length === 0 ? {} : { cut }) },
+      sessions: pages.sessions.items, rooms: pages.rooms.items, plans: pages.plans.items,
+      messages: { ...totalsOf(stats), direct: stats[''] ?? { total: 0, latestId: null },
+        unreadForYou: { total: unread.total, direct: unread.byRoom[''] ?? 0, rooms: Object.fromEntries(pages.unreadRooms.items.map((r) => [r.id, r.count])) } },
+      collections: Object.fromEntries(TOPOLOGY_FIELDS.map((field) => [field, pages[field].page])) as Record<TopologyField, PageInfo>,
+      pages: TOPOLOGY_PAGES,
+      note: 'Partial summary rows. Continue sessions with get_map {field: "sessions", cursor: collections.sessions.next}; use rooms, plans, deletedSessions or unreadRooms for other collections. Omit cursor to restart. Narrow with {session}, {room}, or {field: "plan", id, rev}; long session fields use {session, field}.',
+    },
+  };
+  if (mcpResultBytes(result) > TOPOLOGY_MAX_BYTES) throw new PageError('unknown-target', 'Map metadata exceeds the overview budget; request a collection or target directly.');
+  return result;
 }

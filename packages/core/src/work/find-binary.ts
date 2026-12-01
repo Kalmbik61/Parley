@@ -1,21 +1,29 @@
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import { ENV_PREFIX, envRaw } from '../names.js';
+import { CLI_INSTALL_TOOLS, type CliInstallTool } from '../cli-tools.js';
+import { ENV_PREFIX, LEGACY_ENV_PREFIX } from '../names.js';
 
 /**
  * Бинаря нет в PATH. Отдельный класс, чтобы UI мог показать внятный экран вместо
  * стектрейса: без `claude` правая панель работать не может в принципе.
  */
 export class BinaryNotFoundError extends Error {
-  constructor(readonly binary: string) {
+  constructor(readonly binary: string, readonly overrideName?: string) {
     super(
-      `Binary "${binary}" was not found in PATH.\n` +
-        `Parley runs only the official, unmodified ${binary} — ` +
-        `install it and make sure it is available in PATH.`,
+      overrideName === undefined
+        ? `Binary "${binary}" was not found in PATH.\n` +
+          `Parley runs only the official, unmodified ${binary} — ` +
+          `install it and make sure it is available in PATH.`
+        : overrideMessage(overrideName, binary),
     );
     this.name = 'BinaryNotFoundError';
   }
+}
+
+export function overrideMessage(variable: string, value: string): string {
+  return `Parley uses ${variable}=${JSON.stringify(value)} instead of the default PATH lookup. ` +
+    `Unset ${variable} or point it at an executable file.`;
 }
 
 async function isExecutableFile(candidate: string): Promise<boolean> {
@@ -38,12 +46,13 @@ async function isExecutableFile(candidate: string): Promise<boolean> {
 export async function findBinary(
   binary: string,
   env: NodeJS.ProcessEnv = process.env,
+  overrideName?: string,
 ): Promise<string> {
   // Явный путь — проверяем как есть, PATH не при делах.
   if (binary.includes(path.sep)) {
     const resolved = path.resolve(binary);
     if (await isExecutableFile(resolved)) return resolved;
-    throw new BinaryNotFoundError(binary);
+    throw new BinaryNotFoundError(binary, overrideName);
   }
 
   for (const dir of (env['PATH'] ?? '').split(path.delimiter)) {
@@ -52,7 +61,7 @@ export async function findBinary(
     if (await isExecutableFile(candidate)) return candidate;
   }
 
-  throw new BinaryNotFoundError(binary);
+  throw new BinaryNotFoundError(binary, overrideName);
 }
 
 /** Ключ переменной-оверрайда без префикса: `claude` → `CLAUDE_BIN`. */
@@ -63,13 +72,23 @@ export function overrideVariable(command: string): string {
   return `${ENV_PREFIX}${overrideKey(command)}`;
 }
 
+export function binaryOverride(command: string, env: NodeJS.ProcessEnv): { name: string; value: string } | undefined {
+  const key = overrideKey(command);
+  for (const prefix of [ENV_PREFIX, LEGACY_ENV_PREFIX]) {
+    const name = prefix + key;
+    const value = env[name];
+    if (value !== undefined) return { name, value };
+  }
+  return undefined;
+}
+
 /**
  * Значение оверрайда бинаря из окружения; `undefined` — подмены нет. Сначала `PARLEY_<КОМАНДА>_BIN`, потом
  * прежнее `HARNAS_<КОМАНДА>_BIN`. Пустая строка — заданное значение («бинаря нет»: так тест отключает
  * провайдера), а не отсутствие подмены.
  */
 export function overrideValue(command: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return envRaw(env, overrideKey(command));
+  return binaryOverride(command, env)?.value;
 }
 
 /**
@@ -81,5 +100,45 @@ export async function findRunnerBinary(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
-  return findBinary(overrideValue(command, env) ?? command, env);
+  return (await resolveRunnerBinary(command, env)).path;
+}
+
+/** Откуда взят бинарь раннера: подмена `PARLEY_<КОМАНДА>_BIN`, PATH или точный ожидаемый путь из таблицы CLI. */
+export type RunnerBinarySource = 'override' | 'path' | 'expected';
+
+export interface RunnerBinary {
+  path: string;
+  source: RunnerBinarySource;
+}
+
+/**
+ * Точный ожидаемый бинарь CLI из таблицы (`~/.local/bin/<команда>`, спека 2026-11-11, §4.2 п. 6) или `null`: команда
+ * не из таблицы или `HOME` не задан абсолютным путём. Это один файл этой команды, а не папка в PATH: другие
+ * исполняемые файлы рядом на поиск не влияют.
+ */
+export function expectedRunnerBinary(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!Object.hasOwn(CLI_INSTALL_TOOLS, command)) return null;
+  const home = env['HOME'];
+  if (home === undefined || home === '' || !path.isAbsolute(home)) return null;
+  return path.join(home, CLI_INSTALL_TOOLS[command as CliInstallTool].expectedBinary);
+}
+
+/**
+ * Бинарь раннера и откуда он взят. Подмена важнее всего и без запасного пути; затем PATH; затем точный ожидаемый
+ * бинарь этой команды (установщик кладёт его туда, а PATH хоста снят при старте приложения и не меняется).
+ */
+export async function resolveRunnerBinary(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<RunnerBinary> {
+  const override = binaryOverride(command, env);
+  if (override !== undefined) return { path: await findBinary(override.value, env, override.name), source: 'override' };
+  try {
+    return { path: await findBinary(command, env), source: 'path' };
+  } catch (error) {
+    if (!(error instanceof BinaryNotFoundError)) throw error;
+    const expected = expectedRunnerBinary(command, env);
+    if (expected !== null && (await isExecutableFile(expected))) return { path: expected, source: 'expected' };
+    throw error;
+  }
 }

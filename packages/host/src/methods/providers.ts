@@ -1,8 +1,11 @@
+import { hostText } from '../host-text.js';
 import {
+  CLI_INSTALL_TOOLS,
   clearSecret,
   syncApiKeyApproval,
   loadProviders,
   providerReadiness,
+  qwenAuthHints,
   readSecret,
   SecretFormatError,
   secretHint,
@@ -10,7 +13,8 @@ import {
   supportsEffort,
   writeSecret,
 } from '@parley/core';
-import type { ProviderEntry, SecretId } from '@parley/core';
+import type { KimiAuth } from '../providers/kimi-auth.js';
+import type { CliInstallTool, ProviderEntry, SecretId } from '@parley/core';
 import type { CustomProviderInfo } from '@parley/protocol';
 import type { Handler } from '../context.js';
 import { HostError } from '../errors.js';
@@ -21,7 +25,14 @@ import type { AuthService } from '../providers/auth-service.js';
 import type { CustomCheckService } from '../providers/custom-check.js';
 import { serialized } from './custom-providers.js';
 import type { CodexCatalog } from '../providers/codex-catalog.js';
+import type { OpencodeAuthHint } from '../providers/opencode-auth-hint.js';
+import type { OpencodeCatalog } from '../providers/opencode-catalog.js';
+import type { QwenCatalog } from '../providers/qwen-catalog.js';
 import type { ProviderVersions } from '../providers/versions.js';
+import type { CliUpdates } from '../providers/updates.js';
+import { UPDATE_COMMANDS, type UpdateCommand } from '../providers/updates.js';
+import type { CliUpdateRunner } from '../providers/update-run.js';
+import type { CliInstaller } from '../providers/install-run.js';
 
 /**
  * Состояние входа аккаунтов подписки для `providers.list` (спека подписок 5.5): его даёт служба входа, пока её нет —
@@ -79,6 +90,8 @@ function customInfo(entry: ProviderEntry, signedIn: boolean | null, auth: Accoun
  * `models` у `codex` — из `loadProviders`: каталог самого CLI (`codex debug models`) из `codex-models.json`, пока
  * `providers.json` не задаёт свой список (спека нормалайзера, 5.2). Первую пробу ответ не ждёт: новый каталог
  * придёт событием `providers.changed`, а устаревший список просит обновить в фоне (`refreshIfStale`).
+ * `models` у `qwen` — так же, из `qwen-models.json` (проба `qwen --acp`, спека 2026-11-12, 8.4); нет файла — `null`, как раньше.
+ * `models` у `opencode` — из `opencode-models.json` (проба `opencode models --standalone`, спека 2026-11-12, 4.7).
  * `argsOverridden` — `args` провайдера взяты из `providers.json`: окно объясняет этим пропавший выбор модели или
  * effort.
  *
@@ -92,9 +105,18 @@ export function createProvidersList(
   catalog?: Pick<CodexCatalog, 'refreshIfStale'>,
   customCheck?: CustomCheckService,
   auth?: AccountAuth,
+  updates?: Pick<CliUpdates, 'current'> & Partial<Pick<CliUpdates, 'status'>>,
+  qwenCatalog?: Pick<QwenCatalog, 'refreshIfStale'>,
+  opencodeCatalog?: Pick<OpencodeCatalog, 'refreshIfStale'>,
+  opencodeAuth?: Pick<OpencodeAuthHint, 'current' | 'refreshIfStale'>,
+  kimiAuth?: Pick<KimiAuth, 'current' | 'refreshIfStale'>,
+  kimiCatalog?: Pick<import('../providers/kimi-catalog.js').KimiCatalog, 'refreshIfStale'>,
 ): Handler<'providers.list'> {
   return async () => {
     catalog?.refreshIfStale();
+    qwenCatalog?.refreshIfStale();
+    opencodeCatalog?.refreshIfStale();
+    kimiCatalog?.refreshIfStale();
     const registry = await loadProviders();
     await versions?.ready;
     const probes = new Map<string, Promise<string | null>>();
@@ -114,11 +136,13 @@ export function createProvidersList(
           try {
             key = await readSecret(entry.runner.secret);
           } catch {
-            throw new HostError('internal', 'Unable to read provider key');
+            throw new HostError('internal', hostText('providerKeyReadFailed'));
           }
         }
         // Состояние входа спрашивается только у аккаунта подписки.
-        const signedIn = entry.account === undefined ? null : (auth?.status(entry.id) ?? null);
+        if (entry.id === 'kimi') kimiAuth?.refreshIfStale(entry.runner.command);
+        const signedIn = entry.id === 'kimi' ? kimiAuth?.current() ?? null
+          : entry.account === undefined ? null : auth?.status(entry.id) ?? null;
         const readiness = await providerReadiness(entry, {
           keyPresent: key !== null,
           probeVersion,
@@ -146,6 +170,13 @@ export function createProvidersList(
           argsOverridden: entry.argsOverridden === true,
           ...(check === undefined ? {} : { check }),
           ...(custom === undefined ? {} : { custom }),
+          ...(entry.id === 'kimi' ? { kimiAuth: { signingIn: auth?.signingIn(entry.id) ?? false } } : {}),
+          // Hints only, from `qwenAuthHints`: presence and two non-secret strings (spec 2026-11-11, 3.6).
+          ...(entry.family === 'qwen' && entry.custom === undefined ? { qwenAuth: await qwenAuthHints() } : {}),
+          // A count from `opencode auth list` (spec 2026-11-12, 4.12), asked for an installed 2.x only; the answer never waits for the probe.
+          ...(entry.family === 'opencode' && entry.custom === undefined && opencodeAuth !== undefined
+            ? { opencodeAuth: readiness.needs === null && readiness.error === null ? await openAuth(opencodeAuth) : null }
+            : {}),
         };
       }),
     );
@@ -153,13 +184,133 @@ export function createProvidersList(
     // пришедшее пока список собирался, окно получило раньше ответа, и ответ не должен вернуть ему
     // старое значение.
     return {
-      providers: providers.map((item) => ({
-        ...item,
-        // GLM's fresh probe refreshes the shared command before either family's row reads it.
-        version: versions?.get(registry[item.id]!.runner.command) ?? null,
-        limits: limits?.get(item.id) ?? null,
-      })),
+      providers: await Promise.all(
+        providers.map(async (item) => {
+          const command = registry[item.id]!.runner.command;
+          // GLM's fresh probe refreshes the shared command before either family's row reads it.
+          const version = versions?.get(command) ?? null;
+          // `update` читает только кэш на диске: сеть спрашивает фоновая проверка, а не этот ответ.
+          const update = updates === undefined ? undefined : await updates.current(command, version);
+          // `cli` — состояние для строки «всегда видно» (спека Qwen, §4.4); тоже только из кэша.
+          const cli = (await updates?.status?.(command, version)) ?? undefined;
+          return {
+            ...item,
+            version,
+            limits: limits?.get(item.id) ?? null,
+            ...(update === undefined ? {} : { update }),
+            ...(cli === undefined ? {} : { cli }),
+          };
+        }),
+      ),
     };
+  };
+}
+
+/**
+ * «Пропустить» найденную версию CLI (спека 2026-11-02). Провайдер выбирает команду реестра: GLM и свои провайдеры
+ * делят строку `claude`. Окно узнаёт об изменении событием `providers.changed`.
+ */
+export function createProvidersSkipUpdate(updates?: Pick<CliUpdates, 'skip'>): Handler<'providers.skipUpdate'> {
+  return async ({ provider }, request) => {
+    const registry = await loadProviders();
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    if (entry === undefined || updates === undefined || !(await updates.skip(entry.runner.command))) {
+      throw new HostError('bad_request', 'Provider has no update to skip');
+    }
+    request.host.broadcast('providers.changed', { provider });
+    return { ok: true };
+  };
+}
+
+/**
+ * Обновить CLI провайдера (спека 2026-11-02, раздел 4). Провайдер выбирает команду реестра: GLM и свои провайдеры
+ * делят `claude`. Запись — в журнал хоста (кто, когда, from → to, ok); окно узнаёт о новой версии событием
+ * `providers.changed`.
+ */
+export function createProvidersUpdate(runner?: CliUpdateRunner): Handler<'providers.update'> {
+  return async ({ provider }, request) => {
+    const registry = await loadProviders();
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    const command = entry?.runner.command as UpdateCommand | undefined;
+    if (runner === undefined || command === undefined || !UPDATE_COMMANDS.includes(command)) {
+      throw new HostError('bad_request', 'Provider CLI cannot be updated from Parley');
+    }
+    let result;
+    try {
+      result = await runner.run(command, `${request.client.name} (${request.client.id})`);
+    } catch {
+      throw new HostError('internal', 'Unable to start the provider update');
+    }
+    if (result.state === 'done') request.host.broadcast('providers.changed', { provider });
+    return result;
+  };
+}
+
+/**
+ * Установить CLI провайдера (спека Qwen, §4.2). Провайдер выбирает команду реестра (GLM и свои провайдеры делят
+ * `claude`); CLI таблицы, которого ещё нет в реестре, выбирается по своему имени. Из запроса в установку не идёт ничего,
+ * кроме этой команды. После установки окно узнаёт о новом CLI событием `providers.changed`.
+ */
+export function createProvidersInstall(installer?: CliInstaller): Handler<'providers.install'> {
+  return async ({ provider }, request) => {
+    const registry = await loadProviders();
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    const command = entry?.runner.command ?? provider;
+    if (installer === undefined || !Object.hasOwn(CLI_INSTALL_TOOLS, command)) {
+      throw new HostError('bad_request', 'Provider CLI cannot be installed from Parley');
+    }
+    let result;
+    try {
+      result = await installer.install(command as CliInstallTool, `${request.client.name} (${request.client.id})`);
+    } catch {
+      throw new HostError('internal', 'Unable to start the provider install');
+    }
+    if (result.state === 'done') request.host.broadcast('providers.changed', { provider });
+    return result;
+  };
+}
+
+/** Не чаще одной явной проверки версий на CLI за это время. */
+export const CHECK_UPDATES_MIN_INTERVAL_MS = 10_000;
+
+/**
+ * «Проверить сейчас» (спека Qwen, §4.4): свежая проба версии CLI и свежий запрос последней версии. Провайдер выбирает
+ * команду реестра (GLM и свои провайдеры делят `claude`). Не чаще раза в 10 с на CLI: в пределах окна отдаётся текущее
+ * состояние без проверки и без события. После проверки окно узнаёт об изменении событием `providers.changed`.
+ */
+export function createProvidersCheckUpdates(
+  versions?: ProviderVersions,
+  updates?: Pick<CliUpdates, 'checkOne' | 'status'>,
+  now: () => number = Date.now,
+): Handler<'providers.checkUpdates'> {
+  const lastCheck = new Map<UpdateCommand, number>();
+  return async ({ provider }, request) => {
+    const registry = await loadProviders();
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    const command = entry?.runner.command as UpdateCommand | undefined;
+    if (updates === undefined || command === undefined || !UPDATE_COMMANDS.includes(command)) {
+      throw new HostError('bad_request', 'Provider CLI cannot be checked from Parley');
+    }
+    const previous = lastCheck.get(command);
+    if (previous !== undefined && now() - previous < CHECK_UPDATES_MIN_INTERVAL_MS) {
+      const cli = await updates.status(command, versions?.get(command) ?? null);
+      if (cli === null) throw new HostError('internal', 'Unable to read the CLI status');
+      return { cli };
+    }
+    // Метка ставится до ожидания: параллельные вызовы не запускают вторую проверку.
+    lastCheck.set(command, now());
+    await versions?.ready;
+    let installed: string | null;
+    try {
+      installed = (await versions?.fresh(command, { force: true })) ?? null;
+      await updates.checkOne(command, { force: true });
+    } catch {
+      throw new HostError('internal', 'Unable to check the provider CLI version');
+    }
+    const cli = await updates.status(command, installed);
+    if (cli === null) throw new HostError('internal', 'Unable to read the CLI status');
+    request.host.broadcast('providers.changed', { provider });
+    return { cli };
   };
 }
 
@@ -168,7 +319,7 @@ async function providerSecret(provider: string): Promise<{ secret: SecretId; ent
   const registry = await loadProviders();
   const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
   if (entry?.id !== provider || entry.runner.secret === undefined) {
-    throw new HostError('bad_request', 'Provider does not support a saved key');
+    throw new HostError('bad_request', hostText('savedKeyUnsupported'));
   }
   return { secret: entry.runner.secret, entry };
 }
@@ -188,7 +339,7 @@ export function createProvidersSetKey(
         return await writeSecret(secret, key);
       } catch (error) {
         if (error instanceof SecretFormatError) throw new HostError('bad_request', error.message);
-        throw new HostError('internal', 'Unable to save provider key');
+        throw new HostError('internal', hostText('providerKeySaveFailed'));
       }
     };
     const keyHint = entry.custom !== undefined ? await serialized(save) : await save();
@@ -218,13 +369,13 @@ export function createProvidersClearKey(
         try {
           await clearSecret(secret);
         } catch {
-          throw new HostError('internal', 'Unable to clear provider key');
+          throw new HostError('internal', hostText('providerKeyClearFailed'));
         }
         // Режим api-key: Claude Code помнит хвост ключа в своей папке; без ключа этой записи быть не должно (К17).
         try {
           await syncApiKeyApproval(entry.id, null);
         } catch {
-          throw new HostError('internal', 'Unable to clear provider key approval');
+          throw new HostError('internal', hostText('providerKeyApprovalClearFailed'));
         }
       });
       customCheck?.forget(entry.id);
@@ -232,7 +383,7 @@ export function createProvidersClearKey(
       try {
         await clearSecret(secret);
       } catch {
-        throw new HostError('internal', 'Unable to clear provider key');
+        throw new HostError('internal', hostText('providerKeyClearFailed'));
       }
       limits?.invalidateGlm();
       // Удалённый ключ уносит и исход своей проверки: отпечаток не должен пережить сам ключ.
@@ -265,13 +416,13 @@ export function createProvidersCheck(
       entry.runner.secret === undefined ||
       (isCustom ? customCheck === undefined : entry.runner.secret !== 'zai' || glmCheck === undefined)
     ) {
-      throw new HostError('bad_request', 'Provider does not support a key check');
+      throw new HostError('bad_request', hostText('keyCheckUnsupported'));
     }
     let key: string | null;
     try {
       key = await readSecret(entry.runner.secret);
     } catch {
-      throw new HostError('internal', 'Unable to read provider key');
+      throw new HostError('internal', hostText('providerKeyReadFailed'));
     }
     await versions?.ready;
     const readiness = await providerReadiness(entry, {
@@ -303,14 +454,21 @@ export function createProvidersRefreshLimits(
           if (versions === undefined) return;
           await versions.ready;
           const registry = await loadProviders();
-          await Promise.all([...new Set(Object.values(registry).map(entry => entry.runner.command))].map(command => versions.fresh(command)));
+          await Promise.all([...new Set(Object.values(registry).map(entry => entry.runner.command))].map(command => versions.fresh(command, { force: true })));
         })(),
       ]);
     } catch (error) {
-      throw new HostError('internal', 'Unable to refresh GLM quota', {
+      throw new HostError('internal', hostText('glmQuotaFailed'), {
         provider: 'glm', reason: error instanceof ZaiQuotaError ? error.reason : 'unavailable',
       });
     }
     return { ok: true };
   };
+}
+
+/** The OpenCode sign-in count, or `null`; asks for a fresh one in the background. */
+async function openAuth(hint: Pick<OpencodeAuthHint, 'current' | 'refreshIfStale'>): Promise<{ connected: number } | null> {
+  hint.refreshIfStale();
+  const connected = hint.current();
+  return connected === null ? null : { connected };
 }

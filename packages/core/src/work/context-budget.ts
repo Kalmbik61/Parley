@@ -34,15 +34,32 @@ export const LETTER_MAX_CHARS = 4096;
 export const LETTER_SOFT_CHARS = 1200;
 
 /** Стабильная политика вставки: не зависит от id сессии и данных работы. */
-export const STABLE_POLICY_MAX_BYTES = 4096;
+export const STABLE_POLICY_MAX_BYTES = 4160;
 /** Вся системная вставка: стабильная политика и строка сессии с названием и целью. */
 export const GUIDANCE_MAX_BYTES = 8192;
 /** Бриф сессии целиком. Общий потолок аргумента (98304) проверяет сборка слоя, этот — только бриф. */
 export const BRIEF_MAX_BYTES = 32768;
 /** Ответ `read_guide`: весь гид сегодня около 33 КиБ, потолок вдвое выше — для роста, а не для отсечения. */
 export const READ_GUIDE_MAX_BYTES = 65536;
+/** Пакет состояния комнаты целиком (`room-packet.ts`): выбор, а не замер; считается `contextBytes`. */
+export const PACKET_MAX_BYTES = 8192;
+/** Пределы полей пакета: что не влезло, заменяется ссылкой (`inlineOrRef`). Названия работы и комнаты, цель плана, название пункта и решения. */
+export const PACKET_LIMITS = {
+  title: 128,
+  planGoal: 200,
+  planItem: 200,
+  decisionTitle: 160,
+} as const;
+/** Сколько принятых решений комнаты пакет называет сам; остальные — строкой «… and K more». */
+export const PACKET_MAX_DECISIONS = 12;
 /** Ответ `find_skill` целиком. */
 export const FIND_SKILL_MAX_BYTES = 8192;
+/** Страница почты (`check_inbox`, `wait_for("inbox")`): письма и байты результата MCP; письмо, не влезшее первым, урезается до `INBOX_CUT_BYTES`. */
+export const INBOX_MAX_BYTES = 32 * 1024;
+export const INBOX_MAX_LETTERS = 50;
+export const INBOX_CUT_BYTES = 14 * 1024;
+/** Блок открытых заданий комнаты в слое сессии (`assignmentsBlock`): напоминание, а не список — за списком идут в `plan_tasks`. */
+export const ASSIGNMENTS_BLOCK_MAX_BYTES = 1024;
 
 /**
  * Размер текста в бюджете: байты UTF-8 после JSON-экранирования. Codex получает слой строкой TOML через

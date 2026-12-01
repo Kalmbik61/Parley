@@ -47,25 +47,24 @@ export interface IslandAssistantConfig {
 export interface IslandSpeechConfig {
   /** «Speak answers» (`assistant.speak`). */
   enabled: boolean;
-  /** Голос каталога; на чистой установке — `DEFAULT_VOICE` (G4). */
+  /** Id голоса; на чистой установке — `DEFAULT_VOICE`. */
   voice: AssistantVoiceId;
   /** Род голоса: шаблонные фразы помощника (G2). */
   gender: VoiceGender;
-  /** Голос может звучать (`ttsAvailable`); нет — ответы текстом, само ничего не качается (G3, Р8). */
+  /** Голос может звучать (`ttsAvailable`); нет (например, нет ключа) — ответы текстом (G3, Р8). */
   available: boolean;
 }
 
 /** Состояние нейроголоса в main (`TtsService.state()`, B10): его видят остров (порт) и настройки. */
 export type TtsEngineState =
   | { state: 'unavailable'; reason: string }
-  | { state: 'not-downloaded' }
-  | { state: 'warming' }
+  | { state: 'no-key' }
   | { state: 'ready' }
   | { state: 'speaking' };
 
-/** Голос может звучать: веса скачаны и движок не отказал (`warming` — `speak` дождётся `ready`). */
+/** Голос может звучать: ключ OpenAI сохранён и движок не отказал. */
 export function ttsAvailable(state: TtsEngineState): boolean {
-  return state.state === 'ready' || state.state === 'speaking' || state.state === 'warming';
+  return state.state === 'ready' || state.state === 'speaking';
 }
 
 /** Предел текста одного предложения в `island:tts-speak`: длиннее — `bad_request`. */
@@ -196,7 +195,7 @@ export interface IslandApi {
   failed(): void;
 }
 
-export type IslandBridge = Pick<ParleyBridge, 'call' | 'on' | 'onStatus' | 'activitySnapshot'> & { island: IslandApi };
+export type IslandBridge = Pick<ParleyBridge, 'locale' | 'call' | 'on' | 'onStatus' | 'activitySnapshot' | 'worksSync'> & { island: IslandApi };
 /** Только desktop delivery: число валидных уникальных tasks до ограничения списка. */
 export type IslandActivityEntry = EventData<'activity.changed'> & { islandTasksTotal?: number };
 
@@ -232,10 +231,13 @@ export interface IslandPresentationOutcome {
 /**
  * Методы хоста, которые main пропускает от острова (`host:call` по отправителю). `context.messages` — чтение страниц писем:
  * остров держит тот же стор работ, и при разрыве версии он перечитывает держимое так же, как главное окно
- * (спека rooms.mail 6.5); без него каждое такое чтение отказывало бы и сыпало предупреждения в консоль.
+ * (спека rooms.mail 6.5); без него каждое такое чтение отказывало бы и сыпало предупреждения в консоль. `providers.list` —
+ * строки провайдеров для значков: без них `AgentIcon` не знает пресет своего провайдера и рисует значок Parley.
  */
 export const ISLAND_METHODS: ReadonlySet<string> = new Set([
   'works.list',
+  'works.mailState',
+  'providers.list',
   'context.messages',
   'feed.snapshot',
   'feed.progress',
@@ -245,14 +247,28 @@ export const ISLAND_METHODS: ReadonlySet<string> = new Set([
   'assistant.decide',
   'assistant.reset',
   'assistant.state',
+  'assistant.stopPlan',
   'consents.list',
   'consents.decide',
+  // Live-голос острова (T3): хост держит ключ и бюджет, остров получает только SDP-ответ.
+  'voice.session.prepare',
+  'voice.session.close',
+  'voice.usage.get',
+  // Мост делегаций Live (T4): Request поручений, список недоставленных итогов (восстановление) и отметка доставки;
+  // `jobs.ackInline` — итог показан карточкой на острове (push на телефон не нужен).
+  'requests.submit',
+  'requests.list',
+  'requests.ack',
+  'jobs.ackInline',
+  // Локальная телеметрия Live (T6): остров записывает измеренное; чтение — для приёмки, не для острова.
+  'voice.telemetry.record',
 ]);
 
 /**
  * События хоста, которые main пересылает окну острова (`forwardHostToPages` с `events`): список работ, письма работ
  * (`rooms.mail`: запись одних писем `works.changed` уже не шлёт, и без него числа острова застыли бы до следующего
- * структурного снимка), активность сессий, состояние помощника и карточки согласия на папку. Остальное (`pty.output`
+ * структурного снимка), активность сессий, состояние помощника, карточки согласия на папку и смена списка провайдеров
+ * (значки) и закрытие Live-сессии голоса (`voice.session.closed`: лимит, обрыв). Остальное (`pty.output`
  * всех сессий, лимиты, `feed.changed` и т. д.) острову не нужно — иначе поток вывода терминалов шёл бы в его renderer
  * впустую. Тип `EventName` ловит опечатку при сборке.
  */
@@ -262,7 +278,14 @@ export const ISLAND_EVENTS: ReadonlySet<EventName> = new Set<EventName>([
   'activity.changed',
   'assistant.changed',
   'consents.changed',
+  'providers.changed',
+  'voice.session.closed',
+  // Итог job готов или изменился: очередь речи Live перечитывает свои Request.
+  'assistant.job.changed',
 ]);
+
+/** Разговор острова для Request голосовых поручений (T4): один на остров, не зависит от голосовой сессии. */
+export const ISLAND_CONVERSATION_ID = 'island';
 
 /** Сколько ссылок на сессии принимает одно «просмотрено» острова (`island:mark-seen`); main отбрасывает список длиннее. */
 export const ISLAND_MARK_SEEN_LIMIT = 50;

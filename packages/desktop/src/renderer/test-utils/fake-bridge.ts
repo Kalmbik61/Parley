@@ -5,6 +5,8 @@
  * `emit*` имитирует события и статус, пришедшие от хоста.
  */
 
+import type { BrowserAuthCancel, BrowserAuthRequest } from '../../shared/basic-auth.js';
+import type { BrowserCertCancel, BrowserCertRequest } from '../../shared/client-cert.js';
 import type {
   ConsentCard,
   EventData,
@@ -16,7 +18,7 @@ import type {
   Result,
   TrustRecord,
 } from '@parley/protocol';
-import type { AppNote, AssistantVoiceProgress, CloseAnswer, DiagnosticsSaveResult, FocusTarget, ParleyBridge, HostStatus, UpdateInfo } from '../../shared/bridge.js';
+import type { AppNote, CloseAnswer, DiagnosticsSaveResult, FocusTarget, ParleyBridge, HostStatus, UpdateCheckResult, UpdateResult, UpdateState } from '../../shared/bridge.js';
 import type { DevtoolsBatch, DevtoolsSnapshot, ResponseBody } from '../../shared/browser-devtools.js';
 import type {
   AgentActivity,
@@ -51,11 +53,12 @@ import type { NotesFile } from '../../shared/notes-types.js';
 import type { RecipeSaveRequest, RecipeSaveResult } from '../../shared/recipe-save.js';
 import type { IpcErrorInfo } from '../../shared/ipc-error.js';
 import { rootKey } from '../../shared/work-keys.js';
+import type { RemoteCallName, RemoteCalls, RemoteEvent } from '../../shared/remote-types.js';
+import type { RelaySetupCallName, RelaySetupCalls, RelaySetupEvent, RelaySetupEventBody } from '../../shared/relay-setup-types.js';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
 import { DEFAULT_UI, normalizeUi, type UiFile } from '../../shared/ui-types.js';
 import type { DownloadProgress, TranscribeResult, VoiceModelId } from '../../shared/voice-types.js';
 import type { TtsEngineState } from '../../shared/island.js';
-import { TTS_VOICES } from '../../shared/tts-types.js';
 
 type Handler = (params: never) => unknown;
 
@@ -67,6 +70,16 @@ export interface FakeBridge extends ParleyBridge {
   ): void;
   /** Уведомления, отправленные наружу (`notify`), — для проверки, что дошло. */
   readonly notified: Array<{ method: NotificationName; params: unknown }>;
+  /** Handler of a `remote.call` (Settings → Remote access); without one the call is rejected. */
+  setRemoteHandler<N extends RemoteCallName>(name: N, handler: (params: RemoteCalls[N]['params']) => RemoteCalls[N]['result'] | Promise<RemoteCalls[N]['result']>): void;
+  /** Calls of `remote.call` in order. */
+  readonly remoteCalls: Array<{ name: RemoteCallName; params: unknown }>;
+  emitRemote(event: RemoteEvent): void;
+  /** Handler of a `relaySetup.call` (the relay setup wizard); without one the call is rejected. */
+  setRelaySetupHandler<N extends RelaySetupCallName>(name: N, handler: (params: RelaySetupCalls[N]['params']) => RelaySetupCalls[N]['result'] | Promise<RelaySetupCalls[N]['result']>): void;
+  readonly relaySetupCalls: Array<{ name: RelaySetupCallName; params: unknown }>;
+  /** The fake numbers the events (`seq`) like the service does, unless the test gives one. */
+  emitRelaySetup(event: RelaySetupEventBody & { seq?: number }): void;
   /** Вызовы `call` — для проверки, что и с какими параметрами позвали. */
   readonly calls: Array<{ method: MethodName; params: unknown }>;
   emit<E extends EventName>(event: E, data: EventData<E>): void;
@@ -86,12 +99,18 @@ export interface FakeBridge extends ParleyBridge {
   emitFocusTarget(target: FocusTarget): void;
   /** Отложенная цель main: первый подписчик onFocusTarget получает её сразу, как через app:take-focus-target. */
   setPendingFocusTarget(target: FocusTarget | null): void;
-  /** Проверка main нашла релиз новее: событие `app:update-available` слушателям `onUpdateAvailable` (V6 плана релиза 0.1.0). */
-  emitUpdate(info: UpdateInfo): void;
+  /** Состояние самообновления изменилось: событие `app:update-state` слушателям `onUpdateState`; оно же — текущее состояние. */
+  emitUpdateState(state: UpdateState): void;
   /** Версия окна, которую отдаёт `app.version` (0.2.0); по умолчанию — та же, что у хоста моста: `0.0.0-test`; `null` — несобранное окно. */
   setAppVersion(version: string | null): void;
-  /** Найденное до подписки (`app:get-update`): каждый новый подписчик `onUpdateAvailable` получает его сразу; `null` — ничего. */
-  setPendingUpdate(info: UpdateInfo | null): void;
+  /** Ответ `app.checkForUpdates`; по умолчанию `{ kind: 'unavailable' }`. */
+  setCheckForUpdatesResult(result: UpdateCheckResult): void;
+  /** Текущее состояние без события (`app:get-update-state`): каждый новый подписчик `onUpdateState` получает его сразу. */
+  setUpdateState(state: UpdateState): void;
+  /** Итог прошлой замены: `takeUpdateResult` отдаёт его один раз, дальше `null`. */
+  setUpdateResult(result: UpdateResult | null): void;
+  /** Вызовы `downloadUpdate`, `cancelUpdateDownload`, `installUpdate`, `takeUpdateResult` по порядку (все без параметров). */
+  readonly updateCalls: Array<'download' | 'cancel' | 'install' | 'takeResult'>;
   readonly badges: number[];
   /** Вызовы `app.reconnect` и `app.restartHost` по порядку (экран «No connection to host», fix-final-b). */
   readonly hostActions: Array<'reconnect' | 'restartHost'>;
@@ -123,7 +142,7 @@ export interface FakeBridge extends ParleyBridge {
   /** Ответ `files.stat` для пути в корне; по умолчанию `null`. */
   setFileStat(root: FileRoot, path: string, stat: FileStat | null): void;
   /** Вызовы `files.locate` — пачки путей, как их отправил рендерер. */
-  readonly locateCalls: Array<{ workKey: string; absPaths: string[] }>;
+  readonly locateCalls: Array<{ workKey: string; absPaths: string[]; options?: { external?: boolean } }>;
   /** Чем ответит `app.openPath`: `'opened'` (по умолчанию), `'revealed'` или ошибка — отказ. */
   setOpenPathResult(result: 'opened' | 'revealed' | { error: unknown }): void;
   /** Вызовы `app.saveRecipe` и ответ на них (по умолчанию — `saved`). */
@@ -149,12 +168,12 @@ export interface FakeBridge extends ParleyBridge {
   /** Вызовы `app.assistantShortcutSuspend` (поле записи сочетания): значение аргумента на каждый вызов. */
   readonly assistantShortcutSuspended: boolean[];
   readonly islandShortcutSuspended: boolean[];
-  /** Вызовы нейроголоса помощника (`app.assistantVoiceDownload` → `download` и т. д.) по порядку. */
-  readonly assistantVoiceCalls: string[];
-  /** Состояние движка голоса: что отдаёт `app.assistantVoiceState` и событие `onAssistantVoiceState`; по умолчанию `not-downloaded`. */
+  /**
+   * Вызовы нейроголоса помощника по порядку: `voices`, `models` и `download:<id модели>`, `cancel:<id>`,
+   * `remove:<id>` — с id, который получил мост.
+   */
+  /** Состояние движка голоса: что отдаёт `app.assistantVoiceState` и событие `onAssistantVoiceState`; по умолчанию `no-key`. */
   setAssistantVoiceState(state: TtsEngineState): void;
-  /** Прогресс скачивания весов голоса: событие слушателям `app.onAssistantVoiceProgress`. */
-  emitAssistantVoiceProgress(progress: AssistantVoiceProgress): void;
   /** Вызовы `app.openPath` и `app.showInFinder`. */
   readonly openedPaths: string[];
   readonly revealedPaths: string[];
@@ -232,6 +251,14 @@ export interface FakeBridge extends ParleyBridge {
   emitAgentActivity(e: AgentActivity): void;
   /** Агент поменял размер страницы: событие `browser:agent-resize` слушателям `browser.onAgentResize` (этап D). */
   emitAgentResize(e: AgentResize): void;
+  /** Страница просит логин и пароль: событие `browser:auth-request` слушателям `browser.onAuthRequest` (basic-auth). */
+  emitAuthRequest(e: BrowserAuthRequest): void;
+  /** Запрос снят main'ом: событие `browser:auth-cancel` слушателям `browser.onAuthCancel`. */
+  emitAuthCancel(e: BrowserAuthCancel): void;
+  /** Сайт просит клиентский сертификат: событие `browser:cert-request` слушателям `browser.onCertRequest`. */
+  emitCertRequest(e: BrowserCertRequest): void;
+  /** Запрос сертификата снят main'ом: событие `browser:cert-cancel` слушателям `browser.onCertCancel`. */
+  emitCertCancel(e: BrowserCertCancel): void;
   /** Фокус окна macOS: событие `app:window-focus` слушателям `app.onWindowFocus` (кусок 9.2b). */
   emitWindowFocus(focused: boolean): void;
   /** Ответ browser.pickStart; по умолчанию null. Отказ — объект с code, как у прочих отказов подставного моста. */
@@ -275,6 +302,7 @@ export function createFakeBridge(): FakeBridge {
   let consentCards: ConsentCard[] = [];
   /** Ответы без `setHandler`: у остальных методов обработчик обязателен, у согласий на папки хватает списка в памяти. */
   const defaultHandlers: Partial<Record<MethodName, Handler>> = {
+    'worktrees.hold': () => ({ ok: true }),
     'trust.list': () => ({ folders: trustFolders.map((record) => ({ ...record })) }),
     'trust.check': (({ folder }: { folder: string }) => ({ trusted: trustFolders.some((record) => record.folder === folder) })) as Handler,
     'trust.grant': (({ folder, by }: { folder: string; by: TrustRecord['by'] }) => {
@@ -307,9 +335,12 @@ export function createFakeBridge(): FakeBridge {
   const appNotified: AppNote[] = [];
   const focusTargetListeners = new Set<(target: FocusTarget) => void>();
   let pendingFocusTarget: FocusTarget | null = null;
-  const updateListeners = new Set<(info: UpdateInfo) => void>();
+  const updateListeners = new Set<(state: UpdateState) => void>();
+  const updateCalls: Array<'download' | 'cancel' | 'install' | 'takeResult'> = [];
+  let updateState: UpdateState = { phase: 'idle' };
+  let updateResult: UpdateResult | null = null;
   let appVersion: string | null = '0.0.0-test';
-  let pendingUpdate: UpdateInfo | null = null;
+  let checkForUpdatesResult: UpdateCheckResult = { kind: 'unavailable' };
   const badges: number[] = [];
   const hostActions: Array<'reconnect' | 'restartHost'> = [];
   const layoutSaves: Array<{ workKey: string; layout: WorkLayout }> = [];
@@ -320,17 +351,15 @@ export function createFakeBridge(): FakeBridge {
   let revealWorkError: unknown = null;
   const located = new Map<string, Located | null>();
   const fileStats = new Map<string, FileStat | null>();
-  const locateCalls: Array<{ workKey: string; absPaths: string[] }> = [];
+  const locateCalls: Array<{ workKey: string; absPaths: string[]; options?: { external?: boolean } }> = [];
   const saveRecipeCalls: RecipeSaveRequest[] = [];
   let saveRecipeAnswer: (request: RecipeSaveRequest) => RecipeSaveResult | Promise<RecipeSaveResult> = (request) => ({ status: 'saved', id: `project:${request.file}`, opened: true });
   const saveDiagnosticsCalls: Array<{ profile: boolean }> = [];
   const assistantOpenCalls: string[] = [];
   const assistantShortcutSuspended: boolean[] = [];
   const islandShortcutSuspended: boolean[] = [];
-  const assistantVoiceCalls: string[] = [];
-  let assistantVoiceState: TtsEngineState = { state: 'not-downloaded' };
+  let assistantVoiceState: TtsEngineState = { state: 'no-key' };
   const assistantVoiceStateListeners = new Set<(state: TtsEngineState) => void>();
-  const assistantVoiceProgressListeners = new Set<(progress: AssistantVoiceProgress) => void>();
   let saveDiagnosticsAnswer: DiagnosticsSaveResult | Error = { file: '/Users/test/Downloads/parley-diagnostics-20261016-123456.zip', hostResponded: true };
   let openPathResult: 'opened' | 'revealed' | { error: unknown } = 'opened';
   const openedPaths: string[] = [];
@@ -378,6 +407,10 @@ export function createFakeBridge(): FakeBridge {
   const agentOpenTabListeners = new Set<(e: AgentOpenTab) => void>();
   const agentActivityListeners = new Set<(e: AgentActivity) => void>();
   const agentResizeListeners = new Set<(e: AgentResize) => void>();
+  const authRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
+  const authCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
+  const certRequestListeners = new Set<(e: BrowserCertRequest) => void>();
+  const certCancelListeners = new Set<(e: BrowserCertCancel) => void>();
   const windowFocusListeners = new Set<(focused: boolean) => void>();
   let voiceModels: VoiceModelId[] = [];
   let transcribeResult: TranscribeResult = { text: 'dictated text' };
@@ -414,7 +447,56 @@ export function createFakeBridge(): FakeBridge {
   let activitySnapshot: Array<EventData<'activity.changed'>> = [];
   let noticesSnapshot: HostNotice[] = [];
 
+  const remoteHandlers = new Map<string, (params: never) => unknown>();
+  const remoteListeners = new Set<(event: RemoteEvent) => void>();
+  const remoteCalls: Array<{ name: RemoteCallName; params: unknown }> = [];
+  const setupHandlers = new Map<string, (params: never) => unknown>();
+  const setupListeners = new Set<(event: RelaySetupEvent) => void>();
+  const relaySetupCalls: Array<{ name: RelaySetupCallName; params: unknown }> = [];
+  let setupSeq = 0;
   const bridge: FakeBridge = {
+    // P4a: типизированный мост доступен, но fake не запускает renderer sync до P6.
+    worksSync: { subscribe: () => () => {}, retry: () => {} },
+    setRelaySetupHandler: (name, handler) => {
+      setupHandlers.set(name, handler as (params: never) => unknown);
+    },
+    relaySetupCalls,
+    emitRelaySetup: (event) => {
+      setupSeq = event.seq ?? setupSeq + 1;
+      for (const listener of setupListeners) listener({ ...event, seq: setupSeq });
+    },
+    relaySetup: {
+      call: async (name, params) => {
+        relaySetupCalls.push({ name, params });
+        const handler = setupHandlers.get(name);
+        if (!handler) throw new Error(`no relay setup handler for ${name}`);
+        return (await handler(params as never)) as never;
+      },
+      on: (listener) => {
+        setupListeners.add(listener);
+        return () => setupListeners.delete(listener);
+      },
+    },
+    setRemoteHandler: (name, handler) => {
+      remoteHandlers.set(name, handler as (params: never) => unknown);
+    },
+    remoteCalls,
+    emitRemote: (event) => {
+      for (const listener of remoteListeners) listener(event);
+    },
+    remote: {
+      call: async (name, params) => {
+        remoteCalls.push({ name, params });
+        const handler = remoteHandlers.get(name);
+        if (!handler) throw new Error(`no remote handler for ${name}`);
+        return (await handler(params as never)) as never;
+      },
+      on: (listener) => {
+        remoteListeners.add(listener);
+        return () => remoteListeners.delete(listener);
+      },
+    },
+    locale: () => 'en',
     setHandler: (method, handler) => {
       handlers.set(method, handler as Handler);
     },
@@ -547,6 +629,18 @@ export function createFakeBridge(): FakeBridge {
     emitAgentActivity: (e) => {
       for (const listener of agentActivityListeners) listener(e);
     },
+    emitAuthRequest: (e) => {
+      for (const listener of authRequestListeners) listener(e);
+    },
+    emitCertRequest: (e) => {
+      for (const listener of certRequestListeners) listener(e);
+    },
+    emitCertCancel: (e) => {
+      for (const listener of certCancelListeners) listener(e);
+    },
+    emitAuthCancel: (e) => {
+      for (const listener of authCancelListeners) listener(e);
+    },
     emitAgentResize: (e) => {
       for (const listener of agentResizeListeners) listener(e);
     },
@@ -627,13 +721,9 @@ export function createFakeBridge(): FakeBridge {
     emitVoiceProgress: (progress) => {
       for (const listener of voiceProgressListeners) listener(progress);
     },
-    assistantVoiceCalls,
     setAssistantVoiceState: (state) => {
       assistantVoiceState = state;
       for (const listener of assistantVoiceStateListeners) listener(state);
-    },
-    emitAssistantVoiceProgress: (progress) => {
-      for (const listener of assistantVoiceProgressListeners) listener(progress);
     },
     // Безвредные заглушки: поиск ничего не находит, остальное — успех.
     browser: {
@@ -749,6 +839,33 @@ export function createFakeBridge(): FakeBridge {
         agentResizeListeners.add(listener);
         return () => agentResizeListeners.delete(listener);
       },
+      rememberCredentials: async (webContentsId, url) => {
+        browserCalls.push({ method: 'rememberCredentials', args: [webContentsId, url] });
+      },
+      // Не пишется в browserCalls: вызов есть у каждой первой загрузки, и тесты, сверяющие журнал целиком, о нём не знают.
+      claimCredentials: async () => undefined,
+      onAuthRequest: (listener) => {
+        authRequestListeners.add(listener);
+        return () => authRequestListeners.delete(listener);
+      },
+      onAuthCancel: (listener) => {
+        authCancelListeners.add(listener);
+        return () => authCancelListeners.delete(listener);
+      },
+      authResponse: async (requestId, credentials) => {
+        browserCalls.push({ method: 'authResponse', args: [requestId, credentials] });
+      },
+      onCertRequest: (listener) => {
+        certRequestListeners.add(listener);
+        return () => certRequestListeners.delete(listener);
+      },
+      onCertCancel: (listener) => {
+        certCancelListeners.add(listener);
+        return () => certCancelListeners.delete(listener);
+      },
+      certResponse: async (requestId, answer) => {
+        browserCalls.push({ method: 'certResponse', args: [requestId, answer] });
+      },
       agentStop: async (webContentsId) => {
         browserCalls.push({ method: 'agentStop', args: [webContentsId] });
       },
@@ -758,8 +875,8 @@ export function createFakeBridge(): FakeBridge {
     },
     files: {
       stat: async (root, paths) => paths.map((path) => fileStats.get(`${rootKey(root)}\n${path}`) ?? null),
-      locate: async (workKey, absPaths) => {
-        locateCalls.push({ workKey, absPaths: [...absPaths] });
+      locate: async (workKey, absPaths, options) => {
+        locateCalls.push({ workKey, absPaths: [...absPaths], ...(options === undefined ? {} : { options }) });
         return absPaths.map((absPath) => located.get(`${workKey}\n${absPath}`) ?? null);
       },
       list: async (root, dir) => {
@@ -896,6 +1013,22 @@ export function createFakeBridge(): FakeBridge {
       chooseFolder: async () => null,
       chooseFiles: async () => chosenFiles,
       version: async () => appVersion,
+      checkForUpdates: async () => checkForUpdatesResult,
+      aboutInfo: async () => ({
+        version: '0.0.0-test',
+        commit: '2b52d262',
+        commitDate: '2026-11-17',
+        dirty: false,
+        arch: 'arm64',
+        electron: '44.0.0',
+        chrome: '140.0.0.0',
+        node: '24.0.0',
+        os: 'macOS 15.0',
+        appPath: '/Applications/Parley.app',
+        dataDir: '~/.parley',
+        updateChecks: false,
+        lastCheck: null,
+      }),
       restartHost: async () => {
         hostActions.push('restartHost');
       },
@@ -932,28 +1065,10 @@ export function createFakeBridge(): FakeBridge {
       },
       islandShortcut: async () => ({ accelerator: 'Control+Alt+I', ok: true }),
       islandShortcutSuspend: (on) => { islandShortcutSuspended.push(on); },
-      assistantVoices: async () => {
-        assistantVoiceCalls.push('voices');
-        return TTS_VOICES.map((voice) => ({ ...voice, downloaded: assistantVoiceState.state !== 'not-downloaded' }));
-      },
-      assistantVoiceDownload: async () => {
-        assistantVoiceCalls.push('download');
-        return { ok: true };
-      },
-      assistantVoiceCancel: async () => {
-        assistantVoiceCalls.push('cancel');
-      },
-      assistantVoiceRemove: async () => {
-        assistantVoiceCalls.push('remove');
-      },
       assistantVoiceState: async () => assistantVoiceState,
       onAssistantVoiceState: (listener) => {
         assistantVoiceStateListeners.add(listener);
         return () => assistantVoiceStateListeners.delete(listener);
-      },
-      onAssistantVoiceProgress: (listener) => {
-        assistantVoiceProgressListeners.add(listener);
-        return () => assistantVoiceProgressListeners.delete(listener);
       },
       loadNotes: async (workKey, sessionId) => {
         loadNotesCalls.push({ workKey, sessionId });
@@ -1017,6 +1132,7 @@ export function createFakeBridge(): FakeBridge {
       },
       // Подставной путь по имени файла: у `File` jsdom пути на диске нет (кусок 5.4).
       pathForFile: (file) => (file.name === '' ? '' : `/fake/${file.name}`),
+      importDropImage: async (path) => path,
       saveDropImage: async (source) => {
         saveDropImageCalls.push(source);
         const answer = saveDropImageAnswer;
@@ -1040,10 +1156,26 @@ export function createFakeBridge(): FakeBridge {
       answerClose: (answer) => {
         closeAnswers.push(answer);
       },
-      onUpdateAvailable: (listener) => {
+      getUpdateState: async () => updateState,
+      onUpdateState: (listener) => {
         updateListeners.add(listener);
-        if (pendingUpdate !== null) listener(pendingUpdate);
+        listener(updateState);
         return () => updateListeners.delete(listener);
+      },
+      downloadUpdate: async () => {
+        updateCalls.push('download');
+      },
+      cancelUpdateDownload: async () => {
+        updateCalls.push('cancel');
+      },
+      installUpdate: async () => {
+        updateCalls.push('install');
+      },
+      takeUpdateResult: async () => {
+        updateCalls.push('takeResult');
+        const result = updateResult;
+        updateResult = null;
+        return result;
       },
     },
 
@@ -1066,15 +1198,23 @@ export function createFakeBridge(): FakeBridge {
     setPendingFocusTarget: (target) => {
       pendingFocusTarget = target;
     },
-    emitUpdate: (info) => {
-      for (const listener of updateListeners) listener(info);
+    emitUpdateState: (state) => {
+      updateState = state;
+      for (const listener of updateListeners) listener(state);
     },
     setAppVersion: (version) => {
       appVersion = version;
     },
-    setPendingUpdate: (info) => {
-      pendingUpdate = info;
+    setCheckForUpdatesResult: (result) => {
+      checkForUpdatesResult = result;
     },
+    setUpdateState: (state) => {
+      updateState = state;
+    },
+    setUpdateResult: (result) => {
+      updateResult = result;
+    },
+    updateCalls,
     emitAppearance: (next) => {
       for (const listener of appearanceListeners) listener(next);
     },

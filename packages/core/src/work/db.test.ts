@@ -6,7 +6,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WORK_DB_FILE, WORK_DB_SCHEMA_VERSION, closeWorkDb, workDb } from './db.js';
+import { spawn } from 'node:child_process';
+import {
+  BUSY_TIMEOUT_MS,
+  MIGRATIONS,
+  WORK_DB_FILE,
+  WORK_DB_SCHEMA_VERSION,
+  closeWorkDb,
+  runMigrations,
+  workDb,
+} from './db.js';
 
 let root = '';
 let home = '';
@@ -60,16 +69,37 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 2', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 16', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(2);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(16);
     expect(existsSync(home)).toBe(false);
 
     workDb();
 
     expect(existsSync(path.join(home, 'parley.db'))).toBe(true);
     expect(pragma('journal_mode')).toBe('wal');
-    expect(pragma('user_version')).toBe(2);
+    expect(pragma('user_version')).toBe(16);
+  });
+
+  it('шаг 4 создаёт таблицы Assistant Core: idempotency_key уникален, состояния ограничены', () => {
+    const db = workDb();
+    const names = db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'assistant_%' AND type = 'table' ORDER BY name`).all().map((row) => row['name']);
+    expect(names).toEqual(['assistant_cards', 'assistant_conversations', 'assistant_jobs', 'assistant_messages', 'assistant_request_deliveries', 'assistant_requests']);
+    const insert = db.prepare(
+      `INSERT INTO assistant_jobs (job_id, idempotency_key, origin, correlation_json, state, revision, request_text, provider, created_at, updated_at) VALUES (?, ?, 'island', '{}', ?, 1, 't', 'claude', 1, 1)`,
+    );
+    insert.run('j1', 'k', 'queued');
+    expect(() => insert.run('j2', 'k', 'queued')).toThrow(/UNIQUE/);
+    expect(() => insert.run('j3', 'k2', 'bogus')).toThrow(/CHECK/);
+  });
+
+  it('шаг 7 создаёт voice_usage: одна строка на сессию, состояния ограничены', () => {
+    const db = workDb();
+    const insert = db.prepare(`INSERT INTO voice_usage (voice_session_id, day, state) VALUES (?, '2026-11-04', ?)`);
+    insert.run('live_1', 'open');
+    expect(() => insert.run('live_1', 'open')).toThrow(/UNIQUE/);
+    expect(() => insert.run('live_2', 'bogus')).toThrow(/CHECK/);
+    expect(db.prepare('SELECT seconds_estimate, seconds_final FROM voice_usage').get()).toEqual({ seconds_estimate: 0, seconds_final: null });
   });
 
   it('ставит synchronous=NORMAL, busy_timeout=5000 и включает внешние ключи', () => {
@@ -114,7 +144,7 @@ describe('workDb', () => {
     expect(indexColumns('messages_sender')).toEqual(['project_path', 'work_id', 'room_id', 'sender', 'seq']);
   });
 
-  it('база версии 2 без индекса messages_sender получает его при открытии: версия 2, письма и работа целы (схема 2 не выпущена, версию не поднимаем)', () => {
+  it('существующая база без индекса messages_sender получает его при открытии: схема 3, письма и работа целы', () => {
     insertWork('w-0001');
     workDb()
       .prepare(
@@ -126,7 +156,7 @@ describe('workDb', () => {
     closeWorkDb();
 
     expect(indexColumns('messages_sender')).toEqual(['project_path', 'work_id', 'room_id', 'sender', 'seq']);
-    expect(pragma('user_version')).toBe(2);
+    expect(pragma('user_version')).toBe(16);
     expect(workDb().prepare('SELECT id, sender FROM messages').all()).toEqual([{ id: 'm-01', sender: 'human' }]);
     expect(workDb().prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
   });
@@ -160,7 +190,7 @@ describe('workDb', () => {
   it('база версии 1 (письма в entries) поднимается до 2 при открытии: письмо в таблице с кандидатом, строки message ушли, версия работы прежняя', () => {
     writeV1(goodLetter);
 
-    expect(pragma('user_version')).toBe(2);
+    expect(pragma('user_version')).toBe(16);
 
     const db = workDb();
     expect(db.prepare('SELECT seq, id, sender, recipients, body FROM messages').all()).toEqual([
@@ -187,7 +217,7 @@ describe('workDb', () => {
     check.prepare(`UPDATE entries SET json = ?`).run(goodLetter);
     check.close();
 
-    expect(pragma('user_version')).toBe(2);
+    expect(pragma('user_version')).toBe(16);
   });
 
   it('отдаёт один и тот же дескриптор, пока PARLEY_HOME не меняется', () => {
@@ -199,7 +229,7 @@ describe('workDb', () => {
     insertEntry('w-0001', 'a');
     closeWorkDb();
 
-    expect(pragma('user_version')).toBe(2);
+    expect(pragma('user_version')).toBe(16);
     const works = workDb().prepare('SELECT id FROM works').all();
     expect(works).toEqual([{ id: 'w-0001' }]);
     expect(countEntries()).toBe(1);
@@ -282,5 +312,365 @@ describe('workDb', () => {
 
     expect(() => insert(1, 'm-02')).toThrow(/UNIQUE|PRIMARY/);
     expect(() => insert(2, 'm-01')).toThrow(/UNIQUE/);
+  });
+});
+
+
+describe('durable work incarnations', () => {
+  const incarnation = (id: string) => Number(workDb().prepare('SELECT incarnation FROM works WHERE id = ?').get(id)?.['incarnation']);
+  it('allocates on all inserts independently of caller fields and RETURNING, survives deletion/reopen/two connections', () => {
+    insertWork('w-0001'); const first = incarnation('w-0001');
+    expect(Number.isSafeInteger(first)).toBe(true); expect(first).toBeGreaterThan(0);
+    workDb().prepare('UPDATE works SET version = version + 1 WHERE id = ?').run('w-0001');
+    expect(incarnation('w-0001')).toBe(first);
+    workDb().exec('DELETE FROM works'); closeWorkDb();
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+    const foreign = new DatabaseSync(path.join(home, WORK_DB_FILE));
+    try {
+      foreign.prepare("INSERT INTO works(project_path,id,title,status,updated_at,work_json,extra_json,incarnation) VALUES('/p','w-0001','B','active','x','{}','{}',999999)").run();
+    } finally { foreign.close(); }
+    expect(incarnation('w-0001')).toBe(first + 1);
+    const returned = workDb().prepare("INSERT INTO works(project_path,id,title,status,updated_at,work_json,extra_json) VALUES('/p','w-0002','C','active','x','{}','{}') RETURNING incarnation").get();
+    expect(returned?.['incarnation']).toBe(0);
+    expect(incarnation('w-0002')).toBe(first + 2);
+  });
+
+  it('backfills schema2 atomically and never reuses an allocation after committed deletion', () => {
+    insertWork('w-0001'); insertWork('w-0002');
+    workDb().exec('DROP TRIGGER works_assign_incarnation; ALTER TABLE works DROP COLUMN incarnation; DROP TABLE work_incarnation_clock; PRAGMA user_version = 2');
+    closeWorkDb();
+    expect(incarnation('w-0001')).toBe(1); expect(incarnation('w-0002')).toBe(2);
+    workDb().exec('DELETE FROM works'); insertWork('w-0001'); expect(incarnation('w-0001')).toBe(3);
+  });
+
+  it('rolls schema and data back on migration failure, and bounds allocator exhaustion', () => {
+    insertWork('w-0001');
+    workDb().exec('DROP TRIGGER works_assign_incarnation; ALTER TABLE works DROP COLUMN incarnation; PRAGMA user_version = 2');
+    closeWorkDb(); // existing clock intentionally makes migration fail before schema adoption
+    expect(() => workDb()).toThrow('already exists');
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+    const check = new DatabaseSync(path.join(home, WORK_DB_FILE));
+    try {
+      expect(check.prepare('PRAGMA user_version').get()?.['user_version']).toBe(2);
+      expect(check.prepare('PRAGMA table_info(works)').all().some(row => row['name'] === 'incarnation')).toBe(false);
+      expect(check.prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
+      check.exec('DROP TABLE work_incarnation_clock');
+    } finally { check.close(); }
+    expect(incarnation('w-0001')).toBe(1);
+    workDb().exec('UPDATE work_incarnation_clock SET value = 9007199254740991');
+    expect(() => insertWork('w-0002')).toThrow('exhausted');
+    expect(workDb().prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
+    expect(workDb().prepare('SELECT value FROM work_incarnation_clock').get()?.['value']).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
+
+describe('реестр миграций', () => {
+  type Db = import('node:sqlite').DatabaseSync;
+  const open = (file: string): Db => {
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+    return new DatabaseSync(file);
+  };
+  const version = (db: Db): number => Number(db.prepare('PRAGMA user_version').get()?.['user_version']);
+  const tables = (db: Db): string[] =>
+    db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+      .all()
+      .map((row) => String(row['name']));
+
+  it('шаги идут по возрастанию без пропусков, версия схемы — номер последнего шага', () => {
+    expect(MIGRATIONS.map((step) => step.version)).toEqual(MIGRATIONS.map((_, index) => index + 1));
+    expect(WORK_DB_SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1]!.version);
+  });
+
+  it('свежая база проходит все шаги до текущей версии', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'replay.db'));
+    try {
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(tables(db)).toEqual(
+        expect.arrayContaining(['works', 'entries', 'messages', 'message_reads', 'message_unread', 'work_incarnation_clock']),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база текущей версии: повторный запуск ничего не меняет, данные целы', () => {
+    insertWork('w-0001');
+    const schema = (): unknown => workDb().prepare(`SELECT type, name, sql FROM sqlite_master ORDER BY name`).all();
+    const before = schema();
+    closeWorkDb();
+
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
+    runMigrations(workDb());
+    expect(schema()).toEqual(before);
+    expect(workDb().prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
+  });
+
+  it('база версии 4 поднимается до последней: уведомления, outbox и колонка delivered_inline', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v4.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 4));
+      expect(version(db)).toBe(4);
+      expect(tables(db)).not.toContain('notifications');
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(tables(db)).toEqual(expect.arrayContaining(['notifications', 'notification_outbox']));
+      const columns = db.prepare('PRAGMA table_info(assistant_jobs)').all().map((row) => String(row['name']));
+      expect(columns).toContain('delivered_inline');
+      expect(columns).toContain('result_json');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база версии 7 поднимается до последней: появляются разговоры, повтор хода не плодит строк', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v7.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 7));
+      expect(version(db)).toBe(7);
+      expect(tables(db)).not.toContain('assistant_messages');
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(tables(db)).toEqual(expect.arrayContaining(['assistant_conversations', 'assistant_messages']));
+      db.prepare(`INSERT INTO assistant_conversations (id, created_at, updated_at) VALUES ('c1', 1, 1)`).run();
+      const insert = db.prepare(`INSERT INTO assistant_messages (conversation_id, turn_key, role, channel, text, created_at) VALUES ('c1', 't1', ?, 'island', 'x', 1)`);
+      insert.run('user');
+      expect(() => insert.run('user')).toThrow(/UNIQUE/);
+      expect(() => insert.run('bogus')).toThrow(/CHECK/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база версии 6 поднимается до последней: появляется voice_usage', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v6.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 6));
+      expect(version(db)).toBe(6);
+      expect(tables(db)).not.toContain('voice_usage');
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(tables(db)).toContain('voice_usage');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('шаг 12 создаёт voice_telemetry: строка сессии и Request уникальны по ключу, перечисления ограничены, текстовых полей нет', () => {
+    const db = workDb();
+    const insert = db.prepare(`INSERT INTO voice_telemetry (voice_session_id, request_id, at, ack_audible, speech_state) VALUES (?, ?, 1, ?, ?)`);
+    insert.run('vs-1', '', null, null);
+    insert.run('vs-1', 'req-1', 'unknown', 'played');
+    expect(() => insert.run('vs-1', 'req-1', null, null)).toThrow(/UNIQUE/);
+    expect(() => insert.run('vs-1', 'req-2', 'maybe', null)).toThrow(/CHECK/);
+    expect(() => insert.run('vs-1', 'req-3', null, 'bogus')).toThrow(/CHECK/);
+    const text = (db.prepare('PRAGMA table_info(voice_telemetry)').all() as Array<{ name: string; type: string }>).filter((column) => column.type === 'TEXT').map((column) => column.name);
+    expect(text).toEqual(['voice_session_id', 'request_id', 'ack_audible', 'speech_state']);
+  });
+
+  it('шаг 13 добавляет числовые колонки Decisions в voice_telemetry; повтор на базе с колонками не падает; текстовых полей не прибавилось', () => {
+    const db = workDb();
+    const columns = (db.prepare('PRAGMA table_info(voice_telemetry)').all() as Array<{ name: string; type: string }>);
+    const added = columns.filter((column) => column.name.startsWith('decisions_'));
+    expect(added.map((column) => [column.name, column.type])).toEqual([
+      ['decisions_received', 'INTEGER'],
+      ['decisions_rejected', 'INTEGER'],
+      ['decisions_input_tokens', 'INTEGER'],
+      ['decisions_fallback', 'INTEGER'],
+    ]);
+    expect(columns.filter((column) => column.type === 'TEXT').map((column) => column.name)).toEqual(['voice_session_id', 'request_id', 'ack_audible', 'speech_state']);
+    const step = MIGRATIONS[12]!;
+    expect(step.version).toBe(13);
+    expect(() => step.up(db)).not.toThrow();
+  });
+
+  it('шаг 14 добавляет nullable context_json в assistant_jobs; повтор на базе с колонкой не падает', () => {
+    const db = workDb();
+    const column = (db.prepare('PRAGMA table_info(assistant_jobs)').all() as Array<{ name: string; type: string; notnull: number }>).find((row) => row.name === 'context_json');
+    expect(column).toMatchObject({ type: 'TEXT', notnull: 0 });
+    const step = MIGRATIONS[13]!;
+    expect(step.version).toBe(14);
+    expect(() => step.up(db)).not.toThrow();
+  });
+
+  it('шаг 15 добавляет nullable progress_json и result_state в assistant_cards; повтор на базе с колонками не падает', () => {
+    const db = workDb();
+    const columns = db.prepare('PRAGMA table_info(assistant_cards)').all() as Array<{ name: string; type: string; notnull: number }>;
+    expect(columns.find((row) => row.name === 'progress_json')).toMatchObject({ type: 'TEXT', notnull: 0 });
+    expect(columns.find((row) => row.name === 'result_state')).toMatchObject({ type: 'TEXT', notnull: 0 });
+    const step = MIGRATIONS[14]!;
+    expect(step.version).toBe(15);
+    expect(() => step.up(db)).not.toThrow();
+  });
+
+  it('шаг 16 добавляет nullable result_json в assistant_cards; повтор на базе с колонкой не падает', () => {
+    const db = workDb();
+    const columns = db.prepare('PRAGMA table_info(assistant_cards)').all() as Array<{ name: string; type: string; notnull: number }>;
+    expect(columns.find((row) => row.name === 'result_json')).toMatchObject({ type: 'TEXT', notnull: 0 });
+    const step = MIGRATIONS[15]!;
+    expect(step.version).toBe(16);
+    expect(() => step.up(db)).not.toThrow();
+  });
+
+  it('база версии 14 поднимается до последней: строки карточек целы, новые столбцы пусты', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v14.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 14));
+      db.prepare(
+        `INSERT INTO assistant_cards (proposal_id, kind, view_json, payload_json, source, state, revision, expires_at, created_at, decided_at, decided_via, outcome) VALUES ('p1', 'message', '{}', '{}', 'island', 'decided', 2, 100, 1, 5, 'island', 'sent')`,
+      ).run();
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(db.prepare("SELECT state, outcome, progress_json, result_json, result_state FROM assistant_cards WHERE proposal_id = 'p1'").get()).toEqual({ state: 'decided', outcome: 'sent', progress_json: null, result_json: null, result_state: null });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база версии 15 (её уже открывал прежний код) поднимается до 16 через runMigrations: обычные и автономные строки целы, повторное открытие ничего не меняет', () => {
+    mkdirSync(home, { recursive: true });
+    const file = path.join(home, 'v15.db');
+    const db = open(file);
+    runMigrations(db, MIGRATIONS.slice(0, 15));
+    expect(version(db)).toBe(15);
+    expect(db.prepare('PRAGMA table_info(assistant_cards)').all().some((column) => column['name'] === 'result_json')).toBe(false);
+    const insert = db.prepare(
+      `INSERT INTO assistant_cards (proposal_id, kind, view_json, payload_json, source, state, revision, expires_at, created_at, decided_at, decided_via, outcome, progress_json, result_state) VALUES (?, 'message', '{}', '{}', 'island', 'decided', 2, 100, 1, 5, ?, ?, ?, ?)`,
+    );
+    insert.run('p1', 'island', 'sent', null, null);
+    insert.run('p2', 'auto', 'done', '{"steps":1,"started":[1],"confirmed":[1]}', 'pending');
+    runMigrations(db);
+    expect(version(db)).toBe(16);
+    const select = 'SELECT proposal_id, decided_via, outcome, progress_json, result_json, result_state FROM assistant_cards ORDER BY proposal_id';
+    const after = db.prepare(select).all();
+    expect(after).toEqual([
+      { proposal_id: 'p1', decided_via: 'island', outcome: 'sent', progress_json: null, result_json: null, result_state: null },
+      { proposal_id: 'p2', decided_via: 'auto', outcome: 'done', progress_json: '{"steps":1,"started":[1],"confirmed":[1]}', result_json: null, result_state: 'pending' },
+    ]);
+    db.close();
+    const again = open(file);
+    try {
+      runMigrations(again);
+      expect(version(again)).toBe(16);
+      expect(again.prepare(select).all()).toEqual(after);
+    } finally {
+      again.close();
+    }
+  });
+
+  it('база версии 12 поднимается до 13 с сохранением строк voice_telemetry', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v12.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 12));
+      db.prepare("INSERT INTO voice_telemetry (voice_session_id, request_id, at, interrupts) VALUES ('vs-1', '', 5, 2)").run();
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(db.prepare("SELECT interrupts, decisions_received, decisions_fallback FROM voice_telemetry WHERE voice_session_id = 'vs-1'").get()).toEqual({ interrupts: 2, decisions_received: null, decisions_fallback: null });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база версии 11 поднимается до последней: появляется voice_telemetry', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v11.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 11));
+      expect(tables(db)).not.toContain('voice_telemetry');
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(tables(db)).toContain('voice_telemetry');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('сбой внутри шага не меняет user_version и не оставляет частичного состояния', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'failing.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 2));
+      const before = tables(db);
+      const failing = {
+        version: 3,
+        up: (handle: Db): void => {
+          handle.exec('CREATE TABLE half_done (id INTEGER)');
+          throw new Error('boom');
+        },
+      };
+
+      expect(() => runMigrations(db, [...MIGRATIONS.slice(0, 2), failing])).toThrow('boom');
+
+      expect(version(db)).toBe(2);
+      expect(tables(db)).toEqual(before);
+      // Транзакция закрыта: следующий шаг проходит с этой же базой.
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база новее кода: открытие не пишет в схему (ни индекс, ни версию)', () => {
+    insertWork('w-0001');
+    workDb().exec('DROP INDEX messages_sender');
+    closeWorkDb();
+    const raw = open(path.join(home, WORK_DB_FILE));
+    raw.exec(`PRAGMA user_version = ${WORK_DB_SCHEMA_VERSION + 5}`);
+    raw.close();
+
+    const db = workDb();
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION + 5);
+    expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'messages_sender'`).all()).toEqual([]);
+    expect(db.prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
+  });
+
+  it('второй handle при записи ждёт замок в пределах BUSY_TIMEOUT_MS и не портит данные', async () => {
+    insertWork('w-0001');
+    closeWorkDb();
+    const file = path.join(home, WORK_DB_FILE);
+    // Версия на шаг ниже текущей: у базы текущей версии быстрый путь замок записи не берёт и ждать было бы нечего.
+    const old = open(file);
+    old.exec(`PRAGMA user_version = ${WORK_DB_SCHEMA_VERSION - 1}`);
+    old.close();
+    const holdMs = 600;
+    // Замок держит отдельный процесс: node:sqlite синхронный, в одном потоке ожидание не отпустило бы замок.
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);
+         db.exec('BEGIN IMMEDIATE');db.exec("UPDATE works SET title='Held'");
+         process.stdout.write('ready\\n');
+         setTimeout(()=>{db.exec('COMMIT');db.close();},${holdMs});`,
+        file,
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('exit', (code) => reject(new Error(`holder exited early: ${code}`)));
+        child.stdout.once('data', () => resolve());
+      });
+      const started = Date.now();
+      const db = workDb(); // BEGIN IMMEDIATE в шаге упирается в BUSY и ждёт до busy_timeout
+      const waited = Date.now() - started;
+
+      expect(waited).toBeGreaterThanOrEqual(holdMs / 6);
+      expect(waited).toBeLessThan(BUSY_TIMEOUT_MS);
+      expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(db.prepare('SELECT id, title FROM works').all()).toEqual([{ id: 'w-0001', title: 'Held' }]);
+      expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+    } finally {
+      child.kill();
+    }
   });
 });

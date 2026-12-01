@@ -36,10 +36,17 @@ const DEAD_SILENCE_FACTOR = 10;
 /** Тики ядра в секунде: `USER_HZ` на Linux практически всегда 100. */
 const USER_HZ = 100;
 
+/** Сколько ждать `ps`: зависший процесс не должен держать сверку живости. */
+export const PS_TIMEOUT_MS = 2000;
+
 /** macOS: `ps` печатает локальное время старта с точностью до секунды. */
 async function startedAtBsd(pid: number): Promise<string | null> {
   // В русской локали `ps` печатает дату по-русски, `Date` её не разбирает: формат нужен английский.
-  const { stdout } = await run('ps', ['-o', 'lstart=', '-p', String(pid)], { env: { ...process.env, LC_ALL: 'C' } });
+  const { stdout } = await run('ps', ['-o', 'lstart=', '-p', String(pid)], {
+    env: { ...process.env, LC_ALL: 'C' },
+    timeout: PS_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  });
   const at = new Date(stdout.trim());
   return Number.isNaN(at.getTime()) ? null : at.toISOString();
 }
@@ -65,11 +72,14 @@ async function startedAtLinux(pid: number): Promise<string | null> {
  * Время старта процесса по данным ОС. `null` — процесса нет или система такого
  * не рассказывает; тогда сверять нечего и расхождением это не считается.
  */
-export async function processStartedAt(pid: number): Promise<string | null> {
+export async function processStartedAt(
+  pid: number,
+  readPs: (pid: number) => Promise<string | null> = startedAtBsd,
+): Promise<string | null> {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try {
     if (process.platform === 'linux') return await startedAtLinux(pid);
-    if (process.platform === 'darwin') return await startedAtBsd(pid);
+    if (process.platform === 'darwin') return await readPs(pid);
     return null;
   } catch {
     return null;
@@ -86,6 +96,11 @@ export interface LivenessOptions {
   silenceThresholdMs?: number;
   /** Время последней записи лога — единственная ось живости сессии без pid. */
   lastRecordAt?: string | null;
+  /**
+   * Процесс держит PTY этого хоста: его pid занят нашим ребёнком и переиспользован быть не может, поэтому время старта
+   * у ОС (`ps`) не спрашивают. Чужие pid проверяются как раньше: переиспользование грозит только им.
+   */
+  owned?: boolean;
 }
 
 /**
@@ -99,6 +114,7 @@ export async function checkSession(
     now = Date.now(),
     silenceThresholdMs = DEFAULT_CONFIG.silenceThresholdMs,
     lastRecordAt = null,
+    owned = false,
   }: LivenessOptions = {},
 ): Promise<Liveness> {
   if (session.pid === null) {
@@ -106,9 +122,12 @@ export async function checkSession(
     return { alive: silence === null || silence <= silenceThresholdMs * DEAD_SILENCE_FACTOR };
   }
   if (!isAlive(session.pid)) return { alive: false };
+  if (owned) return { alive: true };
 
   const actual = await processStartedAt(session.pid);
   const expected = session.startedAtProcess;
+  // Неизвестное время старта (сбой, таймаут или непонятный ответ `ps`) читается как «живой»: ложно похоронить
+  // живую сессию дороже одного лишнего прохода, следующая сверка спросит снова.
   if (actual === null || expected === null) return { alive: true };
   const diff = Math.abs(Date.parse(actual) - Date.parse(expected));
   return { alive: Number.isNaN(diff) || diff <= START_TOLERANCE_MS };
@@ -119,12 +138,19 @@ export interface ReconcileOptions extends MetricsRoots {
   silenceThresholdMs?: number;
   /** Сколько ждать занятую базу (`busy_timeout`) при переводе мёртвых сессий в `sleeping` (кусок 1.4 хоста). */
   lockTimeoutMs?: number;
+  /** Pid процессов, которые держит PTY этого хоста: у `active` сессий с такими pid время старта у ОС не спрашивают (`owned`). */
+  ownedPids?: ReadonlySet<number>;
+  /** Лог сессии из индекса логов хоста: без него лог ищется по истории (`readSessionMetrics`). */
+  logFileOf?: (session: WorkSession) => string | null;
 }
 
 /** Время последней записи лога сессии; `null` — лога такого провайдера мы не читаем. */
-async function lastRecordOf(session: WorkSession, roots: MetricsRoots): Promise<string | null> {
+async function lastRecordOf(
+  session: WorkSession,
+  roots: MetricsRoots & Pick<ReconcileOptions, 'logFileOf'>,
+): Promise<string | null> {
   if (session.providerSessionId === null) return null;
-  const live = await readSessionMetrics(session.provider, session.providerSessionId, roots);
+  const live = await readSessionMetrics(session.provider, session.providerSessionId, roots, roots.logFileOf?.(session) ?? null);
   return live?.lastRecordAt ?? null;
 }
 
@@ -173,6 +199,7 @@ export async function reconcileMap(
     now = Date.now(),
     silenceThresholdMs = DEFAULT_CONFIG.silenceThresholdMs,
     lockTimeoutMs,
+    ownedPids,
     ...roots
   }: ReconcileOptions = {},
 ): Promise<string[]> {
@@ -188,7 +215,8 @@ export async function reconcileMap(
     if (session.lifecycle !== 'active') continue;
     // Лог читаем только там, где он и решает: у сессии с pid ответ даёт ОС.
     const lastRecordAt = session.pid === null ? await lastRecordOf(session, roots) : null;
-    const { alive } = await checkSession(session, { now, silenceThresholdMs, lastRecordAt });
+    const owned = session.pid !== null && ownedPids?.has(session.pid) === true;
+    const { alive } = await checkSession(session, { now, silenceThresholdMs, lastRecordAt, owned });
     if (!alive) dead.push(session.id);
   }
 

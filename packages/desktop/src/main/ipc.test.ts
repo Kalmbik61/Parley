@@ -6,21 +6,38 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, IpcMain, Session, WebContents } from 'electron';
 import type { WorksSnapshot } from '@parley/protocol';
 import type { FeedCard, FeedItem } from '@parley/core';
+import type { AboutInfo, UpdateCheckResult } from '../shared/bridge.js';
 import { decodeIpcError, type IpcErrorInfo } from '../shared/ipc-error.js';
 import type { DevtoolsSnapshot, ResponseBody, ViewportSpec } from '../shared/browser-devtools.js';
 import { ISLAND_EVENTS } from '../shared/island.js';
 import { workKey } from '../shared/work-keys.js';
 import { DEFAULT_UI } from '../shared/ui-types.js';
 import { DropTooLargeError, MAX_DROP_IMAGE_BYTES } from './drops.js';
+import * as drops from './drops.js';
 import { HostError, type HostConnection } from './host-connection.js';
 import { LayoutTooLargeError, type LayoutStore } from './layout-store.js';
 import type { UiStore } from './ui-store.js';
 import { createNotesStore, type NotesStore } from './notes-store.js';
 import type { NotesFile } from '../shared/notes-types.js';
-import { forwardHostToPages, forwardHostToWindow, isFocusTarget, parseAgentRegistration, registerIpc, withIpcError } from './ipc.js';
+import { bindWorksSyncWindow, forwardHostToPages, forwardHostToWindow, isFocusTarget, parseAgentRegistration, registerIpc, withIpcError, type RegisterIpcOptions } from './ipc.js';
 import { createRootsRegistry, FilesDeniedError, type RootsRegistry } from './roots.js';
-import { TTS_VOICES } from '../shared/tts-types.js';
-import type { TtsService, TtsState } from './assistant/tts.js';
+import type { TtsState } from './assistant/tts.js';
+
+const ABOUT_INFO: AboutInfo = {
+  version: '0.37.0',
+  commit: '2b52d262',
+  commitDate: '2026-11-17',
+  dirty: false,
+  arch: 'arm64',
+  electron: '44.0.0',
+  chrome: '140.0.0.0',
+  node: '24.0.0',
+  os: 'macOS 15.0',
+  appPath: '/Applications/Parley.app',
+  dataDir: '~/.parley',
+  updateChecks: true,
+  lastCheck: null,
+};
 
 /** Подставной `ipcMain`: сохраняет обработчики и умеет их дёргать, как настоящий `invoke`. */
 class FakeIpcMain {
@@ -48,17 +65,10 @@ class FakeIpcMain {
   }
 }
 
-/** Подменная служба нейроголоса (план 3b, B15): веса не скачаны, скачивание отдаёт один шаг прогресса. */
+/** Подменная служба озвучки: настройкам нужно только состояние. */
 function fakeTts() {
   return {
-    voices: vi.fn(async () => TTS_VOICES.map((voice) => ({ ...voice, downloaded: false }))),
-    download: vi.fn<TtsService['download']>(async (onProgress) => {
-      onProgress({ id: 'qwen3-tts-0.6b-q8_0', receivedBytes: 5, totalBytes: 10 });
-      return { ok: true };
-    }),
-    cancelDownload: vi.fn(),
-    remove: vi.fn(async () => undefined),
-    state: vi.fn((): TtsState => ({ state: 'not-downloaded' })),
+    state: vi.fn((): TtsState => ({ state: 'no-key' })),
   };
 }
 
@@ -95,6 +105,8 @@ const emulation = {
   })),
 };
 /** Ответы окна на просьбы агента (этап B2): main/browser/agent-ops.ts подменён — мост проверяет только форму. */
+/** Модуль клиентского сертификата: мост проверяет только форму ответа окна и передаёт `sender`. */
+const clientCert = { answer: vi.fn(), clear: vi.fn(async () => undefined) };
 const agentOps = { openTabResult: vi.fn(), registerTab: vi.fn(), captureReady: vi.fn(), stop: vi.fn(), focusReady: vi.fn() };
 
 /** Подставной webContents для моста `browser:*`: EventEmitter плюс то, что трогает мост. */
@@ -132,6 +144,7 @@ function fakeBrowserContents(
 
 function setup(
   overrides: {
+    worksSync?: RegisterIpcOptions['worksSync'];
     uiStore?: UiStore;
     layoutStore?: LayoutStore;
     notesStore?: NotesStore;
@@ -139,6 +152,8 @@ function setup(
     webContents?: Map<number, unknown>;
     onUiSaved?: () => void;
     appVersion?: string | null;
+    aboutInfo?: AboutInfo;
+    checkForUpdates?: () => Promise<UpdateCheckResult>;
     isIslandSender?: (sender: unknown) => boolean;
     islandActive?: () => boolean;
     reportSessionVisibility?: (event: { sender?: unknown; senderFrame?: unknown }, value: unknown) => void;
@@ -158,7 +173,11 @@ function setup(
   showItemInFolder: ReturnType<typeof vi.fn>;
   showNotification: ReturnType<typeof vi.fn>;
   takeFocusTarget: ReturnType<typeof vi.fn>;
-  getUpdate: ReturnType<typeof vi.fn>;
+  getUpdateState: ReturnType<typeof vi.fn>;
+  downloadUpdate: ReturnType<typeof vi.fn>;
+  cancelUpdateDownload: ReturnType<typeof vi.fn>;
+  installUpdate: ReturnType<typeof vi.fn>;
+  takeUpdateResult: ReturnType<typeof vi.fn>;
   openPath: ReturnType<typeof vi.fn>;
   saveDropImage: ReturnType<typeof vi.fn>;
   saveDiagnostics: ReturnType<typeof vi.fn>;
@@ -203,7 +222,11 @@ function setup(
   const showItemInFolder = vi.fn();
   const showNotification = vi.fn();
   const takeFocusTarget = vi.fn().mockReturnValue(null);
-  const getUpdate = vi.fn().mockResolvedValue(null);
+  const getUpdateState = vi.fn().mockReturnValue({ phase: 'idle' });
+  const downloadUpdate = vi.fn().mockResolvedValue(undefined);
+  const cancelUpdateDownload = vi.fn().mockResolvedValue(undefined);
+  const installUpdate = vi.fn().mockResolvedValue(undefined);
+  const takeUpdateResult = vi.fn().mockReturnValue(null);
   // Настоящие shell.openPath/showItemInFolder тесты не зовут никогда: открыли бы приложения
   // и Finder на экране человека (решение контролёра 5.2).
   const openPath = vi.fn().mockResolvedValue('');
@@ -233,6 +256,7 @@ function setup(
   registerIpc({
     ipcMain: ipcMain as unknown as IpcMain,
     connection,
+    ...(overrides.worksSync === undefined ? {} : { worksSync: overrides.worksSync }),
     layoutStore,
     uiStore,
     notesStore,
@@ -244,8 +268,14 @@ function setup(
     chooseFiles,
     showNotification,
     takeFocusTarget,
-    getUpdate,
+    getUpdateState,
+    downloadUpdate,
+    cancelUpdateDownload,
+    installUpdate,
+    takeUpdateResult,
     appVersion: overrides.appVersion === undefined ? '0.2.0-test' : overrides.appVersion,
+    aboutInfo: () => overrides.aboutInfo ?? ABOUT_INFO,
+    checkForUpdates: overrides.checkForUpdates ?? (async () => ({ kind: 'unavailable' as const })),
     ...(overrides.onUiSaved === undefined ? {} : { onUiSaved: overrides.onUiSaved }),
     ...(overrides.isIslandSender === undefined ? {} : { isIslandSender: overrides.isIslandSender }),
     ...(overrides.islandActive === undefined ? {} : { islandActive: overrides.islandActive }),
@@ -271,6 +301,7 @@ function setup(
       inspector,
       emulation,
       agent: agentOps,
+      clientCert,
     },
   });
 
@@ -287,7 +318,11 @@ function setup(
     showItemInFolder,
     showNotification,
     takeFocusTarget,
-    getUpdate,
+    getUpdateState,
+    downloadUpdate,
+    cancelUpdateDownload,
+    installUpdate,
+    takeUpdateResult,
     openPath,
     saveDropImage,
     saveDiagnostics,
@@ -306,13 +341,15 @@ describe('registerIpc', () => {
     ipcMain.invoke('app:island-shortcut-suspend', true);
     expect(suspend).toHaveBeenCalledWith(true);
   });
-  it('terminal session target is additive, while cardId+terminal and other view values are rejected', () => {
+  it('terminal and chat session targets are additive, while cardId+view and other view values are rejected', () => {
     const session = { kind: 'session', ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-01' } };
     expect(isFocusTarget(session)).toBe(true);
     expect(isFocusTarget({ ...session, cardId: 'c-1' })).toBe(true);
     expect(isFocusTarget({ ...session, view: 'terminal' })).toBe(true);
-    for (const view of ['chat', null, false, 1]) expect(isFocusTarget({ ...session, view })).toBe(false);
+    expect(isFocusTarget({ ...session, view: 'chat' })).toBe(true);
+    for (const view of ['other', null, false, 1]) expect(isFocusTarget({ ...session, view })).toBe(false);
     expect(isFocusTarget({ ...session, view: 'terminal', cardId: 'c-1' })).toBe(false);
+    expect(isFocusTarget({ ...session, view: 'chat', cardId: 'c-1' })).toBe(false);
   });
   it('session-visibility preserves sender and main-frame identity for the guarded relay', () => {
     const reportSessionVisibility = vi.fn();
@@ -558,6 +595,22 @@ describe('registerIpc', () => {
     expect(saveDropImage).not.toHaveBeenCalled();
   });
 
+  it('app:import-drop-image возвращает копию, а отказ передаёт окну без исходного пути вместо копии', async () => {
+    const { ipcMain } = setup();
+    const copy = vi.spyOn(drops, 'importDropImage').mockResolvedValue('/h/drops/copy.jpg');
+    try {
+      expect(await ipcMain.invoke('app:import-drop-image', '/external/image.jpg')).toBe('/h/drops/copy.jpg');
+      expect(copy).toHaveBeenCalledWith('/external/image.jpg');
+      copy.mockRejectedValue(new DropTooLargeError(MAX_DROP_IMAGE_BYTES + 1));
+      await expect(ipcMain.invoke('app:import-drop-image', '/external/image.jpg')).rejects.toSatisfy((error: unknown) => {
+        expect(decodeIpcError(error).code).toBe('drops:too-large');
+        return true;
+      });
+    } finally {
+      copy.mockRestore();
+    }
+  });
+
   it('app:image-thumbnail отдаёт путь из окна модулю миниатюр как есть и возвращает его ответ; сбой доходит с кодом failed', async () => {
     const { ipcMain, imageThumbnail } = setup();
     expect(await ipcMain.invoke('app:image-thumbnail', '/h/a b.png')).toBe('data:image/png;base64,AAAA');
@@ -653,37 +706,24 @@ describe('registerIpc', () => {
     }
     expect(showItemInFolder).not.toHaveBeenCalled();
   });
+
+  it('P4a main lookup uses the committed sync view instead of another global works.list RPC', async () => {
+    const snapshotForLookup = vi.fn().mockResolvedValue({ entries: [{ projectPath: '/tmp/proj', map: { work: { id: 'w-0001' } } }], branches: {} });
+    const { ipcMain, connection, showItemInFolder } = setup({ worksSync: { snapshotForLookup } });
+    await ipcMain.invoke('app:reveal-work', '/tmp/proj', 'w-0001');
+    expect(snapshotForLookup).toHaveBeenCalledTimes(1);
+    expect(connection.call).not.toHaveBeenCalled();
+    expect(showItemInFolder).toHaveBeenCalledWith('/tmp/proj');
+  });
 });
 
-describe('нейроголос помощника для настроек (план 3b, B15)', () => {
-  it('app:assistant-voices отдаёт каталог службы; G3: нескачанный голос — downloaded: false, ничего не качается само', async () => {
-    const { ipcMain, tts } = setup();
-    const voices = (await ipcMain.invoke('app:assistant-voices')) as { id: string; downloaded: boolean }[];
-    expect(voices.map((voice) => voice.id)).toEqual(TTS_VOICES.map((voice) => voice.id));
-    expect(voices.every((voice) => !voice.downloaded)).toBe(true);
-    expect(await ipcMain.invoke('app:assistant-voice-state')).toEqual({ state: 'not-downloaded' });
-    expect(tts.download).not.toHaveBeenCalled();
-  });
-
-  it('app:assistant-voice-download качает по запросу и шлёт прогресс отправителю; закрытому окну — нет', async () => {
-    const { ipcMain, tts } = setup();
-    const sender = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    await expect(ipcMain.invokeWithEvent('app:assistant-voice-download', { sender })).resolves.toEqual({ ok: true });
-    expect(tts.download).toHaveBeenCalledTimes(1);
-    expect(sender.send).toHaveBeenCalledWith('app:assistant-voice-progress', { id: 'qwen3-tts-0.6b-q8_0', receivedBytes: 5, totalBytes: 10 });
-    const gone = { isDestroyed: vi.fn(() => true), send: vi.fn() };
-    await ipcMain.invokeWithEvent('app:assistant-voice-download', { sender: gone });
-    expect(gone.send).not.toHaveBeenCalled();
-  });
-
-  it('D5: app:assistant-voice-cancel → cancelDownload, app:assistant-voice-remove → remove', async () => {
-    const { ipcMain, tts } = setup();
-    await ipcMain.invoke('app:assistant-voice-cancel');
-    expect(tts.cancelDownload).toHaveBeenCalledTimes(1);
-    expect(tts.remove).not.toHaveBeenCalled();
-    await ipcMain.invoke('app:assistant-voice-remove');
-    expect(tts.remove).toHaveBeenCalledTimes(1);
-    expect(tts.download).not.toHaveBeenCalled();
+describe('озвучка помощника для настроек (S-del)', () => {
+  it('app:assistant-voice-state отдаёт состояние службы; каналов каталога, скачивания и удаления весов больше нет', async () => {
+    const { ipcMain } = setup();
+    expect(await ipcMain.invoke('app:assistant-voice-state')).toEqual({ state: 'no-key' });
+    for (const channel of ['voices', 'voice-models', 'voice-download', 'voice-cancel', 'voice-remove']) {
+      expect(() => ipcMain.invoke(`app:assistant-${channel}`), channel).toThrow();
+    }
   });
 });
 
@@ -773,15 +813,17 @@ describe('app:save-diagnostics', () => {
     expect(insideAnyRoot).not.toHaveBeenCalled();
   });
 
-  it('чужой путь вне корней по-прежнему отказ files:denied, даже после сохранения архива', async () => {
+  it('несуществующий путь по-прежнему отказ files:denied, даже после сохранения архива; существующий вне корней показывается', async () => {
     const { roots } = deniedRoots();
     const { ipcMain, showItemInFolder } = setup({ roots });
     await ipcMain.invoke('app:save-diagnostics', { profile: false });
     showItemInFolder.mockClear();
 
     expect(await codeOf(ipcMain.invoke('app:show-in-finder', '/h/Downloads/other.zip'))).toBe('files:denied');
-    expect(await codeOf(ipcMain.invoke('app:show-in-finder', '/etc/hosts'))).toBe('files:denied');
     expect(showItemInFolder).not.toHaveBeenCalled();
+    // ⌘-клик по пути вне корней, 2026-10-31: показ в Finder ничего не запускает.
+    expect(await ipcMain.invoke('app:show-in-finder', '/etc/hosts')).toBeUndefined();
+    expect(showItemInFolder).toHaveBeenCalledWith('/etc/hosts');
   });
 });
 
@@ -947,6 +989,66 @@ describe('host:call от острова', () => {
   const REF = { projectPath: '/p', workId: 'w-1', sessionId: 's-01' };
   const at = '2026-10-26T10:00:00.000Z';
   const progress = { revision: 1, availability: 'available', current: null, recent: [], truncated: false };
+
+  it('admits mail only from registered main frames and bounds pending calls across both surfaces', async () => {
+    const { ipcMain, connection } = setup(options);
+    const channels = new EventEmitter();
+    const contents = [island, { id: 100 }, { id: 101 }].map(value => Object.assign(new EventEmitter(), value, { mainFrame: {}, send: vi.fn() }));
+    const windows = contents.map(webContents => Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false }));
+    const sync = { retry: vi.fn() } as unknown as import('./works-sync.js').DesktopWorksSync;
+    const dispose = windows.map((window, index) => bindWorksSyncWindow(channels as IpcMain, window as unknown as BrowserWindow, sync, index === 0));
+    const pending: Array<{ resolve(value: unknown): void; reject(error: Error): void }> = [];
+    vi.mocked(connection.call).mockImplementation(() => new Promise((resolve, reject) => { pending.push({ resolve, reject }); }));
+    const params = { projectPath: '/p', workId: 'w-1', cursor: 'mail-cursor' };
+    const invoke = (index: number, frame = contents[index]!.mainFrame) => ipcMain.invokeWithEvent('host:call',
+      { sender: contents[index], senderFrame: frame }, 'works.mailState', params) as Promise<unknown>;
+    try {
+      await expect(ipcMain.invoke('host:call', 'works.mailState', params)).rejects.toBeTruthy();
+      await expect(invoke(0, {})).rejects.toBeTruthy();
+      const a = invoke(0), b = invoke(1);
+      expect(await invoke(0)).toEqual({ kind: 'mail-unavailable', reason: 'busy' });
+      expect(await invoke(2)).toEqual({ kind: 'mail-unavailable', reason: 'busy' });
+      expect(connection.call).toHaveBeenCalledTimes(2);
+      // Reload/reset and sender destruction cannot release ownership of an unresolved RPC.
+      contents[0]!.emit('did-start-navigation', {}, 'about:blank', false, true);
+      expect(await invoke(0)).toEqual({ kind: 'mail-unavailable', reason: 'busy' });
+      contents[0]!.emit('destroyed');
+      const ended = a.catch(error => error);
+      await expect(invoke(0)).rejects.toBeTruthy();
+      expect(await invoke(2)).toEqual({ kind: 'mail-unavailable', reason: 'busy' });
+      pending[0]!.resolve({ kind: 'mail-unavailable', reason: 'retry' });
+      expect(await ended).toBeInstanceOf(Error);
+      const c = invoke(2);
+      expect(connection.call).toHaveBeenCalledTimes(3);
+      pending[1]!.reject(new Error('connection lost'));
+      pending[2]!.resolve({ kind: 'mail-unavailable', reason: 'retry' });
+      await expect(b).rejects.toBeTruthy();
+      await expect(c).resolves.toEqual({ kind: 'mail-unavailable', reason: 'retry' });
+      await expect(ipcMain.invokeWithEvent('host:call', { sender: island }, 'works.sync', { base: 0 })).rejects.toBeTruthy();
+      expect(connection.call).not.toHaveBeenCalledWith('works.sync', expect.anything());
+    } finally { dispose.forEach(fn => fn()); }
+  });
+
+  it('routes trusted retry through main-owned disconnected recovery while normal structural retry stays unchanged', async () => {
+    const channels = new EventEmitter();
+    const contents = Object.assign(new EventEmitter(), { mainFrame: {}, send: vi.fn() });
+    const window = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false });
+    const sync = { retry: vi.fn() } as unknown as import('./works-sync.js').DesktopWorksSync;
+    const recovery = vi.fn<() => Promise<void> | null>(() => Promise.reject(new Error('failed handshake')));
+    const dispose = bindWorksSyncWindow(channels as IpcMain, window as unknown as BrowserWindow, sync, false, recovery);
+    try {
+      const event = { sender: contents, senderFrame: contents.mainFrame };
+      channels.emit('works-sync:retry', { ...event, senderFrame: {} });
+      expect(recovery).not.toHaveBeenCalled();
+      channels.emit('works-sync:retry', event);
+      await Promise.resolve();
+      expect(recovery).toHaveBeenCalledTimes(1);
+      expect(sync.retry).not.toHaveBeenCalled();
+      recovery.mockReturnValue(null);
+      channels.emit('works-sync:retry', event);
+      expect(sync.retry).toHaveBeenCalledTimes(1);
+    } finally { dispose(); }
+  });
 
   it('progress строго валидирует params/result и ограничивает каждый sender интервалом 250ms', async () => {
     vi.useFakeTimers();
@@ -1129,23 +1231,69 @@ describe('registerIpc — app:version (хост другой сборки, 0.2.0
   });
 });
 
-describe('registerIpc — app:get-update (V6 плана релиза 0.1.0)', () => {
-  const update = { version: '0.2.0', url: 'https://github.com/Kalmbik61/Parley/releases/tag/v0.2.0' };
+describe('registerIpc — app:about-info', () => {
+  it('отдаёт то, что вернула опция', async () => {
+    const info: AboutInfo = { ...ABOUT_INFO, version: null, commit: null, dirty: true };
+    const { ipcMain } = setup({ aboutInfo: info });
+    await expect(ipcMain.invoke('app:about-info')).resolves.toEqual(info);
+  });
+});
 
-  it('отдаёт то, что нашла проверка main; ничего не нашла или выключена — null', async () => {
-    const { ipcMain, getUpdate } = setup();
-    getUpdate.mockResolvedValueOnce(update).mockResolvedValueOnce(null);
+describe('registerIpc — app:check-for-updates', () => {
+  it('отдаёт итог опции', async () => {
+    const result: UpdateCheckResult = { kind: 'available', latest: '0.38.0', checkedAt: 5 };
+    const { ipcMain } = setup({ checkForUpdates: async () => result });
+    await expect(ipcMain.invoke('app:check-for-updates')).resolves.toEqual(result);
+  });
+});
 
-    await expect(ipcMain.invoke('app:get-update')).resolves.toEqual(update);
-    await expect(ipcMain.invoke('app:get-update')).resolves.toBeNull();
-    expect(getUpdate).toHaveBeenCalledTimes(2);
+describe('registerIpc — самообновление (спека self-update §5.1)', () => {
+  const available = {
+    phase: 'available',
+    version: '0.2.0',
+    url: 'https://github.com/Kalmbik61/Parley/releases/tag/v0.2.0',
+    canInstall: true,
+  };
+
+  it('app:get-update-state отдаёт текущее состояние установщика', async () => {
+    const { ipcMain, getUpdateState } = setup();
+    getUpdateState.mockReturnValueOnce(available).mockReturnValueOnce({ phase: 'idle' });
+
+    await expect(ipcMain.invoke('app:get-update-state')).resolves.toEqual(available);
+    await expect(ipcMain.invoke('app:get-update-state')).resolves.toEqual({ phase: 'idle' });
+    expect(getUpdateState).toHaveBeenCalledTimes(2);
   });
 
-  it('отказ проверки — код failed, как у прочих каналов', async () => {
-    const { ipcMain, getUpdate } = setup();
-    getUpdate.mockRejectedValueOnce(new Error('boom'));
+  it('SU-08: download, cancel и install зовут установщик без параметров, что бы ни прислало окно', async () => {
+    const { ipcMain, downloadUpdate, cancelUpdateDownload, installUpdate } = setup();
 
-    expect(await codeOf(ipcMain.invoke('app:get-update'))).toBe('failed');
+    await ipcMain.invoke('app:download-update', '9.9.9', '/etc/passwd');
+    await ipcMain.invoke('app:cancel-update-download', { version: '9.9.9' });
+    await ipcMain.invoke('app:install-update', 'https://evil.example/a.zip');
+
+    expect(downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(downloadUpdate).toHaveBeenCalledWith();
+    expect(cancelUpdateDownload).toHaveBeenCalledTimes(1);
+    expect(cancelUpdateDownload).toHaveBeenCalledWith();
+    expect(installUpdate).toHaveBeenCalledTimes(1);
+    expect(installUpdate).toHaveBeenCalledWith();
+  });
+
+  it('app:take-update-result отдаёт итог из main без параметров; пусто — null', async () => {
+    const { ipcMain, takeUpdateResult } = setup();
+    takeUpdateResult.mockReturnValueOnce({ kind: 'updated', version: '0.2.0' }).mockReturnValueOnce(null);
+
+    await expect(ipcMain.invoke('app:take-update-result', 'x')).resolves.toEqual({ kind: 'updated', version: '0.2.0' });
+    await expect(ipcMain.invoke('app:take-update-result')).resolves.toBeNull();
+    expect(takeUpdateResult).toHaveBeenNthCalledWith(1);
+    expect(takeUpdateResult).toHaveBeenNthCalledWith(2);
+  });
+
+  it('отказ установщика — код failed, как у прочих каналов', async () => {
+    const { ipcMain, downloadUpdate } = setup();
+    downloadUpdate.mockRejectedValueOnce(new Error('boom'));
+
+    expect(await codeOf(ipcMain.invoke('app:download-update'))).toBe('failed');
   });
 
   it('app:save-ui после записи зовёт onUiSaved (включённая проверка версии идёт сразу); без записи — не зовёт', async () => {
@@ -1363,15 +1511,18 @@ describe('app:open-path и app:show-in-finder (кусок 5.2, тест 13)', ()
     expect(await codeOf(ipcMain.invoke('app:open-path', path.join(project, 'a.txt')))).toBe('failed');
   });
 
-  it('путь вне корней — files:denied; showInFinder — то же, а внутри корня зовёт showItemInFolder с раскрытым путём', async () => {
+  it('openPath вне корней — files:denied; showInFinder вне корней (2026-10-31) показывает существующий путь, внутри корня — с раскрытым', async () => {
     await writeFile(path.join(dir, 'outside.txt'), '');
     await writeFile(path.join(project, 'a.txt'), '');
     const { ipcMain, openPath, showItemInFolder } = setup({ roots });
     expect(await codeOf(ipcMain.invoke('app:open-path', path.join(dir, 'outside.txt')))).toBe('files:denied');
     expect(await codeOf(ipcMain.invoke('app:open-path', '/etc/hosts'))).toBe('files:denied');
-    expect(await codeOf(ipcMain.invoke('app:show-in-finder', '/etc/hosts'))).toBe('files:denied');
+    expect(await codeOf(ipcMain.invoke('app:show-in-finder', path.join(dir, 'missing.txt')))).toBe('files:denied');
     expect(openPath).not.toHaveBeenCalled();
     expect(showItemInFolder).not.toHaveBeenCalled();
+    expect(await ipcMain.invoke('app:show-in-finder', path.join(dir, 'outside.txt'))).toBeUndefined();
+    expect(showItemInFolder).toHaveBeenCalledWith(path.join(dir, 'outside.txt'));
+    showItemInFolder.mockClear();
 
     expect(await ipcMain.invoke('app:show-in-finder', '~/proj/a.txt')).toBeUndefined();
     expect(showItemInFolder).toHaveBeenCalledWith(path.join(project, 'a.txt'));
@@ -1522,13 +1673,50 @@ describe('мост browser:* (тест 8 куска 9.1)', () => {
     expect(guest.setZoomLevel).toHaveBeenCalledTimes(3);
   });
 
-  it('clear-data — clearStorageData() и clearCache() раздела', async () => {
+  it('cert-response: requestId, отпечаток и remember проверяются; верный вызов передаёт sender события в clientCert.answer', async () => {
+    clientCert.answer.mockClear();
+    const { ipcMain } = browserSetup();
+    const sender = { id: 1 };
+    const send = (...args: unknown[]) => ipcMain.invokeWithEvent('browser:cert-response', { sender }, ...args);
+    for (const id of [42, '', 'x'.repeat(65), null, undefined]) {
+      expect(await codeOf(send(id, 'sha256/a', false)), String(id)).toBe('bad_request');
+    }
+    for (const fingerprint of [42, undefined, {}, 'f'.repeat(257)]) {
+      expect(await codeOf(send('r1', fingerprint, false)), String(fingerprint)).toBe('bad_request');
+    }
+    for (const remember of ['yes', 1, null, undefined]) {
+      expect(await codeOf(send('r1', 'sha256/a', remember)), String(remember)).toBe('bad_request');
+    }
+    expect(clientCert.answer).not.toHaveBeenCalled();
+
+    await send('r1', 'sha256/a', true);
+    expect(clientCert.answer).toHaveBeenLastCalledWith('r1', 'sha256/a', true, sender);
+    await send('r2', 'sha256/b', false);
+    expect(clientCert.answer).toHaveBeenLastCalledWith('r2', 'sha256/b', false, sender);
+    await send('x'.repeat(64), 'f'.repeat(256), false);
+    expect(clientCert.answer).toHaveBeenCalledTimes(3);
+  });
+
+  it('cert-response: null — «не сейчас», answer(requestId, null, false, sender) даже при remember = true', async () => {
+    clientCert.answer.mockClear();
+    const { ipcMain } = browserSetup();
+    const sender = { id: 1 };
+    await ipcMain.invokeWithEvent('browser:cert-response', { sender }, 'r3', null, true);
+    expect(clientCert.answer).toHaveBeenCalledTimes(1);
+    expect(clientCert.answer).toHaveBeenCalledWith('r3', null, false, sender);
+  });
+
+  it('clear-data — clearStorageData() и clearCache() раздела, затем clientCert.clear()', async () => {
     browserSession.clearStorageData.mockClear();
     browserSession.clearCache.mockClear();
+    clientCert.clear.mockClear();
     const { ipcMain } = browserSetup();
     await ipcMain.invoke('browser:clear-data');
     expect(browserSession.clearStorageData).toHaveBeenCalledTimes(1);
     expect(browserSession.clearCache).toHaveBeenCalledTimes(1);
+    expect(clientCert.clear).toHaveBeenCalledTimes(1);
+    const order = [browserSession.clearStorageData, browserSession.clearCache, clientCert.clear].map((fn) => fn.mock.invocationCallOrder[0] ?? 0);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(otherSession.clearStorageData).not.toHaveBeenCalled();
   });
 
@@ -1665,9 +1853,9 @@ describe('канал агента — только для main (этап B2, с�
     return 'resolved';
   };
 
-  it('host:call не пускает browser.agentResult: ответ на операцию агента шлёт только main', async () => {
+  it.each(['browser.agentResult', 'works.sync'])('host:call не пускает main-only метод %s', async (method) => {
     const { ipcMain, connection } = setup();
-    await expect(ipcMain.invoke('host:call', 'browser.agentResult', { opId: 'op-1', ok: true, result: {} })).rejects.toBeDefined();
+    await expect(ipcMain.invoke('host:call', method, method === 'works.sync' ? { base: 0 } : { opId: 'op-1', ok: true, result: {} })).rejects.toBeDefined();
     expect(connection.call).not.toHaveBeenCalled();
     // Положительный контроль: обычный метод проходит тем же путём.
     await ipcMain.invoke('host:call', 'works.list', {});
@@ -1702,7 +1890,14 @@ describe('канал агента — только для main (этап B2, с�
     expect(agentOps.openTabResult).toHaveBeenLastCalledWith('r2', { error: 'limit' });
     await ipcMain.invoke('browser:agent-open-tab-result', 'r3', { error: 'no_work' });
     expect(agentOps.openTabResult).toHaveBeenLastCalledWith('r3', { error: 'no_work' });
+    await ipcMain.invoke('browser:agent-open-tab-result', 'r3c', { closed: true });
+    expect(agentOps.openTabResult).toHaveBeenLastCalledWith('r3c', { closed: true });
+    for (const error of ['not_agent', 'no_page']) {
+      await ipcMain.invoke('browser:agent-open-tab-result', 'r3d', { error });
+      expect(agentOps.openTabResult).toHaveBeenLastCalledWith('r3d', { error });
+    }
     const bad: Array<[unknown, unknown]> = [
+      ['r4', { closed: false }],
       ['r4', { tabId: 'terminal:s-01', reused: false, mounted: true }],
       ['r4', { tabId: 'browser:abc123', reused: 'yes', mounted: true }],
       ['r4', { tabId: 'browser:abc123', reused: false }],
@@ -1716,7 +1911,7 @@ describe('канал агента — только для main (этап B2, с�
     for (const [requestId, raw] of bad) {
       expect(await codeOf(ipcMain.invoke('browser:agent-open-tab-result', requestId, raw)), JSON.stringify(raw)).toBe('bad_request');
     }
-    expect(agentOps.openTabResult).toHaveBeenCalledTimes(4);
+    expect(agentOps.openTabResult).toHaveBeenCalledTimes(7);
   });
 
   it('agent-capture-ready: id поверхности снимка — в main; не строка, пустой и длиннее 64 — bad_request', async () => {

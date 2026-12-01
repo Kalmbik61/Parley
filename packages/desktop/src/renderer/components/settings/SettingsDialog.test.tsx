@@ -24,6 +24,8 @@ const CONFIG = {
   channelPush: true,
   messageRate: 20,
   resumeRate: 6,
+  // Как у хоста по умолчанию: сон выключен.
+  sleepAfterMinutes: 0,
   autoLaunch: true,
   agentSkills: true,
   // Как у хоста по умолчанию (с 2026-10-06).
@@ -68,12 +70,29 @@ function switchTo(section: string): void {
 }
 
 describe('SettingsDialog — тест 1 куска 1.4: секции спеки 4.10', () => {
+  it('сохраняет язык интерфейса отдельным патчем и сообщает о перезапуске', async () => {
+    const bridge = createFakeBridge();
+    const saveUi = vi.spyOn(bridge.app, 'saveUi');
+    openSettings(bridge);
+
+    const select = await screen.findByRole('combobox', { name: 'Interface language' });
+    expect((select as HTMLSelectElement).value).toBe('en');
+    expect(within(select).getAllByRole('option')).toHaveLength(2);
+    expect(within(select).getByRole('option', { name: 'English' })).toBeTruthy();
+    expect(within(select).getByRole('option', { name: 'Русский' })).toBeTruthy();
+    fireEvent.change(select, { target: { value: 'ru' } });
+
+    await waitFor(() => expect((select as HTMLSelectElement).value).toBe('ru'));
+    expect(saveUi).toHaveBeenCalledWith({ locale: 'ru' });
+    expect(screen.getByText('Restart Parley to apply language changes.')).toBeTruthy();
+  });
+
   it('поля темы TUI нет ни на одной секции', async () => {
     const bridge = createFakeBridge();
     openSettings(bridge);
 
     // «Вид» — активная секция по умолчанию.
-    await screen.findByText('System');
+    await screen.findByRole('radio', { name: 'System' });
     expect(screen.queryByText('Theme')).toBeNull();
 
     switchTo('Terminal');
@@ -102,6 +121,19 @@ describe('SettingsDialog — тест 1 куска 1.4: секции спеки 
 
     await waitFor(() => expect(setAppearanceSpy).toHaveBeenCalledWith('dark'));
     expect(saveUiSpy).not.toHaveBeenCalled();
+  });
+
+  it('«Finished turns»: по умолчанию «Fold work»; выбор зовёт app.saveUi({ chatFold })', async () => {
+    const bridge = createFakeBridge();
+    const saveUiSpy = vi.spyOn(bridge.app, 'saveUi');
+    openSettings(bridge);
+
+    const fold = await screen.findByRole('radio', { name: 'Fold work' });
+    expect(fold.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('radio', { name: 'Final answer only' }));
+
+    await waitFor(() => expect(saveUiSpy).toHaveBeenCalledWith({ chatFold: 'final' }));
+    expect(screen.getByRole('radio', { name: 'Final answer only' }).getAttribute('aria-checked')).toBe('true');
   });
 
   it('переключатель «звук» зовёт app.saveUi({ notifications: { …, sound: false } })', async () => {
@@ -298,23 +330,22 @@ describe('SettingsDialog — тест 3: ошибка хоста при сохр
   });
 });
 
-// V6 плана релиза 0.1.0: переключатель проверки новой версии. Своей секции «General» в окне нет — он стоит в
-// «Notifications», под подсказкой про системные настройки.
+// V6 плана релиза 0.1.0: переключатель проверки новой версии; с 0.38 — в разделе About.
 describe('SettingsDialog — переключатель «Check for updates» (V6 плана релиза 0.1.0)', () => {
-  it('в секции Notifications, включён по умолчанию, с пояснением о GitHub; на других секциях его нет', async () => {
+  it('в секции About, включён по умолчанию, с пояснением о GitHub; на других секциях его нет', async () => {
     const bridge = createFakeBridge();
     openSettings(bridge);
 
-    switchTo('Notifications');
-    const toggle = await screen.findByRole('switch', { name: 'Check for updates' });
+    switchTo('About');
+    const toggle = await screen.findByRole('switch', { name: 'Check for updates automatically' });
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText(/Looks for a newer Parley release on GitHub/)).toBeTruthy();
 
     switchTo('Appearance');
-    expect(screen.queryByRole('switch', { name: 'Check for updates' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Check for updates automatically' })).toBeNull();
     switchTo('Agents');
     await screen.findByText('Worktree root');
-    expect(screen.queryByRole('switch', { name: 'Check for updates' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Check for updates automatically' })).toBeNull();
   });
 
   it('клик выключает: app.saveUi({ checkForUpdates: false }) и зеркало ui; повторный — включает', async () => {
@@ -322,11 +353,11 @@ describe('SettingsDialog — переключатель «Check for updates» (V
     const saveUiSpy = vi.spyOn(bridge.app, 'saveUi');
     openSettings(bridge);
 
-    switchTo('Notifications');
-    fireEvent.click(await screen.findByRole('switch', { name: 'Check for updates' }));
+    switchTo('About');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Check for updates automatically' }));
 
     await waitFor(() => expect(saveUiSpy).toHaveBeenCalledWith({ checkForUpdates: false }));
-    const toggle = screen.getByRole('switch', { name: 'Check for updates' });
+    const toggle = screen.getByRole('switch', { name: 'Check for updates automatically' });
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
     expect(useUiStore.getState().ui.checkForUpdates).toBe(false);
 
@@ -340,8 +371,8 @@ describe('SettingsDialog — переключатель «Check for updates» (V
     await bridge.app.saveUi({ checkForUpdates: false });
     openSettings(bridge);
 
-    switchTo('Notifications');
-    const toggle = await screen.findByRole('switch', { name: 'Check for updates' });
+    switchTo('About');
+    const toggle = await screen.findByRole('switch', { name: 'Check for updates automatically' });
 
     expect(toggle.getAttribute('aria-checked')).toBe('false');
   });
@@ -351,8 +382,8 @@ describe('SettingsDialog — переключатель «Check for updates» (V
     await bridge.app.saveUi({ dismissedUpdate: '0.2.0', notifications: { ...DEFAULT_UI.notifications, sound: false } });
     openSettings(bridge);
 
-    switchTo('Notifications');
-    fireEvent.click(await screen.findByRole('switch', { name: 'Check for updates' }));
+    switchTo('About');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Check for updates automatically' }));
 
     await waitFor(() => expect(useUiStore.getState().ui.checkForUpdates).toBe(false));
     expect(useUiStore.getState().ui.dismissedUpdate).toBe('0.2.0');
@@ -368,10 +399,10 @@ describe('SettingsDialog — переключатель «Check for updates» (V
     useUiStore.getState().init(bridge);
     render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
 
-    switchTo('Notifications');
-    await screen.findByText('Not getting notifications? System Settings → Notifications → Parley');
+    switchTo('About');
+    await screen.findByRole('button', { name: 'Check now' });
 
-    expect(screen.queryByRole('switch', { name: 'Check for updates' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Check for updates automatically' })).toBeNull();
   });
 });
 
@@ -645,19 +676,21 @@ describe('SettingsDialog — пороги бюджета работы (P37)', ()
   const LIMITS = {
     workConcurrent: 10, roomConcurrent: 6, workNewSessions: 30, roomNewSessions: 12, spawnDepth: 3,
     workLaunches: 40, roomLaunches: 20, workMessages: 200, roomMessages: 100, fanout: 400,
+    swarmSessions: 16, swarmConcurrent: 8, workSwarmSessions: 64, workSwarms: 6, swarmMinutes: 90,
   };
   const WITH_LIMITS = { ...CONFIG, ...LIMITS };
 
-  it('подраздел показывает все десять порогов с границами, а подсказка называет, что это не токены и не деньги', async () => {
+  it('подраздел показывает все пороги с границами, а подсказка называет, что это не токены и не деньги', async () => {
     const bridge = createFakeBridge();
     bridge.setHandler('settings.get', () => ({ config: WITH_LIMITS, locked: {} }));
     render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
 
     switchTo('Agents');
     const section = await screen.findByRole('region', { name: 'Work limits' });
-    expect(section.querySelectorAll('input')).toHaveLength(9);
+    expect(section.querySelectorAll('input')).toHaveLength(14);
+    expect(section.textContent).toContain('Swarm lifetime, minutes (0 = no limit) (0…1440)');
     expect(section.textContent).toContain('Running sessions, workspace (1…64)');
-    expect(section.textContent).toContain('Agent-created sessions, room (0…1000)');
+    expect(section.textContent).toContain('Agent-created sessions per day, room (0…1000)');
     expect(section.textContent).toContain('not tokens or money');
     expect(section.textContent).toContain('Subagents a CLI starts inside its own session are not counted');
     expect(screen.queryByLabelText(/Spawn depth/)).toBeNull();
@@ -846,6 +879,257 @@ describe('SettingsDialog — Lean agent sessions', () => {
   });
 });
 
+// Сон простаивающих агентов (план сна, задача 3): минуты простоя, 0 — сон выключен.
+describe('SettingsDialog — Sleep idle agents after', () => {
+  const LABEL = 'Sleep idle agents after (min, 0 = off)';
+
+  it('поле стоит сразу после «Session wake-ups per hour» и показывает значение конфига', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({ config: { ...CONFIG, sleepAfterMinutes: 45 }, locked: {} }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    const input = (await screen.findByLabelText(LABEL)) as HTMLInputElement;
+    expect(input.value).toBe('45');
+    expect(input.disabled).toBe(false);
+
+    // Соседи по порядку полей: следующее за «Session wake-ups per hour» — это оно.
+    const wakeUps = screen.getByLabelText(/Session wake-ups per hour/) as HTMLInputElement;
+    const fields = Array.from(screen.getByTestId('settings-pane').querySelectorAll('input'));
+    expect(fields.indexOf(input)).toBe(fields.indexOf(wakeUps) + 1);
+  });
+
+  it('blur зовёт settings.set с ключом и текстом, ответ хоста применён', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({ config: CONFIG, locked: {} }));
+    bridge.setHandler('settings.set', ({ key, value }) => ({ config: { ...CONFIG, [key]: Number(value) } }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    const input = await screen.findByLabelText(LABEL);
+    fireEvent.change(input, { target: { value: '60' } });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(bridge.calls).toContainEqual({ method: 'settings.set', params: { key: 'sleepAfterMinutes', value: '60' } }),
+    );
+  });
+
+  it('задано переменной окружения: неактивно и подписано именем переменной', async () => {
+    const bridge = createFakeBridge();
+    openSettings(bridge, { sleepAfterMinutes: 'PARLEY_SLEEP_AFTER_MINUTES' });
+
+    switchTo('Agents');
+    await screen.findByText(/set by PARLEY_SLEEP_AFTER_MINUTES/);
+
+    expect((screen.getByLabelText(/Sleep idle agents after/) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('хост прежней версии ключа не знает — поля нет, соседние на месте', async () => {
+    const bridge = createFakeBridge();
+    const oldHost: Partial<typeof CONFIG> = { ...CONFIG };
+    delete oldHost.sleepAfterMinutes;
+    bridge.setHandler('settings.get', () => ({ config: oldHost as typeof CONFIG, locked: {} }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    await screen.findByText('Worktree root');
+    expect(screen.queryByLabelText(/Sleep idle agents after/)).toBeNull();
+    expect(screen.getByLabelText(/Session wake-ups per hour/)).toBeTruthy();
+  });
+});
+
+// Потолок CLI на машине и сон под давлением (план ёмкости 2, задача 10; спека 4.4): два поля вслед за «Sleep idle agents after».
+describe('SettingsDialog — потолок машины и сон под давлением', () => {
+  const PRESSURE_LABEL = 'Sleep idle agents sooner when the machine is busy (min, 1–60)';
+  const LIMIT_LABEL = 'Agents running at once on this machine (off, auto or 1–128)';
+  const LIMIT_HINT = 'Auto is 75% of RAM in GB. At the limit, agent launches wait in a queue; your own launches may go up to 2 over it.';
+  const WARNING = 'Sleep is off: idle agents keep their slots, so queued launches may wait a long time.';
+  // Как у хоста по умолчанию (спека 4.4): под давлением — 5 минут, потолок выключен.
+  const MACHINE = { ...CONFIG, sleepUnderPressureMinutes: 5, machineConcurrent: 'off' };
+
+  it('оба поля показывают значения конфига и стоят сразу после «Sleep idle agents after»; подсказка — под полем потолка', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({
+      config: { ...MACHINE, sleepAfterMinutes: 45, sleepUnderPressureMinutes: 10, machineConcurrent: 18 },
+      locked: {},
+    }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    const pressure = (await screen.findByLabelText(PRESSURE_LABEL)) as HTMLInputElement;
+    const limit = screen.getByLabelText(LIMIT_LABEL) as HTMLInputElement;
+    expect(pressure.value).toBe('10');
+    expect(limit.value).toBe('18');
+    expect(pressure.disabled).toBe(false);
+    expect(limit.disabled).toBe(false);
+
+    const sleep = screen.getByLabelText('Sleep idle agents after (min, 0 = off)') as HTMLInputElement;
+    const fields = Array.from(screen.getByTestId('settings-pane').querySelectorAll('input'));
+    expect(fields.indexOf(pressure)).toBe(fields.indexOf(sleep) + 1);
+    expect(fields.indexOf(limit)).toBe(fields.indexOf(sleep) + 2);
+
+    // Подсказка — отдельная строка после поля, а не часть его подписи: подпись остаётся точной.
+    const hint = screen.getByText(LIMIT_HINT);
+    expect(limit.closest('label')?.contains(hint)).toBe(false);
+    expect(limit.closest('label')?.nextElementSibling).toBe(hint);
+  });
+
+  it('потолок «off» и «auto» показаны словами, как хранит конфиг', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({ config: MACHINE, locked: {} }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    expect(((await screen.findByLabelText(LIMIT_LABEL)) as HTMLInputElement).value).toBe('off');
+    cleanup();
+
+    bridge.setHandler('settings.get', () => ({ config: { ...MACHINE, machineConcurrent: 'auto' }, locked: {} }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+    switchTo('Agents');
+    expect(((await screen.findByLabelText(LIMIT_LABEL)) as HTMLInputElement).value).toBe('auto');
+  });
+
+  it('blur поля потолка со значением auto зовёт settings.set(machineConcurrent, auto)', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({ config: MACHINE, locked: {} }));
+    bridge.setHandler('settings.set', ({ key, value }) => ({ config: { ...MACHINE, [key]: value } }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    const input = await screen.findByLabelText(LIMIT_LABEL);
+    fireEvent.change(input, { target: { value: 'auto' } });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(bridge.calls).toContainEqual({ method: 'settings.set', params: { key: 'machineConcurrent', value: 'auto' } }),
+    );
+  });
+
+  it('blur поля сна под давлением зовёт settings.set с ключом и текстом', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({ config: MACHINE, locked: {} }));
+    bridge.setHandler('settings.set', ({ key, value }) => ({ config: { ...MACHINE, [key]: Number(value) } }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    const input = await screen.findByLabelText(PRESSURE_LABEL);
+    fireEvent.change(input, { target: { value: '15' } });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(bridge.calls).toContainEqual({ method: 'settings.set', params: { key: 'sleepUnderPressureMinutes', value: '15' } }),
+    );
+  });
+
+  it('отказ хоста по потолку — безопасный текст под полем, текст хоста в окно не попадает', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({ config: MACHINE, locked: {} }));
+    bridge.setHandler('settings.set', () => {
+      throw { code: 'bad_request', message: 'machineConcurrent: expected "off", "auto" or an integer /private/path' };
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+      switchTo('Agents');
+      const input = await screen.findByLabelText(LIMIT_LABEL);
+      fireEvent.change(input, { target: { value: 'max' } });
+      fireEvent.blur(input);
+
+      await screen.findByText("Couldn't save settings: invalid request.");
+      expect(document.body.textContent).not.toContain('/private/path');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('задано переменной окружения: оба поля неактивны и подписаны именем переменной', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('settings.get', () => ({
+      config: MACHINE,
+      locked: {
+        machineConcurrent: 'PARLEY_MACHINE_CONCURRENT',
+        sleepUnderPressureMinutes: 'PARLEY_SLEEP_UNDER_PRESSURE_MINUTES',
+      },
+    }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    await screen.findByText(/set by PARLEY_MACHINE_CONCURRENT/);
+    expect(screen.getByText(/set by PARLEY_SLEEP_UNDER_PRESSURE_MINUTES/)).toBeTruthy();
+    // Подпись запертого поля несёт ещё и «(set by …)», поэтому ищем по началу.
+    expect((screen.getByLabelText(/^Agents running at once on this machine/) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText(/^Sleep idle agents sooner/) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  describe('предупреждение «Sleep is off»', () => {
+    it('потолок включён, сон выключен — предупреждение есть, и для числа, и для auto', async () => {
+      const bridge = createFakeBridge();
+      bridge.setHandler('settings.get', () => ({ config: { ...MACHINE, machineConcurrent: 12, sleepAfterMinutes: 0 }, locked: {} }));
+      render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+      switchTo('Agents');
+      expect(await screen.findByText(WARNING)).toBeTruthy();
+      cleanup();
+
+      bridge.setHandler('settings.get', () => ({ config: { ...MACHINE, machineConcurrent: 'auto', sleepAfterMinutes: 0 }, locked: {} }));
+      render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+      switchTo('Agents');
+      expect(await screen.findByText(WARNING)).toBeTruthy();
+    });
+
+    it('сон включён — предупреждения нет', async () => {
+      const bridge = createFakeBridge();
+      bridge.setHandler('settings.get', () => ({ config: { ...MACHINE, machineConcurrent: 12, sleepAfterMinutes: 60 }, locked: {} }));
+      render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+      switchTo('Agents');
+      await screen.findByLabelText(LIMIT_LABEL);
+      expect(screen.queryByText(WARNING)).toBeNull();
+    });
+
+    it('потолок выключен — предупреждения нет, даже если и сон выключен', async () => {
+      const bridge = createFakeBridge();
+      bridge.setHandler('settings.get', () => ({ config: { ...MACHINE, machineConcurrent: 'off', sleepAfterMinutes: 0 }, locked: {} }));
+      render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+      switchTo('Agents');
+      await screen.findByLabelText(LIMIT_LABEL);
+      expect(screen.queryByText(WARNING)).toBeNull();
+    });
+
+    it('человек включает потолок при выключенном сне — предупреждение появляется по ответу хоста', async () => {
+      const bridge = createFakeBridge();
+      bridge.setHandler('settings.get', () => ({ config: MACHINE, locked: {} }));
+      bridge.setHandler('settings.set', ({ key, value }) => ({ config: { ...MACHINE, [key]: value } }));
+      render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+      switchTo('Agents');
+      const input = await screen.findByLabelText(LIMIT_LABEL);
+      expect(screen.queryByText(WARNING)).toBeNull();
+      fireEvent.change(input, { target: { value: 'auto' } });
+      fireEvent.blur(input);
+
+      expect(await screen.findByText(WARNING)).toBeTruthy();
+    });
+  });
+
+  it('хост прежней версии ключей не знает — ни полей, ни подсказки, ни предупреждения; соседние на месте', async () => {
+    const bridge = createFakeBridge();
+    // CONFIG — как у хоста до плана ёмкости: сон выключен, а ключей потолка и порога давления нет.
+    bridge.setHandler('settings.get', () => ({ config: CONFIG, locked: {} }));
+    render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
+
+    switchTo('Agents');
+    await screen.findByText('Worktree root');
+    expect(screen.queryByLabelText(PRESSURE_LABEL)).toBeNull();
+    expect(screen.queryByLabelText(LIMIT_LABEL)).toBeNull();
+    expect(screen.queryByText(LIMIT_HINT)).toBeNull();
+    expect(screen.queryByText(WARNING)).toBeNull();
+    expect(screen.getByLabelText(/Sleep idle agents after/)).toBeTruthy();
+  });
+});
+
 describe('SettingsDialog — «Let agents use the browser» (спека браузера 4.8; этап B2)', () => {
   it('в секции Browser, включён по умолчанию; клик — app.saveUi с browser.agentsAllowed: false и зеркало ui', async () => {
     const bridge = createFakeBridge();
@@ -894,11 +1178,53 @@ describe('SettingsDialog — навигация слева (живая пров�
       'Browser',
       'Voice',
       'Assistant',
+      'Remote access',
+      'About',
     ]);
 
     const pane = screen.getByTestId('settings-pane');
     // Не «Assistant»: та секция зовёт getHostClient(), которого в этом окружении нет.
     switchTo('Browser');
     expect(await within(pane).findByRole('button', { name: S.settings.clearBrowserData })).toBeTruthy();
+  });
+});
+
+// Самообновление (спека self-update §4.2): строка состояния под переключателем.
+describe('SettingsDialog — строка самообновления', () => {
+  it('в About: видна и при выключенной автопроверке', async () => {
+    const bridge = createFakeBridge();
+    bridge.setUpdateState({ phase: 'ready', version: '0.2.0', url: 'https://github.com/Kalmbik61/Parley/releases/tag/v0.2.0' });
+    openSettings(bridge);
+
+    switchTo('About');
+    expect(await screen.findByText('0.2.0 is ready to install')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Restart to update' })).toBeTruthy();
+
+    // Выключили автопроверку: найденное ручной проверкой остаётся видно.
+    fireEvent.click(screen.getByRole('switch', { name: 'Check for updates automatically' }));
+    await waitFor(() => expect(useUiStore.getState().ui.checkForUpdates).toBe(false));
+    expect(screen.getByText('0.2.0 is ready to install')).toBeTruthy();
+  });
+
+  it('в Notifications переключателя и строки обновления нет', async () => {
+    const bridge = createFakeBridge();
+    bridge.setUpdateState({ phase: 'ready', version: '0.2.0', url: 'https://github.com/Kalmbik61/Parley/releases/tag/v0.2.0' });
+    openSettings(bridge);
+
+    switchTo('Notifications');
+    await screen.findByText('Not getting notifications? System Settings → Notifications → Parley');
+    expect(screen.queryByRole('switch', { name: 'Check for updates automatically' })).toBeNull();
+    expect(screen.queryByText(/Looks for a newer Parley release/)).toBeNull();
+    expect(screen.queryByText('0.2.0 is ready to install')).toBeNull();
+  });
+
+  it('SU-01: нет новой версии — строки нет', async () => {
+    const bridge = createFakeBridge();
+    openSettings(bridge);
+
+    switchTo('About');
+    await screen.findByRole('switch', { name: 'Check for updates automatically' });
+    expect(screen.queryByRole('button', { name: 'Restart to update' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
   });
 });

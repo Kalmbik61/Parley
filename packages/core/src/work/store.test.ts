@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { contextFile } from '../context-fill.js';
 import { addAutonomousRoom, autonomousMap } from '../../test/autonomous-map.js';
 import { closeWorkDb, WORK_DB_FILE, workDb } from './db.js';
-import { addMessage, addSession } from './map.js';
+import { addMessage, addSession, parseMap } from './map.js';
 import { letterById, letterCount, readLetters, unreadCount, unreadLetters, writeLetters } from './letter-store.js';
 import { isDirectorySync } from './state-dir.js';
 import type { Message, Room, WindowWorkMap, WorkMap } from './types.js';
@@ -32,6 +32,7 @@ import {
   readWorksIndex,
   renameWork,
   replaceStoredMap,
+  setWorkCloseFinished,
   setWorkStatus,
   updateMap,
   parleyHome,
@@ -406,8 +407,8 @@ describe('createWork', () => {
     expect(await isDirectory(paths.artifacts)).toBe(true);
     expect(await exists(path.join(home, 'works-index.json'))).toBe(false);
     // Omitted optional plans are normalized to an empty list by the accepted map reader.
-    expect(await readMap(project, 'w-0001')).toEqual({ ...map, plans: [] });
-    expect(storedRows()).toEqual({ ...map, plans: [] });
+    expect(await readMap(project, 'w-0001')).toEqual({ ...map, plans: [], swarms: [] });
+    expect(storedRows()).toEqual({ ...map, plans: [], swarms: [] });
     expect((await readWorksIndex()).works).toEqual([
       {
         id: 'w-0001',
@@ -523,6 +524,33 @@ describe('updateMap', () => {
     const stored = readStoredMap(project, 'w-0001');
     expect(stored.rooms).toEqual([]);
     expect(storedRows()).toEqual(updated);
+  });
+
+  it('пустой список роёв в базу не пишется; рой ложится строкой и читается обратно', async () => {
+    await createWork(project, { title: 'Авторизация' });
+    const stored = (): { extra: { present: string[] }; swarms: number } => ({
+      extra: JSON.parse((workDb().prepare('SELECT extra_json FROM works').get() as { extra_json: string }).extra_json) as { present: string[] },
+      swarms: (workDb().prepare("SELECT COUNT(*) AS n FROM entries WHERE kind = 'swarm'").get() as { n: number }).n,
+    });
+
+    const empty = await updateMap(project, 'w-0001', (map) => {
+      addSession(map, { provider: 'claude', label: 'план', task: 'составить план' });
+    });
+    expect(empty.swarms).toEqual([]);
+    expect(stored().extra.present).not.toContain('swarms');
+    expect(stored().swarms).toBe(0);
+
+    const swarm = {
+      id: 'sw-01', tag: 'Research', creator: { kind: 'human' as const }, objective: 'Audit', queen: 's-01',
+      members: [{ sessionId: 's-01', role: 'queen' as const, n: 1, addedAt: '2026-10-28T10:00:00.000Z', handedAt: null }],
+      status: 'running' as const, createdAt: '2026-10-28T10:00:00.000Z', endedAt: null, result: null, failure: null, seenAt: null, expiredAt: null,
+    };
+    await updateMap(project, 'w-0001', (map) => {
+      map.swarms = [swarm];
+    });
+    expect(stored().swarms).toBe(1);
+    expect((await readMap(project, 'w-0001')).swarms).toEqual([swarm]);
+    expect(storedRows().swarms).toEqual([swarm]);
   });
 
   it('пишет карту в базу и обновляет список работ', async () => {
@@ -1326,11 +1354,12 @@ describe('onMapWritten, workExists и replaceStoredMap', () => {
 
     const created = events[0]!.version;
     expect(events).toEqual([
-      { projectPath: project, workId: 'w-0001', version: created },
+      { projectPath: project, workId: 'w-0001', version: created, incarnation: expect.any(Number) },
       {
         projectPath: project,
         workId: 'w-0001',
         version: created + 1,
+        incarnation: expect.any(Number),
         prevVersion: created,
         structural: true,
         journal: { added: [], reads: [], deleted: [], droppedRooms: [], rereadRooms: [] },
@@ -1385,10 +1414,10 @@ describe('onMapWritten, workExists и replaceStoredMap', () => {
     await createWork(project, { title: 'Авторизация' });
     const created = workVersionKey(project, 'w-0001');
 
-    expect(created).toBe(String(versionOf('w-0001')));
+    expect(created).toMatch(new RegExp(`^[1-9][0-9]*:${versionOf('w-0001')}$`));
     await updateMap(project, 'w-0001', addPlanSession);
     const written = workVersionKey(project, 'w-0001');
-    expect(written).toBe(String(versionOf('w-0001')));
+    expect(written).toMatch(new RegExp(`^[1-9][0-9]*:${versionOf('w-0001')}$`));
     expect(written).not.toBe(created);
     // Чтение ключ не двигает: по нему ожидание узнаёт запись, а не обращение.
     await readMap(project, 'w-0001');
@@ -1462,7 +1491,7 @@ describe('workDataVersion, listWorkVersions и снятие работы (спе
     const listed = listWorkVersions();
 
     expect(listed).toHaveLength(2);
-    expect(listed).toContainEqual({ projectPath: project, id: 'w-0001', version: versionOf('w-0001') });
+    expect(listed).toContainEqual(expect.objectContaining({ projectPath: project, id: 'w-0001', version: versionOf('w-0001') }));
     expect(listed.map((row) => row.id).sort()).toEqual(['w-0001', 'w-0002']);
     expect(listed.every((row) => Number.isFinite(row.version))).toBe(true);
   });
@@ -1554,7 +1583,7 @@ describe('insertMigratedMap — вставка карты прежнего фа�
 
     expect(checked).toBe(true);
     expect(versionOf('w-0004')).toBeGreaterThanOrEqual(before);
-    expect(seen).toEqual([{ projectPath: project, workId: 'w-0004', version: versionOf('w-0004') }]);
+    expect(seen).toEqual([{ projectPath: project, workId: 'w-0004', version: versionOf('w-0004'), incarnation: expect.any(Number) }]);
     expect(await readMap(project, 'w-0004')).toMatchObject({ work: { title: 'Из файла' } });
     expect(readLetters(project, 'w-0004', { limit: 10 })).toMatchObject([{ text: 'привет' }]);
     expect(unreadCount(project, 'w-0004', 'human')).toEqual({ total: 1, byRoom: { '': 1 } });
@@ -1736,6 +1765,48 @@ describe('setWorkStatus', () => {
     expect(disk.work.status).toBe('archived');
     expect(disk.work.updatedAt).toBe(old);
     expect((await readWorksIndex()).works[0]).toMatchObject({ status: 'archived', updatedAt: old });
+  });
+});
+
+describe('setWorkCloseFinished', () => {
+  it('true ставит разрешение, false удаляет поле; updatedAt стоит на месте', async () => {
+    await createWork(project, { title: 'Авторизация' });
+    const old = await ageWork('w-0001');
+
+    await setWorkCloseFinished(project, 'w-0001', true);
+    const on = await readMap(project, 'w-0001');
+    expect(on.work.closeFinished).toBe(true);
+    expect(on.work.updatedAt).toBe(old);
+
+    await setWorkCloseFinished(project, 'w-0001', false);
+    const off = await readMap(project, 'w-0001');
+    expect(off.work).not.toHaveProperty('closeFinished');
+    expect(off.work.updatedAt).toBe(old);
+  });
+
+  it('работы нет — WorkNotFoundError, как у setWorkStatus', async () => {
+    await expect(setWorkCloseFinished(project, 'w-0042', true)).rejects.toBeInstanceOf(WorkNotFoundError);
+  });
+});
+
+describe('closeFinished в разборе карты', () => {
+  const mapWith = (closeFinished: unknown): string =>
+    JSON.stringify({
+      schemaVersion: 2,
+      work: { id: 'w-0001', title: 'T', goal: '', status: 'active', createdAt: 'x', updatedAt: 'x', closeFinished },
+      sessions: [],
+      rooms: [],
+      messages: [],
+    });
+
+  it('boolean и отсутствие поля проходят', () => {
+    expect(parseMap(mapWith(true), 'map.json').work.closeFinished).toBe(true);
+    expect(parseMap(mapWith(false), 'map.json').work.closeFinished).toBe(false);
+    expect(parseMap(mapWith(undefined), 'map.json').work).not.toHaveProperty('closeFinished');
+  });
+
+  it.each(['yes', 1, null, {}])('значение %j — ошибка разбора', (value) => {
+    expect(() => parseMap(mapWith(value), 'map.json')).toThrow(/cannot be parsed: unexpected shape/);
   });
 });
 
@@ -2087,6 +2158,38 @@ describe('deleteSessionFiles', () => {
     expect(await exists(path.join(limits, 's-01.json'))).toBe(false);
     expect(await exists(path.join(limits, 's-02.json'))).toBe(true);
   });
+
+  it('removes only the deleted session’s Kimi Chat archives', async () => {
+    const map = await createWork(project, { title: 'Kimi archives' });
+    const history = path.join(workPaths(project, map.work.id).dir, 'kimi-history');
+    for (const id of ['s-01', 's-02']) {
+      const dir = path.join(history, id);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'archive.json'), '[]');
+    }
+    await deleteSessionFiles(project, map.work.id, 's-01');
+    expect(await exists(path.join(history, 's-01'))).toBe(false);
+    expect(await exists(path.join(history, 's-02', 'archive.json'))).toBe(true);
+  });
+
+  it.each(['history', 'session'])('does not clean a linked Kimi archive %s during session deletion', async (linked) => {
+    const workId = await withFiles();
+    const history = path.join(workPaths(project, workId).dir, 'kimi-history');
+    const link = linked === 'history' ? history : path.join(history, 's-01');
+    const outside = linked === 'history' ? path.join(other, 's-01') : other;
+    await mkdir(outside, { recursive: true });
+    await mkdir(path.dirname(link), { recursive: true });
+    const sentinel = path.join(outside, 'outside.json');
+    await writeFile(sentinel, 'external evidence');
+    await symlink(other, link, 'dir');
+
+    await deleteSessionFiles(project, workId, 's-01');
+
+    expect(await readFile(sentinel, 'utf8')).toBe('external evidence');
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await exists(path.join(workPaths(project, workId).briefs, 's-01.md'))).toBe(false);
+  });
+
 });
 
 

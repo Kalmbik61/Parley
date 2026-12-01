@@ -1,20 +1,25 @@
+import path from 'node:path';
 import { isPublishedAgentPlan } from '../agent-plan.js';
 import { validateDecisionJournalStorage } from './decision-journal.js';
 import { validatePlanStorage } from './plans.js';
 import { validatePlanEffects } from './plan-effects.js';
 import { compactStoredTexts } from './stored-texts.js';
 import { validateResources } from './resource-policy.js';
+import { SWARM_COVERAGES, SWARM_ROLES, SWARM_STATUSES, isSwarmSlice, isSwarmTag, isSwarmTerminal } from './swarms.js';
 import { EFFORT_TOKEN, type EffortLevel } from '../providers.js';
 import type { LetterTx } from './letter-store.js';
 import { defaultSessionName, NEW_LABEL } from './names.js';
+import { isKimiPermissionMode } from './types.js';
 import type {
   CodexThreadBinding,
+  KimiPermissionMode,
   HistoryEntry,
   Message,
   MessageKind,
   MessageVia,
   SessionLifecycle,
   SessionResult,
+  SessionTrial,
   WindowWorkMap,
   WorkMap,
   WorkProvider,
@@ -22,6 +27,8 @@ import type {
   SessionRole,
   WorksIndex,
 } from './types.js';
+import { normalizeTrial, normalizeTrialTrace, traceDeletedSession } from './trial-trace.js';
+import type { WorkSwarm } from './swarms.js';
 
 /**
  * Переходы оси процесса (спецификация 7.1). Итог в таблице не живёт: его ставит
@@ -103,6 +110,8 @@ export interface NewSession {
   label: string;
   task: string;
   parent?: string | null;
+  /** Сессия-создатель (`create_session` агента); без поля — записи как до этого куска. */
+  createdBy?: string;
   contextFrom?: string[];
   /** Роль Claude Code, которой запустится сессия; без неё — обычная сессия. */
   agent?: string | null;
@@ -110,9 +119,12 @@ export interface NewSession {
   /** Модель и усилие запуска (`spawn_session`); без них — по умолчанию, поля в записи не будет. */
   model?: string | null;
   effort?: EffortLevel | null;
+  kimiPermissionMode?: KimiPermissionMode;
   /** Облегчённый запуск (C2.2): решение при создании; без поля — запись как до этого куска. */
   lean?: boolean;
   workspace?: WorkSession['workspace'];
+  /** Плечо опыта, разыгранное хостом при создании; без поля — сессия вне опыта. */
+  trial?: SessionTrial;
 }
 
 /**
@@ -126,6 +138,9 @@ export function addSession(
 ): WorkSession {
   if (init.parent != null) throw new Error('Parley sessions cannot have a parent');
   if (init.agent !== undefined && init.role !== undefined) throw new Error('agent-and-role-conflict');
+  if (init.kimiPermissionMode !== undefined && (init.provider !== 'kimi' || !isKimiPermissionMode(init.kimiPermissionMode))) {
+    throw new Error('Invalid Kimi permission mode for session creation');
+  }
   const id = nextSessionId(map);
   const session: WorkSession = {
     id,
@@ -152,9 +167,12 @@ export function addSession(
     role: init.role ?? (init.agent == null ? null : { source: 'claude', name: init.agent }),
     worktree: null,
     ...(init.workspace === undefined ? {} : { workspace: init.workspace }),
+    ...(init.createdBy === undefined ? {} : { createdBy: init.createdBy }),
     ...(init.model === undefined ? {} : { model: init.model }),
     ...(init.effort === undefined ? {} : { effort: init.effort }),
+    ...(init.kimiPermissionMode === undefined ? {} : { kimiPermissionMode: init.kimiPermissionMode }),
     ...(init.lean === undefined ? {} : { lean: init.lean }),
+    ...(init.trial === undefined ? {} : { trial: init.trial }),
   };
   map.sessions.push(session);
   return session;
@@ -167,19 +185,38 @@ export function addSession(
  * переписывают. След удаления — только id в `work.deletedSessions`: ни ярлыка, ни задачи, ни
  * резюме в карте не остаётся.
  */
-export function removeSession(map: WorkMap, letters: LetterTx, sessionId: string): WorkSession {
+export function removeSession(
+  map: WorkMap,
+  letters: LetterTx,
+  sessionId: string,
+  now = new Date().toISOString(),
+): WorkSession {
   const at = map.sessions.findIndex((candidate) => candidate.id === sessionId);
   if (at === -1) throw new Error(`session ${sessionId} is not in the map`);
   const [removed] = map.sessions.splice(at, 1) as [WorkSession];
 
   for (const session of map.sessions) {
     if (session.parent === sessionId) session.parent = removed.parent;
+    // Как комната без владельца: сессия удалённого создателя встаёт в сайдбаре на верхний уровень.
+    if (session.createdBy === sessionId) session.createdBy = null;
     if (session.contextFrom.includes(sessionId)) {
       session.contextFrom = session.contextFrom.filter((id) => id !== sessionId);
     }
   }
   for (const room of map.rooms) if (room.ownerId === sessionId) room.ownerId = null;
+  // Рои (спека роя, 2.2): создатель-сессия уходит к человеку; запись удалённого участника остаётся (счётчик не прыгает,
+  // его состояние выводит `memberState`); удалённая королева отменяет рой, если он ещё идёт.
+  for (const swarm of map.swarms ?? []) {
+    if (swarm.creator.kind === 'session' && swarm.creator.sessionId === sessionId) swarm.creator = { kind: 'human' };
+    if (swarm.queen === sessionId && !isSwarmTerminal(swarm.status)) {
+      swarm.status = 'cancelled';
+      swarm.failure = 'queen deleted';
+      swarm.endedAt = now;
+    }
+  }
   letters.flagDeleted(sessionId);
+  // Опыт с пакетом состояния: след сессии с назначением — той же записью карты (комнаты ещё на месте).
+  traceDeletedSession(map, letters, removed, now);
 
   const deleted = map.work.deletedSessions ?? [];
   if (!deleted.includes(sessionId)) deleted.push(sessionId);
@@ -249,7 +286,12 @@ const findSession = (map: WorkMap, sessionId: string): WorkSession => {
 
 /**
  * Переводит сессию по оси процесса, проверяя таблицу переходов, и дописывает
- * `history`. Недопустимый переход — ошибка, карта не меняется.
+ * `history`. Недопустимый переход — ошибка, карта не меняется. Сон по решению хоста
+ * ведёт здесь же: отметка «засыпает» (`autoSleepPending`) при уходе в `sleeping`
+ * становится `autoSleep` и причиной записи истории, подъём и закрытие убирают оба
+ * ключа и запись очереди машины `queued`: запуск начался, либо сессии больше нет.
+ * Ключи удаляются, а не пишутся `null`: нет поля — то же, что `null`, и пара
+ * пустых ключей не раздувает карту у каждой сессии.
  */
 export function transitionSession(
   map: WorkMap,
@@ -266,6 +308,17 @@ export function transitionSession(
   const entry: HistoryEntry = { event: to, at };
   if (exitCode !== undefined) entry.exitCode = exitCode;
   if (signal !== undefined) entry.signal = signal;
+  const pending = session.autoSleepPending;
+  if (to === 'sleeping' && pending != null) {
+    session.autoSleep = pending;
+    delete session.autoSleepPending;
+    entry.reason = pending.reason;
+  } else if (to === 'active' || to === 'closed') {
+    delete session.autoSleep;
+    delete session.autoSleepPending;
+    delete session.queued;
+    delete session.wakeBlocked;
+  }
   session.history.push(entry);
   if (to === 'active' && session.startedAt === null) session.startedAt = at;
   if (to === 'closed') session.closedAt = at;
@@ -342,6 +395,13 @@ const isSessionShape =
       ? typeof value.status === 'string' && V1_STATUSES.includes(value.status)
       : typeof value.lifecycle === 'string' && Object.hasOwn(TRANSITIONS, value.lifecycle)) &&
     Array.isArray(value.history) &&
+    (value.kimiTerminal === undefined || (value.provider === 'kimi' && isKimiHistoryBinding(value.kimiTerminal))) &&
+    (value.kimiChatCheckpoint === undefined || (value.provider === 'kimi' && isKimiChatCheckpoint(value.kimiChatCheckpoint))) &&
+    (value.kimiNativeBinding === undefined || (value.provider === 'kimi' && isKimiNativeBinding(value.kimiNativeBinding))) &&
+    (value.kimiNativeBootstrap === undefined || (value.provider === 'kimi' && isRecord(value.kimiNativeBootstrap) &&
+      typeof value.kimiNativeBootstrap.nonce === 'string' && BINDING_UUID.test(value.kimiNativeBootstrap.nonce) &&
+      (value.kimiNativeBootstrap.phase === 'reserved' || value.kimiNativeBootstrap.phase === 'rotating'))) &&
+    (value.kimiPermissionMode === undefined || (value.provider === 'kimi' && isKimiPermissionMode(value.kimiPermissionMode))) &&
     (value.agentPlan === undefined || isPublishedAgentPlan(value.agentPlan)) &&
     (value.workspace === undefined || value.workspace === null ||
       (isRecord(value.workspace) && isNonemptyString(value.workspace.path) &&
@@ -548,6 +608,7 @@ export function normalizeMap(data: unknown, source: string): WorkMap {
     (version !== 1 && version !== 2) ||
     !isRecord(work) ||
     typeof work.id !== 'string' ||
+    (work.closeFinished !== undefined && typeof work.closeFinished !== 'boolean') ||
     !Array.isArray(data.sessions) ||
     (version === 2 && !Array.isArray(data.rooms)) ||
     !data.sessions.every(isSessionShape(version))
@@ -569,6 +630,7 @@ export function normalizeMap(data: unknown, source: string): WorkMap {
     migrateRoom(room as unknown, map.sessions);
   }
   map.plans ??= [];
+  map.swarms = (Array.isArray(map.swarms) ? (map.swarms as unknown[]) : []).filter((swarm) => migrateSwarm(swarm, map)) as WorkSwarm[];
   // Старый вид (записанный экспорт с текстом, отправленный эффект с текстом) переводится при разборе (спека хранилища 6.2).
   compactStoredTexts(map);
   validatePlanStorage(map);
@@ -576,6 +638,7 @@ export function normalizeMap(data: unknown, source: string): WorkMap {
   validatePlanEffects(map);
   validateDecisionJournalStorage(map);
   validateResources(map);
+  normalizeTrialTrace(map.work as unknown as Record<string, unknown>);
   return map;
 }
 
@@ -647,6 +710,10 @@ function isRecipeSnapshot(value: unknown): boolean {
 
 const isIsoTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value));
 
+/** Пороги входа комнаты: id сессии → неотрицательное целое. */
+const isJoinedSeq = (value: unknown): boolean =>
+  isRecord(value) && Object.values(value).every((seq) => Number.isInteger(seq) && (seq as number) >= 0);
+
 /** Журнал участия комнаты: записи с id сессии, моментом входа и уходом (`null` — ещё в комнате). */
 function isMemberLog(value: unknown): boolean {
   return Array.isArray(value) && value.every((entry) =>
@@ -680,6 +747,52 @@ function migrateRoom(room: unknown, sessions: WorkSession[]): void {
   // Журнал участия (спека расхода токенов, 4.1): битый убирается — комната читается как созданная до журнала,
   // а карта из-за него не становится нечитаемой.
   if (room['memberLog'] !== undefined && !isMemberLog(room['memberLog'])) delete room['memberLog'];
+  // Пороги входа (`joinedSeq`): битое поле убирается, комната читается как без порогов.
+  if (room['joinedSeq'] !== undefined && !isJoinedSeq(room['joinedSeq'])) delete room['joinedSeq'];
+}
+
+/**
+ * Запись роя неверной формы (нет `id`, статус вне списка, нет королевы среди участников) убирается: карта остаётся
+ * читаемой, как у `memberLog`. Участник с неизвестной ролью отбрасывается; создатель, которого нет в карте, становится
+ * человеком. Правит запись на месте и идемпотентна; `false` — запись надо убрать.
+ */
+function migrateSwarm(swarm: unknown, map: WorkMap): boolean {
+  if (!isRecord(swarm)) return false;
+  if (typeof swarm['id'] !== 'string' || swarm['id'] === '' || !isSwarmTag(swarm['tag']) ||
+    typeof swarm['objective'] !== 'string' || typeof swarm['queen'] !== 'string' || typeof swarm['createdAt'] !== 'string' ||
+    !(SWARM_STATUSES as readonly string[]).includes(String(swarm['status'])) || !Array.isArray(swarm['members'])) return false;
+  const createdAt = swarm['createdAt'];
+  const members = (swarm['members'] as unknown[]).filter(
+    (member): member is Record<string, unknown> =>
+      isRecord(member) && typeof member['sessionId'] === 'string' && (SWARM_ROLES as readonly string[]).includes(String(member['role'])),
+  );
+  for (const member of members) {
+    if (!Number.isInteger(member['n'])) member['n'] = 1;
+    if (typeof member['addedAt'] !== 'string') member['addedAt'] = createdAt;
+    if (typeof member['handedAt'] !== 'string') member['handedAt'] = null;
+    // Срез и покрытие участника (спека «видимые дыры», 3.1): битое и отсутствующее — `null`; у королевы всегда `null`.
+    const slice = member['slice'];
+    member['slice'] = member['role'] !== 'queen' && isSwarmSlice(slice) ? slice.trim() : null;
+    member['coverage'] = member['role'] !== 'queen' && (SWARM_COVERAGES as readonly unknown[]).includes(member['coverage']) ? member['coverage'] : null;
+  }
+  swarm['members'] = members;
+  const announced = swarm['announced'];
+  swarm['announced'] = typeof announced === 'number' && Number.isInteger(announced) && announced >= 0 && announced <= members.length ? announced : 0;
+  if (!members.some((member) => member['sessionId'] === swarm['queen'] && member['role'] === 'queen')) return false;
+
+  const creator = swarm['creator'];
+  const known = isRecord(creator) && (
+    (creator['kind'] === 'session' && map.sessions.some((session) => session.id === creator['sessionId'])) ||
+    (creator['kind'] === 'room' && map.rooms.some((room) => room.id === creator['roomId'])) ||
+    creator['kind'] === 'human');
+  if (!known) swarm['creator'] = { kind: 'human' };
+
+  const result = swarm['result'];
+  swarm['result'] = isRecord(result) && typeof result['summary'] === 'string' && typeof result['at'] === 'string'
+    ? { summary: result['summary'], at: result['at'], deliveredAt: typeof result['deliveredAt'] === 'string' ? result['deliveredAt'] : null }
+    : null;
+  for (const key of ['endedAt', 'failure', 'seenAt', 'expiredAt']) if (typeof swarm[key] !== 'string') swarm[key] = null;
+  return true;
 }
 
 /** Полей процесса в старых картах просто не было; испорченный effort читается как «нет выбора». */
@@ -688,6 +801,9 @@ function migrateSession(session: Record<string, unknown>): void {
   session['startedAtProcess'] ??= null;
   session['launchedBy'] ??= null;
   if (session['provider'] !== 'codex' || !isCodexThreadBinding(session['codexThreadBinding'])) delete session['codexThreadBinding'];
+  const transcript = session['qwenTranscript'];
+  if (session['provider'] !== 'qwen' || !isRecord(transcript) || typeof transcript['path'] !== 'string' || transcript['path'] === '' || typeof transcript['cwd'] !== 'string' || transcript['cwd'] === '') delete session['qwenTranscript'];
+  else session['qwenTranscript'] = { path: transcript['path'], cwd: transcript['cwd'] };
   // Роли появились 2026-09-08: до них сессия запускалась только сама собой.
   if (!Object.hasOwn(session, 'role')) {
     session['role'] = typeof session['agent'] === 'string' && session['agent'] !== ''
@@ -697,8 +813,11 @@ function migrateSession(session: Record<string, unknown>): void {
   if (role !== null && (!isRecord(role) || !['builtin', 'claude', 'codex'].includes(String(role['source'])) ||
     typeof role['name'] !== 'string' || role['name'] === '')) throw new Error('invalid session role');
   delete session['agent'];
+  // Создатель только для сайдбара: битое значение читается как «нет создателя», карта из-за него не ломается.
+  if (session['createdBy'] !== undefined && session['createdBy'] !== null && typeof session['createdBy'] !== 'string') delete session['createdBy'];
   // Worktree появился в куске 4.1: до него все сессии работали прямо в проекте.
   session['worktree'] ??= null;
+  normalizeAgentFields(session);
   // Effort уходит в команду, у Codex — в кавычки TOML: значение, не прошедшее токен, не уходит никуда.
   // Ключ убирается из прочитанной карты, и следующая её запись его уже не несёт. `null` — явный
   // «Default» (снимает умолчание роли) — остаётся.
@@ -710,4 +829,74 @@ function migrateSession(session: Record<string, unknown>): void {
   ) {
     delete session['effort'];
   }
+}
+
+const AGENT_REASONS = ['limit', 'sign-in', 'provider-missing', 'manual', 'model'];
+const nullableString = (value: unknown): value is string | null => value === null || typeof value === 'string';
+
+/** Запись `previousAgents` неверной формы убирается, битый `usage` снимается; запись остаётся читаемой. */
+function normalizeBinding(entry: unknown): Record<string, unknown> | null {
+  if (!isRecord(entry) || typeof entry['provider'] !== 'string' || entry['provider'] === '' ||
+    typeof entry['endedAt'] !== 'string' || typeof entry['requestedBy'] !== 'string' ||
+    !AGENT_REASONS.includes(String(entry['reason'])) || !['handover', 'transcript'].includes(String(entry['carried']))) return null;
+  for (const key of ['model', 'effort', 'providerSessionId', 'startedAt']) if (!nullableString(entry[key])) entry[key] = null;
+  if (entry['usage'] !== undefined && !isRecord(entry['usage'])) delete entry['usage'];
+  const role = entry['role'];
+  if (role !== undefined && role !== null && !(isRecord(role) && ['builtin', 'claude', 'codex'].includes(String(role['source'])) &&
+    typeof role['name'] === 'string' && role['name'] !== '')) delete entry['role'];
+  if (entry['costUsd'] !== undefined && entry['costUsd'] !== null && !(typeof entry['costUsd'] === 'number' && Number.isFinite(entry['costUsd']) && entry['costUsd'] >= 0)) delete entry['costUsd'];
+  return entry;
+}
+
+/** Поля замены агента (спека 2026-10-30, 5.1): старые карты без них читаются как есть, кривые значения убираются. */
+function normalizeAgentFields(session: Record<string, unknown>): void {
+  const previous = session['previousAgents'];
+  if (previous !== undefined) {
+    const kept = Array.isArray(previous)
+      ? previous.map(normalizeBinding).filter((entry): entry is Record<string, unknown> => entry !== null).slice(-20) : [];
+    if (kept.length === 0) delete session['previousAgents'];
+    else session['previousAgents'] = kept;
+  }
+  const switching = session['switching'];
+  if (switching !== undefined && switching !== null &&
+    !(isRecord(switching) && typeof switching['id'] === 'string' && typeof switching['to'] === 'string' && typeof switching['since'] === 'string')) {
+    delete session['switching'];
+  }
+  if (session['agentRevision'] !== undefined && !nullableString(session['agentRevision'])) delete session['agentRevision'];
+  const wakeBlocked = session['wakeBlocked'];
+  if (wakeBlocked !== undefined && wakeBlocked !== null &&
+    !(isRecord(wakeBlocked) && typeof wakeBlocked['since'] === 'string' && typeof wakeBlocked['reason'] === 'string')) {
+    delete session['wakeBlocked'];
+  }
+  const silentEnding = session['silentEnding'];
+  if (silentEnding !== undefined && silentEnding !== null && !(isRecord(silentEnding) &&
+    nullableString(silentEnding['assignment']) && nullableString(silentEnding['nudgedAt']) &&
+    Array.isArray(silentEnding['told']) && silentEnding['told'].every((kind) => kind === 'exit' || kind === 'stop' || kind === 'close' || kind === 'turn'))) {
+    delete session['silentEnding'];
+  }
+  // Плечо опыта: ровно два значения, имя по правилу настройки, корректное время и метка. Запись, не прошедшая проверку, не
+  // стирается и не становится «плеча нет»: она заменяется явным состоянием «назначение повреждено», которое переживает
+  // чтение и запись карты (план опыта, 1.1). Само состояние читается обратно как есть.
+  if (session['trial'] !== undefined) session['trial'] = normalizeTrial(session['trial']);
+}
+
+const KIMI_ARCHIVE_ID = /^[0-9a-f-]{36}$/i;
+
+function isKimiNativeBinding(value: unknown): boolean {
+  return isRecord(value) && typeof value.home === 'string' && path.isAbsolute(value.home) &&
+    typeof value.cwd === 'string' && path.isAbsolute(value.cwd) &&
+    (value.legacyArchive === undefined || (typeof value.legacyArchive === 'string' && KIMI_ARCHIVE_ID.test(value.legacyArchive))) &&
+    (value.legacyProviderId === undefined || (typeof value.legacyProviderId === 'string' && value.legacyProviderId.length <= 128));
+}
+
+function isKimiHistoryBinding(value: unknown): value is Record<string, unknown> & { archive: string; cwd: string; home: string } {
+  if (value === null || typeof value !== 'object') return false;
+  const marker = value as Record<string, unknown>;
+  return typeof marker.archive === 'string' && KIMI_ARCHIVE_ID.test(marker.archive) &&
+    typeof marker.cwd === 'string' && marker.cwd !== '' && typeof marker.home === 'string' && marker.home !== '';
+}
+
+function isKimiChatCheckpoint(value: unknown): boolean {
+  return isKimiHistoryBinding(value) && typeof value.priorArchive === 'string' &&
+    KIMI_ARCHIVE_ID.test(value.priorArchive) && value.archive !== value.priorArchive;
 }

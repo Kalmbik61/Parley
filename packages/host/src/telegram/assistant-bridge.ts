@@ -4,27 +4,30 @@
  * не знает, только его интерфейс.
  */
 
-import type { AssistantProposal, AssistantState } from '@parley/protocol';
+import type { AppLocale } from '@parley/core/i18n';
+import { reportLine, type AssistantCardChanged, type AssistantProposal, type AssistantState } from '@parley/protocol';
 import type { AssistantService } from '../assistant/assistant-service.js';
 import { splitText } from './format.js';
-import { T } from './texts.js';
+import { telegramTexts } from './texts.js';
 
 const MAX_TEXT = 4000;
 const TYPING_MS = 4000;
 const STATUS_QUESTION = 'What is going on?';
 
 export interface BridgeDeps {
-  assistant: Pick<AssistantService, 'ask' | 'cancel' | 'reset' | 'decide' | 'onState' | 'settings' | 'state'>;
+  assistant: Pick<AssistantService, 'ask' | 'cancel' | 'reset' | 'decide' | 'onState' | 'settings' | 'state' | 'card' | 'onCardChanged'>;
   /** Одно сообщение (через outbox, `notice`); мост сам режет длинный текст `splitText`. */
   sendText(text: string): Promise<void>;
   /** Карточка предложения; messageId запоминает вызывающая сторона. */
   sendCard(proposal: AssistantProposal): Promise<void>;
-  closeCard(proposalId: string, receipt: 'sent' | 'done' | 'cancelled' | 'current'): Promise<void>;
+  /** `extra` — строки под квитанцией (где остановился план, пометки); без него — только квитанция. */
+  closeCard(proposalId: string, receipt: 'sent' | 'done' | 'stopped' | 'cancelled' | 'current', extra?: string): Promise<void>;
   /** `sendChatAction typing`. */
   typing(): void;
   /** `telegramCards`: карточки и для ходов с острова. */
   cardsToggle(): boolean;
   log(line: string): void;
+  locale?(): AppLocale;
   now?(): number;
   setInterval?: typeof setInterval;
 }
@@ -42,12 +45,16 @@ const TERMINAL = new Set<AssistantState['phase']>(['idle', 'awaiting-confirm', '
 const toChat = (state: AssistantState): boolean => state.origin === 'telegram' || state.origin === 'reminder';
 
 export function createAssistantBridge(deps: BridgeDeps): AssistantBridge {
+  const texts = () => telegramTexts(deps.locale?.() ?? 'en');
   const now = deps.now ?? Date.now;
   const every = deps.setInterval ?? setInterval;
   let typingTimer: ReturnType<typeof setInterval> | null = null;
-  let lastProposal: string | null = null;
+  /** Карточки, что окно уже показывало: каждая рассматривается для чата один раз, даже когда она снова становится видимой. */
+  const offered = new Set<string>();
   /** Карточки, что мы отправили в чат: закрывать нужно только их. */
   const cards = new Set<string>();
+  /** Карточка `actions`, что ушла в выполнение: её квитанцию даёт итог отчёта, а не исход карточки. */
+  let runningPlan: string | null = null;
   /** Номер хода, чей текст уже ушёл в чат: на ход текст уходит один раз. */
   let lastSentTurn: number | null = null;
   /** Ход, что мост сам отменил ради нового текста: его оборванный ответ в чат не идёт. */
@@ -75,19 +82,33 @@ export function createAssistantBridge(deps: BridgeDeps): AssistantBridge {
       }
     } else stopTyping();
 
+    // Закрытие карточек (решена, вытеснена, просрочена) идёт по событиям карточек — `onCard`: при двух активных карточках
+    // из разных источников состояние окна показывает только последнюю и не говорит, какая из них решена.
     const proposal = state.proposal;
-    if (proposal !== null && proposal.id !== lastProposal && lastProposal !== null && cards.delete(lastProposal)) {
-      // Новая карточка вытеснила нашу: кнопки старой больше ничего не решают.
-      void deps.closeCard(lastProposal, 'current').catch(fail('closeCard'));
+    // Растёт только на активные карточки: id тех, что ядро уже не держит активными, отбрасываются.
+    for (const id of offered) {
+      const card = deps.assistant.card(id);
+      if (id !== proposal?.id && card !== null && card.state !== 'active') offered.delete(id);
     }
-    if (proposal !== null && proposal.id !== lastProposal && (toChat(state) || deps.cardsToggle())) {
-      cards.add(proposal.id);
-      void deps.sendCard(proposal).catch(fail('sendCard'));
+    if (proposal !== null && !offered.has(proposal.id)) {
+      offered.add(proposal.id);
+      if (toChat(state) || deps.cardsToggle()) {
+        cards.add(proposal.id);
+        void deps.sendCard(proposal).catch(fail('sendCard'));
+      }
     }
-    if (proposal === null && lastProposal !== null && state.outcome !== null && cards.delete(lastProposal)) {
-      void deps.closeCard(lastProposal, state.outcome).catch(fail('closeCard'));
+    const report = state.report ?? null;
+    if (report?.status === 'running' && report.proposalId !== runningPlan && cards.delete(report.proposalId)) {
+      // План пошёл: кнопки карточки уже ничего не решают, но квитанцию закроет итог отчёта.
+      runningPlan = report.proposalId;
     }
-    lastProposal = proposal?.id ?? null;
+    if (runningPlan !== null && report?.proposalId === runningPlan && report.status !== 'running') {
+      const id = runningPlan;
+      runningPlan = null;
+      const lines = [...(report.status === 'stopped' ? [reportLine(report)] : []), ...report.notes];
+      const receipt = report.status === 'done' ? 'done' : 'stopped';
+      void (lines.length === 0 ? deps.closeCard(id, receipt) : deps.closeCard(id, receipt, lines.join('\n'))).catch(fail('closeCard'));
+    }
 
     if (TERMINAL.has(state.phase) && toChat(state) && state.turn !== lastSentTurn && state.turn !== cancelledTurn) {
       const text = state.answer !== '' ? state.answer : (state.error ?? '');
@@ -98,12 +119,26 @@ export function createAssistantBridge(deps: BridgeDeps): AssistantBridge {
     }
   }
 
+  /** Квитанция по исходу ядра; неожиданный исход (`failed`, `unknown`) — «больше не актуальна». */
+  const receiptOf = (outcome: string | null): 'sent' | 'done' | 'stopped' | 'cancelled' | 'current' =>
+    outcome === 'sent' || outcome === 'done' || outcome === 'stopped' || outcome === 'cancelled' ? outcome : 'current';
+
+  function onCard(change: AssistantCardChanged): void {
+    // Закрываем ровно ту карточку, что решена, вытеснена или просрочена, и только если мы её отправили в чат.
+    if (change.state === 'needs_confirmation' || (change.state === 'decided' && change.outcome === null)) return;
+    // Терминальная карточка больше не предлагается: id выводим из `offered`, если окно её уже не показывает (иначе её вернёт onState).
+    if (deps.assistant.state().proposal?.id !== change.cardId) offered.delete(change.cardId);
+    if (!cards.delete(change.cardId)) return;
+    void deps.closeCard(change.cardId, change.state === 'decided' ? receiptOf(change.outcome) : 'current').catch(fail('closeCard'));
+  }
+
   const unsubscribe = deps.assistant.onState(onState);
+  const unsubscribeCards = deps.assistant.onCardChanged(onCard);
 
   async function onText(text: string): Promise<void> {
-    if (text.length > MAX_TEXT) return deps.sendText(T.tooLong);
+    if (text.length > MAX_TEXT) return deps.sendText(texts().tooLong);
     const settings = deps.assistant.settings();
-    if (settings === null || !settings.enabled) return deps.sendText(T.assistantOff);
+    if (settings === null || !settings.enabled) return deps.sendText(texts().assistantOff);
     const current = deps.assistant.state();
     if (RUNNING.has(current.phase)) {
       cancelledTurn = current.turn;
@@ -118,14 +153,18 @@ export function createAssistantBridge(deps: BridgeDeps): AssistantBridge {
     async onCommand(name) {
       if (name === 'status') return onText(STATUS_QUESTION);
       deps.assistant.reset();
-      await deps.sendText(T.newConversation);
+      await deps.sendText(texts().newConversation);
     },
     async onCallback(proposalId, code) {
-      const result = await deps.assistant.decide(proposalId, code);
-      return result.applied ? '' : T.noLongerCurrent;
+      // Карточка плана подтверждается только с `action: 'actions'`: хост без него план не выполнит. Вид берём из
+      // durable-карточки ядра, а не из того, что сейчас показывает остров. Решение идёт через ядро, канал — telegram.
+      const forPlan = deps.assistant.card(proposalId)?.kind === 'actions';
+      const result = await deps.assistant.decide(proposalId, code, forPlan ? 'actions' : undefined, 'telegram');
+      return result.applied ? (result.error ?? '') : (result.error ?? texts().noLongerCurrent);
     },
     stop() {
       unsubscribe();
+      unsubscribeCards();
       stopTyping();
     },
   };

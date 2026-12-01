@@ -12,19 +12,55 @@
  * ручной `resume`, а живой PTY закрытой в карте сессии хост гасит сам.
  */
 
-import { randomUUID } from 'node:crypto';
+import { hostText } from '../host-text.js';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  addSystemMessage,
+  appendAgentBinding,
+  applyAgentSwitch,
+  currentSegmentUsage,
   attemptKindFor,
+  collectHandover,
+  freezeUsage,
+  isRoomArchived,
+  isKimiPermissionMode,
+  launchClassOf,
+  liveLead,
+  mergeQueued,
+  PARLEY,
+  parleyNote,
+  providerLabel,
+  switchBlockers,
+  unreadLetters,
+  type AgentBinding,
+  type LaunchClass,
+  type LetterTx,
+  type NewSession,
+  type LimitAlternative,
+  type MachineTicket,
+  type ProviderLimits,
+  type QueueReason,
+  type KimiPermissionMode,
+  type WorkMap,
   limitsFromConfig,
   prepareSessionRole,
   roleId,
+  roleChangeOnSwitch,
+  roleFromId,
+  sessionRole,
+  sessionRoleCatalog,
+  type RoleChange,
   type SessionRole,
   type WorkSession,
   type RoleCatalog,
   baseBranchOf,
+  captureWorks,
   createNewSession,
   createPendingSession,
+  createWork,
+  UNTITLED_WORK,
   createWorktree,
   checkProjectConnectivity,
   ensureParleyMd,
@@ -44,6 +80,9 @@ import {
   isTrusted,
   loadConfig,
   loadProviders,
+  byFamily,
+  providerFamily,
+  type ProviderFamily,
   isClaudeCode,
   isAccountRecord,
   isManagedEntry,
@@ -56,57 +95,81 @@ import {
   readCustomProviders,
   mirrorProjectTrust,
   syncApiKeyApproval,
+  claudeConfigDirFor,
   userClaudeConfigDir,
   userClaudeJsonPath,
   readSecret,
+  noteCreation,
   openEvents,
   planLaunch,
   planNew,
   planResume,
   plannedWorktree,
   processStartedAt,
+  checkSession,
   querySpawnLimits,
   validateSpawnBudget,
   SpawnBudgetError,
   readMap,
+  recentCreations,
   reserveAttempt,
   roomOfSession,
   ResourceDeniedError,
+  sessionMention,
   sessionTag,
   settleAttempt,
+  setResult,
   startSession,
+  OPENCODE_PASSWORD_ENV,
+  OPENCODE_SERVER_URL_SLOT,
+  swarmOfSession,
   SYSTEM,
   ENGINE,
+  describeSeed,
   transitionSession,
   trustKey,
   updateMap,
   workPaths,
   writeBrief,
-  writeLetters,
+  writeLettersAsync,
   type CodexWriteApprovals,
   type EffortLevel,
   type ParleyConfig,
   type LaunchPlan,
   type SpawnLimits,
   type ProviderEntry,
+  type UsageSummary,
 } from '@parley/core';
 import { HOST_ERROR_REASONS, refKey } from '@parley/protocol';
-import type { SessionRef } from '@parley/protocol';
+import type { KimiControl, Result, SessionRef } from '@parley/protocol';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
 import type { ConsentsService } from '../consents/consents-service.js';
+import type { ProjectMcp } from '../consents/project-mcp.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import { serialized } from '../methods/custom-providers.js';
 import type { HookServer } from '../hooks/hook-server.js';
+import type { OpencodeBridge } from '../opencode/events.js';
+import type { OpencodeSupervisor } from '../opencode/server.js';
+import { createOpencodeSession } from '../opencode/create-session.js';
+import { KIMI_BOOTSTRAP_INTERRUPTED, type KimiBootstrapOwner, type KimiNativeBinding, type KimiNativeSessions } from '../kimi/native-session.js';
+import { createKimiUnloadRecovery } from '../kimi/unload-recovery.js';
+import { prepareKimiRegistration } from '../kimi/registration.js';
+import { kimiHome, kimiTerminalEnv } from '../providers/kimi-env.js';
 import type { ProviderVersions } from '../providers/versions.js';
 import type { PtyHandle, PtyManager } from '../pty/pty-manager.js';
 import type { WorksService, WorksView } from '../works/works-service.js';
+import { createDepsSeeder, type DepsSeeder } from '../worktrees/deps-seed.js';
 import { gitFailure } from '../worktrees/worktrees-service.js';
 import { createStepTimer } from '../timing.js';
+import { packetGate } from '../hooks/packet-endpoint.js';
+import { admitSwarmSession, swarmBudgetRefusal, swarmMemberRefusal } from '../swarms/spawn.js';
+import type { SwarmSpawn } from '../swarms/spawn.js';
 import { createSkillInstaller } from './agent-skills.js';
 import { findInterrupted } from './interrupted.js';
 import { resolveModelChoice } from './model-choice.js';
 import { LOOPBACK_KEY_PLACEHOLDER, providerLaunchEnv } from './provider-env.js';
+import { copyTranscript, discardCopy, hasConversation, isClaudeAccount, removeForkCopy, type CarriedTranscript } from './transcript-carry.js';
 
 export interface CreateSessionInput {
   projectPath: string;
@@ -119,6 +182,12 @@ export interface CreateSessionInput {
   requestedBy?: string;
   /** Только для движка: create_session канала агента этот флаг не передаёт. */
   deferLaunch?: boolean;
+  /**
+   * Сессия создаётся участником роя (спека роя v1, 4): королева нового роя или трутень/проверяющий в рой королевы-
+   * вызывающего. Только путь роя (`/agent/swarms`, `swarms.create`) ставит поле, `/agent/sessions` его не принимает.
+   * Для `create` `task` — задача роя (`objective`), для `add` — срез; хост дописывает свой шаблон (`swarms/briefs.ts`).
+   */
+  swarm?: SwarmSpawn;
   role?: SessionRole | null;
   agent?: string;
   /** Своя рабочая копия git — план пишется сразу, каталог заводит `launch()` (спека 8.1). */
@@ -132,27 +201,79 @@ export interface CreateSessionInput {
    */
   model?: string | null;
   effort?: string | null;
+  kimiPermissionMode?: KimiPermissionMode;
   /**
    * Облегчённый запуск (спека «меньше ходов и легче контекст», C2.2): явный выбор окна. Ложится в запись сессии на
    * всех путях ниже; `resume` и подъём письмом берут его оттуда. Без поля запись не меняется.
-   * При создании участников комнаты окно передаёт значение настройки `leanAgents`.
+   * При создании участников комнаты окно передаёт значение настройки `leanAgents`; королева роя всегда облегчённая (b-013).
    */
   lean?: boolean;
 }
 
 export type LaunchMode = 'launch' | 'resume' | 'new';
 
-/** Исход `launch()`: `held` — запуск Codex остановлен до согласия человека на папку проекта (спека 2026-10-21, 4.2). */
-export type LaunchOutcome = 'started' | 'held';
+/**
+ * Исход `launch()`: `held` — запуск Codex остановлен до согласия человека на папку проекта (спека 2026-10-21, 4.2);
+ * `queued` — запуск ждёт свободного слота машины (спека ёмкости 2026-10-30, 4.2): процесса и worktree нет, запись очереди
+ * лежит в карте сессии, продолжит её сервис ёмкости.
+ */
+export type LaunchOutcome = 'started' | 'held' | 'queued';
 
-/** Созданная сессия; `held` — её запуск ждёт согласия на папку, запись `pending` уже в карте. */
-export type CreatedSession = SessionRef & { held?: 'folder-trust' };
+/**
+ * Созданная сессия; `held` — её запуск ждёт согласия на папку, `queued` — слота машины (причина очереди); запись
+ * `pending` уже в карте.
+ */
+export type CreatedSession = SessionRef & { held?: 'folder-trust' | 'project-mcp'; queued?: QueueReason };
 
 /**
  * Попыток записать старт процесса в карту, пока база работ занята: подъём всей работы после перезапуска хоста
  * держал запись дольше 3 с (2026-10-09), а процесс к этому моменту уже идёт.
  */
 const START_WRITE_ATTEMPTS = 3;
+
+/** Сколько ждать файла форка, чтобы убрать копию транскрипта в папке цели, и как часто смотреть. */
+const FORK_WAIT_MS = 10 * 60_000;
+const FORK_POLL_MS = 1000;
+
+/** Сколько исходов замен агента помнит хост для повторов того же `requestId`. */
+const SWITCH_RESULTS_KEPT = 100;
+
+/** Короткая причина замены в строке ленты: «(Claude Code 2: usage limit)». */
+const SWITCH_REASON: Record<AgentBinding['reason'], string> = {
+  limit: 'usage limit',
+  'sign-in': 'signed out',
+  'provider-missing': 'removed from Parley',
+  manual: 'replaced',
+  model: 'model changed',
+};
+
+/** Строка ленты каждой комнаты сессии (спека замены агента, 5.7, 6.5) — для человека. */
+export function switchLine(sessionId: string, target: string, model: string | null, previous: string, reason: AgentBinding['reason']): string {
+  return `${sessionMention(sessionId)} continues on ${target}${model === null ? '' : ` · ${model}`} (${previous}: ${SWITCH_REASON[reason]})`;
+}
+
+/** Почему прежний агент сменён — для писем и первого хода форка. */
+function switchWhy(previous: string, reason: AgentBinding['reason']): string {
+  return reason === 'limit'
+    ? `${previous} hit its usage limit`
+    : reason === 'sign-in'
+      ? `${previous} was signed out`
+      : reason === 'provider-missing'
+        ? `${previous} was removed from Parley`
+        : `${previous} was replaced`;
+}
+
+/** Первый ход форка (спека 5.4.1): разговор тот же, аккаунт другой — что проверить, прежде чем продолжать. */
+export function transcriptNote(sessionId: string, target: string, previous: string, reason: AgentBinding['reason']): string {
+  return `You continue this conversation as ${sessionMention(sessionId)} on ${target} after ${switchWhy(previous, reason)}. Same id, rooms, children, worktree and mail. Time has passed: check get_map and your inbox before redoing anything.`;
+}
+
+/** Письмо `parley` ведущему и ждущим ответа (спека 6.5): кто сменился и что с ждавшими письмами. */
+export function switchLetter(sessionId: string, target: string, model: string | null, previous: string, reason: AgentBinding['reason']): string {
+  const why = switchWhy(previous, reason);
+  const mention = sessionMention(sessionId);
+  return `${mention} continues on ${target}${model === null ? '' : ` (${model})`} after ${why}. Its rooms, children and mail stay with it; messages that waited are being delivered.`;
+}
 
 /** Что `launch()` передаёт плану запуска сверх самой сессии. */
 export interface LaunchChoice {
@@ -162,28 +283,53 @@ export interface LaunchChoice {
    * личному потолку `resumeRate`.
    */
   by?: string;
+  /**
+   * Класс запуска для очереди машины; нет — `launchClassOf(by)`. Будильник ставит `human`, если будит письмо человека:
+   * `by` у него всё равно `wake`.
+   */
+  launchClass?: LaunchClass;
   /** Указатель первым ходом `resume`, если провайдер его принимает. */
   prompt?: string;
+  /** Пакет передачи при замене агента: первым сообщением `launch` после брифа. */
+  handover?: string;
+  /** Продолжение разговора форком: `resume` поднимает разговор с этим id как `--fork-session` (спека 5.4.1). */
+  forkFrom?: string;
   model?: string | null;
   effort?: EffortLevel | null;
 }
 
 export interface SessionsService {
+  kimiControl(ref: SessionRef): Promise<KimiControl>;
+  setKimiControl(ref: SessionRef, target: 'chat' | 'terminal', hasDraft?: boolean): Promise<KimiControl>;
+  kimiBlocksChat(ref: SessionRef): boolean;
+  bindKimiNative(ref: SessionRef, binding: KimiNativeBinding, id: string, pid: number, bootstrap?: { owner: KimiBootstrapOwner; previous: string | null }): Promise<void>;
+  kimiBootstrap(ref: SessionRef, binding: KimiNativeBinding, owner: KimiBootstrapOwner, id: string | null, action: 'arm' | 'verify' | 'complete'): Promise<void>;
+  /** Конец хода живой native-сессии Kimi: `poison` — инструмент ядовитого unload_tools (аудит 2026-11-26). */
+  kimiUnloadTurnEnd(ref: SessionRef, binding: KimiNativeBinding, id: string, poison?: { tool: string }): void;
   /** Проверка после удаления worktree, включая сессии без живого процесса. */
   checkWorktreeGit(ref: SessionRef): Promise<void>;
   create(input: CreateSessionInput): Promise<CreatedSession>;
   /**
    * `prompt` — указатель первым ходом `resume`; `model` и `effort` перекрывают выбор из карты. `held` — запуск Codex
-   * остановлен до согласия на папку (карточка заведена, бюджет не занят, ничего не создано); `started` — и при раннем
+   * остановлен до согласия на папку (карточка заведена, бюджет не занят, ничего не создано); `queued` — машине тесно:
+   * запуск встал в очередь (резерв работы снят, процесса и worktree нет, запись в карте); `started` — и при раннем
    * выходе (запуск уже идёт, процесс жив).
    */
   launch(ref: SessionRef, mode: LaunchMode, options?: LaunchChoice): Promise<LaunchOutcome>;
-  stop(ref: SessionRef): Promise<void>;
-  /** Насовсем: `closed` в карте и остановка PTY, если он жив. */
-  close(ref: SessionRef): Promise<void>;
+  /** `cause: 'human'` — остановка по действию человека: сторож тихих концовок пишет об этом письмо; без причины — молча. */
+  stop(ref: SessionRef, cause?: 'human'): Promise<void>;
+  /** Насовсем: `closed` в карте и остановка PTY, если он жив. `by: 'human'` — закрыл человек (письмо сторожа). */
+  close(ref: SessionRef, by?: 'human'): Promise<void>;
   /** `force` — грязный worktree отбрасывается вместе с сессией; без него — `conflict` (спека 8.3). */
   delete(ref: SessionRef, force?: boolean): Promise<void>;
   live(ref: SessionRef): boolean;
+  /**
+   * Уборка копии под замком сессии: `null` без запуска `run`, если сессия жива, запускается или закрывается; иначе
+   * `launch` этой сессии ждёт окончания `run` (ошибку он не видит).
+   */
+  sweepGuard<T>(ref: SessionRef, run: () => Promise<T>): Promise<T | null>;
+  /** Разрешается, когда уборка копии этой сессии не идёт: сброс и замена ждут её, как запуск. */
+  afterSweep(ref: SessionRef): Promise<void>;
   stopAll(): Promise<void>;
   /** Собирает прерванных посреди хода — на старте хоста, после сверки живости. */
   collectInterrupted(): Promise<void>;
@@ -204,6 +350,54 @@ export interface SessionsService {
    * модели такого уровня нет) или его не было. Та же модель — ни записи, ни перезапуска.
    */
   setModel(ref: SessionRef, model: string): Promise<{ model: string; effort: string | null; restarted: boolean }>;
+  /** Куда можно перевести сессию и что останется при ней (спека замены агента, 5.2, 6.10). */
+  switchOptions(ref: SessionRef): Promise<Result<'sessions.switchOptions'>>;
+  /**
+   * Как сменится роль сессии, если она продолжит на `provider` (спека 2026-11-12, 2.2): `null` — не сменится. Для
+   * карточки согласия на замену; неизвестный провайдер — `null`.
+   */
+  roleChangeFor(ref: SessionRef, provider: string): Promise<RoleChange | null>;
+  /**
+   * Замена агента на месте (спека замены агента, 5.3): id, комнаты, дети, почта и worktree остаются, меняется
+   * провайдер процесса. Повтор того же `requestId` — тот же ответ (6.13).
+   */
+  switchAgent(ref: SessionRef, request: SwitchRequest): Promise<Result<'sessions.switchAgent'>>;
+  /**
+   * На старте хоста: `switching` в карте пережил прежний хост (замены живут только в его памяти) — снимается. Сессия
+   * спит; если прежний агент уже заменён, следующий запуск поднимет нового с пакетом передачи. Заодно убирает копии
+   * транскрипта в папке цели, оставшиеся после форка (спека 5.4.1).
+   */
+  clearStaleSwitches(): Promise<void>;
+}
+
+/** Параметры `sessions.switchAgent` без `ref`; `by` — кто просил (`human` или id сессии, чей запрос одобрен). */
+export interface SwitchRequest {
+  requestId: string;
+  provider: string;
+  model?: string | null;
+  effort?: string | null;
+  carry?: 'handover' | 'transcript';
+  force?: boolean;
+  by?: string;
+  /** Смена роли, которую видел человек (спека 2026-11-12, 2.3); обязательна, только когда теряется read-only. */
+  roleChange?: { from: string; to: string | null };
+}
+
+/**
+ * Связи замены агента со службами, которые заводятся после сессий (спека замены агента, 5.3, 6.3–6.5, 6.10). Без них
+ * замена идёт без снятия эпизода «застрял», без сброса будильника и без подсказки цели.
+ */
+export interface SessionsTakeoverOptions {
+  /** Эпизод лимита или входа закрывается молча — без «is back» (6.4). */
+  stuck?: { endBySwitch(ref: SessionRef): Promise<void> };
+  /** Будильник создаётся позже сервиса сессий: ссылка читается при замене. */
+  wake?: () => { switched(ref: SessionRef): void } | undefined;
+  /** Вошедшие аккаунты того же CLI — как в письме о лимите (`limitAlternatives`). */
+  alternatives?: (provider: string) => Promise<readonly LimitAlternative[]>;
+  /** Лимиты аккаунта; `null` — хост их не знает. */
+  limits?: (provider: string) => ProviderLimits | null;
+  /** Пакет передачи (`collectHandover` из core); подмена — для тестов. */
+  handover?: typeof collectHandover;
 }
 
 /**
@@ -212,6 +406,11 @@ export interface SessionsService {
  */
 export interface SessionsFeedOptions {
   hooks?: Pick<HookServer, 'url' | 'register' | 'unregister'>;
+  /**
+   * The launch's first message the runner could not take as an argument (`LaunchPlan.deferredPrompt`, Qwen Code): the
+   * host types it into this process once it is ready (`WakeService.deferFirst`).
+   */
+  deferFirst?: (ref: SessionRef, pid: number, text: string) => void;
   providerVersions?: ProviderVersions;
   /**
    * Вошёл ли аккаунт подписки с этим id (служба входа, спека подписок 5.4): `true` — вошёл, `false` и `null` (не знаем) —
@@ -230,15 +429,61 @@ export interface SessionsFeedOptions {
    */
   codexHookCommand?: () => Promise<string | undefined>;
   /**
+   * Мост пакета состояния комнаты (спека 2026-11-16, 3.5): запускатель и адрес пути пакета. Зовётся только для `claude` с
+   * адресом приёмника; `undefined` — настройка `roomPacket` выключена или запускатель не записан, моста в файле нет.
+   */
+  packetHook?: () => Promise<{ launcher: string; url: string } | undefined>;
+  /** Источник случайности для розыгрыша плеча опыта: целое от 0 до `max - 1`; по умолчанию `crypto.randomInt`. Для тестов. */
+  random?: (max: number) => number;
+  /**
    * Согласия человека на папку (спека 2026-10-21, 4.2): запуск Codex в проекте без записи в `trust.json` останавливается
    * и заводит карточку. Без сервиса (изолированные тесты) такой запуск не удерживается.
    */
-  consents?: Pick<ConsentsService, 'request'>;
+  consents?: Pick<ConsentsService, 'request'> & Partial<Pick<ConsentsService, 'requestProjectMcp'>>;
+  /**
+   * Серверы MCP из `.mcp.json` (спека 2026-11-02, 7): запуск Claude с серверами без решения удерживается карточкой
+   * `project-mcp`, решение человека уходит в файл `--settings` сессии. Без сервиса (изолированные тесты) ключей нет.
+   */
+  projectMcp?: Pick<ProjectMcp, 'inspect'>;
   /**
    * Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): адрес эндпоинта (`null` — не слушает) и токены на
    * запуск. Всем провайдерам, в отличие от хуков ленты; без него сессии запускаются без инструмента `browser_open`.
    */
   agent?: { url(): string | null; register(ref: SessionRef): string; unregister(ref: SessionRef): void };
+  /** Клон зависимостей в новую копию (спека 2026-11-11, 4.1); без него служба заводит свой через `createDepsSeeder`. */
+  depsSeeder?: Pick<DepsSeeder, 'run'>;
+  /** Замена агента сессии (спека 2026-10-30): службы застревания, будильника и лимитов. */
+  takeover?: SessionsTakeoverOptions;
+  /**
+   * OpenCode 2.x (spec 2026-11-12, 4.2): the per-session servers. A launch plan with `opencodeServer` starts its server
+   * here before the TUI; the TUI's exit stops it; a server that dies by itself fails the session and stops the TUI.
+   * Without it an OpenCode launch is refused.
+   */
+  opencode?: Pick<OpencodeSupervisor, 'start' | 'stop' | 'onExit'>;
+  /** OpenCode event bridge (spec 4.4, O6): attached once the TUI runs, detached before its server stops. */
+  opencodeEvents?: Pick<OpencodeBridge, 'attach' | 'detach'>;
+  kimiNative?: KimiNativeSessions;
+  kimiHasHistory?(ref: SessionRef): boolean;
+  kimiSeedCheckpoint?(ref: SessionRef, archive: string): Promise<void>;
+  /**
+   * Потолок машины (спека ёмкости 2026-10-30, 4.2): `CapacityService` хоста. Тип структурный, как у `hooks` и `consents`:
+   * сервис ёмкости сам зовёт `launch` сессий, и сессии его не импортируют. `admit` зовётся после бюджета работы и до
+   * worktree; нет сервиса — допуска нет (изолированные тесты).
+   */
+  capacity?: {
+    admit(request: { ref: SessionRef; launchClass: LaunchClass }): Promise<MachineTicket>;
+    settle(ref: SessionRef): void;
+    pump(): void;
+  };
+  /**
+   * Сторож тихих концовок (план 07, задача 4): ему сообщают выход процесса и Stop/Close человеком. Тип структурный, как у
+   * `capacity`: службу сессии не импортируют. Нет сторожа — писем нет (изолированные тесты).
+   */
+  endings?: {
+    exited(ref: SessionRef, exit: { exitCode: number; signal?: number }, launch: { by: string; runMs: number } | null): Promise<void>;
+    stoppedByHuman(ref: SessionRef): Promise<void>;
+    closedByHuman(ref: SessionRef): Promise<void>;
+  };
 }
 
 
@@ -304,8 +549,22 @@ export function createSessionsService(
   activity: ActivityService,
   feed: SessionsFeedOptions = {},
 ): SessionsService {
-  const { hooks, providerVersions } = feed;
+  const { hooks, providerVersions, capacity, endings, opencode, opencodeEvents } = feed;
   const spawnLimits = feed.spawnLimits ?? querySpawnLimits;
+  const random = feed.random ?? ((max: number): number => randomInt(max));
+
+  /**
+   * Плечо опыта с пакетом состояния (план опыта 2026-11-17, 1.1, Э-1): только новая сессия `claude`, пока включён
+   * `roomPacket` и задано имя `roomPacketTrial`; вероятность 1/2. Остальные — без плеча.
+   */
+  async function drawTrial(provider: string): Promise<NewSession['trial']> {
+    if (provider !== 'claude') return undefined;
+    const { config } = await loadConfig();
+    if (!config.roomPacket || config.roomPacketTrial === '') return undefined;
+    return { name: config.roomPacketTrial, arm: random(2) === 0 ? 'packet' : 'control', at: new Date().toISOString(), tag: randomBytes(16).toString('hex') };
+  }
+  /** Предупреждения протокола списка назначений (намерение, отмена, подтверждение) идут в журнал хоста. */
+  const trialProtocol = { warn: (message: string): void => host.log.warn('room packet trial', { message }) };
   const warned = new Set<string>();
   const creationWarnings = new Set<string>();
   const gitWriteGrants = new Map<string, boolean>();
@@ -322,7 +581,7 @@ export function createSessionsService(
       host.log.warn('Git connectivity check failed', { ref, error: String(error) });
       host.broadcast('host.notice', {
         kind: 'git-connectivity-failed', ref,
-        text: 'Git repository connectivity check failed; inspect the host log before continuing.',
+        text: hostText('gitConnectivityFailed').in(host.locale?.()),
         at: new Date().toISOString(),
       });
     }
@@ -352,11 +611,124 @@ export function createSessionsService(
 
   // Одна смена модели или effort на сессию за раз — общий замок `sessions.setEffort` и `sessions.setModel`.
   const exclusive = createSwitchLock();
+  const kimiClaims = new Map<string, { home: string; id: string }>();
+
+  // Яд unload_tools Kimi Code 2.8.1 (аудит 2026-11-26): stop → repair → resume под тем же замком, что и смена
+  // модели; занятый замок пропускает попытку — следующий упавший ход повторит её.
+  const kimiUnloadRecovery = createKimiUnloadRecovery({
+    stop: (ref) => stop(ref),
+    resume: async (ref) => { await launch(ref, 'resume'); },
+    live: (ref) => pty.get(ref) !== undefined,
+    serialize: exclusive,
+    locale: () => host.locale?.(),
+    notice: (ref, kind, text) => host.broadcast('host.notice', { kind, ref, text, at: new Date().toISOString() }),
+    log: host.log,
+  });
+
+  function kimiBlocksChat(): boolean { return false; }
+
+  async function checkDormantKimiAliases(ref: SessionRef, home: string, id: string): Promise<void> {
+    const key = refKey(ref);
+    // Read persisted bindings rather than depending on a debounced works notification.
+    const { values } = captureWorks(({ projectPath, map }) => map.sessions.flatMap((session) => {
+      if (session.provider !== 'kimi' || session.lifecycle === 'closed' || session.providerSessionId !== id ||
+          refKey({ projectPath, workId: map.work.id, sessionId: session.id }) === key) return [];
+      return [{ home: session.kimiNativeBinding?.home ?? session.kimiTerminal?.home ?? session.kimiChatCheckpoint?.home,
+        cwd: session.workspace?.path ?? session.worktree?.path ?? projectPath }];
+    }));
+    const aliases = values.flat();
+    if (aliases.length === 0) return;
+    const conflict = () => new HostError('conflict', 'Another Parley session is bound to this Kimi conversation. Close the duplicate before resuming.', { reason: 'kimi-duplicate-binding' });
+    if (aliases.some((alias) => alias.home === home)) throw conflict();
+    const unresolved = aliases.filter((alias) => alias.home === undefined);
+    if (unresolved.length === 0) return;
+    // Older managed records have no store marker. Use the same cwd and user environment their ACP resume would use.
+    const entry = (await loadProviders())['kimi']!;
+    const env = providerLaunchEnv(entry, process.env, entry.runner.env ?? {}, null);
+    for (const { cwd } of unresolved) {
+      if (await kimiHome(env, cwd) === home) throw conflict();
+    }
+  }
+
+  async function kimiControl(ref: SessionRef): Promise<KimiControl> {
+    const session = (await readMap(ref.projectPath, ref.workId)).sessions.find(item => item.id === ref.sessionId);
+    if (session?.provider !== 'kimi') throw new HostError('bad_request', 'Only Kimi Code has native Terminal.');
+    // Older windows can query this method but cannot switch the process by changing views.
+    return { owner: 'chat', canTakeover: false };
+  }
+
+  const sameKimiBootstrapHome = (session: WorkSession, binding: KimiNativeBinding) =>
+    session.kimiNativeBinding?.home === binding.home && session.kimiNativeBinding.cwd === binding.cwd &&
+    session.kimiNativeBinding.legacyArchive === undefined && session.kimiNativeBinding.legacyProviderId === undefined &&
+    session.kimiTerminal === undefined && session.kimiChatCheckpoint === undefined;
+  const noKimiConversation = (session: WorkSession) => session.provider === 'kimi' && session.lifecycle !== 'closed' &&
+    session.providerSessionId === null && session.kimiTerminal === undefined && session.kimiChatCheckpoint === undefined &&
+    (session.previousAgents?.length ?? 0) === 0 && session.kimiNativeBinding?.legacyArchive === undefined && session.kimiNativeBinding?.legacyProviderId === undefined;
+  const pristineKimi = (session: WorkSession) => noKimiConversation(session) && session.lifecycle === 'pending' && session.pid === null && session.startedAt === null &&
+    session.history.length === 1 && session.history[0]?.event === 'pending' && session.kimiNativeBinding === undefined && session.kimiNativeBootstrap === undefined;
+
+  function assertKimiBootstrap(ref: SessionRef, current: WorkSession | undefined, binding: KimiNativeBinding, owner: KimiBootstrapOwner,
+    id: string | null, phase: 'reserved' | 'rotating'): asserts current is WorkSession {
+    const handle = pty.get(ref);
+    if (handle?.pid !== owner.pid || handle.generation !== owner.generation || current?.provider !== 'kimi' || current.lifecycle !== 'active' ||
+        current.pid !== owner.pid || current.providerSessionId !== id || current.kimiNativeBootstrap?.nonce !== owner.nonce ||
+        current.kimiNativeBootstrap.phase !== phase || !sameKimiBootstrapHome(current, binding) || feed.kimiHasHistory?.(ref) === true) {
+      throw new HostError('conflict', 'The Kimi bootstrap no longer owns the exact empty provider binding.');
+    }
+  }
+
+  async function kimiBootstrap(ref: SessionRef, binding: KimiNativeBinding, owner: KimiBootstrapOwner, id: string | null,
+    action: 'arm' | 'verify' | 'complete'): Promise<void> {
+    await starting.get(refKey(ref));
+    if (action === 'verify') {
+      const map = await readMap(ref.projectPath, ref.workId);
+      assertKimiBootstrap(ref, map.sessions.find(item => item.id === ref.sessionId), binding, owner, id, 'rotating');
+      return;
+    }
+    await updateMap(ref.projectPath, ref.workId, (map) => {
+      const current = map.sessions.find(item => item.id === ref.sessionId);
+      assertKimiBootstrap(ref, current, binding, owner, id, action === 'arm' ? 'reserved' : 'rotating');
+      if (action === 'arm') current.kimiNativeBootstrap = { nonce: owner.nonce, phase: 'rotating' };
+      else delete current.kimiNativeBootstrap;
+    }, { touch: false });
+  }
+
+  async function bindKimiNative(ref: SessionRef, binding: KimiNativeBinding, id: string, pid: number,
+    bootstrap?: { owner: KimiBootstrapOwner; previous: string | null }): Promise<void> {
+    const key = refKey(ref);
+    await starting.get(key);
+    if (pty.get(ref)?.pid !== pid) return;
+    await checkDormantKimiAliases(ref, binding.home, id);
+    if ([...kimiClaims].some(([other, claim]) => other !== key && claim.home === binding.home && claim.id === id)) {
+      throw new HostError('conflict', 'Another Parley process is using this Kimi conversation.');
+    }
+    if (pty.get(ref)?.pid !== pid) return;
+    kimiClaims.set(key, { home: binding.home, id });
+    await updateMap(ref.projectPath, ref.workId, (map) => {
+      const current = map.sessions.find(item => item.id === ref.sessionId);
+      if (bootstrap !== undefined) assertKimiBootstrap(ref, current, binding, bootstrap.owner, bootstrap.previous, 'rotating');
+      if (current?.provider !== 'kimi' || current.lifecycle === 'closed' || pty.get(ref)?.pid !== pid) return;
+      if (bootstrap === undefined && current.kimiNativeBootstrap !== undefined) throw new HostError('conflict', 'Kimi startup owns this provider binding.');
+      current.providerSessionId = id;
+      current.kimiNativeBinding = binding;
+    }, { touch: false });
+  }
 
   // Между чтением карты и `pty.start` есть await-и (план команды, поиск
   // бинаря) — за это время может подоспеть второй вызов на ту же сессию:
   // ручной `sessions.resume` одновременно с подъёмом той же сессии письмом.
   const launching = new Set<string>();
+  /** Сессии, чью копию сейчас убирают: ключ → промис уборки. Запуск ждёт его до своих проверок. */
+  const sweeping = new Map<string, Promise<unknown>>();
+
+  // Идущие замены агента (спека замены агента, 5.3, 6.13): по сессии — id запроса и его исход. Живут только в памяти
+  // этого хоста: `switching` в карте без записи здесь после перезапуска — оборванная замена (`clearStaleSwitches`).
+  const switches = new Map<string, { id: string; provider: string; result: Promise<Result<'sessions.switchAgent'>> }>();
+  // Исходы законченных замен по `requestId`: повтор того же запроса — тот же ответ. Сессия и провайдер — при ответе:
+  // тот же `requestId` с другими значит другой запрос (критик A38a m3).
+  const switched = new Map<string, { key: string; provider: string; outcome: Result<'sessions.switchAgent'> }>();
+  // Пакет передачи до первого старта нового агента: Codex, удержанный до согласия на папку, стартует позже.
+  const pendingHandovers = new Map<string, string>();
 
   // Запись карты по выходу процесса идёт асинхронно и без ожидания в самом
   // обработчике `exit` (его сигнатура синхронная) — но `stop()`/`delete()`
@@ -365,6 +737,13 @@ export function createSessionsService(
   // дописанным файлом. Промис по каждой сессии живёт здесь до своего
   // завершения, `stop()` его дожидается следом за самим выходом процесса.
   const finalizing = new Map<string, Promise<void>>();
+
+  // Почему процесс остановлен хостом: `human` — действие человека (Stop), `quiet` — служебная остановка (смена модели и
+  // агента, сон, архив, закрытие, выключение хоста). Записывается до `pty.stop`, обработчик `exit` забирает синхронно.
+  // Выход без записи — процесс вышел или упал сам; о нём сторож тихих концовок пишет письмо.
+  const exitCauses = new Map<string, 'human' | 'quiet'>();
+  // Кто поднял живой процесс и когда: подъём будильником (`wake`), упавший сразу, — забота «did not resume» будильника.
+  const launchActors = new Map<string, { by: string; startedAt: number }>();
 
   // Запись `active` после старта процесса идёт позже самого `pty.start`: между
   // ними — await-ы (время старта процесса из ОС, запись карты). Процесс, который
@@ -375,6 +754,7 @@ export function createSessionsService(
 
   // Скилл `parley` в проект и в worktree сессии перед каждым запуском (`agent-skills.ts`).
   const installSkill = createSkillInstaller(host);
+  const depsSeeder = feed.depsSeeder ?? createDepsSeeder(host);
 
   // Поколение этого хоста: им подписаны резервы бюджета. Резерв прошлого поколения без свидетельств неоднозначен —
   // он считается занятым и сам по сроку не снимается (`resource-policy.ts`); новая попытка той же сессии его подхватывает.
@@ -393,14 +773,14 @@ export function createSessionsService(
   ): Promise<never> {
     host.log.warn('launch refused by the resource budget', { ref, by, code: error.code, scope: error.scope });
     if (by === 'auto') {
-      const text = `${sessionTag(ref.sessionId)} was not started: ${error.message}`;
-      host.broadcast('host.notice', { kind: 'launch-failed', ref, text, at: new Date().toISOString() });
+      const text = hostText('launchRefused', { session: sessionTag(ref.sessionId), detail: error.message });
+      host.broadcast('host.notice', { kind: 'launch-failed', ref, text: text.in(host.locale?.()), at: new Date().toISOString() });
       if (parentId !== null) {
         try {
           // Только письмо: без разбора карты (спека хранилища 6.2).
-          writeLetters(ref.projectPath, ref.workId, (letters, current) => {
+          await writeLettersAsync(ref.projectPath, ref.workId, (letters, current) => {
             if (current.sessions.some((candidate) => candidate.id === parentId)) {
-              letters.add({ roomId: null, from: SYSTEM, to: [parentId], text, kind: 'note' });
+              letters.add({ roomId: null, from: SYSTEM, to: [parentId], text: text.english, kind: 'note' });
             }
           });
         } catch (mapError) {
@@ -474,23 +854,49 @@ export function createSessionsService(
   // Итог `done`/`failed` — другая ось, выход процесса его не трогает.
   pty.on('exit', (ref, exit) => {
     const key = refKey(ref);
+    kimiClaims.delete(key);
     const issuedGitGrant = gitWriteGrants.get(key);
+    const cause = exitCauses.get(key);
+    exitCauses.delete(key);
+    const launchActor = launchActors.get(key);
+    launchActors.delete(key);
     // Токен приёмника живёт, пока жив процесс: `SessionEnd` приходит до выхода, позже хуков нет.
     hooks?.unregister(ref);
     feed.agent?.unregister(ref);
     const done = (starting.get(key) ?? Promise.resolve())
       .then(async () => {
+        // OpenCode: the server goes with its TUI (spec 4.2, Stop) — the last poll, then the group; never left behind.
+        opencodeEvents?.detach(ref);
+        await opencode?.stop(ref).catch((error: unknown) => {
+          host.log.error('opencode server did not stop with its session', { ref, error: String(error) });
+        });
         try {
-          await finishExited(ref.projectPath, ref.workId, ref.sessionId, {
-            exitCode: exit.exitCode,
-            signal: exit.signal ?? undefined,
-          });
+          await finishExited(
+            ref.projectPath,
+            ref.workId,
+            ref.sessionId,
+            {
+              exitCode: exit.exitCode,
+              signal: exit.signal ?? undefined,
+            },
+            // Лог берётся из индекса логов хоста: поиск по всей истории на выходе процесса (и на выключении хоста) не нужен.
+            { logFileOf: () => activity.logFile(ref) },
+          );
         } finally {
           if (issuedGitGrant === true) await checkGit(ref);
           else if (issuedGitGrant === undefined) {
             const map = await readMap(ref.projectPath, ref.workId);
             if (needsGitCheck(map.sessions.find(session => session.id === ref.sessionId), undefined)) await checkGit(ref);
           }
+        }
+        // Сторож тихих концовок: письмо только о Stop человека и о выходе без причины; служебная остановка молчит.
+        if (cause === 'human') await endings?.stoppedByHuman(ref);
+        else if (cause === undefined) {
+          await endings?.exited(
+            ref,
+            { exitCode: exit.exitCode, ...(exit.signal === null ? {} : { signal: exit.signal }) },
+            launchActor === undefined ? null : { by: launchActor.by, runMs: Date.now() - launchActor.startedAt },
+          );
         }
       })
       .catch((error: unknown) => {
@@ -502,6 +908,27 @@ export function createSessionsService(
     finalizing.set(key, done);
   });
 
+  // OpenCode: a server that dies while its TUI lives fails the session with a readable reason, and the TUI goes too
+  // (spec 2026-11-12, 4.2 "Server dies first"). The stop is quiet: the notice already tells the human why.
+  opencode?.onExit((ref, exit) => {
+    void (async () => {
+      const text = `${sessionTag(ref.sessionId)} failed: ${exit.reason}${exit.code === null ? '' : ` (exit code ${exit.code})`}. Resume it to start a new server.`;
+      try {
+        await updateMap(ref.projectPath, ref.workId, (map) => {
+          const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+          if (session !== undefined && session.lifecycle !== 'closed') setResult(map, ref.sessionId, 'failed');
+        });
+      } catch (error) {
+        host.log.error('opencode session failure was not recorded', { ref, error: String(error) });
+      }
+      host.broadcast('host.notice', { kind: 'launch-failed', ref, text, at: new Date().toISOString() });
+      opencodeEvents?.detach(ref);
+      await stop(ref).catch((error: unknown) => {
+        host.log.error('opencode TUI did not stop after its server', { ref, error: String(error) });
+      });
+    })();
+  });
+
   /**
    * Адрес приёмника хуков для запуска — `claude` не ниже `FEED_MIN_VERSION` и `codex` не ниже
    * `CODEX_FEED_MIN_VERSION`, у Codex ещё и в режиме `parley` настройки `codexWriteApprovals` (хукам нужно доверие
@@ -509,8 +936,10 @@ export function createSessionsService(
    * (короткая, ждём её); нет версии, старый CLI и прочие провайдеры — без хуков, окно покажет терминал.
    */
   async function feedHookUrl(provider: string): Promise<string | undefined> {
-    const codex = provider === 'codex';
-    if ((!isClaudeCode(provider) && !codex) || hooks === undefined || providerVersions === undefined) return undefined;
+    if (provider === 'kimi') return hooks?.url() ?? undefined;
+    const hooked = byFamily(provider, { claude: 'claude' as const, codex: 'codex' as const, qwen: 'qwen' as const, opencode: null, neutral: null });
+    if (hooked === null || hooks === undefined || providerVersions === undefined) return undefined;
+    const codex = hooked === 'codex';
     const url = hooks.url();
     if (url === null) return undefined;
     if (codex && !codexHooksWanted((await loadConfig()).config)) return undefined;
@@ -519,6 +948,8 @@ export function createSessionsService(
     if (entry === undefined) return undefined;
     const version = providerVersions.get(entry.runner.command);
     if (version === null) return undefined;
+    // Qwen Code: the HTTP hook route is required (spec 2026-11-11, 3.3) and verified from the entry's `minVersion`.
+    if (hooked === 'qwen') return entry.runner.minVersion !== undefined && feedSupported(version, entry.runner.minVersion) ? url : undefined;
     return (codex ? codexFeedSupported(version) : feedSupported(version)) ? url : undefined;
   }
 
@@ -548,7 +979,7 @@ export function createSessionsService(
         host.broadcast('host.notice', {
           kind: 'codex-auto-unsupported',
           ref,
-          text: `Codex ${version} is older than ${CODEX_AUTO_MIN_VERSION}: Auto-review is unavailable, approvals are asked in the terminal. Update Codex to use it.`,
+          text: hostText('autoReviewUnavailable', { version, minimum: CODEX_AUTO_MIN_VERSION }).in(host.locale?.()),
           at: new Date().toISOString(),
         });
       }
@@ -556,15 +987,21 @@ export function createSessionsService(
     return mode;
   }
 
-  async function readyProvider(provider: string): Promise<ProviderEntry> {
+  async function readyProvider(provider: string, recorded = false): Promise<ProviderEntry> {
     const entry = (await loadProviders())[provider];
-    if (entry === undefined) throw new HostError('bad_request', `unknown provider ${provider}; see get_map {field: "providers"}`);
+    // Записанная сессия удалённого провайдера — не ошибка ввода: она цела и ждёт, пока человек продолжит её на другом
+    // провайдере. `conflict`: состояние сессии не даёт запуск, а не запрос сломан.
+    if (entry === undefined && recorded) {
+      throw new HostError('conflict', hostText('removedProviderSwitch', { provider }));
+    }
+    if (entry === undefined) throw new HostError('bad_request', hostText('unknownProvider', { provider, lookup: 'get_map {field: "providers"}' }));
     const readiness = await providerReadiness(entry, {
       ...(providerVersions === undefined ? {} : { probeVersion: (command) => providerVersions.fresh(command) }),
       signedIn: entry.account === undefined ? null : ((await feed.signedIn?.(entry.id)) ?? null),
     });
     const refusal = providerReadinessError(entry, readiness);
-    if (refusal !== null) throw new HostError('bad_request', refusal);
+    if (refusal !== null) throw new HostError('bad_request', refusal,
+      entry.id === 'kimi' && readiness.needs === 'cli' ? { reason: 'kimi-missing-cli' } : undefined);
     return entry;
   }
 
@@ -597,25 +1034,71 @@ export function createSessionsService(
     }
   }
 
-  async function launch(
+  /** Ждёт окончания идущей уборки копии этой сессии (ошибку уборки не видит). */
+  async function afterSweep(ref: SessionRef): Promise<void> {
+    const sweep = sweeping.get(refKey(ref));
+    if (sweep !== undefined) await sweep.catch(() => {});
+  }
+
+  /** Исход запуска и, для `held`, причина удержания; запись причины живёт ровно один вызов — подъёмы и продолжения её не копят. */
+  async function launchDetailed(
     ref: SessionRef,
     mode: LaunchMode,
     options: LaunchChoice = {},
-  ): Promise<LaunchOutcome> {
+  ): Promise<{ outcome: LaunchOutcome; heldKind?: 'folder-trust' | 'project-mcp' }> {
     const key = refKey(ref);
-    if (launching.has(key) || closing.has(key)) return 'started';
+    await afterSweep(ref);
+    if (launching.has(key) || closing.has(key)) return { outcome: 'started' };
     const live = pty.get(ref);
     if (live !== undefined) {
       await repairLive(ref, live);
-      return 'started';
+      return { outcome: 'started' };
     }
     launching.add(key);
+    try {
+      const outcome = await launchHeld(ref, mode, options, true);
+      const heldKind = outcome === 'held' ? heldKinds.get(key) ?? 'folder-trust' : undefined;
+      return heldKind === undefined ? { outcome } : { outcome, heldKind };
+    } finally {
+      launching.delete(key);
+      heldKinds.delete(key);
+    }
+  }
+
+  async function launch(ref: SessionRef, mode: LaunchMode, options: LaunchChoice = {}): Promise<LaunchOutcome> {
+    return (await launchDetailed(ref, mode, options)).outcome;
+  }
+
+  /**
+   * Тело запуска под ключом `launching`, который держит вызывающий: `launch` — на один запуск, `switchAgent` — на всю
+   * замену агента (спека замены агента, 6.3). `notify: false` — об отказе скажет сам вызывающий.
+   */
+  /** Почему запуск удержан: `createInteractive` отдаёт это вызывающему как `held`. */
+  const heldKinds = new Map<string, 'folder-trust' | 'project-mcp'>();
+
+  async function launchHeld(
+    ref: SessionRef,
+    requested: LaunchMode,
+    choice: LaunchChoice = {},
+    notify = true,
+  ): Promise<LaunchOutcome> {
+    const key = refKey(ref);
+    let mode = requested;
+    let options = choice;
+    // Замена, чей запуск это: отказ запуска её снимает (5.3 шаг 9).
+    let switchingId: string | undefined;
     const timer = createStepTimer();
     let failed = true;
     let held = false;
+    // Запуск встал в очередь машины: в журнале шагов это не отказ.
+    let queued = false;
     let loggedProvider: string | undefined;
     // Резерв слота бюджета держится до исхода: процесс стартовал — `spent`, любой отказ до старта — `released`.
     let attemptId: string | null = null;
+    // Слот машины, взятый у сервиса ёмкости (`start` и `overflow`): держится до старта процесса или отказа запуска.
+    let machineReserved = false;
+    // Запуск прошёл сверх потолка машины: текст уведомления человеку готов, уходит после старта.
+    let overLimit: string | null = null;
     let processStarted = false;
     let agentChannel: { url: string; token: string } | undefined;
     try {
@@ -625,6 +1108,17 @@ export function createSessionsService(
         throw new Error(`session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
       }
       loggedProvider = session.provider;
+      if (session.kimiNativeBootstrap?.phase === 'rotating') {
+        throw new HostError('conflict', KIMI_BOOTSTRAP_INTERRUPTED);
+      }
+      if (session.kimiNativeBootstrap?.phase === 'reserved') {
+        const unsafeRecord = !noKimiConversation(session) || (session.lifecycle !== 'pending' && session.lifecycle !== 'sleeping');
+        const unverifiedRetry = session.pid !== null &&
+          ((options.by !== undefined && options.by !== 'human') || (await checkSession(session)).alive);
+        if (unsafeRecord || unverifiedRetry) {
+          throw new HostError('conflict', 'Kimi startup is not ready. Stop any remaining process and resume this session yourself to retry.');
+        }
+      }
       // Закрытая не поднимается ничем (спека 7.1): процесс без пути в `active`
       // жил бы без записи в карте.
       if (session.lifecycle === 'closed') {
@@ -632,18 +1126,81 @@ export function createSessionsService(
       }
       // Архив освобождает процессы агентов: до Reopen сессии работы не поднимает ни письмо, ни человек.
       if (map.work.status === 'archived') {
-        throw new HostError('conflict', `workspace ${ref.workId} is archived: reopen it to resume its sessions`);
+        throw new HostError('conflict', hostText('reopenWorkspace', { workId: ref.workId }));
       }
+      // Первый запуск нового агента после замены (спека замены агента, 5.3): новый разговор с пакетом передачи — и у
+      // самой замены, и у Resume после отказа, и после согласия на папку Codex.
+      if (options.handover === undefined && options.forkFrom === undefined && mode !== 'new') {
+        if (awaitingAgent(session)) {
+          mode = 'launch';
+          options = { ...options, handover: pendingHandovers.get(key) ?? (await recollectHandover(ref, session)) };
+        } else if (await forkWithoutFile(session)) {
+          // Форк стартовал и вышел, не записав разговор (5.4.1): тот же форк заново, а не голый бриф под его id.
+          const retry = await reforkOf(ref, session);
+          if (retry === null) {
+            mode = 'launch';
+            options = { ...options, handover: await recollectHandover(ref, session) };
+          } else {
+            mode = 'resume';
+            options = { ...options, forkFrom: retry.from, prompt: [retry.note, options.prompt ?? ''].filter((part) => part !== '').join('\n\n') };
+          }
+        }
+      }
+      switchingId = session.switching?.id;
 
       // Before planned worktree creation, settings, skills and hook registration; repeated every launch.
       // Первым: отказ готовности провайдера не оставляет следа в карте, в том числе резерва бюджета.
-      const entry = await timer.step('provider', () => readyProvider(session.provider));
+      const entry = await timer.step('provider', () => readyProvider(session.provider, true));
+
+      // Первый запуск после замены: роль могла остаться чужой для провайдера (карта 0.32.0, замена 0.35.0) или каталог
+      // ролей сменился между заменой и запуском. Та же проверка, что в `runSwitch`; роль чинится в карте до плана запуска.
+      // Потерю read-only молча не чинит (спека 2026-11-12, 2.6–2.7): отказ называет выход, карта не тронута.
+      if (awaitingAgent(session)) {
+        const before = sessionRole(session);
+        const { change } = await timer.step('roleFit', () => roleChangeAt(roleCwd(ref, session), entry, before));
+        if (change?.readOnlyLost === true) {
+          const last = session.previousAgents?.at(-1);
+          const locale = host.locale?.();
+          const back = last === undefined
+            ? hostText('roleAnotherProvider').in(locale)
+            : hostText('roleOnProvider', { provider: labelOf(await loadProviders(), last.provider) }).in(locale);
+          const target = providerLabel(entry);
+          const [cause = change.text] = change.text.split(hostText('roleContinuationMarker').in(locale));
+          const text = hostText('roleReadOnlyResume', { cause, session: sessionMention(ref.sessionId), back, target }).in(locale);
+          // Окно показывает текст хоста только у `role-missing` (у `launch-failed` — общий): тот же текст и туда.
+          host.broadcast('host.notice', { kind: 'role-missing', ref, text, at: new Date().toISOString() });
+          throw new HostError('conflict', text, { reason: HOST_ERROR_REASONS.roleChange });
+        }
+        if (change !== null) {
+          const after = roleAfter(change);
+          await updateMap(ref.projectPath, ref.workId, (current) => {
+            const record = current.sessions.find((candidate) => candidate.id === ref.sessionId);
+            if (record === undefined) return;
+            record.role = after;
+            delete record.agent;
+            const last = record.previousAgents?.at(-1);
+            if (last !== undefined && last.role === undefined) last.role = before;
+          });
+          session.role = after;
+          delete session.agent;
+          host.broadcast('host.notice', {
+            kind: 'role-missing',
+            ref,
+            text: hostText('roleLaunchChanged', {
+              session: sessionTag(ref.sessionId), role: roleId(before) ?? change.from, target: providerLabel(entry),
+              after: after === null ? hostText('roleWithout').in(host.locale?.()) : hostText('roleAs', { role: roleId(after)! }).in(host.locale?.()),
+            }).in(host.locale?.()),
+            at: new Date().toISOString(),
+          });
+        }
+      }
 
       // Согласие человека на папку (спека 2026-10-21, 4.2) — до бюджета, worktree, скилла и PARLEY.md: удержанный запуск
       // ничего не оставляет. Только Codex: у Claude, GLM и своих провайдеров экрана доверия Parley не заменяет.
       // Нет согласия — карточка и `held`; есть — ключи доверия считаются ниже, уже после создания worktree.
       let trusted = false;
-      if (session.provider === 'codex') {
+      // Qwen Code has folder trust off by default (Q10): no consent screen to replace.
+      if (byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
         if (!trusted && feed.consents !== undefined) {
           const by = options.by ?? 'human';
@@ -664,36 +1221,131 @@ export function createSessionsService(
             // `new` — быстрая сессия без промпта; после согласия она поднимается обычным запуском.
             { ref, mode: mode === 'resume' ? 'resume' : 'launch', by },
           );
+          heldKinds.set(key, 'folder-trust');
           held = true;
           failed = false;
           return 'held';
         }
       }
 
+      // Серверы MCP из `.mcp.json` (спека 2026-11-02, 7): только Claude-семейство (команда `claude`: Claude, GLM, свои).
+      // Серверы без решения — карточка и `held`, до бюджета, worktree и процесса, как у доверия к папке Codex. Папка —
+      // worktree сессии, если он уже есть, иначе проект: решение хранится по репозиторию и от выбора не зависит.
+      if (entry.runner.command === 'claude' && feed.projectMcp !== undefined && feed.consents?.requestProjectMcp !== undefined) {
+        const found = await timer.step('projectMcp', () => feed.projectMcp!.inspect(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath, { configDir: claudeConfigDirFor(entry, process.env) }));
+        if (found.undecided.length > 0) {
+          const by = options.by ?? 'human';
+          const requester = session.parent ?? (map.sessions.some((candidate) => candidate.id === by) ? by : undefined);
+          const card = feed.consents.requestProjectMcp(
+            {
+              projectPath: ref.projectPath,
+              repo: found.repo,
+              servers: found.undecided,
+              requestedBy: {
+                source: mode === 'resume' ? 'resume' : by === 'human' ? 'launch' : 'agent',
+                ...(requester === undefined ? {} : { sessionId: requester }),
+                workId: ref.workId,
+                label: session.label,
+              },
+            },
+            { ref, mode: mode === 'resume' ? 'resume' : 'launch', by },
+          );
+          // `null` — решение о всех этих серверах уже записано (человек решил, пока запуск готовился): запуск идёт сразу.
+          if (card !== null) {
+            heldKinds.set(key, 'project-mcp');
+            held = true;
+            failed = false;
+            return 'held';
+          }
+        }
+      }
+
       // Допуск — до worktree, скилла и процесса: исчерпанный бюджет не создаёт ничего.
       attemptId = await timer.step('reserve', () => reserveLaunch(ref, session.parent, mode, options.by ?? 'human'));
+
+      // Потолок машины (спека ёмкости, 4.2) — после бюджета работы и тоже до worktree: очередь не оставляет ни каталога,
+      // ни скилла, ни процесса. Нет сервиса ёмкости — нет и допуска.
+      if (capacity !== undefined) {
+        const launchClass = options.launchClass ?? launchClassOf(options.by);
+        const ticket = await timer.step('machine', () => capacity.admit({ ref, launchClass }));
+        // Движок в очередь не встаёт: допуск отвечает ему `start`.
+        if (ticket.kind === 'queue' && launchClass !== 'engine') {
+          // Резерв работы снимается раньше записи очереди и насоса: насос может тут же продвинуть эту запись, а после его
+          // вызова `launch` ничего не ждёт и сразу отпускает ключ `launching` — иначе запуск насоса упёрся бы в него.
+          await settleLaunch(ref, attemptId, 'released');
+          attemptId = null;
+          await timer.step('queue', () => updateMap(
+            ref.projectPath,
+            ref.workId,
+            (current) => {
+              const target = current.sessions.find((candidate) => candidate.id === ref.sessionId);
+              // Сессию успели закрыть или поднять другим путём: ждать слота нечему, а запись очереди так и осталась бы.
+              if (target === undefined || target.lifecycle === 'closed' || target.lifecycle === 'active') return;
+              target.queued = mergeQueued(target.queued, {
+                class: launchClass,
+                mode: requested,
+                by: options.by ?? 'human',
+                at: new Date().toISOString(),
+                reason: ticket.reason,
+                live: ticket.live,
+                limit: ticket.limit,
+              });
+            },
+            // Служебная запись, не событие работы: карточка работы не всплывает в сайдбаре.
+            { touch: false },
+          ));
+          host.log.info('запуск ждёт в очереди машины', {
+            ref, class: launchClass, reason: ticket.reason, live: ticket.live, limit: ticket.limit,
+          });
+          queued = true;
+          failed = false;
+          capacity.pump();
+          return 'queued';
+        }
+        machineReserved = true;
+        if (ticket.kind === 'overflow') {
+          overLimit = ticket.reason === 'machine-limit'
+            ? `${sessionTag(ref.sessionId)} started over the machine limit (${ticket.live + 1}/${ticket.limit})`
+            : `${sessionTag(ref.sessionId)} started while memory is critical`;
+        }
+      }
 
       // Worktree запланирован (`plannedWorktree` в `create()` или в старой карте
       // в core), но каталога на диске ещё нет — заводим его перед первым же
       // запуском, в том числе перед `resume` прерванной сессии (спека 8.1–8.3).
-      if (session.worktree !== null && session.worktree.createdAt === null) {
-        const worktree = session.worktree;
+      // Убранная копия (`removedAt` или каталог пропал) поднимается из своей ветки (`reuseBranch`).
+      const planned = session.worktree;
+      let needsWorktree = false;
+      if (planned !== null) {
+        needsWorktree = planned.createdAt === null || Boolean(planned.removedAt);
+        if (!needsWorktree) {
+          try {
+            await stat(planned.path);
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            needsWorktree = code === 'ENOENT' || code === 'ENOTDIR';
+          }
+        }
+      }
+      if (planned !== null && needsWorktree) {
+        const worktree = planned;
+        const reuseBranch = worktree.createdAt !== null;
         try {
-          await timer.step('worktree', () => createWorktree(ref.projectPath, worktree));
+          await timer.step('worktree', () => createWorktree(ref.projectPath, worktree, { reuseBranch }));
         } catch (error) {
-          const text = `worktree for ${sessionTag(ref.sessionId)} was not created: ${(error as Error).message}`;
+          const text = hostText('worktreeCreateFailed', { session: sessionTag(ref.sessionId), detail: (error as Error).message });
           host.broadcast('host.notice', {
             kind: 'launch-failed',
             ref,
-            text,
+            text: text.in(host.locale?.()),
             at: new Date().toISOString(),
           });
           const parentId = session.parent;
           if (parentId !== null) {
             try {
-              writeLetters(ref.projectPath, ref.workId, (letters, current) => {
+              await writeLettersAsync(ref.projectPath, ref.workId, (letters, current) => {
                 if (current.sessions.some((candidate) => candidate.id === parentId)) {
-                  letters.add({ roomId: null, from: SYSTEM, to: [parentId], text, kind: 'note' });
+                  letters.add({ roomId: null, from: SYSTEM, to: [parentId], text: text.english, kind: 'note' });
                 }
               });
             } catch (mapError) {
@@ -707,12 +1359,46 @@ export function createSessionsService(
         }
         const createdAt = new Date().toISOString();
         worktree.createdAt = createdAt;
+        delete worktree.removedAt;
         await timer.step('worktree', () => updateMap(ref.projectPath, ref.workId, (current) => {
           const target = current.sessions.find((candidate) => candidate.id === ref.sessionId);
           if (target?.worktree !== null && target?.worktree !== undefined) {
             target.worktree.createdAt = createdAt;
+            delete target.worktree.removedAt;
           }
         }));
+
+        // Клон зависимостей из основной копии (сбой шага запуск не останавливает: `run` не бросает).
+        const seed = await timer.step('deps', () => depsSeeder.run(ref, worktree));
+        if (seed !== null || worktree.seed !== undefined) {
+          // Итог клона не должен ронять запуск: не записался в карту — сессия всё равно стартует.
+          try {
+            await timer.step('deps', () => updateMap(ref.projectPath, ref.workId, (current) => {
+              const target = current.sessions.find((candidate) => candidate.id === ref.sessionId);
+              if (target?.worktree === null || target?.worktree === undefined) return;
+              if (seed !== null) target.worktree.seed = seed;
+              else delete target.worktree.seed;
+            }, { touch: false }));
+            if (seed !== null) worktree.seed = seed;
+            else delete worktree.seed;
+          } catch (error) {
+            host.log.error('итог клона зависимостей не записался в карту', { ref, error: String(error) });
+          }
+        }
+        // Копия поднята из ветки: сессия, у которой каталог убрали, узнаёт об этом заметкой (в брифе первого запуска это не нужно).
+        if (reuseBranch) {
+          const restored = `Your worktree folder was removed while this session was not running and is restored from branch \`${worktree.branch}\`. Its commits are intact.`;
+          const text = seed === null ? restored : `${restored} ${describeSeed(seed)}`;
+          try {
+            await writeLettersAsync(ref.projectPath, ref.workId, (letters, current) => {
+              if (current.sessions.some((candidate) => candidate.id === ref.sessionId)) {
+                letters.add({ roomId: null, from: SYSTEM, to: [ref.sessionId], text, kind: 'note' });
+              }
+            });
+          } catch (mapError) {
+            host.log.error('заметка о поднятой копии не записалась', { ref, error: String(mapError) });
+          }
+        }
       }
 
       // Скилл ставится после worktree: его корень к этому моменту уже на диске. Сбой установки запуск не
@@ -726,7 +1412,7 @@ export function createSessionsService(
         }
         if (result.created) host.broadcast('host.notice', {
           kind: 'parley-md-created', ref,
-          text: 'Parley added PARLEY.md — team rules for your agents', at: new Date().toISOString(),
+          text: hostText('teamRulesAdded').in(host.locale?.()), at: new Date().toISOString(),
         });
       } catch {
         if (!creationWarnings.has(ref.projectPath)) {
@@ -735,10 +1421,16 @@ export function createSessionsService(
         }
       }
 
-      const { hookUrl, codexHookCommand } = await timer.step('hooks', async () => {
+      const { hookUrl, codexHookCommand, packetBridge } = await timer.step('hooks', async () => {
         const url = await feedHookUrl(session.provider);
-        const codexCommand = url !== undefined && session.provider === 'codex' ? await feed.codexHookCommand?.() : undefined;
-        return { hookUrl: url, codexHookCommand: codexCommand };
+        const codexCommand = url !== undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })
+          ? await feed.codexHookCommand?.() : undefined;
+        // Мост пакета — только провайдер `claude` и только при действующей регистрации хуков (есть адрес приёмника).
+        // Опыт: плечо «контроль» моста не получает никогда, сессия без плеча — только пока опыт не идёт (`packetGate`).
+        const bridge = url !== undefined && session.provider === 'claude' && feed.packetHook !== undefined &&
+          packetGate(session, (await loadConfig()).config.roomPacketTrial).ok
+          ? await feed.packetHook() : undefined;
+        return { hookUrl: url, codexHookCommand: codexCommand, packetBridge: bridge };
       });
       const roleCatalog = feed.roleCatalog
         ? await timer.step('roles', () => feed.roleCatalog!(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath))
@@ -747,6 +1439,20 @@ export function createSessionsService(
       // уходят только в конфиг MCP-сервера, в окружение процесса — нет.
       const agentUrl = feed.agent?.url() ?? null;
       if (agentUrl !== null && feed.agent !== undefined) agentChannel = { url: agentUrl, token: feed.agent.register(ref) };
+      // Решения о серверах MCP — уже по настоящей папке сессии (worktree создан). Включённые человеком идут в `enabled`;
+      // всё остальное, чего человек не решал (файл в worktree отличается от проекта), — в `disabled`: ни один сервер без
+      // решения не включается, а вопрос Claude из-за этого не возникает. Только Claude-семейство.
+      let projectMcp: { enabled: string[]; disabled: string[] } | undefined;
+      // `.mcp.json` decisions go into Claude's `--settings` file; Qwen Code reads project MCP servers itself (its own
+      // one-time approval, Q4), and Codex has no such file.
+      if (byFamily(entry, { claude: entry.runner.command === 'claude', codex: false, qwen: false, opencode: false, neutral: false }) && feed.projectMcp !== undefined) {
+        const found = await timer.step('projectMcpFinal', () => feed.projectMcp!.inspect(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath, { configDir: claudeConfigDirFor(entry, process.env) }));
+        if (found.undecided.length > 0) {
+          host.log.warn('project MCP: servers without a decision are disabled for this launch', { ref, servers: found.undecided.map((server) => server.name) });
+        }
+        const disabled = [...found.disabled, ...found.undecided.map((server) => server.name), ...found.unmanaged];
+        if (found.enabled.length > 0 || disabled.length > 0) projectMcp = { enabled: found.enabled, disabled };
+      }
       const planFn = mode === 'resume' ? planResume : mode === 'new' ? planNew : planLaunch;
       // Политика одобрений и ключи доверия — только Codex. Ключи — realpath: cwd сессии (worktree) к этому месту уже
       // создан на диске, а до создания `/tmp` и `/private/tmp` дали бы разные ключи, и Codex показал бы экран доверия.
@@ -758,18 +1464,22 @@ export function createSessionsService(
             cwd: await trustKey(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath),
           }
         : undefined;
-      const codexApprovals = session.provider === 'codex'
+      const codexApprovals = byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })
         ? await timer.step('approvals', () => codexApprovalsFor(ref, session.provider))
         : undefined;
       const plan = await timer.step('plan', () => planFn(ref.projectPath, ref.workId, session, {
         channel: false,
         ...(trust === undefined ? {} : { trust }),
         ...(codexApprovals === undefined ? {} : { codexWriteApprovals: codexApprovals }),
+        ...(projectMcp === undefined ? {} : { projectMcp }),
         ...(roleCatalog === undefined ? {} : { roleCatalog }),
         ...(hookUrl === undefined ? {} : { hookUrl }),
         ...(codexHookCommand === undefined ? {} : { codexHookCommand }),
+        ...(packetBridge === undefined ? {} : { packetBridge }),
         ...(agentChannel === undefined ? {} : { agent: agentChannel }),
         ...(options.prompt === undefined ? {} : { prompt: options.prompt }),
+        ...(options.handover === undefined ? {} : { handover: options.handover }),
+        ...(options.forkFrom === undefined ? {} : { forkFrom: options.forkFrom }),
         ...(options.model === undefined ? {} : { model: options.model }),
         ...(options.effort === undefined ? {} : { effort: options.effort }),
       }));
@@ -782,7 +1492,7 @@ export function createSessionsService(
         host.broadcast('host.notice', {
           kind: 'launch-failed',
           ref,
-          text: `session ${ref.sessionId} failed to launch: ${(error as Error).message}`,
+          text: hostText('launchFailed', { sessionId: ref.sessionId, detail: (error as Error).message }).in(host.locale?.()),
           at: new Date().toISOString(),
         });
         throw error;
@@ -827,10 +1537,10 @@ export function createSessionsService(
           host.log.warn('custom provider folder could not be prepared', { ref, provider: record.id, error: String(error) });
           host.broadcast('host.notice', {
             kind: 'launch-failed', ref,
-            text: `session ${ref.sessionId} failed to launch: ${entry.label} folder could not be prepared`,
+            text: hostText('launchFolderFailed', { sessionId: ref.sessionId, provider: entry.label }).in(host.locale?.()),
             at: new Date().toISOString(),
           });
-          throw new HostError('bad_request', `${entry.label} folder could not be prepared (${(error as Error).message})`);
+          throw new HostError('bad_request', hostText('providerFolderFailed', { label: entry.label, detail: (error as Error).message }));
         }
       }
       // История своего провайдера и аккаунта пишется в `<папка>/projects` (создана `prepareCustomProviderDir`): индекс
@@ -842,7 +1552,7 @@ export function createSessionsService(
           host.log.warn('custom provider history root could not be watched', { ref, provider: entry.id, error: String(error) });
         }
       }
-      const env = providerLaunchEnv(entry, process.env, plan.env, secret);
+      let env = providerLaunchEnv(entry, process.env, plan.env, secret);
       if (session.workspace && plan.env.TMPDIR !== undefined) env.TMPDIR = plan.env.TMPDIR;
       // Свой токен приёмника на каждый запуск (решение А): с ним HTTP-хуки из файла настроек находят
       // сессию. Только при `hookUrl` — без него в файле настроек HTTP-хуков нет, и токен не нужен.
@@ -850,12 +1560,87 @@ export function createSessionsService(
         // Тот же признак, что у `launch.ts` в файле настроек: имя переменной в файле и в окружении не разойдутся (К13).
         const name = ownsHookToken(entry) ? 'PARLEY_HOOK_CAPABILITY' : 'PARLEY_HOOK_TOKEN';
         // Мост хука Codex (`codex-hook-bin`) читает адрес и токен из окружения процесса — у Claude они в файле настроек.
-        if (session.provider === 'codex') env['PARLEY_HOOK_URL'] = hookUrl;
+        // Qwen reads both from its system settings file, like Claude.
+        if (byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) env['PARLEY_HOOK_URL'] = hookUrl;
         env[name] = hooks.register(
           ref,
           plan.providerSessionId ?? session.providerSessionId,
           session.provider,
+          plan.env['PARLEY_AGENT_REVISION'],
         );
+      }
+      let kimiBinding: KimiNativeBinding | undefined;
+      if (plan.kimiNative !== undefined) {
+        if (feed.kimiNative === undefined || hookUrl === undefined || agentChannel === undefined) {
+          hooks?.unregister(ref);
+          throw new HostError('conflict', 'Kimi requires the local Parley hook and MCP routes.');
+        }
+        try {
+          const previous = session.kimiNativeBinding ?? session.kimiTerminal ?? session.kimiChatCheckpoint;
+          const cwd = await realpath(plan.cwd);
+          const home = previous?.home ?? await kimiHome(env, cwd);
+          if (previous !== undefined && await realpath(previous.cwd) !== cwd) {
+            throw new HostError('conflict', 'The saved Kimi conversation belongs to another working directory.');
+          }
+          const archive = session.kimiNativeBinding?.legacyArchive ?? session.kimiChatCheckpoint?.archive ?? session.kimiTerminal?.archive;
+          const legacyProviderId = session.kimiNativeBinding?.legacyProviderId ?? (archive === undefined ? null : plan.providerSessionId);
+          kimiBinding = { cwd, home, ...(archive === undefined || legacyProviderId === null ? {} : { legacyArchive: archive, legacyProviderId }) };
+          if (archive !== undefined && legacyProviderId === plan.providerSessionId) await feed.kimiSeedCheckpoint?.(ref, archive);
+          if (plan.providerSessionId !== null) await checkDormantKimiAliases(ref, home, plan.providerSessionId);
+          await prepareKimiRegistration(home, cwd);
+          let bootstrapNonce: string | undefined;
+          const reserved = session.kimiNativeBootstrap;
+          if (plan.providerSessionId === null && (pristineKimi(session) || reserved?.phase === 'reserved')) {
+            const binding = kimiBinding;
+            const nonce = randomUUID();
+            await updateMap(ref.projectPath, ref.workId, (map) => {
+              const current = map.sessions.find(item => item.id === ref.sessionId);
+              const retry = current !== undefined && reserved?.phase === 'reserved' && current.kimiNativeBootstrap?.nonce === reserved.nonce &&
+                current.kimiNativeBootstrap.phase === 'reserved' && noKimiConversation(current) && sameKimiBootstrapHome(current, binding) &&
+                current.lifecycle === session.lifecycle && current.pid === session.pid && current.startedAtProcess === session.startedAtProcess;
+              if (!current || feed.kimiHasHistory?.(ref) === true || (!pristineKimi(current) && !retry)) {
+                throw new HostError('conflict', 'Could not reserve a fresh Kimi conversation without touching prior history.');
+              }
+              current.kimiNativeBootstrap = { nonce, phase: 'reserved' };
+              current.kimiNativeBinding = binding;
+            }, { touch: false });
+            bootstrapNonce = nonce;
+          }
+          await feed.kimiNative.prepare(ref, kimiBinding, plan.providerSessionId, plan.kimiNative.instructions ?? '', plan.kimiNative.permissionMode, bootstrapNonce);
+          if (plan.providerSessionId !== null) kimiClaims.set(key, { home, id: plan.providerSessionId });
+          env = { ...kimiTerminalEnv(env), ...plan.kimiNative.mcpEnv, KIMI_CODE_HOME: home,
+            PARLEY_KIMI_NATIVE: '1', PARLEY_HOOK_URL: hookUrl, PARLEY_HOOK_TOKEN: env['PARLEY_HOOK_TOKEN'] };
+        } catch (error) {
+          hooks?.unregister(ref);
+          throw error;
+        }
+      }
+      // OpenCode (spec 4.2): the session's server first, then the TUI attached to it with the same password. The server
+      // gets the inherited launch environment plus its config documents; the address fills the plan's slot.
+      let args = plan.args;
+      let server: { url: string; password: string } | undefined;
+      if (plan.opencodeServer !== undefined) {
+        if (opencode === undefined) throw new HostError('bad_request', 'OpenCode sessions need the host server supervisor');
+        const serverEnv = plan.opencodeServer.env;
+        try {
+          server = await timer.step('opencode-server', () => opencode.start(ref, { binary: command, cwd: plan.cwd, env, serverEnv }));
+        } catch (error) {
+          if (hookUrl !== undefined) hooks?.unregister(ref);
+          host.broadcast('host.notice', {
+            kind: 'launch-failed', ref,
+            text: `session ${ref.sessionId} failed to launch: ${(error as Error).message}`,
+            at: new Date().toISOString(),
+          });
+          throw new HostError('bad_request', (error as Error).message);
+        }
+        // A NEW session is created on the server first: the TUI makes it only on its first prompt, and until then the brief
+        // would get 404 (spec 4.5). A resume finds its session already there.
+        if (mode !== 'resume' && plan.providerSessionId !== null && plan.providerSessionId !== undefined) {
+          await timer.step('opencode-session', () => createOpencodeSession(server!, plan.providerSessionId!, ref, host.log));
+        }
+        const url = server.url;
+        args = plan.args.map((arg) => (arg === OPENCODE_SERVER_URL_SLOT ? url : arg));
+        env[OPENCODE_PASSWORD_ENV] = server.password;
       }
       // `provider` — процессу не нужен, а хосту нужен: у codex состояние берётся из потока его терминала,
       // и ввод идёт своим порядком (спека комнат, 3.6).
@@ -864,23 +1649,33 @@ export function createSessionsService(
       try {
         // The hook token and inherited host environment are now final. No PTY starts on guard failure.
         handle = await timer.step('spawn', async () => {
-          validateSpawnBudget(command, plan.args, env, await spawnLimits());
+          validateSpawnBudget(command, args, env, await spawnLimits());
           gitWriteGrants.set(key, Boolean(session.provider === 'codex' && !session.workspace && session.worktree &&
             plan.args.some(arg => arg.startsWith('sandbox_workspace_write.writable_roots='))));
           const spawned = pty.start(ref, {
+            ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             command,
-            args: plan.args,
-            cwd: plan.cwd,
+            args,
+            cwd: kimiBinding?.cwd ?? plan.cwd,
             env,
             provider: session.provider,
           });
           processStarted = true;
+          launchActors.set(key, { by: options.by ?? 'human', startedAt: spawned.startedAt });
+          // Слот теперь держит сам процесс: резерв машины снимается сразу, пока его никто не посчитал дважды.
+          if (machineReserved) {
+            machineReserved = false;
+            capacity?.settle(ref);
+          }
           return spawned;
         });
       } catch (error) {
+        if (kimiBinding !== undefined) { feed.kimiNative?.abort(ref); kimiClaims.delete(key); }
         if (previousGitGrant === undefined) gitWriteGrants.delete(key);
         else gitWriteGrants.set(key, previousGitGrant);
         if (hookUrl !== undefined) hooks?.unregister(ref);
+        // The TUI did not start: its server has no one to serve.
+        if (plan.opencodeServer !== undefined) await opencode?.stop(ref).catch(() => {});
         const safe = (error as NodeJS.ErrnoException).code === 'E2BIG'
           ? new SpawnBudgetError('spawn-budget-too-large') : error;
         if (safe instanceof SpawnBudgetError) {
@@ -888,6 +1683,18 @@ export function createSessionsService(
           throw new HostError('bad_request', safe.message, { code: safe.code, ...safe.details });
         }
         throw safe;
+      }
+      // OpenCode: the event bridge follows the server while this TUI lives (readiness needs the TUI alive).
+      const opencodeSession = plan.providerSessionId ?? session.providerSessionId;
+      if (server !== undefined && opencodeEvents !== undefined && opencodeSession !== null) {
+        const tui = handle;
+        opencodeEvents.attach(ref, {
+          url: server.url,
+          password: server.password,
+          sessionId: opencodeSession,
+          tuiAlive: () => pty.get(ref)?.pid === tui.pid,
+          source: mode === 'resume' && plan.providerSessionId === null ? 'resume' : 'startup',
+        });
       }
       const started = (async () => {
         try {
@@ -914,8 +1721,24 @@ export function createSessionsService(
       })();
       // Выходу нужен только момент, а не результат: ошибку старта получит вызывающий.
       starting.set(key, started.catch(() => {}));
+      if (plan.deferredPrompt !== undefined) {
+        try {
+          feed.deferFirst?.(ref, handle.pid, plan.deferredPrompt);
+        } catch (error) {
+          host.log.error('the deferred first message was not handed to the wake service', { ref, error: String(error) });
+        }
+      }
       try {
         await timer.step('startWrite', () => started);
+        if (kimiBinding !== undefined) {
+          const binding = kimiBinding;
+          await updateMap(ref.projectPath, ref.workId, (map) => {
+            const current = map.sessions.find(item => item.id === ref.sessionId);
+            if (current?.provider !== 'kimi' || pty.get(ref)?.pid !== handle.pid) return;
+            current.kimiNativeBinding = binding;
+            delete current.kimiTerminal;
+          }, { touch: false });
+        }
         failed = false;
       } catch (error) {
         // Процесс идёт, а карта о нём не знает: окно по карте показывало бы спящую рядом с живым процессом.
@@ -929,20 +1752,37 @@ export function createSessionsService(
       } finally {
         starting.delete(key);
       }
+      // Сверх потолка машины (спека ёмкости, 4.2): человеку — что запуск прошёл мимо очереди.
+      if (overLimit !== null) {
+        host.broadcast('host.notice', { kind: 'machine-over-limit', ref, text: overLimit, at: new Date().toISOString() });
+      }
+      // Форк записывает разговор с первым ходом: копия транскрипта в папке цели уберётся, как только он появится.
+      if (options.forkFrom !== undefined) {
+        watchFork(ref, session.previousAgents?.at(-1)?.provider ?? session.provider, session.provider, options.forkFrom);
+      }
+      // Новый агент поднят: замена окончена — `switching` снят, письма ждавшим (спека замены агента, 5.3 шаг 8).
+      if (session.switching !== null && session.switching !== undefined) await finishSwitch(ref);
       return 'started';
     } catch (error) {
-      if (error instanceof HostError) host.broadcast('host.notice', {
+      // Отказ роли (спека 2026-11-12, 2.6) уже ушёл уведомлением `role-missing` со своим текстом: общий `launch-failed`
+      // встал бы первым в строке статуса и спрятал его.
+      if (notify && error instanceof HostError && error.data?.['reason'] !== HOST_ERROR_REASONS.roleChange) host.broadcast('host.notice', {
         kind: 'launch-failed', ref,
-        text: `session ${ref.sessionId} failed to launch: ${error.message}`,
+        text: hostText('launchFailed', { sessionId: ref.sessionId, detail: error.displayMessage(host.locale?.()) }).in(host.locale?.()),
         at: new Date().toISOString(),
       });
+      // Запуск нового агента вне оркестратора (после согласия на папку Codex) отказал: замена окончена, сессия спит с
+      // новым провайдером (5.3 шаг 9). Оркестратор снимает `switching` сам.
+      if (switchingId !== undefined && !switches.has(key)) await dropSwitch(ref, switchingId);
       throw error;
     } finally {
       // Процесс не стартовал — токен канала никому не нужен.
       if (agentChannel !== undefined && !processStarted) feed.agent?.unregister(ref);
       // Отмена освобождает только свой ожидающий слот: резервы других сессий и прошлых поколений остаются.
       if (attemptId !== null && !processStarted) await settleLaunch(ref, attemptId, 'released');
-      launching.delete(key);
+      // Слот машины, не дошедший до процесса, возвращается сервису ёмкости — после резерва работы: насос, которого этот
+      // вызов разбудит, не должен встретить в бюджете работы ещё не снятый резерв.
+      if (machineReserved) capacity?.settle(ref);
       host.log.info('запуск сессии: время шагов', {
         ref,
         mode,
@@ -950,6 +1790,7 @@ export function createSessionsService(
         ...(loggedProvider === undefined ? {} : { provider: loggedProvider }),
         ...timer.result(),
         ...(held ? { held: true } : {}),
+        ...(queued ? { queued: true } : {}),
         ...(failed ? { failed: true } : {}),
       });
     }
@@ -959,16 +1800,23 @@ export function createSessionsService(
    * Сессию, заведённую `sessions.create`, тут же откроют в терминале — в
    * отличие от той, что поднята письмом, отмечаем её увиденной сразу,
    * чтобы до первого `pty.attach` она не мигала непрочитанной. Запуск Codex, удержанный до согласия на папку,
-   * отдаёт `held`: запись `pending` в карте уже есть, процесс стартует сам после решения человека.
+   * отдаёт `held`: запись `pending` в карте уже есть, процесс стартует сам после решения человека. Запуск, вставший в
+   * очередь машины, отдаёт `queued` с причиной очереди: записано то же самое, процесс стартует, когда освободится слот.
    */
   async function createInteractive(
     ref: SessionRef,
     mode: LaunchMode,
     choice: LaunchChoice,
   ): Promise<CreatedSession> {
-    const outcome = await launch(ref, mode, choice);
+    const { outcome, heldKind } = await launchDetailed(ref, mode, choice);
     activity.markSeen(ref);
-    return outcome === 'held' ? { ...ref, held: 'folder-trust' } : ref;
+    if (outcome === 'held') return { ...ref, held: heldKind ?? 'folder-trust' };
+    if (outcome === 'queued') {
+      // Причина — в записи очереди; записи нет (сессию успели поднять или закрыть) — потолок машины.
+      const session = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId);
+      return { ...ref, queued: session?.queued?.reason ?? 'machine-limit' };
+    }
+    return ref;
   }
 
   /**
@@ -985,6 +1833,7 @@ export function createSessionsService(
     role: SessionRole | null,
     choice: LaunchChoice,
     lean: boolean | undefined,
+    kimiPermissionMode: KimiPermissionMode | undefined,
   ): Promise<void> {
     const trimmed = label.trim();
     await updateMap(ref.projectPath, ref.workId, (map) => {
@@ -996,6 +1845,7 @@ export function createSessionsService(
       if (choice.model !== undefined) session.model = choice.model;
       if (choice.effort !== undefined) session.effort = choice.effort;
       if (lean !== undefined) session.lean = lean;
+      if (kimiPermissionMode !== undefined) session.kimiPermissionMode = kimiPermissionMode;
     });
   }
 
@@ -1051,12 +1901,14 @@ export function createSessionsService(
     timer: ReturnType<typeof createStepTimer>,
     logged: { sessionId?: string },
   ): Promise<CreatedSession> {
-    const { projectPath, workId, provider, label, task, parent, worktree, lean } = input;
-    if (input.workspace !== undefined && (input.requestedBy !== ENGINE || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', 'Only the engine may assign an autonomous workspace.');
-    if (input.deferLaunch && input.requestedBy !== ENGINE) throw new HostError('bad_request', 'Only the engine may defer a session launch.');
-    if (input.requestedBy !== undefined && (workId === null || !task.trim())) throw new HostError('bad_request', 'Agent-created sessions require a workspace and task.');
-    const agentConfig = input.requestedBy === undefined ? undefined : (await loadConfig()).config;
-    if (parent !== null) throw new HostError('bad_request', 'Child sessions are no longer supported. Create a root session and add it to a room.');
+    const { projectPath, provider, label, task, parent, worktree, lean, kimiPermissionMode } = input;
+    let { workId } = input;
+    if (input.workspace !== undefined && (input.requestedBy !== ENGINE || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
+    if (input.deferLaunch && input.requestedBy !== ENGINE) throw new HostError('bad_request', hostText('engineDeferLaunch'));
+    if (input.requestedBy !== undefined && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
+    if (input.swarm !== undefined && (input.requestedBy === ENGINE || workId === null || !task.trim() || input.swarm.kind === 'add' && input.requestedBy === undefined)) throw new HostError('bad_request', hostText('swarmSessionNeedsCaller'));
+    const agentConfig = input.requestedBy === undefined && input.swarm === undefined ? undefined : (await loadConfig()).config;
+    if (parent !== null) throw new HostError('bad_request', hostText('childSessionsUnsupported'));
     // Secret-dependent GLM must refuse before every create branch. Other providers keep their
     // existing create/launch failure behavior; all launches still use the shared preflight below.
     // Аккаунт подписки отказывает так же рано: своя папка вместо ключа (спека подписок 5.5), и без входа
@@ -1072,8 +1924,15 @@ export function createSessionsService(
     if (input.agent !== undefined && input.role !== undefined) throw new HostError('bad_request', 'agent-and-role-conflict');
     const role = input.role ?? (input.agent === undefined ? null : { source: 'claude' as const, name: input.agent });
     const registry = await timer.step('providers', () => loadProviders());
-    const entry = registry[provider];
-    if (!entry) throw new HostError('bad_request', `unknown provider ${provider}; see get_map {field: "providers"}`);
+    // Own-key: «constructor» и «toString» с провода не должны находить прототипные свойства реестра.
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    if (!entry) throw new HostError('bad_request', hostText('unknownProvider', { provider, lookup: 'get_map {field: "providers"}' }));
+    if (kimiPermissionMode !== undefined && (provider !== 'kimi' || entry.runner.mcpConfig !== 'kimi-native' || !isKimiPermissionMode(kimiPermissionMode) || input.requestedBy !== undefined)) {
+      throw new HostError('bad_request', 'Invalid launch permission mode for this provider');
+    }
+    // Опыт с пакетом состояния: плечо разыгрывается здесь, одним местом для окна, агента, роя и движка, и пишется в запись
+    // сессии при её создании ниже. Пары в записи нет, если опыт не идёт или провайдер не `claude`.
+    const trial = await drawTrial(provider);
     await timer.step('role', async () => {
       await prepareSessionRole(projectPath, entry, { roleId: roleId(role), provider, mode: 'create' }, feed.roleCatalog ? await feed.roleCatalog(projectPath) : undefined);
     });
@@ -1087,23 +1946,29 @@ export function createSessionsService(
 
     // Проверка до создания сессии — иначе в карте осталась бы pending-сессия, которую нечем завести.
     if (worktree === true && !(await timer.step('git', () => isGitRepo(projectPath)))) {
-      throw new HostError('bad_request', 'the project has no git — a worktree cannot be created');
+      throw new HostError('bad_request', hostText('gitRequiredForWorktree'));
+    }
+
+    // Новая работа с задачей (New session с телефона, спека мобильного приложения 4.2): сначала работа — так же, как окно
+    // зовёт `works.create`, — а дальше обычный путь запуска с задачей; без этого агент ушёл бы в новую работу без задачи.
+    if (workId === null && task !== '') {
+      workId = (await timer.step('record', () => createWork(projectPath, { title: UNTITLED_WORK, goal: '' }))).work.id;
     }
 
     if (workId === null) {
-      const created = await timer.step('record', () => createNewSession(projectPath, null));
+      const created = await timer.step('record', () => createNewSession(projectPath, null, trial, trialProtocol));
       const ref = { projectPath, workId: created.workId, sessionId: created.session.id };
       logged.sessionId = ref.sessionId;
-      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean));
+      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode));
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, false));
       return timer.step('launch', () => createInteractive(ref, 'new', choice));
     }
 
     if (task === '') {
-      const created = await timer.step('record', () => createNewSession(projectPath, workId));
+      const created = await timer.step('record', () => createNewSession(projectPath, workId, trial, trialProtocol));
       const ref = { projectPath, workId, sessionId: created.session.id };
       logged.sessionId = ref.sessionId;
-      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean));
+      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode));
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, false));
       return timer.step('launch', () => createInteractive(ref, 'new', choice));
     }
@@ -1119,21 +1984,43 @@ export function createSessionsService(
         label,
         task,
         parent,
+        // Только для сайдбара: сессия встаёт под той, что её завела; движок — не сессия.
+        ...(input.requestedBy === undefined || input.requestedBy === ENGINE || input.swarm !== undefined ? {} : { createdBy: input.requestedBy }),
         contextFrom: [],
         ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
         role,
         ...choice,
         ...(lean === undefined ? {} : { lean }),
+        ...(kimiPermissionMode === undefined ? {} : { kimiPermissionMode }),
+        ...(trial === undefined ? {} : { trial }),
       }, agentConfig === undefined ? undefined : (map, sessionId) => {
-        const caller = map.sessions.find(s => s.id === input.requestedBy);
-        if (input.requestedBy !== ENGINE && (!caller || caller.lifecycle === 'closed')) throw new HostError('bad_request', 'The caller session is no longer available.');
-        if (map.work.status === 'archived') throw new HostError('bad_request', 'The workspace is archived.');
         const limits = limitsFromConfig(agentConfig);
+        if (input.swarm !== undefined) {
+          // Ветка роя (спека роя, 5): рой жив → пороги роёв → общий запуск, как у обычной сессии. `spawned` и `spawnedByRoom`
+          // она не читает и не увеличивает. Человек (`swarms.create`, `requestedBy` нет) вызывающего не имеет, пороги агентов
+          // не тратит и резерв не берёт: его запуск резервирует `launch()`.
+          const caller = input.requestedBy === undefined ? undefined : map.sessions.find(s => s.id === input.requestedBy);
+          if (input.requestedBy !== undefined && (!caller || caller.lifecycle === 'closed')) throw new HostError('bad_request', 'The caller session is no longer available.');
+          if (map.work.status === 'archived') throw new HostError('bad_request', 'The workspace is archived.');
+          admitSwarmSession(map, map.sessions.find(s => s.id === sessionId)!, { spawn: input.swarm, caller, limits, label, task });
+          if (input.requestedBy !== undefined && !awaitsConsent) {
+            const attempt = reserveAttempt(map, { kind: 'launch', actor: input.requestedBy, session: sessionId, owner: generation, limits });
+            admitted = { ref: { projectPath, workId, sessionId }, attemptId: attempt.id };
+          }
+          return;
+        }
+        const caller = map.sessions.find(s => s.id === input.requestedBy);
+        if (input.requestedBy !== ENGINE && (!caller || caller.lifecycle === 'closed')) throw new HostError('bad_request', hostText('callerUnavailable'));
+        if (map.work.status === 'archived') throw new HostError('bad_request', hostText('workspaceArchived'));
+        // Участник роя сессий не создаёт (спека роя, 4): проверка на хосте по карте, текст роли её не заменяет.
+        if (input.requestedBy !== ENGINE && swarmOfSession(map, caller!.id) !== null) throw swarmMemberRefusal(caller!.id, 'create sessions');
         const room = input.requestedBy === ENGINE
           ? map.plans?.find(plan => plan.mode === 'autonomous' && plan.autonomous?.ops.some(op => op.kind === 'create-session' && label === `${plan.id}/${op.attemptId}/${op.payload.role}/${op.key}`))?.roomId ?? null
           : roomOfSession(map, caller!.id);
-        const used = map.resources?.spawned ?? 0;
-        const roomUsed = room === null ? 0 : map.resources?.spawnedByRoom[room] ?? 0;
+        // Пороги считают создания за последние сутки (журнал `recent`); пожизненные `spawned` и `spawnedByRoom` — только история.
+        const now = Date.now();
+        const used = recentCreations(map, 'session', now);
+        const roomUsed = room === null ? 0 : recentCreations(map, 'session', now, room);
         if (used >= limits.workNewSessions) throw new ResourceDeniedError('new-sessions', 'work', used, limits.workNewSessions);
         if (room !== null && roomUsed >= limits.roomNewSessions) throw new ResourceDeniedError('new-sessions', 'room', roomUsed, limits.roomNewSessions);
         if (!awaitsConsent && !input.deferLaunch) {
@@ -1144,23 +2031,32 @@ export function createSessionsService(
           map.resources ??= { seq: 0, spawned: 0, spawnedByRoom: {}, attempts: [] };
         }
         map.resources!.spawned += 1;
-        if (room !== null) map.resources!.spawnedByRoom[room] = roomUsed + 1;
-      }));
+        if (room !== null) map.resources!.spawnedByRoom[room] = (map.resources!.spawnedByRoom[room] ?? 0) + 1;
+        noteCreation(map, 'session', room, now);
+      }, trialProtocol));
       logged.sessionId = sessionId;
       const ref = { projectPath, workId, sessionId };
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true));
       if (input.deferLaunch) return ref;
       const created = await timer.step('launch', () => createInteractive(ref, 'launch', choice));
-      // Согласие пропало между проверкой и запуском (отозвано): резерв, взятый при создании, возвращается.
+      // Согласие пропало между проверкой и запуском (отозвано) или запуск встал в очередь машины: резерв, взятый при
+      // создании, возвращается. `launchHeld` на очереди уже снял тот же резерв (`reserveAttempt` подхватывает ожидающий
+      // резерв этой сессии), так что строка — для ясности; повторное снятие безвредно.
       const reserved = admitted as { ref: SessionRef; attemptId: string } | undefined;
-      if (created.held !== undefined && reserved !== undefined) await settleLaunch(reserved.ref, reserved.attemptId, 'released');
+      if ((created.held !== undefined || created.queued !== undefined) && reserved !== undefined) {
+        await settleLaunch(reserved.ref, reserved.attemptId, 'released');
+      }
       return created;
     } catch (error) {
+      if (input.swarm !== undefined && error instanceof ResourceDeniedError) throw swarmBudgetRefusal(error);
       if (admitted !== undefined) {
         await settleLaunch(admitted.ref, admitted.attemptId, 'released');
         throw new HostError(
           error instanceof HostError ? error.code : 'internal',
-          `Session ${admitted.ref.sessionId} could not be started: ${error instanceof Error ? error.message : String(error)}. Check get_map before retrying create_session.`,
+          hostText('startAfterReserveFailed', {
+            sessionId: admitted.ref.sessionId, detail: error instanceof Error ? error.message : String(error),
+            lookup: 'get_map', command: 'create_session',
+          }),
           { ...(error instanceof HostError ? error.data : {}), ref: admitted.ref },
         );
       }
@@ -1168,8 +2064,12 @@ export function createSessionsService(
     }
   }
 
-  async function stop(ref: SessionRef): Promise<void> {
-    if (pty.get(ref) !== undefined) await pty.stop(ref);
+  async function stop(ref: SessionRef, cause?: 'human'): Promise<void> {
+    if (pty.get(ref) !== undefined) {
+      feed.kimiNative?.interrupt(ref);
+      exitCauses.set(refKey(ref), cause ?? 'quiet');
+      await pty.stop(ref);
+    }
     // Само событие `exit` уже прошло (см. выше) — если запись карты ещё
     // пишется, дожидаемся её, чтобы вызывающая сторона не читала гонку.
     await finalizing.get(refKey(ref));
@@ -1178,16 +2078,19 @@ export function createSessionsService(
   async function setChoice(
     ref: SessionRef,
     choice: { model?: string | null; effort?: string | null },
+    closed?: AgentBinding,
   ): Promise<void> {
     await updateMap(ref.projectPath, ref.workId, (map) => {
       const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
       if (session === undefined) {
-        throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
+        throw new HostError('not_found', hostText('sessionNotInWorkspace', { sessionId: ref.sessionId, workId: ref.workId }));
       }
       // `null` — явный «Default» из меню чата: пишется как `null`, а не удаляет поле, иначе после смены
       // вернулось бы умолчание роли.
       if (choice.model !== undefined) session.model = choice.model;
       if (choice.effort !== undefined) session.effort = choice.effort;
+      // Смена модели закрывает отрезок расхода (5.9): тот же разговор, новая модель.
+      if (closed !== undefined) session.previousAgents = appendAgentBinding(session.previousAgents, closed);
     });
   }
 
@@ -1207,15 +2110,15 @@ export function createSessionsService(
         (candidate) => candidate.id === ref.sessionId,
       );
       if (session === undefined) {
-        throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
+        throw new HostError('not_found', hostText('sessionNotInWorkspace', { sessionId: ref.sessionId, workId: ref.workId }));
       }
       const entry = (await loadProviders())[session.provider];
       if (entry === undefined || !isClaudeCode(entry)) {
-        throw new HostError('bad_request', 'the model of a session can be changed only for Claude Code sessions');
+        throw new HostError('bad_request', hostText('modelChangeClaudeOnly'));
       }
       const next = (await resolveModelChoice(session.provider, model)).model;
       // Шаблон запуска без `{model}` (свои `args` в providers.json): модель до CLI не доедет — менять нечего.
-      if (next === undefined) throw new HostError('bad_request', `provider ${entry.id} does not accept a model`);
+      if (next === undefined) throw new HostError('bad_request', hostText('providerNoModel', { id: entry.id }));
       // Та же модель — ни записи, ни перезапуска: меню отмечает её и так.
       if (next === session.model) return { model: next, effort: session.effort ?? null, restarted: false };
       // Нет выбора effort — его нет и после смены (умолчание роли не вытесняется); выбор, которого у новой модели
@@ -1241,7 +2144,26 @@ export function createSessionsService(
           throw busyError('The input field has unsent text; send or clear it first');
         }
       }
-      await setChoice(ref, { model: next, ...(effort === undefined ? {} : { effort }) });
+      // Разговор уже был — прежняя модель закрывает отрезок расхода (5.9); без разговора считать нечего.
+      let closed: AgentBinding | undefined;
+      if (session.providerSessionId !== null) {
+        const endedAt = new Date().toISOString();
+        const usage = await segmentUsage(session, endedAt);
+        closed = {
+          provider: session.provider,
+          model: session.model ?? null,
+          effort: session.effort ?? null,
+          providerSessionId: session.providerSessionId,
+          startedAt: session.previousAgents?.at(-1)?.endedAt ?? session.startedAt,
+          endedAt,
+          reason: 'model',
+          requestedBy: 'human',
+          carried: 'transcript',
+          ...(usage === undefined ? {} : { usage }),
+          costUsd: await segmentCost(session, endedAt),
+        };
+      }
+      await setChoice(ref, { model: next, ...(effort === undefined ? {} : { effort }) }, closed);
       if (!live) return { model: next, effort: effort ?? null, restarted: false };
       await stop(ref);
       await launch(ref, 'resume');
@@ -1249,7 +2171,656 @@ export function createSessionsService(
     });
   }
 
-  async function close(ref: SessionRef): Promise<void> {
+  /** Имя провайдера для людей и агентов; удалённый из реестра — своим id. */
+  const labelOf = (registry: Record<string, ProviderEntry>, id: string): string =>
+    providerLabel((Object.hasOwn(registry, id) ? registry[id] : undefined) ?? { id, label: id });
+
+  /** Новый агент ещё не стартовал после замены: прежний агент записан, разговора у нового пока нет. */
+  const awaitingAgent = (session: WorkSession): boolean =>
+    (session.previousAgents?.length ?? 0) > 0 && session.providerSessionId === null;
+
+  /** Папка, по которой решается роль сессии: та же, что у плана запуска. */
+  const roleCwd = (ref: SessionRef, session: WorkSession): string => session.workspace?.path ?? session.worktree?.path ?? ref.projectPath;
+
+  /**
+   * Смена роли сессии на провайдере `entry` (спека 2026-11-12, 2.2) и каталог, по которому она решена: из него имя роли
+   * для уведомления. Каталог читается один раз, тот же, что у запуска.
+   */
+  async function roleChangeAt(
+    cwd: string,
+    entry: ProviderEntry,
+    role: SessionRole | null,
+  ): Promise<{ change: RoleChange | null; catalog: RoleCatalog | null }> {
+    if (role === null) return { change: null, catalog: null };
+    const catalog = feed.roleCatalog
+      ? await feed.roleCatalog(cwd)
+      : await sessionRoleCatalog(cwd, { codex: role.source === 'codex' || entry.id === 'codex', provider: entry });
+    return { change: await roleChangeOnSwitch(cwd, entry, providerLabel(entry), role, catalog, host.locale?.()), catalog };
+  }
+
+  const roleAfter = (change: RoleChange): SessionRole | null => (change.to === null ? null : roleFromId(change.to));
+
+  /** Одно уведомление о роли после замены (спека 2026-11-12, 2.5) — с любого клиента. */
+  function roleChangeNotice(ref: SessionRef, change: RoleChange, catalog: RoleCatalog | null, targetLabel: string): void {
+    const name = catalog?.roles.find((role) => role.id === change.from)?.name ?? change.from;
+    const next = roleAfter(change);
+    const locale = host.locale?.();
+    const after = next === null ? hostText('roleWithout').in(locale) : hostText('roleAs', { role: `${next.name} (${next.source})` }).in(locale);
+    const restriction = change.readOnlyLost ? hostText('roleRestrictionLifted').in(locale) : '';
+    host.broadcast('host.notice', {
+      kind: 'role-missing',
+      ref,
+      text: hostText('roleSwitchNotice', { session: sessionMention(ref.sessionId), target: targetLabel, after, name, restriction }).in(locale),
+      at: new Date().toISOString(),
+    });
+  }
+
+  /** Агент продолжал разговор форком, а файла форка в папке его аккаунта нет: форк вышел до первой записи. */
+  async function forkWithoutFile(session: WorkSession): Promise<boolean> {
+    const last = session.previousAgents?.at(-1);
+    if (last?.carried !== 'transcript' || last.providerSessionId === null || session.providerSessionId === null) return false;
+    if (session.providerSessionId === last.providerSessionId) return false;
+    try {
+      return !(await hasConversation(session.provider, session.providerSessionId));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Повтор форка от разговора прежнего агента: копия в папке цели обновляется из источника. Не вышло — `null`, и
+   * привязка помечается пакетом передачи: новый агент стартует с ним, а следующий запуск форк уже не повторяет.
+   */
+  async function reforkOf(ref: SessionRef, session: WorkSession): Promise<{ from: string; note: string } | null> {
+    const last = session.previousAgents?.at(-1);
+    if (last === undefined || last.providerSessionId === null) return null;
+    try {
+      const carried = await copyTranscript(last.provider, session.provider, last.providerSessionId);
+      const registry = await loadProviders();
+      return { from: carried.from, note: transcriptNote(session.id, labelOf(registry, session.provider), labelOf(registry, last.provider), last.reason) };
+    } catch (error) {
+      host.log.warn('форк не повторить — новый агент стартует с пакетом передачи', { ref, error: String(error) });
+      await updateMap(ref.projectPath, ref.workId, (map) => {
+        const record = map.sessions.find((candidate) => candidate.id === ref.sessionId)?.previousAgents?.at(-1);
+        if (record !== undefined) record.carried = 'handover';
+      }).catch(() => {});
+      return null;
+    }
+  }
+
+  /** Пакет передачи по карте (`collectHandover`); подмена — `takeover.handover`. */
+  const handoverOf = (
+    ref: SessionRef,
+    previous: Parameters<typeof collectHandover>[3],
+    target: Parameters<typeof collectHandover>[4],
+    conversation?: string | null,
+  ): ReturnType<typeof collectHandover> =>
+    (feed.takeover?.handover ?? collectHandover)(ref.projectPath, ref.workId, ref.sessionId, previous, target, conversation);
+
+  /**
+   * Пакет для запуска нового агента, когда собранного в памяти нет (хост перезапущен, Resume после отказа): по
+   * последней привязке. В карте разговор прежнего агента уже сброшен — хвост берётся по id из привязки; сбой — запуск
+   * без пакета.
+   */
+  async function recollectHandover(ref: SessionRef, session: WorkSession): Promise<string> {
+    const last = session.previousAgents?.at(-1);
+    if (last === undefined) return '';
+    try {
+      const registry = await loadProviders();
+      const { text } = await handoverOf(
+        ref,
+        {
+          provider: last.provider,
+          providerLabel: labelOf(registry, last.provider),
+          model: last.model,
+          reason: last.reason === 'model' ? 'manual' : last.reason,
+          endedAt: last.endedAt,
+          resetsAt: null,
+        },
+        { providerLabel: labelOf(registry, session.provider), model: session.model ?? null },
+        last.providerSessionId,
+      );
+      return text;
+    } catch (error) {
+      host.log.warn('пакет передачи не собрался — новый агент стартует по брифу', { ref, error: String(error) });
+      return '';
+    }
+  }
+
+  /** Комнаты сессии, куда пишутся строка и письма о замене: где она участник, кроме архивных (спека 6.5). */
+  const roomsOfSession = (map: WorkMap, sessionId: string) =>
+    map.rooms.filter((room) => room.members.includes(sessionId) && !isRoomArchived(room));
+
+  /**
+   * Письма `parley` о замене (спека 6.5): живым ведущим комнат сессии и отправителям непрочитанных писем к ней — тем
+   * же, кому ушло письмо о лимите. Детям — ничего: их родитель тот же. В общей комнате письмо идёт в неё, иначе прямое.
+   */
+  function notifyWaiting(map: WorkMap, letters: LetterTx, session: WorkSession, text: string, at: string): void {
+    const rooms = roomsOfSession(map, session.id);
+    const to = new Map<string, string | null>();
+    for (const room of rooms) {
+      const lead = liveLead(map, room);
+      if (lead !== null && !to.has(lead)) to.set(lead, room.id);
+    }
+    for (const message of letters.unreadFor(session.id)) {
+      if (to.has(message.from)) continue;
+      const shared = message.roomId !== null && rooms.some((room) => room.id === message.roomId) ? message.roomId : null;
+      to.set(message.from, shared);
+    }
+    to.delete(session.id);
+    for (const [id, roomId] of to) {
+      if (!map.sessions.some((candidate) => candidate.id === id && candidate.lifecycle !== 'closed')) continue;
+      if (roomId !== null) parleyNote(map, letters, roomId, id, text, at);
+      else letters.add({ roomId: null, from: PARLEY, to: [id], text, kind: 'note', at });
+    }
+  }
+
+  /** Замена окончена (новый агент поднят): `switching` снят, письма ждавшим, будильник забывает прежний подъём. */
+  async function finishSwitch(ref: SessionRef): Promise<void> {
+    pendingHandovers.delete(refKey(ref));
+    try {
+      const registry = await loadProviders();
+      await updateMap(ref.projectPath, ref.workId, (map, letters) => {
+        const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+        if (session?.switching === null || session?.switching === undefined) return;
+        session.switching = null;
+        const last = session.previousAgents?.at(-1);
+        if (last === undefined) return;
+        const text = switchLetter(session.id, labelOf(registry, session.provider), session.model ?? null, labelOf(registry, last.provider), last.reason);
+        notifyWaiting(map, letters, session, text, new Date().toISOString());
+      });
+    } catch (error) {
+      host.log.error('конец замены агента не записался', { ref, error: String(error) });
+    }
+    feed.takeover?.wake?.()?.switched(ref);
+  }
+
+  /**
+   * Снять `switching` без писем: замена не дошла до старта нового агента. Будильник забывает подъём прежнего агента
+   * (указанные письма, удержания): иначе письма, указанные за время замены, больше не указывались бы.
+   */
+  async function dropSwitch(ref: SessionRef, requestId: string): Promise<void> {
+    await updateMap(ref.projectPath, ref.workId, (map) => {
+      const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+      if (session?.switching?.id === requestId) session.switching = null;
+    }).catch((error: unknown) => {
+      host.log.error('switching не снялся после отказа замены', { ref, error: String(error) });
+    });
+    feed.takeover?.wake?.()?.switched(ref);
+  }
+
+  /**
+   * Снимок расхода закрываемого отрезка (спека 5.9): записи лога в окне `[начало отрезка, замена)`. Начало — конец
+   * прежней привязки или первый старт сессии. Нет индекса лога — снимок, который выход процесса записал в карту,
+   * если он того же разговора и отрезок первый (тогда он и есть весь разговор).
+   */
+  async function segmentUsage(session: WorkSession, endedAt: string): Promise<AgentBinding['usage']> {
+    const binding = session.providerSessionId;
+    if (binding === null) return undefined;
+    const from = session.previousAgents?.at(-1)?.endedAt ?? session.startedAt;
+    let usage: UsageSummary | null = null;
+    try {
+      const resolver = typeof activity.usageResolver === 'function' ? activity.usageResolver() : undefined;
+      if (resolver !== undefined) {
+        usage =
+          (session.previousAgents?.length ?? 0) > 0 && from !== null
+            ? await currentSegmentUsage(session, resolver, [{ from, to: endedAt }])
+            : from === null
+              ? resolver.whole(session)
+              : await resolver.slice(session, [{ from, to: endedAt }]);
+      }
+    } catch (error) {
+      host.log.warn('расход отрезка не посчитался', { sessionId: session.id, error: String(error) });
+    }
+    const frozen = session.metrics?.usage;
+    if (usage === null && frozen?.binding === binding && (session.previousAgents?.length ?? 0) === 0) usage = frozen;
+    return usage === null ? undefined : freezeUsage(usage, { binding, epoch: session.startedAtProcess, closed: true });
+  }
+
+  /** Стоимость закрываемого отрезка по `cost-state` лога (5.9); `null` — лог её не сообщает. */
+  async function segmentCost(session: WorkSession, endedAt: string): Promise<number | null> {
+    const from = session.previousAgents?.at(-1)?.endedAt ?? session.startedAt;
+    if (session.providerSessionId === null || from === null) return null;
+    try {
+      const resolver = typeof activity.usageResolver === 'function' ? activity.usageResolver() : undefined;
+      return (await resolver?.cost?.(session, { from, to: endedAt })) ?? null;
+    } catch (error) {
+      host.log.warn('стоимость отрезка не посчиталась', { sessionId: session.id, error: String(error) });
+      return null;
+    }
+  }
+
+  /** Почему прежний агент сменён: из застревания, отсутствия в реестре или по просьбе. */
+  function switchReason(session: WorkSession, registry: Record<string, ProviderEntry>): Exclude<AgentBinding['reason'], 'model'> {
+    if (!Object.hasOwn(registry, session.provider)) return 'provider-missing';
+    if (session.stuck?.kind === 'limit') return 'limit';
+    if (session.stuck?.kind === 'sign-in') return 'sign-in';
+    return 'manual';
+  }
+
+  async function switchAgent(ref: SessionRef, request: SwitchRequest): Promise<Result<'sessions.switchAgent'>> {
+    const key = refKey(ref);
+    const running = switches.get(key);
+    if (running !== undefined) {
+      // Двойной клик, два окна, остров и Telegram (6.13): тот же запрос ждёт тот же исход, другой — `busy`.
+      if (running.id === request.requestId && running.provider === request.provider) return running.result;
+      throw busyError('The session is already continuing on another provider');
+    }
+    const done = switched.get(request.requestId);
+    if (done !== undefined) {
+      if (done.key === key && done.provider === request.provider) return done.outcome;
+      throw new HostError('conflict', 'this requestId was used for another switch');
+    }
+    const result = exclusive(ref, () => runSwitch(ref, request));
+    switches.set(key, { id: request.requestId, provider: request.provider, result });
+    try {
+      const outcome = await result;
+      switched.set(request.requestId, { key, provider: request.provider, outcome });
+      // Память ответов — на повторы одного запроса, а не журнал: старые уходят.
+      if (switched.size > SWITCH_RESULTS_KEPT) switched.delete(switched.keys().next().value as string);
+      return outcome;
+    } finally {
+      switches.delete(key);
+    }
+  }
+
+  /** Шаги 1–9 спеки 5.3 под замком `exclusive` и ключом `launching` на весь срок (6.3). */
+  async function runSwitch(ref: SessionRef, request: SwitchRequest): Promise<Result<'sessions.switchAgent'>> {
+    const key = refKey(ref);
+    // Идущая уборка копии держит замок сессии: замена, что запустила бы агента посреди неё, нашла бы копию без папки.
+    await afterSweep(ref);
+    const carry = request.carry ?? 'handover';
+    const map = await readMap(ref.projectPath, ref.workId);
+    const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+    if (session === undefined) {
+      throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
+    }
+    // Тот же запрос уже удержан согласием на папку Codex: ответ тот же, повторной замены нет. Тот же `requestId` к другому
+    // провайдеру — другой запрос (критик A38a m3; сюда доходит, когда память ответов уже забыла запись).
+    if (session.switching?.id === request.requestId) {
+      if (session.switching.to === request.provider) return { outcome: 'held', carried: carry };
+      throw new HostError('conflict', 'this requestId was used for another switch');
+    }
+    if (session.switching !== null && session.switching !== undefined) {
+      throw busyError('The session is already continuing on another provider');
+    }
+    const choice = await resolveModelChoice(request.provider, request.model ?? undefined, request.effort ?? undefined);
+    const target = {
+      provider: request.provider,
+      ...(request.model === undefined ? {} : { model: request.model === null ? null : (choice.model ?? null) }),
+      ...(request.effort === undefined ? {} : { effort: request.effort === null ? null : ((choice.effort as EffortLevel | undefined) ?? null) }),
+    };
+    const blockers = switchBlockers(map, ref.sessionId, target);
+    if (blockers.length > 0) throw new HostError('conflict', blockers.join('; '));
+    // Готовность цели — до любых изменений: отказ не трогает прежнего агента.
+    const entry = await readyProvider(request.provider);
+    const registry = await loadProviders();
+    // Продолжение разговора — только между аккаунтами Anthropic (5.4): иначе отказ, тоже до любых изменений.
+    if (carry === 'transcript' && !(isClaudeAccount(session.provider, Object.hasOwn(registry, session.provider) ? registry[session.provider] : undefined) && isClaudeAccount(entry.id, entry))) {
+      throw new HostError('bad_request', 'The conversation can be continued only between Claude accounts: use the handover summary');
+    }
+    // Роль решается до любых изменений: роль прежнего семейства на цели не запускается (`--agent` или `-c agents` у
+    // чужого CLI), и сессия осталась бы без старта. Отказ роли поглощается (`roleForProvider` ловит только его),
+    // любая другая ошибка обрывает замену, пока карта не тронута. Смена роли сверяется с тем, что видел человек
+    // (спека 2026-11-12, 2.3): потеря read-only без подтверждения и устаревшее подтверждение — отказ до записи `switching`.
+    const previousRole = sessionRole(session);
+    const { change: roleChange, catalog: roleCatalog } = await roleChangeAt(roleCwd(ref, session), entry, previousRole);
+    if (roleChange !== null) {
+      const ack = request.roleChange;
+      if (ack !== undefined && (ack.from !== roleChange.from || ack.to !== roleChange.to)) {
+        throw new HostError('conflict', hostText('roleAckStale', { change: roleChange.text }));
+      }
+      if (ack === undefined && roleChange.readOnlyLost) {
+        throw new HostError('conflict', hostText('roleAckRequired', { change: roleChange.text }));
+      }
+    }
+    const roleChanged = roleChange !== null;
+    const switchRole = roleChange === null ? previousRole : roleAfter(roleChange);
+    // Свежая запись перед проверками занятости: за пробу версии CLI лимит мог сброситься, и будильник вернул агента
+    // к работе — по старому снимку его погасили бы посреди хода без `force`.
+    const current = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId);
+    if (current === undefined) throw new HostError('not_found', `session ${ref.sessionId} is gone`);
+    // От этой проверки до `launching.add` — ни одного `await`: иначе подъём письмом успел бы занять ключ, а `finally`
+    // замены снял бы чужой.
+    if (current.switching !== null && current.switching !== undefined) {
+      throw busyError('The session is already continuing on another provider');
+    }
+    if (launching.has(key) || closing.has(key) || sweeping.has(key)) throw busyError('The session is starting; try again in a moment');
+    // Причина — по снимку до остановки: выход процесса и `endBySwitch` снимают `stuck`.
+    const reason = switchReason(current, registry);
+
+    // Живой агент: только у приглашения, без фоновых задач и черновика — как у `setModel`. Застрявший в лимите или
+    // на входе ход не продолжит и так. Процесс не от хоста гасить нечем — только с `force`.
+    const live = pty.get(ref);
+    const stuck = current.stuck?.kind === 'limit' || current.stuck?.kind === 'sign-in';
+    if (live !== undefined && request.force !== true && !stuck) {
+      const state = activity.get(ref);
+      if (!atPrompt(state)) throw busyError('Wait until the agent is idle or stop it first');
+      if (state?.activity.tasks.some((task) => task.background) === true) {
+        throw busyError('Wait until background tasks finish');
+      }
+      if (live.hasDraft()) throw busyError('The input field has unsent text; send or clear it first');
+    }
+    if (live === undefined && current.lifecycle === 'active' && request.force !== true) {
+      throw busyError('The agent runs outside Parley: stop it first or continue with force');
+    }
+
+    const since = new Date().toISOString();
+    launching.add(key);
+    let applied = false;
+    try {
+      await updateMap(ref.projectPath, ref.workId, (current) => {
+        const record = current.sessions.find((candidate) => candidate.id === ref.sessionId);
+        if (record !== undefined) record.switching = { id: request.requestId, to: request.provider, since };
+      });
+      if (live !== undefined) await stop(ref);
+      if (pty.get(ref) !== undefined) throw new HostError('internal', 'the previous agent did not stop');
+      await feed.takeover?.stuck?.endBySwitch(ref);
+
+      // Карта после выхода процесса: итоговые метрики и разговор прежнего агента — для пакета и снимка расхода.
+      const stopped = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId);
+      if (stopped === undefined) throw new HostError('not_found', `session ${ref.sessionId} is gone`);
+      const endedAt = new Date().toISOString();
+      const previousLabel = labelOf(registry, stopped.provider);
+      const targetLabel = providerLabel(entry);
+      // Пакет — после остановки (транскрипт и рабочая копия в конечном виде) и до `applyAgentSwitch` (он сбрасывает
+      // разговор, и хвоста не было бы). Сбой пакета замену не останавливает: бриф уйдёт всё равно.
+      let handover = '';
+      try {
+        handover = (
+          await handoverOf(
+            ref,
+            {
+              provider: stopped.provider,
+              providerLabel: previousLabel,
+              model: stopped.model ?? null,
+              reason,
+              endedAt,
+              resetsAt: stopped.stuck?.resetsAt ?? current.stuck?.resetsAt ?? null,
+            },
+            { providerLabel: targetLabel, model: target.model ?? null },
+          )
+        ).text;
+      } catch (error) {
+        host.log.warn('пакет передачи не собрался — новый агент стартует по брифу', { ref, error: String(error) });
+      }
+      // Перенос разговора (5.4.1): копия транскрипта в папку цели — до замены в карте, пока id прежнего разговора на
+      // месте. Сбой или транскрипта нет — откат к пакету передачи, сессия не теряется.
+      let transcript: CarriedTranscript | null = null;
+      if (carry === 'transcript' && stopped.providerSessionId !== null) {
+        try {
+          transcript = await copyTranscript(stopped.provider, request.provider, stopped.providerSessionId);
+        } catch (error) {
+          host.log.warn('транскрипт не скопировался — замена с пакетом передачи', { ref, error: String(error) });
+        }
+      }
+      const usage = await segmentUsage(stopped, endedAt);
+      const binding: AgentBinding = {
+        provider: stopped.provider,
+        model: stopped.model ?? null,
+        effort: stopped.effort ?? null,
+        providerSessionId: stopped.providerSessionId,
+        startedAt: stopped.previousAgents?.at(-1)?.endedAt ?? stopped.startedAt,
+        endedAt,
+        reason,
+        requestedBy: request.by ?? 'human',
+        carried: transcript === null ? 'handover' : 'transcript',
+        ...(usage === undefined ? {} : { usage }),
+        costUsd: await segmentCost(stopped, endedAt),
+      };
+      await updateMap(ref.projectPath, ref.workId, (current, letters) => {
+        const fresh = current.sessions.find((candidate) => candidate.id === ref.sessionId);
+        if (fresh?.switching?.id !== request.requestId) throw new HostError('conflict', 'the switch was cancelled');
+        current.sessions = applyAgentSwitch(current, ref.sessionId, roleChanged ? { ...target, role: switchRole } : target, binding, randomUUID()).sessions;
+        const line = switchLine(ref.sessionId, targetLabel, target.model ?? null, previousLabel, reason);
+        for (const room of roomsOfSession(current, ref.sessionId)) addSystemMessage(current, letters, room.id, line, endedAt);
+      });
+      applied = true;
+      pendingHandovers.set(key, handover);
+      if (roleChange !== null) roleChangeNotice(ref, roleChange, roleCatalog, targetLabel);
+
+      const by = request.by ?? 'human';
+      // Форка не будет: копия в папке цели убирается, привязка помечается пакетом передачи (5.4.1).
+      const dropFork = async (copied: CarriedTranscript): Promise<void> => {
+        await discardCopy(copied).catch((cleanup: unknown) => {
+          host.log.warn('копия транскрипта не убралась', { ref, error: String(cleanup) });
+        });
+        await updateMap(ref.projectPath, ref.workId, (current) => {
+          const last = current.sessions.find((candidate) => candidate.id === ref.sessionId)?.previousAgents?.at(-1);
+          if (last !== undefined) last.carried = 'handover';
+        });
+      };
+      let outcome: LaunchOutcome;
+      try {
+        if (transcript === null) outcome = await launchHeld(ref, 'launch', { by, handover }, false);
+        else {
+          try {
+            const prompt = transcriptNote(ref.sessionId, targetLabel, previousLabel, reason);
+            outcome = await launchHeld(ref, 'resume', { by, forkFrom: transcript.from, prompt }, false);
+          } catch (error) {
+            // Форк не поднялся: копия убрана, новый агент стартует с пакетом передачи (5.4.1), и ответ это называет.
+            host.log.warn('форк разговора не поднялся — запуск с пакетом передачи', { ref, error: String(error) });
+            await dropFork(transcript);
+            transcript = null;
+            outcome = await launchHeld(ref, 'launch', { by, handover }, false);
+          }
+          // Запуск с форком встал в очередь машины: процесса и форка нет, а запись очереди помнит только вид запуска и `by`,
+          // без `forkFrom`. Продолжение поднимет нового агента пакетом передачи (`awaitingAgent`), поэтому копия не нужна,
+          // а записи и ответ должны говорить то же.
+          if (outcome === 'queued' && transcript !== null) {
+            await dropFork(transcript);
+            transcript = null;
+          }
+        }
+      } catch (error) {
+        // Шаг 9: карта уже с новым провайдером, сессия спит; Resume повторит запуск, обратная замена — тот же метод.
+        // Роль решена до записи `switching` и сверяется ещё раз на первом запуске (`launchHeld`, `awaitingAgent`), так что
+        // Resume не упрётся в ту же роль; неустранимый отказ будильник доведёт до wake-blocked.
+        await dropSwitch(ref, request.requestId);
+        host.broadcast('host.notice', {
+          kind: 'launch-failed',
+          ref,
+          text: `${sessionMention(ref.sessionId)} did not start on ${targetLabel}: ${(error as Error).message}. Resume to retry, or continue it on ${previousLabel} again.`,
+          at: new Date().toISOString(),
+        });
+        throw error;
+      }
+      // `held`: запуск Codex ждёт согласия на папку; `queued`: машине тесно, запуск ждёт слота в очереди. И там и там
+      // `switching` остаётся до старта нового агента, снимет его сам запуск (`finishSwitch`).
+      heldKinds.delete(refKey(ref));
+      return {
+        outcome,
+        carried: transcript === null ? 'handover' : 'transcript',
+        ...(roleChanged ? { role: { from: roleId(previousRole) ?? '', to: roleId(switchRole) } } : {}),
+      };
+    } catch (error) {
+      if (!applied) {
+        pendingHandovers.delete(key);
+        await dropSwitch(ref, request.requestId);
+      }
+      throw error;
+    } finally {
+      launching.delete(key);
+    }
+  }
+
+  /**
+   * Копия транскрипта в папке цели удаляется, как только рядом появился файл форка (5.4.1, п. 1): Claude Code пишет
+   * его с первым ходом. Ждём в фоне до `FORK_WAIT_MS`; не дождались или хост перезапущен — копию уберёт
+   * `clearStaleSwitches` на следующем старте.
+   */
+  function watchFork(ref: SessionRef, previous: string, target: string, from: string): void {
+    const deadline = Date.now() + FORK_WAIT_MS;
+    const check = async (): Promise<void> => {
+      const fork = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId)
+        ?.providerSessionId;
+      if (fork === null || fork === undefined || fork === from) return;
+      if (await removeForkCopy(previous, target, from, fork)) return;
+      if (Date.now() < deadline) setTimeout(() => void check().catch(() => {}), FORK_POLL_MS).unref?.();
+    };
+    setTimeout(() => void check().catch((error: unknown) => {
+      host.log.warn('копия транскрипта после форка не убралась', { ref, error: String(error) });
+    }), FORK_POLL_MS).unref?.();
+  }
+
+  /** Запас лимита аккаунта: 100 минус наибольшая занятость окон; лимитов нет — ниже любого известного. */
+  const headroom = (limits: ProviderLimits | null): number =>
+    limits === null ? -1 : 100 - Math.max(limits.fiveHour?.usedPercent ?? 0, limits.week?.usedPercent ?? 0);
+
+  async function roleChangeFor(ref: SessionRef, provider: string): Promise<RoleChange | null> {
+    const session = (await readMap(ref.projectPath, ref.workId)).sessions.find((candidate) => candidate.id === ref.sessionId);
+    if (session === undefined) return null;
+    const registry = await loadProviders();
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    if (entry === undefined) return null;
+    return (await roleChangeAt(roleCwd(ref, session), entry, sessionRole(session))).change;
+  }
+
+  async function switchOptions(ref: SessionRef): Promise<Result<'sessions.switchOptions'>> {
+    const map = await readMap(ref.projectPath, ref.workId);
+    const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+    if (session === undefined) {
+      throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
+    }
+    const registry = await loadProviders();
+    const currentEntry = Object.hasOwn(registry, session.provider) ? registry[session.provider] : undefined;
+    const reason = currentEntry === undefined
+      ? 'provider-missing'
+      : session.stuck?.kind === 'limit' || session.stuck?.kind === 'sign-in'
+        ? session.stuck.kind
+        : null;
+
+    const readiness = async (entry: ProviderEntry): Promise<{ needs: string | null }> => {
+      try {
+        const state = await providerReadiness(entry, {
+          ...(providerVersions === undefined ? {} : { probeVersion: (command) => providerVersions.fresh(command) }),
+          signedIn: entry.account === undefined ? null : ((await feed.signedIn?.(entry.id)) ?? null),
+        });
+        return { needs: state.needs ?? (state.error === null ? null : 'error') };
+      } catch {
+        return { needs: 'error' };
+      }
+    };
+    const limitsOf = (id: string): ProviderLimits | null => feed.takeover?.limits?.(id) ?? null;
+    // Смена роли на каждой цели (спека 2026-11-12, 2.4): каталог читается один раз на вызов; цель, чью запись не
+    // прочитать, — `null`.
+    const role = sessionRole(session);
+    const cwd = roleCwd(ref, session);
+    let catalog: RoleCatalog | undefined;
+    try {
+      catalog = role !== null && feed.roleCatalog ? await feed.roleCatalog(cwd) : undefined;
+    } catch (error) {
+      host.log.warn('каталог ролей для замены агента не прочитался', { ref, error: String(error) });
+    }
+    const roleChangeOf = async (entry: ProviderEntry): Promise<RoleChange | null> => {
+      if (role === null) return null;
+      try {
+        return await roleChangeOnSwitch(cwd, entry, providerLabel(entry), role, catalog, host.locale?.());
+      } catch {
+        return null;
+      }
+    };
+
+    const targets: Result<'sessions.switchOptions'>['targets'] = [];
+    for (const entry of Object.values(registry)) {
+      if (entry.id === session.provider) continue;
+      const { needs } = await readiness(entry);
+      targets.push({
+        id: entry.id,
+        label: providerLabel(entry),
+        family: entry.family ?? null,
+        available: needs === null,
+        needs,
+        limits: limitsOf(entry.id),
+        transcript: isClaudeAccount(session.provider, currentEntry) && isClaudeAccount(entry.id, entry),
+        roleChange: await roleChangeOf(entry),
+      });
+    }
+
+    // Подсказка (6.10): вошедший аккаунт того же семейства с наибольшим запасом, иначе готовый другого семейства.
+    let alternatives: readonly LimitAlternative[] = [];
+    if (currentEntry !== undefined && feed.takeover?.alternatives !== undefined) {
+      try {
+        alternatives = await feed.takeover.alternatives(session.provider);
+      } catch (error) {
+        host.log.warn('альтернативы для замены агента не собрались', { ref, error: String(error) });
+      }
+    }
+    const ready = new Set(targets.filter((target) => target.available).map((target) => target.id));
+    const same = alternatives.filter((alternative) => ready.has(alternative.id));
+    const best = [...same].sort((a, b) => headroom(b.limits) - headroom(a.limits))[0];
+    const family = currentEntry === undefined ? null : providerFamily(currentEntry);
+    const familyOfTarget = (id: string): ProviderFamily | null => providerFamily(registry[id] ?? id);
+    const other = targets.find((target) => target.available && (family === null || familyOfTarget(target.id) !== family));
+    const suggested = best?.id ?? other?.id ?? null;
+
+    const rooms = map.rooms.filter((room) => room.members.includes(session.id));
+    let unread = 0;
+    try {
+      unread = unreadLetters(ref.projectPath, ref.workId, session.id).length;
+    } catch (error) {
+      host.log.warn('непрочитанное для замены агента не прочиталось', { ref, error: String(error) });
+    }
+    return {
+      current: { provider: session.provider, available: reason === null && currentEntry !== undefined, reason },
+      targets,
+      suggested,
+      keeps: {
+        rooms: rooms.length,
+        leads: rooms.filter((room) => liveLead(map, room) === session.id).map((room) => room.id),
+        owns: map.rooms.filter((room) => room.ownerId === session.id).map((room) => room.id),
+        // Дети — и записанные родителем, и заведённые этой сессией через `create_session` (`createdBy`).
+        children: map.sessions.filter(
+          (child) => child.id !== session.id && (child.parent === session.id || child.createdBy === session.id) && child.lifecycle !== 'closed',
+        ).length,
+        unread,
+        worktree: session.worktree?.branch ?? null,
+      },
+      // Цель ещё не выбрана: проверки по самой сессии, без «та же цель».
+      blockers: switchBlockers(map, session.id, { provider: '' }),
+    };
+  }
+
+  /**
+   * `switching` в карте пережил прежний хост: замена в его памяти оборвалась. Снимается у всех: сессия спит. Прежний
+   * агент уже заменён — следующий запуск (Resume, письмо, согласие на папку Codex) поднимет нового с пакетом.
+   */
+  async function clearStaleSwitches(): Promise<void> {
+    let registry: Record<string, ProviderEntry> = {};
+    try {
+      registry = await loadProviders();
+    } catch (error) {
+      host.log.warn('реестр провайдеров не прочитался для оборванных замен', { error: String(error) });
+    }
+    for (const entry of works.snapshot().entries) {
+      for (const session of entry.map.sessions) {
+        // Копия транскрипта, которую прежний хост не успел убрать после форка (5.4.1): форк уже есть — копия лишняя.
+        const last = session.previousAgents?.at(-1);
+        if (last?.carried === 'transcript' && last.providerSessionId !== null && session.providerSessionId !== null &&
+          session.providerSessionId !== last.providerSessionId) {
+          await removeForkCopy(last.provider, session.provider, last.providerSessionId, session.providerSessionId).catch((error: unknown) => {
+            host.log.warn('копия транскрипта после форка не убралась', { sessionId: session.id, error: String(error) });
+          });
+        }
+        if (session.switching === null || session.switching === undefined) continue;
+        const ref: SessionRef = { projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id };
+        if (switches.has(refKey(ref))) continue;
+        const stale = session.switching.id;
+        await dropSwitch(ref, stale);
+        host.log.warn('замена агента оборвалась вместе с прежним хостом — switching снят', { ref, to: session.switching.to });
+        if (awaitingAgent(session)) {
+          host.broadcast('host.notice', {
+            kind: 'launch-failed',
+            ref,
+            text: `${sessionMention(session.id)} did not finish continuing on ${labelOf(registry, session.provider)}: Resume starts it.`,
+            at: new Date().toISOString(),
+          });
+        }
+      }
+    }
+  }
+
+  async function close(ref: SessionRef, by?: 'human'): Promise<void> {
     const key = refKey(ref);
     closing.add(key);
     try {
@@ -1263,12 +2834,15 @@ export function createSessionsService(
         }
         if (session.lifecycle !== 'closed') transitionSession(map, ref.sessionId, 'closed');
       });
+      kimiClaims.delete(key);
     } finally {
       closing.delete(key);
     }
+    if (by === 'human') await endings?.closedByHuman(ref);
   }
 
   async function del(ref: SessionRef, force = false): Promise<void> {
+    await afterSweep(ref);
     await stop(ref);
     // Worktree — рабочая копия на диске, а не только запись в карте: грязную
     // без явного согласия теряют молча (спека 8.3), поэтому проверка раньше
@@ -1289,6 +2863,7 @@ export function createSessionsService(
       }
     }
     await deleteSession(ref.projectPath, ref.workId, ref.sessionId);
+    kimiClaims.delete(refKey(ref));
     if (check) await checkGit(ref);
     gitWriteGrants.delete(refKey(ref));
   }
@@ -1334,6 +2909,8 @@ export function createSessionsService(
 
   return {
     checkWorktreeGit,
+    kimiControl, setKimiControl: kimiControl, kimiBlocksChat, bindKimiNative, kimiBootstrap,
+    kimiUnloadTurnEnd: kimiUnloadRecovery.turnEnd,
     create,
     launch,
     stop,
@@ -1342,7 +2919,23 @@ export function createSessionsService(
     setChoice,
     exclusive,
     setModel,
+    switchOptions,
+    roleChangeFor,
+    switchAgent,
+    clearStaleSwitches,
     live: (ref) => pty.get(ref) !== undefined,
+    afterSweep,
+    async sweepGuard(ref, run) {
+      const key = refKey(ref);
+      if (pty.get(ref) !== undefined || launching.has(key) || closing.has(key) || sweeping.has(key)) return null;
+      const running = run();
+      sweeping.set(key, running);
+      try {
+        return await running;
+      } finally {
+        sweeping.delete(key);
+      }
+    },
     async stopAll() {
       await Promise.all(
         pty.list().map((handle) =>
@@ -1357,7 +2950,10 @@ export function createSessionsService(
     },
     async collectInterrupted() {
       interruptedRefs = await findInterrupted(works.snapshot().entries, (ref) =>
-        openEvents(workPaths(ref.projectPath, ref.workId).events)
+        openEvents(workPaths(ref.projectPath, ref.workId).events, (sessionId) => {
+          const provider = works.entry(ref.projectPath, ref.workId)?.map.sessions.find((session) => session.id === sessionId)?.provider;
+          return provider === undefined ? null : providerFamily(provider);
+        })
           .read(ref.sessionId)
           .catch(() => null),
       );

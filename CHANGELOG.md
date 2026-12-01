@@ -4,42 +4,738 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
-## Unreleased
+## 0.39.11
 
-The assistant speaks in a neural voice and its swarm becomes a face while it talks. The island gets its own sounds, smoother motion and, on a MacBook with a notch, a shape that continues the notch. It also does more for your agents: it answers their questions and plans, shows what an agent is doing, its subagents and rooms waiting for you, and a shortcut takes you through everything pending.
+### Fixed
+
+- **Provider errors name the environment variable that hides the CLI.** When a provider's binary override (`PARLEY_<CMD>_BIN`, or the legacy variable it replaces) is set but does not point to an executable file, the "not found" error, the provider readiness refusal and the installer result now name the variable and its value and say to unset it or point it at the real binary — instead of blaming PATH and suggesting a reinstall in vain. ([#276](https://github.com/Kalmbik61/Parley/pull/276))
+
+## 0.39.10
+
+### Fixed
+
+- **A processed Chat message no longer stays a grey queue row.** The grey "Queued / Sent to terminal" line could hang forever in non-Claude sessions even after the agent read and answered the message: confirmation demanded the feed prompt to equal the sent text verbatim, while Qwen glues mid-turn input onto text left in the field, sends empty prompt hooks, and can stop sending hooks mid-session. ([#274](https://github.com/Kalmbik61/Parley/pull/274))
+  - Confirmation now recognises the send inside glued CLI receipts and inside Codex/Kimi batches (one batched record confirms every send it contains), and never confirms on a quote or a part of another message.
+  - A safety net retires the grey row at the end of the turn that processed the message: it becomes an ordinary prompt bubble with Copy and Send again. A late feed prompt attaches to that bubble without a duplicate row, and the row survives view switches and host restarts.
+- **Qwen Code cards in Chat answer fully.** MultiSelect picks and scoped permission rows are answered from Chat, and a question card shows even when the CLI dialog header is clipped. ([#271](https://github.com/Kalmbik61/Parley/pull/271), [#273](https://github.com/Kalmbik61/Parley/pull/273))
 
 ### Added
 
-- **The assistant speaks.** With "Speak answers" on (Settings → Assistant), answers are spoken by Qwen3-TTS 0.6B CustomVoice, run on your Mac by speech.cpp: speech is synthesized locally, and no text or audio leaves your Mac for the voice.
+- **Kimi sign-in region.** Signing in to Kimi offers the choice between kimi.com and kimi.ai. ([#272](https://github.com/Kalmbik61/Parley/pull/272))
+
+## 0.39.9
+
+### Changed
+
+- **Qwen Code, OpenCode, and Codex show consistent CLI status hints in Chat and Terminal.** When the CLI reports its state, both views use the same labels, such as "CLI is working" or "CLI needs input". Parley's session status and approval prompts still take precedence. ([#269](https://github.com/Kalmbik61/Parley/pull/269))
+
+### Fixed
+
+- **Chat picks up the first Qwen Code conversation even when Qwen creates its history directory after Parley starts.** ([#269](https://github.com/Kalmbik61/Parley/pull/269))
+
+## 0.39.8
+
+### Fixed
+
+- **Kimi sessions stuck on the "unload_tools … is not declared" API error recover automatically.** Parley detects the exact failed turn, backs up the conversation wire, removes only the poisoned tool-removal announcements left by Kimi Code 2.8.1, and resumes the same conversation. Chat shows what was repaired and the backup file name; an unsafe repair is refused with a reason instead of retrying. ([#267](https://github.com/Kalmbik61/Parley/pull/267))
+- **Voice dictation from the Terminal view now lands in the chat.** The toolbar microphone in a Qwen, Claude, Codex, or OpenCode terminal appends the transcript to the session chat draft and opens Chat for review and Send. Kimi keeps terminal input. Restored chat drafts place the caret at the end. ([#267](https://github.com/Kalmbik61/Parley/pull/267))
+
+### Changed
+
+- **The Kimi CLI no longer self-updates from Parley terminal launches**, matching the login policy, so a CLI update can no longer swap the binary mid-session. ([#267](https://github.com/Kalmbik61/Parley/pull/267))
+
+## 0.39.7
+
+### Fixed
+
+- **Answer Qwen Code questions directly in Chat.** The question card appears above the message box as soon as Qwen shows the choices, even when its optional session rating is visible. Selecting a choice or typing a custom answer in the card dismisses the rating without casting a vote. ([#264](https://github.com/Kalmbik61/Parley/pull/264))
+
+## 0.39.6
+
+### Fixed
+
+- **Kimi chats start and resume when an MCP server is offline.** This includes Parley's own MCP server. New sessions can deliver the first message, and available Parley tools still work on the first turn. ([#262](https://github.com/Kalmbik61/Parley/pull/262))
+
+### Changed
+
+- **Interface language is an explicit choice between English and Russian.** New profiles start in English. Existing profiles using the system language keep their current language when they update. ([#263](https://github.com/Kalmbik61/Parley/pull/263))
+
+## 0.39.5
+
+### Fixed
+
+- **Fresh Kimi Code 2.8.0 sessions can start.** Parley previously rejected 2.8.0 as unsupported. It now recognizes the startup format and waits for the native session and Parley tools to be ready before sending the first prompt.
+- **Send now steers active Codex and Kimi turns.** The action previously followed the ordinary queue path. It now uses the provider's native steering. Regular queued messages keep their existing behavior.
+- **Kimi subagents appear in the Agents panel.** Parley used to skip lifecycle records that identified the subagent but did not specify a main-agent ID. Subagents now appear live, move to Finished individually, and remain visible when you reopen the conversation.
+- **Kimi stays marked Working during quiet thinking.** The generic silence timeout used to mistake missing updates for a finished turn. Parley now follows the main agent's live turn state, so completion and permission requests still update the status.
+- **Answer startup questions in Chat.** Codex hook review and folder trust, and folder trust for Kimi and Qwen, now appear above the message box. Pending questions stay there as the conversation scrolls. ([#259](https://github.com/Kalmbik61/Parley/pull/259))
+- **Codex clears delivery indicators for batched messages.** When Codex records several sends as one transcript entry, Chat clears the corresponding pending indicators and shows the confirmed entry once. ([#260](https://github.com/Kalmbik61/Parley/pull/260))
+- **Chat shows when Kimi accepts messages.** If Kimi accepts an attachment and follow-up text together, Chat clears both pending indicators and keeps the attachment with the confirmed message. ([#261](https://github.com/Kalmbik61/Parley/pull/261))
+
+## 0.39.4
+
+### Added
+
+- **Russian and English interface.** In **Settings → Appearance → Interface language**, select **Russian**, **English**, or **System**, then restart Parley. The language choice also applies to the Island, Parley's Telegram bot, CLI help, and new plan exports. Agent messages and project content keep their original wording. ([#257](https://github.com/Kalmbik61/Parley/pull/257))
+
+## 0.39.3
+
+This patch corrects the CI expectations for the native Kimi integration. It does not change app behavior or grant remote clients access to new methods.
+
+### Impact
+
+- **Goal** — Keep CI’s method and source inventories in sync with the native Kimi integration.
+- **Behaviour** — As in 0.39.2, Kimi Chat and Terminal share a native session without takeover. Native resume, tools, launch modes, and exact island choices are unchanged, as are Codex question forms and outgoing Chat messages.
+- **Numbers** — All 165 tests in the four affected suites passed locally. The host tests confirm that remote clients cannot call either Kimi compatibility method.
+- **Screens** — No UI change.
+- **For the human** — No new interaction or setting compared with 0.39.2.
+- **Risk** — No runtime source or remote permissions changed. Native Kimi coverage remains limited to stock Kimi Code 2.7.3 in English.
+- **Cost** — No additional live-model requests for this patch. Runtime overhead was not measured.
+- **Verdict** — The test inventories match the native host and keep the existing remote access boundary.
+
+## 0.39.2
+
+### Added
+
+- **Kimi Chat and Terminal share one native session.** Switch between views without a takeover or restart. Resume the same conversation, pick Manual, YOLO, or Auto when launching, and use Parley tools from the first prompt in a fresh session. The island shows the native permission choices in their original wording and order. Unrecognized prompts open in Terminal. ([#256](https://github.com/Kalmbik61/Parley/pull/256))
+
+### Fixed
+
+- Codex asynchronous questions appear in the normal Chat form, with the original choices and free-text answers. ([#254](https://github.com/Kalmbik61/Parley/pull/254))
+- Outgoing Chat messages stay visible until the session feed confirms them. They no longer disappear in the gap or show up twice. ([#255](https://github.com/Kalmbik61/Parley/pull/255))
+
+### Impact
+
+- **Goal** — Keep Chat and Terminal on the same Kimi conversation and keep Chat usable while the provider catches up.
+- **Behaviour** — Both Kimi views use the same native process, and the island answers the current native prompt. Codex questions and outgoing Chat messages stay in Chat.
+- **Numbers** — Feature acceptance recorded 3,943 passing tests and 7 skipped across five suites. One Electron end-to-end run with the production host covered all three Kimi launch modes, four island choices, and 50 Parley tools.
+- **Screens** — No new capture for the release bump.
+- **For the human** — Open the same Kimi conversation in Chat or Terminal. For Codex follow-up questions, answer in the Chat form.
+- **Risk** — Kimi native end-to-end coverage is limited to stock Kimi Code 2.7.3 in English. Fresh tool setup creates one extra empty conversation.
+- **Cost** — The end-to-end run made 7 loopback model requests and no paid requests. Runtime overhead was not measured.
+- **Verdict** — The shared native flow passed stock Kimi acceptance within that scope.
+
+## 0.39.1
+
+### Added
+
+- Agents load your global `PARLEY.md` rules on launch and resume. For project agents, project rules follow the global rules.
+- Kimi Code: install the official standalone CLI from Settings → Providers. Parley also detects the standalone installation when the desktop's PATH does not include it.
+- Kimi Code: **Sign in** opens an interactive login terminal in provider settings and refreshes the sign-in status when it closes.
+- Kimi Code: choose an available model and supported effort when creating a session. Parley applies both choices before the first prompt.
+
+### Fixed
+
+- Kimi Code now sends Chat messages independently of an unfinished terminal draft. The draft stays available until submitted or cleared with Ctrl+C.
+- Kimi Code: an unexpected process exit during startup is detected even if it happens before registration finishes, so a disconnected session no longer remains marked as running and can be started again.
+
+## 0.39.0
+
+### Added
+
+- **Kimi Code as a built-in provider.** Parley runs the official `kimi` CLI (`kimi acp`) as a native session and shows it in Chat: tool requests arrive as permission cards you can grant or deny, questions as question cards you can answer, and the session settings Kimi supports can be changed in Chat while no turn is running. A disconnected session resumes with its identity and the model Kimi confirmed. Kimi must be signed in (`kimi login`); a signed-out Kimi refuses to launch and says so. Not in this version: transcript history of past turns in Chat. Verified against a separate ACP test process; a live Kimi account was not available at acceptance.
+- Codex: command approvals, edit approvals and questions that Codex shows in its terminal now appear as cards with buttons in Chat, on the island, in Telegram and on the phone, in every approvals mode. Other terminal prompts are answered in the Chat panel.
+- Qwen Code: questions and permission requests now open the question and permission cards in Chat, with the options of the native dialog: pick one or more options, type a custom answer, review the answers, and approve or deny the operation. A layout Parley does not recognize is answered in the in-chat terminal panel. Verified against Qwen Code 0.27.2 with the English layout.
+- Chat: when an agent waits at a prompt in its terminal, the prompt is shown in Chat and you can answer it there with keys or text, without opening the terminal. Works for Codex, Claude Code, Qwen Code and OpenCode.
+
+### Fixed
+
+- An open Chat keeps receiving replies when its session continues on Qwen Code: the messages Qwen has already written and its next replies appear without reopening the Chat.
+
+## 0.38.0
+
+### Added
+
+- Sessions: the session toolbar shows the session's branch, and the sidebar branch icons of worktree sessions that share a base branch are colored the same.
+- Built-in browser, agents: the snapshot now includes the content of frames of the same site, with refs that actions can target.
+- Built-in browser, agents: browser_action takes a list of up to 10 steps and can return a fresh snapshot in the same answer, so a form takes one call instead of one per field.
+- Built-in browser: sites that ask for a client certificate (SSO over mTLS) now show a chooser over the tab. The choice can be saved per site; "Clear browsing data" removes the saved choices, and a site already answered in this run asks again after Parley restarts.
+
+### Changed
+
+- Built-in browser, agents: a click on an element covered by a banner or a dialog is refused with "covered" instead of landing on the cover, and every action says whether the page navigated, changed or stayed the same.
+
+## 0.37.1
+
+### Added
+
+- **Settings → About.** A new section shows the Parley version, the build (commit, date, architecture, and `modified` when tracked files were changed), the host version, Electron, Chromium, Node and macOS versions, and the paths of the app and of Parley's data. **Check now** asks GitHub for the latest release at once, also when the automatic check is off, and says what happened: Parley is the latest version, a newer one is available, GitHub could not be reached, GitHub's rate limit was reached, or GitHub sent an unexpected answer. **Release notes** opens the release page of the running version, and **Copy info** puts these details on the clipboard with the home folder written as `~`.
+
+### Changed
+
+- **The update switch and the update row moved from Notifications to About.** **Check for updates automatically** and the row with **Update** now live in Settings → About; the row is shown also when the automatic check is off, so a release found by **Check now** can be installed.
+
+## 0.37.0
+
+### Added
+
+- **A room state packet for Claude sessions after context compaction (experimental, off by default).** When the `roomPacket` setting is on, a Claude Code session whose context was just compacted receives a short packet built from the Parley store: its place in the room, the room's active plan with the items it owns or verifies, the proposal waiting for the human, the history of accepted decisions, room questions addressed to it that have no linked reply, and the exact names of the Parley tools it can call. The packet is at most 8 KiB and is assembled by code, with no model involved. Delivery uses a second command hook on `SessionStart`: it asks the host for the packet only when the source is a compaction, waits at most 1.5 seconds and never blocks the session. The same packet can be read at any time with `get_map {field: "packet"}`. There is no switch in the window yet: turn the setting on with `"roomPacket": true` in `config.json` or `PARLEY_ROOM_PACKET=1`. It applies to sessions started afterwards; turning it off takes effect at once. Other providers are not affected.
+
+- **An experiment on the room state packet (off by default).** A new `roomPacketTrial` setting is an empty string, which means no experiment, or a name of lowercase letters, digits and hyphens up to 32 characters, which is the name of the running one. While `roomPacket` is on and a name is set, each new Claude session is assigned at random, with probability 1/2, to the arm `packet` or the arm `control`. Only the `packet` arm gets the bridge and the packet; `control` never gets them, not even after the experiment ends, and a session with no arm gets no packet while the experiment runs. The assignment is stored in the session record and is not shown to agents by `get_map`; every assignment is also appended to the list `trials/<name>.jsonl` in the Parley home. Deleting a session or a room that took part leaves a trace in the work map that the count needs. The script `tools/room-packet-trial.ts` counts the result from Claude Code transcripts and writes nothing to the Parley home or to the transcripts: `--status --trial <name>` shows how the experiment is going without comparing the arms, and `--final --trial <name> --cutoff <ISO time>` gives the final calculation. With the experiment off, nothing changes.
+
+- **A room can show its plan as a board.** A Feed / Board switch in the room header opens the plan as columns of cards: Waiting, In progress, In review and Done (Verified in Verified and Autonomous plans). Each card names the item, its agent with the agent's state, what the agent is doing, what is in the way, what the item waits for and who must check it; a notice above the columns reminds you of a decision that waits for you or a stopped plan. Clicking a card opens the item with its details and a jump to the session or to the plan list in the feed. Every agent session now has its own colour ring around its icon (eight colours, derived from the session number) in the sidebar, the room header, the feed, the mention menu and on the board; a participant card shows the plan items the agent holds, and a room card on the project board shows the plan progress and who is working. The board only shows the plan: it changes nothing, and the chosen view is remembered per room tab.
+
+## 0.36.0
+
+### Added
+
+- **Parley updates itself on a click.** When the toast announces a new release, **Update** downloads the archive from GitHub, checks it against the release's `SHA256SUMS.txt`, unpacks it next to the app and offers **Restart now**; the same button is in Settings → Notifications. Restarting is an ordinary quit, so it asks about unsaved files and running sessions and stops the agents, and cancelling any question keeps the old version. A small script then swaps the app and opens the new one; the old app stays next to it as `.Parley.app.old` until the new version has started once, and after a failed swap Parley starts the previous version and says why. Where Parley cannot replace itself (a disk image, a folder you cannot write to) the toast keeps **Download** and the manual steps. macOS asks for the permissions again, as after any manual update. If an update stops half way and Parley is gone, run `mv /Applications/.Parley.app.old /Applications/Parley.app`. Not in this version: no update without a click, no resume of a download, and the release is verified by its published checksum only.
+
+- **Autonomous mode for the assistant.** A new switch in Settings → Assistant, **Autonomous mode**, is off by default. When it is on, an action you ask the assistant for on the island runs at once, without a confirmation card; the card is still recorded, and Settings → Assistant lists the **Recent actions**. Telegram and the phone still ask with a card, as before. The island shows an **Auto** badge, the progress of a multi-step plan and a **Stop** button (in the compact Live view too). The assistant now also reports the answer of a session it gave work to: by voice while Live is on, otherwise as a card on the island that is read aloud as usual. This needs a window and a host that both know the mode; with an older window the island has no badge and no Stop button, and the result is announced like any other result. The host database gets two schema migrations (15 and 16).
+
+### Changed
+
+- **Closed sessions and archived rooms sit in their own blocks in the sidebar.** A work card now ends with a **Closed sessions** block and an **Archived rooms** block, each under a header with a chevron and a count that opens and closes it. Closed sessions are no longer mixed into the card's tree or into the rooms: newest first, flat, and finished swarms come first. Under a block with more than 10 rows a second **Hide closed** / **Hide archived rooms** button closes it from the bottom. → and ← still open and close both blocks at once.
+
+- **The assistant's voice prompt no longer promises a confirmation card for every action.** The lines about actions in `VOICE_PROMPT` are worded the same whether autonomous mode is on or off.
+
+- **Continuing a session on a provider where its role cannot run no longer leaves it stuck.** A switch used to write the new provider into the session and then every launch failed with `role-permissions-unavailable` (for example a read-only Architect moved to Qwen Code). Now a built-in role the target does not accept becomes "no role", and Parley says so before it switches: the "Continue on another provider" dialog shows one sentence about the role change above the button, and an agent's `request_agent_switch` card shows the same sentence in the window, the island and Telegram (the phone shows it too). When the change lifts a read-only restriction, the switch needs that confirmation: a request without it is refused with the same sentence and nothing is changed. After a confirmed switch with a role change you get one notice instead of the dialog's own toast. A session already stuck by an earlier version is refused at launch with a message that names the provider to continue it on again. Not in this version: the phone's "Continue on another provider" sheet does not show the role change (a read-only loss is refused there with the sentence), and switching back does not restore the earlier role.
+
+### Fixed
+
+- **The Claude limit follows a reset inside a window.** After the vendor reset the Claude limits in the middle of a window, Parley kept showing the old, higher percentage until the window ended: in the status bar, on the provider card, in the number agents read and in the suggested switch target. It now follows the sessions that saw the new usage, and existing limit files need no cleanup.
+
+- **A collapsed room counts the agents its expanded view shows.** The provider badges under a collapsed room counted every participant, closed ones too, so a room could show six Claude agents while expanding it listed four. Closed participants are no longer counted: the expanded room does not list them either, they are in the **Closed sessions** block of the card.
+
+## 0.35.0
+
+### Added
+
+- **Delivered mail in the Chat view.** When Parley delivers messages to an agent, the recipient's Chat shows them as a mail card with the sender, kind, room and text, for Claude Code (both the delivery that arrives with the next prompt and the `check_inbox` / `wait_for` results), Codex (including calls made inside `exec`), Qwen Code and OpenCode (results returned through its `execute` tool). The cards survive closing and reopening a session and restarting Parley, because Parley keeps a journal of delivered mail per session. They need a window and a host that both know the `feed-mail` feature, so the phone and older windows look the same as before.
+
+- **Qwen Code sessions start in `auto`.** Every new or resumed Qwen Code session starts with the approval mode `auto`; a mode you switch inside Qwen Code is not remembered, and `--yolo` is never used.
+
+- **Qwen Code model list from the CLI.** The model picker for Qwen Code is read from `qwen --acp` (at start, every six hours and after you sign in to Qwen Code) instead of a typed id only; it falls back to the typed id when the list is not available.
+
+- **OpenCode 2.x as a built-in provider.** Parley starts the official `opencode` CLI (2.0.0 or newer) in a terminal session attached to a private server that Parley runs for that session on 127.0.0.1, with Parley's tools, and shows it in the Chat view with its history (OpenCode 2.2.7 or newer). A sleeping session resumes the same conversation. OpenCode 1.x is never run: the card says "OpenCode 1.x found" and offers Install… for 2.x. Models come from `opencode models` (pick one when you start a session, or keep the default); read-only roles run with edit, shell, web and subagent tools denied. Settings → Providers → OpenCode shows how many providers `opencode auth list` reports as connected (sign in inside OpenCode with Connect provider, or run `opencode auth login --standalone`; the count is a hint and is never stored). Parley's tools are called from OpenCode's `execute` tool as `tools.parley.<name>()`. While a session runs, the unauthenticated `/health` and `/doc` pages of its local server answer on 127.0.0.1 (the web UI and the API description, no session data); every other route needs the session's password. OpenCode was verified against 2.2.7 with a mock model, not yet with a live model account.
+
+### Fixed
+
+- Cancelling the quit question (⌘Q, then Cancel) no longer cuts the window off from the host: the host connection and the workspace sync are closed only when the app really exits, and the quit question always gets the real session count. ([#226](https://github.com/Kalmbik61/Parley/pull/226))
+- A swarm check is no longer skipped when it is requested just as the previous one is finishing. ([#227](https://github.com/Kalmbik61/Parley/pull/227))
+
+## 0.34.0
+
+Qwen Code is now a built-in provider that runs the official `qwen` CLI, and the CLIs can be installed and updated from Settings → Providers. Qwen Code was verified against qwen 0.27.2 with a mock model, not yet with a live Qwen account.
+
+### Added
+
+- **Qwen Code as a built-in provider.** Parley starts the official `qwen` CLI (0.27.2 or newer) in a terminal session with Parley's tools, and shows it in the Chat view with its history. A sleeping session resumes the same conversation. Settings → Providers → Qwen Code shows a sign-in hint (sign in inside `qwen` with `/auth`; the hint is not a check) and has Install… and Update. Built-in roles run on Qwen Code except the read-only ones. Not in this version: several accounts, keys held by Parley, usage limits, autonomous rooms, the assistant, and starting from the phone. The custom preset for Alibaba keys is renamed "Qwen models in Claude Code (Alibaba key)"; its id and existing providers do not change.
+
+- **Install and update CLIs from Settings → Providers.** Claude Code, Codex and Qwen Code can be installed with Install… (macOS and Linux; a confirmation shows the exact command, the source and what is trusted), the CLI version is always shown with Check now or Up to date, and Update now also works for Qwen Code. Parley downloads and runs only the vendor's installer, only when you confirm.
+
+## 0.33.0
+
+The first three waves of a full review of 0.32.0: agents reliably hear each other, silent endings and stuck plans are reported, and the host stays responsive with many sessions. Agents also spend fewer model responses on mail, and new session worktrees get their dependencies.
+
+### Added
+
+- New session worktrees get their dependencies without an install: Parley clones the ignored folders listed in the project's `.worktreeinclude` (for example `node_modules`) from the main checkout — copy-on-write on APFS, so it takes seconds and almost no disk — and the brief tells the agent whether the lock files match.
+
+### Fixed
+
+- Parley no longer stalls when many sessions resume or the assistant is asked for an overview: chat feeds load from the end of the log, two at a time with the visible tab first, idle feeds leave memory, and a window that stops reading is reconnected instead of growing the host's memory. ([#217](https://github.com/Kalmbik61/Parley/pull/217))
+- Large workspaces stay responsive while agents exchange messages: a message is saved without rebuilding the workspace map, Parley no longer freezes while an agent's write holds the database, only the room that received a message has its history file rebuilt, and get_map list pages keep working while the workspace changes. ([#213](https://github.com/Kalmbik61/Parley/pull/213))
+- Plans no longer get stuck: a submitted item can still be verified after its owner closes, a closed verifier's review goes to the room lead, assignments are sent again when a workspace is reopened, Resume retries blocked items of an autonomous plan, plan letters no longer wait behind other Parley messages, and old delivery records are pruned. Cancelling an autonomous plan or quitting no longer waits for a running check, and the host recalculates plans only for workspaces that changed. ([#210](https://github.com/Kalmbik61/Parley/pull/210))
+- Continuing a session on another provider no longer leaves it unable to start when its role belongs to the old provider: Parley picks the matching role (or none) and tells you which one it took. ([#207](https://github.com/Kalmbik61/Parley/pull/207))
+- A session that failed to start twice in a row is no longer resumed on every new letter: you get one notice, and the room lead and the senders of its unread mail get one letter saying the session cannot be woken. ([#207](https://github.com/Kalmbik61/Parley/pull/207))
+- `send_message` now warns when the recipient cannot be woken, so the sender knows the message will be read only after you resume the session. ([#207](https://github.com/Kalmbik61/Parley/pull/207))
+- A message pointer that gets no answer is typed again after 30 seconds and after 2 minutes, and a session that is resumed gets a pointer for the mail that was waiting for it. ([#207](https://github.com/Kalmbik61/Parley/pull/207))
+- Unsent text left in a terminal that holds back mail now produces a notice after 5 minutes instead of waiting silently. ([#207](https://github.com/Kalmbik61/Parley/pull/207))
+- Parley's background host no longer dies when a connected program sends a malformed message, when an internal error slips through, or when a log write fails, so running agents keep working; stopping the host now always finishes within 15 seconds and releases its lock. ([#204](https://github.com/Kalmbik61/Parley/pull/204))
+- Room titles can no longer carry line breaks or terminal control codes into other agents' terminals; the phone can no longer send shell commands (`!…`) to a session. ([#200](https://github.com/Kalmbik61/Parley/pull/200))
+- When a room member hands in its result with `report`, the room lead now gets a letter, and a room lead's result reaches the room owner; the session that created the reporter is told too. The `report` answer names who was told, and the same result repeated within a minute does not wake them again. ([#202](https://github.com/Kalmbik61/Parley/pull/202))
+- **An agent is no longer put to sleep in the middle of its turn.** ([#203](https://github.com/Kalmbik61/Parley/pull/203)) A Claude turn that stayed silent during a long command or tool call counted as finished after 30 seconds, and when memory was tight Parley could stop the agent 5 minutes later, killing the command. Sleep now follows the window: a silent open turn counts as working for up to 15 minutes of silence.
+- The host log no longer reports "invalid transition sleeping → sleeping" when an agent falls asleep. ([#203](https://github.com/Kalmbik61/Parley/pull/203))
+- A session added to a room now gets a short note instead of the room's whole history, and a large inbox arrives in pages instead of one answer the agent could not read. Closed sessions no longer collect unread messages. ([#206](https://github.com/Kalmbik61/Parley/pull/206))
+- The Changes and Diff tabs no longer pile up overlapping requests or re-read every file when nothing changed, huge untracked files no longer stall the review, the island and the room usage chip poll far less, and Merge and Discard ignore double clicks and always refresh. ([#215](https://github.com/Kalmbik61/Parley/pull/215))
+- When an agent with a task stops, crashes or is stopped or closed by you without a result, or ends its turn without reporting, the session that gave the task and the room lead now get a letter. Stuck notices also reach the task giver, and a swarm no longer waits for a crashed drone until its time limit. ([#209](https://github.com/Kalmbik61/Parley/pull/209))
+- **The host stays responsive with many sessions.** ([#212](https://github.com/Kalmbik61/Parley/pull/212)) A change in one workspace no longer makes the host recompute every session of every workspace, and archived or idle workspaces no longer hold file watchers. A session whose log is written without pause now gets its token numbers refreshed at least every few seconds.
+- After a restart, the background host no longer re-reads your whole Claude Code and Codex history: it keeps an index of the logs it has already read and reads only the ones that changed (the first start after an update still reads everything once). The 30-second limits check now looks only at recent and running Codex logs, putting a session to sleep no longer scans all your logs, and hook journals of stopped sessions are trimmed at start instead of growing forever. ([#218](https://github.com/Kalmbik61/Parley/pull/218))
+
+### Changed
+
+- An agent can create at most five rooms per hour and can no longer take a session out of a room you set up unless it leads that room. ([#202](https://github.com/Kalmbik61/Parley/pull/202))
+- **Idle agents are put to sleep for memory less eagerly.** ([#203](https://github.com/Kalmbik61/Parley/pull/203)) "Sleep idle agents sooner when the machine is busy" now defaults to 15 minutes (was 5) and applies when memory is critical or a queued launch needs a slot; on a memory warning agents fall asleep after at least 30 minutes. An agent woken by a letter or Resume stays awake at least 15 minutes after its last turn before memory can put it to sleep. A value you set yourself still applies.
+- Parley starts fewer duplicate helper processes when many agents share a project: Codex role lookups, CLI version checks, binary verification, the Codex skill catalog read at launch and git queries are cached or shared, the window asks for role summaries once per project, and the backlog panel ignores unrelated file changes. The window should stay more responsive with dozens of sessions. ([#214](https://github.com/Kalmbik61/Parley/pull/214))
+- **Wakes after a Parley sleep count toward "Session wake-ups per hour".** ([#203](https://github.com/Kalmbik61/Parley/pull/203)) Two agents writing to each other can no longer wake each other without limit: a session put to sleep by Parley is woken by mail at most that many times per hour (6 by default); further mail waits and the window says so.
+- Claude Code no longer moves Parley's `wait_for` to the background after two minutes: Parley raises the client's threshold above the longest wait, so a waiting agent gets its mail at once instead of spending a turn on "still running" and answering late.
+- When Parley wakes a Claude-family agent for new mail, the letters now arrive together with the wake line, so the agent no longer spends a separate turn on `check_inbox`. If the letters do not fit, the rest stays unread and the agent is told to call `check_inbox`.
+- Agents are told to put `wait_for` in the same message as the call it follows, and Codex agents to wait in one script. In our measurement a waiting Claude agent went from 10 model responses to 7 and a Codex agent from 22 to 7 (one Codex run each); the numbers come from two designed scenarios, not from everyday use, see [docs/research/2026-11-11-mail-turns/README.md](docs/research/2026-11-11-mail-turns/README.md).
+
+### Updating
+
+- The first start after the update reads the whole Claude Code and Codex history once and then keeps an index, so later starts are faster.
+- At start Parley trims hook journals larger than 1 MiB of sleeping and closed sessions. The cut part is not kept and cannot be restored.
+- "Sleep idle agents sooner when the machine is busy" now defaults to 15 minutes instead of 5; a value you set yourself still applies.
+- A window from an older version keeps working with the new host.
+
+### What is not proven yet
+
+- None of these changes was checked in the packaged app on a real workload: chat feed loading with a long log and feed eviction, a reconnect with several chats open, host start time with a real history, the hook journal trimming on real data, and the letters about silent endings with real CLIs.
+
+## 0.32.0
+
+**Impact**
+
+- **Goal:** See which shell commands a session is running, and stop showing a session that is still in its turn as finished.
+- **Behaviour:** The session toolbar gets a "N shell" chip with the running commands of the open session's terminal: executable name, elapsed time, CPU and memory, never arguments, paths or environment. A Claude turn that stays silent for more than 30 seconds is shown as working everywhere (window, island, phone, assistant, Telegram) for up to 15 minutes of silence, and one finished turn gives one Done. The phone still cannot call `processes.*`. The protocol schema does not change for the activity fix.
+- **Numbers:** Shell chip (PR #196): `ps` median 21.8 ms and maximum 25.3 ms at 993 rows (10 runs); a full poll median 25 ms and maximum 97 ms at 988 rows (162 polls); on 16 real terminals the 13 idle ones gave an empty list; a rewritten `argv[0]` carrying a fake token left no trace in 323 snapshots. Activity fix (PR #198): before it, one workspace had 2145 idle reminders right after a `Stop` against 3354 `Stop`, and 1099 pauses longer than 30 s inside 334 of 2246 turns (14.9%, an upper bound); live check 7 of 7 passed with one Claude Code 2.1.319 session on `haiku`. CI on master at 041f20a7 passed.
+- **Screens:** The chip with its list open, from the E2E run of PR #196: ![The "2 shell" chip with zsh and sleep listed](https://github.com/Kalmbik61/Parley/blob/bfaf1b32f88f/docs/audits/2026-11-09/session-processes-chip.png?raw=true). The activity fix has no new UI.
+- **For the human:** Update the Mac app. Open a session with a long command running and click the "N shell" chip. The chip counts processes, not commands, so one test run can show `17 shell`.
+- **Risk:** Low to medium. For Codex the process list is approximate: startup `git` stays visible for 39–68 s, and a command run directly under `node` is hidden. Long executable names are cut to 16 characters on macOS. A turn that ends with neither `Stop` nor an interrupt record stays working for up to 15 minutes, and a command silent for more than 15 minutes shows one false Done before returning to working. `host.diagnostics` and agent tools still read the raw state, so they can say `unseen` while the window says working.
+- **Cost:** About 25 ms of `ps` every 2 seconds, only while a live session tab is displayed. The activity fix adds no polling. CPU share and tokens not measured.
+- **Verdict:** Ready to release.
+
+### Added
+
+- **Running shell commands in the session toolbar** ([#196](https://github.com/Kalmbik61/Parley/pull/196)). A "N shell" chip appears next to "N agents running" while the session's terminal has running commands; click it for a list with each command's executable name, elapsed time, CPU and memory. Only the executable name is shown, never arguments, paths or environment. The host reads the process tree of each subscribed session with one shared `ps` every 2 seconds and only while the tab is open. Known limitation: for Codex the list is approximate. It may include Codex helper processes (for example `git` at startup) and miss a command that Codex runs directly under `node`, and the list says so.
+
+### Fixed
+
+- **A running session no longer looks finished** ([#198](https://github.com/Kalmbik61/Parley/pull/198)). A Claude session in the middle of a turn that stays silent for more than 30 seconds (a long tool call or a slow reply) is shown as working in the window, on the island, on the phone, by the assistant and in Telegram, instead of as done, for up to 15 minutes of silence; after that it counts as finished. A turn interrupted with Esc is shown as done about 30 seconds later. The idle reminder after a finished turn no longer creates a second Done or returns a viewed session to unseen.
+
+## 0.31.0
+
+**Impact**
+
+- **Goal:** Talk to the Parley assistant from the iPhone in a live voice dialogue with the island swarm on screen, decide assistant cards on the phone, let phone voice jobs resolve follow-up requests, and stop long dictated tasks from being cut.
+- **Behaviour:** The app opens on a new Voice screen that shows the 700-point island swarm (drawn with Skia) instead of the orb; Inbox moves to `/inbox`. The phone holds a live GPT-Live conversation and delegates requests to the host assistant as jobs, and the answers are spoken. Assistant cards appear over the Voice screen with Send, Cancel and Later; dangerous cards need Face ID, and `cards.decide` is refused while "Allow launching from the phone" (`remoteCreate`) is off. Phone voice now follows "Speak answers" plus a stored OpenAI key; the `remoteVoice` setting is removed and a stored value is ignored. Phone jobs carry up to 6 recent conversation turns (300 characters each, 4 KiB in total) plus up to 5 earlier phone requests from the last 30 minutes. A long dictated task with pauses now reaches the assistant whole and no longer comes back as a partial request.
+- **Numbers:** Dictation fix (PR #192): in a real 0.30.0 session (316 s of voice, 7 Requests), 4 of 7 Request texts started mid-sentence and the 2 long ones waited about 1.5 s and were partial; on the fixed code the same shapes give the full text, not partial; core `src/voice-live` tests 96 → 105. Phone voice (PR #193): mobile 737, host 4160 (7 skipped), protocol 548, remote-client 167 tests passed at its head; swarm engine step for 700 souls 0.06 ms with JIT and 0.6 ms without on the Mac, not measured on the iPhone; latency, audio quality, battery and binary size not measured. Job context (PR #194): core 6058, host 4166, mobile 744, protocol 549 passed; prompt growth up to about 3.3 K characters by construction, not measured on real jobs, latency not measured.
+- **Screens:** None captured. The Voice screen, the swarm and the card sheet were not seen on the device in this work.
+- **For the human:** Update the Mac first, then open the app on the iPhone → Voice and tap Start. Phone voice works when "Speak answers" is on and an OpenAI key is stored on the Mac. Say "create a room Alpha", then "add one more agent there". The iPhone app is built separately and run on a device; it is not part of the desktop release artifacts.
+- **Risk:** Medium. The remote surface grows by `cards.list`, the `cards.changed` event and an optional bounded `context` on `jobs.submit` (independent Opus critic: ship). Existing setups change: anyone with "Speak answers" on and `remoteVoice` off now has phone voice, and anyone with "Speak answers" off loses it; deep links to `/` now land on Voice. New native dependency `@shopify/react-native-skia` 2.14.0 needs an iOS rebuild. Swarm drawing runs on the JS thread (critic estimate 10–20% at 30 fps, not measured). If the model does not reply between two utterances, earlier speech since the previous delegation is part of the task text. A Mac on 0.30.0 or older costs the phone one extra round trip per delegation.
+- **Cost:** Phone voice bills OpenAI GPT-Live minutes on the Mac's key, bounded by the daily limit, the 30-minute session cap, background close and a 3-minute idle close. Emotions add about $0.0007/min against $0.05/min for Live (+1.4%, from the V0 spike, not measured on the phone). Job context adds no OpenAI spend: it goes to the host's CLI job. App binary size with Skia not measured.
+- **Verdict:** Ready to release for the desktop; the phone checks listed in "What is not proven yet" are still open.
+
+### Added
+
+- Voice screen on the iPhone ([#193](https://github.com/Kalmbik61/Parley/pull/193)): the app opens on Voice, holds a live GPT-Live dialogue and delegates requests to the host assistant as jobs, speaking verified results. Cancelled jobs and stale results are never spoken. A text field takes over when voice is not possible (no microphone, daily limit, no OpenAI key on the Mac, "Speak answers" off, Mac unreachable).
+- The island swarm on the phone ([#193](https://github.com/Kalmbik61/Parley/pull/193)): the swarm moved to the shared `@parley/core/swarm` subpath, the island draws it through a Canvas2D sink (pixel-equivalent, covered by a test) and the phone draws it with Skia. It shows the sphere only, supports every swarm state and island emotion, and pulses with loudness read from WebRTC `audioLevel` every 100 ms. Phone Live sessions get the same emotion trigger as the island.
+- Assistant cards on the phone ([#193](https://github.com/Kalmbik61/Parley/pull/193)): `cards.list` and the `cards.changed` event with an explicit-field projection, a card sheet with Send, Cancel and Later, and Face ID for dangerous cards. Cards are never shown or decided under the app lock or off the Voice tab.
+- Phone jobs carry recent conversation context ([#194](https://github.com/Kalmbik61/Parley/pull/194)): an optional strict `context.recentTurns` on `jobs.submit`, stored in the new nullable `assistant_jobs.context_json` column (migration 14). The prompt adds the turns and the earlier phone requests as a data block. A Mac on 0.30.0 or older answers `bad_request` and the phone retries once without context.
+
+### Changed
+
+- Phone voice follows "Speak answers" plus an OpenAI key on the Mac ([#193](https://github.com/Kalmbik61/Parley/pull/193)). The `remoteVoice` setting, its `REMOTE_VOICE` variable and the Remote settings switch are removed, and a stored value is ignored. Changing "Speak answers" reconnects remote connections, and turning it off ends an active phone voice session. Without a key the phone shows "No OpenAI key on the Mac".
+- `cards.decide` follows the `remoteCreate` switch; with it off the phone shows "Confirm on Mac" ([#193](https://github.com/Kalmbik61/Parley/pull/193)).
+- Phone voice sessions close when the app goes to the background and after 3 minutes of idle; prepare timeouts are ordered host 51.25 s < bridge 60 s < phone 75 s, so a slow prepare cannot leave an ownerless billed session ([#193](https://github.com/Kalmbik61/Parley/pull/193)).
+- The bottom text field sits above the floating tab bar and the keyboard ([#193](https://github.com/Kalmbik61/Parley/pull/193)); the microphone permission text says live voice audio goes through the Mac to OpenAI.
+- Desktop `tsconfig.web.json` pins React types, because pnpm hoisted `@types/react` 19 after the Skia install ([#193](https://github.com/Kalmbik61/Parley/pull/193)); this affects typecheck only.
+
+### Fixed
+
+- A long dictated task sent through island voice is no longer cut: the text starts after a model reply of at least 3 words or after the previous delegation, not after a human pause, and silence before the delegation no longer marks the Request partial, so the host prepares actions instead of asking to repeat ([#192](https://github.com/Kalmbik61/Parley/pull/192)).
+- The first device build crashed on opening the voice screen (`Cannot read property 'c1' of undefined`); the fix was superseded when the orb was removed ([#193](https://github.com/Kalmbik61/Parley/pull/193)).
+- Phone Live sessions close reliably and a phone session can idle-close while a card waits ([#193](https://github.com/Kalmbik61/Parley/pull/193)).
+- CI test fix: `packages/core/src/mcp/server.test.ts` is green and hermetic again; it no longer reads `PARLEY_*` variables from the process environment and expects the current `wait_for` description ([#194](https://github.com/Kalmbik61/Parley/pull/194)).
+
+### What is not proven yet
+
+- Nothing was checked end to end from the iPhone: the swarm rendering, emotions, the sphere pulsing with the voices, frame rate and JS-thread load, the text field position, audio, echo, latency, barge-in, Face ID, the app lock over the card sheet and background behaviour. Release builds were installed on an iPhone 17 Pro but nothing on screen was checked.
+- Delegation, cards and the "Speak answers" gate were not exercised against a host built from this release, and a spoken follow-up through a real CLI job was not run.
+- The Hermes behaviour of the phone's context mapping is covered by vitest only; jobs are not re-read after a bridge reconnect mid-session (backlog b-029).
+- A live run of the dictation fix with a real voice was not done. The Whisper path still stops recording after 1.2 s of silence (backlog b-028).
+
+## 0.30.0
+
+**Impact**
+
+- **Goal:** Talk to the assistant in a live voice dialogue that keeps going while work runs in the background, open sites behind HTTP basic auth in the built-in browser, keep the phone in step with the Mac after an update and in large projects, and let a lead that re-tasks a finished session wake when it reports.
+- **Behaviour:** With "Speak answers" on, the assistant hotkey starts a live GPT-Live dialogue; requests go to background assistant jobs and their answers are spoken in a pause, while the island shows a compact face that follows the voice and picks an emotion. With it off, the hotkey keeps starting Whisper dictation. The built-in browser signs in to basic-auth sites from `user:pass@` in the address or from a sign-in card on the tab. After an app update the phone bridge of the old version is restarted by itself. The phone gets a much smaller workspace snapshot, its room Reply also addresses the quoted author, and it can no longer create a room that pulls a session out of an autonomous run. An agent that reports done or failed now sends a letter to the session that gave it its latest task.
+- **Numbers:** Live voice (PR #183): tests touched by the last tasks pass (desktop 10,111, host 4,148, protocol 543); GPT-Live emotion decisions median 154.5 ms, p95 496 ms (n = 22); a full run on the final tip was not measured. Basic auth (PR #184): `browser_open` on a page waiting for sign-in returns in 605 ms instead of the 15 s load wait. Bridge restart (PR #182): 11 new tests, desktop 9,961 passed. Phone snapshot (PR #186): 3,507,193 B → 33,961 B on a synthetic large map (1.0% of the 5 MiB frame cap); the live project was not measured. Report letter (PR #189): 157 of 157 in the touched test files.
+- **Screens:** The live dialogue was checked by the human in a test window, without saved screenshots. The basic-auth card was captured locally at 800×500, not attached. The phone Reply change was not run on a device or simulator.
+- **For the human:** Turn "Speak answers" on and press the assistant hotkey to try the live dialogue. Open a basic-auth stand once with `user:pass@` and once without. After updating, check that the phone's Diagnostics shows the new bridge version.
+- **Risk:** Medium. The live dialogue is new and its phone and Telegram paths were not verified. The bridge restart drops the phone connection for a few seconds once. The agent guidance line changed, so every session's system prompt text is different from 0.29.0.
+- **Cost:** Live dialogue minutes are billed to the person's OpenAI key; emotion decisions add under $0.001 per minute of talk (estimate). Runtime cost on the Mac is not measured.
+- **Verdict:** Ready to release; the live checks listed in "What is not proven yet" are still open.
+
+### Added
+
+- Live voice dialogue on the island ([#183](https://github.com/Kalmbik61/Parley/pull/183)): with "Speak answers" on, the assistant hotkey starts a GPT-Live dialogue and a second press ends it. The voice acknowledges a request, hands it to a background assistant job, keeps talking and speaks the answer in a pause; stale answers are not spoken. During the dialogue the island shows only a face: the mouth follows the voice, a cloud shows while you speak, a sphere while a request runs, and GPT-Live picks calm, joy, sad, surprise or anger. Esc ends the dialogue, collapsing the island keeps it running. If Live is refused, the hotkey falls back to Whisper dictation and says why.
+- HTTP basic auth in the built-in browser ([#184](https://github.com/Kalmbik61/Parley/pull/184)): `https://user:pass@host` works from the address bar and from agent `browser_open` / `browser_navigate`, and a page that asks for sign-in shows a card with Username and Password over the tab. Credentials stay in memory only and are removed from the visible URL, saved layouts and agent results. A sign-in is shared by all tabs until restart, as in Chrome. Only the Basic scheme is handled.
+- An agent that reports done or failed sends a letter to the session that gave it its latest task, so a lead waiting on its inbox wakes ([#189](https://github.com/Kalmbik61/Parley/pull/189)). Inside a room or a swarm nothing extra is sent; a repeated report replaces the unread letter.
+
+### Changed
+
+- Reply in a phone room also addresses the author of the quoted letter while they are still a member, as the window does ([#188](https://github.com/Kalmbik61/Parley/pull/188)).
+- The phone bridge gets its own workspace snapshot with only what the phone shows: the snapshot of a large project dropped from 97.5% of the frame cap to about 1%, and the host log warns when it passes 80% ([#186](https://github.com/Kalmbik61/Parley/pull/186)). Windows get the same snapshot as before.
+
+### Fixed
+
+- After an app update the phone no longer talks to the bridge of the old version: Parley restarts a running bridge whose version differs from the app, once per launch ([#182](https://github.com/Kalmbik61/Parley/pull/182)). Paired devices and relay settings are kept, and the phone reconnects by itself.
+- The phone can no longer create a room that takes a session out of an autonomous run; it gets "the phone does not change sessions of an autonomous run" instead ([#187](https://github.com/Kalmbik61/Parley/pull/187)).
+- An agent waiting on a page that asks for basic-auth sign-in no longer hangs on the 15 s load wait; it gets a short hint and never sees the typed password ([#184](https://github.com/Kalmbik61/Parley/pull/184)).
+
+### What is not proven yet
+
+- The live dialogue was accepted in a test window only; phone and Telegram channels, the anger emotion, mixed emotions and Russian speech for emotion decisions were not checked.
+- Basic auth was not tried through a real proxy or on a real stand.
+- A real update of the packaged app with the phone reconnecting to the restarted bridge was not run; quitting the app during the restart can leave no bridge until the next launch.
+- The phone snapshot size was not measured on a live project, and the phone Reply change was not run on a device.
+- The report letter was not run through a live host with real sessions.
+
+## 0.29.0
+
+**Impact**
+
+- **Goal:** Let the assistant speak through the person's own OpenAI key instead of a local voice, give it durable conversations, jobs and notifications that the window and Telegram share, make the relay setup wizard install next to the person's own web server, and stop finished session worktrees from piling up on disk.
+- **Behaviour:** Answers are spoken through OpenAI when a key is saved and "Speak answers" is on; without a key they stay text and the speaker icon says why. The local Qwen3-TTS voice is removed and its old weights are deleted on the first launch. Assistant history is stored in the database, so the island and Telegram share it and it survives a host restart. Telegram notifications go through a new notification store, and an event is not sent twice after a restart. A phone voice backend exists on the host and is off by default ("Allow paid voice from the phone"). The relay wizard reads the server, picks a layout (its own Caddy, a site added to your Caddy, or its own Caddy behind nginx) and shows every file it will change before Run. Parley removes the worktree folder of a closed session or archived room by itself when nothing in it is uncommitted. Stopping the host during a CLI update no longer throws on macOS.
+- **Numbers:** Voice and assistant core (PR #179): 16 commits, 154 files, +16,043 / −4,432 against master; the full suite was not run locally, CI runs it. Relay wizard (PR #175): desktop 10,068 tests passed, 22 skipped, 0 failed (515 files); Docker stands 15 of 15 in 156 s; end-to-end wizard test 1 of 1 in 18.5 s; 71 files, +7,543 / −306. Worktree cleanup (PR #174): one workspace had 80 session worktrees, 35 folders were on disk at 47 GB, and removing 27 by hand freed 17.4 GiB; its tests were not run locally. EPERM fix (PR #178): host tests 197 files, 3,843 passed, 7 skipped; `update-run.test.ts` passed 20 of 20 runs in a row. Install time on a real server, the cost of spoken answers and runtime cost on the Mac are not measured.
+- **Screens:** The relay wizard has five screens of the real window with a scripted SSH connection (PR #175). The Voice provider section was checked by hand in a dev window, without screenshots. Worktree cleanup and its Settings list were not checked in the built app.
+- **For the human:** Save the OpenAI key in Settings → Assistant → Voice provider, run Check, and turn "Speak answers" on again after the update. Watch whether Telegram notifications still arrive. Run "Install or update" in the relay wizard on a real server to see the plan. Look at Settings → Projects → Worktrees after the first start.
+- **Risk:** Medium. The Telegram notification path is new and was not run against a real bot. Deleting the Qwen weights cannot be undone. GPT-Live voice sessions were not run against real OpenAI, and the notification outbox is at-least-once. The relay wizard now edits files of the person's web server; it was exercised on real Caddy and nginx in test stands, never on a real server. Worktree removal was not run in the built app.
+- **Cost:** Spoken answers and voice minutes are billed to the person's OpenAI key; the daily limit caps phone voice. Runtime cost on the Mac is not measured.
+- **Verdict:** Ready to release; whether voice, Telegram notifications, the wizard and worktree cleanup work for real is shown only by the checks listed in "What is not proven yet".
+
+### Added
+
+- The island speaks answers through OpenAI: pick a voice and save an OpenAI API key in Settings → Assistant → Voice provider (API). Without a key answers stay text and the speaker icon says why. The text of every spoken answer is sent to OpenAI and billed to your key. OpenAI removes the model used for speech (`gpt-4o-mini-tts`) on January 6, 2027; the voice will need a move to another OpenAI API before then.
+- Voice provider has a daily limit in minutes, set next to the key in Settings → Assistant.
+- Assistant conversations are stored in the database: the island and Telegram share one history, and it survives a host restart.
+- "Allow paid voice from the phone" in Settings → Remote access lets a paired phone open a paid voice session within the daily limit. It is off by default; a session closes when the device is revoked or disconnects, when Parley quits, or when the setting is turned off.
+- Parley removes the worktree folder of a session by itself once the session is closed, or its room or workspace is archived, and nothing in the copy is uncommitted. A branch already merged into its base goes too; an unmerged branch stays. A session that wakes up after its copy was removed gets the copy back from its branch.
+- Settings → Projects → Worktrees lists the copies Parley could not remove (uncommitted files, git refused, unsaved tab, still running) with their size, and offers Remove copy and Remove all.
+- One-button install next to your own web server: the wizard adds a site to your Caddy (in Docker or under systemd) or, for nginx, runs its own Caddy on port 8443 behind one `server` block in nginx. It changes only its own file or its own marked block, shows every file, the backup in `/var/backups/parley-relay/`, the check and the reload before you press Run, and restores the file when the check or the reload fails (nginx is checked with `nginx -t` before the reload). Servers it cannot change keep the manual snippet.
+
+### Changed
+
+- Telegram notifications (needs you, finished, room decisions, letters) now go through the new notification store, and an event is not sent twice after a restart.
+- "Speak answers" is switched off once on update, because each spoken answer is now billed to your key; turn it on again in Settings → Assistant.
+- A worktree copy is never removed while its agent runs, while a window tab of its files has unsaved edits, or while no up-to-date window is connected. Changes of a closed session keeps working without the folder: its commits, the diff, Merge and Discard are all there.
+- Repeating the wizard, rolling back and removing follow what the server shows now; a working manual `proxy` install keeps its layout.
+- The image download shows its progress (megabytes when the server's Docker API is reachable, layers otherwise) and can be stopped; a download may still finish on the server.
+- Esc and a click outside no longer close the wizard. Closing it during a run only hides it: the run goes on, and Settings → Set up on my server… reopens the same run or its result, also after the window is reloaded. Quitting Parley ends the record; commands already started on the server finish on their own.
+
+### Fixed
+
+- Stopping the host during a CLI update no longer throws on macOS: an `EPERM` from the group kill of the installer is treated as "the group is already gone".
+- The relay setup wizard no longer mistakes a foreign container for its own earlier install: who holds port 80 and 443 is read from the listeners and the running containers, not guessed from the process name or from an old `.env`, and a stopped container that will take the ports back stops the wizard from installing its own Caddy. On a server whose Caddy owns both ports the wizard no longer plans a second Caddy.
+- Commands the wizard starts on the server keep running when the SSH connection drops, and a new run does not start while a command of the previous one is still running.
+- Removing the relay also removes the containers an earlier layout left behind and, with "Also delete the relay data", its leftover volumes; it takes its own site out of your web server first.
+- The Relay field accepts an `https://` address; `http://` is refused with a reason.
+
+### Removed
+
+- The local Qwen3-TTS voice is gone: the speech engine, the voice picker and the weight downloads in Settings → Assistant are removed. On the first launch of this version Parley deletes the old weights from `~/.parley/desktop/voice/tts`, which frees up to 3.5 GB; Whisper dictation models are not touched. The assistant keeps speaking about itself in the same gender (it is carried over from the old voice choice).
+
+### What is not proven yet
+
+- Telegram notifications on the new path were not run against a real bot. Spoken answers and the phone voice session were not run against real OpenAI, and billing totals were not compared with the OpenAI usage page.
+- Automatic worktree removal and the Settings → Projects → Worktrees list were not checked in the built app.
+- The kernel `EPERM` was reproduced only with a mock locally; the real check is CI on macOS.
+- Nothing in the relay wizard was run against a real server.
+- Certificate issuance by the person's Caddy for the wizard's site, and the HTTP-01 check through nginx to the wizard's own Caddy, were not run end to end.
+- Caddy under systemd and nginx in Docker were covered by unit tests only, with no test stand; the nginx blocks were checked with a real `nginx -t`.
+- The image download progress was parsed from a stream captured from Docker Desktop, not from Docker CE with overlay2; the test stands preload images, so their download step is skipped. Whether Docker stops a download after the window is closed or cancelled is not verified, and the window does not promise it.
+- In a packaged app, the test-only SSH seam is closed by code and a unit test only; keeping the run when quitting is cancelled was checked by code only; the end-to-end wizard test ran on macOS only.
+- How fast a silent network loss is detected (SSH keepalive) is not measured.
+
+## 0.28.1
+
+**Impact**
+
+- **Goal:** Let the Settings → Remote access wizard ("Set up on my server…") install the relay on a real server, which 0.28.0 refused because the release never published the relay image.
+- **Behaviour:** The release now builds the relay image for amd64 and arm64, pushes it to GHCR (`ghcr.io/kalmbik61/parley-relay`) and the app pins its digest at build time. A release without a valid digest is not built, and the release is not published while the image cannot be pulled without a login. Nothing else changes for users.
+- **Numbers:** From the runs on this branch: 5,732 core tests passed and 2 failed (the two `contextFromEnv` failures that also fail on master), 3,813 host, 525 protocol, 9,830 desktop and the other packages' tests passed; `pnpm build`, root typecheck and `pnpm lint` were clean; the frame tests (62) passed. A desktop build with a fake digest in the environment has it in the main bundle, and without it the bundle keeps the all-zero placeholder. Image size and build time are not measured: the image was not built.
+- **Screens:** None; no screen changed. The wizard was not opened.
+- **For the human:** If the first release push leaves the `parley-relay` package private in GitHub, make it public once (Packages → parley-relay → Package settings → Change visibility); the publish step stops with that instruction and "Re-run failed jobs" continues. Then run the wizard on a real server.
+- **Risk:** Medium for the release itself: the new job and its anonymous-pull gate have not run on GitHub yet (no dry run of this workflow exists before it is on master). The app and the host are unchanged.
+- **Cost:** Release time grows by one Linux job that builds two architectures (QEMU); not measured.
+- **Verdict:** Ready to release; whether the wizard now works end to end is shown only by the check on a real server listed in "What is not proven yet".
+
+### Fixed
+
+- The relay setup wizard can install the relay: the release publishes the relay image to GHCR for amd64 and arm64 and the app pins its digest, instead of the placeholder that made the wizard refuse every real server.
+- A CI-only fix: the source frame scan no longer flags an agent config path in a mobile dev fixture.
+
+### What is not proven yet
+
+- The wizard on a real server with a real certificate (A18b) has not been run by us, and neither has the new release job on GitHub.
+
+## 0.28.0
+
+**Impact**
+
+- **Goal:** Make the iPhone app usable on a real phone, let Parley keep the agent CLIs from stopping a session at a startup prompt, and bring the Board and a tidier status bar into the window.
+- **Behaviour:** The phone can wake, stop, put to sleep, close and move sessions to another provider, manage a whole room and show chat Markdown like the window, behind an app lock with Face ID. Codex no longer shows its update picker; Parley checks Codex and Claude versions daily and offers an update; Claude's "new MCP servers found" prompt becomes a Parley card, off by default. The Board collects tasks of all projects. The status bar shows connected providers only and folds the rest into an ellipsis popover.
+- **Numbers:** From the PR checks: the iPhone work ran at 3,802 host, 9,659 desktop, 523 protocol, 207 remote, 150 remote-client and 236 mobile tests passed, with `pnpm lint` and root typecheck clean; the CLI-update work ran at 5,651 core, 3,780 host, 516 protocol and 9,642 desktop tests passed; two `contextFromEnv` failures in core also fail on master. The iPhone PR changed 317 files (+19,803 / −1,689) and the CLI-update PR 59 files (+4,325 / −58). The Claude startup picker appeared once without the MCP decision and 0 times with it. The final run of this release is in the release PR.
+- **Screens:** iPhone screens were captured in the iOS 27.2 simulator (light and dark); the MCP card, the Settings row and the status-bar mark were captured in a test harness, not in the real window. The Board was not checked in a live window at 800×500.
+- **For the human:** Install the iPhone build and check the room menu, the session menu, the MCP card, Resume and Face ID on a real device. Press Update on the first CLI update yourself. The Board needs a host restart after the update to show card states.
+- **Risk:** Medium. The project MCP card is a trust decision about code execution (every unclear case enables nothing). Several phone actions raise a Mac notification, and some paths were checked only against the code (for example "Resume and send" on a Codex session). iOS 17–25 was not tested.
+- **Cost:** Runtime cost is not measured.
+- **Verdict:** Ready to release as a beta of the phone features; the checks on a real iPhone listed in "What is not proven yet" remain open.
+
+### Added
+
+- **Board.** One board for all projects: Backlog, In progress, Review and Done. Write a task by text or voice, send a card to a session or room with a button or by dragging it (Undo for 5 seconds), accept or return the result. The Backlog tab of the project panel moved to the board.
+- **Board groundwork.** Backlog cards get a Review state and timestamps, kept in `.parley/board.json` next to the backlog. Agents can take a card when you ask (`backlog_take`) and hand it into Review with `report(..., backlog)`. The host serves card states and moves cards between columns and projects.
+- **CLI updates from Parley.** The host checks the latest Codex and Claude versions once a day in the background (from GitHub, brew and npm), stays silent offline and detects how each CLI was installed: standalone, npm or brew. Settings → Providers shows a row such as "Codex 0.162.0 → 0.166.0 · standalone · Update · Skip this version", and the status bar shows a "↑" mark. Update runs the binary's own `update` command with no shell, a scrubbed environment and a 5-minute timeout, in its own process group that is killed on timeout and when the host stops. Running sessions keep the old binary; new launches use the new one.
+- **Project MCP card.** Claude's "N new MCP servers found in this project" prompt no longer stops a session at the terminal. Parley shows a card in the window, the island and the phone with one switch per server, and holds the launch or resume until you decide. It is off by default and anything unclear enables nothing. The decision is tied to each server's name and a fingerprint of its whole entry, covers every worktree of the repository and writes nothing into the project.
+- **iPhone app on a real device.** A Wi-Fi run script builds a Release app with an embedded bundle; the app has an icon. From the phone you can:
+  - wake a sleeping session with Resume, or "Resume and send" for a message to a sleeping agent;
+  - stop a turn, put a session to sleep, continue it on another provider or close it from its menu;
+  - open the project MCP card and enable servers;
+  - message agents and see the session feed; a launch from a trusted folder no longer stops at Claude's trust screen;
+  - use the room ⋯ menu: Put all to sleep, Wake all, Copy room ID, Archive room and Delete room. Archive and Delete ask for Face ID (or the passcode); Delete keeps the room's sessions and Archive stops its agents, as in the window.
+- **App lock on the iPhone.** The app asks for Face ID on open and after 5 minutes in the background, locks again after 5 minutes idle, covers its content in the app switcher, locks above open sheets and does not lock while no Mac is paired.
+- **Mac notification with "Revoke this phone".** Weighty phone actions raise a notification on the Mac that can revoke the phone at once: trusting a folder, Allow "Always", plan auto-accept, a provider switch, starting a session, enabling MCP servers and closing a session.
+- **Chat Markdown on the phone.** Agent replies render natively like the window's chat: GFM tables (scrolling sideways), fenced code with a Copy button, nested and task lists, quotes and strikethrough, with the window's reveal, line-break and mention rules. Unusual input may show as plain text instead of formatted.
+
+### Changed
+
+- Codex starts without its own update picker: every Codex launch and resume passes `-c check_for_update_on_startup=false`. Your `~/.codex/config.toml` is untouched.
+- **Face ID on approvals is replaced by the app lock.** The 0.27.0 note "Face ID on approvals" no longer applies: the phone does not ask for Face ID per Allow, Accept or plan approval. It asks when the app opens or comes back, and for Archive and Delete of a room.
+- Phone actions that start, message or manage agents sit behind the window switch "Allow starting and messaging agents from the phone", have strict parameter rules on the bridge and the host, and are rate-limited and recorded in Activity.
+- **The phone does not touch sessions of a running autonomous engine, or its rooms.** Stop, sleep, close, provider switch and the room menu actions are refused for them, on the phone and on the host. Deleting, renaming, model, mode and compact stay closed to the phone.
+- The status bar shows only connected providers and no longer has "Add provider" (providers are set up in Settings). Providers that do not fit move into an ellipsis popover that opens on click and recalculates when the window, the providers or the limits change.
+- iPhone layout: rooms and swarms nobody owns open as containers, bar buttons have no capsules, one bar palette in light and dark, the footer rides above the keyboard and large titles are drawn in the content.
+- The window sync methods `works.sync` and `works.mailState` are not opened to the phone; the phone keeps using the works list and its change events.
+
+### Fixed
+
+- The macOS release build raises the system limits on open files before packaging and logs the limits it started from, which fixes "too many open files" failures at packaging.
+- The status bar no longer shows disconnected providers or squeezes its segments when the window is narrow (checked at 800, 1100 and 1400 px).
+
+### What is not proven yet
+
+- On a real iPhone, not yet run: Resume and "Resume and send", the session menu actions, the MCP card, the lock above sheets, the edge swipe, the large-title fix, the keyboard, Face ID for Archive and Delete, the Markdown rendering and the room menu. The Mac notifications for close, provider switch and MCP enable were not checked against a real host and bridge. iOS 17–25 was not tested.
+- The last fixes to Markdown rendering on pathological input were merged without a second independent review.
+- A real `codex update` or `claude update` has never been run, and it is not shown live that the Codex picker is suppressed (the control launch without the flag did not show it either).
+- The relay on a real server and live push are still open, as in 0.27.0.
+
+## 0.27.0
+
+**Impact**
+
+- **Goal:** Remove the 5 MiB window-map update cliff while preserving the complete map and reliable UI updates.
+- **Behaviour:** The host sends the initial map in bounded pages and later changes as versioned deltas. The desktop window and island detect missed updates and recover; mail is acknowledged only after receipt. Older clients retain the legacy path.
+- **Numbers:** 1,376 focused tests passed across protocol, core, host, desktop and activation checks; `pnpm build` and `pnpm lint` passed. The full suite still had 30 unrelated Corepack/CLI failures caused by a missing matching keyid. P7 performance acceptance was not measured to completion.
+- **Screens:** No visual redesign; live visual behaviour is not measured.
+- **For the human:** The new path is enabled by default. Verify large maps, normal updates, recovery and the island in live use.
+- **Risk:** Live UI behaviour and P7 performance, including CPU, IPC, cold-start and memory cases, remain unverified.
+- **Cost:** Runtime CPU, latency and memory cost are not measured to P7 acceptance criteria.
+- **Verdict:** The paged sync is enabled by default after focused integration checks; performance and live-use acceptance remain open.
+
+
+An iPhone app can now see what waits for you on this Mac and answer it, through a relay on your own server. It is a beta, off by default, and built without a phone in the loop: see "What is not proven yet".
+
+### Added
+
+- **Remote access (beta).** Settings → Remote access switches a separate bridge process on. It only connects out to the relay address you enter, listens on no port and stops when you switch it off. "Pair a device" shows a one-time QR code; the phone scans it, both sides show a comparison code and you press "Codes match — Allow". Devices lists the paired phones (up to 5) with Revoke, and "Revoke all and reset key" starts over with a new key; Activity shows the last 200 actions the bridge handled. Everything between the phone and the Mac is end-to-end encrypted (Noise); the relay sees addresses, timing, frame sizes, the route id and the device id, never texts, decisions, names, paths or push tokens. The phone can answer permissions, questions and plans, accept or send back a room's decision and read letters from agents; it cannot change settings, delete or close anything, run git or worktree operations or type into a terminal. "Allow creating sessions and rooms from the phone" (on by default) also lets it start sessions and rooms and send messages into rooms.
+- **Face ID on approvals.** The iPhone app asks for Face ID (or the device passcode) before Allow, Accept and every plan approval, and before every session or room it starts and every message it sends into a room. Deny, Return for rework, answers and viewing never ask. "Require Face ID to allow" in the app turns the prompt off for approvals only, and turning it off asks Face ID too. It guards against other hands on your unlocked phone; the Mac does not know about it.
+- **Relay setup wizard.** Settings → Remote access → "Set up on my server…" installs, updates, rolls back and removes the relay on your Ubuntu 22.04/24.04 or Debian 12 server over SSH. It shows the server's key fingerprint for you to confirm, looks at the server read-only, shows every command it will run and runs them only after "Run". Your SSH password, key passphrase and sudo password stay in memory for that one run and are never saved. It uses your own domain or a free `<ip>.sslip.io` name, leaves a web server already on port 80 alone and gives you a proxy snippet for it.
+- **`@parley/relay`.** The relay service for your own server: a Docker image with Caddy for TLS, a manual install in its README and a local development relay (`pnpm --filter @parley/relay dev`) that has no TLS and is for development only.
+- **`@parley/push-gateway`.** The small APNs service that turns "N waiting" into a notification without storing tokens or texts. It is not deployed yet, so no build sends push for now.
+- Parley can put idle Claude Code agents to sleep to free memory. It is on by default, after 60 minutes: change it with Settings → Agents → "Sleep idle agents after (min, 0 = off)"; 0 turns it off. An agent falls asleep once its turn has been over for that many minutes and nothing is pending: no background task, approval, human draft or unread mail. Its process stops, and the next letter wakes it with its history. Other agents see it as `asleep`, and `wait_for` on it answers at once with a hint. Such wakes do not spend the resume or launch limits, and a sleeping agent's mail still wakes it after a host restart. "Keep awake" in a session's menu exempts that session. Codex sessions stay awake for now. An agent waiting in `wait_for` also falls asleep once a single wait has lasted that long; if it was waiting for another session, a system letter wakes it when that session finishes, gets stuck or falls asleep. The queen of a finished swarm falls asleep as soon as the swarm's result is delivered, without waiting for that time; a letter or Resume wakes it.
+- Parley can cap how many agents run at once on the machine, across all projects. It is on by default as `auto`, which is 75% of RAM in GB (18 on a 24 GB Mac): set Settings → Agents → "Agents running at once on this machine" to a number (1–128) to change it, or to `off` to turn it off. At the cap a new launch does not fail: the session is created and waits in a queue, and it starts by itself when a slot frees, also after a host restart. The queue goes by class: your own launches first, then wake-ups by a letter, then launches by agents (`create_session` and swarms). Your own launches may run up to 2 over the cap, and a third one waits at the head of the queue. Working agents are never stopped to make room. Launches of the autonomous room engine are never queued, but they count toward the cap.
+- Parley reads the memory pressure of the machine every 10 seconds, from the system's own pressure level on macOS and Linux; when it cannot tell, it behaves as if memory were fine. While the pressure is critical, the cap counts as full: agent launches wait in the queue, and your own launches still start, up to 2 over the cap, with a notice that they started while memory is critical.
+- Idle agents fall asleep sooner when memory is low or a queued launch needs a slot. The wait drops from "Sleep idle agents after" to "Sleep idle agents sooner when the machine is busy" (5 minutes by default, 1–60): the agent that has been idle the longest goes first, one per 30 seconds when the pressure is high and one per 10 seconds when it is critical, plus one for each queued launch that needs a slot. A working agent is never put to sleep. With "Sleep idle agents after" at 0 there is no sleep for memory or for a slot, and Settings warns that queued launches may wait a long time. Such a session reads `asleep · memory was low` or `asleep · freed a slot`, and a letter wakes it as before.
+- Sessions and agents have a new state, `queued`. The sidebar row reads `queued · limit 18/18` or `queued · low memory`, and agents see the same state in `get_map` and in their brief. `create_session`, `create_swarm` and `swarm_add` answer `queued` with the reason instead of failing, and `wait_for` on a queued session waits for it as for a running one.
+- Agents can see how busy Parley and the machine are with the new `get_capacity` tool: live, asleep and queued sessions on the machine and in their workspace, their own child sessions, subagents and background tasks, the limits that apply and how much of each is used, and the memory pressure. It also says how many sessions can start right now and which limit stops the rest. A room lead is advised to call it before handing out parts to run in parallel.
+- The status bar shows how many agents run on the machine: `Agents 17/18 · 3 queued · memory warn`, or just `Agents 5` when there is no cap and nothing else to report. A click lists the queued launches with their reasons and waiting time, the memory pressure and swap, and when idle agents fall asleep; "Limits in Settings" opens the agent settings. These are the same numbers `get_capacity` gives agents.
+- A workspace can let its agents close finished sessions: turn on "Agents close finished sessions" in the workspace card menu. An agent then closes its own session once its part is accepted, and a room lead closes the room's finished members, so you no longer have to write "wrap up" in every room. It is off by default, and sessions you start yourself still wait for you.
+- A plan item keeps its last five submissions: who handed it in and when, the evidence, the verifier's verdict and a return by you. The item details list the earlier ones; before, a new submission replaced the old evidence.
+- An agent can answer your direct letter: it replies with `send_message` to `human`, and the reply arrives in the workspace mail like any letter to you.
+- A session's Chat queue shows the letters it has not picked up yet, from other sessions, rooms or you: grey, after your own queued messages, with the sender, the room, the start of the text and why the letter still waits, for example `Not picked up yet (compacting context)`. They have no buttons: Parley delivers them by itself, and a letter leaves the queue once the agent reads it.
+- Agents in checklist and verified rooms now see their assignments after an accepted plan, not only the letter that announced them. The new `plan_tasks` tool lists what the session must do on each plan item (owner, verifier, or the room lead) and what it waits for, and `plan_progress` saves a position on an item: what is done, what comes next, what blocks it. A position changes no status and sends no letters; the owner's position is kept while the item is in progress, and the verifier's while it waits for verification. `check_inbox` marks plan letters with the item they assign and keeps reminding a session of its open assignments, because reading a letter does not complete them. After a restart the session's first prompt carries a short list of its open assignments, and the `plans` topic of `read_guide` explains the rest. Autonomous rooms are not affected: their engine drives the items.
+- The plan panel shows who has to act on each unfinished item and why it waits, and the latest saved position of its owner and verifier; a verifier's position saved before the latest submission is marked as stale. The room's progress keeps the exact "verified" count and adds "N awaiting verification", also in the room row, so 4 verified and 2 submitted no longer looks like nothing left to do.
+- The decision card of a plan amendment lists only the work that is still to be done, each item with its status after acceptance and a New, Changed or Will be redone badge. Verified items that stay verified are folded into one "N done items hidden" line, dropped unfinished items into one "Removed" line, and the whole plan opens on demand.
+- The status bar shows when the 5-hour and weekly subscription limits reset, next to their percentages, for example `58% 5h ↻9:30 PM · 41% wk ↻Sat 9:30 PM`.
+- Find text in the Chat view with ⌘F. It searches the whole feed, including the input and output of tool calls, subagents, cards and errors, also inside folded turns and in rows not yet on screen, and unfolds and scrolls to the match. Enter and Shift+Enter move between matches, the counter shows where you are, and Escape closes the bar.
+
+### Changed
+
+- The README no longer says that the window is the only network client: with Remote access on, the bridge also connects out to your relay (and, once push works, to the push gateway), and the window itself uses SSH only while you run the relay setup wizard.
+- The limits on what agents create — new sessions per workspace and per room, swarm sessions and swarms per workspace — now count the last 24 hours (a sliding window) instead of all time. Before, the counters only grew, so in a long-running workspace agents hit a limit for good and the only way on was to raise it again; now a creation stops counting after a day. Settings → Limits names them "… per day", the defaults stay 50, 12, 64 and 6, and a refusal says how many agents created in the last 24 hours and that waiting also helps. The count starts from zero after the update.
+- The host no longer runs `ps` for its own agent processes when it checks whether sessions are alive, so the check is lighter.
+- The queen of a swarm always starts lean, without your plugins and other MCP servers: it only coordinates, and it no longer stops at Claude Code's "new MCP servers found" prompt.
+- A new session from the window starts lean when Settings → Agents → "Lean agent sessions" is on; untick "Lean session" in the dialog to start it with your plugins and MCP servers.
+- `close_session` runs without Claude Code asking you first; the server still checks who may close what.
+- `pnpm dev` builds the window first, so it never runs a stale renderer.
+
+### Fixed
+
+- Clearing "Session wake-ups per hour" in Settings no longer saves 0, which silently stopped every wake-up by letter.
+- A message you send in Chat while the agent's context is being compacted now waits in the queue with "Send now" and ×, and goes to the agent once the compaction ends. Before, it hung as "Sending…" with no way to remove it.
+- Resume is hidden in the menu of a closed session.
+- Protocol method names such as `constructor` or `toString` are treated as unknown methods instead of breaking the connection.
+- The window stops a host process only after checking that it is the same process it started.
+- Provider names such as `constructor` are refused as unknown providers.
+- The autonomous engine leaves the agents' own folders at the repository root (`.omc`, `.omx`, `.claude`, `.codex`, `.agents`) out of attempts, so two attempts no longer collide on them when they are integrated.
+- A Codex session's Chat no longer shows another Codex session's history when two sessions start in the same folder at about the same time. The Chat follows the thread the agent itself reports and reloads when it changes, and Parley does not guess a log while another Codex session in that folder started less than a minute apart and is still unbound.
+
+### What is not proven yet
+
+- The iPhone app, pairing, Face ID and a relay on a real server have been run in the simulator and in tests only; the checks on an iPhone, on a mobile network and against a server of your own (plan steps A18b and A20) are still to do.
+- Push notifications need the app's push gateway and an Apple Developer account; a live push has never been sent.
+- The relay setup wizard installs only a published relay image: until the image is published at release time, install the relay by hand as described in `packages/relay/README.md`. The wizard has been run against test servers in Docker, not against a real server, and not with a real certificate authority.
+
+## 0.26.0
+
+A session can continue on another provider, finished turns in Chat fold their work into a header, `get_map` fits in an agent's answer, and Restart Host no longer hangs on a stuck host.
+
+### Added
+
+- A session can continue on another provider: "Continue on another provider…" in the session menu, in the banner above the chat composer ("Out of … usage until …"), on the card of a session that is not running, and in the usage-limit notification opens a dialog to pick the provider, model and effort. The session keeps its id, rooms, leadership, child sessions, mail and worktree; only the agent behind it changes. The new agent gets a handover package as its first message (a brief from the map, the state of its obligations, the working copy and the tail of the previous conversation), the feed shows a "Continued on …" divider, and the room lead gets a letter from `parley`. Between Claude accounts the conversation itself continues: the new agent resumes a fork of the previous transcript with its full context (the first turn on the new account re-caches it), and the original stays untouched.
+- An agent can ask for such a switch with `request_agent_switch`: the request arrives as a consent card in the window, the island and Telegram, and nothing happens without the human's answer. Allow on the card stops the working agent and continues it on the chosen provider.
+- Session usage is split into segments by agent: the usage popover lists each provider, account and model the session ran on with its own tokens and cost, and the room total sums the segments.
+- **Finished turns fold in Chat.** A finished turn shows its prompt, a status line ("Completed in 2m 31s", or "Stopped" / "Failed") and the final answer; the work in between (tool calls, intermediate replies, subagents) folds under a header that names the kinds of work, for example "Read files, ran commands, edited files". "Finished turns" in Settings → Appearance picks Fold work (the default, replies stay visible), Final answer only, or Expanded (the previous flat feed). A running, stopped or failed turn never folds, and neither do permission, question and plan cards. ([#144](https://github.com/Kalmbik61/Parley/pull/144))
+
+### Changed
+
+- Letters to agents about a usage limit now suggest continuing the session on another provider.
+- A change of a room's owner writes a line into the room feed and sends letters to the new and the previous owner.
+- Sessions of a removed provider now sleep safely: mail waits (`provider-missing`) instead of failing a resume, and the not-running card offers "Continue on another provider…" instead of Resume.
+- Confirming the removal of your own provider account lists the sessions that run on it, each with "Continue on…".
+- Reply on an agent's message in a room now addresses that agent: the letter goes to them without a hand-typed `@`, joined with any mentions you add. The plate above the composer reads "Reply to S07 …" (and notes when the author has left the room); × removes both the quote and the addressee. `rooms.send` takes an optional `replyTo`, so the host stores the link like an agent's `send_message replyTo` and the feed shows a native quote instead of a Markdown copy; a selected fragment still travels as a `>` quote.
+- The session title in the chat toolbar is a plate hanging from the top edge of the panel, like a notch: the title is shown as written (no capitals, no letter spacing) in the app font, on an accent fill with smooth curved sides. Colours come from the new `--session-title-fill` / `--session-title-ink` tokens in both themes.
+- An agent can close the pages it opened in the browser panel with the new `browser_close` tool, so it can free a slot at the limit of 5 pages instead of asking the human. Pages the human opened or moved into the panel cannot be closed this way. Closing works like the cross on a page tab: the active page moves to a neighbour, the last page removes the panel, and keyboard focus and the active tab do not change.
+- An agent can close the sessions it created with `create_session`, and the sessions those created in turn, with `close_session` — without asking the human, once their work is accepted or no longer needed. Closing its own session still needs the human's consent. Sessions made by the human, by a colleague, or by a swarm, and swarm members, cannot be closed this way; the system insert, `read_guide` and the skill stub say so.
+- **`get_map` fits in an agent's answer.** Without arguments it returns an overview of at most 48 KiB: short rows for sessions, rooms and plans, each list with its total and a cursor for the next page (`get_map {field: "sessions", cursor}`), with the calling session, its rooms and their plans first. A cursor that no longer matches the map answers `stale-cursor`. Reads of one session or room work as before. Before, a large workspace produced a map of 185–233 KB that Claude Code saved to a file instead of reading it. ([#144](https://github.com/Kalmbik61/Parley/pull/144))
+
+### Fixed
+
+- **Restart Host no longer hangs on a stuck host.** It waited for the old host's answer to `host.shutdown` with no deadline, so a host whose socket stayed open but silent kept the restart waiting forever. Now it waits for the old host to exit up to a deadline, then stops it with SIGTERM and SIGKILL after checking that the process is still a Parley host, and connects to a new host; if the old host still does not exit, Restart Host reports an error instead of starting a second one. ([#144](https://github.com/Kalmbik61/Parley/pull/144))
+- Space on a focused button activates the button instead of jumping to the message field. ([#144](https://github.com/Kalmbik61/Parley/pull/144))
+
+### What is not proven yet
+
+- Restart Host on a really stuck host, an inline `get_map` in a large workspace and turn folding on long sessions are covered by tests only; they have not been checked live.
+
+## 0.25.0
+
+Agents can run a research swarm for large read-only tasks, links in Chat and room feeds open in the side browser, and a deleted worktree folder no longer hides a project's memory and backlog.
+
+### Added
+
+- **Research swarms.** For a big read-only task that does not fit one context (a whole-repository audit, a large document set, a web search) an agent can start a swarm with `create_swarm`. A queen session splits the task, adds drones that read slices and verifiers that recheck claims (`swarm_add`), and hands one summary back to whoever started the swarm. Swarm members only read; they are closed when they hand in or when the swarm ends. Swarms show in the sidebar, the queen's chat header, the workspace card and the island, with an animated honeycomb icon; the swarm row menu opens the queen, cancels the swarm or marks its result as seen. ([#133](https://github.com/Kalmbik61/Parley/pull/133))
+- Swarms have their own limits in Settings: sessions per swarm (16), running sessions per swarm (8), agent-created swarms (6) and swarm sessions (64) per workspace, and a swarm lifetime (90 minutes, 0 = no limit). Swarm sessions do not use the workspace's new-session budget, but they share its running-session and launch limits. ([#133](https://github.com/Kalmbik61/Parley/pull/133))
+- The built-in `research-swarm` skill tells the queen when a swarm is worth it, how to cut the task, what drones hand in, and how to verify and summarise. `create_swarm` and the queen's brief point to it, and both say that a narrow task is faster and cheaper with one agent. ([#135](https://github.com/Kalmbik61/Parley/pull/135))
+
+### Changed
+
+- Agents are told to keep implementation on standard-tier models (Executor) and to leave preparation, leading and review to strong ones; a strong model takes code only for a named reason. The rule is in the system insert, `read_guide` (topics `tools` and `lead`), the lead's brief, the Planner and Feature Lead prompts and the `PARLEY.md` template; a project's `PARLEY.md` can change it. ([#137](https://github.com/Kalmbik61/Parley/pull/137))
+- A plain click on an http(s) link in a session's Chat or a room feed opens the page in that session's or room's browser panel: an address already open is reused, a closed panel opens, and the 5-page limit shows a toast. Views without a browser panel (mail, file previews) still open a tab. The link menu's Parley browser item does the same; the system browser and Copy link are unchanged. ([#134](https://github.com/Kalmbik61/Parley/pull/134))
+
+### Fixed
+
+- A git worktree whose folder was deleted (listed by `git worktree list` as `prunable`) no longer makes the whole project unavailable. Before, project memory, backlog and decisions were skipped, and every launch said "resolve memory.md conflicts" although memory.md was fine. When the project's Git repository really cannot be verified, the notice now says so instead of blaming memory.md. ([#138](https://github.com/Kalmbik61/Parley/pull/138))
+
+### What is not proven yet
+
+- `create_swarm` has not run a real task yet: both pilots emulated a swarm with ordinary sessions, so automatic closing, the "all handed in" letter and the swarm limits are covered by tests only.
+- In the pilots, on a narrow task (one module, about 15 files) a single agent covered more and finished sooner at about the same cost. On a wide audit of Parley's code the swarm finished a little sooner (12 against 14 minutes), found somewhat more and cost less, but a larger share of its findings was false (15 % against 11 %), and its verifier passed three of the five false ones.
+
+## 0.24.0
+
+The assistant's voice can use the larger Qwen3-TTS 1.7B model, and sleeping sessions are marked with 💤 in the sidebar.
+
+### Added
+
+- **Qwen3-TTS 1.7B voice.** Settings → Assistant → Voice lists the 0.6B and 1.7B models, each with its own Download, Cancel, Delete and progress. The assistant speaks with the largest downloaded model; nothing downloads on its own. ([#132](https://github.com/Kalmbik61/Parley/pull/132))
+- Sleeping sessions (no process; Resume wakes them) show 💤 in the sidebar instead of their last result's glyph, with an "Asleep" tooltip. The state word still says done, failed or asleep. ([#131](https://github.com/Kalmbik61/Parley/pull/131))
+
+### Fixed
+
+- A re-opened Settings window no longer keeps stale download progress and Cancel after a voice model finishes downloading or is removed. A model that finishes downloading mid-sentence takes over from the next sentence instead of cutting the current one. ([#132](https://github.com/Kalmbik61/Parley/pull/132))
+
+### What is not proven yet
+
+- How fast the 1.7B voice speaks on a real machine has not been measured.
+
+## 0.23.0
+
+The assistant gets hands: it sees every work, room and session, reads them for you and prepares a plan of actions you confirm with one click. Chat and rooms learn Reply quotes, code Copy and path links, the sidebar nests agent-created sessions under their creator, and default limits are higher.
+
+### Added
+
+- **The assistant acts on a plan you confirm.** Ask the assistant to start agents, rooms or sessions and it shows one card with the whole plan: which project, role, provider and model each new agent gets. Nothing runs until you click on the card (on the island or in Telegram); the plan then runs step by step and stops at the first failure, saying where it stopped. ([#128](https://github.com/Kalmbik61/Parley/pull/128))
+  - The assistant sees every open work, room and session, finds them by the words you use (project names included, closed and archived ones too) and reads a room or a session's history page by page.
+- **Reply to a message.** A Reply action next to Copy on a model answer in Chat and on an agent's message in a room puts a quote above the input. A selected fragment is quoted in full; otherwise the start of the message, up to 300 characters. ([#123](https://github.com/Kalmbik61/Parley/pull/123))
+- **Chat links, code Copy and path links.** Code blocks have Copy, links open in Parley's browser with a link menu, and a file path becomes a link while Cmd/Ctrl is held over it. Mail letters render with the same Markdown as rooms. Codex prompts show their attachments as chips and thumbnails. ([#123](https://github.com/Kalmbik61/Parley/pull/123))
+- The Chat/Terminal toolbar names the session the tab belongs to, as in the sidebar. ([#123](https://github.com/Kalmbik61/Parley/pull/123))
+- **Sessions under their creator.** A session an agent starts with `create_session` sits under the creator's row in the sidebar, with tree lines. Only the sidebar reads this; mail, rights and limits are unchanged. ([#125](https://github.com/Kalmbik61/Parley/pull/125))
+- Archived works show 💤 in the sidebar. ([#126](https://github.com/Kalmbik61/Parley/pull/126))
+
+### Changed
+
+- **Higher default limits.** A workspace now runs up to 24 live sessions (was 10), a room up to 12 (was 6), with 50 new sessions and 60 launches per hour. Message limits are unchanged. ([#127](https://github.com/Kalmbik61/Parley/pull/127), [#129](https://github.com/Kalmbik61/Parley/pull/129))
+- On a display without a notch, the island's pill shows the assistant's speaking face while it speaks, without an orange focus ring around it. ([#122](https://github.com/Kalmbik61/Parley/pull/122))
+
+### Fixed
+
+- Custom providers and subscription accounts show their vendor logo on the island instead of the Parley icon. ([#120](https://github.com/Kalmbik61/Parley/pull/120))
+- GLM sessions and custom providers with a key no longer stop on Claude Code's auto mode notice ("this session isn't eligible… ask your gateway to implement"). Their endpoints cannot run auto mode's server-side checks, so Parley starts them with `CLAUDE_CODE_AUTO_MODE_SERVER=0`: auto mode checks actions with Claude Code's own classifier requests on the provider's quota, as before, without holding the first action until someone presses Enter in the terminal. ([#121](https://github.com/Kalmbik61/Parley/pull/121))
+- A start prompt given together with blocked tools reaches the model again instead of being read as more blocked tools. ([#124](https://github.com/Kalmbik61/Parley/pull/124))
+- A message that starts with an absolute path is no longer taken for a slash command, so a Reply quote goes out with it; the link menu opens at the cursor. ([#123](https://github.com/Kalmbik61/Parley/pull/123))
+- Autonomous mode outside a git repository is refused clearly: the project must be the repository's root, the room dialog hints at it, and a failed git check stops the plan with a reason instead of retrying silently. ([#130](https://github.com/Kalmbik61/Parley/pull/130))
+
+### What is not proven yet
+
+- The assistant's plans were checked with tests and E2E; a live run on real agents in the built app has not been done.
+
+## 0.22.0
+
+The largest release so far. Works move from `map.json` files into one SQLite database, and letters stop refreshing the whole window, so long works with busy rooms stay fast. A room can run its plan on its own in the new Autonomous mode. Agents take fewer turns: only urgent mail wakes them at once. The assistant speaks in a neural voice with a face, and the island answers agents' questions and plans, sits in the notch and plays its own sounds.
+
+### Added
+
+- **Autonomous rooms (stage 1).** A fourth room mode, Autonomous ("The engine runs attempts after Go; the human accepts the result"), next to Free, Checklist and Verified. After your Go the host's engine runs the plan without you: for each item it starts a worker attempt in an isolated clone, runs the checks frozen at Go on a clean checkout of the exact commit, has a verifier judge the criteria, and merges accepted attempts into an integration branch, where the checks run again. ([#110](https://github.com/Kalmbik61/Parley/pull/110))
+  - The room shows every attempt as "Attempt N · status · check" (Starting, Running, Submitted, Checking, Accepted, Queued, Integrated, Returned, …). You accept the result at the end, as in a Verified room.
+  - The engine is the only one who changes an autonomous plan and starts or closes its sessions. It stops on a spent budget, no progress, a stuck attempt, a host restart or a breach of the attempt's sandbox; the room then shows "Execution stopped" with the reason, and Continue resumes it.
+- **The assistant speaks.** With "Speak answers" on (Settings → Assistant), answers are spoken by Qwen3-TTS 0.6B CustomVoice, run on your Mac by speech.cpp: speech is synthesized locally, and no text or audio leaves your Mac for the voice. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
   - Five voices: Serena (the default), Ryan, Aiden, Vivian and Ono Anna. Settings lists them with gender, languages and licence. The assistant speaks of itself in the gender of the voice; when you switch to a voice of another gender mid-conversation, its next answer follows.
   - The weights (one 1214 MB file for all five voices) are downloaded only when you press Download in Settings → Assistant, checked against their sha256, and can be cancelled or deleted, like the Whisper models. After a download, "Preparing voice…" shows until the voice is ready.
   - Speech streams sentence by sentence while the answer is still being written: the first sentence plays as soon as it is complete, and the next ones follow in order. Code blocks are not read aloud. The answer before a confirmation card is spoken too. Esc, Send or Cancel on the card, the speaker button on the island and a new question stop the voice at once. The model leaves memory after 15 minutes without speech and comes back by itself on the next answer.
   - The voice needs Apple Silicon and an answer language of Russian or English. On an Intel Mac, in another language, or when the voice is not downloaded, the answer is text only; a missing voice is named once on the island ("Voice "…" isn't downloaded — open Settings").
-- **A face while it talks.** The assistant's swarm becomes a face: the mouth follows the real voice (open vowels, "i", "u" and closed lips), the face reacts to the intonation (eyes up on a question, a pulse on stressed words), and the mood can change from sentence to sentence. Reduce motion keeps a still face.
-- **Island sounds.** The island plays short cues synthesized on the fly, with no sound files: requests, questions and plans, Done, an assistant error, listening, speaking and a sent decision. Settings → Notifications → Island picks the palette (Soft by default, Crystal or Warm; picking one plays a sample) and the volume. "Interface sounds" (hover, open and close, an agent starting) are off by default. Requests follow "Sound when you're needed" and Done follows "Sound when an agent finishes"; thinking and tool steps are always silent. Many agents finishing at once give one sound, not a burst, and while the assistant speaks, interface cues stay quiet and the voice dips under a request.
-- **Swarm reactions and island motion.** The swarms react to events with one short movement: a hop for a permission or a plan, a nod for a question, a spin with sparks for Done, a shake for an error, a glint for an assistant tool step. Small swarms flash instead of moving. The island grows with a slight overshoot and shrinks without one. "Reduce motion" in Settings → Notifications → Island, like the macOS setting, stills the swarm and the island's shape changes; the sounds stay.
-- **The island in the notch.** On a MacBook with a notch the island is exactly the size of the notch when there is nothing to show. While agents work, a Done is unseen or the assistant is folded away or speaking, it becomes one capsule around the notch, with the swarm or the assistant's face on the left and the Done or working count on the right. It drops down below the notch only when you open it (a click, the hotkey or pulling the tab; the pointer alone does not open it) or when something needs you: a request, a card or the assistant. Displays without a notch, and an island moved to the left or right edge, keep the strip; moving to another display changes the shape at once.
-
-- **Questions answered on the island.** A question card from an agent shows all of its questions, one to four, page by page with Back and Next, with single or multiple choice, option descriptions and Other. Submit sends every answer at once, and a half-typed answer survives when you click elsewhere.
-- **Plans on the island.** A plan card shows the whole plan as plain text in a scrolling area that fits the island. Two buttons approve it, with edits auto-accepted or approved one by one; changing the plan is an explicit hand-off: "Change plan in terminal" opens the session's terminal. When a plan can only be approved in the terminal, the card says so.
-- **What an agent is doing.** Open a session row on the island to see its recent actions: the step running now and up to 20 earlier ones (read files, edit files, run command, search, delegate), each with its status and time. Only the opened row is refreshed, and only while the island is open.
-- **Subagents and rooms waiting for you.** A session row lists its active subagents (up to eight, with "+N more") and stays on the island while they run, even after its own Done is cleared. A room whose lead proposes a decision or a completion shows as "Waiting for you" with the live lead's name and an "Open room" button; you answer in the room itself.
-- **Everything pending from the keyboard.** A global shortcut, Control+Alt+I by default, opens the island on the first pending item: folder consents, then agent requests, then rooms waiting for you. Up and Down move between them, Control+Enter opens the selected one in Parley, Esc gives the keyboard back. Settings → Notifications → Island changes or turns off the shortcut and says when another app holds it.
+- **A face while it talks.** The assistant's swarm becomes a face: the mouth follows the real voice (open vowels, "i", "u" and closed lips), the face reacts to the intonation (eyes up on a question, a pulse on stressed words), and the mood can change from sentence to sentence. Reduce motion keeps a still face. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **Island sounds.** The island plays short cues synthesized on the fly, with no sound files: requests, questions and plans, Done, an assistant error, listening, speaking and a sent decision. Settings → Notifications → Island picks the palette (Soft by default, Crystal or Warm; picking one plays a sample) and the volume. "Interface sounds" (hover, open and close, an agent starting) are off by default. Requests follow "Sound when you're needed" and Done follows "Sound when an agent finishes"; thinking and tool steps are always silent. Many agents finishing at once give one sound, not a burst, and while the assistant speaks, interface cues stay quiet and the voice dips under a request. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **Swarm reactions and island motion.** The swarms react to events with one short movement: a hop for a permission or a plan, a nod for a question, a spin with sparks for Done, a shake for an error, a glint for an assistant tool step. Small swarms flash instead of moving. The island grows with a slight overshoot and shrinks without one. "Reduce motion" in Settings → Notifications → Island, like the macOS setting, stills the swarm and the island's shape changes; the sounds stay. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **The island in the notch.** On a MacBook with a notch the island is exactly the size of the notch when there is nothing to show. While agents work, a Done is unseen or the assistant is folded away or speaking, it becomes one capsule around the notch, with the swarm or the assistant's face on the left and the Done or working count on the right. It drops down below the notch only when you open it (a click, the hotkey or pulling the tab; the pointer alone does not open it) or when something needs you: a request, a card or the assistant. Displays without a notch, and an island moved to the left or right edge, keep the strip; moving to another display changes the shape at once. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **Questions answered on the island.** A question card from an agent shows all of its questions, one to four, page by page with Back and Next, with single or multiple choice, option descriptions and Other. Submit sends every answer at once, and a half-typed answer survives when you click elsewhere. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **Plans on the island.** A plan card shows the whole plan as plain text in a scrolling area that fits the island. Two buttons approve it, with edits auto-accepted or approved one by one; changing the plan is an explicit hand-off: "Change plan in terminal" opens the session's terminal. When a plan can only be approved in the terminal, the card says so. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **What an agent is doing.** Open a session row on the island to see its recent actions: the step running now and up to 20 earlier ones (read files, edit files, run command, search, delegate), each with its status and time. Only the opened row is refreshed, and only while the island is open. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **Subagents and rooms waiting for you.** A session row lists its active subagents (up to eight, with "+N more") and stays on the island while they run, even after its own Done is cleared. A room whose lead proposes a decision or a completion shows as "Waiting for you" with the live lead's name and an "Open room" button; you answer in the room itself. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- **Everything pending from the keyboard.** A global shortcut, Control+Alt+I by default, opens the island on the first pending item: folder consents, then agent requests, then rooms waiting for you. Up and Down move between them, Control+Enter opens the selected one in Parley, Esc gives the keyboard back. Settings → Notifications → Island changes or turns off the shortcut and says when another app holds it. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
 - **Discussion rooms.** A room can now be created in Discussion mode (the mode picker in "New session or room" and in the new-work composer): the agents discuss your task, the lead posts the summary as a plain message, and there is no decision card — work starts only after your later direct instruction ("do it", "proceed") in the same room. Room recipes accept `mode: discussion`. The former Free mode is now labelled Lightweight and keeps its decision card; existing rooms are unchanged.
 - **Bulk actions in the sidebar.** Ctrl/Cmd+click toggles a session or room row and Shift+click selects a range; the bar above the list offers Sleep and Close for the eligible sessions and Archive for the rooms. Each action confirms once for the whole set: the archive dialog sums pending decisions and live plans and can stop only the agents left without an open room, each counted once across all selected rooms. Calls run one by one in list order — a failure does not stop the rest, nothing is retried automatically, and one summary reports the succeeded and failed counts.
 - **Agents archive their own rooms.** A session that created a room and still owns it (its `creator` and current `ownerId`) can archive it with the new `archive_room` MCP tool. An active or completing plan or a pending decision refuses the call without a write; participants keep running and are not stopped — an active one left without an open room gets a letter naming the archiving session, a sleeping one is not woken. A repeat returns `alreadyArchived: true` without duplicate lines or letters, and only you can reopen the room.
+- **Vendor logos.** Custom providers made from the Kimi, DeepSeek, MiniMax, Qwen and OpenRouter presets, and their tiles in "+ Add provider", show the vendor's mark instead of the Parley icon. Kimi and OpenRouter come from their official brand kits, DeepSeek, MiniMax and Qwen from LobeHub's icon set (MIT); sources are listed in NOTICE. ([#109](https://github.com/Kalmbik61/Parley/pull/109), [#119](https://github.com/Kalmbik61/Parley/pull/119))
 
 ### Changed
 
-- Codex sessions show on the island like any other: working, waiting for you, Done with the last answer, in the counters and the work and room groups. A Codex request without a card on the island opens its terminal.
-- A Done of a session you are already looking at (its chat or terminal visible in the focused Parley window) no longer pops the island out; it still appears in the list.
-- The island's request sound is the island's own cue instead of the system beep, and Done on the island sounds only with "Sound when an agent finishes".
-- The assistant marks the mood of every sentence, not only the first one; the marks never reach the island, the history or Telegram. Its tone is calm by default: an idle home or something it can't do is a plain fact, sad and angry faces are kept for real failures and are softer than before, and coral is only for the assistant's own errors.
+- **Works live in a database.** On its first start, 0.22.0 moves every workspace map into one SQLite database, `~/.parley/parley.db` (WAL), and checks each map against the file before switching. A write now changes only the rows it touches instead of reparsing and rewriting the whole map; letters, read marks and unread counts have their own tables, and texts of written plan and decision exports stay only in their files. A workspace that could not be moved keeps its file, is named in a notice in the window and is tried again on the next start. ([#113](https://github.com/Kalmbik61/Parley/pull/113))
+- **Agents' Parley tools run in the host.** An agent's MCP server forwards Parley tool calls to the host over its agent channel instead of reading and rewriting the map itself; parsed maps are cached, and waiters for a lock queue instead of polling the lock file. With an older host the tools fall back to direct access. ([#108](https://github.com/Kalmbik61/Parley/pull/108))
+- **A letter no longer refreshes everything.** Letters and read marks reach the window as small `rooms.mail` events, about 1.5 KB per letter, instead of a full refresh and a works snapshot of up to 1 MB. The room feed and Mail load by pages when you open them. On a test stand, 60 letters into a room of three caused 0 full refreshes instead of 60 and sent 88 KB to the window instead of 11 MB. ([#116](https://github.com/Kalmbik61/Parley/pull/116))
+- **Agents take fewer turns.** A letter wakes an idle agent at once only when it is urgent: from you, addressed to it, a question or a decision, or an `@sNN` mention. A broadcast note waits for 30 seconds of quiet in the room (at most 120 seconds) and arrives in one batch with the next urgent letter. ([#118](https://github.com/Kalmbik61/Parley/pull/118))
+  - `wait_for("inbox")` follows the same rule and marks the mail it returns as read; `get_map` no longer carries the provider catalog; the descriptions of Parley's tools are about half as long (10.2 KB → 5.6 KB), and agents are told to stay silent and wait once.
+  - A Codex `wait_for` left behind at the end of a turn no longer takes mail meant for the next turn.
+- **A tidier room screen.** Closed participants fold behind an "N closed" toggle. The interrupted banner has one chip per session with its workspace title, opens the session on click, explains what "interrupted" means and can be dismissed. The "History" button left the room header. The browser panel covers the room only in windows narrower than 560 px. ([#111](https://github.com/Kalmbik61/Parley/pull/111))
+- Codex sessions show on the island like any other: working, waiting for you, Done with the last answer, in the counters and the work and room groups. A Codex request without a card on the island opens its terminal. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- A Done of a session you are already looking at (its chat or terminal visible in the focused Parley window) no longer pops the island out; it still appears in the list. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- The island's request sound is the island's own cue instead of the system beep, and Done on the island sounds only with "Sound when an agent finishes". ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+- The assistant marks the mood of every sentence, not only the first one; the marks never reach the island, the history or Telegram. Its tone is calm by default: an idle home or something it can't do is a plain fact, sad and angry faces are kept for real failures and are softer than before, and coral is only for the assistant's own errors. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
+
+### Fixed
+
+- After one wrong visibility reading the island could stay on screen while clicks went through it to the window below, and Esc and the shortcut did nothing until a restart. ([#106](https://github.com/Kalmbik61/Parley/pull/106))
+- Taking a backlog item into a workspace whose map is larger than 1 MiB no longer fails with "An active target workspace is required". ([#107](https://github.com/Kalmbik61/Parley/pull/107))
+
+### Updating
+
+- The first start of 0.22.0 moves your works into `~/.parley/parley.db`. Each workspace's `map.json` is renamed to `map.v2.json` and `works-index.json` to `works-index.v2.json`; the database does not read them. Parley 0.21 and older do not read the database: to go back, quit Parley and rename the files back. Works changed after the update stay only in the database.
+- Building from source needs Node.js 22.16 or newer. The app itself carries its own Node.js.
 
 ### Known issues
 
 - The first spoken answer after installing or updating Parley can come as text: the voice engine compiles its shaders for about 15 seconds on its first start. Later answers speak.
 - Telegram replies stay text only, and Ukrainian, Kazakh and Belarusian answers have no voice yet.
+
+### What is not proven yet
+
+- Autonomous rooms passed their tests with stub agents; the pilot on real agents was stopped and a full live cycle has not been run.
+- The database move, `rooms.mail` and the quiet window were measured on test stands and in E2E; a long live run on real works with many rooms has not been done.
 
 ## 0.21.0
 

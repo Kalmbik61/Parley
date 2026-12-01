@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -21,6 +21,7 @@ import type { WorktreeInfo } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import { HostError } from '../errors.js';
+import { createWorktreesHandlers } from '../methods/worktrees.js';
 import { createWorktreesService, gitFailure } from './worktrees-service.js';
 
 // Подставной stat: по умолчанию настоящий; тест «папка временно недоступна» велит отказать по пути
@@ -34,6 +35,23 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       target === statFailure.path
         ? Promise.reject(Object.assign(new Error(`${statFailure.code}: stat ${target}`), { code: statFailure.code }))
         : actual.stat(target, ...rest),
+  };
+});
+
+// Счётчики настоящих запусков git: дедупликация общего запроса считается по вызовам функций core, а не по ответам.
+const coreCalls = vi.hoisted(() => ({ diff: 0, project: 0 }));
+vi.mock('@parley/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@parley/core')>();
+  return {
+    ...actual,
+    worktreeDiff: (...args: Parameters<typeof actual.worktreeDiff>) => {
+      coreCalls.diff += 1;
+      return actual.worktreeDiff(...args);
+    },
+    projectChanges: (...args: Parameters<typeof actual.projectChanges>) => {
+      coreCalls.project += 1;
+      return actual.projectChanges(...args);
+    },
   };
 });
 
@@ -93,9 +111,10 @@ async function sessionWithWorktree(label = 'бэкенд'): Promise<{ ref: Sessi
 let stopped: SessionRef[] = [];
 
 /** Сервису для `discard` нужен только `stop` — реального PTY в этих тестах нет. */
-function stubSessions(): Pick<SessionsService, 'stop' | 'checkWorktreeGit'> {
+function stubSessions(): Pick<SessionsService, 'stop' | 'checkWorktreeGit' | 'afterSweep'> {
   return {
     checkWorktreeGit: async () => {},
+    afterSweep: async () => {},
     stop: async (ref) => {
       stopped.push(ref);
     },
@@ -104,6 +123,8 @@ function stubSessions(): Pick<SessionsService, 'stop' | 'checkWorktreeGit'> {
 
 beforeEach(() => {
   stopped = [];
+  coreCalls.diff = 0;
+  coreCalls.project = 0;
 });
 
 describe('available', () => {
@@ -114,6 +135,30 @@ describe('available', () => {
     const plain = await mkdtemp(path.join(tmpdir(), 'parley-worktrees-svc-plain-'));
     expect(await service.available(plain)).toBe(false);
     await rm(plain, { recursive: true, force: true });
+  });
+
+  it('gitRoot: корень репозитория — true, его подкаталог и обычный каталог — false', async () => {
+    const service = createWorktreesService(stubSessions());
+    const sub = path.join(project, 'sub');
+    await mkdir(sub);
+    const plain = await mkdtemp(path.join(tmpdir(), 'parley-worktrees-svc-plain-'));
+    try {
+      expect({ available: await service.available(project), gitRoot: await service.gitRoot(project) }).toEqual({ available: true, gitRoot: true });
+      expect({ available: await service.available(sub), gitRoot: await service.gitRoot(sub) }).toEqual({ available: true, gitRoot: false });
+      expect({ available: await service.available(plain), gitRoot: await service.gitRoot(plain) }).toEqual({ available: false, gitRoot: false });
+    } finally {
+      await rm(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('метод worktrees.available отдаёт available и gitRoot', async () => {
+    const service = createWorktreesService(stubSessions());
+    const sub = path.join(project, 'sub');
+    await mkdir(sub);
+    const { worktreesAvailable } = createWorktreesHandlers({ worktrees: service });
+    const call = (projectPath: string) => worktreesAvailable({ projectPath } as never, {} as never);
+    expect(await call(project)).toEqual({ available: true, gitRoot: true });
+    expect(await call(sub)).toEqual({ available: true, gitRoot: false });
   });
 });
 
@@ -229,6 +274,59 @@ describe('worktree отсутствует (раунд исправлений 8, 
     await expect(service.mergeCheck(ref)).rejects.toMatchObject(missing);
   });
 
+  it('убранная копия: diff и merge по ветке без папки', async () => {
+    const { ref, info } = await sessionWithWorktree();
+    const service = createWorktreesService(stubSessions());
+    await writeFile(path.join(info.path, 'draft.md'), 'черновик\n', 'utf8');
+    await service.commit(ref, 'бэкенд: черновик');
+    await git(project, ['worktree', 'remove', '--force', info.path]);
+    await updateMap(project, ref.workId, (map) => {
+      const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+      if (session?.worktree) session.worktree.removedAt = new Date().toISOString();
+    });
+
+    const diff = await service.diff(ref);
+    expect(diff.files.map((file) => file.path)).toContain('draft.md');
+    expect(diff.commits).toHaveLength(1);
+
+    const result = await service.merge(ref);
+    expect(result.ok).toBe(true);
+    await expect(readFile(path.join(project, 'draft.md'), 'utf8')).resolves.toContain('черновик');
+  });
+
+  it('Discard после идущей уборки берёт свежую запись', async () => {
+    const { ref, info } = await sessionWithWorktree();
+    const service = createWorktreesService({
+      ...stubSessions(),
+      // Уборка заканчивается во время ожидания: копия снята, removedAt записан.
+      afterSweep: async () => {
+        await git(project, ['worktree', 'remove', '--force', info.path]);
+        await updateMap(project, ref.workId, (map) => {
+          const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+          if (session?.worktree) session.worktree.removedAt = new Date().toISOString();
+        });
+      },
+    });
+
+    await expect(service.discard(ref, false)).resolves.toBeUndefined();
+    expect((await git(project, ['branch', '--list', info.branch])).stdout.trim()).toBe('');
+  });
+
+  it('убранная копия: commit — worktree-missing', async () => {
+    const { ref, info } = await sessionWithWorktree();
+    const service = createWorktreesService(stubSessions());
+    await git(project, ['worktree', 'remove', '--force', info.path]);
+    await updateMap(project, ref.workId, (map) => {
+      const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+      if (session?.worktree) session.worktree.removedAt = new Date().toISOString();
+    });
+
+    await expect(service.commit(ref, 'm')).rejects.toMatchObject({
+      code: 'bad_request',
+      data: { reason: 'worktree-missing' },
+    });
+  });
+
   it('папку worktree удалили мимо хоста (агент, руками) — diff с той же причиной', async () => {
     const { ref, info } = await sessionWithWorktree();
     const service = createWorktreesService(stubSessions());
@@ -330,6 +428,53 @@ describe('ревью изменений (кусок 8.1)', () => {
     expect(bare.files).toEqual([{ path: 'draft.md', status: 'A', oldPath: null, additions: 1, deletions: 0 }]);
     expect(bare.stats).toEqual({ additions: 1, deletions: 0 });
     expect((await service.diff(ref)).patch).toContain('черновик');
+  });
+
+  it('два параллельных diff с тем же ref и patch — один запуск worktreeDiff; после конца — новый', async () => {
+    const { ref, info } = await sessionWithWorktree();
+    const service = createWorktreesService(stubSessions());
+    await writeFile(path.join(info.path, 'draft.md'), 'черновик\n', 'utf8');
+
+    const [first, second] = await Promise.all([service.diff(ref, false), service.diff(ref, false)]);
+    expect(coreCalls.diff).toBe(1);
+    expect(second).toBe(first);
+    await service.diff(ref, false);
+    expect(coreCalls.diff).toBe(2);
+    // Другой patch — другой запрос.
+    await Promise.all([service.diff(ref, false), service.diff(ref, true)]);
+    expect(coreCalls.diff).toBe(4);
+  });
+
+  it('отказавший общий запрос не запоминается: второй вызов стартует заново', async () => {
+    const plain = await mkdtemp(path.join(tmpdir(), 'parley-worktrees-svc-plain-'));
+    try {
+      const ref = await plainSession(plain);
+      const service = createWorktreesService(stubSessions());
+      const results = await Promise.allSettled([service.projectChanges(ref, false), service.projectChanges(ref, false)]);
+      expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+      expect(coreCalls.project).toBe(1);
+      await expect(service.projectChanges(ref, false)).rejects.toMatchObject({ code: 'bad_request' });
+      expect(coreCalls.project).toBe(2);
+    } finally {
+      await rm(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('version и projectVersion: стабильны без правок, меняются после правки', async () => {
+    const { ref, info } = await sessionWithWorktree();
+    const service = createWorktreesService(stubSessions());
+    const before = await service.version(ref);
+    expect(await service.version(ref)).toBe(before);
+    await writeFile(path.join(info.path, 'draft.md'), 'черновик\n', 'utf8');
+    expect(await service.version(ref)).not.toBe(before);
+    await expect(service.projectVersion(ref)).rejects.toMatchObject({ code: 'bad_request' });
+
+    const plain = await plainSession();
+    const projectBefore = await service.projectVersion(plain);
+    expect(await service.projectVersion(plain)).toBe(projectBefore);
+    await writeFile(path.join(project, 'README.md'), 'старт\nещё\n', 'utf8');
+    expect(await service.projectVersion(plain)).not.toBe(projectBefore);
+    await expect(service.version(plain)).rejects.toMatchObject({ code: 'bad_request' });
   });
 
   it('mergeCheck сессии с worktree — clean; без worktree — bad_request', async () => {

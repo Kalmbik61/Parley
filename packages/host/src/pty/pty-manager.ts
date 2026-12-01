@@ -8,12 +8,15 @@
  * конкретную сессию (иначе вывод каждого PTY шёл бы всем клиентам хоста сразу).
  */
 
+import { randomUUID } from 'node:crypto';
 import { refKey } from '@parley/protocol';
-import type { SessionRef } from '@parley/protocol';
+import type { SessionRef, TerminalStatus } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import type { WindowCounters } from '../health/window-counters.js';
-import { createCodexTerminalParser } from './codex-terminal.js';
-import type { CodexSignal, CodexTerminalParser } from './codex-terminal.js';
+import { isKimiSubmitKey } from '../kimi/native-screen.js';
+import { codexSignalOfOsc, createOscReader, type CodexSignal } from './codex-terminal.js';
+import { programStatusApp, programStatusOf } from './program-status.js';
+import { qwenStatusFromReport, type QwenStatus } from './qwen-terminal.js';
 import { DraftTracker } from './draft.js';
 import { OutputBatcher } from './output-batcher.js';
 import { spawnPty } from './pty-process.js';
@@ -33,6 +36,13 @@ export interface PtyHandle {
   rows: number;
   /** Провайдер из `PtyLaunch.provider`; `null` — не задан. */
   provider: string | null;
+  generation?: string;
+  kimiNative?: true;
+  /** Changes on every physical input or resize, even when the draft boolean does not change. */
+  inputRevision?(): number;
+  /** Physical input only. Startup revalidates the repainted screen after a resize without treating it as typing. */
+  rawInputRevision?(): number;
+  submittedAt?(): number;
   /** Черновик человека или черновик хоста — поверх любого будильник не печатает. */
   hasDraft(): boolean;
   /** Режим bracketed paste headless-экрана сессии. */
@@ -66,6 +76,16 @@ export interface PtyManager {
    * в порядке появления в потоке. Состояние из него выводит сервис активности.
    */
   on(event: 'signal', listener: (ref: SessionRef, signal: CodexSignal) => void): () => void;
+  /**
+   * Qwen Code program status (OSC 7501): only for `provider: 'qwen'` sessions and only from the session's current
+   * process — output of a process the session has already replaced is not reported.
+   */
+  on(event: 'program-status', listener: QwenStatusListener): () => void;
+  /**
+   * Display-only root OSC 7501 reports from the current process. Null is an explicit clear;
+   * consumers discard any previous generation's display data on start and exit.
+   */
+  on(event: 'terminal-status', listener: TerminalStatusListener): () => void;
 }
 
 const DEFAULT_SIZE = { cols: 120, rows: 40 };
@@ -83,8 +103,13 @@ interface Session {
   cols: number;
   rows: number;
   provider: string | null;
-  /** Разбор потока терминала — только у codex: у остальных состояние приходит хуками. */
-  terminal: CodexTerminalParser | null;
+  generation?: string;
+  kimiNative?: true;
+  inputRevision: number;
+  rawInputRevision: number;
+  submittedAt: number;
+  /** Current PTY's OSC reports, decoded in stream order. */
+  terminal: { feed(data: string): PtyTerminalReport[] } | null;
   /** Ждущие завершения процесса вызовы `stop()` — резолвятся общим обработчиком `onExit`. */
   stopWaiters: Array<(exit: ExitInfo) => void>;
 }
@@ -97,6 +122,11 @@ function toHandle(session: Session): PtyHandle {
     cols: session.cols,
     rows: session.rows,
     provider: session.provider,
+    ...(session.generation === undefined ? {} : { generation: session.generation }),
+    ...(session.kimiNative === true ? { kimiNative: true } : {}),
+    rawInputRevision: () => session.rawInputRevision,
+    ...(session.kimiNative === true || session.provider === 'codex' ? { inputRevision: () => session.inputRevision } : {}),
+    ...(session.kimiNative === true ? { submittedAt: () => session.submittedAt } : {}),
     hasDraft: () => session.draft.hasDraft || session.draft.hasHostDraft,
     bracketedPaste: () => session.screen.bracketedPaste(),
   };
@@ -108,13 +138,20 @@ type StartListener = (ref: SessionRef) => void;
 type DraftListener = (ref: SessionRef, hasDraft: boolean) => void;
 type HostDraftListener = (ref: SessionRef, hasHostDraft: boolean) => void;
 type SignalListener = (ref: SessionRef, signal: CodexSignal) => void;
+type QwenStatusListener = (ref: SessionRef, status: QwenStatus) => void;
+type TerminalStatusListener = (ref: SessionRef, status: TerminalStatus | null) => void;
+type PtyTerminalReport =
+  | { kind: 'codex'; signal: CodexSignal }
+  | { kind: 'program'; status: TerminalStatus | null; qwen: QwenStatus | null };
 type PtyListener =
   | OutputListener
   | ExitListener
   | StartListener
   | DraftListener
   | HostDraftListener
-  | SignalListener;
+  | SignalListener
+  | QwenStatusListener
+  | TerminalStatusListener;
 
 export function createPtyManager(host: HostContext, windowCounters?: WindowCounters): PtyManager {
   const sessions = new Map<string, Session>();
@@ -124,6 +161,8 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
   const draftListeners = new Set<DraftListener>();
   const hostDraftListeners = new Set<HostDraftListener>();
   const signalListeners = new Set<SignalListener>();
+  const qwenStatusListeners = new Set<QwenStatusListener>();
+  const terminalStatusListeners = new Set<TerminalStatusListener>();
 
   function requireSession(ref: SessionRef): Session {
     const session = sessions.get(refKey(ref));
@@ -138,12 +177,15 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     // До spawn: хук процесса пишется в журнал только после, и его mtime не раньше этой метки.
     const startedAt = Date.now();
     // Не `process`: имя затенило бы глобальный `process` до конца функции.
-    const ptyProcess = spawnPty(launch, size);
+    const ptyProcess = launch.process ?? spawnPty(launch, size);
     const screen = createScreen(size.cols, size.rows);
     const batcher = new OutputBatcher((data) => {
+      if (sessions.get(key) !== session) return;
       for (const listener of outputListeners) listener(ref, data);
     }, BATCH_INTERVAL_MS);
 
+    const provider = launch.provider ?? null;
+    const app = programStatusApp(provider);
     const session: Session = {
       ref,
       process: ptyProcess,
@@ -153,46 +195,103 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       batcher,
       cols: size.cols,
       rows: size.rows,
-      provider: launch.provider ?? null,
-      terminal: launch.provider === 'codex' ? createCodexTerminalParser() : null,
+      provider,
+      ...(launch.provider === 'kimi' ? { generation: randomUUID() } : {}),
+      ...(launch.kimiNative === true ? { kimiNative: true } : {}),
+      inputRevision: 0,
+      rawInputRevision: 0,
+      submittedAt: 0,
+      terminal: provider !== 'codex' && app === null ? null : createOscReader((body): PtyTerminalReport | null => {
+        // Keep legacy Codex titles and notifications separate from advisory status, in the same stream order.
+        if (provider === 'codex') {
+          const signal = codexSignalOfOsc(body);
+          if (signal !== null) return { kind: 'codex', signal };
+        }
+        const report = app === null ? null : programStatusOf(body, app);
+        return report === null ? null : {
+          kind: 'program',
+          status: report.status,
+          qwen: provider === 'qwen' ? qwenStatusFromReport(report) : null,
+        };
+      }),
       stopWaiters: [],
     };
+    const previous = sessions.get(key);
+    if (previous !== undefined) previous.terminal = null;
     sessions.set(key, session);
+
+    // Subscribers can replace or stop the PTY synchronously during a notification.
+    function* currentListeners<T>(listeners: Set<T>): Iterable<T> {
+      for (const listener of Array.from(listeners)) {
+        if (sessions.get(key) !== session) return;
+        yield listener;
+      }
+    }
+
     // Живой PTY занимает таймер простоя хоста (сквозные ограничения плана).
     host.busy(key, true);
 
     ptyProcess.onData((data) => {
+      if (sessions.get(key) !== session) return;
       windowCounters?.pty(Buffer.byteLength(data));
       session.screen.write(data);
       session.batcher.push(data);
-      if (session.terminal === null) return;
-      for (const signal of session.terminal.feed(data)) {
-        for (const listener of Array.from(signalListeners)) {
-          // Слушатель бросил — поток терминала не должен упасть вместе с ним: это событие node-pty.
-          try {
-            listener(ref, signal);
-          } catch (error) {
-            host.log.error('слушатель сигнала терминала упал', { ref, error: String(error) });
+      // Bound to the process generation: a replaced process's late output reports nothing.
+      if (session.terminal === null || sessions.get(key) !== session) return;
+      for (const report of session.terminal.feed(data)) {
+        if (sessions.get(key) !== session) return;
+        if (report.kind === 'codex') {
+          notifyListeners(currentListeners(signalListeners), 'terminal signal listener failed', ref, report.signal);
+        } else {
+          if (report.qwen !== null) {
+            notifyListeners(currentListeners(qwenStatusListeners), 'Qwen status listener failed', ref, report.qwen);
           }
+          notifyListeners(currentListeners(terminalStatusListeners), 'terminal status listener failed', ref, report.status);
         }
       }
     });
 
     ptyProcess.onExit((exit) => {
-      sessions.delete(key);
-      host.busy(key, false);
+      const current = sessions.get(key) === session;
+      session.terminal = null;
       session.batcher.dispose();
       session.screen.dispose();
-      host.broadcast('pty.exit', { ref, exitCode: exit.exitCode, signal: exit.signal });
-      for (const listener of exitListeners) listener(ref, exit);
-      for (const resolve of session.stopWaiters) resolve(exit);
+      try {
+        if (!current) return;
+        sessions.delete(key);
+        host.busy(key, false);
+        try {
+          host.broadcast('pty.exit', { ref, exitCode: exit.exitCode, signal: exit.signal });
+        } catch (error) {
+          host.log.error('рассылка pty.exit упала', { ref, error: String(error) });
+        }
+        notifyListeners(Array.from(exitListeners), 'PTY exit listener failed', ref, exit);
+      } finally {
+        // Даже сбой рассылки не должен повесить stop().
+        for (const resolve of session.stopWaiters) resolve(exit);
+      }
     });
 
     // Последним: слушатель (methods/pty.ts) шлёт окнам pty.resync, и их pty.attach должен
     // уже застать ручку и обработчики процесса.
-    for (const listener of Array.from(startListeners)) listener(ref);
+    notifyListeners(Array.from(startListeners), 'PTY start listener failed', ref);
 
     return toHandle(session);
+  }
+
+  /** Каждый слушатель — в своём try/catch: один упавший не мешает остальным и пути выхода PTY. */
+  function notifyListeners<Args extends unknown[]>(
+    listeners: Iterable<(...args: Args) => void>,
+    label: string,
+    ...args: Args
+  ): void {
+    for (const listener of listeners) {
+      try {
+        listener(...args);
+      } catch (error) {
+        host.log.error(label, { ref: args[0], error: String(error) });
+      }
+    }
   }
 
   function get(ref: SessionRef): PtyHandle | undefined {
@@ -224,8 +323,10 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
   function on(event: 'draft', listener: DraftListener): () => void;
   function on(event: 'host-draft', listener: HostDraftListener): () => void;
   function on(event: 'signal', listener: SignalListener): () => void;
+  function on(event: 'program-status', listener: QwenStatusListener): () => void;
+  function on(event: 'terminal-status', listener: TerminalStatusListener): () => void;
   function on(
-    event: 'output' | 'exit' | 'start' | 'draft' | 'host-draft' | 'signal',
+    event: 'output' | 'exit' | 'start' | 'draft' | 'host-draft' | 'signal' | 'program-status' | 'terminal-status',
     listener: PtyListener,
   ): () => void {
     if (event === 'output') {
@@ -253,6 +354,16 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       signalListeners.add(typed);
       return () => signalListeners.delete(typed);
     }
+    if (event === 'program-status') {
+      const typed = listener as QwenStatusListener;
+      qwenStatusListeners.add(typed);
+      return () => qwenStatusListeners.delete(typed);
+    }
+    if (event === 'terminal-status') {
+      const typed = listener as TerminalStatusListener;
+      terminalStatusListeners.add(typed);
+      return () => terminalStatusListeners.delete(typed);
+    }
     const typed = listener as DraftListener;
     draftListeners.add(typed);
     return () => draftListeners.delete(typed);
@@ -264,14 +375,22 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     list: () => Array.from(sessions.values()).map(toHandle),
 
     write(ref, data) {
-      requireSession(ref).process.write(data);
+      const session = requireSession(ref);
+      if (session.kimiNative === true && isKimiSubmitKey(data)) session.submittedAt = Date.now();
+      session.process.write(data);
     },
 
     input(ref, data) {
       const session = requireSession(ref);
+      session.inputRevision++;
+      session.rawInputRevision++;
+      const kimiSubmit = session.kimiNative === true && isKimiSubmitKey(data);
+      if (kimiSubmit) session.submittedAt = Date.now();
       const before = session.draft.hasDraft;
       const hostBefore = session.draft.hasHostDraft;
-      session.draft.input(data);
+      // Track native queue/steer like Return without changing any bytes sent.
+      // The Kimi screen gate still checks the actual editor before host input.
+      session.draft.input(kimiSubmit ? '\r' : data);
       session.process.write(data);
       forwardDraftChange(session, before, hostBefore);
     },
@@ -287,6 +406,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
 
     resize(ref, cols, rows) {
       const session = requireSession(ref);
+      session.inputRevision++;
       session.cols = cols;
       session.rows = rows;
       session.process.resize(cols, rows);
