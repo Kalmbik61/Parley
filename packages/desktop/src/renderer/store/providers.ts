@@ -52,6 +52,12 @@ function patchAccount(
       changed = true;
       return { ...provider, grokAuth };
     }
+    if (provider.id === id && provider.nativeSignIn !== undefined) {
+      const signingIn = patch.signingIn ?? provider.nativeSignIn.signingIn;
+      if (signingIn === provider.nativeSignIn.signingIn) return provider;
+      changed = true;
+      return { ...provider, nativeSignIn: { signingIn } };
+    }
     const custom = provider.custom;
     if (provider.id !== id || custom == null || (custom.kind !== 'claude-account' && custom.kind !== 'codex-account')) return provider;
     const keys = Object.keys(patch) as Array<keyof typeof patch>;
@@ -81,6 +87,8 @@ export interface ProvidersState {
   beginSignIn: (provider: string) => void;
   /** Вывод и итог входа аккаунта больше не нужны (вышел из аккаунта, аккаунт удалён): память не держит чужой вывод. */
   forgetSignIn: (provider: string) => void;
+  /** Failed start must release the optimistic running state without inventing an exit. */
+  failSignIn: (provider: string) => void;
   refreshLimits: () => Promise<void>;
   /** Свежий снимок того же подключения; более поздний запрос побеждает. */
   reload: () => Promise<void>;
@@ -99,11 +107,7 @@ export const useProvidersStore = create<ProvidersState>((set) => {
   // Ответ этого подключения уже лёг в стор; до него в списке — снимок прежнего хоста.
   let answered = false;
   const resetConnectionFeedback = (): void => {
-    set((state) => {
-      const signInOutput = { ...state.signInOutput };
-      delete signInOutput.grok;
-      return { refreshing: false, signInOutput };
-    });
+    set({ refreshing: false, signInOutput: {}, signInResult: {} });
   };
   const reload = async (): Promise<void> => {
     if (activeBridge === null) return;
@@ -178,6 +182,7 @@ export const useProvidersStore = create<ProvidersState>((set) => {
         delete signInResult[provider];
         return { signInOutput, signInResult, providers: patchAccount(state.providers, provider, { signingIn: true }) };
       }),
+    failSignIn: (provider) => set((state) => ({ providers: patchAccount(state.providers, provider, { signingIn: false }) })),
     forgetSignIn: (provider) =>
       set((state) => {
         const signInOutput = { ...state.signInOutput };
@@ -229,8 +234,8 @@ export const useProvidersStore = create<ProvidersState>((set) => {
         if (connection !== currentConnection) return;
         set((state) => {
           const signInOutput = { ...state.signInOutput };
-          // Grok login links and device codes are only needed by the live terminal.
-          if (provider === 'grok') delete signInOutput[provider];
+          // Native login links and device codes are only needed by the live terminal.
+          if (['grok', 'claude', 'codex', 'qwen', 'opencode'].includes(provider)) delete signInOutput[provider];
           return {
             signInOutput,
             signInResult: { ...state.signInResult, [provider]: { exitCode, signedIn } },

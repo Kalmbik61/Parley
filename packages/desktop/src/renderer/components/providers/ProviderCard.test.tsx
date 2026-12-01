@@ -968,3 +968,68 @@ describe('Grok Build card', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 });
+
+it.each(['claude', 'codex', 'qwen', 'opencode', 'kimi', 'grok'])('keeps installed %s login controls available for reauthentication', async (id) => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.40.0',
+    methods: [...REQUIRED_METHODS, 'providers.signIn', 'providers.cancelSignIn'] } });
+  useProvidersStore.setState({ providers: [], signInOutput: {}, signInResult: {} });
+  bridge.setHandler('providers.signIn', () => ({ ok: true }));
+  const provider: Provider = { id, label: id, available: true, needs: null, version: '2.0',
+    ...(id === 'kimi' ? { kimiAuth: { signingIn: false } }
+      : id === 'grok' ? { grokAuth: { signingIn: false, signedIn: true, cachedLogin: true } }
+        : { nativeSignIn: { signingIn: false } }) };
+  render(<ProviderCard provider={provider} onReload={async () => {}} onRestartHost={() => {}} />);
+  const button = id === 'kimi' ? screen.getByText('kimi.ai')
+    : screen.getByRole('button', { name: id === 'grok' ? S.providerCard.grok.signIn : S.accounts.signIn, exact: true });
+  fireEvent.click(button);
+  await waitFor(() => expect(bridge.calls).toContainEqual({ method: 'providers.signIn', params: {
+    provider: id, ...(id === 'kimi' ? { region: 'global' } : {}),
+  } }));
+});
+
+it.each(['claude', 'codex', 'qwen', 'opencode'])('does not offer native %s login for missing CLI or old host', (id) => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.40.0', methods: [...REQUIRED_METHODS, 'providers.signIn'] } });
+  const provider: Provider = { id, label: id, available: false, needs: 'cli', version: null, nativeSignIn: { signingIn: false } };
+  const view = render(<ProviderCard provider={provider} onReload={async () => {}} onRestartHost={() => {}} />);
+  expect(screen.queryByRole('button', { name: S.accounts.signIn, exact: true })).toBeNull();
+  view.rerender(<ProviderCard provider={{ ...provider, available: true, needs: null, version: '2', nativeSignIn: undefined }} onReload={async () => {}} onRestartHost={() => {}} />);
+  expect(screen.queryByRole('button', { name: S.accounts.signIn, exact: true })).toBeNull();
+  if (id === 'claude' || id === 'codex') expect(screen.getByText(S.providerCard.signIn)).toBeTruthy();
+});
+
+it('keeps OpenCode 1.x on the installation path', () => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.40.0', methods: [...REQUIRED_METHODS, 'providers.signIn'] } });
+  render(<ProviderCard provider={{ id: 'opencode', label: 'OpenCode', available: false, needs: 'cli', version: '1.2', nativeSignIn: { signingIn: false } }} onReload={async () => {}} onRestartHost={() => {}} />);
+  expect(screen.getByText(S.providerCard.opencode.legacy('1.2'))).toBeTruthy();
+  expect(screen.queryByRole('button', { name: S.accounts.signIn, exact: true })).toBeNull();
+});
+
+it.each(['configured', 'qwen-account', 'env-key', 'not-detected'] as const)('preserves useful Qwen %s hints alongside native login', (hint) => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.40.0', methods: [...REQUIRED_METHODS, 'providers.signIn'] } });
+  render(<ProviderCard provider={{ id: 'qwen', label: 'Qwen', available: true, needs: null, version: '0.27.2',
+    nativeSignIn: { signingIn: false }, qwenAuth: { hint, selectedType: 'openai', model: null, oauthFilePresent: false, envKeyPresent: false },
+  }} onReload={async () => {}} onRestartHost={() => {}} />);
+  expect(screen.getByRole('button', { name: S.accounts.signIn, exact: true })).toBeTruthy();
+  if (hint === 'not-detected') {
+    expect(screen.queryByText(S.providerCard.qwen.hint['not-detected'])).toBeNull();
+    expect(screen.queryByText(S.providerCard.qwen.hintNote)).toBeNull();
+  } else {
+    expect(screen.getByText(hint === 'configured' ? S.providerCard.qwen.hint.configured('openai') : S.providerCard.qwen.hint[hint])).toBeTruthy();
+    expect(screen.getByText(S.providerCard.qwen.hintNote)).toBeTruthy();
+  }
+});
+
+it.each([null, 0, 2])('preserves OpenCode positive integration count %s alongside native login', (connected) => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.40.0', methods: [...REQUIRED_METHODS, 'providers.signIn'] } });
+  render(<ProviderCard provider={{ id: 'opencode', label: 'OpenCode', available: true, needs: null, version: '2.4.3',
+    nativeSignIn: { signingIn: false }, opencodeAuth: connected === null ? null : { connected },
+  }} onReload={async () => {}} onRestartHost={() => {}} />);
+  expect(screen.getByRole('button', { name: S.accounts.signIn, exact: true })).toBeTruthy();
+  expect(screen.queryByText(S.providerCard.opencode.hint.none)).toBeNull();
+  if (connected !== null && connected > 0) {
+    expect(screen.getByText(S.providerCard.opencode.hint.connected(connected))).toBeTruthy();
+    expect(screen.getByText(S.providerCard.opencode.hintNote)).toBeTruthy();
+  } else {
+    expect(screen.queryByText(S.providerCard.opencode.hintNote)).toBeNull();
+  }
+});

@@ -379,6 +379,17 @@ describe('startCodexCatalog: проба на старте, перепроба п
   });
 });
 
+it('refresh after sign-in bypasses catalog age', async () => {
+  let output = CATALOG;
+  const probe = vi.fn(async () => output);
+  const catalog = startCodexCatalog(probe, silentLog(), () => {});
+  await catalog.ready;
+  output = JSON.stringify({ models: [LUNA] });
+  await catalog.refresh();
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(catalog.current()?.map(model => model.id)).toEqual(['gpt-6-luna']);
+});
+
 describe('файл каталога: один список для окна, хоста и MCP (спека 5.2)', () => {
   it('удачная проба пишет { fetchedAt, models } атомарно, и loadProviders отдаёт эти модели у codex', async () => {
     const catalog = startCodexCatalog(async () => CATALOG, silentLog(), () => {}, {

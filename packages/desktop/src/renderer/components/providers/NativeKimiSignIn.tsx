@@ -98,7 +98,8 @@ export function NativeKimiSignIn({
       ) : null}
       {!active && result !== undefined ? (
         <p role="status" className="text-xs">
-          {result.signedIn ? S.accounts.signInDone : S.accounts.signInFailed}
+          {result.exitCode !== 0 || result.signedIn === false ? S.accounts.signInFailed
+            : result.signedIn === true ? S.accounts.signInDone : S.providerCard.nativeLogin.unverified}
         </p>
       ) : null}
     </div>

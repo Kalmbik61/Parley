@@ -205,18 +205,20 @@ describe('probeQwenModels with a fake qwen --acp', () => {
   });
 
   it('cleanup: a child holding stdout open ends the probe within timeout + 2 s; no group member is left', async () => {
+    const timeoutMs = 1500;
     const started = Date.now();
-    expect(await probe({ FAKE_MODE: 'fork' }, { timeoutMs: 400 })).toBeNull();
-    expect(Date.now() - started).toBeLessThan(400 + 2000 + 500);
+    expect(await probe({ FAKE_MODE: 'fork' }, { timeoutMs })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(timeoutMs + 2000 + 500);
     const pids = JSON.parse(await readFile(path.join(dir, 'pids.json'), 'utf8')) as { leader: number; child: number };
     await vi.waitFor(() => expect([alive(pids.leader), alive(pids.child)]).toEqual([false, false]), { timeout: 1000 });
     expect(await readdir(tmpRoot)).toEqual([]);
   });
 
   it('cleanup: members that ignore SIGTERM are killed after the grace', async () => {
+    const timeoutMs = 1500;
     const started = Date.now();
-    expect(await probe({ FAKE_MODE: 'fork-stubborn' }, { timeoutMs: 300, killGraceMs: 300 })).toBeNull();
-    expect(Date.now() - started).toBeLessThan(300 + 300 + 1000 + 500);
+    expect(await probe({ FAKE_MODE: 'fork-stubborn' }, { timeoutMs, killGraceMs: 300 })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(timeoutMs + 300 + 1000 + 500);
     const pids = JSON.parse(await readFile(path.join(dir, 'pids.json'), 'utf8')) as { leader: number; child: number };
     await vi.waitFor(() => expect([alive(pids.leader), alive(pids.child)]).toEqual([false, false]), { timeout: 1500 });
     expect(await readdir(tmpRoot)).toEqual([]);

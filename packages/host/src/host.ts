@@ -490,7 +490,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     }),
     onSignInExit: (provider, signedIn) => {
       options.auth?.onSignInExit?.(provider, signedIn);
-      if (provider === 'qwen') void qwenCatalog.refresh();
+      if (provider === 'qwen') void qwenCatalog.refresh(true);
+      if (provider === 'codex') void codexCatalog.refresh(true);
+      if (provider === 'opencode') {
+        void opencodeCatalog.refresh(true);
+        void opencodeAuth.refresh(true);
+      }
       if (provider === 'kimi') void kimiCatalog.invalidate();
     },
   });
@@ -1357,6 +1362,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       ? undefined
       : createCliInstaller({
           log,
+          onChange: (command) => handle.context.broadcast('providers.changed', { provider: command }),
           cli: cliRun,
           versions: providerVersions,
           updates: cliUpdates,

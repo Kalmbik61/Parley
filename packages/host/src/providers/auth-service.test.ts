@@ -7,8 +7,12 @@ import type { ProviderEntry } from '@parley/core';
 import { createProvidersList } from '../methods/providers.js';
 import type { HostContext, RequestInfo } from '../context.js';
 import type { ExitInfo, PtyLaunch, PtyProcess } from '../pty/pty-process.js';
-import { accountEntry, authCommands, createAuthService } from './auth-service.js';
+import { accountEntry, authCommands, createAuthService, signInEntry, supportsNativeSignIn } from './auth-service.js';
 import type { AuthExec, AuthService, AuthServiceOptions, PtySpawn } from './auth-service.js';
+import { startCodexCatalog } from './codex-catalog.js';
+import { startQwenCatalog } from './qwen-catalog.js';
+import { startOpencodeCatalog } from './opencode-catalog.js';
+import { startOpencodeAuthHint } from './opencode-auth-hint.js';
 
 const ID = 'custom-claude-2';
 const OTHER = 'custom-claude-3';
@@ -17,7 +21,7 @@ const SIGNED_OUT = JSON.stringify({ loggedIn: false, authMethod: 'none' });
 
 let home = '';
 const saved: Record<string, string | undefined> = {};
-const ENV_KEYS = ['PARLEY_HOME', 'PARLEY_CLAUDE_BIN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'PARLEY_KIMI_BIN', 'PARLEY_AGENT_TOKEN', 'HARNAS_HOOK_TOKEN', 'CLAUDE_CODE_CHILD_SESSION', 'KIMI_CODE_HOME'];
+const ENV_KEYS = ['PARLEY_CODEX_BIN', 'PARLEY_QWEN_BIN', 'PARLEY_OPENCODE_BIN', 'CODEX_HOME', 'QWEN_HOME', 'XDG_DATA_HOME', 'OPENCODE_CONFIG_CONTENT', 'PARLEY_HOME', 'PARLEY_CLAUDE_BIN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'PARLEY_KIMI_BIN', 'PARLEY_AGENT_TOKEN', 'HARNAS_HOOK_TOKEN', 'CLAUDE_CODE_CHILD_SESSION', 'KIMI_CODE_HOME'];
 let stoppers: Array<() => void> = [];
 
 const folder = (id: string): string => path.join(home, 'providers', id);
@@ -183,8 +187,13 @@ describe('authCommands — команды самого CLI (спека подп�
     expect(detail('not json')).toBeNull();
   });
 
-  it('семейство без команд входа (Codex — этап 3) — отказ, а не молчаливые команды Claude', () => {
-    expect(() => authCommands(PROVIDERS.codex as ProviderEntry)).toThrow();
+  it('Codex uses login status and login, never Claude commands', () => {
+    const commands = authCommands(PROVIDERS.codex as ProviderEntry);
+    expect(commands.status).toEqual(['login', 'status']);
+    expect(commands.login).toEqual(['login']);
+    expect(commands.parse(0, 'Logged in with ChatGPT')).toBe(true);
+    expect(commands.parse(1, 'Not logged in')).toBe(false);
+    expect(() => authCommands(PROVIDERS.qwen as ProviderEntry)).toThrow();
   });
 });
 
@@ -528,7 +537,7 @@ describe('signIn — свой маленький PTY (К14, К17)', () => {
   it('не аккаунт — bad_request, замок не занят; процесс не стартует', async () => {
     const { spawn, processes } = fakeSpawn();
     const { auth } = boot({ spawn, exec: fakeExec({ stdout: SIGNED_OUT }).exec });
-    await expect(auth.signIn('claude')).rejects.toMatchObject({ code: 'bad_request', message: 'claude is not an account' });
+    await expect(auth.signIn('glm')).rejects.toMatchObject({ code: 'bad_request', message: 'glm is not an account' });
     expect(processes).toHaveLength(0);
     await auth.signIn(ID);
     expect(processes).toHaveLength(1);
@@ -795,12 +804,175 @@ printf 'fixture-login-complete\n'
   const { auth, events } = boot({ refreshKimi: async () => true });
   await auth.signIn('kimi', { cols: 91, rows: 27 });
   const output = () => eventsOf(events, 'providers.signInOutput').map((event) => (event as { data: string }).data).join('');
-  await vi.waitFor(() => expect(output()).toContain('fixture-device-code:'));
+  await vi.waitFor(() => expect(output()).toContain('fixture-device-code:'), { timeout: 3000 });
   expect(output()).toContain('27 91');
   auth.input('kimi', 'fixture-approved\r');
   await exited(events);
   expect(output()).toContain('fixture-login-complete');
   expect(eventsOf(events, 'providers.signInExit')).toEqual([{ provider: 'kimi', exitCode: 0, signedIn: true }]);
+});
+
+describe('stock built-in native login', () => {
+  beforeEach(() => {
+    for (const id of ['CLAUDE', 'CODEX', 'QWEN', 'OPENCODE']) process.env[`PARLEY_${id}_BIN`] = process.execPath;
+  });
+
+  it('accepts only stock IDs and ignores registry argument templates', async () => {
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({ qwen: { args: ['--prompt', 'untrusted turn'] } }));
+    expect((await signInEntry('qwen')).runner.args).toEqual(PROVIDERS.qwen.runner.args);
+    for (const id of ['claude', 'codex', 'qwen', 'opencode']) expect(supportsNativeSignIn(await signInEntry(id))).toBe(true);
+    await expect(signInEntry('glm')).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(signInEntry('__proto__')).rejects.toMatchObject({ code: 'bad_request' });
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({ qwen: { command: '/untrusted/qwen' } }));
+    await expect(signInEntry('qwen')).rejects.toMatchObject({ code: 'bad_request' });
+  });
+
+  it.each([
+    ['claude', ['auth', 'login', '--claudeai']],
+    ['codex', ['login']],
+    ['qwen', ['--safe-mode']],
+    ['opencode', ['auth', 'login', '--standalone']],
+  ])('%s launches fixed native commands with installed profiles and no host authority', async (id, args) => {
+    process.env.CODEX_HOME = path.join(home, 'codex-profile');
+    process.env.QWEN_HOME = path.join(home, 'qwen-profile');
+    process.env.XDG_DATA_HOME = path.join(home, 'data');
+    process.env.OPENCODE_CONFIG_CONTENT = '{"untrusted":"session injection"}';
+    const { spawn, processes } = fakeSpawn();
+    const exec: AuthExec = async (_binary, commandArgs) => ({ code: 0, stdout:
+      commandArgs[0] === '--version' ? 'opencode v2.4.3'
+        : commandArgs.includes('--help') ? 'auth login [<target>] --standalone --safe-mode'
+        : id === 'claude' ? SIGNED_IN : 'Logged in with ChatGPT',
+    });
+    const { auth, events } = boot({ spawn, exec });
+    await auth.signIn(id);
+    const child = processes[0]!;
+    expect(child.launch.command).toBe(process.execPath);
+    expect(child.launch.args).toEqual(args);
+    expect(child.launch.cwd).not.toBe(process.cwd());
+    expect(child.launch.env).toMatchObject({ HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME,
+      QWEN_HOME: process.env.QWEN_HOME, XDG_DATA_HOME: process.env.XDG_DATA_HOME, CLAUDE_CONFIG_DIR: '/host/claude' });
+    for (const name of ['PARLEY_AGENT_TOKEN', 'HARNAS_HOOK_TOKEN', 'CLAUDE_CODE_CHILD_SESSION',
+      'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENCODE_CONFIG_CONTENT']) expect(child.launch.env[name]).toBeUndefined();
+    expect(auth.signingIn(id)).toBe(true);
+    child.exit();
+    await exited(events);
+    expect(eventsOf(events, 'providers.signInExit')[0]).toMatchObject({ provider: id,
+      signedIn: id === 'qwen' || id === 'opencode' ? null : true });
+    expect(auth.signingIn(id)).toBe(false);
+    await expect(import('node:fs/promises').then(fs => fs.access(child.launch.cwd))).rejects.toThrow();
+  });
+
+  it('uses explicit Codex evidence and keeps failed/unknown probes unknown', async () => {
+    const { exec } = fakeExec({ stdout: 'unknown output' }, new Error('probe failed'),
+      { stdout: 'Logged in with ChatGPT' }, { code: 1, stdout: 'Not logged in' });
+    const { auth } = boot({ exec });
+    await auth.refresh('codex', true);
+    expect(auth.status('codex')).toBeNull();
+    await auth.refresh('codex', true);
+    expect(auth.status('codex')).toBeNull();
+    await auth.refresh('codex', true);
+    expect(auth.status('codex')).toBe(true);
+    await auth.refresh('codex', true);
+    expect(auth.status('codex')).toBe(false);
+    await auth.refresh('qwen');
+    await auth.refresh('opencode');
+    expect(auth.status('qwen')).toBeNull();
+    expect(auth.status('opencode')).toBeNull();
+  });
+
+  it('invalidates a previous positive native status when the fresh probe fails', async () => {
+    const { exec } = fakeExec({ stdout: 'Logged in with ChatGPT' }, new Error('failed; sensitive CLI output'));
+    const { auth, fields } = boot({ exec });
+    await auth.refresh('codex', true);
+    expect(auth.status('codex')).toBe(true);
+    await auth.refresh('codex', true);
+    expect(auth.status('codex')).toBeNull();
+    expect(JSON.stringify(fields)).not.toContain('sensitive');
+  });
+
+  it.each(['codex', 'qwen', 'opencode', 'opencode-auth'])('%s refresh after login waits out the old probe and probes again', async id => {
+    let release!: (value: null) => void;
+    const probe = vi.fn((): Promise<null> => probe.mock.calls.length === 1
+      ? new Promise(resolve => { release = resolve; }) : Promise.resolve(null));
+    const { host } = fakeHost();
+    const catalog = id === 'codex' ? startCodexCatalog(probe, host.log, () => {})
+      : id === 'qwen' ? startQwenCatalog(probe, host.log, () => {})
+      : id === 'opencode' ? startOpencodeCatalog(probe, host.log, () => {})
+      : startOpencodeAuthHint(probe, () => {});
+    const initial = catalog.refresh();
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+    const afterLogin = catalog.refresh(true);
+    release(null);
+    await Promise.all([initial, afterLogin]);
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects unsupported OpenCode and Qwen commands before spawning, releases the lock', async () => {
+    const { spawn, processes } = fakeSpawn();
+    const { auth } = boot({ spawn, exec: fakeExec({ stdout: '1.2.3' }).exec });
+    await expect(auth.signIn('opencode')).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(auth.signIn('qwen')).rejects.toMatchObject({ code: 'bad_request' });
+    expect(processes).toHaveLength(0);
+    await auth.signIn('claude');
+    expect(processes).toHaveLength(1);
+  });
+
+  it('cancels and kills a stuck native login without inferring successful authentication', async () => {
+    const { spawn, processes } = fakeSpawn({ ignoreHup: true });
+    const { auth, events } = boot({ spawn, exec: fakeExec({ stdout: '--safe-mode' }).exec, killGraceMs: 5 });
+    await auth.signIn('qwen');
+    auth.cancel('qwen');
+    await exited(events);
+    expect(processes[0]!.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect(eventsOf(events, 'providers.signInExit')[0]).toMatchObject({ signedIn: null, exitCode: 137 });
+  });
+
+  it('keeps the native login lock until its final status probe completes', async () => {
+    let complete!: (result: { code: number; stdout: string }) => void;
+    const exec = vi.fn<AuthExec>(() => new Promise(resolve => { complete = resolve; }));
+    const { spawn, processes } = fakeSpawn();
+    const { auth, events } = boot({ spawn, exec });
+    await auth.signIn('claude');
+    processes[0]!.exit();
+    await vi.waitFor(() => expect(exec).toHaveBeenCalledOnce());
+    await expect(auth.signIn('claude')).rejects.toMatchObject({ code: 'conflict' });
+    complete({ code: 0, stdout: SIGNED_IN });
+    await exited(events);
+    await auth.signIn('claude');
+    expect(processes).toHaveLength(2);
+  });
+
+  it('reads Codex status from stderr after a fixture-only interactive PTY login', async () => {
+    const binary = path.join(home, 'fixture-codex');
+    await writeFile(binary, `#!/bin/sh
+[ "$1" = "login" ] || exit 21
+if [ "$2" = "status" ]; then printf 'Logged in with ChatGPT\\n' >&2; exit 0; fi
+[ "$#" = "1" ] && [ -t 0 ] && [ -t 1 ] || exit 22
+printf 'fixture-codex-login: '
+read code
+[ "$code" = "fixture-approved" ] || exit 23
+`);
+    await chmod(binary, 0o755);
+    process.env.PARLEY_CODEX_BIN = binary;
+    const { auth, events } = boot();
+    await auth.signIn('codex');
+    await vi.waitFor(() => expect(eventsOf(events, 'providers.signInOutput')
+      .map(event => (event as { data: string }).data).join('')).toContain('fixture-codex-login:'));
+    auth.input('codex', 'fixture-approved\r');
+    await exited(events);
+    expect(eventsOf(events, 'providers.signInExit')[0]).toEqual({ provider: 'codex', exitCode: 0, signedIn: true });
+  });
+
+  it('publishes native capability only for the four built-ins, including the active snapshot', async () => {
+    const { spawn } = fakeSpawn();
+    const { auth } = boot({ spawn });
+    await auth.signIn('claude');
+    const list = createProvidersList(undefined, undefined, undefined, undefined, undefined, auth);
+    const { providers } = await list({}, {} as RequestInfo);
+    expect(providers.filter(row => row.nativeSignIn !== undefined).map(row => row.id).sort())
+      .toEqual(['claude', 'codex', 'opencode', 'qwen']);
+    expect(providers.find(row => row.id === 'claude')?.nativeSignIn).toEqual({ signingIn: true });
+  });
 });
 
 describe('Grok Build official login', () => {

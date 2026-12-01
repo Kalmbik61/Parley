@@ -10,6 +10,8 @@ import { Loader2 } from 'lucide-react';
 import type { Result } from '@parley/protocol';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { errorText, S } from '../../../shared/strings.js';
+import { useHostStore } from '../../store/host.js';
+import { useProvidersStore } from '../../store/providers.js';
 import { Button } from '../../ui/button.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../ui/dialog.js';
 import { INSTALL_CONFIRM, type InstallableId } from './provider-install.js';
@@ -36,7 +38,11 @@ export function ProviderInstall({
   const plan = INSTALL_CONFIRM[id];
   const L = S.providerCard;
   const C = L.installConfirm;
-  const running = phase.kind === 'running';
+  const connected = useHostStore((state) => state.status.state === 'connected');
+  const snapshotActivity = useProvidersStore((state) => state.providers.find((provider) => provider.id === id)?.installActivity);
+  const activity = connected ? snapshotActivity : undefined;
+  const active = activity !== undefined && activity.phase !== 'succeeded' && activity.phase !== 'failed';
+  const running = connected && (active || phase.kind === 'running');
 
   const install = async (): Promise<void> => {
     setPhase({ kind: 'running' });
@@ -50,8 +56,8 @@ export function ProviderInstall({
     }
   };
 
-  if (!missing && phase.kind === 'idle') return null;
-  const result = phase.kind === 'done' ? phase.result : null;
+  if (!missing && phase.kind === 'idle' && activity === undefined) return null;
+  const result = !running && phase.kind === 'done' ? phase.result : null;
   return (
     <div data-provider-install={id} className="space-y-2">
       {missing && !running ? (
@@ -62,7 +68,12 @@ export function ProviderInstall({
       {running ? (
         <p role="status" data-install-running className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 aria-hidden size={13} className="animate-spin motion-reduce:animate-none" />
-          {L.installing(name)}
+          {!active || activity === undefined ? L.installing(name) : S.statusBar.installPhases[activity.phase]}
+        </p>
+      ) : null}
+      {!running && result === null && activity !== undefined && !active ? (
+        <p role={activity.phase === 'failed' ? 'alert' : 'status'} data-install-result={activity.phase === 'succeeded' ? 'ok' : 'failed'} className="text-xs">
+          {S.statusBar.installPhases[activity.phase]}
         </p>
       ) : null}
       {phase.kind === 'busy' ? <p role="status" className="text-xs text-muted-foreground">{L.installBusy}</p> : null}

@@ -10,10 +10,12 @@
  * все запуски.
  */
 
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
 import { hostText } from '../host-text.js';
 import { execFile } from 'node:child_process';
-import { commandBinary, findRunnerBinary, isManagedProviderId, loadProviders } from '@parley/core';
+import { commandBinary, findRunnerBinary, isManagedProviderId, loadProviders, PROVIDERS, parseOpenCodeVersion } from '@parley/core';
 import { grokSubscriptionEnv, probeGrokCli, probeGrokLoginHint, providerCompatibilityError } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import type { KimiLoginRegion } from '@parley/protocol';
@@ -122,8 +124,13 @@ function statusJson(stdout: string): Record<string, unknown> | null {
 
 const textOf = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
 
-/** Команды входа семейства CLI (спека подписок 5.5). Codex — этап 3: до него записей Codex у хоста нет. */
+/** Команды входа и проверки самого CLI. Qwen и OpenCode не дают подтверждённого статуса аккаунта. */
 export function authCommands(entry: ProviderEntry): AuthCommands {
+  if (entry.family === 'codex') return {
+    status: ['login', 'status'], login: ['login'], logout: ['logout'],
+    parse: (code, stdout) => code === 0 && /logged in with (?:chatgpt|api key)/i.test(stdout),
+    detail: () => null,
+  };
   if (entry.family !== 'claude') throw new Error(`no sign-in commands for ${entry.id}`);
   return {
     status: ['auth', 'status', '--json'],
@@ -154,8 +161,27 @@ export async function accountEntry(id: string): Promise<ProviderEntry> {
   return entry;
 }
 
-/** Only native Kimi and Grok share the login terminal with custom subscription accounts. */
+const nativeIds = ['claude', 'codex', 'qwen', 'opencode'] as const;
+type NativeId = typeof nativeIds[number];
+const isNativeId = (id: string): id is NativeId => (nativeIds as readonly string[]).includes(id);
+
+/** Only stock built-ins can use host-owned login commands; registry launch templates are never executed. */
+export function supportsNativeSignIn(entry: ProviderEntry): boolean {
+  return isNativeId(entry.id)
+    && entry.custom === undefined && entry.account === undefined
+    && entry.family === PROVIDERS[entry.id]?.family
+    && entry.runner.command === entry.id;
+}
+
+/** Native CLI sign-in and isolated subscription accounts share the login terminal. */
 export async function signInEntry(id: string): Promise<ProviderEntry> {
+  if (isNativeId(id)) {
+    const entry = (await loadProviders())[id];
+    if (entry === undefined || !supportsNativeSignIn(entry)) {
+      throw new HostError('bad_request', 'The stock built-in CLI is required for sign-in.');
+    }
+    return PROVIDERS[id]!;
+  }
   if (id === 'grok') {
     const entry = (await loadProviders()).grok;
     if (entry?.family !== 'grok' || providerCompatibilityError(entry) !== null) {
@@ -178,13 +204,26 @@ function launchOf(entry: ProviderEntry): { binary: string; cwd: string; env: Nod
   return { binary: commandBinary(entry.runner.command), cwd, env: providerLaunchEnv(entry, process.env, {}, null) };
 }
 
+/** Keep installed profile selectors, but never inherit the host's session authority or injected server config. */
+function nativeLoginEnv(): NodeJS.ProcessEnv {
+  const env = grokSubscriptionEnv(process.env);
+  delete env.GROK_HOME;
+  const profileOrNetwork = /^(?:XDG_(?:CONFIG|DATA|CACHE|STATE)_HOME|XDG_RUNTIME_DIR|CODEX_HOME|QWEN_HOME|CLAUDE_CONFIG_DIR|CLAUDE_SECURESTORAGE_CONFIG_DIR|OPENCODE_CONFIG|OPENCODE_CONFIG_DIR|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS)$/i;
+  for (const [name, value] of Object.entries(process.env)) {
+    if (profileOrNetwork.test(name)) env[name] = value;
+  }
+  return env;
+}
+
 const execCli: AuthExec = (command, args, env, cwd) =>
   new Promise((resolve, reject) => {
     const child = execFile(
       command,
       args,
       { env, cwd, timeout: EXEC_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 1024 * 1024 },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
+        // Codex login status writes its non-secret verdict to stderr.
+        if (args[0] === 'login' && args[1] === 'status') stdout += stderr;
         if (error === null) return resolve({ code: 0, stdout });
         // Ненулевой выход CLI (`auth status` без входа) — ответ, а не сбой запуска; не запустился или убит по таймауту — сбой.
         if (typeof error.code === 'number' && error.killed !== true) return resolve({ code: error.code, stdout });
@@ -217,6 +256,8 @@ interface SignInRun {
   /** SIGKILL после SIGHUP, если процесс не вышел. */
   killTimer: NodeJS.Timeout | undefined;
   exited: boolean;
+  directory?: string;
+  native?: boolean;
 }
 
 export function createAuthService(host: HostContext, options: AuthServiceOptions = {}): AuthService {
@@ -276,21 +317,32 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
       if (hintChanged && before === signedIn) host.broadcast('providers.changed', { provider: id });
       return signedIn === true;
     }
-    const entry = await findAccount(id);
+    const native = isNativeId(id);
+    const entry = native ? await signInEntry(id) : await findAccount(id);
     if (entry === undefined) {
       states.delete(id);
       return false;
     }
     if (stopped) return states.get(id)?.signedIn ?? false;
+    // These CLIs expose local configuration hints, not a verifiable account status command.
+    if (id === 'qwen' || id === 'opencode') {
+      states.set(id, { signedIn: null, detail: null, at: now() });
+      return false;
+    }
     const commands = authCommands(entry);
-    const { binary, cwd, env } = launchOf(entry);
+    const { binary, cwd, env } = native
+      ? { binary: await findRunnerBinary(id), cwd: homedir(), env: nativeLoginEnv() }
+      : launchOf(entry);
     const result = await exec(binary, commands.status, env, cwd);
     if (stopped || started !== generation(id)) return false;
-    const signedIn = commands.parse(result.code, result.stdout);
+    const signedIn = native && (id === 'claude'
+      ? typeof statusJson(result.stdout)?.['loggedIn'] !== 'boolean'
+      : !/logged in with (?:chatgpt|api key)|not logged in/i.test(result.stdout))
+      ? null : commands.parse(result.code, result.stdout);
     const before = states.get(id)?.signedIn ?? null;
     states.set(id, { signedIn, detail: signedIn ? commands.detail(result.stdout) : null, at: now() });
     if (before !== signedIn) host.broadcast('providers.changed', { provider: id });
-    return signedIn;
+    return signedIn === true;
   }
 
   /**
@@ -307,10 +359,15 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
       .then(() => run(id))
       .catch((error: unknown) => {
         // Команда не запустилась или не уложилась в срок: состояние прежнее, окно в 30 с не занимается — повтор сразу.
-        host.log.warn('вход аккаунта: проверка состояния не удалась', { id, ...describeFailure(error) });
+        host.log.warn('вход аккаунта: проверка состояния не удалась', isNativeId(id) ? { id } : { id, ...describeFailure(error) });
+        if (!stopped && started === generation(id) && isNativeId(id)) {
+          const before = states.get(id)?.signedIn ?? null;
+          states.set(id, { signedIn: null, detail: null, at: Number.NEGATIVE_INFINITY });
+          if (before !== null) host.broadcast('providers.changed', { provider: id });
+        }
         // Первая проверка не удалась: «не знаем» навсегда не оставляем — `false`, чтобы окно показало состояние и Sign in
         // (спека подписок 10); `at` в далёком прошлом, поэтому следующая проверка не ждёт 30 с.
-        if (!stopped && started === generation(id) && !states.has(id)) {
+        if (!stopped && started === generation(id) && !states.has(id) && !isNativeId(id)) {
           states.set(id, { signedIn: false, detail: null, at: Number.NEGATIVE_INFINITY });
           host.broadcast('providers.changed', { provider: id });
         }
@@ -324,10 +381,13 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
   }
 
   async function finishSignIn(finished: SignInRun, exit: ExitInfo): Promise<void> {
+    if (finished.exited) return;
     finished.exited = true;
     clearTimeout(finished.timer);
     clearTimeout(finished.killTimer);
-    if (finished.id !== 'kimi' && finished.id !== 'grok' && lock === finished) lock = null;
+    if (finished.native === true) killRun(finished, 'SIGKILL');
+    if (finished.directory !== undefined) await rm(finished.directory, { recursive: true, force: true }).catch(() => {});
+    if (finished.native !== true && finished.id !== 'kimi' && finished.id !== 'grok' && lock === finished) lock = null;
     if (stopped) return;
     if (finished.id === 'grok' && exitCodeOf(exit) === 0) {
       // A new CLI login attempt invalidates old evidence without establishing a new sign-in.
@@ -336,9 +396,10 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
     }
     const signedIn = await check(finished.id, true);
     if (lock === finished) lock = null;
+    if (stopped) return;
     host.broadcast('providers.signInExit', {
       provider: finished.id, exitCode: exitCodeOf(exit),
-      signedIn: finished.id === 'grok' ? states.get(finished.id)?.signedIn ?? null : signedIn,
+      signedIn: states.get(finished.id)?.signedIn ?? null,
     });
     try {
       options.onSignInExit?.(finished.id, signedIn);
@@ -353,13 +414,23 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
    * SIGHUP, а не вышел за `killGraceMs` — SIGKILL (как `PtyManager.stop`): замок снимается только на выходе процесса, и
    * `claude auth login`, не реагирующий на SIGHUP, держал бы его до перезапуска хоста.
    */
+  function killRun(target: SignInRun, signal: NodeJS.Signals): void {
+    const child = target.process;
+    if (child === null) return;
+    // node-pty owns a process group; reap the private OpenCode server and other login children too.
+    if (target.native === true && options.spawn === undefined && process.platform !== 'win32' && child.pid > 0) {
+      try { process.kill(-child.pid, signal); return; } catch { /* Already exited, or no process group. */ }
+    }
+    if (!target.exited) child.kill(signal);
+  }
+
   function terminate(target: SignInRun): void {
     const child = target.process;
     if (child === null || target.exited) return;
-    child.kill('SIGHUP');
+    killRun(target, 'SIGHUP');
     if (target.killTimer !== undefined) return;
     target.killTimer = setTimeout(() => {
-      if (!target.exited) child.kill('SIGKILL');
+      if (!target.exited) killRun(target, 'SIGKILL');
     }, killGraceMs);
     target.killTimer.unref();
   }
@@ -410,27 +481,50 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
       let child: PtyProcess;
       try {
         const entry = await signInEntry(id);
+        const native = supportsNativeSignIn(entry);
+        started.native = native;
         if (lock !== started) throw new HostError('conflict', hostText('signInCancelled'));
         const grok = id === 'grok' ? await probeGrokCli() : undefined;
         if (grok !== undefined && grok.status !== 'supported') {
           throw new HostError('bad_request', 'Install a supported official Grok Build CLI before signing in.');
         }
-        const { binary, cwd, env } = grok !== undefined
+        if (native) started.directory = await mkdtemp(path.join(tmpdir(), 'parley-sign-in-'));
+        const { binary, cwd, env } = native
+          ? { binary: await findRunnerBinary(id), cwd: started.directory!, env: nativeLoginEnv() }
+          : grok !== undefined
           ? { binary: grok.binary, cwd: homedir(), env: grokSubscriptionEnv(process.env) }
           : id === 'kimi'
           ? { binary: await findRunnerBinary(entry.runner.command), cwd: homedir(), env: kimiLoginEnv(process.env) }
           : launchOf(entry);
         if (lock !== started || stopped) throw new HostError('conflict', hostText('signInCancelled'));
-        const loginArgs = id === 'grok'
+        if (id === 'opencode') {
+          const version = await exec(binary, ['--version'], env, cwd);
+          const help = await exec(binary, ['auth', 'login', '--help'], env, cwd);
+          if (parseOpenCodeVersion(version.stdout)?.split('.')[0] !== '2' || help.code !== 0
+            || !help.stdout.includes('--standalone') || !/auth login/.test(help.stdout)) {
+            throw new HostError('bad_request', 'A supported OpenCode 2.x with standalone auth login is required.');
+          }
+        }
+        if (id === 'qwen') {
+          const help = await exec(binary, ['--help'], env, cwd);
+          if (help.code !== 0 || !help.stdout.includes('--safe-mode')) {
+            throw new HostError('bad_request', 'This Qwen version does not support safe interactive sign-in.');
+          }
+        }
+        if (lock !== started || stopped) throw new HostError('conflict', hostText('signInCancelled'));
+        const loginArgs = id === 'qwen' ? ['--safe-mode']
+          : id === 'opencode' ? ['auth', 'login', '--standalone']
+          : id === 'grok'
           ? ['--no-auto-update', 'login', '--oauth']
           : id === 'kimi'
           ? ['login', ...(region === undefined ? [] : ['--region', region])]
           : authCommands(entry).login;
         child = spawn({ command: binary, args: loginArgs, cwd, env }, size);
       } catch (error) {
+        if (started.directory !== undefined) await rm(started.directory, { recursive: true, force: true }).catch(() => {});
         if (lock === started) lock = null;
         if (error instanceof HostError) throw error;
-        host.log.warn('вход аккаунта: процесс не запустился', id === 'grok' ? { id } : { id, ...describeFailure(error) });
+        host.log.warn('вход аккаунта: процесс не запустился', id === 'grok' || isNativeId(id) ? { id } : { id, ...describeFailure(error) });
         throw new HostError('internal', hostText('signInFailed'));
       }
       started.process = child;

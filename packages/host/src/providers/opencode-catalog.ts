@@ -33,7 +33,8 @@ export interface OpencodeCatalog {
   /** Catalog older than the age and no probe running: a new probe in the background. */
   refreshIfStale(): void;
   /** Probe now: a running one is shared, else a new one starts. Never rejects. */
-  refresh(): Promise<void>;
+  /** `force` after sign-in waits for an older probe, then starts a fresh one. */
+  refresh(force?: boolean): Promise<void>;
 }
 
 export const OPENCODE_CATALOG_MAX_AGE_MS = 6 * 60 * 60 * 1000;
@@ -128,8 +129,9 @@ export function startOpencodeCatalog(
     }
   };
 
-  const refresh = (): Promise<void> => {
+  const refresh = (force = false): Promise<void> => {
     if (probe === undefined) return Promise.resolve();
+    if (force && inflight !== null) return inflight.then(() => refresh());
     if (inflight === null) {
       const current: Promise<void> = run().finally(() => {
         if (inflight === current) inflight = null;

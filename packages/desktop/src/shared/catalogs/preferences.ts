@@ -18,6 +18,12 @@ const en = {
 
   /** Строка статуса — `shell/StatusBar.tsx`. */
   statusBar: {
+    installations: 'CLI installations',
+    installCount: (count: number): string => `CLI installs · ${count}`,
+    installPhases: {
+      downloading: 'Downloading installer', installing: 'Running installer', verifying: 'Checking CLI',
+      succeeded: 'CLI installed', failed: 'Installation failed',
+    },
     addProvider: 'Add provider',
     refreshLimits: 'Refresh provider limits',
     refreshErrors: {
@@ -139,6 +145,12 @@ const en = {
       network: "Couldn't reach Z.ai. Check your internet connection, VPN or proxy.",
       unsupported_response: 'Z.ai answered in an unexpected format. Try again; if it repeats, the Z.ai API may have changed.',
     } satisfies Record<ProviderCheckReason, string>,
+    nativeLogin: {
+      readyCli: 'CLI ready',
+      unverified: 'Sign-in has not been verified.',
+      qwen: 'Follow the Qwen sign-in prompts. If its command line appears, enter /auth.',
+      opencode: 'Choose an integration in the OpenCode terminal and follow its sign-in prompts.',
+    },
     grok: {
       unsupportedCli: 'Install or update the official Grok Build CLI with ACP support.',
       signIn: 'Sign in to Grok',
@@ -786,6 +798,12 @@ const ru = {
     },
   },
   statusBar: {
+    installations: 'Установка CLI',
+    installCount: (count: number): string => `Установка CLI · ${count}`,
+    installPhases: {
+      downloading: 'Загрузка установщика', installing: 'Запуск установщика', verifying: 'Проверка CLI',
+      succeeded: 'CLI установлен', failed: 'Установка не удалась',
+    },
     addProvider: 'Добавить провайдера', refreshLimits: 'Обновить лимиты провайдеров',
     refreshErrors: {
       authentication: 'Z.ai отклонил сохранённый ключ (401). Откройте GLM и замените его полным ключом API Z.ai.',
@@ -858,6 +876,12 @@ const ru = {
       timeout: 'Z.ai не ответил вовремя. Проверьте соединение и повторите попытку.',
       network: 'Не удалось связаться с Z.ai. Проверьте подключение, VPN или прокси.',
       unsupported_response: 'Z.ai ответил в неожиданном формате. Повторите попытку. Если ошибка повторится, возможно, API Z.ai изменился.',
+    },
+    nativeLogin: {
+      readyCli: 'CLI готов',
+      unverified: 'Вход не подтверждён.',
+      qwen: 'Следуйте подсказкам входа Qwen. Если появится командная строка, введите /auth.',
+      opencode: 'Выберите интеграцию в терминале OpenCode и следуйте подсказкам входа.',
     },
     grok: {
       unsupportedCli: 'Установите или обновите официальный Grok Build CLI с поддержкой ACP.',

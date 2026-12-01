@@ -537,6 +537,8 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
       update?: CliUpdate | null;
       /** Состояние CLI (claude, codex, qwen; GLM и свои провайдеры делят строку `claude`); хост до этой версии поля не знает. */
       cli?: CliStatus;
+      /** Host-owned CLI installation snapshot; older hosts omit it. Contains no process output or local paths. */
+      installActivity?: { phase: 'downloading' | 'installing' | 'verifying' | 'succeeded' | 'failed' };
       /**
        * Qwen Code only: sign-in hints (spec 2026-11-11, 3.6). Presence and two non-secret strings, never a verdict and never
        * a secret: `selectedType` and `model` come from `security.auth.selectedType` and `model.name` of the Qwen home's
@@ -548,6 +550,8 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
        * nothing else; never stored, never a verdict. `null` — not known yet or the probe failed. A host before this field omits it.
        */
       opencodeAuth?: { connected: number } | null;
+      /** Stock Claude, Codex, Qwen and OpenCode support the native login terminal. Older hosts omit this capability. */
+      nativeSignIn?: { signingIn: boolean };
       /** Native Kimi supports the embedded provider login terminal. */
       kimiAuth?: { signingIn: boolean };
       /** Native Grok sign-in, with null for an unverified CLI account. */
