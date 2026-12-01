@@ -279,9 +279,9 @@ describe('уведомления', () => {
   });
 });
 
-/** Хост с нативным Kimi больше не объявляет методы ACP для настроек сессии. */
+/** Хост больше не объявляет снятые методы: настройки Kimi через ACP и передачу владельца Grok. */
 const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS)]
-  .filter((name) => name !== 'kimi.getState' && name !== 'kimi.setConfig')
+  .filter((name) => name !== 'kimi.getState' && name !== 'kimi.setConfig' && name !== 'grok.setOwner')
   .sort();
 
 describe('список методов в hello', () => {
