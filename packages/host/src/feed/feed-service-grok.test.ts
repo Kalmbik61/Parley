@@ -45,6 +45,35 @@ type WireFrame = {
   };
 };
 
+it('projects one Terminal turn into the feed and ignores a repeated frame', async () => {
+  await withProject(async ref => {
+    const feed = createFeedService(fakeFeedDeps([{ ref, provider: 'grok', providerSessionId: sessionId }]).deps,
+      { imagesDir: path.join(ref.projectPath, 'images') });
+    expect(await feed.grokStart(ref, run)).toEqual({ replayHistory: true });
+    feed.grokFinishHistory(ref, run, sessionId, 0);
+    const frame = (update: GrokSessionUpdate['update'], eventId: string): GrokSessionUpdate => ({
+      phase: 'live', sessionId, update, meta: { eventId },
+    });
+    const user = frame({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'from terminal' } }, 'user-1');
+    feed.grokUpdate(ref, run, user);
+    feed.grokUpdate(ref, run, user);
+    feed.grokUpdate(ref, run, frame({
+      sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Terminal answered: from terminal' },
+    }, 'native-1'));
+    feed.grokUpdate(ref, run, frame({
+      sessionUpdate: 'turn_completed', prompt_id: 'native-1', stop_reason: 'end_turn',
+    }, 'complete-1'));
+    feed.grokUpdate(ref, run, user);
+    const { items } = await feed.snapshot(ref);
+    expect(items.filter(item => item.kind === 'prompt')).toEqual([
+      expect.objectContaining({ text: 'from terminal' }),
+    ]);
+    expect(items.filter(item => item.kind === 'text')).toEqual([
+      expect.objectContaining({ text: 'Terminal answered: from terminal', streaming: false }),
+    ]);
+  });
+});
+
 it('projects the real Grok fixture through feedService and settles each reverse request once', async () => {
   await withProject(async ref => {
     const frames = (await readFile(fixture, 'utf8')).trim().split('\n')

@@ -118,7 +118,9 @@ interface Session {
 }
 
 function terminalOwnsInput(session: Session): boolean {
-  return session.grokTerminal === true && session.grokTerminalReady?.() === true;
+  // A shared Chat|Terminal TUI owns the keyboard as soon as it starts. The optional
+  // callback is the old handoff gate and stays false until that path sets the owner.
+  return session.grokTerminal === true && (session.grokTerminalReady === undefined || session.grokTerminalReady());
 }
 
 function toHandle(session: Session): PtyHandle {

@@ -38,8 +38,51 @@ const leaderSocket = flagValue('--leader-socket');
 const sessionFlag = args.includes('--session-id') ? '--session-id' : args.includes('--resume') ? '--resume' : undefined;
 if (leaderSocket && sessionFlag && !args.includes('agent')) {
   writeFileSync(leaderSocket, '');
-  try { runNative(flagValue(sessionFlag)); } catch { /* The TUI can be up before ACP state exists. */ }
+  const id = flagValue(sessionFlag);
+  const file = stateFile(id);
+  const seen = new Set();
+  const replyOf = (turn) => (turn.updates ?? []).map(item => {
+    const content = item.update?.content;
+    return content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
+  }).join('');
+  const mirror = () => {
+    if (!existsSync(file)) return;
+    let thread;
+    try { thread = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
+    for (const turn of thread.history ?? []) {
+      if (seen.has(turn.promptId)) continue;
+      seen.add(turn.promptId);
+      if (String(turn.promptId).startsWith('fixture-native-')) continue;
+      console.log(String(turn.prompt ?? ''));
+      const reply = replyOf(turn);
+      if (reply) console.log(reply);
+    }
+  };
+  const timer = setInterval(mirror, 40);
+  timer.unref?.();
+  console.log('Grok fixture Terminal ready');
+  createInterface({ input: process.stdin }).on('line', prompt => {
+    if (prompt.trim() === '/exit') {
+      clearInterval(timer);
+      process.exit(0);
+    }
+    if (!prompt.trim() || !existsSync(file)) return;
+    const thread = JSON.parse(readFileSync(file, 'utf8'));
+    const promptId = `fixture-native-${(thread.turn ?? 0) + 1}`;
+    const text = `Terminal answered: ${prompt}`;
+    thread.turn = (thread.turn ?? 0) + 1;
+    thread.history = [...(thread.history ?? []), {
+      prompt, promptId, stopReason: 'end_turn', updates: [{
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+        meta: { eventId: `native-${promptId}`, promptId },
+      }],
+    }];
+    writeFileSync(file, JSON.stringify(thread));
+    seen.add(promptId);
+    console.log(text);
+  });
   await new Promise(resolve => process.stdin.once('end', resolve));
+  clearInterval(timer);
   process.exit(0);
 }
 const subscriber = args.includes('agent') && args.includes('--leader') && Boolean(leaderSocket);
@@ -47,24 +90,6 @@ const noLeader = args.join(' ') === '--no-auto-update agent --no-leader stdio';
 if (!subscriber && !noLeader) {
   console.error('Grok test fixture accepts only its ACP and Terminal test commands');
   process.exit(2);
-}
-
-function runNative(id) {
-  const file = stateFile(id);
-  const thread = JSON.parse(readFileSync(file, 'utf8'));
-  console.log('Grok fixture Terminal ready');
-  createInterface({ input: process.stdin }).on('line', prompt => {
-    if (prompt.trim() === '/exit') process.exit(0);
-    if (!prompt.trim()) return;
-    const promptId = `fixture-native-${++thread.turn}`;
-    const text = `Terminal answered: ${prompt}`;
-    thread.history.push({ prompt, promptId, stopReason: 'end_turn', updates: [{
-      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
-      meta: { eventId: `native-${promptId}`, promptId },
-    }] });
-    writeFileSync(file, JSON.stringify(thread));
-    console.log(text);
-  });
 }
 
 let sessionId;
@@ -91,6 +116,37 @@ const config = () => [
   },
 ];
 const save = () => writeFileSync(stateFile(sessionId), JSON.stringify(session));
+function watchNativeTurns() {
+  const announced = new Set((session.history ?? []).map(turn => turn.promptId));
+  const timer = setInterval(() => {
+    if (!sessionId || !existsSync(stateFile(sessionId))) return;
+    let disk;
+    try { disk = JSON.parse(readFileSync(stateFile(sessionId), 'utf8')); } catch { return; }
+    let changed = false;
+    for (const turn of disk.history ?? []) {
+      if (!String(turn.promptId).startsWith('fixture-native-') || announced.has(turn.promptId)) continue;
+      announced.add(turn.promptId);
+      if (session.history.some(item => item.promptId === turn.promptId)) continue;
+      session.history.push(turn);
+      session.turn = Math.max(session.turn ?? 0, disk.turn ?? 0);
+      changed = true;
+      const promptId = turn.promptId;
+      notice('session/update', {
+        sessionId,
+        update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: turn.prompt } },
+        _meta: { eventId: `user-${promptId}`, promptId },
+      });
+      for (const item of turn.updates ?? []) notice('session/update', { sessionId, update: item.update, _meta: item.meta });
+      notice('session/update', {
+        sessionId,
+        update: { sessionUpdate: 'turn_completed', prompt_id: promptId, stop_reason: turn.stopReason ?? 'end_turn', elapsed_ms: 0 },
+        _meta: { eventId: `complete-${promptId}`, promptId },
+      });
+    }
+    if (changed) save();
+  }, 40);
+  timer.unref?.();
+}
 const update = update => {
   const meta = { eventId: `${sessionId}:${session.generation}:${++event}`, ...(active ? { promptId: active.promptId } : {}) };
   if (active && ['agent_message_chunk', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
@@ -307,6 +363,7 @@ function receive(message) {
       }
       save();
       if (method === 'session/load') replayHistory();
+      if (subscriber) watchNativeTurns();
       result(id, {
         ...(method === 'session/new' ? { sessionId } : {}),
         configOptions: config(), _meta: {
