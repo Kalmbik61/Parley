@@ -56,9 +56,9 @@ describe('Grok Build registry and CLI detection', () => {
 
   it('reports a missing executable and honors the native installer path', async () => {
     expect(await readiness()).toMatchObject({ needs: 'cli', version: null });
-    const native = await stub('.grok/bin/grok', 'grok 1.0.92 (b06756fd6256)', 1);
+    const native = await stub('.grok/bin/grok', 'grok 1.0.97 (945b2101f8a1)', 1);
     expect(await findRunnerBinary('grok', env)).toBe(native);
-    const onPath = await stub('path/grok', 'grok 1.0.92 (b06756fd6256)', 1);
+    const onPath = await stub('path/grok', 'grok 1.0.97 (945b2101f8a1)', 1);
     expect(await findRunnerBinary('grok', env)).toBe(onPath);
   });
 
@@ -70,14 +70,14 @@ describe('Grok Build registry and CLI detection', () => {
   });
 
   it('rejects a version match without the supported ACP protocol', async () => {
-    await stub('path/grok', 'grok 1.0.92 (b06756fd6256)', 2);
-    expect(await readiness()).toMatchObject({ needs: 'cli', version: '1.0.92' });
+    await stub('path/grok', 'grok 1.0.97 (945b2101f8a1)', 2);
+    expect(await readiness()).toMatchObject({ needs: 'cli', version: '1.0.97' });
   });
 
   it('allows an ACP-ready first session without claiming auth and gates a known rejection', async () => {
-    await stub('path/grok', 'grok 1.0.92 (b06756fd6256)', 1);
-    expect(await readiness()).toMatchObject({ needs: null, version: '1.0.92' });
-    expect(await readiness(false)).toMatchObject({ needs: 'sign-in', version: '1.0.92' });
+    await stub('path/grok', 'grok 1.0.97 (945b2101f8a1)', 1);
+    expect(await readiness()).toMatchObject({ needs: null, version: '1.0.97' });
+    expect(await readiness(false)).toMatchObject({ needs: 'sign-in', version: '1.0.97' });
   });
 
   it('uses the official stable installer and update channel', async () => {

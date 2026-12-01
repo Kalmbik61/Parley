@@ -113,16 +113,15 @@ describe('feedAvailable', () => {
 });
 
 describe('feedAvailability — третье состояние «неизвестно»', () => {
-  it('defaults Grok to Chat before the first turn, only on a Grok-capable feed host', () => {
+  it('treats Grok like the other feeds: an explicit view wins, and a started session opens in Chat', () => {
     const input = { hostMethods: FEED, provider: 'grok', version: null, loaded: false };
     expect(feedAvailability(input)).toBe(false);
     const available = feedAvailability({ ...input, features: new Set(['grok-chat']) });
     expect(available).toBe(true);
-    expect(effectiveView({}, available, false, 'grok')).toBe('chat');
-    expect(effectiveView({ view: 'terminal' }, available, null, 'grok')).toBe('chat');
-    expect(effectiveView({}, false, false, 'grok')).toBeNull();
-    expect(effectiveView({}, available, null, 'grok', 'terminal')).toBe('terminal');
-    expect(effectiveView({ view: 'terminal' }, available, null, 'grok', 'switching')).toBe('chat');
+    expect(effectiveView({}, available, true)).toBe('chat');
+    expect(effectiveView({ view: 'terminal' }, available, null)).toBe('terminal');
+    expect(effectiveView({}, false, false)).toBe('terminal');
+    expect(effectiveView({}, available, false)).toBe('terminal');
   });
 
   it('свой провайдер до загрузки списка неизвестен (null), а не терминал: вид не мигает (спека 5.6)', () => {

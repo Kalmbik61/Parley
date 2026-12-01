@@ -134,7 +134,6 @@ export interface ChatViewProps {
   workKey: string;
   tab: TerminalTab;
   grokState?: ReturnType<typeof useGrokState>;
-  grokOwnership?: { canSwitch: boolean; select(owner: 'chat' | 'terminal'): void };
   sessionRef: SessionRef;
   /** Работа активна; вкладка активна в группе по построению — тело рисуется только у активной. */
   visible: boolean;
@@ -216,7 +215,7 @@ function noteOf(feed: FeedEntry | null): string | null {
   return S.chat.empty;
 }
 
-export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort, grokState, grokOwnership }: ChatViewProps): JSX.Element {
+export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, sendDeps, provider, storedModel, storedEffort, grokState }: ChatViewProps): JSX.Element {
   const feed = useFeed(sessionRef);
   const chatFold = useUiStore((state) => state.ui.chatFold);
   const codex = provider === 'codex';
@@ -238,9 +237,8 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
       ?.map.sessions.find((item) => item.id === sessionRef.sessionId),
   );
   const { readOnly: kimiReadOnly, shared: kimiShared } = useKimiControl(bridge, sessionRef, kimi, session?.kimiTerminal !== undefined, live);
-  const grokSwitching = grokControls.handingOff || grokControls.state?.owner === 'switching';
-  const grokReadOnly = grok && (grokSwitching || grokControls.state?.owner === 'terminal'
-    || (live && (grokControls.state === null || grokControls.state.sessionId === null)));
+  const grokSwitching = grokControls.state?.owner === 'switching';
+  const grokReadOnly = grok && (grokSwitching || (live && (grokControls.state === null || grokControls.state.sessionId === null)));
   const readOnly = kimiReadOnly || grokReadOnly;
   const feedActive = turnActive(items);
   // Shared Kimi activity can arrive before the feed, including turns without a new prompt row.
@@ -582,7 +580,6 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           view="chat"
           available
           provider={provider}
-          {...(grokOwnership === undefined ? {} : { grokOwnership })}
           processes={{ bridge, sessionRef, active: visible && live }}
           metrics={metrics}
           contextChip={
@@ -691,7 +688,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
         ) : null}
         {readOnly ? (
           <div className="mx-3 mb-3 flex items-center justify-between gap-2 rounded-lg bg-foreground/5 px-3 py-2 text-sm">
-            <span role="status">{grokReadOnly ? (grokSwitching ? S.chat.grok.switching : grokControls.state?.owner === 'terminal' ? S.chat.grok.terminalOwns : S.chat.grok.starting) : S.chat.kimiNative.readOnly}</span>
+            <span role="status">{grokReadOnly ? (grokSwitching ? S.chat.grok.switching : S.chat.grok.starting) : S.chat.kimiNative.readOnly}</span>
             {kimiReadOnly ? (
               <Button type="button" size="sm" variant="outline" onClick={showTerminal}>{S.chat.openTerminal}</Button>
             ) : null}

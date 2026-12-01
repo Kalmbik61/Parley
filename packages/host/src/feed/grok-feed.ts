@@ -3,8 +3,8 @@ import { constants } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  closeFeedTurn, FEED_INPUT_LIMIT, FEED_TEXT_LIMIT, finishTool, newText, newTool, workPaths,
-  type FeedCard, type FeedDecision, type FeedItem, type FeedState, type FeedUpdate,
+  closeFeedTurn, FEED_INPUT_LIMIT, FEED_PATCH_LINES, FEED_TEXT_LIMIT, finishTool, newText, newTool, textPairToHunks, workPaths,
+  type FeedCard, type FeedDecision, type FeedItem, type FeedPatchHunk, type FeedState, type FeedTool, type FeedUpdate,
 } from '@parley/core';
 import {
   feedItem, FEED_DECISION_ANSWERS, FEED_DECISION_ANSWER_LIMIT, FEED_DECISION_MESSAGE_LIMIT, type SessionRef,
@@ -31,6 +31,76 @@ const limit = (value: string) => value.slice(0, FEED_INPUT_LIMIT);
 
 export const grokCardId = (run: GrokFeedRun, requestId: string) => `grok:${run.id}:card:${requestId}`;
 const toolId = (run: GrokFeedRun, wireId: string) => `grok:${run.id}:turn:${run.turnSeq}:call:${wireId}`;
+
+interface GrokDiff {
+  path: string;
+  oldText: string;
+  newText: string;
+}
+
+/** A diff sits on the block or on `block.content`. Text still comes only from nested content. */
+function diffFields(value: Record<string, unknown>): GrokDiff | undefined {
+  if (value.type !== 'diff' || typeof value.path !== 'string' || typeof value.newText !== 'string') return undefined;
+  return { path: value.path, oldText: typeof value.oldText === 'string' ? value.oldText : '', newText: value.newText };
+}
+
+function toolBlocks(content: unknown): { texts: string[]; diffs: GrokDiff[] } | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const texts: string[] = [];
+  const diffs: GrokDiff[] = [];
+  for (const item of content) {
+    const block = record(item);
+    const nested = record(block.content);
+    if (nested.type === 'text' && typeof nested.text === 'string') texts.push(nested.text);
+    const diff = block.type === 'diff' ? diffFields(block) : diffFields(nested);
+    if (diff !== undefined) diffs.push(diff);
+  }
+  return { texts, diffs };
+}
+
+/** Hunks from every block, capped together at `FEED_PATCH_LINES`. Bodies are not sliced before the diff. */
+function combineDiffs(diffs: readonly GrokDiff[]): { hunks: FeedPatchHunk[]; truncated: boolean } {
+  const hunks: FeedPatchHunk[] = [];
+  let room = FEED_PATCH_LINES;
+  let truncated = false;
+  for (const diff of diffs) {
+    const pair = textPairToHunks(diff.oldText, diff.newText);
+    if (pair.truncated) truncated = true;
+    for (const hunk of pair.hunks) {
+      if (hunk.lines.length === 0) continue;
+      if (room === 0) return { hunks, truncated: true };
+      if (hunk.lines.length <= room) {
+        hunks.push(hunk);
+        room -= hunk.lines.length;
+      } else {
+        hunks.push({ ...hunk, lines: hunk.lines.slice(0, room) });
+        return { hunks, truncated: true };
+      }
+    }
+  }
+  return { hunks, truncated };
+}
+
+function withWirePatch(row: FeedTool, diffs: readonly GrokDiff[]): FeedTool {
+  const combined = combineDiffs(diffs);
+  const next: FeedTool = { ...row };
+  if (combined.hunks.length > 0) next.patch = combined.hunks;
+  else delete next.patch;
+  if (combined.truncated) next.patchTruncated = true;
+  else delete next.patchTruncated;
+  return next;
+}
+
+/** A frame without a diff keeps the previous hunks. `finishTool` may also set a patch from `structuredPatch`. */
+function keepPatch(row: FeedTool, previous: FeedTool | undefined): FeedTool {
+  if (previous?.patch === undefined && previous?.patchTruncated !== true) return row;
+  const next: FeedTool = { ...row };
+  if (previous.patch !== undefined) next.patch = previous.patch;
+  else delete next.patch;
+  if (previous.patchTruncated === true) next.patchTruncated = true;
+  else delete next.patchTruncated;
+  return next;
+}
 
 export function putGrokItems(state: FeedState, ...changes: FeedItem[]): FeedUpdate {
   const items = [...state.items];
@@ -81,15 +151,18 @@ export function grokUpdate(state: FeedState, run: GrokFeedRun, frame: GrokSessio
   const input = update.rawInput != null ? record(update.rawInput) : old?.input ?? {};
   const tool = newTool(id, name, input, old?.at ?? at, null);
   const status = update.status;
-  const output = Array.isArray(update.content)
-    ? update.content.flatMap(block => {
-      const content = record(record(block).content);
-      return content.type === 'text' && typeof content.text === 'string' ? [content.text] : [];
-    }).join('\n') : undefined;
-  const row = status === 'completed' || status === 'failed'
-    ? finishTool(tool, status === 'completed' ? 'done' : old?.status === 'rejected' ? 'rejected' : 'failed',
-      output || update.rawOutput, at)
+  const blocks = toolBlocks(update.content);
+  const output = blocks === undefined ? undefined : blocks.texts.join('\n');
+  const diffs = blocks?.diffs ?? [];
+  // A diff frame summarizes text blocks and paths, one path per line, and does not pass bodies or rawOutput.
+  const summary = diffs.length > 0
+    ? [...(blocks?.texts ?? []), ...diffs.map((diff) => diff.path)].join('\n')
+    : output || update.rawOutput;
+  let row = status === 'completed' || status === 'failed'
+    ? finishTool(tool, status === 'completed' ? 'done' : old?.status === 'rejected' ? 'rejected' : 'failed', summary, at)
     : old !== undefined && old.status !== 'running' ? { ...old, name } : tool;
+  // After finishTool, so a structuredPatch on the response cannot replace wire `type: 'diff'` hunks.
+  row = diffs.length > 0 ? withWirePatch(row, diffs) : keepPatch(row, old);
   if (update.sessionUpdate === 'tool_call') {
     const text = state.items.find(item => item.id === run.textId);
     run.textId = undefined;

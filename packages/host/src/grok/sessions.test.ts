@@ -145,4 +145,40 @@ describe('host-owned Grok ACP sessions', () => {
     await expect(runtime.setMode(ref, 'plan', first.generation)).rejects.toMatchObject({ code: 'conflict' });
     await runtime.close(ref);
   });
+
+  it('reattaches a leader subscriber without a new session or a disconnect', async () => {
+    let alive = true;
+    const died = () => ({ exitCode: 9, signal: null, error: new GrokAcpError('died', 'disconnected') });
+    const { runtime, feed, factory, wire } = rig();
+    await expect(runtime.open(ref, { ...input, leaderSocket: '/tmp/leader.sock', tuiAlive: () => alive }))
+      .rejects.toMatchObject({ code: 'bad_request' });
+    expect(factory).not.toHaveBeenCalled();
+
+    const opened = await runtime.open(ref, {
+      ...input, savedId: 'same', leaderSocket: '/tmp/leader.sock', tuiAlive: () => alive,
+    });
+    expect(opened.sessionId).toBe('same');
+    expect(factory.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      leaderSocket: '/tmp/leader.sock',
+      restore: { sessionId: 'same', replayHistory: true },
+    }));
+    const first = wire();
+    first.onExit?.(died());
+    expect(feed.grokDisconnect).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    const second = factory.mock.calls[1]?.[0];
+    expect(second).toEqual(expect.objectContaining({
+      leaderSocket: '/tmp/leader.sock',
+      restore: { sessionId: 'same' },
+    }));
+    expect(second?.restore?.replayHistory).not.toBe(true);
+    first.onExit?.(died());
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(feed.grokDisconnect).not.toHaveBeenCalled();
+
+    alive = false;
+    second?.onExit?.(died());
+    expect(feed.grokDisconnect).toHaveBeenCalledTimes(1);
+    await runtime.close(ref);
+  });
 });

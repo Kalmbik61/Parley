@@ -629,25 +629,14 @@ describe('chat.toggleView (план 2026-10-01, решение 6)', () => {
     expect(viewAfter(spies)).toMatchObject({ view: 'chat' });
   });
 
-  it('routes the Grok view command through the current ownership generation, not layout', async () => {
+  it('toggles a Grok tab in the layout and does not transfer ownership', () => {
     withFeedHost('grok');
     useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['grok-chat'],
-      methods: [...REQUIRED_METHODS, 'feed.snapshot', 'grok.getState', 'grok.setOwner'] } });
+      methods: [...REQUIRED_METHODS, 'feed.snapshot', 'grok.getState'] } });
     const spies = makeContext();
-    const state = { owner: 'chat' as const, generation: 41, sessionId: 'same-id', busy: false,
-      modes: [], currentModeId: null, configOptions: [] };
-    spies.bridge.setHandler('grok.getState', () => state);
-    spies.bridge.setHandler('grok.setOwner', () => ({ ...state, owner: 'terminal', generation: 42 }));
     runAction('chat.toggleView', spies.ctx);
-    await vi.waitFor(() => expect(spies.bridge.calls).toContainEqual({
-      method: 'grok.setOwner', params: { ref: { projectPath: '/tmp/p', workId: 'w-01', sessionId: 's-09' },
-        generation: 41, owner: 'terminal' },
-    }));
-    expect(spies.layout.apply).not.toHaveBeenCalled();
-    spies.bridge.setHandler('grok.getState', () => ({ ...state, owner: 'terminal', generation: 42 }));
-    runAction('chat.toggleView', spies.ctx);
-    await vi.waitFor(() => expect(spies.toast).toHaveBeenCalledWith('Exit Grok in Terminal, then Resume in Chat.'));
-    expect(spies.bridge.calls.filter(call => call.method === 'grok.setOwner')).toHaveLength(1);
+    expect(viewAfter(spies)).toMatchObject({ view: 'terminal' });
+    expect(spies.bridge.calls.filter(call => call.method === 'grok.setOwner')).toHaveLength(0);
   });
 
   it('codex — тост с подсказкой, раскладка не тронута', () => {

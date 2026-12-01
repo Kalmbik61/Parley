@@ -3207,7 +3207,30 @@ export function createFeedService(
       }
       if (event.meta?.isReplay === true) return;
       const feed = currentGrok(ref, run, event.sessionId);
-      if (feed === undefined || !feed.grok.promptActive) return;
+      if (feed === undefined) return;
+      // A turn typed in the Terminal arrives as updates. Chat did not call session/prompt.
+      const kind = event.update.sessionUpdate;
+      if (kind === 'user_message_chunk' && !feed.grok.promptActive) {
+        const eventId = typeof event.meta?.eventId === 'string' ? event.meta.eventId : undefined;
+        if (eventId !== undefined) {
+          if (feed.grok.seen.has(eventId)) return;
+          feed.grok.seen.add(eventId);
+        }
+        const content = event.update.content;
+        const text = content !== null && typeof content === 'object' && !Array.isArray(content)
+          && (content as { type?: unknown }).type === 'text' && typeof (content as { text?: unknown }).text === 'string'
+          ? (content as { text: string }).text : undefined;
+        if (text === undefined) return;
+        feed.live = true;
+        feed.grok.promptActive = true;
+        commit(feed, projectGrokPrompt(feed.state, feed.grok, text, at()));
+        return;
+      }
+      if (kind === 'turn_completed' && feed.grok.promptActive) {
+        closeGrokTurn(feed, typeof event.update.stop_reason === 'string' ? event.update.stop_reason : 'end_turn');
+        return;
+      }
+      if (!feed.grok.promptActive) return;
       const update = projectGrokUpdate(feed.state, feed.grok, event, at());
       if (update === undefined) return;
       feed.live = true;

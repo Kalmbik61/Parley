@@ -384,9 +384,9 @@ actions the bridge handled. Turning the switch off stops the bridge.
     them on the `PATH` of your login shell;
   - GLM needs Claude Code 2.1.287 or newer, an active GLM Coding Plan and a Z.ai API key that
     you paste into its provider card. The key stays on this Mac.
-  - Grok Build needs the official CLI (`grok` 1.0.92 or newer) and a signed-in account with Grok Build access.
+  - Grok Build needs the official CLI (`grok` 1.0.97 or newer) and a signed-in account with Grok Build access.
 - git in `PATH`; 2.38 or newer to see merge conflicts before you merge.
-- Chat view (optional) needs Claude Code 2.1.286 or newer, Codex 0.160.0 or newer, Qwen Code 0.27.2 or newer, OpenCode 2.2.7 or newer, or Grok Build 1.0.92 or newer. Older versions of Claude Code, Codex, Qwen Code and OpenCode
+- Chat view (optional) needs Claude Code 2.1.286 or newer, Codex 0.160.0 or newer, Qwen Code 0.27.2 or newer, OpenCode 2.2.7 or newer, or Grok Build 1.0.97 or newer. Older versions of Claude Code, Codex, Qwen Code and OpenCode
   can still work in the terminal. Messages delivered to an agent show there as mail cards (Claude Code, Codex and
   Qwen Code) and are kept after a restart.
 - Auto-review of Codex approvals (the default) needs Codex 0.162.0 or newer; on an older Codex the

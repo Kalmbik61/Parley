@@ -226,7 +226,7 @@ export const PINNED_USES: readonly PinnedUses[] = [
       "const dispose = () => rm(temporaryHome, { recursive: true, force: true });",
       "await writeFile(join(temporaryHome, '.claude.json'), JSON.stringify({",
       "const env = { ...grokSubscriptionEnv(options.env), HOME: temporaryHome, GROK_HOME: profile };",
-      "const args = ['--no-auto-update', '--leader-socket', join(temporaryHome, 'leader.sock'), '--resume', sessionId];",
+      "const socket = join(temporaryHome, 'leader.sock');",
       "verify: () => verifyMcp(command, cwd, env, mcp, join(temporaryHome, '.claude.json')),",
     ],
   },

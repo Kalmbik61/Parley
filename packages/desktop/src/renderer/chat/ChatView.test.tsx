@@ -132,17 +132,28 @@ describe('Grok Chat session configuration', () => {
     useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['grok-chat'],
       methods: [...FEED_METHODS, 'grok.getState', 'grok.setConfigOption', 'grok.setMode', 'grok.interrupt'] } });
     bridge.setHandler('grok.getState', () => state);
-    useActivityStore.setState({ byRef: {}, loaded: true });
     renderBody(makeSession('s-01', 'S01', { provider: 'grok' }));
     return state;
   };
 
-  it('opens in Chat before activity, and keeps Terminal disabled without exclusive handoff', async () => {
+  it('opens a started session in Chat and switches to Terminal without a handoff', async () => {
     const state = setup();
     expect(await screen.findByTestId('grok-config')).toBeTruthy();
     const composer = await screen.findByRole('textbox', { name: 'Message to Grok' });
     expect(composer.getAttribute('placeholder')).toBe('Message Grok — Enter to send');
-    expect((screen.getByRole('radio', { name: 'Terminal' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('radio', { name: 'Terminal' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(bridge.calls.map(call => call.method)).not.toContain('grok.setOwner');
+    act(() => bridge.emit('grok.stateChanged', { ref: REF, state: { ...state, owner: 'terminal' } }));
+    expect(screen.getByRole('textbox', { name: 'Message to Grok' })).toBeTruthy();
+    expect(screen.queryByText('Terminal has control of this Grok session.')).toBeNull();
+    const key = '/tmp/p w-01';
+    const tab = { kind: 'terminal' as const, id: 'terminal:s-01', sessionId: 's-01' };
+    useLayoutStore.getState().drop(key);
+    useLayoutStore.getState().hydrate(key, openTab(emptyLayout(), tab));
+    fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
+    const result = findTab(useLayoutStore.getState().layouts[key]!, tab.id);
+    expect(result?.group.tabs[result.index]).toMatchObject({ view: 'terminal' });
+    expect(bridge.calls.map(call => call.method)).not.toContain('grok.setOwner');
     expect(bridge.calls.map(call => call.method)).not.toContain('pty.attach');
     bridge.setHandler('grok.interrupt', () => ({ ok: true }));
     act(() => bridge.emit('grok.stateChanged', { ref: REF, state: { ...state, busy: true } }));

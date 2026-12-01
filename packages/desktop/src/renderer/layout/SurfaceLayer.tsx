@@ -18,7 +18,9 @@
  * Вид «Chat» (план 2026-10-01, решение 6, решение контролёра Ж): у вкладки в эффективном виде `chat`
  * поверхности терминала нет — размонтирование и есть `pty.detach`, переход в терминал монтирует её
  * заново обычным `pty.attach` со снимком экрана. Вместо неё слой держит подписку на ленту сессии
- * (`FeedSubscription`) — на каждую открытую вкладку, а не только активную в группе. Когда хост знает
+ * (`FeedSubscription`) — на каждую открытую вкладку, а не только активную в группе. У Grok подписка
+ * остаётся и в виде Terminal: Chat и Terminal — два вида одного процесса, переключение его не останавливает.
+ * Когда хост знает
  * ленту, поверхность опускается под тулбар вкладки с сегментом (`TAB_TOOLBAR_PX`). Пока доступность
  * вида неизвестна (`effectiveView` — `null`: первый ответ `providers.list` не пришёл), у вкладки нет ни
  * поверхности, ни подписки: иначе она мигнула бы одним видом и перескочила в другой. Без явного выбора
@@ -36,14 +38,12 @@ import { panelAnchor } from '../browser/panel/anchor.js';
 import { PanelSurface } from '../browser/panel/PanelSurface.js';
 import { panelRuntimeKey, usePanelRuntime } from '../browser/panel/runtime.js';
 import { TAB_TOOLBAR_PX } from '../chat/ChatToolbar.js';
-import { useGrokState } from '../chat/GrokConfigMenu.js';
 import { FeedSubscription } from '../chat/use-feed.js';
-import { useHostSupports } from '../lib/capabilities.js';
 import { effectiveView, useFeedAvailability, useHostHasFeed, useStartedKeys } from '../lib/feed-view.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
 import { useWorksStore } from '../store/works.js';
 import type { SendWithToastDeps } from '../terminal/send.js';
-import { TerminalSurface, type TerminalSurfaceProps } from '../terminal/TerminalSurface.js';
+import { TerminalSurface } from '../terminal/TerminalSurface.js';
 import { ownerKey, ownerOfKey } from './ids.js';
 import { useLayoutStore } from './store.js';
 import { groups } from './tree.js';
@@ -62,17 +62,9 @@ export interface SurfaceLayerProps {
 }
 
 type SurfaceSpec =
-  | { kind: 'terminal' | 'grok'; tabId: string; sessionId: string; groupId: string; visible: boolean; reserveAnchor: string | undefined }
+  | { kind: 'terminal'; tabId: string; sessionId: string; groupId: string; visible: boolean; reserveAnchor: string | undefined }
   | { kind: 'feed'; tabId: string; sessionId: string }
   | { kind: 'browser'; tabId: string; url: string; viewport: ViewportSpec | null; target: BrowserTarget | undefined; groupId: string; visible: boolean };
-
-function GrokSurface(props: TerminalSurfaceProps): JSX.Element {
-  const { state } = useGrokState(props.bridge, props.sessionRef, true);
-  // No xterm/pty.attach is created for Chat, startup or a transfer in flight.
-  return state?.owner === 'terminal' && state.sessionId !== null
-    ? <TerminalSurface key={state.generation} {...props} />
-    : <FeedSubscription sessionRef={props.sessionRef}/>;
-}
 
 export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, sendDeps }: SurfaceLayerProps): JSX.Element {
   const layout = useLayoutStore((state) => state.layouts[workKey]);
@@ -81,7 +73,6 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
   );
   const feedAvailable = useFeedAvailability();
   const started = useStartedKeys();
-  const grokHandoff = useHostSupports('grok.setOwner');
   const topInset = useHostHasFeed() ? TAB_TOOLBAR_PX : 0;
 
   // Один объект sessionRef на сессию, пока не сменились проект и работа: новый литерал на каждый
@@ -135,16 +126,17 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
         if (tab.kind !== 'terminal') continue;
         const provider = providers.get(tab.sessionId);
         if (provider === undefined) continue;
-        const view = effectiveView(tab, feedAvailable(provider), started(refKey(sessionRefOf(tab.sessionId))), provider);
+        const view = effectiveView(tab, feedAvailable(provider), started(refKey(sessionRefOf(tab.sessionId))));
         if (view === null) continue;
-        if (view === 'chat' && !(provider === 'grok' && grokHandoff)) {
+        // Grok keeps the feed beside the terminal so Chat and Terminal share one live process.
+        if (view === 'chat' || provider === 'grok') {
           surfaces.push({ kind: 'feed', tabId: tab.id, sessionId: tab.sessionId });
-          continue;
         }
+        if (view === 'chat') continue;
         // Открытая панель сессии отнимает у терминала свою ширину (якорь `reserve` ставит `PanelHost`, когда участок рядом с видом).
         const owner: BrowserOwner = { kind: 'session', sessionId: tab.sessionId };
         const reserveAnchor = layout.panels?.[ownerKey(owner)]?.open === true ? panelAnchor(workKey, owner, 'reserve') : undefined;
-        surfaces.push({ kind: provider === 'grok' ? 'grok' : 'terminal', tabId: tab.id, sessionId: tab.sessionId, groupId: group.id, visible, reserveAnchor });
+        surfaces.push({ kind: 'terminal', tabId: tab.id, sessionId: tab.sessionId, groupId: group.id, visible, reserveAnchor });
       }
     }
     surfaces.sort((a, b) => (a.tabId < b.tabId ? -1 : a.tabId > b.tabId ? 1 : 0));
@@ -156,7 +148,7 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
         ? null
         : surfaces.map((surface) =>
             surface.kind === 'feed' ? (
-              <FeedSubscription key={surface.tabId} sessionRef={sessionRefOf(surface.sessionId)} />
+              <FeedSubscription key={`feed:${surface.tabId}`} sessionRef={sessionRefOf(surface.sessionId)} />
             ) : surface.kind === 'browser' ? (
               <BrowserSurface
                 key={surface.tabId}
@@ -169,10 +161,9 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
                 entry={entry}
                 sendDeps={sendDeps}
               />
-            ) : (() => {
-              const Surface = surface.kind === 'grok' ? GrokSurface : TerminalSurface;
-              return <Surface
-                key={surface.tabId}
+            ) : (
+              <TerminalSurface
+                key={`term:${surface.tabId}`}
                 bridge={bridge}
                 sessionRef={sessionRefOf(surface.sessionId)}
                 tabId={surface.tabId}
@@ -182,8 +173,8 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
                 fontSize={fontSize}
                 topInset={topInset}
                 {...(surface.reserveAnchor === undefined ? {} : { reserveAnchor: surface.reserveAnchor })}
-              />;
-            })(),
+              />
+            ),
           )}
       {/* Панели — после поверхностей вкладок: узкий вид закрывает панелью терминал или страницу, а они в этом слое выше тела группы. */}
       {entry === undefined

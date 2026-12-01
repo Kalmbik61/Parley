@@ -12,6 +12,8 @@
     "./feed-turn": "./dist/feed/turn.js",
     "./codex-follow-up-screen": "./dist/feed/codex/follow-up-screen.js",
     "./card-gist": "./dist/feed/card-gist.js",
+    "./feed-patch": "./dist/feed/patch.js",
+    "./unified-diff": "./dist/feed/codex/unified-diff.js",
     "./assistant": "./dist/assistant/text.js",
     "./voice-live": "./dist/voice-live/index.js",
     "./swarm": "./dist/swarm/index.js",

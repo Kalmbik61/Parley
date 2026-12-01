@@ -236,7 +236,7 @@ test('a Grok member action and a lead proposal remain independent in a mixed roo
   });
 });
 
-test('native Terminal appends one turn and returns to the same rich Chat history after exit', async () => {
+test('native Terminal shares the Chat process and shows one terminal turn', async () => {
   const testInfo = test.info();
   test.skip(process.platform === 'win32', 'Native Grok Terminal handoff is Unix-only');
   test.setTimeout(60_000);
@@ -245,7 +245,7 @@ test('native Terminal appends one turn and returns to the same rich Chat history
     await window.keyboard.press('Meta+T');
     const create = window.getByRole('dialog', { name: 'New session', exact: true });
     await create.getByRole('radio', { name: 'Grok Build', exact: true }).click();
-    await create.getByPlaceholder('Optional').fill('Grok handoff');
+    await create.getByPlaceholder('Optional').fill('Grok shared view');
     await create.getByRole('button', { name: 'Start session', exact: true }).click();
     await expect(create).toBeHidden();
     const ref: SessionRef = { ...work, sessionId: 's-01' };
@@ -256,17 +256,19 @@ test('native Terminal appends one turn and returns to the same rich Chat history
     await expect(chat.getByTestId('chat-text').filter({ hasText: 'Scratch write allowed' })).toBeVisible();
     await ready(window, ref);
     const before = (await call(window, 'feed.snapshot', { ref })).items;
-    const archived = before.find(item => item.kind === 'permission');
-    expect(archived).toMatchObject({ state: 'allowed' });
+    expect(before.find(item => item.kind === 'permission')).toMatchObject({ state: 'allowed' });
+    const lifecycle = async () => (await workMap(window, work))?.sessions.find(item => item.id === ref.sessionId)?.lifecycle;
+    expect(await lifecycle()).toBe('active');
 
     await window.getByRole('radio', { name: 'Terminal', exact: true }).click();
-    await expect.poll(() => state(window, ref)).toMatchObject({ owner: 'terminal', sessionId: beforeOwner.sessionId });
-    const terminal = (await state(window, ref))!;
     await expect(window.getByTestId('terminal-body')).toBeVisible();
+    expect(await state(window, ref)).toMatchObject({ owner: 'chat', sessionId: beforeOwner.sessionId, busy: false });
+    expect(await lifecycle()).toBe('active');
+    await expect(call(window, 'grok.setOwner', { ref, generation: beforeOwner.generation, owner: 'terminal' }))
+      .rejects.toThrow();
     const screenText = () => call(window, 'pty.screenText', { ref });
-    await expect.poll(async () => JSON.stringify(await screenText())).toContain('Grok fixture Terminal ready');
-    await expect(call(window, 'grok.setOwner', { ref, generation: terminal.generation, owner: 'chat' }))
-      .rejects.toThrow(/Exit the native Grok Terminal/);
+    // The fixture banner is printed at TUI start, then the mirrored Chat brief scrolls it off the visible screen.
+    await expect.poll(async () => JSON.stringify(await screenText())).toContain('Scratch write allowed');
 
     const attached = await call(window, 'pty.attach', { ref });
     expect(attached.generation).toEqual(expect.any(String));
@@ -276,22 +278,24 @@ test('native Terminal appends one turn and returns to the same rich Chat history
     }, [ref, data, attached.generation] as const);
     await nativeInput('E2E terminal-only turn\r');
     await expect.poll(async () => JSON.stringify(await screenText())).toContain('Terminal answered: E2E terminal-only turn');
-    await nativeInput('/exit\r');
-    await expect.poll(async () => (await workMap(window, work))?.sessions.find(item => item.id === ref.sessionId)?.lifecycle)
-      .toBe('sleeping');
+    await expect.poll(async () => {
+      const items = (await call(window, 'feed.snapshot', { ref })).items;
+      return items.filter(item => item.kind === 'prompt' && item.text === 'E2E terminal-only turn').length;
+    }).toBe(1);
+    expect(await lifecycle()).toBe('active');
 
-    await call(window, 'sessions.resume', { ref });
-    const afterOwner = await ready(window, ref);
-    expect(afterOwner.sessionId).toBe(beforeOwner.sessionId);
-    expect(afterOwner.generation).toBeGreaterThan(terminal.generation);
+    await window.getByRole('radio', { name: 'Chat', exact: true }).click();
     await expect(chat.getByTestId('chat-text').filter({ hasText: 'Terminal answered: E2E terminal-only turn' })).toBeVisible();
     const after = (await call(window, 'feed.snapshot', { ref })).items;
     expect(after.slice(0, before.length)).toEqual(before);
     expect(after.filter(item => item.kind === 'prompt' && item.text === 'E2E terminal-only turn')).toHaveLength(1);
+    expect(after.filter(item => item.kind === 'text' && item.text === 'Terminal answered: E2E terminal-only turn')).toHaveLength(1);
+    expect((await state(window, ref))?.sessionId).toBe(beforeOwner.sessionId);
+    expect(await lifecycle()).toBe('active');
     expect(JSON.stringify(after)).not.toContain('You are inside Parley;');
-    const image = testInfo.outputPath('grok-native-return-to-chat.png');
+    const image = testInfo.outputPath('grok-shared-terminal-turn.png');
     await chat.screenshot({ path: image });
-    await testInfo.attach('Terminal turn restored in Grok Chat', { path: image, contentType: 'image/png' });
+    await testInfo.attach('Terminal turn visible in Grok Chat', { path: image, contentType: 'image/png' });
     expect(await readFile(path.join(work.projectPath, 'grok-notes.txt'), 'utf8')).toBe('approved once\n');
   });
 });

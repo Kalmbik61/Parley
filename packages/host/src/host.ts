@@ -1437,7 +1437,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     pty: ptyManager,
     sessions: sessionsService,
     grok,
-    ...(grokTerminalReady ? { grokSetOwner: sessionsService.grokSetOwner } : {}),
     kimiAuth,
     swarms: swarmsService,
     wake: wakeService,

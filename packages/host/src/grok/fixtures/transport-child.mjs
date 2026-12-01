@@ -49,7 +49,10 @@ const permission = (id, target = sessionId) => send({
   },
 });
 
-assert.deepEqual(process.argv.slice(3), ['--no-auto-update', 'agent', '--no-leader', 'stdio']);
+const cliArgs = process.argv.slice(3);
+const leaderAt = cliArgs.indexOf('--leader-socket');
+if (leaderAt === -1) assert.deepEqual(cliArgs, ['--no-auto-update', 'agent', '--no-leader', 'stdio']);
+else assert.deepEqual(cliArgs, ['--no-auto-update', 'agent', '--leader', '--leader-socket', cliArgs[leaderAt + 1], 'stdio']);
 assert.equal(process.env.XAI_API_KEY, undefined);
 assert.equal(process.env.GROK_API_KEY, undefined);
 assert.equal(process.env.XAI_BASE_URL, undefined);
@@ -88,6 +91,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'session/new':
     case 'session/load':
     case 'session/resume':
+      if (leaderAt !== -1) assert.notEqual(method, 'session/new');
       assert.equal(initialized, true);
       assert.notEqual(mode, 'api-key-profile');
       assert.equal(method, existing ? load ? 'session/load' : 'session/resume' : 'session/new');
