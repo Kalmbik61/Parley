@@ -19,6 +19,7 @@ import { useHostStore } from '../store/host.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { useSidebarSectionsStore, useSidebarSectionsSync } from './use-sidebar-sections.js';
+import { emptySelection, selectionId, useMultiSelectionStore } from './selection.js';
 import { Palette } from '../palette/Palette.js';
 import { usePaletteStore } from '../palette/store.js';
 import { WorkSidebar, type WorkSidebarProps } from './WorkSidebar.js';
@@ -599,9 +600,12 @@ describe('WorkSidebar — клавиатура, раунд исправлени�
     expect(document.activeElement).toBe(cardOf(b));
   });
 
-  it('находка 5: одна точка входа — tabIndex 0 только у элемента под курсором, роли дерева и aria-selected', () => {
+  // T7 (план 2026-11-30, §2.1): `aria-selected` — массовый набор (`selection.ts`), точку входа
+  // обозначает roving tabindex: tabIndex 0 только у элемента под курсором.
+  it('находка 5: одна точка входа — tabIndex 0 только у элемента под курсором, роли дерева и aria-multiselectable', () => {
     setup();
     expect(list().getAttribute('role')).toBe('tree');
+    expect(list().getAttribute('aria-multiselectable')).toBe('true');
     expect(cardOf(a).getAttribute('role')).toBe('treeitem');
     expect(rowOf(a, 's-01').getAttribute('role')).toBe('treeitem');
     // До курсора точка входа — активная карточка.
@@ -610,7 +614,8 @@ describe('WorkSidebar — клавиатура, раунд исправлени�
     act(() => screen.getByText(S.sidebar.addWorkspace).closest('button')?.focus());
     act(() => rowOf(a, 's-01').focus());
     expect(document.activeElement).toBe(cardOf(b));
-    expect(cardOf(b).getAttribute('aria-selected')).toBe('true');
+    expect(cardOf(b).getAttribute('aria-selected')).toBe('false');
+    expect(stops()).toEqual([cardOf(b)]);
     // Tab с курсора уходит из сайдбара одним нажатием: строк сессий в порядке Tab нет.
     const next = nextTabbable(cardOf(b));
     expect(next === null || !list().contains(next)).toBe(true);
@@ -618,7 +623,7 @@ describe('WorkSidebar — клавиатура, раунд исправлени�
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(rowOf(b, 's-01'));
     expect(stops()).toEqual([rowOf(b, 's-01')]);
-    expect(rowOf(b, 's-01').getAttribute('aria-selected')).toBe('true');
+    expect(rowOf(b, 's-01').getAttribute('aria-selected')).toBe('false');
     expect(cardOf(b).getAttribute('aria-selected')).toBe('false');
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });
@@ -800,7 +805,8 @@ describe('WorkSidebar — комнаты (кусок 5)', () => {
     expect(document.activeElement).toBe(rowOf(entry, 's-03'));
     fireEvent.keyDown(rowOf(entry, 's-03'), { key: 'ArrowDown' });
     expect(document.activeElement).toBe(roomOf(entry));
-    expect(roomOf(entry).getAttribute('aria-selected')).toBe('true');
+    // T7: `aria-selected` — массовый набор (пуст), точку входа обозначает roving tabindex.
+    expect(roomOf(entry).getAttribute('aria-selected')).toBe('false');
     expect(stops()).toEqual([roomOf(entry)]);
     // Комната без владельца стоит после самостоятельной сессии, участники свёрнуты.
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });
@@ -987,5 +993,263 @@ describe('WorkSidebar — архивные работы под ссылкой п
     } finally {
       if (original !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', original);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T7 плана 2026-11-30 (§2.1–2.2): множественный выбор в сайдбаре — Ctrl/Cmd и Shift,
+// keyboard, панель состава и Clear, одна работа, pruning при скрытии строк.
+// ---------------------------------------------------------------------------
+
+describe('WorkSidebar — множественный выбор (T7)', () => {
+  const room = { ...makeRoom('r-01', 'Возвраты'), members: ['s-03', 's-04'], lead: 's-03' };
+  const a = makeWork('w-a', {
+    createdAt: '2026-09-27T08:00:00.000Z',
+    sessions: [makeSession('s-01', 'a1'), makeSession('s-02', 'a2'), makeSession('s-03', 'a3'), makeSession('s-04', 'a4')],
+    rooms: [room],
+  });
+  const b = makeWork('w-b', { createdAt: '2026-09-27T07:00:00.000Z', sessions: [makeSession('s-01', 'b1')] });
+  const cardOf = (entry: WindowWorkEntry): HTMLElement => document.querySelector<HTMLElement>(`[data-work-key="${keyOf(entry)}"]`) as HTMLElement;
+  const rowOf = (entry: WindowWorkEntry, id: string): HTMLElement =>
+    document.querySelector<HTMLElement>(`[data-work-key="${keyOf(entry)}"] [data-session-id="${id}"]`) as HTMLElement;
+  const roomOf = (entry: WindowWorkEntry): HTMLElement =>
+    document.querySelector<HTMLElement>(`[data-work-key="${keyOf(entry)}"] [data-room-row]`) as HTMLElement;
+  const panel = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-multi-panel]');
+
+  beforeEach(() => {
+    useMultiSelectionStore.setState({ ...emptySelection(), order: [] });
+    useUiStore.setState({ roomExpanded: {} });
+  });
+
+  function setup(props: Partial<WorkSidebarProps> = {}): { onOpenSession: ReturnType<typeof vi.fn>; onOpenRoom: ReturnType<typeof vi.fn> } {
+    const onOpenSession = vi.fn();
+    const onOpenRoom = vi.fn();
+    setWorks([a, b]);
+    useLayoutStore.setState({ activeWorkKey: keyOf(a) });
+    render(<Harness onOpenSession={onOpenSession} onOpenRoom={onOpenRoom} {...props} />);
+    return { onOpenSession, onOpenRoom };
+  }
+
+  it('Ctrl+клик переключает строки без открытия: aria-selected, data-multi-selected, панель считает', () => {
+    const { onOpenSession } = setup();
+    expect(list().getAttribute('aria-multiselectable')).toBe('true');
+
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
+    expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
+    expect(rowOf(a, 's-01').hasAttribute('data-multi-selected')).toBe(true);
+    expect(rowOf(a, 's-01').getAttribute('data-selected')).toBe('false');
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+
+    // Повторный Ctrl+клик снимает строку.
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('false');
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+  });
+
+  it('Cmd+клик (macOS) — тот же переключатель', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { metaKey: true });
+    expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+  });
+
+  it('Shift+клик — диапазон от anchor в экранном порядке, без открытия', () => {
+    const { onOpenSession } = setup();
+    fireEvent.click(rowOf(a, 's-01'));
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    onOpenSession.mockClear();
+
+    fireEvent.click(rowOf(a, 's-02'), { shiftKey: true });
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
+    expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+  });
+
+  it('Shift+клик по видимой закрытой сессии включает строки основного списка и блока Closed sessions', () => {
+    const entry = makeWork('w-closed-selection', {
+      sessions: [makeSession('s-01', 'open'), makeSession('s-02', 'closed', { lifecycle: 'closed' })],
+    });
+    setWorks([entry]);
+    useLayoutStore.setState({ activeWorkKey: keyOf(entry) });
+    render(<Harness />);
+    fireEvent.click(cardOf(entry).querySelector('[data-closed-sessions]') as HTMLElement);
+    fireEvent.click(rowOf(entry, 's-01'));
+    fireEvent.click(rowOf(entry, 's-02'), { shiftKey: true });
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+    expect(useMultiSelectionStore.getState().ids).toHaveLength(2);
+  });
+
+  it('выбор комнаты участников не включает: смешанный набор считает сессии и комнаты раздельно', () => {
+    setup();
+    fireEvent.click(roomOf(a), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 1));
+    // Участники комнаты (свёрнуты) в набор не попали.
+    expect(useMultiSelectionStore.getState().ids).toHaveLength(2);
+  });
+
+  it('Shift+клик по развёрнутой комнате включает её участников как самостоятельные строки', () => {
+    const { onOpenRoom } = setup();
+    fireEvent.click(within(roomOf(a)).getByRole('button', { name: S.sidebar.showAgents }));
+    expect(rowOf(a, 's-03')).not.toBeNull();
+    onOpenRoom.mockClear();
+
+    fireEvent.click(rowOf(a, 's-01'));
+    fireEvent.click(rowOf(a, 's-03'), { shiftKey: true });
+    expect(onOpenRoom).not.toHaveBeenCalled();
+    // s-01, s-02, строка комнаты r-01 и участник s-03 — всё между ними в экранном порядке.
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(3, 1));
+    expect(rowOf(a, 's-04').getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('набор ограничен одной работой: Ctrl+клик в другой работе начинает набор заново', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    fireEvent.click(rowOf(b, 's-01'), { ctrlKey: true });
+    expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('false');
+    expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('false');
+    expect(rowOf(b, 's-01').getAttribute('aria-selected')).toBe('true');
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+  });
+
+  it('обычный клик открывает ровно одну строку и очищает набор', () => {
+    const { onOpenSession } = setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    expect(panel()).not.toBeNull();
+
+    fireEvent.click(rowOf(a, 's-01'));
+    expect(onOpenSession).toHaveBeenCalledWith(keyOf(a), 's-01');
+    expect(panel()).toBeNull();
+    expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('клик по карточке очищает набор, не запоминая anchor', () => {
+    const { onOpenSession } = setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(cardOf(b));
+    expect(panel()).toBeNull();
+    expect(onOpenSession).not.toHaveBeenCalled();
+    // После клика по карточке Shift+клик начинает диапазон с самой строки.
+    fireEvent.click(rowOf(a, 's-01'));
+    fireEvent.click(rowOf(a, 's-02'), { shiftKey: true });
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+  });
+
+  it('кнопка Clear панели сбрасывает набор', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    expect(panel()).not.toBeNull();
+    fireEvent.click(within(panel() as HTMLElement).getByRole('button', { name: S.sidebar.clearSelection }));
+    expect(panel()).toBeNull();
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
+  });
+
+  it('keyboard: Ctrl+Space переключает, Shift+↑↓ расширяет, Escape очищает', () => {
+    setup();
+    act(() => cardOf(a).focus());
+    fireEvent.keyDown(cardOf(a), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(rowOf(a, 's-01'));
+
+    fireEvent.keyDown(rowOf(a, 's-01'), { key: ' ', ctrlKey: true });
+    expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('true');
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+
+    fireEvent.keyDown(rowOf(a, 's-01'), { key: 'ArrowDown', shiftKey: true });
+    expect(document.activeElement).toBe(rowOf(a, 's-02'));
+    expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(2, 0));
+
+    fireEvent.keyDown(rowOf(a, 's-02'), { key: 'Escape' });
+    expect(panel()).toBeNull();
+    expect(rowOf(a, 's-01').getAttribute('aria-selected')).toBe('false');
+    expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('клик по пустому месту списка очищает набор', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    expect(panel()).not.toBeNull();
+    fireEvent.pointerDown(list());
+    expect(panel()).toBeNull();
+  });
+
+  it('сворачивание комнаты убирает её участников из набора (pruning), строка комнаты остаётся', () => {
+    setup();
+    fireEvent.click(within(roomOf(a)).getByRole('button', { name: S.sidebar.showAgents }));
+    fireEvent.click(rowOf(a, 's-03'), { ctrlKey: true });
+    fireEvent.click(roomOf(a), { ctrlKey: true });
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 1));
+
+    // Сворачивание комнаты скрывает участника: pruning убирает его из набора.
+    fireEvent.click(within(roomOf(a)).getByRole('button', { name: S.sidebar.hideAgents }));
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(0, 1));
+    expect(useMultiSelectionStore.getState().ids).toEqual([
+      selectionId({ workKey: keyOf(a), kind: 'room', id: 'r-01' }),
+    ]);
+  });
+
+  it('строка, пропавшая из карты, из набора уходит', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    // Работа a ушла из снимка — обе её строки пропали из видимого порядка: набор пуст.
+    act(() => setWorks([b]));
+    expect(panel()).toBeNull();
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
+  });
+
+  it('подкраска needs-you не стирает отметку выбора', () => {
+    setWorks([a]);
+    useLayoutStore.setState({ activeWorkKey: keyOf(a) });
+    useActivityStore.setState({
+      byRef: activityMap([makeActivity({ projectPath: a.projectPath, workId: 'w-a', sessionId: 's-02' }, 'blocked')]),
+    });
+    render(<Harness />);
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    expect(rowOf(a, 's-02').getAttribute('aria-selected')).toBe('true');
+    expect(rowOf(a, 's-02').hasAttribute('data-multi-selected')).toBe(true);
+    expect(rowOf(a, 's-02').className).toContain('bg-accent-200');
+  });
+
+  it('Shift+F10 и одиночное меню работают при непустом наборе', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    act(() => rowOf(a, 's-01').focus());
+    fireEvent.keyDown(rowOf(a, 's-01'), { key: 'F10', shiftKey: true });
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    // Набор после меню сохранился, строка одна.
+    expect(panel()?.textContent).toContain(S.sidebar.selectionSummary(1, 0));
+  });
+
+  it('панель несёт массовые Sleep/Close с числом целей (T8); Cancel подтверждения не зовёт хост', () => {
+    setup();
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-02'), { ctrlKey: true });
+    const panelEl = panel() as HTMLElement;
+    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.sleep(2) })).toBeTruthy();
+    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.close(2) })).toBeTruthy();
+
+    fireEvent.click(within(panelEl).getByRole('button', { name: S.sidebar.batch.sleep(2) }));
+    const opened = screen.getByRole('dialog');
+    fireEvent.click(within(opened).getByRole('button', { name: S.common.cancel }));
+    expect(bridge.calls.filter((call) => call.method === 'sessions.stop' || call.method === 'sessions.close')).toEqual([]);
+    // Отмена набор не очищает.
+    expect(panel()).not.toBeNull();
+  });
+
+  it('смешанный набор: комната не даёт session-целей, кнопки считают только сессии (T8)', () => {
+    setup();
+    fireEvent.click(roomOf(a), { ctrlKey: true });
+    fireEvent.click(rowOf(a, 's-01'), { ctrlKey: true });
+    const panelEl = panel() as HTMLElement;
+    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.sleep(1) })).toBeTruthy();
+    expect(within(panelEl).getByRole('button', { name: S.sidebar.batch.close(1) })).toBeTruthy();
   });
 });

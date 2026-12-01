@@ -30,7 +30,7 @@ import {
 } from '../providers.js';
 import { roleSummaries, sessionRoleCatalog } from '../work/agents.js';
 import { inboxFenced } from '../work/auto-sleep.js';
-import { LEAD_ROLE, memberRole } from '../work/brief.js';
+import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, discussionMemberRole, memberRole } from '../work/brief.js';
 import { CONTEXT_LIMITS, FIND_SKILL_MAX_BYTES, LETTER_MAX_CHARS, LETTER_SOFT_CHARS, READ_GUIDE_MAX_BYTES, boundResponse, contextBytes, markedExcerpt } from '../work/context-budget.js';
 import {
   LETTER_PAGE_MAX_ITEMS,
@@ -86,7 +86,7 @@ import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOO
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
 import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
-import { addMemberByLead, addRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
+import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
 import { agentStatus, asleepHint } from '../work/session-state.js';
 import { SWARM_COVERAGES, swarmOfSession } from '../work/swarms.js';
 import type { SwarmCoverage } from '../work/swarms.js';
@@ -287,7 +287,8 @@ const messageView = (message: Message, map: WorkMap) => {
  * (сессии окна запускаются раньше комнаты) пишет бриф до того, как комната существует, и раздела «Role in
  * the room» в нём нет; а в самом письме не было ни адресата, ни роли — агенты начинали работу параллельно,
  * не дожидаясь ведущего. Роль считаем по живому ведущему (`liveLead`), а не по брифу: она верна и для
- * участника, добавленного позже, и после смены ведущего. Тексты — те же `LEAD_ROLE` и `memberRole`, что в брифе.
+ * участника, добавленного позже, и после смены ведущего. Тексты — те же `LEAD_ROLE` и `memberRole`, что в брифе,
+ * а в комнате discussion — их двухфазные варианты; `mode` комнаты едет рядом с ролью.
  * Нет ведущего (комната закрыта) — `undefined`: роли раздавать некому.
  */
 function roomTaskOf(map: WorkMap, message: Message, recipientId: string) {
@@ -297,12 +298,22 @@ function roomTaskOf(map: WorkMap, message: Message, recipientId: string) {
   const lead = liveLead(map, room);
   if (lead === null) return undefined;
   const isLead = lead === recipientId;
+  const mode = room.mode ?? 'free';
+  const mention = sessionMention(recipientId);
   return {
     role: isLead ? ('lead' as const) : ('member' as const),
     lead,
     leadLabel: participantLabel(map, lead),
     proposalWaiting: room.proposal !== null,
-    hint: isLead ? LEAD_ROLE : memberRole(sessionMention(recipientId)),
+    // Режим комнаты и его подсказка (план discussion, T2): в discussion нет карточки решения, итог — сообщение.
+    mode,
+    hint: isLead
+      ? mode === 'discussion'
+        ? DISCUSSION_LEAD_ROLE
+        : LEAD_ROLE
+      : mode === 'discussion'
+        ? discussionMemberRole(mention)
+        : memberRole(mention),
   };
 }
 
@@ -597,7 +608,7 @@ export const TOOLS: Tool[] = [
     name: 'add_to_room',
     annotations: WRITES,
     description:
-      "Bring another session of this workspace into the room. Lead only. One room per session: it leaves its other rooms and the feed shows \"@s04 joined the room\". The new participant gets a note, not the history: tell it in the room what you expect.",
+      "Add a session. Lead only. One room per session; feed: \"@s04 joined the room\". It gets a note, not the history: say what you expect.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -608,17 +619,31 @@ export const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'read_room',
-    annotations: READS,
+    name: 'archive_room',
+    annotations: WRITES,
     description:
-      "The room's feed for context: the last limit messages, without read marks; `page.next` continues to older ones.",
+      'Archive a room you created and own. No active plan or proposal; participants are not stopped.',
     inputSchema: {
       type: 'object',
       properties: {
         room: { type: 'string' },
-        limit: { type: 'number', description: 'How many latest messages; default 50.' },
-        cursor: { type: 'string', description: '`next` of the previous page.' },
-        maxBytes: { type: 'integer', minimum: PAGE_MIN_BYTES, maximum: PAGE_MAX_BYTES, description: 'Page size in bytes; default 65536.' },
+      },
+      required: ['room'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'read_room',
+    annotations: READS,
+    description:
+      'Read the room feed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room: { type: 'string' },
+        limit: { type: 'number' },
+        cursor: { type: 'string' },
+        maxBytes: { type: 'integer', minimum: PAGE_MIN_BYTES, maximum: PAGE_MAX_BYTES },
       },
       required: ['room'],
     },
@@ -1648,6 +1673,21 @@ async function addToRoom(
   return { messageId };
 }
 
+async function archiveOwnedRoom(
+  context: McpContext,
+  sessionId: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  if (Object.keys(args).some((key) => key !== 'room')) throw new Error('archive_room accepts only room');
+  const roomId = stringArg(args, 'room');
+  if (!/^r-\d+$/.test(roomId) || roomId.length > 128) throw new Error('argument room: a valid room ID is required');
+  let result: { roomId: string; alreadyArchived: boolean } | null = null;
+  await updateMap(context.projectPath, context.workId, (current, letters) => {
+    result = archiveAgentRoom(current, letters, roomId, sessionId);
+  }, { touch: false });
+  return result!;
+}
+
 async function readRoom(
   context: McpContext,
   sessionId: string,
@@ -1925,6 +1965,7 @@ async function dispatch(
   if (name === 'check_inbox') return checkInbox(context, sessionId);
   if (name === 'create_room') return createRoom(context, sessionId, args);
   if (name === 'add_to_room') return addToRoom(context, sessionId, args);
+  if (name === 'archive_room') return archiveOwnedRoom(context, sessionId, args);
   if (name === 'read_room') return readRoom(context, sessionId, args);
   if (name === 'propose_decision') return proposeDecision(context, sessionId, args, signal);
   if (name === 'close_session') return closeSession(context, sessionId, args);

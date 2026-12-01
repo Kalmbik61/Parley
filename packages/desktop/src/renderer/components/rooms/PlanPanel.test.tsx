@@ -242,7 +242,7 @@ it("mode downgrade and active-plan cancellation require explicit reason and conf
     target: { value: "free" },
   });
   expect(
-    screen.getByText("Switching to Free cancels the active plan."),
+    screen.getByText("Switching to this mode cancels the active plan."),
   ).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Reason for mode change"), {
     target: { value: "Stop this plan" },
@@ -251,6 +251,25 @@ it("mode downgrade and active-plan cancellation require explicit reason and conf
   await waitFor(() => expect(bridge.calls).toHaveLength(2));
   expect(bridge.calls[1]?.params).toMatchObject({
     mode: "free",
+    confirmCancel: true,
+  });
+  // Обобщённое предупреждение действует и на Discussion: переход при активном плане тоже отменяет его.
+  view.rerender(
+    <RoomModeControl entry={entry} roomId="r-01" bridge={bridge} />,
+  );
+  fireEvent.change(screen.getByLabelText("Room mode"), {
+    target: { value: "discussion" },
+  });
+  expect(
+    screen.getByText("Switching to this mode cancels the active plan."),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Reason for mode change"), {
+    target: { value: "Discuss first" },
+  });
+  fireEvent.click(screen.getByText("Confirm mode change"));
+  await waitFor(() => expect(bridge.calls).toHaveLength(3));
+  expect(bridge.calls[2]?.params).toMatchObject({
+    mode: "discussion",
     confirmCancel: true,
   });
 });
@@ -570,8 +589,8 @@ it("does not settle a verification after the same work is archived", async () =>
 it('offers autonomous fourth and treats verified as a downgrade', () => {
   const entry = entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }));
   render(<RoomModeControl entry={entry} roomId="r-01" bridge={createFakeBridge()} />);
-  expect(Array.from((screen.getByLabelText('Room mode') as HTMLSelectElement).options).map(o => o.value)).toEqual(['free', 'checklist', 'verified', 'autonomous']);
-  expect(MODES).toEqual(['free', 'checklist', 'verified', 'autonomous']);
+  expect(Array.from((screen.getByLabelText('Room mode') as HTMLSelectElement).options).map(o => o.value)).toEqual(['discussion', 'free', 'checklist', 'verified', 'autonomous']);
+  expect(MODES).toEqual(['discussion', 'free', 'checklist', 'verified', 'autonomous']);
   fireEvent.change(screen.getByLabelText('Room mode'), { target: { value: 'verified' } });
   expect(screen.getByText('Lowering the mode removes verification requirements.')).toBeTruthy();
 });

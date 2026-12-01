@@ -8,7 +8,8 @@
  * она становится активной (без вкладки), названию не из чего браться — оно обязательно. Строки, снимок провайдеров и
  * запуск общие с диалогом «New session or room» (`components/dialogs/AgentRowsEditor.tsx`, `agent-rows.ts`,
  * `launch-agents.ts`). Один агент — одна сессия; два и больше — переключатель «Put them in a room» (включён по умолчанию):
- * включён — комната с ведущим (звезда в строке), выключен — отдельные сессии, по одному `sessions.create` на строку.
+ * включён — комната с ведущим (звезда в строке) и выбором режима (`Mode`, подписи — `S.plans.modes`),
+ * выключен — отдельные сессии, по одному `sessions.create` на строку.
  * Рецептов и подвала с бюджетом здесь нет.
  *
  * Первый промпт виден, только когда есть агент. Одна сессия — её `task`; отдельные сессии — один и тот же `task` каждой;
@@ -41,7 +42,7 @@
  * запуск: остальные агенты, комната и вкладка не создаются.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, providerName, S } from '../../shared/strings.js';
@@ -50,6 +51,7 @@ import { FieldHint } from '../components/dialogs/FieldHint.js';
 import { TrustFolderDialog } from '../components/dialogs/TrustFolderDialog.js';
 import {
   infoOf,
+  MODES,
   providerIdOf,
   useAgentRows,
   useDialogProviders,
@@ -57,6 +59,7 @@ import {
   type AgentEnv,
   type AgentResult,
   type AgentRow,
+  type Mode,
 } from '../components/dialogs/agent-rows.js';
 import { createRoom, fetchRoomLean, startAgents, type LaunchTarget } from '../components/dialogs/launch-agents.js';
 import { useLayoutStore } from '../layout/store.js';
@@ -68,6 +71,7 @@ import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { Input } from '../ui/input.js';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Switch } from '../ui/switch.js';
 import { Textarea } from '../ui/textarea.js';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group.js';
@@ -161,6 +165,9 @@ export function NewWorkComposer({ open, projectPath: initialProject, title: init
   const [leadKey, setLeadKey] = useState(1);
   /** «Put them in a room»: при двух агентах и больше включён по умолчанию; выключен — отдельные сессии. */
   const [inRoom, setInRoom] = useState(true);
+  /** Режим новой комнаты; умолчание — Lightweight (`free`), как у диалога «New session or room». */
+  const [mode, setMode] = useState<Mode>('free');
+  const modeId = useId();
   const [providerCard, setProviderCard] = useState<{ row: number; provider: string } | null>(null);
   const [results, setResults] = useState<Record<number, AgentResult>>({});
   const [worktree, setWorktree] = useState(false);
@@ -216,6 +223,7 @@ export function NewWorkComposer({ open, projectPath: initialProject, title: init
     resetAgents(0);
     setLeadKey(1);
     setInRoom(true);
+    setMode('free');
     setProviderCard(null);
     setResults({});
     setWorktree(false);
@@ -359,7 +367,7 @@ export function NewWorkComposer({ open, projectPath: initialProject, title: init
           title: S.dialogs.defaultRoomTitle(1),
           members: sessionIds,
           lead: leadResult?.status === 'started' ? leadResult.sessionId : (sessionIds[0] ?? ''),
-          mode: 'free',
+          mode,
           recipeId: null,
           logFailures: true,
           isCancelled: () => launch.cancelled,
@@ -571,6 +579,17 @@ export function NewWorkComposer({ open, projectPath: initialProject, title: init
               </label>
               <FieldHint field={S.dialogs.newSession.putInRoom} text={S.dialogs.newSession.hints.putInRoom} />
             </span>
+          ) : null}
+          {roomMode ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Те же подписи, что у режима в «New session or room»: поле, «?» и список режимов. */}
+              <label htmlFor={modeId}>{S.recipes.modeField}</label>
+              <FieldHint field={S.recipes.modeField} text={[S.dialogs.newSession.hints.mode, ...MODES.map((item) => `${S.plans.modes[item]} — ${S.plans.modeHelp[item]}`)].join('\n')} />
+              <Select value={mode} disabled={groupLocked} onValueChange={(value) => setMode(value as Mode)}>
+                <SelectTrigger id={modeId} aria-label={S.recipes.modeField} className="w-[120px]"><SelectValue /></SelectTrigger>
+                <SelectContent>{MODES.map((item) => <SelectItem key={item} value={item}>{S.plans.modes[item]}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
           ) : null}
           {hasAgents ? (
             <div className="flex flex-col gap-1">

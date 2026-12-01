@@ -48,6 +48,10 @@
  * как `done`-карточка: `data-dimmed` на строке (правило `dimmed.css`). Остальное то же: она открывается, разворачивается
  * и берёт курсор клавиатуры; внимания (`decision`) и значка контекста у неё нет — его не считает `attention/derive.ts`, а меню другое
  * («Reopen», «Rename», «Delete…»). Целью броска сессии она не бывает (`layout/dnd-sidebar.ts`).
+ *
+ * Множественный выбор (план 2026-11-30, §2.1, T7): Ctrl/Cmd+клик переключает строку комнаты без открытия и без
+ * развёртывания, Shift+клик — диапазон от anchor, обычный клик и Enter/Space — как прежде. Выбор комнаты участников не
+ * включает: каждый развёрнутый участник — самостоятельная строка набора.
  */
 
 import { displayLocale } from '../../shared/app-locale.js';
@@ -80,6 +84,14 @@ import { NO_GUIDES, type CardRoomRow, type TreeGuide } from './sort.js';
 import { TREE_STEP, TreeGuides } from './TreeGuides.js';
 import { DROP_TARGET_FILL, DROP_TARGET_INK, useSidebarDropTarget } from './use-drop-target.js';
 import { useCursorStop } from './use-sidebar-keys.js';
+import {
+  MULTI_SELECTED_RING,
+  selectionId,
+  selectionRange,
+  selectionSingleClick,
+  selectionToggle,
+  useMultiSelectionStore,
+} from './selection.js';
 
 export interface RoomRowProps {
   workKey: string;
@@ -158,6 +170,9 @@ export function RoomRow({
   const sessionIds = row.sessions.map((session) => session.id);
   const tab = useLayoutStore((state) => (state.activeWorkKey === workKey ? roomTabState(state.layouts[workKey], room.id, sessionIds) : null));
   const stop = useCursorStop(workKey, null, false, room.id);
+  // Множественный выбор (план 2026-11-30, §2.1): выбрана сама строка комнаты — участники в
+  // набор не входят; развёрнутые участники выбираются своими строками.
+  const multi = useMultiSelectionStore((state) => state.ids.includes(selectionId({ workKey, kind: 'room', id: room.id })));
   // Цель броска сессии (кусок 7, 2.5, `rooms.addMember`): вся строка, вместе со строками участников.
   const { setNodeRef: setDropRef, over } = useSidebarDropTarget(workKey, { kind: 'room-row', roomId: room.id });
   const [renaming, setRenaming] = useState(false);
@@ -218,24 +233,40 @@ export function RoomRow({
       ref={setDropRef}
       role="treeitem"
       aria-expanded={expanded}
-      aria-selected={stop}
+      aria-selected={multi}
       tabIndex={stop ? 0 : -1}
       data-room-row={room.id}
       data-room-owner-id={room.ownerId ?? undefined}
       data-selected={selected}
+      {...(multi ? { 'data-multi-selected': '' } : {})}
       {...(row.archived ? { 'data-dimmed': '' } : {})}
       {...(over ? { 'data-drop-over': '' } : {})}
       onClick={(event) => {
         // Клик по строке — не клик по карточке: карточка сделала бы только работу активной. Клики из порталов меню
         // участников всплывают сюда по дереву React — это не клик по строке комнаты.
         event.stopPropagation();
-        if (event.currentTarget.contains(event.target as Node)) activate();
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        // Множественный выбор: модифицированный клик строку не открывает и не разворачивает (план 2026-11-30, §2.1).
+        const item = { workKey, kind: 'room' as const, id: room.id };
+        if (event.ctrlKey || event.metaKey) {
+          selectionToggle(item);
+          return;
+        }
+        if (event.shiftKey) {
+          selectionRange(item);
+          return;
+        }
+        selectionSingleClick(item);
+        activate();
       }}
       onKeyDown={(event) => {
         // Клавиши участников и меню — их собственные обработчики; здесь только сама строка.
+        // Модифицированные клавиши — клавиатура списка (Ctrl/Cmd+Space — выбор без открытия).
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         event.stopPropagation();
+        selectionSingleClick({ workKey, kind: 'room', id: room.id });
         activate();
       }}
       style={{ marginLeft: `${row.depth * TREE_STEP}px`, paddingLeft: '8px' }}
@@ -253,6 +284,8 @@ export function RoomRow({
               : expanded
                 ? 'bg-foreground/4 hover:bg-foreground/6'
                 : 'hover:bg-work-sidebar-accent',
+        // Отметка массового набора поверх подкраски решения (цель броска её по-прежнему бьёт).
+        multi && !over ? MULTI_SELECTED_RING : '',
         // Развёрнутая: вторичный текст — neutral-800, значок «нет процесса» (idle, pending, спит, закрыта) — neutral-700
         // вместо `--state-inactive`: на стопках «заливка комнаты + заливка участника» тёмная neutral-600 даёт 2.67–2.92:1.
         expanded

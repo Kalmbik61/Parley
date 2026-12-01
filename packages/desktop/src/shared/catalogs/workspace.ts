@@ -164,6 +164,43 @@ const en = {
     sessionRenameField: 'Session name',
     /** aria-label списка карточек — дерево «работа → сессии» для клавиатуры (спека 6.5). */
     get workspaceList(): string { return pilotText('sidebar.workspaceList'); },
+    /** Панель множественного выбора: состав набора над списком. */
+    selectionSummary: (sessions: number, rooms: number): string => {
+      const parts: string[] = [];
+      if (sessions > 0) parts.push(sessions === 1 ? '1 session' : `${sessions} sessions`);
+      if (rooms > 0) parts.push(rooms === 1 ? '1 room' : `${rooms} rooms`);
+      return parts.join(' · ');
+    },
+    clearSelection: 'Clear',
+    /** Массовые действия над выбранными сессиями и комнатами с одним подтверждением. */
+    batch: {
+      sleep: (n: number): string => `Sleep ${n}…`,
+      close: (n: number): string => `Close ${n}…`,
+      sleepConfirmTitle: (n: number): string => `Sleep ${n} ${n === 1 ? 'session' : 'sessions'}?`,
+      closeConfirmTitle: (n: number): string => `Close ${n} ${n === 1 ? 'session' : 'sessions'}?`,
+      sleepConfirmDescription: 'Running agents are stopped. Sessions stay in the workspace and can be resumed.',
+      closeConfirmDescription: 'Sessions will no longer receive mail.',
+      sleepConfirm: 'Sleep',
+      targetsList: 'Sessions',
+      summary: (action: string, succeeded: number, failed: number): string =>
+        `${action}: ${succeeded} succeeded${failed > 0 ? ` / ${failed} failed` : ''}`,
+      summaryFailedHint: 'Some sessions may have stopped before the error — check their state before retrying.',
+      archive: (n: number): string => `Archive ${n}…`,
+      archiveConfirmTitle: (n: number): string => `Archive ${n} ${n === 1 ? 'room' : 'rooms'}?`,
+      archiveConfirmDescription:
+        'The rooms move under "archived rooms" at the bottom of the workspace. Their feeds stay readable; nobody can write to them until you reopen them.',
+      archiveConfirmOpenWork: (decisions: number, plans: number): string => {
+        const parts: string[] = [];
+        if (decisions > 0) parts.push(`${decisions} pending ${decisions === 1 ? 'decision' : 'decisions'} will be dismissed`);
+        if (plans > 0) parts.push(`${plans} ${plans === 1 ? 'plan' : 'plans'} will be cancelled`);
+        return parts.length === 0 ? '' : ` ${parts.join(' and ')}.`;
+      },
+      archiveStopAgents: (n: number): string =>
+        `Also stop ${n} ${n === 1 ? 'agent that will be' : 'agents that will be'} in no other open room`,
+      roomsList: 'Rooms',
+      archiveSummaryFailedHint:
+        'Some rooms may have been archived and their agents stopped before the error — check the current state before retrying.',
+    },
     /** Шеврон строки комнаты (спека окна 2026-09-29, 1.2) — `sidebar/RoomRow.tsx`. */
     showAgents: 'Show agents',
     hideAgents: 'Hide agents',
@@ -682,6 +719,40 @@ const ru = {
     parleyMdCreated: 'Parley добавил PARLEY.md с правилами команды для агентов', parleyMdOpen: 'Открыть',
     roomsMenu: 'Комнаты', renameField: 'Название работы', roomRenameField: 'Название комнаты', sessionRenameField: 'Название сессии',
     get workspaceList() { return pilotText('sidebar.workspaceList'); },
+    selectionSummary: (sessions, rooms) => {
+      const parts: string[] = [];
+      if (sessions > 0) parts.push(ruCount(sessions, ['сессия', 'сессии', 'сессий']));
+      if (rooms > 0) parts.push(ruCount(rooms, ['комната', 'комнаты', 'комнат']));
+      return parts.join(' · ');
+    },
+    clearSelection: 'Очистить',
+    batch: {
+      sleep: (n) => `Усыпить (${ruNumber(n)})…`,
+      close: (n) => `Закрыть (${ruNumber(n)})…`,
+      sleepConfirmTitle: (n) => `Усыпить: ${ruCount(n, ['сессия', 'сессии', 'сессий'])}?`,
+      closeConfirmTitle: (n) => `Закрыть: ${ruCount(n, ['сессия', 'сессии', 'сессий'])}?`,
+      sleepConfirmDescription: 'Работающие агенты остановятся. Сессии останутся в работе, их можно будет возобновить.',
+      closeConfirmDescription: 'Сессии перестанут получать почту.',
+      sleepConfirm: 'Усыпить',
+      targetsList: 'Сессии',
+      summary: (action, succeeded, failed) =>
+        `${action}: успешно ${ruNumber(succeeded)}${failed > 0 ? ` / ошибок ${ruNumber(failed)}` : ''}`,
+      summaryFailedHint: 'Некоторые сессии могли остановиться до ошибки. Проверьте их состояние перед повторной попыткой.',
+      archive: (n) => `В архив (${ruNumber(n)})…`,
+      archiveConfirmTitle: (n) => `Отправить в архив: ${ruCount(n, ['комната', 'комнаты', 'комнат'])}?`,
+      archiveConfirmDescription:
+        'Комнаты появятся в списке архивных внизу работы. Их ленты останутся доступными для чтения. Чтобы снова писать в комнаты, откройте их.',
+      archiveConfirmOpenWork: (decisions, plans) => {
+        const parts: string[] = [];
+        if (decisions > 0) parts.push(`ожидающих решений будет снято: ${ruNumber(decisions)}`);
+        if (plans > 0) parts.push(`активных планов будет отменено: ${ruNumber(plans)}`);
+        return parts.length === 0 ? '' : ` ${parts.join(' и ')}.`;
+      },
+      archiveStopAgents: (n) => `Также остановить агентов, которые не останутся в других открытых комнатах (${ruNumber(n)})`,
+      roomsList: 'Комнаты',
+      archiveSummaryFailedHint:
+        'Некоторые комнаты могли попасть в архив, а их агенты остановиться до ошибки. Проверьте текущее состояние перед повторной попыткой.',
+    },
     showAgents: 'Показать агентов', hideAgents: 'Скрыть агентов', roomDecision: 'решение', roomMentioned: "@вы",
     roomAgents: (n, provider) => `${ruCount(n, ['агент', 'агента', 'агентов'])} · ${provider}`,
     lead: 'Ведущий',

@@ -242,8 +242,29 @@ describe('темы гида', () => {
       const text = (guideTopic(topic) ?? '').replace(/\s+/g, ' ');
       expect(text, topic).toContain('`check_inbox`');
       expect(text, topic).toContain('`toEveryone: true`');
-      expect(text, topic).toContain('`roomTask` field — your `role`, the `lead`, `proposalWaiting` and a `hint` with what to do');
+      expect(text, topic).toContain('`roomTask` field — your `role`, the `lead`, `proposalWaiting`, the room\'s `mode` and a `hint` with what to do');
     }
+  });
+
+  it('тема lead: две фазы discussion — итог обычным kind: decision без propose_decision, исполнение после прямого поручения человека', () => {
+    const text = (guideTopic('lead') ?? '').replace(/\s+/g, ' ');
+    expect(text).toContain('Discussion mode (the room\'s `mode` in `get_map` is `discussion`) has no decision card: `propose_decision` is refused there.');
+    expect(text).toContain('post the outcome as a plain `kind: decision` message to the room: the conclusion, the disagreements and the intended split of work');
+    expect(text).toContain('an agent\'s `kind: decision` message is never the human\'s permission');
+    expect(text).toContain('Execution starts only after a later direct human instruction in the same room');
+    expect(text).toContain('without waiting for another confirmation');
+    expect(text).toContain('An acknowledgement without an instruction ("ok", "got it") does not start the work');
+    expect(text).toContain('substantially widens the discussed scope is discussed first');
+    // Дисциплина молчащих участников — прежняя: одно ожидание и итог по собранным позициям.
+    expect(text).toContain('if it answers `running` while you already hold some positions, summarize from them');
+    expect(text).toContain('`propose_completion` is not used');
+  });
+
+  it('тема member: в discussion итог ведущего — не разрешение, а поручение участнику лично не отменяет координацию ведущего', () => {
+    const text = (guideTopic('member') ?? '').replace(/\s+/g, ' ');
+    expect(text).toContain('the discussion summary, not an order and not the human\'s permission');
+    expect(text).toContain('Answer colleagues\' substantive questions and objections');
+    expect(text).toContain('does not start the work without the lead\'s coordination');
   });
 
   it('тема window называет скилл parley-browser в подразделе про встроенный браузер', () => {

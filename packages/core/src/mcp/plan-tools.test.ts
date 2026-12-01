@@ -849,6 +849,53 @@ it("only a live lead raises mode and a participant cannot lower or spoof it", as
   expect(JSON.stringify(await readMap(project, context.workId))).toBe(before);
 });
 
+it("a discussion room takes no decision card, and the lead can only raise its mode", async () => {
+  await updateMap(project, context.workId, (map) => {
+    map.rooms[0]!.mode = "discussion";
+  });
+  expect(
+    (
+      await call("s-01", "propose_decision", {
+        room: "r-01",
+        text: "Summary of the discussion",
+      })
+    ).failed,
+  ).toBe(true);
+  expect(
+    (
+      await call("s-01", "propose_decision", {
+        room: "r-01",
+        text: "Summary of the discussion",
+        plan: draft,
+      })
+    ).failed,
+  ).toBe(true);
+  const unchanged = await readMap(project, context.workId);
+  expect(unchanged.rooms[0]!.proposal).toBeNull();
+  expect(unchanged.work.proposalSeq).toBeUndefined();
+  expect(
+    (
+      await call("s-01", "set_room_mode", {
+        room: "r-01",
+        mode: "checklist",
+        reason: "Enough talk",
+      })
+    ).failed,
+  ).toBe(false);
+  expect((await readMap(project, context.workId)).rooms[0]!.mode).toBe(
+    "checklist",
+  );
+  expect(
+    (
+      await call("s-01", "set_room_mode", {
+        room: "r-01",
+        mode: "discussion",
+        reason: "Back",
+      })
+    ).text,
+  ).toContain("only the human");
+});
+
 it("set_room_mode reports its own system line by id, even when the write put another system line in the room before it", async () => {
   await updateMap(project, context.workId, (map) => {
     map.rooms[0]!.mode = "free";

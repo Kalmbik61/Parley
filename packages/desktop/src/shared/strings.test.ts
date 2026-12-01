@@ -86,6 +86,59 @@ describe('S.sidebar — тексты карточки и строк (Organic, 1.
     expect(S.sidebar.newWorkspaceInProject('shop')).toBe('New workspace in shop');
   });
 
+  // T7 плана 2026-11-30 (§2.2): панель множественного выбора — только состав набора и Clear.
+  it('панель выбора: смешанный состав через «·», один вид — без разделителя; кнопка Clear', () => {
+    expect(S.sidebar.selectionSummary(2, 1)).toBe('2 sessions · 1 room');
+    expect(S.sidebar.selectionSummary(1, 2)).toBe('1 session · 2 rooms');
+    expect(S.sidebar.selectionSummary(3, 0)).toBe('3 sessions');
+    expect(S.sidebar.selectionSummary(1, 0)).toBe('1 session');
+    expect(S.sidebar.selectionSummary(0, 1)).toBe('1 room');
+    expect(S.sidebar.selectionSummary(0, 0)).toBe('');
+    expect(S.sidebar.clearSelection).toBe('Clear');
+  });
+
+  // T8 плана 2026-11-30 (§2.2–2.3): кнопки массовых действий с фактическим числом целей, одно
+  // подтверждение со списком и один итог серии вместо тоста на строку.
+  it('массовые действия: кнопки с числом целей, заголовки подтверждений, итог серии', () => {
+    expect(S.sidebar.batch.sleep(2)).toBe('Sleep 2…');
+    expect(S.sidebar.batch.close(3)).toBe('Close 3…');
+    expect(S.sidebar.batch.sleepConfirmTitle(1)).toBe('Sleep 1 session?');
+    expect(S.sidebar.batch.sleepConfirmTitle(2)).toBe('Sleep 2 sessions?');
+    expect(S.sidebar.batch.closeConfirmTitle(1)).toBe('Close 1 session?');
+    expect(S.sidebar.batch.closeConfirmTitle(4)).toBe('Close 4 sessions?');
+    expect(S.sidebar.batch.closeConfirmDescription).toBe('Sessions will no longer receive mail.');
+    expect(S.sidebar.batch.summary('Sleep', 2, 1)).toBe('Sleep: 2 succeeded / 1 failed');
+    expect(S.sidebar.batch.summary('Close', 3, 0)).toBe('Close: 3 succeeded');
+    for (const text of [
+      S.sidebar.batch.sleepConfirmDescription,
+      S.sidebar.batch.targetsList,
+      S.sidebar.batch.summaryFailedHint,
+    ]) {
+      expect(text).not.toMatch(CYRILLIC);
+    }
+  });
+
+  // T9 плана 2026-11-30 (§2.2–2.3): массовая Archive — кнопка, одно подтверждение со сводкой
+  // снимаемых решений и отменяемых планов, флажок остановки и итог с предупреждением о частичном выполнении.
+  it('массовая архивация: кнопка, подтверждение, сводка открытой работы, флажок остановки', () => {
+    expect(S.sidebar.batch.archive(2)).toBe('Archive 2…');
+    expect(S.sidebar.batch.archiveConfirmTitle(1)).toBe('Archive 1 room?');
+    expect(S.sidebar.batch.archiveConfirmTitle(3)).toBe('Archive 3 rooms?');
+    expect(S.sidebar.batch.archiveConfirmOpenWork(2, 1)).toBe(' 2 pending decisions will be dismissed and 1 plan will be cancelled.');
+    expect(S.sidebar.batch.archiveConfirmOpenWork(1, 0)).toBe(' 1 pending decision will be dismissed.');
+    expect(S.sidebar.batch.archiveConfirmOpenWork(0, 2)).toBe(' 2 plans will be cancelled.');
+    expect(S.sidebar.batch.archiveConfirmOpenWork(0, 0)).toBe('');
+    expect(S.sidebar.batch.archiveStopAgents(1)).toBe('Also stop 1 agent that will be in no other open room');
+    expect(S.sidebar.batch.archiveStopAgents(3)).toBe('Also stop 3 agents that will be in no other open room');
+    for (const text of [
+      S.sidebar.batch.archiveConfirmDescription,
+      S.sidebar.batch.roomsList,
+      S.sidebar.batch.archiveSummaryFailedHint,
+    ]) {
+      expect(text).not.toMatch(CYRILLIC);
+    }
+  });
+
   it('тултипы ✉N и #N — с числом и единственным числом при одном', () => {
     expect(S.sidebar.unreadMail(1)).toBe('1 unread message to you');
     expect(S.sidebar.unreadMail(3)).toBe('3 unread messages to you');
@@ -462,7 +515,13 @@ it('plan UI labels distinguish verification from human-accepted Checklist comple
  expect(S.plans.progress('verified',1,3,1)).toBe('1/3 verified · 1 accepted from Checklist');
  expect(S.plans.progress('checklist',2,3,0)).toBe('2/3 done');
  expect(S.plans.snapshot('accepted',1,'pending')).toBe('accepted · revision 1 · pending');
- expect(S.plans.freeCancels).toContain('cancels the active plan');
+ expect(S.plans.modeCancelsPlan).toContain('cancels the active plan');
+});
+
+it('mode names and help cover all five room modes: Lightweight is free, Discussion needs a direct instruction',()=>{
+ expect(S.plans.modes.discussion).toBe('Discussion');expect(S.plans.modes.free).toBe('Lightweight');
+ expect(S.plans.modeHelp.free).toContain('decision to accept');
+ expect(S.plans.modeHelp.discussion).toContain('direct instruction');
 });
 
 it('manual skill sharing labels and fixed codes are English and keep generic adoption/owned cleanup semantics',()=>{

@@ -60,7 +60,7 @@ export const remoteRoomSchema = z.strictObject({
   lead: z.string().nullable(),
   /** Владелец комнаты; нет поля у хоста — `null`. */
   ownerId: z.string().nullable(),
-  mode: z.enum(['free', 'checklist', 'verified', 'autonomous']).nullable(),
+  mode: z.enum(['discussion', 'free', 'checklist', 'verified', 'autonomous']).nullable(),
   /** `archivedAt != null`. */
   archived: z.boolean(),
   proposal: remoteProposalSchema.nullable(),

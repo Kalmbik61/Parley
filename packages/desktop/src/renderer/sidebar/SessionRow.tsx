@@ -41,6 +41,10 @@
  * сессий. Цель подсвечивается, только если бросок возможен (`use-drop-target.ts`); участника комнаты принимает строка
  * комнаты целиком.
  *
+ * Множественный выбор (план 2026-11-30, §2.1, T7): Ctrl/Cmd+клик переключает строку в наборе без открытия, Shift+клик
+ * — диапазон от anchor, обычный клик и Enter/Space открывают и очищают набор. Выбранная строка — `data-multi-selected`,
+ * `aria-selected` и inset-рамка поверх подкраски needs-you/unseen; модель набора — `selection.ts`.
+ *
  * Участник развёрнутой комнаты (кусок 5, спека окна 2026-09-29, 1.2) — та же строка, но с отступом слева 18 и без
  * правого поля (его даёт строка комнаты, `RoomRow.tsx`) и без времени последнего события (у ведущего с ролью оно
  * выходило за рамку комнаты); у ведущего после названия `★` 11px `accent-700`,
@@ -88,6 +92,14 @@ import { NO_GUIDES, type TreeGuide } from './sort.js';
 import { TREE_STEP, TreeGuides } from './TreeGuides.js';
 import { DROP_TARGET_FILL, DROP_TARGET_INK, useSidebarDropTarget } from './use-drop-target.js';
 import { useCursorStop } from './use-sidebar-keys.js';
+import {
+  MULTI_SELECTED_RING,
+  selectionId,
+  selectionRange,
+  selectionSingleClick,
+  selectionToggle,
+  useMultiSelectionStore,
+} from './selection.js';
 
 /** Сколько символов задачи показывает тултип (план 3.3). */
 const TASK_PREVIEW = 300;
@@ -155,6 +167,10 @@ export const SessionRow = memo(function SessionRow({
   // Цель броска другой сессии (2.5, диалог 1.6): только строка вне комнаты — участника принимает строка комнаты целиком.
   const { setNodeRef: setDropRef, over } = useSidebarDropTarget(workKey, { kind: 'session-row', sessionId: session.id }, !inRoom);
   const stop = useCursorStop(workKey, session.id, false);
+  // Множественный выбор (план 2026-11-30, §2.1): строка в массовом наборе — `data-multi-selected`,
+  // `aria-selected` и рамка поверх подкраски needs-you/unseen. Подписка вернёт новое значение,
+  // только когда членство строки в наборе сменилось (строка — `memo`).
+  const multi = useMultiSelectionStore((state) => state.ids.includes(selectionId({ workKey, kind: 'session', id: session.id })));
 
   // Тултип под своим управлением (раунд исправлений 1 куска 3.3, ревью B, находка 1): после
   // перетаскивания соседней строки наведение показывало тултип перетащенной. Строка —
@@ -282,10 +298,11 @@ export const SessionRow = memo(function SessionRow({
           // Строка — узел дерева сайдбара; в порядке Tab — только под курсором (roving
           // tabindex, раунд исправлений 1): иначе Tab шёл по всем строкам всех карточек.
           role="treeitem"
-          aria-selected={stop}
+          aria-selected={multi}
           tabIndex={stop ? 0 : -1}
           data-session-id={session.id}
           data-selected={selected}
+          {...(multi ? { 'data-multi-selected': '' } : {})}
           {...(draggable ? { 'data-draggable': '' } : {})}
           {...(over ? { 'data-drop-over': '' } : {})}
           onPointerDown={listeners?.onPointerDown as ((event: PointerEvent<HTMLDivElement>) => void) | undefined}
@@ -296,13 +313,29 @@ export const SessionRow = memo(function SessionRow({
             event.stopPropagation();
             // Клик и клавиши из порталов меню и диалогов строки всплывают по дереву React
             // сюда же — это не клик по строке (кусок 3.4).
-            if (event.currentTarget.contains(event.target as Node)) onOpen();
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            // Множественный выбор: модифицированный клик строку не открывает (план 2026-11-30, §2.1).
+            const item = { workKey, kind: 'session' as const, id: session.id };
+            if (event.ctrlKey || event.metaKey) {
+              selectionToggle(item);
+              return;
+            }
+            if (event.shiftKey) {
+              selectionRange(item);
+              return;
+            }
+            selectionSingleClick(item);
+            onOpen();
           }}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
+            // Модифицированные клавиши — клавиатура списка: Ctrl/Cmd+Space переключает строку
+            // в наборе, не открывая её (обработчик уходит в `use-sidebar-keys`).
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             if (!event.currentTarget.contains(event.target as Node)) return;
             event.preventDefault();
             event.stopPropagation();
+            selectionSingleClick({ workKey, kind: 'session', id: session.id });
             onOpen();
           }}
           style={inRoom ? { paddingLeft: '18px' } : { marginLeft: `${depth * TREE_STEP}px`, paddingLeft: '8px' }}
@@ -327,6 +360,9 @@ export const SessionRow = memo(function SessionRow({
                   : selected
                     ? 'bg-work-sidebar-accent'
                     : 'hover:bg-work-sidebar-accent',
+            // Отметка массового набора поверх любой заливки (needs-you/unseen не стирают выбор);
+            // цель броска (2.5) по-прежнему бьёт всё — её рамка единственная.
+            multi && !over ? MULTI_SELECTED_RING : '',
             over && DROP_TARGET_INK,
           )}
           // Закрытая строка приглушена цветом текста (styles/dimmed.css), не opacity (ревью M12).

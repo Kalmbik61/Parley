@@ -9,7 +9,7 @@ import { DEFAULT_CONFIG } from '../config.js';
 import { MCP_SERVER_NAME } from '../names.js';
 import { PROVIDERS, selectableModels } from '../providers.js';
 import { clearSecret, writeSecret } from '../secrets.js';
-import { LEAD_ROLE, memberRole } from '../work/brief.js';
+import { buildBrief, DISCUSSION_LEAD_ROLE, LEAD_ROLE, discussionMemberRole, memberRole } from '../work/brief.js';
 import { GUIDE, GUIDE_TOPICS, guideTopic } from '../work/guide.js';
 import {
   addSession,
@@ -46,7 +46,7 @@ import {
   waitTimeoutMs,
   type ToolRunner,
 } from './tools.js';
-import { writeLetters, type NewLetter } from '../work/letter-store.js';
+import { storeLetterReads, writeLetters, type NewLetter } from '../work/letter-store.js';
 import { workDb } from '../work/db.js';
 
 /** Подмена `finishSession`: перед сменой `result` тест видит, что уже записано в карту (порядок записей `report done`). */
@@ -234,6 +234,7 @@ describe('список инструментов', () => {
 
     expect(tools.map((tool) => tool.name).sort()).toEqual([
       'add_to_room',
+      'archive_room',
       'attempt_status',
       'attempt_submit',
       'attempt_verify',
@@ -291,6 +292,18 @@ describe('список инструментов', () => {
     // Предел текста в схеме — та же константа, что держит setProposal.
     expect(JSON.stringify(propose?.inputSchema.properties?.['text'])).toContain(
       String(PROPOSAL_TEXT_MAX),
+    );
+  });
+
+  it('archive_room: room обязателен, право — созданная и принадлежащая комната, без остановки участников', async () => {
+    const client = await connect('s-01');
+    const { tools } = await client.listTools();
+    const archive = tools.find((tool) => tool.name === 'archive_room');
+
+    expect(archive?.inputSchema.required).toEqual(['room']);
+    expect(Object.keys(archive?.inputSchema.properties ?? {})).toEqual(['room']);
+    expect(archive?.description).toBe(
+      'Archive a room you created and own. No active plan or proposal; participants are not stopped.',
     );
   });
 
@@ -1962,6 +1975,7 @@ describe('send_message и check_inbox в комнате', () => {
         lead: string;
         leadLabel: string;
         proposalWaiting: boolean;
+        mode: string;
         hint: string;
       };
     }
@@ -1988,6 +2002,7 @@ describe('send_message и check_inbox в комнате', () => {
         lead: 's-01',
         leadLabel,
         proposalWaiting: false,
+        mode: 'free',
         hint: LEAD_ROLE,
       });
 
@@ -1998,9 +2013,28 @@ describe('send_message и check_inbox в комнате', () => {
         lead: 's-01',
         leadLabel,
         proposalWaiting: false,
+        mode: 'free',
         hint: memberRole('@s02'),
       });
       expect(forMember?.roomTask?.hint).toContain('@s02');
+    });
+
+    it('комната discussion: roomTask несёт mode и двухфазные подсказки, в free они прежние', async () => {
+      const { owner, a } = await roomSetup();
+      await updateMap(project, workId, (map) => {
+        map.rooms[0]!.mode = 'discussion';
+      });
+      await humanSays();
+
+      const [forLead] = await inboxOf(owner);
+      expect(forLead?.roomTask).toMatchObject({ role: 'lead', mode: 'discussion', hint: DISCUSSION_LEAD_ROLE });
+      expect(forLead?.roomTask?.hint).toContain('`propose_decision` is refused in this room');
+      expect(forLead?.roomTask?.hint).not.toBe(LEAD_ROLE);
+
+      const [forMember] = await inboxOf(a);
+      expect(forMember?.roomTask).toMatchObject({ role: 'member', mode: 'discussion', hint: discussionMemberRole('@s02') });
+      expect(forMember?.roomTask?.hint).toContain('yours is `@s02`');
+      expect(forMember?.roomTask?.hint).not.toBe(memberRole('@s02'));
     });
 
     it('адресное письмо человека в комнате — без toEveryone и без roomTask', async () => {
@@ -4091,5 +4125,233 @@ describe('createToolRunner: инструменты Parley без транспо�
       expect(client.getServerCapabilities()?.experimental).toBeUndefined();
       expect(client.getInstructions()).toBeUndefined();
     });
+  });
+});
+
+describe('комната discussion: сквозной сценарий без карточек (план discussion, T5)', () => {
+  interface TrailMessage {
+    id: string;
+    from: string;
+    text: string;
+    kind: string;
+    toEveryone?: boolean;
+    roomTask?: { role: string; lead: string; mode: string; hint: string; proposalWaiting: boolean };
+  }
+
+  const TASK = 'Придумайте, как убрать флаки в тестах комнат';
+  const POSITION_A = 'Позиция бэка: чинить ретраем.';
+  const POSITION_B = 'Позиция ревью: чинить фикстурой.';
+  const SUMMARY = 'Итог: чиним фикстурой. @s02 — реализация, @s03 — проверка.';
+  const GO = 'Делайте';
+  const PART_A = '@s02 твоя часть: реализация';
+  const PART_B = '@s03 твоя часть: проверка';
+
+  /**
+   * Комната r-01 в режиме discussion: ведущий s-01, участники s-02 и s-03; приглашения уже забраны.
+   * Режим при создании ставит человек хостовым `rooms.create` (см. rooms.test.ts хоста); MCP `create_room`
+   * его не принимает, поэтому здесь режим дописывается в карту тем же полем.
+   */
+  async function discussionRoom(): Promise<{ lead: Client; a: Client; b: Client }> {
+    const lead = await connect('s-01');
+    await addHistoricalSession(lead, { provider: 'claude', label: 'бэк', task: 'делать' }); // s-02
+    await addHistoricalSession(lead, { provider: 'claude', label: 'ревью', task: 'делать' }); // s-03
+    await callOk(lead, 'create_room', { title: 'обсуждение', members: ['s-01', 's-02', 's-03'], lead: 's-01' });
+    await updateMap(project, workId, (map) => {
+      map.rooms[0]!.mode = 'discussion';
+    });
+    const a = await connect('s-02');
+    const b = await connect('s-03');
+    await callOk(a, 'check_inbox');
+    await callOk(b, 'check_inbox');
+    return { lead, a, b };
+  }
+
+  /** Письмо человека всем в r-01: тот же след в журнале, что пишет хостовый `rooms.send` с пустым `to`. */
+  const humanToAll = (text: string): Promise<unknown> =>
+    updateMap(project, workId, (map, letters) => {
+      letters.add({ kind: 'note', from: HUMAN, to: [], text, roomId: 'r-01' });
+    });
+
+  const inboxOf = async (client: Client): Promise<TrailMessage[]> =>
+    (await callOk(client, 'check_inbox'))['messages'] as TrailMessage[];
+
+  it('задача → позиции → итог → «Делайте» → раздача → отчёты: ни proposal, ни карточек', async () => {
+    const { lead, a, b } = await discussionRoom();
+
+    // Задача всем: ведущий и участник получают разные подсказки и режим комнаты.
+    await humanToAll(TASK);
+    const [leadTask] = await inboxOf(lead);
+    expect(leadTask).toMatchObject({ text: TASK, toEveryone: true });
+    expect(leadTask?.roomTask).toMatchObject({ role: 'lead', mode: 'discussion', hint: DISCUSSION_LEAD_ROLE });
+    const [memberTask] = await inboxOf(a);
+    expect(memberTask?.roomTask).toMatchObject({ role: 'member', mode: 'discussion', hint: discussionMemberRole('@s02') });
+    expect(leadTask?.roomTask?.hint).not.toBe(memberTask?.roomTask?.hint);
+    await inboxOf(b);
+
+    // Позиции участников и итог ведущего — обычные письма; слот proposal остаётся пустым.
+    await callOk(a, 'send_message', { room: 'r-01', text: POSITION_A, replyTo: leadTask!.id });
+    await callOk(b, 'send_message', { room: 'r-01', text: POSITION_B, replyTo: leadTask!.id });
+    expect((await inboxOf(lead)).map((message) => message.text)).toEqual([POSITION_A, POSITION_B]);
+    await callOk(lead, 'send_message', { room: 'r-01', kind: 'decision', text: SUMMARY });
+
+    let map = await readMapFile();
+    expect(map.rooms[0]!.proposal).toBeNull();
+    expect(map.messages.find((message) => message.kind === 'decision' && message.roomId === 'r-01'))
+      .toMatchObject({ from: 's-01', text: SUMMARY });
+
+    // propose_decision отклонён в любой форме, карта не меняется.
+    const before = workVersion(project, workId);
+    const textForm = await call(lead, 'propose_decision', { room: 'r-01', text: 'Делаем фикстурой' });
+    expect(textForm.isError).toBe(true);
+    expect(textForm.text).toMatch(/discussion/);
+    const planForm = await call(lead, 'propose_decision', {
+      room: 'r-01',
+      text: 'Делаем фикстурой',
+      plan: {
+        mode: 'verified',
+        goal: 'Убрать флаки',
+        items: [{ id: 1, title: 'Реализация', owner: 's-02', scope: 'src/a.ts', criteria: ['Тест зелёный'], verifier: 's-03' }],
+      },
+    });
+    expect(planForm.isError).toBe(true);
+    expect(planForm.text).toMatch(/discussion/);
+    const completionForm = await call(lead, 'propose_decision', { room: 'r-01', kind: 'completion', planId: 'pl-01', rev: 0, text: 'Готово' });
+    expect(completionForm.isError).toBe(true);
+    expect(workVersion(project, workId)).toBe(before);
+
+    // Поручение человека: ведущий раздаёт части без proposal и карточки завершения.
+    await humanToAll(GO);
+    const [goLetter] = await inboxOf(lead);
+    expect(goLetter).toMatchObject({ text: GO, toEveryone: true });
+    expect(goLetter?.roomTask).toMatchObject({ role: 'lead', mode: 'discussion', proposalWaiting: false });
+    await callOk(lead, 'send_message', { room: 'r-01', to: 's-02', text: PART_A, replyTo: goLetter!.id });
+    await callOk(lead, 'send_message', { room: 'r-01', to: 's-03', text: PART_B, replyTo: goLetter!.id });
+    expect((await inboxOf(a)).map((message) => message.text)).toContain(PART_A);
+    expect((await inboxOf(b)).map((message) => message.text)).toContain(PART_B);
+
+    map = await readMapFile();
+    expect(map.rooms[0]!.proposal).toBeNull();
+    expect(map.plans ?? []).toEqual([]);
+
+    // Отчёты участников и итоговый report ведущего — существующий путь.
+    await callOk(a, 'report', { status: 'done', summary: 'реализация готова' });
+    await callOk(b, 'report', { status: 'done', summary: 'проверка пройдена' });
+    const done = await callOk(lead, 'report', { status: 'done', summary: 'обсуждение и работа завершены' });
+    expect(done['status']).toBe('done');
+    map = await readMapFile();
+    expect(session(map, 's-01').result).toBe('done');
+    expect(session(map, 's-02').result).toBe('done');
+    expect(session(map, 's-03').result).toBe('done');
+  });
+
+  it('restart-safe: новый читатель видит весь след в журнале без поля фазы', async () => {
+    const { lead, a, b } = await discussionRoom();
+    await humanToAll(TASK);
+    const [leadTask] = await inboxOf(lead);
+    await inboxOf(a);
+    await inboxOf(b);
+    await callOk(a, 'send_message', { room: 'r-01', text: POSITION_A, replyTo: leadTask!.id });
+    await callOk(b, 'send_message', { room: 'r-01', text: POSITION_B, replyTo: leadTask!.id });
+    await inboxOf(lead);
+    await callOk(lead, 'send_message', { room: 'r-01', kind: 'decision', text: SUMMARY });
+    await humanToAll(GO);
+    const [goLetter] = await inboxOf(lead);
+    await callOk(lead, 'send_message', { room: 'r-01', to: 's-02', text: PART_A, replyTo: goLetter!.id });
+    await callOk(lead, 'send_message', { room: 'r-01', to: 's-03', text: PART_B, replyTo: goLetter!.id });
+
+    // Читатель «после перезапуска»: карта заново с диска, в комнате нет ни поля фазы, ни proposal.
+    const fresh = await readMap(project, workId);
+    const room = fresh.rooms[0]!;
+    expect(room.proposal).toBeNull();
+    expect(Object.keys(room).filter((key) => /phase|stage/i.test(key))).toEqual([]);
+    // Роль ведущего выводится из режима комнаты и журнала, а не из сохранённого состояния.
+    expect(buildBrief(fresh, 's-01', storeLetterReads(project, workId))).toContain('you are the lead of a discussion room');
+
+    // Лента глазами свежего читателя: весь сценарий в исходном порядке.
+    const late = await connect('s-03');
+    const feed = (await callOk(late, 'read_room', { room: 'r-01' }))['messages'] as TrailMessage[];
+    const trail = [TASK, POSITION_A, POSITION_B, SUMMARY, GO, PART_A, PART_B];
+    expect(feed.map((message) => message.text).filter((text) => trail.includes(text))).toEqual(trail);
+    expect(feed.find((message) => message.text === SUMMARY)).toMatchObject({ kind: 'decision', from: 's-01' });
+  });
+
+  it('в free та же цепочка требует propose_decision и принятия человеком', async () => {
+    const owner = await connect('s-01');
+    await addHistoricalSession(owner, { provider: 'claude', label: 'бэк', task: 'делать' }); // s-02
+    await addHistoricalSession(owner, { provider: 'claude', label: 'ревью', task: 'делать' }); // s-03
+    await callOk(owner, 'create_room', { title: 'free', members: ['s-01', 's-02', 's-03'], lead: 's-01' });
+    await humanToAll(TASK);
+
+    const [task] = await inboxOf(owner);
+    expect(task?.roomTask).toMatchObject({ role: 'lead', mode: 'free', hint: LEAD_ROLE });
+
+    // Итог обычным сообщением карточку не создаёт — в free она нужна отдельным вызовом.
+    await callOk(owner, 'send_message', { room: 'r-01', kind: 'decision', text: SUMMARY });
+    expect((await readMapFile()).rooms[0]!.proposal).toBeNull();
+
+    // Без карточки работа не начинается: ведущий обязан предложить решение…
+    expect(await callOk(owner, 'propose_decision', { room: 'r-01', text: 'Делаем фикстурой' })).toEqual({ proposalId: 'p-01', rev: 0 });
+    expect((await readMapFile()).rooms[0]!.proposal).toMatchObject({ id: 'p-01', from: 's-01', text: 'Делаем фикстурой' });
+
+    // …а принимает её человек существующим путём.
+    await updateMap(project, workId, (map, letters) => {
+      resolveProposal(map, letters, 'r-01', 'p-01', 'accept', { note: 'давайте' });
+    });
+    expect((await readMapFile()).rooms[0]!.proposal).toBeNull();
+  });
+});
+
+
+describe('archive_room: создатель и текущий owner', () => {
+  async function ownedRoom(): Promise<Client> {
+    const owner = await connect('s-01');
+    for (const label of ['Lead B', 'Member C']) await addHistoricalSession(owner, { provider: 'claude', label, task: 'bounded' });
+    await callOk(owner, 'create_room', { title: 'Owned room', members: ['s-02'], lead: 's-02' });
+    await updateMap(project, workId, (map) => transitionSession(map, 's-02', 'active'));
+    return owner;
+  }
+
+  it('архивирует вне membership, повтор идемпотентен, участник не закрыт и уведомление называет актора', async () => {
+    const owner = await ownedRoom();
+    const updatedAt = (await readMapFile()).work.updatedAt;
+
+    expect(await callOk(owner, 'archive_room', { room: 'r-01' })).toEqual({ roomId: 'r-01', alreadyArchived: false });
+    expect(await callOk(owner, 'archive_room', { room: 'r-01' })).toEqual({ roomId: 'r-01', alreadyArchived: true });
+
+    const map = await readMapFile();
+    expect(map.rooms[0]).toMatchObject({ creator: 's-01', ownerId: 's-01', proposal: null });
+    expect(map.rooms[0]?.archivedAt).toEqual(expect.any(String));
+    expect(map.work.updatedAt).toBe(updatedAt);
+    expect(map.sessions.find((session) => session.id === 's-02')?.lifecycle).not.toBe('closed');
+    expect(map.messages.filter((message) => message.text.includes('archived by'))).toHaveLength(2);
+    expect(map.messages.some((message) => message.text === 'Room archived by S01.')).toBe(true);
+    expect(map.messages.some((message) => message.text === 'Room "Owned room" was archived by S01. You are no longer in an open room.')).toBe(true);
+    expect((await call(owner, 'send_message', { room: 'r-01', text: 'write' })).isError).toBe(true);
+    expect((await call(owner, 'read_room', { room: 'r-01' })).isError).toBe(false);
+  });
+
+  it('другой агент, переданное владение и лишние аргументы отклоняются без записи', async () => {
+    const owner = await ownedRoom();
+    const other = await connect('s-02');
+    const before = JSON.stringify(await readMapFile());
+
+    expect((await call(other, 'archive_room', { room: 'r-01' })).isError).toBe(true);
+    expect((await call(owner, 'archive_room', { room: 'r-01', actor: 's-01' })).isError).toBe(true);
+    expect((await call(owner, 'archive_room', { room: 'r-01', stopSessions: true })).isError).toBe(true);
+    expect(JSON.stringify(await readMapFile())).toBe(before);
+    await updateMap(project, workId, (map) => { map.rooms[0]!.ownerId = 's-02'; });
+    const transferredBefore = JSON.stringify(await readMapFile());
+    expect((await call(owner, 'archive_room', { room: 'r-01' })).isError).toBe(true);
+    expect(JSON.stringify(await readMapFile())).toBe(transferredBefore);
+  });
+
+  it('pending proposal отклоняется без архивации и новых писем', async () => {
+    const owner = await ownedRoom();
+    const lead = await connect('s-02');
+    await callOk(lead, 'propose_decision', { room: 'r-01', text: 'Ждём человека' });
+    const before = JSON.stringify(await readMapFile());
+
+    expect((await call(owner, 'archive_room', { room: 'r-01' })).isError).toBe(true);
+    expect(JSON.stringify(await readMapFile())).toBe(before);
   });
 });

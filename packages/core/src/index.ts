@@ -282,6 +282,7 @@ export {
   addRoomOriginMessage,
   addSystemMessage,
   archiveRoom,
+  archiveAgentRoom,
   deleteRoom,
   isCreatedDescendant,
   isDescendant,

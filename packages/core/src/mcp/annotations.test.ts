@@ -52,6 +52,7 @@ const TABLE: Record<string, Hints> = {
   send_message: WRITE,
   create_room: WRITE,
   add_to_room: WRITE,
+  archive_room: WRITE,
   attempt_status: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   attempt_submit: WRITE,
   attempt_verify: WRITE,
@@ -156,7 +157,7 @@ beforeEach(async () => {
     addSession(current, { provider: 'claude', label: 'план', task: 'составить план' });
     addSession(current, { provider: 'claude', label: 'бэк', task: 'бэкенд', parent: null }).parent = 's-01';
     addSession(current, { provider: 'claude', label: 'тесты', task: 'тесты', parent: null }).parent = 's-01';
-    addRoom(current, { title: 'Разбор', creator: 's-01', members: ['s-01', 's-02'], lead: 's-01' });
+    addRoom(current, { title: 'Разбор', creator: 's-01', ownerId: 's-01', members: ['s-01', 's-02'], lead: 's-01' });
     letters.add({ roomId: null, from: 's-02', to: ['s-01'], text: 'Что делаем?', kind: 'question' });
     letters.add({ from: 's-02', to: [], text: 'Готов', kind: 'note', roomId: 'r-01' });
   });
@@ -258,6 +259,7 @@ describe('аннотации инструментов parley: правда по 
     { name: 'send_message', args: { to: 's-02', text: 'привет' } },
     { name: 'create_room', args: { title: 'Ещё', members: ['s-03'], lead: 's-03' } },
     { name: 'add_to_room', args: { room: 'r-01', session: 's-03' } },
+    { name: 'archive_room', args: { room: 'r-01' } },
     { name: 'propose_decision', args: { room: 'r-01', text: 'делаем так' } },
     { name: 'check_inbox', args: {} },
     // Письма лежат непрочитанными: wait_for отдаёт их сразу и отмечает прочитанными.

@@ -26,7 +26,7 @@ const fixture = {
         ],
         rooms: [
           {
-            id: 'r-01', title: 'Room', creator: 's-01', ownerId: 's-01', members: ['s-01'], createdAt: 'x', lead: 's-01', mode: 'free',
+            id: 'r-01', title: 'Room', creator: 's-01', ownerId: 's-01', members: ['s-01'], createdAt: 'x', lead: 's-01', mode: 'discussion',
             archivedAt: '2026-10-02T00:00:00Z', memberLog: [],
             proposal: { kind: 'decision', id: 'p-01', from: 's-01', text: 'go', rev: 0, at: 't', plan: { id: 'pl-3', rev: 4, autonomous: { checks: [{ argv: ['rm'], env: { K: 'v' } }] }, log: ['x'] } },
           },
@@ -83,7 +83,7 @@ describe('projectWorksSnapshot', () => {
     }]);
     expect(w.sessions[1]).toMatchObject({ lifecycle: 'closed', result: 'done', role: null, model: null, stuck: { kind: 'limit' } });
     expect(w.rooms[0]).toEqual({
-      id: 'r-01', title: 'Room', members: ['s-01'], lead: 's-01', ownerId: 's-01', mode: 'free', archived: true,
+      id: 'r-01', title: 'Room', members: ['s-01'], lead: 's-01', ownerId: 's-01', mode: 'discussion', archived: true,
       proposal: { kind: 'decision', id: 'p-01', from: 's-01', text: 'go', rev: 0, at: 't', planId: 'pl-3', planRev: 4 },
       messages: { total: 3, unread: 1 },
     });

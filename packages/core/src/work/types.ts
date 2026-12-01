@@ -382,8 +382,8 @@ export const PARLEY = 'parley';
 /** Актор движка в log и правилах плана (план автономной комнаты, §2). */
 export const ENGINE = 'engine';
 
-export type RoomMode = 'free' | 'checklist' | 'verified' | 'autonomous';
-export type PlanMode = Exclude<RoomMode, 'free'>;
+export type RoomMode = 'discussion' | 'free' | 'checklist' | 'verified' | 'autonomous';
+export type PlanMode = Exclude<RoomMode, 'free' | 'discussion'>;
 export type PlanStatus = 'proposed' | 'active' | 'completing' | 'completed' | 'cancelled';
 export type PlanItemStatus = 'waiting' | 'ready' | 'in_progress' | 'done' | 'blocked' | 'verified' | 'returned';
 export interface PlanEvidence { text: string; artifacts: string[] }

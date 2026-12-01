@@ -180,7 +180,7 @@ export const PLAN_TOOLS: Tool[] = [
         room: { type: "string", pattern: "^r-[0-9]+$", maxLength: 128 },
         mode: {
           type: "string",
-          enum: ["free", "checklist", "verified", "autonomous"],
+          enum: ["discussion", "free", "checklist", "verified", "autonomous"],
         },
         reason: text,
       },
@@ -526,7 +526,7 @@ export async function planTool(
           typeof args.room !== "string" ||
           !/^r-\d+$/.test(args.room) ||
           args.room.length > 128 ||
-          !["free", "checklist", "verified", "autonomous"].includes(
+          !["discussion", "free", "checklist", "verified", "autonomous"].includes(
             String(args.mode),
           ) ||
           !validText(args.reason) ||
@@ -538,7 +538,7 @@ export async function planTool(
           letters,
           args.room,
           actor,
-          args.mode as "free" | "checklist" | "verified" | "autonomous",
+          args.mode as "discussion" | "free" | "checklist" | "verified" | "autonomous",
           args.reason,
         );
         // Строка «switched the room» пишется последней: пересчёт плана может дописать свои строки раньше неё. Берём её

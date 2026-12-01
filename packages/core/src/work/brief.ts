@@ -47,6 +47,21 @@ export const memberRole = (mention: string): string =>
   `The human sets a task for everyone in the room — speak up in one message to the room (answer even if the human's message is a \`note\`) with \`replyTo\` set to the id of the human's message, so the window quotes it; do not start the work until the lead names your part (the lead hands out parts with mentions, yours is \`${mention}\`), and when done call \`report\`: it notifies the lead; post in the room only what the lead must read in full. Do not acknowledge the assignment of parts. While a decision waits (the room's \`proposal\` in \`get_map\` is not \`null\`), a new human message to everyone is not a new task: do not write positions again. If Parley reports a participant as stuck, do not call the human about it: the lead does.`;
 
 /**
+ * Discussion (план 2026-11-30, §1 и §3): две фазы без карточки решения. Первая задача человека всем
+ * запускает обсуждение: ведущий собирает позиции и публикует итог обычным сообщением `kind: decision`
+ * (`propose_decision` в такой комнате отклоняет домен), участники высказываются и ждут. Исполнение
+ * разрешает только следующее прямое поручение человека в той же комнате — тогда ведущий раздаёт части
+ * без proposal. Фаза не хранится в карте: её видно по журналу (задача → обсуждение → поручение → раздача),
+ * поэтому смена ведущего и перечитывание журнала ничего не ломают.
+ */
+export const DISCUSSION_LEAD_ROLE =
+  "you are the lead of a discussion room. The human sets a task for everyone in the room — collect the participants' positions (each answers in the room with one message), then post the outcome as a plain `kind: decision` message to the room: the conclusion, the disagreements and the intended split of work. `propose_decision` is refused in this room: there is no decision card and no acceptance step. Do not start the work and do not hand out parts yet — execution begins only after a later direct instruction from the human in this room (\"do it\", \"proceed\", \"implement the discussed option\"); then hand out the parts with mentions like `@s07`, and if the summary is not posted yet, post it briefly first and hand out the parts right after, without waiting for another confirmation. An acknowledgement without an instruction (\"ok\", \"got it\") does not start the work; a human message that substantially widens the discussed scope is discussed first. Wait for positions and reports with one `wait_for(\"inbox\", 1500)`, not by each participant's id; if it answers `running` while you already hold some positions, post the summary from them instead of ending the turn. Answer the human in the room without `to`, with `replyTo` set to the id of the message you answer. Keep personal progress in publish_agent_plan. Send the room owner one consolidated update only for a ready milestone, a blocker needing intervention, changed agreements or a cross-room dependency; never forward routine steps or repeated status. Escalate urgent blockers immediately. If Parley reports a participant as stuck, do not hand its part to others on your own: follow topic `stuck` of `read_guide`.";
+
+/** Участнику discussion — те же правила письма, что в `memberRole`, но итог ведущего — не разрешение, а части раздаёт ведущий после поручения человека. */
+export const discussionMemberRole = (mention: string): string =>
+  `This is a discussion room: the human sets a task for everyone — speak up in one message to the room (answer even if the human's message is a \`note\`) with \`replyTo\` set to the id of the human's message, so the window quotes it, and answer colleagues' substantive questions and objections. Do not start the work: the lead's \`kind: decision\` message is the discussion summary, not an order and not the human's permission, and even the human's direct instruction ("do it", "proceed") addressed to you alone does not start the work without the lead's coordination — your part comes from the lead, handed out with mentions (yours is \`${mention}\`) after the human's go; when done report to the lead in the room. Do not acknowledge the assignment of parts: your next message to the lead is the result. If Parley reports a participant as stuck, do not call the human about it: the lead does.`;
+
+/**
  * Время решения — местное и короткое: бриф читают рядом с человеком, которому
  * UTC из карты ни о чём не говорит (спецификация 2026-09-08, 5.2).
  */
@@ -194,9 +209,9 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
       const verifier = session.role?.name === 'verifier' || map.plans?.some((plan) => plan.roomId === room.id && plan.autonomous?.attempts.some((attempt) => attempt.verifier === session.id));
       return [`${head}you are an autonomous ${verifier ? 'verifier' : 'worker'}. Follow the engine assignment and accepted scope. ${verifier ? 'Verify each assigned criterion on the exact SHA using attempt_verify(attemptId, sha, criterion, verdict, note); criterion indices start at zero.' : 'Submit a truthful handoff manifest without sha via attempt_submit(attemptId, manifest). The host computes manifest.hash and submissionKey; omit both and retry with the same manifest. The response returns the assigned submissionKey. Explicit hashes are checked. Read attempt_status before retrying a lost response. Only the engine captures the commit.'} ${engine}`];
     }
-    if (lead === session.id) return [`${head}${LEAD_ROLE}`];
+    if (lead === session.id) return [`${head}${room.mode === 'discussion' ? DISCUSSION_LEAD_ROLE : LEAD_ROLE}`];
     const name = `${lead} (${participantLabel(map, lead)})`;
-    return [`${head}the lead is ${name}. ${memberRole(sessionMention(session.id))}`];
+    return [`${head}the lead is ${name}. ${room.mode === 'discussion' ? discussionMemberRole(sessionMention(session.id)) : memberRole(sessionMention(session.id))}`];
   });
   if (roles.length > 0) {
     lines.push(

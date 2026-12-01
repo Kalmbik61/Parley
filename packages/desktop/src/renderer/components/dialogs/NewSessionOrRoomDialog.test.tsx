@@ -360,7 +360,7 @@ describe('NewSessionOrRoomDialog — подсказки «?» у полей', ()
     await renderDialog({ room: true });
     const text = openHint('Mode');
     expect(text).toContain(S.dialogs.newSession.hints.mode);
-    for (const mode of ['free', 'checklist', 'verified'] as const) expect(text).toContain(`${S.plans.modes[mode]} — ${S.plans.modeHelp[mode]}`);
+    for (const mode of ['discussion', 'free', 'checklist', 'verified'] as const) expect(text).toContain(`${S.plans.modes[mode]} — ${S.plans.modeHelp[mode]}`);
   });
 
   it('клик по «?» подсказку не закрывает', async () => {
@@ -1408,10 +1408,20 @@ describe('рецепты комнат (P26, спека рецептов 6.1, 6.2
     ]);
   });
 
+  it('режим Discussion выбирается в диалоге и уходит в rooms.create явно', async () => {
+    const { onOpenChange } = await renderDialog();
+    await addAgent();
+    await chooseOption(modeSelect(), 'Discussion');
+    expect(modeSelect().textContent).toBe('Discussion');
+    fireEvent.click(button('Create room'));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(callsOf('rooms.create')[0]).toMatchObject({ mode: 'discussion' });
+  });
+
   it('режим, выбранный человеком, главнее режима рецепта; free не уходит параметром', async () => {
     const { onOpenChange } = await renderDialog();
     await pick('Plan & build');
-    await chooseOption(modeSelect(), 'Free');
+    await chooseOption(modeSelect(), 'Lightweight');
     fireEvent.click(button('Create room'));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(callsOf('rooms.create')[0]).not.toHaveProperty('mode');

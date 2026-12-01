@@ -1406,4 +1406,82 @@ describe('rooms.archive: живые процессы (стаб вместо clau
     expect(sessions.live(b)).toBe(false);
     expect((readStoredMap(project, workId)).rooms[0]?.archivedAt).toEqual(expect.any(String));
   });
+
+  // План 2026-11-30 (§2.3, T9): массовый Archive окна зовёт rooms.archive последовательно именно
+  // потому, что следующий вызов видит карту с уже архивированной комнатой. Здесь это подтверждается
+  // на общей сессии двух комнат; batch endpoint не добавляется.
+  it('общая сессия двух комнат: первая архивация её не останавливает, вторая — уже по обновлённой карте — останавливает', async () => {
+    const { sessions, stop, archive, base, workId, a, b, c, sleeping } = await rig();
+    // Вторая комната r-02 {a, c}: сессия a общая для обеих комнат.
+    await updateMap(project, workId, (map) => {
+      addRoom(map, { title: 'Вторая', creator: HUMAN, members: [a.sessionId, c.sessionId], lead: a.sessionId });
+    });
+
+    // Архивация r-01: b остаётся без открытой комнаты и останавливается; общая a — нет, у неё открытая r-02.
+    await expect(archive({ ...base, stopSessions: true }, request)).resolves.toEqual({ ok: true });
+    expect(stop.mock.calls.map(([ref]) => ref.sessionId)).toEqual([b.sessionId]);
+    await sleeping(1);
+    expect((readStoredMap(project, workId)).sessions.find((session) => session.id === a.sessionId)?.lifecycle).toBe('active');
+
+    // Архивация r-02 видит r-01 уже архивной: теперь без открытой комнаты остаются и a, и c.
+    await expect(archive({ ...base, roomId: 'r-02', stopSessions: true }, request)).resolves.toEqual({ ok: true });
+    expect(stop.mock.calls.map(([ref]) => ref.sessionId)).toEqual([b.sessionId, a.sessionId, c.sessionId]);
+    await sleeping(3);
+    expect(sessions.live(a)).toBe(false);
+  });
+});
+
+describe('rooms: комната discussion — журнал без карточек (план discussion, T5)', () => {
+  it('rooms.create(mode: discussion) → задача всем → «Делайте»: proposal не появляется, след — только письма человека', async () => {
+    const { client, dir, workId, ids } = await setup();
+    const [lead, a, b] = ids as [string, string, string];
+
+    const created = await call(client, 'rooms.create', {
+      projectPath: dir,
+      workId,
+      title: 'Обсуждение флаки',
+      members: [lead, a, b],
+      mode: 'discussion',
+      lead,
+    });
+    expect(created.result).toEqual({ roomId: 'r-01' });
+
+    const task = await call(client, 'rooms.send', {
+      projectPath: dir,
+      workId,
+      roomId: 'r-01',
+      to: [],
+      text: 'Разберите флаки в тестах комнат',
+      kind: 'note',
+    });
+    expect(task.error).toBeUndefined();
+    const go = await call(client, 'rooms.send', {
+      projectPath: dir,
+      workId,
+      roomId: 'r-01',
+      to: [],
+      text: 'Делайте',
+      kind: 'note',
+    });
+    expect(go.error).toBeUndefined();
+
+    // Свежий читатель карты (строки базы мимо кэша): режим записан, proposal и плана нет, поля фазы нет.
+    const map = readStoredMap(dir, workId);
+    const room = map.rooms[0]!;
+    expect(room).toMatchObject({ id: 'r-01', mode: 'discussion', proposal: null });
+    expect(Object.keys(room).filter((key) => /phase|stage/i.test(key))).toEqual([]);
+    expect(map.plans ?? []).toEqual([]);
+    expect(map.work.proposalSeq ?? 0).toBe(0);
+
+    // Весь ход сценария — два письма человека всем в исходном порядке; приглашения адресные и сюда не входят.
+    const broadcasts = map.messages.filter(
+      (message) => message.from === HUMAN && message.roomId === 'r-01' && message.to.length === 0,
+    );
+    expect(broadcasts.map((message) => message.text)).toEqual(['Разберите флаки в тестах комнат', 'Делайте']);
+
+    // Оба письма ждут каждого участника: прочтение — за check_inbox, а не за хостом.
+    for (const id of [lead, a, b]) {
+      expect(unreadFor(map, id).filter((message) => message.from === HUMAN && message.to.length === 0)).toHaveLength(2);
+    }
+  });
 });

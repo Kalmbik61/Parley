@@ -38,3 +38,27 @@ export function agentsLeftWithoutRoom(map: WindowWorkMap, room: Room): WorkSessi
     return inOther ? [] : [session];
   });
 }
+
+/**
+ * Тот же вопрос для набора комнат (план 2026-11-30, §2.2, T9): кого архивация всего набора оставит без открытой
+ * комнаты. Комнаты набора считаются уже архивными, поэтому сессия, общая для двух выбранных комнат, считается один
+ * раз и попадает в ответ, только если другой открытой комнаты вне набора у неё нет. Lifecycle не фильтруется — как в
+ * одиночном правиле; работающих для флажка «Also stop…» выбирает вызывающий (`archiveStops` в `sort.ts`).
+ */
+export function agentsLeftWithoutRooms(map: WindowWorkMap, rooms: readonly Room[]): WorkSession[] {
+  const archiving = new Set(rooms.map((room) => room.id));
+  const ids = new Set<string>();
+  for (const room of rooms) {
+    for (const id of room.members) {
+      if (id !== HUMAN) ids.add(id);
+    }
+  }
+  return [...ids].flatMap((id) => {
+    const session = map.sessions.find((candidate) => candidate.id === id);
+    if (session === undefined) return [];
+    const inOther = map.rooms.some(
+      (other) => !archiving.has(other.id) && !isRoomArchived(other) && other.members.includes(id),
+    );
+    return inOther ? [] : [session];
+  });
+}

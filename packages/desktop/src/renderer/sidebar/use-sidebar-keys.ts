@@ -4,8 +4,11 @@
  * обычной рамкой фокуса, Enter строки работает её собственным обработчиком, а Shift+F10
  * открывает меню того, что под фокусом.
  *
- * - Tab в сайдбар (или клик по пустому месту списка) ставит курсор на активную карточку.
+ * - Tab в сайдбар (или клик по пустому месту списка) ставит курсор на активную карточку; клик по пустому
+ *   месту ещё и очищает массовый набор (план 2026-11-30, §2.1).
  * - ↑↓ идут по карточкам и строкам сессий в порядке на экране; Enter открывает.
+ * - Shift+↑↓ расширяют массовый набор от курсора, Ctrl/Cmd+Space переключают текущую строку без открытия,
+ *   Escape набор очищает; обычные Enter/Space и Shift+F10 сохраняют прежнее поведение.
  * - → на карточке разворачивает закрытые сессии и архивные комнаты (`WorkSidebar`), ← сворачивает; ← на строке — к карточке.
  * - Строка комнаты (кусок 5, `[data-room-row]`) — тоже элемент курсора: → разворачивает её, ← сворачивает, а на
  *   свёрнутой уходит к карточке; Enter и пробел открывают комнату (обработчик самой строки). Без этого сессии
@@ -21,13 +24,16 @@
  *
  * Раунд исправлений 1: roving tabindex (WAI-ARIA tree). Точка входа в порядке Tab одна —
  * элемент под курсором (`useCursorStop`), остальные карточки и строки −1: Tab с курсора
- * уходит из списка одним нажатием, а не по всем строкам сессий.
+ * уходит из списка одним нажатием, а не по всем строкам сессий. С T7 (множественный выбор)
+ * `aria-selected` у treeitem отражает массовый набор (`selection.ts`), а точку входа
+ * обозначает roving tabindex — `tabIndex` 0 у элемента под курсором.
  */
 
-import { useEffect, useRef, type FocusEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useRef, type FocusEvent, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { create } from 'zustand';
 import { focusContext } from '../keys/focus-context.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
+import { selectionClear, selectionExtend, selectionReset, selectionToggle, type SelectionItem } from './selection.js';
 import { useSidebarSectionsStore } from './use-sidebar-sections.js';
 
 export interface SidebarCursor {
@@ -105,7 +111,17 @@ const setCursor = (cursor: SidebarCursor | null): void => {
 };
 
 /**
- * Точка входа ли этот элемент (tabIndex 0 и `aria-selected`). Пока курсора нет — активная
+ * Строка множественного выбора под курсором: сессия или комната. Карточка (`sessionId` и
+ * `roomId` оба `null`) строкой выбора не бывает — `null`.
+ */
+function selectionItemOf(cursor: SidebarCursor): SelectionItem | null {
+  if (cursor.sessionId !== null) return { workKey: cursor.workKey, kind: 'session', id: cursor.sessionId };
+  if (cursor.roomId != null && cursor.roomId !== undefined) return { workKey: cursor.workKey, kind: 'room', id: cursor.roomId };
+  return null;
+}
+
+/**
+ * Точка входа ли этот элемент (tabIndex 0). Пока курсора нет — активная
  * карточка. Элемент под курсором ушёл из DOM (сессия закрыта, работа удалена, карточка
  * уехала за край виртуального списка) — курсор сбрасывается, иначе в список не войти Tab.
  */
@@ -177,7 +193,7 @@ export interface SidebarKeysInput {
 export interface SidebarKeyHandlers {
   onFocus(event: FocusEvent<HTMLElement>): void;
   onKeyDown(event: KeyboardEvent<HTMLElement>): void;
-  onPointerDown(): void;
+  onPointerDown(event: PointerEvent<HTMLElement>): void;
   onPointerUp(): void;
 }
 
@@ -227,8 +243,10 @@ export function useSidebarKeys({ listRef, activeWorkKey, onActivateWork, onShowC
   }, [listRef]);
 
   return {
-    onPointerDown: () => {
+    onPointerDown: (event) => {
       pointer.current = true;
+      // Клик по пустому месту списка очищает массовый набор (план 2026-11-30, §2.1).
+      if (event.target === listRef.current) selectionClear();
     },
     onPointerUp: () => {
       pointer.current = false;
@@ -291,6 +309,30 @@ export function useSidebarKeys({ listRef, activeWorkKey, onActivateWork, onShowC
         );
         return;
       }
+
+      // Множественный выбор (план 2026-11-30, §2.1): модифицированные стрелки и пробел — до общего
+      // возврата с модификаторами ниже; меню и диалоги в порталах сюда не доходят.
+      if (event.key === 'Escape' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        selectionClear();
+        return;
+      }
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        const next = moveCursor(cursorElements(list).flatMap((item) => cursorOf(item) ?? []), current, event.key);
+        if (next !== null) {
+          setCursor(next);
+          elementOf(list, next)?.focus();
+          selectionExtend(selectionItemOf(current), selectionItemOf(next));
+        }
+        return;
+      }
+      if (event.key === ' ' && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+        // Ctrl/Cmd+Space — переключить строку под курсором без открытия.
+        event.preventDefault();
+        const item = selectionItemOf(current);
+        if (item !== null) selectionToggle(item);
+        return;
+      }
       if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
 
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -317,6 +359,7 @@ export function useSidebarKeys({ listRef, activeWorkKey, onActivateWork, onShowC
         }
       } else if (current.sessionId === null && event.key === 'Enter') {
         event.preventDefault();
+        selectionReset();
         onActivateWork(current.workKey);
       } else if (current.sessionId === null && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
         event.preventDefault();

@@ -169,6 +169,25 @@ describe('createRemoteToolRunner: инструменты агента через
     expect(seen[1]!.body['callId']).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it('archive_room объявляется и вызывается через /agent/tools без actor в аргументах', async () => {
+    const { agent, seen } = await fakeHost((_req, res, entry) =>
+      reply(res, 200, entry.body['op'] === 'list'
+        ? ok({ tools: [{ name: 'archive_room', inputSchema: { type: 'object', properties: { room: { type: 'string' } }, required: ['room'] } }] })
+        : ok({ content: [{ type: 'text', text: JSON.stringify({ roomId: 'r-01', alreadyArchived: false }) }] })));
+    const runner = createRemoteToolRunner(agent, { toolProfile: 'short' });
+
+    expect((await runner.list()).map((tool) => tool.name)).toEqual(['archive_room']);
+    const result = await runner.call('archive_room', { room: 'r-01' }, { threadId: '019a0c2e-5d3f-7b11-9c44-8e2f6a1b3c4d' });
+
+    expect(result.isError).not.toBe(true);
+    expect(JSON.parse(textOf(result))).toEqual({ roomId: 'r-01', alreadyArchived: false });
+    expect(seen.map((row) => row.url)).toEqual(['/agent/tools', '/agent/tools']);
+    expect(seen[1]!.authorization).toBe(`Bearer ${agent.token}`);
+    expect(seen[1]!.body).toMatchObject({ op: 'call', name: 'archive_room', args: { room: 'r-01' } });
+    expect(seen[1]!.body['args']).not.toHaveProperty('actor');
+    expect(seen[1]!.body['args']).not.toHaveProperty('stopSessions');
+  });
+
   it('повтор после обрыва несёт тот же callId', async () => {
     const { agent, seen } = await fakeHost((req, res, _entry, n) => (n === 1 ? req.socket.destroy() : reply(res, 200, ok(TOOL_OK))));
     const runner = createRemoteToolRunner(agent, {}, { retryDelaysMs: [10], retryBudgetMs: 1_000 });
