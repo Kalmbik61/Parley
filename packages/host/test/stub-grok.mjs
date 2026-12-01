@@ -14,8 +14,13 @@ const stateFile = id => {
   return path.join(profile, `e2e-${id}.json`);
 };
 
+const flagValue = (flag) => {
+  const index = args.indexOf(flag);
+  return index === -1 ? undefined : args[index + 1];
+};
+
 if (args.includes('--version') || args[0] === 'version') {
-  console.log('grok 1.0.92 (b06756fd6256)');
+  console.log('grok 1.0.97 (945b2101f8a1)');
   process.exit(0);
 }
 if (args.join(' ') === '--no-auto-update inspect --json') {
@@ -29,12 +34,17 @@ if (args.join(' ') === '--no-auto-update inspect --json') {
   console.log(JSON.stringify({ mcpServers }));
   process.exit(0);
 }
-if (args.includes('--resume') && args.includes('--leader-socket')) {
-  runNative(args[args.indexOf('--resume') + 1]);
+const leaderSocket = flagValue('--leader-socket');
+const sessionFlag = args.includes('--session-id') ? '--session-id' : args.includes('--resume') ? '--resume' : undefined;
+if (leaderSocket && sessionFlag && !args.includes('agent')) {
+  writeFileSync(leaderSocket, '');
+  try { runNative(flagValue(sessionFlag)); } catch { /* The TUI can be up before ACP state exists. */ }
   await new Promise(resolve => process.stdin.once('end', resolve));
   process.exit(0);
 }
-if (args.join(' ') !== '--no-auto-update agent --no-leader stdio') {
+const subscriber = args.includes('agent') && args.includes('--leader') && Boolean(leaderSocket);
+const noLeader = args.join(' ') === '--no-auto-update agent --no-leader stdio';
+if (!subscriber && !noLeader) {
   console.error('Grok test fixture accepts only its ACP and Terminal test commands');
   process.exit(2);
 }
@@ -289,9 +299,9 @@ function receive(message) {
       sessionId = method === 'session/new' ? randomUUID() : params.sessionId;
       if (!/^[a-f0-9-]{36}$/i.test(sessionId)) return error(id, -32602, 'Bad fixture session ID');
       mkdirSync(profile, { recursive: true });
-      if (method === 'session/new') session = { model: 'alpha', effort: 'low', mode: 'default', turn: 0, generation: 1, history: [] };
-      else {
-        if (!existsSync(stateFile(sessionId))) return error(id, -32603, 'No saved fixture session');
+      if (method === 'session/new' || !existsSync(stateFile(sessionId))) {
+        session = { model: 'alpha', effort: 'low', mode: 'default', turn: 0, generation: 1, history: [] };
+      } else {
         session = JSON.parse(readFileSync(stateFile(sessionId), 'utf8'));
         session.generation++;
       }

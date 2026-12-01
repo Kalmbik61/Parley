@@ -195,7 +195,7 @@ const opencode: CliDescriptor = {
   },
 };
 
-export const GROK_MIN_VERSION = '1.0.92';
+export const GROK_MIN_VERSION = '1.0.97';
 
 export function parseGrokVersion(output: string): string | null {
   return /^grok\s+(\d+\.\d+\.\d+)(?: \([a-f0-9]+\))?(?: \[stable\])?$/.exec(output.trim())?.[1] ?? null;

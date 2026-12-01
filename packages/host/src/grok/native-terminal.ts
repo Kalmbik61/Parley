@@ -11,6 +11,8 @@ interface NativeOptions {
   command: string;
   cwd: string;
   profile: string;
+  /** `new` passes `--session-id`; `resume` passes `--resume`. */
+  bind: 'new' | 'resume';
   sessionId: string;
   env: NodeJS.ProcessEnv;
   mcp: GrokMcpServer;
@@ -18,6 +20,8 @@ interface NativeOptions {
 
 export interface NativeGrokTerminal {
   launch: PtyLaunch;
+  /** Absolute `leader.sock` path inside the private home. */
+  socket: string;
   verify(): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -25,7 +29,7 @@ export interface NativeGrokTerminal {
 /** The xAI CLI recognizes Claude-compatible MCP config under HOME, but signs in under GROK_HOME. */
 export async function prepareGrokTerminal(options: NativeOptions): Promise<NativeGrokTerminal> {
   if (process.platform === 'win32') throw new HostError('bad_request', 'Native Grok Terminal handoff is not available on Windows.');
-  const { command, cwd, profile, sessionId, mcp } = options;
+  const { command, cwd, profile, bind, sessionId, mcp } = options;
   if (![command, cwd, profile, mcp.command].every(isAbsolute) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)) {
     throw new HostError('bad_request', 'Grok Terminal requires absolute paths and a valid saved conversation ID.');
   }
@@ -45,9 +49,11 @@ export async function prepareGrokTerminal(options: NativeOptions): Promise<Nativ
     throw new HostError('internal', 'Could not prepare the private Grok Terminal profile.');
   }
   const env = { ...grokSubscriptionEnv(options.env), HOME: temporaryHome, GROK_HOME: profile };
-  const args = ['--no-auto-update', '--leader-socket', join(temporaryHome, 'leader.sock'), '--resume', sessionId];
+  const socket = join(temporaryHome, 'leader.sock');
+  const args = ['--no-auto-update', '--leader-socket', socket, bind === 'new' ? '--session-id' : '--resume', sessionId];
   return {
     launch: { cwd, command, args, env, provider: 'grok', grokTerminal: true },
+    socket,
     verify: () => verifyMcp(command, cwd, env, mcp, join(temporaryHome, '.claude.json')),
     dispose,
   };

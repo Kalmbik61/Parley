@@ -14,7 +14,7 @@
 
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { CODEX_FEED_MIN_VERSION, FEED_CODEX_FEATURE, FEED_MIN_VERSION, FEED_OPENCODE_FEATURE, FEED_QWEN_FEATURE, GROK_CHAT_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, OPENCODE_FEED_MIN_VERSION, QWEN_FEED_MIN_VERSION, isCustomProviderId, refKey, type GrokSessionState, type SessionRef } from '@parley/protocol';
+import { CODEX_FEED_MIN_VERSION, FEED_CODEX_FEATURE, FEED_MIN_VERSION, FEED_OPENCODE_FEATURE, FEED_QWEN_FEATURE, GROK_CHAT_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, OPENCODE_FEED_MIN_VERSION, QWEN_FEED_MIN_VERSION, isCustomProviderId, refKey, type SessionRef } from '@parley/protocol';
 import type { TabSpec, TerminalView } from '../../shared/layout-types.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
@@ -110,11 +110,7 @@ export function effectiveView(
   tab: { view?: TerminalView },
   available: boolean | null,
   started: boolean | null,
-  provider?: string,
-  grokOwner?: GrokSessionState['owner'],
 ): TerminalView | null {
-  // A saved layout is not authority to attach Grok to a PTY. Only the current host owner is.
-  if (provider === 'grok') return available === true ? (grokOwner === 'terminal' ? 'terminal' : 'chat') : null;
   if (available === null) return null;
   if (!available) return 'terminal';
   if (tab.view !== undefined) return tab.view;

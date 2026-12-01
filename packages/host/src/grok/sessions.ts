@@ -35,6 +35,10 @@ interface OpenOptions {
   savedId: string | null;
   replayHistory?: boolean;
   handoff?: number;
+  /** Unix shared TUI. When set, connect resumes or loads `savedId` and never calls session/new. */
+  leaderSocket?: string;
+  /** True while that TUI is still the session PTY. */
+  tuiAlive?: () => boolean;
   /** Quiet/new context accompanies the first real turn. It never creates a turn by itself. */
   firstContext?: string;
 }
@@ -66,6 +70,7 @@ interface Runtime {
   exit?: ExitInfo;
   exitListeners: Set<(event: ExitInfo) => void>;
   firstContext?: string;
+  restartTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface Options {
@@ -76,6 +81,7 @@ interface Options {
   onState?: (ref: SessionRef, state: GrokRuntimeState | null) => void;
 }
 
+const SUBSCRIBER_RESTART_MS = 250;
 const failureLabels = {
   start: 'Grok could not start an ACP session',
   restore: 'Grok could not restore this saved conversation',
@@ -156,6 +162,9 @@ export function createGrokSessions(options: Options) {
   async function open(ref: SessionRef, spec: OpenOptions): Promise<Opened> {
     const key = refKey(ref);
     if (stopped) throw new HostError('conflict', 'The host is stopping Grok sessions.');
+    if (spec.leaderSocket !== undefined && (spec.savedId === null || spec.savedId === '')) {
+      throw new HostError('bad_request', 'Grok leader attach requires the conversation ID.');
+    }
     if (spec.replayHistory === true && options.feed.grokFinishHistory === undefined) {
       throw new HostError('conflict', 'Cannot safely reconcile native Grok Terminal history.');
     }
@@ -179,45 +188,72 @@ export function createGrokSessions(options: Options) {
         ...(spec.firstContext === undefined ? {} : { firstContext: spec.firstContext }),
       });
       if (!owns(run) || run.stopping) throw new HostError('conflict', 'Grok startup was stopped.');
-      const client = transport({
-        command: spec.command, cwd: spec.cwd, env: spec.env, mcpServers: spec.mcpServers,
-        ...(spec.savedId === null ? {} : { restore: { sessionId: spec.savedId, replayHistory: spec.replayHistory ?? replayHistory } }),
-        onUpdate(update) {
-          if (!owns(run) || run.stopping) return;
-          options.feed.grokUpdate(ref, run.feedRun, update);
-        },
-        onConfig(event) {
-          if (!owns(run) || run.stopping) return;
-          run.config = {
-            ...run.config,
-            ...(event.configOptions === undefined ? {} : { configOptions: event.configOptions }),
-            ...(event.modes === undefined ? {} : { modes: event.modes }),
-            ...(event.models === undefined ? {} : { models: event.models }),
-            ...(event.currentModeId === undefined ? {} : { currentModeId: event.currentModeId }),
-          };
-          for (const listener of run.configListeners) listener();
-          changed(run);
-        },
-        onRequest(request) {
-          if (!owns(run) || run.stopping) return;
-          run.pending.add(request.requestId);
-          options.feed.grokRequest(ref, run.feedRun, request);
-          options.activity?.(ref, 'blocked');
-        },
-        onRequestClosed(request) {
-          if (!owns(run)) return;
-          run.pending.delete(request.requestId);
-          options.feed.grokRequestClosed(ref, run.feedRun, request);
-          if (run.pending.size === 0 && run.busy && !run.stopping) options.activity?.(ref, 'working');
-        },
-        onExit(event) {
-          const signal = event.signal === null ? null : constants.signals[event.signal] ?? null;
-          run.exit = { exitCode: event.exitCode ?? (signal === null ? 1 : 128 + signal), signal };
-          drop(run);
-          for (const listener of run.exitListeners) listener(run.exit);
-          run.exitListeners.clear();
-        },
-      });
+      const replay = spec.replayHistory ?? replayHistory;
+      // A dead subscriber is not session death: the TUI pid stays, and the next attach resumes or loads.
+      function startSubscriber(replayHistoryOnOpen: boolean): Transport {
+        const client = transport({
+          command: spec.command, cwd: spec.cwd, env: spec.env, mcpServers: spec.mcpServers,
+          ...(spec.leaderSocket === undefined ? {} : { leaderSocket: spec.leaderSocket }),
+          ...(spec.savedId === null ? {} : { restore: { sessionId: spec.savedId, ...(replayHistoryOnOpen ? { replayHistory: true } : {}) } }),
+          onUpdate(update) {
+            if (!owns(run) || run.stopping) return;
+            options.feed.grokUpdate(ref, run.feedRun, update);
+          },
+          onConfig(event) {
+            if (!owns(run) || run.stopping) return;
+            run.config = {
+              ...run.config,
+              ...(event.configOptions === undefined ? {} : { configOptions: event.configOptions }),
+              ...(event.modes === undefined ? {} : { modes: event.modes }),
+              ...(event.models === undefined ? {} : { models: event.models }),
+              ...(event.currentModeId === undefined ? {} : { currentModeId: event.currentModeId }),
+            };
+            for (const listener of run.configListeners) listener();
+            changed(run);
+          },
+          onRequest(request) {
+            if (!owns(run) || run.stopping) return;
+            run.pending.add(request.requestId);
+            options.feed.grokRequest(ref, run.feedRun, request);
+            options.activity?.(ref, 'blocked');
+          },
+          onRequestClosed(request) {
+            if (!owns(run)) return;
+            run.pending.delete(request.requestId);
+            options.feed.grokRequestClosed(ref, run.feedRun, request);
+            if (run.pending.size === 0 && run.busy && !run.stopping) options.activity?.(ref, 'working');
+          },
+          onExit(event) {
+            if (run.transport !== undefined && run.transport !== client) return;
+            const restart = spec.leaderSocket !== undefined && !run.stopping && owns(run) && spec.tuiAlive?.() === true;
+            if (restart) {
+              delete run.transport;
+              clearTimeout(run.restartTimer);
+              run.restartTimer = setTimeout(() => {
+                delete run.restartTimer;
+                if (!owns(run) || run.stopping || spec.tuiAlive?.() !== true) return;
+                const next = startSubscriber(false);
+                if (!owns(run) || run.stopping || spec.tuiAlive?.() !== true) {
+                  void next.close().catch(() => {});
+                  return;
+                }
+                run.transport = next;
+                void next.connect().catch(() => {});
+              }, SUBSCRIBER_RESTART_MS);
+              run.restartTimer.unref?.();
+              return;
+            }
+            if (!owns(run)) return;
+            const signal = event.signal === null ? null : constants.signals[event.signal] ?? null;
+            run.exit = { exitCode: event.exitCode ?? (signal === null ? 1 : 128 + signal), signal };
+            drop(run);
+            for (const listener of run.exitListeners) listener(run.exit);
+            run.exitListeners.clear();
+          },
+        });
+        return client;
+      }
+      const client = startSubscriber(replay === true);
       run.transport = client;
       const connected = await client.connect();
       if (!owns(run) || run.stopping || client.pid === undefined) throw new HostError('conflict', 'Grok exited while opening the session.');
@@ -258,15 +294,17 @@ export function createGrokSessions(options: Options) {
   }
 
   function closeRun(run: Runtime): Promise<void> {
-    run.closing ??= Promise.resolve().then(async () => {
-      try { await run.transport?.close(); }
-      finally { drop(run); }
-    });
+    clearTimeout(run.restartTimer);
+    delete run.restartTimer;
     if (!run.stopping) {
       run.stopping = true;
       for (const listener of run.configListeners) listener();
       changed(run);
     }
+    run.closing ??= Promise.resolve().then(async () => {
+      try { await run.transport?.close(); }
+      finally { drop(run); }
+    });
     return run.closing;
   }
 

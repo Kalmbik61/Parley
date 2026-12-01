@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
-import { refKey, type GrokModeId, type GrokOwner, type GrokSessionState, type SessionRef } from '@parley/protocol';
+import { refKey, type GrokModeId, type GrokSessionState, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
@@ -18,7 +18,6 @@ interface Scope {
   state: GrokSessionState | null;
   generation: number;
   changing: number | null;
-  handingOff: boolean;
 }
 
 export function useGrokState(bridge: ParleyBridge, ref: SessionRef, enabled: boolean) {
@@ -27,7 +26,6 @@ export function useGrokState(bridge: ParleyBridge, ref: SessionRef, enabled: boo
   const [view, setView] = useState<{ scope: Scope; state: GrokSessionState | null }>();
   const [pending, setPending] = useState<{ scope: Scope; generation: number } | null>(null);
   const scope = useRef<Scope | null>(null);
-  const [handoff, setHandoff] = useState<Scope | null>(null);
 
   function update(current: Scope, state: GrokSessionState | null): boolean {
     if (scope.current !== current || (state !== null && (state.generation < current.generation ||
@@ -40,7 +38,7 @@ export function useGrokState(bridge: ParleyBridge, ref: SessionRef, enabled: boo
 
   useEffect(() => {
     if (!enabled) return;
-    const current: Scope = { key, revision: 0, state: null, generation: -1, changing: null, handingOff: false };
+    const current: Scope = { key, revision: 0, state: null, generation: -1, changing: null };
     scope.current = current;
     const off = bridge.on('grok.stateChanged', event => {
       if (refKey(event.ref) !== key) return;
@@ -61,7 +59,7 @@ export function useGrokState(bridge: ParleyBridge, ref: SessionRef, enabled: boo
   const change = async (choice: Change): Promise<void> => {
     const current = scope.current;
     const session = current?.state;
-    if (current?.key !== key || current.handingOff || session?.owner !== 'chat' || session.sessionId === null || session.busy) return;
+    if (current?.key !== key || session == null || session.sessionId === null || session.busy || session.owner === 'switching') return;
     const { generation } = session;
     if (current.changing === generation) return;
     const revision = current.revision;
@@ -81,32 +79,10 @@ export function useGrokState(bridge: ParleyBridge, ref: SessionRef, enabled: boo
     }
   };
 
-  const setOwner = async (owner: GrokOwner): Promise<void> => {
-    const current = scope.current;
-    const before = current?.state;
-    if (current?.key !== key || current.handingOff || before?.owner !== 'chat' || owner !== 'terminal' ||
-      before.sessionId === null || before.busy || current.changing === before.generation) return;
-    current.handingOff = true;
-    setHandoff(current);
-    try {
-      const reply = await bridge.call('grok.setOwner', { ref, generation: before.generation, owner });
-      if (reply.owner === owner && reply.sessionId === before.sessionId && reply.generation > before.generation &&
-        (current.state !== null || current.generation < reply.generation)) {
-        update(current, reply);
-      }
-    } catch (error) {
-      if (scope.current === current) toast.error(S.chat.grok.transferFailed(decodeIpcError(error).message));
-    } finally {
-      current.handingOff = false;
-      setHandoff(value => value === current ? null : value);
-    }
-  };
-
   const state = enabled && view?.scope.key === key && view.scope === scope.current ? view.state : null;
   return {
-    state, change, setOwner,
+    state, change,
     changing: pending?.scope === scope.current && pending.generation === state?.generation,
-    handingOff: handoff !== null && handoff === scope.current,
   };
 }
 

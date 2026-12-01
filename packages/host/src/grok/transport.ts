@@ -160,6 +160,8 @@ export interface GrokTransportOptions {
   clientVersion?: string;
   /** By default prefer resume (without replay), using load only if resume is unavailable. */
   restore?: { sessionId: string; replayHistory?: boolean };
+  /** Attach to a running TUI. `connect` then resumes or loads `restore.sessionId` and never calls `session/new`. */
+  leaderSocket?: string;
   requestTimeoutMs?: number;
   cancelTimeoutMs?: number;
   spawn?: (command: string, args: string[], options: SpawnOptionsWithStdioTuple<'pipe', 'pipe', 'pipe'>) => ChildProcessWithoutNullStreams;
@@ -289,13 +291,19 @@ export function createGrokTransport(options: GrokTransportOptions) {
   if (!isAbsolute(options.cwd) || options.mcpServers.some((server) => !isAbsolute(server.command))) {
     throw new GrokAcpError('Grok ACP requires absolute workspace and MCP command paths', 'invalid');
   }
-  if (options.restore?.sessionId === '') {
+  if (options.restore?.sessionId === '' || (options.leaderSocket !== undefined && options.restore?.sessionId === undefined)) {
     throw new GrokAcpError('Grok ACP requires a saved session ID to restore', 'invalid');
+  }
+  if (options.leaderSocket !== undefined && !isAbsolute(options.leaderSocket)) {
+    throw new GrokAcpError('Grok ACP requires an absolute leader socket path', 'invalid');
   }
   const env = grokSubscriptionEnv(options.env ?? process.env);
   const grouped = process.platform !== 'win32';
   const launch = options.spawn ?? spawn;
-  const child = launch(options.command, [...GROK_ACP_ARGS], {
+  const args = options.leaderSocket === undefined
+    ? [...GROK_ACP_ARGS]
+    : ['--no-auto-update', 'agent', '--leader', '--leader-socket', options.leaderSocket, 'stdio'];
+  const child = launch(options.command, args, {
     cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: grouped, windowsHide: true,
   });
   // Never log provider stderr. ACP reserves stdout for protocol frames.
@@ -642,8 +650,13 @@ export function createGrokTransport(options: GrokTransportOptions) {
           );
         }
         if (!cached && saved !== undefined) throw new GrokAcpError(SIGN_IN, 'sign-in', 'initialize');
-        // A signed-in 1.0.92 profile opens directly. The clean profile returns
+        // A signed-in profile opens directly. The clean profile returns
         // auth_required from session/new. Never send authenticate or start OAuth here.
+        // A leader socket already has a TUI conversation, so session/new is never valid there.
+        const leader = options.leaderSocket !== undefined;
+        if (leader && (saved === undefined || saved === '')) {
+          throw new GrokAcpError('Grok ACP requires a saved session ID to restore', 'invalid');
+        }
         let method: OpenMethod = 'session/new';
         if (saved !== undefined) {
           const resume = object(sessionCapabilities?.resume) !== undefined;
@@ -651,6 +664,8 @@ export function createGrokTransport(options: GrokTransportOptions) {
           if (options.restore?.replayHistory !== true && resume) method = 'session/resume';
           else if (load) method = 'session/load';
           else throw new GrokAcpError('Grok CLI did not advertise the requested session restore capability', 'restore');
+        } else if (leader) {
+          throw new GrokAcpError('Grok ACP requires a saved session ID to restore', 'invalid');
         }
         if (method === 'session/load') historySession = saved;
         const opened = await request(method, {

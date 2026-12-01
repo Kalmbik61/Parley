@@ -13,6 +13,7 @@ const input = {
   command: '/usr/bin/grok',
   cwd: '/project',
   profile: '/profile/.grok',
+  bind: 'resume' as const,
   sessionId: 'saved-native-id',
   env: { HOME: '/profile', PATH: '/usr/bin', XAI_API_KEY: 'synthetic-key' },
   mcp: { name: 'parley', command: '/usr/bin/node', args: ['/parley/server.js'], env: [
@@ -30,7 +31,8 @@ it('prepares one private native Terminal with the same profile and scoped MCP', 
     expect((await stat(home)).mode & 0o777).toBe(0o700);
     expect(terminal.launch.env.GROK_HOME).toBe(input.profile);
     expect(terminal.launch.env.XAI_API_KEY).toBeUndefined();
-    expect(terminal.launch.args).toEqual(['--no-auto-update', '--leader-socket', path.join(home, 'leader.sock'), '--resume', 'saved-native-id']);
+    expect(terminal.socket).toBe(path.join(home, 'leader.sock'));
+    expect(terminal.launch.args).toEqual(['--no-auto-update', '--leader-socket', terminal.socket, '--resume', 'saved-native-id']);
     const config = path.join(home, '.claude.json');
     expect((await stat(config)).mode & 0o777).toBe(0o600);
     expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({ mcpServers: { parley: {
@@ -41,6 +43,18 @@ it('prepares one private native Terminal with the same profile and scoped MCP', 
     await terminal.dispose();
   }
   await expect(access(home)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('passes a new conversation id on the leader socket instead of --resume', async () => {
+  const sessionId = '11111111-1111-4111-8111-111111111111';
+  const terminal = await prepareGrokTerminal({ ...input, bind: 'new', sessionId });
+  try {
+    expect(terminal.socket).toBe(path.join(terminal.launch.env.HOME!, 'leader.sock'));
+    expect(terminal.launch.args).toEqual(['--no-auto-update', '--leader-socket', terminal.socket, '--session-id', sessionId]);
+    expect(terminal.launch.grokTerminal).toBe(true);
+  } finally {
+    await terminal.dispose();
+  }
 });
 
 it('leaves the supplied user HOME and Grok profile unchanged, with a fresh HOME per launch', async () => {

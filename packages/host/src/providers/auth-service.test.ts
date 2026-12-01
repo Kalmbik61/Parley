@@ -807,7 +807,7 @@ describe('Grok Build official login', () => {
   async function grokStub(signal?: string): Promise<string> {
     const binary = path.join(home, 'grok');
     await writeFile(binary, `#!${process.execPath}
-if (process.argv.includes('--version')) console.log('grok 1.0.92 (b06756fd6256)');
+if (process.argv.includes('--version')) console.log('grok 1.0.97 (945b2101f8a1)');
 else require('node:readline').createInterface({input: process.stdin}).on('line', (line) => {
   const { id } = JSON.parse(line);
   const signal = ${JSON.stringify(signal)};
@@ -873,7 +873,7 @@ else require('node:readline').createInterface({input: process.stdin}).on('line',
       const list = createProvidersList(undefined, undefined, undefined, undefined, undefined, auth);
       const row = async () => (await list({}, {} as RequestInfo)).providers.find((provider) => provider.id === 'grok');
       expect(await row()).toMatchObject({
-        family: 'grok', version: '1.0.92', available: true, needs: null, models: null,
+        family: 'grok', version: '1.0.97', available: true, needs: null, models: null,
         grokAuth: { signedIn: null, signingIn: false },
       });
       auth.observeGrokAuth(false);

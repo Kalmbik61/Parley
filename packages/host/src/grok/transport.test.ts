@@ -112,6 +112,42 @@ describe('Grok ACP transport', () => {
     }
   });
 
+  it.each(['resume', 'load-fallback'])('leader attach uses %s and the leader argv, never session/new', async (mode) => {
+    const seen: string[][] = [];
+    const socket = '/tmp/parley-grok-leader/leader.sock';
+    const transport = createGrokTransport({
+      command: '/official/grok',
+      cwd,
+      env: { ...process.env, GROK_HOME: '/stub-account-profile', XAI_API_KEY: 'test-key', GROK_API_KEY: 'test-key' },
+      mcpServers: [{ name: 'parley', command: process.execPath, args: ['server'], env: [{ name: 'SCOPE', value: 'stub-session' }] }],
+      leaderSocket: socket,
+      restore: { sessionId: 'saved-session' },
+      spawn(command, args, options) {
+        expect(command).toBe('/official/grok');
+        seen.push(args);
+        return spawn(process.execPath, [stub, mode, ...args], options);
+      },
+    });
+    transports.push(transport);
+    await expect(transport.connect()).resolves.toMatchObject({
+      sessionId: 'saved-session',
+      method: mode === 'resume' ? 'session/resume' : 'session/load',
+    });
+    expect(seen).toEqual([['--no-auto-update', 'agent', '--leader', '--leader-socket', socket, 'stdio']]);
+  });
+
+  it('does not spawn a leader subscriber without a session id', () => {
+    const spawnImpl = vi.fn();
+    expect(() => createGrokTransport({
+      command: '/official/grok',
+      cwd,
+      mcpServers: [{ name: 'parley', command: process.execPath, args: [], env: [] }],
+      leaderSocket: '/tmp/parley-grok-leader/leader.sock',
+      spawn: spawnImpl,
+    })).toThrow(/saved session ID/);
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
   it.each(['mismatch', 'missing', 'unsupported'])('fails restoration without replacing its ID (%s)', async (mode) => {
     const transport = launch(mode, { restore: { sessionId: 'saved-session' } });
     await expect(transport.connect()).rejects.toMatchObject({ code: 'restore', ...(mode === 'missing' ? { rpcCode: -32002 } : {}) });

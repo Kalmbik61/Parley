@@ -465,61 +465,40 @@ describe('SurfaceLayer — вид «Chat» (план 2026-10-01, решение 
     });
   };
 
-  it('attaches a Grok PTY only after confirmed ownership and does not force exit to return', async () => {
-    const ref = refOf('a');
-    const chat = { generation: 12, sessionId: 'same-native-id', owner: 'chat' as const, busy: false,
-      currentModeId: null, modes: [], configOptions: [] };
-    const terminal = { ...chat, generation: 13, owner: 'terminal' as const };
+  it('switches Grok between Chat and Terminal without stopping the session', async () => {
     useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['grok-chat'],
-      methods: [...FEED_METHODS, 'grok.getState', 'grok.setOwner'] } });
+      methods: [...FEED_METHODS, 'grok.getState'] } });
     useWorksStore.setState({ entries: [entry([{ ...session('a', 'Grok'), provider: 'grok' }])] });
-    bridge.setHandler('grok.getState', () => chat);
-    let confirmTerminal = () => { throw new Error('No pending handoff'); };
-    bridge.setHandler('grok.setOwner', () => new Promise(resolve => {
-      confirmTerminal = () => resolve(terminal);
+    bridge.setHandler('grok.getState', () => ({
+      generation: 12, sessionId: 'same-native-id', owner: 'terminal' as const, busy: false,
+      currentModeId: null, modes: [], configOptions: [],
     }));
     setLayout({
-      type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:a', sessionId: 'a', view: 'terminal' }],
+      type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:a', sessionId: 'a' }],
       activeTabId: 'terminal:a',
     }, 'g1');
     renderWork();
     await flush();
-    expect(attachCount('a')).toBe(0);
     expect(screen.getByRole('textbox', { name: 'Message to Grok' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
-    fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
-    expect(bridge.calls.filter(call => call.method === 'grok.setOwner')).toEqual([
-      { method: 'grok.setOwner', params: { ref, generation: 12, owner: 'terminal' } },
-    ]);
-    expect(screen.queryByRole('textbox', { name: 'Message to Grok' })).toBeNull();
     expect(attachCount('a')).toBe(0);
-    act(() => bridge.emit('grok.stateChanged', { ref, state: { ...chat, generation: 13, owner: 'switching', busy: true } }));
-    expect(attachCount('a')).toBe(0);
-    await act(async () => { bridge.emit('grok.stateChanged', { ref, state: terminal }); confirmTerminal(); });
+    expect(feedCalls('feed.subscribe', 'a')).toBe(1);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
+    await flush();
+    expect(surface('terminal:a')).not.toBeNull();
     expect(attachCount('a')).toBe(1);
+    expect(feedCalls('feed.subscribe', 'a')).toBe(1);
+    expect(feedCalls('feed.unsubscribe', 'a')).toBe(0);
     expect(screen.queryByRole('textbox', { name: 'Message to Grok' })).toBeNull();
 
-    expect(screen.getByText('Exit Grok in Terminal, then Resume in Chat.')).toBeTruthy();
-    const chatButton = screen.getByRole('radio', { name: 'Chat' }) as HTMLButtonElement;
-    expect(chatButton.disabled).toBe(true);
-    fireEvent.click(chatButton);
-    expect(bridge.calls.filter(call => call.method === 'grok.setOwner')).toHaveLength(1);
-    expect(bridge.notified.some(call => call.method === 'pty.input')).toBe(false);
-    act(() => bridge.emit('grok.stateChanged', { ref, state: null }));
-    expect(detachCount('a')).toBe(1);
-    act(() => bridge.emit('grok.stateChanged', { ref, state: terminal }));
-    expect(attachCount('a')).toBe(1); // A delayed terminal event cannot revive an exited generation.
-    expect(screen.queryByRole('textbox', { name: 'Message to Grok' })).toBeNull();
-    bridge.setHandler('sessions.resume', () => ({ ok: true }));
-    act(() => useWorksStore.setState({ entries: [entry([{ ...session('a', 'Grok'), provider: 'grok', lifecycle: 'sleeping' }])] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
-    expect(bridge.calls).toContainEqual({ method: 'sessions.resume', params: { ref } });
-    act(() => {
-      useWorksStore.setState({ entries: [entry([{ ...session('a', 'Grok'), provider: 'grok' }])] });
-      bridge.emit('grok.stateChanged', { ref, state: { ...chat, generation: 14 } });
-    });
+    fireEvent.click(screen.getByRole('radio', { name: 'Chat' }));
+    await flush();
     expect(screen.getByRole('textbox', { name: 'Message to Grok' })).toBeTruthy();
-    expect(attachCount('a')).toBe(1);
+    expect(surface('terminal:a')).toBeNull();
+    expect(detachCount('a')).toBe(1);
+    expect(feedCalls('feed.subscribe', 'a')).toBe(1);
+    expect(feedCalls('feed.unsubscribe', 'a')).toBe(0);
+    expect(bridge.calls.some(call => call.method === 'pty.stop' || call.method === 'sessions.stop' || call.method === 'grok.setOwner')).toBe(false);
   });
 
   it('Claude без поля view — чат: поверхности нет, лента подписана, сессия видима', async () => {

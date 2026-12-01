@@ -274,7 +274,7 @@ it.each([1, 2])('Grok stable update requires ACP v1 after it exits successfully 
   await writeFile(binary, `#!${process.execPath}
 if (process.env.XAI_API_KEY) process.exit(8);
 const args = process.argv.slice(2).join(' ');
-if (args === '--no-auto-update --version') console.log('grok 1.0.92 (b06756fd6256)');
+if (args === '--no-auto-update --version') console.log('grok 1.0.97 (945b2101f8a1)');
 else if (args === 'update --stable') console.log('synthetic-untrusted-update-output');
 else if (args === '--no-auto-update agent --no-leader stdio') {
   require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -285,8 +285,8 @@ else if (args === '--no-auto-update agent --no-leader stdio') {
 `, { mode: 0o700 });
   const update = createCliUpdateRunner({
     log, userHome: root,
-    versions: { get: () => '1.0.91', fresh: async () => '1.0.92' },
-    updates: { latest: async () => '1.0.92' },
+    versions: { get: () => '1.0.91', fresh: async () => '1.0.97' },
+    updates: { latest: async () => '1.0.97' },
     runningSessions: async () => 0,
     env: { HOME: root, PATH: '/usr/bin:/bin', XAI_API_KEY: 'synthetic-not-a-key' },
   });
