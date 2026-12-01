@@ -325,6 +325,29 @@ describe('QuestionCard', () => {
       decision: { kind: 'question', answers: { 'Which fruit?': 'Pear' } } });
   });
 
+  it('shows confirmation pending from the host after remount and offers no second submission', () => {
+    const item = question({ toolName: 'request_user_input_async', via: 'terminal',
+      questions: [question().questions[0]!], codexAnswerPending: true });
+    const view = render(<Card item={item} />);
+    view.unmount();
+    render(<Card item={item} />);
+    expect(screen.getByRole('status').textContent).toBe('Waiting for Codex to confirm');
+    expect(screen.queryByTestId('card-submit')).toBeNull();
+    expect(decideCalls()).toHaveLength(0);
+  });
+
+  it('offers Terminal when the Codex answer could not be sent', async () => {
+    bridge.setHandler('feed.decide', () => ({ applied: false, state: 'pending' as const }));
+    useLayoutStore.getState().hydrate(WORK, openTab(emptyLayout(), { kind: 'terminal', id: TAB, sessionId: 's-01', view: 'chat' }));
+    render(<Card item={question({ toolName: 'request_user_input_async', via: 'terminal', questions: [question().questions[0]!] })} />);
+    fireEvent.click(option('Pear'));
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Answer not sent'));
+    fireEvent.click(screen.getByRole('button', { name: S.chat.openTerminal }));
+    const tab = groups(useLayoutStore.getState().layouts[WORK]!).flatMap(group => group.tabs).find(entry => entry.id === TAB);
+    expect(tab).toMatchObject({ view: 'terminal' });
+  });
+
   it('shows direct input for a text-only async Codex question and sends the existing answers shape', async () => {
     const cardId = JSON.stringify(['request_user_input_async', 'call-text', 1]);
     const item = question({ id: cardId, cardId, toolName: 'request_user_input_async', via: 'terminal',

@@ -346,8 +346,8 @@ export const useFeedStore = create<FeedState>((set, get) => {
         }));
       try {
         const result = route === undefined ? await current.call('feed.decide', { ref, cardId, decision }) : await route(cardId, decision);
-        // Применено — карточка сменит состояние дельтой, она же снимет `deciding`.
-        if (result.applied && (route === undefined || get().feeds[sessionKey] !== undefined)) return;
+        // Открытая лента снимет блокировку дельтой, в том числе после подтверждения Codex.
+        if ((result.applied || result.awaitingConfirmation) && (route === undefined || get().feeds[sessionKey] !== undefined)) return;
         release(result.state === 'pending' ? 'not-applied' : null);
       } catch (error: unknown) {
         console.warn('[parley] feed.decide', decodeIpcError(error).message);

@@ -10,6 +10,8 @@ interface FollowUpIO {
 }
 
 const NEXT = '\x1b[1;2D';
+// A busy Codex TUI can take longer to switch from the main composer to its editor.
+const OPEN_FOLLOW_UP_MAX_MS = 3_000;
 const squash = (text: string): string => text.replace(/\s+/gu, ' ').trim();
 
 function matches(editor: CodexFollowUpEditor, question: FeedQuestion): boolean {
@@ -27,12 +29,12 @@ export async function submitCodexFollowUp(io: FollowUpIO, question: FeedQuestion
     return lines && readCodexFollowUpScreen(lines);
   };
   // Check on the same tick as each write, including when a human is also using Terminal.
-  const waitFor = async (accept: (editor: CodexFollowUpEditor) => boolean): Promise<CodexFollowUpEditor | null> => {
-    for (let elapsed = 0; elapsed <= ANSWER_STEP_MAX_MS; elapsed += ANSWER_POLL_MS) {
+  const waitFor = async (accept: (editor: CodexFollowUpEditor) => boolean, maxMs = ANSWER_STEP_MAX_MS): Promise<CodexFollowUpEditor | null> => {
+    for (let elapsed = 0; elapsed <= maxMs; elapsed += ANSWER_POLL_MS) {
       const current = read();
       if (current === undefined) return null;
       if (current && current !== 'collapsed' && accept(current)) return current;
-      if (elapsed < ANSWER_STEP_MAX_MS) await io.sleep(ANSWER_POLL_MS);
+      if (elapsed < maxMs) await io.sleep(ANSWER_POLL_MS);
     }
     return null;
   };
@@ -46,7 +48,7 @@ export async function submitCodexFollowUp(io: FollowUpIO, question: FeedQuestion
   let editor = read();
   if (editor === 'collapsed') {
     io.write(NEXT);
-    editor = await waitFor(() => true);
+    editor = await waitFor(() => true, OPEN_FOLLOW_UP_MAX_MS);
   }
   const visited = new Set<string>();
   while (editor && !identifiesTarget(editor)) {
