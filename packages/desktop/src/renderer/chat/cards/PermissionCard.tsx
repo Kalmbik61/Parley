@@ -12,10 +12,12 @@
 
 import { useState } from 'react';
 import type { FeedPermissionCard } from '@parley/core';
+import { textPairToHunks } from '@parley/core/feed-patch';
 import { S } from '../../../shared/strings.js';
 import { Button } from '../../ui/button.js';
 import { Input } from '../../ui/input.js';
 import { toolHeadline } from '../feed-model.js';
+import { DiffHunks } from '../items/DiffHunks.js';
 import { useChatUiStore, EMPTY_CARD_DRAFT } from '../ui-store.js';
 import { alwaysRules } from './always-rules.js';
 import { CardFrame } from './CardFrame.js';
@@ -62,6 +64,17 @@ function Collapsible({ label, hideLabel, children }: { label: string; hideLabel:
   );
 }
 
+/** Превью `diff`: путь и хунки ленты, без колонок «до/после». */
+function DiffPreview({ path, oldText, newText }: { path: string; oldText: string | null; newText: string }): JSX.Element {
+  const { hunks } = textPairToHunks(oldText ?? '', newText);
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <PathLine path={path} />
+      {hunks.length > 0 ? <DiffHunks hunks={hunks} /> : null}
+    </div>
+  );
+}
+
 function PathLine({ path }: { path: string }): JSX.Element {
   return <span className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">{path}</span>;
 }
@@ -88,10 +101,7 @@ function Details({ item }: { item: FeedPermissionCard }): JSX.Element {
         {item.permissionPreview.map((part, at) => part.type === 'text'
           ? <pre key={at} className={BLOCK}>{part.text}</pre>
           : (
-            <div key={at} className="flex min-w-0 flex-col gap-1">
-              <PathLine path={part.path} />
-              <Change before={part.oldText ?? ''} after={part.newText} />
-            </div>
+            <DiffPreview key={at} path={part.path} oldText={part.oldText} newText={part.newText} />
           ))}
       </>
     );

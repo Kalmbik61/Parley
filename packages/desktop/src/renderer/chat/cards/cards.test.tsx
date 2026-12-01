@@ -139,7 +139,9 @@ describe('PermissionCard', () => {
       ],
     })} />);
     expect(screen.getByText('Write the release notes to notes.md')).toBeTruthy();
-    expect(screen.getByTestId('card-after').textContent).toBe('after');
+    expect(screen.getByTestId('chat-diff')).toBeTruthy();
+    expect(screen.getByText('notes.md')).toBeTruthy();
+    expect(screen.queryByTestId('card-after')).toBeNull();
     expect(screen.queryByTestId('card-deny-message')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Approve for this session' }));
     await waitFor(() => expect(decideCalls()).toHaveLength(1));

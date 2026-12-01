@@ -38,6 +38,8 @@
  *
  * У блока кода — кнопка Copy (`CodeBlock`): видна при наведении и фокусе, кладёт в буфер код без ```, после — галочка
  * «Copied», как у `chat/items/MessageActions.tsx`. Подписи у неё нет, только `aria-label`: текст сообщения не меняется.
+ * Ограда `diff` или `patch`, и безымянная ограда с телом unified diff (`diff --git` или строка `@@ `), рисуется
+ * хунками ленты (`DiffHunks`), а не `CodeBlock`. Любой другой язык, даже с `@@` в теле, остаётся блоком с Copy.
  *
  * Пути к файлам в тексте и в строчном коде (`src/foo.ts:12`) — ссылки только с ⌘/Ctrl и только найденные main в корне
  * работы (`FilePathText`, `remarkFilePaths`); без модификатора — текст.
@@ -63,9 +65,11 @@ import {
 import { createPortal } from 'react-dom';
 import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown';
 import { Check, Copy } from 'lucide-react';
+import { parseUnifiedDiff } from '@parley/core/unified-diff';
 import { S } from '../../../shared/strings.js';
 import { PanelLinkContext } from '../../browser/panel/link-context.js';
 import { openInBrowserTab } from '../../browser/store.js';
+import { DiffHunks } from '../../chat/items/DiffHunks.js';
 import { COPIED_MS } from '../../chat/items/MessageActions.js';
 import {
   DropdownMenu,
@@ -224,6 +228,64 @@ function ExternalLink({
   );
 }
 
+function classTokens(value: unknown): string[] {
+  if (typeof value === 'string') return value.split(/\s+/).filter((token) => token !== '');
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => (typeof item === 'string' ? item.split(/\s+/) : []));
+}
+
+/** Язык ограды с `code.language-*`; нет класса — ограда без языка. */
+function fenceLanguage(node: ExtraProps['node']): string | undefined {
+  const elements = node === undefined ? [] : [node, ...node.children];
+  for (const element of elements) {
+    if (element.type !== 'element') continue;
+    const language = classTokens(element.properties.className).find((token) => token.startsWith('language-'));
+    if (language !== undefined) return language.slice('language-'.length);
+  }
+  return undefined;
+}
+
+function looksLikeDiff(body: string): boolean {
+  if (body.startsWith('diff --git')) return true;
+  return body.split('\n').some((line) => line.includes('@@ '));
+}
+
+/** `diff`/`patch` — всегда дифф; другой язык — нет, даже если в теле есть `@@`; без языка — по телу. */
+function isDiffFence(language: string | undefined, body: string): boolean {
+  if (language === 'diff' || language === 'patch') return true;
+  if (language !== undefined && language !== '') return false;
+  return looksLikeDiff(body);
+}
+
+type UnifiedHunks = ReturnType<typeof parseUnifiedDiff>['hunks'];
+
+/** Парсер не нашёл хунков: одна синтетическая пачка, чтобы `chat-diff` всё равно смонтировался. */
+function syntheticDiff(body: string): UnifiedHunks {
+  const lines = body.split('\n').map((line) => {
+    const mark = line[0];
+    return mark === ' ' || mark === '-' || mark === '+' ? line : ` ${line}`;
+  });
+  let oldLines = 0;
+  let newLines = 0;
+  for (const line of lines) {
+    const mark = line[0];
+    if (mark === ' ' || mark === '-') oldLines += 1;
+    if (mark === ' ' || mark === '+') newLines += 1;
+  }
+  return [{
+    oldStart: oldLines === 0 ? 0 : 1,
+    oldLines,
+    newStart: newLines === 0 ? 0 : 1,
+    newLines,
+    lines,
+  }];
+}
+
+function fenceHunks(body: string): UnifiedHunks {
+  const parsed = parseUnifiedDiff(body);
+  return parsed.hunks.length > 0 ? parsed.hunks : syntheticDiff(body);
+}
+
 /** Текст узла hast со всеми потомками: так блок кода отдаёт Copy свой код, а не разметку. */
 function hastText(node: ExtraProps['node']): string {
   if (node === undefined) return '';
@@ -318,9 +380,11 @@ function markdownComponents(openExternal: (url: string) => void, inline: boolean
     },
     img: ({ src, alt }) => <RoomImage src={src} alt={alt} openExternal={openExternal} />,
     // Строчный вид блоков кода не оставляет (`INLINE_ELEMENTS`), так что Copy — только у блока в ленте.
-    pre: ({ node, children }) => (
-      <CodeBlock code={hastText(node).replace(/\n$/, '')}>{children}</CodeBlock>
-    ),
+    pre: ({ node, children }) => {
+      const code = hastText(node).replace(/\n$/, '');
+      if (isDiffFence(fenceLanguage(node), code)) return <DiffHunks hunks={fenceHunks(code)} />;
+      return <CodeBlock code={code}>{children}</CodeBlock>;
+    },
     // Единственные `span` в дереве — из плагинов (`room-remark.ts`): упоминания сессии и человека и кандидаты в путь.
     span: ({ node, children }) => {
       const sessionId = node?.properties[MENTION_ATTR];

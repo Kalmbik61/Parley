@@ -1092,6 +1092,17 @@ describe('RoomMarkdown — Copy у блока кода', () => {
   });
 });
 
+describe('RoomMarkdown — ограда diff', () => {
+  it('```diff рисует chat-diff, ```ts остаётся блоком кода', () => {
+    const diff = renderText('```diff\n@@ -1 +1 @@\n-before\n+after\n```');
+    expect(diff.container.querySelector('[data-testid="chat-diff"]')).not.toBeNull();
+    diff.unmount();
+    const ts = renderText('```ts\n@@ -1 +1 @@\n-before\n+after\n```');
+    expect(ts.container.querySelector('[data-testid="chat-diff"]')).toBeNull();
+    expect(ts.container.querySelector('[data-code-block]')).not.toBeNull();
+  });
+});
+
 describe('RoomMarkdown — меню ссылки (правый клик)', () => {
   afterEach(() => Reflect.deleteProperty(navigator, 'clipboard'));
 

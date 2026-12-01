@@ -61,6 +61,7 @@ export {
   newTool,
   settleCards,
 } from './reduce.js';
+export { textPairToHunks } from './patch.js';
 export { mailFromInline, mailFromTool } from './mail.js';
 export type { MailJournalEntry } from './mail-seed.js';
 export { stashFeedImages } from './images.js';
