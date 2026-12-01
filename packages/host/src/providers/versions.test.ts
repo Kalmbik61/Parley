@@ -138,22 +138,23 @@ describe('startProviderVersions: одна проба на старте, с кэ�
     const calls: string[] = [];
     const versions = startProviderVersions(async (command) => {
       calls.push(command);
-      return command === 'claude' ? '2.1.276' : command === 'codex' ? '0.44.0' : null;
+      return command === 'claude' ? '2.1.276' : command === 'codex' ? '0.44.0' : command === 'grok' ? '0.1.0' : null;
     }, silentLog());
     await versions.ready;
 
-    expect(calls.sort()).toEqual(['claude', 'codex', 'kimi', 'opencode', 'qwen']);
+    expect(calls.sort()).toEqual(['claude', 'codex', 'grok', 'kimi', 'opencode', 'qwen']);
     expect(versions.get('claude')).toBe('2.1.276');
     expect(versions.get('codex')).toBe('0.44.0');
+    expect(versions.get('grok')).toBe('0.1.0');
     expect(versions.get('glm')).toBeNull();
     expect(versions.get('claude')).toBe('2.1.276');
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(6);
   });
 
   it('пробуются и провайдеры из providers.json, и одна команда — один раз', async () => {
     await writeFile(
       path.join(home, 'providers.json'),
-      JSON.stringify({ opencode: { badge: 'OpenCode', command: 'opencode' }, claude2: { badge: 'C2', command: 'claude' } }),
+      JSON.stringify({ opencode: { badge: 'OpenCode', command: 'opencode' }, claude2: { badge: 'C2', command: 'claude' }, grok2: { badge: 'G2', command: 'grok' } }),
       'utf8',
     );
     const calls: string[] = [];
@@ -163,8 +164,9 @@ describe('startProviderVersions: одна проба на старте, с кэ�
     }, silentLog());
     await versions.ready;
 
-    expect(calls.sort()).toEqual(['claude', 'codex', 'kimi', 'opencode', 'qwen']);
+    expect(calls.sort()).toEqual(['claude', 'codex', 'grok', 'kimi', 'opencode', 'qwen']);
     expect(versions.get('opencode')).toBe('9.9.9');
+    expect(versions.get('grok')).toBe('9.9.9');
   });
 
   it('проба упала — версия null, остальные пробы не страдают, ready не отказывает', async () => {

@@ -34,21 +34,21 @@ export async function prepareGrokTerminal(options: NativeOptions): Promise<Nativ
     throw new HostError('bad_request', 'Grok Terminal requires an authenticated session-scoped Parley MCP server.');
   }
   // Unix socket paths are short on macOS. mkdtemp creates a private 0700 directory.
-  const home = await mkdtemp('/tmp/parley-grok-');
-  const dispose = () => rm(home, { recursive: true, force: true });
+  const temporaryHome = await mkdtemp('/tmp/parley-grok-');
+  const dispose = () => rm(temporaryHome, { recursive: true, force: true });
   try {
-    await writeFile(join(home, '.claude.json'), JSON.stringify({
+    await writeFile(join(temporaryHome, '.claude.json'), JSON.stringify({
       mcpServers: { parley: { command: mcp.command, args: mcp.args, env: values } },
     }), { mode: 0o600, flag: 'wx' });
   } catch {
     await dispose().catch(() => {});
     throw new HostError('internal', 'Could not prepare the private Grok Terminal profile.');
   }
-  const env = { ...grokSubscriptionEnv(options.env), HOME: home, GROK_HOME: profile };
-  const args = ['--no-auto-update', '--leader-socket', join(home, 'leader.sock'), '--resume', sessionId];
+  const env = { ...grokSubscriptionEnv(options.env), HOME: temporaryHome, GROK_HOME: profile };
+  const args = ['--no-auto-update', '--leader-socket', join(temporaryHome, 'leader.sock'), '--resume', sessionId];
   return {
     launch: { cwd, command, args, env, provider: 'grok', grokTerminal: true },
-    verify: () => verifyMcp(command, cwd, env, mcp, join(home, '.claude.json')),
+    verify: () => verifyMcp(command, cwd, env, mcp, join(temporaryHome, '.claude.json')),
     dispose,
   };
 }

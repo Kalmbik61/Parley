@@ -71,6 +71,20 @@ export interface FrameException {
 
 export const FRAME_EXCEPTIONS: readonly FrameException[] = [
   {
+    file: 'packages/host/src/grok/native-terminal.ts',
+    rule: 'запись в каталоги агентов',
+    line: "await writeFile(join(temporaryHome, '.claude.json'), JSON.stringify({",
+    reason:
+      'план Grok (2026-11-30), PR #280: конфигурация только в свежем приватном HOME; создание и использования temporaryHome закреплены в PINNED_USES',
+  },
+  {
+    file: 'packages/host/src/grok/native-terminal.ts',
+    rule: 'запись в каталоги агентов',
+    line: "verify: () => verifyMcp(command, cwd, env, mcp, join(temporaryHome, '.claude.json')),",
+    reason:
+      'план Grok (2026-11-30), PR #280: конфигурация только в свежем приватном HOME; создание и использования temporaryHome закреплены в PINNED_USES',
+  },
+  {
     file: 'packages/core/src/skills/claude.ts',
     rule: 'запись в каталоги агентов',
     line: "{ name: 'project', source: 'project', file: path.join(cwd, '.claude/settings.json') },",
@@ -186,7 +200,7 @@ export function isFrameException(file: string, rule: string, text: string): bool
  * `SETTINGS_FILE + '.bak'`) сканер не видит: в такой строке самого пути уже нет. Поэтому рамочный
  * тест держит и использования: строки файла, где названа константа, — ровно перечисленные здесь.
  * Новая ссылка краснит тест, пока человек не обновит закрепление осознанно — прочитав новую строку
- * и решив, что она только читает.
+ * и проверив, что она только читает либо работает со свежим приватным временным путём.
  */
 export interface PinnedUses {
   /** Путь от корня репозитория, через `/`. */
@@ -198,12 +212,25 @@ export interface PinnedUses {
   name: string;
   /** Строки объявлений (после `trim`): ровно те, что есть в файле. */
   declarations: readonly string[];
-  /** Строки чтения (после `trim`): только строят путь, по которому скрипт потом читает файл. */
+  /** Разрешённые использования (после `trim`), включая работу с приватным временным путём. */
   reads: readonly string[];
 }
 
-/** Закреплений сейчас нет: исключений на объявления констант путей не осталось. */
-export const PINNED_USES: readonly PinnedUses[] = [];
+/** Свежий приватный HOME Grok: закреплены создание, запись, окружение и удаление. */
+export const PINNED_USES: readonly PinnedUses[] = [
+  {
+    file: 'packages/host/src/grok/native-terminal.ts',
+    name: 'temporaryHome',
+    declarations: ["const temporaryHome = await mkdtemp('/tmp/parley-grok-');"],
+    reads: [
+      "const dispose = () => rm(temporaryHome, { recursive: true, force: true });",
+      "await writeFile(join(temporaryHome, '.claude.json'), JSON.stringify({",
+      "const env = { ...grokSubscriptionEnv(options.env), HOME: temporaryHome, GROK_HOME: profile };",
+      "const args = ['--no-auto-update', '--leader-socket', join(temporaryHome, 'leader.sock'), '--resume', sessionId];",
+      "verify: () => verifyMcp(command, cwd, env, mcp, join(temporaryHome, '.claude.json')),",
+    ],
+  },
+];
 
 /**
  * Сверяет использования константы в исходнике с закреплением. `added` — строки, где имя названо, а
