@@ -4,6 +4,19 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## 0.40.0
+
+### Added
+
+- **Grok Build through your subscription.** Sign in with the official Grok Build CLI from Settings → Providers. In Chat, you can answer questions, approve or deny tool requests, and review plans and room decisions. On macOS, open the same conversation in Terminal. To return, exit Grok and select Resume in Chat. ([#280](https://github.com/Kalmbik61/Parley/pull/280))
+- **Discussion rooms.** Agents discuss your task and the lead posts a plain-text summary without a decision card. Work starts only after your later direct instruction in the room. The former Free mode is now labelled Lightweight and keeps its decision card. ([#281](https://github.com/Kalmbik61/Parley/pull/281))
+- **Bulk actions in the sidebar.** Ctrl/Cmd+click selects individual sessions or rooms. Shift+click selects a range. You can put sessions to sleep, close them, or archive rooms with one confirmation. A summary shows which actions succeeded or failed. ([#281](https://github.com/Kalmbik61/Parley/pull/281))
+- **Agents can archive their own rooms.** The agent that created a room can use `archive_room` while it still owns the room. Active plans and pending decisions block archiving. Participants keep running, and only you can reopen the room. ([#281](https://github.com/Kalmbik61/Parley/pull/281))
+
+### Fixed
+
+- **Codex question answers need only one submission.** When Codex is slow to accept or confirm an answer, Chat shows "Waiting for Codex to confirm" and prevents duplicate submissions until the answer is confirmed. ([#278](https://github.com/Kalmbik61/Parley/pull/278))
+
 ## 0.39.11
 
 ### Fixed
@@ -698,9 +711,6 @@ The largest release so far. Works move from `map.json` files into one SQLite dat
 - **What an agent is doing.** Open a session row on the island to see its recent actions: the step running now and up to 20 earlier ones (read files, edit files, run command, search, delegate), each with its status and time. Only the opened row is refreshed, and only while the island is open. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
 - **Subagents and rooms waiting for you.** A session row lists its active subagents (up to eight, with "+N more") and stays on the island while they run, even after its own Done is cleared. A room whose lead proposes a decision or a completion shows as "Waiting for you" with the live lead's name and an "Open room" button; you answer in the room itself. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
 - **Everything pending from the keyboard.** A global shortcut, Control+Alt+I by default, opens the island on the first pending item: folder consents, then agent requests, then rooms waiting for you. Up and Down move between them, Control+Enter opens the selected one in Parley, Esc gives the keyboard back. Settings → Notifications → Island changes or turns off the shortcut and says when another app holds it. ([#115](https://github.com/Kalmbik61/Parley/pull/115))
-- **Discussion rooms.** A room can now be created in Discussion mode (the mode picker in "New session or room" and in the new-work composer): the agents discuss your task, the lead posts the summary as a plain message, and there is no decision card — work starts only after your later direct instruction ("do it", "proceed") in the same room. Room recipes accept `mode: discussion`. The former Free mode is now labelled Lightweight and keeps its decision card; existing rooms are unchanged.
-- **Bulk actions in the sidebar.** Ctrl/Cmd+click toggles a session or room row and Shift+click selects a range; the bar above the list offers Sleep and Close for the eligible sessions and Archive for the rooms. Each action confirms once for the whole set: the archive dialog sums pending decisions and live plans and can stop only the agents left without an open room, each counted once across all selected rooms. Calls run one by one in list order — a failure does not stop the rest, nothing is retried automatically, and one summary reports the succeeded and failed counts.
-- **Agents archive their own rooms.** A session that created a room and still owns it (its `creator` and current `ownerId`) can archive it with the new `archive_room` MCP tool. An active or completing plan or a pending decision refuses the call without a write; participants keep running and are not stopped — an active one left without an open room gets a letter naming the archiving session, a sleeping one is not woken. A repeat returns `alreadyArchived: true` without duplicate lines or letters, and only you can reopen the room.
 - **Vendor logos.** Custom providers made from the Kimi, DeepSeek, MiniMax, Qwen and OpenRouter presets, and their tiles in "+ Add provider", show the vendor's mark instead of the Parley icon. Kimi and OpenRouter come from their official brand kits, DeepSeek, MiniMax and Qwen from LobeHub's icon set (MIT); sources are listed in NOTICE. ([#109](https://github.com/Kalmbik61/Parley/pull/109), [#119](https://github.com/Kalmbik61/Parley/pull/119))
 
 ### Changed
