@@ -12,6 +12,7 @@ import {
   addRoomOriginMessage,
   addSystemMessage,
   archiveRoom,
+  archiveAgentRoom,
   deleteRoom,
   isDescendant,
   isMember,
@@ -94,6 +95,17 @@ describe('addRoom', () => {
       ],
     });
     expect(map.rooms).toEqual([room]);
+  });
+
+  it('принимает режим discussion и отвергает неизвестный, не тратя номер комнаты', () => {
+    const map = emptyMap();
+    const room = addRoom(map, { title: 'обсуждение', creator: HUMAN, members: ['s-02'], mode: 'discussion' });
+    expect(room.mode).toBe('discussion');
+
+    expect(() => addRoom(map, { title: 'x', creator: HUMAN, members: ['s-02'], mode: 'strict' as never })).toThrow(
+      'invalid room mode',
+    );
+    expect(map.work.roomSeq).toBe(1);
   });
 });
 
@@ -1422,5 +1434,87 @@ describe('вызовы LetterTx из правил комнат (спека хр�
     deleteRoom(map, letters, 'r-01', NOW);
 
     expect(calls).toEqual(['deleteRoom r-01']);
+  });
+});
+
+
+describe('archiveAgentRoom', () => {
+  const NOW = '2026-12-01T12:00:00.000Z';
+  const LATER = '2026-12-01T13:00:00.000Z';
+
+  function agentRoom(): WorkMap {
+    const map = emptyMap();
+    for (const label of ['создатель', 'ведущий', 'спящий', 'закрытый']) addSession(map, { provider: 'claude', label, task: 'x' });
+    for (const id of ['s-01', 's-02']) transitionSession(map, id, 'active');
+    map.sessions.find((session) => session.id === 's-03')!.lifecycle = 'sleeping';
+    map.sessions.find((session) => session.id === 's-04')!.lifecycle = 'closed';
+    addRoom(map, { title: 'Агентская', creator: 's-01', ownerId: 's-01', members: ['s-02', 's-03', 's-04'], lead: 's-02' });
+    return map;
+  }
+
+  it('создатель и текущий owner вне membership архивирует без остановки участников; повтор идемпотентен', () => {
+    const map = agentRoom();
+
+    expect(archiveAgentRoom(map, lt(map), 'r-01', 's-01', NOW)).toEqual({ roomId: 'r-01', alreadyArchived: false });
+
+    expect(map.rooms[0]?.archivedAt).toBe(NOW);
+    expect(map.sessions.map((session) => session.lifecycle)).toEqual(['active', 'active', 'sleeping', 'closed']);
+    expect(map.messages.map((message) => [message.from, message.to, message.text])).toEqual([
+      [SYSTEM, [HUMAN], 'Room archived by S01.'],
+      [PARLEY, ['s-02'], 'Room "Агентская" was archived by S01. You are no longer in an open room.'],
+    ]);
+    const after = JSON.stringify(map);
+    expect(archiveAgentRoom(map, lt(map), 'r-01', 's-01', LATER)).toEqual({ roomId: 'r-01', alreadyArchived: true });
+    expect(JSON.stringify(map)).toBe(after);
+  });
+
+  it('другой агент, lead/member, назначенный owner не-создатель, creator после передачи владения и closed caller не проходят', () => {
+    const denied = (map: WorkMap, actor: string, reason = 'creator and current owner'): void => {
+      const before = JSON.stringify(map);
+      expect(() => archiveAgentRoom(map, lt(map), 'r-01', actor, NOW)).toThrow(reason);
+      expect(JSON.stringify(map)).toBe(before);
+    };
+    denied(agentRoom(), 's-02');
+    denied(agentRoom(), 's-03');
+    const human = agentRoom();
+    human.rooms[0]!.creator = HUMAN;
+    denied(human, 's-01');
+    const transferred = agentRoom();
+    transferred.rooms[0]!.ownerId = 's-02';
+    denied(transferred, 's-01');
+    denied(transferred, 's-02');
+    const closed = agentRoom();
+    closed.sessions[0]!.lifecycle = 'closed';
+    denied(closed, 's-01', 'closed or unknown');
+  });
+
+  it('pending proposal отклоняется без записи', () => {
+    const map = agentRoom();
+    setProposal(map, 'r-01', 's-02', 'Ещё обсуждаем', NOW);
+    const before = JSON.stringify(map);
+
+    expect(() => archiveAgentRoom(map, lt(map), 'r-01', 's-01', LATER)).toThrow('active work');
+    expect(JSON.stringify(map)).toBe(before);
+  });
+
+  it('active plan отклоняется без отмены плана, архивации и писем', () => {
+    const map = planRoomMap();
+    map.rooms[0]!.creator = 's-01';
+    map.rooms[0]!.ownerId = 's-01';
+    const before = JSON.stringify(map);
+
+    expect(() => archiveAgentRoom(map, lt(map), 'r-01', 's-01', LATER)).toThrow('active work');
+    expect(JSON.stringify(map)).toBe(before);
+  });
+
+  it.each(['completed', 'cancelled'] as const)('%s plan не мешает архивации', (status) => {
+    const map = planRoomMap();
+    map.rooms[0]!.creator = 's-01';
+    map.rooms[0]!.ownerId = 's-01';
+    map.plans![0]!.status = status;
+
+    expect(archiveAgentRoom(map, lt(map), 'r-01', 's-01', NOW).alreadyArchived).toBe(false);
+    expect(map.plans![0]!.status).toBe(status);
+    expect(map.rooms[0]?.archivedAt).toBe(NOW);
   });
 });

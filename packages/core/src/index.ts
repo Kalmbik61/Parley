@@ -234,6 +234,7 @@ export {
   addRoomOriginMessage,
   addSystemMessage,
   archiveRoom,
+  archiveAgentRoom,
   deleteRoom,
   isDescendant,
   isMember,

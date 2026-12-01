@@ -23,6 +23,15 @@ describe("revision-bound human plan requests", () => {
       }).success,
     ).toBe(true);
     expect(
+      planMethodSchemas["rooms.setMode"].safeParse({
+        projectPath: "/project",
+        workId: "w-01",
+        roomId: "r-01",
+        mode: "discussion",
+        reason: "Discuss first",
+      }).success,
+    ).toBe(true);
+    expect(
       planMethodSchemas["plans.update"].safeParse({
         ...identity,
         item: 1,
@@ -108,6 +117,9 @@ describe("revision-bound human plan requests", () => {
       items: [{ id: 1, owner: "s-01", title: "Test", scope: "src" }],
     };
     expect(planDraft.safeParse(draft).success).toBe(true);
+    // Plan modes never include the non-plan room modes: discussion and free stay out.
+    for (const mode of ["discussion", "free", "autonomous"])
+      expect(planDraft.safeParse({ ...draft, mode }).success).toBe(false);
     expect(planDraft.safeParse({ ...draft, id: "pl-01" }).success).toBe(false);
     expect(planDraft.safeParse({ ...draft, id: "pl-01", rev: 0 }).success).toBe(
       true,

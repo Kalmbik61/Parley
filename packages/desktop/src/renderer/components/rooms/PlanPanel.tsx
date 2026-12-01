@@ -145,8 +145,10 @@ export function canReturnPlanItem(plan: RoomPlan, item: PlanItem): boolean {
   return plan.mode === "verified" && ["active", "completing"].includes(plan.status)
     && ["done", "verified"].includes(item.status);
 }
-export function RoomModeControl({
-  entry,
+/** Порядок режимов — от свободного обсуждения к автономному плану; «ниже» в нём означает понижение режима. */
+const MODE_ORDER: readonly RoomMode[] = ["discussion", "free", "checklist", "verified", "autonomous"];
+
+export function RoomModeControl({  entry,
   roomId,
   bridge,
 }: {
@@ -178,9 +180,7 @@ export function RoomModeControl({
   );
   const canChange = action.methods.has("rooms.setMode");
   const lower =
-    selected !== null &&
-    ["free", "checklist", "verified", "autonomous"].indexOf(selected) <
-      ["free", "checklist", "verified", "autonomous"].indexOf(mode);
+    selected !== null && MODE_ORDER.indexOf(selected) < MODE_ORDER.indexOf(mode);
   return (
     <div
       data-room-mode=""
@@ -202,7 +202,7 @@ export function RoomModeControl({
           }}
           className="rounded border bg-background px-2 py-1"
         >
-          {(["free", "checklist", "verified", "autonomous"] as const).map((value) => (
+          {MODE_ORDER.map((value) => (
             <option key={value} value={value}>
               {P.modes[value]}
             </option>
@@ -215,8 +215,8 @@ export function RoomModeControl({
       {!action.canMutate ? <span>{archived ? P.roomArchived : P.workClosed}</span> : null}
       {selected === null ? null : (
         <div className="basis-full space-y-2">
-          {selected === "free" && activePlan ? (
-            <p>{P.freeCancels}</p>
+          {(selected === "free" || selected === "discussion") && activePlan ? (
+            <p>{P.modeCancelsPlan}</p>
           ) : lower ? (
             <p>{P.lower}</p>
           ) : null}
@@ -248,9 +248,9 @@ export function RoomModeControl({
                     roomId,
                     mode: selected,
                     reason: reason.trim(),
-                    ...(selected === "free" && activePlan
+                    ...(selected === "free" || selected === "discussion") && activePlan
                       ? { confirmCancel: true }
-                      : {}),
+                      : {},
                   }),
                 )
                 .then((ok) => {

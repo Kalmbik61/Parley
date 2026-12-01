@@ -1,7 +1,7 @@
 import type { RecipeSnapshot } from '../recipes/types.js';
 import type { LetterTx } from './letter-store.js';
 import { maxNumber } from './map.js';
-import { cancelActiveRoomPlan } from './plans.js';
+import { activeRoomPlan, cancelActiveRoomPlan } from './plans.js';
 import { settleEffectText } from './stored-texts.js';
 import { sessionMention, sessionTag } from './thread.js';
 import { HUMAN, PARLEY, SYSTEM, type RoomMode, type Message, type Room, type WorkMap } from './types.js';
@@ -56,7 +56,7 @@ export interface NewRoom {
 /** Заводит комнату в карте. */
 export function addRoom(map: WorkMap, init: NewRoom, at = new Date().toISOString()): Room {
   const lead = init.lead ?? null;
-  if (init.mode !== undefined && !['free', 'checklist', 'verified', 'autonomous'].includes(init.mode)) throw new RoomRuleError('invalid room mode');
+  if (init.mode !== undefined && !['discussion', 'free', 'checklist', 'verified', 'autonomous'].includes(init.mode)) throw new RoomRuleError('invalid room mode');
   // Проверка до `nextRoomId`: отказ не должен тратить номер комнаты.
   if (lead !== null && (lead === HUMAN || !init.members.includes(lead))) {
     throw new RoomRuleError(`lead ${lead} is not a participant of room "${init.title}"`);
@@ -432,19 +432,22 @@ export function deleteRoom(map: WorkMap, letters: LetterTx, roomId: string, at =
 }
 
 /**
- * Человек архивирует комнату (`rooms.archive`): лента остаётся и читается, писать в неё нельзя (`requireOpenRoom`),
- * пока комнату не вернут (`reopenRoom`). Повторный вызов для архивной комнаты ничего не меняет и пустой список отдаёт.
+ * Архивация комнаты: человек через `rooms.archive`, агент — через `archiveAgentRoom` (`archive_room`,
+ * спека архива комнат, 3.7). Лента остаётся и читается, писать в неё нельзя (`requireOpenRoom`),
+ * пока комнату не вернут (`reopenRoom`). Повторный вызов для архивной комнаты ничего не меняет и
+ * пустой список отдаёт.
  *
- * Сначала закрывается незавершённое и пишется строка в ленту, и только потом ставится `archivedAt`. Живой план
- * (`active`, `completing`) отменяется как в `cancelRoomPlan` (`cancelActiveRoomPlan`), его неотправленные доставки
- * (`planEffects` в `queued`) снимаются, а слот `proposal` очищается без ответа — как у плана закрытой комнаты в
- * `reconcileRoomPlans`. Затем в ленту ложится строка «Room archived by the human.».
+ * Сначала закрывается незавершённое и пишется строка в ленту, и только потом ставится `archivedAt`.
+ * Живой план (`active`, `completing`) отменяется как в `cancelRoomPlan` (`cancelActiveRoomPlan`), его
+ * неотправленные доставки (`planEffects` в `queued`) снимаются, а слот `proposal` очищается без ответа —
+ * как у плана закрытой комнаты в `reconcileRoomPlans`. Затем в ленту ложится строка «Room archived by
+ * the human.» или «Room archived by S01.»: фактический `actor` (по умолчанию человек).
  *
  * Возвращает id сессий, которых архивация оставила без открытой комнаты: участники из `members` (без
  * человека и без сессий, которых уже нет в карте), не числящиеся в другой неархивной комнате. Правило то же, что у
  * прощальных писем `deleteRoom`. Остановить их и написать им, кого не остановили, — дело хоста.
  */
-export function archiveRoom(map: WorkMap, letters: LetterTx, roomId: string, at = new Date().toISOString()): string[] {
+export function archiveRoom(map: WorkMap, letters: LetterTx, roomId: string, at = new Date().toISOString(), actor = HUMAN): string[] {
   if (isRoomArchived(findRoom(map, roomId))) return [];
 
   cancelActiveRoomPlan(map, letters, roomId, at);
@@ -459,7 +462,7 @@ export function archiveRoom(map: WorkMap, letters: LetterTx, roomId: string, at 
   // Отмена плана подменяет `map.rooms` копией (`edit` в plans.ts): запись комнаты ищем заново, а не держим прежнюю ссылку.
   const room = findRoom(map, roomId);
   room.proposal = null;
-  addSystemMessage(map, letters, roomId, 'Room archived by the human.', at);
+  addSystemMessage(map, letters, roomId, `Room archived by ${actor === HUMAN ? 'the human' : sessionTag(actor)}.`, at);
   room.archivedAt = at;
   // Письма комнаты адресатов больше не имеют (`recipientsOf`): кандидаты в непрочитанное снимаются (спека хранилища 6.2).
   letters.archived(roomId);
@@ -474,8 +477,9 @@ export function archiveRoom(map: WorkMap, letters: LetterTx, roomId: string, at 
 
 /**
  * Письма `parley` сессиям, которых архивация комнаты оставила без открытой комнаты, а они продолжают работать
- * (`rooms.archive` без остановки агентов, спека архива комнат, 3.6): «Room "<title>" was archived by the human. You are
- * no longer in an open room.». Образец — прощальные письма `deleteRoom`, но письмо получает только сессия `active`:
+ * (`rooms.archive` без остановки агентов и `archive_room`, спека архива комнат, 3.6 и 3.7): «Room "<title>"
+ * was archived by the human. You are no longer in an open room.» — для агентской архивации вместо
+ * `the human` назван фактический `actor`. Образец — прощальные письма `deleteRoom`, но письмо получает только сессия `active`:
  * спящую оно подняло бы обратно (будильник будит адресата непрочитанного письма), закрытой и ещё не запущенной оно ни
  * к чему. Какие из `active` живы процессом, знает хост, и остановленных им сессий он сюда не передаёт. `sessionIds` —
  * результат `archiveRoom` той же мутации; сессия, ставшая участницей другой открытой комнаты, письма не получает: оно
@@ -487,9 +491,10 @@ export function addRoomArchivedLetters(
   roomId: string,
   sessionIds: readonly string[],
   at = new Date().toISOString(),
+  actor = HUMAN,
 ): Message[] {
   const room = findRoom(map, roomId);
-  const text = `Room "${room.title}" was archived by the human. You are no longer in an open room.`;
+  const text = `Room "${room.title}" was archived by ${actor === HUMAN ? 'the human' : sessionTag(actor)}. You are no longer in an open room.`;
   return [...new Set(sessionIds)]
     .filter(
       (id) =>
@@ -497,6 +502,34 @@ export function addRoomArchivedLetters(
         !map.rooms.some((other) => !isRoomArchived(other) && isMember(other, id)),
     )
     .map((id) => letters.add({ from: PARLEY, to: [id], roomId: null, text, kind: 'note', at }));
+}
+
+export interface AgentArchiveResult {
+  roomId: string;
+  alreadyArchived: boolean;
+}
+
+/** Архивирует комнату её создателя и текущего владельца, не останавливая участников и не отменяя активную работу. */
+export function archiveAgentRoom(
+  map: WorkMap,
+  letters: LetterTx,
+  roomId: string,
+  actor: string,
+  at = new Date().toISOString(),
+): AgentArchiveResult {
+  const room = findRoom(map, roomId);
+  const caller = map.sessions.find((session) => session.id === actor);
+  if (caller === undefined || caller.lifecycle === 'closed') throw new RoomRuleError(`session ${actor} is closed or unknown`);
+  if (room.creator !== actor || room.ownerId !== actor) {
+    throw new RoomRuleError(`session ${actor} is not the creator and current owner of room ${roomId}`);
+  }
+  if (isRoomArchived(room)) return { roomId, alreadyArchived: true };
+  if (room.proposal !== null || activeRoomPlan(map, roomId) !== undefined) {
+    throw new RoomRuleError(`room ${roomId} has active work: finish or cancel it before archiving`);
+  }
+  const orphans = archiveRoom(map, letters, roomId, at, actor);
+  addRoomArchivedLetters(map, letters, roomId, orphans, at, actor);
+  return { roomId, alreadyArchived: false };
 }
 
 /**

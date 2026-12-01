@@ -39,3 +39,14 @@ it('accepts autonomous project recipes while keeping unknown modes invalid', () 
  expect(result).toMatchObject({ status: 'valid', recipe: { mode: 'autonomous', playbook: 'Keep the human requirements.\n' } });
  expect(parseProjectRecipe('unknown.md', document(undefined, 'unknown'))).toMatchObject({ status: 'invalid', diagnostic: { code: 'invalid-schema' } });
 });
+
+it('accepts discussion project recipes with unchanged playbook and composition', () => {
+ const text = document(undefined, 'discussion');
+ const result = parseProjectRecipe('discussion.md', text);
+ expect(result).toMatchObject({ status: 'valid', recipe: { mode: 'discussion', playbook: 'Keep the human requirements.\n' } });
+ if (result.status === 'valid') expect(result.recipe.agents).toEqual([
+  { role: 'builtin:planner', worktree: false, lead: true, count: 1 },
+  { role: 'builtin:executor', worktree: false, lead: false, count: 1 },
+ ]);
+ expect(parseProjectRecipe('unknown.md', document(undefined, 'debate'))).toMatchObject({ status: 'invalid', diagnostic: { code: 'invalid-schema' } });
+});

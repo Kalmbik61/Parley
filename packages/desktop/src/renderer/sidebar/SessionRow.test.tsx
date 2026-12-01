@@ -22,6 +22,7 @@ import { useNoticesStore } from '../store/notices.js';
 import { useUiStore } from '../store/ui.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { makeActivity, makeNeed, makeSession } from '../test-utils/work-fixtures.js';
+import { emptySelection, selectionId, useMultiSelectionStore } from './selection.js';
 import { SessionRow } from './SessionRow.js';
 
 // «Открыть» строку поповера агентов — переход окна (`chat/open-agent.ts`, свой тест): здесь важно лишь, что строка зовёт его.
@@ -1045,5 +1046,59 @@ describe('SessionRow — Rename (поле на месте ярлыка)', () => 
     fireEvent.contextMenu(row());
     expect(screen.queryByText('Rename')).toBeNull();
     expect(screen.getByText('Open')).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T7 плана 2026-11-30 (§2.1): модифицированные клики строки — Ctrl/Cmd переключают набор
+// без открытия, Shift — диапазон, обычный клик открывает и очищает. Строка вне сайдбара:
+// порядок стора пуст, диапазон вырождается в саму строку.
+// ---------------------------------------------------------------------------
+
+describe('SessionRow — множественный выбор (T7)', () => {
+  beforeEach(() => useMultiSelectionStore.setState({ ...emptySelection(), order: [] }));
+
+  it('Ctrl+клик переключает строку без открытия: aria-selected и data-multi-selected', () => {
+    const onOpen = vi.fn();
+    renderRow(makeSession('s-01', 'a'), { onOpen });
+    fireEvent.click(row(), { ctrlKey: true });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(row().getAttribute('aria-selected')).toBe('true');
+    expect(row().hasAttribute('data-multi-selected')).toBe(true);
+    // Повторный Ctrl+клик снимает выбор.
+    fireEvent.click(row(), { ctrlKey: true });
+    expect(row().getAttribute('aria-selected')).toBe('false');
+    expect(row().hasAttribute('data-multi-selected')).toBe(false);
+  });
+
+  it('Cmd+клик — тот же переключатель', () => {
+    renderRow(makeSession('s-01', 'a'));
+    fireEvent.click(row(), { metaKey: true });
+    expect(row().getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('Shift+клик не открывает строку', () => {
+    const onOpen = vi.fn();
+    renderRow(makeSession('s-01', 'a'), { onOpen });
+    fireEvent.click(row(), { shiftKey: true });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(useMultiSelectionStore.getState().ids).toEqual([selectionId({ workKey: KEY, kind: 'session', id: 's-01' })]);
+  });
+
+  it('обычный клик открывает, набор пуст, anchor запомнен; Enter/Space без модификаторов — как прежде', () => {
+    const onOpen = vi.fn();
+    renderRow(makeSession('s-01', 'a'), { onOpen });
+    fireEvent.click(row(), { ctrlKey: true });
+    fireEvent.click(row());
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
+    expect(useMultiSelectionStore.getState().anchor).toBe(selectionId({ workKey: KEY, kind: 'session', id: 's-01' }));
+
+    fireEvent.keyDown(row(), { key: 'Enter' });
+    fireEvent.keyDown(row(), { key: ' ' });
+    expect(onOpen).toHaveBeenCalledTimes(3);
+    // Модифицированный Enter/Space не открывает: Ctrl+Space уходит в клавиатуру списка.
+    fireEvent.keyDown(row(), { key: ' ', ctrlKey: true });
+    expect(onOpen).toHaveBeenCalledTimes(3);
   });
 });

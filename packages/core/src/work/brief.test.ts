@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LEAD_ROLE, briefRevisions, buildBrief as buildBriefOf, loadBrief, memberRole, reconcileBrief, writeBrief } from './brief.js';
+import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, briefRevisions, buildBrief as buildBriefOf, discussionMemberRole, loadBrief, memberRole, reconcileBrief, writeBrief } from './brief.js';
 import { BRIEF_MAX_BYTES, ContextBudgetError, contextBytes, textHash } from './context-budget.js';
 import { GUIDE_TOPICS, guideTopic } from './guide.js';
 import { addMessage, addSession } from './map.js';
@@ -341,6 +341,42 @@ describe('бриф: роль в комнате', () => {
 
     expect(role).toContain('Do not acknowledge the assignment of parts: your next message to the lead is the result.');
     expect(buildBrief(mapWithRoom(), 's-03')).toContain(role);
+  });
+
+  it('ведущему discussion: обсуждение и итог сообщением kind: decision, без propose_decision; исполнение — после поручения человека', () => {
+    const map = mapWithRoom();
+    map.rooms[0]!.mode = 'discussion';
+    const brief = buildBrief(map, 's-02');
+
+    expect(brief).toContain('## Role in the room');
+    expect(brief).toContain('- r-01 "Бэкенд": you are the lead of a discussion room.');
+    expect(brief).toContain('`kind: decision`');
+    expect(brief).toContain('`propose_decision` is refused in this room');
+    expect(brief).toContain('execution begins only after a later direct instruction from the human in this room');
+    // Дисциплина ожидания прежняя: одно длинное ожидание, итог по собранным позициям.
+    expect(brief).toContain('with one `wait_for("inbox", 1500)`, not by each participant\'s id');
+    expect(brief).toContain('post the summary from them instead of ending the turn');
+    expect(brief).not.toContain('Accepted — hand out the parts');
+    expect(brief).not.toContain('you are the lead.');
+  });
+
+  it('участнику discussion: итог ведущего — не разрешение, часть приходит от ведущего после поручения человека', () => {
+    const map = mapWithRoom();
+    map.rooms[0]!.mode = 'discussion';
+    const brief = buildBrief(map, 's-03');
+
+    expect(brief).toContain('- r-01 "Бэкенд": the lead is s-02 (бэкенд).');
+    expect(brief).toContain('the discussion summary, not an order and not the human\'s permission');
+    expect(brief).toContain('does not start the work without the lead\'s coordination');
+    expect(brief).toContain('yours is `@s03`');
+    expect(brief).not.toContain('do not start the work until the lead names your part');
+  });
+
+  it('экспортированные тексты discussion — ровно то, что печатает бриф (их же несёт roomTask в check_inbox)', () => {
+    const map = mapWithRoom();
+    map.rooms[0]!.mode = 'discussion';
+    expect(buildBrief(map, 's-02')).toContain(DISCUSSION_LEAD_ROLE);
+    expect(buildBrief(map, 's-03')).toContain(discussionMemberRole('@s03'));
   });
 
   it('архивная комната в бриф не попадает: ни составом, ни ролью ведущего', () => {

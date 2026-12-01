@@ -408,6 +408,61 @@ describe("room plan state and permissions", () => {
       setProposal(map, "r-01", "s-01", "Plan", AT, { plan: input() }),
     ).toThrow();
   });
+  it("lets the lead raise out of discussion and only the human lower into it", () => {
+    const map = fixture();
+    map.rooms[0]!.mode = "discussion";
+    setRoomMode(map, lt(map), "r-01", "s-01", "free", "Enough talk", {}, AT);
+    expect(map.rooms[0]!.mode).toBe("free");
+    expect(() =>
+      setRoomMode(map, lt(map), "r-01", "s-01", "discussion", "Back", {}, AT),
+    ).toThrow("only the human");
+    setRoomMode(map, lt(map), "r-01", "s-01", "checklist", "Need a plan", {}, AT);
+    expect(() =>
+      setRoomMode(map, lt(map), "r-01", "s-01", "discussion", "Back", {}, AT),
+    ).toThrow("only the human");
+    setRoomMode(map, lt(map), "r-01", HUMAN, "discussion", "Discuss first", {}, AT);
+    expect(map.rooms[0]!.mode).toBe("discussion");
+  });
+  it("rejects a plan draft and any decision in a discussion room without spending ids", () => {
+    const map = fixture();
+    map.rooms[0]!.mode = "discussion";
+    const before = JSON.stringify(map);
+    expect(() => proposedRoomPlan(map, "r-01", "s-01", input())).toThrow(
+      "plan must match the room mode",
+    );
+    expect(() => setProposal(map, "r-01", "s-01", "Summary", AT)).toThrow(
+      "a discussion room takes no decision",
+    );
+    expect(() =>
+      setProposal(map, "r-01", "s-01", "Summary", AT, { plan: input() }),
+    ).toThrow("a discussion room takes no decision");
+    expect(JSON.stringify(map)).toBe(before);
+    expect(map.rooms[0]!.proposal).toBeNull();
+    expect(map.work.proposalSeq).toBeUndefined();
+  });
+  it("Human discussion transition requires cancellation confirmation and captures cancellation once", () => {
+    const map = fixture();
+    const plan = accept(map);
+    const before = JSON.stringify(map);
+    expect(() =>
+      setRoomMode(map, lt(map), "r-01", HUMAN, "discussion", "Discuss first"),
+    ).toThrow();
+    expect(JSON.stringify(map)).toBe(before);
+    setRoomMode(
+      map,
+      lt(map),
+      "r-01",
+      HUMAN,
+      "discussion",
+      "Discuss first",
+      { confirmCancel: true },
+      AT,
+    );
+    expect(map.plans![0]!.status).toBe("cancelled");
+    expect(map.planExports!.at(-1)!.event).toBe("cancelled");
+    expect(map.rooms[0]!.proposal).toBeNull();
+    expect(() => cancelRoomPlan(map, lt(map), plan.id, 0, HUMAN)).toThrow();
+  });
   it.each([
     "cycle",
     "missing",

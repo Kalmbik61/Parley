@@ -161,3 +161,13 @@ it('reads and writes an autonomous recipe and rejects unknown modes', async () =
   const parsed = parseProjectRecipe('payments-change.md', await readFile(path.join(recipesDir(), 'payments-change.md'), 'utf8'));
   expect(parsed).toMatchObject({ status: 'valid', recipe: { mode: 'autonomous' } });
 });
+
+it('читает и пишет рецепт Discussion: режим проходит запрос, файл и обратную загрузку с неизменным составом', async () => {
+  const input = request({ mode: 'discussion', playbook: '1. Обсудить.\n2. Ждать поручения.\n' });
+  expect(parseRecipeSaveRequest(input)?.mode).toBe('discussion');
+  expect(parseRecipeSaveRequest({ ...input, mode: 'debate' })).toBeNull();
+  expect(await writeProjectRecipe(input)).toMatchObject({ status: 'saved' });
+  const parsed = parseProjectRecipe('payments-change.md', await readFile(path.join(recipesDir(), 'payments-change.md'), 'utf8'));
+  expect(parsed).toMatchObject({ status: 'valid', recipe: { mode: 'discussion', playbook: '1. Обсудить.\n2. Ждать поручения.\n' } });
+  if (parsed.status === 'valid') expect(parsed.recipe.agents).toEqual(AGENTS);
+});

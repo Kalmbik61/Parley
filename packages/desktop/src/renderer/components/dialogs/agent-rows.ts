@@ -47,9 +47,9 @@ export interface AgentRow {
 /** Итог запуска по строке агента — только после первой попытки. */
 export type AgentResult = { status: 'started'; sessionId: string } | { status: 'failed'; message: string };
 
-/** Режим комнаты. */
-export type Mode = 'free' | 'checklist' | 'verified' | 'autonomous';
-export const MODES: readonly Mode[] = ['free', 'checklist', 'verified', 'autonomous'];
+/** Режим комнаты; `discussion` принимают рецепты и запуск и он же первый пункт MODES — от обсуждения к плану. */
+export type Mode = 'discussion' | 'free' | 'checklist' | 'verified' | 'autonomous';
+export const MODES: readonly Mode[] = ['discussion', 'free', 'checklist', 'verified', 'autonomous'];
 
 export const blankRow = (key: number, provider: string | null = null): AgentRow => ({ key, provider, model: null, effort: null, role: null, roleMissing: null, worktree: null, providerTouched: false, modelTouched: false, effortTouched: false });
 

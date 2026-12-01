@@ -69,7 +69,8 @@ a blocker requires intervention, agreements change or another room depends on th
 Do not forward routine steps, individual tests, repeated status or acknowledgements.
 Urgent blockers and required decisions go immediately; do not delay them for a batch.
 
-Room mode is free, checklist, verified or autonomous. Free keeps the existing conversation workflow.
+Room mode is discussion, free, checklist, verified or autonomous. Free keeps the existing conversation
+workflow; discussion takes no decision card (see the rooms topic).
 The live lead may raise it with set_room_mode(room, mode, reason); only the human lowers it.
 In autonomous, the engine alone drives the plan and creates and closes room sessions.
 This is the stage 1 exception to the explicit human consent rule for session closure;
@@ -264,6 +265,13 @@ delivered to the owner. Leads report milestones, blockers and decisions requirin
 The human may change ownership. Only the live room lead invites existing sessions through
 \`add_to_room(room, session)\` (topic \`lead\`). Use \`create_session\` for a new peer in this workspace; it does not join a room automatically.
 
+Archive your own finished room with \`archive_room(room)\`: both its immutable \`creator\` and
+current \`ownerId\` must be you. Membership and lead rights are not required. An active or
+completing plan and any pending proposal are refused without a write; completed and cancelled
+plans are allowed. Participants are not stopped or closed. An active participant left without
+an open room is notified; sleeping and closed participants are not woken. A repeat returns
+\`alreadyArchived: true\` without duplicate letters. Only the human reopens the room.
+
 In a room \`send_message\` gains a \`room\` parameter: a message without \`to\` is a broadcast,
 received by all participants except the sender; a message with \`to\` is addressed, seen only
 by those named. \`check_inbox\` returns both, marked with the room they come from.
@@ -296,8 +304,9 @@ of \`members\`"; if the lead is closed, the first live participant leads).
 
 The human sets a task for everyone in the room — the human's message (\`from: human\`)
 without \`@sNN\` mentions. Such a message arrives from \`check_inbox\` / \`wait_for("inbox")\` marked
-\`toEveryone: true\`, with a \`roomTask\` field — your \`role\`, the \`lead\`, \`proposalWaiting\` and a \`hint\`
-with what to do. If you are the lead, the workflow below is for Free mode; in plan rooms use topic \`plans\`.
+\`toEveryone: true\`, with a \`roomTask\` field — your \`role\`, the \`lead\`, \`proposalWaiting\`, the room's
+\`mode\` and a \`hint\` with what to do. If you are the lead, the workflow below is for Free mode; in plan
+rooms use topic \`plans\`, in a discussion room see the discussion paragraph after the steps.
 
 1. Collect the positions: each participant answers in the room with one message. Wait for
    them with one \`wait_for("inbox", 1500)\`, not with a \`wait_for\` per participant id: all the
@@ -333,6 +342,20 @@ with what to do. If you are the lead, the workflow below is for Free mode; in pl
    needed) and call \`propose_decision\` again; still do not start the work before the new
    acceptance.
 
+Discussion mode (the room's \`mode\` in \`get_map\` is \`discussion\`) has no decision card:
+\`propose_decision\` is refused there. The first human task starts a discussion — collect the
+positions as in step 1 (same single \`wait_for("inbox", 1500)\`; if it answers \`running\` while you
+already hold some positions, summarize from them), then post the outcome as a plain
+\`kind: decision\` message to the room: the conclusion, the disagreements and the intended split of
+work. Such a message is a summary, not a proposal, and an agent's \`kind: decision\` message is
+never the human's permission. Execution starts only after a later direct human instruction in the
+same room ("do it", "proceed", "implement the discussed option"): hand out the parts with mentions
+without any proposal, and if the summary is not posted yet, post it briefly first and hand out the
+parts right after, without waiting for another confirmation. An acknowledgement without an
+instruction ("ok", "got it") does not start the work, and an instruction that substantially widens
+the discussed scope is discussed first. Reports and your final \`report\` work as in Free mode;
+\`propose_completion\` is not used.
+
 The lead can also bring one more session of this workspace into the room —
 \`add_to_room(room, session)\`: for example, an existing executor whose part needs to be discussed together with everyone. The session
 leaves the workspace's other rooms (one room per session), and a line
@@ -351,7 +374,7 @@ returns an error.`,
 
 The human set a task for everyone in the room. Such a message arrives from \`check_inbox\` /
 \`wait_for("inbox")\` marked \`toEveryone: true\`, with a \`roomTask\` field — your \`role\`, the \`lead\`,
-\`proposalWaiting\` and a \`hint\` with what to do. Then:
+\`proposalWaiting\`, the room's \`mode\` and a \`hint\` with what to do. Then:
 
 - Speak up in one message: \`send_message\` with \`room\` and no \`to\` — your position, the
   risks, what you can take. Not in parts and not in ten messages: the lead builds the
@@ -371,6 +394,12 @@ The human set a task for everyone in the room. Such a message arrives from \`che
   not work out. Hand in your own \`report\` separately, as always.
 - While a decision waits (the room's \`proposal\` in \`get_map\` is not \`null\`), a new human
   message to everyone is not a new task: do not write positions again.
+- In Discussion mode (the room's \`mode\` in \`get_map\` is \`discussion\`) the lead's
+  \`kind: decision\` message is the discussion summary, not an order and not the human's
+  permission: keep waiting for your part. Answer colleagues' substantive questions and
+  objections while the discussion runs. Work begins when the lead hands out the parts after the
+  human's later direct instruction ("do it", "proceed"); even such an instruction addressed to
+  you alone does not start the work without the lead's coordination.
 
 You may also be brought into a room along the way: the lead calls \`add_to_room\`, and you
 leave your previous room (one room per session); the new one shows in \`get_map\`.`,

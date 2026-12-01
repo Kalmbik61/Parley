@@ -812,7 +812,7 @@ export function setRoomMode(
     const written: string[] = [];
     const room = requireOpenRoom(draft, roomId);
     const previous = room.mode ?? "free";
-    const order = ["free", "checklist", "verified", "autonomous"];
+    const order = ["discussion", "free", "checklist", "verified", "autonomous"];
     if (!order.includes(mode) || !text(reason) || /[\r\n]/.test(reason))
       throw new RoomRuleError("mode change needs a one-line reason");
     if (actor !== HUMAN) {
@@ -823,7 +823,7 @@ export function setRoomMode(
       throw new RoomRuleError("room is closed");
     if (previous === mode) return written;
     const plan = activeRoomPlan(draft, roomId);
-    if (mode === "free" && plan) {
+    if ((mode === "free" || mode === "discussion") && plan) {
       if (!options.confirmCancel)
         throw new RoomRuleError("confirm active plan cancellation");
       if (plan.mode === "autonomous") cancelPlan(draft, letters, plan, at);

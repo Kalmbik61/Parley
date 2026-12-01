@@ -672,7 +672,7 @@ function migrateRoom(room: unknown, sessions: WorkSession[]): void {
   room['proposal'] ??= null;
   room['archivedAt'] ??= null;
   room['mode'] ??= 'free';
-  if (!['free', 'checklist', 'verified', 'autonomous'].includes(String(room['mode']))) throw new Error('invalid room mode');
+  if (!['discussion', 'free', 'checklist', 'verified', 'autonomous'].includes(String(room['mode']))) throw new Error('invalid room mode');
   room['recipe'] ??= null;
   if (room['recipe'] !== null && !isRecipeSnapshot(room['recipe'])) throw new Error('invalid room recipe');
   if (room['recipeLeadNotified'] !== undefined && typeof room['recipeLeadNotified'] !== 'string') throw new Error('invalid room recipe');

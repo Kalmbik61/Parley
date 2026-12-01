@@ -27,6 +27,10 @@
  * конце. Под строками активной карточки со статусом `active` — `+ New session or room`: она открывает диалог 1.5
  * (кусок 7) этой работы, как ⌘T и пункт палитры.
  *
+ * Множественный выбор (план 2026-11-30, §2.1, T7): Ctrl/Cmd+клик переключает строку в наборе без открытия, Shift+клик
+ * — диапазон от anchor, обычный клик открывает и очищает набор. Выбранные строки помечены `data-multi-selected`,
+ * `aria-selected` и inset-рамкой поверх подкраски needs-you/unseen; карточка строкой выбора не бывает.
+ *
  * Архивные комнаты (спека архива комнат, 5.1) в основных строках нет: внизу карточки, после «N more closed», стоит
  * ссылка «N archived rooms» (образец — «N more closed»). Клик раскрывает под ней приглушённые строки архивных комнат
  * (`sort.ts#archivedRows`), повторный — сворачивает; раскрытие живёт в памяти окна по ключу работы (`showArchivedRooms`),
@@ -58,6 +62,7 @@ import { RoomsMenu } from './RoomsMenu.js';
 import { SessionRow } from './SessionRow.js';
 import { archivedRows, cardRows, NO_GUIDES, treeGuides, type CardRoomRow, type TreeGuide } from './sort.js';
 import { useCursorStop } from './use-sidebar-keys.js';
+import { selectionReset } from './selection.js';
 
 export interface WorkCardProps {
   entry: WindowWorkEntry;
@@ -108,8 +113,7 @@ function urgentGlyph(
  * Раскрытые «N more closed» — до конца сеанса окна (спека 6.3). Не состояние карточки:
  * виртуализатор размонтирует карточку за краем списка, и раскрытие пропало бы. Пишет `showClosedSessions`.
  */
-const useExpandedClosed = create<{ keys: Record<string, true> }>(() => ({ keys: {} }));
-
+export const useExpandedClosed = create<{ keys: Record<string, true> }>(() => ({ keys: {} }));
 /** «N more closed» и «Hide closed» карточки, → и ← клавиатуры сайдбара (кусок 3.4, спека 6.5): закрытые сессии показать или спрятать. */
 export function showClosedSessions(key: string, shown: boolean): void {
   useExpandedClosed.setState((state) => {
@@ -122,7 +126,7 @@ export function showClosedSessions(key: string, shown: boolean): void {
  * Раскрытая ссылка «N archived rooms» — до конца сеанса окна, по ключу работы, как «N more closed». Не состояние карточки
  * по той же причине: виртуализатор размонтирует карточку за краем списка.
  */
-const useExpandedArchived = create<{ keys: Record<string, true> }>(() => ({ keys: {} }));
+export const useExpandedArchived = create<{ keys: Record<string, true> }>(() => ({ keys: {} }));
 
 /** «N archived rooms» и «Hide archived rooms» карточки, → и ← клавиатуры сайдбара: архивные комнаты показать или спрятать. */
 export function showArchivedRooms(key: string, shown: boolean): void {
@@ -234,12 +238,16 @@ export const WorkCard = memo(function WorkCard({
       // Курсор клавиатуры сайдбара — фокус (`use-sidebar-keys.ts`); в порядке Tab — только
       // элемент под курсором (roving tabindex, раунд исправлений 1).
       role="treeitem"
-      aria-selected={stop}
+      aria-selected={false}
       tabIndex={stop ? 0 : -1}
       onClick={(event) => {
         // События меню и диалогов карточки идут из порталов, но всплывают по дереву React —
         // выбор пункта меню не должен заодно активировать работу (кусок 3.4).
-        if (event.currentTarget.contains(event.target as Node)) onActivate();
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        // Клик по карточке — не по строке: массовый набор сбрасывается, anchor не запоминается
+        // (карточка строкой диапазона не бывает; план 2026-11-30, §2.1).
+        selectionReset();
+        onActivate();
       }}
       className={cn(
         'relative mt-1.5 flex cursor-default flex-col overflow-hidden rounded-md py-2 pl-2.5 pr-2 outline-none focus-visible:ring-1 focus-visible:ring-work-sidebar-focus-ring',

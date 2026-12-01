@@ -52,9 +52,9 @@ export const S = {
     roomArchived: 'Reopen this room to change the plan.',
     title: 'Plan', proposed: 'Proposed plan', completion: 'Completion · waiting for you',
     revision: (n: number) => 'Revision ' + n,
-    mode: 'Room mode', modes: { free: 'Free', checklist: 'Checklist', verified: 'Verified', autonomous: 'Autonomous' },
-    modeHelp: { free: 'Discussion without a tracked plan.', checklist: 'Owners submit evidence; done items complete the plan.', verified: 'Independent verification and human acceptance complete the plan.', autonomous: 'The engine runs attempts after Go; the human accepts the result' },
-    reason: 'Reason for mode change', confirmMode: 'Confirm mode change', lower: 'Lowering the mode removes verification requirements.', freeCancels: 'Switching to Free cancels the active plan.',
+    mode: 'Room mode', modes: { discussion: 'Discussion', free: 'Lightweight', checklist: 'Checklist', verified: 'Verified', autonomous: 'Autonomous' },
+    modeHelp: { discussion: 'The agents discuss your task and start working only after your direct instruction — no decision card.', free: 'The lead collects positions and brings you a decision to accept; no tracked plan.', checklist: 'Owners submit evidence; done items complete the plan.', verified: 'Independent verification and human acceptance complete the plan.', autonomous: 'The engine runs attempts after Go; the human accepts the result' },
+    reason: 'Reason for mode change', confirmMode: 'Confirm mode change', lower: 'Lowering the mode removes verification requirements.', modeCancelsPlan: 'Switching to this mode cancels the active plan.',
     status: { proposed: 'Proposed', active: 'Active', completing: 'Awaiting completion acceptance', completed: 'Completed', cancelled: 'Cancelled' },
     itemStatus: { waiting: 'Waiting', ready: 'Ready', in_progress: 'In progress', done: 'Done', blocked: 'Blocked', verified: 'Verified', returned: 'Returned' },
     owner: 'Owner', scope: 'Scope', dependencies: 'After', criteria: 'Acceptance criteria', verifier: 'Verifier', evidence: 'Evidence', artifacts: 'Artifact references', note: 'Notes',
@@ -506,6 +506,68 @@ export const S = {
     sessionRenameField: 'Session name',
     /** aria-label списка карточек — дерево «работа → сессии» для клавиатуры (спека 6.5). */
     workspaceList: 'Workspaces',
+    /**
+     * Панель множественного выбора (план 2026-11-30, §2.2): состав набора над списком.
+     * Смешанный набор — через `·`: `2 sessions · 1 room`; один вид — без разделителя.
+     */
+    selectionSummary: (sessions: number, rooms: number): string => {
+      const parts: string[] = [];
+      if (sessions > 0) parts.push(sessions === 1 ? '1 session' : `${sessions} sessions`);
+      if (rooms > 0) parts.push(rooms === 1 ? '1 room' : `${rooms} rooms`);
+      return parts.join(' · ');
+    },
+    /** Кнопка панели выбора: сбрасывает набор, не открывая строки. */
+    clearSelection: 'Clear',
+    /**
+     * Массовые действия панели выбора (план 2026-11-30, §2.2, T8–T9): Sleep/Close выбранных сессий
+     * и Archive выбранных комнат одним подтверждением; число на кнопке — фактические цели, не весь набор.
+     */
+    batch: {
+      /** Кнопки панели: `Sleep 2…`, `Close 3…`; без целей или без метода у хоста кнопки нет. */
+      sleep: (n: number): string => `Sleep ${n}…`,
+      close: (n: number): string => `Close ${n}…`,
+      sleepConfirmTitle: (n: number): string => `Sleep ${n} ${n === 1 ? 'session' : 'sessions'}?`,
+      closeConfirmTitle: (n: number): string => `Close ${n} ${n === 1 ? 'session' : 'sessions'}?`,
+      /** Sleep — обратимая остановка, как одиночный Stop: сессии остаются и продолжаются Resume. */
+      sleepConfirmDescription: 'Running agents are stopped. Sessions stay in the workspace and can be resumed.',
+      /** Как у одиночного Close (`sessionMenu.closeConfirmDescription`), но о сессиях во множественном числе. */
+      closeConfirmDescription: 'Sessions will no longer receive mail.',
+      sleepConfirm: 'Sleep',
+      /** `aria-label` списка целей в подтверждении (длинный список прокручивается). */
+      targetsList: 'Sessions',
+      /** Один итог серии вместо тоста на строку: `Sleep: 2 succeeded / 1 failed`. */
+      summary: (action: string, succeeded: number, failed: number): string =>
+        `${action}: ${succeeded} succeeded${failed > 0 ? ` / ${failed} failed` : ''}`,
+      /**
+       * Добавка к итогу с отказами: вызов мог успеть остановить сессию до ошибки (§2.3), поэтому
+       * слепой повтор опасен — сначала сверить текущее состояние.
+       */
+      summaryFailedHint: 'Some sessions may have stopped before the error — check their state before retrying.',
+      /** Кнопка Archive: число — только неархивные комнаты набора. */
+      archive: (n: number): string => `Archive ${n}…`,
+      archiveConfirmTitle: (n: number): string => `Archive ${n} ${n === 1 ? 'room' : 'rooms'}?`,
+      /** Как у одиночной архивации (`roomMenu.archiveConfirmDescription`), но о комнатах во множественном числе. */
+      archiveConfirmDescription:
+        'The rooms move under "archived rooms" at the bottom of the workspace. Their feeds stay readable; nobody can write to them until you reopen them.',
+      /** Дополнение к описанию: сколько ждущих решений снимется и сколько живых планов отменится (§2.2). Пусто, когда открытой работы нет. */
+      archiveConfirmOpenWork: (decisions: number, plans: number): string => {
+        const parts: string[] = [];
+        if (decisions > 0) parts.push(`${decisions} pending ${decisions === 1 ? 'decision' : 'decisions'} will be dismissed`);
+        if (plans > 0) parts.push(`${plans} ${plans === 1 ? 'plan' : 'plans'} will be cancelled`);
+        return parts.length === 0 ? '' : ` ${parts.join(' and ')}.`;
+      },
+      /** Флажок подтверждения Archive, включён по умолчанию; при N = 0 скрыт. Остановка обратима. */
+      archiveStopAgents: (n: number): string =>
+        `Also stop ${n} ${n === 1 ? 'agent that will be' : 'agents that will be'} in no other open room`,
+      /** `aria-label` списка комнат в подтверждении Archive. */
+      roomsList: 'Rooms',
+      /**
+       * Добавка к итогу Archive с отказами: вызов мог архивировать комнату или остановить её агентов
+       * до ошибки (§2.3), поэтому слепой повтор опасен — сначала сверить текущее состояние.
+       */
+      archiveSummaryFailedHint:
+        'Some rooms may have been archived and their agents stopped before the error — check the current state before retrying.',
+    },
     /** Шеврон строки комнаты (спека окна 2026-09-29, 1.2) — `sidebar/RoomRow.tsx`. */
     showAgents: 'Show agents',
     hideAgents: 'Hide agents',

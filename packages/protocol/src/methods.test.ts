@@ -237,18 +237,19 @@ describe('комнаты: ведущий и решение (дизайн ком�
     expectTypeOf<Params<'rooms.create'>['quiet']>().toEqualTypeOf<boolean | undefined>();
   });
 
-  it('rooms.create: mode и снимок рецепта необязательны; снимок строгий, режим из четырёх', () => {
+  it('rooms.create: mode и снимок рецепта необязательны; снимок строгий, режим из пяти', () => {
     const base = { projectPath: '/p', workId: 'w-0001', title: 'Возвраты', members: ['s-02', 's-03'] };
     const parse = (extra: Record<string, unknown>) => METHODS['rooms.create'].safeParse({ ...base, ...extra });
     const recipe = { id: 'project:pay', name: 'Payments', playbook: 'Lead playbook' };
 
     expect(parse({}).success).toBe(true);
     expect(parse({ mode: 'verified', recipe }).success).toBe(true);
+    expect(parse({ mode: 'discussion' }).success).toBe(true);
     expect(parse({ recipe: { ...recipe, playbook: '' } }).success).toBe(true);
     for (const mode of ['', 'strict', 1, null]) expect(parse({ mode }).success).toBe(false);
     for (const bad of [{ ...recipe, extra: 1 }, { id: 'a', name: 'b' }, { ...recipe, name: '' }, { ...recipe, playbook: 5 }, { ...recipe, playbook: 'x'.repeat(1024 * 1024 + 1) }, null, 'text'])
       expect(parse({ recipe: bad }).success).toBe(false);
-    expectTypeOf<Params<'rooms.create'>['mode']>().toEqualTypeOf<'free' | 'checklist' | 'verified' | 'autonomous' | undefined>();
+    expectTypeOf<Params<'rooms.create'>['mode']>().toEqualTypeOf<'discussion' | 'free' | 'checklist' | 'verified' | 'autonomous' | undefined>();
     expectTypeOf<Params<'rooms.create'>['recipe']>().toEqualTypeOf<{ id: string; name: string; playbook: string } | undefined>();
   });
 
@@ -843,6 +844,8 @@ it('accepts autonomous room creation and mode changes while rejecting unknown mo
   const change = { projectPath: '/p', workId: 'w-01', roomId: 'r-01', reason: 'Human choice' };
   expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'autonomous' }).success).toBe(true);
   expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'autonomous' }).success).toBe(true);
+  expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'discussion' }).success).toBe(true);
+  expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'discussion' }).success).toBe(true);
   expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'unknown' }).success).toBe(false);
   expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'unknown' }).success).toBe(false);
 });

@@ -1051,6 +1051,13 @@ describe('parseMap', () => {
       expect(parseMap(JSON.stringify(parsed), 'map.json')).toEqual(parsed);
     });
 
+    it('режим discussion читается из карты и переживает круг запись → чтение', () => {
+      const parsed = parseMap(withRooms([{ ...oldRoom, mode: 'discussion' }]), 'map.json');
+
+      expect(parsed.rooms[0]!.mode).toBe('discussion');
+      expect(parseMap(JSON.stringify(parsed), 'map.json')).toEqual(parsed);
+    });
+
     it('запись комнаты не объект — как и раньше, читается без TypeError на миграции', () => {
       expect(() => parseMap(withRooms([null]), 'map.json')).not.toThrow();
     });

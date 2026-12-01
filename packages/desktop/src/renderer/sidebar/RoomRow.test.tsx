@@ -19,6 +19,7 @@ import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { activityMap, makeActivity, makeNeed, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { emptySelection, selectionId, useMultiSelectionStore } from './selection.js';
 import { RoomRow, type RoomRowProps } from './RoomRow.js';
 import { archivedRows, cardRows, type CardRoomRow } from './sort.js';
 
@@ -842,5 +843,68 @@ describe('RoomRow — архивная комната (5.1)', () => {
     const title = header().querySelector('span.truncate') as HTMLElement;
     expect(title.textContent).toBe(long);
     expect(title.className).toContain('min-w-0');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T7 плана 2026-11-30 (§2.1): модифицированные клики строки комнаты — Ctrl/Cmd переключают
+// набор без открытия и без развёртывания, Shift — диапазон, обычный клик — как прежде.
+// ---------------------------------------------------------------------------
+
+describe('RoomRow — множественный выбор (T7)', () => {
+  const entry = (): WindowWorkEntry => ({
+    ...makeWork(WORK, { projectPath: PROJECT, sessions: sessions('s-01', 's-02'), rooms: [{ ...makeRoom('r-01', 'Возвраты'), members: ['s-01', 's-02'], lead: 's-01' }] }),
+  });
+
+  beforeEach(() => useMultiSelectionStore.setState({ ...emptySelection(), order: [] }));
+
+  it('Ctrl+клик выбирает комнату без открытия и без развёртывания; участники не входят', () => {
+    const onOpen = vi.fn();
+    renderRow(entry(), { onOpen });
+    fireEvent.click(rowEl(), { ctrlKey: true });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(useUiStore.getState().roomExpanded).toEqual({});
+    expect(rowEl().getAttribute('aria-selected')).toBe('true');
+    expect(rowEl().hasAttribute('data-multi-selected')).toBe(true);
+    expect(useMultiSelectionStore.getState().ids).toEqual([selectionId({ workKey: KEY, kind: 'room', id: 'r-01' })]);
+  });
+
+  it('Cmd+клик — тот же переключатель; повтор снимает выбор', () => {
+    renderRow(entry());
+    fireEvent.click(rowEl(), { metaKey: true });
+    expect(rowEl().getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(rowEl(), { metaKey: true });
+    expect(rowEl().getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('Shift+клик не открывает и не разворачивает комнату', () => {
+    const onOpen = vi.fn();
+    renderRow(entry(), { onOpen });
+    fireEvent.click(rowEl(), { shiftKey: true });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(useUiStore.getState().roomExpanded).toEqual({});
+  });
+
+  it('обычный клик — как прежде: открытие и развёртывание, набор пуст', () => {
+    const onOpen = vi.fn();
+    renderRow(entry(), { onOpen });
+    fireEvent.click(rowEl(), { ctrlKey: true });
+    fireEvent.click(rowEl());
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().roomExpanded[`${KEY}/r-01`]).toBe(true);
+    expect(useMultiSelectionStore.getState().ids).toEqual([]);
+    expect(rowEl().getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('модифицированный Enter/Space участника не открывает его: клавиша уходит в клавиатуру списка', () => {
+    const onOpen = vi.fn();
+    renderRow(entry(), { onOpen });
+    fireEvent.click(rowEl());
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    const member = rowEl().querySelector<HTMLElement>('[data-session-id="s-01"]') as HTMLElement;
+    fireEvent.keyDown(member, { key: ' ', ctrlKey: true });
+    fireEvent.keyDown(member, { key: 'Enter', shiftKey: true });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(member.getAttribute('aria-selected')).toBe('false');
   });
 });

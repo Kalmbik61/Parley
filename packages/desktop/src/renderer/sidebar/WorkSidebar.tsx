@@ -16,7 +16,7 @@
  * список — отступ `0 10 14 10`, между проектами 16, между карточками 6.
  */
 
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Plus, Search } from 'lucide-react';
 import type { WindowWorkEntry } from '@parley/core';
@@ -26,18 +26,20 @@ import { S } from '../../shared/strings.js';
 import { attentionOf } from '../attention/derive.js';
 import { selectedSessionOf, useLayoutStore } from '../layout/store.js';
 import { cn } from '../lib/cn.js';
-import { roomKey } from '../lib/room-view.js';
+import { roomKey, roomTabState } from '../lib/room-view.js';
 import { workKey } from '../lib/tree-order.js';
 import { useNow } from '../lib/use-now.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { usePaletteStore } from '../palette/store.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
+import { BatchActions } from './BatchActions.js';
 import { ProjectArchivedLink, ProjectGroup } from './ProjectGroup.js';
 import type { SidebarSection } from './sort.js';
+import { selectionClear, selectionCounts, selectionOrder, selectionSyncOrder, useMultiSelectionStore } from './selection.js';
 import { useSidebarKeys } from './use-sidebar-keys.js';
 import { useSidebarAttention, useSidebarSections } from './use-sidebar-sections.js';
-import { showArchivedRooms, showClosedSessions, WorkCard } from './WorkCard.js';
+import { showArchivedRooms, showClosedSessions, WorkCard, useExpandedArchived, useExpandedClosed } from './WorkCard.js';
 
 export interface WorkSidebarProps {
   /** Мост для меню карточек и строк (кусок 3.4). */
@@ -146,6 +148,32 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
   const now = useNow(NOW_PERIOD_MS);
   const listRef = useRef<HTMLDivElement>(null);
 
+  // Множественный выбор (план 2026-11-30, §2.1): видимый порядок строк по данным — диапазоны Shift
+  // и pruning набора. Порядок данных, а не DOM: виртуальный unmount карточки набор не роняет.
+  const closedKeys = useExpandedClosed((state) => state.keys);
+  const archivedKeys = useExpandedArchived((state) => state.keys);
+  const roomExpanded = useUiStore((state) => state.roomExpanded);
+  const selection = useMemo(
+    () =>
+      selectionOrder(
+        sections,
+        (key) => closedKeys[key] === true,
+        (key) => archivedKeys[key] === true,
+        (key, room, members) => {
+          // Тот же признак, что у `RoomRow`: ручной шеврон поверх правила вкладок.
+          const override = roomExpanded[roomKey(key, room.id)];
+          const tab = activeWorkKey === key ? roomTabState(layouts[key], room.id, members.map((member) => member.id)) : null;
+          return override ?? tab !== null;
+        },
+      ),
+    [sections, closedKeys, archivedKeys, roomExpanded, layouts, activeWorkKey],
+  );
+  useEffect(() => {
+    selectionSyncOrder(selection);
+  }, [selection]);
+  const multiIds = useMultiSelectionStore((state) => state.ids);
+  const multiCounts = selectionCounts(multiIds);
+
   // Порядок держат указатель над списком и открытые меню или переименование (кусок 3.4):
   // уход указателя в портал меню — не уход с сайдбара.
   const [pointerOver, setPointerOver] = useState(false);
@@ -251,6 +279,23 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
           <kbd className={SHORTCUT}>⌘N</kbd>
         </button>
       </div>
+      {/* Панель множественного выбора (план 2026-11-30, §2.2): при непустом наборе над списком —
+          состав, массовые Sleep/Close сессий (T8, `BatchActions`) и Clear; Archive комнат — T9. */}
+      {multiIds.length > 0 ? (
+        <div data-multi-panel className="mx-2.5 mb-1 flex items-center gap-1.5 rounded-md bg-work-sidebar-accent px-2 py-1 text-[11px]">
+          <span className="min-w-0 flex-1 truncate text-work-sidebar-muted-foreground">
+            {S.sidebar.selectionSummary(multiCounts.sessions, multiCounts.rooms)}
+          </span>
+          <BatchActions bridge={bridge} />
+          <button
+            type="button"
+            onClick={() => selectionClear()}
+            className="shrink-0 rounded-full px-2 py-0.5 font-medium text-work-sidebar-foreground hover:bg-foreground/10"
+          >
+            {S.sidebar.clearSelection}
+          </button>
+        </div>
+      ) : null}
       {/* Один и тот же узел списка по обе стороны порога виртуализации: иначе при переходе
           через 50 карточек под указателем старый узел пропадал без `pointerleave`, и флаг
           `sidebarHovering` залипал (раунд исправлений 1 куска 3.3). */}
@@ -258,8 +303,10 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
         ref={listRef}
         data-sidebar-list
         // Дерево WAI-ARIA: ↑↓ по карточкам и строкам, →/← — раскрыть и свернуть (спека 6.5).
+        // `aria-multiselectable`: массовый набор строк — `aria-selected` у treeitem (план 2026-11-30, §2.1).
         role="tree"
         aria-label={S.sidebar.workspaceList}
+        aria-multiselectable={true}
         // Клик по пустому месту списка — фокус сайдбара (спека 6.5), курсор на активной карточке.
         tabIndex={-1}
         onFocus={keys.onFocus}

@@ -691,6 +691,31 @@ describe('NewWorkComposer — несколько агентов', () => {
     ]);
   });
 
+  it('комната: выбор режима Discussion уходит в rooms.create', async () => {
+    const opened: boolean[] = [];
+    await renderComposer((open) => opened.push(open));
+    await addAgent(2);
+    const modeSelect = within(screen.getByRole('dialog')).getByRole('combobox', { name: 'Mode' });
+    expect(modeSelect.textContent).toBe('Lightweight');
+    await chooseOption(modeSelect, 'Discussion');
+    typeTitle('Team');
+    typePrompt('Discuss first');
+    fireEvent.click(create());
+
+    await waitFor(() => expect(opened).toEqual([false]));
+    expect(callsOf('rooms.create')[0]).toMatchObject({ mode: 'discussion' });
+    expect(callsOf('rooms.send')).toHaveLength(1);
+  });
+
+  it('комната: умолчание Lightweight — поле mode в rooms.create не уходит', async () => {
+    await renderComposer();
+    await addAgent(2);
+    typeTitle('Team');
+    fireEvent.click(create());
+    await waitFor(() => expect(callsOf('rooms.create')).toHaveLength(1));
+    expect(callsOf('rooms.create')[0]).not.toHaveProperty('mode');
+  });
+
   it('комната: sessions.create не пересоздаётся при сбое второй — Retry запускает только её, затем комнату и промпт', async () => {
     let call = 0;
     let fail = true;

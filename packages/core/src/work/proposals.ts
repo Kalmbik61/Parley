@@ -91,6 +91,9 @@ export function setProposal(
   }
 
   const mode = room.mode ?? 'free';
+  // В комнате обсуждения карточки решения нет вовсе: итог ведущий публикует обычным сообщением,
+  // а исполнение разрешает следующее прямое поручение человека (план discussion, §3).
+  if (mode === 'discussion') throw new RoomRuleError('a discussion room takes no decision: post the summary as a message and wait for the human');
   if (mode === 'free' && options.plan !== undefined || mode !== 'free' && options.plan === undefined) throw new RoomRuleError('decision must match room mode');
   const plan = options.plan === undefined ? undefined : proposedRoomPlan(map, roomId, from, options.plan, text.length);
   const extra = plan === undefined ? {} : { kind: 'decision' as const, plan };
