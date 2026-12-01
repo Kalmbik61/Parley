@@ -133,6 +133,7 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
         throw new HostError('not_found', hostText('noLivePty', { sessionId: params.ref.sessionId }));
       }
 
+      if (handle.provider === 'grok' && handle.grokTerminal !== true) throw new HostError('conflict', 'This Grok conversation is owned by Chat.');
       const key = refKey(params.ref);
       let clients = attached.get(key);
       if (clients === undefined) {

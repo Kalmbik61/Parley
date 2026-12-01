@@ -17,6 +17,7 @@ import { METHODS, NOTIFICATIONS } from '@parley/protocol';
 import { LineDecoder, PROTOCOL_VERSION } from '@parley/protocol';
 import { createHostServer } from '../../host/dist/server.js';
 import { startBridge } from '../src/bridge.js';
+import { createSessionHandler } from '../src/dispatch.js';
 import { HostCallError, createHostLink } from '../src/host-link.js';
 import type { HostLink } from '../src/host-link.js';
 import { createLog } from '../src/log.js';
@@ -26,6 +27,10 @@ const stages = Object.entries(REMOTE_STAGES);
 
 const REF_ONLY = ['feed.interrupt', 'sessions.stop', 'sessions.close', 'sessions.switchOptions'] as const;
 const MENU = [...REF_ONLY, 'sessions.switchAgent'] as const;
+const GROK_LOCAL_METHODS = [
+  'grok.getState', 'grok.setMode', 'grok.setConfigOption', 'grok.setOwner',
+  'grok.interrupt', 'grok.roomActions', 'grok.decideRoomAction',
+] as const;
 
 describe('белый список против запретного списка', () => {
   it('ничего из списков этапов A, B и C не запрещено, и наоборот', () => {
@@ -43,6 +48,7 @@ describe('белый список против запретного списка
       'pty.screenText',
       'sessions.delete', 'sessions.rename', 'rooms.reopen', 'rooms.setMode', 'worktrees.merge', 'changes.commitProject',
       'providers.setKey', 'providers.update', 'providers.checkUpdates', 'providers.install', 'trust.grant', 'memory.write', 'backlog.add', 'plans.resumeAutonomous', 'assistant.send', 'browser.agentResult',
+      ...GROK_LOCAL_METHODS,
     ];
     for (const name of mustBeForbidden) {
       expect(isRemoteForbidden(name), name).toBe(true);
@@ -221,6 +227,13 @@ describe('хост с ролью remote (A2, A2b): граница на наст�
       'rooms.archive': vi.fn(async () => ({ ok: true })),
       'rooms.delete': vi.fn(async () => ({ ok: true })),
       'sessions.switchAgent': vi.fn(async () => ({ outcome: 'started', carried: 'handover' })),
+      'grok.getState': vi.fn(async () => ({})),
+      'grok.setMode': vi.fn(async () => ({})),
+      'grok.setConfigOption': vi.fn(async () => ({})),
+      'grok.setOwner': vi.fn(async () => ({})),
+      'grok.interrupt': vi.fn(async () => ({})),
+      'grok.roomActions': vi.fn(async () => ({})),
+      'grok.decideRoomAction': vi.fn(async () => ({})),
     };
     const pty = { input: vi.fn(), resize: vi.fn() };
     const server = createHostServer({
@@ -271,6 +284,39 @@ describe('хост с ролью remote (A2, A2b): граница на наст�
     expect(outside.length).toBeGreaterThan(100);
     for (const method of outside) expect(await codeOf(h.link.call(method, {})), method).toBe('unknown_method');
     for (const name of ['settings.set', 'works.create', 'sessions.delete'] as const) expect(h.spies[name], name).not.toHaveBeenCalled();
+  });
+
+  it('локальные методы Grok не объявлены телефону и не доходят до обработчиков', async () => {
+    const h = await hostWith({ enabled: true, open: true });
+    const frames: any[] = [];
+    const hostCall = vi.spyOn(h.link, 'call');
+    const dispatcher = createSessionHandler({
+      host: h.link,
+      sessions: {
+        send: (_deviceId, frame) => { frames.push(JSON.parse(new TextDecoder().decode(frame))); return true; },
+        close: vi.fn(),
+        bufferedBytes: () => 0,
+        setPush: async () => {},
+      },
+      audit: { append: vi.fn(), tail: () => [] },
+      log: createLog({ file: path.join(path.dirname(h.socketPath), 'phone.log') }),
+      info: { hostId: 'h1', hostName: 'Mac', bridgeVersion: '0.1.0', minClient: '0.1.0', relays: [] },
+    });
+    closers.push(() => dispatcher.stop());
+    dispatcher.onOpen('phone');
+    for (const method of GROK_LOCAL_METHODS) {
+      dispatcher.onFrame('phone', new TextEncoder().encode(JSON.stringify({ id: method, method, params: {} })));
+    }
+    await until(() => GROK_LOCAL_METHODS.every(method => frames.some(frame => frame.id === method)));
+    for (const method of GROK_LOCAL_METHODS) {
+      expect(frames.find(frame => frame.id === method), method).toMatchObject({ error: { code: 'unknown_method' } });
+    }
+    expect(hostCall).not.toHaveBeenCalled();
+    for (const method of GROK_LOCAL_METHODS) {
+      expect(h.link.methods, method).not.toContain(method);
+      expect(await codeOf(h.link.call(method, {})), method).toBe('unknown_method');
+      expect(h.spies[method], method).not.toHaveBeenCalled();
+    }
   });
 
   it('уведомления pty.input и pty.resize от remote до обработчика не доходят', async () => {

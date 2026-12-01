@@ -5,7 +5,8 @@ import path from 'node:path';
 import { CLAUDE_MODELS, CODEX_MODELS, GLM_MODELS, LEGACY_EFFORTS, effortLabel, type EffortOption, type ModelOption } from './provider-models.js';
 import { accountProviderEntry, customProviderEntry, customProvidersFile, isAccountRecord, isCustomProviderId, isManagedProviderId, readCustomProviders, type CustomAccountRecord, type CustomEndpointRecord, type CustomProviderRecord } from './custom-providers.js';
 import { readSecret, type SecretId } from './secrets.js';
-import { isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+import { GROK_MIN_VERSION, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+import { probeGrokCli, probeGrokVersion } from './grok-cli.js';
 import { parseVersion } from './work/channel.js';
 import type { Provider } from './session-index.js';
 import { binaryOverride, expectedRunnerBinary, overrideMessage, overrideValue, resolveRunnerBinary } from './work/find-binary.js';
@@ -33,7 +34,7 @@ export type McpConfigKind = 'json-file' | 'codex-override' | 'qwen-system-settin
  */
 export type SessionLink = 'session-id' | 'cwd+time';
 
-export type ProviderFamily = 'claude' | 'codex' | 'qwen' | 'opencode';
+export type ProviderFamily = 'claude' | 'codex' | 'qwen' | 'opencode' | 'grok';
 
 export interface RunnerConfig {
   /** Trusted built-in nonsensitive process environment; never settings.env or a key. */
@@ -150,7 +151,7 @@ export function ownsHookToken(entry: ProviderEntry): boolean {
   return entry.id === 'glm' || isManagedEntry(entry);
 }
 
-type BuiltinProvider = Provider | 'kimi';
+type BuiltinProvider = Provider | 'kimi' | 'grok';
 
 /** Запись встроенного реестра: id из закрытого списка, всё остальное как у `ProviderEntry`. */
 export interface ProviderInfo<Id extends BuiltinProvider = BuiltinProvider> extends Omit<ProviderEntry, 'id'> {
@@ -534,6 +535,15 @@ export const PROVIDERS: Readonly<Record<BuiltinProvider, ProviderInfo>> = {
       mcpConfig: 'opencode-server',
     },
   },
+  grok: {
+    id: 'grok',
+    family: 'grok',
+    label: 'Grok Build',
+    mark: 'Gr',
+    hasHistory: false,
+    linkBy: 'session-id',
+    runner: { command: 'grok', minVersion: GROK_MIN_VERSION },
+  },
   kimi: {
     id: 'kimi',
     label: 'Kimi Code',
@@ -567,13 +577,12 @@ export function providerFamily(entry: ProviderEntry | WorkProvider): ProviderFam
 }
 
 /**
- * Exhaustive dispatch on the provider family. Every family has its own branch, so a new `ProviderFamily` member
- * breaks the compile at every caller; a null or unrecognised family takes `neutral` (no Claude hooks, transcript,
- * statusline or inline mail).
+ * Dispatch by trusted family. Grok has its own ACP handlers; older call sites that don't opt in
+ * must stay neutral (no Claude hooks, transcript, statusline or inline mail).
  */
 export function byFamily<T>(
   entry: ProviderEntry | WorkProvider,
-  branches: { claude: T; codex: T; qwen: T; opencode: T; neutral: T },
+  branches: { claude: T; codex: T; qwen: T; opencode: T; neutral: T; grok?: T },
 ): T {
   const family = providerFamily(entry);
   switch (family) {
@@ -585,6 +594,8 @@ export function byFamily<T>(
       return branches.qwen;
     case 'opencode':
       return branches.opencode;
+    case 'grok':
+      return Object.hasOwn(branches, 'grok') ? branches.grok as T : branches.neutral;
     case null:
       return branches.neutral;
     default: {
@@ -606,7 +617,7 @@ export function claudeConfigDirFor(entry: ProviderEntry, env: NodeJS.ProcessEnv)
 
 /** Провайдеры, чьи сессии попадают в список. */
 export function providersWithHistory(): ProviderInfo<Provider>[] {
-  return Object.values(PROVIDERS).filter((provider): provider is ProviderInfo<Provider> => provider.id !== 'kimi' && provider.hasHistory);
+  return Object.values(PROVIDERS).filter((provider): provider is ProviderInfo<Provider> => provider.id !== 'kimi' && provider.id !== 'grok' && provider.hasHistory);
 }
 
 /**
@@ -909,6 +920,10 @@ export async function commandInPath(
 
 /** Local, bounded version-only probe; no session/config/authentication operation. */
 export async function probeCliVersion(command: string, timeoutMs = 3000, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  if (command === 'grok') {
+    const found = await resolveRunnerBinary(command, env).catch(() => null);
+    return found === null ? null : probeGrokVersion(found.path, env, timeoutMs);
+  }
   // Тот же бинарь, что запускается (подмена, PATH, точный ожидаемый путь); не нашли — как раньше, по имени.
   const binary = await resolveRunnerBinary(command, env).then((found) => found.path, () => commandBinary(command, env));
   return new Promise((resolve) => {
@@ -927,6 +942,9 @@ export async function probeCliVersion(command: string, timeoutMs = 3000, env: No
 
 /** Custom commands cannot receive the built-in Z.ai authentication contract. */
 export function providerCompatibilityError(entry: ProviderEntry): string | null {
+  if (entry.family === 'grok' && (entry.runner.command !== 'grok' || entry.argsOverridden === true)) {
+    return 'Grok Build requires its official CLI and does not support runner command or argument overrides';
+  }
   if (entry.runner.secret === undefined) return null;
   const name = entry.custom?.label ?? 'GLM';
   if (entry.runner.command !== 'claude') return `${name} requires the official claude command; custom runner commands are unsupported`;
@@ -963,6 +981,10 @@ export async function providerReadiness(entry: ProviderEntry, options: ProviderR
   const error = providerCompatibilityError(entry);
   if (error !== null) return { needs: null, error, version: null };
   const env = options.env ?? process.env;
+  if (entry.family === 'grok') {
+    const cli = await probeGrokCli(env);
+    return { version: cli.version, error: null, needs: cli.status !== 'supported' ? 'cli' : options.signedIn === false ? 'sign-in' : null };
+  }
   if (!(await commandInPath(entry.runner.command, env))) return { needs: 'cli', error: null, version: null };
   let version: string | null = null;
   if (entry.runner.minVersion !== undefined) {
@@ -991,6 +1013,10 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   const name = isManagedEntry(entry) || entry.family === 'qwen' ? entry.label : 'GLM';
   // The CLI the version belongs to: Qwen Code has its own; every other versioned entry runs Claude Code.
   const cli = entry.family === 'qwen' ? entry.runner.command : 'Claude Code';
+  if (entry.family === 'grok') {
+    if (readiness.needs === 'cli') return `Install or update the official Grok Build CLI (${GROK_MIN_VERSION} or newer with ACP v1 support)`;
+    if (readiness.needs === 'sign-in') return 'Grok Build sign-in is required or has not been verified. Open Settings → Providers';
+  }
   if (readiness.needs === 'sign-in' && entry.id === 'kimi') return 'Kimi Code is not signed in. Run kimi login and try again.';
   if (readiness.needs === 'sign-in') return `${name} is not signed in: open Settings → Providers and press Sign in`;
   if (readiness.needs === 'cli') {

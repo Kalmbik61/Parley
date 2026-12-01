@@ -21,17 +21,17 @@ export interface CardDecision {
 }
 
 export function useCardDecision(cardId: string): CardDecision {
-  const { sessionRef, readOnly } = useChatEnv();
+  const { sessionRef, readOnly, decideInContext } = useChatEnv();
   const key = cardKey(refKey(sessionRef), cardId);
   const deciding = useFeedStore((state) => state.deciding[key] === true) || readOnly === true;
   const note = useFeedStore((state) => state.notes[key] ?? null);
   const decide = useCallback(
     (decision: FeedDecision): void => {
       if (readOnly) return;
-      void useFeedStore.getState().decide(sessionRef, cardId, decision);
+      void useFeedStore.getState().decide(sessionRef, cardId, decision, decideInContext);
     },
     // `sessionRef` по значению — по его ключу.
-    [key, readOnly],
+    [key, readOnly, decideInContext],
   );
   return { key, deciding, note, decide };
 }

@@ -118,9 +118,11 @@ export interface RunnerBinary {
  */
 export function expectedRunnerBinary(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
   if (!Object.hasOwn(CLI_INSTALL_TOOLS, command)) return null;
-  const home = env['HOME'];
+  const grokWindows = command === 'grok' && process.platform === 'win32';
+  const home = grokWindows ? env['USERPROFILE'] ?? env['HOME'] : env['HOME'];
   if (home === undefined || home === '' || !path.isAbsolute(home)) return null;
-  return path.join(home, CLI_INSTALL_TOOLS[command as CliInstallTool].expectedBinary);
+  const expected = CLI_INSTALL_TOOLS[command as CliInstallTool].expectedBinary;
+  return path.join(home, grokWindows ? `${expected}.exe` : expected);
 }
 
 /**

@@ -222,6 +222,10 @@ const plan = z.strictObject({
   plan: inputText,
   planFilePath: inputText.nullable(),
   choice: z.enum(['auto-accept', 'manual']).exactOptional(),
+  review: z.strictObject({
+    revision: z.number().int().positive(),
+    feedback: z.string().max(FEED_DECISION_MESSAGE_LIMIT).exactOptional(),
+  }).exactOptional(),
 });
 
 const agentText = z.string().max(FEED_AGENT_TEXT_LIMIT);
@@ -353,4 +357,11 @@ export const feedDecision: z.ZodType<FeedDecision> = z.discriminatedUnion('kind'
     ])).refine((values) => Object.keys(values).length <= FEED_DECISION_ANSWERS).exactOptional(),
   }),
   z.object({ kind: z.literal('plan'), choice: z.enum(['auto-accept', 'manual']) }),
+  z.discriminatedUnion('action', [
+    z.object({ kind: z.literal('plan-review'), action: z.literal('approve') }),
+    z.object({
+      kind: z.literal('plan-review'), action: z.literal('return'),
+      feedback: z.string().trim().min(1).max(FEED_DECISION_MESSAGE_LIMIT),
+    }),
+  ]),
 ]);

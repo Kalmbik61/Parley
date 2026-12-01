@@ -31,6 +31,7 @@ import { customProviderMethodSchemas } from './custom-providers.js';
 import type { CustomProviderInfo, CustomProviderMethodResults } from './custom-providers.js';
 import type { QwenAuthHints } from './qwen-auth.js';
 import { kimiConfigValue, kimiPermissionMode, type KimiMethodResults } from './kimi.js';
+import { grokChoiceId, grokGeneration, grokModeId, grokOwner, type GrokMethodResults } from './grok.js';
 import type { AssistantMethodResults } from './assistant.js';
 import { telegramMethodSchemas } from './telegram.js';
 import { voiceProviderMethodSchemas } from './voice-provider.js';
@@ -223,6 +224,13 @@ export const METHODS = {
   'kimi.setControl': z.object({ ref: sessionRef, target: z.enum(['terminal', 'chat']), hasDraft: z.boolean().optional() }),
   'kimi.getState': z.object({ ref: sessionRef }),
   'kimi.setConfig': z.object({ ref: sessionRef, configId: z.string().min(1).max(1024), value: kimiConfigValue }),
+  'grok.getState': z.object({ ref: sessionRef }),
+  'grok.setMode': z.object({ ref: sessionRef, generation: grokGeneration, modeId: grokModeId }),
+  'grok.setConfigOption': z.object({ ref: sessionRef, generation: grokGeneration, configId: grokChoiceId, value: grokChoiceId }),
+  'grok.setOwner': z.object({ ref: sessionRef, generation: grokGeneration, owner: grokOwner }),
+  'grok.interrupt': z.object({ ref: sessionRef, generation: grokGeneration }),
+  'grok.roomActions': z.object({ projectPath: z.string(), workId: z.string(), roomId: z.string() }),
+  'grok.decideRoomAction': z.object({ ref: sessionRef, roomId: z.string(), cardId: z.string().max(200), decision: feedDecision }),
   'sessions.setMode': z.object({ ref: sessionRef, mode: permissionModeChoice }),
   // «Keep awake» из меню строки сессии (спека сна агентов, 4.1): человек запрещает хосту усыплять сессию, флаг лежит в
   // карте. Закрытая сессия — `conflict`, нет сессии или работы — `not_found`. Агент флаг не ставит. Старый хост метода не
@@ -419,7 +427,7 @@ export const NOTIFICATIONS = {
   'activity.seen': z.object({ ref: sessionRef }),
 } as const;
 
-export interface Results extends KimiMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
+export interface Results extends KimiMethodResults, GrokMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
   /** `methods` — все методы и уведомления хоста; нет поля — хост до этапа 3 (спека 3.2). */
   /** `features` — что хост умеет сверх протокола 1 (например, компактные снимки): нет поля — хост до P35. */
   hello: { hostVersion: string; protocol: number; pid: number; methods?: string[]; features?: string[] };
@@ -487,7 +495,7 @@ export interface Results extends KimiMethodResults, AssistantMethodResults, Voic
        * Trusted built-in CLI family; older hosts omit this field, and an entry without a family (providers.json) is
        * `null`. A reader that meets a value it does not know treats it as neutral.
        */
-      family?: 'claude' | 'codex' | 'qwen' | 'opencode' | null;
+      family?: 'claude' | 'codex' | 'qwen' | 'opencode' | 'grok' | null;
       // Три поля ниже необязательны, как `hello.methods`: хост переживает окно, а `PROTOCOL_VERSION`
       // остаётся 1, поэтому новое окно с хостом, оставшимся с живыми сессиями, получит элементы без
       // них. Нынешний хост отдаёт их всегда; нет поля — окно читает «контрола нет» и «версии нет».
@@ -542,6 +550,8 @@ export interface Results extends KimiMethodResults, AssistantMethodResults, Voic
       opencodeAuth?: { connected: number } | null;
       /** Native Kimi supports the embedded provider login terminal. */
       kimiAuth?: { signingIn: boolean };
+      /** Native Grok sign-in, with null for an unverified CLI account. */
+      grokAuth?: { signingIn: boolean; signedIn: boolean | null; cachedLogin?: boolean };
     }>;
   };
   'providers.setKey': { keyHint: string };

@@ -6,12 +6,15 @@
 
 import { createContext, useContext } from 'react';
 import type { SessionRef } from '@parley/protocol';
+import type { CardDecisionRoute } from './store.js';
 import type { ParleyBridge } from '../../shared/bridge.js';
 
 export interface ChatEnv {
   bridge: ParleyBridge;
   sessionRef: SessionRef;
+  provider?: string;
   readOnly?: boolean;
+  decideInContext?: CardDecisionRoute;
   /** Работа и вкладка вида «Chat»: карточке плана нужны, чтобы уйти в терминал («Change the plan…»). */
   workKey?: string;
   tabId?: string;

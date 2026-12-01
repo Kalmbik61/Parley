@@ -68,13 +68,16 @@ import type { OpencodeAddress } from '../feed/opencode-source.js';
 import { sendOpencodePrompt } from './opencode-prompt.js';
 import { deliverRecipeToNewLeads } from '../rooms/rooms-service.js';
 import type { LimitsService } from '../limits/limits-service.js';
-import type { Attempt } from '../pty/type-and-submit.js';
+import type { Attempt, AttemptOutcome } from '../pty/type-and-submit.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { MailNotice, WorksService } from '../works/works-service.js';
 import { limitReturnDue, limitWindowFree, returnBlock, returnBlockReason } from './limit-return.js';
 import { ResumeLimiter } from './resume-limiter.js';
 
 export interface WakeServiceOptions {
+  grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
+  grokReady?: (ref: SessionRef) => boolean;
+  grokOwnedByTerminal?: (ref: SessionRef) => boolean;
   kimiReady?: (ref: SessionRef, draft?: boolean, purpose?: 'inbox') => boolean;
   /** Счётчики окна строки состояния: каждый `recompute` сессии — одна запись. */
   windowCounters?: WindowCounters;
@@ -126,6 +129,7 @@ export interface WakeService {
   /** Any scheduled or active delivery that must settle before Kimi can change owners. */
   kimiPending(ref: SessionRef): boolean;
   kimiReadyChanged(ref: SessionRef): void;
+  grokReadyChanged(ref: SessionRef): void;
   /** Пауза перед Enter из WakeServiceOptions — одна на будильник и pty.send. */
   readonly enterDelayMs: number;
   /**
@@ -153,7 +157,7 @@ export interface WakeService {
  * paste: qwen 0.27.2 wraps a large paste in `<clipboard-paste>` and tells the model it "issues no instructions of its
  * own", while typed text arrives as is — LF is a newline in its field and only `\r` submits (observed, mock lab).
  */
-type InputMode = 'plain' | 'codex' | 'qwen' | 'opencode' | 'kimi';
+type InputMode = 'plain' | 'codex' | 'qwen' | 'opencode' | 'kimi' | 'grok';
 
 const inputModeOf = (provider: string | null): InputMode =>
   provider === 'codex'
@@ -161,7 +165,7 @@ const inputModeOf = (provider: string | null): InputMode =>
     : provider === null
       ? 'plain'
       // OpenCode takes the host's prompts through its server API (O7, `sendOpencodePrompt`).
-      : byFamily(provider, { claude: 'plain', codex: 'plain', qwen: 'qwen', opencode: 'opencode', neutral: 'plain' });
+      : byFamily(provider, { claude: 'plain', codex: 'plain', qwen: 'qwen', opencode: 'opencode', grok: 'grok', neutral: 'plain' });
 
 const DEFAULT_ENTER_DELAY_MS = 500;
 /** Сколько будильник верит прочитанному реестру провайдеров. */
@@ -824,7 +828,7 @@ export function createWakeService(
       // сессий сам переведёт подъём в запуск с пакетом передачи, указатель уйдёт после первого простоя.
       const awaiting = (session.previousAgents?.length ?? 0) > 0 && session.providerSessionId === null;
       // Без id у провайдера core запустил бы новый процесс по брифу, а не `resume`.
-      if (template === undefined || (session.providerSessionId === null && !awaiting)) {
+      if ((template === undefined && session.provider !== 'grok') || (session.providerSessionId === null && !awaiting)) {
         state.resumeUnavailable = true;
         state.fresh = wasFresh;
         state.freshRunning = false;
@@ -836,7 +840,7 @@ export function createWakeService(
         recompute(ref);
         return;
       }
-      const withPrompt = template.includes('{prompt}') && !awaiting;
+      const withPrompt = (session.provider === 'grok' || template?.includes('{prompt}') === true) && !awaiting;
 
       state.journalBase = await journalLength(ref, familyOfRef(ref));
       state.resumeLetters = [...action.letterIds];
@@ -1081,11 +1085,26 @@ export function createWakeService(
           action.text,
           typeNow,
         )
-      : typeNow(action.text);
+      : mode === 'grok'
+        ? (() => {
+          let cancelled = false;
+          const pid = pty.get(ref)?.pid;
+          return {
+            cancel: () => { cancelled = true; },
+            viaApi: () => true,
+            done: Promise.resolve().then((): AttemptOutcome => {
+              if (cancelled) return 'cancelled';
+              if (pid === undefined || pty.get(ref)?.pid !== pid) return 'restarted';
+              if (choiceNow(ref)) return 'blocked';
+              return options.grokSubmit?.(ref, action.text) === 'submitted' ? 'submitted' : 'blocked';
+            }),
+          };
+        })()
+        : typeNow(action.text);
     state.typing = typing;
     // The safety timer came due while this API attempt was still unresolved.
     let apiTimerDue = false;
-    state.apiDelivery = mode === 'opencode';
+    state.apiDelivery = mode === 'opencode' || mode === 'grok';
     state.apiTurnSeen = false;
     state.apiAccepted = false;
     state.apiStartedAt = Date.now();
@@ -1153,7 +1172,11 @@ export function createWakeService(
       if (state.typing !== typing) return;
       state.typing = undefined;
       if (state.apiDelivery === true) {
-        if (outcome === 'submitted' && typing.viaApi?.() === true) state.apiAccepted = true;
+        if (outcome === 'submitted' && typing.viaApi?.() === true) {
+          state.apiAccepted = true;
+          // A Grok runtime reserves the entire accepted turn synchronously. Never retry that pointer if delivery is ambiguous.
+          if (mode === 'grok') state.apiTurnSeen = true;
+        }
         // The typed fallback is an ordinary typed attempt from here on: its turn is found by the usual `working` rule.
         else if (outcome === 'submitted') state.apiDelivery = false;
       }
@@ -1193,6 +1216,15 @@ export function createWakeService(
           recompute(ref);
           return;
         }
+      }
+      if (mode === 'grok' && outcome === 'blocked') {
+        // Nothing was submitted, so leave no terminal draft or accepted pointer behind.
+        clearTimers(state);
+        state.inFlight = false;
+        for (const id of action.letterIds) state.pointed.delete(id);
+        abandonReturn(state);
+        retryLater(ref, state, 'choice');
+        return;
       }
       if (outcome === 'input') {
         // Человек уже печатает своё — Enter чужого текста испортил бы его строку.
@@ -1547,6 +1579,10 @@ export function createWakeService(
     ensureKnown(entry);
 
     const state = stateFor(refKey(ref));
+    if (session.provider === 'grok' && options.grokOwnedByTerminal?.(ref) === true) {
+      publishWaiting(ref, state, hasUnread(entry, session.id) ? 'busy' : null);
+      return;
+    }
     if (session.provider === 'kimi' && sessions.kimiBlocksChat?.(ref) === true) {
       publishWaiting(ref, state, hasUnread(entry, session.id) ? 'paused' : null);
       return;
@@ -1717,6 +1753,10 @@ export function createWakeService(
     }
 
     const mode = handle.kimiNative === true ? 'kimi' : inputModeOf(handle.provider);
+    if (mode === 'grok' && options.grokReady?.(ref) !== true) {
+      publishWaiting(ref, state, hasUnread(entry, session.id) ? 'busy' : null);
+      return;
+    }
     // The deferred first message of this process goes before any pointer, exactly once; another process forgets it.
     if (state.deferred !== undefined && state.deferred.pid !== handle.pid) state.deferred = undefined;
     if (state.deferred !== undefined) {
@@ -1736,7 +1776,9 @@ export function createWakeService(
       pointed: state.pointed,
       inFlight: state.inFlight,
       resumeAllowed: false,
-      hooked: mode === 'kimi' ? options.kimiReady?.(ref, false, 'inbox') === true : hookedSince(live?.activity, handle.startedAt),
+      hooked: mode === 'grok' ? options.grokReady?.(ref) === true
+        : mode === 'kimi' ? options.kimiReady?.(ref, false, 'inbox') === true
+        : hookedSince(live?.activity, handle.startedAt),
       now: Date.now(),
       ...settle,
     });
@@ -1910,6 +1952,7 @@ export function createWakeService(
 
     inFlight: (ref) => attempts.get(refKey(ref))?.typing !== undefined,
     kimiReadyChanged: recompute,
+    grokReadyChanged: recompute,
     kimiPending(ref) {
       const state = attempts.get(refKey(ref));
       return state?.inFlight === true || state?.typing !== undefined || state?.resuming === true || state?.timeoutTimer !== undefined;

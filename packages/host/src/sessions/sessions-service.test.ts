@@ -40,6 +40,7 @@ import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
 import type { HostContext } from '../context.js';
 import type { ProviderVersions } from '../providers/versions.js';
+import { createGrokSessions } from '../grok/sessions.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createWorksService } from '../works/works-service.js';
@@ -3604,5 +3605,156 @@ describe('опыт с пакетом состояния: розыгрыш и х�
     expect(asked).toBe(0);
     await launchedSettings('packet', true, 'exp-a', hook);
     expect(asked).toBe(1);
+  });
+});
+
+
+describe('native Grok launch lifecycle', () => {
+  it('keeps the authoritative ID across sleep/resume and delivers the first brief only after persistence', async () => {
+    const map = await createWork(project, { title: 'Grok work', goal: '' });
+    const workId = map.work.id;
+    const sessionId = await createPendingSession(project, workId, {
+      provider: 'grok', label: 'Grok writer', task: 'Work on the synthetic launch brief.',
+    });
+    const ref = { projectPath: project, workId, sessionId };
+    const stub = path.join(project, 'grok-stub');
+    const trace = path.join(project, 'grok-wire.jsonl');
+    const inspectDisabled = path.join(project, 'disable-terminal-inspect');
+    await writeFile(stub, `#!${process.execPath}
+const fs = require('node:fs');
+if (process.env.XAI_API_KEY) process.exit(8);
+if (process.argv.includes('--version')) {
+  console.log('grok 1.0.92 (b06756fd6256)');
+  process.exit(0);
+}
+const args = process.argv.slice(2);
+if (args.includes('inspect')) {
+  console.log(JSON.stringify({ mcpServers: [{ name: 'parley', transport: 'stdio', target: process.execPath,
+    source: { type: 'claudeJson', path: require('node:path').join(process.env.HOME, '.claude.json') },
+    compatibilityStatus: fs.existsSync(${JSON.stringify(inspectDisabled)}) ? 'disabled' : 'enabled', vendor: 'claude' }] }));
+  process.exit(0);
+}
+if (args.includes('--leader-socket')) {
+  const id = args[args.indexOf('--resume')+1];
+  const entry = JSON.parse(fs.readFileSync(require('node:path').join(process.env.HOME,'.claude.json'),'utf8')).mcpServers.parley;
+  fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method:'terminal/open', id, home: process.env.HOME,
+    session: entry.env.PARLEY_SESSION_ID, profile: process.env.GROK_HOME }) + '\\n');
+  console.log('native Grok terminal');
+  process.stdin.setRawMode(true);
+  process.stdin.on('data', data => {
+    const text = String(data);
+    fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({method:'terminal/input', text}) + '\\n');
+    if (text.includes('EXIT')) process.exit(0);
+  });
+  process.on('SIGHUP', () => process.exit(0));
+  return;
+}
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const request = JSON.parse(line);
+  if (request.method !== 'initialize') fs.appendFileSync(${JSON.stringify(trace)}, line + '\\n');
+  const results = {
+    initialize: { protocolVersion: 1, authMethods: [{id: 'cached_token'}, {id: 'grok.com'}], agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } } },
+    'session/new': { sessionId: 'grok-provider-authority' },
+    'session/resume': {},
+    'session/load': { _meta: { 'x.ai/session/turnCount': 2 } },
+    'session/prompt': { stopReason: 'end_turn' },
+    'session/close': {},
+  };
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: results[request.method] ?? {} }));
+});
+`, { mode: 0o700 });
+    setEnv('PARLEY_GROK_BIN', stub);
+    setEnv('GROK_HOME', path.join(project, 'test-profile'));
+    setEnv('XAI_API_KEY', 'synthetic-not-a-key');
+    const host = fakeHost();
+    const pty = createPtyManager(host);
+    const feed = {
+      grokStart: vi.fn(async () => ({ replayHistory: false })),
+      grokPrompt: vi.fn(), grokUpdate: vi.fn(), grokRequest: vi.fn(), grokRequestClosed: vi.fn(),
+      grokTurnEnd: vi.fn(), grokDisconnect: vi.fn(), grokFinishHistory: vi.fn(),
+    };
+    const grok = createGrokSessions({ feed });
+    const service = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
+      grok, grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
+    });
+    const row = async () => (await readMap(project, workId)).sessions.find(item => item.id === sessionId);
+    const events = async () => (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    try {
+      expect(await service.launch(ref, 'launch')).toBe('started');
+      expect((await row())?.providerSessionId).toBe('grok-provider-authority');
+      expect((await row())?.grokBinding?.cwd).toBe(await realpath(project));
+      expect(pty.get(ref)?.provider).toBe('grok');
+      await vi.waitFor(() => expect(feed.grokTurnEnd).toHaveBeenCalledTimes(1));
+      const first = await events();
+      expect(first.map(request => request.method)).toEqual(['session/new', 'session/prompt']);
+      expect(first[0]?.params.mcpServers[0]).toMatchObject({
+        name: 'parley', command: process.execPath,
+        env: expect.arrayContaining([{ name: 'PARLEY_SESSION_ID', value: sessionId }]),
+      });
+      expect(first[1]?.params.prompt[0].text).toContain('Work on the synthetic launch brief.');
+      await expect(service.create({
+        projectPath: project, workId, provider: 'grok', label: 'No read-only fallback', task: '',
+        parent: null, role: { source: 'builtin', name: 'reviewer' },
+      })).rejects.toThrow('role-permissions-unavailable');
+      expect((await readMap(project, workId)).sessions).toHaveLength(1);
+      await service.stop(ref);
+      expect((await row())?.lifecycle).toBe('sleeping');
+      setEnv('GROK_HOME', path.join(project, 'changed-profile'));
+      await expect(service.launch(ref, 'resume')).rejects.toThrow('another directory or profile');
+      expect((await row())?.providerSessionId).toBe('grok-provider-authority');
+      setEnv('GROK_HOME', path.join(project, 'test-profile'));
+
+      expect(await service.launch(ref, 'resume', { prompt: 'check the synthetic inbox' })).toBe('started');
+      await vi.waitFor(() => expect(feed.grokTurnEnd).toHaveBeenCalledTimes(2));
+      const after = await events();
+      expect(after.filter(request => request.method === 'session/new')).toHaveLength(1);
+      expect(after.find(request => request.method === 'session/resume')?.params.sessionId).toBe('grok-provider-authority');
+      expect(after.at(-1)?.params.prompt[0].text).toBe('check the synthetic inbox');
+      expect((await row())?.providerSessionId).toBe('grok-provider-authority');
+
+      // A failed native proof rolls back to the saved ACP conversation without a new brief or duplicate owner.
+      await writeFile(inspectDisabled, '');
+      const beforeRollback = grok.state(ref)!;
+      await expect(service.grokSetOwner(ref, 'terminal', beforeRollback.generation)).rejects.toMatchObject({ code: 'conflict' });
+      expect(grok.state(ref)).toMatchObject({ owner: 'chat', sessionId: 'grok-provider-authority' });
+      expect(grok.state(ref)?.generation).toBeGreaterThan(beforeRollback.generation);
+      expect(pty.get(ref)?.grokTerminal).toBeUndefined();
+      expect((await events()).filter(request => request.method === 'session/prompt')).toHaveLength(2);
+      await rm(inspectDisabled);
+
+      const chat = grok.state(ref)!;
+      const terminal = await service.grokSetOwner(ref, 'terminal', chat.generation);
+      expect(terminal.owner).toBe('terminal');
+      expect(grok.submit(ref, 'not while Terminal owns it')).toBe('blocked');
+      await expect(service.grokSetOwner(ref, 'chat', chat.generation)).rejects.toMatchObject({ code: 'conflict' });
+      await vi.waitFor(async () => expect((await events()).find(event => event.method === 'terminal/open')).toMatchObject({
+        id: 'grok-provider-authority', session: sessionId, profile: (await row())?.grokBinding?.home,
+      }));
+      const pid = pty.get(ref)!.pid;
+      const opened = (await events()).find(event => event.method === 'terminal/open');
+      expect(pty.get(ref)?.grokTerminal).toBe(true);
+      expect((await row())?.grokBinding?.replayRequired).toBe(true);
+
+      // Enter submits a native turn, so the tracked draft is empty. It does not prove idle.
+      pty.input(ref, 'submitted native turn\r');
+      pty.input(ref, 'pending decision\r');
+      await expect(service.grokSetOwner(ref, 'chat', terminal.generation)).rejects.toMatchObject({
+        code: 'conflict', data: { reason: 'grok-terminal-exit' },
+      });
+      expect(pty.get(ref)?.pid).toBe(pid);
+      expect(grok.state(ref)?.owner).toBe('terminal');
+      pty.input(ref, 'EXIT');
+      await vi.waitFor(async () => expect((await row())?.lifecycle).toBe('sleeping'));
+      expect(grok.state(ref)).toBeNull();
+      expect(await service.launch(ref, 'resume')).toBe('started');
+      expect(grok.state(ref)).toMatchObject({ owner: 'chat', sessionId: 'grok-provider-authority' });
+      expect(pty.get(ref)?.pid).not.toBe(pid);
+      expect(pty.get(ref)?.grokTerminal).toBeUndefined();
+      expect((await events()).find(event => event.method === 'session/load')?.params.sessionId).toBe('grok-provider-authority');
+      expect(feed.grokFinishHistory.mock.calls).toEqual([[ref, expect.any(String), 'grok-provider-authority', 2]]);
+      await vi.waitFor(() => expect(existsSync(opened.home)).toBe(false));
+    } finally {
+      await service.stopAll();
+    }
   });
 });

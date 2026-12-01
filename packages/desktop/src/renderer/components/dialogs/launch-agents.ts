@@ -16,6 +16,7 @@ import {
   chosenEffort,
   chosenModel,
   providerIdOf,
+  roleOf,
   roleSource,
   wantsWorktree,
   type AgentEnv,
@@ -73,6 +74,9 @@ export async function startAgents(options: StartAgentsOptions): Promise<StartOut
     if (providerId === null) return { kind: 'stopped', error: S.dialogs.newWork.agentRequired };
     // Пока предыдущая сессия стартовала, ключ могли убрать в другой карточке или окне.
     if (!options.providersReady.current || info?.available !== true) return { kind: 'stopped' };
+    if (providerId === 'grok' && roleOf(env, row)?.readOnly === true) {
+      return { kind: 'stopped', error: S.chat.grok.readOnlyRole };
+    }
     if (row.kimiPermissionMode !== undefined &&
         (info.id !== 'kimi' || !hostFeatures(useHostStore.getState().status).has(KIMI_LAUNCH_MODES_FEATURE))) {
       return { kind: 'stopped', error: S.kimiPermission.launchUnavailable };

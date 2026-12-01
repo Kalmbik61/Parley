@@ -193,6 +193,24 @@ describe('providers.install', () => {
     expect(broadcast).toHaveBeenCalledWith('providers.changed', { provider: 'kimi' });
   });
 
+  it('routes Grok installation and updates only to the Grok CLI', async () => {
+    const { req } = request();
+    const install = vi.fn(async () => done);
+    const update = vi.fn(async () => ({ state: 'busy' } as const));
+    const installMethod = createProvidersInstall({ install });
+    const updateMethod = createProvidersUpdate({ run: update });
+    await installMethod({ provider: 'grok' }, req);
+    await updateMethod({ provider: 'grok' }, req);
+    expect(install).toHaveBeenCalledWith('grok', 'window (c-1)');
+    expect(update).toHaveBeenCalledWith('grok', 'window (c-1)');
+
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({ grok: { command: 'claude' } }));
+    await expect(installMethod({ provider: 'grok' }, req)).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(updateMethod({ provider: 'grok' }, req)).rejects.toMatchObject({ code: 'bad_request' });
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
   it('в установку уходит только команда: лишние поля запроса не доходят', async () => {
     const install = vi.fn(async () => done);
     await createProvidersInstall({ install })({ provider: 'codex', args: ['--evil'], url: 'https://evil.example/' } as unknown as { provider: string }, request().req);

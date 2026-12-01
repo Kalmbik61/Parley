@@ -6,6 +6,7 @@ import {
   COMPACT_WORKS_FEATURE,
   FEED_CODEX_FEATURE,
   FEED_OPENCODE_FEATURE,
+  GROK_CHAT_FEATURE,
   FEED_QWEN_FEATURE,
   KIMI_LAUNCH_MODES_FEATURE,
   KIMI_SHARED_TERMINAL_FEATURE,
@@ -366,7 +367,11 @@ function handleHello(
       methods: remote
         ? methods.filter((name) => name === 'hello' || remoteMethodOpen(name, options) || REMOTE_NOTIFICATION_SET.has(name))
         : methods,
-      features: !remote && options.methodHandlers['works.sync'] !== undefined ? [...HOST_FEATURES, WORKS_SYNC_FEATURE] : HOST_FEATURES,
+      features: remote ? HOST_FEATURES : [
+        ...HOST_FEATURES,
+        ...(options.methodHandlers['works.sync'] === undefined ? [] : [WORKS_SYNC_FEATURE]),
+        ...(options.methodHandlers['grok.getState'] === undefined ? [] : [GROK_CHAT_FEATURE]),
+      ],
     },
   });
   options.registerClient(registered);

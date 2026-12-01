@@ -14,7 +14,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { BinaryNotFoundError, CLI_INSTALL_TOOLS, resolveRunnerBinary, type CliInstallPlan, type CliInstallTool } from '@parley/core';
+import { BinaryNotFoundError, CLI_INSTALL_TOOLS, grokSubscriptionEnv, probeGrokCli, resolveRunnerBinary, type CliInstallPlan, type CliInstallTool } from '@parley/core';
 import type { Log } from '../log.js';
 import { cliEnv, createCliRun, installerEnv, type CliRun } from './cli-run.js';
 import type { CliUpdates } from './updates.js';
@@ -35,6 +35,7 @@ const WINDOWS_COMMANDS: Readonly<Record<CliInstallTool, string>> = {
   qwen: 'npm install -g @qwen-code/qwen-code@latest',
   opencode: 'npm install -g @opencode/cli@latest',
   kimi: 'irm https://code.kimi.com/kimi-code/install.ps1 | iex',
+  grok: 'irm https://x.ai/cli/install.ps1 | iex',
 };
 
 export interface CliInstallOutcome {
@@ -183,11 +184,12 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
       await writeFile(file, download.body, { mode: 0o600 });
       const [interpreter, ...flags] = plan.interpreter;
       if (interpreter === undefined) return fail('No interpreter for this installer');
-      result = await cli.exec(interpreter, [...flags, file, ...plan.args], installerEnv(source()), timeoutMs);
+      const env = command === 'grok' ? { ...grokSubscriptionEnv(source()), GROK_CHANNEL: 'stable' } : installerEnv(source());
+      result = await cli.exec(interpreter, [...flags, file, ...plan.args], env, timeoutMs);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
-    const output = result.timedOut ? `${result.output}\n(timed out after ${Math.round(timeoutMs / 1000)} s and killed)` : result.output;
+    const output = command === 'grok' ? '' : result.timedOut ? `${result.output}\n(timed out after ${Math.round(timeoutMs / 1000)} s and killed)` : result.output;
     if (result.timedOut) return fail('The installer timed out and was stopped', output);
     if (result.code !== 0) return fail(`The installer exited with code ${result.code ?? 'unknown'}`, output);
 
@@ -204,8 +206,10 @@ export function createCliInstaller(options: CliInstallerOptions): CliInstaller {
     const pathNote =
       found.source === 'expected' ? `${path.dirname(found.path)} is not on your shell PATH; Parley finds ${command} there` : undefined;
     const version = await options.versions.fresh(command, { force: true });
-    const check = await cli.exec(found.path, descriptor.smokeArgs, cliEnv(source()), smokeTimeoutMs);
-    const smoke = { ok: check.code === 0 && !check.timedOut, output: check.output };
+    const smoke = command === 'grok'
+      ? { ok: (await probeGrokCli(source(), smokeTimeoutMs)).status === 'supported', output: '' }
+      : await cli.exec(found.path, descriptor.smokeArgs, cliEnv(source()), smokeTimeoutMs)
+        .then((check) => ({ ok: check.code === 0 && !check.timedOut, output: check.output }));
     // Способ установки (`method`) пишет эта перепроверка: ждём её до рассылки `providers.changed`, но недолго.
     if (options.updates !== undefined && command !== 'kimi') {
       const recheck = options.updates.checkOne(command, { force: true }).catch((error: unknown) => {

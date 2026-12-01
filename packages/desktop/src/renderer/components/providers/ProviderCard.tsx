@@ -13,9 +13,10 @@ import { Input } from '../../ui/input.js';
 import { AgentIcon } from '../AgentIcon.js';
 import { CheckLine, knownReason, maskedHint, newerCheck } from './check-line.js';
 import { accountOf } from './custom-provider-draft.js';
+import { GrokSignIn } from './GrokSignIn.js';
 import { NativeKimiSignIn } from './NativeKimiSignIn.js';
 import { ProviderInstall } from './ProviderInstall.js';
-import { GLM_KEY_URL, installableId, PROVIDER_INSTALL } from './provider-install.js';
+import { GLM_KEY_URL, installableId, INSTALL_CONFIRM, PROVIDER_INSTALL } from './provider-install.js';
 
 export interface ProviderCardProps {
   /** Структурный тип позволяет передать снимок стора или список этого открытия диалога. */
@@ -53,6 +54,7 @@ export function ProviderCard({
   const methods = hostMethods(hostStatus);
   const supportsKeys = methods.has('providers.setKey') && methods.has('providers.clearKey');
   const isGlm = provider.id === 'glm';
+  const isGrok = provider.id === 'grok';
   // Хост умеет проверить ключ тестовым сообщением; прежний — только перечитать список.
   const verifies = isGlm && methods.has('providers.check');
   const hasKey = provider.keyHint != null;
@@ -75,7 +77,8 @@ export function ProviderCard({
   const opencodeMissing = provider.id === 'opencode' && !provider.available && provider.version == null;
   const opencodeLegacy = provider.id === 'opencode' && !provider.available && provider.version != null;
   const kimiMissing = provider.id === 'kimi' && !provider.available && provider.needs === 'cli';
-  const missingCli = (showInstall && !isGlm) || qwenMissing || opencodeMissing || opencodeLegacy || kimiMissing;
+  const grokMissing = isGrok && provider.needs === 'cli';
+  const missingCli = grokMissing || (showInstall && !isGlm) || qwenMissing || opencodeMissing || opencodeLegacy || kimiMissing;
   const qwenAuth = provider.id === 'qwen' ? (provider.qwenAuth ?? null) : null;
   const opencodeConnected = provider.id === 'opencode' ? (provider.opencodeAuth?.connected ?? null) : null;
   const latest = provider.cli?.latest ?? null;
@@ -137,7 +140,12 @@ export function ProviderCard({
    */
   const runCheck = async (): Promise<void> => {
     if (!verifies) {
-      await run(S.errors.actions.loadProviders, onReload);
+      await run(S.errors.actions.loadProviders, async () => {
+        if (isGrok && !grokMissing && methods.has('providers.authStatus')) {
+          await window.parley.call('providers.authStatus', { provider: provider.id });
+        }
+        await onReload();
+      });
       return;
     }
     const current = generation.current;
@@ -282,6 +290,7 @@ export function ProviderCard({
   const rejected = !checking && check?.state === 'failed';
   const status = (() => {
     if (verifies && checking) return S.providerCard.checking;
+    if (isGrok && provider.available && provider.grokAuth?.signedIn !== true) return S.providerCard.grok.readyCli;
     if (!provider.available) return S.providerCard.notConnected;
     if (!verifies) return S.providerCard.connected;
     if (check === null) return S.providerCard.notVerified;
@@ -318,6 +327,19 @@ export function ProviderCard({
             <p className="text-xs text-muted-foreground">{S.providerCard.glmUnavailable}</p>
           ) : null}
         </>
+      ) : null}
+      {grokMissing ? (
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">{S.providerCard.grok.unsupportedCli}</p>
+          {!canInstall ? <code className="block break-all rounded-lg bg-muted p-2 text-xs">{INSTALL_CONFIRM.grok.command}</code> : null}
+          <Button type="button" size="xs" variant="link" disabled={busy}
+            onClick={() => openGuide('https://docs.x.ai/build/overview')}>
+            {S.providerCard.installationGuide}
+          </Button>
+        </div>
+      ) : null}
+      {isGrok && provider.grokAuth !== undefined && !grokMissing && methods.has('providers.signIn') ? (
+        <GrokSignIn auth={provider.grokAuth} onReload={onReload} />
       ) : null}
       {qwenMissing ? (
         <p data-not-installed className="text-xs text-muted-foreground">

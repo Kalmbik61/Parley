@@ -96,6 +96,12 @@ describe('таблица установки', () => {
         smokeArgs: ['--version'],
         latest: { kind: 'qwen-npm' },
       },
+      grok: {
+        install: { url: 'https://x.ai/cli/install.sh', interpreter: ['/bin/bash', '--noprofile', '--norc'], args: [], redirectHosts: ['storage.googleapis.com'] },
+        expectedBinary: '.grok/bin/grok',
+        smokeArgs: ['--no-auto-update', '--version'],
+        latest: { kind: 'grok-stable' },
+      },
       opencode: {
         install: { url: 'https://opencode.ai/v2/install', interpreter: ['/bin/bash', '--noprofile', '--norc'], args: [], redirectHosts: [] },
         expectedBinary: '.opencode/bin/opencode',

@@ -1,0 +1,148 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { SessionRef } from '@parley/protocol';
+import { createGrokSessions } from './sessions.js';
+import { GrokAcpError, type GrokTransportOptions, type GrokPromptResult } from './transport.js';
+
+const ref: SessionRef = { projectPath: '/project', workId: 'w-01', sessionId: 's-01' };
+const binary = '/usr/local/bin/grok';
+const input = { command: binary, cwd: '/project', env: {}, mcpServers: [], savedId: null };
+
+function rig(options: { fail?: GrokAcpError } = {}) {
+  let hooks!: GrokTransportOptions;
+  let end!: (value: GrokPromptResult) => void;
+  const feed = {
+    grokStart: vi.fn(async () => ({ replayHistory: true })),
+    grokPrompt: vi.fn(), grokUpdate: vi.fn(), grokRequest: vi.fn(), grokRequestClosed: vi.fn(),
+    grokTurnEnd: vi.fn(), grokDisconnect: vi.fn(),
+  };
+  const prompt = vi.fn(() => new Promise<GrokPromptResult>(resolve => end = resolve));
+  const cancel = vi.fn();
+  const auth = vi.fn();
+  const factory = vi.fn((wire: GrokTransportOptions) => {
+    hooks = wire;
+    return {
+      pid: 123,
+      async connect() {
+        if (options.fail) throw options.fail;
+        return { sessionId: wire.restore?.sessionId ?? 'returned-id', method: 'session/new' as const, authMethod: 'cached_token' as const, agentCapabilities: {} };
+      },
+      prompt, cancel, setMode: vi.fn(async () => {}), setConfigOption: vi.fn(async () => {}),
+      close: vi.fn(async () => hooks.onExit?.({ exitCode: 0, signal: null, error: new GrokAcpError('closed', 'disconnected') })),
+    };
+  });
+  const runtime = createGrokSessions({ feed, transport: factory, observeAuth: auth });
+  return { runtime, feed, factory, prompt, cancel, auth, complete: () => end({ stopReason: 'end_turn' }), wire: () => hooks };
+}
+
+describe('host-owned Grok ACP sessions', () => {
+  it('opens with a single generation, publishes only after persistence and sends one turn', async () => {
+    const { runtime, feed, factory, prompt, complete, auth } = rig();
+    const opened = await runtime.open(ref, input);
+    expect(opened.sessionId).toBe('returned-id');
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(auth).toHaveBeenCalledWith(true);
+    await expect(runtime.open(ref, input)).rejects.toMatchObject({ code: 'conflict' });
+    expect(runtime.state(ref)).toBeNull();
+    expect(runtime.submit(ref, 'too early')).toBe('blocked');
+    runtime.activate(ref, opened.generation);
+    expect(runtime.state(ref)).toMatchObject({ sessionId: 'returned-id', busy: false });
+    expect(runtime.submit(ref, 'first')).toBe('submitted');
+    expect(runtime.submit(ref, 'second')).toBe('busy');
+    expect(prompt.mock.calls).toEqual([['first']]);
+    expect(feed.grokPrompt.mock.calls).toEqual([[ref, expect.any(String), 'first']]);
+    complete();
+    await vi.waitFor(() => expect(runtime.state(ref)?.busy).toBe(false));
+    expect(feed.grokTurnEnd.mock.calls).toEqual([[ref, expect.any(String), { stopReason: 'end_turn' }]]);
+    await runtime.close(ref);
+    expect(runtime.state(ref)).toBeNull();
+  });
+
+  it('passes a saved provider ID back with replay and does not auto-submit a turn', async () => {
+    const { runtime, factory, prompt } = rig();
+    const opened = await runtime.open(ref, { ...input, savedId: 'old' });
+    expect(opened.sessionId).toBe('old');
+    expect(factory).toHaveBeenCalledWith(expect.objectContaining({ restore: { sessionId: 'old', replayHistory: true } }));
+    runtime.activate(ref, opened.generation);
+    expect(prompt).not.toHaveBeenCalled();
+    await runtime.close(ref);
+  });
+
+  it('closes a failed startup and records only explicit auth rejection', async () => {
+    const { runtime, auth, feed } = rig({ fail: new GrokAcpError('sign in', 'sign-in', 'session/new', -32000, 'auth-required') });
+    await expect(runtime.open(ref, input)).rejects.toMatchObject({ code: 'bad_request' });
+    expect(auth).toHaveBeenCalledWith(false);
+    expect(feed.grokDisconnect).toHaveBeenCalledTimes(1);
+    expect(runtime.state(ref)).toBeNull();
+  });
+
+  it.each([
+    ['rpc', 'Grok could not start an ACP session (session/new, RPC -32000).'],
+    ['billing', 'Grok reports a billing or subscription issue. Check your account in the Grok CLI.'],
+  ] as const)('keeps %s startup errors separate from sign-in without copying provider text', async (code, message) => {
+    const { runtime, auth } = rig({ fail: new GrokAcpError('secret diagnostic', code, 'session/new', -32000) });
+    await expect(runtime.open(ref, input)).rejects.toMatchObject({ message });
+    expect(auth).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new GrokAcpError('secret diagnostic', 'rpc', 'session/prompt', -32000),
+      'Grok could not complete this turn (session/prompt, RPC -32000).', false],
+    [new GrokAcpError('secret diagnostic', 'sign-in', 'session/prompt', -32000, 'auth-required'),
+      'Grok could not complete this turn. Sign in using the Grok CLI terminal. No cached subscription authentication is available.', true],
+    [new Error('secret diagnostic'), 'Grok could not complete this turn.', false],
+  ] as const)('labels prompt errors as turns and only updates auth on explicit rejection', async (error, message, signedOut) => {
+    const { runtime, feed, prompt, auth } = rig();
+    const opened = await runtime.open(ref, input);
+    runtime.activate(ref, opened.generation);
+    prompt.mockRejectedValueOnce(error);
+    expect(runtime.submit(ref, 'first')).toBe('submitted');
+    await vi.waitFor(() => expect(feed.grokTurnEnd).toHaveBeenCalledWith(ref, expect.any(String), { stopReason: 'error', message }));
+    expect(auth.mock.calls).toEqual(signedOut ? [[true], [false]] : [[true]]);
+    await runtime.close(ref);
+  });
+
+  it('holds mode busy until authoritative config arrives and allows only one owner per native ID', async () => {
+    const { runtime, wire, factory } = rig();
+    const roomRef = { ...ref, sessionId: 's-02' };
+    const opened = await runtime.open(ref, { ...input, savedId: 'same-native-id' });
+    await expect(runtime.open(roomRef, { ...input, savedId: 'same-native-id' })).rejects.toMatchObject({ code: 'conflict' });
+    expect(factory).toHaveBeenCalledTimes(1);
+    runtime.activate(ref, opened.generation);
+    const mode = runtime.setMode(ref, 'plan', opened.generation);
+    await Promise.resolve();
+    expect(runtime.state(ref)).toMatchObject({ busy: true });
+    expect(runtime.state(ref)?.currentModeId).toBeUndefined();
+    expect(runtime.submit(ref, 'concurrent')).toBe('busy');
+    wire().onConfig?.({ sessionId: 'same-native-id', source: 'session/update', currentModeId: 'plan' });
+    await expect(mode).resolves.toMatchObject({ currentModeId: 'plan', busy: false });
+    await runtime.close(ref);
+  });
+
+  it('advances the generation when an early native takeover failure keeps Chat alive', async () => {
+    const { runtime } = rig();
+    const opened = await runtime.open(ref, input);
+    runtime.activate(ref, opened.generation);
+    const ticket = runtime.handoff.begin(ref, opened.generation);
+    expect(runtime.state(ref)).toMatchObject({ owner: 'switching', generation: ticket });
+    expect(runtime.submit(ref, 'too early')).toBe('blocked');
+    runtime.handoff.release(ref, ticket);
+    expect(runtime.state(ref)).toMatchObject({ owner: 'chat', sessionId: opened.sessionId });
+    expect(runtime.state(ref)!.generation).toBeGreaterThan(ticket);
+    expect(() => runtime.interrupt(ref, opened.generation)).toThrow('generation is not active');
+    await runtime.close(ref);
+  });
+
+  it('ignores late callbacks from a closed generation and rejects stale configuration changes', async () => {
+    const { runtime, feed, wire } = rig();
+    const first = await runtime.open(ref, input);
+    const old = wire();
+    runtime.activate(ref, first.generation);
+    await runtime.close(ref);
+    const next = await runtime.open(ref, input);
+    runtime.activate(ref, next.generation);
+    old.onUpdate?.({ sessionId: 'returned-id', phase: 'live', update: { sessionUpdate: 'agent_message_chunk' } });
+    expect(feed.grokUpdate).not.toHaveBeenCalled();
+    await expect(runtime.setMode(ref, 'plan', first.generation)).rejects.toMatchObject({ code: 'conflict' });
+    await runtime.close(ref);
+  });
+});

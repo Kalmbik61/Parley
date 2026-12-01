@@ -12,7 +12,7 @@ import { useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { providerName, S } from '../../../shared/strings.js';
 import { cn } from '../../lib/cn.js';
-import { useProvidersStore } from '../../store/providers.js';
+import { providerIsConnected, useProvidersStore } from '../../store/providers.js';
 import { useUiStore } from '../../store/ui.js';
 import { AgentIcon } from '../AgentIcon.js';
 import { radioGroupKeyDown } from '../dialogs/radio-keys.js';
@@ -29,18 +29,18 @@ export function ProvidersSettings(): JSX.Element {
   const reload = useProvidersStore((state) => state.reload);
   const requested = useUiStore((state) => state.settingsProvider);
   const [selected, setSelected] = useState<string | 'new'>(
-    () => requested ?? providers.find((provider) => accountOf(provider.custom)?.signingIn === true)?.id ?? 'claude',
+    () => requested ?? providers.find((provider) => accountOf(provider.custom)?.signingIn === true || provider.grokAuth?.signingIn === true)?.id ?? 'claude',
   );
   useEffect(() => {
     if (requested !== null) setSelected(requested);
   }, [requested]);
 
   const customs = providers.filter((provider) => provider.custom != null);
-  const kimi = providers.find((provider) => provider.id === 'kimi');
+  const native = providers.filter((provider) => provider.id === 'kimi' || provider.id === 'grok');
   const pills = [
     ...CORE_IDS.map((id) => providers.find((provider) => provider.id === id) ??
       { id, label: providerName(id, id), available: false, version: null, limits: null }),
-    ...(kimi === undefined ? [] : [kimi]),
+    ...native,
     ...customs,
   ];
   const current = selected === 'new' ? undefined : pills.find((provider) => provider.id === selected);
@@ -66,7 +66,7 @@ export function ProvidersSettings(): JSX.Element {
                 <AgentIcon provider={provider.id} size={14} />
               </span>
               <span>{providerName(provider.id, provider.label)}</span>
-              {provider.available ? <span aria-hidden="true" data-connected-dot className="size-1.5 rounded-full bg-emerald-500" /> : null}
+              {providerIsConnected(provider) ? <span aria-hidden="true" data-connected-dot className="size-1.5 rounded-full bg-emerald-500" /> : null}
             </button>
           );
         })}
@@ -83,8 +83,8 @@ export function ProvidersSettings(): JSX.Element {
           <span>{S.statusBar.addProvider}</span>
         </button>
       </div>
-      {/* GLM и свои провайдеры делят CLI `claude`: строка обновления только у самих Claude Code, Codex, Qwen Code и OpenCode. */}
-      {current !== undefined && current.custom == null && (current.id === 'claude' || current.id === 'codex' || current.id === 'qwen' || current.id === 'opencode') ?
+      {/* GLM и свои провайдеры делят CLI `claude`: строка обновления только у самих Claude Code, Codex, Qwen Code, OpenCode и Grok Build. */}
+      {current !== undefined && current.custom == null && (current.id === 'claude' || current.id === 'codex' || current.id === 'qwen' || current.id === 'opencode' || current.id === 'grok') ?
         <ProviderUpdateRow key={current.id} provider={current} onReload={reload} /> : null}
       {current !== undefined && current.custom == null ?
         <ProviderCard provider={current} onReload={reload} onRestartHost={() => useUiStore.getState().confirmRestartHost()} /> :

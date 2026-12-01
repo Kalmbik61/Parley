@@ -121,6 +121,70 @@ afterEach(() => {
   useConsentsStore.setState({ cards: [], asking: null });
 });
 
+describe('Grok Chat session configuration', () => {
+  const setup = () => {
+    const state = {
+      generation: 12, sessionId: 'grok-native', owner: 'chat' as const, busy: false, currentModeId: null,
+      modes: ['default', 'plan'] as Array<'default' | 'plan'>,
+      configOptions: [{ id: 'model', name: 'Model', type: 'select' as const, currentValue: 'a',
+        options: [{ value: 'a', name: 'Grok A' }, { value: 'b', name: 'Grok B' }] }],
+    };
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['grok-chat'],
+      methods: [...FEED_METHODS, 'grok.getState', 'grok.setConfigOption', 'grok.setMode', 'grok.interrupt'] } });
+    bridge.setHandler('grok.getState', () => state);
+    useActivityStore.setState({ byRef: {}, loaded: true });
+    renderBody(makeSession('s-01', 'S01', { provider: 'grok' }));
+    return state;
+  };
+
+  it('opens in Chat before activity, and keeps Terminal disabled without exclusive handoff', async () => {
+    const state = setup();
+    expect(await screen.findByTestId('grok-config')).toBeTruthy();
+    const composer = await screen.findByRole('textbox', { name: 'Message to Grok' });
+    expect(composer.getAttribute('placeholder')).toBe('Message Grok — Enter to send');
+    expect((screen.getByRole('radio', { name: 'Terminal' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(bridge.calls.map(call => call.method)).not.toContain('pty.attach');
+    bridge.setHandler('grok.interrupt', () => ({ ok: true }));
+    act(() => bridge.emit('grok.stateChanged', { ref: REF, state: { ...state, busy: true } }));
+    fireEvent.click(screen.getByTestId('chat-stop'));
+    expect(bridge.calls).toContainEqual({ method: 'grok.interrupt', params: { ref: REF, generation: 12 } });
+    expect(bridge.notified.some(call => call.method === 'pty.input')).toBe(false);
+  });
+
+  it('sends confirmed settings with a generation and ignores stale replies after a restart', async () => {
+    const state = setup();
+    let returnOldMode = () => { throw new Error('No pending Grok change'); };
+    bridge.setHandler('grok.setMode', () => new Promise(resolve => {
+      returnOldMode = () => resolve({ ...state, currentModeId: 'plan' });
+    }));
+    const trigger = await screen.findByTestId('grok-config');
+    expect(trigger.textContent).toBe('Grok A');
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    expect(screen.getByRole('menuitemradio', { name: 'Default' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('menuitemradio', { name: 'Plan' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Plan' }));
+    expect(bridge.calls).toContainEqual({ method: 'grok.setMode', params: { ref: REF, generation: 12, modeId: 'plan' } });
+    expect(trigger.textContent).toBe('Grok A');
+    act(() => bridge.emit('grok.stateChanged', { ref: { ...REF, sessionId: 'another-session' }, state: { ...state, generation: 90 } }));
+    act(() => bridge.emit('grok.stateChanged', { ref: REF, state: { ...state, generation: 13, currentModeId: 'default' } }));
+    await act(async () => returnOldMode());
+    expect(trigger.textContent).toBe('Default · Grok A');
+    bridge.setHandler('grok.setConfigOption', () => { throw new Error('Action declined'); });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Grok B' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Could not change Grok settings')));
+    expect(trigger.textContent).toBe('Default · Grok A');
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    bridge.setHandler('grok.setConfigOption', () => ({
+      ...state, generation: 13, currentModeId: 'default',
+      configOptions: state.configOptions.map(option => ({ ...option, currentValue: 'b' })),
+    }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Grok B' }));
+    await waitFor(() => expect(trigger.textContent).toBe('Default · Grok B'));
+    expect(bridge.calls).toContainEqual({ method: 'grok.setConfigOption', params: { ref: REF, generation: 13, configId: 'model', value: 'b' } });
+  });
+});
+
 describe('Kimi Code session configuration', () => {
   const model = (currentValue: string): KimiConfigOption => ({
     id: 'model', name: 'Model', category: 'model', type: 'select', currentValue,

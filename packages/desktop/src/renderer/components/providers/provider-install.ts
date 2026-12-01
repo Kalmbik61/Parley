@@ -24,6 +24,11 @@ export const GLM_KEY_URL = 'https://z.ai/manage-apikey/apikey-list';
  * `core/src/cli-tools.ts` и ничего из окна не берёт; здесь только тексты для человека.
  */
 export const INSTALL_CONFIRM = {
+  grok: {
+    command: 'curl -fsSL https://x.ai/cli/install.sh | bash',
+    source: 'https://x.ai/cli/install.sh',
+    profile: true,
+  },
   claude: {
     command: PROVIDER_INSTALL.claude.command,
     source: 'https://claude.ai/install.sh',
@@ -58,11 +63,12 @@ export const INSTALL_CONFIRM = {
 export type InstallableId = keyof typeof INSTALL_CONFIRM;
 
 export function installableId(id: string): InstallableId | null {
-  return id === 'claude' || id === 'codex' || id === 'qwen' || id === 'opencode' || id === 'kimi' ? id : null;
+  return id === 'claude' || id === 'codex' || id === 'qwen' || id === 'opencode' || id === 'kimi' || id === 'grok' ? id : null;
 }
 
 /** Обновление руками там, где хост ничего не запускает (спека §4.1): способ установки → команда. */
 export function manualUpdateCommand(id: string, method: string | null): string | null {
+  if (id === 'grok') return method === 'standalone' ? null : 'grok update --stable';
   if (id === 'opencode') return method === 'brew' || method === 'unknown' ? 'npm install -g @opencode/cli@latest' : null;
   if (id !== 'qwen') return null;
   if (method === 'brew') return 'brew upgrade qwen-code';

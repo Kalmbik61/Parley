@@ -184,6 +184,7 @@ export interface ActivityService {
    */
   processStarted(ref: SessionRef, spawnedAt?: number): void;
   /** Lifecycle and turn boundaries delivered by the current native Kimi process. */
+  grokActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended'): void;
   kimiActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void;
   /** Qwen Code program status (OSC 7501) of the session's current process (spec 2026-11-11, 3.4 amendment). */
   qwenStatus(ref: SessionRef, status: QwenStatus): void;
@@ -747,7 +748,7 @@ export function createActivityService(
    * нового процесса (`withLaunchBoundary`).
    */
   function eventsFor(session: WorkSession, key: string): readonly EventRecord[] | null {
-    if (session.provider === 'kimi') return kimiEvents.get(key) ?? null;
+    if (session.provider === 'kimi' || session.provider === 'grok') return kimiEvents.get(key) ?? null;
     const journal = journals.get(key) ?? null;
     const terminal = terminals.get(key);
     // Qwen states `starting` and `started` (spec 3.4): until the current process shows readiness, its lines stay out of
@@ -1352,7 +1353,7 @@ export function createActivityService(
     // Процесс вышел — сессия снова читается по журналу и логу, как всякая спящая.
     const driven = terminals.has(key);
     // Native Kimi has explicit turn and PTY boundaries even when thinking produces no records.
-    const kimiDriven = session.provider === 'kimi' && kimiEvents.has(key);
+    const nativeDriven = (session.provider === 'kimi' || session.provider === 'grok') && kimiEvents.has(key);
     const log = driven ? null : logIndex.log(session);
     // Экран старта Claude и GLM — событие свёртки, а не журнала: настоящих строк с запуска процесса ещё нет, а работы в
     // транскрипте — тоже.
@@ -1362,7 +1363,7 @@ export function createActivityService(
     // `tui.animations=false`, долгий инструмент), а ложный конец хода — это «finished» в macOS и Enter
     // вместо Tab в идущий ход. Выход процесса известен (`terminalStopped`), конец хода — сигнал терминала
     // (`Ready`, OSC 9) или `Stop` от notify.
-    const threshold = driven || kimiDriven ? Number.POSITIVE_INFINITY : silenceThresholdMs;
+    const threshold = driven || nativeDriven ? Number.POSITIVE_INFINITY : silenceThresholdMs;
 
     // `seen` зависит от `turnEndedAt`, а он — результат самой свёртки: первый
     // проход узнаёт его, второй считает финальную `activity` (план, кусок 1.5).
@@ -1472,7 +1473,7 @@ export function createActivityService(
     const published: SessionActivity = need === waiting.need ? waiting : { ...waiting, need };
     const value: SessionLive = { activity: published, metrics };
 
-    if (driven || kimiDriven) clearSilenceTimer(key);
+    if (driven || nativeDriven) clearSilenceTimer(key);
     else scheduleSilenceTimer(ref, key, activity, log, now);
 
     const previous = live.get(key);
@@ -1883,6 +1884,19 @@ export function createActivityService(
     }
   }
 
+  function nativeActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void {
+    if (stopped) return;
+    const key = refKey(ref);
+    const at = new Date(nowFn()).toISOString();
+    const events = kimiEvents.get(key) ?? [];
+    const event = state === 'ready' ? bareEvent(at, 'SessionStart')
+      : state === 'ended' ? bareEvent(at, 'Stop')
+      : state === 'blocked' ? { ...bareEvent(at, 'Notification'), notificationType: 'permission_prompt', message: detail ?? null }
+      : bareEvent(at, events.at(-1)?.name === 'Notification' ? PERMISSION_ANSWERED_EVENT : 'UserPromptSubmit');
+    kimiEvents.set(key, [...events.slice(-15), event]);
+    recompute(ref);
+  }
+
   return {
     async start() {
       if (options.silenceThresholdMs === undefined) {
@@ -1999,18 +2013,8 @@ export function createActivityService(
       terminals.set(key, state);
       recomputeOnStart(ref);
     },
-    kimiActivity(ref, state, detail) {
-      if (stopped) return;
-      const key = refKey(ref);
-      const at = new Date(nowFn()).toISOString();
-      const events = kimiEvents.get(key) ?? [];
-      const event = state === 'ready' ? bareEvent(at, 'SessionStart')
-        : state === 'ended' ? bareEvent(at, 'Stop')
-        : state === 'blocked' ? { ...bareEvent(at, 'Notification'), notificationType: 'permission_prompt', message: detail ?? null }
-        : bareEvent(at, events.at(-1)?.name === 'Notification' ? PERMISSION_ANSWERED_EVENT : 'UserPromptSubmit');
-      kimiEvents.set(key, [...events.slice(-15), event]);
-      recompute(ref);
-    },
+    kimiActivity: nativeActivity,
+    grokActivity: nativeActivity,
     qwenStatus(ref, status) {
       if (stopped) return;
       const key = refKey(ref);

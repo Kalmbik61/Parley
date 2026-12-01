@@ -26,6 +26,7 @@ import { ChevronDown, GitBranch, LoaderCircle } from 'lucide-react';
 import type { WorkSession } from '@parley/core';
 import { refKey, type EffortOption, type LiveMetrics, type ModelOption, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
+import type { GrokOwner } from '@parley/protocol';
 import type { TerminalView } from '../../shared/layout-types.js';
 import { S } from '../../shared/strings.js';
 import { useLayoutStore } from '../layout/store.js';
@@ -137,6 +138,7 @@ export interface ChatToolbarProps {
   available: boolean;
   /** `WorkSession.provider`: от него зависит подсказка недоступности вида. */
   provider: string;
+  grokOwnership?: { canSwitch: boolean; select(owner: GrokOwner): void };
   /** Подпись режима без меню (Codex: режим меняется только в терминале); `null` или нет — не показывается. */
   modeLabelText?: string | null;
   /** Меню режима; нет — не показывается (вид терминала или хост без `sessions.setMode`). */
@@ -273,7 +275,7 @@ function renderBranchChip(session: WorkSession, sessions: readonly WorkSession[]
   return <BranchChip branch={projectBranch} title={S.chat.branch.projectFolder(projectBranch)} colorClass="" />;
 }
 
-export function ChatToolbar({ workKey, tabId, view, available, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip }: ChatToolbarProps): JSX.Element {
+export function ChatToolbar({ workKey, tabId, view, available, provider, grokOwnership, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip }: ChatToolbarProps): JSX.Element {
   const reason = useFeedUnavailableReason(provider);
   const unavailableTitle = reason === 'unknown-version' ? S.chat.versionUnknown
     : reason === 'host-unsupported' ? S.chat.hostFeedUnsupported
@@ -295,8 +297,16 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
   const choose = (value: string): void => {
     // Повторный клик по выбранному снял бы выбор: пустое значение пропускаем.
     if (value !== 'chat' && value !== 'terminal') return;
+    if (provider === 'grok') {
+      if (grokOwnership?.canSwitch === true) grokOwnership.select(value);
+      return;
+    }
     useLayoutStore.getState().apply(workKey, (layout) => updateTab(layout, tabId, { view: value }));
   };
+  const ownershipTitle = provider !== 'grok' ? undefined
+    : view === 'terminal' ? S.chat.grok.exitThenResume
+    : grokOwnership === undefined ? S.chat.grok.terminalUnavailable
+    : !grokOwnership.canSwitch ? S.chat.grok.switchUnavailable : undefined;
   return (
     <div
       data-testid="chat-toolbar"
@@ -304,7 +314,7 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
       style={{ height: TAB_TOOLBAR_PX }}
     >
       {/* `title` — на обёртке: у выключенных кнопок нет событий указателя, подсказка не всплыла бы. */}
-      <span title={available ? undefined : unavailableTitle} className="inline-flex">
+      <span title={available ? ownershipTitle : unavailableTitle} className="inline-flex">
         <ToggleGroup
           type="single"
           size="sm"
@@ -313,14 +323,18 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
           disabled={!available}
           onValueChange={choose}
         >
-          <ToggleGroupItem value="chat" className={ITEM}>
+          <ToggleGroupItem value="chat" disabled={provider === 'grok' && view !== 'chat' && grokOwnership?.canSwitch !== true} className={ITEM}>
             {S.chat.segment.chat}
           </ToggleGroupItem>
-          <ToggleGroupItem value="terminal" className={ITEM}>
+          <ToggleGroupItem value="terminal" disabled={provider === 'grok' && view !== 'terminal' && grokOwnership?.canSwitch !== true} className={ITEM}>
             {S.chat.segment.terminal}
           </ToggleGroupItem>
         </ToggleGroup>
       </span>
+      {provider === 'grok' && view === 'terminal' ? (
+        <span role="status" title={S.chat.grok.exitThenResume}
+          className="max-w-[35%] truncate text-xs text-muted-foreground">{S.chat.grok.exitThenResume}</span>
+      ) : null}
       {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
       {session && entry ? renderBranchChip(session, entry.map.sessions, projectBranch) : null}
       <div className="flex min-w-0 flex-1 items-start justify-center self-start">

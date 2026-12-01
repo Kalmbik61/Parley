@@ -142,6 +142,8 @@ export function AgentRowsEditor({
           const roleEffortListed = roleEffort !== null && efforts?.some((level) => level.id === roleEffort) === true;
           const displayedEffort = row.effortTouched ? chosenEffort(row, info) : roleEffortListed ? roleEffort : null;
           const chosenQwen = info?.family === 'qwen';
+          const chosenGrok = info?.id === 'grok';
+          const readOnlyReason = chosenGrok ? S.chat.grok.readOnlyRole : S.roles.readOnlyUnavailableOnQwen;
           const offersKimiMode = info?.id === 'kimi' && supportsKimiMode;
           const rowModeHelpId = `${modeHelpId}-${row.key}`;
           const result = results[row.key];
@@ -161,7 +163,7 @@ export function AgentRowsEditor({
                     <SelectItem value="none">{text.noRole}</SelectItem>
                     {env.roles.map(item => {
                       const display = roleDisplay(item, appI18n.locale);
-                      return <SelectItem key={item.id} value={item.id} disabled={item.readOnly === true && chosenQwen} title={item.readOnly === true && chosenQwen ? S.roles.readOnlyUnavailableOnQwen : display.description || undefined}>{item.readOnly ? '🔒 ' : ''}{S.roles.option(display.name, item.source)}</SelectItem>;
+                      return <SelectItem key={item.id} value={item.id} disabled={item.readOnly === true && (chosenQwen || chosenGrok)} title={item.readOnly === true && (chosenQwen || chosenGrok) ? readOnlyReason : display.description || undefined}>{item.readOnly ? '🔒 ' : ''}{S.roles.option(display.name, item.source)}</SelectItem>;
                     })}
                   </SelectContent>
                 </Select>
@@ -184,8 +186,8 @@ export function AgentRowsEditor({
                 <div role="radiogroup" aria-label={text.agentGroup(index + 1)} onKeyDown={radioGroupKeyDown} className="flex shrink-0 gap-1">
                   {(env.providers ?? []).map((provider) => {
                     const on = provider.id === chosenId;
-                    // A read-only role cannot run on Qwen Code yet: its pill is off while such a role is chosen.
                     const readOnlyOnQwen = provider.family === 'qwen' && role?.readOnly === true;
+                    const readOnlyOnGrok = provider.id === 'grok' && role?.readOnly === true;
                     return (
                       <Popover
                         key={provider.id}
@@ -201,8 +203,8 @@ export function AgentRowsEditor({
                             role="radio"
                             aria-checked={on}
                             tabIndex={on ? 0 : -1}
-                            title={role !== undefined && role.source !== 'builtin' ? S.roles.providerLocked : readOnlyOnQwen ? S.roles.readOnlyUnavailableOnQwen : providerName(provider.id, provider.label)}
-                            disabled={rowLocked || (role !== undefined && role.source !== 'builtin') || readOnlyOnQwen}
+                            title={role !== undefined && role.source !== 'builtin' ? S.roles.providerLocked : readOnlyOnGrok ? S.chat.grok.readOnlyRole : readOnlyOnQwen ? S.roles.readOnlyUnavailableOnQwen : providerName(provider.id, provider.label)}
+                            disabled={rowLocked || (role !== undefined && role.source !== 'builtin') || readOnlyOnQwen || readOnlyOnGrok}
                             onClick={() => {
                               if (provider.available && !on) {
                                 onUpdate(row.key, { provider: provider.id, providerTouched: true, model: null, modelTouched: false, effort: null, effortTouched: false, kimiPermissionMode: undefined });

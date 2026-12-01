@@ -12,7 +12,7 @@ import { constants, existsSync } from 'node:fs';
 import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { CLI_TOOLS, findRunnerBinary, installMethod, isNewer, type CliUpdatePlan } from '@parley/core';
+import { CLI_TOOLS, findRunnerBinary, grokSubscriptionEnv, installMethod, isNewer, probeGrokCli, probeGrokVersion, type CliUpdatePlan } from '@parley/core';
 import type { Log } from '../log.js';
 import { CLI_RUN_OUTPUT_BYTES, cliEnv, createCliRun, installerEnv, type CliRun } from './cli-run.js';
 import type { CliUpdates, UpdateCommand } from './updates.js';
@@ -189,12 +189,14 @@ export function createCliUpdateRunner(options: CliUpdateRunnerOptions): CliUpdat
     const userHome = options.userHome ?? homedir();
     const home = await realpath(userHome).catch(() => userHome);
     const method = installMethod(command, real, home, existsSync);
-    const plan = CLI_TOOLS[command].updatePlan(method);
+    const plan = command === 'grok' && await probeGrokVersion(binary, source(), smokeTimeoutMs) === null
+      ? CLI_TOOLS.grok.updatePlan('unknown')
+      : CLI_TOOLS[command].updatePlan(method);
     if (plan.kind === 'run') {
       return {
         plan: plan.kind,
         method,
-        route: { kind: 'spawn', argv: [binary, ...plan.args], env: cliEnv(source()), manualCommand: [binary, ...plan.args].join(' ') },
+        route: { kind: 'spawn', argv: [binary, ...plan.args], env: command === 'grok' ? grokSubscriptionEnv(source()) : cliEnv(source()), manualCommand: [binary, ...plan.args].join(' ') },
       };
     }
     if (plan.kind === 'npm-bound') return { plan: plan.kind, method, route: await bindNpm(real, plan) };
@@ -234,10 +236,12 @@ export function createCliUpdateRunner(options: CliUpdateRunnerOptions): CliUpdat
     const latest = await options.updates.latest(command);
     // Тот же бинарь сообщает выросшую версию или равную найденной; прежняя или откат — неудача.
     const grew = to !== null && (from === null || isNewer(from, to) || to === latest);
-    const ok = result.code === 0 && !result.timedOut && grew;
-    const check = await cli.exec(binary, CLI_TOOLS[command].smokeArgs, cliEnv(source()), smokeTimeoutMs);
-    const smoke = { ok: check.code === 0 && !check.timedOut, output: check.output };
-    const output = result.timedOut ? `${result.output}\n(timed out after ${Math.round(timeoutMs / 1000)} s and killed)` : result.output;
+    const smoke = command === 'grok'
+      ? { ok: (await probeGrokCli(source(), smokeTimeoutMs)).status === 'supported', output: '' }
+      : await cli.exec(binary, CLI_TOOLS[command].smokeArgs, cliEnv(source()), smokeTimeoutMs)
+        .then((check) => ({ ok: check.code === 0 && !check.timedOut, output: check.output }));
+    const ok = result.code === 0 && !result.timedOut && grew && (command !== 'grok' || smoke.ok);
+    const output = command === 'grok' ? '' : result.timedOut ? `${result.output}\n(timed out after ${Math.round(timeoutMs / 1000)} s and killed)` : result.output;
     const outcome: CliUpdateOutcome = {
       state: 'done',
       ok,

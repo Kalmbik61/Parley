@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { hostText } from '../host-text.js';
 import { execFile } from 'node:child_process';
 import { commandBinary, findRunnerBinary, isManagedProviderId, loadProviders } from '@parley/core';
+import { grokSubscriptionEnv, probeGrokCli, probeGrokLoginHint, providerCompatibilityError } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import type { KimiLoginRegion } from '@parley/protocol';
 import type { HostContext } from '../context.js';
@@ -53,6 +54,10 @@ export interface AuthServiceOptions {
 export interface AuthService {
   /** Кэш последней проверки: `true` вошёл, `false` нет, `null` — ещё не проверяли. */
   status(id: string): boolean | null;
+  /** An actual subscription session provided explicit evidence. Never publish an exit code or mere ACP capability here. */
+  observeGrokAuth(signedIn: boolean): void;
+  /** The CLI offered a local cache after login. This is never account verification. */
+  grokLoginHint(): boolean;
   /** Подпись входа из ответа CLI (`e-mail · план`); `null` — нет данных или не вошёл. */
   detail(id: string): string | null;
   /** Процесс входа этого аккаунта жив. */
@@ -149,8 +154,15 @@ export async function accountEntry(id: string): Promise<ProviderEntry> {
   return entry;
 }
 
-/** Native Kimi alone shares the login terminal; other built-ins still require an account. */
+/** Only native Kimi and Grok share the login terminal with custom subscription accounts. */
 export async function signInEntry(id: string): Promise<ProviderEntry> {
+  if (id === 'grok') {
+    const entry = (await loadProviders()).grok;
+    if (entry?.family !== 'grok' || providerCompatibilityError(entry) !== null) {
+      throw new HostError('bad_request', 'The official Grok Build CLI is required for sign-in.');
+    }
+    return entry;
+  }
   if (id !== 'kimi') return accountEntry(id);
   const entry = (await loadProviders()).kimi;
   if (entry === undefined || entry.custom !== undefined || entry.runner.mcpConfig !== 'kimi-native') {
@@ -215,7 +227,7 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
   const minGapMs = options.minGapMs ?? STATUS_MIN_GAP_MS;
   const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
 
-  const states = new Map<string, { signedIn: boolean; detail: string | null; at: number }>();
+  const states = new Map<string, { signedIn: boolean | null; detail: string | null; at: number }>();
   const inflight = new Map<string, Promise<boolean>>();
   /** Счётчик забвений: проверка, начатая до `forget`, уже ничего не запишет. */
   const generations = new Map<string, number>();
@@ -223,6 +235,13 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
   /** Один вход на весь хост (К17): у `codex login` порт обратного вызова один, второй вход упал бы. */
   let lock: SignInRun | null = null;
   let stopped = false;
+  let grokLoginHint: boolean | null = null;
+
+  function setGrokStatus(signedIn: boolean | null): void {
+    const before = states.get('grok')?.signedIn ?? null;
+    states.set('grok', { signedIn, detail: null, at: now() });
+    if (before !== signedIn) host.broadcast('providers.changed', { provider: 'grok' });
+  }
 
   /** Одна проверка: команда статуса в окружении аккаунта; `providers.changed` только при смене состояния. */
   async function run(id: string): Promise<boolean> {
@@ -234,6 +253,28 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
         states.set(id, { signedIn, detail: null, at: now() });
       }
       return signedIn;
+    }
+    if (id === 'grok') {
+      let signedIn = states.get(id)?.signedIn ?? null;
+      let loginHint: boolean | null = null;
+      try {
+        await signInEntry(id);
+        const cli = await probeGrokCli();
+        if (cli.status === 'supported') loginHint = await probeGrokLoginHint(cli.binary);
+      } catch {
+        // A probe error does not prove a change in the profile. No provider output is logged.
+      }
+      if (stopped || started !== generation(id)) return false;
+      const hintChanged = loginHint !== null && loginHint !== grokLoginHint;
+      if (hintChanged) {
+        // The local cache changed outside Parley. Restore uncertainty so a real session can verify the new state.
+        if (grokLoginHint !== null || (signedIn === false && loginHint === true)) signedIn = null;
+        grokLoginHint = loginHint;
+      }
+      const before = states.get(id)?.signedIn ?? null;
+      setGrokStatus(signedIn);
+      if (hintChanged && before === signedIn) host.broadcast('providers.changed', { provider: id });
+      return signedIn === true;
     }
     const entry = await findAccount(id);
     if (entry === undefined) {
@@ -260,7 +301,7 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
     const running = inflight.get(id);
     if (running !== undefined && !force) return running;
     const cached = states.get(id);
-    if (!force && cached !== undefined && now() - cached.at < minGapMs) return Promise.resolve(cached.signedIn);
+    if (!force && cached !== undefined && now() - cached.at < minGapMs) return Promise.resolve(cached.signedIn === true);
     const started = generation(id);
     const next: Promise<boolean> = (running ?? Promise.resolve(false))
       .then(() => run(id))
@@ -286,11 +327,19 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
     finished.exited = true;
     clearTimeout(finished.timer);
     clearTimeout(finished.killTimer);
-    if (finished.id !== 'kimi' && lock === finished) lock = null;
+    if (finished.id !== 'kimi' && finished.id !== 'grok' && lock === finished) lock = null;
     if (stopped) return;
+    if (finished.id === 'grok' && exitCodeOf(exit) === 0) {
+      // A new CLI login attempt invalidates old evidence without establishing a new sign-in.
+      generations.set('grok', generation('grok') + 1);
+      setGrokStatus(null);
+    }
     const signedIn = await check(finished.id, true);
     if (lock === finished) lock = null;
-    host.broadcast('providers.signInExit', { provider: finished.id, exitCode: exitCodeOf(exit), signedIn });
+    host.broadcast('providers.signInExit', {
+      provider: finished.id, exitCode: exitCodeOf(exit),
+      signedIn: finished.id === 'grok' ? states.get(finished.id)?.signedIn ?? null : signedIn,
+    });
     try {
       options.onSignInExit?.(finished.id, signedIn);
     } catch (error) {
@@ -328,6 +377,12 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
 
   return {
     status: (id) => states.get(id)?.signedIn ?? null,
+    grokLoginHint: () => grokLoginHint === true,
+    observeGrokAuth(signedIn) {
+      if (stopped) return;
+      generations.set('grok', generation('grok') + 1);
+      setGrokStatus(signedIn);
+    },
     detail: (id) => states.get(id)?.detail ?? null,
     signingIn: (id) => lock !== null && lock.id === id && lock.process !== null,
     refresh: (id, force = false) => check(id, force),
@@ -338,7 +393,7 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
         if (stopped) return;
         await Promise.all(
           Object.values(registry)
-            .filter((entry) => entry.account !== undefined)
+            .filter((entry) => entry.account !== undefined || entry.family === 'grok')
             .map((entry) => check(entry.id, false)),
         );
       } catch (error) {
@@ -356,18 +411,26 @@ export function createAuthService(host: HostContext, options: AuthServiceOptions
       try {
         const entry = await signInEntry(id);
         if (lock !== started) throw new HostError('conflict', hostText('signInCancelled'));
-        const { binary, cwd, env } = id === 'kimi'
+        const grok = id === 'grok' ? await probeGrokCli() : undefined;
+        if (grok !== undefined && grok.status !== 'supported') {
+          throw new HostError('bad_request', 'Install a supported official Grok Build CLI before signing in.');
+        }
+        const { binary, cwd, env } = grok !== undefined
+          ? { binary: grok.binary, cwd: homedir(), env: grokSubscriptionEnv(process.env) }
+          : id === 'kimi'
           ? { binary: await findRunnerBinary(entry.runner.command), cwd: homedir(), env: kimiLoginEnv(process.env) }
           : launchOf(entry);
         if (lock !== started || stopped) throw new HostError('conflict', hostText('signInCancelled'));
-        const loginArgs = id === 'kimi'
+        const loginArgs = id === 'grok'
+          ? ['--no-auto-update', 'login', '--oauth']
+          : id === 'kimi'
           ? ['login', ...(region === undefined ? [] : ['--region', region])]
           : authCommands(entry).login;
         child = spawn({ command: binary, args: loginArgs, cwd, env }, size);
       } catch (error) {
         if (lock === started) lock = null;
         if (error instanceof HostError) throw error;
-        host.log.warn('вход аккаунта: процесс не запустился', { id, ...describeFailure(error) });
+        host.log.warn('вход аккаунта: процесс не запустился', id === 'grok' ? { id } : { id, ...describeFailure(error) });
         throw new HostError('internal', hostText('signInFailed'));
       }
       started.process = child;

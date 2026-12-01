@@ -110,6 +110,52 @@ describe('scanSource', () => {
   });
 });
 
+describe('приватный временный HOME Grok (проверки PR #280)', () => {
+  const file = 'packages/host/src/grok/native-terminal.ts';
+  const rule = FRAME_RULES.find(item => item.rule === 'запись в каталоги агентов')!;
+  const source = () => readFile(path.join(repoRoot, file), 'utf8');
+
+  it('снимает только две точные строки приватного временного пути', async () => {
+    const text = await source();
+    const raw = text.split('\n').filter(line => rule.pattern.test(line));
+    expect(raw).toHaveLength(2);
+    for (const line of raw) {
+      expect(isFrameException(file, rule.rule, line)).toBe(true);
+      expect(isFrameException('other.ts', rule.rule, line)).toBe(false);
+      expect(isFrameException(file, 'учётные данные агентов', line)).toBe(false);
+    }
+    expect(scanSource(file, text)).toEqual([]);
+    expect(scanSource('other.ts', text)).toHaveLength(2);
+  });
+
+  it.each([
+    ["await mkdtemp('/tmp/parley-grok-')", 'options.env.HOME!'],
+    ["await mkdtemp('/tmp/parley-grok-')", 'profile'],
+    ["await mkdtemp('/tmp/parley-grok-')", 'homedir()'],
+    ["await mkdtemp('/tmp/parley-grok-')", "'/tmp/parley-grok-fixed'"],
+    ['HOME: temporaryHome', 'HOME: options.env.HOME'],
+    ['rm(temporaryHome,', 'rm(profile,'],
+    ["join(temporaryHome, '.claude.json')", "join(profile, '.claude.json')"],
+  ])('изменение доказательства остаётся находкой: %s → %s', async (before, after) => {
+    const text = await source();
+    expect(text).toContain(before);
+    const changed = text.replace(before, after);
+    const pin = PINNED_USES.find(item => item.file === file)!;
+    expect(pinDrift(changed, pin)).not.toEqual({ added: [], removed: [] });
+  });
+
+  it('не разрешает дополнительные использования временного пути или запись в HOME человека', async () => {
+    const text = await source();
+    const pin = PINNED_USES.find(item => item.file === file)!;
+    expect(pinDrift(text + '\nwriteFile(temporaryHome, secret);', pin).added).toEqual(['writeFile(temporaryHome, secret);']);
+    for (const home of ['options.env.HOME!', 'homedir()', 'profile']) {
+      const unsafe = `writeFile(join(${home}, '.claude.json'), secret);`;
+      expect(rule.pattern.test(unsafe)).toBe(true);
+      expect(scanSource(file, text + '\n' + unsafe)).toMatchObject([{ rule: rule.rule, text: unsafe }]);
+    }
+  });
+});
+
 describe('узкие исключения добровольно введённого ключа GLM (спека провайдеров, 4.2–5)', () => {
   // Правила, которые снимают только исключения GLM; остальные исключения закреплены поимённо в тесте выше.
   const GLM_RULES = ['API провайдеров', 'секрет GLM вне хранилища', 'ключ GLM вне окружения процесса'];
@@ -216,6 +262,8 @@ describe('исключения рамки: statusline.ts среди них бо�
   // только фиксированные адреса Z.ai, хранилище ключа и финальное окружение процесса GLM.
   it('исключений ровно перечисленные: файл и правило, причина — одна строка', () => {
     expect(FRAME_EXCEPTIONS.map((item) => `${item.file} | ${item.rule}`)).toEqual([
+      'packages/host/src/grok/native-terminal.ts | запись в каталоги агентов',
+      'packages/host/src/grok/native-terminal.ts | запись в каталоги агентов',
       'packages/core/src/skills/claude.ts | запись в каталоги агентов',
       'packages/core/src/work/agents.ts | YOLO-флаги',
       'packages/host/src/capabilities/claude.ts | запись в каталоги агентов',
@@ -301,8 +349,8 @@ describe('исключения рамки: statusline.ts среди них бо�
 /**
  * Закрепление использований константы пути (`PINNED_USES`): исключение на объявлении константы
  * пути снимает правило только со строки объявления, а запись через константу сканер не видит.
- * Сейчас закреплений нет — исключений на объявления констант не осталось; механизм сверки
- * проверен на синтетическом закреплении.
+ * Создание и использования приватного HOME Grok закреплены; механизм сверки
+ * также проверен на синтетическом закреплении.
  */
 describe('закрепление использований констант путей настроек', () => {
   const NO_DRIFT = { added: [], removed: [] };
@@ -314,8 +362,17 @@ describe('закрепление использований констант п�
   };
   const cleanCopy = (): string => [...pin.declarations, ...pin.reads].join('\n');
 
-  it('закреплений больше нет, а скрипт строки статуса не называет пути настроек вовсе', async () => {
-    expect(PINNED_USES).toEqual([]);
+  it('все реальные закрепления совпадают с исходниками', async () => {
+    expect(PINNED_USES.map(item => [item.file, item.name])).toEqual([
+      ['packages/host/src/grok/native-terminal.ts', 'temporaryHome'],
+    ]);
+    for (const pin of PINNED_USES) {
+      const source = await readFile(path.join(repoRoot, pin.file), 'utf8');
+      expect(pinDrift(source, pin), pin.file).toEqual(NO_DRIFT);
+    }
+  });
+
+  it('скрипт строки статуса не называет пути настроек вовсе', async () => {
     const source = await readFile(
       path.join(repoRoot, 'packages/core/src/work/statusline.ts'),
       'utf8',
@@ -406,7 +463,7 @@ describe('рамочный тест репозитория (тест 6)', () => 
         const relative = path.relative(repoRoot, file);
         source.split('\n').forEach((line, index) => {
           for (const { rule, pattern } of FRAME_RULES) {
-            // Явные исключения (`FRAME_EXCEPTIONS`) — код, а не комментарии: проверены отдельно.
+            // Явные исключения — код, проверенный отдельно.
             if (pattern.test(line) && !isFrameException(relative, rule, line))
               rawHits.push({ file: relative, line: index + 1, rule, text: line.trim() });
           }
@@ -419,8 +476,8 @@ describe('рамочный тест репозитория (тест 6)', () => 
       [
         'packages/core/src/codex/discover.ts:10',
         'packages/core/src/codex/discover.ts:9',
-        'packages/core/src/providers.ts:19',
-        'packages/core/src/providers.ts:368',
+        'packages/core/src/providers.ts:20',
+        'packages/core/src/providers.ts:369',
         'packages/core/src/work/mcp-config.ts:229',
         // Комментарии кэша каталога ролей: правка `.codex/config.toml` (строка 21) и список проектных `.codex/config.toml`
         // (строка 44) — слова в описании подписи входов; сама подпись собирает путь из частей и регэксп не задевает.

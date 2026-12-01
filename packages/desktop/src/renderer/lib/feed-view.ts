@@ -14,7 +14,7 @@
 
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { CODEX_FEED_MIN_VERSION, FEED_CODEX_FEATURE, FEED_MIN_VERSION, FEED_OPENCODE_FEATURE, FEED_QWEN_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, OPENCODE_FEED_MIN_VERSION, QWEN_FEED_MIN_VERSION, isCustomProviderId, refKey, type SessionRef } from '@parley/protocol';
+import { CODEX_FEED_MIN_VERSION, FEED_CODEX_FEATURE, FEED_MIN_VERSION, FEED_OPENCODE_FEATURE, FEED_QWEN_FEATURE, GROK_CHAT_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, OPENCODE_FEED_MIN_VERSION, QWEN_FEED_MIN_VERSION, isCustomProviderId, refKey, type GrokSessionState, type SessionRef } from '@parley/protocol';
 import type { TabSpec, TerminalView } from '../../shared/layout-types.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
@@ -28,7 +28,7 @@ export interface FeedAvailabilityInput {
   /** `WorkSession.provider`: встроенный или свой провайдер. */
   provider: string;
   /** Семейство текущей записи; нет поля у старого хоста — Claude только по id. */
-  family?: 'claude' | 'codex' | 'qwen' | 'opencode' | null | undefined;
+  family?: 'claude' | 'codex' | 'qwen' | 'opencode' | 'grok' | null | undefined;
   /** Версия CLI провайдера из `providers.list`; `null` — неизвестна. */
   version: string | null;
 }
@@ -46,6 +46,7 @@ export type FeedUnavailableReason = 'host-unsupported' | 'provider-unsupported' 
 
 export function feedUnavailableReason({ hostMethods: methods, features, provider, family, version }: FeedAvailabilityInput): FeedUnavailableReason | null {
   if (!methods.has('feed.snapshot')) return 'host-unsupported';
+  if (provider === 'grok') return features?.has(GROK_CHAT_FEATURE) ? null : 'host-unsupported';
   if (provider === 'kimi') return features?.has(KIMI_SHARED_TERMINAL_FEATURE) || methods.has('kimi.getState') ? null : 'host-unsupported';
   if (provider === 'codex') {
     if (!features?.has(FEED_CODEX_FEATURE)) return 'host-unsupported';
@@ -79,7 +80,7 @@ export function feedAvailability(
   input: FeedAvailabilityInput & { loaded: boolean },
 ): boolean | null {
   if (!input.hostMethods.has('feed.snapshot')) return false;
-  if (input.provider === 'kimi') return feedAvailable(input);
+  if (input.provider === 'kimi' || input.provider === 'grok') return feedAvailable(input);
   if (
     !input.loaded &&
     (input.provider === 'claude' ||
@@ -109,7 +110,11 @@ export function effectiveView(
   tab: { view?: TerminalView },
   available: boolean | null,
   started: boolean | null,
+  provider?: string,
+  grokOwner?: GrokSessionState['owner'],
 ): TerminalView | null {
+  // A saved layout is not authority to attach Grok to a PTY. Only the current host owner is.
+  if (provider === 'grok') return available === true ? (grokOwner === 'terminal' ? 'terminal' : 'chat') : null;
   if (available === null) return null;
   if (!available) return 'terminal';
   if (tab.view !== undefined) return tab.view;

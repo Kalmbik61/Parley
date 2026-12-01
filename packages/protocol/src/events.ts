@@ -19,6 +19,7 @@ import type {
 import type { WorksSyncInvalidated } from './works-sync.js';
 import type { CardsEvents } from './remote/cards.js';
 import type { VoiceEvents } from './remote/voice.js';
+import type { GrokStateChanged } from './grok.js';
 import type { KimiConfigOption, KimiControl, KimiRequest } from './kimi.js';
 
 /** Advisory CLI status only. Never evidence for readiness, permissions, or delivery. */
@@ -71,7 +72,7 @@ export interface Events {
    */
   'providers.signInOutput': { provider: string; data: string };
   /** Процесс входа завершился; `signedIn` — исход `providers.authStatus` сразу после выхода (спека подписок 5.5). */
-  'providers.signInExit': { provider: string; exitCode: number; signedIn: boolean };
+  'providers.signInExit': { provider: string; exitCode: number; signedIn: boolean | null };
   /**
    * Дельта ленты сессии (план 2026-10-01, Task 2) — только подписчикам `feed.subscribe`. `upsert` —
    * новые и изменённые элементы, `removed` — `id` вытесненных из кольца; `revision` идёт подряд за
@@ -107,6 +108,7 @@ export interface Events {
   'telegram.changed': TelegramStatus;
   'kimi.control': { ref: SessionRef; control: KimiControl };
   'kimi.requests': { ref: SessionRef; requests: KimiRequest[] };
+  'grok.stateChanged': GrokStateChanged;
   'kimi.configChanged': { ref: SessionRef; config: KimiConfigOption[] };
   /**
    * Изменились карточки согласий (спека 2026-10-21, 4.4): `upsert` — новые и изменённые, `removed` — `id` решённых

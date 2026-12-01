@@ -155,6 +155,14 @@ export const REMOTE_FORBIDDEN: readonly string[] = [
   'providers.checkUpdates',
   // Установка запускает скачанный код вендора от имени человека (спека Qwen, §4.2 п. 9): только на Маке.
   'providers.install',
+  // Состояние, режимы и управление нативным Grok доступны только в локальном окне.
+  'grok.getState',
+  'grok.setMode',
+  'grok.setConfigOption',
+  'grok.setOwner',
+  'grok.interrupt',
+  'grok.roomActions',
+  'grok.decideRoomAction',
   'telegram.*',
   'voiceProvider.*',
   'trust.grant',

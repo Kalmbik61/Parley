@@ -23,6 +23,11 @@ export interface ProviderInfo extends Omit<
   limits: NonNullable<Result<'providers.list'>['providers'][number]['limits']> | null;
 }
 
+/** Grok can attempt a first launch with ACP preflight alone. Connected requires actual account evidence. */
+export function providerIsConnected(provider: Pick<ProviderInfo, 'id' | 'available' | 'grokAuth'>): boolean {
+  return provider.available && (provider.id !== 'grok' || provider.grokAuth?.signedIn === true);
+}
+
 /** Сколько знаков вывода входа держит стор на аккаунт: хвост, а не всё (вход печатает пару строк, предел — страховка). */
 const SIGN_IN_BUFFER_CHARS = 64 * 1024;
 
@@ -40,6 +45,12 @@ function patchAccount(
     if (provider.id === 'kimi' && id === 'kimi') {
       changed = true;
       return { ...provider, kimiAuth: { signingIn: patch.signingIn ?? provider.kimiAuth?.signingIn ?? false } };
+    }
+    if (provider.id === 'grok' && id === 'grok' && provider.grokAuth !== undefined) {
+      const grokAuth = { ...provider.grokAuth, ...patch };
+      if (grokAuth.signingIn === provider.grokAuth.signingIn && grokAuth.signedIn === provider.grokAuth.signedIn) return provider;
+      changed = true;
+      return { ...provider, grokAuth };
     }
     const custom = provider.custom;
     if (provider.id !== id || custom == null || (custom.kind !== 'claude-account' && custom.kind !== 'codex-account')) return provider;
@@ -65,7 +76,7 @@ export interface ProvidersState {
   /** Вывод процесса входа по id аккаунта с момента `init` (хвост `SIGN_IN_BUFFER_CHARS`); хост его не повторяет. */
   signInOutput: Record<string, string>;
   /** Итог последнего входа за жизнь окна (выход процесса): терминал входа показывает его строкой. */
-  signInResult: Record<string, { exitCode: number; signedIn: boolean }>;
+  signInResult: Record<string, { exitCode: number; signedIn: boolean | null }>;
   /** Вход начат из окна: прежние вывод и итог стираются, строка списка помечается `signingIn` до ответа хоста. */
   beginSignIn: (provider: string) => void;
   /** Вывод и итог входа аккаунта больше не нужны (вышел из аккаунта, аккаунт удалён): память не держит чужой вывод. */
@@ -87,6 +98,13 @@ export const useProvidersStore = create<ProvidersState>((set) => {
   let refreshPromise: Promise<void> | null = null;
   // Ответ этого подключения уже лёг в стор; до него в списке — снимок прежнего хоста.
   let answered = false;
+  const resetConnectionFeedback = (): void => {
+    set((state) => {
+      const signInOutput = { ...state.signInOutput };
+      delete signInOutput.grok;
+      return { refreshing: false, signInOutput };
+    });
+  };
   const reload = async (): Promise<void> => {
     if (activeBridge === null) return;
     const currentConnection = connection;
@@ -178,7 +196,7 @@ export const useProvidersStore = create<ProvidersState>((set) => {
       // Прежний снимок и `loaded` — до ответа нового подключения: сброс снова делал бы вид вкладок
       // «неизвестным» (`lib/feed-view.ts`), слой снимал бы поверхности терминалов, и после «Restart host»
       // пропадал бы последний вывод неживой сессии (раунд main-r2, п. 2). Старый ответ отсекают поколения.
-      set({ refreshing: false });
+      resetConnectionFeedback();
       void reload().catch(() => {});
       const offChanged = bridge.on('providers.changed', () => {
         if (connection === currentConnection) void reload().catch(() => {});
@@ -209,10 +227,16 @@ export const useProvidersStore = create<ProvidersState>((set) => {
       });
       const offSignInExit = bridge.on('providers.signInExit', ({ provider, exitCode, signedIn }) => {
         if (connection !== currentConnection) return;
-        set((state) => ({
-          signInResult: { ...state.signInResult, [provider]: { exitCode, signedIn } },
-          providers: patchAccount(state.providers, provider, { signingIn: false, signedIn }),
-        }));
+        set((state) => {
+          const signInOutput = { ...state.signInOutput };
+          // Grok login links and device codes are only needed by the live terminal.
+          if (provider === 'grok') delete signInOutput[provider];
+          return {
+            signInOutput,
+            signInResult: { ...state.signInResult, [provider]: { exitCode, signedIn } },
+            providers: patchAccount(state.providers, provider, { signingIn: false, signedIn }),
+          };
+        });
         void reload().catch(() => {});
       });
       return () => {
@@ -220,7 +244,7 @@ export const useProvidersStore = create<ProvidersState>((set) => {
           ++connection;
           activeBridge = null;
           refreshPromise = null;
-          set({ refreshing: false });
+          resetConnectionFeedback();
         }
         offSignInExit();
         offSignInOutput();

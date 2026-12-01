@@ -31,7 +31,7 @@
 
 import { create } from 'zustand';
 import type { FeedDecision, FeedItem } from '@parley/core';
-import { refKey, type EventData, type FeedDecisions, type SessionRef } from '@parley/protocol';
+import { refKey, type EventData, type FeedDecisions, type Result, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { hostMethods } from '../lib/capabilities.js';
@@ -56,6 +56,8 @@ export interface FeedEntry {
 /** Пометка под кнопками карточки после неудачного решения. */
 export type CardNote = 'not-applied' | 'failed';
 
+export type CardDecisionRoute = (cardId: string, decision: FeedDecision) => Promise<Result<'feed.decide'>>;
+
 export interface FeedState {
   feeds: Record<string /* refKey */, FeedEntry>;
   /** Карточки, чьё решение в пути (по `cardKey`). */
@@ -74,7 +76,7 @@ export interface FeedState {
   /** Повторить subscribe → snapshot открытой ленты (кнопка «Retry» после ошибки). */
   retry(ref: SessionRef): void;
   /** Решение человека по карточке (`feed.decide`); ждёт ответа хоста, но не дельты. */
-  decide(ref: SessionRef, cardId: string, decision: FeedDecision): Promise<void>;
+  decide(ref: SessionRef, cardId: string, decision: FeedDecision, route?: CardDecisionRoute): Promise<void>;
 }
 
 interface Opened {
@@ -327,7 +329,7 @@ export const useFeedStore = create<FeedState>((set, get) => {
       }
     },
     retry: (ref) => load(refKey(ref)),
-    decide: async (ref, cardId, decision) => {
+    decide: async (ref, cardId, decision, route) => {
       const current = bridge;
       if (current === null || !hostMethods(useHostStore.getState().status).has('feed.decide')) return;
       const sessionKey = refKey(ref);
@@ -343,9 +345,9 @@ export const useFeedStore = create<FeedState>((set, get) => {
           notes: note === null ? state.notes : { ...state.notes, [key]: note },
         }));
       try {
-        const result = await current.call('feed.decide', { ref, cardId, decision });
-        // Подтверждённый ответ или отправка в Codex — ждём дельту ленты, не разрешаем второй вызов.
-        if (result.applied || result.awaitingConfirmation) return;
+        const result = route === undefined ? await current.call('feed.decide', { ref, cardId, decision }) : await route(cardId, decision);
+        // Открытая лента снимет блокировку дельтой, в том числе после подтверждения Codex.
+        if ((result.applied || result.awaitingConfirmation) && (route === undefined || get().feeds[sessionKey] !== undefined)) return;
         release(result.state === 'pending' ? 'not-applied' : null);
       } catch (error: unknown) {
         console.warn('[parley] feed.decide', decodeIpcError(error).message);

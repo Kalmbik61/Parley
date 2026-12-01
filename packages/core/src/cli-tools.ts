@@ -3,7 +3,7 @@
  * установки, план обновления, план установки, разрешённые хосты редиректа, ожидаемый бинарь и проба. Только данные
  * и чистые функции: ни сети, ни файловой системы (наличие пути приходит параметром `exists`).
  */
-export type CliTool = 'claude' | 'codex' | 'qwen' | 'opencode';
+export type CliTool = 'claude' | 'codex' | 'qwen' | 'opencode' | 'grok';
 export type CliInstallMethod = 'standalone' | 'npm' | 'brew' | 'native' | 'unknown';
 export type CliPlatform = 'posix' | 'win32';
 
@@ -11,6 +11,7 @@ export type CliPlatform = 'posix' | 'win32';
 export type CliLatestSource =
   | { kind: 'codex-github' }
   | { kind: 'codex-brew' }
+  | { kind: 'grok-stable' }
   /** `channel` — ключ в `dist-tags` (`latest` по умолчанию). */
   | { kind: 'claude-npm'; channel?: string }
   | { kind: 'qwen-npm'; channel?: string }
@@ -51,6 +52,7 @@ export interface CliDescriptor {
 export const LATEST_SOURCE_URLS = {
   'codex-github': 'https://api.github.com/repos/openai/codex/releases/latest',
   'codex-brew': 'https://formulae.brew.sh/api/cask/codex.json',
+  'grok-stable': 'https://x.ai/cli/stable',
   'claude-npm': 'https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags',
   'qwen-npm': 'https://registry.npmjs.org/-/package/@qwen-code/qwen-code/dist-tags',
   // `latest` = 2.2.7 on 2026-11-12 (the 2.x line; `opencode-ai` is the 1.x package).
@@ -193,7 +195,37 @@ const opencode: CliDescriptor = {
   },
 };
 
-export const CLI_TOOLS: Readonly<Record<CliTool, CliDescriptor>> = { claude, codex, qwen, opencode };
+export const GROK_MIN_VERSION = '1.0.92';
+
+export function parseGrokVersion(output: string): string | null {
+  return /^grok\s+(\d+\.\d+\.\d+)(?: \([a-f0-9]+\))?(?: \[stable\])?$/.exec(output.trim())?.[1] ?? null;
+}
+
+const grok: CliDescriptor = {
+  tool: 'grok',
+  latest: { kind: 'grok-stable' },
+  expectedBinary: '.grok/bin/grok',
+  smokeArgs: ['--no-auto-update', '--version'],
+  install: {
+    url: 'https://x.ai/cli/install.sh',
+    interpreter: ['/bin/bash', '--noprofile', '--norc'],
+    args: [],
+    redirectHosts: ['storage.googleapis.com'],
+  },
+  installMethod(realBinary, home) {
+    const real = norm(realBinary);
+    const root = homeRoot(home);
+    // The vendor installer links the public executable to a platform binary in downloads.
+    if (real === `${root}/.grok/bin/grok` || real === `${root}/.grok/bin/grok.exe` || real.startsWith(`${root}/.grok/downloads/grok-`)) return 'standalone';
+    return 'unknown';
+  },
+  updatePlan(method) {
+    if (method === 'standalone') return { kind: 'run', args: ['update', '--stable'] };
+    return { kind: 'manual', manualCommand: 'grok update --stable' };
+  },
+};
+
+export const CLI_TOOLS: Readonly<Record<CliTool, CliDescriptor>> = { claude, codex, qwen, opencode, grok };
 
 /** Установка поддерживается отдельно от проверки и обновления версий. */
 export type CliInstallTool = CliTool | 'kimi';

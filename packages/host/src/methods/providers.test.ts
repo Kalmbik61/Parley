@@ -130,7 +130,8 @@ describe('providers.list: модели, усилие и версия CLI (диз
 
   it('без пробы версий нет: null у всех — это окно и тесты, где команды не запускаются', async () => {
     const providers = await list(await boot());
-    expect(providers.map((provider) => provider.version)).toEqual([null, null, null, null, null, null]);
+    expect(providers.map((provider) => provider.id).sort()).toEqual(['claude', 'codex', 'glm', 'grok', 'kimi', 'opencode', 'qwen']);
+    expect(providers.every((provider) => provider.version === null)).toBe(true);
   });
 
   it('проба падает — версия null, список отвечает', async () => {
@@ -159,7 +160,7 @@ describe('providers.list: модели, усилие и версия CLI (диз
     await list(client);
     await list(client);
     expect(calls.filter((command) => command === 'claude')).toHaveLength(1);
-    expect([...new Set(calls)].sort()).toEqual(['claude', 'codex', 'kimi', 'opencode', 'qwen']);
+    expect([...new Set(calls)].sort()).toEqual(['claude', 'codex', 'grok', 'kimi', 'opencode', 'qwen']);
   });
 
   it('первый providers.list дожидается пробы, а не отвечает пустой версией', async () => {
@@ -548,15 +549,15 @@ describe('providers.list: аккаунт подписки и состояние 
     return { row: providers.find((provider) => provider.id === 'custom-claude-2'), providers, asked };
   }
 
-  it('вошёл: available, signedIn true; состояние спрашивается только у аккаунта', async () => {
+  it('вошёл: available, signedIn true; состояние спрашивается у аккаунта и нативного Grok', async () => {
     const { row, providers, asked } = await accountRows(true);
     expect(row).toMatchObject({
       label: 'Claude Code 2', available: true, needs: null, family: 'claude',
       custom: { kind: 'claude-account', link: false, signedIn: true, signingIn: false },
     });
     expect(row?.custom).toMatchObject({ folder: expect.stringContaining('custom-claude-2') });
-    expect(providers.map((provider) => provider.id)).toEqual(['claude', 'codex', 'glm', 'qwen', 'opencode', 'kimi', 'custom-claude-2']);
-    expect(asked).toEqual(['custom-claude-2']);
+    expect(providers.map((provider) => provider.id)).toEqual(['claude', 'codex', 'glm', 'qwen', 'opencode', 'grok', 'kimi', 'custom-claude-2']);
+    expect(asked.sort()).toEqual(['custom-claude-2', 'grok']);
   });
 
   it('не вошёл: needs sign-in, available false, signedIn false', async () => {

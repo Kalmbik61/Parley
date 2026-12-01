@@ -14,12 +14,15 @@
 import { useEffect, useMemo } from 'react';
 import type { WorkSession } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
+import { S } from '../../../shared/strings.js';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { PanelHost } from '../../browser/panel/PanelHost.js';
 import { ChatToolbar } from '../../chat/ChatToolbar.js';
+import { useGrokState } from '../../chat/GrokConfigMenu.js';
 import { ChatView } from '../../chat/ChatView.js';
 import { useChatUiStore } from '../../chat/ui-store.js';
 import { FilePathLinksContext, type FilePathLinks } from '../../components/rooms/FilePathText.js';
+import { useHostSupports } from '../../lib/capabilities.js';
 import { effectiveView, useFeedAvailability, useHostHasFeed, useSessionStarted, type TerminalTab } from '../../lib/feed-view.js';
 import { sessionCwd } from '../../terminal/links.js';
 import type { SendWithToastDeps } from '../../terminal/send.js';
@@ -43,9 +46,18 @@ export function TerminalBody({ workKey, tab, session, sessionRef, active, bridge
   const hasFeed = useHostHasFeed();
   const available = useFeedAvailability()(session.provider);
   const started = useSessionStarted(sessionRef);
-  const view = effectiveView(tab, available, started);
+  const grok = session.provider === 'grok';
+  const canSetGrokOwner = useHostSupports('grok.setOwner');
+  const grokState = useGrokState(bridge, sessionRef, grok && available === true);
+  const grokOwnership = !grok || !canSetGrokOwner ? undefined : {
+    canSwitch: session.lifecycle === 'active' && grokState.state?.sessionId != null && !grokState.state.busy
+      && grokState.state.owner === 'chat' && !grokState.handingOff && !grokState.changing,
+    select: grokState.setOwner,
+  };
+  const view = effectiveView(tab, available, started, session.provider, canSetGrokOwner ? grokState.state?.owner : undefined);
   const key = refKey(sessionRef);
-  const chatDraft = available === true && session.provider !== 'kimi';
+  const chatDraft = available === true && session.provider !== 'kimi'
+    && (!grok || (grokState.state?.owner === 'chat' && !grokState.handingOff));
   useEffect(() => {
     if (!chatDraft) return;
     return useDictationStore.getState().register({
@@ -63,6 +75,9 @@ export function TerminalBody({ workKey, tab, session, sessionRef, active, bridge
   // Пути в тексте ленты «Chat» (⌘/Ctrl-ссылки, `FilePathText`): относительные — от папки сессии, как в терминале.
   const cwd = sessionCwd(session, sessionRef.projectPath);
   const pathLinks = useMemo<FilePathLinks>(() => ({ bridge, workKey, cwd }), [bridge, workKey, cwd]);
+  if (view === null && session.provider === 'grok' && available === false) {
+    return <p className="p-3 text-sm text-muted-foreground" role="status">{S.chat.grok.hostUnavailable}</p>;
+  }
   if (view === null) return <div data-testid="tab-view-pending" className="h-full w-full" />;
   // Панель браузера сессии (спека браузера 4.11) стоит справа от вида — и от Chat, и от терминала (его поверхность в слое
   // уступает ей ширину, `TerminalSurface#reserveAnchor`).
@@ -79,13 +94,15 @@ export function TerminalBody({ workKey, tab, session, sessionRef, active, bridge
             bridge={bridge}
             sendDeps={sendDeps}
             provider={session.provider}
+            {...(grok ? { grokState } : {})}
+            {...(grokOwnership === undefined ? {} : { grokOwnership })}
             storedModel={session.model ?? null}
             storedEffort={session.effort ?? null}
           />
         </FilePathLinksContext.Provider>
       ) : (
         <div data-testid="terminal-body" className="flex h-full w-full flex-col">
-          {hasFeed ? <ChatToolbar workKey={workKey} tabId={tab.id} view="terminal" available={available === true} provider={session.provider} processes={{ bridge, sessionRef, active: active && session.lifecycle === 'active' }} micTargetId={`${chatDraft ? 'chat-draft' : 'terminal'}:${key}`} /> : null}
+          {hasFeed ? <ChatToolbar workKey={workKey} tabId={tab.id} view="terminal" available={available === true} provider={session.provider} {...(grokOwnership === undefined ? {} : { grokOwnership })} processes={{ bridge, sessionRef, active: active && session.lifecycle === 'active' }} micTargetId={`${chatDraft ? 'chat-draft' : 'terminal'}:${key}`} /> : null}
         </div>
       )}
     </PanelHost>

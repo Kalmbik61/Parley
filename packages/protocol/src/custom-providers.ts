@@ -137,7 +137,7 @@ export interface CustomProviderMethodResults {
   'providers.saveCustom': { id: string };
   'providers.deleteCustom': { ok: true };
   /** Результат команды самого CLI (`claude auth status --json`, `codex login status`); `detail` — короткая подпись, если есть. */
-  'providers.authStatus': { signedIn: boolean; detail: string | null };
+  'providers.authStatus': { signedIn: boolean | null; detail: string | null };
   'providers.signIn': { ok: true };
   'providers.signInInput': { ok: true };
   'providers.signInResize': { ok: true };

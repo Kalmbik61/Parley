@@ -11,6 +11,9 @@ import type { IPty } from 'node-pty';
 export interface PtyLaunch {
   /** Interactive stock Kimi shared by the host sender and native Terminal. */
   kimiNative?: boolean;
+  /** Native Grok TUI, only after the host has released its ACP owner. */
+  grokTerminal?: true;
+  grokTerminalReady?: () => boolean;
   command: string;
   args: string[];
   cwd: string;
@@ -59,7 +62,19 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
     for (const listener of dataListeners) listener(data);
   });
 
+  function killGrokGroup(signal: NodeJS.Signals): boolean {
+    if (launch.grokTerminal !== true || process.platform === 'win32' || pty.pid <= 0) return false;
+    try {
+      process.kill(-pty.pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   pty.onExit(({ exitCode, signal }) => {
+    // Native Terminal can leave its private leader or MCP child in the PTY process group.
+    killGrokGroup('SIGKILL');
     const info: ExitInfo = { exitCode, signal: signal ?? null };
     for (const listener of exitListeners) listener(info);
   });
@@ -84,7 +99,7 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
 
     kill(signal) {
       try {
-        pty.kill(signal);
+        if (!killGrokGroup(signal ?? 'SIGHUP')) pty.kill(signal);
       } catch {
         // См. resize() выше: гонка с уже завершившимся процессом — не ошибка.
       }

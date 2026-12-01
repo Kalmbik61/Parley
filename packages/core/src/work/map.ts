@@ -395,6 +395,10 @@ const isSessionShape =
       ? typeof value.status === 'string' && V1_STATUSES.includes(value.status)
       : typeof value.lifecycle === 'string' && Object.hasOwn(TRANSITIONS, value.lifecycle)) &&
     Array.isArray(value.history) &&
+    (value.grokBinding === undefined || (value.provider === 'grok' && typeof value.providerSessionId === 'string' &&
+      value.providerSessionId !== '' && isRecord(value.grokBinding) && typeof value.grokBinding.cwd === 'string' &&
+      value.grokBinding.cwd !== '' && typeof value.grokBinding.home === 'string' && value.grokBinding.home !== '' &&
+      (value.grokBinding.replayRequired === undefined || value.grokBinding.replayRequired === true))) &&
     (value.kimiTerminal === undefined || (value.provider === 'kimi' && isKimiHistoryBinding(value.kimiTerminal))) &&
     (value.kimiChatCheckpoint === undefined || (value.provider === 'kimi' && isKimiChatCheckpoint(value.kimiChatCheckpoint))) &&
     (value.kimiNativeBinding === undefined || (value.provider === 'kimi' && isKimiNativeBinding(value.kimiNativeBinding))) &&
