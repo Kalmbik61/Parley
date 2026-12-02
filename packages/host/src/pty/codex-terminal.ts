@@ -187,3 +187,18 @@ export function createOscReader<T>(signalOf: (body: string) => T | null): { feed
     },
   };
 }
+
+/**
+ * Stock Codex 0.166.0 status/detail and active composer/footer, confirmed at 80/100 columns.
+ * The cursor and footer exclude old prompts, menus and assistant examples in the viewport.
+ */
+export function codexCompacting(lines: readonly string[], cursor: { row: number; column: number }): boolean {
+  const row = cursor.row;
+  if (!Number.isInteger(row) || row < 4 || cursor.column < 2 || !/^›(?: |$)/u.test(lines[row] ?? '')) return false;
+  // A configured single field or the disabled-status-line shortcut hint has no separator.
+  if (!/^\s*$/u.test(lines[row + 1] ?? '') || !/^ {2}\S.*$/u.test(lines[row + 2] ?? '')) return false;
+  if (lines.slice(row + 3).some((line) => line.trim() !== '')) return false;
+  if (lines[row - 1]!.trim() !== '' || lines[row - 2]!.trim() !== '') return false;
+  if (lines[row - 3] !== '  └ Making room to continue.') return false;
+  return /^[•◦] Compacting context \((?:\d+h )?(?:\d+m )?\d+s • esc to interrupt\)$/u.test(lines[row - 4]!);
+}

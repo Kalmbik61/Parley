@@ -431,3 +431,14 @@ describe('commandText', () => {
     expect(commandText('ls')).toBe('');
   });
 });
+
+it('keeps the compaction completion notice once without exposing its summary', () => {
+  const record: RolloutRecord = { ordinal: 1, at: '2026-12-02T08:00:00.000Z', type: 'event_msg',
+    payload: { type: 'item_completed', item: { type: 'ContextCompaction', id: 'compact-1', summary: 'PRIVATE_COMPACTION_SUMMARY' } } };
+  const first = applyCodexRecords(emptyFeedState(), [record], emptyCodexCursor());
+  const again = applyCodexRecords(first.update.state, [record], first.cursor);
+  const notices = ofKind(again.update.state.items, 'notice');
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.notice).toEqual({ type: 'compact', phase: 'post', trigger: null });
+  expect(JSON.stringify(again.update.state)).not.toContain('PRIVATE_COMPACTION_SUMMARY');
+});

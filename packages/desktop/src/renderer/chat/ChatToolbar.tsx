@@ -157,6 +157,8 @@ export interface ChatToolbarProps {
   metrics?: LiveMetrics | null;
   /** Чип контекста сессии (`ContextChip`, спека 2026-10-15, 3.4) — рядом со значком расхода. */
   contextChip?: ReactNode;
+  /** Компактация уже показана над полем Chat; остальные подписи остаются. */
+  compactingInComposer?: boolean;
 }
 
 const ITEM = 'h-6 whitespace-nowrap px-2.5 text-xs';
@@ -273,7 +275,7 @@ function renderBranchChip(session: WorkSession, sessions: readonly WorkSession[]
   return <BranchChip branch={projectBranch} title={S.chat.branch.projectFolder(projectBranch)} colorClass="" />;
 }
 
-export function ChatToolbar({ workKey, tabId, view, available, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip }: ChatToolbarProps): JSX.Element {
+export function ChatToolbar({ workKey, tabId, view, available, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip, compactingInComposer = false }: ChatToolbarProps): JSX.Element {
   const reason = useFeedUnavailableReason(provider);
   const unavailableTitle = reason === 'unknown-version' ? S.chat.versionUnknown
     : reason === 'host-unsupported' ? S.chat.hostFeedUnsupported
@@ -288,7 +290,8 @@ export function ChatToolbar({ workKey, tabId, view, available, provider, modeLab
     ? refKey({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id })
     : null;
   const activity = useActivityStore(state => sessionKey === null ? null : state.byRef[sessionKey] ?? null);
-  const cliStatus = session === undefined ? null : terminalStatusLabel(session, activity);
+  const cliStatus = session === undefined || (view === 'chat' && compactingInComposer && activity?.terminalStatus?.state === 'compacting')
+    ? null : terminalStatusLabel(session, activity);
   const title = session === undefined ? null : sessionRowLabel(session.id, session.label);
   const projectBranch = useWorksStore(state => (entry === undefined ? null : state.branches[entry.projectPath] ?? null));
   const inSwarm = session === undefined || entry === undefined ? null : swarmOfSession(entry.map, session.id);

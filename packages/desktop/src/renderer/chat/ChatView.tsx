@@ -84,6 +84,8 @@ import { defaultRoot } from '../files/store.js';
 import { cn } from '../lib/cn.js';
 import { effortChoices } from '../lib/effort-choices.js';
 import { sessionRowLabel } from '../lib/participant.js';
+import { terminalStatusLabel } from '../lib/terminal-status-label.js';
+import { AgentWorkingSpinner } from '../components/AgentWorkingSpinner.js';
 import { mailWaitText } from '../attention/derive.js';
 import { activityFor, useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { useHostConfigStore } from '../store/config.js';
@@ -228,7 +230,8 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const items = feed?.items ?? NO_ITEMS;
   const sent = useAssistantSent(bridge, sessionRef, useHostSupports('assistant.sent'));
   const viaIds = useMemo(() => viaAssistantIds(items, sent), [items, sent]);
-  const activity = useActivityStore((state) => activityFor(state.byRef, sessionRef)?.activity);
+  const activityEntry = useActivityStore((state) => activityFor(state.byRef, sessionRef));
+  const activity = activityEntry?.activity;
   const blocked = activity?.activity === 'blocked';
   const metrics = useActivityStore((state) => activityFor(state.byRef, sessionRef)?.metrics ?? null);
   const session = useWorksStore((state) =>
@@ -240,6 +243,8 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const grokSwitching = grokControls.state?.owner === 'switching';
   const grokReadOnly = grok && (grokSwitching || (live && (grokControls.state === null || grokControls.state.sessionId === null)));
   const readOnly = kimiReadOnly || grokReadOnly;
+  const compactionStatus = codex && !readOnly && session !== undefined && activityEntry?.terminalStatus?.state === 'compacting'
+    ? terminalStatusLabel(session, activityEntry) : null;
   const feedActive = turnActive(items);
   // Shared Kimi activity can arrive before the feed, including turns without a new prompt row.
   const nativeWorking = kimiShared && activity?.activity === 'working' && !activity.heldByBackground;
@@ -578,6 +583,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           workKey={workKey}
           tabId={tab.id}
           view="chat"
+          compactingInComposer={compactionStatus !== null}
           available
           provider={provider}
           processes={{ bridge, sessionRef, active: visible && live }}
@@ -686,6 +692,12 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             ))}
           </div>
         ) : null}
+        {compactionStatus === null ? null : (
+          <div role="status" className="mx-3 mb-2 flex min-w-0 shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
+            <AgentWorkingSpinner className="size-3 shrink-0" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{compactionStatus}</span>
+          </div>
+        )}
         {readOnly ? (
           <div className="mx-3 mb-3 flex items-center justify-between gap-2 rounded-lg bg-foreground/5 px-3 py-2 text-sm">
             <span role="status">{grokReadOnly ? (grokSwitching ? S.chat.grok.switching : S.chat.grok.starting) : S.chat.kimiNative.readOnly}</span>

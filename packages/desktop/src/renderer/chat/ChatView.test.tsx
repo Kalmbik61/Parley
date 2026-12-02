@@ -13,6 +13,7 @@ import type { FeedItem, FeedQuestionCard, ParleyConfig, WorkSession } from '@par
 import { KIMI_NATIVE_TERMINAL_FEATURE, KIMI_PTY_GENERATION_FEATURE, refKey, type Capabilities, type ConsentCard, type KimiConfigOption, type PendingLetter, type SendResult, type SessionRef } from '@parley/protocol';
 import type { DirEntry } from '../../shared/files-types.js';
 import { S } from '../../shared/strings.js';
+import { setAppLocale } from '../../shared/app-locale.js';
 import type { TerminalView } from '../../shared/layout-types.js';
 import { EMPTY_HISTORY } from '../layout/history.js';
 import { TerminalBody } from '../layout/bodies/TerminalBody.js';
@@ -2873,6 +2874,60 @@ describe('ChatView — OpenCode', () => {
     const field = screen.getByRole('textbox', { name: S.chat.composer.opencodeLabel }) as HTMLTextAreaElement;
     expect(field.placeholder).toBe(S.chat.composer.opencodePlaceholder);
     expect(field.placeholder).toBe('Message OpenCode — Enter to send');
+  });
+});
+
+describe('ChatView — readable Codex compaction status', () => {
+  const KEY = '/tmp/p w-01';
+
+  function show(result: WorkSession['result'] = null): ReturnType<typeof render> {
+    const session = makeSession('s-01', 'Codex', { provider: 'codex', result });
+    useWorksStore.setState({ entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [session] })] });
+    const tab = { kind: 'terminal' as const, id: 'terminal:s-01', sessionId: 's-01' };
+    useLayoutStore.setState({ layouts: { [KEY]: openTab(emptyLayout(), tab, 'active') } });
+    return render(<ChatView workKey={KEY} tab={tab} sessionRef={REF} visible live bridge={bridge} sendDeps={sendDeps} provider="codex" storedModel={null} storedEffort={null} />);
+  }
+
+  afterEach(() => setAppLocale('en'));
+
+  it.each([
+    ['en', null], ['ru', 'done'], ['en', 'failed'],
+  ] as const)('shows one localized status above the composer in %s after result %s, reopens and clears', (locale, result) => {
+    setAppLocale(locale);
+    const entry = { ...makeActivity(REF, 'working'), terminalStatus: { state: 'compacting' as const } };
+    useActivityStore.setState({ byRef: { [refKey(REF)]: entry } });
+    const view = show(result);
+    setFeed([]);
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe(S.cliStatus.compacting);
+    expect(screen.getAllByText(S.cliStatus.compacting)).toHaveLength(1);
+    expect(status.nextElementSibling).toBe(screen.getByTestId('chat-composer'));
+    expect(screen.getByTestId('chat-feed').contains(status)).toBe(false);
+    expect(within(screen.getByTestId('chat-toolbar')).queryByText(S.cliStatus.compacting)).toBeNull();
+    expect(status.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect((screen.getByRole('textbox', { name: S.chat.composer.codexLabel }) as HTMLTextAreaElement).disabled).toBe(false);
+    view.unmount();
+    show(result);
+    expect(screen.getByRole('status').textContent).toBe(S.cliStatus.compacting);
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]) }));
+    expect(screen.queryByText(S.cliStatus.compacting)).toBeNull();
+  });
+
+  it('ignores another session compaction and ordinary transcript text', () => {
+    const other = { ...REF, sessionId: 's-02' };
+    useActivityStore.setState({ byRef: { [refKey(other)]: { ...makeActivity(other, 'working'), terminalStatus: { state: 'compacting' } } } });
+    show();
+    setFeed([text('quote', 'Compacting context')]);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByTestId('chat-composer')).toBeTruthy();
+  });
+
+  it('removes the row when the session becomes blocked', () => {
+    useActivityStore.setState({ byRef: { [refKey(REF)]: { ...makeActivity(REF, 'working'), terminalStatus: { state: 'compacting' } } } });
+    show();
+    expect(screen.getByRole('status').textContent).toBe(S.cliStatus.compacting);
+    act(() => useActivityStore.setState({ byRef: { [refKey(REF)]: { ...makeActivity(REF, 'blocked'), terminalStatus: { state: 'compacting' } } } }));
+    expect(screen.queryByText(S.cliStatus.compacting)).toBeNull();
   });
 });
 

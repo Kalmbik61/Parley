@@ -322,3 +322,43 @@ it('keeps Codex generic permission status out of authoritative actions and appro
   off();
   await pty.stop(ref);
 });
+
+it('replays live compaction through host activity and clears it on interruption, replacement and exit', async () => {
+  const { ref, pty, activity, launch } = await rig('codex');
+  // Real host PTY replay of the stock 0.166.0 /compact row shape (s-705, m-10988).
+  const source = `
+    process.stdin.setRawMode(true);
+    const paint = (row) => {
+      const lines = [row, ...(row ? ['  └ Making room to continue.'] : []), '', '', '› Ask Codex to do anything', '', '  gpt-5.1-codex default · /tmp/project'];
+      process.stdout.write('\\x1b[2J\\x1b[H' + lines.join('\\r\\n') + '\\x1b[' + (lines.findIndex(line => line.startsWith('›')) + 1) + ';3H');
+    };
+    process.stdout.write('\\x1b]0;Ready\\x07');
+    process.stdin.on('data', (data) => {
+      if (data.toString() === 'c') {
+        process.stdout.write('\\x1b]0;Working\\x07\\x1b]7501;state=working:app=codex\\x07');
+        paint('• Compacting context (0s • esc to interrupt)');
+      } else if (data.toString() === 'i') {
+        paint('');
+        process.stdout.write('\\x1b]0;Ready\\x07\\x1b]7501;state=idle:app=codex\\x07');
+      }
+    });
+  `;
+  const start = () => pty.start(ref, launch({ args: ['-e', source] }), { cols: 80, rows: 28 });
+  const status = () => activity.current().find((value) => value.ref.sessionId === ref.sessionId)?.terminalStatus;
+  start();
+  await waitFor(() => known(activity, ref));
+  pty.input(ref, 'c');
+  await waitFor(() => status()?.state === 'compacting');
+  expect(activity.current().find((value) => value.ref.sessionId === ref.sessionId)).toMatchObject({ ref, terminalStatus: { state: 'compacting' } });
+  pty.input(ref, 'i');
+  await waitFor(() => status()?.state === 'idle');
+  pty.input(ref, 'c');
+  await waitFor(() => status()?.state === 'compacting');
+  start();
+  expect(status() ?? null).toBeNull();
+  await waitFor(() => state(activity, ref) === 'idle');
+  pty.input(ref, 'c');
+  await waitFor(() => status()?.state === 'compacting');
+  await pty.stop(ref, { graceMs: 200 });
+  expect(status() ?? null).toBeNull();
+}, 30_000);

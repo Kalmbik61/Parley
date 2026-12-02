@@ -10,6 +10,7 @@ import {
   MAX_OSC_LENGTH,
   classifyNotification,
   classifyTitle,
+  codexCompacting,
   createCodexTerminalParser,
   type CodexSignal,
 } from './codex-terminal.js';
@@ -274,5 +275,54 @@ describe('поток терминала Codex', () => {
     expect(parser.feed('a\x1b')).toEqual([]);
     expect(parser.feed('[31mкрасный')).toEqual([]);
     expect(parser.feed(title('Ready'))).toEqual([READY]);
+  });
+});
+
+// Full stock 0.166.0 frames: /private/tmp/parley-codex-review-v6yrx97f/frames.jsonl.
+describe('Codex native compaction status row', () => {
+  const footer = '  gpt-5.1-codex default · /tmp/project';
+  const live = (status = '• Compacting context (1s • esc to interrupt)', detail = '  └ Making room to continue.') =>
+    [status, detail, '', '', '› Ask Codex to do anything', '', footer];
+  const cursor = { row: 4, column: 2 };
+
+  it.each(['•', '◦'])('recognises the measured animated glyph %s at the active composer', (glyph) => {
+    expect(codexCompacting(live(`${glyph} Compacting context (1s • esc to interrupt)`), cursor)).toBe(true);
+  });
+
+  it('recognises automatic compaction at 80 columns, then normal work after completion', () => {
+    // Stock capture m-10993 and local full-frame replay agree on the same layout.
+    expect(codexCompacting(live(), cursor)).toBe(true);
+    expect(codexCompacting(['• Context compacted · 4s', '', '• Working (6s • esc to interrupt)', '', '',
+      '› Ask Codex to do anything', '', footer], { row: 5, column: 2 })).toBe(false);
+    expect(codexCompacting(['• Context compacted · 4s', '  Worked for 4s • 11:39', '', '',
+      '› Ask Codex to do anything', '', footer], cursor)).toBe(false);
+  });
+
+  it.each([
+    ['missing measured glyph', 'Compacting context (1s • esc to interrupt)', '  └ Making room to continue.'],
+    ['unmeasured glyph', '⠋ Compacting context (1s • esc to interrupt)', '  └ Making room to continue.'],
+    ['missing measured detail', '• Compacting context (1s • esc to interrupt)', ''],
+    ['ordinary prose', 'The indicator says “Compacting context”.', ''],
+    ['other status', '• Working (1s • esc to interrupt)', ''],
+  ])('rejects a compaction lookalike: %s', (_label, status, detail) => {
+    expect(codexCompacting(live(status, detail), cursor)).toBe(false);
+  });
+
+  it.each([['  Select a model', '  1. gpt-5.1-codex'], ['This was an assistant example.']])('rejects an old composer with menu or output beneath it: %j', (...tail) => {
+    expect(codexCompacting([...live(), ...tail], cursor)).toBe(false);
+  });
+
+  it.each(['  gpt-5.1-codex', '  ? for shortcuts                 100% context left'])('recognises the measured configurable footer: %s', (line) => {
+    // Stock single-field and disabled status_line captures supplied in m-11007.
+    expect(codexCompacting([...live().slice(0, -1), line], cursor)).toBe(true);
+  });
+
+  it('requires a current composer cursor and a native footer beneath it', () => {
+    expect(codexCompacting(live(), { row: 0, column: 0 })).toBe(false);
+    expect(codexCompacting(live(), { row: 4, column: 0 })).toBe(false);
+    expect(codexCompacting(live().slice(0, -1), cursor)).toBe(false);
+    expect(codexCompacting([...live().slice(0, -1), 'assistant paragraph'], cursor)).toBe(false);
+    expect(codexCompacting(['• Compacting context (1s • esc to interrupt)', '', '› previous prompt', '',
+      '• Working (2s • esc to interrupt)', '', '› current prompt', '', footer], { row: 6, column: 2 })).toBe(false);
   });
 });

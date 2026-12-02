@@ -24,7 +24,7 @@ import type { KimiConfigOption, KimiControl, KimiRequest } from './kimi.js';
 
 /** Advisory CLI status only. Never evidence for readiness, permissions, or delivery. */
 export type TerminalStatus =
-  | { state: 'idle' | 'working' | 'done' | 'error' }
+  | { state: 'idle' | 'working' | 'done' | 'error' | 'compacting' }
   | { state: 'blocked'; kind?: 'auth' | 'permission' | 'question' };
 
 /** Однонаправленные события хоста → клиенту, без ответа. */

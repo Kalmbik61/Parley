@@ -9,7 +9,7 @@ import { PASTE_END, PASTE_START } from '../pty/codex-input.js';
 import type { PtyHandle, PtyManager } from '../pty/pty-manager.js';
 import { typeAndSubmit } from '../pty/type-and-submit.js';
 import { KIMI_ENTER_DELAY_MS, type KimiSendTarget } from '../pty/send.js';
-import { KIMI_STEER_KEY, kimiComposer, kimiSelectiveSteerKey, kimiLazyStartup, kimiScreenVersion, kimiModeMenu, kimiParleyCount, kimiPermissionMenu, kimiQuestionMenu, kimiQuestionReview, kimiStartedId, kimiStartupDialog } from './native-screen.js';
+import { KIMI_STEER_KEY, kimiCacheHintMenu, kimiComposer, kimiSelectiveSteerKey, kimiLazyStartup, kimiScreenVersion, kimiModeMenu, kimiParleyCount, kimiPermissionMenu, kimiQuestionMenu, kimiQuestionReview, kimiStartedId, kimiStartupDialog } from './native-screen.js';
 import { createKimiWire, KIMI_SESSION_ID, parleyCatalogChange, projectKimiWire, proveKimiEmptyStartup, record, type KimiWireEvent } from './native-wire.js';
 
 export interface KimiNativeBinding {
@@ -65,6 +65,9 @@ type Live = {
   publishedRequests?: string;
   pastStartup?: true;
   trust?: { id: string; menu: FolderTrustMenu; revision: number; answering: boolean; answered?: true };
+  cacheHint?: { id: string; menu: NonNullable<ReturnType<typeof kimiCacheHintMenu>>; sessionId: string;
+    generation: string; revision: number; inputRevision: number; answering: boolean; retired?: true };
+  cacheSuppressed?: string;
 };
 
 interface Options {
@@ -135,6 +138,14 @@ export function createKimiNativeSession(options: Options) {
     return recogniseKimiFolderTrust(screen, live.binding.cwd);
   }
 
+  function cacheMenu(live: Live, screen: readonly string[]) {
+    if (live.id === null || live.fenced || live.rebinding || live.bootstrap || live.manualTask || live.manualFailed) return;
+    const menu = kimiCacheHintMenu(screen);
+    if (menu?.fingerprint === live.cacheSuppressed) return;
+    delete live.cacheSuppressed;
+    return menu;
+  }
+
   function publishRequests(live: Live): void {
     if (!matches(live) || live.pty?.generation === undefined) return;
     const screen = view(live);
@@ -150,6 +161,28 @@ export function createKimiNativeSession(options: Options) {
       }
       cards.push({ kind: 'elicitation', id: live.trust.id, message: menu.detail, requestedSchema: {
         type: 'object', required: ['answer'], properties: { answer: { type: 'string', title: menu.title, enum: menu.options } },
+      } });
+    }
+    const cache = cacheMenu(live, screen);
+    const revision = pty.get(live.ref)?.rawInputRevision?.();
+    const inputRevision = pty.get(live.ref)?.inputRevision?.();
+    if (!cache || revision === undefined || inputRevision === undefined) delete live.cacheHint;
+    else {
+      const previous = live.cacheHint;
+      if (previous?.menu.fingerprint !== cache.fingerprint || previous.revision !== revision ||
+          previous.inputRevision !== inputRevision ||
+          previous.sessionId !== live.id || previous.generation !== live.pty.generation ||
+          (!previous.answering && previous.menu.selected !== cache.selected)) {
+        live.cacheHint = { id: 'cache-hint:' + randomUUID(), menu: cache, sessionId: live.id!,
+          generation: live.pty.generation, revision, inputRevision, answering: false };
+      }
+      const hint = live.cacheHint!;
+      if (!hint.retired) cards.push({ kind: 'elicitation', id: hint.id, message: cache.detail, requestedSchema: {
+        type: 'object', required: ['answer'], properties: { answer: { type: 'string', title: cache.title,
+          oneOf: cache.options.map((label, index) => ({ const: label,
+            ...(cache.descriptions[index] === undefined ? {} : { description: cache.descriptions[index] }),
+          })),
+        } },
       } });
     }
     for (const pending of live.pending.values()) {
@@ -172,7 +205,7 @@ export function createKimiNativeSession(options: Options) {
         } });
       }
     }
-    const unresolved = live.pending.size > 0 || menu !== undefined;
+    const unresolved = live.pending.size > 0 || menu !== undefined || cache !== undefined;
     const state = JSON.stringify([cards, unresolved]);
     if (live.publishedRequests !== state) {
       live.publishedRequests = state;
@@ -465,6 +498,9 @@ export function createKimiNativeSession(options: Options) {
         typeof body.session_id !== 'string' || !KIMI_SESSION_ID.test(body.session_id)) return false;
     const id = body.session_id;
     if (body.hook_event_name === 'SessionStart') {
+      const cache = kimiCacheHintMenu(view(live));
+      if (cache) live.cacheSuppressed = cache.fingerprint;
+      delete live.cacheHint;
       const boot = live.bootstrap;
       let transition: { owner: KimiBootstrapOwner; previous: string | null } | undefined;
       if (boot !== undefined) {
@@ -518,6 +554,47 @@ export function createKimiNativeSession(options: Options) {
 
   async function decide(ref: SessionRef, id: string, decision: FeedDecision) {
     const live = get(ref);
+    const hint = live?.cacheHint;
+    if (live && hint && id === hint.id) {
+      if (decision.kind !== 'question' || hint.answering || hint.retired) return FALLBACK;
+      const answer = decision.values?.answer ?? decision.answers[hint.menu.title];
+      const target = hint.menu.options.findIndex(label => label === answer);
+      if (target < 0) return FALLBACK;
+      const selected = () => {
+        const handle = pty.get(ref);
+        if (!matches(live) || live.cacheHint !== hint || live.id !== hint.sessionId ||
+            handle?.generation !== hint.generation || handle.rawInputRevision?.() !== hint.revision ||
+            handle.inputRevision?.() !== hint.inputRevision) return;
+        const seen = cacheMenu(live, view(live));
+        return seen?.fingerprint === hint.menu.fingerprint ? seen.selected : undefined;
+      };
+      let cursor = selected();
+      if (cursor === undefined || cursor !== hint.menu.selected) return STALE;
+      hint.answering = true;
+      try {
+        // Unlike startup trust, the last cache choice is selected with Enter; Esc only cancels.
+        while (cursor !== target) {
+          if (selected() !== cursor) return STALE;
+          const next: number = cursor + (target > cursor ? 1 : -1);
+          pty.write(ref, next > cursor ? '\x1b[B' : '\x1b[A');
+          for (let elapsed = 0; ; elapsed += 25) {
+            const seen = selected();
+            if (seen === next) break;
+            if (seen !== cursor) return STALE;
+            if (elapsed >= 1_500) return FALLBACK;
+            await delay(25);
+          }
+          cursor = next;
+        }
+        if (selected() !== target) return STALE;
+        hint.menu.selected = target;
+        pty.write(ref, '\r');
+        return { applied: true, state: 'answered' as const };
+      } finally {
+        hint.answering = false;
+        hint.retired = true;
+      }
+    }
     const trust = live?.trust;
     if (live && trust && id === trust.id) {
       if (decision.kind !== 'question' || trust.answering || trust.answered) return FALLBACK;
