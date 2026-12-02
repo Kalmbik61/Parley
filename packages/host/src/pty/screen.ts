@@ -5,9 +5,8 @@
  * клиент видит экран таким же, каким его оставил предыдущий (план, 1.6;
  * спека 4.1).
  *
- * Хосту не нужен разбор по ячейкам (`IBufferCell`, цвета, курсор) — окно само
- * дорисовывает снимок своим терминалом (xterm.js), хосту достаточно строки с
- * управляющими последовательностями.
+ * Окно дорисовывает снимок своим терминалом (xterm.js); для распознавания
+ * активного поля ввода хост читает текст подвала и положение курсора.
  */
 
 import xterm from '@xterm/headless';
@@ -15,7 +14,7 @@ import type { Terminal } from '@xterm/headless';
 import { SerializeAddon } from '@xterm/addon-serialize';
 
 export interface Screen {
-  write(data: string): void;
+  write(data: string, done?: () => void): void;
   resize(cols: number, rows: number): void;
   snapshot(): string;
   /** Агент включил bracketed paste (`ESC[?2004h`): многострочный pty.send идёт вставкой (спека 8.6). */
@@ -26,6 +25,8 @@ export interface Screen {
    * читает подвал агента (план 2026-10-01, решение 4).
    */
   text(rows?: number): string[];
+  /** Position in the active viewport, excluding scrollback. */
+  cursor(): { row: number; column: number };
   dispose(): void;
 }
 
@@ -47,8 +48,8 @@ export function createScreen(cols: number, rows: number, scrollback = DEFAULT_SC
   terminal.loadAddon(serializer as unknown as import('@xterm/headless').ITerminalAddon);
 
   return {
-    write(data) {
-      terminal.write(data);
+    write(data, done) {
+      terminal.write(data, done);
     },
 
     resize(nextCols, nextRows) {
@@ -79,6 +80,11 @@ export function createScreen(cols: number, rows: number, scrollback = DEFAULT_SC
         lines.push(line === undefined ? '' : line.translateToString(true).trimEnd());
       }
       return lines;
+    },
+
+    cursor() {
+      const buffer = terminal.buffer.active;
+      return { row: buffer.cursorY, column: buffer.cursorX };
     },
 
     dispose() {

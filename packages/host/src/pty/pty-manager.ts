@@ -14,7 +14,7 @@ import type { SessionRef, TerminalStatus } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import type { WindowCounters } from '../health/window-counters.js';
 import { isKimiSubmitKey } from '../kimi/native-screen.js';
-import { codexSignalOfOsc, createOscReader, type CodexSignal } from './codex-terminal.js';
+import { codexCompacting, codexSignalOfOsc, createOscReader, type CodexSignal } from './codex-terminal.js';
 import { programStatusApp, programStatusOf } from './program-status.js';
 import { qwenStatusFromReport, type QwenStatus } from './qwen-terminal.js';
 import { DraftTracker } from './draft.js';
@@ -111,6 +111,10 @@ interface Session {
   inputRevision: number;
   rawInputRevision: number;
   submittedAt: number;
+  codexCompacting: boolean;
+  codexInspectionTimer: NodeJS.Timeout | undefined;
+  /** Undefined until the first OSC report; null is an explicit clear. */
+  terminalStatus: TerminalStatus | null | undefined;
   /** Current PTY's OSC reports, decoded in stream order. */
   terminal: { feed(data: string): PtyTerminalReport[] } | null;
   /** Ждущие завершения процесса вызовы `stop()` — резолвятся общим обработчиком `onExit`. */
@@ -214,6 +218,9 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       inputRevision: 0,
       rawInputRevision: 0,
       submittedAt: 0,
+      codexCompacting: false,
+      codexInspectionTimer: undefined,
+      terminalStatus: undefined,
       terminal: provider !== 'codex' && app === null ? null : createOscReader((body): PtyTerminalReport | null => {
         // Keep legacy Codex titles and notifications separate from advisory status, in the same stream order.
         if (provider === 'codex') {
@@ -230,7 +237,10 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       stopWaiters: [],
     };
     const previous = sessions.get(key);
-    if (previous !== undefined) previous.terminal = null;
+    if (previous !== undefined) {
+      previous.terminal = null;
+      if (previous.codexInspectionTimer !== undefined) clearTimeout(previous.codexInspectionTimer);
+    }
     sessions.set(key, session);
 
     // Subscribers can replace or stop the PTY synchronously during a notification.
@@ -247,7 +257,21 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     ptyProcess.onData((data) => {
       if (sessions.get(key) !== session) return;
       windowCounters?.pty(Buffer.byteLength(data));
-      session.screen.write(data);
+      session.screen.write(data, provider === 'codex' ? () => {
+        if (sessions.get(key) !== session || session.terminal === null) return;
+        // Coalesce parsed writes: a burst costs at most one visibility scan per display interval.
+        if (session.codexInspectionTimer !== undefined) return;
+        session.codexInspectionTimer = setTimeout(() => {
+          session.codexInspectionTimer = undefined;
+          if (sessions.get(key) !== session || session.terminal === null) return;
+          const state = session.terminalStatus?.state;
+          const compacting = (session.terminalStatus === undefined || state === 'working') && codexCompacting(session.screen.text(), session.screen.cursor());
+          if (compacting === session.codexCompacting) return;
+          session.codexCompacting = compacting;
+          notifyListeners(currentListeners(terminalStatusListeners), 'terminal status listener failed', ref,
+            compacting ? { state: 'compacting' } : session.terminalStatus ?? null);
+        }, BATCH_INTERVAL_MS);
+      } : undefined);
       session.batcher.push(data);
       // Bound to the process generation: a replaced process's late output reports nothing.
       if (session.terminal === null || sessions.get(key) !== session) return;
@@ -259,7 +283,10 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
           if (report.qwen !== null) {
             notifyListeners(currentListeners(qwenStatusListeners), 'Qwen status listener failed', ref, report.qwen);
           }
-          notifyListeners(currentListeners(terminalStatusListeners), 'terminal status listener failed', ref, report.status);
+          session.terminalStatus = report.status;
+          if (report.status?.state !== 'working') session.codexCompacting = false;
+          notifyListeners(currentListeners(terminalStatusListeners), 'terminal status listener failed', ref,
+            session.codexCompacting ? { state: 'compacting' } : report.status);
         }
       }
     });
@@ -267,6 +294,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     ptyProcess.onExit((exit) => {
       const current = sessions.get(key) === session;
       session.terminal = null;
+      if (session.codexInspectionTimer !== undefined) clearTimeout(session.codexInspectionTimer);
       session.batcher.dispose();
       session.screen.dispose();
       try {

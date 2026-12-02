@@ -4,7 +4,7 @@ import { createScreen } from './screen.js';
 /**
  * `@xterm/headless` разбирает `write()` асинхронно (та же асинхронность, что и
  * в `packages/tui/src/pty/terminal-buffer.ts`, где ради этого есть колбэк
- * `done`) — у `Screen` его нет по интерфейсу плана, поэтому тесты ждут условие
+ * `done`). Проверки ниже ждут условие
  * вместо фиксированной паузы (тот же приём, что в `activity-service.test.ts`).
  */
 async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {

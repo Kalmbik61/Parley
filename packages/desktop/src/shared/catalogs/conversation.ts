@@ -27,6 +27,7 @@ const en = {
   },
 
   cliStatus: {
+    compacting: 'Compacting context',
     idle: 'CLI is ready',
     working: 'CLI is working',
     blocked: 'CLI needs input',
@@ -514,6 +515,7 @@ const ru = {
     imageImportFailed: "Не удалось скопировать изображение. Вложение не добавлено",
   },
   cliStatus: {
+    compacting: 'Сжимает контекст',
     idle: 'CLI готов',
     working: 'CLI работает',
     blocked: 'CLI ждёт ввода',

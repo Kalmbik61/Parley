@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as screens from './screen.js';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import type { CodexSignal } from './codex-terminal.js';
@@ -832,5 +833,95 @@ describe('PtyManager: display-only terminal status', () => {
     expect(canonical).toEqual([{ state: 'working', kind: null, msg: null }]);
     old.exit();
     current.exit();
+  });
+});
+
+describe('Codex live compaction display', () => {
+  const paint = (status: string) => '\x1b[2J\x1b[H' + ['', status, '  └ Making room to continue.', '', '', '› Ask Codex to do anything', '', '  gpt-5.1-codex default · /tmp/project'].join('\r\n') + '\x1b[6;3H';
+  it('projects only the owning live footer, then restores status on success and interruption', async () => {
+    const manager = createPtyManager(fakeHost());
+    const codex = controlled(1);
+    const other = controlled(2);
+    const a = ref();
+    const b = ref();
+    const reports: unknown[] = [];
+    manager.on('terminal-status', (from, status) => reports.push([from, status]));
+    manager.start(a, { ...launch(), provider: 'codex', process: codex.process });
+    manager.start(b, { ...launch(), provider: 'codex', process: other.process });
+    other.data(paint('The phrase “Compacting context” is ordinary prose.'));
+    const active = paint('• Compacting context (0s • esc to interrupt)');
+    codex.data(active.slice(0, 30));
+    codex.data(active.slice(30));
+    await waitFor(() => reports.some((row) => JSON.stringify(row) === JSON.stringify([a, { state: 'compacting' }])));
+    expect(reports).toEqual([[a, { state: 'compacting' }]]);
+    codex.data('\x1b]7501;state=working:app=codex\x07');
+    await waitFor(() => manager.screenText(a)?.some((row) => row.includes('Compacting')) === true);
+    expect(reports.at(-1)).toEqual([a, { state: 'compacting' }]);
+    codex.data(paint('• Working (1s • esc to interrupt)'));
+    await waitFor(() => JSON.stringify(reports.at(-1)) === JSON.stringify([a, { state: 'working' }]));
+    codex.data(active);
+    await waitFor(() => (reports.at(-1) as unknown[])?.[1] !== null && JSON.stringify(reports.at(-1)).includes('compacting'));
+    codex.data('\x1b]7501;state=done:app=codex\x07');
+    await waitFor(() => JSON.stringify(reports.at(-1)) === JSON.stringify([a, { state: 'done' }]));
+    codex.exit();
+    other.exit();
+  });
+  it('coalesces PTY bursts and keeps the measured glyph alternation stable', async () => {
+    const created = vi.spyOn(screens, 'createScreen');
+    const manager = createPtyManager(fakeHost());
+    const codex = controlled(1);
+    const a = ref();
+    const reports: unknown[] = [];
+    manager.on('terminal-status', (_from, status) => reports.push(status));
+    manager.start(a, { ...launch(), provider: 'codex', process: codex.process });
+    const screen = created.mock.results[0]!.value as screens.Screen;
+    const read = vi.spyOn(screen, 'text');
+    try {
+      codex.data(paint('• Compacting context (0s • esc to interrupt)'));
+      for (let i = 0; i < 100; i += 1) codex.data('\x1b[0m');
+      await waitFor(() => JSON.stringify(reports.at(-1)) === JSON.stringify({ state: 'compacting' }));
+      expect(read).toHaveBeenCalledTimes(1);
+      for (const glyph of ['◦', '•', '◦', '•']) {
+        const scans = read.mock.calls.length;
+        codex.data(paint(`${glyph} Compacting context (1s • esc to interrupt)`));
+        await waitFor(() => read.mock.calls.length > scans);
+        expect(reports).toEqual([{ state: 'compacting' }]);
+      }
+    } finally {
+      codex.exit();
+      read.mockRestore();
+      created.mockRestore();
+    }
+  });
+  it('an explicit terminal clear cannot revive a stale compaction footer', async () => {
+    const manager = createPtyManager(fakeHost());
+    const codex = controlled(1);
+    const a = ref();
+    const reports: unknown[] = [];
+    manager.on('terminal-status', (_from, status) => reports.push(status));
+    manager.start(a, { ...launch(), provider: 'codex', process: codex.process });
+    codex.data(paint('• Compacting context (0s • esc to interrupt)'));
+    await waitFor(() => JSON.stringify(reports.at(-1)) === JSON.stringify({ state: 'compacting' }));
+    codex.data('\x1b]7501;state=clear\x07\x1b[10;1HCLEAR_FINISHED');
+    await waitFor(() => manager.screenText(a)?.some((row) => row.includes('CLEAR_FINISHED')) === true);
+    expect(reports.at(-1)).toBeNull();
+    codex.exit();
+  });
+  it('discards queued screen callbacks and late bytes from replaced and exited processes', async () => {
+    const manager = createPtyManager(fakeHost());
+    const old = controlled(1);
+    const current = controlled(2);
+    const a = ref();
+    const reports: unknown[] = [];
+    manager.on('terminal-status', (_from, status) => reports.push(status));
+    manager.start(a, { ...launch(), provider: 'codex', process: old.process });
+    old.data(paint('• Compacting context (0s • esc to interrupt)'));
+    manager.start(a, { ...launch(), provider: 'codex', process: current.process });
+    old.data(paint('• Compacting context (1s • esc to interrupt)'));
+    current.data(paint('• Working (0s • esc to interrupt)'));
+    await waitFor(() => manager.screenText(a)?.some((row) => row.includes('Working')) === true);
+    expect(reports).toEqual([]);
+    current.exit();
+    old.exit();
   });
 });

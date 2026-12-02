@@ -12,8 +12,9 @@ import { emptyLayout, openTab } from '../layout/tree.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { BRANCH_COLOR_CLASS, branchColors } from '../lib/branch-colors.js';
-import { makeActivity, makeSession, makeSwarm, makeSwarmMember, makeWork } from '../test-utils/work-fixtures.js';
+import { makeActivity, makeNeed, makeSession, makeSwarm, makeSwarmMember, makeWork } from '../test-utils/work-fixtures.js';
 import { ChatToolbar } from './ChatToolbar.js';
+import { terminalStatusLabel } from '../lib/terminal-status-label.js';
 
 const applyFocusTarget = vi.hoisted(() => vi.fn());
 vi.mock('../attention/focus-target.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../attention/focus-target.js')>()), applyFocusTarget }));
@@ -294,4 +295,43 @@ describe('ChatToolbar — CLI status in Chat and Terminal', () => {
     act(() => useActivityStore.setState({ byRef: { [refKey(ref)]: entry } }));
     expect(screen.queryByText(label)).toBeNull();
   });
+
+  it.each([null, 'done', 'failed'] as const)('shows live Codex compaction after prior result %s, replays and clears it', (result) => {
+    setAppLocale('en');
+    const ref = { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' };
+    const session = makeSession(ref.sessionId, 'Codex', { provider: 'codex', result });
+    const entry = makeActivity(ref, 'working');
+    const layout = openTab(emptyLayout(), { kind: 'terminal', id: 'terminal:s-01', sessionId: ref.sessionId }, 'active');
+    useLayoutStore.setState({ layouts: { '/tmp/proj w-01': layout } });
+    useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [session] })] });
+    useActivityStore.setState({ byRef: { [refKey(ref)]: { ...entry, terminalStatus: { state: 'compacting' } } } });
+    const { unmount } = render(<ChatToolbar workKey="/tmp/proj w-01" tabId="terminal:s-01" view="chat" available provider="codex" />);
+    expect(screen.getByText('Compacting context')).toBeTruthy();
+    unmount();
+    render(<ChatToolbar workKey="/tmp/proj w-01" tabId="terminal:s-01" view="chat" available provider="codex" />);
+    expect(screen.getByText('Compacting context')).toBeTruthy();
+    act(() => useActivityStore.setState({ byRef: { [refKey(ref)]: entry } }));
+    expect(screen.queryByText('Compacting context')).toBeNull();
+  });
+
+  it.each(['done', 'failed'] as const)('keeps ordinary advisories hidden after result %s', (result) => {
+    const session = makeSession(ref.sessionId, 'Codex', { provider: 'codex', result });
+    expect(terminalStatusLabel(session, { ...makeActivity(ref, 'idle'), terminalStatus: { state: 'working' } })).toBeNull();
+  });
+
+  it.each(['idle', 'unseen'] as const)('does not let a prior %s turn hide observed compaction', (activity) => {
+    const session = makeSession(ref.sessionId, 'Codex', { provider: 'codex', result: 'done' });
+    expect(terminalStatusLabel(session, { ...makeActivity(ref, activity), terminalStatus: { state: 'compacting' } })).toBe(S.cliStatus.compacting);
+  });
+
+  it('keeps inactive, other-provider and genuinely blocked compaction hidden', () => {
+    const session = makeSession(ref.sessionId, 'Codex', { provider: 'codex', result: 'done' });
+    const entry = { ...makeActivity(ref, 'working'), terminalStatus: { state: 'compacting' as const } };
+    expect(terminalStatusLabel({ ...session, lifecycle: 'sleeping' }, entry)).toBeNull();
+    expect(terminalStatusLabel({ ...session, lifecycle: 'closed' }, entry)).toBeNull();
+    expect(terminalStatusLabel({ ...session, provider: 'opencode' }, entry)).toBeNull();
+    expect(terminalStatusLabel(session, { ...entry, activity: { ...entry.activity, activity: 'blocked', need: makeNeed('question') } })).toBeNull();
+    expect(terminalStatusLabel(session, { ...entry, activity: { ...entry.activity, activity: 'idle', need: makeNeed('limit') } })).toBeNull();
+  });
+
 });
