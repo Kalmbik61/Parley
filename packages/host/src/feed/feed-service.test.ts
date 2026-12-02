@@ -2577,7 +2577,7 @@ describe('режим разрешений (план 2026-10-01, решение 4
     vi.advanceTimersByTime(50);
 
     expect(feedChanged(client)).toEqual([
-      { ref: REF, revision: 1, upsert: [], removed: [], mode: 'plan' },
+      { ref: REF, conversation: { provider: 'claude', providerSessionId: null, agentRevision: null }, revision: 1, upsert: [], removed: [], mode: 'plan' },
     ]);
     await expect(service.snapshot(REF)).resolves.toMatchObject({ mode: 'plan', revision: 1 });
 
@@ -2938,6 +2938,57 @@ describe('лента Codex', () => {
       const deltas = feedChanged(client);
       expect(deltas.flatMap((delta) => delta.removed)).toContain(bItem.id);
       expect(deltas.flatMap((delta) => delta.upsert).some((entry) => entry.kind === 'tool' && entry.toolUseId === 'a1')).toBe(true);
+    });
+
+    it('publishes removals before reused IDs so a subscribed client sees native replacement order', async () => {
+      await writeRollout(fileB, [meta(T_B), started(1), command(2, 'shared', 'old shared'), command(3, 'old', 'old only')]);
+      await writeRollout(fileA, [meta(T_A), started(1), command(2, 'new', 'new only'), command(3, 'shared', 'new shared')]);
+      start();
+      const client = fakeClient();
+      service.subscribe(REF, client);
+      const before = await service.snapshot(REF);
+      const installed = new Map(before.items.map(item => [item.id, item]));
+      const offset = feedChanged(client).length;
+      rebind(T_A, fileA);
+      expect(await toolIds()).toEqual(['new', 'shared']);
+      for (const delta of feedChanged(client).slice(offset)) {
+        for (const item of delta.upsert) installed.set(item.id, item);
+        for (const id of delta.removed) installed.delete(id);
+      }
+      expect(Array.from(installed.values())).toEqual((await service.snapshot(REF)).items);
+    });
+
+    it('a snapshot after rebind does not wait for a delayed read of the old root', async () => {
+      let entered!: () => void;
+      let release!: () => void;
+      const reading = new Promise<void>(done => { entered = done; });
+      const gate = new Promise<void>(done => { release = done; });
+      const original = codexSource.createRolloutTail;
+      const create = vi.spyOn(codexSource, 'createRolloutTail').mockImplementation((source) => {
+        const tail = original(source);
+        return { ...tail, read: async () => {
+          const records = await tail.read();
+          if (source === fileB) { entered(); await gate; }
+          return records;
+        } };
+      });
+      try {
+        start();
+        const client = fakeClient();
+        service.subscribe(REF, client);
+        const previous = toolIds();
+        await reading;
+        // Deliberately leave works.onChange behind the map read.
+        bind(T_A, fileA);
+        const next = await Promise.race([toolIds(), new Promise<null>(done => setTimeout(() => done(null), 250))]);
+        release();
+        expect(next).toEqual(['a1']);
+        expect(await previous).toEqual(['a1']);
+        expect(feedChanged(client).flatMap(d => d.upsert).some(item => item.kind === 'tool' && item.toolUseId === 'b1')).toBe(false);
+      } finally {
+        release();
+        create.mockRestore();
+      }
     });
 
     it('после пересева хвост идёт только по новому файлу', async () => {

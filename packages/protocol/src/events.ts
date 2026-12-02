@@ -5,7 +5,7 @@ import type { BacklogChanged } from './backlog.js';
 import type { BrowserAgentOpEvent } from './browser-agent.js';
 import type { CapabilitySnapshot } from './capability-snapshot.js';
 import type { FeedItem, SessionActivity } from '@parley/core';
-import type { FeedDecisions } from './feed.js';
+import type { FeedConversation, FeedDecisions } from './feed.js';
 import type { SessionProcessesSnapshot } from './processes.js';
 import type {
   CapacitySnapshot,
@@ -80,6 +80,7 @@ export interface Events {
    */
   'feed.changed': {
     ref: SessionRef;
+    conversation?: FeedConversation;
     revision: number;
     upsert: FeedItem[];
     removed: string[];

@@ -154,6 +154,9 @@ export interface ActivityService {
   childLogFile(ref: SessionRef, threadId: string): string | null;
   /** Файлы журналов сессии Codex: основной и субагентов; не Codex или журнала нет — []. */
   codexLogFiles(ref: SessionRef): string[];
+  openCodexRoot(files: readonly string[]): string | null;
+  reindexOpenCodexRollout(file: string): Promise<string | null>;
+  codexThreadKind(threadId: string): 'root' | 'non-root' | 'unknown';
   /** Перечитать журнал Codex в индексе логов (`codex-log-poll.ts`). */
   reindexLog(file: string): Promise<void>;
   /** Следить за корнем истории Claude Code своего провайдера (спека своих провайдеров 5.6); идемпотентно. */
@@ -1990,6 +1993,9 @@ export function createActivityService(
       const main = logIndex.index(session)?.file;
       return [...(main === undefined ? [] : [main]), ...logIndex.childLogs(session).map((child) => child.file)];
     },
+    openCodexRoot: logIndex.openCodexRoot,
+    reindexOpenCodexRollout: logIndex.reindexOpenCodexRollout,
+    codexThreadKind: logIndex.codexThreadKind,
     watchClaudeRoot(root) {
       logIndex.watchClaudeRoot(root);
     },

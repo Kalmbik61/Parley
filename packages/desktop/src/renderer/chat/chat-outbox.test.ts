@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import type { FeedItem } from '@parley/core';
-import { refKey, type CompactionPhase, type LiveMetrics, type SessionRef } from '@parley/protocol';
+import { refKey, type CompactionPhase, type FeedConversation, type LiveMetrics, type SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import type { OutboxItem } from '../lib/outbox.js';
 import { useActivityStore } from '../store/activity.js';
@@ -35,8 +35,10 @@ let deps: SendWithToastDeps;
 const prompt = (id: string, text: string): FeedItem => ({ id, at: AT, kind: 'prompt', text, images: 0 });
 const turn = (id: string): FeedItem => ({ id, at: AT, kind: 'turn', durationMs: 1000 });
 
-function setFeed(items: FeedItem[]): void {
-  useFeedStore.setState({ feeds: { [KEY]: { items, revision: 1, mode: null, decisions: null, status: 'ready' } } });
+function setFeed(items: FeedItem[], conversation?: FeedConversation): void {
+  useFeedStore.setState({ feeds: { [KEY]: { items, revision: 1, mode: null, decisions: null, status: 'ready',
+    ...(conversation === undefined ? {} : { conversation }),
+  } } });
 }
 
 const REQUESTED_AT = 1_760_000_000_000;
@@ -153,10 +155,8 @@ describe('attemptChatSend', () => {
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'local', text: 'next' }]);
     setFeed([prompt('p1', 'prefix next')]);
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'confirmed', promptId: 'p1' }]);
-    setFeed([]);
-    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'local', text: 'next' }]);
     setFeed([prompt('p2', 'next')]);
-    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id: 'o1', state: 'confirmed', promptId: 'p2' }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY] ?? []).toEqual([]);
   });
 
   it('queued после активного хода становится local на первом idle', async () => {
@@ -297,6 +297,155 @@ describe('chatOutbox — затвор на время хода', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+  });
+
+  const bind = (provider: 'codex' | 'claude', providerSessionId: string | null, replaced = false): void => {
+    const session = makeSession('s-01', 'S01', {
+      provider, providerSessionId,
+      ...(replaced ? { agentRevision: 'replacement-agent' } : {}),
+    });
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [session] })] });
+  };
+
+  it.each([
+    { provider: 'claude' as const, thread: 'thread-a', replaced: false },
+    { provider: 'codex' as const, thread: 'thread-b', replaced: false },
+    { provider: 'codex' as const, thread: 'thread-a', replaced: true },
+  ])('clears old receipts and unsent deliveries on $provider/$thread (agent replaced=$replaced)', async ({ provider, thread, replaced }) => {
+    bind('codex', 'thread-a');
+    setFeed([]);
+    useChatUiStore.getState().setDraft(KEY, 'unsent draft');
+    chatOutbox.enqueue(KEY, payload('confirmed'));
+    await flush();
+    setFeed([prompt('p1', 'confirmed')]);
+    chatOutbox.enqueue(KEY, payload('old queued prompt'));
+    expect(chatOutbox.items(KEY)).toHaveLength(1);
+
+    bind(provider, thread, replaced);
+    setFeed([prompt('p1', 'new conversation'), turn('done')]);
+    await flush();
+    expect(useChatUiStore.getState().promptEchoes[KEY] ?? []).toEqual([]);
+    expect(chatOutbox.items(KEY)).toEqual([]);
+    expect(sentTexts()).toEqual(['confirmed']);
+    expect(useChatUiStore.getState().drafts[KEY]).toBe('unsent draft');
+  });
+
+  it('drops a receipt on a reused feed ID even before the map catches up', async () => {
+    bind('codex', 'thread-a');
+    vi.setSystemTime(Date.parse(AT) + 60_000);
+    setFeed([]);
+    const id = chatOutbox.enqueue(KEY, payload('old prompt'));
+    await flush();
+    setFeed([{ ...prompt('p1', 'old prompt'), at: new Date(Date.now() + 1).toISOString() }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'p1' }]);
+    setFeed([{ ...prompt('p1', 'new prompt'), at: new Date(Date.now() + 2).toISOString() }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY] ?? []).toEqual([]);
+  });
+
+  it('does not transfer a confirmed old receipt to identical text with a reused ID', async () => {
+    bind('codex', 'thread-a');
+    vi.setSystemTime(Date.parse(AT) + 60_000);
+    setFeed([]);
+    const id = chatOutbox.enqueue(KEY, payload('repeat'));
+    await flush();
+    setFeed([{ ...prompt('p1', 'repeat'), at: new Date(Date.now() + 1).toISOString() }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'p1' }]);
+
+    bind('codex', 'thread-b');
+    setFeed([{ ...prompt('p1', 'repeat'), at: new Date(Date.now() + 2).toISOString() }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY] ?? []).toEqual([]);
+  });
+
+  it('does not give an old unconfirmed send a receipt in the replacement root', async () => {
+    bind('codex', 'thread-a');
+    vi.setSystemTime(Date.parse(AT) + 60_000);
+    setFeed([prompt('p0', 'old conversation'), turn('done')]);
+    chatOutbox.enqueue(KEY, payload('repeat'));
+    await flush();
+    bind('codex', 'thread-b');
+    setFeed([{ ...prompt('p0', 'repeat'), at: new Date(Date.now() + 1).toISOString() }]);
+    expect(useChatUiStore.getState().promptEchoes[KEY] ?? []).toEqual([]);
+  });
+
+  it.each(['feed first', 'map first'] as const)('fences stale deliveries and preserves current ones with %s', async (order) => {
+    const owner = (providerSessionId: string): FeedConversation => ({ provider: 'codex', providerSessionId, agentRevision: null });
+    bind('codex', 'thread-a');
+    setFeed([prompt('p1', 'old running turn')], owner('thread-a'));
+    chatOutbox.enqueue(KEY, payload('old queued prompt'));
+    expect(sentTexts()).toEqual([]);
+
+    if (order === 'feed first') setFeed([], owner('thread-b'));
+    else bind('codex', 'thread-b');
+
+    expect(chatOutbox.items(KEY)).toEqual([]);
+    const id = chatOutbox.enqueue(KEY, payload('current prompt'));
+    await flush();
+    expect(sentTexts()).toEqual(['current prompt']);
+
+    if (order === 'feed first') bind('codex', 'thread-b');
+    else {
+      setFeed([prompt('p1', 'another delayed old row')], owner('thread-a'));
+      expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'submitted' }]);
+    }
+    setFeed([{ ...prompt('p1', 'current prompt'), at: new Date().toISOString() }], owner('thread-b'));
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'p1' }]);
+    expect(sentTexts()).toEqual(['current prompt']);
+  });
+
+  it('preserves the first Chat delivery made after a map-first rotation', async () => {
+    bind('codex', 'thread-a');
+    setFeed([prompt('p1', 'old running turn')], { provider: 'codex', providerSessionId: 'thread-a', agentRevision: null });
+    bind('codex', 'thread-b');
+    const id = chatOutbox.enqueue(KEY, payload('first after map'));
+    await flush();
+    expect(sentTexts()).toEqual(['first after map']);
+
+    setFeed([{ ...prompt('p1', 'first after map'), at: new Date().toISOString() }],
+      { provider: 'codex', providerSessionId: 'thread-b', agentRevision: null });
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'p1' }]);
+  });
+
+  it('does not retry a send already confirmed by the feed when a late busy reply arrives', async () => {
+    bind('codex', 'thread-a');
+    setFeed([]);
+    let reply!: () => void;
+    bridge.setHandler('pty.send', () => new Promise(resolve => {
+      reply = () => resolve({ inserted: false, submitted: false, reason: 'busy' });
+    }));
+    const id = chatOutbox.enqueue(KEY, payload('accepted'));
+    setFeed([prompt('p1', 'accepted')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed' }]);
+    reply();
+    await vi.advanceTimersByTimeAsync(CHAT_RETRY_MS);
+    expect(sentTexts()).toEqual(['accepted']);
+    expect(chatOutbox.items(KEY)).toEqual([]);
+  });
+
+  it('does not retry an old in-flight send or block current outbox work after takeover', async () => {
+    bind('codex', 'thread-a');
+    setFeed([]);
+    let reply!: () => void;
+    bridge.setHandler('pty.send', (params) => params.text !== 'old'
+      ? { inserted: true, submitted: true, reason: null }
+      : new Promise(resolve => { reply = () => resolve({ inserted: false, submitted: false, reason: 'busy' }); }));
+    chatOutbox.enqueue(KEY, payload('old'));
+    bind('claude', 'thread-b');
+    setFeed([]);
+    chatOutbox.enqueue(KEY, payload('current'));
+    reply();
+    await vi.advanceTimersByTimeAsync(CHAT_RETRY_MS);
+    expect(sentTexts()).toEqual(['old', 'current']);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ state: 'submitted', text: 'current' }]);
+  });
+
+  it('does not clear deliveries when a new session receives its first provider conversation ID', async () => {
+    bind('codex', null);
+    setFeed([]);
+    const id = chatOutbox.enqueue(KEY, payload('opening prompt'));
+    await flush();
+    bind('codex', 'first-thread');
+    setFeed([prompt('first-prompt', 'opening prompt')]);
+    expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'first-prompt' }]);
   });
 
   it('живая сессия с идущим ходом: сообщение не уходит; ход закрылся — уходит', async () => {

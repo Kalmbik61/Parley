@@ -2027,6 +2027,12 @@ function matchingCodexLaunch(session: WorkSession, launchRevision: string) {
     record.startedAtProcess === session.startedAtProcess ? record : null;
 }
 
+function hasCodexThreadProof(session: WorkSession): boolean {
+  const record = session.codexThreadBinding;
+  return record !== undefined && record.threadId !== null && record.threadId === session.providerSessionId &&
+    matchingCodexLaunch(session, record.launchRevision) !== null;
+}
+
 async function bindCodexThread(
   context: McpContext,
   meta: Record<string, unknown> | undefined,
@@ -2056,7 +2062,8 @@ async function bindCodexThread(
       state.proofBound = true;
       return;
     }
-    const writeRaw = rawThread !== null && known.providerSessionId !== rawThread;
+    // A delayed first call from a prior root must not replace the host's verified current root.
+    const writeRaw = rawThread !== null && known.providerSessionId !== rawThread && !hasCodexThreadProof(known);
     if (rawThread !== null && !writeRaw) state.rawBound = true;
     const record = proof === null ? null : matchingCodexLaunch(known, proof.launchRevision);
     const canProve = record !== null && (writeRaw ? rawThread : known.providerSessionId) === proof?.thread;
@@ -2069,7 +2076,7 @@ async function bindCodexThread(
     await updateMap(context.projectPath, context.workId, (current) => {
       const target = current.sessions.find((candidate) => candidate.id === sessionId);
       if (target === undefined || target.provider !== 'codex') return;
-      if (writeRaw) {
+      if (writeRaw && !hasCodexThreadProof(target)) {
         // Тот же тред у другой живой сессии без доказательства — это догадка запасного пути, не её тред: снимаем,
         // чтобы две сессии не держали один лог (она привяжется своим вызовом или найдёт свой лог заново).
         // Спящая, ожидающая и закрытая сессии не трогаются: их providerSessionId — handle возобновления.

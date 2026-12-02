@@ -329,6 +329,27 @@ describe('FeedList — свёртка законченного хода', () => 
     expect(screen.getByTestId('chat-text').textContent).toBe('answer');
   });
 
+  it.each(['replies', 'final'] as const)('keeps a local-only prompt between tools in %s fold mode', (fold) => {
+    render(
+      <ChatEnvContext.Provider value={{ bridge, sessionRef: REF }}>
+        <FeedList items={finished()} fold={fold} note={null} queued={[{
+          id: 'o1', text: 'local prompt', state: 'local',
+          placement: { afterId: 't1', since: Date.parse(AT), attemptedAt: Date.parse(AT) },
+        }]} />
+      </ChatEnvContext.Provider>,
+    );
+    const bubble = screen.getByText('local prompt');
+    const comesBefore = (left: Element, right: Element): boolean =>
+      Boolean(left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(comesBefore(screen.getByRole('button', { name: 'Read files' }), bubble)).toBe(true);
+    expect(comesBefore(bubble, screen.getByRole('button', { name: 'Ran commands' }))).toBe(true);
+
+    fireEvent.click(screen.getByTestId('chat-turn'));
+    const [read, bash] = screen.getAllByTestId('chat-tool');
+    expect(comesBefore(read!, bubble)).toBe(true);
+    expect(comesBefore(bubble, bash!)).toBe(true);
+  });
+
   it('заголовок раскрывает группу кликом и клавишей; фокус остаётся на кнопке', () => {
     render(feed(finished()));
     const header = screen.getByRole('button', { name: 'Read files, ran commands' });

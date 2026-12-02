@@ -12,7 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addSession, transitionSession } from '../work/map.js';
-import { startSession } from '../work/launch.js';
+import { recordCodexProcessThread, startSession } from '../work/launch.js';
 import * as workStore from '../work/store.js';
 import { createWork, readMap, updateMap, workPaths, workVersion } from '../work/store.js';
 import { createParleyServer, createToolRunner } from './tools.js';
@@ -78,6 +78,35 @@ describe('authoritative Codex thread proof', () => {
   const process = { pid: 42, startedAtProcess: 'exact-process-A', launchedBy: 'host' as const };
   const session = async () => (await readMap(project, workId)).sessions[0]!;
   const started = () => startSession(project, workId, 's-01', null, process, revision);
+
+  it('records a native root only for the current process and fences late MCP binding', async () => {
+    await startSession(project, workId, 's-01', THREAD, process, revision);
+    const before = workVersion(project, workId);
+    const bind = (stamp = process.startedAtProcess, current = true) =>
+      recordCodexProcessThread(project, workId, 's-01', { ...process, startedAtProcess: stamp, threadId: OTHER_THREAD }, () => current);
+    expect(await bind('another process')).toBe('launch-pending');
+    expect(await bind(undefined, false)).toBe('rejected');
+    expect(workVersion(project, workId)).toBe(before);
+    expect(await bind()).toBe('recorded');
+    expect(await session()).toMatchObject({ providerSessionId: OTHER_THREAD, codexThreadBinding: {
+      launchRevision: revision, pid: process.pid, startedAtProcess: process.startedAtProcess, threadId: OTHER_THREAD,
+    } });
+    const after = workVersion(project, workId);
+    expect(await bind()).toBe('unchanged');
+    await call(await connect('s-01', revision), { threadId: THREAD, sessionId: THREAD });
+    expect(await providerSessionId('s-01')).toBe(OTHER_THREAD);
+    expect(workVersion(project, workId)).toBe(after);
+  });
+
+  it('certifies a root already named by a fallback without rewriting it again', async () => {
+    await startSession(project, workId, 's-01', THREAD, process, revision);
+    const bind = () => recordCodexProcessThread(project, workId, 's-01', { ...process, threadId: THREAD }, () => true);
+    expect(await bind()).toBe('recorded');
+    expect((await session()).codexThreadBinding?.threadId).toBe(THREAD);
+    const version = workVersion(project, workId);
+    expect(await bind()).toBe('unchanged');
+    expect(workVersion(project, workId)).toBe(version);
+  });
 
   it('writes raw binding and proof atomically using the captured launch/process', async () => {
     await started();

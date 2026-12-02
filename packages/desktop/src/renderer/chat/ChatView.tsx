@@ -340,7 +340,14 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
       if (echo.state === 'confirmed') {
         // A confirmed prompt keeps its local bubble's React key.
         if (!localPromptIds.has(echo.promptId)) localPromptIds.set(echo.promptId, echo.id);
-      } else queued.push({ id: echo.id, text: echo.text, state: echo.batchProvider === 'kimi' && echo.state !== 'local' ? 'awaiting-kimi' : echo.state });
+      } else if (echo.state !== 'evicted') {
+        queued.push({
+          id: echo.id,
+          text: echo.text,
+          state: echo.batchProvider === 'kimi' && echo.state !== 'local' ? 'awaiting-kimi' : echo.state,
+          ...(echo.state === 'local' ? { placement: { afterId: echo.afterId, since: echo.since, attemptedAt: echo.attemptedAt } } : {}),
+        });
+      }
     }
     // Лента может подтвердить промпт раньше ответа на pty.send. Не показываем вторую строку из очереди.
     const outbox = outboxItems.filter((item) => !sentIds.has(item.id)).map((item) => ({

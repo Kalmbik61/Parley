@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile, appendFile, stat, utimes } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile, appendFile, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -88,6 +88,68 @@ const waitFor = async (
 };
 
 describe('createLogIndex', () => {
+  it('indexes the selected open rollout via the configured root alias and rejects a foreign file', async () => {
+    const id = '019ce3d5-584a-7be2-922e-b8185a8d7c19';
+    const name = `rollout-2026-12-02T19-14-11-${id}.jsonl`;
+    const alias = path.join(claudeRoot, 'profile-alias');
+    await symlink(codexRoot, alias, 'dir');
+    const idx = createLogIndex({ claudeRoot, codexRoot: alias });
+    indexes.push(idx);
+    const content = JSON.stringify({ type: 'session_meta', payload: { id, source: 'cli', thread_source: 'user' } }) + '\n';
+    const foreign = path.join(claudeRoot, name);
+    const opened = path.join(await realpath(codexRoot), name);
+    await writeFile(foreign, content);
+    await writeFile(opened, content);
+    expect(await idx.reindexOpenCodexRollout(foreign)).toBeNull();
+    expect(idx.codexThreadKind(id)).toBe('unknown');
+    expect(await idx.reindexOpenCodexRollout(opened)).toBe(path.join(alias, name));
+    expect(idx.openCodexRoot([path.join(alias, name)])).toBe(id);
+    // Watcher already indexed the alias: a physical descriptor still resolves to it without indexing a duplicate.
+    const seen: Array<string | undefined> = [];
+    idx.onChange(change => { seen.push(change?.changedCodexThread); });
+    expect(await idx.reindexOpenCodexRollout(opened)).toBe(path.join(alias, name));
+    expect(seen).toEqual([]);
+  });
+
+  it('announces newly indexed Codex roots and recognizes only the sole indexed open root', async () => {
+    const idx = index();
+    const rootId = '019ce3d5-584a-7be2-922e-b8185a8d7c19';
+    const otherId = '019ce3d5-9999-7be2-922e-b8185a8d7c00';
+    const guardianId = '019ce3d5-aaaa-7be2-922e-b8185a8d0003';
+    const file = (id: string) => path.join(codexRoot, `rollout-2026-12-02T19-14-11-${id}.jsonl`);
+    const meta = async (id: string, extra: Record<string, unknown> = {}) => {
+      await writeFile(file(id), JSON.stringify({ type: 'session_meta', payload: { id, source: 'cli', thread_source: 'user', ...extra } }) + '\n');
+      await idx.reindex(file(id));
+    };
+    const announced: string[] = [];
+    idx.onChange(change => { if (change?.newCodexRoot !== undefined) announced.push(change.newCodexRoot); });
+    await meta(guardianId, { thread_source: 'guardian_review' });
+    await meta(rootId);
+    await meta(otherId);
+    await idx.reindex(file(rootId));
+    expect(announced).toEqual([rootId, otherId]);
+    expect(idx.openCodexRoot([file(rootId), file(guardianId), file('unindexed')])).toBe(rootId);
+    expect(idx.openCodexRoot([file(rootId), file(otherId)])).toBeNull();
+    expect(idx.openCodexRoot([file(guardianId)])).toBeNull();
+  });
+
+  it('announces a new native root from a rollout created while the index is watching', async () => {
+    const idx = index();
+    const threadId = '019ce3d5-584a-7be2-922e-b8185a8d7c19';
+    const dir = path.join(codexRoot, '2026', '12', '02');
+    await mkdir(dir, { recursive: true });
+    await idx.start();
+    const file = path.join(dir, `rollout-2026-12-02T19-14-11-${threadId}.jsonl`);
+    const create = () => writeFile(file, JSON.stringify({
+      type: 'session_meta', payload: { id: threadId, session_id: threadId, source: 'cli', thread_source: 'user' },
+    }) + '\n');
+    let announced: string | undefined;
+    idx.onChange(change => { announced = change?.newCodexRoot ?? announced; });
+    await create();
+    await waitFor(() => announced === threadId, 5_000, create);
+    expect(idx.openCodexRoot([file])).toBe(threadId);
+  });
+
   it('providerSessionId нет — index/log отдают undefined/null', async () => {
     const idx = index();
     await idx.start();

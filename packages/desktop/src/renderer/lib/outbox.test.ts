@@ -95,6 +95,38 @@ describe('outbox — очередь отправки', () => {
     expect(started.map((entry) => entry.text)).toEqual(['a', 'b']);
   });
 
+  it('clears only one queue and ignores its late result without unlocking the replacement send', async () => {
+    const { outbox, started } = manual();
+    outbox.enqueue('k', 'old');
+    outbox.enqueue('k', 'old waiting');
+    outbox.enqueue('other', 'unrelated');
+    outbox.clear('k');
+    const current = outbox.enqueue('k', 'current');
+    outbox.enqueue('k', 'current waiting');
+    started[0]?.done.resolve({ kind: 'failed' });
+    await flush();
+    expect(outbox.store.getState().flying.k).toBe(current);
+    expect(started.map((entry) => entry.text)).toEqual(['old', 'unrelated', 'current']);
+    started[2]?.done.resolve({ kind: 'sent' });
+    await flush();
+    expect(started.map((entry) => entry.text)).toEqual(['old', 'unrelated', 'current', 'current waiting']);
+    expect(outbox.items('other')).toHaveLength(1);
+  });
+
+  it('does not resume a retry wait cleared before the replacement send', async () => {
+    const { outbox, started } = manual();
+    const retry = deferred<void>();
+    outbox.enqueue('k', 'old');
+    started[0]?.done.resolve({ kind: 'retry', wait: () => retry.promise });
+    await flush();
+    outbox.clear('k');
+    const current = outbox.enqueue('k', 'current');
+    retry.resolve();
+    await flush();
+    expect(started.map((entry) => entry.text)).toEqual(['old', 'current']);
+    expect(outbox.store.getState().flying.k).toBe(current);
+  });
+
   it('Retry у не failed — ничего', async () => {
     const { outbox, started } = manual();
     const a = outbox.enqueue('k', 'a');

@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FeedItem } from '@parley/core';
-import { refKey, type SessionRef } from '@parley/protocol';
+import { refKey, type FeedConversation, type SessionRef } from '@parley/protocol';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
 import { useHostStore } from '../store/host.js';
 import { useUiStore } from '../store/ui.js';
@@ -23,7 +23,7 @@ function connect(methods: string[] | null = FEED_METHODS): void {
   useHostStore.setState({ status: { state: 'connected', hostVersion: '0.3.0', methods } });
 }
 
-type Snap = { items: FeedItem[]; revision: number; mode?: string | null; decisions?: 'window' | 'terminal' | null };
+type Snap = { conversation?: FeedConversation; items: FeedItem[]; revision: number; mode?: string | null; decisions?: 'window' | 'terminal' | null };
 
 /** Снимок по очереди ответов: каждый вызов `feed.snapshot` берёт следующий. */
 function setSnapshots(bridge: FakeBridge, answers: Array<Snap | Promise<Snap>>): void {
@@ -75,6 +75,21 @@ describe('открытие ленты', () => {
     await flush();
     expect(feedCalls(bridge)).toEqual(['feed.subscribe', 'feed.snapshot']);
     expect(feed()).toEqual({ items: [prompt('a'), prompt('b')], revision: 5, mode: null, decisions: null, status: 'ready' });
+  });
+
+  it('carries optional ownership through snapshot, replacement delta and ordinary deltas', async () => {
+    const oldOwner = { provider: 'codex', providerSessionId: 'old', agentRevision: null };
+    const newOwner = { provider: 'codex', providerSessionId: 'new', agentRevision: null };
+    setSnapshots(bridge, [{ items: [prompt('p1')], revision: 1, conversation: oldOwner }]);
+    useFeedStore.getState().open(REF);
+    await flush();
+    expect(feed()?.conversation).toEqual(oldOwner);
+    const replacement = { ref: REF, revision: 2, upsert: [], removed: ['p1'], mode: null, conversation: newOwner };
+    bridge.emit('feed.changed', replacement);
+    expect(feed()?.conversation).toEqual(newOwner);
+    expect(feed()?.items).toEqual([]);
+    bridge.emit('feed.changed', { ref: REF, revision: 3, upsert: [prompt('p1')], removed: [], mode: null });
+    expect(feed()?.conversation).toEqual(newOwner);
   });
 
   it('две вкладки одной сессии — одна подписка; отписка только при закрытии последней', async () => {

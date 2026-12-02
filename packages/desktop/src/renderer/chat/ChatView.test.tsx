@@ -2337,9 +2337,25 @@ describe('ChatView — очередь отправки', () => {
     setFeed([prompt('p1', 'Call check_inbox.follow-up')], 2);
     expect(screen.getAllByTestId('chat-prompt')).toEqual([restored]);
     setFeed([], 3);
-    expect(screen.getAllByTestId('chat-prompt')).toEqual([restored]);
-    expect(restored.textContent).toContain('follow-up');
+    expect(screen.queryByTestId('chat-prompt')).toBeNull();
     expect(sentTexts()).toEqual(['follow-up']);
+  });
+
+  it('keeps an unconfirmed local prompt in its turn before subsequent feed rows', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    renderBody(makeSession('s-01', 'S01'));
+    const previous = [prompt('p0', 'previous turn'), turn('u0')];
+    setFeed(previous);
+    type('local prompt');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await act(async () => {});
+    const bubble = screen.getByTestId('chat-queued');
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true }));
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true }));
+    setFeed([...previous, prompt('p1', 'next native turn')], 2);
+    const rows = screen.getAllByTestId('chat-prompt');
+    expect(rows.map((row) => row.textContent)).toEqual(['previous turn', 'local prompt', 'next native turn']);
+    expect(rows[1]).toBe(bubble);
   });
 
   it('промпт до ответа на pty.send сменяет серое состояние без дубля', async () => {
@@ -2359,6 +2375,22 @@ describe('ChatView — очередь отправки', () => {
     await act(async () => answer({ inserted: true, submitted: true, reason: null }));
     expect(screen.getAllByTestId('chat-prompt')[1]).toBe(bubble);
     expect(screen.queryByTestId('chat-queued')).toBeNull();
+  });
+
+  it('does not resurrect an evicted receipt while pty.send is still in flight', async () => {
+    let answer!: (result: SendResult) => void;
+    bridge.setHandler('pty.send', () => new Promise<SendResult>((resolve) => (answer = resolve)));
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([]);
+    type('early receipt');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    setFeed([prompt('p1', 'early receipt')], 2);
+    expect(screen.getByTestId('chat-prompt')).not.toBeNull();
+    setFeed([prompt('p2', 'later prompt')], 3);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(screen.getAllByTestId('chat-prompt').map((row) => row.textContent)).toEqual(['later prompt']);
+    await act(async () => answer({ inserted: true, submitted: true, reason: null }));
+    expect(screen.getAllByTestId('chat-prompt').map((row) => row.textContent)).toEqual(['later prompt']);
   });
 
   it('два одинаковых сообщения подтверждаются по одному и в порядке отправки', async () => {
@@ -2941,6 +2973,29 @@ describe('ChatView — Codex', () => {
     useProvidersStore.setState({ providers: [CLAUDE_OK, CODEX_OK], loaded: true });
     renderBody(makeSession('s-01', 'S01', { provider: 'codex' }));
     setFeed([started('gpt-6-astra'), prompt('p1', 'hi')]);
+  });
+
+  it.each(['before map', 'after map'] as const)('renders the native /new prompt once when its feed arrives %s', async (order) => {
+    const bind = (providerSessionId: string): void => {
+      const session = makeSession('s-01', 'S01', { provider: 'codex', providerSessionId });
+      act(() => useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [session] })] }));
+    };
+    bind('old-thread');
+    setFeed([prompt('p1', 'old thread'), turn('done')]);
+    let reply!: (result: SendResult) => void;
+    bridge.setHandler('pty.send', () => new Promise(resolve => { reply = resolve; }));
+    fireEvent.change(field(), { target: { value: 'first new prompt' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(screen.getByTestId('chat-queued').textContent).toContain('first new prompt');
+    const newFeed = [prompt('p1', 'first new prompt')];
+    if (order === 'before map') setFeed(newFeed, 2);
+    bind('new-thread');
+    if (order === 'after map') setFeed(newFeed, 2);
+    await act(async () => reply({ inserted: true, submitted: true, reason: null }));
+    expect(screen.getAllByTestId('chat-prompt').map(row => row.textContent)).toEqual(['first new prompt']);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(useChatUiStore.getState().promptEchoes[refKey(REF)] ?? []).toEqual([]);
+    expect(bridge.calls.filter(call => call.method === 'pty.send')).toHaveLength(1);
   });
 
   it('поле ввода подписано Codex, а не Claude', () => {

@@ -54,7 +54,7 @@ import type { WorksSyncResult } from './works-sync.js';
 import { worksMailStateRequest } from './works-mail-state.js';
 import type { WorksMailStateResult } from './works-mail-state.js';
 import { feedDecision } from './feed.js';
-import type { FeedDecisions } from './feed.js';
+import type { FeedConversation, FeedDecisions } from './feed.js';
 import type { ProgressResult } from './feed-progress.js';
 import type { Capabilities, CapacitySnapshot, CliStatus, CliUpdate, CompactResult, HostDiagnostics, ModelOption, ProfileStatus, ProviderCheck, ProviderLimits, SendResult, SessionRef, WorksSnapshot } from './types.js';
 
@@ -685,6 +685,7 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
    */
   'feed.snapshot': {
     items: FeedItem[];
+    conversation?: FeedConversation;
     revision: number;
     schemaVersion: number;
     mode: string | null;

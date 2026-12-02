@@ -446,6 +446,7 @@ export {
   readBrief,
   resetPointerLabel,
   startSession,
+  recordCodexProcessThread,
   UNTITLED_WORK,
 } from './work/launch.js';
 export type { LaunchOptions, LaunchPlan, NewSessionResult, StartedProcess } from './work/launch.js';

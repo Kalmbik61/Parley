@@ -7,7 +7,7 @@
  * (`buildAllSessions`, `watchSessions`), здесь только разложение по id и подписка.
  */
 
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   adapterV1,
@@ -15,7 +15,9 @@ import {
   buildIndex,
   customProviderProjectRoots,
   claudeSource,
+  codexLogId,
   codexSource,
+  defaultCodexRoot,
   qwenSource,
   defaultQwenRoot,
   isQwenTranscriptPath,
@@ -68,6 +70,10 @@ export interface LogChange {
    * итог родителя) или она активна и ещё не привязана к логу (`providerSessionId === null`: привязка `maybeLink` идёт по появлению логов, закрытым и непущенным она не нужна).
    */
   affects(session: WorkSession): boolean;
+  /** First index appearance of a Codex root, not an append to an existing rollout. */
+  newCodexRoot?: string;
+  /** An indexed Codex identity or classification changed, including a child/guardian. */
+  changedCodexThread?: string;
 }
 
 export interface LogIndex {
@@ -75,6 +81,12 @@ export interface LogIndex {
   start(): Promise<LogIndexStartStats | null>;
   /** Запись индекса по `providerSessionId` сессии; `undefined` — лога нет. */
   index(session: WorkSession): SessionIndex | undefined;
+  /** Only a single indexed Codex root among the process’s writable files can own the feed. */
+  openCodexRoot(files: readonly string[]): string | null;
+  /** Index one process-owned rollout under the configured Codex root, returning its index path. */
+  reindexOpenCodexRollout(file: string): Promise<string | null>;
+  /** Distinguishes a known child/guardian from a root that has not written a rollout yet. */
+  codexThreadKind(threadId: string): 'root' | 'non-root' | 'unknown';
   /**
    * Токены разговора вместе с потомками, которых увидел индекс: подагенты Claude уже в итоге записи, а
    * порождённые треды Codex находятся по `parentId` и складываются здесь (один тред — один раз). `undefined` —
@@ -162,6 +174,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   const customRoots = roots.customRoots ?? (roots.claudeRoot === undefined ? () => customProviderProjectRoots() : () => []);
   const mainRoot = roots.claudeRoot ?? defaultRoot();
   const qwenRoot = roots.qwenRoot ?? defaultQwenRoot();
+  const codexRoot = roots.codexRoot ?? defaultCodexRoot();
   /** Корни Claude, за которыми следит или будет следить индекс; в `usageIn` по ним находится корень файла. */
   const claudeRoots = new Set<string>([mainRoot]);
   /** Наблюдатели корней, добавленных `watchClaudeRoot` после старта. */
@@ -186,8 +199,17 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   // Прерывает построение списка на остановке: чтение истории в гигабайты держало бы процесс хоста
   // живым и после «хост остановлен» — минутами, пока не дочитает (2026-10-06).
   const building = new AbortController();
+  const foregroundDuringBuild = new Set<string>();
 
   const keyOf = (session: SessionIndex): string => logKey(session.provider, session.id);
+
+  const isCodexRoot = (session: SessionIndex | undefined): session is SessionIndex => {
+    if (session?.provider !== 'codex' || session.spawned === true || session.parentId !== undefined ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(session.id)) return false;
+    const relative = path.relative(codexRoot, session.file);
+    return !path.isAbsolute(relative) && !relative.startsWith('..') &&
+      /^rollout-.*\.jsonl$/.test(path.basename(relative));
+  };
 
   const linkParent = (session: SessionIndex): void => {
     if (session.provider !== 'codex' || session.parentId === undefined) return;
@@ -253,7 +275,11 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
         node = node.provider === 'codex' && node.parentId !== undefined ? byId.get(logKey('codex', node.parentId)) : undefined;
       }
     }
+    const next = change.kind === 'updated' ? change.session : undefined;
     const affected: LogChange = {
+      ...(isCodexRoot(next) && (!isCodexRoot(previous) || previous.id !== next.id) ? { newCodexRoot: next.id } : {}),
+      ...(next?.provider === 'codex' && (previous?.provider !== 'codex' || previous.id !== next.id ||
+        isCodexRoot(previous) !== isCodexRoot(next)) ? { changedCodexThread: next.id } : {}),
       affects: (session) =>
         (session.providerSessionId === null && session.lifecycle === 'active') ||
         (session.providerSessionId !== null && ids.has(logKey(session.provider, session.providerSessionId))),
@@ -358,6 +384,20 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   /** Корни Claude (кроме основного), которых нет среди `done`. */
   const unbuiltRoots = (done: ReadonlySet<string>): string[] => [...claudeRoots].filter((root) => !done.has(root));
 
+  async function reindex(file: string): Promise<void> {
+    if (stopped) return;
+    let session: SessionIndex;
+    try {
+      // A Qwen transcript is never read as a Codex rollout.
+      session = await (isQwenTranscriptPath(file, qwenRoot) ? indexer.qwen(file) : indexer.codex(file));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (!stopped) applyChange({ kind: 'removed', file });
+      return;
+    }
+    if (!stopped) applyChange({ kind: 'updated', file, session });
+  }
+
   return {
     childLogs(session) {
       if (session.provider !== 'codex') return [];
@@ -417,6 +457,12 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
         throw error;
       }
       if (stopped) return null;
+      // A foreground probe may have indexed a live file after the initial walk passed its directory.
+      for (const file of foregroundDuringBuild) {
+        const found = byFile.get(file);
+        if (found !== undefined) built.push(found);
+      }
+      foregroundDuringBuild.clear();
       rebuild(built);
       // Наблюдатели и `started` — без `await` после последней проверки корней: `watchClaudeRoot` не теряет корень.
       watcher = watchSessions(
@@ -458,6 +504,36 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
       );
     },
     index: indexOf,
+    openCodexRoot(files) {
+      let root: SessionIndex | undefined;
+      for (const file of new Set(files)) {
+        const found = byFile.get(file);
+        if (!isCodexRoot(found)) continue;
+        // The feed must resolve this same indexed file from its saved thread id.
+        if (root !== undefined || byId.get(keyOf(found)) !== found) return null;
+        root = found;
+      }
+      return root?.id ?? null;
+    },
+    async reindexOpenCodexRollout(file) {
+      if (stopped || !/^rollout-.*\.jsonl$/.test(path.basename(file))) return null;
+      const resolved = await Promise.all([realpath(codexRoot), realpath(file)]).catch(() => null);
+      if (stopped || resolved === null) return null;
+      // lsof/procfs can report the real path while the watcher uses a configured alias, e.g. /var on macOS.
+      const [root, opened] = resolved;
+      const relative = path.relative(root, opened);
+      if (relative === '' || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
+          path.basename(opened) !== path.basename(file)) return null;
+      const indexedPath = path.join(codexRoot, relative);
+      if (!started) foregroundDuringBuild.add(indexedPath);
+      if (byFile.get(indexedPath)?.id !== codexLogId(path.basename(file))) await reindex(indexedPath);
+      return indexedPath;
+    },
+    codexThreadKind(threadId) {
+      const found = byId.get(logKey('codex', threadId));
+      if (found === undefined) return 'unknown';
+      return isCodexRoot(found) ? 'root' : 'non-root';
+    },
     usage(session) {
       const found = indexOf(session);
       if (found?.usage === undefined) return undefined;
@@ -518,19 +594,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
             ...(found.lastApiError === undefined ? {} : { lastApiError: found.lastApiError }),
           };
     },
-    async reindex(file) {
-      if (stopped) return;
-      let session: SessionIndex;
-      try {
-        // A Qwen transcript is never read as a Codex rollout.
-        session = await (isQwenTranscriptPath(file, qwenRoot) ? indexer.qwen(file) : indexer.codex(file));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        if (!stopped) applyChange({ kind: 'removed', file });
-        return;
-      }
-      if (!stopped) applyChange({ kind: 'updated', file, session });
-    },
+    reindex,
     rescan(files) {
       if (stopped) return;
       watcher?.rescan(files);
@@ -543,6 +607,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
     stop() {
       stopped = true;
       building.abort();
+      foregroundDuringBuild.clear();
       watcher?.close();
       for (const extraWatcher of extraWatchers) extraWatcher.close();
       extraWatchers.length = 0;

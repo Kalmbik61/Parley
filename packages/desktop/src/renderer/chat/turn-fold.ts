@@ -100,7 +100,12 @@ function quietSlash(prompt: FeedPrompt, body: readonly FeedItem[]): boolean {
   return prompt.text.trim().startsWith('/') && body.every((item) => item.kind === 'notice');
 }
 
-function foldBody(body: readonly FeedItem[], mode: 'replies' | 'final', openKeys: ReadonlySet<string>): FoldRow[] {
+function foldBody(
+  body: readonly FeedItem[],
+  mode: 'replies' | 'final',
+  openKeys: ReadonlySet<string>,
+  breakGroupsBefore: ReadonlySet<string> | undefined,
+): FoldRow[] {
   // Режим `final`: виден последний текст хода, если за ним не шли вызовы или субагенты.
   let shownText = -1;
   if (mode === 'final') {
@@ -129,6 +134,7 @@ function foldBody(body: readonly FeedItem[], mode: 'replies' | 'final', openKeys
     run = [];
   };
   body.forEach((item, at) => {
+    if (breakGroupsBefore?.has(item.id)) flush();
     if (visible(item, at)) {
       flush();
       rows.push(itemRow(item));
@@ -138,7 +144,12 @@ function foldBody(body: readonly FeedItem[], mode: 'replies' | 'final', openKeys
   return rows;
 }
 
-export function foldFeed(items: readonly FeedItem[], mode: FoldMode, openKeys: ReadonlySet<string>): FoldRow[] {
+export function foldFeed(
+  items: readonly FeedItem[],
+  mode: FoldMode,
+  openKeys: ReadonlySet<string>,
+  breakGroupsBefore?: ReadonlySet<string>,
+): FoldRow[] {
   if (mode === 'off') return items.map(itemRow);
   const rows: FoldRow[] = [];
   let previousClosed = true;
@@ -174,7 +185,7 @@ export function foldFeed(items: readonly FeedItem[], mode: FoldMode, openKeys: R
 
     rows.push(itemRow(prompt));
     if (status !== null) rows.push({ kind: 'control', key: `control:${prompt.id}`, status, durationMs });
-    if (status === 'completed' && previousClosed) rows.push(...foldBody(body, mode, openKeys));
+    if (status === 'completed' && previousClosed) rows.push(...foldBody(body, mode, openKeys, breakGroupsBefore));
     else for (const item of body) rows.push(itemRow(item));
     if (tail !== null) {
       rows.push(itemRow(tail));

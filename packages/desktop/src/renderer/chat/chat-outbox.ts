@@ -24,8 +24,8 @@
  * окончательных исходах тост прежний (`showSendToast`).
  */
 
-import type { FeedItem } from '@parley/core';
-import { KIMI_SHARED_TERMINAL_FEATURE, type SessionRef } from '@parley/protocol';
+import type { FeedItem, WorkSession } from '@parley/core';
+import { KIMI_SHARED_TERMINAL_FEATURE, type FeedConversation, type SessionRef } from '@parley/protocol';
 import { hostFeatures } from '../lib/capabilities.js';
 import { createOutbox, type AttemptResult, type OutboxItem } from '../lib/outbox.js';
 import { activityFor, useActivityStore } from '../store/activity.js';
@@ -33,7 +33,7 @@ import { useHostStore } from '../store/host.js';
 import { useWorksStore } from '../store/works.js';
 import { sendToAgent, showSendToast, type SendWithToastDeps } from '../terminal/send.js';
 import { turnActive } from './feed-model.js';
-import { useFeedStore } from './store.js';
+import { useFeedStore, type FeedEntry } from './store.js';
 import { useChatUiStore, type ChatPromptEcho } from './ui-store.js';
 
 export interface ChatOutboxPayload {
@@ -75,6 +75,69 @@ export function promptMatches(receivedText: string, sentText: string): boolean {
   return promptMatchCount(receivedText, sentText) > 0;
 }
 
+type WorksEntries = ReturnType<typeof useWorksStore.getState>['entries'];
+
+function sessionFor(entries: WorksEntries, ref: SessionRef): WorkSession | undefined {
+  return entries.find(entry => entry.projectPath === ref.projectPath && entry.map.work.id === ref.workId)
+    ?.map.sessions.find(session => session.id === ref.sessionId);
+}
+
+function sessionOwner(session: WorkSession | undefined): FeedConversation | null {
+  return session === undefined ? null : {
+    provider: session.provider, providerSessionId: session.providerSessionId, agentRevision: session.agentRevision ?? null,
+  };
+}
+
+function sameAgent(before: FeedConversation, next: FeedConversation): boolean {
+  return before.provider === next.provider && before.agentRevision === next.agentRevision;
+}
+
+function sameConversation(before: FeedConversation | null, next: FeedConversation | null): boolean {
+  return before === null || next === null ? before === next :
+    sameAgent(before, next) && before.providerSessionId === next.providerSessionId;
+}
+
+interface ChatConversation {
+  ref: SessionRef;
+  owner: FeedConversation | null;
+  generation: number;
+  /** Старый владелец ленты, если новые данные карты уже пришли, а ленты ещё нет. */
+  staleOwner?: FeedConversation;
+  /** Для хоста без маркировки владельца не используем строки старого снимка как якорь. */
+  staleItems?: readonly FeedItem[];
+}
+const conversations = new Map<string, ChatConversation>();
+
+function trackConversation(key: string, ref: SessionRef): ChatConversation {
+  let conversation = conversations.get(key);
+  if (conversation === undefined) {
+    const feed = useFeedStore.getState().feeds[key];
+    const owner = feed?.conversation ?? sessionOwner(sessionFor(useWorksStore.getState().entries, ref));
+    conversation = { ref, owner, generation: 0 };
+    conversations.set(key, conversation);
+  }
+  return conversation;
+}
+
+// A marked open feed must be tracked even before its first local send.
+function trackFeedConversation(key: string, feed: FeedEntry): ChatConversation | undefined {
+  const known = conversations.get(key);
+  if (known !== undefined || feed.conversation === undefined) return known;
+  // refKey joins these three NUL-free fields.
+  const [projectPath, workId, sessionId] = key.split('\u0000');
+  if (projectPath === undefined || workId === undefined || sessionId === undefined) return undefined;
+  return trackConversation(key, { projectPath, workId, sessionId });
+}
+
+function currentFeed(key: string): FeedEntry | undefined {
+  const feed = useFeedStore.getState().feeds[key];
+  const conversation = conversations.get(key);
+  if (feed === undefined || conversation === undefined) return feed;
+  if (feed.items === conversation.staleItems ||
+      (feed.conversation !== undefined && sameConversation(conversation.staleOwner ?? null, feed.conversation))) return undefined;
+  return feed;
+}
+
 const NO_ITEMS: readonly FeedItem[] = [];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -114,18 +177,17 @@ function compacting(ref: SessionRef): boolean {
 
 /** Ход у живой сессии идёт, сжатие ждёт или идёт, или она ещё ждёт промпт только что отправленного сообщения. */
 function sessionBusy(key: string, ref: SessionRef): boolean {
-  const entry = useWorksStore.getState().entries.find((e) => e.projectPath === ref.projectPath && e.map.work.id === ref.workId);
-  if (entry?.map.sessions.find((session) => session.id === ref.sessionId)?.lifecycle !== 'active') return false;
+  if (sessionFor(useWorksStore.getState().entries, ref)?.lifecycle !== 'active') return false;
   if (compacting(ref)) return true;
-  const feed = useFeedStore.getState().feeds[key];
+  const feed = currentFeed(key);
   const feedItems = feed?.items ?? NO_ITEMS;
   // Ленты нет или она не готова (вкладку Chat закрыли и стор её забыл, либо снимок ещё грузится) — судим по активности сессии.
   const running = feed?.status === 'ready' ? turnActive(feedItems) : workingNow(ref);
   if (running) return true;
   const wait = awaiting.get(key);
   if (wait === undefined) return false;
-  const confirmed = useChatUiStore.getState().promptEchoes[key]?.some(entry => entry.id === wait.id && entry.state === 'confirmed');
-  if (confirmed || Date.now() >= wait.until) {
+  const echo = useChatUiStore.getState().promptEchoes[key]?.find(entry => entry.id === wait.id);
+  if (echo === undefined || echo.state === 'confirmed' || echo.state === 'evicted' || Date.now() >= wait.until) {
     awaiting.delete(key);
     return false;
   }
@@ -133,38 +195,45 @@ function sessionBusy(key: string, ref: SessionRef): boolean {
 }
 
 function confirmPrompts(key: string, items: readonly FeedItem[]): void {
+  const flying = baseOutbox.store.getState().flying[key];
   useChatUiStore.getState().updatePromptEchoes(key, was => {
     if (was.length === 0) return was;
     const indices = new Map(items.map((item, index) => [item.id, index]));
-    const used = new Set(was.flatMap(entry => entry.state === 'confirmed' ? [entry.promptId] : []));
-    let changed = false;
-    const pending = was.map<ChatPromptEcho>(entry => {
-      if (entry.state !== 'confirmed' || indices.has(entry.promptId)) return entry;
-      changed = true;
-      return { ...entry, state: 'local' };
+    const used = new Set<string>();
+    const pending = was.flatMap<ChatPromptEcho>(entry => {
+      if (entry.state !== 'confirmed') return [entry];
+      const index = indices.get(entry.promptId);
+      const prompt = index === undefined ? undefined : items[index];
+      // Shared Kimi can move the same steered prompt to a later turn.
+      if (prompt?.kind === 'prompt' && (prompt.at === entry.promptAt || entry.batchProvider === 'kimi') &&
+          promptMatches(prompt.text, entry.text)) {
+        used.add(entry.promptId);
+        return [entry];
+      }
+      return entry.id === flying ? [{ ...entry, state: 'evicted' }] : [];
     });
-    const receipts = new Map<string, string>();
+    const receipts = new Map<string, { promptId: string; promptAt: string }>();
     for (const [index, item] of items.entries()) {
       if (item.kind !== 'prompt' || used.has(item.id)) continue;
       // Разные отправки могут прийти одной записью; одинаковые требуют отдельных вхождений.
       const remaining = new Map<string, number>();
+      const at = Date.parse(item.at);
       for (const entry of pending) {
-        if (entry.state === 'confirmed' || receipts.has(entry.id)) continue;
+        if (entry.state === 'confirmed' || entry.state === 'evicted' || receipts.has(entry.id)) continue;
         const after = entry.afterId === null ? undefined : indices.get(entry.afterId);
-        if (!(after === undefined ? Date.parse(item.at) >= entry.since : index > after)) continue;
+        const anchored = after !== undefined && Date.parse(items[after]!.at) === entry.since;
+        if (!(anchored ? index > after : at >= entry.since)) continue;
         const wanted = entry.text.trim().replace(/\r\n/g, '\n');
         const count = remaining.get(wanted) ?? promptMatchCount(item.text, wanted);
         remaining.set(wanted, Math.max(0, count - 1));
-        if (count > 0) receipts.set(entry.id, item.id);
+        if (count > 0) receipts.set(entry.id, { promptId: item.id, promptAt: item.at });
       }
     }
     const next = pending.map<ChatPromptEcho>(entry => {
-      const promptId = receipts.get(entry.id);
-      if (promptId === undefined) return entry;
-      changed = true;
-      return { ...entry, state: 'confirmed', promptId };
+      const receipt = receipts.get(entry.id);
+      return receipt === undefined ? entry : { ...entry, ...receipt, state: 'confirmed' };
     });
-    return changed ? next : was;
+    return next.length === was.length && next.every((entry, index) => entry === was[index]) ? was : next;
   });
 }
 
@@ -177,28 +246,36 @@ function forgetEcho(key: string, id: string, onlyUnconfirmed = false): void {
 
 export async function attemptChatSend(key: string, item: OutboxItem<ChatOutboxPayload>): Promise<AttemptResult> {
   const { ref, text, deps, requestedAt } = item.payload;
-  const feed = useFeedStore.getState().feeds[key];
+  const conversation = trackConversation(key, ref);
+  const generation = conversation.generation;
+  const feed = currentFeed(key);
   const before = feed?.items ?? NO_ITEMS;
   // Ход идёт — по тому же правилу, что в sessionBusy: замороженные элементы нечитаемой ленты не в счёт.
   const active = feed?.status === 'ready' ? turnActive(before) : workingNow(ref);
-  const provider = deps.session(ref)?.provider;
+  const provider = sessionFor(useWorksStore.getState().entries, ref)?.provider ?? deps.session(ref)?.provider;
   const nativeKimi = provider === 'kimi' && hostFeatures(useHostStore.getState().status).has(KIMI_SHARED_TERMINAL_FEATURE);
   const last = before.at(-1);
   // Пока есть якорь, важен порядок строк. При переснимке без якоря сверяем время, не забирая старый промпт.
-  const since = last !== undefined ? Date.parse(last.at) : feed?.status === 'ready' ? -Infinity : Date.now() - CHAT_AWAIT_PROMPT_MS;
+  const attemptedAt = Date.now();
+  const since = last !== undefined ? Date.parse(last.at) : (conversation.staleOwner !== undefined || conversation.staleItems !== undefined)
+    ? attemptedAt : feed?.status === 'ready' ? -Infinity : attemptedAt - CHAT_AWAIT_PROMPT_MS;
   useChatUiStore.getState().updatePromptEchoes(key, (was) => [
-    ...was, { id: item.id, state: 'sending', text, afterId: last?.id ?? null, since,
+    ...was, { id: item.id, state: 'sending', text, afterId: last?.id ?? null, since, attemptedAt,
       ...(provider === 'codex' || nativeKimi ? { batchProvider: provider } : {}) },
   ]);
   const outcome = await sendToAgent(deps.bridge, ref, text, true, requestedAt, item.payload.now === true ? 'steer' : undefined);
+  if (conversations.get(key) !== conversation || generation !== conversation.generation) return { kind: 'sent' };
   deps.onOutcome?.(outcome);
+  const echo = useChatUiStore.getState().promptEchoes[key]?.find(entry => entry.id === item.id);
+  // A feed receipt already proves delivery, even if the transport replies late.
+  if (echo?.state === 'confirmed' || echo?.state === 'evicted') return { kind: 'sent' };
   if (!('error' in outcome) && outcome.submitted) {
-    if (!active && item.payload.now !== true) awaitPrompt(key, item.id);
+    if (!active && item.payload.now !== true && echo?.state === 'sending') awaitPrompt(key, item.id);
     useChatUiStore.getState().updatePromptEchoes(key, (was) =>
       was.map((entry) => entry.id === item.id && entry.state === 'sending' ? {
         ...entry,
         state: active && outcome.steered !== true ? 'queued' : 'submitted',
-        workingSeen: turnActive(useFeedStore.getState().feeds[key]?.items ?? NO_ITEMS) || workingNow(ref),
+        workingSeen: turnActive(currentFeed(key)?.items ?? NO_ITEMS) || workingNow(ref),
       } : entry),
     );
     // Локальные команды (например /clear) могут не оставить промпт вообще.
@@ -232,9 +309,7 @@ export async function attemptChatSend(key: string, item: OutboxItem<ChatOutboxPa
 const baseOutbox = createOutbox<ChatOutboxPayload>(attemptChatSend, {
   ready: (key, item) => {
     const ref = item.payload.ref;
-    const session = useWorksStore.getState().entries.find((entry) =>
-      entry.projectPath === ref.projectPath && entry.map.work.id === ref.workId,
-    )?.map.sessions.find((candidate) => candidate.id === ref.sessionId);
+    const session = sessionFor(useWorksStore.getState().entries, ref);
     const shared = session?.provider === 'kimi' && hostFeatures(useHostStore.getState().status).has(KIMI_SHARED_TERMINAL_FEATURE);
     return (session?.kimiTerminal === undefined || shared) && (item.payload.now === true || !sessionBusy(key, ref));
   },
@@ -243,7 +318,12 @@ const baseOutbox = createOutbox<ChatOutboxPayload>(attemptChatSend, {
 /** Тестам нужна и очистка ожидания промптов. */
 export const chatOutbox = {
   ...baseOutbox,
+  enqueue(key: string, payload: ChatOutboxPayload): string {
+    trackConversation(key, payload.ref);
+    return baseOutbox.enqueue(key, payload);
+  },
   resetForTests(): void {
+    conversations.clear();
     awaiting.clear();
     baseOutbox.resetForTests();
   },
@@ -253,14 +333,72 @@ export const chatOutbox = {
 function kickAll(): void {
   for (const key of Object.keys(baseOutbox.store.getState().byKey)) baseOutbox.kick(key);
 }
+/** Нативный промпт, принятый до смены владельца, уже появится в его ленте.
+ * Старую локальную запись и очередь не переносим, даже если текст совпал. */
+function observeOwner(key: string, conversation: ChatConversation, owner: FeedConversation | null): boolean {
+  const previous = conversation.owner;
+  conversation.owner = owner;
+  if (previous === null || (owner !== null && sameAgent(previous, owner) &&
+    (previous.providerSessionId === null || previous.providerSessionId === owner.providerSessionId))) return false;
+  conversation.generation++;
+  useChatUiStore.getState().updatePromptEchoes(key, was => was.length === 0 ? was : []);
+  awaiting.delete(key);
+  baseOutbox.clear(key);
+  return true;
+}
+
 useFeedStore.subscribe((state, previous) => {
   if (state.feeds === previous.feeds) return;
   for (const [key, feed] of Object.entries(state.feeds)) {
-    if (feed.status === 'ready' && feed !== previous.feeds[key]) confirmPrompts(key, feed.items);
+    if (feed.status !== 'ready' || feed === previous.feeds[key]) continue;
+    const conversation = trackFeedConversation(key, feed);
+    if (conversation === undefined || currentFeed(key) === undefined) continue;
+    if (feed.conversation !== undefined) observeOwner(key, conversation, feed.conversation);
+    delete conversation.staleItems;
+    delete conversation.staleOwner;
+    confirmPrompts(key, feed.items);
+  }
+  for (const key of Object.keys(previous.feeds)) {
+    if (state.feeds[key] !== undefined) continue;
+    const conversation = conversations.get(key);
+    if (conversation === undefined) continue;
+    delete conversation.staleItems;
+    if (baseOutbox.items(key).length === 0 && !useChatUiStore.getState().promptEchoes[key]?.length) {
+      conversations.delete(key);
+      awaiting.delete(key);
+    }
   }
   kickAll();
 });
-useWorksStore.subscribe(kickAll);
+baseOutbox.store.subscribe((state, previous) => {
+  if (state.flying === previous.flying) return;
+  for (const [key, id] of Object.entries(previous.flying)) {
+    if (state.flying[key] !== id) {
+      useChatUiStore.getState().updatePromptEchoes(key, was =>
+        was.some(entry => entry.id === id && entry.state === 'evicted')
+          ? was.filter(entry => entry.id !== id) : was);
+    }
+  }
+});
+useWorksStore.subscribe((state, previous) => {
+  if (state.entries === previous.entries) return;
+  for (const [key, conversation] of conversations) {
+    const before = sessionOwner(sessionFor(previous.entries, conversation.ref));
+    const next = sessionOwner(sessionFor(state.entries, conversation.ref));
+    if (sameConversation(before, next) || sameConversation(conversation.owner, next)) continue;
+    // Запоздавшая карта не возвращает владельца старой ленты.
+    if (before === null && conversation.owner !== null) continue;
+    const reset = observeOwner(key, conversation, next);
+    if (next === null) {
+      conversations.delete(key);
+      continue;
+    }
+    const feed = useFeedStore.getState().feeds[key];
+    if (before !== null && (reset || feed?.conversation !== undefined)) conversation.staleOwner = before;
+    if (reset && feed?.conversation === undefined && feed !== undefined) conversation.staleItems = feed.items;
+  }
+  kickAll();
+});
 useActivityStore.subscribe((state, previous) => {
   for (const [key, activity] of Object.entries(state.byRef)) {
     if (activity === previous.byRef[key]) continue;

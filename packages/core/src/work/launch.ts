@@ -1093,6 +1093,43 @@ export async function startSession(
   if (started !== undefined) await stampNativeContext(projectPath, workId, sessionId, started, nativeContextRevision).catch(() => {});
 }
 
+/**
+ * Record a root rollout verified by the host against the live PTY's writable descriptors.
+ * The map lock fences replacement/stop, and the host rechecks its own handle inside the lock.
+ */
+export async function recordCodexProcessThread(
+  projectPath: string,
+  workId: string,
+  sessionId: string,
+  proof: { pid: number; startedAtProcess: string; threadId: string },
+  current: () => boolean,
+): Promise<'recorded' | 'unchanged' | 'launch-pending' | 'rejected'> {
+  let result: 'recorded' | 'unchanged' | 'launch-pending' | 'rejected' = 'rejected';
+  await updateMap(projectPath, workId, (map) => {
+    const session = map.sessions.find(candidate => candidate.id === sessionId);
+    if (session?.provider !== 'codex' || session.lifecycle === 'closed' || !current()) return;
+    if (session.lifecycle !== 'active' || session.launchedBy !== 'host' || session.pid !== proof.pid ||
+        session.startedAtProcess !== proof.startedAtProcess) {
+      result = 'launch-pending';
+      return;
+    }
+    const binding = session.codexThreadBinding;
+    if (map.sessions.some(other => other !== session && other.lifecycle === 'active' &&
+        other.provider === 'codex' && other.providerSessionId === proof.threadId)) return;
+    if (binding !== undefined && (binding.pid !== proof.pid || binding.startedAtProcess !== proof.startedAtProcess)) return;
+    if (session.providerSessionId === proof.threadId && (binding === undefined || binding.threadId === proof.threadId)) {
+      result = 'unchanged';
+      return;
+    }
+    if (binding !== undefined) {
+      binding.threadId = proof.threadId;
+    }
+    session.providerSessionId = proof.threadId;
+    result = 'recorded';
+  });
+  return result;
+}
+
 /** Окно, в котором старты двух Codex-сессий одной папки не различить по времени логов. */
 const UNBOUND_NEIGHBOUR_WINDOW_MS = 60_000;
 

@@ -49,9 +49,8 @@ function firstContentText(payload: RawRecord): string | null {
 /**
  * `session_meta` порождённого треда: подагента, внутреннего треда или неинтерактивного запуска.
  * Признаки — заданный `parent_thread_id` и `source`, отличный от `cli` (`"exec"`, `{"subagent": …}`,
- * `{"internal": …}`; `codex-rs/protocol/src/protocol.rs`). Лога без `source` (Codex до появления поля)
- * это не касается: пустого значения мало, чтобы записать тред в порождённые, и старая привязка по
- * cwd и времени для него остаётся.
+ * `{"internal": …}`; `codex-rs/protocol/src/protocol.rs`), либо `thread_source`, отличный от `user`.
+ * Старый лог без этих полей по-прежнему считается кандидатом на корневой тред.
  */
 function isSpawnedMeta(payload: RawRecord): boolean {
   const parent = payload['parent_thread_id'];
@@ -59,7 +58,9 @@ function isSpawnedMeta(payload: RawRecord): boolean {
     return true;
   }
   const source = payload['source'];
-  return source !== undefined && source !== null && source !== 'cli';
+  const threadSource = payload['thread_source'];
+  return (source !== undefined && source !== null && source !== 'cli') ||
+    (threadSource !== undefined && threadSource !== null && threadSource !== 'user');
 }
 
 /**

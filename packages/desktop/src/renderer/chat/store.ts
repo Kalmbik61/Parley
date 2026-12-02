@@ -31,7 +31,7 @@
 
 import { create } from 'zustand';
 import type { FeedDecision, FeedItem } from '@parley/core';
-import { refKey, type EventData, type FeedDecisions, type Result, type SessionRef } from '@parley/protocol';
+import { refKey, type EventData, type FeedConversation, type FeedDecisions, type Result, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { hostMethods } from '../lib/capabilities.js';
@@ -42,6 +42,8 @@ import { cardKey, useChatUiStore } from './ui-store.js';
 export type FeedStatus = 'loading' | 'ready' | 'error';
 
 export interface FeedEntry {
+  /** От кого пришла лента. Старые хосты не передают это поле. */
+  conversation?: FeedConversation;
   items: FeedItem[];
   revision: number;
   /** Режим разрешений сессии (сырая строка CLI) из снимка и дельт; `null` — не известен (кусок 4a, решение К). */
@@ -189,14 +191,21 @@ export const useFeedStore = create<FeedState>((set, get) => {
     const generation = feed.generation;
     const stale = (): boolean => opened.get(key) !== feed || feed.generation !== generation || bridge !== current;
     const prev = get().feeds[key];
-    patch(key, { items: prev?.items ?? [], revision: prev?.revision ?? 0, mode: prev?.mode ?? null, decisions: prev?.decisions ?? null, status: 'loading' });
+    patch(key, { items: prev?.items ?? [], revision: prev?.revision ?? 0,
+      mode: prev?.mode ?? null, decisions: prev?.decisions ?? null, status: 'loading',
+      ...(prev?.conversation === undefined ? {} : { conversation: prev.conversation }),
+    });
     current
       .call('feed.subscribe', { ref: feed.ref })
       .then(() => (stale() ? null : current.call('feed.snapshot', { ref: feed.ref })))
       .then((snapshot) => {
         if (snapshot === null || stale()) return;
         feed.loading = false;
-        patch(key, { items: snapshot.items, revision: snapshot.revision, mode: snapshot.mode, decisions: snapshot.decisions ?? null, status: 'ready' });
+        const { conversation } = snapshot;
+        patch(key, { items: snapshot.items, revision: snapshot.revision, mode: snapshot.mode,
+          decisions: snapshot.decisions ?? null, status: 'ready',
+          ...(conversation === undefined ? {} : { conversation }),
+        });
         settleAfterSnapshot(key, snapshot.items);
         const queued = feed.queued.sort((a, b) => a.revision - b.revision);
         feed.queued = [];
@@ -217,7 +226,10 @@ export const useFeedStore = create<FeedState>((set, get) => {
         const { message } = decodeIpcError(error);
         console.warn('[parley] feed', message);
         const was = get().feeds[key];
-        patch(key, { items: was?.items ?? [], revision: was?.revision ?? 0, mode: was?.mode ?? null, decisions: was?.decisions ?? null, status: 'error', error: message });
+        patch(key, { items: was?.items ?? [], revision: was?.revision ?? 0,
+          mode: was?.mode ?? null, decisions: was?.decisions ?? null, status: 'error', error: message,
+          ...(was?.conversation === undefined ? {} : { conversation: was.conversation }),
+        });
       });
   };
 
@@ -247,11 +259,13 @@ export const useFeedStore = create<FeedState>((set, get) => {
 
   /** Применяет дельту revision+1 к открытой ленте: элементы, revision, режим, решения и карточки. */
   const applyChanged = (key: string, entry: FeedEntry, delta: EventData<'feed.changed'>): void => {
+    const { conversation } = delta;
     patch(key, {
       ...entry,
       items: applyDelta(entry.items, delta.upsert, delta.removed),
       revision: delta.revision,
       mode: delta.mode,
+      ...(conversation === undefined ? {} : { conversation }),
       decisions: delta.decisions === undefined ? entry.decisions : delta.decisions,
     });
     // Карточка сменила состояние или ушла — её решение, пометка и черновик своё отслужили.

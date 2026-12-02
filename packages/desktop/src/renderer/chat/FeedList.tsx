@@ -68,6 +68,8 @@ export interface QueuedPrompt {
   id: string;
   text: string;
   state?: 'queued' | 'submitted' | 'awaiting-kimi' | 'local';
+  /** For completed local-only prompts, keep the send at its turn rather than at the tail. */
+  placement?: { afterId: string | null; since: number; attemptedAt: number };
 }
 
 /** Сообщение в очереди окна (`chat-outbox.ts`): ждёт отправки или не ушло; `flying` — отправка уже идёт. */
@@ -219,10 +221,27 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
       return next;
     });
   }, []);
+  const { index, placed, breakGroupsBefore } = useMemo(() => {
+    const index = new Map(items.map((item, at) => [item.id, at]));
+    const placed = queued.flatMap(entry => {
+      const placement = entry.placement;
+      if (placement === undefined) return [];
+      const anchor = placement.afterId === null ? undefined : index.get(placement.afterId);
+      const position = anchor !== undefined && Date.parse(items[anchor]!.at) === placement.since
+        ? anchor + 1 : items.findIndex(item => Date.parse(item.at) >= placement.attemptedAt);
+      return [{ entry, position: position < 0 ? items.length : position }];
+    }).sort((a, b) => a.position - b.position);
+    // Локальный промпт разрывает группу вызовов, но не открывает новый ход в ленте.
+    const breakGroupsBefore = placed.length === 0 ? undefined : new Set(placed.flatMap(({ position }) => {
+      const item = items[position];
+      return item === undefined ? [] : [item.id];
+    }));
+    return { index, placed, breakGroupsBefore };
+  }, [items, queued]);
   const { foldRows, forcedKey } = useMemo(() => {
     const open = new Set<string>();
     for (const id of expanded) if (id.startsWith('group:')) open.add(id.slice('group:'.length));
-    const first = foldFeed(items, fold, open);
+    const first = foldFeed(items, fold, open, breakGroupsBefore);
     // Фокус читаем из DOM в момент расчёта: размонтированная строка blur не шлёт, и запомненный id устарел бы.
     const active = document.activeElement;
     const focused = scroller !== null && active !== null && scroller.contains(active)
@@ -230,8 +249,8 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
       : null;
     const hiding = focused === null ? undefined : first.find((row) => row.kind === 'group' && !row.open && row.items.some((item) => item.id === focused));
     if (hiding === undefined) return { foldRows: first, forcedKey: null };
-    return { foldRows: foldFeed(items, fold, new Set([...open, hiding.key])), forcedKey: hiding.key };
-  }, [items, fold, expanded, scroller]);
+    return { foldRows: foldFeed(items, fold, new Set([...open, hiding.key]), breakGroupsBefore), forcedKey: hiding.key };
+  }, [items, fold, expanded, scroller, breakGroupsBefore]);
   useLayoutEffect(() => {
     if (forcedKey !== null) setExpanded((was) => new Set(was).add(groupOpenKey(forcedKey)));
   }, [forcedKey]);
@@ -239,6 +258,13 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
   const rows: Row[] = useMemo(() => {
     const out: Row[] = [];
     let control: Extract<Row, { control: unknown }> | null = null;
+    let nextLocal = 0;
+    const flushLocal = (position: number): void => {
+      while (placed[nextLocal] !== undefined && placed[nextLocal]!.position <= position) {
+        const { entry } = placed[nextLocal++]!;
+        out.push({ key: `outbox:${entry.id}`, queued: entry });
+      }
+    };
     // Разделитель замены встаёт по времени `at` перед первой строкой с элементами, что появилась позже него;
     // строка-управление времени не имеет — разделитель ждёт следующую.
     const pending = [...dividers].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -251,6 +277,7 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
     for (const row of foldRows) {
       if (row.kind === 'item') {
         flushDividers(row.item.at);
+        flushLocal(index.get(row.item.id)!);
         if (row.item.kind === 'prompt') control = null;
         const localId = localPromptIds?.get(row.item.id);
         out.push({ key: localId === undefined ? row.key : `outbox:${localId}`, item: row.item });
@@ -259,16 +286,18 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
         out.push(control);
       } else {
         flushDividers(row.items[0]!.at);
+        flushLocal(index.get(row.items[0]!.id)!);
         control?.control.groupKeys.push(row.key);
         out.push({ key: `group:${row.key}`, group: row });
       }
     }
     for (const divider of pending) out.push({ key: divider.id, divider });
+    flushLocal(items.length);
     return out;
-  }, [foldRows, dividers, localPromptIds]);
+  }, [foldRows, index, items.length, dividers, localPromptIds, placed]);
   const allRows: Row[] = [
     ...rows,
-    ...queued.map((entry) => ({ key: `outbox:${entry.id}`, queued: entry })),
+    ...queued.filter(entry => entry.placement === undefined).map((entry) => ({ key: `outbox:${entry.id}`, queued: entry })),
     ...outbox.map((entry) => ({ key: `outbox:${entry.id}`, outbox: entry })),
     ...letters.map((entry) => ({ key: `letter:${entry.id}`, letter: entry })),
   ];

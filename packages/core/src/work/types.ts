@@ -165,7 +165,7 @@ export interface CodexThreadBinding {
   launchRevision: string;
   pid: number;
   startedAtProcess: string;
-  /** null — launch/fallback ещё не подтверждён root MCP вызовом. */
+  /** null — корневой тред ещё не подтверждён вызовом MCP или открытым журналом процесса. */
   threadId: string | null;
 }
 
