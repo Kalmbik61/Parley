@@ -83,6 +83,54 @@ export function kimiStartedId(view: readonly string[]): string | undefined {
   return view.map(line => line.match(/^\s*Started a new session \((session_[a-f0-9-]+)\)\.\s*$/)?.[1]).findLast(value => value !== undefined);
 }
 
+const cacheChoices = ['Compact and continue', 'Start a new session', 'Continue as-is', "Don't ask me again"];
+const cacheDescriptions = [
+  'one-time compact cost · cheapest way to keep this topic',
+  'zero context cost · best for a new task',
+  'full history kept · highest cost per turn',
+];
+
+/** Stock 2.8.1 CacheHintDialogComponent, separate from model-switch and wire questions. */
+export function kimiCacheHintMenu(view: readonly string[]) {
+  const all = view.map(line => line.trim()).filter(Boolean);
+  const end = all.findLastIndex(line => divider.test(line));
+  const footer = all.slice(end + 1);
+  // Editor replacements keep the transcript above and stock footer below them.
+  // A later composer, clipped dialog or quoted block followed by ordinary text is not active.
+  if (end < 8 || (footer.length === 0 ? end !== 8 : footer.length > 2 ||
+      !/(?:^|\s)context: \d+%(?: \(\d+(?:\.\d+)?[kM]?\/\d+(?:\.\d+)?[kM]?\))?$/.test(footer.at(-1)!))) return;
+  const lines = all.slice(end - 8, end + 1);
+  if (lines.length !== 9 || !divider.test(lines[0]!) || !divider.test(lines[8]!) ||
+      !/^This session has been idle for (?:[1-9]\d*m|[1-9]\d*h(?: [1-9]\d*m)?|[1-9]\d*d(?: [1-9]\d*h)?) and is ~\d+(?:\.\d+)?[kM]? tokens\.$/.test(lines[1]!) ||
+      lines[2] !== '↑↓ navigate · Enter select · Esc cancel' ||
+      lines[3] !== 'Cache expired — the next message re-sends the entire history at full price.') return;
+  let selected = -1;
+  const rows: string[] = [];
+  for (const [index, label] of cacheChoices.entries()) {
+    const row = lines[index + 4]!;
+    const marked = row.startsWith('❯ ');
+    const text = marked ? row.slice(2).trimStart() : row;
+    if (marked) {
+      if (selected >= 0) return;
+      selected = index;
+    }
+    const description = cacheDescriptions[index];
+    if (description === undefined) {
+      if (text !== label) return;
+    } else {
+      if (!text.startsWith(label + ' ')) return;
+      const shown = text.slice(label.length).trim();
+      // Stock truncates long option descriptions with three dots at narrow widths.
+      if (shown !== description && !(shown.endsWith('...') && shown.length > 6 && description.startsWith(shown.slice(0, -3)))) return;
+    }
+    rows.push(text);
+  }
+  if (selected < 0) return;
+  const title = lines[1]!;
+  return { title, detail: `${title}\n${lines[3]}`, options: [...cacheChoices], selected,
+    fingerprint: JSON.stringify([title, lines[3], rows]) };
+}
+
 export function kimiParleyCount(view: readonly string[]): number | undefined {
   const row = view.map(line => line.match(/^\s*│\s+parley\s+connected\s+stdio\s+(\d+) tools?\s*│\s*$/)?.[1]).findLast(value => value !== undefined);
   return row === undefined ? undefined : Number(row);

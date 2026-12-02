@@ -3464,7 +3464,7 @@ export function createFeedService(
       // A native screen can change before the wire commits its resolution. Keep the card
       // pending (Terminal-only while unrecognized) rather than losing the authoritative outcome.
       const gone = feed.state.items.filter(item => isPendingCard(item) && item.id.startsWith('kimi:') && !ids.has(item.id) &&
-        (!unresolved || item.id.startsWith('kimi:folder-trust:'))).map(item => item.id);
+        (!unresolved || /^kimi:(?:folder-trust|cache-hint):/.test(item.id))).map(item => item.id);
       const settled = settleCards(feed.state, 'stale', at(), gone);
       const added = requests.flatMap(request => {
         if (settled.state.items.some(item => item.id === `kimi:${request.id}`)) return [];
@@ -3683,8 +3683,8 @@ export function createFeedService(
       }
       if (options.kimiNativeDecide !== undefined && feed.provider === 'kimi' && cardId.startsWith('kimi:')) {
         const result = options.kimiNativeDecide(ref, cardId.slice(5), decision);
-        // A startup decision precedes the wire session, so no wire event can settle this card.
-        if (card.kind !== 'question' || !cardId.startsWith('kimi:folder-trust:') || decision.kind !== 'question') return result;
+        // Native screen questions have no wire request whose resolution could settle the card.
+        if (card.kind !== 'question' || !/^kimi:(?:folder-trust|cache-hint):/.test(cardId) || decision.kind !== 'question') return result;
         return result.then(outcome => {
           const question = card.questions[0]!.question;
           const answer = decision.values?.answer ?? decision.answers[question];
