@@ -22,3 +22,7 @@ Run the changed suites and repository typecheck, review the full diff and exerci
 ### Narrow Kimi terminals
 
 Extend the cache-hint recognizer and native question projection for these measured 48- and 64-column layouts. Require the complete action labels, native frame, help row and active highlight. Preserve the visible title, including its ellipsis when the token count is hidden. Present the full known cost explanation and option descriptions in Chat through the existing structured question schema. Verify the three common widths against the stock captures and reject a missing or truncated action label.
+
+### Readability in Chat
+
+An Electron check at a 1,150-pixel window width showed that the toolbar label can be clipped when the side panels are open. Show the same eligible Codex status in the Chat pane immediately above the composer, with a visible localized label, accessible status semantics, and a small progress indicator respecting reduced motion. Keep one visible label inside Chat and retain the existing Terminal and sidebar indicators. Check that completion clears the row, a reused session can display it, and another session's activity cannot trigger it.

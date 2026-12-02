@@ -314,6 +314,22 @@ describe('ChatToolbar — CLI status in Chat and Terminal', () => {
     expect(screen.queryByText('Compacting context')).toBeNull();
   });
 
+  it('suppresses only the composer compaction duplicate in Chat, retaining Terminal and other statuses', () => {
+    const session = makeSession(ref.sessionId, 'Codex', { provider: 'codex' });
+    useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [session] })] });
+    useLayoutStore.setState({ layouts: { [KEY]: openTab(emptyLayout(), { kind: 'terminal', id: tabId, sessionId: ref.sessionId }, 'active') } });
+    const entry = makeActivity(ref, 'idle');
+    useActivityStore.setState({ byRef: { [refKey(ref)]: { ...entry, terminalStatus: { state: 'compacting' } } } });
+    const props = { workKey: KEY, tabId, available: true, provider: 'codex', compactingInComposer: true };
+    const { rerender } = render(<ChatToolbar {...props} view="chat" />);
+    expect(screen.queryByText(S.cliStatus.compacting)).toBeNull();
+    rerender(<ChatToolbar {...props} view="terminal" />);
+    expect(screen.getByText(S.cliStatus.compacting)).toBeTruthy();
+    rerender(<ChatToolbar {...props} view="chat" />);
+    act(() => useActivityStore.setState({ byRef: { [refKey(ref)]: { ...entry, terminalStatus: { state: 'working' } } } }));
+    expect(screen.getByText(S.cliStatus.working)).toBeTruthy();
+  });
+
   it.each(['done', 'failed'] as const)('keeps ordinary advisories hidden after result %s', (result) => {
     const session = makeSession(ref.sessionId, 'Codex', { provider: 'codex', result });
     expect(terminalStatusLabel(session, { ...makeActivity(ref, 'idle'), terminalStatus: { state: 'working' } })).toBeNull();
