@@ -1,11 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FeedDecision } from '@parley/core';
 import type { KimiRequest, SessionRef } from '@parley/protocol';
 import { expect, it, vi } from 'vitest';
 import { fakePty } from '../../test/fake-pty.js';
-import { cacheChoices, cacheCost, cacheScreen, cacheTitle, cacheViewport } from '../../test/kimi-cache-hint.js';
+import { cacheChoices, cacheCost, cacheDescriptions, cacheScreen, cacheTitle, cacheViewport } from '../../test/kimi-cache-hint.js';
+import { kimiInteraction } from '../feed/kimi-interactions.js';
 import { kimiCacheHintMenu } from './native-screen.js';
 import { createKimiNativeSession } from './native-session.js';
 
@@ -13,6 +15,107 @@ const ref: SessionRef = { projectPath: '/tmp/project', workId: 'w-01', sessionId
 const sessionId = 'session_00000000-0000-4000-8000-000000000001';
 const nextId = 'session_00000000-0000-4000-8000-000000000002';
 const poll = { interval: 20, timeout: 2_000 };
+// Stock Kimi Code 2.8.1 dialog/context rows; welcome banners and generated paths omitted.
+const captures: Record<string, string[]> = JSON.parse(readFileSync(
+  new URL('../../test/kimi-cache-hint-captures.json', import.meta.url), 'utf8'));
+
+it.each([48, 64, 80, 110])('recognizes the stock %i-column cache hint with its visible title and full warning', width => {
+  const title = width === 48 ? 'This session has been idle for 1m and is ~...'
+    : 'This session has been idle for 1m and is ~83 tokens.';
+  expect(kimiCacheHintMenu(captures[width]!)).toMatchObject({ title, detail: cacheCost, options: cacheChoices, selected: 0 });
+});
+
+it.each([
+  'This session has been idle for 1m and is ~8...',
+  'This session has been idle for 1m and is ~83 tok...',
+  'This session has been idle for 1m and is ~12....',
+  'This session has been idle for 1m and is ~12.5k t...',
+  'This session has been idle for 12h 34m and is...',
+  'This session has been idle for 12h 34m and...',
+  'This session has been idle for 12h 34m...',
+])('preserves a valid partial stock title: %s', title => {
+  const screen = captures[48]!.map(line => line.includes('This session has been idle') ? title : line);
+  expect(kimiCacheHintMenu(screen)).toMatchObject({ title, detail: cacheCost, options: cacheChoices, selected: 0 });
+});
+
+it.each([
+  'This session has been idle for 0m and is ~8...',
+  'This session has been idle for 12h 3...',
+  'This session has been idle for 1m unrelated...',
+  'This session has been idle for 1m and is ~8 nope...',
+  'This session has been idle for 1m and is ~12.k...',
+  'This session has been idle for 1m and is ~83 tokenz...',
+  'This session has been idle for 1m and is ~83 tok',
+])('rejects an invalid partial stock title: %s', title => {
+  const screen = captures[48]!.map(line => line.includes('This session has been idle') ? title : line);
+  expect(kimiCacheHintMenu(screen)).toBeUndefined();
+});
+
+it.each([48, 64])('rejects incomplete or altered controls in the %i-column capture', width => {
+  const screen = captures[width]!;
+  const title = screen.findIndex(line => line.includes('This session has been idle'));
+  for (const label of cacheChoices) {
+    const row = screen.findIndex(line => line.includes(label));
+    expect(kimiCacheHintMenu(screen.toSpliced(row, 1))).toBeUndefined();
+    expect(kimiCacheHintMenu(screen.map(line => line.replace(label, label.slice(0, -3) + '...')))).toBeUndefined();
+  }
+  for (const changed of [
+    screen.map(line => line.replace('❯', ' ')),
+    screen.map(line => line.replace('Esc cancel', 'Esc ...')),
+    screen.map(line => line.replace('Cache expired — the next message re-sends', 'Cache expired — a different message')),
+    screen.map(line => line.includes('Cache expired') ? 'Cache expired — the next message re-sends fake...' : line),
+    screen.map(line => line.replace(/─/g, ' ')),
+    screen.toSpliced(title, 1, 'This session has been idle for ...'),
+    screen.toSpliced(title, 1, 'This session has been idle for 1m and is ~oops...'),
+  ]) expect(kimiCacheHintMenu(changed)).toBeUndefined();
+});
+
+it.each([48, 64])('confirms all four exact choices from the %i-column capture after observing each repaint', async width => {
+  for (const choice of cacheChoices) await fixture(async f => {
+    const screen = captures[width]!;
+    const first = screen.findIndex(line => line.includes(cacheChoices[0]!));
+    const repaint = (selected: number) => screen.map((line, index) => {
+      const unmarked = line.replace('❯', ' ');
+      return index === first + selected ? unmarked.replace('     ', '   ❯ ') : unmarked;
+    });
+    f.pty.screen = repaint(0);
+    await expect.poll(f.cards, poll).toHaveLength(1);
+    const write = f.pty.manager.write;
+    let selected = 0;
+    f.pty.manager.write = (target, key) => {
+      write(target, key);
+      if (key === '\x1b[B') f.pty.screen = repaint(++selected);
+      if (key === '\r') f.pty.screen = [];
+    };
+    expect(await f.answer(choice)).toEqual({ applied: true, state: 'answered' });
+    expect(f.pty.writes).toEqual([...Array(cacheChoices.indexOf(choice)).fill('\x1b[B'), '\r']);
+  });
+});
+
+it('keeps the visible truncated warning in the menu identity', () => {
+  const screen = captures[64]!;
+  const expanded = screen.map(line => line.includes('Cache expired') ? cacheCost : line);
+  expect(kimiCacheHintMenu(screen)?.fingerprint).not.toBe(kimiCacheHintMenu(expanded)?.fingerprint);
+});
+
+it.each([48, 64])('projects the %i-column hint with one title and complete option descriptions', async width => {
+  await fixture(async f => {
+    f.pty.screen = [...captures[width]!];
+    await expect.poll(f.cards, poll).toHaveLength(1);
+    const interaction = kimiInteraction(f.card(), '2026-12-02T00:00:00Z');
+    expect(interaction?.card).toMatchObject({ kind: 'question', formPrompt: cacheCost,
+      questions: [{ question: width === 48 ? 'This session has been idle for 1m and is ~...'
+        : 'This session has been idle for 1m and is ~83 tokens.',
+      options: cacheChoices.map((label, i) => ({ value: label, label, description: cacheDescriptions[i] ?? null })),
+      }],
+    });
+    expect(await f.answer('Compact and cont...')).toEqual({ applied: false, state: 'pending' });
+    expect(f.pty.writes).toEqual([]);
+    f.resize();
+    expect(await f.answer(cacheChoices[0]!)).toEqual({ applied: false, state: 'stale' });
+    expect(f.pty.writes).toEqual([]);
+  });
+});
 
 it('recognizes only a complete stock cache dialog with one observed highlight', () => {
   const menu = kimiCacheHintMenu(cacheScreen(2));
@@ -94,7 +197,9 @@ it.each(cacheChoices)('projects and confirms %s without a model or wire request'
     await expect.poll(f.cards, poll).toHaveLength(1);
     const request = f.card();
     expect(request).toMatchObject({ kind: 'elicitation', message: expect.stringContaining(cacheCost), requestedSchema: {
-      properties: { answer: { title: cacheTitle, enum: cacheChoices } },
+      properties: { answer: { title: cacheTitle, oneOf: cacheChoices.map((label, i) => ({
+        const: label, ...(cacheDescriptions[i] ? { description: cacheDescriptions[i] } : {}),
+      })) } },
     } });
     let selected = 0;
     const write = f.pty.manager.write;

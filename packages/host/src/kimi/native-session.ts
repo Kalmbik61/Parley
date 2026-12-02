@@ -178,7 +178,11 @@ export function createKimiNativeSession(options: Options) {
       }
       const hint = live.cacheHint!;
       if (!hint.retired) cards.push({ kind: 'elicitation', id: hint.id, message: cache.detail, requestedSchema: {
-        type: 'object', required: ['answer'], properties: { answer: { type: 'string', title: cache.title, enum: cache.options } },
+        type: 'object', required: ['answer'], properties: { answer: { type: 'string', title: cache.title,
+          oneOf: cache.options.map((label, index) => ({ const: label,
+            ...(cache.descriptions[index] === undefined ? {} : { description: cache.descriptions[index] }),
+          })),
+        } },
       } });
     }
     for (const pending of live.pending.values()) {

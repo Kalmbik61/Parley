@@ -89,6 +89,20 @@ const cacheDescriptions = [
   'zero context cost · best for a new task',
   'full history kept · highest cost per turn',
 ];
+const cacheCost = 'Cache expired — the next message re-sends the entire history at full price.';
+
+function cacheHintTitle(title: string): boolean {
+  const match = title.match(/^This session has been idle for (?:[1-9]\d*m|[1-9]\d*h(?: [1-9]\d*m)?|[1-9]\d*d(?: [1-9]\d*h)?)(.*)$/);
+  if (!match) return false;
+  const tail = match[1]!;
+  if (/^ and is ~\d+(?:\.\d+)?[kM]? tokens\.$/.test(tail)) return true;
+  if (!tail.endsWith('...')) return false;
+  // Resizing can cut the fixed tail, token count or unit after a complete idle duration.
+  const shown = tail.slice(0, -3);
+  if (' and is ~'.startsWith(shown)) return true;
+  const count = shown.match(/^ and is ~\d+(?:\.\d+)?[kM]?(.*)$/);
+  return (count !== null && ' tokens.'.startsWith(count[1]!)) || /^ and is ~\d+\.$/.test(shown);
+}
 
 /** Stock 2.8.1 CacheHintDialogComponent, separate from model-switch and wire questions. */
 export function kimiCacheHintMenu(view: readonly string[]) {
@@ -101,9 +115,11 @@ export function kimiCacheHintMenu(view: readonly string[]) {
       !/(?:^|\s)context: \d+%(?: \(\d+(?:\.\d+)?[kM]?\/\d+(?:\.\d+)?[kM]?\))?$/.test(footer.at(-1)!))) return;
   const lines = all.slice(end - 8, end + 1);
   if (lines.length !== 9 || !divider.test(lines[0]!) || !divider.test(lines[8]!) ||
-      !/^This session has been idle for (?:[1-9]\d*m|[1-9]\d*h(?: [1-9]\d*m)?|[1-9]\d*d(?: [1-9]\d*h)?) and is ~\d+(?:\.\d+)?[kM]? tokens\.$/.test(lines[1]!) ||
+      !cacheHintTitle(lines[1]!) ||
       lines[2] !== '↑↓ navigate · Enter select · Esc cancel' ||
-      lines[3] !== 'Cache expired — the next message re-sends the entire history at full price.') return;
+      // Stock 48/64-column layouts ellipsize the warning after this distinctive prefix.
+      (lines[3] !== cacheCost && !(lines[3]!.startsWith('Cache expired — the next message re-sends ') &&
+        lines[3]!.endsWith('...') && cacheCost.startsWith(lines[3]!.slice(0, -3))))) return;
   let selected = -1;
   const rows: string[] = [];
   for (const [index, label] of cacheChoices.entries()) {
@@ -127,7 +143,7 @@ export function kimiCacheHintMenu(view: readonly string[]) {
   }
   if (selected < 0) return;
   const title = lines[1]!;
-  return { title, detail: `${title}\n${lines[3]}`, options: [...cacheChoices], selected,
+  return { title, detail: cacheCost, options: [...cacheChoices], descriptions: [...cacheDescriptions], selected,
     fingerprint: JSON.stringify([title, lines[3], rows]) };
 }
 
