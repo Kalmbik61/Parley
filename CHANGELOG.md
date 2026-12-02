@@ -4,6 +4,13 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## 0.41.1
+
+### Fixed
+
+- **Codex context compaction stays visible in Chat.** Manual and automatic compaction show a live status above the Chat composer. ([#286](https://github.com/Kalmbik61/Parley/pull/286))
+- **Kimi cache expiry choices are available from Chat.** When cached context expires, choose Compact and continue, Start a new session, Continue as-is, or Don't ask me again. ([#286](https://github.com/Kalmbik61/Parley/pull/286))
+
 ## 0.41.0
 
 ### Added
