@@ -13,7 +13,7 @@ import { seedTrust } from './trust-seed.js';
  * Claude) упирается в лимит (хук `StopFailure` с `rate_limit`, как в `stuck-sessions.spec.ts`) — баннер «Out of … usage»
  * над полем ввода → «Continue on another provider…» → диалог → Codex-заглушка. Карта: та же сессия, те же комнаты и
  * ребёнок, одна запись `previousAgents`; новый процесс получил пакет передачи; ведущему ушло письмо `parley`
- * «… continues on …»; в ленте чата — разделитель «Continued on …».
+ * «… continues on …»; в ленте чата — старый разговор, разделитель «Continued on …» и ответ нового агента.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -120,13 +120,28 @@ test.describe('замена агента сессии (спека 2026-10-30, р
       seeded.sessions.find((s) => s.id === childId)!.parent = leadId;
       replaceStoredMapE2E(home, project, workId, withoutLettersE2E(seeded));
 
-      // Лимит: хук от имени ведущего.
-      await typeLine(window, lead, `STUB_HOOK ${JSON.stringify({ hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: SESSION_LIMIT })}`);
-
-      // Вкладка ведущего открыта чатом (проба версий включена) — над полем ввода баннер лимита.
       await app.evaluate(({ BrowserWindow }, target) => {
         BrowserWindow.getAllWindows()[0]?.webContents.send('app:focus-target', target);
       }, { kind: 'session', ref: lead });
+      const chat = window.getByTestId('chat-view');
+      const composer = chat.getByTestId('chat-composer').getByRole('textbox');
+      const oldPrompt = 'Old conversation receipt';
+      const oldAnswer = 'Original agent reply';
+      await expect(composer).toBeVisible({ timeout: 15_000 });
+      await composer.fill(oldPrompt);
+      await composer.press('Enter');
+      const queued = chat.getByTestId('chat-queued');
+      await expect(queued).toContainText(oldPrompt);
+      const sendNow = chat.getByRole('button', { name: 'Send now' });
+      if (await sendNow.isVisible()) await sendNow.click();
+      await expect(queued).toHaveAttribute('data-state', /^(queued|submitted)$/);
+      await typeLine(window, lead, `STUB_HOOK ${JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: oldPrompt })}`);
+      await expect(chat.getByTestId('chat-prompt').getByText(oldPrompt, { exact: true })).toHaveCount(1);
+      await typeLine(window, lead, `STUB_HOOK ${JSON.stringify({ hook_event_name: 'Stop', last_assistant_message: oldAnswer, stop_hook_active: false })}`);
+      await expect(chat.getByTestId('chat-text').getByText(oldAnswer, { exact: true })).toHaveCount(1);
+
+      // Лимит ведущего появляется в чате над полем ввода.
+      await typeLine(window, lead, `STUB_HOOK ${JSON.stringify({ hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: SESSION_LIMIT })}`);
       const banner = window.getByTestId('chat-switch-banner');
       await expect(banner).toContainText(/^Out of .* usage/, { timeout: 20_000 });
       await window.getByTestId('chat-switch-open').click();
@@ -165,8 +180,33 @@ test.describe('замена агента сессии (спека 2026-10-30, р
       await expect.poll(handoverOf, { timeout: 30_000 }).toContain(`You continue session ${leadId}`);
       expect(await handoverOf()).toContain('previous agent (Claude Code)');
 
-      // Разделитель в ленте чата.
-      await expect(window.getByTestId('chat-switch-divider').first()).toContainText(/^Continued on /, { timeout: 20_000 });
+      const heading = chat.getByRole('button', { name: /^Previous conversation.*Claude/i });
+      await expect(heading).toBeVisible({ timeout: 20_000 });
+      await typeLine(window, lead, 'STUB_SAY Handover received');
+      await expect(chat.getByText('Handover received', { exact: true })).toHaveCount(1, { timeout: 20_000 });
+      const newPrompt = 'Replacement question';
+      const newAnswer = 'Replacement answer';
+      await composer.fill(newPrompt);
+      await composer.press('Enter');
+      await expect(chat.getByTestId('chat-prompt').getByText(newPrompt, { exact: true })).toHaveCount(1, { timeout: 20_000 });
+      await typeLine(window, lead, `STUB_SAY ${newAnswer}`);
+
+      const expectHistory = async () => {
+        const divider = chat.getByTestId('chat-switch-divider');
+        await expect(divider).toContainText(/^Continued on /, { timeout: 20_000 });
+        const rows = [heading, chat.getByText(oldPrompt, { exact: true }), chat.getByText(oldAnswer, { exact: true }),
+          divider, chat.getByText(newPrompt, { exact: true }), chat.getByText(newAnswer, { exact: true })];
+        for (const row of rows) await expect(row).toHaveCount(1, { timeout: 20_000 });
+        const order = await Promise.all(rows.map(row =>
+          row.evaluate(element => Number(element.closest('[data-index]')?.getAttribute('data-index')))));
+        for (let i = 1; i < order.length; i += 1) expect(order[i]).toBeGreaterThan(order[i - 1]!);
+      };
+      await expectHistory();
+      await window.getByRole('radio', { name: 'Terminal', exact: true }).click();
+      await expect(chat).toBeHidden();
+      await window.getByRole('radio', { name: 'Chat', exact: true }).click();
+      await expectHistory();
+
       // Лимит прежнего агента к новому не переходит: журнал хуков общий у сессии, но его строки — прошлого процесса.
       await new Promise((resolve) => setTimeout(resolve, 2000));
       const settled = await mapOf(workId);

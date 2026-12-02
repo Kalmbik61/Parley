@@ -15,6 +15,8 @@ import {
   buildIndex,
   customProviderProjectRoots,
   claudeSource,
+  claudeRootFor,
+  isValidCustomProviderId,
   codexLogId,
   codexSource,
   defaultCodexRoot,
@@ -36,6 +38,7 @@ import {
   type DiscoveredSubagent,
   type IndexReuse,
   type MetricsRoots,
+  type PreviousConversationBinding,
   type SessionChange,
   type SessionIndex,
   type SessionIndexer,
@@ -50,6 +53,7 @@ import {
   withDescendants,
   byFamily,
 } from '@parley/core';
+import type { HistoryLog } from '../feed/feed-history.js';
 import { hostPaths } from '../paths.js';
 import { readHostVersion } from '../version.js';
 import { LOG_INDEX_CACHE_FILE, loadLogIndexCache, saveLogIndexCache, type LogIndexCacheEntry } from './log-index-cache.js';
@@ -81,6 +85,8 @@ export interface LogIndex {
   start(): Promise<LogIndexStartStats | null>;
   /** Запись индекса по `providerSessionId` сессии; `undefined` — лога нет. */
   index(session: WorkSession): SessionIndex | undefined;
+  /** Resolve only an owned historical identity, in that provider’s own index scope. */
+  historyLog(binding: PreviousConversationBinding): HistoryLog | null;
   /** Only a single indexed Codex root among the process’s writable files can own the feed. */
   openCodexRoot(files: readonly string[]): string | null;
   /** Index one process-owned rollout under the configured Codex root, returning its index path. */
@@ -191,6 +197,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
    */
   const byFile = new Map<string, SessionIndex>();
   const byId = new Map<string, SessionIndex>();
+  const byHistoryId = new Map<string, Set<SessionIndex>>();
   /** Порождённые треды Codex по ключу родителя: родные признаки (`parent_thread_id`), не время и cwd. */
   const byParent = new Map<string, SessionIndex[]>();
   const listeners = new Set<(change?: LogChange) => void>();
@@ -202,6 +209,20 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   const foregroundDuringBuild = new Set<string>();
 
   const keyOf = (session: SessionIndex): string => logKey(session.provider, session.id);
+
+  function addHistoryCandidate(session: SessionIndex): void {
+    const key = keyOf(session);
+    let candidates = byHistoryId.get(key);
+    if (candidates === undefined) byHistoryId.set(key, candidates = new Set());
+    candidates.add(session);
+  }
+
+  function removeHistoryCandidate(session: SessionIndex): void {
+    const key = keyOf(session);
+    const candidates = byHistoryId.get(key);
+    candidates?.delete(session);
+    if (candidates?.size === 0) byHistoryId.delete(key);
+  }
 
   const isCodexRoot = (session: SessionIndex | undefined): session is SessionIndex => {
     if (session?.provider !== 'codex' || session.spawned === true || session.parentId !== undefined ||
@@ -231,6 +252,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   const rebuild = (list: readonly SessionIndex[]): void => {
     byFile.clear();
     byId.clear();
+    byHistoryId.clear();
     byParent.clear();
     for (const session of list) {
       byFile.delete(session.file);
@@ -239,6 +261,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
     for (const session of byFile.values()) {
       byId.set(keyOf(session), session);
       linkParent(session);
+      addHistoryCandidate(session);
     }
   };
 
@@ -252,11 +275,13 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
     if (previous !== undefined) {
       byFile.delete(change.file);
       unlinkParent(previous);
+      removeHistoryCandidate(previous);
     }
     if (change.kind === 'updated') {
       byFile.set(change.file, change.session);
       byId.set(keyOf(change.session), change.session);
       linkParent(change.session);
+      addHistoryCandidate(change.session);
     }
     if (previous !== undefined && byId.get(keyOf(previous)) === previous) {
       byId.delete(keyOf(previous));
@@ -504,6 +529,34 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
       );
     },
     index: indexOf,
+    historyLog({ provider, providerSessionId: id, qwenTranscript }) {
+      if (id === null) return null;
+      const codexAccount = provider.startsWith('codex-') && isValidCustomProviderId(provider);
+      const family = codexAccount ? 'codex' : logFamily(provider);
+      const candidates = byHistoryId.get(logKey(family, id));
+      if (candidates === undefined) return null;
+      let selected: HistoryLog | null = null;
+      for (const found of candidates) {
+        if (family === 'codex') {
+          if (!isCodexRoot(found)) continue;
+          // The same Codex rollout root covers configured Codex accounts; files must still prove their native id.
+          if (codexLogId(path.basename(found.file)) !== id) continue;
+        } else if (family === 'qwen') {
+          if (qwenTranscript === undefined || !qwenBindingHolds(found, { sessionId: id, binding: qwenTranscript })) continue;
+        } else if (family === 'claude') {
+          if (path.basename(found.file) !== id + '.jsonl') continue;
+        } else {
+          return null;
+        }
+        const root = family === 'codex' ? codexRoot : family === 'qwen' ? qwenRoot :
+          isValidCustomProviderId(provider) ? claudeRootFor(provider) : mainRoot;
+        const relative = path.relative(root, found.file);
+        if (relative === '' || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
+        if (selected !== null) return null; // Never guess between distinct files with the same identity.
+        selected = { file: found.file, root };
+      }
+      return selected;
+    },
     openCodexRoot(files) {
       let root: SessionIndex | undefined;
       for (const file of new Set(files)) {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { WorkSession } from '@parley/core';
-import { DEFAULT_TIMELINE_READER, createSessionIndexer, type TimelineReader } from '@parley/core';
+import { claudeRootFor, DEFAULT_TIMELINE_READER, createSessionIndexer, type TimelineReader } from '@parley/core';
 import { createLogIndex } from './log-index.js';
 import type { LogIndex } from './log-index.js';
 
@@ -861,6 +861,21 @@ describe('createLogIndex', () => {
       const found = idx.index(session({ provider: 'custom-kimi', providerSessionId: id }));
       expect(found?.title).toBe('свой');
       expect(found?.file).toBe(file);
+    });
+
+    it('resolves historical Claude-family logs within the owned provider root, even for colliding native ids', async () => {
+      const provider = 'custom-history-reader';
+      const ownRoot = claudeRootFor(provider);
+      const nativeId = 'historical-id';
+      const stamp = '2026-09-05T09:00:00.000Z';
+      const ownFile = await writeCustom(ownRoot, nativeId, answer(nativeId, 'own', stamp, 1));
+      const defaultFile = await writeClaudeSession(nativeId, answer(nativeId, 'default', stamp, 1));
+      const idx = customIndex([ownRoot]);
+      await idx.start();
+      const binding = { id: 'segment', providerSessionId: nativeId, model: null, endedAt: stamp };
+      expect(idx.historyLog({ ...binding, provider })).toEqual({ file: ownFile, root: ownRoot });
+      expect(idx.historyLog({ ...binding, provider: 'claude' })).toEqual({ file: defaultFile, root: claudeRoot });
+      expect(idx.historyLog({ ...binding, provider: 'custom-different' })).toBeNull();
     });
 
     it('watchClaudeRoot: новый корень после старта — живые записи индексируются', async () => {

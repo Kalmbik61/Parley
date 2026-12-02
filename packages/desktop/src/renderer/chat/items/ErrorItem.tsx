@@ -13,14 +13,14 @@ import { useLayoutStore } from '../../layout/store.js';
 import { Button } from '../../ui/button.js';
 import { ChatEnvContext } from '../chat-env.js';
 
-export function ErrorItem({ item }: { item: FeedError }): JSX.Element {
+export function ErrorItem({ item, archived = false }: { item: FeedError; archived?: boolean }): JSX.Element {
   const env = useContext(ChatEnvContext);
   if (item.error === 'codex-history-in-terminal') {
     const { workKey, tabId } = env ?? {};
     return (
       <div data-testid="chat-error" className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-        <span className="min-w-0 [overflow-wrap:anywhere]">{S.chat.codexHistoryInTerminal}</span>
-        <Button
+        <span className="min-w-0 [overflow-wrap:anywhere]">{archived ? S.chat.previous.unavailable : S.chat.codexHistoryInTerminal}</span>
+        {archived ? null : <Button
           type="button"
           size="xs"
           variant="outline"
@@ -31,14 +31,14 @@ export function ErrorItem({ item }: { item: FeedError }): JSX.Element {
           }}
         >
           {S.chat.openTerminal}
-        </Button>
+        </Button>}
       </div>
     );
   }
   return (
     <div
       data-testid="chat-error"
-      role="alert"
+      role={archived ? undefined : 'alert'}
       className="flex min-w-0 gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm"
     >
       <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />

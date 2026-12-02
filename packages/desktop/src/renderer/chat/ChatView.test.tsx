@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { FeedItem, FeedQuestionCard, ParleyConfig, WorkSession } from '@parley/core';
-import { KIMI_NATIVE_TERMINAL_FEATURE, KIMI_PTY_GENERATION_FEATURE, refKey, type Capabilities, type ConsentCard, type KimiConfigOption, type PendingLetter, type SendResult, type SessionRef } from '@parley/protocol';
+import { KIMI_NATIVE_TERMINAL_FEATURE, KIMI_PTY_GENERATION_FEATURE, refKey, type Capabilities, type ConsentCard, type FeedHistorySegment, type KimiConfigOption, type PendingLetter, type SendResult, type SessionRef } from '@parley/protocol';
 import type { DirEntry } from '../../shared/files-types.js';
 import { S } from '../../shared/strings.js';
 import { setAppLocale } from '../../shared/app-locale.js';
@@ -408,6 +408,248 @@ function setFeed(items: FeedItem[], revision = 1): void {
     useFeedStore.setState({ feeds: { [refKey(REF)]: { items, revision, mode: null, decisions: null, status: 'ready' } } });
   });
 }
+
+describe('Chat previous conversations', () => {
+  const oldest = { id: 'first', provider: 'codex', model: null, endedAt: '2026-09-30T09:00:00.000Z' };
+  const latest = { id: 'second', provider: 'claude', model: 'historical-model', endedAt: '2026-09-30T10:00:00.000Z' };
+  const historyCalls = () => bridge.calls.filter(call => call.method === 'feed.historyPage');
+  const toggles = () => screen.getAllByTestId('chat-history-toggle');
+  const session = () => makeSession(REF.sessionId, 'S01');
+
+  function hostHistory(segments: FeedHistorySegment[] = [oldest, latest]): void {
+    hostWith([...FEED_METHODS, 'feed.history', 'feed.historyPage', 'feed.decide']);
+    bridge.setHandler('feed.history', () => ({ segments }));
+  }
+
+  it('loads only the latest section and orders archived and active rows in the same feed', async () => {
+    hostHistory();
+    bridge.setHandler('feed.historyPage', () => ({
+      items: [prompt('p1', 'Previous prompt'), text('t1', 'Previous answer')], before: null,
+    }));
+    setFeed([prompt('p1', 'Active prompt'), text('t1', 'Active answer'), turn('end')]);
+    renderBody(session());
+    const scroller = screen.getByTestId('chat-feed');
+    await within(scroller).findByText('Previous answer');
+    expect(toggles().map(toggle => [toggle.textContent, toggle.getAttribute('aria-expanded')])).toEqual([
+      ['Previous conversation · Codex · Unknown model', 'false'],
+      ['Previous conversation · Claude Code · historical-model', 'true'],
+    ]);
+    expect(historyCalls()).toEqual([{ method: 'feed.historyPage', params: { ref: REF, segmentId: latest.id } }]);
+    expect([...scroller.querySelectorAll('[data-testid="chat-prompt"],[data-testid="chat-text"]')].map(item => item.textContent)).toEqual([
+      'Previous prompt', 'Previous answer', 'Active prompt', 'Active answer',
+    ]);
+    expect(scroller.querySelectorAll('[data-feed-id="p1"]')).toHaveLength(1);
+  });
+
+  it('marks the live conversation after a native rotation that followed a provider switch', async () => {
+    const handoff = { ...oldest, provider: 'claude' };
+    const rotation = { ...latest, provider: 'codex' };
+    hostHistory([handoff, rotation]);
+    useHostStore.setState(state => ({ status: { ...state.status, features: ['feed-codex'] } }));
+    useProvidersStore.setState({ providers: [{
+      id: 'codex', label: 'Codex', available: true, version: '0.166.0', limits: null,
+    }], loaded: true });
+    bridge.setHandler('feed.historyPage', () => ({ items: [text('old', 'Answer before rotation')], before: null }));
+    const current = makeSession(REF.sessionId, 'S01', {
+      provider: 'codex',
+      model: 'stored-model',
+      previousAgents: [{
+        provider: handoff.provider, model: null, providerSessionId: 'original', effort: null, startedAt: null,
+        endedAt: handoff.endedAt, reason: 'manual', requestedBy: 'human', carried: 'handover',
+      }],
+    });
+    useWorksStore.setState({ entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [current] })] });
+    setFeed([
+      { id: 'start', at: AT, kind: 'notice', notice: { type: 'session-start', source: 'startup', model: 'reported-model' } },
+      text('live', 'Answer after rotation'),
+    ]);
+    renderBody(current);
+    await screen.findByText('Answer before rotation');
+    const boundary = screen.getByTestId('chat-current-divider');
+    expect(boundary.textContent).toBe('Current conversation · Codex · reported-model');
+    const feed = screen.getByTestId('chat-feed').textContent!;
+    expect(feed.indexOf('Answer before rotation')).toBeLessThan(feed.indexOf('Current conversation'));
+    expect(feed.indexOf('Current conversation')).toBeLessThan(feed.indexOf('Answer after rotation'));
+    expect(screen.queryByTestId('chat-switch-divider')).toBeNull();
+  });
+
+  it('shows loading and unavailable sections and prepends an older page without repeating overlapping rows', async () => {
+    hostHistory();
+    let finishPage!: (page: { items: FeedItem[]; before: string }) => void;
+    let oldestAttempts = 0;
+    let olderAttempts = 0;
+    bridge.setHandler('feed.historyPage', ({ segmentId, before }) => {
+      if (segmentId === oldest.id) return ++oldestAttempts === 1
+        ? { items: [], before: null, unavailable: true }
+        : { items: [text('recovered', 'Recovered conversation')], before: null };
+      if (before === 'older') return ++olderAttempts === 1
+        ? { items: [], before: null, unavailable: true }
+        : { items: [prompt('old', 'Older prompt'), prompt('recent', 'Stale overlap')], before: null };
+      return new Promise(resolve => { finishPage = resolve; });
+    });
+    renderBody(session());
+    await screen.findByText('Loading previous conversation…');
+    await act(async () => finishPage({ items: [prompt('recent', 'Recent prompt'), text('z', 'Recent answer')], before: 'older' }));
+    fireEvent.click(screen.getByTestId('chat-history-load-older'));
+    await screen.findByText('This conversation history is unavailable.');
+    expect(screen.getByText('Recent answer')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('chat-history-retry'));
+    await screen.findByText('Older prompt');
+    expect(screen.getAllByTestId('chat-history-row').map(item => item.textContent)).toEqual(['Older prompt', 'Recent prompt', 'Recent answer']);
+    expect(historyCalls().at(-1)).toEqual({ method: 'feed.historyPage', params: { ref: REF, segmentId: latest.id, before: 'older' } });
+    expect(screen.queryByTestId('chat-history-load-older')).toBeNull();
+    fireEvent.click(toggles()[1]!);
+    expect(screen.queryByText('Recent answer')).toBeNull();
+    fireEvent.click(toggles()[1]!);
+    expect(screen.getByText('Recent answer')).toBeTruthy();
+    expect(historyCalls()).toHaveLength(3);
+    fireEvent.click(toggles()[0]!);
+    await screen.findByText('This conversation history is unavailable.');
+    expect(historyCalls().at(-1)).toEqual({ method: 'feed.historyPage', params: { ref: REF, segmentId: oldest.id } });
+    fireEvent.click(screen.getByTestId('chat-history-retry'));
+    await screen.findByText('Recovered conversation');
+    expect(historyCalls().at(-1)).toEqual({ method: 'feed.historyPage', params: { ref: REF, segmentId: oldest.id } });
+    expect(screen.queryByTestId('chat-history-retry')).toBeNull();
+  });
+
+  it('allows archived Copy and saved prompt thumbnails without live or native tool actions', async () => {
+    hostHistory([latest]);
+    const question: FeedQuestionCard = {
+      id: 'question', at: AT, kind: 'question', cardId: 'archived-card', state: 'pending',
+      toolUseId: null, toolName: 'AskUserQuestion', toolInput: {},
+      questions: [{ question: 'Historical question?', header: null, options: [], multiSelect: false }],
+    };
+    const tool: FeedItem = {
+      id: 'step', at: AT, kind: 'tool', toolUseId: 'step', name: 'Bash', input: { command: 'ls' }, status: 'done',
+      response: { text: 'Archived tool output', size: 20, truncated: false, images: [{ path: '/tmp/archive.png', mime: 'image/png' }] },
+    };
+    const agent: FeedItem = {
+      id: 'agent', at: AT, kind: 'agent', agentId: 'old-agent', toolUseId: 'agent', agentType: 'explore',
+      description: 'Archived agent', prompt: null, model: null, background: false, status: 'done',
+      toolCount: 0, children: [], result: 'Archived agent result', transcriptPath: '/tmp/archive.jsonl',
+    };
+    const attachmentPath = '/tmp/saved-history.png';
+    const archivedPrompt = `Historic input @"${attachmentPath}"`;
+    const archivedAnswer = 'Historic [link](https://example.com)';
+    bridge.setThumbnail(attachmentPath, 'data:image/png;base64,AAAA');
+    bridge.setHandler('feed.historyPage', () => ({
+      items: [prompt('p', archivedPrompt), tool, agent, question, text('t', archivedAnswer), turn('done')],
+      before: null,
+    }));
+    renderBody(session());
+    await screen.findByText('Historical question?');
+    fireEvent.click(within(screen.getByTestId('chat-process-group')).getByRole('button'));
+    expect(screen.getByText('Archived agent result')).toBeTruthy();
+    const archive = () => screen.getAllByTestId('chat-history-row');
+    const toolRow = archive().find(row => row.querySelector('[data-testid="chat-tool"]'))!;
+    fireEvent.click(within(toolRow).getByRole('button'));
+    expect(within(toolRow).getByText('Archived tool output')).toBeTruthy();
+    const chip = await screen.findByTestId('chat-attachment');
+    expect(chip.getAttribute('data-path')).toBe(attachmentPath);
+    await waitFor(() => expect(chip.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA'));
+    expect(bridge.thumbnailCalls).toEqual([attachmentPath]);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      const buttons = archive().flatMap(row => within(row).queryAllByRole('button', { name: 'Copy', exact: true }));
+      expect(buttons).toHaveLength(2);
+      await act(async () => { for (const button of buttons) fireEvent.click(button); });
+      expect(writeText.mock.calls).toEqual([[archivedPrompt], [archivedAnswer]]);
+    } finally {
+      if (clipboard === undefined) Reflect.deleteProperty(navigator, 'clipboard');
+      else Object.defineProperty(navigator, 'clipboard', clipboard);
+    }
+    expect(screen.queryByRole('button', { name: /reply|send again|approve|deny|transcript/i })).toBeNull();
+    expect(screen.queryByTestId('chat-pending-cards')).toBeNull();
+    expect(bridge.calls.some(call => ['feed.snapshot', 'feed.decide', 'pty.send'].includes(call.method))).toBe(false);
+  });
+
+  it('refreshes on a confirmed switch and puts exactly one existing switch divider after its archive', async () => {
+    hostHistory([]);
+    bridge.setHandler('feed.historyPage', () => ({ items: [text('a', 'Retained previous answer')], before: null }));
+    const view = renderBody(session());
+    const listCalls = () => bridge.calls.filter(call => call.method === 'feed.history');
+    await waitFor(() => expect(listCalls()).toHaveLength(1));
+    expect(screen.queryByTestId('chat-current-divider')).toBeNull();
+    setFeed([text('live', 'Live answer')], 2);
+    expect(listCalls()).toHaveLength(1);
+
+    bridge.setHandler('feed.history', () => ({ segments: [oldest] }));
+    const switched = makeSession(REF.sessionId, 'S01', {
+      previousAgents: [{
+        provider: oldest.provider, model: null, providerSessionId: 'old-thread', effort: null, startedAt: null,
+        endedAt: oldest.endedAt, reason: 'manual', requestedBy: 'human', carried: 'handover',
+      }],
+    });
+    act(() => {
+      useFeedStore.setState(state => ({ feeds: { [refKey(REF)]: {
+        ...state.feeds[refKey(REF)]!, conversation: { provider: 'claude', providerSessionId: 'new-thread', agentRevision: 'new-agent' },
+      } } }));
+      useWorksStore.setState({ entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [switched] })] });
+    });
+    await screen.findByText('Retained previous answer');
+    expect(listCalls()).toHaveLength(2);
+    const divider = screen.getByTestId('chat-switch-divider');
+    expect(divider.textContent).toMatch(/^Continued on Claude Code/);
+    expect(screen.queryByTestId('chat-current-divider')).toBeNull();
+    const feed = screen.getByTestId('chat-feed').textContent!;
+    expect(feed.indexOf('Retained previous answer')).toBeLessThan(feed.indexOf('Continued on'));
+    expect(feed.indexOf('Continued on')).toBeLessThan(feed.indexOf('Live answer'));
+
+    view.unmount();
+    renderBody(switched);
+    await screen.findByText('Retained previous answer');
+    expect(listCalls()).toHaveLength(3);
+  });
+
+  it('checks again when the work map confirms a previously provisional rotation', async () => {
+    hostHistory([]);
+    bridge.setHandler('feed.historyPage', () => ({ items: [text('a', 'Previous confirmed answer')], before: null }));
+    renderBody(session());
+    const listCalls = () => bridge.calls.filter(call => call.method === 'feed.history');
+    await waitFor(() => expect(listCalls()).toHaveLength(1));
+    act(() => {
+      useFeedStore.setState({ feeds: { [refKey(REF)]: {
+        items: [], status: 'ready', revision: 1, mode: null, decisions: null,
+        conversation: { provider: 'claude', providerSessionId: null, agentRevision: 'current' },
+      } } });
+    });
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+    bridge.setHandler('feed.history', () => ({ segments: [latest] }));
+    const registered = makeSession(REF.sessionId, 'S01', { providerSessionId: 'confirmed-thread' });
+    act(() => useWorksStore.setState({
+      entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [registered] })],
+    }));
+    await screen.findByText('Previous confirmed answer');
+    expect(listCalls()).toHaveLength(3);
+  });
+
+  it('drops late pages after switching to a different session, even for the same segment ID', async () => {
+    hostHistory([latest]);
+    let finishOld!: (page: { items: FeedItem[]; before: null }) => void;
+    bridge.setHandler('feed.historyPage', ({ ref }) => {
+      if (ref.sessionId !== REF.sessionId) return { items: [text('same', 'Different session answer')], before: null };
+      return new Promise(resolve => { finishOld = resolve; });
+    });
+    const view = renderBody(session(), 'chat');
+    await screen.findByText('Loading previous conversation…');
+    view.rerender(body(makeSession('s-02', 'S02'), 'chat'));
+    await screen.findByText('Different session answer');
+    await act(async () => finishOld({ items: [text('same', 'Stale previous answer')], before: null }));
+    expect(screen.queryByText('Stale previous answer')).toBeNull();
+    expect(screen.getByText('Different session answer')).toBeTruthy();
+  });
+
+  it('leaves old hosts on the live feed if either history RPC is missing', async () => {
+    hostWith([...FEED_METHODS, 'feed.history']);
+    setFeed([text('live', 'Live answer')]);
+    renderBody(session());
+    expect(screen.getByText('Live answer')).toBeTruthy();
+    expect(screen.queryByTestId('chat-history-section')).toBeNull();
+    expect(bridge.calls.some(call => call.method.startsWith('feed.history'))).toBe(false);
+  });
+});
 
 /**
  * Прокрутчик ленты в jsdom: высоты задаются руками, `scrollTop` запоминается (у jsdom он всегда 0).

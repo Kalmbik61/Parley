@@ -117,6 +117,7 @@ import { CardItem } from './items/CardItem.js';
 import { Composer } from './Composer.js';
 import { currentModel, runningAgents, switchDividers, turnActive, type SwitchDivider } from './feed-model.js';
 import { FeedList, type PendingLetterRow, type QueuedPrompt } from './FeedList.js';
+import { useConversationHistory } from './use-conversation-history.js';
 import { ImagePreviewHost } from './ImagePreview.js';
 import { useKimiControl } from './kimi-control.js';
 import { GrokConfigMenu, useGrokState } from './GrokConfigMenu.js';
@@ -276,7 +277,24 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const providerList = useProvidersStore((state) => state.providers);
   const providerLabel = useCallback((id: string): string => providerName(id, providerList.find((item) => item.id === id)?.label ?? ''), [providerList]);
   const switchKind = canSwitch && session !== undefined ? switchBannerKind(session, providerMissing) : null;
-  const dividers = useMemo(() => (session === undefined ? NO_DIVIDERS : switchDividers(session, providerLabel)), [session, providerLabel]);
+  const boundary = JSON.stringify([
+    feed?.conversation?.provider, feed?.conversation?.providerSessionId, feed?.conversation?.agentRevision,
+    provider, session?.providerSessionId, session?.agentRevision, session?.previousAgents?.at(-1)?.endedAt,
+  ]);
+  const previous = useConversationHistory(bridge, sessionRef, visible, boundary);
+  const { dividers, boundarySwitch } = useMemo(() => {
+    if (session === undefined) return { dividers: NO_DIVIDERS, boundarySwitch: undefined };
+    const switches = switchDividers(session, providerLabel);
+    const latest = previous.segments.at(-1);
+    const lastSwitch = session.previousAgents?.at(-1);
+    // A represented switch no longer belongs among the live rows, except as the live boundary itself.
+    return {
+      dividers: switches.filter((divider, i) => !previous.segments.some(
+        segment => segment.endedAt === divider.at && segment.provider === session.previousAgents?.[i]?.provider,
+      )),
+      boundarySwitch: latest?.endedAt === lastSwitch?.endedAt && latest?.provider === lastSwitch?.provider ? switches.at(-1) : undefined,
+    };
+  }, [session, providerLabel, previous.segments]);
   const canSetMode = useHostSupports('sessions.setMode');
   const canInterrupt = useHostSupports('feed.interrupt');
   const canInterruptGrok = useHostSupports('grok.interrupt');
@@ -292,7 +310,12 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   // Уровни модели из карты — тот же список, по которому хост проверит выбор; модели в карте нет — уровни «Default».
   const efforts = effortChoices(providerInfo, storedModel);
   // Подпись модели: что CLI запустил на деле (лента), иначе выбор из карты подписью каталога.
-  const modelLabel = kimi || grok ? null : currentModel(items) ?? (storedModel === null ? null : modelCaption(models, storedModel));
+  const knownModel = currentModel(items) ?? (storedModel === null ? null : modelCaption(models, storedModel));
+  const modelLabel = kimi || grok ? null : knownModel;
+  const liveBoundary = previous.segments.length === 0 ? undefined : boundarySwitch ?? {
+    current: true as const,
+    text: [S.chat.previous.current, providerLabel(provider), knownModel].filter(Boolean).join(' · '),
+  };
   const occupied = useActivityStore((state) => occupation(activityFor(state.byRef, sessionRef)?.activity));
   const busyReason = occupied === 'agent' ? S.chat.choice.agentWorking : occupied === 'background' ? S.chat.choice.backgroundTasks : null;
   const kimiDisabled = canSetKimiConfig ? (active ? S.chat.choice.agentWorking : busyReason) : S.chat.kimi.readOnly;
@@ -641,6 +664,9 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           <FeedList
             items={transcript}
             dividers={dividers}
+            {...(liveBoundary === undefined ? {} : { liveBoundary })}
+            history={previous}
+            providerLabel={providerLabel}
             viaIds={viaIds}
             queued={queued}
             outbox={outbox}

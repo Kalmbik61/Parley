@@ -34,6 +34,7 @@ import { MessageActions } from './MessageActions.js';
 export interface PromptItemProps {
   text: string;
   images?: number;
+  archived?: boolean;
   /** Серый элемент: `queued` / `submitted` — передан в CLI, `waiting` — ждёт отправки окном, `failed` — не ушло. */
   nativeKimi?: boolean;
   state?: 'queued' | 'submitted' | 'awaiting-kimi' | 'waiting' | 'failed';
@@ -47,7 +48,7 @@ export interface PromptItemProps {
   via?: boolean;
 }
 
-export function PromptItem({ text, images = 0, nativeKimi, state, onRetry, onSendNow, onRemove, via }: PromptItemProps): JSX.Element {
+export function PromptItem({ text, images = 0, archived = false, nativeKimi, state, onRetry, onSendNow, onRemove, via }: PromptItemProps): JSX.Element {
   // Мост — только для миниатюр: `useChatEnv()` вне окружения бросает, а промпт без него рисуется (чипы без картинок).
   const env = useContext(ChatEnvContext);
   const bridge = env?.bridge ?? null;
@@ -136,7 +137,7 @@ export function PromptItem({ text, images = 0, nativeKimi, state, onRetry, onSen
         ) : null}
       </div>
       {grey ? null : (
-        <MessageActions copyText={text.trim()} align="end" {...(resend === undefined ? {} : { onSendAgain: () => resend(text) })} />
+        <MessageActions copyText={text.trim()} align="end" {...(archived || resend === undefined ? {} : { onSendAgain: () => resend(text) })} />
       )}
     </div>
   );

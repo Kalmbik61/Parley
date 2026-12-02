@@ -77,11 +77,13 @@ const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value
 const sameKey = (a: { projectPath: string; workId: string }, b: { projectPath: string; workId: string }): boolean =>
   a.projectPath === b.projectPath && a.workId === b.workId;
 
-/** Единственный запрет island-проекции совпадает с прежним projectIslandWorks. */
+/** Keep private conversation sources out of Island snapshots and deltas. */
 function publicSession(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
   const result = { ...value } as Record<string, unknown>;
   delete result['codexThreadBinding'];
+  delete result['previousConversations'];
+  delete result['codexHistoryThreadId'];
   return result;
 }
 function publicSessions(value: unknown): unknown {

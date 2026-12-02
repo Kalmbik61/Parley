@@ -150,6 +150,7 @@ export interface ActivityService {
    * сессии нет, `providerSessionId` ещё не известен или индекс журнала не знает.
    */
   logFile(ref: SessionRef): string | null;
+  historyLog(binding: Parameters<LogIndex['historyLog']>[0], waitForIndex?: boolean): Promise<ReturnType<LogIndex['historyLog']>>;
   /** Журнал субагента Codex по id его треда; не найден — null. */
   childLogFile(ref: SessionRef, threadId: string): string | null;
   /** Файлы журналов сессии Codex: основной и субагентов; не Codex или журнала нет — []. */
@@ -579,6 +580,7 @@ export function createActivityService(
   const codexCallGraceMs = options.codexCallGraceMs ?? CODEX_CALL_GRACE_MS;
   const limits = options.limits;
 
+  let initialLogIndex: Promise<void> | undefined;
   const logIndex: LogIndex = createLogIndex(roots, options.timelineReader === undefined ? {} : { reader: options.timelineReader });
   const live = new Map<string, SessionLive>();
   const terminalStatuses = new Map<string, TerminalStatus>();
@@ -1911,7 +1913,7 @@ export function createActivityService(
       // (`~/.claude/projects`), а старт хоста ждать это не должен — до готовности
       // индекса activity просто не видит страховки по логу и живёт одними хуками.
       // Готовый индекс заводит свои наблюдатели, и журналы перечитываются ещё раз.
-      void logIndex.start().then((stats) => {
+      initialLogIndex = logIndex.start().then((stats) => {
         if (stats !== null) host.log.info('индекс логов провайдера построен', stats);
         catchUp.schedule();
       }, (error: unknown) => {
@@ -1972,6 +1974,12 @@ export function createActivityService(
       return logIndex.onChange(listener);
     },
     usageResolver: activityResolver,
+    async historyLog(binding, waitForIndex = false) {
+      const found = logIndex.historyLog(binding);
+      if (found !== null || !waitForIndex || initialLogIndex === undefined) return found;
+      await initialLogIndex;
+      return logIndex.historyLog(binding);
+    },
     logFile(ref) {
       const session = works
         .entry(ref.projectPath, ref.workId)

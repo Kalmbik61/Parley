@@ -4,6 +4,7 @@
  */
 
 import type { EffortLevel } from '../providers.js';
+import { closeConversation } from './conversation-history.js';
 import type { AgentBinding, SessionRole, WorkMap, WorkSession } from './types.js';
 import type { FrozenUsage } from './usage-ledger.js';
 
@@ -78,9 +79,12 @@ export function applyAgentSwitch(map: WorkMap, sessionId: string, target: AgentT
     startedAtProcess: null,
     stuck: null,
     previousAgents: previous,
+    previousConversations: closeConversation(current, binding.endedAt, 'switch'),
     agentRevision,
   };
   delete next.codexThreadBinding;
+  delete next.codexHistoryThreadId;
+  delete next.grokBinding;
   delete next.qwenTranscript;
   delete next.kimiPermissionMode;
   delete next.kimiTerminal;

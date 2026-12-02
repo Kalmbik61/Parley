@@ -929,6 +929,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       kimiNative,
       kimiHasHistory: feedService.kimiHasHistory,
       kimiSeedCheckpoint: feedService.kimiSeedCheckpoint,
+      freezeHistoryForSwitch: feedService.freezeHistoryForSwitch,
       deferFirst: (ref, pid, text) => wakeService.deferFirst(ref, pid, text),
       providerVersions,
       signedIn: accountSignedIn,

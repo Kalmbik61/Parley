@@ -268,6 +268,8 @@ describe('методы на старте хоста ждут первого чт
         'pty.send',
         // Лента вида «Chat» сверяет сессию со снимком работ.
         'feed.snapshot',
+        'feed.history',
+        'feed.historyPage',
         'feed.progress',
         'feed.subscribe',
         'feed.unsubscribe',

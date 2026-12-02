@@ -8,11 +8,14 @@ describe('island works projection', () => {
       createdAt: '', updatedAt: '' }, sessions: [], messages: [], rooms: [] };
     const proof = { launchRevision: 'private-launch', pid: 42, startedAtProcess: 'private-process', threadId: 'raw-thread' };
     Object.assign(addSession(map, { provider: 'codex', label: '', task: '' }),
-      { codexThreadBinding: proof, providerSessionId: proof.threadId });
+      { codexThreadBinding: proof, providerSessionId: proof.threadId, previousConversations: [
+        { boundary: 'rotation', provider: 'codex', model: null, providerSessionId: 'old-thread', endedAt: '2026-12-01T09:00:00.000Z' },
+      ] });
     const source = { entries: [{ projectPath: '/p', map }], branches: { '/p': 'main' }, revision: 5 };
     const before = JSON.stringify(source);
     const projected = projectIslandWorks(source);
     expect(projected.entries[0]?.map.sessions[0]).not.toHaveProperty('codexThreadBinding');
+    expect(projected.entries[0]?.map.sessions[0]).not.toHaveProperty('previousConversations');
     expect(projected.entries[0]?.map.sessions[0]?.providerSessionId).toBe(proof.threadId);
     expect(projected.branches).toEqual(source.branches);
     expect(projected.revision).toBe(5);

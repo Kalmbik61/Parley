@@ -55,6 +55,7 @@ import { guide, GUIDE_TOPICS, guideTopic } from '../work/guide.js';
 import { mapLetterTx, storeLetterReader, storeLetterReads, unreadLetters, writeLetters, type LetterReads } from '../work/letter-store.js';
 import { recipientsOf } from '../work/letters.js';
 import { isCodexThreadBinding, transitionSession } from '../work/map.js';
+import { confirmedCodexConversationId, rememberConfirmedCodexConversation } from '../work/conversation-history.js';
 import { boardTake, markBoardReview, planBacklogIds, readBoardItems, type BoardSkipReason } from '../work/board.js';
 import { listBacklogSuggestions, suggestBacklog } from '../work/backlog-suggestions.js';
 import { rememberProjectMemory } from '../work/memory-suggestions.js';
@@ -2033,6 +2034,13 @@ function hasCodexThreadProof(session: WorkSession): boolean {
     matchingCodexLaunch(session, record.launchRevision) !== null;
 }
 
+function canWriteCodexRaw(session: WorkSession, thread: string, proof: { thread: string; launchRevision: string } | null): boolean {
+  if (hasCodexThreadProof(session)) return false;
+  // After a relaunch, weaker metadata cannot displace a previously verified conversation.
+  return confirmedCodexConversationId(session) === null ||
+    (proof?.thread === thread && matchingCodexLaunch(session, proof.launchRevision) !== null);
+}
+
 async function bindCodexThread(
   context: McpContext,
   meta: Record<string, unknown> | undefined,
@@ -2063,8 +2071,8 @@ async function bindCodexThread(
       return;
     }
     // A delayed first call from a prior root must not replace the host's verified current root.
-    const writeRaw = rawThread !== null && known.providerSessionId !== rawThread && !hasCodexThreadProof(known);
-    if (rawThread !== null && !writeRaw) state.rawBound = true;
+    const writeRaw = rawThread !== null && known.providerSessionId !== rawThread && canWriteCodexRaw(known, rawThread, proof);
+    if (rawThread !== null && (known.providerSessionId === rawThread || hasCodexThreadProof(known))) state.rawBound = true;
     const record = proof === null ? null : matchingCodexLaunch(known, proof.launchRevision);
     const canProve = record !== null && (writeRaw ? rawThread : known.providerSessionId) === proof?.thread;
     if (canProve && record.threadId === proof?.thread && !writeRaw) {
@@ -2073,30 +2081,38 @@ async function bindCodexThread(
     }
     if (!writeRaw && !canProve) return;
     let proven = false;
+    let rawWritten = false;
     await updateMap(context.projectPath, context.workId, (current) => {
       const target = current.sessions.find((candidate) => candidate.id === sessionId);
       if (target === undefined || target.provider !== 'codex') return;
-      if (writeRaw && !hasCodexThreadProof(target)) {
+      const locked = proof === null ? null : matchingCodexLaunch(target, proof.launchRevision);
+      if (writeRaw && canWriteCodexRaw(target, rawThread, proof)) {
         // Тот же тред у другой живой сессии без доказательства — это догадка запасного пути, не её тред: снимаем,
         // чтобы две сессии не держали один лог (она привяжется своим вызовом или найдёт свой лог заново).
         // Спящая, ожидающая и закрытая сессии не трогаются: их providerSessionId — handle возобновления.
         for (const other of current.sessions) {
           if (other.id === target.id || other.provider !== 'codex' || other.lifecycle !== 'active') continue;
           if (other.providerSessionId !== rawThread) continue;
-          if (other.codexThreadBinding?.threadId === rawThread) continue;
+          if (confirmedCodexConversationId(other) === rawThread) continue;
           other.providerSessionId = null;
           if (other.codexThreadBinding !== undefined) other.codexThreadBinding = { ...other.codexThreadBinding, threadId: null };
         }
+        if (locked !== null && proof?.thread === rawThread) {
+          rememberConfirmedCodexConversation(target, rawThread);
+          locked.threadId = rawThread;
+          proven = true;
+        }
         target.providerSessionId = rawThread;
+        rawWritten = true;
       }
       // Не доверять readMap до lock: новый launch мог уже сбросить record.
-      const locked = proof === null ? null : matchingCodexLaunch(target, proof.launchRevision);
-      if (proof !== null && locked !== null && target.providerSessionId === proof.thread) {
+      if (!proven && proof !== null && locked !== null && target.providerSessionId === proof.thread) {
+        rememberConfirmedCodexConversation(target, proof.thread);
         locked.threadId = proof.thread;
         proven = true;
       }
     });
-    if (writeRaw) state.rawBound = true;
+    if (rawWritten) state.rawBound = true;
     if (proven) state.proofBound = true;
   } catch (error) {
     process.stderr.write(`parley-mcp: could not record the thread binding: ${(error as Error).message}\n`);

@@ -200,7 +200,9 @@ describe('desktop works synchronizer (fake transport, capability disabled)', () 
   });
 
   it('sanitizes fragmented island sessions before any IPC, retaining public binding and source version', async () => {
-    const session = { id: 's-1', providerSessionId: 'public-thread', task: '🙂'.repeat(500), codexThreadBinding: { threadId: 'SECRET', pid: 42 } };
+    const session = { id: 's-1', providerSessionId: 'public-thread', task: '🙂'.repeat(500),
+      codexThreadBinding: { threadId: 'SECRET', pid: 42 }, previousConversations: [{ providerSessionId: 'SECRET-HISTORY' }],
+      codexHistoryThreadId: 'SECRET-HISTORY' };
     const json = JSON.stringify(session);
     const source = page(1, { records: [ ...records(), { kind: 'field-remove', key, field: 'sessions' },
       { kind: 'fragment', key, field: 'sessions', id: 's-1', index: 0, text: json.slice(0, 300), final: false },

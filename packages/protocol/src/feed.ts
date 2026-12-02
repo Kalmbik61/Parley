@@ -74,6 +74,14 @@ export interface FeedConversation {
   agentRevision: string | null;
 }
 
+/** Read-only conversation in a Parley session, identified within that session. */
+export interface FeedHistorySegment {
+  id: string;
+  provider: string;
+  model: string | null;
+  endedAt: string;
+}
+
 /** Текст отказа для модели в `feed.decide` (как заметка возврата `rooms.resolveProposal`). */
 export const FEED_DECISION_MESSAGE_LIMIT = 4000;
 /** Сколько вопросов может ответить одно решение `feed.decide`. */

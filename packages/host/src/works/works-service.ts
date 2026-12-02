@@ -434,6 +434,8 @@ export function createWorksService(
         const publicSession = { ...session };
         delete publicSession.codexThreadBinding;
         delete publicSession.qwenTranscript;
+        delete publicSession.previousConversations;
+        delete publicSession.codexHistoryThreadId;
         return publicSession;
       });
       return {

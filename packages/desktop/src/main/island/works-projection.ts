@@ -6,6 +6,8 @@ export function projectIslandWorks(snapshot: WorksSnapshot): WorksSnapshot {
     ...entry, map: { ...entry.map, sessions: entry.map.sessions.map((session) => {
       const publicSession = { ...session };
       delete publicSession.codexThreadBinding;
+      delete publicSession.previousConversations;
+      delete publicSession.codexHistoryThreadId;
       return publicSession;
     }) },
   })) };

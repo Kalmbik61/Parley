@@ -41,6 +41,7 @@ import {
   feedFromQwenTranscript,
   claudeProjectRoots,
   closeFeedTurn,
+  confirmedCodexConversationId,
   codexAgentMeta,
   codexPromptKey,
   codexHooksWanted,
@@ -63,6 +64,9 @@ import {
   byFamily,
   isClaudeCode,
   loadConfig,
+  listPreviousConversations,
+  previousConversationId,
+  previousConversationCarry,
   parleyHome,
   recogniseCodexPrompt,
   recogniseCodexStartupPrompt,
@@ -91,6 +95,7 @@ import type {
   RawRecord,
   RolloutRecord,
   WorkSession,
+  PreviousConversationBinding,
 } from '@parley/core';
 import { FEED_MAIL_FEATURE, FEED_SCHEMA_VERSION, FEED_PROGRESS_RETRY_AFTER_MAX_MS, FEED_RESYNC_FEATURE, feedItem, refKey, sessionRef } from '@parley/protocol';
 import type { FeedConversation, FeedDecisions, KimiRequest, KimiResponse, ProgressResult, Result, SendResult, SessionRef } from '@parley/protocol';
@@ -102,6 +107,7 @@ import type { CodexForeground } from '../activity/codex-conversation.js';
 import type { LogChange } from '../activity/log-index.js';
 import type { MailJournalEntry } from '@parley/core';
 import type { Client } from '../client.js';
+import { createFeedHistory } from './feed-history.js';
 import { readMailJournal } from './mail-journal.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
@@ -202,7 +208,7 @@ export interface FeedServiceDeps {
   activity: Pick<
     ActivityService,
     'onChange' | 'logFile' | 'childLogFile' | 'questionHeld' | 'permissionAnswered' | 'onLogChange'
-  >;
+  > & Partial<Pick<ActivityService, 'historyLog'>>;
   pty: Pick<PtyManager, 'on' | 'get' | 'write' | 'screenText'>;
   /** Native Codex /new may have a visible identity before its root is materialized. */
   codexForeground?: Pick<CodexForeground, 'provisional' | 'onProvisionalChange'>;
@@ -315,6 +321,9 @@ export interface FeedService {
    * `client` — кому снимок: элементы `mail` получает только клиент с `feed-mail` в `hello.features`. Без клиента (внутренние
    * читатели: помощник, Telegram) `mail` не отдаётся, как и клиенту без признака.
    */
+  freezeHistoryForSwitch(ref: SessionRef, outgoing: WorkSession, endedAt: string): Promise<void>;
+  history(ref: SessionRef): Promise<Result<'feed.history'>>;
+  historyPage(ref: SessionRef, segmentId: string, before?: string): Promise<Result<'feed.historyPage'>>;
   snapshot(ref: SessionRef, agentId?: string, scope?: 'attention', client?: Client): Promise<FeedSnapshot>;
   /**
    * Current pending cards after snapshot preparation; reads reducer state before batched flush. `[]` — the feed is not
@@ -727,6 +736,61 @@ export function createFeedService(
 
   const at = (): string => new Date(now()).toISOString();
 
+  type ProvisionalHistory = { id: string; endedAt: string };
+  const provisionalHistory = new Map<string, ProvisionalHistory>();
+
+  function historyBindings(ref: SessionRef): PreviousConversationBinding[] {
+    const session = sessionOf(ref);
+    const segments = listPreviousConversations(session);
+    const key = refKey(ref);
+    const thread = confirmedCodexConversationId(session);
+    if (thread == null || visibleThread(ref, session) === session.providerSessionId) {
+      provisionalHistory.delete(key);
+      return segments;
+    }
+    // The foreground can display an empty, unconfirmed /new. Only the still-owned persisted root is historical.
+    const id = previousConversationId(session.provider, thread, '');
+    let provisional = provisionalHistory.get(key);
+    if (provisional?.id !== id) {
+      provisional = { id, endedAt: at() };
+      provisionalHistory.set(key, provisional);
+    }
+    return segments.some(segment => segment.id === id) ? segments : [...segments, {
+      ...provisional, provider: session.provider, model: session.model ?? null, providerSessionId: thread,
+    }];
+  }
+
+  const history = createFeedHistory({
+    bindings: historyBindings,
+    log: async (binding, waitForIndex) => deps.activity.historyLog?.(binding, waitForIndex) ?? null,
+    retained: async (ref, binding) => {
+      if (binding.provider !== 'kimi') return null;
+      const native = binding.kimiNativeBinding;
+      const archive = binding.kimiTerminal?.archive ?? binding.kimiChatCheckpoint?.archive ??
+        (native?.legacyProviderId === binding.providerSessionId ? native?.legacyArchive : undefined);
+      return archive === undefined ? null : await readKimiArchiveItems(ref, archive).catch(() => null);
+    },
+    liveCarry: ref => {
+      const session = sessionOf(ref);
+      const source = previousConversationCarry(session);
+      const feed = feeds.get(refKey(ref));
+      return source !== null && feed?.provider === session.provider && feed?.conversation?.providerSessionId === session.providerSessionId &&
+        feed.conversation.agentRevision === (session.agentRevision ?? null) && feed.state.items.length !== 0
+        ? { source, items: feed.state.items } : null;
+    },
+    warn: (ref, error) => log.warn('previous conversation display could not be saved', { sessionId: ref.sessionId, error: String(error) }),
+  });
+
+  function freezeOutgoing(feed: SessionFeed, session: WorkSession | undefined): void {
+    const owner = feed.conversation;
+    if (session === undefined || owner === undefined || feed.codexBindingPending) return;
+    const binding = historyBindings(feed.ref).findLast(segment =>
+      segment.provider === owner.provider && segment.providerSessionId === owner.providerSessionId &&
+      (segment.agentRevision === undefined || segment.agentRevision === owner.agentRevision));
+    if (binding !== undefined) void history.freeze(feed.ref, binding.id, feed.state.items);
+  }
+
+
   function feedOf(ref: SessionRef, nativeProvider?: string): SessionFeed {
     const key = refKey(ref);
     let feed = feeds.get(key);
@@ -744,6 +808,7 @@ export function createFeedService(
     const previous = feed !== undefined && (feed.provider !== owner || codexReplaced || agentReplaced) ? feed : undefined;
     const restoreGrace = codexReplaced && previous?.codexGrace !== undefined;
     if (previous !== undefined) {
+      freezeOutgoing(previous, session);
       invalidateProgress(previous);
       dropFeed(key);
       if (codexReplaced) terminalEligible.delete(key);
@@ -2583,6 +2648,7 @@ export function createFeedService(
 
   /** Сессии больше нет в работах: её лента, подписчики и удержанные хуки никому не нужны. */
   function forget(key: string): void {
+    provisionalHistory.delete(key);
     progressStarts.delete(key);
     dropFeed(key);
     lastActivity.delete(key);
@@ -2610,7 +2676,6 @@ export function createFeedService(
       if (!alive.has(key)) forget(key);
     }
     for (const start of progressStarts.values()) confirmStart(start.ref);
-    for (const feed of Array.from(feeds.values())) evictIfIdle(feed);
     for (const previous of Array.from(feeds.values())) {
       const session = sessionOf(previous.ref);
       const visible = visibleThread(previous.ref, session);
@@ -2626,6 +2691,7 @@ export function createFeedService(
         void seedAside(feed.ref);
       }
     }
+    for (const feed of Array.from(feeds.values())) evictIfIdle(feed);
     for (const [key, ref] of [...graceWaiting]) {
       if (!alive.has(key)) continue;
       graceWaiting.delete(key);
@@ -2868,7 +2934,13 @@ export function createFeedService(
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.size > maxBytes + 1024) throw new Error('Invalid Kimi archive file');
-      const saved: unknown = JSON.parse(await handle.readFile('utf8'));
+      const data = Buffer.alloc(info.size);
+      for (let offset = 0; offset < data.length;) {
+        const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+        if (bytesRead === 0) throw new Error('Incomplete Kimi archive');
+        offset += bytesRead;
+      }
+      const saved: unknown = JSON.parse(data.toString('utf8'));
       if (!Array.isArray(saved) || saved.length > maxItems) throw new Error('Invalid Kimi archive');
       return saved.map((item) => feedItem.parse(item));
     } finally {
@@ -3623,6 +3695,25 @@ export function createFeedService(
       }
     },
 
+    async freezeHistoryForSwitch(ref, outgoing, endedAt) {
+      // Kimi's scoped wire/checkpoint is read by the existing provider projection while the old
+      // binding is still active. Its feed ring, not the whole native archive, is retained.
+      if (outgoing.provider !== 'kimi') return;
+      const matches = () => {
+        const session = sessionOf(ref);
+        return session.provider === outgoing.provider && session.providerSessionId === outgoing.providerSessionId &&
+          (session.agentRevision ?? null) === (outgoing.agentRevision ?? null);
+      };
+      if (!matches()) return;
+      const feed = feedOf(ref);
+      if (!feed.live && !feed.seeded) await seed(feed, outgoing.provider);
+      if (!matches() || !feedCurrent(feed)) return;
+      const id = previousConversationId(outgoing.provider, outgoing.providerSessionId, endedAt);
+      await history.freeze(ref, id, feed.state.items);
+    },
+    history: history.history,
+    historyPage: history.page,
+
     snapshot: async function readSnapshot(ref, agentId, scope, client) {
       const startedAt = performance.now();
       const session = sessionOf(ref);
@@ -3879,6 +3970,7 @@ export function createFeedService(
       for (const timer of interruptTimers) clearTimeout(timer);
       interruptTimers.clear();
       pending.settleAll();
+      await history.flush();
       while (grokWrites.size > 0) await Promise.all(grokWrites.values());
     },
   };

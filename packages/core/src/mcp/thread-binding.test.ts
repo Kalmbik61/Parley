@@ -108,6 +108,23 @@ describe('authoritative Codex thread proof', () => {
     expect(workVersion(project, workId)).toBe(version);
   });
 
+  it('does not let a raw MCP retry erase the confirmed outgoing root after a relaunch', async () => {
+    await started();
+    await call(await connect('s-01', revision), { threadId: THREAD, sessionId: THREAD });
+    await startSession(project, workId, 's-01', THREAD, process, nextRevision);
+    const next = await connect('s-01', nextRevision);
+    await call(next, { threadId: OTHER_THREAD });
+    expect(await providerSessionId('s-01')).toBe(THREAD);
+    expect((await session()).previousConversations).toBeUndefined();
+    await call(next, { threadId: OTHER_THREAD, sessionId: OTHER_THREAD });
+    expect(await session()).toMatchObject({
+      providerSessionId: OTHER_THREAD, codexThreadBinding: { threadId: OTHER_THREAD },
+      previousConversations: [{ provider: 'codex', providerSessionId: THREAD }],
+    });
+    expect(await recordCodexProcessThread(project, workId, 's-01', { ...process, threadId: OTHER_THREAD }, () => true)).toBe('unchanged');
+    expect((await session()).previousConversations).toHaveLength(1);
+  });
+
   it('writes raw binding and proof atomically using the captured launch/process', async () => {
     await started();
     const client = await connect('s-01', revision);

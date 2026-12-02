@@ -17,13 +17,13 @@ import { MessageActions } from './MessageActions.js';
 
 const noLabel = (): null => null;
 
-export function TextItem({ item }: { item: FeedText }): JSX.Element {
+export function TextItem({ item, archived = false }: { item: FeedText; archived?: boolean }): JSX.Element {
   const { bridge, reply } = useChatEnv();
   const rootRef = useRef<HTMLDivElement>(null);
   return (
     <div ref={rootRef} data-testid="chat-text" className="group min-w-0 text-sm [overflow-wrap:anywhere]">
-      <RoomMarkdown text={item.text} labelOf={noLabel} onOpenExternal={(url) => void bridge.app.openExternal(url)} />
-      {item.streaming ? (
+      <RoomMarkdown text={item.text} labelOf={noLabel} {...(archived ? {} : { onOpenExternal: (url: string) => void bridge.app.openExternal(url) })} />
+      {item.streaming && !archived ? (
         <span
           data-testid="chat-streaming"
           role="status"
@@ -31,12 +31,12 @@ export function TextItem({ item }: { item: FeedText }): JSX.Element {
           className="inline-block h-4 w-2 animate-pulse bg-foreground/60 align-text-bottom motion-reduce:animate-none"
         />
       ) : null}
-      {item.truncated === true ? <p className="m-0 mt-1 text-xs text-[var(--status-warning-text)]">{S.chat.textTruncated}</p> : null}
-      {item.streaming ? null : (
+      {item.truncated === true ? <p className="m-0 mt-1 text-xs text-[var(--status-warning-text)]">{archived ? S.chat.previous.truncated : S.chat.textTruncated}</p> : null}
+      {item.streaming && !archived ? null : (
         <MessageActions
           copyText={item.text}
           align="start"
-          {...(reply === undefined ? {} : { onReply: () => reply(replyQuote(item.text, selectedTextIn(rootRef.current))) })}
+          {...(archived || reply === undefined ? {} : { onReply: () => reply(replyQuote(item.text, selectedTextIn(rootRef.current))) })}
         />
       )}
     </div>

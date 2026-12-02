@@ -191,6 +191,28 @@ export interface AgentBinding {
   role?: SessionRole | null;
 }
 
+/** Private source for a read-only past conversation; not an accounting segment or public map field. */
+export interface PreviousConversationBinding {
+  id: string;
+  provider: string;
+  model: string | null;
+  providerSessionId: string | null;
+  endedAt: string;
+  agentRevision?: string | null;
+  /** Possible copied prefix. The reader still has to verify that it is present. */
+  carriedFrom?: { provider: string; providerSessionId: string };
+  codexThreadBinding?: CodexThreadBinding;
+  qwenTranscript?: WorkSession['qwenTranscript'];
+  kimiNativeBinding?: WorkSession['kimiNativeBinding'];
+  kimiTerminal?: WorkSession['kimiTerminal'];
+  kimiChatCheckpoint?: WorkSession['kimiChatCheckpoint'];
+  grokBinding?: WorkSession['grokBinding'];
+}
+
+export interface StoredPreviousConversation extends Omit<PreviousConversationBinding, 'id'> {
+  boundary: 'rotation' | 'switch';
+}
+
 /** Вид тихой концовки: выход процесса, Stop, Close человеком, конец хода без `report`. */
 export type SilentEndingKind = 'exit' | 'stop' | 'close' | 'turn';
 
@@ -268,6 +290,10 @@ export interface WorkSession {
   /** Id сессии у провайдера: для Claude — uuid jsonl-файла. */
   providerSessionId: string | null;
   codexThreadBinding?: CodexThreadBinding;
+  /** Confirmed root independently of the live process proof, which is reset on resume. */
+  codexHistoryThreadId?: string;
+  /** Ordered display ownership. Older maps reconstruct this from previousAgents until the first write. */
+  previousConversations?: StoredPreviousConversation[];
   /** Qwen Code only: transcript path from `SessionStart`'s `transcript_path`; trusted only after its records' `sessionId` and `cwd` match. Private, like `codexThreadBinding`. */
   qwenTranscript?: { path: string; cwd: string };
   metrics: SessionMetrics | null;

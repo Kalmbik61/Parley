@@ -54,7 +54,8 @@ import { readProjectMemory } from './project-memory.js';
 import type { MemoryItem } from './project-memory.js';
 import { leadRecipeBlock } from './recipe-lead.js';
 import { buildSessionLayer, developerInstructions, validateLayerArguments, type SessionLayerInput, type SessionLayerWarning } from './session-layer.js';
-import { addSession, isCodexThreadBinding, removeSession, transitionSession, type NewSession } from './map.js';
+import { addSession, isCodexThreadBinding, isCodexThreadId, removeSession, transitionSession, type NewSession } from './map.js';
+import { confirmedCodexConversationId, rememberConfirmedCodexConversation } from './conversation-history.js';
 import { NEW_LABEL } from './names.js';
 import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfig, type AgentChannel } from './mcp-config.js';
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
@@ -1064,8 +1065,11 @@ export async function startSession(
       }
       session.grokBinding = grokBinding;
     }
-    if (providerSessionId !== null) session.providerSessionId = providerSessionId;
     if (session.provider === 'codex') {
+      const confirmed = confirmedCodexConversationId(session);
+      if (confirmed !== null && (providerSessionId === null || providerSessionId === confirmed)) {
+        session.codexHistoryThreadId = confirmed;
+      }
       const previous = session.codexThreadBinding;
       const sameProcess = previous !== undefined && started !== undefined &&
         previous.pid === started.pid && previous.startedAtProcess === started.startedAtProcess;
@@ -1084,6 +1088,7 @@ export async function startSession(
         // прежний record сохраняется, а consumer отвергает несовпадающий tuple.
       }
     }
+    if (providerSessionId !== null) session.providerSessionId = providerSessionId;
     if (started === undefined) return;
     session.pid = started.pid;
     session.startedAtProcess = started.startedAtProcess;
@@ -1104,6 +1109,7 @@ export async function recordCodexProcessThread(
   proof: { pid: number; startedAtProcess: string; threadId: string },
   current: () => boolean,
 ): Promise<'recorded' | 'unchanged' | 'launch-pending' | 'rejected'> {
+  if (!isCodexThreadId(proof.threadId)) return 'rejected';
   let result: 'recorded' | 'unchanged' | 'launch-pending' | 'rejected' = 'rejected';
   await updateMap(projectPath, workId, (map) => {
     const session = map.sessions.find(candidate => candidate.id === sessionId);
@@ -1117,6 +1123,7 @@ export async function recordCodexProcessThread(
     if (map.sessions.some(other => other !== session && other.lifecycle === 'active' &&
         other.provider === 'codex' && other.providerSessionId === proof.threadId)) return;
     if (binding !== undefined && (binding.pid !== proof.pid || binding.startedAtProcess !== proof.startedAtProcess)) return;
+    rememberConfirmedCodexConversation(session, proof.threadId);
     if (session.providerSessionId === proof.threadId && (binding === undefined || binding.threadId === proof.threadId)) {
       result = 'unchanged';
       return;
