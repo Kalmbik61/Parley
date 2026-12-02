@@ -4,6 +4,17 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## 0.41.0
+
+### Added
+
+- **Track CLI installs in the background.** A status-bar indicator lists each provider and its installation stage, including multiple installs at once. Installs continue when you close Settings. Reopen a provider to see its progress or result. ([#283](https://github.com/Kalmbik61/Parley/pull/283))
+- **Native sign-in from Settings.** Open CLI sign-in for Claude Code, Codex, Qwen Code, and OpenCode in Settings → Providers. These four join Kimi Code and Grok Build. Login creates no work session. Parley reports unverified account status when the CLI cannot confirm it. ([#283](https://github.com/Kalmbik61/Parley/pull/283))
+
+### Changed
+
+- **Grok Chat and Terminal share one running conversation on macOS.** Switching views keeps the same Grok process, and turns sent from Terminal also appear in Chat. Chat supports permission requests and shows file edits as diffs. Requires the official Grok Build CLI 1.0.97 or newer. ([#284](https://github.com/Kalmbik61/Parley/pull/284))
+
 ## 0.40.0
 
 ### Added
