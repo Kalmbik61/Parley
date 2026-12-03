@@ -4,6 +4,16 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## 0.42.0
+
+### Added
+
+- **Previous conversations stay visible in Chat.** After switching providers or starting a new Codex conversation with `/new`, scroll up to revisit earlier messages, replies and steps. Each conversation shows its provider and model when known. Expand older conversations or load earlier messages on demand. ([#288](https://github.com/Kalmbik61/Parley/pull/288))
+
+### Fixed
+
+- **Chat follows the active conversation.** Messages stay alongside their own steps and replies after a provider switch. A native Codex `/new` starts a fresh model context even while the previous conversation remains visible for reading. ([#288](https://github.com/Kalmbik61/Parley/pull/288))
+
 ## 0.41.1
 
 ### Fixed
