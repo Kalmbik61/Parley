@@ -18,8 +18,13 @@ function ownedHistory(session: WorkSession): StoredPreviousConversation[] {
   });
 }
 
-function describe({ boundary: _boundary, ...entry }: StoredPreviousConversation): PreviousConversationBinding {
-  return { ...entry, id: previousConversationId(entry.provider, entry.providerSessionId, entry.endedAt) };
+function describe(entry: StoredPreviousConversation): PreviousConversationBinding {
+  const binding: PreviousConversationBinding & { boundary?: StoredPreviousConversation['boundary'] } = {
+    ...entry,
+    id: previousConversationId(entry.provider, entry.providerSessionId, entry.endedAt),
+  };
+  delete binding.boundary;
+  return binding;
 }
 
 /** Timeline order comes from the session's transitions, not from provider log dates. */
