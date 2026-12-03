@@ -92,6 +92,7 @@ import { createConsentsService } from './consents/consents-service.js';
 import { createHeldLaunchActions } from './consents/held-launches.js';
 import { createProjectMcp } from './consents/project-mcp.js';
 import { createContextService } from './context/context-service.js';
+import { linkCodexConversation } from './activity/codex-conversation.js';
 import { createCodexLogPoller } from './activity/codex-log-poll.js';
 import { linkTerminalActivity } from './activity/terminal-link.js';
 import { createGlmCheckService } from './limits/glm-check.js';
@@ -533,6 +534,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // разбирает заголовок окна и уведомления, сервис активности выводит из них состояние.
   const unlinkTerminal = linkTerminalActivity(ptyManager, activityService);
   handle.context.onShutdown(async () => unlinkTerminal());
+  const codexForeground = linkCodexConversation({ pty: ptyManager, activity: activityService });
+  handle.context.onShutdown(async () => codexForeground.stop());
 
   // Лента вида «Chat» (план 2026-10-01, Task 2): служба ленты и приёмник HTTP-хуков Claude Code. Приёмник
   // заводится до сервиса сессий — запуск сессии берёт у него адрес и токен (`register`/`unregister`,
@@ -542,6 +545,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     works: worksService,
     activity: activityService,
     pty: ptyManager,
+    codexForeground,
     // Отказ с текстом по вопросу терминала Codex уходит тем же отправителем, что `pty.send` (он создаётся ниже и зовётся позже).
     send: (params) => send(params, handle.context.log),
   }, {
@@ -925,6 +929,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       kimiNative,
       kimiHasHistory: feedService.kimiHasHistory,
       kimiSeedCheckpoint: feedService.kimiSeedCheckpoint,
+      freezeHistoryForSwitch: feedService.freezeHistoryForSwitch,
       deferFirst: (ref, pid, text) => wakeService.deferFirst(ref, pid, text),
       providerVersions,
       signedIn: accountSignedIn,

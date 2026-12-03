@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyAgentSwitch, PREVIOUS_AGENTS_MAX, switchBlockers } from './agent-switch.js';
+import { listPreviousConversations, previousConversationCarry, previousConversationId } from './conversation-history.js';
 import { addSession, parseMap } from './map.js';
 import type { AgentBinding, WindowWorkMap, WorkMap } from './types.js';
 
@@ -41,6 +42,74 @@ function fixture(): WindowWorkMap {
 }
 
 describe('applyAgentSwitch', () => {
+  it('seeds old map ownership, retains it past accounting compaction, and keeps actual outgoing provider bindings', () => {
+    let map: WorkMap = emptyMap();
+    const session = addSession(map, { provider: 'qwen', label: 'a', task: 't' });
+    session.previousAgents = [binding(0)];
+    let firstId: string | undefined;
+    for (let n = 1; n <= PREVIOUS_AGENTS_MAX + 1; n += 1) {
+      const current = map.sessions[0]!;
+      const providerSessionId = `uuid-${n}`;
+      current.providerSessionId = providerSessionId;
+      if (n === 1) current.qwenTranscript = { path: '/qwen/source.jsonl', cwd: '/project' };
+      if (n === 3) current.grokBinding = { home: '/grok/profile', cwd: '/project' };
+      map = applyAgentSwitch(map, session.id, { provider: n % 2 === 0 ? 'grok' : 'claude' },
+        { ...binding(n), provider: current.provider, model: null, endedAt: `2026-10-31T11:00:${String(n).padStart(2, '0')}.000Z` },
+        `rev-${n}`);
+      if (n === 1) firstId = listPreviousConversations(map.sessions[0]!)[0]?.id;
+      if (n === 3) expect(map.sessions[0]!.grokBinding).toBeUndefined();
+    }
+    const reopened = parseMap(JSON.stringify(map), 'map.json').sessions[0]!;
+    expect(reopened.previousAgents).toHaveLength(PREVIOUS_AGENTS_MAX);
+    const history = listPreviousConversations(reopened);
+    expect(history).toHaveLength(PREVIOUS_AGENTS_MAX + 2);
+    expect(history[0]).toMatchObject({ id: firstId, provider: 'claude', providerSessionId: 'uuid-0', model: 'opus' });
+    expect(history[1]).toMatchObject({ provider: 'qwen', providerSessionId: 'uuid-1', model: null,
+      qwenTranscript: { path: '/qwen/source.jsonl', cwd: '/project' } });
+    expect(history[3]).toMatchObject({ provider: 'grok', providerSessionId: 'uuid-3',
+      grokBinding: { home: '/grok/profile', cwd: '/project' } });
+  });
+
+  it('fences legacy identity by provider and preserves carry intent without assuming the copy exists', () => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'codex', label: 'a', task: 't' });
+    session.previousAgents = [
+      { ...binding(), carried: 'transcript' },
+      { ...binding(), provider: 'custom-claude-2' },
+      { ...binding(), provider: 'qwen' },
+      binding(),
+    ];
+    const reopened = parseMap(JSON.stringify(map), 'map.json').sessions[0]!;
+    const history = listPreviousConversations(reopened);
+    expect(history.map(c => c.provider)).toEqual(['claude', 'custom-claude-2', 'qwen']);
+    expect(history[1]?.carriedFrom).toEqual({ provider: 'claude', providerSessionId: 'uuid-0' });
+    expect(history[0]?.id).toBe(previousConversationId('claude', 'uuid-0', ''));
+    expect(history[0]?.id).not.toBe(history[1]?.id);
+    Object.assign(reopened, { provider: 'claude', providerSessionId: 'uuid-0' });
+    expect(listPreviousConversations(reopened).map(c => c.provider)).toEqual(['custom-claude-2', 'qwen']);
+  });
+
+  it('preserves a fork source for the current and later historical destination, not for handover fallback', () => {
+    let map: WorkMap = emptyMap();
+    const initial = addSession(map, { provider: 'claude', label: 'a', task: 't' });
+    initial.providerSessionId = 'uuid-0';
+    map = applyAgentSwitch(map, initial.id, { provider: 'custom-claude-2' }, { ...binding(), carried: 'transcript' }, 'rev-1');
+    const fork = map.sessions[0]!;
+    fork.providerSessionId = 'uuid-1';
+    expect(previousConversationCarry(fork)).toMatchObject({ provider: 'claude', providerSessionId: 'uuid-0' });
+    fork.previousAgents![0]!.carried = 'handover';
+    expect(previousConversationCarry(fork)).toBeNull();
+    fork.previousAgents![0]!.carried = 'transcript';
+    map = applyAgentSwitch(map, initial.id, { provider: 'codex' }, {
+      ...binding(1), provider: 'custom-claude-2', endedAt: '2026-10-30T12:00:00.000Z',
+    }, 'rev-2');
+    expect(listPreviousConversations(map.sessions[0]!)[1]).toMatchObject({
+      provider: 'custom-claude-2', providerSessionId: 'uuid-1', agentRevision: 'rev-1',
+      carriedFrom: { provider: 'claude', providerSessionId: 'uuid-0' },
+    });
+    expect(previousConversationCarry(map.sessions[0]!)).toBeNull();
+  });
+
   it('resets the conversation fields and leaves identity, rooms, plan and worktree alone', () => {
     const map = fixture();
     const before = structuredClone(map);
@@ -158,6 +227,19 @@ describe('agent fields in parseMap', () => {
     expect(session.previousAgents).toEqual([{ ...binding(), reason: 'model', costUsd: 1.5 }]);
     expect(session.switching).toEqual(switching);
     expect(session.agentRevision).toBe('rev');
+  });
+
+  it('keeps usable history when entries or their private sources are malformed', () => {
+    const base = { provider: 'qwen', providerSessionId: 'owned', endedAt: '2026-12-02T12:00:00.000Z', boundary: 'switch' };
+    const session = read({
+      codexHistoryThreadId: '019ce3d5-584a-7be2-922e-b8185a8d7c19',
+      previousConversations: [
+        null, { ...base, endedAt: null },
+        { ...base, model: 42, qwenTranscript: { path: '/private.jsonl' }, kimiNativeBinding: { home: '/home', cwd: '/project' } },
+      ],
+    });
+    expect(session.codexHistoryThreadId).toBeUndefined();
+    expect(session.previousConversations).toEqual([{ ...base, model: null }]);
   });
 
   it('drops malformed values without rejecting the map', () => {

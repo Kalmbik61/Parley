@@ -96,8 +96,8 @@ export interface RoomMarkdownProps {
   text: string;
   /** Ярлык участника для чипа: `S02 бэкенд`; неизвестной сессии — `S02`. */
   labelOf: (sessionId: string) => string | null;
-  /** Системный браузер — пункт меню правого клика по ссылке; обычный клик открывает панель или вкладку браузера Parley. */
-  onOpenExternal: (url: string) => void;
+  /** Системный браузер — пункт меню правого клика по ссылке. Без обработчика Markdown только для чтения. */
+  onOpenExternal?: (url: string) => void;
   /** Строчный вид для превью в одну строку (плашка решений): блоки сворачиваются в текст, корень — `span`. */
   inline?: boolean;
   /**
@@ -351,12 +351,13 @@ function RoomImage({
   );
 }
 
-function markdownComponents(openExternal: (url: string) => void, inline: boolean): Components {
+function markdownComponents(openExternal: ((url: string) => void) | undefined, inline: boolean): Components {
   return {
     a: ({ href, children }) => {
       const url = externalUrl(href);
       // Ссылка без подписи называется своим адресом, как и картинка без `alt`.
       const label = isBlank(children) ? (href ?? '') : children;
+      if (openExternal === undefined) return <>{label}</>;
       // Адрес-путь `[имя](путь)` (⌘-клик по пути вне корней, 2026-10-31): подпись открывает файл по ⌘, как путь в тексте;
       // в строчном виде (превью) — текст.
       const filePath = url === null && !inline ? parseFilePathHref(href ?? '') : null;
@@ -378,15 +379,17 @@ function markdownComponents(openExternal: (url: string) => void, inline: boolean
         </ExternalLink>
       );
     },
-    img: ({ src, alt }) => <RoomImage src={src} alt={alt} openExternal={openExternal} />,
+    img: ({ src, alt }) => openExternal === undefined ? <>{alt || src}</> : <RoomImage src={src} alt={alt} openExternal={openExternal} />,
     // Строчный вид блоков кода не оставляет (`INLINE_ELEMENTS`), так что Copy — только у блока в ленте.
     pre: ({ node, children }) => {
+      if (openExternal === undefined) return <pre>{children}</pre>;
       const code = hastText(node).replace(/\n$/, '');
       if (isDiffFence(fenceLanguage(node), code)) return <DiffHunks hunks={fenceHunks(code)} />;
       return <CodeBlock code={code}>{children}</CodeBlock>;
     },
     // Единственные `span` в дереве — из плагинов (`room-remark.ts`): упоминания сессии и человека и кандидаты в путь.
     span: ({ node, children }) => {
+      if (openExternal === undefined) return <span>{children}</span>;
       const sessionId = node?.properties[MENTION_ATTR];
       if (typeof sessionId === 'string') return <MentionChip sessionId={sessionId} />;
       const path = node?.properties[FILE_PATH_ATTR];
@@ -456,7 +459,8 @@ export function RoomMarkdown({
   // таблицы при каждой перерисовке ленты — выделение текста в них сбрасывалось бы. Колбэк читается из ref.
   const openRef = useRef(onOpenExternal);
   openRef.current = onOpenExternal;
-  const components = useMemo(() => markdownComponents((url) => openRef.current(url), inline), [inline]);
+  const readOnly = onOpenExternal === undefined;
+  const components = useMemo(() => markdownComponents(readOnly ? undefined : (url) => openRef.current?.(url), inline), [inline, readOnly]);
 
   // Разбор Markdown — ~0.5 мс на сообщение, а лента перерисовывается на каждое событие активности (`RoomBody`
   // подписан на всю карту) и каждый раз зовёт со свежими `labelOf` и `onOpenExternal`. Дерево от них не зависит
@@ -473,7 +477,9 @@ export function RoomMarkdown({
           remarkPlugins={
             inline
               ? remarkPluginsFor(true, humanChips)
-              : withFilePaths(remarkPluginsFor(false, humanChips, codePaths))
+              : readOnly
+                ? remarkPluginsFor(false, false)
+                : withFilePaths(remarkPluginsFor(false, humanChips, codePaths))
           }
           components={components}
           allowedElements={inline ? INLINE_ELEMENTS : undefined}
@@ -485,7 +491,7 @@ export function RoomMarkdown({
         </ReactMarkdown>
       </MarkdownBoundary>
     ),
-    [text, components, inline, humanChips, codePaths],
+    [text, components, inline, humanChips, codePaths, readOnly],
   );
 
   return (

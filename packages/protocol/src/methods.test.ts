@@ -12,6 +12,18 @@ import { PROVIDER_CHECK_REASONS } from './types.js';
 import * as protocolExports from './index.js';
 import { progressLine, progressResult, type ProgressResult } from './feed-progress.js';
 
+it('reads Chat history through a scoped segment and an optional bounded cursor', () => {
+  const ref = { projectPath: '/p', workId: 'w-1', sessionId: 's-01' };
+  expect(METHODS['feed.history'].safeParse({ ref }).success).toBe(true);
+  expect(METHODS['feed.history'].safeParse({ ref, file: '/source' }).success).toBe(false);
+  const page = METHODS['feed.historyPage'];
+  expect(page.safeParse({ ref, segmentId: 'previous-1' }).success).toBe(true);
+  expect(page.safeParse({ ref, segmentId: 'previous-1', before: 'cursor' }).success).toBe(true);
+  expect(page.safeParse({ ref, before: 'cursor' }).success).toBe(false);
+  expect(page.safeParse({ ref, segmentId: 'previous-1', before: 'c'.repeat(1025) }).success).toBe(false);
+  expect(page.safeParse({ ref, segmentId: 'previous-1', file: '/source' }).success).toBe(false);
+});
+
 describe('feed.progress registration', () => {
   const ref = { projectPath: '/p', workId: 'w-1', sessionId: 's-01' };
   it('registers a strict ref-only method and preserves existing feed params', () => {

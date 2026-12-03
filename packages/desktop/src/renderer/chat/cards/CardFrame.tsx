@@ -29,13 +29,14 @@ export interface CardFrameProps {
   /** Строка состояния под заголовком; `null` — не нужна (у ждущей карточки её роль играют кнопки). */
   status: string | null;
   children?: ReactNode;
+  archived?: boolean;
 }
 
-export function CardFrame({ item, status, children }: CardFrameProps): JSX.Element {
+export function CardFrame({ item, status, children, archived = false }: CardFrameProps): JSX.Element {
   const Icon = ICONS[item.kind];
-  const pending = item.state === 'pending';
+  const pending = !archived && item.state === 'pending';
   const name = item.kind === 'permission' ? toolHeadline(item.toolName, item.toolInput).name : S.chat.cardKind[item.kind];
-  const summary = summaryOf(item);
+  const summary = !archived || item.kind === 'permission' ? summaryOf(item) : null;
   return (
     <div
       data-testid="chat-card"

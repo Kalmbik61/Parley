@@ -428,6 +428,7 @@ export { decisionsOf, participantLabel, sessionMention, sessionTag, threadOf } f
 export type { Thread } from './work/thread.js';
 export { buildBrief, writeBrief } from './work/brief.js';
 export { appendAgentBinding, applyAgentSwitch, PREVIOUS_AGENTS_MAX, switchBlockers } from './work/agent-switch.js';
+export { confirmedCodexConversationId, listPreviousConversations, previousConversationCarry, previousConversationId } from './work/conversation-history.js';
 export type { AgentTarget } from './work/agent-switch.js';
 export {
   applyAutoTitle,
@@ -446,6 +447,7 @@ export {
   readBrief,
   resetPointerLabel,
   startSession,
+  recordCodexProcessThread,
   UNTITLED_WORK,
 } from './work/launch.js';
 export type { LaunchOptions, LaunchPlan, NewSessionResult, StartedProcess } from './work/launch.js';
@@ -774,6 +776,7 @@ export type {
   WorkProvider,
   WorkSession,
   AgentBinding,
+  PreviousConversationBinding,
   CodexThreadBinding,
   WorkStatus,
   WorksIndex,

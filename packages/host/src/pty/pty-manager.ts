@@ -9,6 +9,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { refKey } from '@parley/protocol';
 import type { SessionRef, TerminalStatus } from '@parley/protocol';
 import type { HostContext } from '../context.js';
@@ -37,6 +39,8 @@ export interface PtyHandle {
   /** Провайдер из `PtyLaunch.provider`; `null` — не задан. */
   provider: string | null;
   generation?: string;
+  /** Codex profile used by this launch, for validating thread-writer-lock paths. */
+  codexHome?: string;
   kimiNative?: true;
   grokTerminal?: true;
   /** Changes on every physical input or resize, even when the draft boolean does not change. */
@@ -105,6 +109,7 @@ interface Session {
   rows: number;
   provider: string | null;
   generation?: string;
+  codexHome?: string;
   kimiNative?: true;
   grokTerminal?: true;
   grokTerminalReady?: () => boolean;
@@ -136,6 +141,7 @@ function toHandle(session: Session): PtyHandle {
     rows: session.rows,
     provider: session.provider,
     ...(session.generation === undefined ? {} : { generation: session.generation }),
+    ...(session.codexHome === undefined ? {} : { codexHome: session.codexHome }),
     ...(session.kimiNative === true ? { kimiNative: true } : {}),
     ...(terminalOwnsInput(session) ? { grokTerminal: true } : {}),
     rawInputRevision: () => session.rawInputRevision,
@@ -212,6 +218,9 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       rows: size.rows,
       provider,
       ...(launch.provider === 'kimi' || launch.grokTerminal === true ? { generation: randomUUID() } : {}),
+      ...(provider === 'codex' ? {
+        codexHome: path.resolve(launch.cwd, launch.env['CODEX_HOME'] || path.join(launch.env['HOME'] ?? homedir(), '.codex')),
+      } : {}),
       ...(launch.kimiNative === true ? { kimiNative: true } : {}),
       ...(launch.grokTerminal === true ? { grokTerminal: true } : {}),
       ...(launch.grokTerminalReady === undefined ? {} : { grokTerminalReady: launch.grokTerminalReady }),

@@ -20,7 +20,7 @@
  */
 
 /** Что сказал терминал Codex. Каждое значение — отдельный сигнал, а не итоговое состояние сессии. */
-export type CodexSignal =
+export type CodexSignal = (
   /** Спиннер или слово `Working` в заголовке: идёт ход. */
   | { kind: 'working' }
   /** Слово `Ready` в заголовке: агент у приглашения. */
@@ -37,7 +37,8 @@ export type CodexSignal =
   /** Уведомление `agent-turn-complete` без текста ответа: ход закончен. */
   | { kind: 'turn-complete' }
   /** Заголовок или уведомление, которых не узнали: состояния не меняют. */
-  | { kind: 'unknown'; source: 'title' | 'notification' };
+  | { kind: 'unknown'; source: 'title' | 'notification' }
+) & { foregroundThreadPrefix?: string };
 
 const ESC = '\x1b';
 const BEL = '\x07';
@@ -107,7 +108,16 @@ export function codexSignalOfOsc(body: string): CodexSignal | null {
   const command = body.slice(0, semicolon);
   const text = body.slice(semicolon + 1);
   // OSC 0 — значок и заголовок вместе, OSC 2 — заголовок; Codex пишет `0`.
-  if (command === '0' || command === '2') return classifyTitle(text);
+  if (command === '0' || command === '2') {
+    const signal = classifyTitle(text);
+    // Codex 0.166's managed title cuts the UUID to 25 hex digits plus hyphens and three literal dots.
+    // This is a hint, not a thread ID or proof of ownership.
+    const identity = command === '0'
+      ? /^(?:Ready|[⠀-⣿] (?:Starting|Thinking|Working)) \| ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5}(?:\.{3}|[0-9a-f]{7}))$/.exec(text)?.[1]
+      : undefined;
+    const foregroundThreadPrefix = identity?.endsWith('...') ? identity.slice(0, -3) : identity;
+    return foregroundThreadPrefix === undefined ? signal : { ...signal, foregroundThreadPrefix };
+  }
   if (command === '9') return classifyNotification(text);
   return null;
 }

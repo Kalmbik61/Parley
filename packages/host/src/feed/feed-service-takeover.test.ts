@@ -99,6 +99,20 @@ it.each(['seeded', 'live'] as const)('replaces a warm %s Claude source for the e
   expect(view.read()).toEqual((await service.snapshot(REF)).items);
 });
 
+it.each(['qwen', 'claude'])('announces an empty replacement conversation on %s', async (provider) => {
+  const view = watch();
+  const before = await service.snapshot(REF);
+  view.initial(before);
+  expect(before.conversation).toEqual({ provider: 'claude', providerSessionId: null, agentRevision: null });
+  fakes.setSessions([{ ref: REF, provider, providerSessionId: 'next-session', agentRevision: 'replacement' }]);
+  const after = await service.snapshot(REF);
+  view.read();
+  expect(view.deltas[0]).toMatchObject({
+    upsert: [], removed: [], conversation: { provider, providerSessionId: 'next-session', agentRevision: 'replacement' },
+  });
+  expect(after.conversation).toEqual(view.deltas[0]?.conversation);
+});
+
 it('retries a delayed Qwen transcript for the already subscribed client', async () => {
   const view = watch();
   service.onHook(hookRequest({ hook_event_name: 'UserPromptSubmit', session_id: 'old', prompt: 'old live prompt' }));

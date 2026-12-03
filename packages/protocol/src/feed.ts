@@ -67,6 +67,21 @@ export const FEED_MAIL_FEATURE = 'feed-mail';
 export const feedDecisions = z.enum(['window', 'terminal']);
 export type FeedDecisions = z.infer<typeof feedDecisions>;
 
+/** The native conversation supplying a root feed snapshot or delta. */
+export interface FeedConversation {
+  provider: string;
+  providerSessionId: string | null;
+  agentRevision: string | null;
+}
+
+/** Read-only conversation in a Parley session, identified within that session. */
+export interface FeedHistorySegment {
+  id: string;
+  provider: string;
+  model: string | null;
+  endedAt: string;
+}
+
 /** Текст отказа для модели в `feed.decide` (как заметка возврата `rooms.resolveProposal`). */
 export const FEED_DECISION_MESSAGE_LIMIT = 4000;
 /** Сколько вопросов может ответить одно решение `feed.decide`. */

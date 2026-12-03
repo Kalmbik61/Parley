@@ -413,6 +413,7 @@ export interface SessionsTakeoverOptions {
  * необязательны — без них сессии запускаются как до ленты: файл настроек без HTTP-хуков, токена нет.
  */
 export interface SessionsFeedOptions {
+  freezeHistoryForSwitch?: (ref: SessionRef, outgoing: WorkSession, endedAt: string) => Promise<void>;
   hooks?: Pick<HookServer, 'url' | 'register' | 'unregister'>;
   /**
    * The launch's first message the runner could not take as an argument (`LaunchPlan.deferredPrompt`, Qwen Code): the
@@ -2828,6 +2829,9 @@ export function createSessionsService(
         ...(usage === undefined ? {} : { usage }),
         costUsd: await segmentCost(stopped, endedAt),
       };
+      await feed.freezeHistoryForSwitch?.(ref, stopped, endedAt).catch(error => {
+        host.log.warn('previous conversation could not be preserved before switching', { sessionId: ref.sessionId, error: String(error) });
+      });
       await updateMap(ref.projectPath, ref.workId, (current, letters) => {
         const fresh = current.sessions.find((candidate) => candidate.id === ref.sessionId);
         if (fresh?.switching?.id !== request.requestId) throw new HostError('conflict', 'the switch was cancelled');

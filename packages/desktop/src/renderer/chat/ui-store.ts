@@ -38,18 +38,21 @@ export const EMPTY_CARD_DRAFT: CardDraft = { message: '', step: 0, picked: {}, o
 
 export type PromptEchoState = 'sending' | 'submitted' | 'queued' | 'local';
 
-/** Текст и граница истории сохраняются после подтверждения на случай пересева ленты. */
+/** Локальная отправка и граница истории, после которой может прийти её промпт. */
 export type ChatPromptEcho = {
   id: string;
   text: string;
   afterId: string | null;
   since: number;
+  attemptedAt: number;
   batchProvider?: 'codex' | 'kimi';
   /** После успешного исхода видели ход; ближайший idle/unseen сохраняет обычный пузырь. */
   workingSeen?: boolean;
 } & (
   | { state: PromptEchoState }
-  | { state: 'confirmed'; promptId: string }
+  | { state: 'confirmed'; promptId: string; promptAt: string }
+  /** Подтверждённый промпт уже вытеснен, а исход pty.send ещё в пути. Не показывать его снова. */
+  | { state: 'evicted' }
 );
 
 /**

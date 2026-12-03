@@ -14,6 +14,8 @@ export interface FeedMethodDeps {
 
 export interface FeedHandlers {
   feedSnapshot: Handler<'feed.snapshot'>;
+  feedHistory: Handler<'feed.history'>;
+  feedHistoryPage: Handler<'feed.historyPage'>;
   feedProgress: Handler<'feed.progress'>;
   feedSubscribe: Handler<'feed.subscribe'>;
   feedUnsubscribe: Handler<'feed.unsubscribe'>;
@@ -24,6 +26,8 @@ export interface FeedHandlers {
 export function createFeedHandlers(deps: FeedMethodDeps): FeedHandlers {
   return {
     feedSnapshot: (params, request) => deps.feed.snapshot(params.ref, params.agentId, params.scope, request.client),
+    feedHistory: (params) => deps.feed.history(params.ref),
+    feedHistoryPage: (params) => deps.feed.historyPage(params.ref, params.segmentId, params.before),
     feedProgress: async (params, request) => {
       const candidate = await deps.feed.progress(params.ref, request.client);
       const result = progressResult.safeParse(candidate);

@@ -23,11 +23,13 @@ import {
   planNew,
   planResume,
   readBrief,
+  recordCodexProcessThread,
   resetPointerLabel,
   startSession,
   UNTITLED_WORK,
 } from './launch.js';
 import { writeBrief } from './brief.js';
+import { applyAgentSwitch } from './agent-switch.js';
 import { BROWSER_PRIORITY_RULE } from './guidance.js';
 import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from '../custom-providers.js';
 import { PROVIDERS } from '../providers.js';
@@ -1421,6 +1423,54 @@ describe('private Codex launch proof lifecycle', () => {
     });
     return ids;
   }
+
+  it('archives the confirmed outgoing root on /new after handoff, not on resume or retry', async () => {
+    const { workId, sessionId } = await proven();
+    const rootB = '019ce3d5-584a-7be2-922e-b8185a8d7c20';
+    const rootC = '019ce3d5-584a-7be2-922e-b8185a8d7c21';
+    const at = '2026-12-02T12:00:00.000Z';
+    const bind = (id: string, current = () => true) =>
+      recordCodexProcessThread(project, workId, sessionId, { ...process, threadId: id }, current);
+    await updateMap(project, workId, (map) => {
+      const initial = map.sessions[0]!;
+      Object.assign(initial, { provider: 'claude', providerSessionId: 'old-claude', model: 'opus' });
+      map.sessions = applyAgentSwitch(map, sessionId, { provider: 'codex' }, {
+        provider: 'claude', providerSessionId: 'old-claude', model: 'opus', effort: null, startedAt: null,
+        endedAt: at, reason: 'manual', requestedBy: 'human', carried: 'handover',
+      }, 'rev-switch').sessions;
+    });
+    await startSession(project, workId, sessionId, null, process, revision);
+    await expect(bind(threadId)).resolves.toBe('recorded');
+    await startSession(project, workId, sessionId, threadId, process, nextRevision);
+    await expect(bind(threadId)).resolves.toBe('recorded');
+    await expect(bind(rootB, () => false)).resolves.toBe('rejected');
+    expect((await sessionOf(workId, sessionId)).previousConversations?.map(c => c.providerSessionId)).toEqual(['old-claude']);
+    await expect(bind(rootB)).resolves.toBe('recorded');
+    await expect(bind(rootB)).resolves.toBe('unchanged');
+    await expect(bind(rootC)).resolves.toBe('recorded');
+    const reopened = await sessionOf(workId, sessionId);
+    expect(reopened.providerSessionId).toBe(rootC);
+    expect(reopened.previousConversations).toMatchObject([
+      { provider: 'claude', providerSessionId: 'old-claude', model: 'opus' },
+      { provider: 'codex', providerSessionId: threadId, model: null, codexThreadBinding: { threadId } },
+      { provider: 'codex', providerSessionId: rootB, model: null, codexThreadBinding: { threadId: rootB } },
+    ]);
+    expect(reopened.previousAgents).toHaveLength(1);
+  });
+
+  it('retains a confirmed root across launch proof reset, but never archives a raw guessed id', async () => {
+    const rootB = '019ce3d5-584a-7be2-922e-b8185a8d7c20';
+    const confirmed = await proven();
+    await startSession(project, confirmed.workId, confirmed.sessionId, threadId, process, nextRevision);
+    await recordCodexProcessThread(project, confirmed.workId, confirmed.sessionId, { ...process, threadId: rootB }, () => true);
+    expect((await sessionOf(confirmed.workId, confirmed.sessionId)).previousConversations)
+      .toMatchObject([{ provider: 'codex', providerSessionId: threadId }]);
+
+    const raw = await pending('codex');
+    await startSession(project, raw.workId, raw.sessionId, threadId, process, revision);
+    await recordCodexProcessThread(project, raw.workId, raw.sessionId, { ...process, threadId: rootB }, () => true);
+    expect((await sessionOf(raw.workId, raw.sessionId)).previousConversations).toBeUndefined();
+  });
 
   it('creates unverified identity from the real launch env while the skill navigator is disabled', async () => {
     const { workId, sessionId } = await pending('codex');

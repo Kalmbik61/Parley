@@ -580,16 +580,20 @@ describe('capStrings', () => {
 });
 
 describe('карта окна', () => {
-  it('исключает private Codex proof из window и agent projections без изменения карты', () => {
+  it('excludes private conversation ownership from window and agent projections without changing the map', async () => {
     const map = baseMap();
     const proof = { launchRevision: '12345678-1234-1234-1234-123456789abc', pid: 42,
       startedAtProcess: 'private-process-stamp', threadId: '019ce3d5-584a-7be2-922e-b8185a8d7c19' };
-    Object.assign(map.sessions[1]!, { codexThreadBinding: proof, providerSessionId: proof.threadId });
+    Object.assign(map.sessions[1]!, { codexThreadBinding: proof, providerSessionId: proof.threadId, codexHistoryThreadId: proof.threadId,
+      previousConversations: [{ provider: 'qwen', model: null, providerSessionId: 'private-previous-id', endedAt: 't', boundary: 'switch',
+        qwenTranscript: { path: '/private/source.jsonl', cwd: '/project' } }],
+    });
     const before = JSON.stringify(map);
-    for (const projection of [compactWorkMap(map, { messageBytes: 1024 }), mapTopology(map, 's-01')]) {
-      expect(JSON.stringify(projection)).not.toContain('codexThreadBinding');
-      expect(JSON.stringify(projection)).not.toContain(proof.launchRevision);
-      expect(JSON.stringify(projection)).not.toContain(proof.startedAtProcess);
+    const reader = arrayReader(map.messages);
+    for (const projection of [compactWorkMap(map, { messageBytes: 1024 }), mapTopology(map, 's-01'), await mailWorkMapCooperative(map, reader)]) {
+      const json = JSON.stringify(projection);
+      for (const secret of ['codexThreadBinding', 'codexHistoryThreadId', 'previousConversations', 'private-previous-id',
+        '/private/source.jsonl', proof.launchRevision, proof.startedAtProcess]) expect(json).not.toContain(secret);
     }
     expect(compactWorkMap(map, { messageBytes: 1024 }).sessions[1]?.providerSessionId).toBe(proof.threadId);
     expect(JSON.stringify(map)).toBe(before);

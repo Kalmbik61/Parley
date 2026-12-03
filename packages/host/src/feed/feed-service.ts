@@ -41,6 +41,7 @@ import {
   feedFromQwenTranscript,
   claudeProjectRoots,
   closeFeedTurn,
+  confirmedCodexConversationId,
   codexAgentMeta,
   codexPromptKey,
   codexHooksWanted,
@@ -63,6 +64,9 @@ import {
   byFamily,
   isClaudeCode,
   loadConfig,
+  listPreviousConversations,
+  previousConversationId,
+  previousConversationCarry,
   parleyHome,
   recogniseCodexPrompt,
   recogniseCodexStartupPrompt,
@@ -91,16 +95,19 @@ import type {
   RawRecord,
   RolloutRecord,
   WorkSession,
+  PreviousConversationBinding,
 } from '@parley/core';
 import { FEED_MAIL_FEATURE, FEED_SCHEMA_VERSION, FEED_PROGRESS_RETRY_AFTER_MAX_MS, FEED_RESYNC_FEATURE, feedItem, refKey, sessionRef } from '@parley/protocol';
-import type { FeedDecisions, KimiRequest, KimiResponse, ProgressResult, Result, SendResult, SessionRef } from '@parley/protocol';
+import type { FeedConversation, FeedDecisions, KimiRequest, KimiResponse, ProgressResult, Result, SendResult, SessionRef } from '@parley/protocol';
 import { projectProgress } from './progress.js';
 import { submitCodexFollowUp } from './codex-follow-up.js';
 import { ANSWER_POLL_MS, ANSWER_STEP_MAX_MS, cleanAnswer, typeOwnAnswer } from './terminal-answer.js';
 import type { ActivityService } from '../activity/activity-service.js';
+import type { CodexForeground } from '../activity/codex-conversation.js';
 import type { LogChange } from '../activity/log-index.js';
 import type { MailJournalEntry } from '@parley/core';
 import type { Client } from '../client.js';
+import { createFeedHistory } from './feed-history.js';
 import { readMailJournal } from './mail-journal.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
@@ -201,8 +208,10 @@ export interface FeedServiceDeps {
   activity: Pick<
     ActivityService,
     'onChange' | 'logFile' | 'childLogFile' | 'questionHeld' | 'permissionAnswered' | 'onLogChange'
-  >;
+  > & Partial<Pick<ActivityService, 'historyLog'>>;
   pty: Pick<PtyManager, 'on' | 'get' | 'write' | 'screenText'>;
+  /** Native Codex /new may have a visible identity before its root is materialized. */
+  codexForeground?: Pick<CodexForeground, 'provisional' | 'onProvisionalChange'>;
   /**
    * Тот же отправитель, что у метода `pty.send` (вставка Codex и отдельный Enter): отказ с текстом уходит им обычным
    * сообщением человека. Нет — текст отказа не отправляется.
@@ -312,6 +321,9 @@ export interface FeedService {
    * `client` — кому снимок: элементы `mail` получает только клиент с `feed-mail` в `hello.features`. Без клиента (внутренние
    * читатели: помощник, Telegram) `mail` не отдаётся, как и клиенту без признака.
    */
+  freezeHistoryForSwitch(ref: SessionRef, outgoing: WorkSession, endedAt: string): Promise<void>;
+  history(ref: SessionRef): Promise<Result<'feed.history'>>;
+  historyPage(ref: SessionRef, segmentId: string, before?: string): Promise<Result<'feed.historyPage'>>;
   snapshot(ref: SessionRef, agentId?: string, scope?: 'attention', client?: Client): Promise<FeedSnapshot>;
   /**
    * Current pending cards after snapshot preparation; reads reducer state before batched flush. `[]` — the feed is not
@@ -430,8 +442,12 @@ interface ProgressClient {
 
 interface SessionFeed {
   ref: SessionRef;
-  /** Provider owning this source; process starts and same-provider resumes do not replace it. */
+  /** Provider owning this source; process starts and same-thread resumes do not replace it. */
   provider: string | undefined;
+  /** Captured at the source, so an outstanding delta cannot acquire a replacement conversation's identity. */
+  conversation: FeedConversation | undefined;
+  /** The visible native identity differs from the verified transcript/resume binding. */
+  codexBindingPending: boolean;
   /** Native output may arrive before the works cache publishes a newly created session. */
   awaitingRegistration: boolean;
   state: FeedState;
@@ -621,7 +637,7 @@ export function createFeedService(
 
   const feeds = new Map<string, SessionFeed>();
   // Это lock underlying cold seed, не кэш ответа. Removal/timeout не освобождают незавершённый I/O.
-  const coldReads = new Map<string, { provider: string; run: Promise<void> }>();
+  const coldReads = new Map<string, { feed: SessionFeed; run: Promise<void> }>();
   // Очередь посевов: не больше `FEED_SEED_CONCURRENCY` разом; впереди — посев для окна (`foreground`), затем по порядку.
   type SeedWaiter = { key: string; foreground: boolean; start: () => void };
   const seedWaiters: SeedWaiter[] = [];
@@ -720,22 +736,90 @@ export function createFeedService(
 
   const at = (): string => new Date(now()).toISOString();
 
+  type ProvisionalHistory = { id: string; endedAt: string };
+  const provisionalHistory = new Map<string, ProvisionalHistory>();
+
+  function historyBindings(ref: SessionRef): PreviousConversationBinding[] {
+    const session = sessionOf(ref);
+    const segments = listPreviousConversations(session);
+    const key = refKey(ref);
+    const thread = confirmedCodexConversationId(session);
+    if (thread == null || visibleThread(ref, session) === session.providerSessionId) {
+      provisionalHistory.delete(key);
+      return segments;
+    }
+    // The foreground can display an empty, unconfirmed /new. Only the still-owned persisted root is historical.
+    const id = previousConversationId(session.provider, thread, '');
+    let provisional = provisionalHistory.get(key);
+    if (provisional?.id !== id) {
+      provisional = { id, endedAt: at() };
+      provisionalHistory.set(key, provisional);
+    }
+    return segments.some(segment => segment.id === id) ? segments : [...segments, {
+      ...provisional, provider: session.provider, model: session.model ?? null, providerSessionId: thread,
+    }];
+  }
+
+  const history = createFeedHistory({
+    bindings: historyBindings,
+    log: async (binding, waitForIndex) => deps.activity.historyLog?.(binding, waitForIndex) ?? null,
+    retained: async (ref, binding) => {
+      if (binding.provider !== 'kimi') return null;
+      const native = binding.kimiNativeBinding;
+      const archive = binding.kimiTerminal?.archive ?? binding.kimiChatCheckpoint?.archive ??
+        (native?.legacyProviderId === binding.providerSessionId ? native?.legacyArchive : undefined);
+      return archive === undefined ? null : await readKimiArchiveItems(ref, archive).catch(() => null);
+    },
+    liveCarry: ref => {
+      const session = sessionOf(ref);
+      const source = previousConversationCarry(session);
+      const feed = feeds.get(refKey(ref));
+      return source !== null && feed?.provider === session.provider && feed?.conversation?.providerSessionId === session.providerSessionId &&
+        feed.conversation.agentRevision === (session.agentRevision ?? null) && feed.state.items.length !== 0
+        ? { source, items: feed.state.items } : null;
+    },
+    warn: (ref, error) => log.warn('previous conversation display could not be saved', { sessionId: ref.sessionId, error: String(error) }),
+  });
+
+  function freezeOutgoing(feed: SessionFeed, session: WorkSession | undefined): void {
+    const owner = feed.conversation;
+    if (session === undefined || owner === undefined || feed.codexBindingPending) return;
+    const binding = historyBindings(feed.ref).findLast(segment =>
+      segment.provider === owner.provider && segment.providerSessionId === owner.providerSessionId &&
+      (segment.agentRevision === undefined || segment.agentRevision === owner.agentRevision));
+    if (binding !== undefined) void history.freeze(feed.ref, binding.id, feed.state.items);
+  }
+
+
   function feedOf(ref: SessionRef, nativeProvider?: string): SessionFeed {
     const key = refKey(ref);
     let feed = feeds.get(key);
-    let provider: string | undefined;
-    try { provider = sessionOf(ref).provider; } catch { /* A late hook can outlive the session. */ }
+    let session: WorkSession | undefined;
+    try { session = sessionOf(ref); } catch { /* A late hook can outlive the session. */ }
+    const provider = session?.provider;
     const owner = provider ?? nativeProvider ?? feed?.provider;
-    const previous = feed !== undefined && feed.provider !== owner ? feed : undefined;
+    const thread = visibleThread(ref, session);
+    const agentRevision = session?.agentRevision ?? null;
+    const codexBindingPending = provider === 'codex' && thread !== (session?.providerSessionId ?? null);
+    const promoted = feed?.codexBindingPending === true && !codexBindingPending;
+    const codexReplaced = provider === 'codex' && feed?.provider === 'codex' &&
+      (feed.conversation?.providerSessionId != null || codexBindingPending) && feed.conversation?.providerSessionId !== thread;
+    const agentReplaced = session !== undefined && feed?.conversation !== undefined && feed.conversation.agentRevision !== agentRevision;
+    const previous = feed !== undefined && (feed.provider !== owner || codexReplaced || agentReplaced) ? feed : undefined;
+    const restoreGrace = codexReplaced && previous?.codexGrace !== undefined;
     if (previous !== undefined) {
+      freezeOutgoing(previous, session);
       invalidateProgress(previous);
       dropFeed(key);
+      if (codexReplaced) terminalEligible.delete(key);
       feed = undefined;
     }
     if (feed === undefined) {
       feed = {
         ref: { ...ref },
         provider: owner,
+        conversation: provider === undefined ? undefined : { provider, providerSessionId: thread, agentRevision },
+        codexBindingPending,
         awaitingRegistration: provider === undefined,
         state: emptyFeedState(),
         revision: previous?.revision ?? 0,
@@ -752,7 +836,7 @@ export function createFeedService(
         progressEpoch: null,
         sourceGeneration: previous?.sourceGeneration ?? (progressStarts.has(key) ? 1 : 0),
         transcriptPath: null,
-        decisions: null,
+        decisions: codexReplaced ? previous?.decisions ?? null : null,
       };
       feeds.set(key, feed);
       if (previous !== undefined) {
@@ -760,16 +844,23 @@ export function createFeedService(
         // (or leave their previous positions), so the replacement transcript needs its own following revision.
         for (const id of previous.batch.removed) feed.batch.removed.add(id);
         for (const item of previous.state.items) feed.batch.removed.add(item.id);
-        feed.modeChanged = previous.state.permissionMode !== null;
-        flush(feed);
+        // The identity itself is a change, including an empty-to-empty replacement.
+        flush(feed, true);
       }
     }
-    if (provider !== undefined) feed.awaitingRegistration = false;
+    if (provider !== undefined) {
+      feed.awaitingRegistration = false;
+      feed.codexBindingPending = codexBindingPending;
+      if (feed.conversation === undefined || feed.conversation.providerSessionId !== thread || feed.conversation.agentRevision !== agentRevision) {
+        feed.conversation = { provider, providerSessionId: thread, agentRevision };
+      }
+    }
     if (!stopped && (subscribers.get(key)?.size ?? 0) > 0 && provider !== undefined &&
         byFamily(provider, { claude: false, codex: true, qwen: true, opencode: true, neutral: false })) startCodexPoll(feed);
     feed.usedAt = now();
-    // Whichever caller first observes takeover must publish the new history, even ahead of works.onChange.
-    if (previous !== undefined) void seedAside(ref);
+    // Whichever caller first observes replacement must publish the new history, even ahead of works.onChange.
+    if (previous !== undefined || promoted) void seedAside(ref);
+    if (restoreGrace) void armCodexGrace(ref);
     return feed;
   }
 
@@ -865,14 +956,14 @@ export function createFeedService(
   }
 
   /** Отправляет накопленную пачку подписчикам; `revision` растёт на 1 с каждой пачкой. */
-  function flush(feed: SessionFeed): void {
+  function flush(feed: SessionFeed, conversationChanged = false): void {
     if (!feedCurrent(feed)) return;
     if (feed.timer !== undefined) {
       clearTimeout(feed.timer);
       feed.timer = undefined;
     }
     const { upsert, removed } = feed.batch;
-    if (upsert.size === 0 && removed.size === 0 && !feed.modeChanged) return;
+    if (upsert.size === 0 && removed.size === 0 && !feed.modeChanged && !conversationChanged) return;
     feed.batch = { upsert: new Map(), removed: new Set() };
     feed.modeChanged = false;
     const decisionsReset = feed.decisionsReset === true;
@@ -896,6 +987,7 @@ export function createFeedService(
     const decisions = presentedDecisions(feed);
     const data = {
       ref: feed.ref,
+      ...(feed.conversation === undefined ? {} : { conversation: feed.conversation }),
       revision: feed.revision,
       upsert: Array.from(upsert.values()),
       removed: Array.from(removed),
@@ -1110,7 +1202,7 @@ export function createFeedService(
     const key = refKey(ref);
     if (stopped || !terminalEligible.has(key) || terminalBusy.has(key) || terminalPrompts.has(key) || terminalFinders.has(key)) return;
     const feed = feedOf(ref);
-    if (feed.state.items.some(item => isPendingCard(item) && !isCodexFollowUp(item))) return;
+    if (feed.codexBindingPending || feed.state.items.some(item => isPendingCard(item) && !isCodexFollowUp(item))) return;
     const startup = terminalEligible.get(key) === 'startup';
     const startedAt = now();
     const finish = (): void => clearTerminalTimer(terminalFinders, key, 'interval');
@@ -1378,6 +1470,10 @@ export function createFeedService(
   function onCodexHook(request: HookRequest): void {
     const { ref, body } = request;
     const feed = feedOf(ref);
+    if (feed.codexBindingPending) {
+      request.respond(EMPTY_HOOK_RESPONSE);
+      return;
+    }
     clearCodexGrace(feed);
     // Карточка хука и карточка по экрану вместе не живут: ждущая карточка экрана уступает хуку.
     if (body['hook_event_name'] === 'PermissionRequest') closeTerminalPrompt(ref, 'elsewhere');
@@ -1405,7 +1501,7 @@ export function createFeedService(
       respond: request.respond,
     });
     request.onAbandon(() => {
-      if (pending.drop(feed.ref, cardId)) settle(feed.ref, 'elsewhere', [cardId]);
+      if (feedCurrent(feed) && pending.drop(feed.ref, cardId)) settle(feed.ref, 'elsewhere', [cardId]);
     });
   }
 
@@ -1504,9 +1600,13 @@ export function createFeedService(
     const key = refKey(feed.ref);
     if (foreground) promoteSeed(key);
     const existing = coldReads.get(key);
-    if (existing !== undefined) return existing.run.then(() => {
+    const previousOwner = existing?.feed.conversation;
+    const newIncarnation = previousOwner !== undefined && previousOwner.provider === provider &&
+      (previousOwner.agentRevision !== feed.conversation?.agentRevision ||
+        (provider === 'codex' && previousOwner.providerSessionId !== null && previousOwner.providerSessionId !== feed.conversation?.providerSessionId));
+    if (existing !== undefined && !newIncarnation) return existing.run.then(() => {
       // The old source still owns the cold-read slot, but may no longer own this SessionRef.
-      if (existing.provider !== provider && feedCurrent(feed) && !feed.live && !feed.seeded) return seed(feed, provider, foreground);
+      if (existing.feed.provider !== provider && feedCurrent(feed) && !feed.live && !feed.seeded) return seed(feed, provider, foreground);
     });
     const run = byFamily(provider, {
       claude: () => seedClaude(feed, provider, foreground),
@@ -1519,7 +1619,7 @@ export function createFeedService(
     const held = run.finally(() => {
       if (coldReads.get(key)?.run === held) coldReads.delete(key);
     });
-    coldReads.set(key, { provider, run: held });
+    coldReads.set(key, { feed, run: held });
     return held;
   }
 
@@ -1596,6 +1696,7 @@ export function createFeedService(
   /** Сев ленты Codex из журнала сессии; потом — журналы её агентов. Хвост остаётся для опроса. */
   function seedCodex(feed: SessionFeed, foreground = false): Promise<void> {
     if (feed.seeding !== undefined) return feed.seeding;
+    if (feed.codexBindingPending) return Promise.resolve();
     const file = deps.activity.logFile(feed.ref);
     if (file === null) return Promise.resolve();
     const proof = captureProgress(feed);
@@ -1802,13 +1903,15 @@ export function createFeedService(
     feed.sizes = new Map();
     feed.bytes = 0;
     feed.seeded = false;
+    if (before.permissionMode !== null) feed.modeChanged = true;
+    flush(feed);
     await seedCodex(feed);
     if (!feedCurrent(feed)) return;
     for (const item of feed.state.items) {
       feed.batch.upsert.set(item.id, item);
       feed.batch.removed.delete(item.id);
     }
-    if (feed.state.permissionMode !== before.permissionMode) feed.modeChanged = true;
+    if (feed.state.permissionMode !== null) feed.modeChanged = true;
     flush(feed);
   }
 
@@ -2152,6 +2255,11 @@ export function createFeedService(
     return session;
   }
 
+  function visibleThread(ref: SessionRef, session: WorkSession | undefined): string | null {
+    const persisted = session?.providerSessionId ?? null;
+    return session?.provider === 'codex' ? deps.codexForeground?.provisional(ref) ?? persisted : persisted;
+  }
+
   function sourceOf(ref: SessionRef): SourceStamp | null {
     try {
       const session = sessionOf(ref);
@@ -2162,6 +2270,7 @@ export function createFeedService(
       if (handle !== undefined && session.pid !== handle.pid) return null;
       const stamp = { provider: session.provider, providerSessionId: session.providerSessionId, startedAtProcess: session.startedAtProcess };
       if (session.provider !== 'codex') return stamp;
+      if (visibleThread(ref, session) !== session.providerSessionId) return null;
       const proof = session.codexThreadBinding;
       if (!isCodexThreadBinding(proof) || proof.threadId === null || proof.threadId !== session.providerSessionId ||
           proof.pid !== session.pid || proof.startedAtProcess !== session.startedAtProcess) return null;
@@ -2182,9 +2291,13 @@ export function createFeedService(
   function feedCurrent(feed: SessionFeed): boolean {
     if (stopped || feeds.get(refKey(feed.ref)) !== feed) return false;
     try {
-      const current = sessionOf(feed.ref).provider;
+      const current = sessionOf(feed.ref);
       feed.awaitingRegistration = false;
-      return current === feed.provider;
+      const thread = visibleThread(feed.ref, current);
+      return current.provider === feed.provider &&
+        (feed.conversation === undefined || feed.conversation.agentRevision === (current.agentRevision ?? null)) &&
+        (feed.provider !== 'codex' || feed.conversation?.providerSessionId === thread ||
+          (feed.conversation?.providerSessionId == null && thread === (current.providerSessionId ?? null)));
     } catch {
       return feed.awaitingRegistration;
     }
@@ -2386,12 +2499,18 @@ export function createFeedService(
       new HostError('not_found', hostText('noTranscript', { agentId }));
     if (!SAFE_AGENT_ID.test(agentId)) throw notFound();
     // Providers without a feed transcript reader must not fall through to the Claude layout.
-    const provider = sessionOf(ref).provider;
+    const session = sessionOf(ref);
+    const provider = session.provider;
     if (provider === 'kimi' || provider === 'grok' || byFamily(provider, { claude: false, codex: false, qwen: true, opencode: true, neutral: false })) throw notFound();
     if (provider === 'codex') {
+      const thread = session.providerSessionId ?? null;
+      if (visibleThread(ref, session) !== thread) throw notFound();
       const file = deps.activity.childLogFile(ref, agentId);
       if (file === null) throw notFound();
       const records = await createRolloutTail(file).read();
+      const current = sessionOf(ref);
+      if (current.provider !== provider || (current.providerSessionId ?? null) !== thread ||
+          visibleThread(ref, current) !== thread || deps.activity.childLogFile(ref, agentId) !== file) throw notFound();
       const meta = codexAgentMeta(records);
       const { state } = feedFromCodexRollout(stashCodex(records), {
         limit: maxItems,
@@ -2529,6 +2648,7 @@ export function createFeedService(
 
   /** Сессии больше нет в работах: её лента, подписчики и удержанные хуки никому не нужны. */
   function forget(key: string): void {
+    provisionalHistory.delete(key);
     progressStarts.delete(key);
     dropFeed(key);
     lastActivity.delete(key);
@@ -2539,6 +2659,9 @@ export function createFeedService(
     clearProgress(key);
   }
 
+  const unsubscribeCodexForeground = deps.codexForeground?.onProvisionalChange(ref => {
+    if (!stopped && feeds.has(refKey(ref))) feedOf(ref);
+  });
   const unsubscribeWorks = deps.works.onChange((snapshot) => {
     if (stopped) return;
     const alive = new Set<string>();
@@ -2553,15 +2676,22 @@ export function createFeedService(
       if (!alive.has(key)) forget(key);
     }
     for (const start of progressStarts.values()) confirmStart(start.ref);
-    for (const feed of Array.from(feeds.values())) evictIfIdle(feed);
     for (const previous of Array.from(feeds.values())) {
-      const feed = previous.provider === sessionOf(previous.ref).provider ? previous : feedOf(previous.ref);
+      const session = sessionOf(previous.ref);
+      const visible = visibleThread(previous.ref, session);
+      const changedRoot = session.provider === 'codex' && previous.conversation?.providerSessionId !== visible;
+      const changedAgent = previous.conversation?.agentRevision !== (session.agentRevision ?? null);
+      const promoted = previous.codexBindingPending && visible === (session.providerSessionId ?? null);
+      const feed = previous.provider === session.provider && !changedRoot && !changedAgent && !promoted ? previous : feedOf(previous.ref);
       const stamp = observeSource(feed);
       if (feed.codex !== undefined) {
         codexBindingCurrent(feed, stamp);
         void reseedCodexIfRebound(feed);
+      } else if (feed === previous && changedRoot) {
+        void seedAside(feed.ref);
       }
     }
+    for (const feed of Array.from(feeds.values())) evictIfIdle(feed);
     for (const [key, ref] of [...graceWaiting]) {
       if (!alive.has(key)) continue;
       graceWaiting.delete(key);
@@ -2804,7 +2934,13 @@ export function createFeedService(
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.size > maxBytes + 1024) throw new Error('Invalid Kimi archive file');
-      const saved: unknown = JSON.parse(await handle.readFile('utf8'));
+      const data = Buffer.alloc(info.size);
+      for (let offset = 0; offset < data.length;) {
+        const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+        if (bytesRead === 0) throw new Error('Incomplete Kimi archive');
+        offset += bytesRead;
+      }
+      const saved: unknown = JSON.parse(data.toString('utf8'));
       if (!Array.isArray(saved) || saved.length > maxItems) throw new Error('Invalid Kimi archive');
       return saved.map((item) => feedItem.parse(item));
     } finally {
@@ -3536,7 +3672,9 @@ export function createFeedService(
       quota.active = call;
       const timer = setTimeout(cancel, 2000);
       timer.unref();
-      const feed = feedOf(parsed.data);
+      // Progress observes provenance only. A transient foreign id here must not replace the raw Codex feed.
+      const retained = feeds.get(key);
+      const feed = session.provider === 'codex' && retained?.provider === 'codex' ? retained : feedOf(parsed.data);
       try {
         const stamp = observeSource(feed);
         const generation = feed.sourceGeneration;
@@ -3556,6 +3694,25 @@ export function createFeedService(
         if (quota.active === call) quota.active = null;
       }
     },
+
+    async freezeHistoryForSwitch(ref, outgoing, endedAt) {
+      // Kimi's scoped wire/checkpoint is read by the existing provider projection while the old
+      // binding is still active. Its feed ring, not the whole native archive, is retained.
+      if (outgoing.provider !== 'kimi') return;
+      const matches = () => {
+        const session = sessionOf(ref);
+        return session.provider === outgoing.provider && session.providerSessionId === outgoing.providerSessionId &&
+          (session.agentRevision ?? null) === (outgoing.agentRevision ?? null);
+      };
+      if (!matches()) return;
+      const feed = feedOf(ref);
+      if (!feed.live && !feed.seeded) await seed(feed, outgoing.provider);
+      if (!matches() || !feedCurrent(feed)) return;
+      const id = previousConversationId(outgoing.provider, outgoing.providerSessionId, endedAt);
+      await history.freeze(ref, id, feed.state.items);
+    },
+    history: history.history,
+    historyPage: history.page,
 
     snapshot: async function readSnapshot(ref, agentId, scope, client) {
       const startedAt = performance.now();
@@ -3583,12 +3740,13 @@ export function createFeedService(
         // OpenCode has no hooks: a snapshot of a seeded feed first takes what the server has by now.
         await pollOpencode(feed);
       }
-      // A provider takeover can replace the source while this snapshot is awaiting the previous cold read.
+      // A provider or root replacement can overtake a cold read.
       if (!stopped && !feedCurrent(feed)) return readSnapshot(ref, agentId, scope, client);
       // Накопленная пачка уходит до снимка: следующая дельта подписчику — ровно `revision + 1`.
       flush(feed);
       const decisions = presentedDecisions(feed);
       const snapshot: FeedSnapshot = {
+        ...(feed.conversation === undefined ? {} : { conversation: feed.conversation }),
         items: scope === 'attention' ? attentionItems(feed.state.items) : mailFor(client, feed.state.items),
         revision: feed.revision,
         schemaVersion: FEED_SCHEMA_VERSION,
@@ -3794,6 +3952,7 @@ export function createFeedService(
       unsubscribeStart();
       unsubscribeExit();
       unsubscribeWorks();
+      unsubscribeCodexForeground?.();
       unsubscribeLogs();
       clearInterval(imageSweep);
       clearInterval(evictSweep);
@@ -3811,6 +3970,7 @@ export function createFeedService(
       for (const timer of interruptTimers) clearTimeout(timer);
       interruptTimers.clear();
       pending.settleAll();
+      await history.flush();
       while (grokWrites.size > 0) await Promise.all(grokWrites.values());
     },
   };

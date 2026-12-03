@@ -21,6 +21,8 @@ const title = (text: string, terminator?: string): string => osc(`0;${text}`, te
 
 const WORKING: CodexSignal = { kind: 'working' };
 const READY: CodexSignal = { kind: 'ready' };
+const THREAD_WORKING: CodexSignal = { ...WORKING, foregroundThreadPrefix: THREAD };
+const THREAD_READY: CodexSignal = { ...READY, foregroundThreadPrefix: THREAD };
 const ACTION: CodexSignal = { kind: 'needs-you', reason: 'action-required', detail: null };
 /** Одобрение: `detail` — хвост строки уведомления (команда или «edit <файл>»). */
 const approval = (detail: string | null): CodexSignal => ({
@@ -54,15 +56,15 @@ const SESSION_STREAM = [
 ].join('');
 
 const SESSION_SIGNALS: CodexSignal[] = [
-  READY,
-  WORKING,
-  WORKING,
-  WORKING,
+  THREAD_READY,
+  THREAD_WORKING,
+  THREAD_WORKING,
+  THREAD_WORKING,
   APPROVAL,
   ACTION,
   ACTION,
-  WORKING,
-  READY,
+  THREAD_WORKING,
+  THREAD_READY,
   { kind: 'turn-complete' },
 ];
 
@@ -180,7 +182,7 @@ describe('поток терминала Codex', () => {
   it('разрез внутри терминатора ST (между ESC и обратным слешем) не теряет заголовок', () => {
     const stream = title(`Ready | ${THREAD}`, '\x1b\\');
     const cut = stream.length - 1;
-    expect(run(stream, (data) => [data.slice(0, cut), data.slice(cut)])).toEqual([READY]);
+    expect(run(stream, (data) => [data.slice(0, cut), data.slice(cut)])).toEqual([THREAD_READY]);
   });
 
   it('разрез между ESC и «]» начала последовательности не теряет её', () => {

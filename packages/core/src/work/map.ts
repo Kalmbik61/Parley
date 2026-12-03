@@ -354,6 +354,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const BINDING_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+export const isCodexThreadId = (value: unknown): value is string => typeof value === 'string' && BINDING_UUID.test(value);
+
 /** Строгая форма private evidence; malformed optional field не ломает чтение самой сессии. */
 export function isCodexThreadBinding(value: unknown): value is CodexThreadBinding {
   return isRecord(value) && Object.keys(value).length === 4 &&
@@ -365,7 +367,7 @@ export function isCodexThreadBinding(value: unknown): value is CodexThreadBindin
       const code = char.charCodeAt(0);
       return code < 32 || (code >= 127 && code <= 159);
     }) &&
-    (value.threadId === null || (typeof value.threadId === 'string' && BINDING_UUID.test(value.threadId)));
+    (value.threadId === null || isCodexThreadId(value.threadId));
 }
 
 /**
@@ -805,9 +807,11 @@ function migrateSession(session: Record<string, unknown>): void {
   session['startedAtProcess'] ??= null;
   session['launchedBy'] ??= null;
   if (session['provider'] !== 'codex' || !isCodexThreadBinding(session['codexThreadBinding'])) delete session['codexThreadBinding'];
-  const transcript = session['qwenTranscript'];
-  if (session['provider'] !== 'qwen' || !isRecord(transcript) || typeof transcript['path'] !== 'string' || transcript['path'] === '' || typeof transcript['cwd'] !== 'string' || transcript['cwd'] === '') delete session['qwenTranscript'];
-  else session['qwenTranscript'] = { path: transcript['path'], cwd: transcript['cwd'] };
+  if (session['provider'] !== 'codex' || !isCodexThreadId(session['codexHistoryThreadId']) ||
+    session['codexHistoryThreadId'] !== session['providerSessionId']) delete session['codexHistoryThreadId'];
+  const transcript = normalizeQwenTranscript(session['qwenTranscript']);
+  if (session['provider'] !== 'qwen' || transcript === null) delete session['qwenTranscript'];
+  else session['qwenTranscript'] = transcript;
   // Роли появились 2026-09-08: до них сессия запускалась только сама собой.
   if (!Object.hasOwn(session, 'role')) {
     session['role'] = typeof session['agent'] === 'string' && session['agent'] !== ''
@@ -837,6 +841,42 @@ function migrateSession(session: Record<string, unknown>): void {
 
 const AGENT_REASONS = ['limit', 'sign-in', 'provider-missing', 'manual', 'model'];
 const nullableString = (value: unknown): value is string | null => value === null || typeof value === 'string';
+const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+function normalizeQwenTranscript(value: unknown): NonNullable<WorkSession['qwenTranscript']> | null {
+  return isRecord(value) && nonEmptyString(value.path) && nonEmptyString(value.cwd)
+    ? { path: value.path, cwd: value.cwd } : null;
+}
+
+/** A damaged display entry or source cannot make the work map unreadable. */
+function normalizePreviousConversation(entry: unknown): Record<string, unknown> | null {
+  if (!isRecord(entry) || !nonEmptyString(entry.provider) || !nonEmptyString(entry.endedAt) ||
+    (entry.boundary !== 'rotation' && entry.boundary !== 'switch') || !nullableString(entry.providerSessionId)) return null;
+  const { provider, boundary, endedAt } = entry;
+  const providerSessionId = nonEmptyString(entry.providerSessionId) ? entry.providerSessionId : null;
+  const out: Record<string, unknown> = { provider, boundary, endedAt, providerSessionId, model: nonEmptyString(entry.model) ? entry.model : null };
+  if (nullableString(entry.agentRevision)) out.agentRevision = entry.agentRevision;
+  const carry = entry.carriedFrom;
+  if (isRecord(carry) && nonEmptyString(carry.provider) && nonEmptyString(carry.providerSessionId)) {
+    out.carriedFrom = { provider: carry.provider, providerSessionId: carry.providerSessionId };
+  }
+  if (provider === 'codex' && providerSessionId !== null && isCodexThreadBinding(entry.codexThreadBinding) &&
+    entry.codexThreadBinding.threadId === providerSessionId) out.codexThreadBinding = entry.codexThreadBinding;
+  if (provider === 'qwen') {
+    const transcript = normalizeQwenTranscript(entry.qwenTranscript);
+    if (transcript !== null) out.qwenTranscript = transcript;
+  }
+  if (provider === 'kimi') {
+    if (isKimiNativeBinding(entry.kimiNativeBinding)) out.kimiNativeBinding = entry.kimiNativeBinding;
+    if (isKimiHistoryBinding(entry.kimiTerminal)) out.kimiTerminal = entry.kimiTerminal;
+    if (isKimiChatCheckpoint(entry.kimiChatCheckpoint)) out.kimiChatCheckpoint = entry.kimiChatCheckpoint;
+  }
+  const grok = entry.grokBinding;
+  if (provider === 'grok' && providerSessionId !== null && isRecord(grok) && nonEmptyString(grok.cwd) && nonEmptyString(grok.home)) {
+    out.grokBinding = { cwd: grok.cwd, home: grok.home, ...(grok.replayRequired === true ? { replayRequired: true } : {}) };
+  }
+  return out;
+}
 
 /** Запись `previousAgents` неверной формы убирается, битый `usage` снимается; запись остаётся читаемой. */
 function normalizeBinding(entry: unknown): Record<string, unknown> | null {
@@ -854,6 +894,13 @@ function normalizeBinding(entry: unknown): Record<string, unknown> | null {
 
 /** Поля замены агента (спека 2026-10-30, 5.1): старые карты без них читаются как есть, кривые значения убираются. */
 function normalizeAgentFields(session: Record<string, unknown>): void {
+  const conversations = session['previousConversations'];
+  if (conversations !== undefined) {
+    const kept = Array.isArray(conversations)
+      ? conversations.map(normalizePreviousConversation).filter((entry): entry is Record<string, unknown> => entry !== null) : [];
+    if (kept.length === 0) delete session['previousConversations'];
+    else session['previousConversations'] = kept;
+  }
   const previous = session['previousAgents'];
   if (previous !== undefined) {
     const kept = Array.isArray(previous)

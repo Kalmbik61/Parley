@@ -118,7 +118,9 @@ describe('источники', () => {
       startedAtProcess: 'private-process-stamp', threadId: '019ce3d5-584a-7be2-922e-b8185a8d7c19' };
     await updateMap(projectA, map.work.id, (current) => {
       Object.assign(addSession(current, { provider: 'codex', label: 'codex', task: '' }),
-        { codexThreadBinding: proof, providerSessionId: proof.threadId });
+        { codexThreadBinding: proof, providerSessionId: proof.threadId, previousConversations: [
+          { boundary: 'rotation', provider: 'codex', model: null, providerSessionId: 'older-thread', endedAt: '2026-12-01T09:00:00.000Z' },
+        ] });
     });
     const host = fakeHost();
     host.clients = () => [{ id: 'legacy', features: new Set() } as Client];
@@ -130,6 +132,7 @@ describe('источники', () => {
     const internal = s.entry(projectA, map.work.id)!;
     const before = JSON.stringify(internal);
     expect(internal.map.sessions[0]?.codexThreadBinding).toEqual(proof);
+    expect(internal.map.sessions[0]?.previousConversations).toHaveLength(1);
     expect(s.snapshot().entries[0]?.map.sessions[0]?.codexThreadBinding).toEqual(proof);
     expect(JSON.stringify(changes)).toContain(proof.launchRevision);
     const events = broadcasts.filter((item) => item.event === 'works.changed');
@@ -138,6 +141,8 @@ describe('источники', () => {
       expect(publicSnapshot).not.toBeNull();
       const json = JSON.stringify(publicSnapshot);
       expect(json).not.toContain('codexThreadBinding');
+      expect(json).not.toContain('previousConversations');
+      expect(json).not.toContain('older-thread');
       expect(json).not.toContain(proof.launchRevision);
       expect(json).not.toContain(proof.startedAtProcess);
       expect(json).toContain(proof.threadId);

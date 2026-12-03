@@ -42,6 +42,8 @@ import { useNow } from '../lib/use-now.js';
 import type { FindView } from './ChatFindBar.js';
 import { imagesExtraPx, isNativeKimiPrompt, mailExtraPx, type SwitchDivider } from './feed-model.js';
 import { applyFindHighlights, clearFindHighlights } from './highlight.js';
+import { historyRows, HistoryRowView, type HistoryRow } from './HistoryRows.js';
+import type { ConversationHistory } from './use-conversation-history.js';
 import { AgentItem, type Transcript, type TranscriptUpdate } from './items/AgentItem.js';
 import { CardItem } from './items/CardItem.js';
 import { ErrorItem } from './items/ErrorItem.js';
@@ -68,6 +70,8 @@ export interface QueuedPrompt {
   id: string;
   text: string;
   state?: 'queued' | 'submitted' | 'awaiting-kimi' | 'local';
+  /** For completed local-only prompts, keep the send at its turn rather than at the tail. */
+  placement?: { afterId: string | null; since: number; attemptedAt: number };
 }
 
 /** Сообщение в очереди окна (`chat-outbox.ts`): ждёт отправки или не ушло; `flying` — отправка уже идёт. */
@@ -92,11 +96,15 @@ const NO_OUTBOX: readonly OutboxPrompt[] = [];
 const NO_LETTERS: readonly PendingLetterRow[] = [];
 
 /** Ключ раскрытия группы в `expanded`: ключ группы — `id` её первого элемента, а у вызова тот же `id` занят его собственным раскрытием. */
+const identity = (id: string): string => id;
 const groupOpenKey = (key: string): string => `group:${key}`;
 
+type ConversationDivider = { text: string; current?: true };
+
 type Row =
+  | HistoryRow
   | { key: string; item: FeedItem }
-  | { key: string; divider: SwitchDivider }
+  | { key: string; divider: ConversationDivider }
   | { key: string; queued: QueuedPrompt }
   | { key: string; outbox: OutboxPrompt }
   | { key: string; letter: PendingLetterRow }
@@ -129,6 +137,10 @@ export interface FeedListProps {
   onRevealed?: (nonce: number) => void;
   /** Разделители замен агента сессии (`switchDividers`): встают в ленту по времени `at`. */
   dividers?: readonly SwitchDivider[];
+  /** Separates the history from live rows regardless of row timestamps. */
+  liveBoundary?: ConversationDivider;
+  history?: ConversationHistory;
+  providerLabel?: (id: string) => string;
   /** Id промптов, которые отправил помощник (`viaAssistantIds`): над пузырём «via assistant». */
   viaIds?: ReadonlySet<string>;
   /** Свёртка законченных ходов (настройка «Finished turns»); по умолчанию — `replies`. */
@@ -206,7 +218,7 @@ function revealPendingCard(scroller: HTMLElement | null, id: string): boolean {
   return card !== undefined;
 }
 
-export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, onRetryOutbox, onSendNowOutbox, onRemoveOutbox, letters = NO_LETTERS, note, onRetry, working, reveal, onRevealed, viaIds, dividers = NO_DIVIDERS, fold = 'replies', find, children }: FeedListProps): JSX.Element {
+export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, onRetryOutbox, onSendNowOutbox, onRemoveOutbox, letters = NO_LETTERS, note, onRetry, working, reveal, onRevealed, viaIds, dividers = NO_DIVIDERS, liveBoundary, history, providerLabel = identity, fold = 'replies', find, children }: FeedListProps): JSX.Element {
   const latest = items.at(-1);
   const activeRetry = latest?.kind === 'error' && latest.retry !== undefined && latest.retry.resolved !== true ? latest : null;
   // Прокрутчик — элементом в состоянии: виртуализатор должен увидеть его уже при монтировании.
@@ -219,10 +231,27 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
       return next;
     });
   }, []);
+  const { index, placed, breakGroupsBefore } = useMemo(() => {
+    const index = new Map(items.map((item, at) => [item.id, at]));
+    const placed = queued.flatMap(entry => {
+      const placement = entry.placement;
+      if (placement === undefined) return [];
+      const anchor = placement.afterId === null ? undefined : index.get(placement.afterId);
+      const position = anchor !== undefined && Date.parse(items[anchor]!.at) === placement.since
+        ? anchor + 1 : items.findIndex(item => Date.parse(item.at) >= placement.attemptedAt);
+      return [{ entry, position: position < 0 ? items.length : position }];
+    }).sort((a, b) => a.position - b.position);
+    // Локальный промпт разрывает группу вызовов, но не открывает новый ход в ленте.
+    const breakGroupsBefore = placed.length === 0 ? undefined : new Set(placed.flatMap(({ position }) => {
+      const item = items[position];
+      return item === undefined ? [] : [item.id];
+    }));
+    return { index, placed, breakGroupsBefore };
+  }, [items, queued]);
   const { foldRows, forcedKey } = useMemo(() => {
     const open = new Set<string>();
     for (const id of expanded) if (id.startsWith('group:')) open.add(id.slice('group:'.length));
-    const first = foldFeed(items, fold, open);
+    const first = foldFeed(items, fold, open, breakGroupsBefore);
     // Фокус читаем из DOM в момент расчёта: размонтированная строка blur не шлёт, и запомненный id устарел бы.
     const active = document.activeElement;
     const focused = scroller !== null && active !== null && scroller.contains(active)
@@ -230,8 +259,8 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
       : null;
     const hiding = focused === null ? undefined : first.find((row) => row.kind === 'group' && !row.open && row.items.some((item) => item.id === focused));
     if (hiding === undefined) return { foldRows: first, forcedKey: null };
-    return { foldRows: foldFeed(items, fold, new Set([...open, hiding.key])), forcedKey: hiding.key };
-  }, [items, fold, expanded, scroller]);
+    return { foldRows: foldFeed(items, fold, new Set([...open, hiding.key]), breakGroupsBefore), forcedKey: hiding.key };
+  }, [items, fold, expanded, scroller, breakGroupsBefore]);
   useLayoutEffect(() => {
     if (forcedKey !== null) setExpanded((was) => new Set(was).add(groupOpenKey(forcedKey)));
   }, [forcedKey]);
@@ -239,6 +268,13 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
   const rows: Row[] = useMemo(() => {
     const out: Row[] = [];
     let control: Extract<Row, { control: unknown }> | null = null;
+    let nextLocal = 0;
+    const flushLocal = (position: number): void => {
+      while (placed[nextLocal] !== undefined && placed[nextLocal]!.position <= position) {
+        const { entry } = placed[nextLocal++]!;
+        out.push({ key: `outbox:${entry.id}`, queued: entry });
+      }
+    };
     // Разделитель замены встаёт по времени `at` перед первой строкой с элементами, что появилась позже него;
     // строка-управление времени не имеет — разделитель ждёт следующую.
     const pending = [...dividers].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -251,6 +287,7 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
     for (const row of foldRows) {
       if (row.kind === 'item') {
         flushDividers(row.item.at);
+        flushLocal(index.get(row.item.id)!);
         if (row.item.kind === 'prompt') control = null;
         const localId = localPromptIds?.get(row.item.id);
         out.push({ key: localId === undefined ? row.key : `outbox:${localId}`, item: row.item });
@@ -259,22 +296,43 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
         out.push(control);
       } else {
         flushDividers(row.items[0]!.at);
+        flushLocal(index.get(row.items[0]!.id)!);
         control?.control.groupKeys.push(row.key);
         out.push({ key: `group:${row.key}`, group: row });
       }
     }
     for (const divider of pending) out.push({ key: divider.id, divider });
+    flushLocal(items.length);
     return out;
-  }, [foldRows, dividers, localPromptIds]);
-  const allRows: Row[] = [
+  }, [foldRows, index, items.length, dividers, localPromptIds, placed]);
+  const [historyExpanded, setHistoryExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const archivedRows = useMemo(() => historyRows(history?.key ?? '', history?.sections ?? [], historyExpanded), [history?.key, history?.sections, historyExpanded]);
+  const liveRows: Row[] = [
     ...rows,
-    ...queued.map((entry) => ({ key: `outbox:${entry.id}`, queued: entry })),
+    ...queued.filter(entry => entry.placement === undefined).map((entry) => ({ key: `outbox:${entry.id}`, queued: entry })),
     ...outbox.map((entry) => ({ key: `outbox:${entry.id}`, outbox: entry })),
     ...letters.map((entry) => ({ key: `letter:${entry.id}`, letter: entry })),
+  ];
+  const allRows: Row[] = [
+    ...archivedRows,
+    ...(liveBoundary === undefined ? [] : [{ key: 'current-conversation', divider: liveBoundary }]),
+    ...liveRows,
   ];
   // «У низа» — по последнему `scroll`: после роста ленты по DOM уже не понять, где стоял человек.
   const atBottomRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
+  const keepScroll = useCallback((): void => {
+    atBottomRef.current = false;
+    setAtBottom(false);
+  }, []);
+  const toggleArchived = useCallback((key: string): void => {
+    keepScroll();
+    setHistoryExpanded((was) => {
+      const next = new Set(was);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, [keepScroll]);
   const toggleGroups = useCallback((keys: readonly string[], open: boolean): void => {
     // Раскрытая группа добавляет строки ниже заголовка: у низа лента прилипла бы к новому дну и унесла заголовок с
     // фокусом за экран — человек, раскрывший группу, остаётся на месте (под кнопкой фокус, виртуализатор её не снимет).
@@ -310,7 +368,10 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
       const row = allRows[index];
       return ESTIMATE_PX + (row !== undefined && 'item' in row ? imagesExtraPx(row.item) + mailExtraPx(row.item) : 0);
     },
-    getItemKey: (index) => allRows[index]?.key ?? index,
+    getItemKey: (index) => {
+      const row = allRows[index];
+      return row === undefined ? index : `${'history' in row ? 'history' : 'live'}:${row.key}`;
+    },
     initialRect: INITIAL_RECT,
     overscan: 6,
     paddingEnd: 12,
@@ -370,7 +431,7 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
     setAtBottom(false);
     virtualizer.scrollToIndex(at, { align: 'start' });
     onRevealed?.(reveal.nonce);
-  }, [reveal, items, foldRows, onRevealed, scroller]);
+  }, [reveal, items, foldRows, onRevealed, scroller, archivedRows.length]);
 
   // Поиск: цель исполняется один раз на `nonce` (шаг человека), а закрытая полоса забывает исполненный.
   const handledFind = useRef(0);
@@ -402,7 +463,7 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
     atBottomRef.current = false;
     setAtBottom(false);
     virtualizer.scrollToIndex(at, { align: 'center' });
-  }, [find, findTarget, items, foldRows, scroller]);
+  }, [find, findTarget, items, foldRows, scroller, archivedRows.length]);
 
   // Подсветка идёт за DOM: после каждой отрисовки, пока поиск открыт (строки приходят и уходят с прокруткой).
   const lit = useRef(false);
@@ -436,16 +497,6 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
         tabIndex={-1}
         className="min-h-0 flex-1 overflow-y-auto outline-none"
       >
-        {note === null || allRows.length > 0 ? null : (
-          <div className="flex items-center gap-2 px-4 py-3">
-            <p className="m-0 text-sm text-muted-foreground">{note}</p>
-            {onRetry === undefined ? null : (
-              <Button type="button" size="xs" variant="outline" onClick={onRetry}>
-                {S.common.retry}
-              </Button>
-            )}
-          </div>
-        )}
         <div className="relative w-full" style={{ height: total }}>
           {virtualizer.getVirtualItems().map((virtual) => {
             const row = allRows[virtual.index];
@@ -458,12 +509,22 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
                 key={virtual.key}
                 data-index={virtual.index}
                 data-feed-id={'item' in row ? row.item.id : undefined}
+                data-history-segment={'history' in row ? row.segmentId : undefined}
                 ref={virtualizer.measureElement}
                 className={cn('absolute left-0 top-0 w-full px-4', stacked ? 'pt-1' : 'pt-3')}
                 style={{ transform: `translateY(${virtual.start}px)` }}
               >
                 <div className="mx-auto w-full max-w-[860px]">
-                  {'item' in row ? (
+                  {'history' in row ? (
+                    history === undefined ? null : <HistoryRowView
+                      row={row}
+                      controls={history}
+                      providerLabel={providerLabel}
+                      expanded={historyExpanded.has(row.key)}
+                      toggle={() => toggleArchived(row.key)}
+                      keepScroll={keepScroll}
+                    />
+                  ) : 'item' in row ? (
                     row.item.kind === 'prompt' ? (
                       <PromptItem text={row.item.text} nativeKimi={isNativeKimiPrompt(row.item.id)} images={row.item.images} via={viaIds?.has(row.item.id) === true} />
                     ) : (
@@ -476,9 +537,9 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
                       />
                     )
                   ) : 'divider' in row ? (
-                    <div data-testid="chat-switch-divider" className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                    <div data-testid={row.divider.current ? 'chat-current-divider' : 'chat-switch-divider'} className="flex items-center gap-2 text-[11px] text-muted-foreground">
                       <span className="h-px flex-1 bg-border" />
-                      <span className="shrink-0">{row.divider.text}</span>
+                      <span className="min-w-0 text-center [overflow-wrap:anywhere]">{row.divider.text}</span>
                       <span className="h-px flex-1 bg-border" />
                     </div>
                   ) : 'control' in row ? (
@@ -517,6 +578,16 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
             );
           })}
         </div>
+        {note === null || liveRows.length > 0 ? null : (
+          <div className="flex items-center gap-2 px-4 py-3">
+            <p className="m-0 text-sm text-muted-foreground">{note}</p>
+            {onRetry === undefined ? null : (
+              <Button type="button" size="xs" variant="outline" onClick={onRetry}>
+                {S.common.retry}
+              </Button>
+            )}
+          </div>
+        )}
         {working === undefined ? null : <WorkingRow since={working.since} retry={activeRetry} />}
       </div>
       {atBottom ? null : (

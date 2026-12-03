@@ -54,7 +54,7 @@ import type { WorksSyncResult } from './works-sync.js';
 import { worksMailStateRequest } from './works-mail-state.js';
 import type { WorksMailStateResult } from './works-mail-state.js';
 import { feedDecision } from './feed.js';
-import type { FeedDecisions } from './feed.js';
+import type { FeedConversation, FeedDecisions, FeedHistorySegment } from './feed.js';
 import type { ProgressResult } from './feed-progress.js';
 import type { Capabilities, CapacitySnapshot, CliStatus, CliUpdate, CompactResult, HostDiagnostics, ModelOption, ProfileStatus, ProviderCheck, ProviderLimits, SendResult, SessionRef, WorksSnapshot } from './types.js';
 
@@ -394,6 +394,12 @@ export const METHODS = {
   'pty.screenText': z.strictObject({ ref: sessionRef, rows: z.number().int().min(1).max(200).optional() }),
   // Отдельная ограниченная проекция острова: никаких renderer path/agentId/limit.
   'feed.progress': z.strictObject({ ref: sessionRef }),
+  'feed.history': z.strictObject({ ref: sessionRef }),
+  'feed.historyPage': z.strictObject({
+    ref: sessionRef,
+    segmentId: z.string().min(1).max(1024),
+    before: z.string().min(1).max(1024).optional(),
+  }),
   // Лента вида «Chat» (план 2026-10-01, Task 2, решение 14). `agentId` — лента субагента из его
   // журнала: id идёт в путь `subagents/agent-<id>.jsonl`, поэтому только буквы, цифры, `_` и `-`.
   'feed.snapshot': z.object({
@@ -679,12 +685,16 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'pty.send': SendResult;
   'pty.screenText': { lines: string[] };
   'feed.progress': ProgressResult;
+  'feed.history': { segments: FeedHistorySegment[] };
+  /** One page in native order. `before` requests the preceding page of the same segment. */
+  'feed.historyPage': { items: FeedItem[]; before: string | null; unavailable?: true };
   /**
    * `schemaVersion` — `FEED_SCHEMA_VERSION` хоста; дальше дельты `feed.changed` по `revision`.
    * `mode` — режим разрешений сессии (сырая строка CLI), `null` — не известен.
    */
   'feed.snapshot': {
     items: FeedItem[];
+    conversation?: FeedConversation;
     revision: number;
     schemaVersion: number;
     mode: string | null;

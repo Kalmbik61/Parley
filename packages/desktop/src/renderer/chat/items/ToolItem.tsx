@@ -25,6 +25,7 @@ import { ToolImages } from './ToolImages.js';
 export interface ToolItemProps {
   item: FeedTool;
   compact?: boolean;
+  archived?: boolean;
   expanded?: boolean;
   onToggle?: () => void;
 }
@@ -50,7 +51,7 @@ function Note({ children }: { children: string }): JSX.Element {
   return <p className="m-0 text-xs text-[var(--status-warning-text)]">{children}</p>;
 }
 
-export function ToolItem({ item, compact = false, expanded, onToggle }: ToolItemProps): JSX.Element {
+export function ToolItem({ item, compact = false, archived = false, expanded, onToggle }: ToolItemProps): JSX.Element {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = expanded ?? ownOpen;
   const toggle = onToggle ?? (() => setOwnOpen((value) => !value));
@@ -58,7 +59,8 @@ export function ToolItem({ item, compact = false, expanded, onToggle }: ToolItem
   // Вход `Write` бывает в сотни КБ: JSON строится, только пока вызов раскрыт, и лишь при новом входе.
   const args = useMemo(() => (open ? JSON.stringify(item.input, null, 2) : ''), [open, item.input]);
   const failedWord = item.status === 'failed' || item.status === 'rejected' ? S.chat.toolStatus[item.status] : null;
-  const images = item.response?.images ?? [];
+  const images = archived ? [] : item.response?.images ?? [];
+  const truncated = archived ? S.chat.previous.truncated : null;
 
   return (
     <div data-testid="chat-tool" data-tool-status={item.status} className="flex min-w-0 flex-col gap-1.5">
@@ -73,7 +75,7 @@ export function ToolItem({ item, compact = false, expanded, onToggle }: ToolItem
         )}
       >
         <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} aria-hidden="true" />
-        <ToolStatusIcon status={item.status} />
+        {archived && item.status === 'running' ? null : <ToolStatusIcon status={item.status} />}
         <span data-tool-name="" className="max-w-[45%] shrink-0 truncate font-mono font-semibold">
           {headline.name}
         </span>
@@ -93,12 +95,12 @@ export function ToolItem({ item, compact = false, expanded, onToggle }: ToolItem
         <div data-testid="chat-tool-details" className="flex min-w-0 flex-col gap-1.5 pl-6">
           <span data-find-label className="text-xs text-muted-foreground">{S.chat.arguments}</span>
           <pre className={cn(PRE, 'max-h-48')}>{args}</pre>
-          {item.truncated === true ? <Note>{S.chat.inputTruncated}</Note> : null}
+          {item.truncated === true ? <Note>{truncated ?? S.chat.inputTruncated}</Note> : null}
           {item.patch === undefined || item.patch.length === 0 ? null : (
             <>
               <span data-find-label className="text-xs text-muted-foreground">{S.chat.changes}</span>
               <DiffHunks hunks={item.patch} />
-              {item.patchTruncated === true ? <Note>{S.chat.patchTruncated}</Note> : null}
+              {item.patchTruncated === true ? <Note>{truncated ?? S.chat.patchTruncated}</Note> : null}
             </>
           )}
           {/* Законченный вызов без результата (правка файла Codex: в журнале у неё нет вывода) — без раздела Result. */}
@@ -112,7 +114,7 @@ export function ToolItem({ item, compact = false, expanded, onToggle }: ToolItem
               <pre data-testid="chat-tool-result" className={cn(PRE, 'max-h-60')}>
                 {item.response.text}
               </pre>
-              {item.response.truncated ? <Note>{S.chat.resultTruncated}</Note> : null}
+              {item.response.truncated ? <Note>{truncated ?? S.chat.resultTruncated}</Note> : null}
             </>
           )}
         </div>

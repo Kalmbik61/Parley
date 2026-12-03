@@ -49,6 +49,8 @@ export interface Outbox<P> {
   retry(key: string, id: string, patch?: Partial<P>): void;
   /** Убрать `failed`, `sent` или ждущий `pending`; элемент в полёте не убирается (спека, 5). */
   remove(key: string, id: string): void;
+  /** Discard the key's deliveries and ignore completion or retry of a superseded attempt. */
+  clear(key: string): void;
   /** Ждущий `pending` не в полёте: слить `patch` в payload и поставить следующим на отправку, затем `pump`. Прочее — ничего. */
   prioritize(key: string, id: string, patch?: Partial<P>): void;
   /** Ещё раз попробовать начать попытку: затвор `ready` мог открыться. Занятая или пустая очередь — ничего. */
@@ -103,6 +105,7 @@ export function createOutbox<P>(
       pump(key);
       return;
     }
+    const current = (): boolean => started === epoch && store.getState().flying[key] === id;
     let result: Promise<AttemptResult>;
     try {
       result = attempt(key, item);
@@ -112,13 +115,13 @@ export function createOutbox<P>(
     void result
       .catch((): AttemptResult => ({ kind: 'failed' }))
       .then(async (outcome) => {
-        if (started !== epoch) return;
+        if (!current()) return;
         if (outcome.kind !== 'retry') {
           settle(key, id, outcome);
           return;
         }
         await outcome.wait().catch(() => undefined);
-        if (started === epoch) run(key, id, started);
+        if (current()) run(key, id, started);
       });
   };
 
@@ -151,6 +154,16 @@ export function createOutbox<P>(
       if (item === undefined || (item.status === 'pending' && store.getState().flying[key] === id)) return;
       patch(key, id, null);
       pump(key);
+    },
+    clear(key) {
+      store.setState((state) => {
+        if (!(key in state.byKey) && !(key in state.flying)) return state;
+        const byKey = { ...state.byKey };
+        const flying = { ...state.flying };
+        delete byKey[key];
+        delete flying[key];
+        return { byKey, flying };
+      });
     },
     prioritize(key, id, payloadPatch) {
       const item = items(key).find((entry) => entry.id === id);
