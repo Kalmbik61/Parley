@@ -152,7 +152,7 @@ function expandTransport(transport: McpTransport, env: NodeJS.ProcessEnv, userHo
  * Абсолютный путь команды stdio (§4.1: `command` хранится абсолютным). Имя ищется в `PATH` хоста;
  * относительный путь с разделителем не угадывается — отказ по имени команды.
  */
-async function absoluteCommand(command: string, env: NodeJS.ProcessEnv): Promise<string> {
+export async function absoluteCommand(command: string, env: NodeJS.ProcessEnv): Promise<string> {
   if (path.isAbsolute(command)) return command;
   if (command.includes('/') || command.includes(path.sep)) {
     throw new McpImportError(
@@ -203,6 +203,13 @@ export function uniqueId(base: string, taken: ReadonlySet<string>): string {
 // Значения записываются до probe. Два импорта одного id не должны делить секреты:
 // проигравший перенос удаляет только секреты своей попытки.
 const importingIds = new Set<string>();
+
+/** Ручные правки и перенос используют один namespace секретов. */
+export function reserveMcpMutationId(id: string): (() => void) | null {
+  if (importingIds.has(id)) return null;
+  importingIds.add(id);
+  return () => { importingIds.delete(id); };
+}
 
 async function reserveImportId(base: string): Promise<string> {
   const taken = new Set<string>();

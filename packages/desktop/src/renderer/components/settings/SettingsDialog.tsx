@@ -48,6 +48,7 @@ import { hostMethods } from '../../lib/capabilities.js';
 import { useHostStore } from '../../store/host.js';
 import { AboutSettings } from './AboutSettings.js';
 import { AssistantSettings } from './AssistantSettings.js';
+import { McpSettings } from './McpSettings.js';
 import { ProjectsSettings } from './ProjectsSettings.js';
 import { ProvidersSettings } from './ProvidersSettings.js';
 import { RemoteSettings } from './RemoteSettings.js';
@@ -71,12 +72,13 @@ const SECTION_LABELS: Record<SettingsSection, string> = {
   voice: S.settings.sections.voice,
   assistant: S.settings.sections.assistant,
   providers: S.settings.sections.providers,
+  mcp: S.mcpSettings.section,
   projects: S.settings.sections.projects,
   remote: S.settings.sections.remote,
   about: S.settings.sections.about,
 };
 
-const SECTION_ORDER: readonly SettingsSection[] = ['appearance', 'terminal', 'agents', 'projects', 'providers', 'notifications', 'browser', 'voice', 'assistant', 'remote', 'about'];
+const SECTION_ORDER: readonly SettingsSection[] = ['appearance', 'terminal', 'agents', 'projects', 'providers', 'mcp', 'notifications', 'browser', 'voice', 'assistant', 'remote', 'about'];
 
 type FieldErrors = Partial<Record<keyof ParleyConfig, string>>;
 
@@ -281,7 +283,7 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
         <DialogTitle>{S.settings.title}</DialogTitle>
         {loadError !== null ? <p className="text-xs text-destructive">{loadError}</p> : null}
 
-        {/* min-h-0 flex-1: прокручивается только правая панель, а не вся секция вкладок. */}
+        {/* Правая панель прокручивается отдельно; в низком окне доступна прокрутка и списка вкладок. */}
         <Tabs
           value={section}
           onValueChange={(value) => setSection(value as SettingsSection)}
@@ -290,20 +292,20 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
         >
           <TabsList
             aria-label={S.settings.title}
-            className="flex h-auto w-40 shrink-0 flex-col items-stretch justify-start gap-0.5 self-start rounded-none bg-transparent p-0"
+            className="flex h-auto max-h-full w-40 shrink-0 flex-col items-stretch justify-start gap-0.5 self-start overflow-y-auto rounded-none bg-transparent p-0"
           >
             {SECTION_ORDER.map((key) => (
               <TabsTrigger
                 key={key}
                 value={key}
-                className="justify-start rounded-md px-3 py-1.5 text-sm data-[state=active]:bg-muted data-[state=active]:text-foreground data-[state=active]:shadow-none"
+                className="shrink-0 justify-start rounded-md px-3 py-1.5 text-sm [@media(max-height:550px)]:py-0.5 data-[state=active]:bg-muted data-[state=active]:text-foreground data-[state=active]:shadow-none"
               >
                 {SECTION_LABELS[key]}
               </TabsTrigger>
             ))}
           </TabsList>
 
-          <div data-testid="settings-pane" className="min-h-0 flex-1 overflow-y-auto pr-1">
+          <div data-testid="settings-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto pr-1">
           <TabsContent value="appearance" className="mt-0 flex flex-col gap-4">
             {uiLoaded ? (
               <>
@@ -766,6 +768,16 @@ export function SettingsDialog({ open, bridge, onOpenChange, onConfigChange }: S
           <TabsContent value="projects" className="mt-0"><ProjectsSettings bridge={bridge} /></TabsContent>
 
           <TabsContent value="providers" className="mt-0"><ProvidersSettings /></TabsContent>
+
+          <TabsContent value="mcp" className="mt-0">
+            <McpSettings
+              bridge={bridge}
+              samplingProvider={config?.mcpSamplingProvider}
+              samplingLocked={locked.mcpSamplingProvider}
+              samplingError={errors.mcpSamplingProvider}
+              saveSamplingProvider={(value) => save('mcpSamplingProvider', value)}
+            />
+          </TabsContent>
 
           <TabsContent value="assistant" className="mt-0">{uiLoaded ? (
               <AssistantSettings bridge={bridge} config={config} locked={locked} save={save} error={errors.assistantAutonomy} />

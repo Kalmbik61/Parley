@@ -7,8 +7,9 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { QWEN_SYSTEM_SETTINGS_ENV } from '@parley/core';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QWEN_SYSTEM_SETTINGS_ENV, readMcpSecret, readRegistry, updateRegistry } from '@parley/core';
 import type { RequestInfo } from '../context.js';
 import { HostError } from '../errors.js';
 import { createMcpHandlers } from './mcp.js';
@@ -21,6 +22,7 @@ beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-mcp-method-')));
   home = path.join(root, 'home');
   project = path.join(root, 'project');
+  vi.stubEnv('PARLEY_HOME', home);
   await mkdir(home, { recursive: true });
   await mkdir(project, { recursive: true });
   // Claude-конфиг пользователя и проектный `.mcp.json`: значения секретов рядом с битыми и целыми записями.
@@ -47,6 +49,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -90,5 +93,67 @@ describe('mcp.discover', () => {
     const error = await handlers()({ project: 'relative/dir' }, request).catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(HostError);
     expect((error as HostError).code).toBe('bad_request');
+  });
+});
+
+describe('реестр MCP в настройках', () => {
+  const fixture = fileURLToPath(new URL('../../test/fixtures/mcp/stdio-server.mjs', import.meta.url));
+  const record = (value: string) => ({
+    id: 'manual',
+    title: 'Ручная запись MCP',
+    transport: { kind: 'stdio' as const, command: process.execPath, args: [fixture], env: { TOKEN: value } },
+  });
+
+  it('проверяет и сохраняет новую запись, скрывает значения и оставляет прежний секрет при пустом вводе', async () => {
+    const secrets = 'fixture-token-original';
+    const methods = createMcpHandlers({ userHome: () => home });
+    await expect(methods.mcpSave({ record: record(secrets), create: true }, request)).resolves.toMatchObject({ status: 'ok', tools: 1 });
+    const listed = await methods.mcpList({}, request);
+    expect(listed.records[0]).toMatchObject({
+      id: 'manual', transport: { env: { TOKEN: 'set' } }, check: { status: 'ok', tools: 1 },
+    });
+    expect(JSON.stringify(listed)).not.toContain(secrets);
+    expect(JSON.stringify(listed)).not.toContain('mcp:manual:TOKEN');
+    expect((await readRegistry())[0]?.transport).toMatchObject({ env: { TOKEN: { secret: 'mcp:manual:TOKEN' } } });
+    await expect(methods.mcpSave({ record: { ...record(''), title: 'Новое имя' }, create: false }, request)).resolves.toMatchObject({ status: 'ok' });
+    expect(await readMcpSecret('mcp:manual:TOKEN')).toBe(secrets);
+    await expect(methods.mcpSave({ record: record('fixture-token-replacement'), create: false }, request)).resolves.toMatchObject({ status: 'ok' });
+    expect(await readMcpSecret('mcp:manual:TOKEN')).toBe('fixture-token-replacement');
+  });
+
+  it('ошибка проверки не перезаписывает сохранённую запись или секрет', async () => {
+    const methods = createMcpHandlers({ userHome: () => home });
+    await methods.mcpSave({ record: record('fixture-original-value'), create: true }, request);
+    const draft = record('fixture-new-value');
+    draft.transport.args = [path.join(home, 'missing.mjs')];
+    await expect(methods.mcpSave({ record: draft, create: false }, request)).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await readMcpSecret('mcp:manual:TOKEN')).toBe('fixture-original-value');
+    expect((await readRegistry())[0]?.transport).toMatchObject({ args: [fixture] });
+  });
+
+  it('проверяет по id, отключает без повторного подключения и удаляет запись с секретом', async () => {
+    const methods = createMcpHandlers({ userHome: () => home });
+    await methods.mcpSave({ record: record('fixture-secret'), create: true }, request);
+    await expect(methods.mcpProbe({ id: 'manual' }, request)).resolves.toMatchObject({ status: 'ok' });
+    await methods.mcpSetEnabled({ id: 'manual', enabled: false }, request);
+    expect((await methods.mcpList({}, request)).records[0]?.enabled).toBe(false);
+    await methods.mcpRemove({ id: 'manual' }, request);
+    expect(await methods.mcpList({}, request)).toEqual({ records: [] });
+    expect(await readMcpSecret('mcp:manual:TOKEN')).toBeNull();
+  });
+
+  it('не отдаёт ранее сохранённый открытый заголовок и передаёт существующую OAuth-запись сервису входа', async () => {
+    const old = {
+      id: 'oauth', title: 'OAuth', fingerprint: '0'.repeat(64), auth: 'oauth', scope: 'shared', enabled: true,
+      projects: [], policy: 'ask', sampling: 'ask', timeoutSec: 600,
+      transport: { kind: 'http', url: 'https://mcp.example.invalid/', headers: { Authorization: 'fixture-old-header' } },
+    } as const;
+    await updateRegistry(() => [{ ...old, projects: [] }]);
+    const startLogin = vi.fn(async () => 'https://login.example.invalid/authorize');
+    const methods = createMcpHandlers({ userHome: () => home, startLogin });
+    expect((await methods.mcpList({}, request)).records[0]?.transport).toEqual({ ...old.transport, headers: { Authorization: 'set' } });
+    await expect(methods.mcpSignIn({ id: 'oauth' }, request)).resolves.toEqual({ authorizationUrl: 'https://login.example.invalid/authorize' });
+    expect(startLogin).toHaveBeenCalledWith(old);
+    await expect(methods.mcpSignIn({ id: 'unknown' }, request)).rejects.toMatchObject({ code: 'not_found' });
   });
 });

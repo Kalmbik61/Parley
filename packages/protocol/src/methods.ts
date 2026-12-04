@@ -22,8 +22,8 @@ import { capabilityMcpAdd, capabilityMcpTarget } from './capability-actions.js';
 import type { CapabilityActionResult } from './capability-actions.js';
 import { mcpDiscoverRequest } from './mcp-discover.js';
 import type { McpDiscoverResult } from './mcp-discover.js';
-import { mcpImportRequest, mcpMoveRequest, mcpProbeRequest, mcpReturnRequest } from './mcp-probe.js';
-import type { McpImportResult, McpMoveResult, McpProbeResult, McpReturnResult } from './mcp-probe.js';
+import { mcpImportRequest, mcpMoveRequest, mcpProbeRequest, mcpReturnRequest, mcpRecordIdRequest, mcpSaveRequest, mcpSetEnabledRequest, mcpSignInRequest } from './mcp-probe.js';
+import type { McpRegistryEntry, McpImportResult, McpMoveResult, McpProbeResult, McpReturnResult } from './mcp-probe.js';
 import { planMethodSchemas } from './plan-actions.js';
 import type { PlanMethodResults } from './plan-actions.js';
 import { assistantMethodSchemas } from './assistant.js';
@@ -278,6 +278,11 @@ export const METHODS = {
   'mcp.import': mcpImportRequest,
   'mcp.move': mcpMoveRequest,
   'mcp.return': mcpReturnRequest,
+  'mcp.list': z.strictObject({}),
+  'mcp.save': mcpSaveRequest,
+  'mcp.remove': mcpRecordIdRequest,
+  'mcp.setEnabled': mcpSetEnabledRequest,
+  'mcp.signIn': mcpSignInRequest,
   'sessions.resumeInterrupted': z.object({ refs: z.array(sessionRef) }),
   'pty.attach': z.object({ ref: sessionRef }),
   'pty.detach': z.object({ ref: sessionRef }),
@@ -661,6 +666,11 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'mcp.import': McpImportResult;
   'mcp.move': McpMoveResult;
   'mcp.return': McpReturnResult;
+  'mcp.list': { records: McpRegistryEntry[] };
+  'mcp.save': McpImportResult;
+  'mcp.remove': { ok: true };
+  'mcp.setEnabled': { ok: true };
+  'mcp.signIn': { authorizationUrl: string };
   'sessions.resumeInterrupted': { ok: true };
   /** Echo generation on raw input and resize when supplied. Other providers and older hosts omit it. */
   'pty.attach': { snapshot: string; cols: number; rows: number; generation?: string };

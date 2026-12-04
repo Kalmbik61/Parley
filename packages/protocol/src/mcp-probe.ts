@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { MCP_TIMEOUT_MAX_SEC, REGISTRY_ID_PATTERN } from '@parley/core';
+import { MCP_TIMEOUT_MAX_SEC, REGISTRY_ID_PATTERN } from '@parley/core/mcp-registry-types';
+import type { McpServerRecord, McpTransport } from '@parley/core';
 
 // Проверка подключения и «Скопировать в Parley» (план 2026-12-04, §4.6, §4.7, задача T4.1) — рядом
 // с `mcp-discover.ts`: тот же реестр MCP, но эти два метода уже пишут.
@@ -82,7 +83,30 @@ export const mcpRecordDraftSchema = z.strictObject({
 });
 
 /** Параметры `mcp.probe`: одна проверяемая запись — черновик формы или запись реестра. */
-export const mcpProbeRequest = z.strictObject({ record: mcpRecordDraftSchema });
+const mcpId = z.string().regex(REGISTRY_ID_PATTERN);
+export const mcpRecordIdRequest = z.strictObject({ id: mcpId });
+export const mcpProbeRequest = z.union([z.strictObject({ record: mcpRecordDraftSchema }), mcpRecordIdRequest]);
+
+// Пустое значение сохраняет существующее по имени, отсутствующее имя удаляется.
+export const mcpSaveRequest = z.strictObject({ record: mcpRecordDraftSchema, create: z.boolean() });
+export const mcpSetEnabledRequest = mcpRecordIdRequest.extend({ enabled: z.boolean() });
+export const mcpSignInRequest = mcpRecordIdRequest.extend({
+  clientId: singleLine(4096).optional(),
+  clientSecret: bounded(1, 8192).optional(),
+}).refine((body) => body.clientSecret === undefined || body.clientId !== undefined, 'clientId is required');
+
+type RedactTransport<T = McpTransport> = T extends { env: unknown }
+  ? Omit<T, 'env'> & { env: Record<string, 'set'> }
+  : T extends { headers: unknown }
+    ? Omit<T, 'headers'> & { headers: Record<string, 'set'> }
+    : never;
+
+/** Сохранённые значения и ссылки на хранилище не возвращаются в окно. */
+export type McpCheck = Exclude<McpProbeResult, { status: 'failed' }> | { status: 'failed' };
+export type McpRegistryEntry = Omit<McpServerRecord, 'transport' | 'fingerprint'> & {
+  transport: RedactTransport;
+  check: McpCheck | null;
+};
 
 /** Параметры `mcp.import`: источник и необязательные `id` и `title` новой записи. */
 export const mcpImportRequest = z.strictObject({

@@ -1426,6 +1426,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   };
   handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
+    mcpOAuth,
     voice: {
       service: voiceSessions,
       usage: () => dailyBudget(workDb(), voiceDailyMinutes, new Date()),
