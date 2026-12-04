@@ -519,6 +519,7 @@ export {
   SecretFormatError,
   clearSecret,
   listCustomSecretIds,
+  listMcpSecretIds,
   normalizeSecret,
   readSecret,
   secretHint,
@@ -1035,6 +1036,7 @@ export type { SeedDeps, SeedReport, SeedSkip, SeedSkipReason } from './work/work
 // MCP registry: record model, fingerprint and the registry file (plan 2026-12-04, stage 1).
 export { McpRegistryError, readRegistry, registryPath, updateRegistry } from './mcp-registry/store.js';
 export type { RegistryWriteOptions } from './mcp-registry/store.js';
+export { removeRecord, removeRecordSecrets, resolveValues, writeRecordSecret } from './mcp-registry/secrets.js';
 export { fingerprint } from './mcp-registry/fingerprint.js';
 export type { FingerprintOptions } from './mcp-registry/fingerprint.js';
 export {

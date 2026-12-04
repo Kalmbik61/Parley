@@ -1,11 +1,17 @@
-/** Единственный секрет Parley — ключ Z.ai, который человек вставил сам. */
+/** Секреты Parley хранятся вне конфигов провайдеров и реестров. */
 
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parleyHome } from './work/store.js';
 
-export type SecretId = 'zai' | 'telegram' | 'voice:openai' | `custom:${string}`;
+export type SecretId =
+  | 'zai'
+  | 'telegram'
+  | 'voice:openai'
+  | `custom:${string}`
+  | `mcp:${string}:${string}`
+  | `mcp-oauth:${string}`;
 
 /** Ошибка формата никогда не содержит введённый ключ. */
 export class SecretFormatError extends Error {
@@ -153,4 +159,11 @@ export async function listCustomSecretIds(): Promise<string[]> {
   return Object.keys(await readStore(secretsPath()))
     .filter((name) => name.startsWith('custom:'))
     .map((name) => name.slice('custom:'.length));
+}
+
+/** Полные id секретов MCP-записей; значения из хранилища не возвращаются. */
+export async function listMcpSecretIds(): Promise<SecretId[]> {
+  return Object.keys(await readStore(secretsPath())).filter(
+    (name): name is SecretId => name.startsWith('mcp:') || name.startsWith('mcp-oauth:'),
+  );
 }
