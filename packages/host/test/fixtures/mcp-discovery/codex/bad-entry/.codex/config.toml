@@ -1,0 +1,11 @@
+# Выдуманный конфиг с записями плохого качества (T3.2): каждая — диагностика, читатель не падает.
+
+[mcp_servers]
+legacy = "удалено вручную"
+
+[mcp_servers.headless]
+enabled = true
+startup_timeout_sec = 5
+
+[mcp_servers.ok]
+command = "bin/ok-server"

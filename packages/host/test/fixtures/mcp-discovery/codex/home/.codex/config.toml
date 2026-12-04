@@ -1,0 +1,42 @@
+# Выдуманный конфиг Codex для теста читателя MCP (план 2026-12-04, §4.6, задача T3.2).
+# Пути, команды и значения синтетические: настоящий профиль человека тесты не читают.
+
+model = "gpt-6-codex"
+
+[mcp_servers.filesystem]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/srv/files"]
+env = { API_TOKEN = "значение-наружу-не-выходит", LOG_LEVEL = "debug" }
+env_vars = ["FS_ROOT", "API_TOKEN"]
+cwd = "/srv/work"
+
+[mcp_servers.context7]
+command = "~/.codex/bin/context7-mcp"
+args = ["serve"]
+enabled = false
+enabled_tools = ["resolve-library-id", "query-docs"]
+disabled_tools = ["get-docs"]
+startup_timeout_sec = 12.5
+tool_timeout_sec = 90
+
+# Сервер Parley пропускается: он уже у Parley (§4.6).
+[mcp_servers.parley]
+command = "node"
+args = ["/opt/parley/mcp-server.js"]
+
+# Удалённый сервер: заголовки заданы и значением, и именем переменной.
+[mcp_servers.ocean]
+url = "https://mcp.example.test/ocean?region=eu#panel"
+http_headers = { "X-Api-Key" = "ключ-наружу-не-выходит" }
+env_http_headers = { "X-Tenant" = "OCEAN_TENANT" }
+enabled_tools = ["waves"]
+
+[mcp_servers.authenticated]
+url = "https://mcp.example.test/auth"
+bearer_token_env_var = "OCEAN_BEARER"
+
+# `url` важнее `command`: сервер считается удалённым.
+[mcp_servers.legacy-remote]
+command = "docker"
+args = ["run", "-i", "--rm", "example/mcp"]
+url = "https://mcp.example.test/legacy"
