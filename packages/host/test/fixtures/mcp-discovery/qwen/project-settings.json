@@ -1,0 +1,18 @@
+{
+  // Фикстура проектного файла Qwen Code: `<проект>/.qwen/settings.json` (область `project`).
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"],
+      "env": {
+        "PLAYWRIGHT_BROWSERS_PATH": "./fixtures/browsers",
+      },
+      "excludeTools": ["browser_evaluate"],
+    },
+    // Тот же сервер, что у пользователя, только записан через домашний путь: отпечаток общий.
+    "linear": {
+      "command": "npx",
+      "args": ["-y", "@linear/mcp-server", "--verbose"],
+    },
+  },
+}
