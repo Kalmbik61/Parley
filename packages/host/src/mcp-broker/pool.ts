@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { McpServerRecord } from '@parley/core';
 import type { Log } from '../log.js';
 import { McpConnection } from './connection.js';
@@ -133,6 +134,9 @@ interface PoolEntry {
   serverId: string;
   scopeKey: string;
   scope: McpServerRecord['scope'];
+  samplingEnabled: boolean;
+  transport: McpServerRecord['transport'];
+  auth: McpServerRecord['auth'];
   state: EntryState;
   rootPaths: readonly string[];
   ready: Promise<void>;
@@ -248,6 +252,13 @@ export class McpPool {
     }
     const key = poolKey(record.id, scopeKey);
     let entry = this.entries.get(key);
+    const samplingEnabled = record.sampling !== 'off';
+    if (entry !== undefined && (entry.samplingEnabled !== samplingEnabled ||
+        (samplingEnabled && (entry.auth !== record.auth || !isDeepStrictEqual(entry.transport, record.transport))))) {
+      // Возможности согласуются заново. Старый транспорт не получает разрешения новой записи.
+      void this.dispose(entry).catch(() => {});
+      entry = undefined;
+    }
     if (entry === undefined) {
       // Запись попадает в карту синхронно: второй acquire того же ключа в этом же тике
       // присоединяется к нему, а не запускает второй процесс.
@@ -376,6 +387,9 @@ export class McpPool {
       serverId: record.id,
       scopeKey,
       scope: record.scope,
+      samplingEnabled: record.sampling !== 'off',
+      transport: record.transport,
+      auth: record.auth,
       state: 'connecting',
       // Корни относятся ко всему соединению: project видит только проект, shared может
       // обслуживать разные проекты и не получает путей вовсе. Worktree виден только в session.

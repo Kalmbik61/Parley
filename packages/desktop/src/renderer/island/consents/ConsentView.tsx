@@ -71,8 +71,9 @@ export function ConsentView({ card, deciding, note, onDecide }: ConsentViewProps
     const text = S.dialogs.mcpCall;
     return (
       <div data-testid="island-card" className="island-reveal flex w-[440px] flex-col gap-2 px-3 pb-3 pt-1.5 text-sm">
-        <div className="font-semibold text-foreground">{text.title}</div>
+        <div className="font-semibold text-foreground">{card.sampling === undefined ? text.title : text.samplingTitle}</div>
         <McpCallDetails card={card} />
+        {card.sampling === undefined ? null : <div className="text-muted-foreground">{text.samplingNote(card.sampling.provider)}</div>}
         {note === 'done' ? <div className="text-[var(--color-accent)]">{S.island.consentDone}</div>
           : note === 'elsewhere' ? <div className="text-muted-foreground">{S.island.consentAnswered}</div>
           : (
@@ -80,7 +81,9 @@ export function ConsentView({ card, deciding, note, onDecide }: ConsentViewProps
               {note === 'failed' ? <div className="text-[var(--status-warning-text)]">{S.island.consentFailed}</div> : null}
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" disabled={disabled} onClick={() => onDecide(card.id, 'deny')}>{text.deny}</Button>
-                <Button variant="outline" disabled={disabled} onClick={() => onDecide(card.id, 'always-allow')}>{text.alwaysAllow}</Button>
+                {card.sampling === undefined ? (
+                  <Button variant="outline" disabled={disabled} onClick={() => onDecide(card.id, 'always-allow')}>{text.alwaysAllow}</Button>
+                ) : null}
                 <Button disabled={disabled} onClick={() => onDecide(card.id, 'allow')}>{text.allowOnce}</Button>
               </div>
             </>

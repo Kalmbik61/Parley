@@ -34,6 +34,10 @@ export const CODEX_WRITE_APPROVALS_VALUES: readonly CodexWriteApprovals[] = ['au
 const isCodexWriteApprovals = (value: unknown): value is CodexWriteApprovals =>
   (CODEX_WRITE_APPROVALS_VALUES as readonly unknown[]).includes(value);
 
+const isMcpSamplingProvider = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && value.length <= 40;
+const MCP_SAMPLING_PROVIDER_EXPECTED = 'a provider id (lowercase letters, digits and hyphens)';
+
 const CODEX_WRITE_APPROVALS_EXPECTED = 'auto, parley or terminal';
 
 /** Хуки Codex (`-c hooks.*`) ставятся только в режиме `parley`: в `auto` хук идёт раньше авторевьюера и ломает его. */
@@ -101,6 +105,8 @@ export interface ParleyConfig extends ResourceLimits {
    * `false` → `terminal` (файл и `PARLEY_CODEX_APPROVALS`, пока нового ключа нет).
    */
   codexWriteApprovals: CodexWriteApprovals;
+  /** Провайдер разовых запросов sampling от зарегистрированных MCP-серверов. */
+  mcpSamplingProvider: string;
   /** Канал Telegram (спека управления через помощника): включён ли он, и какие события в него идут. */
   telegramEnabled: boolean;
   telegramNeedsYou: boolean;
@@ -160,6 +166,7 @@ export const DEFAULT_CONFIG: Readonly<ParleyConfig> = {
   agentSkills: true,
   skillNavigator: true,
   codexWriteApprovals: 'auto',
+  mcpSamplingProvider: 'claude',
   telegramEnabled: true,
   telegramNeedsYou: true,
   telegramFinished: false,
@@ -193,6 +200,7 @@ export const ENV_NAMES: Readonly<Record<keyof ParleyConfig, string>> = {
   agentSkills: 'AGENT_SKILLS',
   skillNavigator: 'SKILL_NAVIGATOR',
   codexWriteApprovals: 'CODEX_WRITE_APPROVALS',
+  mcpSamplingProvider: 'MCP_SAMPLING_PROVIDER',
   telegramEnabled: 'TELEGRAM_ENABLED',
   telegramNeedsYou: 'TELEGRAM_NEEDS_YOU',
   telegramFinished: 'TELEGRAM_FINISHED',
@@ -368,6 +376,7 @@ function fromFile(data: Record<string, unknown>, complain: Complain): ConfigPatc
   }
   take('agentSkills', (value) => typeof value === 'boolean', 'true or false');
   take('skillNavigator', (value) => typeof value === 'boolean', 'true or false');
+  take('mcpSamplingProvider', isMcpSamplingProvider, MCP_SAMPLING_PROVIDER_EXPECTED);
   take('codexWriteApprovals', isCodexWriteApprovals, CODEX_WRITE_APPROVALS_EXPECTED);
   // Перенос прежнего булева ключа: новый ключ, если он есть в файле (хоть и битый), сильнее.
   if (data.codexWriteApprovals === undefined && typeof data.codexApprovals === 'boolean') {
@@ -458,6 +467,12 @@ function fromEnv(env: NodeJS.ProcessEnv, complain: Complain): ConfigPatch {
   }
   flag('agentSkills');
   flag('skillNavigator');
+
+  const mcpSamplingProvider = text('mcpSamplingProvider');
+  if (mcpSamplingProvider !== undefined) {
+    if (isMcpSamplingProvider(mcpSamplingProvider)) patch.mcpSamplingProvider = mcpSamplingProvider;
+    else complain(`${nameOf('mcpSamplingProvider')}: expected ${MCP_SAMPLING_PROVIDER_EXPECTED}`);
+  }
 
   const codexWriteApprovals = text('codexWriteApprovals');
   if (codexWriteApprovals !== undefined) {
@@ -595,6 +610,10 @@ export function parseSetting<K extends keyof ParleyConfig>(
   if (key === 'fontFamily') {
     if (isFontFamily(text)) return { value: text as ParleyConfig[K] };
     return { error: `${key}: expected a non-empty string` };
+  }
+  if (key === 'mcpSamplingProvider') {
+    if (isMcpSamplingProvider(text)) return { value: text as ParleyConfig[K] };
+    return { error: `${key}: expected ${MCP_SAMPLING_PROVIDER_EXPECTED}` };
   }
   if (key === 'codexWriteApprovals') {
     if (isCodexWriteApprovals(text)) return { value: text as ParleyConfig[K] };

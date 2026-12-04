@@ -13,6 +13,7 @@ import type { McpConnection } from './connection.js';
 import type { McpProgressEvent } from './notifications.js';
 import { McpPoolError } from './pool.js';
 import type { McpPool, McpPoolContext } from './pool.js';
+import type { McpSamplingHandler } from './sampling.js';
 
 /**
  * Вызовы инструментов, чтение ресурсов и получение промптов поверх пула (план 2026-12-04,
@@ -52,6 +53,7 @@ export interface McpCallBase {
   artifactsDir: string;
   /** Отмена агента: по ней серверу тоже уходит `notifications/cancelled` (§4.3). */
   signal?: AbortSignal;
+  sampling?: McpSamplingHandler;
 }
 
 export interface McpCallToolRequest extends McpCallBase {
@@ -433,12 +435,13 @@ async function runRequest<T>(
   }, timeoutMs);
   external?.addEventListener('abort', onExternalAbort, { once: true });
   try {
-    return await pool.withConnection(record, ctx, (connection) =>
-      send(connection, {
-        signal: controller.signal,
-        timeout: timeoutMs + SDK_TIMEOUT_GRACE_MS,
-      }),
-    );
+    return await pool.withConnection(record, ctx, (connection) => {
+      const run = () => send(connection, { signal: controller.signal, timeout: timeoutMs + SDK_TIMEOUT_GRACE_MS });
+      if (record.sampling === 'off') return run();
+      return connection.sampling.during(controller.signal, request.sampling ?? (async () => {
+        throw new Error('MCP sampling requires a Parley session.');
+      }), run);
+    });
   } catch (cause) {
     // §4.3: падение сервера отдаётся ошибкой пула как есть — её текст и есть ответ агенту.
     if (cause instanceof McpPoolError) {

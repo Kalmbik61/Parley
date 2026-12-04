@@ -37,3 +37,18 @@ describe('typed skill navigator settings', () => {
     await expect(settingsSet({ key: 'skillNavigator', value: 'perhaps' }, request)).rejects.toMatchObject({ code: 'bad_request' });
   });
 });
+
+describe('Провайдер MCP sampling', () => {
+  it('читается и сохраняется обычными RPC настроек', async () => {
+    vi.stubEnv('PARLEY_MCP_SAMPLING_PROVIDER', undefined);
+    vi.stubEnv('HARNAS_MCP_SAMPLING_PROVIDER', undefined);
+    expect((await settingsGet({}, request)).config.mcpSamplingProvider).toBe('claude');
+    expect((await settingsSet({ key: 'mcpSamplingProvider', value: 'glm' }, request)).config.mcpSamplingProvider).toBe('glm');
+    expect((await settingsGet({}, request)).config.mcpSamplingProvider).toBe('glm');
+    await expect(settingsSet({ key: 'mcpSamplingProvider', value: '../claude' }, request)).rejects.toMatchObject({ code: 'bad_request' });
+    vi.stubEnv('PARLEY_MCP_SAMPLING_PROVIDER', 'codex');
+    expect(await settingsGet({}, request)).toMatchObject({
+      config: { mcpSamplingProvider: 'codex' }, locked: { mcpSamplingProvider: 'PARLEY_MCP_SAMPLING_PROVIDER' },
+    });
+  });
+});

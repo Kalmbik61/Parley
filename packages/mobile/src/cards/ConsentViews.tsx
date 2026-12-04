@@ -123,17 +123,35 @@ function McpCallCardView({ row, now, canAct, onDecide, card }: ConsentCardViewPr
         <View style={styles.meta}>
           <SymbolView name="server.rack" size={16} tintColor={c.needsYou} />
           <Text allowFontScaling style={[typography.caption1, { color: c.label2 }]}>
-            MCP tool call{ago === null ? '' : ` · ${ago}`}
+            {card.sampling === undefined ? 'MCP tool call' : 'MCP sampling request'}{ago === null ? '' : ` · ${ago}`}
           </Text>
         </View>
         <Text allowFontScaling style={[typography.headline, { color: c.label }]}>{card.server}.{card.tool}</Text>
         <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>Session {card.ref.sessionId}</Text>
-        <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>
-          Arguments (values hidden)
-        </Text>
-        <Text allowFontScaling style={[typography.footnote, { color: c.label, fontFamily: 'Menlo' }]}>
-          {card.argumentPreview || 'No arguments'}
-        </Text>
+        {card.sampling === undefined ? (
+          <>
+            <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>Arguments (values hidden)</Text>
+            <Text allowFontScaling style={[typography.footnote, { color: c.label, fontFamily: 'Menlo' }]}>
+              {card.argumentPreview || 'No arguments'}
+            </Text>
+          </>
+        ) : (
+          <>
+            <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>
+              Allow once sends this text to {card.sampling.provider} for a reply. Maximum tokens: {card.sampling.maxTokens}
+            </Text>
+            {card.sampling.systemPrompt === undefined ? null : (
+              <Text allowFontScaling style={[typography.footnote, { color: c.label }]}>
+                System prompt{'\n'}{card.sampling.systemPrompt}
+              </Text>
+            )}
+            {card.sampling.messages.map((message, index) => (
+              <Text key={index} allowFontScaling style={[typography.footnote, { color: c.label }]}>
+                {message.role}{'\n'}{message.text}
+              </Text>
+            ))}
+          </>
+        )}
         {card.hints.readOnlyHint === true ? (
           <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>Server reports this tool is read-only.</Text>
         ) : null}
@@ -147,7 +165,9 @@ function McpCallCardView({ row, now, canAct, onDecide, card }: ConsentCardViewPr
             <Button title="Deny" flex disabled={disabled} onPress={() => onDecide(card, 'deny')} />
             <Button title="Allow once" variant="prominent" flex disabled={disabled} onPress={() => onDecide(card, 'allow')} />
           </View>
-          <Button title="Always allow this tool" disabled={disabled} onPress={() => onDecide(card, 'always-allow')} />
+          {card.sampling === undefined ? (
+            <Button title="Always allow this tool" disabled={disabled} onPress={() => onDecide(card, 'always-allow')} />
+          ) : null}
         </>
       ) : null}
       {row.message !== null || !row.canDecide || !canAct ? (
