@@ -24,6 +24,13 @@ export interface McpServerInfo {
   command: string;
 }
 
+/** Полная запись для строгого MCP-конфига сессии, не для карточки или протокола. */
+export interface ApprovedProjectMcpServer {
+  name: string;
+  file: string;
+  config: Record<string, unknown>;
+}
+
 /** Итог разбора: что включить, что выключить и о чём спросить человека. */
 export interface ProjectMcpInspection {
   /** realpath корня основного репозитория; `''` — разбор не удался. */
@@ -38,6 +45,7 @@ export interface ProjectMcpInspection {
    * карточку не попадают; запуск выключает их (`disabledMcpjsonServers`), если у самого Claude о них нет решения.
    */
   unmanaged: string[];
+  approved?: ApprovedProjectMcpServer[];
 }
 
 export interface ProjectMcpDecisionEntry {
@@ -56,7 +64,7 @@ export interface ProjectMcp {
    * `launch.configDir` — папка настроек Claude того провайдера, чей запуск проверяется (`claudeConfigDirFor`; `undefined`
    * — своей нет, действует `~/.claude`): решения Claude читаются оттуда, а не из папки хоста. Без `launch` — папка хоста.
    */
-  inspect(cwd: string, launch?: { configDir: string | undefined }): Promise<ProjectMcpInspection>;
+  inspect(cwd: string, launch?: { configDir: string | undefined; includeApproved?: boolean }): Promise<ProjectMcpInspection>;
   store: McpConsentStore;
 }
 
@@ -106,6 +114,7 @@ export async function readProjectMcpServers(
   cwd: string,
   home: string,
   log: Pick<Log, 'warn'>,
+  capture?: (server: ApprovedProjectMcpServer) => void,
 ): Promise<{ servers: McpServerInfo[]; unmanaged: string[] }> {
   const servers = new Map<string, McpServerInfo>();
   /** Имена, которые Parley отпечатать не смог: Claude о них спросит, значит, запуск их выключает. */
@@ -144,6 +153,7 @@ export async function readProjectMcpServers(
               continue;
             }
             servers.set(name, { name, ...info });
+            if (capture !== undefined && isRecord(entry)) capture({ name, file, config: entry });
           }
           // Один раз на файл: список имён, которые не показываются человеку и выключаются в запуске.
           if (skipped.length > 0) log.warn('project MCP: server entries Parley cannot fingerprint are disabled for the launch (Claude would ask about them)', { file, names: skipped });
@@ -179,6 +189,8 @@ export async function repoKeyOf(cwd: string): Promise<string> {
 
 interface ClaudeDecisions {
   decided: Set<string>;
+  enabled: Set<string>;
+  disabled: Set<string>;
   enableAll: boolean;
 }
 
@@ -191,7 +203,13 @@ function collectDecisions(into: ClaudeDecisions, source: unknown, scope: 'user' 
   const keys = scope === 'user' ? ['enabledMcpjsonServers', 'disabledMcpjsonServers'] : ['disabledMcpjsonServers'];
   for (const key of keys) {
     const list = source[key];
-    if (Array.isArray(list)) for (const name of list) if (typeof name === 'string') into.decided.add(name);
+    if (!Array.isArray(list)) continue;
+    const target = key === 'enabledMcpjsonServers' ? into.enabled : into.disabled;
+    for (const name of list) {
+      if (typeof name !== 'string') continue;
+      into.decided.add(name);
+      target.add(name);
+    }
   }
   if (scope === 'user' && source['enableAllProjectMcpServers'] === true) into.enableAll = true;
 }
@@ -213,7 +231,7 @@ function readJson(file: string): unknown {
  * засчитанном сервере Parley не спрашивает и ключами не перебивает.
  */
 export function readClaudeDecisions(input: { repo: string; cwd: string; configDir: string }): ClaudeDecisions {
-  const out: ClaudeDecisions = { decided: new Set(), enableAll: false };
+  const out: ClaudeDecisions = { decided: new Set(), enabled: new Set(), disabled: new Set(), enableAll: false };
   collectDecisions(out, readJson(path.join(input.configDir, 'settings.json')), 'user');
   for (const root of new Set([input.repo, input.cwd])) {
     collectDecisions(out, readJson(path.join(root, '.claude', 'settings.json')), 'project');
@@ -304,20 +322,32 @@ export function createProjectMcp(options: ProjectMcpOptions): ProjectMcp {
     async inspect(cwd, launch) {
       try {
         const real = await realpath(cwd);
-        const { servers, unmanaged } = await readProjectMcpServers(real, options.userHome, options.log);
+        const raw = launch?.includeApproved === true ? new Map<string, ApprovedProjectMcpServer>() : undefined;
+        const { servers, unmanaged } = await readProjectMcpServers(real, options.userHome, options.log,
+          raw === undefined ? undefined : (server) => raw.set(server.name, server));
         if (servers.length === 0 && unmanaged.length === 0) return { ...EMPTY };
         const repo = await repoKeyOf(real);
         const configDir = launch === undefined ? options.claudeConfigDir : (launch.configDir ?? path.join(options.userHome, '.claude'));
         const claude = readClaudeDecisions({ repo, cwd: real, configDir });
         const result: ProjectMcpInspection = { repo, undecided: [], enabled: [], disabled: [], unmanaged: [] };
+        const approve = (name: string): void => {
+          const entry = raw?.get(name);
+          if (entry !== undefined) (result.approved ??= []).push(entry);
+        };
         // Не отпечатанные серверы: человеку не показываются, запуск их выключает; решение самого Claude о них главнее.
         for (const name of unmanaged) if (!claude.enableAll && !claude.decided.has(name)) result.unmanaged.push(name);
         for (const server of servers) {
           // Решение Claude сильнее флага: о таком сервере не спрашиваем и ключами не перебиваем.
-          if (claude.enableAll || claude.decided.has(server.name)) continue;
+          if (claude.enableAll || claude.decided.has(server.name)) {
+            if (!claude.disabled.has(server.name) && (claude.enableAll || claude.enabled.has(server.name))) approve(server.name);
+            continue;
+          }
           const decision = store.lookup(repo, server.name, server.fingerprint);
           if (decision === undefined) result.undecided.push(server);
-          else (decision.enabled ? result.enabled : result.disabled).push(server.name);
+          else if (decision.enabled) {
+            result.enabled.push(server.name);
+            approve(server.name);
+          } else result.disabled.push(server.name);
         }
         return result;
       } catch (error) {

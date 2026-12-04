@@ -4,13 +4,13 @@
  * запуска шпионится поверх настоящего.
  */
 
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPendingSession, createWork, grantTrust, planLaunch, readMap, workPaths } from '@parley/core';
+import { createPendingSession, createWork, fingerprint, grantTrust, planLaunch, readMap, updateRegistry, workPaths } from '@parley/core';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { ConsentsService } from '../consents/consents-service.js';
@@ -197,6 +197,44 @@ describe('launch(): серверы MCP проекта у Claude', () => {
     const shared = workPaths(ref.projectPath, ref.workId).settings;
     if (existsSync(shared)) expect(JSON.parse(await readFile(shared, 'utf8'))).not.toHaveProperty('enabledMcpjsonServers');
     expect(pty.get(ref)).toBeDefined();
+  });
+
+  it('реестр включает strict MCP, оставляя только разрешённые недублирующие серверы и parley', async () => {
+    const transport = { kind: 'stdio' as const, command: 'node', args: ['duplicate.js'], env: {} };
+    await updateRegistry(() => [{
+      id: 'demo', title: 'Demo', transport, auth: 'none', scope: 'session', projects: [], enabled: true,
+      policy: 'ask', sampling: 'off', timeoutSec: 600, fingerprint: fingerprint(transport, { userHome }),
+    }]);
+    await writeMcp({
+      duplicate: server('node', ['duplicate.js']),
+      allowed: server('node', ['allowed.js']),
+      blocked: server('node', ['blocked.js']),
+      native: server('node', ['native.js']),
+      nativeBlocked: server('node', ['native-blocked.js']),
+    });
+    const configDir = path.join(userHome, '.claude');
+    setEnv('CLAUDE_CONFIG_DIR', configDir);
+    await mkdir(configDir);
+    await writeFile(path.join(configDir, 'settings.json'), JSON.stringify({
+      enabledMcpjsonServers: ['native'], disabledMcpjsonServers: ['nativeBlocked'],
+    }));
+    const { ref } = await pendingPeer();
+    const { service, consents } = build();
+    await service.launch(ref, 'launch', { by: 'auto' });
+    const found = consents.requestProjectMcp.mock.calls[0]![0];
+    mcp.store.record(found.repo, found.servers.map((entry) => ({
+      name: entry.name, fingerprint: entry.fingerprint, enabled: entry.name !== 'blocked',
+    })), 'window');
+
+    expect(await service.launch(ref, 'launch', { by: 'auto' })).toBe('started');
+
+    const { args } = await vi.mocked(planLaunch).mock.results.at(-1)!.value;
+    expect(args.filter((arg: string) => arg === '--strict-mcp-config')).toHaveLength(1);
+    const file: string = args[args.indexOf('--mcp-config') + 1]!;
+    const { mcpServers } = JSON.parse(await readFile(file, 'utf8'));
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(Object.keys(mcpServers).sort()).toEqual(['allowed', 'native', 'parley']);
+    expect(mcpServers.allowed).toEqual(server('node', ['allowed.js']));
   });
 
   it('отказ человека: все выключены — enabled пуст, disabled со всеми серверами, запуск идёт', async () => {

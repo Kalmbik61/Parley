@@ -33,7 +33,10 @@ export interface McpDiscoveryRow {
    * Находки этого сервера по всем читателям, в порядке читателей. Объекты отдаются как есть, поэтому
    * поля расширения читателей (`hints`, `enabled`, `grok`, `qwen`) в них сохраняются.
    */
-  sources: DiscoveredServer[];
+  sources: Array<DiscoveredServer & {
+    /** Нет способа отключить копию на один запуск (Kimi/Grok, §4.8). */
+    launchDisable?: false;
+  }>;
   /**
    * Запись реестра, куда сервер уже перенесён, — по `fingerprint` или по `origin`
    * `{ provider, file, name }` любого источника (§4.8). `null` — в реестре его нет.
