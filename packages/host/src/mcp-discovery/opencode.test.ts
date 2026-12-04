@@ -3,7 +3,7 @@
  * `userHome` и `project` указывают на фикстуры или временную папку, `env` передаётся явно.
  */
 
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -126,6 +126,33 @@ describe('Читатель MCP-конфигов OpenCode', () => {
       path.join(fixtures, 'broken', '.config', 'opencode', 'opencode.json'),
     );
     expect(result.diagnostics[0]?.message).not.toBe('');
+  });
+
+  it('диагностика разбора не отдаёт фрагмент файла со значением headers', async () => {
+    // V8 вставляет в сообщение JSON.parse окрестности ошибки («while parsing near …»),
+    // а рядом с битым токеном лежит значение Authorization — в диагностику оно попасть не должно.
+    const result = await readOpenCode({ userHome: path.join(fixtures, 'leaky'), env: {} });
+    expect(result.servers).toEqual([]);
+    expect(result.diagnostics).toHaveLength(1);
+    const message = result.diagnostics[0]?.message ?? '';
+    expect(message.startsWith('Cannot parse the config:')).toBe(true);
+    expect(message).toContain('line 6');
+    expect(message).not.toContain('SECRET-XYZ');
+    expect(message).not.toContain('Bearer');
+    expect(message).not.toContain('Authorization');
+  });
+
+  it('нечитаемый файл — диагностика с кодом errno, без текста ОС', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'mcp-t34-eisdir-'));
+    await mkdir(path.join(dir, '.config', 'opencode', 'opencode.json'), { recursive: true });
+    const result = await readOpenCode({ userHome: dir, env: {} });
+    expect(result.servers).toEqual([]);
+    expect(result.diagnostics).toEqual([
+      {
+        file: path.join(dir, '.config', 'opencode', 'opencode.json'),
+        message: 'Cannot read the file: EISDIR',
+      },
+    ]);
   });
 
   it('нет файлов — пустой результат без диагностик', async () => {

@@ -71,10 +71,17 @@ function nextSignificant(text: string, from: number): string {
 /**
  * JSONC → JSON: убирает строчные и блочные комментарии и висячие запятые. Содержимое строк не
  * трогает (в URL бывает `//`); переводы строк в блоках сохраняет, чтобы строки не склеивались.
- * Разбор свой: конфигов OpenCode эта кодовая база раньше не читала.
+ * `positions[k]` — индекс k-го символа результата в исходном тексте: позиция ошибки `JSON.parse`
+ * переводится обратно в строку и столбец файла. Разбор свой: конфигов OpenCode эта кодовая база
+ * раньше не читала.
  */
-function stripJsonc(text: string): string {
+function stripJsonc(text: string): { text: string; positions: number[] } {
   let out = '';
+  const positions: number[] = [];
+  const put = (from: number, to: number): void => {
+    out += text.slice(from, to);
+    for (let k = from; k < to; k += 1) positions.push(k);
+  };
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
@@ -92,8 +99,9 @@ function stripJsonc(text: string): string {
         }
         j += 1;
       }
-      out += text.slice(i, Math.min(j, text.length));
-      i = Math.min(j, text.length);
+      const stop = Math.min(j, text.length);
+      put(i, stop);
+      i = stop;
       continue;
     }
     if (ch === '/' && text[i + 1] === '/') {
@@ -103,7 +111,11 @@ function stripJsonc(text: string): string {
     if (ch === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2);
       const stop = end === -1 ? text.length : end + 2;
-      for (let k = i; k < stop; k += 1) if (text[k] === '\n') out += '\n';
+      for (let k = i; k < stop; k += 1)
+        if (text[k] === '\n') {
+          out += '\n';
+          positions.push(k);
+        }
       i = stop;
       continue;
     }
@@ -115,9 +127,44 @@ function stripJsonc(text: string): string {
       }
     }
     out += ch;
+    positions.push(i);
     i += 1;
   }
-  return out;
+  return { text: out, positions };
+}
+
+/** Строка и столбец (с 1) исходного текста по индексу символа; конец файла — позиция за последним символом. */
+function lineColumn(text: string, index: number): { line: number; column: number } {
+  let line = 1;
+  let lineStart = 0;
+  for (let i = 0; i < index && i < text.length; i += 1) {
+    if (text[i] === '\n') {
+      line += 1;
+      lineStart = i + 1;
+    }
+  }
+  return { line, column: index - lineStart + 1 };
+}
+
+/**
+ * Текст диагностики о разборе. `err.message` наружу не идёт: V8 вставляет в него фрагмент файла
+ * («while parsing near …»), а рядом с местом ошибки лежат значения `headers` и `environment`.
+ * Наружу — только общий текст и позиция, переведённая из stripped-текста в исходный.
+ */
+function parseDiagnostic(
+  source: string,
+  stripped: string,
+  positions: number[],
+  err: unknown,
+): string {
+  const generic = 'Cannot parse the config: syntax error';
+  const match = err instanceof Error ? /position (\d+)/.exec(err.message) : null;
+  if (match === null) return generic; // формата с позицией нет — не угадываем по фрагменту
+  const outPos = Number(match[1]);
+  const original = outPos < positions.length ? positions[outPos] : undefined;
+  const index = original ?? (outPos >= stripped.length ? source.length : 0);
+  const { line, column } = lineColumn(source, index);
+  return `${generic} at line ${line}, column ${column}`;
 }
 
 type FileRead =
@@ -131,24 +178,24 @@ async function readConfigFile(file: string): Promise<FileRead> {
   try {
     text = await fs.readFile(file, 'utf8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'missing' };
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { status: 'missing' };
+    // только код errno: сообщение OS может тащить путь и детали, человек читает file + code
     return {
       status: 'invalid',
-      diagnostic: {
-        file,
-        message: `Cannot read the file: ${err instanceof Error ? err.message : String(err)}`,
-      },
+      diagnostic: { file, message: `Cannot read the file: ${code ?? 'unknown error'}` },
     };
   }
+  const stripped = stripJsonc(text);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsonc(text));
+    parsed = JSON.parse(stripped.text);
   } catch (err) {
     return {
       status: 'invalid',
       diagnostic: {
         file,
-        message: `Cannot parse the config: ${err instanceof Error ? err.message : String(err)}`,
+        message: parseDiagnostic(text, stripped.text, stripped.positions, err),
       },
     };
   }
@@ -232,7 +279,8 @@ function toServer(
       },
     };
   }
-  return { problem: `Field "mcp.${name}.type" has an unknown value: ${JSON.stringify(type)}` };
+  // значение type наружу не эхом: в нестандартном конфиге это может быть любое поле с секретом
+  return { problem: `Field "mcp.${name}.type" must be "local" or "remote"` };
 }
 
 /** Список файлов, которые читатель обходит: сначала пользовательские (XDG), потом проектные. */

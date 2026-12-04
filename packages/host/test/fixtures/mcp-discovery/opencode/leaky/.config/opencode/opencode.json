@@ -1,0 +1,9 @@
+{
+  "mcp": {
+    "analytics": {
+      "type": "remote",
+      "url": "https://mcp.example.invalid/analytics",
+      "headers": {"Authorization": "Bearer SECRET-XYZ"} extra
+    }
+  }
+}
