@@ -109,6 +109,10 @@ export type { RoleList, RoleSummary, SessionRole } from '@parley/core';
 
 export { capabilityMcpInput, capabilityMcpWriteScope, capabilityMcpAdd, capabilityMcpTarget, capabilityActionResult } from './capability-actions.js';
 export type { CapabilityMcpInput, CapabilityMcpAdd, CapabilityMcpTarget, CapabilityActionResult } from './capability-actions.js';
+
+// Сводка поиска MCP-серверов у провайдеров (план 2026-12-04, задача T3.7).
+export { mcpDiscoverRequest } from './mcp-discover.js';
+export type { McpDiscoverParams, McpDiscoverResult, McpDiscoveryDiagnostic, McpDiscoveryRow } from './mcp-discover.js';
 export { capabilityActionReason, capabilityActionAvailability, capabilityMcpActions, capabilityMcpAddAvailability } from './capability-snapshot.js';
 export type { CapabilityActionReason, CapabilityActionAvailability, CapabilityMcpActions, CapabilityMcpAddAvailability } from './capability-snapshot.js';
 

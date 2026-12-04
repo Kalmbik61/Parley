@@ -1,19 +1,34 @@
 /**
- * Читатель Kimi Code (план 2026-12-04, §4.6, задача T3.5): `<kimi home>/mcp.json`, область user.
+ * Читатель Kimi Code (план 2026-12-04, §4.6, задачи T3.5 и T3.7): два слоя `mcp.json`.
+ *
  * Дом — тот же путь, что открывают CLI и регистрация Parley: `kimiHome` из
- * `providers/kimi-env.js` (`KIMI_CODE_HOME`, иначе `<home>/.kimi-code`). Формат — `mcpServers`
- * в стиле Claude (`type`, `command`, `args`, `env`, `url`, `headers`); запись `parley`, которую
- * кладёт туда сам Parley (`kimi/registration.ts`), пропускается. Значения `env` и `headers`
- * наружу не выходят: в транспорте — пустые карты, имена ключей — в `envKeys` и `headerKeys`.
+ * `providers/kimi-env.js` (`KIMI_CODE_HOME`, иначе `<home>/.kimi-code`) — область `user`. Слой
+ * проекта — `<проект>/.kimi-code/mcp.json` (область `project`): `resolveMcpJsonPaths` из бинарника
+ * kimi 2.8.1 (см. `docs/research/2026-12-04-kimi-grok-mcp.md`). Запись верхнего слоя с тем же именем
+ * заменяет нижнюю целиком, а не полями, поэтому читатель держит одну запись на имя и верхний слой
+ * перекрывает нижний: переносить нужно то, что Kimi действительно запускает.
+ *
+ * Третий слой — корневой `.mcp.json` проекта (совместимость с Claude) — здесь не разбирается: его
+ * находит читатель Claude (T3.1), а сводка T3.7 связывает находки по `fingerprint`.
+ *
+ * Формат — `mcpServers` в стиле Claude (`type`, `command`, `args`, `env`, `url`, `headers`); запись
+ * `parley`, которую кладёт туда сам Parley (`kimi/registration.ts`), пропускается. Значения `env` и
+ * `headers` наружу не выходят: в транспорте — пустые карты, имена ключей — в `envKeys` и `headerKeys`.
+ * Kimi читает слой проекта только в доверенной папке; читатель на доверие не смотрит — его задача
+ * показать, что настроено, а экран переноса решает, что предлагать (§4.8).
  */
 
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { fingerprint, type DiscoveredServer, type McpTransport } from '@parley/core';
+import { fingerprint, type DiscoveredScope, type DiscoveredServer, type McpTransport } from '@parley/core';
 import { kimiHome } from '../providers/kimi-env.js';
-import type { DiscoveryDiagnostic, DiscoveryReader } from './types.js';
+import type { DiscoveryDiagnostic, DiscoveryReader, DiscoveryResult } from './types.js';
 
 type Json = Record<string, unknown>;
+
+/** Подпапка конфига и имя файла — и в доме, и в проекте одинаковые. */
+const KIMI_DIR = '.kimi-code';
+const MCP_FILE = 'mcp.json';
 
 const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -77,11 +92,12 @@ function parseEntry(name: string, raw: unknown, file: string, diagnostics: Disco
   };
 }
 
-export const readKimiMcp: DiscoveryReader = async (options) => {
-  const env = options.env ?? process.env;
-  // Дом — как у CLI и регистрации; `HOME` подменяется данным `userHome`, чтобы тесты не читали настоящий `~`.
-  const home = await kimiHome({ ...env, HOME: env.HOME || options.userHome }, options.project ?? options.userHome);
-  const file = path.join(home, 'mcp.json');
+/** Один слой `mcp.json`: его серверы и диагностики; нет файла — пусто и без диагностики. */
+async function readLayer(
+  file: string,
+  scope: DiscoveredScope,
+  userHome: string,
+): Promise<DiscoveryResult> {
   let raw: string;
   try {
     raw = await readFile(file, 'utf8');
@@ -115,14 +131,42 @@ export const readKimiMcp: DiscoveryReader = async (options) => {
     servers.push({
       provider: 'kimi',
       file,
-      scope: 'user',
+      scope,
       name,
       transport: parsed.transport,
       envKeys: parsed.envKeys,
       headerKeys: parsed.headerKeys,
       auth: parsed.transport.kind !== 'stdio' && parsed.headerKeys.length > 0 ? 'headers' : 'none',
-      fingerprint: fingerprint(parsed.transport, { userHome: options.userHome }),
+      fingerprint: fingerprint(parsed.transport, { userHome }),
     });
   }
   return { servers, diagnostics };
+}
+
+/** Путь слоя проекта: `<проект>/.kimi-code/mcp.json`; симлинки раскрываем, как `kimiHome`. */
+async function projectFile(project: string): Promise<string> {
+  const dir = path.join(project, KIMI_DIR);
+  return path.join(await realpath(dir).catch(() => dir), MCP_FILE);
+}
+
+export const readKimiMcp: DiscoveryReader = async (options) => {
+  const env = options.env ?? process.env;
+  // Дом — как у CLI и регистрации; `HOME` подменяется данным `userHome`, чтобы тесты не читали настоящий `~`.
+  const home = await kimiHome({ ...env, HOME: env.HOME || options.userHome }, options.project ?? options.userHome);
+  const user = path.join(home, MCP_FILE);
+  const targets: { file: string; scope: DiscoveredScope }[] = [{ file: user, scope: 'user' }];
+  if (options.project !== undefined) {
+    const project = await projectFile(options.project);
+    // Тот же файл под двумя именами (`KIMI_CODE_HOME` = `<проект>/.kimi-code`) читается один раз.
+    if (path.resolve(project) !== path.resolve(user)) targets.push({ file: project, scope: 'project' });
+  }
+  const reads = await Promise.all(targets.map((target) => readLayer(target.file, target.scope, options.userHome)));
+  const servers = new Map<string, DiscoveredServer>();
+  const diagnostics: DiscoveryDiagnostic[] = [];
+  for (const read of reads) {
+    diagnostics.push(...read.diagnostics);
+    // Порядок слоёв — снизу вверх: верхняя запись с тем же именем заменяет нижнюю целиком.
+    for (const server of read.servers) servers.set(server.name, server);
+  }
+  return { servers: [...servers.values()], diagnostics };
 };

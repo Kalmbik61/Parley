@@ -189,3 +189,97 @@ describe('читатель MCP конфига Kimi Code (T3.5)', () => {
     expect(result.diagnostics[0]!.file).toBe(await expectedFile(userHome));
   });
 });
+
+/** Слой проекта `<проект>/.kimi-code/mcp.json` (задача T3.7, заметка T3.6). */
+describe('читатель проектного слоя Kimi (T3.7)', () => {
+  /** Кладёт конфиг Kimi в папку: `<dir>/mcp.json` с указанными записями. */
+  async function writeKimiConfig(dir: string, servers: Record<string, unknown>): Promise<void> {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'mcp.json'), JSON.stringify({ mcpServers: servers }));
+  }
+
+  /** Ожидаемый путь файла слоя проекта: `projectFile` раскрывает симлинки, как `kimiHome`. */
+  async function expectedProjectFile(project: string): Promise<string> {
+    return path.join(await realpath(path.join(project, '.kimi-code')), 'mcp.json');
+  }
+
+  it('читает <проект>/.kimi-code/mcp.json с scope project рядом с пользовательским слоем', async () => {
+    const userHome = await homeWith('mcp.json');
+    const project = await tempDir();
+    await writeKimiConfig(path.join(project, '.kimi-code'), {
+      tproject: { command: 'node', args: ['project-server.js'], env: { PROJ_TOKEN: 'proj-fake-secret' } },
+    });
+    const result = await readKimiMcp({ userHome, project, env: {} });
+    expect(result.diagnostics).toEqual([]);
+    const found = result.servers.find((server) => server.name === 'tproject')!;
+    expect(found).toMatchObject({
+      provider: 'kimi',
+      scope: 'project',
+      file: await expectedProjectFile(project),
+      transport: { kind: 'stdio', command: 'node', args: ['project-server.js'], env: {} },
+      envKeys: ['PROJ_TOKEN'],
+      auth: 'none',
+    });
+    expect(found.fingerprint).toBe(fingerprint(found.transport, { userHome }));
+    // Пользовательский слой остаётся на месте, и значений секретов наружу нет.
+    expect(result.servers.filter((server) => server.scope === 'user').map((server) => server.name)).toEqual([
+      'fetch',
+      'github',
+      'linear',
+      'browser',
+      'notion',
+    ]);
+    expect(JSON.stringify(result)).not.toContain('proj-fake-secret');
+    expect(JSON.stringify(result)).not.toContain('ghp_FAKEvalue0000000000000000000000');
+  });
+
+  it('запись проекта с тем же именем заменяет пользовательскую целиком', async () => {
+    const userHome = await homeWith('mcp.json');
+    const project = await tempDir();
+    await writeKimiConfig(path.join(project, '.kimi-code'), {
+      github: { url: 'https://mcp.github.invalid/mcp', headers: { Authorization: 'Bearer proj-fake' } },
+    });
+    const result = await readKimiMcp({ userHome, project, env: {} });
+    const github = result.servers.filter((server) => server.name === 'github');
+    // Одна строка на имя: затенённая пользовательская запись наружу не выходит (§4.6, заметка T3.6).
+    expect(github).toHaveLength(1);
+    expect(github[0]).toMatchObject({
+      scope: 'project',
+      file: await expectedProjectFile(project),
+      transport: { kind: 'http', url: 'https://mcp.github.invalid/mcp', headers: {} },
+      headerKeys: ['Authorization'],
+      auth: 'headers',
+    });
+    expect(JSON.stringify(result)).not.toContain('Bearer proj-fake');
+  });
+
+  it('нет файла проекта — только пользовательский слой, без диагностик', async () => {
+    const userHome = await homeWith('mcp.json');
+    const project = await tempDir();
+    const result = await readKimiMcp({ userHome, project, env: {} });
+    expect(result.servers.every((server) => server.scope === 'user')).toBe(true);
+    expect(result.diagnostics).toEqual([]);
+  });
+
+  it('битый файл проекта — диагностика с его путём, пользовательский слой читается', async () => {
+    const userHome = await homeWith('mcp.json');
+    const project = await tempDir();
+    await mkdir(path.join(project, '.kimi-code'), { recursive: true });
+    await writeFile(path.join(project, '.kimi-code', 'mcp.json'), '{ нет, это не JSON');
+    const result = await readKimiMcp({ userHome, project, env: {} });
+    expect(result.servers.map((server) => server.name)).toEqual(['fetch', 'github', 'linear', 'browser', 'notion']);
+    expect(result.diagnostics).toEqual([
+      { file: await expectedProjectFile(project), message: expect.stringContaining('not valid JSON') },
+    ]);
+  });
+
+  it('тот же файл под двумя именами читается один раз', async () => {
+    const project = await tempDir();
+    const kimi = path.join(project, '.kimi-code');
+    await writeKimiConfig(kimi, { only: { command: 'ls', args: ['-1'] } });
+    // `KIMI_CODE_HOME` указывает на ту же папку, что и слой проекта: дом = `<проект>/.kimi-code`.
+    const result = await readKimiMcp({ userHome: project, project, env: { KIMI_CODE_HOME: kimi } });
+    expect(result.servers.map((server) => server.name)).toEqual(['only']);
+    expect(result.servers[0]).toMatchObject({ scope: 'user', file: await expectedProjectFile(project) });
+  });
+});
