@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { MCP_TIMEOUT_MAX_SEC } from '../mcp-registry/types.js';
 import type { AgentChannel, ToolProfile } from '../work/mcp-config.js';
 import type { McpContext } from './context.js';
 import { waitTimeoutMs, type ToolRunner } from './tools.js';
@@ -33,6 +34,9 @@ const LIST_TIMEOUT_MS = 30_000;
 const CALL_TIMEOUT_MS = 120_000;
 /** Запас сверх срока `wait_for`: хост сам кончает ожидание по таймауту и успевает ответить. */
 const WAIT_SLACK_MS = 30_000;
+/** Срок отдельного вызова выбирает брокер по записи, к которой у процесса агента доступа нет. */
+const BROKER_TIMEOUT_MS = MCP_TIMEOUT_MAX_SEC * 1000 + WAIT_SLACK_MS;
+const BROKER_TOOLS = new Set(['mcp_find', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt']);
 /** Сколько после первой неудачи повторять, пока хост занят (спека хранилища 6.4: «примерно до 30 с»). */
 const RETRY_BUDGET_MS = 30_000;
 /** Паузы перед повторами; когда они кончились — последняя повторяется. */
@@ -186,6 +190,7 @@ function answerOf(reply: Reply): Answer {
  * не больше потолка) и ещё запас. Кривой `timeoutSec` срок не ломает: хост сам вернёт агенту отказ по аргументу.
  */
 function requestTimeoutMs(name: string, args: Record<string, unknown>, callTimeoutMs: number): number {
+  if (BROKER_TOOLS.has(name)) return BROKER_TIMEOUT_MS;
   if (name !== 'wait_for') return callTimeoutMs;
   const seconds = args['timeoutSec'];
   return waitTimeoutMs(typeof seconds === 'number' && Number.isFinite(seconds) ? seconds : undefined) + WAIT_SLACK_MS;

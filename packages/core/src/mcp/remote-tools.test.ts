@@ -15,7 +15,8 @@ import {
   createRemoteToolRunner,
   launchOf,
 } from './remote-tools.js';
-import { createParleyServer, createToolRunner, type ToolRunner } from './tools.js';
+import { createParleyServer, createToolRunner, TOOLS, type ToolRunner } from './tools.js';
+import { createKimiNativeMcp } from './kimi-native.js';
 
 const TOKEN = 'a'.repeat(64);
 const servers: Server[] = [];
@@ -365,6 +366,36 @@ describe('createRemoteToolRunner: инструменты агента через
 
     expect(result.isError).not.toBe(true);
     expect(seen).toHaveLength(1);
+  });
+
+  it('вызовы реестра ждут ответа брокера дольше обычного callTimeoutMs', async () => {
+    const { agent, seen } = await fakeHost((_req, res) => { setTimeout(() => reply(res, 200, ok(TOOL_OK)), 250); });
+    const runner = createRemoteToolRunner(agent, {}, { callTimeoutMs: 100, retryBudgetMs: 0 });
+    for (const name of ['mcp_find', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt']) {
+      expect((await runner.call(name, {}, undefined)).isError, name).not.toBe(true);
+    }
+    expect(seen).toHaveLength(4);
+  });
+
+  it('объявляет четыре инструмента реестра через удалённый исполнитель Kimi-native', async () => {
+    const tools = TOOLS.filter(tool => tool.name.startsWith('mcp_'));
+    const { agent, seen } = await fakeHost((_req, res) => reply(res, 200, ok({ tools })));
+    const server = createKimiNativeMcp({
+      PARLEY_KIMI_NATIVE: '1',
+      PARLEY_WORK_DIR: '/dummy/.parley/works/w-0001',
+      PARLEY_SESSION_ID: 's-01',
+      PARLEY_AGENT_URL: new URL('/agent/browser', agent.url).href,
+      PARLEY_AGENT_TOKEN: agent.token,
+    });
+    const client = new Client({ name: 'native registry fixture', version: '1' });
+    const [transport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    opened.push({ client, server });
+    await client.connect(transport);
+    expect((await client.listTools()).tools.map(tool => tool.name).filter(name => name.startsWith('mcp_'))).toEqual([
+      'mcp_find', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt',
+    ]);
+    expect(seen.map(request => request.body.op)).toEqual(['list']);
   });
 
   it('wait_for с дробным, чужим по типу или огромным timeoutSec не роняет исполнителя: вопрос уходит хосту', async () => {

@@ -18,9 +18,10 @@ import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL } from './swarm-tools.js';
  * агент брал карточку по просьбе человека и сдавал её в Review отчётом.
  * Ещё подняты ровно на поле `coverage` в схеме `report` (спека «видимые дыры», 3.4): строка description — 96 байт, JSON
  * свойства с ключом и запятой — 171; запас прежний. Нужно оно, чтобы участник роя называл покрытие среза, а хост — дыры.
+ * Четыре инструмента реестра MCP (T2.5) добавляют ровно 211 байт описаний и 1309 байт схем с запятыми.
  */
-const DESCRIPTIONS_MAX_BYTES = 5600 + 232 + 357 + 147 + 96;
-const SCHEMAS_MAX_BYTES = 21000 + 386 + 1421 + 539 + 171;
+const DESCRIPTIONS_MAX_BYTES = 5600 + 232 + 357 + 147 + 96 + 211;
+const SCHEMAS_MAX_BYTES = 21000 + 386 + 1421 + 539 + 171 + 1309;
 
 /** Сумма байт всех строк `description` на любой глубине схемы (описания свойств включены). */
 function descriptionBytes(node: unknown): number {
