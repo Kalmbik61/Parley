@@ -116,6 +116,8 @@ describe('feedAvailability — третье состояние «неизвес�
   it('treats Grok like the other feeds: an explicit view wins, and a started session opens in Chat', () => {
     const input = { hostMethods: FEED, provider: 'grok', version: null, loaded: false };
     expect(feedAvailability(input)).toBe(false);
+    expect(feedUnavailableReason(input)).toBe('grok-chat-off');
+    expect(feedUnavailableReason({ ...input, features: new Set(['grok-chat']) })).toBeNull();
     const available = feedAvailability({ ...input, features: new Set(['grok-chat']) });
     expect(available).toBe(true);
     expect(effectiveView({}, available, true)).toBe('chat');

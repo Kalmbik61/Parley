@@ -36,6 +36,23 @@ afterEach(async () => {
 });
 
 describe('startHost', () => {
+  it('does not advertise Grok Chat or register its RPC methods', async () => {
+    const home = await tempTrackedHome();
+    hosts.push(await startHost({ home }));
+    const paths = hostPaths(home);
+    const client = connectRaw(paths.socket);
+    try {
+      await waitConnected(client.socket);
+      const response = await hello(client, await readFile(paths.token, 'utf8'));
+      expect(response.result).toMatchObject({
+        features: expect.not.arrayContaining(['grok-chat']),
+        methods: expect.not.arrayContaining(['grok.getState']),
+      });
+    } finally {
+      client.close();
+    }
+  });
+
   it('creates a private global PARLEY.md template on the first launch', async () => {
     const home = path.join(await tempTrackedHome(), 'parley');
     const running = await startHost({ home });

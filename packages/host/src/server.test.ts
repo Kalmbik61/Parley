@@ -279,9 +279,9 @@ describe('уведомления', () => {
   });
 });
 
-/** Хост больше не объявляет снятые методы: настройки Kimi через ACP и передачу владельца Grok. */
+/** Хост больше не объявляет снятые методы: настройки Kimi через ACP и чат Grok. */
 const protocolMethods = (): string[] => [...Object.keys(METHODS), ...Object.keys(NOTIFICATIONS)]
-  .filter((name) => name !== 'kimi.getState' && name !== 'kimi.setConfig' && name !== 'grok.setOwner')
+  .filter((name) => name !== 'kimi.getState' && name !== 'kimi.setConfig' && !name.startsWith('grok.'))
   .sort();
 
 describe('список методов в hello', () => {

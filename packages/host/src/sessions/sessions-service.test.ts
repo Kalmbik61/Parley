@@ -3610,7 +3610,7 @@ describe('опыт с пакетом состояния: розыгрыш и х�
 
 
 describe('native Grok launch lifecycle', () => {
-  it('launches the TUI on the leader socket and restarts only the subscriber', async () => {
+  it('launches and resumes the native TUI with a positional prompt and no leader socket', async () => {
     const map = await createWork(project, { title: 'Grok work', goal: '' });
     const workId = map.work.id;
     const sessionId = await createPendingSession(project, workId, {
@@ -3650,7 +3650,6 @@ const flag = (name) => {
 const leaderSocket = flag('--leader-socket');
 const sessionFlag = args.includes('--session-id') ? '--session-id' : args.includes('--resume') ? '--resume' : undefined;
 if (leaderSocket && sessionFlag && !args.includes('agent')) {
-  fs.writeFileSync(leaderSocket, '');
   log({ kind: 'tui', sessionId: flag(sessionFlag) });
   process.stdin.resume();
   setInterval(() => {}, 1000);
@@ -3696,8 +3695,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       grokTurnEnd: vi.fn(), grokDisconnect: vi.fn(), grokFinishHistory: vi.fn(),
     };
     const grok = createGrokSessions({ feed });
+    const deferFirst = vi.fn();
     const service = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
-      grok, grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
+      grok, deferFirst, grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
     });
     const row = async () => (await readMap(project, workId)).sessions.find(item => item.id === sessionId);
     const records = async () => {
@@ -3714,42 +3714,26 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     };
     const socketOf = (argv: string[]) => argv[argv.indexOf('--leader-socket') + 1];
     try {
+      const launchAt = performance.now();
       expect(await service.launch(ref, 'launch')).toBe('started');
+      expect(performance.now() - launchAt).toBeLessThan(5000);
       const savedId = (await row())?.providerSessionId;
       expect(savedId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
       expect((await row())?.grokBinding?.cwd).toBe(await realpath(project));
       const terminal = pty.get(ref);
       expect(terminal?.provider).toBe('grok');
-      await vi.waitFor(() => expect(feed.grokTurnEnd).toHaveBeenCalledTimes(1));
+      await vi.waitFor(async () => expect((await records()).some(entry => entry.kind === 'tui')).toBe(true));
       const first = await records();
       const tui = first.find(entry => entry.kind === 'tui' && entry.pid === terminal?.pid);
       expect(tui?.argv).toEqual(expect.arrayContaining(['--leader-socket', '--session-id', savedId]));
+      expect(tui?.argv.at(-1)).toContain('Work on the synthetic launch brief.');
       expect(tui?.argv).not.toContain('--resume');
       const socket = socketOf(tui!.argv);
-      const subscriber = first.filter(entry => entry.pid !== terminal?.pid && (entry.kind === 'subscriber' || entry.method !== undefined));
-      expect(subscriber[0]).toMatchObject({ kind: 'subscriber', argv: ['--no-auto-update', 'agent', '--leader', '--leader-socket', socket, 'stdio'] });
-      const opened = subscriber.filter(entry => entry.method === 'session/resume' || entry.method === 'session/load');
-      expect(opened).toHaveLength(1);
-      expect(subscriber.filter(entry => entry.method !== undefined).map(entry => entry.method).slice(0, 2)).toEqual([
-        opened[0]?.method, 'session/prompt',
-      ]);
-      expect(subscriber.find(entry => entry.method === 'session/prompt')?.params?.prompt?.[0]?.text).toContain('Work on the synthetic launch brief.');
-      expect(first.filter(entry => entry.method === 'session/new')).toHaveLength(0);
-      const subscriberPid = subscriber[0]?.pid;
-      expect(grok.submit(ref, 'crash-subscriber')).toBe('submitted');
-      await vi.waitFor(async () => {
-        const again = await records();
-        expect(again.filter(entry => entry.method === 'session/resume' || entry.method === 'session/load').length).toBeGreaterThanOrEqual(2);
-      }, { timeout: 4000 });
-      expect(pty.get(ref)?.pid).toBe(terminal?.pid);
-      expect(feed.grokDisconnect).not.toHaveBeenCalled();
-      const restarted = await records();
-      const nextSubscriber = restarted.find(entry => entry.kind === 'subscriber' && entry.pid !== subscriberPid);
-      expect(nextSubscriber?.argv).toEqual(['--no-auto-update', 'agent', '--leader', '--leader-socket', socket, 'stdio']);
-      expect(nextSubscriber?.pid).not.toBe(subscriberPid);
-      expect(restarted.filter(entry => entry.method === 'session/new')).toHaveLength(0);
-      const nextOpen = restarted.find(entry => entry.pid === nextSubscriber?.pid && (entry.method === 'session/resume' || entry.method === 'session/load'));
-      expect(nextOpen?.method).toMatch(/^session\/(resume|load)$/);
+      expect(existsSync(socket)).toBe(false);
+      expect(first.filter(entry => entry.kind === 'subscriber' || entry.method !== undefined)).toEqual([]);
+      expect(grok.state(ref)).toBeNull();
+      expect(feed.grokStart).not.toHaveBeenCalled();
+      expect(deferFirst).not.toHaveBeenCalled();
 
       await service.stop(ref);
       expect((await row())?.lifecycle).toBe('sleeping');
@@ -3762,23 +3746,21 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       expect(await service.launch(ref, 'resume', { prompt: 'check the synthetic inbox' })).toBe('started');
       const resumed = pty.get(ref);
       expect(resumed?.pid).not.toBe(terminal?.pid);
-      await vi.waitFor(async () => {
-        const prompts = (await records()).filter(entry => entry.method === 'session/prompt');
-        expect(prompts.at(-1)?.params?.prompt?.[0]?.text).toBe('check the synthetic inbox');
-      }, { timeout: 4000 });
+      await vi.waitFor(async () => expect((await records()).some(entry => entry.kind === 'tui' && entry.pid === resumed?.pid)).toBe(true));
       const after = await records();
       const resumedTui = after.find(entry => entry.kind === 'tui' && entry.pid === resumed?.pid);
       expect(resumedTui?.argv).toEqual(expect.arrayContaining(['--leader-socket', '--resume', savedId]));
+      expect(resumedTui?.argv.at(-1)).toBe('check the synthetic inbox');
       expect(resumedTui?.argv).not.toContain('--session-id');
       const resumedSocket = socketOf(resumedTui!.argv);
       expect(resumedSocket).not.toBe(socket);
-      expect(after.find(entry => entry.kind === 'subscriber' && socketOf(entry.argv) === resumedSocket)?.argv).toEqual([
-        '--no-auto-update', 'agent', '--leader', '--leader-socket', resumedSocket, 'stdio',
-      ]);
-      expect(after.filter(entry => entry.method === 'session/new')).toHaveLength(0);
+      expect(existsSync(resumedSocket)).toBe(false);
+      expect(after.filter(entry => entry.kind === 'subscriber' || entry.method !== undefined)).toEqual([]);
       expect((await row())?.providerSessionId).toBe(savedId);
 
-      await service.stop(ref);
+      process.kill(resumed!.pid, 'SIGHUP');
+      await vi.waitFor(async () => expect((await row())?.lifecycle).toBe('sleeping'));
+      expect(pty.get(ref)).toBeUndefined();
       await vi.waitFor(() => {
         expect(existsSync(firstHome)).toBe(false);
         expect(existsSync(path.dirname(resumedSocket))).toBe(false);
