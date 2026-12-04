@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { resolve } from 'node:path';
 import type { McpServerRecord } from '@parley/core';
 import type { Log } from '../log.js';
 import { McpConnection } from './connection.js';
@@ -131,7 +132,9 @@ interface PoolEntry {
   key: string;
   serverId: string;
   scopeKey: string;
+  scope: McpServerRecord['scope'];
   state: EntryState;
+  rootPaths: readonly string[];
   ready: Promise<void>;
   connection: McpConnection | null;
   /** Активные арены; пока больше нуля, таймер простоя не вооружён. */
@@ -304,6 +307,18 @@ export class McpPool {
     }
   }
 
+  /** Обновляет корни живых соединений одной сессии, не трогая общие соединения и cwd их процессов. */
+  updateSessionCwd(ctx: McpPoolContext): void {
+    const cwd = resolve(ctx.cwd);
+    for (const entry of this.entries.values()) {
+      if (entry.scope !== 'session' || entry.scopeKey !== ctx.sessionId || entry.rootPaths[0] === cwd) {
+        continue;
+      }
+      entry.rootPaths = [cwd, resolve(ctx.projectDir)];
+      if (entry.connection !== null) this.notifyRootsChanged(entry.connection);
+    }
+  }
+
   /**
    * Закрылись соединения сессии: записи её scope (`session`) закрываются всегда, записи
    * `'project'`/`'shared'` — если сессия была последней, кто их держал (§4.3: «сессия
@@ -360,7 +375,12 @@ export class McpPool {
       key,
       serverId: record.id,
       scopeKey,
+      scope: record.scope,
       state: 'connecting',
+      // Корни относятся ко всему соединению: project видит только проект, shared может
+      // обслуживать разные проекты и не получает путей вовсе. Worktree виден только в session.
+      rootPaths: record.scope === 'session' ? [resolve(ctx.cwd), resolve(ctx.projectDir)]
+        : record.scope === 'project' ? [resolve(ctx.projectDir)] : [],
       ready: Promise.resolve(),
       connection: null,
       leases: 0,
@@ -382,6 +402,7 @@ export class McpPool {
   ): Promise<void> {
     this.emitStatus('connecting', entry);
     let connection: McpConnection;
+    let initialRootPaths: readonly string[];
     try {
       const values = await this.resolveValues(record);
       const connValues: McpConnectionValues =
@@ -389,7 +410,8 @@ export class McpPool {
           ? // §4.3: cwd stdio — папка сессии из контекста, env записи поверх минимального окружения.
             { env: values, cwd: ctx.cwd }
           : { headers: values };
-      connection = await McpConnection.connect(record, connValues, this.log);
+      initialRootPaths = entry.rootPaths;
+      connection = await McpConnection.connect(record, { ...connValues, rootPaths: () => entry.rootPaths }, this.log);
     } catch (cause) {
       // Упавшее подключение — не падение сервера: падения считаем только по живым соединениям.
       if (entry.state === 'connecting') {
@@ -415,7 +437,14 @@ export class McpPool {
     entry.connection = connection;
     entry.state = 'ready';
     this.watchConnection(entry, record, connection);
+    if (entry.rootPaths !== initialRootPaths) this.notifyRootsChanged(connection);
     this.emitStatus('ready', entry);
+  }
+
+  private notifyRootsChanged(connection: McpConnection): void {
+    void connection.client.sendRootsListChanged().catch(() => {
+      this.log?.warn('could not notify MCP server of changed roots', { serverId: connection.serverId });
+    });
   }
 
   /**

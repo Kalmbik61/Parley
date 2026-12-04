@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type {
   Prompt,
   Resource,
@@ -13,6 +14,7 @@ import type {
 } from '@modelcontextprotocol/sdk/types.js';
 import { Stream } from 'node:stream';
 import type { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import type { McpServerRecord, McpTransport } from '@parley/core';
 import type { Log } from '../log.js';
 import { readHostVersion } from '../version.js';
@@ -67,6 +69,8 @@ export interface McpConnectionValues {
   headers?: Record<string, string>;
   /** Рабочий каталог stdio-процесса (§4.3 — папка сессии, а не папка хоста); по умолчанию — `cwd` записи. */
   cwd?: string;
+  /** Текущие пути для roots/list. Вне контекста пула (например, при проверке сервера) список пуст. */
+  rootPaths?: () => readonly string[];
   /** OAuth-секреты записи для HTTP/SSE; SDK сам добавляет Bearer и обновляет токен. */
   authProvider?: OAuthClientProvider;
 }
@@ -277,8 +281,12 @@ export class McpConnection {
     const transport = createTransport(record, values, stderr);
     const client = new Client(
       { name: 'parley-host', title: 'Parley', version: readHostVersion() },
-      { capabilities: {} },
+      { capabilities: { roots: { listChanged: true } } },
     );
+    client.setRequestHandler(ListRootsRequestSchema, () => {
+      const uris = new Set(values.rootPaths?.().map((path) => pathToFileURL(path).href));
+      return { roots: Array.from(uris, (uri) => ({ uri })) };
+    });
     const connection = new McpConnection(record.id, client, transport, stderr, log);
     try {
       await client.connect(transport);
