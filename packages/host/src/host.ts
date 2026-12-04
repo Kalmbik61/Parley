@@ -148,6 +148,7 @@ import { createVoiceTelemetry, LIVE_USD_PER_MINUTE } from './voice/telemetry.js'
 import { dailyBudget } from './voice/budget.js';
 import { AGENT_BROWSER_PATH, createBrowserEndpoint } from './agent/browser-endpoint.js';
 import { createHookServer, type HookRequest } from './hooks/hook-server.js';
+import { createMcpOAuthService, MCP_OAUTH_CALLBACK_PATH } from './mcp-broker/oauth.js';
 import { createPacketEndpoint, PACKET_PATH, packetContext } from './hooks/packet-endpoint.js';
 import { ensurePacketHookLauncher } from './hooks/packet-hook-launcher.js';
 import { createInlineMail, hookWithInlineMail } from './hooks/inline-mail.js';
@@ -740,10 +741,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     log,
     context: packetContext(toolsEndpoint, toolContextFor),
   });
+  const mcpOAuth = createMcpOAuthService({
+    log,
+    origin: () => hookServer.origin(),
+  });
   const hookServer = createHookServer({
     log,
     onHook: dispatchHook,
     guarded: { [PACKET_PATH]: (request) => packetEndpoint.handle(request) },
+    getRoutes: { [MCP_OAUTH_CALLBACK_PATH]: (req, res) => mcpOAuth.handleCallback(req, res) },
     routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_SWITCH_PATH]: (req, res) => switchEndpoint.handle(req, res), [AGENT_SWARMS_PATH]: (req, res) => swarmEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes() },
   });
 

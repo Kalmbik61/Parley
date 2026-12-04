@@ -1,3 +1,4 @@
+import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -14,6 +15,7 @@ import { Stream } from 'node:stream';
 import type { Readable } from 'node:stream';
 import type { McpServerRecord, McpTransport } from '@parley/core';
 import { readHostVersion } from '../version.js';
+import { isMcpAuthError, MCP_AUTH_REQUIRED_MESSAGE } from './oauth.js';
 
 /**
  * Подключение одного MCP-сервера (план 2026-12-04, §4.3, §4.7, задача T2.1): клиент `Client`
@@ -63,18 +65,25 @@ export interface McpConnectionValues {
   headers?: Record<string, string>;
   /** Рабочий каталог stdio-процесса (§4.3 — папка сессии, а не папка хоста); по умолчанию — `cwd` записи. */
   cwd?: string;
+  /** OAuth-секреты записи для HTTP/SSE; SDK сам добавляет Bearer и обновляет токен. */
+  authProvider?: OAuthClientProvider;
 }
 
 /** Ошибка подключения: сообщение уже включает хвост stderr, если процесс что-то писал в него. */
 export class McpConnectionError extends Error {
   /** Хвост последних 2 КБ stderr процесса (пусто для HTTP/SSE и для молча умершего процесса). */
   readonly stderrTail: string;
+  readonly code: 'auth-required' | undefined;
 
-  constructor(message: string, options: { cause?: unknown; stderrTail?: string } = {}) {
+  constructor(
+    message: string,
+    options: { cause?: unknown; stderrTail?: string; code?: 'auth-required' } = {},
+  ) {
     const cause = options.cause === undefined ? {} : { cause: options.cause };
     super(message, cause);
     this.name = 'McpConnectionError';
     this.stderrTail = options.stderrTail ?? '';
+    this.code = options.code;
   }
 }
 
@@ -166,10 +175,13 @@ function createTransport(
 
   const url = parseUrl(record.id, transport.url);
   const headers = values.headers;
-  const options =
-    headers !== undefined && Object.keys(headers).length > 0
+  const authProvider = record.auth === 'oauth' ? values.authProvider : undefined;
+  const options = {
+    ...(headers !== undefined && Object.keys(headers).length > 0
       ? { requestInit: { headers } }
-      : undefined;
+      : {}),
+    ...(authProvider === undefined ? {} : { authProvider }),
+  };
   if (transport.kind === 'http') {
     // Геттер `sessionId` у HTTP-транспорта в SDK 1.30.0 возвращает `string | undefined`, что при
     // exactOptionalPropertyTypes не сходится с `Transport.sessionId?: string`; по интерфейсу
@@ -260,13 +272,28 @@ export class McpConnection {
       await stderr.drain();
       // Процесс мог уже уйти сам; close() закрывает то, что осталось (stdio-SDK убивает child).
       await transport.close().catch(() => {});
-      const reason = cause instanceof Error && cause.message !== '' ? cause.message : String(cause);
+      if (record.auth === 'oauth' && isMcpAuthError(cause)) {
+        throw new McpConnectionError(`MCP server "${record.id}": ${MCP_AUTH_REQUIRED_MESSAGE}`, {
+          code: 'auth-required',
+        });
+      }
+      // SDK может включить тело ответа OAuth-сервера в сообщение. Для OAuth-записи наружу уходит
+      // только безопасный общий текст: там могут быть токены или client_secret.
+      const reason =
+        record.auth === 'oauth'
+          ? 'OAuth authorization failed'
+          : cause instanceof Error && cause.message !== ''
+            ? cause.message
+            : String(cause);
       const tail = stderr.value;
       const message =
         tail === ''
           ? `MCP server "${record.id}" failed to connect: ${reason}`
           : `MCP server "${record.id}" failed to connect: ${reason}\nserver stderr (last ${STDERR_TAIL_BYTES} bytes):\n${tail}`;
-      throw new McpConnectionError(message, { cause, stderrTail: tail });
+      throw new McpConnectionError(
+        message,
+        record.auth === 'oauth' ? { stderrTail: tail } : { cause, stderrTail: tail },
+      );
     }
     return new McpConnection(
       record.id,

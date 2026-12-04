@@ -10,3 +10,11 @@ export { probeCliVersion } from './providers/versions.js';
 export type { VersionProbe } from './providers/versions.js';
 export { AGENT_ATTEMPTS_PATH, attemptsEngineGitPath, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 export type { AttemptsEngine, AttemptsProposal, AttemptsResult } from './agent/attempts-endpoint.js';
+export {
+  createMcpOAuthService,
+  MCP_AUTH_REQUIRED_MESSAGE,
+  MCP_OAUTH_CALLBACK_PATH,
+  McpAuthRequiredError,
+  saveMcpOAuthClient,
+} from './mcp-broker/oauth.js';
+export type { McpOAuthOptions, McpOAuthService } from './mcp-broker/oauth.js';

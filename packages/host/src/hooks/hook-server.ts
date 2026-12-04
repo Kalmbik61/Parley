@@ -94,6 +94,8 @@ export interface HookServerOptions {
    * пути; обработчик сам проверяет свой токен, читает тело и отвечает.
    */
   routes?: Readonly<Record<string, (req: IncomingMessage, res: ServerResponse) => void>>;
+  /** GET-пути без токена агента; обработчик сам проверяет одноразовые параметры запроса. */
+  getRoutes?: Readonly<Record<string, (req: IncomingMessage, res: ServerResponse) => void>>;
   /**
    * Пути, которым приёмник сам проверяет доступ так же, как `/hooks` (только POST, точное совпадение): токен запуска →
    * регистрация, `X-Parley-Session` сверяется с ней, тело не больше `bodyLimit`. Обработчик получает уже проверенный запрос.
@@ -188,6 +190,14 @@ export function createHookServer(options: HookServerOptions): HookServer {
 
   function handle(req: IncomingMessage, res: ServerResponse): void {
     const pathname = (req.url ?? '').split('?')[0] ?? '';
+    const getRoute =
+      req.method === 'GET' && options.getRoutes !== undefined && Object.hasOwn(options.getRoutes, pathname)
+        ? options.getRoutes[pathname]
+        : undefined;
+    if (getRoute !== undefined) {
+      getRoute(req, res);
+      return;
+    }
     // Свой путь другого приёмника (`routes`): `hasOwn` — чтобы `/__proto__` не нашёл прототип объекта.
     const route =
       req.method === 'POST' && options.routes !== undefined && Object.hasOwn(options.routes, pathname)
