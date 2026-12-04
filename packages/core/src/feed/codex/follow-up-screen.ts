@@ -1,6 +1,6 @@
 /** Shared view of the native Codex asynchronous question queue as displayed by the TUI. */
 const QUEUE = '• Queued follow-up inputs';
-const FOOTER = /^enter submit\s+⌃\] skip\s+⇧→ main prompt(?:\s+⇧← next question)?$/u;
+const FOOTER = /^enter submit\s+⌃\] skip\s+⇧→ (?:main prompt|prev question)(?:\s+⇧← next question)?$/u;
 const squash = (text: string): string => text.replace(/\s+/gu, ' ').trim();
 
 export interface CodexFollowUpEditor {
@@ -9,6 +9,7 @@ export interface CodexFollowUpEditor {
   selected: number;
   input: string;
   next: boolean;
+  previous: boolean;
   position: string;
 }
 
@@ -28,12 +29,13 @@ export function readCodexFollowUpScreen(lines: readonly string[]): 'collapsed' |
   const footer = rows.pop();
   if (!footer || !FOOTER.test(footer)) return null;
   const position = /^\d+ of \d+$/.test(rows[0] ?? '') ? rows.shift()! : '';
+  while (rows[0] === '') rows.shift();
   const split = rows.indexOf('');
   if (split < 1) return null;
   const title = squash(rows.slice(0, split).join(' '));
   const body = rows.slice(split + 1).filter(Boolean);
   if (!body.length) return null;
-  const navigation = { next: footer.includes('next question'), position };
+  const navigation = { next: footer.includes('next question'), previous: footer.includes('prev question'), position };
   if (!body.some(line => /^›\s*\d+\.\s/u.test(line))) {
     return { title, options: [], selected: -1, input: squash(body.join(' ')), ...navigation };
   }

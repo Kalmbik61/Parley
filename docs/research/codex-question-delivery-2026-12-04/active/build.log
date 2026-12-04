@@ -1,0 +1,7 @@
+Scope: 3 of 12 workspace projects
+packages/core build$ tsc -p tsconfig.json
+packages/core build: Done
+packages/protocol build$ tsc -p tsconfig.json
+packages/protocol build: Done
+packages/host build$ tsc -p tsconfig.json
+packages/host build: Done

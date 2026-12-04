@@ -10,6 +10,7 @@ interface FollowUpIO {
 }
 
 const NEXT = '\x1b[1;2D';
+const PREVIOUS = '\x1b[1;2C';
 // A busy Codex TUI can take longer to switch from the main composer to its editor.
 const OPEN_FOLLOW_UP_MAX_MS = 3_000;
 const squash = (text: string): string => text.replace(/\s+/gu, ' ').trim();
@@ -54,9 +55,13 @@ export async function submitCodexFollowUp(io: FollowUpIO, question: FeedQuestion
   while (editor && !identifiesTarget(editor)) {
     const visible = editor;
     const position = visible.position;
-    if (!visible.next || visited.has(position) || !pending.some(entry => matches(visible, entry))) return false;
-    visited.add(position);
-    io.write(NEXT);
+    // Search both directions, but never repeat an edge if the queue keeps changing.
+    let key: string | undefined;
+    if (visible.next && !visited.has(position + NEXT)) key = NEXT;
+    else if (visible.previous && !visited.has(position + PREVIOUS)) key = PREVIOUS;
+    if (!key || !pending.some(entry => matches(visible, entry))) return false;
+    visited.add(position + key);
+    io.write(key);
     editor = await waitFor(current => current.position !== position);
   }
   if (!editor) return false;

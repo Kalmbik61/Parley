@@ -250,8 +250,21 @@ export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecisio
     if (!seen || seen.rows.at(-1)!.selected) return false;
     if (!send(custom.number, s => valid(s) && !s.rows.at(-1)!.selected)) return false;
     if (!await waitFor(empty) || !send(text, empty)) return false;
-    const echoed = (s: QwenPrompt) => valid(s) && s.rows.at(-1)!.selected && s.rows.at(-1)!.label === '> ' + text;
-    return await waitFor(echoed) && send('\r', echoed);
+    const echoed = (s: QwenPrompt) => {
+      const row = s.rows.at(-1)!;
+      const visible = row.label.slice(2);
+      return valid(s) && row.selected && row.label.startsWith('> ') && !!visible &&
+        !customLabel.test(visible) && text.endsWith(visible);
+    };
+    let previous: string | undefined;
+    // Qwen's 50-column TextInput exposes a suffix. Wait for its redraw to settle.
+    const stable = (s: QwenPrompt) => {
+      const label = echoed(s) ? s.rows.at(-1)!.label : undefined;
+      const same = label !== undefined && label === previous;
+      previous = label;
+      return same;
+    };
+    return await waitFor(stable) && send('\r', s => echoed(s) && s.rows.at(-1)!.label === previous);
   }
   if (question.multiSelect) {
     const choices = prompt.rows.slice(0, -1);
