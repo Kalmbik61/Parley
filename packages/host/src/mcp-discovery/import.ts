@@ -200,6 +200,26 @@ export function uniqueId(base: string, taken: ReadonlySet<string>): string {
   throw new McpImportError('conflict', `MCP id "${base}" is already taken`);
 }
 
+// Значения записываются до probe. Два импорта одного id не должны делить секреты:
+// проигравший перенос удаляет только секреты своей попытки.
+const importingIds = new Set<string>();
+
+async function reserveImportId(base: string): Promise<string> {
+  const taken = new Set<string>();
+  for (;;) {
+    const id = uniqueId(base, new Set([...taken, ...importingIds]));
+    importingIds.add(id);
+    let available = false;
+    try {
+      for (const record of await readRegistry()) taken.add(record.id);
+      available = !taken.has(id);
+      if (available) return id;
+    } finally {
+      if (!available) importingIds.delete(id);
+    }
+  }
+}
+
 /** Каждое значение записи в общий storage (§4.1): в карте остаются только ссылки `{ secret }`. */
 async function storeValues(serverId: string, map: McpValueMap): Promise<McpValueMap> {
   const stored: McpValueMap = {};
@@ -282,6 +302,8 @@ export interface ImportServerOptions {
   env?: NodeJS.ProcessEnv;
   /** Тайм-аут проверки до записи (§4.7); тест укорачивает его. */
   probeTimeoutMs?: number;
+  /** Перенос проверяет снимок источника после probe, до записи в реестр. */
+  beforeSave?: () => void;
 }
 
 /**
@@ -311,29 +333,32 @@ export async function importServer(options: ImportServerOptions): Promise<McpImp
   const env = options.env ?? process.env;
   const transport = await absolutize(expandTransport(entry.transport, env, options.userHome), env);
 
-  const registry = await readRegistry();
-  const base = options.id ?? slugFromName(source.name);
-  const id = uniqueId(base, new Set(registry.map((record) => record.id)));
-  const title = (options.title ?? source.name).trim().slice(0, TITLE_MAX_LENGTH) || id;
-  let record: McpServerRecord;
-  let probe: McpProbeResult;
+  const id = await reserveImportId(options.id ?? slugFromName(source.name));
   try {
-    record = await buildRecord(source, entry, transport, id, title, options.userHome);
-    probe = await probeRecord(
-      record,
-      options.probeTimeoutMs === undefined ? {} : { timeoutMs: options.probeTimeoutMs },
-    );
-  } catch (error) {
-    // Всё, что упало до записи в реестр, не оставляет сиротских секретов: id ещё свободен.
-    await removeRecordSecrets(id);
-    throw error;
+    const title = (options.title ?? source.name).trim().slice(0, TITLE_MAX_LENGTH) || id;
+    let record: McpServerRecord;
+    let probe: McpProbeResult;
+    try {
+      record = await buildRecord(source, entry, transport, id, title, options.userHome);
+      probe = await probeRecord(
+        record,
+        options.probeTimeoutMs === undefined ? {} : { timeoutMs: options.probeTimeoutMs },
+      );
+      options.beforeSave?.();
+    } catch (error) {
+      // Всё, что упало до записи в реестр, не оставляет сиротских секретов: id ещё свободен.
+      await removeRecordSecrets(id);
+      throw error;
+    }
+    // §4.7: отказ проверки — запись не сохраняется, её секреты удалены.
+    if (probe.status === 'failed') {
+      await removeRecordSecrets(id);
+      throw new McpImportError('bad_request', probe.message, { stderrTail: probe.stderrTail });
+    }
+    await saveRecord(record);
+    if (probe.status === 'auth-required') return { id, status: 'auth-required' };
+    return { id, status: 'ok', tools: probe.tools, resources: probe.resources, prompts: probe.prompts };
+  } finally {
+    importingIds.delete(id);
   }
-  // §4.7: отказ проверки — запись не сохраняется, её секреты удалены.
-  if (probe.status === 'failed') {
-    await removeRecordSecrets(id);
-    throw new McpImportError('bad_request', probe.message, { stderrTail: probe.stderrTail });
-  }
-  await saveRecord(record);
-  if (probe.status === 'auth-required') return { id, status: 'auth-required' };
-  return { id, status: 'ok', tools: probe.tools, resources: probe.resources, prompts: probe.prompts };
 }

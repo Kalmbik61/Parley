@@ -1,6 +1,6 @@
 /**
  * Методы реестра MCP: `mcp.discover` (T3.7), `mcp.probe` и `mcp.import` (план 2026-12-04, §4.6, §4.7,
- * задача T4.1).
+ * задача T4.1), `mcp.move` и `mcp.return` (T4.2).
  *
  * `mcp.discover` только читает: конфиги провайдеров и `~/.parley/mcp/registry.json` открываются на
  * чтение, ни один файл не меняется. Значений `env` и `headers` в его ответе нет — читатели отдают
@@ -17,7 +17,9 @@ import path from 'node:path';
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { McpServerRecord } from '@parley/core';
 import { discoverAll } from '../mcp-discovery/index.js';
-import { McpImportError, importServer } from '../mcp-discovery/import.js';
+import { McpImportError, importServer, type ImportServerOptions } from '../mcp-discovery/import.js';
+import { moveServer, returnServer } from '../mcp-discovery/move.js';
+import type { McpImportParams } from '@parley/protocol';
 import { probeRecord, recordFromDraft } from '../mcp-broker/probe.js';
 import type { McpConnectionValues } from '../mcp-broker/connection.js';
 import type { Handler } from '../context.js';
@@ -42,12 +44,23 @@ export interface McpHandlers {
   mcpDiscover: Handler<'mcp.discover'>;
   mcpProbe: Handler<'mcp.probe'>;
   mcpImport: Handler<'mcp.import'>;
+  mcpMove: Handler<'mcp.move'>;
+  mcpReturn: Handler<'mcp.return'>;
 }
 
 export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
   const userHome = (): string => (deps.userHome ?? homedir)();
   const probeTimeoutMs = (): Record<string, never> | { timeoutMs: number } =>
     deps.probeTimeoutMs === undefined ? {} : { timeoutMs: deps.probeTimeoutMs };
+
+  const importOptions = (params: McpImportParams): ImportServerOptions => ({
+    source: params.source,
+    ...(params.id === undefined ? {} : { id: params.id }),
+    ...(params.title === undefined ? {} : { title: params.title }),
+    userHome: userHome(),
+    ...(deps.env === undefined ? {} : { env: deps.env }),
+    ...(deps.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: deps.probeTimeoutMs }),
+  });
 
   return {
     mcpDiscover: async (params) => {
@@ -72,19 +85,15 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
 
     mcpImport: async (params) => {
       try {
-        return await importServer({
-          source: params.source,
-          ...(params.id === undefined ? {} : { id: params.id }),
-          ...(params.title === undefined ? {} : { title: params.title }),
-          userHome: userHome(),
-          ...(deps.env === undefined ? {} : { env: deps.env }),
-          ...probeTimeoutMs(),
-        });
+        return await importServer(importOptions(params));
       } catch (error) {
         // Отказ переноса — ошибка запроса с именем переменной или команды; значений секретов в нём нет.
         if (error instanceof McpImportError) throw new HostError(error.code, error.message, error.data);
         throw error;
       }
     },
+
+    mcpMove: (params) => moveServer(importOptions(params)),
+    mcpReturn: (params) => returnServer(params),
   };
 }
