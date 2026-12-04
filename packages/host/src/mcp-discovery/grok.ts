@@ -15,9 +15,10 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fingerprint } from '@parley/core';
-import type { DiscoveredServer, McpAuth, McpTransport } from '@parley/core';
+import type { DiscoveredServer, McpAuth, McpTransport, McpValueMap } from '@parley/core';
 import { parse as parseToml } from 'smol-toml';
-import type { DiscoveryOptions, DiscoveryResult } from './types.js';
+import { envRef, stringValues, withoutValues } from './values.js';
+import type { DiscoveryOptions, DiscoveryResult, EntryOptions, EntryValues } from './types.js';
 
 /** Сервер Grok: к общей форме добавлено состояние `enabled` (§4.8 — дубликаты). */
 export type GrokDiscoveredServer = DiscoveredServer & { grok: { enabled: boolean } };
@@ -68,12 +69,21 @@ function grokHome(userHome: string, env: NodeJS.ProcessEnv): string {
     : path.resolve(userHome, custom);
 }
 
-/** Транспорт и способ входа одной записи `[mcp_servers.<имя>]`. Значения env/headers наружу не идут. */
+/**
+ * Транспорт и способ входа одной записи `[mcp_servers.<имя>]` со значениями `env` и `headers`: один
+ * разбор для читателя (он обнуляет карты) и для переноса (T4.1). `bearer_token_env_var` называет
+ * переменную с токеном — она уходит в заголовок `Authorization` шаблоном `${VAR}`, который раскрывает
+ * перенос; `bearer_token_file` — путь к файлу провайдера, его Parley не читает (§4.5).
+ */
 function transportOf(entry: Json): { transport: McpTransport; auth: McpAuth } | null {
   const url = text(entry.url);
   if (url !== undefined) {
     const kind = text(entry.type) === 'sse' ? 'sse' : 'http';
     const headerKeys = isRecord(entry.headers) ? Object.keys(entry.headers) : [];
+    const headers: McpValueMap = { ...stringValues(entry.headers) };
+    const bearer = text(entry.bearer_token_env_var);
+    if (bearer !== undefined && headers.Authorization === undefined)
+      headers.Authorization = `Bearer ${envRef(bearer)}`;
     const oauth = entry.oauth !== undefined || text(entry.auth) === 'oauth';
     const auth: McpAuth = oauth
       ? 'oauth'
@@ -82,7 +92,7 @@ function transportOf(entry: Json): { transport: McpTransport; auth: McpAuth } | 
           entry.bearer_token_file !== undefined
         ? 'headers'
         : 'none';
-    return { transport: { kind, url, headers: {} }, auth };
+    return { transport: { kind, url, headers }, auth };
   }
   const command = text(entry.command);
   if (command === undefined) return null;
@@ -91,7 +101,7 @@ function transportOf(entry: Json): { transport: McpTransport; auth: McpAuth } | 
     kind: 'stdio',
     command,
     args: strings(entry.args),
-    env: {},
+    env: stringValues(entry.env),
     ...(cwd === undefined ? {} : { cwd }),
   };
   return { transport, auth: 'none' };
@@ -161,24 +171,37 @@ export const discoverGrok: GrokDiscoveryReader = async (options) => {
     if (name === 'parley') continue;
     const shape = transportOf(source.entry);
     if (shape === null) continue;
+    const transport = withoutValues(shape.transport);
     servers.push({
       provider: 'grok',
       file: source.file,
       scope: source.scope,
       name,
-      transport: shape.transport,
+      transport,
       envKeys:
-        shape.transport.kind === 'stdio' && isRecord(source.entry.env)
+        transport.kind === 'stdio' && isRecord(source.entry.env)
           ? Object.keys(source.entry.env)
           : [],
-      headerKeys:
-        'headers' in shape.transport && isRecord(source.entry.headers)
-          ? Object.keys(source.entry.headers)
-          : [],
+      headerKeys: 'headers' in transport && isRecord(source.entry.headers) ? Object.keys(source.entry.headers) : [],
       auth: shape.auth,
-      fingerprint: fingerprint(shape.transport, { userHome: options.userHome }),
+      fingerprint: fingerprint(transport, { userHome: options.userHome }),
       grok: { enabled: source.entry.enabled !== false && !disabled.has(name) },
     });
   }
   return { servers, diagnostics };
 };
+
+/**
+ * Значения одной записи `[mcp_servers.<имя>]` конфига Grok для переноса (план 2026-12-04, §4.6,
+ * задача T4.1): тот же `readLayer` и `transportOf`, но транспорт остаётся со значениями. `null` —
+ * записи нет, файл не читается, или это сервер `parley`. Подсказок формата нет.
+ */
+export async function readEntryValues(options: EntryOptions): Promise<EntryValues | null> {
+  if (options.name === 'parley') return null;
+  const read = await readLayer(options.file);
+  const entry = read.entries.find(([name]) => name === options.name)?.[1];
+  if (entry === undefined) return null;
+  const shape = transportOf(entry);
+  if (shape === null) return null;
+  return { transport: shape.transport, auth: shape.auth, hints: {} };
+}

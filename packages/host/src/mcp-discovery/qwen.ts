@@ -17,13 +17,23 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { MCP_SERVER_NAME, fingerprint, qwenSystemSettingsPath } from '@parley/core';
-import type { DiscoveredScope, DiscoveredServer, McpAuth, McpTransport } from '@parley/core';
+import type {
+  DiscoveredScope,
+  DiscoveredServer,
+  McpAuth,
+  McpTransport,
+  StdioTransport,
+} from '@parley/core';
+import { authOf, stringValues, withoutValues } from './values.js';
 import { UNTERMINATED_BLOCK_COMMENT, parseJsonc } from './jsonc.js';
 import type {
   DiscoveryDiagnostic,
   DiscoveryOptions,
   DiscoveryReader,
   DiscoveryResult,
+  EntryHints,
+  EntryOptions,
+  EntryValues,
 } from './types.js';
 
 /** Значение `provider` у всех найденных записей. */
@@ -90,6 +100,44 @@ function qwenExtension(raw: Json): QwenServerExtension | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/**
+ * Транспорт одной записи Qwen со значениями `env` и `headers`: выбор транспорта тот же, что делает
+ * сама Qwen (`httpUrl` — HTTP, `url` — SSE, `command` — stdio). Один разбор для читателя, который
+ * карты обнуляет, и для переноса (T4.1), который значения уносит в секреты.
+ */
+function entryTransport(raw: Json): { transport: McpTransport } | { problem: string } {
+  const httpUrl = text(raw['httpUrl']);
+  const url = text(raw['url']);
+  const command = text(raw['command']);
+  if (httpUrl !== undefined)
+    return { transport: { kind: 'http', url: httpUrl, headers: stringValues(raw['headers']) } };
+  if (url !== undefined)
+    return { transport: { kind: 'sse', url, headers: stringValues(raw['headers']) } };
+  if (command !== undefined) {
+    const stdio: StdioTransport = {
+      kind: 'stdio',
+      command,
+      args: strings(raw['args']) ?? [],
+      env: stringValues(raw['env']),
+    };
+    const cwd = text(raw['cwd']);
+    if (cwd !== undefined) stdio.cwd = cwd;
+    return { transport: stdio };
+  }
+  return { problem: 'has none of httpUrl, url, command' };
+}
+
+/** Подсказки переноса (§4.6): `includeTools` — белый список, `timeout` в миллисекундах — секунды. */
+function entryHints(raw: Json): EntryHints {
+  const hints: EntryHints = {};
+  const includeTools = strings(raw['includeTools']);
+  if (includeTools !== undefined && includeTools.length > 0) hints.allowTools = includeTools;
+  const timeout = raw['timeout'];
+  if (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0)
+    hints.timeoutSec = Math.ceil(timeout / 1000);
+  return hints;
+}
+
 /** Разбор одной записи `mcpServers`: сервер, либо причина, по которой её не удалось разобрать. */
 function parseServer(
   name: string,
@@ -99,32 +147,13 @@ function parseServer(
   userHome: string,
 ): { server?: QwenDiscoveredServer; problem?: string } {
   if (!isObject(raw)) return { problem: `mcpServers.${name} is not an object` };
-  const httpUrl = text(raw['httpUrl']);
-  const url = text(raw['url']);
-  const command = text(raw['command']);
-  const headerKeys = keys(raw['headers']);
-  let transport: McpTransport;
-  let envKeys: string[] = [];
-  if (httpUrl !== undefined) {
-    transport = { kind: 'http', url: httpUrl, headers: {} };
-  } else if (url !== undefined) {
-    transport = { kind: 'sse', url, headers: {} };
-  } else if (command !== undefined) {
-    envKeys = keys(raw['env']);
-    const cwd = text(raw['cwd']);
-    transport = {
-      kind: 'stdio',
-      command,
-      args: strings(raw['args']) ?? [],
-      env: {},
-      ...(cwd === undefined ? {} : { cwd }),
-    };
-  } else {
-    return { problem: `mcpServers.${name} has none of httpUrl, url, command` };
-  }
-  const headerNames = transport.kind === 'stdio' ? [] : headerKeys;
+  const built = entryTransport(raw);
+  if ('problem' in built) return { problem: `mcpServers.${name} ${built.problem}` };
+  const transport: McpTransport = withoutValues(built.transport);
+  const headerKeys = transport.kind === 'stdio' ? [] : keys(raw['headers']);
+  const envKeys = transport.kind === 'stdio' ? keys(raw['env']) : [];
   const oauth = isObject(raw['oauth']) && raw['oauth']['enabled'] === true;
-  const auth: McpAuth = oauth ? 'oauth' : headerNames.length > 0 ? 'headers' : 'none';
+  const auth: McpAuth = oauth ? 'oauth' : headerKeys.length > 0 ? 'headers' : 'none';
   const qwen = qwenExtension(raw);
   return {
     server: {
@@ -134,7 +163,7 @@ function parseServer(
       name,
       transport,
       envKeys,
-      headerKeys: headerNames,
+      headerKeys,
       auth,
       fingerprint: fingerprint(transport, { userHome }),
       ...(qwen === undefined ? {} : { qwen }),
@@ -229,3 +258,21 @@ export async function discoverQwen(options: DiscoveryOptions): Promise<QwenDisco
 
 /** Тот же читатель в общем виде контракта (для сводки T3.7). */
 export const readQwenMcpServers: DiscoveryReader = discoverQwen;
+
+/**
+ * Значения одной записи `mcpServers` конфига Qwen для переноса (план 2026-12-04, §4.6, задача T4.1):
+ * транспорт с настоящими `env`/`headers` и подсказки (`includeTools`, `timeout`). `null` — записи нет,
+ * файл не читается, или это сервер `parley`, который Parley кладёт сам.
+ */
+export async function readEntryValues(options: EntryOptions): Promise<EntryValues | null> {
+  if (options.name === MCP_SERVER_NAME) return null;
+  const read = await readSettings(options.file);
+  const servers = read.json === undefined ? undefined : read.json['mcpServers'];
+  if (!isObject(servers)) return null;
+  const raw = servers[options.name];
+  if (!isObject(raw)) return null;
+  const built = entryTransport(raw);
+  if ('problem' in built) return null;
+  const oauth = isObject(raw['oauth']) && raw['oauth']['enabled'] === true;
+  return { transport: built.transport, auth: authOf(built.transport, oauth), hints: entryHints(raw) };
+}

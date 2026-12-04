@@ -440,6 +440,10 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     'capabilities.plugins.addMarketplace': capabilities.capabilitiesPluginsAddMarketplace as AnyHandler,
     // Сводка поиска серверов у провайдеров (план 2026-12-04, T3.7): только чтение.
     'mcp.discover': mcp.mcpDiscover as AnyHandler,
+    // Проверка подключения черновика и «Скопировать в Parley» (план 2026-12-04, T4.1): эти два
+    // метода пишут — реестр и секреты.
+    'mcp.probe': mcp.mcpProbe as AnyHandler,
+    'mcp.import': mcp.mcpImport as AnyHandler,
   };
   if (deps.feed !== undefined) {
     const feed = createFeedHandlers({ feed: deps.feed });

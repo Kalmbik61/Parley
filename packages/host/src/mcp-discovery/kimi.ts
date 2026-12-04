@@ -22,7 +22,14 @@ import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fingerprint, type DiscoveredScope, type DiscoveredServer, type McpTransport } from '@parley/core';
 import { kimiHome } from '../providers/kimi-env.js';
-import type { DiscoveryDiagnostic, DiscoveryReader, DiscoveryResult } from './types.js';
+import { authOf, stringValues, withoutValues } from './values.js';
+import type {
+  DiscoveryDiagnostic,
+  DiscoveryReader,
+  DiscoveryResult,
+  EntryOptions,
+  EntryValues,
+} from './types.js';
 
 type Json = Record<string, unknown>;
 
@@ -33,6 +40,7 @@ const MCP_FILE = 'mcp.json';
 const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 interface ParsedServer {
+  /** Транспорт со значениями `env`/`headers`: наружу уходит обнулённым (`withoutValues`), переносу — как есть. */
   transport: McpTransport;
   envKeys: string[];
   headerKeys: string[];
@@ -80,11 +88,12 @@ function parseEntry(name: string, raw: unknown, file: string, diagnostics: Disco
     if (typeof url !== 'string') return skip('an sse entry has no "url"');
     kind = 'sse';
   } else return skip(`unsupported "type" ${JSON.stringify(declared)}`);
-  // Значения env/headers в транспорт не кладываются — только пустые карты (их читает перенос, T4.1).
+  // Значения env/headers в транспорт записи кладываются здесь: наружу они уходят обнулёнными (§4.6),
+  // а перенос (T4.1) читает их этим же разбором.
   const transport: McpTransport =
     kind === 'stdio'
-      ? { kind, command: command as string, args: args === undefined ? [] : (args as string[]), env: {} }
-      : { kind, url: url as string, headers: {} };
+      ? { kind, command: command as string, args: args === undefined ? [] : (args as string[]), env: stringValues(env) }
+      : { kind, url: url as string, headers: stringValues(headers) };
   return {
     transport,
     envKeys: env === undefined ? [] : Object.keys(env),
@@ -92,55 +101,75 @@ function parseEntry(name: string, raw: unknown, file: string, diagnostics: Disco
   };
 }
 
-/** Один слой `mcp.json`: его серверы и диагностики; нет файла — пусто и без диагностики. */
-async function readLayer(
-  file: string,
-  scope: DiscoveredScope,
-  userHome: string,
-): Promise<DiscoveryResult> {
+/**
+ * Карта `mcpServers` одного файла и диагностики чтения и разбора; отсутствующий файл — пусто без
+ * диагностики (контракт читателей). Одна и та же дорога для читателя и для переноса (T4.1).
+ */
+async function readServersMap(file: string): Promise<{ servers: Json | null; diagnostics: DiscoveryDiagnostic[] }> {
   let raw: string;
   try {
     raw = await readFile(file, 'utf8');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // Отсутствующий файл — не ошибка и не диагностика: Kimi без MCP-конфига просто не имеет серверов.
-    if (code === 'ENOENT') return { servers: [], diagnostics: [] };
-    return { servers: [], diagnostics: [{ file, message: `Kimi mcp.json could not be read (${code ?? 'error'}).` }] };
+    if (code === 'ENOENT') return { servers: null, diagnostics: [] };
+    return { servers: null, diagnostics: [{ file, message: `Kimi mcp.json could not be read (${code ?? 'error'}).` }] };
   }
   let document: unknown;
   try {
     document = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
   } catch {
-    return { servers: [], diagnostics: [{ file, message: 'Kimi mcp.json is not valid JSON and was skipped.' }] };
+    return { servers: null, diagnostics: [{ file, message: 'Kimi mcp.json is not valid JSON and was skipped.' }] };
   }
   if (!isRecord(document))
-    return { servers: [], diagnostics: [{ file, message: 'Kimi mcp.json is not a JSON object and was skipped.' }] };
-  if (document.mcpServers === undefined) return { servers: [], diagnostics: [] };
+    return { servers: null, diagnostics: [{ file, message: 'Kimi mcp.json is not a JSON object and was skipped.' }] };
+  if (document.mcpServers === undefined) return { servers: null, diagnostics: [] };
   if (!isRecord(document.mcpServers))
     return {
-      servers: [],
+      servers: null,
       diagnostics: [{ file, message: 'Kimi mcp.json "mcpServers" is not an object and was skipped.' }],
     };
+  return { servers: document.mcpServers, diagnostics: [] };
+}
+
+/** Один слой `mcp.json`: его серверы и диагностики; нет файла — пусто и без диагностики. */
+async function readLayer(file: string, scope: DiscoveredScope, userHome: string): Promise<DiscoveryResult> {
+  const { servers: entries, diagnostics } = await readServersMap(file);
   const servers: DiscoveredServer[] = [];
-  const diagnostics: DiscoveryDiagnostic[] = [];
-  for (const [name, entry] of Object.entries(document.mcpServers)) {
+  if (entries === null) return { servers, diagnostics };
+  for (const [name, entry] of Object.entries(entries)) {
     // Запись `parley` кладёт в файл сам Parley (kimi/registration.ts) — в поиске она не нужна.
     if (name === 'parley') continue;
     const parsed = parseEntry(name, entry, file, diagnostics);
     if (parsed === null) continue;
+    const transport = withoutValues(parsed.transport);
     servers.push({
       provider: 'kimi',
       file,
       scope,
       name,
-      transport: parsed.transport,
+      transport,
       envKeys: parsed.envKeys,
       headerKeys: parsed.headerKeys,
-      auth: parsed.transport.kind !== 'stdio' && parsed.headerKeys.length > 0 ? 'headers' : 'none',
-      fingerprint: fingerprint(parsed.transport, { userHome }),
+      auth: transport.kind !== 'stdio' && parsed.headerKeys.length > 0 ? 'headers' : 'none',
+      fingerprint: fingerprint(transport, { userHome }),
     });
   }
   return { servers, diagnostics };
+}
+
+/**
+ * Значения одной записи `mcpServers` конфига Kimi для переноса (план 2026-12-04, §4.6, задача T4.1):
+ * тот же `parseEntry`, что у читателя, но транспорт остаётся со значениями `env` и `headers`.
+ * `null` — записи нет, файл не читается, или это сервер `parley`, который кладёт сам Parley.
+ */
+export async function readEntryValues(options: EntryOptions): Promise<EntryValues | null> {
+  if (options.name === 'parley') return null;
+  const { servers } = await readServersMap(options.file);
+  if (servers === null) return null;
+  const parsed = parseEntry(options.name, servers[options.name], options.file, []);
+  if (parsed === null) return null;
+  return { transport: parsed.transport, auth: authOf(parsed.transport), hints: {} };
 }
 
 /** Путь слоя проекта: `<проект>/.kimi-code/mcp.json`; симлинки раскрываем, как `kimiHome`. */
