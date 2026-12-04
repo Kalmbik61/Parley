@@ -1,0 +1,23 @@
+{
+  /*
+   * Фикстура системного файла настроек Qwen Code: путь из `QWEN_CODE_SYSTEM_SETTINGS_PATH`,
+   * иначе платформенный (`qwenSystemSettingsPath` в core). Административная политика, область
+   * `user` — отдельной области для неё в `DiscoveredServer` нет.
+   */
+  "mcpServers": {
+    "internal-wiki": {
+      "httpUrl": "https://wiki.example.invalid/mcp",
+      "headers": {
+        "X-Fixture-Token": "wiki_fixture_token",
+      },
+      "timeout": 60000,
+    },
+    // Parley дописывает свой сервер в копию этого файла на запуск сессии — в списке он не показывается.
+    "parley": {
+      "command": "/usr/local/bin/parley",
+      "args": ["mcp"],
+      "timeout": 1800000,
+    },
+  },
+  "disableAllHooks": false,
+}

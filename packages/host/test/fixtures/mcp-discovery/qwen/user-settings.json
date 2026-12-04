@@ -1,0 +1,57 @@
+{
+  // Фикстура пользовательского файла Qwen Code: `$QWEN_HOME/settings.json` (по умолчанию `~/.qwen`).
+  // Настоящих путей и ключей здесь нет: значения `env` и `headers` выдуманные и наружу не выходят.
+  "$version": 2,
+  "general": {
+    "enableAutoUpdate": false,
+  },
+  // Не относится к серверам: читается, но в результат не входит.
+  "mcp": {
+    "excluded": ["disabled-server"],
+  },
+  "mcpServers": {
+    // stdio со всеми полями, которые разбирает читатель.
+    "linear": {
+      "command": "npx",
+      "args": ["-y", "@linear/mcp-server", "--verbose"],
+      "env": {
+        "LINEAR_API_KEY": "linear_fixture_token",
+        "NODE_ENV": "production",
+      },
+      "cwd": "~/fixtures/linear",
+      "timeout": 15000,
+      "trust": false,
+      "includeTools": ["search_issues", "get_issue"],
+      "excludeTools": ["create_comment"],
+    },
+    // `url` у Qwen — это SSE.
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": "Bearer ghp_fixture_token",
+      },
+      "trust": true,
+      "description": "GitHub MCP, SSE",
+    },
+    // `httpUrl` — streamable HTTP, с блоком oauth.
+    "notion": {
+      "httpUrl": "https://mcp.notion.com/mcp",
+      "headers": {
+        "MCP-Protocol-Version": "2025-06-18",
+      },
+      "timeout": 30000,
+      "oauth": { "enabled": true },
+    },
+    // Сервер Parley: его кладёт Parley, в списке он не показывается.
+    "parley": {
+      "command": "/usr/local/bin/parley",
+      "args": ["mcp"],
+      "timeout": 1800000,
+    },
+    // Битые записи: вместо сервера — диагностика с путём файла.
+    "broken-entry": "not-an-object",
+    "no-transport": {
+      "description": "ни command, ни url, ни httpUrl",
+    },
+  },
+}

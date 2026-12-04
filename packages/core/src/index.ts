@@ -68,7 +68,7 @@ export type { AllSessionsOptions } from './all-sessions.js';
 export { codexLogId, defaultCodexRoot, discoverCodexSessions } from './codex/discover.js';
 export type { DiscoveredCodexSession } from './codex/discover.js';
 export { qwenHome } from './qwen/home.js';
-export { QWEN_HOOK_EVENTS, QwenSettingsError } from './work/qwen-settings-file.js';
+export { QWEN_HOOK_EVENTS, QWEN_SYSTEM_SETTINGS_ENV, QwenSettingsError, qwenSystemSettingsPath } from './work/qwen-settings-file.js';
 export { qwenAuthHints } from './qwen/auth-state.js';
 export { defaultQwenRoot, discoverQwenSessions, isQwenTranscriptPath, qwenLogId } from './qwen/discover.js';
 export type { DiscoveredQwenSession } from './qwen/discover.js';
