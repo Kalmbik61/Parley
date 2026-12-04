@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { readMap, readRegistry, resolveValues, workPaths, type McpContext, type McpServerRecord } from '@parley/core';
+import { readMap, readRegistry, resolveValues, workPaths, type McpContext, type McpServerRecord, type WorkEntry } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
 import type { Log } from '../log.js';
+import type { WorksService } from '../works/works-service.js';
 import { callTool, getPrompt, readResource } from './call.js';
 import { McpConnectionError } from './connection.js';
 import { McpPool, McpPoolError, type McpPoolContext } from './pool.js';
@@ -100,8 +101,24 @@ function boundedCatalog(catalogs: Catalog[], maxBytes: number): CallToolResult {
 }
 
 /** Пул один на маршрут хоста. Контекст брокера связан с токеном сессии, а не полями запроса агента. */
-export function createSessionMcpBroker(log: Log) {
+export function createSessionMcpBroker(log: Log, onWorksChange?: WorksService['onChange']) {
   const pool = new McpPool({ resolveValues, log });
+  onWorksChange?.((next, previous) => {
+    const keyOf = ({ projectPath, map }: WorkEntry) => `${projectPath}\u0000${map.work.id}`;
+    const previousMaps = new Map(previous.entries.map(entry => [keyOf(entry), entry.map]));
+    for (const entry of next.entries) {
+      const { map, projectPath } = entry;
+      const previousMap = previousMaps.get(keyOf(entry));
+      if (previousMap === map) continue;
+      const previousCwds = new Map(previousMap?.sessions.map(session => [session.id, session.worktree?.path ?? projectPath]));
+      for (const session of map.sessions) {
+        const cwd = session.worktree?.path ?? projectPath;
+        if (cwd === previousCwds.get(session.id)) continue;
+        const sessionId = refKey({ projectPath, workId: map.work.id, sessionId: session.id });
+        pool.updateSessionCwd({ sessionId, projectDir: projectPath, cwd });
+      }
+    }
+  });
   return {
     forSession(ref: SessionRef): SessionBroker {
       const sessionId = refKey(ref);

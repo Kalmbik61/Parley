@@ -11,6 +11,7 @@ import {
 import { refKey, type SessionRef } from '@parley/protocol';
 import type { Log } from '../log.js';
 import { createSessionMcpBroker } from '../mcp-broker/session-tools.js';
+import type { WorksService } from '../works/works-service.js';
 
 /**
  * Сколько после конца вызова хост помнит его результат по `callId` (спека хранилища 6.4): клиент повторяет запрос с тем же
@@ -142,6 +143,8 @@ export function createToolsEndpoint(options: {
   contextFor(ref: SessionRef, launch: ToolLaunch): Promise<McpContext>;
   /** Журнал хоста: сюда идут отказы маршрута с причиной. */
   log: Log;
+  /** Обновления worktree для живых подключений к серверам MCP. */
+  onWorksChange?: WorksService['onChange'];
   now?: () => number;
   /**
    * The process generation of the session when a request arrives (`ActivityService.processGeneration`); it goes back to
@@ -160,7 +163,7 @@ export function createToolsEndpoint(options: {
   launchOf(ref: SessionRef): ToolLaunch | undefined;
 } {
   const { log } = options;
-  const mcpBroker = createSessionMcpBroker(log);
+  const mcpBroker = createSessionMcpBroker(log, options.onWorksChange);
   const now = options.now ?? Date.now;
   const sessions = new Map<string, SessionTools>();
 
