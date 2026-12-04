@@ -265,7 +265,9 @@ export type { TelegramMethodResults, TelegramPolling, TelegramStatus } from './t
 export { voiceProviderMethodSchemas } from './voice-provider.js';
 export type { VoiceProviderCheck, VoiceProviderCheckCode, VoiceProviderMethodResults, VoiceProviderState } from './voice-provider.js';
 export { consentMethodSchemas } from './consents.js';
-export type { AgentSwitchCard, ConsentCard, ConsentDecision, ConsentMethodResults, FolderTrustCard, McpCallCard, ProjectMcpCard, ProjectMcpServer, RoleChange, RoleChangeAck, TrustRecord } from './consents.js';
+export { MCP_ELICITATION_CONSENT_PREFIX, MCP_ELICITATION_MAX_FIELDS, MCP_ELICITATION_MAX_TEXT, isMcpElicitationFieldName, matchesMcpElicitationFields, mcpElicitationDefaults, mcpElicitationFormValues } from './remote/mcp-elicitation.js';
+export type { McpElicitationField, McpElicitationValues } from './remote/mcp-elicitation.js';
+export type { AgentSwitchCard, ConsentCard, ConsentDecision, ConsentMethodResults, FolderTrustCard, McpCallCard, McpElicitationCard, ProjectMcpCard, ProjectMcpServer, RoleChange, RoleChangeAck, TrustRecord } from './consents.js';
 export { CODEX_ACCOUNT_PREFIX, CUSTOM_PROVIDER_PREFIX, customProviderMethodSchemas, isCodexAccountId, isCustomProviderId, isManagedProviderId } from './custom-providers.js';
 export type { QwenAuthHints } from './qwen-auth.js';
 export type { CustomAccountInfo, CustomEndpointInfo, CustomProviderAuth, CustomProviderInfo, CustomProviderKind, CustomProviderMethodResults, CustomProviderSaveParams, CustomProviderModels, KimiLoginRegion } from './custom-providers.js';

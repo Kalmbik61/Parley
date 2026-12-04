@@ -500,6 +500,16 @@ const en = {
       alwaysAllow: 'Always allow this tool',
       deny: 'Deny',
     },
+    mcpElicitation: {
+      form: 'MCP server requests input',
+      url: 'MCP server requests a browser visit',
+      submit: 'Submit',
+      open: 'Open in system browser',
+      decline: 'Decline',
+      yes: 'Yes',
+      no: 'No',
+      choose: 'Choose…',
+    },
     projectMcp: {
       title: (repo: string): string => `Enable MCP servers for ${repo}?`,
       body: 'These servers come from the .mcp.json of the project and run code on your machine. Nothing is enabled unless you switch it on; the session starts either way.',
@@ -949,6 +959,16 @@ const ru = {
       allowOnce: 'Разрешить раз',
       alwaysAllow: 'Разрешать этот инструмент',
       deny: 'Отклонить',
+    },
+    mcpElicitation: {
+      form: 'Сервер MCP запрашивает данные',
+      url: 'Сервер MCP просит открыть страницу',
+      submit: 'Отправить',
+      open: 'Открыть в системном браузере',
+      decline: 'Отклонить',
+      yes: 'Да',
+      no: 'Нет',
+      choose: 'Выберите…',
     },
     projectMcp: {
       title: (repo: string): string => `Включить MCP-серверы для ${repo}?`,

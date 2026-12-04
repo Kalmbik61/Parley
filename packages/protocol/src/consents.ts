@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { isMcpElicitationValues, type McpElicitationField, type McpElicitationValues } from './remote/mcp-elicitation.js';
 import type { SessionRef } from './types.js';
 
 /** Согласие на папку (`trust.json`). Копия типа ядра: протокол берёт из core только типы, нужные снимкам. */
@@ -106,11 +107,19 @@ export interface McpCallCard extends ConsentCardBase {
   };
 }
 
-/** Только обычная карточка `mcp-call` (без sampling) поддерживает `always-allow`; для неё `allow` означает один вызов. */
-export type ConsentDecision = 'allow' | 'deny' | 'always-allow';
+/** Только запрос живого вызова. В карточке нет введённых человеком значений. */
+export type McpElicitationCard = ConsentCardBase & {
+  kind: 'mcp-elicitation';
+  ref: SessionRef;
+  server: string;
+  message: string;
+} & ({ mode: 'form'; fields: McpElicitationField[] } | { mode: 'url'; url: string });
+
+/** `always-allow` только для `mcp-call`, `cancel` только для `mcp-elicitation`. */
+export type ConsentDecision = 'allow' | 'deny' | 'always-allow' | 'cancel';
 
 /** В `consents.list` отдаются только ждущие карточки. */
-export type ConsentCard = FolderTrustCard | AgentSwitchCard | ProjectMcpCard | McpCallCard;
+export type ConsentCard = FolderTrustCard | AgentSwitchCard | ProjectMcpCard | McpCallCard | McpElicitationCard;
 
 export const consentMethodSchemas = {
   'consents.list': z.object({}),
@@ -121,7 +130,8 @@ export const consentMethodSchemas = {
    */
   'consents.decide': z.object({
     id: z.string().min(1),
-    decision: z.enum(['allow', 'deny', 'always-allow']),
+    decision: z.enum(['allow', 'deny', 'always-allow', 'cancel']),
+    elicitationValues: z.custom<McpElicitationValues>(isMcpElicitationValues, 'Invalid MCP elicitation values').optional(),
     enabled: z.array(z.object({ name: z.string().min(1).max(200), fingerprint: z.string().min(1).max(200) })).max(200).optional(),
     revision: z.number().int().min(1).optional(),
     /** The role change the human saw on an `agent-switch` card; required by the host when the card loses read-only. */

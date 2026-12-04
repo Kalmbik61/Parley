@@ -23,6 +23,9 @@ export function createConsentHandlers(deps: { consents: ConsentsService; home: s
     // Telegram зовёт сервис напрямую с `telegram`.
     'consents.decide': async (params, request) => {
       const by = request.client.role === 'remote' ? 'phone' : 'window';
+      if (params.elicitationValues !== undefined) {
+        return deps.consents.decide(params.id, params.decision, by, params.enabled, params.revision, params.roleChange, params.elicitationValues);
+      }
       // Смена роли, которую человек видел на карточке замены (спека 2026-11-12, 2.4), — шестым аргументом.
       if (params.roleChange !== undefined) {
         return deps.consents.decide(params.id, params.decision, by, params.enabled, params.revision, params.roleChange);

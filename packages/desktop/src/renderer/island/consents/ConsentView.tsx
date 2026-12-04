@@ -7,11 +7,12 @@
  */
 
 import { useEffect, useState } from 'react';
-import type { ConsentCard, ConsentDecision } from '@parley/protocol';
+import type { ConsentCard, ConsentDecision, McpElicitationValues } from '@parley/protocol';
 import { S } from '../../../shared/strings.js';
 import { isKnownConsent } from '../../lib/known-consent.js';
 import { shortenMiddle } from '../../lib/shorten-middle.js';
 import { switchRequestText } from '../../store/consents.js';
+import { McpElicitationForm } from '../../components/dialogs/McpElicitationDialog.js';
 import { McpCallDetails } from '../../components/dialogs/McpCallDialog.js';
 import { ProjectMcpServerList, repoName, useServerSelection } from '../../components/dialogs/ProjectMcpServers.js';
 import { Button } from '../../ui/button.js';
@@ -22,7 +23,7 @@ export interface ConsentViewProps {
   /** Решение по этой карточке в пути. */
   deciding: boolean;
   note: 'done' | 'elsewhere' | 'failed' | 'stale' | null;
-  onDecide(id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number): void;
+  onDecide(id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number, elicitationValues?: McpElicitationValues): void;
 }
 
 export function ConsentView({ card, deciding, note, onDecide }: ConsentViewProps): JSX.Element {
@@ -64,6 +65,15 @@ export function ConsentView({ card, deciding, note, onDecide }: ConsentViewProps
             </Button>
           </div>
         )}
+      </div>
+    );
+  }
+  if (card.kind === 'mcp-elicitation') {
+    return (
+      <div data-testid="island-card" className="island-reveal flex w-[440px] flex-col gap-2 px-3 pb-3 pt-1.5 text-sm">
+        <div className="font-semibold text-foreground">{S.dialogs.mcpElicitation[card.mode]}</div>
+        {note === 'failed' || note === 'stale' ? <div role="alert">{S.island.consentFailed}</div> : null}
+        <McpElicitationForm card={card} busy={deciding} onDecide={(decision, values) => onDecide(card.id, decision, undefined, undefined, values)} />
       </div>
     );
   }

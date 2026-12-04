@@ -11,7 +11,7 @@
  */
 
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
-import type { ConsentCard, ConsentDecision, EventData } from '@parley/protocol';
+import type { ConsentCard, ConsentDecision, EventData, McpElicitationValues } from '@parley/protocol';
 import type { IslandBridge } from '../../../shared/island.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { isKnownConsent } from '../../lib/known-consent.js';
@@ -35,7 +35,7 @@ export interface ConsentsState {
   apply(change: EventData<'consents.changed'>): void;
   replace(items: readonly ConsentCard[]): void;
   /** `enabled` — только для карточки `project-mcp`: включённые пары `{name, fingerprint}`. */
-  decide(id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number): Promise<void>;
+  decide(id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number, elicitationValues?: McpElicitationValues): Promise<void>;
 }
 
 const pending = (cards: readonly ConsentCard[]): ConsentCard[] => cards.filter((card) => card.state === 'pending' && isKnownConsent(card));
@@ -79,7 +79,7 @@ export function createConsentsStore(): UseBoundStore<StoreApi<ConsentsState>> {
             if (card.state === 'pending' && isKnownConsent(card)) byId.set(card.id, card);
             else byId.delete(card.id);
           }
-          for (const id of removed) if (!held.has(id)) byId.delete(id);
+          for (const id of removed) if (!held.has(id) || byId.get(id)?.kind === 'mcp-elicitation') byId.delete(id);
           return withItems([...byId.values()]);
         }),
       replace: (items) => {
@@ -88,7 +88,7 @@ export function createConsentsStore(): UseBoundStore<StoreApi<ConsentsState>> {
         held.clear();
         set({ items: pending(items), deciding: null, note: null });
       },
-      decide: async (id, decision, enabled, revision) => {
+      decide: async (id, decision, enabled, revision, elicitationValues) => {
         const current = deps;
         if (current === null || get().deciding !== null || held.has(id) || !get().items.some((card) => card.id === id)) return;
         held.add(id);
@@ -97,7 +97,12 @@ export function createConsentsStore(): UseBoundStore<StoreApi<ConsentsState>> {
           const card = get().items.find((item) => item.id === id);
           // `allow` on a card that changes the role carries the change the human saw (spec 2026-11-12, 2.4).
           const roleChange = decision === 'allow' && card?.kind === 'agent-switch' && card.roleChange !== undefined ? { from: card.roleChange.from, to: card.roleChange.to } : undefined;
-          const result = await current.call('consents.decide', { id, decision, ...(enabled === undefined ? {} : { enabled }), ...(revision === undefined ? {} : { revision }), ...(roleChange === undefined ? {} : { roleChange }) });
+          const result = await current.call('consents.decide', { id, decision, ...(enabled === undefined ? {} : { enabled }), ...(revision === undefined ? {} : { revision }), ...(roleChange === undefined ? {} : { roleChange }), ...(elicitationValues === undefined ? {} : { elicitationValues }) });
+          if (card?.kind === 'mcp-elicitation') {
+            finish(id);
+            set({ deciding: null });
+            return;
+          }
           settle(id, result.applied ? 'done' : 'elsewhere', result.applied ? ANSWER_HOLD_MS : ELSEWHERE_MS);
         } catch (error) {
           held.delete(id);

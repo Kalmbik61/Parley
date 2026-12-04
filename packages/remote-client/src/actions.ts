@@ -1,7 +1,7 @@
 // Действия человека (спека §10.1, §11.4): итог — `applied | conflict | stale | lost`. Изменяющий вызов после потери
 // соединения не повторяется: клиент перечитывает состояние и называет итог по его данным.
 import type { FeedDecision, Message, RoleList } from '@parley/core';
-import type { ConsentDecision, Result } from '@parley/protocol';
+import type { ConsentDecision, McpElicitationValues, Result } from '@parley/protocol';
 import { BRIDGE_CALL_DEADLINE_MS } from './rpc.js';
 import { remoteWorksSnapshotSchema, type RemoteRoom } from '@parley/protocol/remote';
 import type { RemoteStore } from './store.js';
@@ -550,6 +550,7 @@ export type DecideConsentOutcome =
 
 /** Решить карточку согласия (доверие к папке, смена провайдера). Не повторяется: после потери итог — по `consents.list`. */
 export interface ConsentExtra {
+  elicitationValues?: McpElicitationValues;
   enabled?: ReadonlyArray<{ name: string; fingerprint: string }>;
   revision?: number;
   /** `agent-switch` card that changes the role: the card's `{from, to}`, sent with `allow` only (spec 2026-11-12, 2.4). */
@@ -576,7 +577,13 @@ export async function decideConsent(
     }
   };
   try {
-    const res = (await rpc.call('consents.decide', { id, decision, ...(decision === 'allow' && extra?.enabled !== undefined ? { enabled: extra.enabled } : {}), ...(extra?.revision !== undefined ? { revision: extra.revision } : {}), ...(decision === 'allow' && extra?.roleChange !== undefined ? { roleChange: extra.roleChange } : {}) })) as { applied?: boolean } | null;
+    const res = (await rpc.call('consents.decide', {
+      id, decision,
+      ...(decision === 'allow' && extra?.enabled !== undefined ? { enabled: extra.enabled } : {}),
+      ...(extra?.revision !== undefined ? { revision: extra.revision } : {}),
+      ...(decision === 'allow' && extra?.roleChange !== undefined ? { roleChange: extra.roleChange } : {}),
+      ...(decision === 'allow' && extra?.elicitationValues !== undefined ? { elicitationValues: extra.elicitationValues } : {}),
+    })) as { applied?: boolean } | null;
     store.dispatch({ t: 'consents.resolved', id });
     if (store.getState().epoch === epoch) return { outcome: res?.applied === true ? 'applied' : 'stale' };
   } catch (error) {

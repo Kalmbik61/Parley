@@ -144,6 +144,8 @@ function boundedCatalog(catalogs: Catalog[], maxBytes: number): CallToolResult {
 export interface SessionMcpBrokerOptions {
   /** Карточка согласия на вызов при `policy: 'ask'` (T5.2). */
   requestMcpCall?: ConsentsService['requestMcpCall'];
+  requestMcpElicitation?: ConsentsService['requestMcpElicitation'];
+  openElicitationUrl?: (url: string, signal: AbortSignal) => Promise<void>;
   /** Смена worktree сессии обновляет roots живых соединений (T5.1). */
   onWorksChange?: WorksService['onChange'];
   /** Строка вызова в ленте сессии (T6.3). */
@@ -152,7 +154,7 @@ export interface SessionMcpBrokerOptions {
 }
 
 export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOptions = {}) {
-  const { requestMcpCall, onWorksChange, onCall, now = Date.now } = options;
+  const { requestMcpCall, requestMcpElicitation, openElicitationUrl, onWorksChange, onCall, now = Date.now } = options;
   const pool = new McpPool({ resolveValues, log });
   onWorksChange?.((next, previous) => {
     const keyOf = ({ projectPath, map }: WorkEntry) => `${projectPath}\u0000${map.work.id}`;
@@ -232,17 +234,23 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
           if (!inAllowList(record, request.tool)) {
             throw new Error(`Tool "${request.tool}" is not allowed by the policy of MCP server "${record.id}".`);
           }
-          const call = async (target: McpServerRecord, callSignal?: AbortSignal): Promise<CallToolResult> => {
+          const call = async (target: McpServerRecord, timeoutMs?: number): Promise<CallToolResult> => {
             const { truncated, artifacts, ...result } = await callTool(pool, target, ctx, {
-              ...base, sampling: samplingFor(target), ...(callSignal === undefined ? {} : { signal: callSignal }), name: request.tool, args: request.arguments,
+              ...base, sampling: samplingFor(target), ...(timeoutMs === undefined ? {} : { timeoutMs }), name: request.tool, args: request.arguments,
+              ...(requestMcpElicitation === undefined ? {} : { elicitation: {
+                ref, request: requestMcpElicitation,
+                ...(openElicitationUrl === undefined ? {} : { openUrl: openElicitationUrl }),
+              } }),
               ...(onProgress === undefined ? {} : { onProgress }),
             });
             return { ...result, ...(truncated ? { truncated, artifacts } : {}) };
           };
-          if (record.policy !== 'ask') return call(record, signal);
+          if (record.policy !== 'ask') return call(record);
           if (requestMcpCall === undefined) throw new Error('MCP call consent is not available.');
           const { tool } = request;
-          const deadline = AbortSignal.timeout(Math.max(1, Math.round(record.timeoutSec * 1000)));
+          const timeoutMs = Math.max(1, Math.round(record.timeoutSec * 1000));
+          const deadlineAt = performance.now() + timeoutMs;
+          const deadline = AbortSignal.timeout(timeoutMs);
           const callSignal = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
           try {
             const hints = await callHints(pool, record, ctx, tool, callSignal);
@@ -262,7 +270,7 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
             if (decision === 'deny') throw new Error(`Tool "${tool}" on MCP server "${record.id}" was denied by the human.`);
             const current = currentServer(await readRegistry(), record, projectDir);
             callSignal.throwIfAborted();
-            return await call(current, callSignal);
+            return call(current, Math.max(1, Math.round(deadlineAt - performance.now())));
           } catch (cause) {
             if (!callSignal.aborted) throw cause;
             const timeout = deadline.aborted && callSignal.reason === deadline.reason;

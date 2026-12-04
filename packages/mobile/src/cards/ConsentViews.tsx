@@ -2,12 +2,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { SymbolView } from 'expo-symbols';
-import type { AgentSwitchCard, ConsentCard, ConsentDecision, FolderTrustCard, McpCallCard, ProjectMcpCard } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, ConsentDecision, FolderTrustCard, McpCallCard, McpElicitationValues, ProjectMcpCard } from '@parley/protocol';
 import { spacing, typography, useColors } from '../theme';
 import { Button } from '../ui/Button';
 import { enabledPairs, folderName, MCP_AT_MAC, mcpShapeKey, mcpTitle, projectMcpDrawable, TRUST_BODY, TRUST_LINE, trustRequestedBy, trustTitle } from './consent-model';
 import { DEMO } from '../dev/flags';
 import { DEMO_MCP_ON } from '../dev/demo';
+import { McpElicitationView } from './McpElicitationView';
 import { timeAgo } from './model';
 import type { ConsentRow } from './use-consents';
 
@@ -18,7 +19,7 @@ interface ConsentCardViewProps {
   row: ConsentRow;
   now: number;
   canAct: boolean;
-  onDecide(card: ConsentCard, decision: ConsentDecision, enabled?: Enabled): void;
+  onDecide(card: ConsentCard, decision: ConsentDecision, enabled?: Enabled, values?: McpElicitationValues): void;
   onOpenSession?(): void;
   /** The label of the session that is continued (from the projection). */
   switchLabel?: string;
@@ -29,6 +30,16 @@ interface ConsentCardViewProps {
 export function ConsentCardView(props: ConsentCardViewProps) {
   const card = props.row.card;
   if (card.kind === 'project-mcp') return <ProjectMcpCardView {...props} card={card} />;
+  if (card.kind === 'mcp-elicitation') return (
+    <McpElicitationView
+      key={card.id}
+      card={card}
+      busy={props.row.busy}
+      canAct={props.canAct && props.row.canDecide}
+      message={props.row.message ?? (!props.row.canDecide ? MCP_AT_MAC : !props.canAct ? PAUSED : null)}
+      onDecide={(decision, values) => props.onDecide(card, decision, undefined, values)}
+    />
+  );
   if (card.kind === 'mcp-call') return <McpCallCardView {...props} card={card} />;
   return <ClassicConsentCard {...props} card={card} />;
 }

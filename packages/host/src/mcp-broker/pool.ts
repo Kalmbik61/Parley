@@ -425,7 +425,11 @@ export class McpPool {
             { env: values, cwd: ctx.cwd }
           : { headers: values };
       initialRootPaths = entry.rootPaths;
-      connection = await McpConnection.connect(record, { ...connValues, rootPaths: () => entry.rootPaths }, this.log);
+      connection = await McpConnection.connect(record, {
+        ...connValues,
+        rootPaths: () => entry.rootPaths,
+        canElicit: () => record.scope === 'session' && entry.state === 'ready' && entry.errorWaiters.length === 1,
+      }, this.log);
     } catch (cause) {
       // Упавшее подключение — не падение сервера: падения считаем только по живым соединениям.
       if (entry.state === 'connecting') {
