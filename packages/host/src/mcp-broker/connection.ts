@@ -1,0 +1,321 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type {
+  Prompt,
+  Resource,
+  ServerCapabilities,
+  Tool,
+} from '@modelcontextprotocol/sdk/types.js';
+import { Stream } from 'node:stream';
+import type { Readable } from 'node:stream';
+import type { McpServerRecord, McpTransport } from '@parley/core';
+import { readHostVersion } from '../version.js';
+
+/**
+ * Подключение одного MCP-сервера (план 2026-12-04, §4.3, §4.7, задача T2.1): клиент `Client`
+ * из SDK с транспортом по `transport.kind` — stdio, streamable HTTP или SSE.
+ *
+ * Это нижний слой брокера: пулом и переключением после падения ведает T2.2, вызовами инструментов
+ * — T2.3. Секреты записи сюда не попадают: T1.3 раскрывает `env`/`headers` записи в обычные
+ * значения, поэтому здесь принимается готовый `Record<string, string>`.
+ */
+
+/** Хвост stderr дочернего процесса, байт (§4.3: последние 2 КБ уходят в сообщения об ошибке). */
+export const STDERR_TAIL_BYTES = 2048;
+
+/** Потолок страниц каталога: сервер, повторяющий `nextCursor`, не должен зациклить клиента. */
+export const LIST_MAX_PAGES = 50;
+
+// После падения процесса трубы уже закрыты, но последние куски stderr ещё могут идти через
+// pipe: даём им долиться, иначе сообщение об ошибке придёт без хвоста.
+const STDERR_DRAIN_MS = 250;
+
+/**
+ * Разрешённые переменные окружения хоста для stdio-процесса (§4.3): только `PATH`, `HOME` и `LANG`.
+ * `StdioClientTransport` в SDK 1.30.0 безусловно добавляет к переданному env и свой безопасный
+ * список (`LOGNAME`, `SHELL`, `TERM`, `USER`) — отключить это нельзя; остальное окружение хоста
+ * (токены провайдеров, секреты) к серверу не уходит.
+ */
+const HOST_ENV_KEYS = ['PATH', 'HOME', 'LANG'] as const;
+
+function minimalHostEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of HOST_ENV_KEYS) {
+    const value = process.env[key];
+    // Экспортированные bash-функции приходят в env строками вида `() {...}` — не передаём их,
+    // как и SDK в `getDefaultEnvironment()`.
+    if (value !== undefined && !value.startsWith('()')) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
+/** Готовые значения для одного подключения: раскрытые T1.3 env/headers записи и cwd для stdio. */
+export interface McpConnectionValues {
+  /** Значения `env` записи (для stdio) поверх минимального окружения хоста. */
+  env?: Record<string, string>;
+  /** Значения `headers` записи (для HTTP и SSE). */
+  headers?: Record<string, string>;
+  /** Рабочий каталог stdio-процесса (§4.3 — папка сессии, а не папка хоста); по умолчанию — `cwd` записи. */
+  cwd?: string;
+}
+
+/** Ошибка подключения: сообщение уже включает хвост stderr, если процесс что-то писал в него. */
+export class McpConnectionError extends Error {
+  /** Хвост последних 2 КБ stderr процесса (пусто для HTTP/SSE и для молча умершего процесса). */
+  readonly stderrTail: string;
+
+  constructor(message: string, options: { cause?: unknown; stderrTail?: string } = {}) {
+    const cause = options.cause === undefined ? {} : { cause: options.cause };
+    super(message, cause);
+    this.name = 'McpConnectionError';
+    this.stderrTail = options.stderrTail ?? '';
+  }
+}
+
+/** Поток stderr из SDK: базовый `Stream` в типах Node не объявляет флаги читателя — уточняем структуру. */
+type StderrStream = Stream & Pick<Readable, 'destroyed' | 'readableEnded'>;
+
+/** Хвост stderr: накапливает последние `STDERR_TAIL_BYTES` байт из потока `StdioClientTransport`. */
+class StderrTail {
+  private text = '';
+  private stream: StderrStream | null = null;
+
+  attach(stream: Stream | null): void {
+    this.stream = stream as StderrStream | null;
+    // Слушатель навешивается до `start()`: PassThrough из SDK живёт с момента конструктора,
+    // и без потребителя поток не течёт — первые строки ошибки терялись бы.
+    stream?.on('data', (chunk: Buffer | string) =>
+      this.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8')),
+    );
+  }
+
+  push(chunk: string): void {
+    this.text += chunk;
+    const bytes = Buffer.byteLength(this.text, 'utf8');
+    if (bytes > STDERR_TAIL_BYTES) {
+      this.text = Buffer.from(this.text, 'utf8')
+        .subarray(bytes - STDERR_TAIL_BYTES)
+        .toString('utf8');
+    }
+  }
+
+  get value(): string {
+    return this.text;
+  }
+
+  /** Ждёт конца потока stderr не дольше `STDERR_DRAIN_MS` — чтобы хвост попал в сообщение. */
+  async drain(): Promise<void> {
+    const stream = this.stream;
+    if (stream === null || stream.destroyed || stream.readableEnded) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, STDERR_DRAIN_MS);
+      timer.unref();
+      stream.once('end', done);
+      stream.once('close', done);
+    });
+  }
+}
+
+function parseUrl(serverId: string, raw: string): URL {
+  try {
+    return new URL(raw);
+  } catch {
+    // §4.7: сообщение не содержит query, фрагмент и `user:pass@` — там бывают ключи. У нечитаемого
+    // URL их надёжно не вырезать, поэтому сам URL не цитируется вовсе.
+    throw new McpConnectionError(
+      `MCP server "${serverId}" has an invalid transport url (the url is not shown: it may contain secrets)`,
+    );
+  }
+}
+
+function createTransport(
+  record: McpServerRecord,
+  values: McpConnectionValues,
+  stderr: StderrTail,
+): Transport {
+  const transport: McpTransport = record.transport;
+  if (transport.kind === 'stdio') {
+    const params: StdioServerParameters = {
+      command: transport.command,
+      args: transport.args,
+      // §4.3: env записи с подставленными секретами поверх минимального окружения хоста.
+      env: { ...minimalHostEnv(), ...values.env },
+      // Хвост stderr нужен для сообщений об ошибке (§4.3, §4.7) — процесс не должен писать его в хост.
+      stderr: 'pipe',
+    };
+    const cwd = values.cwd ?? transport.cwd;
+    if (cwd !== undefined) {
+      params.cwd = cwd;
+    }
+    const stdio = new StdioClientTransport(params);
+    stderr.attach(stdio.stderr);
+    return stdio;
+  }
+
+  const url = parseUrl(record.id, transport.url);
+  const headers = values.headers;
+  const options =
+    headers !== undefined && Object.keys(headers).length > 0
+      ? { requestInit: { headers } }
+      : undefined;
+  if (transport.kind === 'http') {
+    // Геттер `sessionId` у HTTP-транспорта в SDK 1.30.0 возвращает `string | undefined`, что при
+    // exactOptionalPropertyTypes не сходится с `Transport.sessionId?: string`; по интерфейсу
+    // всё в порядке — каст только для проверщика.
+    return new StreamableHTTPClientTransport(url, options) as Transport;
+  }
+  return new SSEClientTransport(url, options);
+}
+
+/** Страница каталога: записи и курсор следующей страницы, если сервер их ещё отдаёт. */
+interface ListPage<T> {
+  entries: T[];
+  nextCursor?: string | undefined;
+}
+
+/**
+ * SDK отдаёт каталоги страницами: идём за `nextCursor`, пока он не кончился, но не больше
+ * `LIST_MAX_PAGES` страниц — сломанный сервер с бесконечным курсором даёт ошибку с id сервера,
+ * а не вешает клиента.
+ */
+async function listAll<T>(
+  serverId: string,
+  catalog: string,
+  fetchPage: (cursor?: string) => Promise<ListPage<T>>,
+): Promise<T[]> {
+  const entries: T[] = [];
+  let cursor: string | undefined;
+  for (let taken = 0; taken < LIST_MAX_PAGES; taken += 1) {
+    const page = await fetchPage(cursor);
+    entries.push(...page.entries);
+    const next = page.nextCursor;
+    if (next === undefined || next === '') {
+      return entries;
+    }
+    cursor = next;
+  }
+  throw new McpConnectionError(
+    `MCP server "${serverId}" ${catalog} did not finish after ${LIST_MAX_PAGES} pages`,
+  );
+}
+
+/**
+ * Одно живое подключение к MCP-серверу. Каталогные методы запрашивают только то, что сервер
+ * объявил в `initialize` (§4.7); для необъявленного каталога возвращают пустой список.
+ */
+export class McpConnection {
+  /** Клиент SDK: им пользуются слои выше (пул T2.2, вызовы T2.3). */
+  readonly client: Client;
+  /** Возможности сервера из ответа `initialize`. */
+  readonly capabilities: ServerCapabilities;
+  /** Идентификатор записи — для сообщений (§4.3: `server <id> exited …`). */
+  readonly serverId: string;
+
+  private readonly transport: Transport;
+  private readonly stderr: StderrTail;
+
+  private constructor(
+    serverId: string,
+    client: Client,
+    transport: Transport,
+    stderr: StderrTail,
+    capabilities: ServerCapabilities,
+  ) {
+    this.serverId = serverId;
+    this.client = client;
+    this.transport = transport;
+    this.stderr = stderr;
+    this.capabilities = capabilities;
+  }
+
+  /**
+   * Запускает транспорт по записи и выполняет `initialize`. Ошибка — `McpConnectionError`
+   * с понятным сообщением и хвостом stderr процесса (для stdio, §4.7 «не запускается: <stderr>»).
+   */
+  static async connect(
+    record: McpServerRecord,
+    values: McpConnectionValues = {},
+  ): Promise<McpConnection> {
+    const stderr = new StderrTail();
+    const transport = createTransport(record, values, stderr);
+    const client = new Client(
+      { name: 'parley-host', title: 'Parley', version: readHostVersion() },
+      { capabilities: {} },
+    );
+    try {
+      await client.connect(transport);
+    } catch (cause) {
+      await stderr.drain();
+      // Процесс мог уже уйти сам; close() закрывает то, что осталось (stdio-SDK убивает child).
+      await transport.close().catch(() => {});
+      const reason = cause instanceof Error && cause.message !== '' ? cause.message : String(cause);
+      const tail = stderr.value;
+      const message =
+        tail === ''
+          ? `MCP server "${record.id}" failed to connect: ${reason}`
+          : `MCP server "${record.id}" failed to connect: ${reason}\nserver stderr (last ${STDERR_TAIL_BYTES} bytes):\n${tail}`;
+      throw new McpConnectionError(message, { cause, stderrTail: tail });
+    }
+    return new McpConnection(
+      record.id,
+      client,
+      transport,
+      stderr,
+      client.getServerCapabilities() ?? {},
+    );
+  }
+
+  /** Хвост последних 2 КБ stderr процесса — пустая строка для HTTP/SSE (§4.3, ошибки падения пула). */
+  stderrTail(): string {
+    return this.stderr.value;
+  }
+
+  async listTools(): Promise<Tool[]> {
+    if (!this.capabilities.tools) {
+      return [];
+    }
+    return listAll(this.serverId, 'tools/list', async (cursor) => {
+      const result = await this.client.listTools(cursor === undefined ? {} : { cursor });
+      return { entries: result.tools, nextCursor: result.nextCursor };
+    });
+  }
+
+  async listResources(): Promise<Resource[]> {
+    if (!this.capabilities.resources) {
+      return [];
+    }
+    return listAll(this.serverId, 'resources/list', async (cursor) => {
+      const result = await this.client.listResources(cursor === undefined ? {} : { cursor });
+      return { entries: result.resources, nextCursor: result.nextCursor };
+    });
+  }
+
+  async listPrompts(): Promise<Prompt[]> {
+    if (!this.capabilities.prompts) {
+      return [];
+    }
+    return listAll(this.serverId, 'prompts/list', async (cursor) => {
+      const result = await this.client.listPrompts(cursor === undefined ? {} : { cursor });
+      return { entries: result.prompts, nextCursor: result.nextCursor };
+    });
+  }
+
+  /** Закрывает соединение; для stdio SDK завершает процесс (`stdin.end()`, затем SIGTERM). Повтор вызова безопасен. */
+  async close(): Promise<void> {
+    await this.client.close().catch(() => {});
+    // Если `client.close()` не дошёл до транспорта (гонка закрытий), транспорт закрываем сами.
+    await this.transport.close().catch(() => {});
+  }
+}

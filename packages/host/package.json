@@ -19,6 +19,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "@parley/core": "workspace:*",
     "@parley/protocol": "workspace:*",
     "@xterm/addon-serialize": "^0.14",
