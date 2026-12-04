@@ -291,6 +291,56 @@ missing \`to\` is a broadcast, and the sender and the addressees must be partici
 live lead may also write to each other: see topic \`rooms\`). A message lives in the map until the addressee picks it up; the etiquette and the kinds of messages are in topic \`letters\`.`,
   },
   {
+    topic: 'mcp',
+    summary: 'registered MCP servers, tool discovery and calls, consent, roots, and provider config migration',
+    text: `## MCP registry
+
+Parley hosts a registry of MCP servers over stdio, Streamable HTTP, or SSE. It lives in
+\`~/.parley/mcp/registry.json\` (under \`PARLEY_HOME\` when set). Each request checks the current
+registry. Only enabled servers are visible, and a nonempty project list restricts the server to
+those project paths.
+
+- \`mcp_find(query?, server?)\` lists visible servers and their status, tools, resource URIs, and prompt names.
+  Search by words with \`query\`. Pass the exact server ID as \`server\` for tool input schemas and detailed
+  resource and prompt entries. If the result omits entries due to size, narrow the search.
+- \`mcp_call(server, tool, arguments?)\` invokes the named tool with an argument object matching its input schema.
+- \`mcp_read_resource(server, uri)\` reads a resource by URI. It does not subscribe to updates.
+- \`mcp_get_prompt(server, name, arguments?)\` fetches a named prompt with optional string-valued arguments.
+
+Tool calls follow the server's policy. \`allow\` runs tools without a card. An allow list
+(\`{allow: [...]}\`) hides and rejects tools not named in it. \`ask\` shows a consent card with the
+session, server, tool, a preview of argument names (not values), and any read-only or destructive
+hints from the server. The human can choose **Allow once**, **Always allow this tool**, or **Deny**.
+Always allowing a tool adds it to the allow list, so unlisted tools are then blocked. This tool
+policy does not gate resource reads or prompt retrieval.
+
+The connection scope determines both reuse and the roots reported to the server.
+\`session\` gives each session its own connection and exposes its working folder (its worktree,
+if any) and the project root. Parley notifies that connection when the worktree changes.
+\`project\` shares a connection within one project and exposes only the project root.
+\`shared\` can reuse a connection across projects and exposes no roots. The default is
+\`session\` for stdio and \`shared\` for HTTP and SSE.
+
+During one unambiguous tool call on a session-scoped connection, a server may ask the human for
+input (elicitation). Supported forms become cards with fields to submit or decline. For URL
+requests the human must approve opening the HTTP(S) URL in the system browser, then Parley waits
+for the server's completion notification. Cancellation or timeout ends the request.
+
+Sampling lets a server ask the configured provider for a text reply during an unambiguous active
+request. \`off\` disables it, \`ask\` shows a separate consent card with the text to be sent, and
+\`allow\` skips that card. Parley uses a one-shot, tool-free Claude-like runner and sends only the
+server's request, not the session context. Codex fails closed because its runner cannot guarantee
+tool-free execution.
+
+Provider-config migration is managed through host methods, not these session tools. \`mcp.discover\`
+lists entries from supported provider configs without exposing secret values. Copy (\`mcp.import\`)
+probes and adds the server to the registry without changing the source config. OAuth tokens are
+not copied, and a server that needs sign-in can be imported as \`auth-required\`.
+Move (\`mcp.move\`) imports first, then backs up the config and removes the source entry if the file
+has not changed. Return (\`mcp.return\`) uses that backup to restore the original config only if the
+current file still matches the post-move state. Return does not remove the Parley registry entry.`,
+  },
+  {
     topic: 'rooms',
     summary: 'rooms: create_room, messages to a room, replies (replyTo), @human, read_room',
     text: `## Rooms
