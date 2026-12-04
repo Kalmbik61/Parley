@@ -521,11 +521,13 @@ export {
   listCustomSecretIds,
   listMcpSecretIds,
   normalizeSecret,
+  readMcpSecret,
   readSecret,
   secretHint,
+  writeMcpSecret,
   writeSecret,
 } from './secrets.js';
-export type { SecretId } from './secrets.js';
+export type { McpSecretId, SecretId } from './secrets.js';
 export {
   TELEGRAM_TOKEN_RE,
   telegramBotId,

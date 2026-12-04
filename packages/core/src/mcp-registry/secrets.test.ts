@@ -7,13 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearSecret,
   listMcpSecretIds,
+  readMcpSecret,
   readRegistry,
-  readSecret,
   registryPath,
   removeRecord,
   removeRecordSecrets,
   resolveValues,
   updateRegistry,
+  writeMcpSecret,
   writeRecordSecret,
   writeSecret,
   type McpServerRecord,
@@ -63,12 +64,12 @@ describe('секреты MCP-записей', () => {
     const registryText = await readFile(registryPath(), 'utf8');
     expect(registryText).not.toContain(value);
     expect(registryText).toContain('mcp:github:TOKEN');
-    expect(await readSecret('mcp:github:TOKEN')).toBe(value);
+    expect(await readMcpSecret('mcp:github:TOKEN')).toBe(value);
     expect((await stat(path.join(home, 'secrets.json'))).mode & 0o777).toBe(0o600);
   });
 
-  it('resolveValues подставляет секреты в env и сохраняет открытые значения', async () => {
-    const value = 'fictional-stdio-secret-91bd';
+  it('resolveValues сохраняет Bearer с пробелом и открытые значения env', async () => {
+    const value = 'Bearer abc.def';
     const reference = await writeRecordSecret('linear', 'API_KEY', value);
     const server = record('linear', {
       kind: 'stdio',
@@ -78,6 +79,39 @@ describe('секреты MCP-записей', () => {
     });
 
     await expect(resolveValues(server)).resolves.toEqual({ API_KEY: value, REGION: 'eu' });
+  });
+
+  it('resolveValues сохраняет токен длиной 4000 символов без обрезки', async () => {
+    const value = 'a'.repeat(4000);
+    const reference = await writeRecordSecret('linear', 'API_KEY', value);
+    const server = record('linear', {
+      kind: 'stdio',
+      command: '/usr/bin/linear',
+      args: [],
+      env: { API_KEY: reference },
+    });
+
+    await expect(resolveValues(server)).resolves.toEqual({ API_KEY: value });
+  });
+
+  it('пустое MCP-значение отклоняется ошибкой без подстановки значения в сообщение', async () => {
+    const error = await writeRecordSecret('linear', 'API_KEY', '').catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('MCP secret must not be empty, contain NUL characters, or exceed 64 KiB');
+  });
+
+  it('MCP-значение принимает 64 КиБ, а NUL и превышение отклоняет без раскрытия', async () => {
+    const maximum = 'a'.repeat(64 * 1024);
+    await writeMcpSecret('mcp:linear:API_KEY', maximum);
+    expect(await readMcpSecret('mcp:linear:API_KEY')).toBe(maximum);
+
+    for (const value of ['invalid\0value', 'a'.repeat(64 * 1024 + 1)]) {
+      const error = await writeRecordSecret('linear', 'API_KEY', value).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe('MCP secret must not be empty, contain NUL characters, or exceed 64 KiB');
+      expect((error as Error).message).not.toContain(value);
+    }
   });
 
   it.each(['http', 'sse'] as const)('resolveValues подставляет секреты в headers транспорта %s', async (kind) => {
@@ -110,7 +144,7 @@ describe('секреты MCP-записей', () => {
 
   it('ссылка на секрет другой записи не раскрывается и не попадает в ошибку', async () => {
     const value = 'fictional-cross-server-secret-6a20';
-    await writeSecret('mcp:other:TOKEN', value);
+    await writeMcpSecret('mcp:other:TOKEN', value);
     const server = record('github', {
       kind: 'stdio',
       command: '/usr/bin/github',
@@ -125,22 +159,22 @@ describe('секреты MCP-записей', () => {
   });
 
   it('MCP id работают с записью, чтением, очисткой и списком секретов', async () => {
-    await writeSecret('mcp:github:TOKEN', 'fictional-direct-secret-130a');
-    await writeSecret('mcp-oauth:github', 'fictional-oauth-secret-130b');
+    await writeMcpSecret('mcp:github:TOKEN', 'fictional-direct-secret-130a');
+    await writeMcpSecret('mcp-oauth:github', 'fictional-oauth-secret-130b');
     await writeSecret('custom:custom-a', 'fictional-custom-secret-130c');
     expect((await listMcpSecretIds()).sort()).toEqual(['mcp-oauth:github', 'mcp:github:TOKEN']);
-    expect(await readSecret('mcp-oauth:github')).toBe('fictional-oauth-secret-130b');
+    expect(await readMcpSecret('mcp-oauth:github')).toBe('fictional-oauth-secret-130b');
 
     await clearSecret('mcp:github:TOKEN');
-    expect(await readSecret('mcp:github:TOKEN')).toBeNull();
+    expect(await readMcpSecret('mcp:github:TOKEN')).toBeNull();
     expect(await listMcpSecretIds()).toEqual(['mcp-oauth:github']);
   });
 
   it('removeRecordSecrets удаляет env/headers и OAuth только своей записи', async () => {
     await writeRecordSecret('github', 'TOKEN', 'fictional-remove-secret-a');
-    await writeSecret('mcp-oauth:github', 'fictional-remove-oauth-a');
+    await writeMcpSecret('mcp-oauth:github', 'fictional-remove-oauth-a');
     await writeRecordSecret('linear', 'TOKEN', 'fictional-remove-secret-b');
-    await writeSecret('mcp-oauth:linear', 'fictional-remove-oauth-b');
+    await writeMcpSecret('mcp-oauth:linear', 'fictional-remove-oauth-b');
 
     await removeRecordSecrets('github');
 
@@ -150,7 +184,7 @@ describe('секреты MCP-записей', () => {
   it('removeRecord удаляет запись через updateRegistry вместе с её секретами', async () => {
     const githubSecret = await writeRecordSecret('github', 'TOKEN', 'fictional-delete-record-a');
     const linearSecret = await writeRecordSecret('linear', 'TOKEN', 'fictional-delete-record-b');
-    await writeSecret('mcp-oauth:github', 'fictional-delete-oauth-a');
+    await writeMcpSecret('mcp-oauth:github', 'fictional-delete-oauth-a');
     await updateRegistry(() => [
       record('github', { kind: 'stdio', command: '/usr/bin/github', args: [], env: { TOKEN: githubSecret } }),
       record('linear', { kind: 'stdio', command: '/usr/bin/linear', args: [], env: { TOKEN: linearSecret } }),

@@ -1,11 +1,11 @@
-import { clearSecret, listMcpSecretIds, readSecret, writeSecret, type SecretId } from '../secrets.js';
+import { clearSecret, listMcpSecretIds, readMcpSecret, writeMcpSecret, type McpSecretId } from '../secrets.js';
 import { updateRegistry } from './store.js';
 import type { McpServerRecord } from './types.js';
 
 /** Сохраняет значение в общем хранилище и возвращает только ссылку для registry.json. */
-export async function writeRecordSecret(serverId: string, key: string, raw: string): Promise<{ secret: SecretId }> {
-  const secret: SecretId = `mcp:${serverId}:${key}`;
-  await writeSecret(secret, raw);
+export async function writeRecordSecret(serverId: string, key: string, raw: string): Promise<{ secret: McpSecretId }> {
+  const secret: McpSecretId = `mcp:${serverId}:${key}`;
+  await writeMcpSecret(secret, raw);
   return { secret };
 }
 
@@ -18,8 +18,8 @@ export async function resolveValues(record: McpServerRecord): Promise<Record<str
       resolved[key] = value;
       continue;
     }
-    const secretId: SecretId = `mcp:${record.id}:${key}`;
-    const secret = value.secret === secretId ? await readSecret(secretId) : null;
+    const secretId: McpSecretId = `mcp:${record.id}:${key}`;
+    const secret = value.secret === secretId ? await readMcpSecret(secretId) : null;
     if (secret === null) throw new Error(`MCP secret for key "${key}" of server "${record.id}" was not found`);
     resolved[key] = secret;
   }
@@ -29,7 +29,7 @@ export async function resolveValues(record: McpServerRecord): Promise<Record<str
 /** Удаляет секреты env/headers и OAuth одной записи, не затрагивая остальные серверы. */
 export async function removeRecordSecrets(serverId: string): Promise<void> {
   const prefix = `mcp:${serverId}:`;
-  const oauthId: SecretId = `mcp-oauth:${serverId}`;
+  const oauthId: McpSecretId = `mcp-oauth:${serverId}`;
   const ids = (await listMcpSecretIds()).filter((id) => id.startsWith(prefix) || id === oauthId);
   for (const id of ids) await clearSecret(id);
 }
