@@ -18,6 +18,7 @@ import { isWindowActive } from '../../attention/notify.js';
 import { consentRequester, switchRequestText, useConsentsStore } from '../../store/consents.js';
 import { useWorksStore } from '../../store/works.js';
 import { AgentSwitchDialog } from './AgentSwitchDialog.js';
+import { McpElicitationDialog } from './McpElicitationDialog.js';
 import { McpCallDialog } from './McpCallDialog.js';
 import { ProjectMcpDialog } from './ProjectMcpDialog.js';
 import { isStaleDecision } from './ProjectMcpServers.js';
@@ -75,6 +76,23 @@ export function ConsentPrompt(): JSX.Element | null {
         onAllow={() => decide('allow')}
         onDeny={() => decide('deny')}
         onCancel={() => useConsentsStore.getState().stopAsking()}
+      />
+    );
+  }
+
+  if (card.kind === 'mcp-elicitation') {
+    return (
+      <McpElicitationDialog
+        key={card.id}
+        card={card}
+        onDecide={async (decision, values) => {
+          try {
+            await useConsentsStore.getState().decide(card.id, decision, undefined, undefined, values);
+            useConsentsStore.getState().stopAsking();
+          } catch (err: unknown) {
+            toast.error(errorText(decodeIpcError(err).code, S.dialogs.mcpElicitation[card.mode]));
+          }
+        }}
       />
     );
   }

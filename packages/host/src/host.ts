@@ -149,6 +149,7 @@ import { dailyBudget } from './voice/budget.js';
 import { AGENT_BROWSER_PATH, createBrowserEndpoint } from './agent/browser-endpoint.js';
 import { createHookServer, type HookRequest } from './hooks/hook-server.js';
 import { createMcpOAuthService, MCP_OAUTH_CALLBACK_PATH } from './mcp-broker/oauth.js';
+import { openElicitationUrl } from './mcp-broker/elicitation-url.js';
 import { createPacketEndpoint, PACKET_PATH, packetContext } from './hooks/packet-endpoint.js';
 import { ensurePacketHookLauncher } from './hooks/packet-hook-launcher.js';
 import { createInlineMail, hookWithInlineMail } from './hooks/inline-mail.js';
@@ -671,6 +672,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       },
     });
   const toolsEndpoint = createToolsEndpoint({
+    openElicitationUrl,
+    requestMcpElicitation: (...args) => consentsService.requestMcpElicitation(...args),
     requestMcpCall: (...args) => consentsService.requestMcpCall(...args),
     authenticate: (req) => browserEndpoint.authenticate(req),
     contextFor: toolContextFor,

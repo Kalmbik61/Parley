@@ -9,6 +9,7 @@ import type {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpServerRecord } from '@parley/core';
 import { secretValues } from '../capabilities/redact.js';
+import { McpElicitationCall, type ElicitationOptions } from './elicitation.js';
 import type { McpConnection } from './connection.js';
 import type { McpProgressEvent } from './notifications.js';
 import { McpPoolError } from './pool.js';
@@ -43,6 +44,7 @@ export const MEDIA_BLOCK_LIMIT_BYTES = 2 * 1024 * 1024;
  * ровно в `timeoutMs` гонялся бы с нашим и прислал серверу второй `notifications/cancelled`.
  */
 const SDK_TIMEOUT_GRACE_MS = 5000;
+const ELICITATION_REPLY_GRACE_MS = 250;
 
 /** Общие поля вызова: как назвать артефакт, куда его положить и каким сигналом отменять. */
 export interface McpCallBase {
@@ -52,6 +54,8 @@ export interface McpCallBase {
   artifactsDir: string;
   /** Отмена агента: по ней серверу тоже уходит `notifications/cancelled` (§4.3). */
   signal?: AbortSignal;
+  /** Оставшаяся часть общего срока после согласия на вызов. */
+  timeoutMs?: number;
 }
 
 export interface McpCallToolRequest extends McpCallBase {
@@ -60,6 +64,7 @@ export interface McpCallToolRequest extends McpCallBase {
   args?: Record<string, unknown>;
   /** Событие хоста для наблюдателя прогресса вызова. */
   onProgress?: (event: McpProgressEvent) => void;
+  elicitation?: ElicitationOptions;
 }
 
 export interface McpReadResourceRequest extends McpCallBase {
@@ -410,7 +415,8 @@ async function runRequest<T>(
   ctx: McpPoolContext,
   label: string,
   request: McpCallBase,
-  send: (connection: McpConnection, options: RequestOptions) => Promise<T>,
+  send: (connection: McpConnection, options: RequestOptions & { signal: AbortSignal }) => Promise<T>,
+  expireElicitation?: () => boolean,
 ): Promise<T> {
   const external = request.signal;
   if (external?.aborted === true) {
@@ -421,15 +427,19 @@ async function runRequest<T>(
       undefined,
     );
   }
-  const timeoutMs = Math.max(1, Math.round(record.timeoutSec * 1000));
+  const timeoutMs = request.timeoutMs ?? Math.max(1, Math.round(record.timeoutSec * 1000));
   const controller = new AbortController();
   let timedOut = false;
   const onExternalAbort = (): void => {
     controller.abort(external?.reason);
   };
+  let grace: ReturnType<typeof setTimeout> | undefined;
   const timer = setTimeout(() => {
     timedOut = true;
-    controller.abort(new Error(`timed out after ${record.timeoutSec} s`));
+    const abort = () => controller.abort(new Error(`timed out after ${record.timeoutSec} s`));
+    // Сначала reverse RPC отвечает cancel. Если сервер не закончил вызов, отменяем его после короткого запаса.
+    if (expireElicitation?.()) grace = setTimeout(abort, ELICITATION_REPLY_GRACE_MS);
+    else abort();
   }, timeoutMs);
   external?.addEventListener('abort', onExternalAbort, { once: true });
   try {
@@ -465,6 +475,7 @@ async function runRequest<T>(
     throw cause;
   } finally {
     clearTimeout(timer);
+    clearTimeout(grace);
     external?.removeEventListener('abort', onExternalAbort);
   }
 }
@@ -477,6 +488,7 @@ export async function callTool(
   request: McpCallToolRequest,
 ): Promise<McpToolOutcome> {
   const onProgress = request.onProgress;
+  const elicitation = request.elicitation === undefined ? undefined : new McpElicitationCall(request.elicitation);
   const argumentSecrets = onProgress === undefined ? [] : secretValues(request.args);
   const raw = await runRequest(
     pool,
@@ -490,7 +502,7 @@ export async function callTool(
         const text = message === undefined ? null : connection.progressMessage(message, argumentSecrets);
         onProgress({ ...event, ...(text === null ? {} : { message: text.slice(0, 512) }) });
       };
-      return notifications.withProgress(request.callId, progress, (progressToken) =>
+      const send = () => notifications.withProgress(request.callId, progress, (progressToken) =>
         // Второй аргумент — схема результата; оставляем дефолтную CallToolResultSchema.
         client.callTool({
           name: request.name,
@@ -498,7 +510,15 @@ export async function callTool(
           ...(progressToken === undefined ? {} : { _meta: { progressToken } }),
         }, undefined, options),
       );
+      const result = elicitation === undefined ? send() : connection.elicitations.withTool(elicitation, options.signal, send);
+      return result.catch((error: unknown) => {
+        if (connection.elicitations.hasPrivateInput && !options.signal.aborted) {
+          throw new Error('MCP tool returned a protocol error after human input.');
+        }
+        throw error;
+      });
     },
+    elicitation === undefined ? undefined : () => elicitation.expire(),
   );
   // SDK объявляет результат объединением со старой формой `{toolResult}` — она приходит только
   // с CompatibilityCallToolResultSchema, которую мы не передаём.

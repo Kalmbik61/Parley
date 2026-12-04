@@ -153,3 +153,15 @@ describe('MCP call on Needs you', () => {
     expect(cardBelongsToSession(call, { ...ref, sessionId: 'another' })).toBe(false);
   });
 });
+
+it('передаёт значения формы в решение с телефона', async () => {
+  const remote = client();
+  const card: ConsentCard = {
+    kind: 'mcp-elicitation', id: 'mcp-elicitation-fixture', state: 'pending', at: '2026-12-04T10:00:00Z',
+    projectPath: '/tmp/p', ref: { projectPath: '/tmp/p', workId: 'w-01', sessionId: 's-03' },
+    server: 'fixture', message: 'Input', mode: 'form', fields: [],
+  };
+  const values = { title: 'Fixture', count: 2, enabled: false };
+  await runConsent(remote, card, 'allow', undefined, values);
+  expect(remote.decideConsent).toHaveBeenCalledWith(card.id, 'allow', { elicitationValues: values });
+});

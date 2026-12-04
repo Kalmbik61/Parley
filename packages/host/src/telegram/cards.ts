@@ -100,7 +100,7 @@ export function roomCardMessage(input: { roomTitle: string; where: string; propo
  * Карточка согласия (спека 2026-10-21, 4.4): на папку — Trust и Deny, просьба агента продолжить сессию на другом
  * провайдере — Allow и Deny; коды те же `a` и `d`, что у разрешения в ленте.
  */
-export function consentCardMessage(input: { card: Exclude<ConsentCard, { kind: 'project-mcp' | 'mcp-call' }>; projectName: string; requestedByLabel: string; shortId: string }, locale: AppLocale = 'en'): { text: string; keyboard: InlineKeyboard } {
+export function consentCardMessage(input: { card: Exclude<ConsentCard, { kind: 'project-mcp' | 'mcp-call' | 'mcp-elicitation' }>; projectName: string; requestedByLabel: string; shortId: string }, locale: AppLocale = 'en'): { text: string; keyboard: InlineKeyboard } {
   const T = telegramTexts(locale);
   const B = telegramButtons(locale);
   const { card } = input;

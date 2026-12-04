@@ -2,6 +2,7 @@
 // Значения из корня протокола не импортируются: сверку с METHODS делает тест.
 
 import { REMOTE_TEXT_LIMIT_BYTES, utf8Length } from './limits.js';
+import { isMcpElicitationValues, MCP_ELICITATION_CONSENT_PREFIX } from './mcp-elicitation.js';
 import { cardsParamRules } from './cards.js';
 import { voiceParamRules } from './voice.js';
 
@@ -283,6 +284,7 @@ const MCP_NAME_MAX = 200;
 const CONSENT_ID = /^c-\d+$/;
 const MCP_CALL_CONSENT_PREFIX = 'mcp-call-';
 const MCP_CALL_CONSENT_KEYS = new Set(['id', 'decision']);
+const MCP_ELICITATION_CONSENT_KEYS = new Set(['id', 'decision', 'elicitationValues']);
 const ROLE_CHANGE_KEYS: ReadonlySet<string> = new Set(['from', 'to']);
 const ROLE_ID_MAX = 200;
 /** Role change acknowledgement of an `agent-switch` card (spec 2026-11-12, 2.4): `{from, to}` only, `to` may be null. */
@@ -415,6 +417,11 @@ export const REMOTE_PARAM_RULES: Readonly<Record<string, RemoteParamRule>> = {
   },
   'consents.decide': params => {
     const p = record(params);
+    if (typeof p?.id === 'string' && p.id.startsWith(MCP_ELICITATION_CONSENT_PREFIX)) {
+      return UUID.test(p.id.slice(MCP_ELICITATION_CONSENT_PREFIX.length)) && onlyKeys(p, MCP_ELICITATION_CONSENT_KEYS) &&
+        (p.decision === 'allow' ? p.elicitationValues === undefined || isMcpElicitationValues(p.elicitationValues)
+          : (p.decision === 'deny' || p.decision === 'cancel') && p.elicitationValues === undefined);
+    }
     if (typeof p?.id === 'string' && p.id.startsWith(MCP_CALL_CONSENT_PREFIX)) {
       return UUID.test(p.id.slice(MCP_CALL_CONSENT_PREFIX.length)) && onlyKeys(p, MCP_CALL_CONSENT_KEYS) &&
         (p.decision === 'allow' || p.decision === 'deny' || p.decision === 'always-allow');

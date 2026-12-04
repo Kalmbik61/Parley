@@ -149,6 +149,8 @@ export function createToolsEndpoint(options: {
   onWorksChange?: WorksService['onChange'];
   now?: () => number;
   requestMcpCall?: ConsentsService['requestMcpCall'];
+  requestMcpElicitation?: ConsentsService['requestMcpElicitation'];
+  openElicitationUrl?: (url: string, signal: AbortSignal) => Promise<void>;
   onMcpCall?(ref: SessionRef, item: FeedTool): void;
   /**
    * The process generation of the session when a request arrives (`ActivityService.processGeneration`); it goes back to
@@ -169,6 +171,8 @@ export function createToolsEndpoint(options: {
   const { log } = options;
   const now = options.now ?? Date.now;
   const mcpBroker = createSessionMcpBroker(log, {
+    ...(options.requestMcpElicitation === undefined ? {} : { requestMcpElicitation: options.requestMcpElicitation }),
+    ...(options.openElicitationUrl === undefined ? {} : { openElicitationUrl: options.openElicitationUrl }),
     ...(options.requestMcpCall === undefined ? {} : { requestMcpCall: options.requestMcpCall }),
     ...(options.onWorksChange === undefined ? {} : { onWorksChange: options.onWorksChange }),
     ...(options.onMcpCall === undefined ? {} : { onCall: options.onMcpCall }),

@@ -19,6 +19,7 @@ import type { McpServerRecord, McpTransport } from '@parley/core';
 import type { Log } from '../log.js';
 import { safeText, secretValues } from '../capabilities/redact.js';
 import { readHostVersion } from '../version.js';
+import { McpElicitations } from './elicitation.js';
 import { CatalogCache, McpNotifications } from './notifications.js';
 import { isMcpAuthError, MCP_AUTH_REQUIRED_MESSAGE } from './oauth.js';
 
@@ -74,6 +75,7 @@ export interface McpConnectionValues {
   rootPaths?: () => readonly string[];
   /** OAuth-секреты записи для HTTP/SSE; SDK сам добавляет Bearer и обновляет токен. */
   authProvider?: OAuthClientProvider;
+  canElicit?: () => boolean;
 }
 
 /** Ошибка подключения: сообщение уже включает хвост stderr, если процесс что-то писал в него. */
@@ -244,6 +246,7 @@ export class McpConnection {
   /** Идентификатор записи — для сообщений (§4.3: `server <id> exited …`). */
   readonly serverId: string;
   readonly notifications: McpNotifications;
+  readonly elicitations: McpElicitations;
 
   private readonly catalogs = {
     tools: new CatalogCache<Tool>(),
@@ -259,12 +262,14 @@ export class McpConnection {
     transport: Transport,
     stderr: StderrTail,
     private readonly progressSecrets: readonly string[],
+    canElicit: () => boolean,
     log?: Log,
   ) {
     this.serverId = serverId;
     this.client = client;
     this.transport = transport;
     this.stderr = stderr;
+    this.elicitations = new McpElicitations(client, serverId, canElicit, log);
     this.notifications = new McpNotifications(client, serverId, (catalog) => {
       this.catalogs[catalog].clear();
     }, log);
@@ -272,6 +277,7 @@ export class McpConnection {
 
   /** В тексте прогресса сервер может повторить переданные ему значения. */
   progressMessage(message: string, argumentSecrets: readonly string[]): string | null {
+    if (this.elicitations.hasPrivateInput) return null;
     return safeText(message, [...this.progressSecrets, ...argumentSecrets].sort((a, b) => b.length - a.length));
   }
 
@@ -288,14 +294,14 @@ export class McpConnection {
     const transport = createTransport(record, values, stderr);
     const client = new Client(
       { name: 'parley-host', title: 'Parley', version: readHostVersion() },
-      { capabilities: { roots: { listChanged: true } } },
+      { capabilities: { roots: { listChanged: true }, elicitation: { form: {}, url: {} } } },
     );
     client.setRequestHandler(ListRootsRequestSchema, () => {
       const uris = new Set(values.rootPaths?.().map((path) => pathToFileURL(path).href));
       return { roots: Array.from(uris, (uri) => ({ uri })) };
     });
     const progressSecrets = secretValues({ ...record.transport, env: values.env, headers: values.headers });
-    const connection = new McpConnection(record.id, client, transport, stderr, progressSecrets, log);
+    const connection = new McpConnection(record.id, client, transport, stderr, progressSecrets, values.canElicit ?? (() => false), log);
     try {
       await client.connect(transport);
     } catch (cause) {
@@ -330,7 +336,7 @@ export class McpConnection {
 
   /** Хвост последних 2 КБ stderr процесса — пустая строка для HTTP/SSE (§4.3, ошибки падения пула). */
   stderrTail(): string {
-    return this.stderr.value;
+    return this.elicitations.hasPrivateInput ? '' : this.stderr.value;
   }
 
   async listTools(): Promise<Tool[]> {
