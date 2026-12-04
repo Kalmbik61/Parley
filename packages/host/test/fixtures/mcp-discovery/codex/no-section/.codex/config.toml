@@ -1,0 +1,5 @@
+# Выдуманный конфиг Codex без секции MCP (T3.2): пусто и без диагностик.
+model = "gpt-6-codex"
+
+[features]
+shell_tool = true
