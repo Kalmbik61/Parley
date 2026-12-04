@@ -1,0 +1,32 @@
+{
+  "mcpServers": {
+    "fs": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-fs"],
+      "env": { "API_KEY": "SECRET_FS", "HOME_DIR": "/srv/fs" }
+    },
+    "remote": {
+      "type": "http",
+      "url": "https://mcp.example.com/api",
+      "headers": { "Authorization": "Bearer SECRET_HTTP", "X-Trace": "on" }
+    },
+    "events": { "type": "sse", "url": "https://mcp.example.com/sse" },
+    "defaultstdio": { "command": "node", "args": ["server.js"], "env": { "TOKEN": "SECRET_D" } },
+    "defaultremote": { "url": "https://mcp.example.com/other" },
+    "parley": { "command": "node", "args": ["parley-mcp.js"] },
+    "broken": "не объект",
+    "nocmd": { "type": "stdio", "args": ["orphan.js"] }
+  },
+  "projects": {
+    "__PROJECT__": {
+      "mcpServers": {
+        "proj": {
+          "type": "http",
+          "url": "https://proj.example.com/mcp",
+          "headers": { "X-Key": "SECRET_P" }
+        }
+      }
+    }
+  }
+}
