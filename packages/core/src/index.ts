@@ -1031,3 +1031,33 @@ export {
   toWorktreeSeed,
 } from './work/worktree-seed.js';
 export type { SeedDeps, SeedReport, SeedSkip, SeedSkipReason } from './work/worktree-seed.js';
+
+// MCP registry: record model, fingerprint and the registry file (plan 2026-12-04, stage 1).
+export { McpRegistryError, readRegistry, registryPath, updateRegistry } from './mcp-registry/store.js';
+export type { RegistryWriteOptions } from './mcp-registry/store.js';
+export { fingerprint } from './mcp-registry/fingerprint.js';
+export type { FingerprintOptions } from './mcp-registry/fingerprint.js';
+export {
+  MCP_TIMEOUT_DEFAULT_SEC,
+  MCP_TIMEOUT_MAX_SEC,
+  REGISTRY_ID_PATTERN,
+  defaultScope,
+  recordDefaults,
+} from './mcp-registry/types.js';
+export type {
+  DiscoveredScope,
+  DiscoveredServer,
+  HttpTransport,
+  McpAuth,
+  McpPolicy,
+  McpRegistryFile,
+  McpSampling,
+  McpScope,
+  McpServerOrigin,
+  McpServerRecord,
+  McpTransport,
+  McpValue,
+  McpValueMap,
+  SseTransport,
+  StdioTransport,
+} from './mcp-registry/types.js';
