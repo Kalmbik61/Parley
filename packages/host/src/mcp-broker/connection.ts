@@ -27,6 +27,9 @@ import { readHostVersion } from '../version.js';
 /** Хвост stderr дочернего процесса, байт (§4.3: последние 2 КБ уходят в сообщения об ошибке). */
 export const STDERR_TAIL_BYTES = 2048;
 
+/** Потолок страниц каталога: сервер, повторяющий `nextCursor`, не должен зациклить клиента. */
+export const LIST_MAX_PAGES = 50;
+
 // После падения процесса трубы уже закрыты, но последние куски stderr ещё могут идти через
 // pipe: даём им долиться, иначе сообщение об ошибке придёт без хвоста.
 const STDERR_DRAIN_MS = 250;
@@ -129,7 +132,11 @@ function parseUrl(serverId: string, raw: string): URL {
   try {
     return new URL(raw);
   } catch {
-    throw new McpConnectionError(`MCP server "${serverId}" has an invalid url: ${raw}`);
+    // §4.7: сообщение не содержит query, фрагмент и `user:pass@` — там бывают ключи. У нечитаемого
+    // URL их надёжно не вырезать, поэтому сам URL не цитируется вовсе.
+    throw new McpConnectionError(
+      `MCP server "${serverId}" has an invalid transport url (the url is not shown: it may contain secrets)`,
+    );
   }
 }
 
@@ -170,6 +177,38 @@ function createTransport(
     return new StreamableHTTPClientTransport(url, options) as Transport;
   }
   return new SSEClientTransport(url, options);
+}
+
+/** Страница каталога: записи и курсор следующей страницы, если сервер их ещё отдаёт. */
+interface ListPage<T> {
+  entries: T[];
+  nextCursor?: string | undefined;
+}
+
+/**
+ * SDK отдаёт каталоги страницами: идём за `nextCursor`, пока он не кончился, но не больше
+ * `LIST_MAX_PAGES` страниц — сломанный сервер с бесконечным курсором даёт ошибку с id сервера,
+ * а не вешает клиента.
+ */
+async function listAll<T>(
+  serverId: string,
+  catalog: string,
+  fetchPage: (cursor?: string) => Promise<ListPage<T>>,
+): Promise<T[]> {
+  const entries: T[] = [];
+  let cursor: string | undefined;
+  for (let taken = 0; taken < LIST_MAX_PAGES; taken += 1) {
+    const page = await fetchPage(cursor);
+    entries.push(...page.entries);
+    const next = page.nextCursor;
+    if (next === undefined || next === '') {
+      return entries;
+    }
+    cursor = next;
+  }
+  throw new McpConnectionError(
+    `MCP server "${serverId}" ${catalog} did not finish after ${LIST_MAX_PAGES} pages`,
+  );
 }
 
 /**
@@ -247,21 +286,30 @@ export class McpConnection {
     if (!this.capabilities.tools) {
       return [];
     }
-    return (await this.client.listTools()).tools;
+    return listAll(this.serverId, 'tools/list', async (cursor) => {
+      const result = await this.client.listTools(cursor === undefined ? {} : { cursor });
+      return { entries: result.tools, nextCursor: result.nextCursor };
+    });
   }
 
   async listResources(): Promise<Resource[]> {
     if (!this.capabilities.resources) {
       return [];
     }
-    return (await this.client.listResources()).resources;
+    return listAll(this.serverId, 'resources/list', async (cursor) => {
+      const result = await this.client.listResources(cursor === undefined ? {} : { cursor });
+      return { entries: result.resources, nextCursor: result.nextCursor };
+    });
   }
 
   async listPrompts(): Promise<Prompt[]> {
     if (!this.capabilities.prompts) {
       return [];
     }
-    return (await this.client.listPrompts()).prompts;
+    return listAll(this.serverId, 'prompts/list', async (cursor) => {
+      const result = await this.client.listPrompts(cursor === undefined ? {} : { cursor });
+      return { entries: result.prompts, nextCursor: result.nextCursor };
+    });
   }
 
   /** Закрывает соединение; для stdio SDK завершает процесс (`stdin.end()`, затем SIGTERM). Повтор вызова безопасен. */

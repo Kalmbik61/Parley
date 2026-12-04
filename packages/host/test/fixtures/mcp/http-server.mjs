@@ -13,13 +13,42 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 
-function createFixtureServer(seen) {
+function createFixtureServer(seen, toolPages) {
   const server = new Server(
     { name: 'parley-fixture-http', version: '1.0.0' },
     { capabilities: { tools: {}, resources: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, () => {
+  server.setRequestHandler(ListToolsRequestSchema, (request) => {
     seen.methods.push('tools/list');
+    const cursor = request.params?.cursor;
+    if (toolPages === 'two') {
+      // Две страницы: первая отдаёт `ping` и курсор, вторая — `ping-two` без курсора.
+      if (cursor === undefined) {
+        return {
+          tools: [
+            {
+              name: 'ping',
+              description: 'Возвращает pong',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+          nextCursor: 'page-2',
+        };
+      }
+      return {
+        tools: [
+          {
+            name: 'ping-two',
+            description: 'Вторая страница',
+            inputSchema: { type: 'object', properties: {} },
+          },
+        ],
+      };
+    }
+    if (toolPages === 'endless') {
+      // Сломанный сервер: курсор не кончается — клиент обязан остановиться на потолке страниц.
+      return { tools: [], nextCursor: `page-${cursor ?? 0}-next` };
+    }
     return {
       tools: [
         {
@@ -60,9 +89,11 @@ function readBody(req) {
 }
 
 /**
+ * @param {{toolPages?: 'two'|'endless'}} [options] — режим `tools/list`: одна страница (по умолчанию),
+ * две страницы с курсором или бесконечный курсор.
  * @returns {Promise<{url: string, seen: {methods: string[], headers: Record<string, string>|null}, close: () => Promise<void>}>}
  */
-export async function startHttpFixture() {
+export async function startHttpFixture(options = {}) {
   const seen = { methods: [], headers: null };
   const transports = new Set();
 
@@ -78,7 +109,7 @@ export async function startHttpFixture() {
     }
     seen.headers = req.headers;
     const body = await readBody(req);
-    const server = createFixtureServer(seen);
+    const server = createFixtureServer(seen, options.toolPages);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

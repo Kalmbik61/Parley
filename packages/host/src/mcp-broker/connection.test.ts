@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { McpServerRecord, McpTransport } from '@parley/core';
 import { recordDefaults } from '@parley/core';
-import { McpConnection, McpConnectionError } from './connection.js';
+import { LIST_MAX_PAGES, McpConnection, McpConnectionError } from './connection.js';
 import type { McpConnectionValues } from './connection.js';
 import { startHttpFixture } from '../../test/fixtures/mcp/http-server.mjs';
 import { startSseFixture } from '../../test/fixtures/mcp/sse-server.mjs';
@@ -121,6 +121,38 @@ describe('McpConnection: streamable HTTP', () => {
       await fixture.close();
     }
   });
+
+  it('добирает tools/list по страницам до конца курсора', async () => {
+    const fixture = await startHttpFixture({ toolPages: 'two' });
+    try {
+      const record = makeRecord({ kind: 'http', url: fixture.url, headers: {} });
+      const conn = await connect(record);
+
+      expect((await conn.listTools()).map((tool) => tool.name)).toEqual(['ping', 'ping-two']);
+      expect(fixture.seen.methods.filter((method: string) => method === 'tools/list')).toHaveLength(
+        2,
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('бесконечный курсор: потолок страниц и ошибка с id сервера', async () => {
+    const fixture = await startHttpFixture({ toolPages: 'endless' });
+    try {
+      const record = makeRecord({ kind: 'http', url: fixture.url, headers: {} });
+      const conn = await connect(record);
+
+      const error = await conn.listTools().catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(McpConnectionError);
+      expect((error as Error).message).toContain('fixture-http');
+      expect(fixture.seen.methods.filter((method: string) => method === 'tools/list')).toHaveLength(
+        LIST_MAX_PAGES,
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
 });
 
 describe('McpConnection: SSE', () => {
@@ -176,5 +208,15 @@ describe('McpConnection: ошибки подключения', () => {
     expect(failure.stderrTail).not.toContain('HEAD');
     expect(Buffer.byteLength(failure.stderrTail, 'utf8')).toBeLessThanOrEqual(2048);
     expect(failure.message).toContain('TAIL_MARKER');
+  });
+
+  it('битый URL не цитируется в ошибке: ключ из query не утекает', async () => {
+    const record = makeRecord({ kind: 'sse', url: 'not a valid url?api_key=SECRET', headers: {} });
+
+    const error = await McpConnection.connect(record).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(McpConnectionError);
+    expect((error as Error).message).not.toContain('SECRET');
+    expect((error as Error).message).not.toContain('api_key');
+    expect((error as Error).message).toContain('fixture-sse');
   });
 });
