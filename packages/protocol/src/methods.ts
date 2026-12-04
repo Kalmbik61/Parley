@@ -20,6 +20,8 @@ import { capabilityPluginMethodSchemas } from './capability-plugin-actions.js';
 import type { CapabilityPluginMethodResults } from './capability-plugin-actions.js';
 import { capabilityMcpAdd, capabilityMcpTarget } from './capability-actions.js';
 import type { CapabilityActionResult } from './capability-actions.js';
+import { mcpDiscoverRequest } from './mcp-discover.js';
+import type { McpDiscoverResult } from './mcp-discover.js';
 import { planMethodSchemas } from './plan-actions.js';
 import type { PlanMethodResults } from './plan-actions.js';
 import { assistantMethodSchemas } from './assistant.js';
@@ -265,6 +267,9 @@ export const METHODS = {
   'capabilities.mcp.remove': capabilityMcpTarget,
   'capabilities.mcp.check': capabilityMcpTarget,
   'capabilities.list': z.object({ projectPath: z.string().min(1), provider: z.string().min(1) }),
+  // Сводка поиска MCP-серверов у провайдеров (план 2026-12-04, §4.6, задача T3.7): метод только
+  // читает конфиги провайдеров и реестр, ничего не меняя. Без `project` — пользовательские конфиги.
+  'mcp.discover': mcpDiscoverRequest,
   'sessions.resumeInterrupted': z.object({ refs: z.array(sessionRef) }),
   'pty.attach': z.object({ ref: sessionRef }),
   'pty.detach': z.object({ ref: sessionRef }),
@@ -640,6 +645,8 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'capabilities.mcp.add': CapabilityActionResult;
   'capabilities.mcp.remove': CapabilityActionResult;
   'capabilities.mcp.check': CapabilityActionResult;
+  /** Строки сводки по `fingerprint` и диагностики читателей; значений `env` и `headers` в ответе нет. */
+  'mcp.discover': McpDiscoverResult;
   'sessions.resumeInterrupted': { ok: true };
   /** Echo generation on raw input and resize when supplied. Other providers and older hosts omit it. */
   'pty.attach': { snapshot: string; cols: number; rows: number; generation?: string };

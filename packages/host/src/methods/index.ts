@@ -62,6 +62,7 @@ import { createFeedHandlers } from './feed.js';
 import { createHistoryHandlers } from './history.js';
 import { createJournalHandlers } from './journal.js';
 import { createMemoryHandlers } from './memory.js';
+import { createMcpHandlers } from './mcp.js';
 import { hostInfo, hostShutdown } from './host.js';
 import { mailMarkRead } from './mail.js';
 import { createProcessesHandlers } from './processes.js';
@@ -292,6 +293,8 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   const worktrees = createWorktreesHandlers(deps);
   const changes = createChangesHandlers(deps);
   const capabilities = createCapabilitiesHandlers();
+  // Реестр MCP (`mcp.*`): дом провайдеров — тот же, что у `capabilities.get`, окружение — процесса хоста.
+  const mcp = createMcpHandlers();
   // Один кэш на `roles.list` и `recipes.list`: оба просят один и тот же каталог по одному `cwd`. Хост делит его и с
   // инструментами агентов, поэтому берёт готовый из `deps`.
   const roleCatalog = deps.roleCatalog ?? createCachedCatalog();
@@ -435,6 +438,8 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     'capabilities.plugins.enable': capabilities.capabilitiesPluginsEnable as AnyHandler,
     'capabilities.plugins.disable': capabilities.capabilitiesPluginsDisable as AnyHandler,
     'capabilities.plugins.addMarketplace': capabilities.capabilitiesPluginsAddMarketplace as AnyHandler,
+    // Сводка поиска серверов у провайдеров (план 2026-12-04, T3.7): только чтение.
+    'mcp.discover': mcp.mcpDiscover as AnyHandler,
   };
   if (deps.feed !== undefined) {
     const feed = createFeedHandlers({ feed: deps.feed });

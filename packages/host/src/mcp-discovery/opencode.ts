@@ -12,6 +12,9 @@
  * не ошибка; битый файл — диагностика с путём; `fingerprint` считается `fingerprint()` из
  * `@parley/core` с тем же `userHome`. `enabled` — поле расширения на стороне хоста (тип
  * `DiscoveredServer` в core не меняется): в конфиге его может не быть, тогда сервер включён.
+ *
+ * Разбор JSONC общий с читателем Qwen — `jsonc.ts` (`parseJsonc`): комментарии и висячие запятые
+ * снимаются пробелами, поэтому позиция ошибки из сообщения `JSON.parse` — позиция в файле.
  */
 
 import fs from 'node:fs/promises';
@@ -23,6 +26,7 @@ import type {
   HttpTransport,
   StdioTransport,
 } from '@parley/core';
+import { jsoncErrorPosition, parseJsonc } from './jsonc.js';
 import type { DiscoveryDiagnostic, DiscoveryOptions, DiscoveryResult } from './types.js';
 
 /** Сервер OpenCode: `DiscoveredServer` плюс расширение хоста — поле `enabled` из конфига. */
@@ -39,132 +43,21 @@ export interface OpenCodeDiscoveryResult extends DiscoveryResult {
 /** Оба имени конфига, в порядке чтения; в папке `opencode` (user) и в корне проекта (project). */
 const CONFIG_FILES = ['opencode.json', 'opencode.jsonc'] as const;
 
-function isSpace(ch: string | undefined): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
- * Первый значимый символ с позиции `from`: пропуск пробелы и комментарии (вне строк — строки
- * вызыватель не пересекает). Пустая строка — конец ввода.
- */
-function nextSignificant(text: string, from: number): string {
-  let i = from;
-  for (;;) {
-    while (i < text.length && isSpace(text[i])) i += 1;
-    if (text[i] === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i += 1;
-      continue;
-    }
-    if (text[i] === '/' && text[i + 1] === '*') {
-      const end = text.indexOf('*/', i + 2);
-      i = end === -1 ? text.length : end + 2;
-      continue;
-    }
-    return text[i] ?? '';
-  }
-}
-
-/**
- * JSONC → JSON: убирает строчные и блочные комментарии и висячие запятые. Содержимое строк не
- * трогает (в URL бывает `//`); переводы строк в блоках сохраняет, чтобы строки не склеивались.
- * `positions[k]` — индекс k-го символа результата в исходном тексте: позиция ошибки `JSON.parse`
- * переводится обратно в строку и столбец файла. Разбор свой: конфигов OpenCode эта кодовая база
- * раньше не читала.
- */
-function stripJsonc(text: string): { text: string; positions: number[] } {
-  let out = '';
-  const positions: number[] = [];
-  const put = (from: number, to: number): void => {
-    out += text.slice(from, to);
-    for (let k = from; k < to; k += 1) positions.push(k);
-  };
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === '"') {
-      let j = i + 1;
-      for (;;) {
-        if (j >= text.length) break; // строка не закрыта: срез до конца, JSON.parse даст диагностику
-        if (text[j] === '\\') {
-          j += 2; // экранирование: следующий символ принадлежит строке, даже `"` или `\`
-          continue;
-        }
-        if (text[j] === '"') {
-          j += 1;
-          break;
-        }
-        j += 1;
-      }
-      const stop = Math.min(j, text.length);
-      put(i, stop);
-      i = stop;
-      continue;
-    }
-    if (ch === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i += 1;
-      continue;
-    }
-    if (ch === '/' && text[i + 1] === '*') {
-      const end = text.indexOf('*/', i + 2);
-      const stop = end === -1 ? text.length : end + 2;
-      for (let k = i; k < stop; k += 1)
-        if (text[k] === '\n') {
-          out += '\n';
-          positions.push(k);
-        }
-      i = stop;
-      continue;
-    }
-    if (ch === ',') {
-      const next = nextSignificant(text, i + 1);
-      if (next === '}' || next === ']') {
-        i += 1;
-        continue;
-      }
-    }
-    out += ch;
-    positions.push(i);
-    i += 1;
-  }
-  return { text: out, positions };
-}
-
-/** Строка и столбец (с 1) исходного текста по индексу символа; конец файла — позиция за последним символом. */
-function lineColumn(text: string, index: number): { line: number; column: number } {
-  let line = 1;
-  let lineStart = 0;
-  for (let i = 0; i < index && i < text.length; i += 1) {
-    if (text[i] === '\n') {
-      line += 1;
-      lineStart = i + 1;
-    }
-  }
-  return { line, column: index - lineStart + 1 };
-}
-
-/**
  * Текст диагностики о разборе. `err.message` наружу не идёт: V8 вставляет в него фрагмент файла
  * («while parsing near …»), а рядом с местом ошибки лежат значения `headers` и `environment`.
- * Наружу — только общий текст и позиция, переведённая из stripped-текста в исходный.
+ * Наружу — только общий текст и позиция из `jsoncErrorPosition`.
  */
-function parseDiagnostic(
-  source: string,
-  stripped: string,
-  positions: number[],
-  err: unknown,
-): string {
+function parseDiagnostic(text: string, err: unknown): string {
   const generic = 'Cannot parse the config: syntax error';
-  const match = err instanceof Error ? /position (\d+)/.exec(err.message) : null;
-  if (match === null) return generic; // формата с позицией нет — не угадываем по фрагменту
-  const outPos = Number(match[1]);
-  const original = outPos < positions.length ? positions[outPos] : undefined;
-  const index = original ?? (outPos >= stripped.length ? source.length : 0);
-  const { line, column } = lineColumn(source, index);
-  return `${generic} at line ${line}, column ${column}`;
+  const position = jsoncErrorPosition(text, err);
+  return position === null
+    ? generic
+    : `${generic} at line ${position.line}, column ${position.column}`;
 }
 
 type FileRead =
@@ -186,18 +79,11 @@ async function readConfigFile(file: string): Promise<FileRead> {
       diagnostic: { file, message: `Cannot read the file: ${code ?? 'unknown error'}` },
     };
   }
-  const stripped = stripJsonc(text);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripped.text);
+    parsed = parseJsonc(text);
   } catch (err) {
-    return {
-      status: 'invalid',
-      diagnostic: {
-        file,
-        message: parseDiagnostic(text, stripped.text, stripped.positions, err),
-      },
-    };
+    return { status: 'invalid', diagnostic: { file, message: parseDiagnostic(text, err) } };
   }
   if (!isRecord(parsed)) {
     return { status: 'invalid', diagnostic: { file, message: 'The config root is not an object' } };
@@ -290,7 +176,7 @@ function configTargets(options: DiscoveryOptions): { file: string; scope: Discov
   const configRoot = xdg !== undefined && xdg !== '' ? xdg : path.join(options.userHome, '.config');
   const targets: { file: string; scope: DiscoveredScope }[] = CONFIG_FILES.map((name) => ({
     file: path.join(configRoot, 'opencode', name),
-    scope: 'user',
+    scope: 'user' as const,
   }));
   if (options.project !== undefined) {
     for (const name of CONFIG_FILES) {
