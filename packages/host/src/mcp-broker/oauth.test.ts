@@ -97,6 +97,22 @@ describe('MCP OAuth: DCR, PKCE, callback и обновление токена', 
     return callback;
   }
 
+  async function changeCallbackPort(): Promise<void> {
+    const previous = hooks;
+    const previousOrigin = previous.origin();
+    hooks = createHookServer({
+      log: createLog(logFile),
+      onHook: () => {},
+      getRoutes: { [MCP_OAUTH_CALLBACK_PATH]: (req, res) => oauth.handleCallback(req, res) },
+    });
+    try {
+      await hooks.listen();
+      expect(hooks.origin()).not.toBe(previousOrigin);
+    } finally {
+      await previous.close();
+    }
+  }
+
   async function connect(): Promise<McpConnection> {
     const connection = await McpConnection.connect(record, {
       authProvider: oauth.authProvider(record),
@@ -139,13 +155,48 @@ describe('MCP OAuth: DCR, PKCE, callback и обновление токена', 
     expect(raw).not.toBeNull();
     const stored = JSON.parse(raw ?? '{}') as {
       clientInformation?: { client_secret?: string };
+      clientRegistration?: { source?: string; redirectUri?: string };
       tokens?: { access_token?: string; refresh_token?: string };
       codeVerifier?: string;
     };
     expect(stored.clientInformation?.client_secret).toBe(OAUTH_FIXTURE_SECRETS.clientSecret);
+    expect(stored.clientRegistration).toEqual({
+      source: 'dcr',
+      redirectUri: `${hooks.origin()}${MCP_OAUTH_CALLBACK_PATH}`,
+    });
     expect(stored.tokens?.access_token).toBe(OAUTH_FIXTURE_SECRETS.accessToken);
     expect(stored.tokens?.refresh_token).toBe(OAUTH_FIXTURE_SECRETS.refreshToken);
     expect(stored.codeVerifier).toBeUndefined();
+    await expectNoLeaks(callback);
+  });
+
+  it('смена порта перерегистрирует DCR-клиента, сохраняет токены и повторяет вход через callback', async () => {
+    await login();
+    const before = JSON.parse((await readMcpSecret('mcp-oauth:oauth-fixture')) ?? '{}') as {
+      tokens?: { access_token?: string; refresh_token?: string };
+    };
+
+    await changeCallbackPort();
+    const callback = await beginLogin();
+    expect(fixture.seen.registrations).toBe(2);
+    expect(fixture.seen.authorizations).toBe(2);
+    expect(fixture.seen.refreshGrants).toBe(0);
+
+    const during = JSON.parse((await readMcpSecret('mcp-oauth:oauth-fixture')) ?? '{}') as {
+      clientRegistration?: { source?: string; redirectUri?: string };
+      tokens?: { access_token?: string; refresh_token?: string };
+    };
+    expect(during.tokens).toEqual(before.tokens);
+    expect(during.clientRegistration).toEqual({
+      source: 'dcr',
+      redirectUri: `${hooks.origin()}${MCP_OAUTH_CALLBACK_PATH}`,
+    });
+
+    await finishLogin(callback);
+    expect(fixture.seen.codeGrants).toBe(2);
+    const connection = await connect();
+    expect((await connection.listTools()).map((tool) => tool.name)).toEqual(['oauth-ping']);
+    expect(await readFile(logFile, 'utf8')).toContain('redirect URI changed');
     await expectNoLeaks(callback);
   });
 
@@ -199,7 +250,12 @@ describe('MCP OAuth: DCR, PKCE, callback и обновление токена', 
 
   it('ручные client_id и client_secret хранятся в том же секрете и не требуют DCR', async () => {
     fixture.registerManualClient([`${hooks.origin()}${MCP_OAUTH_CALLBACK_PATH}`]);
-    await saveMcpOAuthClient(record.id, 'fixture-client', OAUTH_FIXTURE_SECRETS.clientSecret);
+    await saveMcpOAuthClient(
+      record.id,
+      'fixture-client',
+      OAUTH_FIXTURE_SECRETS.clientSecret,
+      `${hooks.origin()}${MCP_OAUTH_CALLBACK_PATH}`,
+    );
 
     const callback = await login();
     expect(fixture.seen.registrations).toBe(0);
@@ -207,11 +263,41 @@ describe('MCP OAuth: DCR, PKCE, callback и обновление токена', 
     expect((await connection.listTools()).map((tool) => tool.name)).toEqual(['oauth-ping']);
     const stored = JSON.parse((await readMcpSecret('mcp-oauth:oauth-fixture')) ?? '{}') as {
       clientInformation?: { client_id?: string; client_secret?: string };
+      clientRegistration?: { source?: string; redirectUri?: string };
     };
     expect(stored.clientInformation).toEqual({
       client_id: 'fixture-client',
       client_secret: OAUTH_FIXTURE_SECRETS.clientSecret,
     });
+    expect(stored.clientRegistration?.source).toBe('manual');
     await expectNoLeaks(callback);
+  });
+
+  it('смена порта не удаляет ручной клиент и сообщает об изменении redirect URI', async () => {
+    fixture.registerManualClient([`${hooks.origin()}${MCP_OAUTH_CALLBACK_PATH}`]);
+    await saveMcpOAuthClient(
+      record.id,
+      'fixture-client',
+      OAUTH_FIXTURE_SECRETS.clientSecret,
+      `${hooks.origin()}${MCP_OAUTH_CALLBACK_PATH}`,
+    );
+    const callback = await login();
+    const before = JSON.parse((await readMcpSecret('mcp-oauth:oauth-fixture')) ?? '{}') as {
+      clientInformation?: unknown;
+      tokens?: unknown;
+    };
+
+    await changeCallbackPort();
+    const error = await oauth.startLogin(record).catch((cause: unknown) => cause);
+    expect(String(error)).toContain('redirect URI changed');
+    const after = JSON.parse((await readMcpSecret('mcp-oauth:oauth-fixture')) ?? '{}') as {
+      clientInformation?: unknown;
+      tokens?: unknown;
+    };
+    expect(after.clientInformation).toEqual(before.clientInformation);
+    expect(after.tokens).toEqual(before.tokens);
+    expect(fixture.seen.registrations).toBe(0);
+    expect(await readFile(logFile, 'utf8')).toContain('redirect URI changed');
+    await expectNoLeaks(callback, String(error));
   });
 });

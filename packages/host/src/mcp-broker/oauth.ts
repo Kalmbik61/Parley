@@ -24,8 +24,14 @@ export const MCP_AUTH_REQUIRED_MESSAGE = 'нужен вход в Настрой�
 
 const LOGIN_TTL_MS = 10 * 60 * 1000;
 
+interface StoredClientRegistration {
+  source: 'dcr' | 'manual';
+  redirectUri?: string;
+}
+
 interface StoredOAuthState {
   clientInformation?: OAuthClientInformationMixed;
+  clientRegistration?: StoredClientRegistration;
   tokens?: OAuthTokens;
   codeVerifier?: string;
 }
@@ -84,6 +90,30 @@ function clientInformation(value: unknown): OAuthClientInformationMixed | undefi
   return basic.success ? basic.data : undefined;
 }
 
+function clientRegistration(
+  value: unknown,
+  information: OAuthClientInformationMixed | undefined,
+): StoredClientRegistration | undefined {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    if (record.source === 'dcr' || record.source === 'manual') {
+      return {
+        source: record.source,
+        ...(typeof record.redirectUri === 'string' ? { redirectUri: record.redirectUri } : {}),
+      };
+    }
+  }
+  // Секрет первой версии T4.3 не имел пометки: полный ответ DCR отличается от ручных
+  // client_id/client_secret собственным списком redirect_uris.
+  if (information !== undefined && 'redirect_uris' in information) {
+    const redirectUri = Array.isArray(information.redirect_uris)
+      ? information.redirect_uris[0]
+      : undefined;
+    return { source: 'dcr', ...(typeof redirectUri === 'string' ? { redirectUri } : {}) };
+  }
+  return information === undefined ? undefined : { source: 'manual' };
+}
+
 function storedState(value: string | null): StoredOAuthState {
   if (value === null) return {};
   try {
@@ -91,9 +121,11 @@ function storedState(value: string | null): StoredOAuthState {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
     const record = raw as Record<string, unknown>;
     const parsedClient = clientInformation(record.clientInformation);
+    const parsedRegistration = clientRegistration(record.clientRegistration, parsedClient);
     const parsedTokens = OAuthTokensSchema.safeParse(record.tokens);
     return {
       ...(parsedClient === undefined ? {} : { clientInformation: parsedClient }),
+      ...(parsedRegistration === undefined ? {} : { clientRegistration: parsedRegistration }),
       ...(parsedTokens.success ? { tokens: parsedTokens.data } : {}),
       ...(typeof record.codeVerifier === 'string' ? { codeVerifier: record.codeVerifier } : {}),
     };
@@ -131,6 +163,7 @@ export async function saveMcpOAuthClient(
   serverId: string,
   clientId: string,
   clientSecret?: string,
+  redirectUri?: string,
 ): Promise<void> {
   if (clientId.length === 0) throw new Error('MCP OAuth client_id must not be empty');
   await updateState(serverId, () => ({
@@ -138,6 +171,7 @@ export async function saveMcpOAuthClient(
       client_id: clientId,
       ...(clientSecret === undefined || clientSecret === '' ? {} : { client_secret: clientSecret }),
     },
+    clientRegistration: { source: 'manual', ...(redirectUri === undefined ? {} : { redirectUri }) },
   }));
 }
 
@@ -149,6 +183,7 @@ class SecretOAuthClientProvider implements OAuthClientProvider {
     redirectOrigin: string,
     private readonly onRedirect?: (url: URL) => void,
     private readonly onState?: (state: string) => void,
+    private readonly interactive = false,
   ) {
     this.redirectUrl = `${redirectOrigin}${MCP_OAUTH_CALLBACK_PATH}`;
   }
@@ -173,11 +208,47 @@ class SecretOAuthClientProvider implements OAuthClientProvider {
     return (await readState(this.serverId)).clientInformation;
   }
 
+  async prepareInteractiveClient(): Promise<'unchanged' | 'dcr-reset' | 'manual-changed'> {
+    const state = await readState(this.serverId);
+    const registration = state.clientRegistration;
+    if (state.clientInformation === undefined || registration === undefined) return 'unchanged';
+    if (registration.redirectUri === undefined) {
+      await updateState(this.serverId, (current) => ({
+        ...current,
+        ...(current.clientRegistration === undefined
+          ? {}
+          : {
+              clientRegistration: { ...current.clientRegistration, redirectUri: this.redirectUrl },
+            }),
+      }));
+      return 'unchanged';
+    }
+    if (registration.redirectUri === this.redirectUrl) return 'unchanged';
+    if (registration.source === 'manual') return 'manual-changed';
+    await updateState(this.serverId, (current) => {
+      const next = {
+        ...current,
+        clientRegistration: { source: 'dcr' as const, redirectUri: this.redirectUrl },
+      };
+      delete next.clientInformation;
+      // Токены намеренно остаются: refresh не зависит от порта callback.
+      return next;
+    });
+    return 'dcr-reset';
+  }
+
   async saveClientInformation(information: OAuthClientInformationMixed): Promise<void> {
-    await updateState(this.serverId, (state) => ({ ...state, clientInformation: information }));
+    await updateState(this.serverId, (state) => ({
+      ...state,
+      clientInformation: information,
+      clientRegistration: { source: 'dcr', redirectUri: this.redirectUrl },
+    }));
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
+    // Явный вход всегда заканчивается authorization URL; сохранённый refresh используется
+    // обычными подключениями, но не должен незаметно заменять интерактивный сценарий.
+    if (this.interactive) return undefined;
     return (await readState(this.serverId)).tokens;
   }
 
@@ -213,7 +284,10 @@ class SecretOAuthClientProvider implements OAuthClientProvider {
     await updateState(this.serverId, (state) => {
       if (scope === 'all') return {};
       const next = { ...state };
-      if (scope === 'client') delete next.clientInformation;
+      if (scope === 'client') {
+        delete next.clientInformation;
+        delete next.clientRegistration;
+      }
       if (scope === 'tokens') delete next.tokens;
       if (scope === 'verifier') delete next.codeVerifier;
       return next;
@@ -269,9 +343,16 @@ export function createMcpOAuthService(options: McpOAuthOptions): McpOAuthService
     record: McpServerRecord,
     onRedirect?: (url: URL) => void,
     onState?: (state: string) => void,
+    interactive = false,
   ): SecretOAuthClientProvider => {
     remoteUrl(record);
-    return new SecretOAuthClientProvider(record.id, origin(record.id), onRedirect, onState);
+    return new SecretOAuthClientProvider(
+      record.id,
+      origin(record.id),
+      onRedirect,
+      onState,
+      interactive,
+    );
   };
 
   const prune = (): void => {
@@ -335,8 +416,19 @@ export function createMcpOAuthService(options: McpOAuthOptions): McpOAuthService
         (state) => {
           loginState = state;
         },
+        true,
       );
+      let redirectChange: 'unchanged' | 'dcr-reset' | 'manual-changed' = 'unchanged';
       try {
+        redirectChange = await provider.prepareInteractiveClient();
+        if (redirectChange !== 'unchanged') {
+          options.log.warn('MCP OAuth redirect URI changed', {
+            serverId: record.id,
+            client: redirectChange === 'dcr-reset' ? 'dcr' : 'manual',
+          });
+        }
+        if (redirectChange === 'manual-changed')
+          throw new Error('manual client redirect URI changed');
         const result = await auth(provider, { serverUrl });
         if (result !== 'REDIRECT' || authorizationUrl === undefined || loginState === undefined) {
           throw new Error('authorization URL was not produced');
@@ -348,7 +440,15 @@ export function createMcpOAuthService(options: McpOAuthOptions): McpOAuthService
         });
         return authorizationUrl.toString();
       } catch {
-        options.log.warn('MCP OAuth sign-in failed', { serverId: record.id });
+        options.log.warn('MCP OAuth sign-in failed', {
+          serverId: record.id,
+          ...(redirectChange === 'unchanged' ? {} : { reason: 'redirect-uri-changed' }),
+        });
+        if (redirectChange !== 'unchanged') {
+          throw new Error(
+            `MCP OAuth redirect URI changed for server "${record.id}"; sign-in was not completed`,
+          );
+        }
         throw new Error(`MCP OAuth sign-in failed for server "${record.id}"`);
       }
     },
