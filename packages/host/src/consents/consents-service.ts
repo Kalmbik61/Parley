@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { refKey } from '@parley/protocol';
-import type { AgentSwitchCard, ConsentCard, FolderTrustCard, ProjectMcpCard, RoleChange, RoleChangeAck, SessionRef, TrustRecord } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, ConsentDecision, FolderTrustCard, McpCallCard, ProjectMcpCard, RoleChange, RoleChangeAck, SessionRef, TrustRecord } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import type { McpConsentStore } from './project-mcp.js';
@@ -55,6 +55,12 @@ export interface ConsentsService {
     input: { projectPath: string; repo: string; servers: ProjectMcpCard['servers']; requestedBy: ProjectMcpCard['requestedBy'] },
     hold: HeldLaunch,
   ): ConsentCard | null;
+  /** Согласие живого вызова. Не переживает отмену вызова или перезапуск хоста. */
+  requestMcpCall(
+    input: Omit<McpCallCard, 'id' | 'kind' | 'projectPath' | 'at' | 'state'>,
+    signal: AbortSignal,
+    persistAllow: () => Promise<void>,
+  ): Promise<'allow' | 'deny'>;
   /**
    * `by` — откуда пришло решение (запись в `trust.json`); окно и остров — `window`. Второе решение по той же
    * карточке — `applied: false`. Продолжение или отказ удержанных запусков идут в фоне: ответ не ждёт запуска
@@ -64,7 +70,7 @@ export interface ConsentsService {
    */
   decide(
     id: string,
-    decision: 'allow' | 'deny',
+    decision: ConsentDecision,
     by?: TrustRecord['by'],
     enabled?: ReadonlyArray<{ name: string; fingerprint: string }>,
     revision?: number,
@@ -95,11 +101,21 @@ export interface ConsentsDeps {
   isLive(ref: SessionRef): Promise<boolean>;
 }
 
+interface PendingMcpCall {
+  card: McpCallCard;
+  persistAllow: () => Promise<void>;
+  answer: (decision: 'allow' | 'deny') => void;
+  cancel: (reason: unknown) => void;
+  deciding: boolean;
+}
+
+type StoredConsent = Exclude<ConsentCard, McpCallCard>;
+
 interface ConsentsFile {
   version: 1;
   /** Последний выданный номер карточки: сквозной счёт переживает обрезку решённых карточек. */
   seq: number;
-  cards: ConsentCard[];
+  cards: StoredConsent[];
   holds: Record<string, HeldLaunch[]>;
 }
 
@@ -137,7 +153,7 @@ function validRoleChange(value: unknown): value is RoleChange {
   );
 }
 
-function validCard(value: unknown): value is ConsentCard {
+function validCard(value: unknown): value is StoredConsent {
   return (
     isRecord(value) &&
     typeof value['id'] === 'string' &&
@@ -176,6 +192,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
   const listeners = new Set<(change: ConsentChange) => void>();
   let stopped = false;
   const state = load();
+  const mcpCalls = new Map<string, PendingMcpCall>();
 
   function load(): ConsentsFile {
     const empty: ConsentsFile = { version: 1, seq: 0, cards: [], holds: {} };
@@ -236,7 +253,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     }
   }
 
-  const pending = (): ConsentCard[] => state.cards.filter((card) => card.state === 'pending');
+  const pending = (): StoredConsent[] => state.cards.filter((card) => card.state === 'pending');
 
   /** Решённые карточки старше последних `DECIDED_KEPT` забываются. */
   function trimDecided(): void {
@@ -324,7 +341,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
   }
 
   return {
-    list: () => pending().map((card) => ({ ...card })),
+    list: () => [...pending(), ...[...mcpCalls.values()].map(({ card }) => card)].map((card) => ({ ...card })),
 
     request(input, hold) {
       const existing = pending().find((card) => card.kind === 'folder-trust' && card.folder === input.folder);
@@ -339,7 +356,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
         return { ...existing };
       }
       state.seq += 1;
-      const card: ConsentCard = {
+      const card: FolderTrustCard = {
         id: `c-${String(state.seq).padStart(2, '0')}`,
         kind: 'folder-trust',
         folder: input.folder,
@@ -423,10 +440,51 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
       return { ...card };
     },
 
+    async requestMcpCall(input, signal, persistAllow) {
+      signal.throwIfAborted();
+      if (stopped) throw new Error('MCP call consent is no longer available.');
+      const id = `mcp-call-${randomUUID()}`;
+      const card: McpCallCard = { ...input, id, kind: 'mcp-call', projectPath: input.ref.projectPath, at: new Date().toISOString(), state: 'pending' };
+      return new Promise((resolve, reject) => {
+        const finish = (): void => {
+          signal.removeEventListener('abort', abort);
+          mcpCalls.delete(id);
+          emit({ upsert: [], removed: [id] });
+        };
+        const cancel = (reason: unknown): void => {
+          finish();
+          reject(reason);
+        };
+        const abort = (): void => cancel(signal.reason);
+        mcpCalls.set(id, {
+          card, persistAllow, deciding: false, cancel,
+          answer: (decision) => { finish(); resolve(decision); },
+        });
+        signal.addEventListener('abort', abort, { once: true });
+        emit({ upsert: [{ ...card }], removed: [] });
+      });
+    },
+
     async decide(id, decision, by = 'window', enabled, revision, roleChange) {
+      const call = mcpCalls.get(id);
+      if (call !== undefined) {
+        if (call.deciding) return { applied: false, state: 'pending' };
+        if (decision === 'always-allow') {
+          call.deciding = true;
+          try {
+            await call.persistAllow();
+          } finally {
+            call.deciding = false;
+          }
+          if (!mcpCalls.has(id)) return { applied: false, state: 'denied' };
+        }
+        call.answer(decision === 'deny' ? 'deny' : 'allow');
+        return { applied: true, state: decision === 'deny' ? 'denied' : 'allowed' };
+      }
       const card = state.cards.find((candidate) => candidate.id === id);
       // Незнакомая карточка — уже закрытая (решена давно и забыта): «уже решено», а не ошибка.
       if (card === undefined) return { applied: false, state: 'denied' };
+      if (decision === 'always-allow') throw new HostError('bad_request', 'Only MCP call cards support always allowing a tool.');
       if (card.state !== 'pending') return { applied: false, state: card.state };
       // Потеря read-only разрешается только тем, кто её видел (спека 2026-11-12, 2.4): до всякого изменения, карточка ждёт.
       if (
@@ -499,6 +557,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
 
     stop() {
       stopped = true;
+      for (const call of mcpCalls.values()) call.cancel(new Error('MCP call consent was cancelled because the host stopped.'));
       listeners.clear();
     },
   };

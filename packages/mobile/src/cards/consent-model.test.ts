@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ConsentCard } from '@parley/protocol';
+import type { ConsentCard, ConsentDecision, McpCallCard } from '@parley/protocol';
 import type { DecideConsentOutcome, RemoteClient } from '@parley/remote-client';
 import type { ProjectMcpCard } from '@parley/protocol';
 import { MCP_CHANGED, canDecideConsent, cardBelongsToSession, enabledPairs, mcpShapeKey, mcpTitle, pendingConsents, projectMcpDrawable, runConsent, switchText, trustRequestedBy, trustTitle } from './consent-model';
@@ -126,5 +126,30 @@ describe('cardBelongsToSession (M1)', () => {
     expect(cardBelongsToSession(swit, { ...ref, sessionId: 'x' })).toBe(false);
     expect(cardBelongsToSession(swit, { ...ref, projectPath: '/q' })).toBe(false);
     expect(cardBelongsToSession(trust, ref)).toBe(false);
+  });
+});
+
+describe('MCP call on Needs you', () => {
+  const ref = { projectPath: '/p', workId: 'w', sessionId: 's' };
+  const call: McpCallCard = {
+    id: 'mcp-call-fixture', kind: 'mcp-call', ref, projectPath: ref.projectPath,
+    at: '2026-12-04T10:00:00.000Z', state: 'pending', server: 'notes', tool: 'lookup',
+    argumentPreview: '"query"', hints: {},
+  };
+
+  it.each([
+    ['allow', { kind: 'allowed', text: 'Allowed once' }],
+    ['deny', { kind: 'denied', text: 'Denied' }],
+    ['always-allow', { kind: 'allowed', text: 'Tool always allowed' }],
+  ] as const)('sends %s for the pending MCP call', async (decision: ConsentDecision, outcome) => {
+    const remote = client();
+    expect(pendingConsents([call])).toEqual([call]);
+    expect(await runConsent(remote, call, decision)).toEqual(outcome);
+    expect(remote.decideConsent).toHaveBeenCalledWith(call.id, decision);
+  });
+
+  it('links the card only to the requesting session', () => {
+    expect(cardBelongsToSession(call, ref)).toBe(true);
+    expect(cardBelongsToSession(call, { ...ref, sessionId: 'another' })).toBe(false);
   });
 });

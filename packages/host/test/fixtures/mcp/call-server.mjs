@@ -39,6 +39,7 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
   tools: [
     {
       name: 'big_text',
+      annotations: { readOnlyHint: true },
       description: 'Возвращает `bytes` байт текста в `parts` блоках',
       inputSchema: {
         type: 'object',

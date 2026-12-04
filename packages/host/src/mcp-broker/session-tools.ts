@@ -1,14 +1,52 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { readMap, readRegistry, resolveValues, workPaths, type McpContext, type McpServerRecord } from '@parley/core';
-import { refKey, type SessionRef } from '@parley/protocol';
+import { readMap, readRegistry, resolveValues, updateRegistry, workPaths, type McpContext, type McpServerRecord } from '@parley/core';
+import { refKey, type McpCallCard, type SessionRef } from '@parley/protocol';
+import type { ConsentsService } from '../consents/consents-service.js';
 import type { Log } from '../log.js';
-import { callTool, getPrompt, readResource } from './call.js';
+import { callTool, getPrompt, McpCallError, readResource } from './call.js';
 import { McpConnectionError } from './connection.js';
 import { McpPool, McpPoolError, type McpPoolContext } from './pool.js';
 
 type SessionBroker = NonNullable<McpContext['mcpBroker']>;
+type CallRequest = Extract<Parameters<SessionBroker>[0], { op: 'call' }>;
+
+function argumentPreview(args: CallRequest['arguments']): string {
+  const keys = Object.keys(args ?? {});
+  // В карточки и мост телефона не попадают значения аргументов и данные транспорта.
+  const names = keys.slice(0, 6).map(key => JSON.stringify(key.length > 32 ? `${key.slice(0, 31)}…` : key));
+  const preview = names.join(', ');
+  return preview.length > 240 ? `${preview.slice(0, 239)}…` : keys.length > 6 ? `${preview.slice(0, 237)}, …` : preview;
+}
+
+async function callHints(
+  pool: McpPool, record: McpServerRecord, ctx: McpPoolContext, tool: string, signal: AbortSignal,
+): Promise<McpCallCard['hints']> {
+  // Подсказки не должны удерживать карточку, если каталог недоступен или отвечает медленно.
+  const annotations = await Promise.race([
+    pool.withConnection(record, ctx, async connection =>
+      (await connection.listTools()).find(entry => entry.name === tool)?.annotations).catch(() => undefined),
+    delay(500, undefined, { signal, ref: false }),
+  ]);
+  return {
+    ...(annotations?.readOnlyHint === undefined ? {} : { readOnlyHint: annotations.readOnlyHint }),
+    ...(annotations?.destructiveHint === undefined ? {} : { destructiveHint: annotations.destructiveHint }),
+  };
+}
+
+function currentServer(
+  records: McpServerRecord[], record: McpServerRecord, projectDir: string,
+): McpServerRecord {
+  const current = records.find(({ id }) => id === record.id);
+  if (current === undefined || !visible(current, projectDir) || current.fingerprint !== record.fingerprint ||
+      current.scope !== record.scope || current.auth !== record.auth || !isDeepStrictEqual(current.transport, record.transport)) {
+    throw new Error(`MCP server "${record.id}" changed while awaiting approval. Request approval again.`);
+  }
+  return current;
+}
 type Catalog = {
   id: string;
   title: string;
@@ -100,7 +138,7 @@ function boundedCatalog(catalogs: Catalog[], maxBytes: number): CallToolResult {
 }
 
 /** Пул один на маршрут хоста. Контекст брокера связан с токеном сессии, а не полями запроса агента. */
-export function createSessionMcpBroker(log: Log) {
+export function createSessionMcpBroker(log: Log, requestMcpCall?: ConsentsService['requestMcpCall']) {
   const pool = new McpPool({ resolveValues, log });
   return {
     forSession(ref: SessionRef): SessionBroker {
@@ -133,16 +171,46 @@ export function createSessionMcpBroker(log: Log) {
           ...(signal === undefined ? {} : { signal }),
         };
         if (request.op === 'call') {
-          if (record.policy === 'ask') {
-            throw new Error(`Tool "${request.tool}" on MCP server "${record.id}" requires approval by policy; permission prompts are not available yet.`);
-          }
           if (!inAllowList(record, request.tool)) {
             throw new Error(`Tool "${request.tool}" is not allowed by the policy of MCP server "${record.id}".`);
           }
-          const { truncated, artifacts, ...result } = await callTool(pool, record, ctx, {
-            ...base, name: request.tool, args: request.arguments,
-          });
-          return { ...result, ...(truncated ? { truncated, artifacts } : {}) };
+          const call = async (target: McpServerRecord, callSignal?: AbortSignal): Promise<CallToolResult> => {
+            const { truncated, artifacts, ...result } = await callTool(pool, target, ctx, {
+              ...base, ...(callSignal === undefined ? {} : { signal: callSignal }), name: request.tool, args: request.arguments,
+            });
+            return { ...result, ...(truncated ? { truncated, artifacts } : {}) };
+          };
+          if (record.policy !== 'ask') return call(record, signal);
+          if (requestMcpCall === undefined) throw new Error('MCP call consent is not available.');
+          const { tool } = request;
+          const deadline = AbortSignal.timeout(Math.max(1, Math.round(record.timeoutSec * 1000)));
+          const callSignal = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+          try {
+            const hints = await callHints(pool, record, ctx, tool, callSignal);
+            const decision = await requestMcpCall({
+              ref, server: record.id, tool, argumentPreview: argumentPreview(request.arguments), hints,
+            }, callSignal, async () => {
+              await updateRegistry(records => {
+                callSignal.throwIfAborted();
+                const current = currentServer(records, record, projectDir);
+                if (current.policy !== 'allow') {
+                  const tools = current.policy === 'ask' ? [] : current.policy.allow;
+                  if (!tools.includes(tool)) current.policy = { allow: [...tools, tool] };
+                }
+                return records;
+              });
+            });
+            if (decision === 'deny') throw new Error(`Tool "${tool}" on MCP server "${record.id}" was denied by the human.`);
+            const current = currentServer(await readRegistry(), record, projectDir);
+            callSignal.throwIfAborted();
+            return await call(current, callSignal);
+          } catch (cause) {
+            if (!callSignal.aborted) throw cause;
+            const timeout = deadline.aborted && callSignal.reason === deadline.reason;
+            throw new McpCallError(timeout ? 'timeout' : 'cancelled', record.id,
+              `MCP server "${record.id}" tool "${tool}" ${timeout ? `timed out after ${record.timeoutSec} s` : 'was cancelled'}`,
+              timeout ? record.timeoutSec : undefined, cause);
+          }
         }
         return textResult(request.op === 'readResource'
           ? await readResource(pool, record, ctx, { ...base, uri: request.uri })

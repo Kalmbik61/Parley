@@ -7,11 +7,12 @@
  */
 
 import { useEffect, useState } from 'react';
-import type { ConsentCard } from '@parley/protocol';
+import type { ConsentCard, ConsentDecision } from '@parley/protocol';
 import { S } from '../../../shared/strings.js';
 import { isKnownConsent } from '../../lib/known-consent.js';
 import { shortenMiddle } from '../../lib/shorten-middle.js';
 import { switchRequestText } from '../../store/consents.js';
+import { McpCallDetails } from '../../components/dialogs/McpCallDialog.js';
 import { ProjectMcpServerList, repoName, useServerSelection } from '../../components/dialogs/ProjectMcpServers.js';
 import { Button } from '../../ui/button.js';
 import { CARD_ARM_MS } from '../arm.js';
@@ -21,7 +22,7 @@ export interface ConsentViewProps {
   /** Решение по этой карточке в пути. */
   deciding: boolean;
   note: 'done' | 'elsewhere' | 'failed' | 'stale' | null;
-  onDecide(id: string, decision: 'allow' | 'deny', enabled?: Array<{ name: string; fingerprint: string }>, revision?: number): void;
+  onDecide(id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number): void;
 }
 
 export function ConsentView({ card, deciding, note, onDecide }: ConsentViewProps): JSX.Element {
@@ -66,6 +67,28 @@ export function ConsentView({ card, deciding, note, onDecide }: ConsentViewProps
       </div>
     );
   }
+  if (card.kind === 'mcp-call') {
+    const text = S.dialogs.mcpCall;
+    return (
+      <div data-testid="island-card" className="island-reveal flex w-[440px] flex-col gap-2 px-3 pb-3 pt-1.5 text-sm">
+        <div className="font-semibold text-foreground">{text.title}</div>
+        <McpCallDetails card={card} />
+        {note === 'done' ? <div className="text-[var(--color-accent)]">{S.island.consentDone}</div>
+          : note === 'elsewhere' ? <div className="text-muted-foreground">{S.island.consentAnswered}</div>
+          : (
+            <>
+              {note === 'failed' ? <div className="text-[var(--status-warning-text)]">{S.island.consentFailed}</div> : null}
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" disabled={disabled} onClick={() => onDecide(card.id, 'deny')}>{text.deny}</Button>
+                <Button variant="outline" disabled={disabled} onClick={() => onDecide(card.id, 'always-allow')}>{text.alwaysAllow}</Button>
+                <Button disabled={disabled} onClick={() => onDecide(card.id, 'allow')}>{text.allowOnce}</Button>
+              </div>
+            </>
+          )}
+      </div>
+    );
+  }
+
   const isSwitch = card.kind === 'agent-switch';
   const who = isSwitch ? card.requestedBy.label : (card.requestedBy.label ?? card.requestedBy.sessionId ?? '—');
   return (

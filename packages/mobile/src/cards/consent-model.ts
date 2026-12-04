@@ -1,6 +1,6 @@
 // Consent cards (D1 §7.3): folder trust and provider switch. Words follow the window's `shared/strings.ts`.
 // The app lock replaced Face ID on single actions. No React.
-import type { ConsentCard, FolderTrustCard, ProjectMcpCard } from '@parley/protocol';
+import type { ConsentCard, ConsentDecision, FolderTrustCard, ProjectMcpCard } from '@parley/protocol';
 import type { DecideConsentOutcome, RemoteClient } from '@parley/remote-client';
 
 export const TRUST_BODY =
@@ -73,12 +73,15 @@ export function allowedText(card: ConsentCard, enabled = 0): string {
       return enabled === 0 ? 'No servers enabled — the agent starts now' : `Enabled ${enabled} ${enabled === 1 ? 'server' : 'servers'} — the agent starts now`;
     case 'agent-switch':
       return `Allowed — continuing on ${card.providerLabel}`;
+    case 'mcp-call':
+      return 'Allowed once';
   }
 }
 
-function uiOf(card: ConsentCard, decision: 'allow' | 'deny', o: DecideConsentOutcome, enabled: number): ConsentUi {
+function uiOf(card: ConsentCard, decision: ConsentDecision, o: DecideConsentOutcome, enabled: number): ConsentUi {
   switch (o.outcome) {
     case 'applied':
+      if (decision === 'always-allow') return { kind: 'allowed', text: 'Tool always allowed' };
       return decision === 'allow' ? { kind: 'allowed', text: allowedText(card, enabled) } : { kind: 'denied', text: card.kind === 'project-mcp' ? 'Rejected — no servers enabled' : 'Denied' };
     case 'stale':
       return { kind: 'already-answered' };
@@ -95,7 +98,7 @@ function uiOf(card: ConsentCard, decision: 'allow' | 'deny', o: DecideConsentOut
 export async function runConsent(
   client: Pick<RemoteClient, 'decideConsent'>,
   card: ConsentCard,
-  decision: 'allow' | 'deny',
+  decision: ConsentDecision,
   /** `project-mcp` + `allow`: the pairs of the servers switched on. */
   enabled?: ReadonlyArray<{ name: string; fingerprint: string }>,
 ): Promise<ConsentUi> {
@@ -114,7 +117,7 @@ export async function runConsent(
 /** Whether a pending card belongs on this session's screen: a provider switch of this session, or a project-MCP request of the same
  *  work in the same project (a phone "New session" has no requester sessionId; ids repeat across projects, so the project is always checked). */
 export function cardBelongsToSession(card: ConsentCard, ref: { projectPath: string; workId: string; sessionId: string }): boolean {
-  if (card.kind === 'agent-switch') return card.ref.projectPath === ref.projectPath && card.ref.sessionId === ref.sessionId && card.ref.workId === ref.workId;
+  if (card.kind === 'agent-switch' || card.kind === 'mcp-call') return card.ref.projectPath === ref.projectPath && card.ref.sessionId === ref.sessionId && card.ref.workId === ref.workId;
   // Project MCP (Claude) and folder trust (Codex) hold a launch of the work: same project, same work.
   if (card.kind !== 'project-mcp' && card.kind !== 'folder-trust') return false;
   return card.projectPath === ref.projectPath && card.requestedBy.workId === ref.workId;

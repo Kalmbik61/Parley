@@ -8,7 +8,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConsentCard } from '@parley/protocol';
+import type { ConsentCard, McpCallCard } from '@parley/protocol';
 import { S } from '../../../shared/strings.js';
 import { useConsentsStore } from '../../store/consents.js';
 import { useUiStore } from '../../store/ui.js';
@@ -143,6 +143,39 @@ describe('ConsentPrompt', () => {
     await flush();
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  describe('mcp-call', () => {
+    const mcpCall: McpCallCard = {
+      id: 'mcp-call-test', kind: 'mcp-call', projectPath: '/tmp/p', ref: { projectPath: '/tmp/p', workId: 'w-01', sessionId: 's-03' },
+      at: '2026-12-04T10:00:00.000Z', state: 'pending', server: 'notes', tool: 'search', argumentPreview: '"query"',
+      hints: { readOnlyHint: true },
+    };
+
+    it.each([
+      ['deny', 'Deny'],
+      ['allow', 'Allow once'],
+      ['always-allow', 'Always allow this tool'],
+    ])('отправляет %s из диалога вызова MCP', async (decision, button) => {
+      render(<ConsentPrompt />);
+      act(() => bridge.emit('consents.changed', { upsert: [mcpCall], removed: [] }));
+      const dialog = await screen.findByRole('dialog', { name: 'Allow this MCP tool call?' });
+      for (const details of ['notes.search', 'Session s-03', '"query"', 'Server reports this tool is read-only.']) {
+        expect(dialog.textContent).toContain(details);
+      }
+      fireEvent.click(screen.getByRole('button', { name: button }));
+      await flush();
+      expect(decideCalls()).toEqual([{ id: mcpCall.id, decision }]);
+    });
+
+    it('при отмене вызова закрывает диалог без решения', async () => {
+      render(<ConsentPrompt />);
+      act(() => bridge.emit('consents.changed', { upsert: [mcpCall], removed: [] }));
+      await screen.findByRole('dialog', { name: 'Allow this MCP tool call?' });
+      act(() => bridge.emit('consents.changed', { upsert: [], removed: [mcpCall.id] }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(decideCalls()).toEqual([]);
+    });
   });
 
   describe('agent-switch', () => {

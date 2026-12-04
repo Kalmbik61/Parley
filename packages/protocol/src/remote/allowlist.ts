@@ -281,6 +281,8 @@ export const REMOTE_MCP_ENABLED_MAX = 200;
 const MCP_NAME_MAX = 200;
 /** Номер карточки согласия хоста: `c-NN`. */
 const CONSENT_ID = /^c-\d+$/;
+const MCP_CALL_CONSENT_PREFIX = 'mcp-call-';
+const MCP_CALL_CONSENT_KEYS = new Set(['id', 'decision']);
 const ROLE_CHANGE_KEYS: ReadonlySet<string> = new Set(['from', 'to']);
 const ROLE_ID_MAX = 200;
 /** Role change acknowledgement of an `agent-switch` card (spec 2026-11-12, 2.4): `{from, to}` only, `to` may be null. */
@@ -413,6 +415,10 @@ export const REMOTE_PARAM_RULES: Readonly<Record<string, RemoteParamRule>> = {
   },
   'consents.decide': params => {
     const p = record(params);
+    if (typeof p?.id === 'string' && p.id.startsWith(MCP_CALL_CONSENT_PREFIX)) {
+      return UUID.test(p.id.slice(MCP_CALL_CONSENT_PREFIX.length)) && onlyKeys(p, MCP_CALL_CONSENT_KEYS) &&
+        (p.decision === 'allow' || p.decision === 'deny' || p.decision === 'always-allow');
+    }
     return (
       p !== null &&
       onlyKeys(p, CONSENT_DECIDE_KEYS) &&

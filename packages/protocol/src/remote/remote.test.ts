@@ -139,6 +139,17 @@ describe('allowlist', () => {
     expect(checkRemoteParams('consents.decide', null)).toBe(false);
   });
 
+  it('пропускает три решения для карточки MCP-вызова только с её id и без полей других карточек', () => {
+    const id = 'mcp-call-3ebf7a62-5581-432a-98ff-719d57ed3fb6';
+    for (const decision of ['allow', 'deny', 'always-allow']) {
+      expect(checkRemoteParams('consents.decide', { id, decision })).toBe(true);
+    }
+    expect(checkRemoteParams('consents.decide', { id: 'mcp-call-1', decision: 'always-allow' })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id: 'c-1', decision: 'always-allow' })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'allow', enabled: [] })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'always-allow', revision: 1 })).toBe(false);
+  });
+
   it('A28 (critic m6): consents.decide takes only id c-NN and decision', () => {
     expect(checkRemoteParams('consents.decide', { id: 'c-07', decision: 'deny' })).toBe(true);
     expect(checkRemoteParams('consents.decide', { id: 'c-1', decision: 'allow', extra: 1 })).toBe(false);

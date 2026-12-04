@@ -1,7 +1,7 @@
 // Действия человека (спека §10.1, §11.4): итог — `applied | conflict | stale | lost`. Изменяющий вызов после потери
 // соединения не повторяется: клиент перечитывает состояние и называет итог по его данным.
 import type { FeedDecision, Message, RoleList } from '@parley/core';
-import type { Result } from '@parley/protocol';
+import type { ConsentDecision, Result } from '@parley/protocol';
 import { BRIDGE_CALL_DEADLINE_MS } from './rpc.js';
 import { remoteWorksSnapshotSchema, type RemoteRoom } from '@parley/protocol/remote';
 import type { RemoteStore } from './store.js';
@@ -560,7 +560,7 @@ export async function decideConsent(
   store: RemoteStore,
   rpc: Rpc,
   id: string,
-  decision: 'allow' | 'deny',
+  decision: ConsentDecision,
   /** Карточка `project-mcp`: `enabled` — пары включённых серверов (только `allow`), `revision` — ревизия карточки (с обоими решениями). */
   extra?: ConsentExtra,
 ): Promise<DecideConsentOutcome> {
