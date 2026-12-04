@@ -671,6 +671,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       },
     });
   const toolsEndpoint = createToolsEndpoint({
+    requestMcpCall: (...args) => consentsService.requestMcpCall(...args),
     authenticate: (req) => browserEndpoint.authenticate(req),
     contextFor: toolContextFor,
     log,

@@ -1,5 +1,6 @@
 // Сборка ядра клиента: стор + перечитыватель карточек + действия + подтягивание писем. UI берёт отсюда стор и методы.
 import type { FeedDecision } from '@parley/core';
+import type { ConsentDecision } from '@parley/protocol';
 import {
   createRoom,
   checkTrust,
@@ -84,7 +85,7 @@ export interface RemoteClient {
   switchOptions(ref: SessionRef): Promise<SwitchOptionsOutcome>;
   /** Заменить агента сессии; без автоповтора и без `force`. */
   switchAgent(params: SwitchAgentParams): Promise<SwitchAgentOutcome>;
-  decideConsent(id: string, decision: 'allow' | 'deny', extra?: ConsentExtra): Promise<DecideConsentOutcome>;
+  decideConsent(id: string, decision: ConsentDecision, extra?: ConsentExtra): Promise<DecideConsentOutcome>;
   /** Соединение готово / ушло; ведёт и перечитыватель карточек, и подписки. */
   setConnected(connected: boolean): void;
   setForeground(foreground: boolean): void;

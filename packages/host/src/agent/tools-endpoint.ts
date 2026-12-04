@@ -9,6 +9,7 @@ import {
   type ToolRunner,
 } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
+import type { ConsentsService } from '../consents/consents-service.js';
 import type { Log } from '../log.js';
 import { createSessionMcpBroker } from '../mcp-broker/session-tools.js';
 
@@ -143,6 +144,7 @@ export function createToolsEndpoint(options: {
   /** Журнал хоста: сюда идут отказы маршрута с причиной. */
   log: Log;
   now?: () => number;
+  requestMcpCall?: ConsentsService['requestMcpCall'];
   /**
    * The process generation of the session when a request arrives (`ActivityService.processGeneration`); it goes back to
    * `onList` with the answer, so a list asked by a replaced process does not count for its successor.
@@ -160,7 +162,7 @@ export function createToolsEndpoint(options: {
   launchOf(ref: SessionRef): ToolLaunch | undefined;
 } {
   const { log } = options;
-  const mcpBroker = createSessionMcpBroker(log);
+  const mcpBroker = createSessionMcpBroker(log, options.requestMcpCall);
   const now = options.now ?? Date.now;
   const sessions = new Map<string, SessionTools>();
 

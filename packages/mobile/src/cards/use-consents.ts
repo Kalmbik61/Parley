@@ -1,7 +1,7 @@
 // Pending consent cards for a screen, with the 2 s line after a card goes (D1 §7.3): our own answer ("Allowed", "Denied")
 // or "Answered at your Mac" when `consents.changed` removed it without us.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ConsentCard } from '@parley/protocol';
+import type { ConsentCard, ConsentDecision } from '@parley/protocol';
 import { DEMO_CONSENT_NOTES } from '../dev/demo';
 import { DEMO } from '../dev/flags';
 import { haptic } from '../haptics';
@@ -21,7 +21,7 @@ export interface ConsentRow {
 
 const LINGER_MS = 2000;
 
-export function useConsents(): { rows: ConsentRow[]; decide(card: ConsentCard, decision: 'allow' | 'deny', enabled?: ReadonlyArray<{ name: string; fingerprint: string }>): Promise<void> } {
+export function useConsents(): { rows: ConsentRow[]; decide(card: ConsentCard, decision: ConsentDecision, enabled?: ReadonlyArray<{ name: string; fingerprint: string }>): Promise<void> } {
   const client = useClient();
   const state = useRemoteState();
   const items = state?.consents.items;
@@ -40,7 +40,7 @@ export function useConsents(): { rows: ConsentRow[]; decide(card: ConsentCard, d
     for (const [id, card] of known.current) {
       if (now.has(id)) continue;
       known.current.delete(id);
-      const message = ours.current.get(id) ?? 'Answered at your Mac';
+      const message = ours.current.get(id) ?? (card.kind === 'mcp-call' ? CONSENT_TEXT['no-longer-pending'] : 'Answered at your Mac');
       ours.current.delete(id);
       setLingering((l) => ({ ...l, [id]: { card, message } }));
       setTimeout(() => setLingering((l) => Object.fromEntries(Object.entries(l).filter(([k]) => k !== id))), LINGER_MS);
@@ -49,7 +49,7 @@ export function useConsents(): { rows: ConsentRow[]; decide(card: ConsentCard, d
   }, [pending]);
 
   const decide = useCallback(
-    async (card: ConsentCard, decision: 'allow' | 'deny', enabled?: ReadonlyArray<{ name: string; fingerprint: string }>): Promise<void> => {
+    async (card: ConsentCard, decision: ConsentDecision, enabled?: ReadonlyArray<{ name: string; fingerprint: string }>): Promise<void> => {
       if (client === null || busyId !== null) return;
       setBusyId(card.id);
       setNotes((n) => Object.fromEntries(Object.entries(n).filter(([k]) => k !== card.id)));

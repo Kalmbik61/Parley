@@ -11,7 +11,7 @@
  */
 
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
-import type { ConsentCard, EventData } from '@parley/protocol';
+import type { ConsentCard, ConsentDecision, EventData } from '@parley/protocol';
 import type { IslandBridge } from '../../../shared/island.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { isKnownConsent } from '../../lib/known-consent.js';
@@ -35,7 +35,7 @@ export interface ConsentsState {
   apply(change: EventData<'consents.changed'>): void;
   replace(items: readonly ConsentCard[]): void;
   /** `enabled` — только для карточки `project-mcp`: включённые пары `{name, fingerprint}`. */
-  decide(id: string, decision: 'allow' | 'deny', enabled?: Array<{ name: string; fingerprint: string }>, revision?: number): Promise<void>;
+  decide(id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number): Promise<void>;
 }
 
 const pending = (cards: readonly ConsentCard[]): ConsentCard[] => cards.filter((card) => card.state === 'pending' && isKnownConsent(card));

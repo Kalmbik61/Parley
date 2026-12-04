@@ -10,7 +10,7 @@
 
 import { create } from 'zustand';
 import type { WindowWorkEntry } from '@parley/core';
-import type { AgentSwitchCard, ConsentCard, FolderTrustCard } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, ConsentDecision, FolderTrustCard } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { isKnownConsent } from '../lib/known-consent.js';
@@ -27,7 +27,7 @@ export interface ConsentsState {
   init: (bridge: ConsentBridge) => () => void;
   /** `consents.decide`; ошибку хоста бросает вызывающему (тост — у него). */
   /** `enabled` и `revision` — только для карточки `project-mcp`: включённые пары и номер списка, который видел человек. */
-  decide: (id: string, decision: 'allow' | 'deny', enabled?: Array<{ name: string; fingerprint: string }>, revision?: number) => Promise<{ applied: boolean }>;
+  decide: (id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number) => Promise<{ applied: boolean }>;
   ask: (id: string) => void;
   stopAsking: () => void;
 }
