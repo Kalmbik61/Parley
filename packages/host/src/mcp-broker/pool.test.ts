@@ -501,6 +501,34 @@ describe('McpPool', () => {
       l4.release();
     });
 
+    it('шум в stdout (не-JSON строки) — не падение: соединение живое', async () => {
+      const target = makePool();
+      const record = stdioRecord('pool-noise', 'session');
+      const lease = await target.acquire(record, ctx('s-1'));
+
+      // Сервер печатает три не-JSON строки в протокольный stdout: SDK зовёт на каждую
+      // onerror и читает дальше — соединение живо, помечать его crashed нельзя (ревью s-760).
+      await lease.invoke((connection) =>
+        connection.client.callTool({
+          name: 'probe',
+          arguments: { noise: 'banner line 1\nlog: not json\n***' },
+        }),
+      );
+
+      // Каталог и последующие вызовы работают, crashed и отказного failing нет.
+      const tools = await lease.invoke((connection) => connection.listTools());
+      expect(tools.map((tool) => tool.name)).toEqual(['probe']);
+      expect((await probe(lease)).pid).toBeGreaterThan(0);
+      expect(statusesFor('pool-noise')).toEqual(['connecting', 'ready']);
+      expect(target.failingReason('pool-noise')).toBeUndefined();
+
+      // Соединение то же — шум его не закрыл, переподключения не было.
+      const again = await target.acquire(record, ctx('s-1'));
+      expect(again.connection).toBe(lease.connection);
+      lease.release();
+      again.release();
+    });
+
     it('битая команда — ошибка acquire, следующий acquire retry-ит', async () => {
       const target = makePool();
       const record = stdioRecord('pool-bad', 'session');

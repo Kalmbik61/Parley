@@ -7,6 +7,10 @@
  * Аргумент `exit` (добавлен в T2.2): пишет маркер в stderr и завершает процесс с заданным
  * кодом, не отвечая на запрос — имитация падения сервера для проверки обработки пулом (§4.3).
  * Отдельного инструмента нет, чтобы список инструментов фикстуры остался прежним (T2.1).
+ *
+ * Аргумент `noise` (добавлен в T2.2 по ревью s-760): печатает свои строки в stdout перед
+ * ответом. Это шум вроде лога сервера — не JSON-RPC: транспорт вызывает `onerror` и читает
+ * дальше, живой сервер помечать crashed нельзя.
  */
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -27,6 +31,10 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
         properties: {
           exit: { type: 'integer', description: 'код, с которым процесс завершится' },
           tail: { type: 'string', description: 'маркер, записанный в stderr перед выходом' },
+          noise: {
+            type: 'string',
+            description: 'строки не-JSON, записанные в stdout перед ответом',
+          },
         },
         additionalProperties: false,
       },
@@ -39,6 +47,15 @@ server.setRequestHandler(CallToolRequestSchema, (request) => {
     throw new Error(`Неизвестный инструмент: ${request.params.name}`);
   }
   const args = request.params.arguments ?? {};
+  if (typeof args.noise === 'string') {
+    // Шум в протокольном канале до ответа: клиент обязан его пережить (строку ниже не
+    // разобрать как JSON-RPC, транспорт зовёт onerror и читает дальше).
+    for (const line of args.noise.split('\n')) {
+      if (line !== '') {
+        process.stdout.write(`${line}\n`);
+      }
+    }
+  }
   if (Number.isInteger(args.exit)) {
     // Маркер уходит в stderr (пул кладёт его хвост в сообщение об ошибке), процесс завершается
     // без ответа клиенту: это падение соединения, а не завершённый вызов.

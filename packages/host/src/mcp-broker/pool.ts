@@ -138,6 +138,11 @@ interface PoolEntry {
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** Код/сигнал выхода stdio-процесса; ловится с события `exit` ребёнка (SDK его теряет). */
   exitInfo: { code: number | null; signal: NodeJS.Signals | null } | null;
+  /**
+   * Счётчик ошибок транспорта (`client.onerror`): не-JSON строки в stdout, ошибки отдельных
+   * сообщений. Соединение при этом живо — на падения (состояние, статусы) не влияет.
+   */
+  transportErrors: number;
   /** Причина гибели записи: `crashed` или `closed`; пока `null`, соединение живо. */
   error: McpPoolError | null;
   errorWaiters: Array<(error: McpPoolError) => void>;
@@ -355,6 +360,7 @@ export class McpPool {
       sessions: new Set<string>(),
       idleTimer: undefined,
       exitInfo: null,
+      transportErrors: 0,
       error: null,
       errorWaiters: [],
     };
@@ -406,9 +412,15 @@ export class McpPool {
   }
 
   /**
-   * Подписка на гибель соединения: SDK зовёт `client.onclose` когда транспорт закрылся (падении
-   * процесса, разрыве HTTP/SSE) и `client.onerror` на ошибках транспорта. `Client` в SDK 1.30.0
-   * эти поля не использует, они свободны для наблюдателя.
+   * Подписка на гибель соединения: падение — это только `client.onclose`, который SDK зовёт,
+   * когда транспорт действительно закрылся (процесс вышел, сокет HTTP/SSE оборвался). `Client`
+   * в SDK 1.30.0 поле `onclose` не использует, оно свободно для наблюдателя.
+   *
+   * `client.onerror` падением не считается: StdioClientTransport зовёт его на каждую строку
+   * stdout, которая не разбирается как JSON-RPC (`processReadBuffer` ловит ошибку и продолжает
+   * читать дальше), а Protocol — на ошибки отдельных сообщений. Сервер, печатающий в stdout
+   * баннер или лог, жив и здоров, поэтому на `onerror` растём только счётчик шума (без значений,
+   * чтобы в журнал не попали секреты из строки), а состояние и статус не меняются.
    *
    * Код выхода SDK теряет (`_process.on('close', _code => …)`), а он нужен сообщению §4.3,
    * поэтому пул сам слушает `exit` дочернего процесса, который транспорт держит в `_process`.
@@ -422,8 +434,9 @@ export class McpPool {
     connection.client.onclose = (): void => {
       this.onConnectionLost(entry, record);
     };
+    // Шум в stdout — не падение: соединение живо, инкрементируем только счётчик.
     connection.client.onerror = (): void => {
-      this.onConnectionLost(entry, record);
+      entry.transportErrors += 1;
     };
     const transport = connection.client.transport;
     if (transport === undefined) {
