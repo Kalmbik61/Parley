@@ -8,6 +8,7 @@ import type {
   ResourceContents,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpServerRecord } from '@parley/core';
+import { secretValues } from '../capabilities/redact.js';
 import type { McpConnection } from './connection.js';
 import type { McpProgressEvent } from './notifications.js';
 import { McpPoolError } from './pool.js';
@@ -475,21 +476,29 @@ export async function callTool(
   ctx: McpPoolContext,
   request: McpCallToolRequest,
 ): Promise<McpToolOutcome> {
+  const onProgress = request.onProgress;
+  const argumentSecrets = onProgress === undefined ? [] : secretValues(request.args);
   const raw = await runRequest(
     pool,
     record,
     ctx,
     `tool "${request.name}"`,
     request,
-    ({ client, notifications }, options) =>
-      notifications.withProgress(request.callId, request.onProgress, (progressToken) =>
+    (connection, options) => {
+      const { client, notifications } = connection;
+      const progress = onProgress === undefined ? undefined : ({ message, ...event }: McpProgressEvent) => {
+        const text = message === undefined ? null : connection.progressMessage(message, argumentSecrets);
+        onProgress({ ...event, ...(text === null ? {} : { message: text.slice(0, 512) }) });
+      };
+      return notifications.withProgress(request.callId, progress, (progressToken) =>
         // Второй аргумент — схема результата; оставляем дефолтную CallToolResultSchema.
         client.callTool({
           name: request.name,
           arguments: request.args ?? {},
           ...(progressToken === undefined ? {} : { _meta: { progressToken } }),
         }, undefined, options),
-      ),
+      );
+    },
   );
   // SDK объявляет результат объединением со старой формой `{toolResult}` — она приходит только
   // с CompatibilityCallToolResultSchema, которую мы не передаём.

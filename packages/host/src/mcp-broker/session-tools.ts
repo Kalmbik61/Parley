@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { readMap, readRegistry, resolveValues, workPaths, type McpContext, type McpServerRecord } from '@parley/core';
+import { newTool, readMap, readRegistry, resolveValues, workPaths, type FeedMcpOutcome, type FeedTool, type FeedToolStatus, type McpContext, type McpServerRecord } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
 import type { Log } from '../log.js';
-import { callTool, getPrompt, readResource } from './call.js';
+import { callTool, getPrompt, McpCallError, readResource } from './call.js';
 import { McpConnectionError } from './connection.js';
+import type { McpProgressEvent } from './notifications.js';
 import { McpPool, McpPoolError, type McpPoolContext } from './pool.js';
 
 type SessionBroker = NonNullable<McpContext['mcpBroker']>;
@@ -100,13 +101,17 @@ function boundedCatalog(catalogs: Catalog[], maxBytes: number): CallToolResult {
 }
 
 /** Пул один на маршрут хоста. Контекст брокера связан с токеном сессии, а не полями запроса агента. */
-export function createSessionMcpBroker(log: Log) {
+export function createSessionMcpBroker(
+  log: Log, onCall?: (ref: SessionRef, item: FeedTool) => void, now = Date.now,
+) {
   const pool = new McpPool({ resolveValues, log });
   return {
     forSession(ref: SessionRef): SessionBroker {
       const sessionId = refKey(ref);
       const projectDir = resolve(ref.projectPath);
-      return async (request, signal) => {
+      const invoke = async (
+        request: Parameters<SessionBroker>[0], signal?: AbortSignal, onProgress?: (event: McpProgressEvent) => void,
+      ): Promise<CallToolResult> => {
         // Читаем атомарный снимок на каждый вызов, даже если исполнитель сессии и соединение уже существуют.
         const records = (await readRegistry()).filter(record => visible(record, projectDir));
         const candidates = request.server === null ? records : records.filter(record => record.id === request.server);
@@ -141,12 +146,46 @@ export function createSessionMcpBroker(log: Log) {
           }
           const { truncated, artifacts, ...result } = await callTool(pool, record, ctx, {
             ...base, name: request.tool, args: request.arguments,
+            ...(onProgress === undefined ? {} : { onProgress }),
           });
           return { ...result, ...(truncated ? { truncated, artifacts } : {}) };
         }
         return textResult(request.op === 'readResource'
           ? await readResource(pool, record, ctx, { ...base, uri: request.uri })
           : await getPrompt(pool, record, ctx, { ...base, name: request.name, args: request.arguments }));
+      };
+      return async (request, signal) => {
+        if (request.op !== 'call' || onCall === undefined) return invoke(request, signal);
+        const at = () => new Date(now()).toISOString();
+        const item: FeedTool = { ...newTool(`mcp:${randomUUID()}`, `${request.server}.${request.tool}`, {}, at(), null), mcp: {} };
+        const publish = (update: FeedTool): void => {
+          try {
+            onCall(ref, update);
+          } catch {
+            log.warn('MCP call activity listener failed', { sessionId: ref.sessionId });
+          }
+        };
+        const finish = (outcome: FeedMcpOutcome): void => {
+          const status: FeedToolStatus = outcome === 'ok' ? 'done' : outcome === 'cancelled' ? 'rejected' : 'failed';
+          publish({ ...item, status, endedAt: at(), mcp: { outcome } });
+        };
+        publish(item);
+        try {
+          const result = await invoke(request, signal, ({ progress, total, message }) => {
+            publish({
+              ...item, mcp: { progress: {
+                progress,
+                ...(total === undefined ? {} : { total }),
+                ...(message === undefined ? {} : { message }),
+              } },
+            });
+          });
+          finish(result.isError === true ? 'error' : 'ok');
+          return result;
+        } catch (error) {
+          finish(error instanceof McpCallError ? error.kind : signal?.aborted === true ? 'cancelled' : 'error');
+          throw error;
+        }
       };
     },
     closeSession(ref: SessionRef): Promise<void> {

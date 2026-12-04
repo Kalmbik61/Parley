@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   AGENT_TOOLS_REQUEST_BYTES,
   createToolRunner,
+  type FeedTool,
   type McpContext,
   type RemoteToolRequest,
   type RemoteToolResponse,
@@ -143,6 +144,7 @@ export function createToolsEndpoint(options: {
   /** Журнал хоста: сюда идут отказы маршрута с причиной. */
   log: Log;
   now?: () => number;
+  onMcpCall?(ref: SessionRef, item: FeedTool): void;
   /**
    * The process generation of the session when a request arrives (`ActivityService.processGeneration`); it goes back to
    * `onList` with the answer, so a list asked by a replaced process does not count for its successor.
@@ -160,8 +162,8 @@ export function createToolsEndpoint(options: {
   launchOf(ref: SessionRef): ToolLaunch | undefined;
 } {
   const { log } = options;
-  const mcpBroker = createSessionMcpBroker(log);
   const now = options.now ?? Date.now;
+  const mcpBroker = createSessionMcpBroker(log, options.onMcpCall, now);
   const sessions = new Map<string, SessionTools>();
 
   function toolsOf(ref: SessionRef, launch: ToolLaunch): SessionTools {

@@ -124,6 +124,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     };
   }
   if (name === 'slow') {
+    const progressToken = request.params._meta?.progressToken;
+    if (progressToken !== undefined && args.apiKey !== undefined) {
+      await server.notification({
+        method: 'notifications/progress',
+        params: {
+          progressToken, progress: 2, total: 5,
+          message: `Обработка ${process.env.FIXTURE_PROGRESS_SECRET} ${args.apiKey}`,
+        },
+      });
+    }
     // Долгий ответ: клиент успевает прислать отмену, а SDK не отправит ответ по неё.
     // Файл-маркер по `notifications/cancelled` пишет обёртка транспорта — в валидированном
     // запросе `id` уже нет.

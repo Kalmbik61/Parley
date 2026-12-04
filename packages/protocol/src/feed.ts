@@ -14,7 +14,7 @@ import { z } from 'zod';
 import type { FeedCardState, FeedDecision, FeedItem } from '@parley/core';
 
 /** Версия схемы ленты: растёт с каждым добавленным полем элемента или решения. */
-export const FEED_SCHEMA_VERSION = 4;
+export const FEED_SCHEMA_VERSION = 5;
 
 /** = `FEED_RESULT_LIMIT` core: символов сводки результата инструмента. */
 export const FEED_RESULT_LIMIT = 64 * 1024;
@@ -170,6 +170,14 @@ const tool = z.strictObject({
   patchTruncated: z.boolean().exactOptional(),
   agentId: z.string().exactOptional(),
   endedAt: z.string().exactOptional(),
+  mcp: z.strictObject({
+    progress: z.strictObject({
+      progress: z.number(),
+      total: z.number().exactOptional(),
+      message: z.string().max(FEED_INPUT_LIMIT).exactOptional(),
+    }).exactOptional(),
+    outcome: z.enum(['ok', 'error', 'cancelled', 'timeout']).exactOptional(),
+  }).exactOptional(),
 });
 
 const cardBase = {

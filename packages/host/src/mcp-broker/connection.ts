@@ -15,6 +15,7 @@ import { Stream } from 'node:stream';
 import type { Readable } from 'node:stream';
 import type { McpServerRecord, McpTransport } from '@parley/core';
 import type { Log } from '../log.js';
+import { safeText, secretValues } from '../capabilities/redact.js';
 import { readHostVersion } from '../version.js';
 import { CatalogCache, McpNotifications } from './notifications.js';
 import { isMcpAuthError, MCP_AUTH_REQUIRED_MESSAGE } from './oauth.js';
@@ -253,6 +254,7 @@ export class McpConnection {
     client: Client,
     transport: Transport,
     stderr: StderrTail,
+    private readonly progressSecrets: readonly string[],
     log?: Log,
   ) {
     this.serverId = serverId;
@@ -262,6 +264,11 @@ export class McpConnection {
     this.notifications = new McpNotifications(client, serverId, (catalog) => {
       this.catalogs[catalog].clear();
     }, log);
+  }
+
+  /** В тексте прогресса сервер может повторить переданные ему значения. */
+  progressMessage(message: string, argumentSecrets: readonly string[]): string | null {
+    return safeText(message, [...this.progressSecrets, ...argumentSecrets].sort((a, b) => b.length - a.length));
   }
 
   /**
@@ -279,7 +286,8 @@ export class McpConnection {
       { name: 'parley-host', title: 'Parley', version: readHostVersion() },
       { capabilities: {} },
     );
-    const connection = new McpConnection(record.id, client, transport, stderr, log);
+    const progressSecrets = secretValues({ ...record.transport, env: values.env, headers: values.headers });
+    const connection = new McpConnection(record.id, client, transport, stderr, progressSecrets, log);
     try {
       await client.connect(transport);
     } catch (cause) {

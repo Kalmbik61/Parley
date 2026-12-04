@@ -16,8 +16,10 @@
 import { useMemo, useState } from 'react';
 import { Ban, Check, ChevronRight, LoaderCircle, X } from 'lucide-react';
 import type { FeedTool, FeedToolStatus } from '@parley/core';
+import { appI18n } from '../../../shared/app-locale.js';
 import { S } from '../../../shared/strings.js';
 import { cn } from '../../lib/cn.js';
+import { formatDuration } from '../../lib/metrics-line.js';
 import { toolHeadline } from '../feed-model.js';
 import { DiffHunks } from './DiffHunks.js';
 import { ToolImages } from './ToolImages.js';
@@ -53,12 +55,23 @@ function Note({ children }: { children: string }): JSX.Element {
 
 export function ToolItem({ item, compact = false, archived = false, expanded, onToggle }: ToolItemProps): JSX.Element {
   const [ownOpen, setOwnOpen] = useState(false);
-  const open = expanded ?? ownOpen;
+  const hasDetails = item.mcp === undefined;
+  const open = hasDetails && (expanded ?? ownOpen);
   const toggle = onToggle ?? (() => setOwnOpen((value) => !value));
   const headline = toolHeadline(item.name, item.input);
   // Вход `Write` бывает в сотни КБ: JSON строится, только пока вызов раскрыт, и лишь при новом входе.
   const args = useMemo(() => (open ? JSON.stringify(item.input, null, 2) : ''), [open, item.input]);
-  const failedWord = item.status === 'failed' || item.status === 'rejected' ? S.chat.toolStatus[item.status] : null;
+  const outcome = item.mcp?.outcome;
+  const elapsed = outcome === undefined || item.endedAt === undefined ? Number.NaN : Date.parse(item.endedAt) - Date.parse(item.at);
+  const duration = !Number.isFinite(elapsed) ? null : elapsed >= 1000 ? formatDuration(elapsed)
+    : new Intl.NumberFormat(appI18n.locale, { style: 'unit', unit: 'millisecond' }).format(Math.max(0, elapsed));
+  const statusText = outcome !== undefined ? [S.chat.mcpOutcome[outcome], duration].filter(Boolean).join(' · ')
+    : item.status === 'failed' || item.status === 'rejected' ? S.chat.toolStatus[item.status] : null;
+  const progress = item.status === 'running' ? item.mcp?.progress : undefined;
+  const progressText = progress === undefined ? null : [
+    progress.total === undefined ? String(progress.progress) : `${progress.progress} / ${progress.total}`,
+    progress.message,
+  ].filter(Boolean).join(' · ');
   const images = archived ? [] : item.response?.images ?? [];
   const truncated = archived ? S.chat.previous.truncated : null;
 
@@ -66,7 +79,8 @@ export function ToolItem({ item, compact = false, archived = false, expanded, on
     <div data-testid="chat-tool" data-tool-status={item.status} className="flex min-w-0 flex-col gap-1.5">
       <button
         type="button"
-        aria-expanded={open}
+        aria-expanded={hasDetails ? open : undefined}
+        disabled={!hasDetails}
         title={headline.summary ?? headline.name}
         onClick={toggle}
         className={cn(
@@ -74,7 +88,9 @@ export function ToolItem({ item, compact = false, archived = false, expanded, on
           compact ? 'h-6 text-xs' : 'h-7 text-sm',
         )}
       >
-        <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} aria-hidden="true" />
+        {hasDetails ? (
+          <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} aria-hidden="true" />
+        ) : <span aria-hidden="true" className="size-3.5 shrink-0" />}
         {archived && item.status === 'running' ? null : <ToolStatusIcon status={item.status} />}
         <span data-tool-name="" className="max-w-[45%] shrink-0 truncate font-mono font-semibold">
           {headline.name}
@@ -84,7 +100,12 @@ export function ToolItem({ item, compact = false, archived = false, expanded, on
             {headline.summary}
           </span>
         )}
-        {failedWord === null ? null : <span className="ml-auto shrink-0 text-xs text-muted-foreground">{failedWord}</span>}
+        {progressText === null ? null : (
+          <span data-mcp-progress="" title={progressText} className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+            {progressText}
+          </span>
+        )}
+        {statusText === null ? null : <span className="ml-auto shrink-0 text-xs text-muted-foreground">{statusText}</span>}
       </button>
       {images.length === 0 ? null : (
         <div className="pl-6">

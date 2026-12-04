@@ -34,12 +34,15 @@ import {
   updateMap,
   updateRegistry,
   workPaths,
+  type FeedTool,
   type McpServerRecord,
   type ProviderRow,
   type ToolLaunch,
 } from '@parley/core';
-import type { SessionRef } from '@parley/protocol';
+import { feedItem, type SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeFeedDeps } from '../../test/feed-fakes.js';
+import { createFeedService, type FeedService } from '../feed/feed-service.js';
 import type { ActivityService } from '../activity/activity-service.js';
 import { createBrowserEndpoint } from './browser-endpoint.js';
 import { createAttemptsEndpoint } from './attempts-endpoint.js';
@@ -96,6 +99,7 @@ async function boot(
     now?: () => number;
     pollMs?: number;
     onList?: (ref: SessionRef, generation: number | null) => void;
+    onMcpCall?: (ref: SessionRef, item: FeedTool) => void;
     generationOf?: (ref: SessionRef) => number | null;
   } = {},
 ) {
@@ -135,6 +139,7 @@ async function boot(
     log,
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.onList === undefined ? {} : { onList: options.onList }),
+    ...(options.onMcpCall === undefined ? {} : { onMcpCall: options.onMcpCall }),
     ...(options.generationOf === undefined ? {} : { generationOf: options.generationOf }),
   });
   // Закрытия соединений считает сам тест: его слушатель `close` ставится раньше хостового, и когда счётчик вырос,
@@ -214,6 +219,61 @@ const serverRecord = (overrides: Partial<McpServerRecord> = {}): McpServerRecord
 });
 
 describe('MCP реестр в инструментах сессии', () => {
+  it('обновляет одну строку ленты при старте, прогрессе и завершении вызова MCP', async () => {
+    const at = Date.parse('2026-12-04T00:00:00.000Z');
+    let now = at;
+    let feed: FeedService | undefined;
+    const updates: FeedTool[] = [];
+    const { endpoint, ref, post } = await boot({
+      now: () => now,
+      onMcpCall(target, item) {
+        updates.push(item);
+        feed?.mcpCall(target, item);
+        if (item.mcp?.progress !== undefined) now = at + 2000;
+      },
+    });
+    feed = createFeedService(fakeFeedDeps([{ ref, provider: 'claude' }]).deps);
+    const call = (tool: string, args: Record<string, unknown> = {}) => ({
+      op: 'call', launch: {}, name: 'mcp_call', callId: randomUUID(),
+      args: { server: 'fixture', tool, arguments: args },
+    });
+    try {
+      await updateRegistry(() => [serverRecord({
+        transport: { ...fixtureTransport, env: { FIXTURE_PROGRESS_SECRET: 'fixture-env-secret' } },
+      })]);
+      const request = call('slow', { ms: 350, apiKey: 'fixture-argument-secret' });
+      const pending = post(request);
+      await expect.poll(async () => (await feed.snapshot(ref)).items[0], POLL).toMatchObject({
+        status: 'running', mcp: { progress: { progress: 2, total: 5 } },
+      });
+      expect((await pending).result).toMatchObject({ content: [{ text: 'done' }] });
+
+      const [started, progressing, finished] = updates.map(item => feedItem.parse(item));
+      expect(updates).toHaveLength(3);
+      expect(started).toMatchObject({ kind: 'tool', name: 'fixture.slow', status: 'running', input: {}, mcp: {} });
+      expect(progressing).toMatchObject({
+        id: started!.id, status: 'running',
+        mcp: { progress: { progress: 2, total: 5, message: 'Обработка [redacted] [redacted]' } },
+      });
+      expect(finished).toMatchObject({
+        id: started!.id, status: 'done', endedAt: new Date(at + 2000).toISOString(), mcp: { outcome: 'ok' },
+      });
+      expect(updates[2]!.mcp?.progress).toBeUndefined();
+      expect(JSON.stringify(updates)).not.toMatch(/fixture-(env|argument)-secret/);
+
+      await post(request);
+      expect(updates).toHaveLength(3);
+      expect((await post(call('unknown'))).result).toMatchObject({ isError: true });
+      expect((await feed.snapshot(ref)).items).toEqual([
+        finished,
+        expect.objectContaining({ name: 'fixture.unknown', status: 'failed', mcp: { outcome: 'error' } }),
+      ]);
+    } finally {
+      endpoint.forget(ref);
+      feed.stop();
+    }
+  });
+
   it('показывает новую запись в уже запущенной сессии и вызывает её инструмент через удалённый исполнитель', async () => {
     const { endpoint, ref, url, token, contextFor } = await boot();
     const runner = createRemoteToolRunner({ url, token }, {});
@@ -270,7 +330,8 @@ describe('MCP реестр в инструментах сессии', () => {
   });
 
   it('отменяет внешний вызов и не исполняет его повторно с тем же callId', async () => {
-    const { endpoint, ref, post, raw } = await boot();
+    const onMcpCall = vi.fn();
+    const { endpoint, ref, post, raw } = await boot({ onMcpCall });
     await updateRegistry(() => [serverRecord()]);
     const launch = {};
     const marker = path.join(home, 'cancelled.json');
@@ -291,6 +352,28 @@ describe('MCP реестр в инструментах сессии', () => {
       }
       await expect.poll(() => readFile(marker, 'utf8'), POLL).toContain('requestId');
       expect((await post(call)).result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('cancelled') }] });
+      expect(onMcpCall).toHaveBeenCalledTimes(2);
+      expect(onMcpCall).toHaveBeenLastCalledWith(ref, expect.objectContaining({
+        name: 'fixture.slow', status: 'rejected', mcp: { outcome: 'cancelled' },
+      }));
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
+  it('отличает тайм-аут MCP от других ошибок вызова', async () => {
+    const onMcpCall = vi.fn();
+    const { endpoint, ref, post } = await boot({ onMcpCall });
+    try {
+      await updateRegistry(() => [serverRecord({ timeoutSec: 1 })]);
+      const result = await post({
+        op: 'call', launch: {}, name: 'mcp_call', callId: randomUUID(),
+        args: { server: 'fixture', tool: 'slow', arguments: { ms: 5000 } },
+      });
+      expect(result.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('timed out') }] });
+      expect(onMcpCall).toHaveBeenLastCalledWith(ref, expect.objectContaining({
+        name: 'fixture.slow', status: 'failed', mcp: { outcome: 'timeout' },
+      }));
     } finally {
       endpoint.forget(ref);
     }

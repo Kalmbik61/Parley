@@ -127,6 +127,7 @@ const en = {
     toolImageOpen: 'Open image',
     toolImageUnavailable: 'Image unavailable',
     toolStatus: { running: 'Running', done: 'Done', failed: 'Failed', rejected: 'Rejected' },
+    mcpOutcome: { ok: 'OK', error: 'Error', cancelled: 'Cancelled', timeout: 'Timed out' },
     toolDetails: 'Show details',
     arguments: 'Arguments',
     result: 'Result',
@@ -591,6 +592,7 @@ const ru = {
     toolImage: (index, total) => `Изображение ${ruNumber(index)} из ${ruNumber(total)}`,
     toolImageOpen: 'Открыть изображение', toolImageUnavailable: 'Изображение недоступно',
     toolStatus: { running: 'Выполняется', done: 'Готово', failed: 'Сбой', rejected: 'Отклонено' },
+    mcpOutcome: { ok: 'Готово', error: 'Ошибка', cancelled: 'Отменено', timeout: 'Истёк тайм-аут' },
     toolDetails: 'Показать подробности', arguments: 'Аргументы', result: 'Результат',
     noResult: 'Результата пока нет', changes: 'Изменения',
     notice: {
