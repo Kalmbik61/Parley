@@ -224,7 +224,13 @@ class SecretOAuthClientProvider implements OAuthClientProvider {
       return 'unchanged';
     }
     if (registration.redirectUri === this.redirectUrl) return 'unchanged';
-    if (registration.source === 'manual') return 'manual-changed';
+    if (registration.source === 'manual') {
+      await updateState(this.serverId, (current) => ({
+        ...current,
+        clientRegistration: { source: 'manual', redirectUri: this.redirectUrl },
+      }));
+      return 'manual-changed';
+    }
     await updateState(this.serverId, (current) => {
       const next = {
         ...current,
@@ -427,8 +433,6 @@ export function createMcpOAuthService(options: McpOAuthOptions): McpOAuthService
             client: redirectChange === 'dcr-reset' ? 'dcr' : 'manual',
           });
         }
-        if (redirectChange === 'manual-changed')
-          throw new Error('manual client redirect URI changed');
         const result = await auth(provider, { serverUrl });
         if (result !== 'REDIRECT' || authorizationUrl === undefined || loginState === undefined) {
           throw new Error('authorization URL was not produced');
