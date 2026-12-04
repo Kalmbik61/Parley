@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "playwright": {
+      "type": "remote",
+      "url": "https://mcp.playwright.dev/mcp?source=opencode",
+      "headers": {
+        "Authorization": "Bearer fake-token-value-123"
+      },
+      "enabled": true
+    },
+    "figma": {
+      "type": "remote",
+      "url": "https://mcp.figma.com/mcp"
+    }
+  }
+}
