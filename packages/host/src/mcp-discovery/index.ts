@@ -62,12 +62,12 @@ export interface DiscoverAllResult {
 }
 
 /** Ключ совпадения по origin: провайдер, файл конфига и имя записи в нём (§4.8). */
-function originKey(server: { provider: string; file: string; name: string }): string {
+export function originKey(server: { provider: string; file: string; name: string }): string {
   return [server.provider, path.resolve(server.file), server.name].join('\u0000');
 }
 
 /** Два индекса реестра: по отпечатку и по origin. Первая встреча имени держит id — дубликаты не перебивают. */
-function registryIndexes(records: McpServerRecord[]): {
+export function registryIndexes(records: readonly McpServerRecord[]): {
   byFingerprint: Map<string, string>;
   byOrigin: Map<string, string>;
 } {
@@ -136,9 +136,11 @@ export async function discoverAll(options: DiscoverAllOptions): Promise<Discover
 
   const rows = new Map<string, McpDiscoveryRow>();
   for (const server of servers) {
+    const source = server.provider === 'kimi' || server.provider === 'grok'
+      ? { ...server, launchDisable: false as const } : server;
     const row = rows.get(server.fingerprint);
     if (row !== undefined) {
-      row.sources.push(server);
+      row.sources.push(source);
       continue;
     }
     // Объекты источников не пересобираются: поля расширения читателей (`hints`, `enabled`, `grok`,
@@ -147,7 +149,7 @@ export async function discoverAll(options: DiscoverAllOptions): Promise<Discover
       fingerprint: server.fingerprint,
       title: server.name,
       transport: server.transport,
-      sources: [server],
+      sources: [source],
       inRegistry: null,
     });
   }

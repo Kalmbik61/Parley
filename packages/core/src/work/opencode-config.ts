@@ -39,7 +39,7 @@ export interface OpencodePermission {
 }
 
 export interface OpencodeConfig {
-  mcp: Record<string, { type: 'local'; command: string[]; environment: Record<string, string> }>;
+  mcp: Record<string, { type: 'local'; command: string[]; environment: Record<string, string> } | { enabled: false }>;
   /** Ordered, the last match wins. */
   permissions: OpencodePermission[];
   model?: string;
@@ -51,6 +51,7 @@ export interface OpencodeConfig {
 export interface OpencodeConfigParams {
   /** Parley MCP parameters of the session (work dir, session id, channel, tool profile…). */
   mcp: McpConfigParams;
+  disableMcpServers?: readonly string[];
   /** Read-only role: deny the tools of `OPENCODE_READ_ONLY_DENY`. */
   readOnly?: boolean;
   /** `provider/model` or `provider/model#variant`; omitted for "Default". */
@@ -69,7 +70,7 @@ export function opencodePermissions(readOnly: boolean): OpencodePermission[] {
   ];
 }
 
-export function buildOpencodeConfig({ mcp, readOnly = false, model, instructions }: OpencodeConfigParams): OpencodeConfig {
+export function buildOpencodeConfig({ mcp, disableMcpServers, readOnly = false, model, instructions }: OpencodeConfigParams): OpencodeConfig {
   for (const file of instructions ?? []) {
     if (!path.isAbsolute(file)) throw new Error(`OpenCode needs an absolute instructions path: ${file}`);
   }
@@ -83,7 +84,10 @@ export function buildOpencodeConfig({ mcp, readOnly = false, model, instructions
     if (arg.endsWith('.js') && !path.isAbsolute(arg)) throw new Error(`OpenCode needs an absolute MCP entry path: ${arg}`);
   }
   return {
-    mcp: { [MCP_SERVER_NAME]: { type: 'local', command, environment: { ...server.env } } },
+    mcp: {
+      ...Object.fromEntries((disableMcpServers ?? []).map((id) => [id, { enabled: false as const }])),
+      [MCP_SERVER_NAME]: { type: 'local', command, environment: { ...server.env } },
+    },
     permissions: opencodePermissions(readOnly),
     ...(model === undefined ? {} : { model }),
     ...(instructions === undefined || instructions.length === 0 ? {} : { instructions: [...instructions] }),

@@ -71,7 +71,7 @@ const BARE_KEY = /^[A-Za-z0-9_-]+$/;
  * `-c`, не проверено, а лишний включённый сервер безопаснее неверной пары.
  */
 export function codexLeanFlags(serverIds: readonly string[]): string[] {
-  return serverIds
+  return [...new Set(serverIds)]
     .filter((id) => id !== MCP_SERVER_NAME && BARE_KEY.test(id))
     .flatMap((id) => ['-c', `mcp_servers.${id}.enabled=false`]);
 }

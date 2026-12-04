@@ -338,6 +338,41 @@ export function claudePluginServers(
   return servers;
 }
 
+/**
+ * Конфиг текущего запуска Claude, не для протокола: переносит полные записи в файл сессии.
+ * Проектные `.mcp.json` берёт только из уже одобренного снимка службы согласий.
+ */
+export async function readClaudeLaunchServers(
+  options: DiscoveryOptions,
+  input: {
+    file: string;
+    provider: string;
+    approved?: readonly { name: string; file: string; config: Record<string, unknown> }[];
+  },
+): Promise<Array<DiscoveredServer & { config: Record<string, unknown> }>> {
+  const read = await readJsonFile(input.file);
+  const data = read.status === 'valid' ? object(read.data) : null;
+  const ctx = { provider: input.provider, file: input.file, userHome: options.userHome };
+  function collect(value: unknown, scope: DiscoveredScope) {
+    const map = object(value);
+    if (map === null) return [];
+    return collectServers(map, { ...ctx, scope }).servers.map((server) => ({
+      ...server, config: object(map[server.name])!,
+    }));
+  }
+  const project = options.project;
+  const real = project === undefined ? undefined : await realpath(project).catch(() => project);
+  const local = project === undefined || real === undefined
+    ? null : projectRecord(object(data?.projects), project, real);
+  const approved = (input.approved ?? []).flatMap(({ name, file, config }) => {
+    if (name === PARLEY_SERVER) return [];
+    const server = toServer(name, config, { ...ctx, provider: 'claude', file, scope: 'project' });
+    return 'transport' in server ? [{ ...server, config }] : [];
+  });
+  // Порядок Claude: локальная запись проекта важнее `.mcp.json`, а та — пользовательской.
+  return [...collect(data?.mcpServers, 'user'), ...approved, ...collect(local?.mcpServers, 'project')];
+}
+
 /** Файл, откуда плагин берёт серверы: его `.mcp.json`, если путь известен, иначе метка плагина. */
 function pluginFile(plugin: Record<string, unknown>, id: string): string {
   const dir = [plugin.installPath, plugin.installedPath, plugin.path].find(
