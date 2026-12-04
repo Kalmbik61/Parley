@@ -22,6 +22,8 @@ import { capabilityMcpAdd, capabilityMcpTarget } from './capability-actions.js';
 import type { CapabilityActionResult } from './capability-actions.js';
 import { mcpDiscoverRequest } from './mcp-discover.js';
 import type { McpDiscoverResult } from './mcp-discover.js';
+import { mcpImportRequest, mcpProbeRequest } from './mcp-probe.js';
+import type { McpImportResult, McpProbeResult } from './mcp-probe.js';
 import { planMethodSchemas } from './plan-actions.js';
 import type { PlanMethodResults } from './plan-actions.js';
 import { assistantMethodSchemas } from './assistant.js';
@@ -270,6 +272,10 @@ export const METHODS = {
   // Сводка поиска MCP-серверов у провайдеров (план 2026-12-04, §4.6, задача T3.7): метод только
   // читает конфиги провайдеров и реестр, ничего не меняя. Без `project` — пользовательские конфиги.
   'mcp.discover': mcpDiscoverRequest,
+  // Проверка подключения черновика или записи реестра (§4.7) и «Скопировать в Parley» (§4.6):
+  // первый только подключается, второй пишет реестр и секреты. Оба — с экрана Настройки → MCP.
+  'mcp.probe': mcpProbeRequest,
+  'mcp.import': mcpImportRequest,
   'sessions.resumeInterrupted': z.object({ refs: z.array(sessionRef) }),
   'pty.attach': z.object({ ref: sessionRef }),
   'pty.detach': z.object({ ref: sessionRef }),
@@ -647,6 +653,10 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'capabilities.mcp.check': CapabilityActionResult;
   /** Строки сводки по `fingerprint` и диагностики читателей; значений `env` и `headers` в ответе нет. */
   'mcp.discover': McpDiscoverResult;
+  /** «работает» с числами каталогов, «нужен вход» или «не запускается» с сообщением и хвостом stderr. */
+  'mcp.probe': McpProbeResult;
+  /** `failed` — отказ `bad_request`, не ответ; здесь только сохранённая запись и итог проверки. */
+  'mcp.import': McpImportResult;
   'sessions.resumeInterrupted': { ok: true };
   /** Echo generation on raw input and resize when supplied. Other providers and older hosts omit it. */
   'pty.attach': { snapshot: string; cols: number; rows: number; generation?: string };

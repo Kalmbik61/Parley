@@ -28,10 +28,19 @@ import {
   type DiscoveredServer,
   type McpAuth,
   type McpTransport,
+  type McpValueMap,
   type StdioTransport,
 } from '@parley/core';
 import { parse as parseToml } from 'smol-toml';
-import type { DiscoveryDiagnostic, DiscoveryOptions, DiscoveryResult } from './types.js';
+import type {
+  DiscoveryDiagnostic,
+  DiscoveryOptions,
+  DiscoveryResult,
+  EntryHints,
+  EntryOptions,
+  EntryValues,
+} from './types.js';
+import { authOf, envRef, stringValues, variableNames, withoutValues } from './values.js';
 
 /** Подпапка конфига и имя файла — дома и в проекте одинаковые. */
 const CONFIG_DIR = '.codex';
@@ -153,22 +162,54 @@ function configTargets(options: DiscoveryOptions): ConfigTarget[] {
 /** Одна таблица `[mcp_servers.<имя>]`: сервер либо причина, по которой запись не годится. */
 type ParsedEntry = { server: CodexDiscoveredServer } | { problem: string };
 
-/** Сборка сервера из таблицы: транспорт по `url`/`command`, имена ключей, `auth` и подсказки. */
-function parseEntry(name: string, file: string, scope: DiscoveredScope, entry: Record<string, unknown>, userHome: string): ParsedEntry {
+/**
+ * Транспорт записи со значениями `env` и `headers` (§4.6): один разбор и для читателя (который
+ * карты обнуляет), и для переноса (который значения уносит в секреты). Ссылки на окружение хоста —
+ * `env_vars`, `env_http_headers`, `bearer_token_env_var` — записаны шаблоном `${VAR}`; раскрывает их
+ * перенос, и каждая переменная, которой нет, отклоняет перенос по имени.
+ */
+function entryTransport(entry: Record<string, unknown>): { transport: McpTransport } | { problem: string } {
   const url = string(entry['url']);
-  const command = string(entry['command']);
-  let transport: McpTransport;
   if (url !== undefined) {
     // `url` — удалённый сервер; если задан и `command`, Codex всё равно считает сервер HTTP.
-    transport = { kind: 'http', url, headers: {} };
-  } else if (command !== undefined) {
-    const stdio: StdioTransport = { kind: 'stdio', command, args: strings(entry['args']), env: {} };
-    const cwd = string(entry['cwd']);
-    if (cwd !== undefined) stdio.cwd = cwd;
-    transport = stdio;
-  } else {
-    return { problem: 'нет ни command, ни url' };
+    const headers: McpValueMap = { ...stringValues(entry['http_headers']) };
+    for (const [header, variable] of variableNames(entry['env_http_headers'])) headers[header] = envRef(variable);
+    const bearer = string(entry['bearer_token_env_var']);
+    if (bearer !== undefined && headers['Authorization'] === undefined)
+      headers['Authorization'] = `Bearer ${envRef(bearer)}`;
+    return { transport: { kind: 'http', url, headers } };
   }
+  const command = string(entry['command']);
+  if (command === undefined) return { problem: 'нет ни command, ни url' };
+  const env: McpValueMap = { ...stringValues(entry['env']) };
+  const vars = entry['env_vars'];
+  if (Array.isArray(vars)) {
+    for (const variable of strings(vars)) if (env[variable] === undefined) env[variable] = envRef(variable);
+  } else {
+    // Таблица `{ ИМЯ = значение }` — тот же `env`, просто записанный отдельным полем.
+    Object.assign(env, stringValues(vars));
+  }
+  const stdio: StdioTransport = { kind: 'stdio', command, args: strings(entry['args']), env };
+  const cwd = string(entry['cwd']);
+  if (cwd !== undefined) stdio.cwd = cwd;
+  return { transport: stdio };
+}
+
+/** Подсказки переноса (§4.6): белый список инструментов и тайм-аут — `tool_timeout_sec`, а без него `startup_timeout_sec`. */
+function entryHints(entry: Record<string, unknown>): EntryHints {
+  const hints: EntryHints = {};
+  const enabledTools = strings(entry['enabled_tools']);
+  if (enabledTools.length > 0) hints.allowTools = enabledTools;
+  const timeout = seconds(entry['tool_timeout_sec']) ?? seconds(entry['startup_timeout_sec']);
+  if (timeout !== undefined) hints.timeoutSec = Math.ceil(timeout);
+  return hints;
+}
+
+/** Сборка сервера из таблицы: транспорт по `url`/`command`, имена ключей, `auth` и подсказки. */
+function parseEntry(name: string, file: string, scope: DiscoveredScope, entry: Record<string, unknown>, userHome: string): ParsedEntry {
+  const built = entryTransport(entry);
+  if ('problem' in built) return built;
+  const transport: McpTransport = withoutValues(built.transport);
 
   const envKeys = unique([...names(entry['env']), ...envVars(entry['env_vars'])]);
   const headerNames = [...names(entry['http_headers']), ...names(entry['env_http_headers'])];
@@ -206,6 +247,32 @@ function parseEntry(name: string, file: string, scope: DiscoveredScope, entry: R
 }
 
 /**
+ * Записи `[mcp_servers.*]` одного файла и его диагностика: одна дорога для читателя и для переноса,
+ * чтобы у формата не появилось второго разбора. Отсутствующий файл — пусто без диагностики.
+ */
+async function readEntries(file: string): Promise<{ servers: Record<string, unknown>; diagnostics: DiscoveryDiagnostic[] }> {
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (error) {
+    // Отсутствующий конфиг — норма (Codex создаёт его при первом запуске), а не находка.
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { servers: {}, diagnostics: [] };
+    return { servers: {}, diagnostics: [{ file, message: `файл не читается: ${ioMessage(error)}` }] };
+  }
+  let document: unknown;
+  try {
+    document = parseToml(text);
+  } catch (error) {
+    return { servers: {}, diagnostics: [{ file, message: `TOML не разбирается: ${tomlMessage(error)}` }] };
+  }
+  const section = record(document) ? document['mcp_servers'] : undefined;
+  if (section === undefined) return { servers: {}, diagnostics: [] };
+  if (!record(section))
+    return { servers: {}, diagnostics: [{ file, message: 'секция mcp_servers разобрана не как таблица' }] };
+  return { servers: section, diagnostics: [] };
+}
+
+/**
  * Читатель конфигов Codex: `DiscoveryReader` с богатее на `hints` результатом.
  * `project` не задан — читается только пользовательский конфиг; файлов нет — список пуст без диагностик.
  */
@@ -214,33 +281,9 @@ export async function discoverCodex(options: DiscoveryOptions): Promise<CodexDis
   const diagnostics: DiscoveryDiagnostic[] = [];
 
   for (const target of configTargets(options)) {
-    let text: string;
-    try {
-      text = await readFile(target.file, 'utf8');
-    } catch (error) {
-      // Отсутствующий конфиг — норма (Codex создаёт его при первом запуске), а не находка.
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        diagnostics.push({ file: target.file, message: `файл не читается: ${ioMessage(error)}` });
-      }
-      continue;
-    }
-
-    let document: unknown;
-    try {
-      document = parseToml(text);
-    } catch (error) {
-      diagnostics.push({ file: target.file, message: `TOML не разбирается: ${tomlMessage(error)}` });
-      continue;
-    }
-
-    const section = record(document) ? document['mcp_servers'] : undefined;
-    if (section === undefined) continue;
-    if (!record(section)) {
-      diagnostics.push({ file: target.file, message: 'секция mcp_servers разобрана не как таблица' });
-      continue;
-    }
-
-    for (const [name, raw] of Object.entries(section)) {
+    const read = await readEntries(target.file);
+    diagnostics.push(...read.diagnostics);
+    for (const [name, raw] of Object.entries(read.servers)) {
       // Свой сервер человеку не предлагается: он уже в Parley (§4.6).
       if (name === MCP_SERVER_NAME) continue;
       if (!record(raw)) {
@@ -254,4 +297,19 @@ export async function discoverCodex(options: DiscoveryOptions): Promise<CodexDis
   }
 
   return { servers, diagnostics };
+}
+
+/**
+ * Значения одной записи `[mcp_servers.<имя>]` для переноса (план 2026-12-04, §4.6, задача T4.1):
+ * транспорт с настоящими `env`/`headers` (ссылки на окружение — шаблоном `${VAR}`) и подсказки
+ * переноса. `null` — записи в файле нет или её форма не разбирается; сервер `parley` не переносится.
+ */
+export async function readEntryValues(options: EntryOptions): Promise<EntryValues | null> {
+  if (options.name === MCP_SERVER_NAME) return null;
+  const read = await readEntries(options.file);
+  const raw = read.servers[options.name];
+  if (!record(raw)) return null;
+  const built = entryTransport(raw);
+  if ('problem' in built) return null;
+  return { transport: built.transport, auth: authOf(built.transport), hints: entryHints(raw) };
 }

@@ -24,16 +24,19 @@ import {
   isValidCustomProviderId,
   parleyHome,
 } from '@parley/core';
-import type { DiscoveredScope, DiscoveredServer, McpAuth, McpTransport } from '@parley/core';
+import type { DiscoveredScope, DiscoveredServer, McpAuth, McpTransport, StdioTransport } from '@parley/core';
 import { readdir, realpath } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import { object, readJsonFile } from '../capabilities/redact.js';
+import { authOf, stringValues, withoutValues } from './values.js';
 import type {
   DiscoveryDiagnostic,
   DiscoveryOptions,
   DiscoveryReader,
   DiscoveryResult,
+  EntryOptions,
+  EntryValues,
 } from './types.js';
 
 /** Имя собственного сервера Parley: такой сервер у провайдера не показывается (§4.6). */
@@ -55,6 +58,31 @@ function keysOf(value: unknown): string[] {
 }
 
 /**
+ * Транспорт одной записи Claude-формата со значениями `env` и `headers`: один разбор для читателя
+ * (он обнуляет карты) и для переноса (T4.1). `problem` — дословно та диагностика, что читатель
+ * отдавал и до появления переноса.
+ */
+function entryTransport(name: string, data: Record<string, unknown>): { transport: McpTransport } | { problem: string } {
+  const kind = transportKind(data);
+  if (kind === 'stdio') {
+    const command = typeof data.command === 'string' ? data.command : '';
+    if (command === '') return { problem: `Сервер «${name}»: stdio без command` };
+    const args = Array.isArray(data.args)
+      ? data.args.filter((arg): arg is string => typeof arg === 'string')
+      : [];
+    const transport: StdioTransport = { kind: 'stdio', command, args, env: stringValues(data.env) };
+    if (typeof data.cwd === 'string' && data.cwd !== '') transport.cwd = data.cwd;
+    return { transport };
+  }
+  if (kind === 'http' || kind === 'sse') {
+    const url = typeof data.url === 'string' ? data.url : '';
+    if (url === '') return { problem: `Сервер «${name}»: ${kind} без url` };
+    return { transport: { kind, url, headers: stringValues(data.headers) } };
+  }
+  return { problem: `Сервер «${name}»: ни command, ни url` };
+}
+
+/**
  * Одна запись `mcpServers` → `DiscoveredServer` (или диагностика, если форма не та).
  * `provider`, `file` и `scope` задаёт вызывающий: один и тот же разбор для конфига пользователя,
  * проектной записи и конфига своего провайдера.
@@ -66,28 +94,10 @@ function toServer(
 ): DiscoveredServer | DiscoveryDiagnostic {
   const data = object(raw);
   if (!data) return { file: ctx.file, message: `Сервер «${name}»: запись не объект` };
-  const kind = transportKind(data);
-  let transport: McpTransport;
-  if (kind === 'stdio') {
-    const command = typeof data.command === 'string' ? data.command : '';
-    if (command === '') return { file: ctx.file, message: `Сервер «${name}»: stdio без command` };
-    const args = Array.isArray(data.args)
-      ? data.args.filter((arg): arg is string => typeof arg === 'string')
-      : [];
-    transport = {
-      kind: 'stdio',
-      command,
-      args,
-      env: {},
-      ...(typeof data.cwd === 'string' && data.cwd !== '' ? { cwd: data.cwd } : {}),
-    };
-  } else if (kind === 'http' || kind === 'sse') {
-    const url = typeof data.url === 'string' ? data.url : '';
-    if (url === '') return { file: ctx.file, message: `Сервер «${name}»: ${kind} без url` };
-    transport = { kind, url, headers: {} };
-  } else {
-    return { file: ctx.file, message: `Сервер «${name}»: ни command, ни url` };
-  }
+  const built = entryTransport(name, data);
+  if ('problem' in built) return { file: ctx.file, message: built.problem };
+  const transport: McpTransport = withoutValues(built.transport);
+  const kind = transport.kind;
   const envKeys = kind === 'stdio' ? keysOf(data.env) : [];
   const headerKeys = kind === 'stdio' ? [] : keysOf(data.headers);
   const auth: McpAuth = kind === 'stdio' ? 'none' : headerKeys.length > 0 ? 'headers' : 'none';
@@ -246,6 +256,52 @@ export const readClaude: DiscoveryReader = async (options) => {
 
   return { servers, diagnostics };
 };
+
+/**
+ * Запись с нужным именем в одном документе Claude-формата: сначала пользовательская карта
+ * `mcpServers`, затем проектная область `options.project`, затем любая проектная область — имя
+ * известно из `origin`, а папку проекта старое окно может не прислать.
+ */
+async function entryOf(data: Record<string, unknown>, options: EntryOptions): Promise<Record<string, unknown> | undefined> {
+  const top = object(data.mcpServers);
+  const direct = top === null ? undefined : object(top[options.name]);
+  if (direct) return direct;
+  const projects = object(data.projects);
+  if (projects === null) return undefined;
+  const project = options.project;
+  if (project !== undefined) {
+    const real = await realpath(project).catch(() => project);
+    const section = projectRecord(projects, project, real);
+    const servers = section === null ? null : object(section.mcpServers);
+    const found = servers === null ? undefined : object(servers[options.name]);
+    if (found) return found;
+  }
+  for (const raw of Object.values(projects)) {
+    const section = object(raw);
+    const servers = section === null ? null : object(section.mcpServers);
+    const found = servers === null ? undefined : object(servers[options.name]);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Значения одной записи Claude-формата для переноса (план 2026-12-04, §4.6, задача T4.1): тот же
+ * разбор, что у читателя, но с настоящими `env` и `headers`. `null` — записи в файле нет, файл не
+ * читается, или это сервер `parley`. Подсказок у формата нет.
+ */
+export async function readEntryValues(options: EntryOptions): Promise<EntryValues | null> {
+  if (options.name === PARLEY_SERVER) return null;
+  const read = await readJsonFile(options.file);
+  if (read.status !== 'valid') return null;
+  const data = object(read.data);
+  if (data === null) return null;
+  const entry = await entryOf(data, options);
+  if (entry === undefined) return null;
+  const built = entryTransport(options.name, entry);
+  if ('problem' in built) return null;
+  return { transport: built.transport, auth: authOf(built.transport), hints: {} };
+}
 
 /**
  * Серверы MCP из уже полученного вывода `claude plugin list --json` (T3.1).

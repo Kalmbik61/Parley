@@ -23,11 +23,17 @@ import { MCP_SERVER_NAME, fingerprint } from '@parley/core';
 import type {
   DiscoveredScope,
   DiscoveredServer,
-  HttpTransport,
-  StdioTransport,
+  McpTransport,
 } from '@parley/core';
 import { jsoncErrorPosition, parseJsonc } from './jsonc.js';
-import type { DiscoveryDiagnostic, DiscoveryOptions, DiscoveryResult } from './types.js';
+import { authOf, stringValues, withoutValues } from './values.js';
+import type {
+  DiscoveryDiagnostic,
+  DiscoveryOptions,
+  DiscoveryResult,
+  EntryOptions,
+  EntryValues,
+} from './types.js';
 
 /** Сервер OpenCode: `DiscoveredServer` плюс расширение хоста — поле `enabled` из конфига. */
 export interface OpenCodeDiscoveredServer extends DiscoveredServer {
@@ -99,6 +105,43 @@ function keyNames(value: unknown): string[] | null {
 
 type EntryResult = { server: OpenCodeDiscoveredServer } | { problem: string };
 
+/**
+ * Транспорт одной записи `mcp.<имя>` со значениями `environment` и `headers` (§4.6): один разбор для
+ * читателя, который карты обнуляет, и для переноса (T4.1), который значения уносит в секреты.
+ * `where` — имя поля в сообщении диагностики (`mcp.<имя>`), чтобы отказ не менялся с вводом читателя.
+ */
+function entryTransport(raw: Record<string, unknown>, where: string): { transport: McpTransport } | { problem: string } {
+  const type = raw['type'];
+  if (type === 'local') {
+    const command = raw['command'];
+    const [head, ...rest] = Array.isArray(command) ? command : [];
+    if (typeof head !== 'string' || rest.some((arg) => typeof arg !== 'string')) {
+      return { problem: `Field "${where}.command" is not a non-empty array of strings` };
+    }
+    const environment = raw['environment'];
+    if (environment !== undefined && !isRecord(environment))
+      return { problem: `Field "${where}.environment" is not an object` };
+    return {
+      transport: {
+        kind: 'stdio',
+        command: head,
+        args: rest as string[],
+        env: stringValues(environment),
+      },
+    };
+  }
+  if (type === 'remote') {
+    const url = raw['url'];
+    if (typeof url !== 'string' || url === '') return { problem: `Field "${where}.url" is not a string` };
+    const headers = raw['headers'];
+    if (headers !== undefined && !isRecord(headers))
+      return { problem: `Field "${where}.headers" is not an object` };
+    return { transport: { kind: 'http', url, headers: stringValues(headers) } };
+  }
+  // значение type наружу не эхом: в нестандартном конфиге это может быть любое поле с секретом
+  return { problem: `Field "${where}.type" must be "local" or "remote"` };
+}
+
 /** Одна запись `mcp.<имя>` → сервер или причина, по которой запись пропущена. */
 function toServer(
   name: string,
@@ -113,21 +156,12 @@ function toServer(
     return { problem: `Field "mcp.${name}.enabled" is not true or false` };
   }
   const enabled = enabledValue === undefined ? true : enabledValue;
-  const type = raw['type'];
-  if (type === 'local') {
-    const command = raw['command'];
-    const [head, ...rest] = Array.isArray(command) ? command : [];
-    if (typeof head !== 'string' || rest.some((arg) => typeof arg !== 'string')) {
-      return { problem: `Field "mcp.${name}.command" is not a non-empty array of strings` };
-    }
-    const envKeys = keyNames(raw['environment']);
-    if (envKeys === null) return { problem: `Field "mcp.${name}.environment" is not an object` };
-    const transport: StdioTransport = {
-      kind: 'stdio',
-      command: head,
-      args: rest as string[],
-      env: {},
-    };
+  const where = `mcp.${name}`;
+  const built = entryTransport(raw, where);
+  if ('problem' in built) return built;
+  const transport: McpTransport = withoutValues(built.transport);
+  if (transport.kind === 'stdio') {
+    const envKeys = keyNames(raw['environment']) ?? [];
     return {
       server: {
         provider: 'opencode',
@@ -143,30 +177,21 @@ function toServer(
       },
     };
   }
-  if (type === 'remote') {
-    const url = raw['url'];
-    if (typeof url !== 'string' || url === '')
-      return { problem: `Field "mcp.${name}.url" is not a string` };
-    const headerKeys = keyNames(raw['headers']);
-    if (headerKeys === null) return { problem: `Field "mcp.${name}.headers" is not an object` };
-    const transport: HttpTransport = { kind: 'http', url, headers: {} };
-    return {
-      server: {
-        provider: 'opencode',
-        file,
-        scope,
-        name,
-        transport,
-        envKeys: [],
-        headerKeys,
-        auth: headerKeys.length > 0 ? 'headers' : 'none',
-        fingerprint: fingerprint(transport, { userHome }),
-        enabled,
-      },
-    };
-  }
-  // значение type наружу не эхом: в нестандартном конфиге это может быть любое поле с секретом
-  return { problem: `Field "mcp.${name}.type" must be "local" or "remote"` };
+  const headerKeys = keyNames(raw['headers']) ?? [];
+  return {
+    server: {
+      provider: 'opencode',
+      file,
+      scope,
+      name,
+      transport,
+      envKeys: [],
+      headerKeys,
+      auth: headerKeys.length > 0 ? 'headers' : 'none',
+      fingerprint: fingerprint(transport, { userHome }),
+      enabled,
+    },
+  };
 }
 
 /** Список файлов, которые читатель обходит: сначала пользовательские (XDG), потом проектные. */
@@ -219,4 +244,23 @@ export async function readOpenCode(options: DiscoveryOptions): Promise<OpenCodeD
     }
   });
   return { servers, diagnostics };
+}
+
+/**
+ * Значения одной записи `mcp.<имя>` конфига OpenCode для переноса (план 2026-12-04, §4.6, задача
+ * T4.1): тот же разбор `readConfigFile` + `entryTransport`, но с настоящими `environment` и `headers`.
+ * `null` — записи нет, файл не читается, или это сервер `parley`. Подсказок формата нет: `enabled`
+ * в модель реестра не переносится.
+ */
+export async function readEntryValues(options: EntryOptions): Promise<EntryValues | null> {
+  if (options.name === MCP_SERVER_NAME) return null;
+  const read = await readConfigFile(options.file);
+  if (read.status !== 'valid') return null;
+  const mcp = read.data['mcp'];
+  if (!isRecord(mcp)) return null;
+  const raw = mcp[options.name];
+  if (!isRecord(raw)) return null;
+  const built = entryTransport(raw, `mcp.${options.name}`);
+  if ('problem' in built) return null;
+  return { transport: built.transport, auth: authOf(built.transport), hints: {} };
 }

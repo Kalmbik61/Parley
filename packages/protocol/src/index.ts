@@ -113,6 +113,10 @@ export type { CapabilityMcpInput, CapabilityMcpAdd, CapabilityMcpTarget, Capabil
 // Сводка поиска MCP-серверов у провайдеров (план 2026-12-04, задача T3.7).
 export { mcpDiscoverRequest } from './mcp-discover.js';
 export type { McpDiscoverParams, McpDiscoverResult, McpDiscoveryDiagnostic, McpDiscoveryRow } from './mcp-discover.js';
+
+// Проверка подключения и перенос записи в реестр (план 2026-12-04, задача T4.1).
+export { mcpImportRequest, mcpOriginSchema, mcpProbeRequest, mcpRecordDraftSchema, mcpTransportSchema } from './mcp-probe.js';
+export type { McpImportParams, McpImportResult, McpOriginParams, McpProbeParams, McpProbeResult, McpRecordDraft } from './mcp-probe.js';
 export { capabilityActionReason, capabilityActionAvailability, capabilityMcpActions, capabilityMcpAddAvailability } from './capability-snapshot.js';
 export type { CapabilityActionReason, CapabilityActionAvailability, CapabilityMcpActions, CapabilityMcpAddAvailability } from './capability-snapshot.js';
 
