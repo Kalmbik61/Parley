@@ -40,6 +40,26 @@ const text = (value: unknown): string | undefined =>
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 
+interface TomlErrorLike {
+  message?: unknown;
+  line?: unknown;
+  column?: unknown;
+}
+
+/** Сообщение об ошибке разбора: первая строка `smol-toml` плюс позиция, без блока с фрагментом файла. */
+function tomlMessage(error: unknown): string {
+  const e = error as TomlErrorLike;
+  const head =
+    typeof e?.message === 'string' ? (e.message.split('\n', 1)[0] ?? '').trim() : String(error);
+  const line = typeof e?.line === 'number' ? e.line : undefined;
+  const column = typeof e?.column === 'number' ? e.column : undefined;
+  const where =
+    line === undefined
+      ? ''
+      : ` (строка ${line}${column === undefined ? '' : `, столбец ${column}`})`;
+  return `${head}${where}`;
+}
+
 /** Каталог конфига Grok: `$GROK_HOME` или `~/.grok` (README Grok, таблица переменных окружения). */
 function grokHome(userHome: string, env: NodeJS.ProcessEnv): string {
   const custom = text(env.GROK_HOME);
@@ -98,11 +118,7 @@ async function readLayer(
   try {
     document = parseToml(raw);
   } catch (error) {
-    return {
-      entries: [],
-      disabled: [],
-      diagnostic: `Файл не разобран: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return { entries: [], disabled: [], diagnostic: `TOML не разбирается: ${tomlMessage(error)}` };
   }
   if (!isRecord(document))
     return { entries: [], disabled: [], diagnostic: 'Файл не является таблицей конфигурации' };

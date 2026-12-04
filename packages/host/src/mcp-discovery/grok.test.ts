@@ -1,4 +1,4 @@
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,8 +132,10 @@ describe('читатель MCP-конфига Grok', () => {
 
   it('GROK_HOME переносит каталог конфига', async () => {
     const home = await fixtureHome();
+    const other = await mkdtemp(path.join(tmpdir(), 'parley-grok-empty-'));
+    homes.push(other);
     const { servers } = await discoverGrok({
-      userHome: await mkdtemp(path.join(tmpdir(), 'parley-grok-empty-')),
+      userHome: other,
       env: { GROK_HOME: path.join(home, '.grok') },
     });
     expect(servers.map((server) => server.name)).toContain('filesystem');
@@ -146,6 +148,19 @@ describe('читатель MCP-конфига Grok', () => {
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]!.file).toBe(path.join(home, '.grok', 'config.toml'));
     expect(diagnostics[0]!.message).not.toBe('');
+  });
+
+  it('диагностика битого TOML не отдаёт значения из соседних строк', async () => {
+    const home = await fixtureHome();
+    // `smol-toml` печатает в сообщении фрагмент файла вокруг ошибки — вместе со значениями `env`.
+    await writeFile(
+      path.join(home, '.grok', 'config.toml'),
+      '[mcp_servers.a]\ncommand = "echo"\nenv = { TOKEN = "SECRET-XYZ" }\n[mcp_servers.oops\nargs = []\n',
+    );
+    const { diagnostics } = await discoverGrok({ userHome: home, env: {} });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]!.message).not.toContain('SECRET-XYZ');
+    expect(diagnostics[0]!.message).toContain('строка 4');
   });
 
   it('отсутствующий файл — пусто и без диагностик', async () => {
