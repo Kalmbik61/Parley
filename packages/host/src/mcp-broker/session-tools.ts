@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { newTool, readMap, readRegistry, resolveValues, updateRegistry, workPaths, type FeedMcpOutcome, type FeedTool, type FeedToolStatus, type McpContext, type McpServerRecord, type WorkEntry } from '@parley/core';
+import { loadConfig, newTool, readMap, readRegistry, resolveValues, updateRegistry, workPaths, type FeedMcpOutcome, type FeedTool, type FeedToolStatus, type McpContext, type McpServerRecord, type WorkEntry } from '@parley/core';
 import { refKey, type McpCallCard, type SessionRef } from '@parley/protocol';
 import type { ConsentsService } from '../consents/consents-service.js';
 import type { Log } from '../log.js';
@@ -12,6 +12,7 @@ import { callTool, getPrompt, McpCallError, readResource } from './call.js';
 import { McpConnectionError } from './connection.js';
 import type { McpProgressEvent } from './notifications.js';
 import { McpPool, McpPoolError, type McpPoolContext } from './pool.js';
+import { sample, samplingDetails, samplingProvider, type McpSamplingHandler } from './sampling.js';
 
 type SessionBroker = NonNullable<McpContext['mcpBroker']>;
 type CallRequest = Extract<Parameters<SessionBroker>[0], { op: 'call' }>;
@@ -195,6 +196,32 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
         }
 
         const record = candidates[0]!;
+        const samplingFor = (target: McpServerRecord): McpSamplingHandler => async (params, samplingSignal) => {
+          const current = currentServer(await readRegistry(), target, projectDir);
+          if (current.sampling === 'off') throw new Error('MCP sampling is disabled.');
+          const providerId = (await loadConfig()).config.mcpSamplingProvider;
+          const details = samplingDetails(providerId, params);
+          const entry = await samplingProvider(providerId, log);
+          if (current.sampling === 'ask') {
+            if (requestMcpCall === undefined) throw new Error('MCP sampling consent is not available.');
+            const decision = await requestMcpCall({
+              ref, server: current.id, tool: 'sampling/createMessage', argumentPreview: '', hints: {},
+              sampling: details,
+            }, samplingSignal);
+            if (decision !== 'allow') throw new Error('MCP sampling was denied.');
+          }
+          const checkPolicy = async () => {
+            const latest = currentServer(await readRegistry(), current, projectDir);
+            if (latest.sampling !== current.sampling || (await loadConfig()).config.mcpSamplingProvider !== providerId) {
+              throw new Error('MCP sampling settings changed during the request.');
+            }
+            samplingSignal.throwIfAborted();
+          };
+          await checkPolicy();
+          const answer = await sample(entry, details, params, samplingSignal, log);
+          await checkPolicy();
+          return answer;
+        };
         // HTTP callId нужен маршруту для повтора; имя артефакта назначает хост, чтобы сессии не могли выбрать один путь.
         const base = {
           callId: randomUUID(),
@@ -207,7 +234,7 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
           }
           const call = async (target: McpServerRecord, callSignal?: AbortSignal): Promise<CallToolResult> => {
             const { truncated, artifacts, ...result } = await callTool(pool, target, ctx, {
-              ...base, ...(callSignal === undefined ? {} : { signal: callSignal }), name: request.tool, args: request.arguments,
+              ...base, sampling: samplingFor(target), ...(callSignal === undefined ? {} : { signal: callSignal }), name: request.tool, args: request.arguments,
               ...(onProgress === undefined ? {} : { onProgress }),
             });
             return { ...result, ...(truncated ? { truncated, artifacts } : {}) };
@@ -245,8 +272,8 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
           }
         }
         return textResult(request.op === 'readResource'
-          ? await readResource(pool, record, ctx, { ...base, uri: request.uri })
-          : await getPrompt(pool, record, ctx, { ...base, name: request.name, args: request.arguments }));
+          ? await readResource(pool, record, ctx, { ...base, sampling: samplingFor(record), uri: request.uri })
+          : await getPrompt(pool, record, ctx, { ...base, sampling: samplingFor(record), name: request.name, args: request.arguments }));
       };
       return async (request, signal) => {
         if (request.op !== 'call' || onCall === undefined) return invoke(request, signal);

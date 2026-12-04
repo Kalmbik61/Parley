@@ -486,6 +486,10 @@ const en = {
     },
     mcpCall: {
       title: 'Allow this MCP tool call?',
+      samplingTitle: 'Allow this MCP sampling request?',
+      samplingNote: (provider: string): string => `Allow once sends this text to ${provider} for a reply.`,
+      systemPrompt: 'System prompt',
+      maxTokens: (tokens: number): string => `Maximum tokens: ${tokens}`,
       session: (id: string): string => `Session ${id}`,
       arguments: 'Arguments (values hidden)',
       none: 'No arguments',
@@ -932,6 +936,10 @@ const ru = {
     },
     mcpCall: {
       title: 'Разрешить вызов инструмента MCP?',
+      samplingTitle: 'Разрешить генерацию по запросу MCP?',
+      samplingNote: (provider: string): string => `Разовое разрешение отправит этот текст провайдеру ${provider} для ответа.`,
+      systemPrompt: 'Системный промпт',
+      maxTokens: (tokens: number): string => `Максимум токенов: ${tokens}`,
       session: (id: string): string => `Сессия ${id}`,
       arguments: 'Аргументы (значения скрыты)',
       none: 'Нет аргументов',

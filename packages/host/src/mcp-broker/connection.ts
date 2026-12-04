@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CreateMessageRequestSchema, ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type {
   Prompt,
   Resource,
@@ -19,6 +19,7 @@ import type { McpServerRecord, McpTransport } from '@parley/core';
 import type { Log } from '../log.js';
 import { safeText, secretValues } from '../capabilities/redact.js';
 import { readHostVersion } from '../version.js';
+import { McpSamplingScope } from './sampling.js';
 import { CatalogCache, McpNotifications } from './notifications.js';
 import { isMcpAuthError, MCP_AUTH_REQUIRED_MESSAGE } from './oauth.js';
 
@@ -245,6 +246,8 @@ export class McpConnection {
   readonly serverId: string;
   readonly notifications: McpNotifications;
 
+  readonly sampling = new McpSamplingScope();
+
   private readonly catalogs = {
     tools: new CatalogCache<Tool>(),
     resources: new CatalogCache<Resource>(),
@@ -288,7 +291,7 @@ export class McpConnection {
     const transport = createTransport(record, values, stderr);
     const client = new Client(
       { name: 'parley-host', title: 'Parley', version: readHostVersion() },
-      { capabilities: { roots: { listChanged: true } } },
+      { capabilities: { roots: { listChanged: true }, ...(record.sampling === 'off' ? {} : { sampling: {} }) } },
     );
     client.setRequestHandler(ListRootsRequestSchema, () => {
       const uris = new Set(values.rootPaths?.().map((path) => pathToFileURL(path).href));
@@ -296,6 +299,9 @@ export class McpConnection {
     });
     const progressSecrets = secretValues({ ...record.transport, env: values.env, headers: values.headers });
     const connection = new McpConnection(record.id, client, transport, stderr, progressSecrets, log);
+    if (record.sampling !== 'off') {
+      client.setRequestHandler(CreateMessageRequestSchema, ({ params }, { signal }) => connection.sampling.handle(params, signal));
+    }
     try {
       await client.connect(transport);
     } catch (cause) {

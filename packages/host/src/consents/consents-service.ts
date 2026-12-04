@@ -59,7 +59,7 @@ export interface ConsentsService {
   requestMcpCall(
     input: Omit<McpCallCard, 'id' | 'kind' | 'projectPath' | 'at' | 'state'>,
     signal: AbortSignal,
-    persistAllow: () => Promise<void>,
+    persistAllow?: () => Promise<void>,
   ): Promise<'allow' | 'deny'>;
   /**
    * `by` — откуда пришло решение (запись в `trust.json`); окно и остров — `window`. Второе решение по той же
@@ -103,7 +103,7 @@ export interface ConsentsDeps {
 
 interface PendingMcpCall {
   card: McpCallCard;
-  persistAllow: () => Promise<void>;
+  persistAllow: (() => Promise<void>) | undefined;
   answer: (decision: 'allow' | 'deny') => void;
   cancel: (reason: unknown) => void;
   deciding: boolean;
@@ -469,7 +469,11 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
       const call = mcpCalls.get(id);
       if (call !== undefined) {
         if (call.deciding) return { applied: false, state: 'pending' };
+        if (call.card.sampling !== undefined && decision !== 'allow' && decision !== 'deny') {
+          throw new HostError('bad_request', 'MCP sampling consent only supports allow or deny.');
+        }
         if (decision === 'always-allow') {
+          if (call.persistAllow === undefined) throw new HostError('bad_request', 'This MCP request cannot be always allowed.');
           call.deciding = true;
           try {
             await call.persistAllow();

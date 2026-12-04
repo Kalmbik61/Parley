@@ -97,9 +97,16 @@ export interface McpCallCard extends ConsentCardBase {
   tool: string;
   argumentPreview: string;
   hints: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  /** Запрос отдельной генерации, не вызов инструмента. Решение только на этот запрос. */
+  sampling?: {
+    provider: string;
+    messages: Array<{ role: 'user' | 'assistant'; text: string }>;
+    systemPrompt?: string;
+    maxTokens: number;
+  };
 }
 
-/** Только карточка `mcp-call` поддерживает `always-allow`; для неё `allow` означает один вызов. */
+/** Только обычная карточка `mcp-call` (без sampling) поддерживает `always-allow`; для неё `allow` означает один вызов. */
 export type ConsentDecision = 'allow' | 'deny' | 'always-allow';
 
 /** В `consents.list` отдаются только ждущие карточки. */
