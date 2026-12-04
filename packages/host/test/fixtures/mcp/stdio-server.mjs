@@ -1,7 +1,12 @@
 /**
- * Тестовый MCP-сервер на stdio (фикстура T2.1): один инструмент `probe`, который возвращает cwd
- * и всё окружение процесса. Тест по результату probe проверяет, что процесс запущен с заданным
- * `cwd` и не видит переменных окружения хоста сверх разрешённых (§4.3).
+ * Тестовый MCP-сервер на stdio (фикстура T2.1): один инструмент `probe`, который возвращает
+ * cwd, всё окружение процесса и его pid. Тест по результату probe проверяет, что процесс
+ * запущен с заданным `cwd` и не видит переменных окружения хоста сверх разрешённых (§4.3),
+ * а пул (T2.2) по pid различает процессы одного ключа.
+ *
+ * Аргумент `exit` (добавлен в T2.2): пишет маркер в stderr и завершает процесс с заданным
+ * кодом, не отвечая на запрос — имитация падения сервера для проверки обработки пулом (§4.3).
+ * Отдельного инструмента нет, чтобы список инструментов фикстуры остался прежним (T2.1).
  */
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -16,8 +21,15 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
   tools: [
     {
       name: 'probe',
-      description: 'Возвращает cwd и env процесса',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: 'Возвращает cwd, env и pid процесса; аргумент exit завершает процесс',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          exit: { type: 'integer', description: 'код, с которым процесс завершится' },
+          tail: { type: 'string', description: 'маркер, записанный в stderr перед выходом' },
+        },
+        additionalProperties: false,
+      },
     },
   ],
 }));
@@ -26,9 +38,28 @@ server.setRequestHandler(CallToolRequestSchema, (request) => {
   if (request.params.name !== 'probe') {
     throw new Error(`Неизвестный инструмент: ${request.params.name}`);
   }
+  const args = request.params.arguments ?? {};
+  if (Number.isInteger(args.exit)) {
+    // Маркер уходит в stderr (пул кладёт его хвост в сообщение об ошибке), процесс завершается
+    // без ответа клиенту: это падение соединения, а не завершённый вызов.
+    const tail = typeof args.tail === 'string' ? args.tail : `fixture exit ${args.exit}`;
+    process.stderr.write(`${tail}\n`);
+    process.exit(args.exit);
+  }
   return {
-    content: [{ type: 'text', text: JSON.stringify({ cwd: process.cwd(), env: process.env }) }],
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({ cwd: process.cwd(), env: process.env, pid: process.pid }),
+      },
+    ],
   };
 });
 
 await server.connect(new StdioServerTransport());
+
+// Клиент закрыл pipe stdin (пул закрыл соединение): уходим сразу, не дожидаясь остатка событий.
+// Пул (T2.2) проверяет, что после события закрытия процесса больше нет.
+process.stdin.on('end', () => {
+  process.exit(0);
+});
