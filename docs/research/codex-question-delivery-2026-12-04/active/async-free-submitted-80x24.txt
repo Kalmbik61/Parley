@@ -1,0 +1,24 @@
+  • blue                                                                        returned, wait using write_stdin
+
+? Any shade details?
+
+• Working (6s • esc to interrupt)
+
+• Messages to be submitted after next tool call (press esc to interrupt and send
+  immediately)
+  ↳ > Any shade details?
+
+    very light purple
+
+• Queued follow-up inputs
+
+
+  Which color do you prefer?
+
+    1. red
+    2. green
+    3. blue
+  › 4. purple please
+
+  enter submit   ⌃] skip   ⇧→ main prompt
+

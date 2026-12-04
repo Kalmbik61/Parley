@@ -1,0 +1,20 @@
+
+> @parley/host@0.42.0 test /Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/packages/host
+> vitest run --passWithNoTests "src/feed/codex-follow-up.test.ts" "src/feed/terminal-answer.test.ts" "src/feed/feed-service.test.ts"
+
+
+ RUN  v2.1.9 /Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/packages/host
+
+ ✓ src/feed/codex-follow-up.test.ts (17 tests) 14ms
+ ✓ src/feed/terminal-answer.test.ts (20 tests) 30ms
+ ✓ src/feed/feed-service.test.ts (264 tests) 7039ms
+   ✓ feed.progress source, quota and lifecycle > caps retained eligibility at FEED_MAX_ITEMS even with a larger configured raw ring 863ms
+   ✓ хуки Codex > без опции хуки берутся из настройки: codexWriteApprovals = parley — таймер доверия есть 402ms
+   ✓ хуки Codex > без опции хуки берутся из настройки: codexWriteApprovals = auto — таймера доверия нет 401ms
+   ✓ Codex asynchronous question in the session feed > keeps a sent answer pending without writing it twice and settles it from a late reply 1582ms
+
+ Test Files  3 passed (3)
+      Tests  301 passed (301)
+   Start at  13:02:16
+   Duration  8.72s (transform 1.02s, setup 22ms, collect 3.68s, tests 7.08s, environment 0ms, prepare 97ms)
+

@@ -1,0 +1,24 @@
+  yield_time_ms 60000. Do nothing else.                                         returned, wait using write_stdin
+
+
+? Which color do you prefer?
+
+  • red
+  • green
+  • blue
+
+? Any shade details?
+
+◦ Working (5s • esc to interrupt)
+
+• Queued follow-up inputs
+
+
+  2 of 2
+
+  Any shade details?
+
+  Type your answer
+
+  enter submit   ⌃] skip   ⇧→ prev question
+

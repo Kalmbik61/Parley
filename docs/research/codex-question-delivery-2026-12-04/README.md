@@ -1,5 +1,9 @@
 # Codex question delivery: bounded live investigation
 
+**Update:** the authorized continuation confirmed and repaired an async queue
+parser/navigation defect. See [ACTIVE-RESULT.md](ACTIVE-RESULT.md). The original
+failed investigation below is retained as evidence of what was known then.
+
 Date: 2026-12-04. Session: s-764. Branch: `fix/codex-question-delivery`.
 Base HEAD, origin/master and v0.42.0 all resolved to
 `e1f65cc4a183998c6597d7593b891da11042f3a5`.
