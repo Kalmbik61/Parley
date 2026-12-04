@@ -46,6 +46,7 @@ describe('loadConfig', () => {
       agentSkills: true,
       skillNavigator: true,
       codexWriteApprovals: 'auto',
+      mcpSamplingProvider: 'claude',
       telegramEnabled: true,
       telegramNeedsYou: true,
       telegramFinished: false,
@@ -81,6 +82,7 @@ describe('loadConfig', () => {
       silenceThresholdMs: 5000,
       channelPush: false,
       messageRate: 5,
+      mcpSamplingProvider: 'glm',
     });
 
     const fromFile = await loadConfig(file(), {});
@@ -95,6 +97,7 @@ describe('loadConfig', () => {
       agentSkills: true,
       skillNavigator: true,
       codexWriteApprovals: 'auto',
+      mcpSamplingProvider: 'glm',
       telegramEnabled: true,
       telegramNeedsYou: true,
       telegramFinished: false,
@@ -117,6 +120,7 @@ describe('loadConfig', () => {
       PARLEY_SILENCE_MS: '60000',
       PARLEY_CHANNEL_PUSH: '1',
       PARLEY_MESSAGE_RATE: '7',
+      PARLEY_MCP_SAMPLING_PROVIDER: 'claude',
     });
     expect(fromEnv.config).toEqual({
       silenceThresholdMs: 60_000,
@@ -129,6 +133,7 @@ describe('loadConfig', () => {
       agentSkills: true,
       skillNavigator: true,
       codexWriteApprovals: 'auto',
+      mcpSamplingProvider: 'claude',
       telegramEnabled: true,
       telegramNeedsYou: true,
       telegramFinished: false,
@@ -396,6 +401,7 @@ describe('переменные окружения: PARLEY_* и прежние HA
     ['agentSkills', 'AGENT_SKILLS', 'no', false],
     ['skillNavigator', 'SKILL_NAVIGATOR', 'off', false],
     ['codexWriteApprovals', 'CODEX_WRITE_APPROVALS', 'parley', 'parley'],
+    ['mcpSamplingProvider', 'MCP_SAMPLING_PROVIDER', 'glm', 'glm'],
     ['telegramEnabled', 'TELEGRAM_ENABLED', 'off', false],
     ['telegramNeedsYou', 'TELEGRAM_NEEDS_YOU', 'off', false],
     ['telegramFinished', 'TELEGRAM_FINISHED', 'on', true],
