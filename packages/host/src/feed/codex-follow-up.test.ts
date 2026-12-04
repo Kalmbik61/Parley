@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { FeedQuestion } from '@parley/core';
 import { submitCodexFollowUp } from './codex-follow-up.js';
@@ -94,4 +95,14 @@ describe('submitCodexFollowUp', () => {
     expect(await submitCodexFollowUp(changed.io, plain, 'Large', [plain])).toBe(false);
     expect(changed.writes).toEqual(['\x1b[200~Large\x1b[201~']);
   });
+});
+
+// Реальный завершённый ход 0.166.0: текст вопроса есть, редактора очереди нет.
+it('does not send a queued answer into the completed live probe composer', async () => {
+  const capture = readFileSync(new URL('../../../core/src/feed/codex/__fixtures__/prompts/question-probe-2026-12-04-shift-left-after-turn-120x40.txt', import.meta.url), 'utf8').split('\n');
+  const question: FeedQuestion = { ...choices, question: 'Which color do you prefer?',
+    options: ['Red', 'Green', 'Blue'].map(label => ({ label, description: null })) };
+  const { io, writes } = scenario([capture]);
+  expect(await submitCodexFollowUp(io, question, 'Green', [question])).toBe(false);
+  expect(writes).toEqual([]);
 });
