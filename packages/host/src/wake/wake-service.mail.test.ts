@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addRoom, addSession, createWork, HUMAN, readStoredMap, transitionSession, updateMap } from '@parley/core';
+import { addRoom, addSession, createWork, HUMAN, readStoredMap, transitionSession, unreadLetters, updateMap } from '@parley/core';
 import type { LetterJournal, Message } from '@parley/core';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { HostContext } from '../context.js';
@@ -212,6 +212,90 @@ it('wakes an idle Grok room member with exactly one ACP pointer and without term
     wake.grokReadyChanged(ref);
     await tick();
     expect(submit).toHaveBeenCalledTimes(1);
+    expect(pty.writes).toEqual([]);
+  } finally {
+    wake.stop();
+  }
+});
+
+
+it.each([
+  { sleeping: false, terminalOnly: true, outcome: 'started', later: false },
+  { sleeping: true, terminalOnly: true, outcome: 'started', later: false },
+  { sleeping: true, terminalOnly: true, outcome: 'started', later: true },
+  { sleeping: true, terminalOnly: true, outcome: 'held', later: false },
+  { sleeping: true, terminalOnly: true, outcome: 'queued', later: false },
+  { sleeping: true, terminalOnly: true, outcome: 'failed', later: false },
+  { sleeping: true, terminalOnly: false, outcome: 'started', later: false },
+] as const)('Grok mail: sleeping=$sleeping, terminalOnly=$terminalOnly, outcome=$outcome, later=$later', async ({ sleeping, terminalOnly, outcome, later }) => {
+  const { work } = await createWork(project, { title: 'Terminal-only Grok' });
+  const workId = work.id;
+  const ref = { projectPath: project, workId, sessionId: 's-01' };
+  await updateMap(project, workId, map => {
+    const session = addSession(map, { provider: 'grok', label: 'Grok', task: '' });
+    transitionSession(map, session.id, 'active');
+    session.providerSessionId = 'saved-grok-id';
+    if (sleeping) transitionSession(map, session.id, 'sleeping');
+  });
+  const pty = fakePty();
+  pty.provider = 'grok';
+  pty.live = !sleeping;
+  const entry = () => ({ projectPath: project, map: readStoredMap(project, workId) });
+  let mail: (notice: MailNotice) => void = () => {};
+  const works = {
+    snapshot: () => ({ entries: [entry()], branches: {} }), entry,
+    onChange: () => () => {},
+    onMail: (listener: typeof mail) => { mail = listener; return () => {}; },
+  } as unknown as WorksService;
+  const activity = {
+    onChange: () => () => {}, mailWaiting: vi.fn(),
+    get: () => ({ activity: { activity: 'idle' } }),
+  } as unknown as ActivityService;
+  const launch = vi.fn<SessionsService['launch']>(async () => {
+    expect(unreadLetters(project, workId, ref.sessionId)).toHaveLength(1);
+    if (outcome === 'failed') throw new Error('synthetic spawn failure');
+    if (later) await updateMap(project, workId, (_map, letters) => {
+      letters.add({ roomId: null, kind: 'note', from: HUMAN, to: [ref.sessionId], text: 'Arrived during launch' });
+    });
+    pty.live = outcome === 'started';
+    return outcome;
+  });
+  const submit = vi.fn();
+  const host = { log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, broadcast: vi.fn() } as unknown as HostContext;
+  const wake = createWakeService(host, works, activity, pty.manager, { launch }, {
+    grokTerminalOnly: () => terminalOnly, grokOwnedByTerminal: () => terminalOnly && pty.live, grokReady: () => false, grokSubmit: submit,
+    settleMs: 0, settleMaxMs: 0,
+  });
+  try {
+    wake.start();
+    await updateMap(project, workId, (_map, letters) => {
+      letters.add({ roomId: null, kind: 'note', from: HUMAN, to: [ref.sessionId], text: 'Resume with this letter' });
+    });
+    mail(noticeOf(workId, { added: [letter('m-01', HUMAN, [ref.sessionId])] }));
+    if (sleeping) {
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+      if (terminalOnly) {
+        expect(launch).toHaveBeenCalledWith(ref, 'resume', expect.objectContaining({ prompt: expect.stringContaining('Resume with this letter') }));
+        const prompt = launch.mock.calls[0]![2]!.prompt!;
+        expect(JSON.parse(prompt.slice(prompt.indexOf('\n') + 1))).toMatchObject({
+          messages: [{ id: 'm-01', from: HUMAN, kind: 'note', to: [ref.sessionId], text: 'Resume with this letter' }],
+        });
+      } else {
+        expect(launch).toHaveBeenCalledWith(ref, 'resume', expect.objectContaining({ prompt: 'New messages (1). Call check_inbox.' }));
+      }
+      await tick();
+      if (terminalOnly && outcome === 'started') {
+        await vi.waitFor(() => expect(unreadLetters(project, workId, ref.sessionId).map(message => message.text)).toEqual(later ? ['Arrived during launch'] : []));
+        expect(activity.mailWaiting).toHaveBeenLastCalledWith(ref, later ? 'busy' : null);
+      } else {
+        expect(unreadLetters(project, workId, ref.sessionId)).toHaveLength(1);
+      }
+    } else {
+      await vi.waitFor(() => expect(activity.mailWaiting).toHaveBeenLastCalledWith(ref, 'busy'));
+      expect(unreadLetters(project, workId, ref.sessionId)).toHaveLength(1);
+      expect(launch).not.toHaveBeenCalled();
+    }
+    expect(submit).not.toHaveBeenCalled();
     expect(pty.writes).toEqual([]);
   } finally {
     wake.stop();

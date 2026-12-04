@@ -126,10 +126,11 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
         if (tab.kind !== 'terminal') continue;
         const provider = providers.get(tab.sessionId);
         if (provider === undefined) continue;
-        const view = effectiveView(tab, feedAvailable(provider), started(refKey(sessionRefOf(tab.sessionId))));
+        const available = feedAvailable(provider);
+        const view = effectiveView(tab, available, started(refKey(sessionRefOf(tab.sessionId))));
         if (view === null) continue;
-        // Grok keeps the feed beside the terminal so Chat and Terminal share one live process.
-        if (view === 'chat' || provider === 'grok') {
+        // When Chat is supported, Grok keeps its feed beside the shared live terminal.
+        if (view === 'chat' || (provider === 'grok' && available)) {
           surfaces.push({ kind: 'feed', tabId: tab.id, sessionId: tab.sessionId });
         }
         if (view === 'chat') continue;

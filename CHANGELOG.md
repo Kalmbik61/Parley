@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Fixed
+
+- **Grok runs in native Terminal while Chat is disabled.** xAI disabled leader mode remotely, so Parley starts the TUI without waiting for its socket. The disabled Chat control explains the reason; mail to a live terminal waits, and mail that wakes a sleeping session is passed at launch.
+
 ## 0.42.0
 
 ### Added

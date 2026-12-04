@@ -1,0 +1,24 @@
+› Call request_user_input_async once with two questions: "Which color do you p…
+? Any shade details?
+    ▸ Running sleep 45
+
+
+↪ Re: Any shade details?
+
+  very light purple
+
+
+◦ Working (22s • esc to interrupt) · 1 background terminal running · /ps to vie…
+
+• Queued follow-up inputs
+
+
+  Which color do you prefer?
+
+    1. red
+    2. green
+    3. blue
+  › 4. purple please
+
+  enter submit   ⌃] skip   ⇧→ main prompt
+

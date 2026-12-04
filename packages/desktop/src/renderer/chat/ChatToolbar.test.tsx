@@ -351,3 +351,18 @@ describe('ChatToolbar — CLI status in Chat and Terminal', () => {
   });
 
 });
+
+
+it.each(['en', 'ru'] as const)('explains disabled Grok Chat in %s', locale => {
+  setAppLocale(locale);
+  try {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: ['feed.snapshot'], features: [] } });
+    render(<ChatToolbar workKey="k" tabId="t" view="terminal" available={false} provider="grok" />);
+    const chat = screen.getByRole('radio', { name: locale === 'en' ? 'Chat' : 'Чат' }) as HTMLButtonElement;
+    expect(chat.disabled).toBe(true);
+    expect(chat.closest('[title]')?.getAttribute('title')).toContain('xAI');
+    expect(chat.closest('[title]')?.getAttribute('title')).toBe(S.chat.grok.chatOff);
+  } finally {
+    setAppLocale('en');
+  }
+});
