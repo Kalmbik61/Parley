@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "gh": {
+      "type": "stdio",
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "gh-mcp"],
+      "env": { "GITHUB_TOKEN": "SECRET_GH" }
+    }
+  }
+}
