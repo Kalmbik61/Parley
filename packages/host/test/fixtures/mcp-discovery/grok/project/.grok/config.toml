@@ -1,0 +1,8 @@
+# Проектный конфиг Grok: запись с тем же именем заменяет пользовательскую целиком.
+[mcp_servers.filesystem]
+command = "node"
+args = ["/opt/tools/fs.js", "/srv/project"]
+env = { PROJECT_TOKEN = "secret-from-project" }
+
+[mcp_servers.project-only]
+url = "http://127.0.0.1:4100/mcp"
