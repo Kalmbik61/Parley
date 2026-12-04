@@ -1,3 +1,4 @@
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { SkillCatalog } from '../skills/catalog.js';
 import type { CapacityFacts } from '../work/capacity-report.js';
 import type { ResourceLimits } from '../work/resource-policy.js';
@@ -9,6 +10,13 @@ import { AGENT_TOKEN_ENV, AGENT_URL_ENV, type AgentChannel, type ToolProfile } f
 import type { ProviderRow } from './provider-rows.js';
 import type { MapChanges } from './watch-map.js';
 
+/** Запрос к брокеру уже разобран. Проект и сессию задаёт хост по токену, а не агент. */
+export type McpBrokerRequest =
+  | { op: 'find'; server: string | null; query: string | null; maxBytes: number }
+  | { op: 'call'; server: string; tool: string; arguments: Record<string, unknown> }
+  | { op: 'readResource'; server: string; uri: string }
+  | { op: 'getPrompt'; server: string; name: string; arguments: Record<string, string> };
+
 /**
  * Кто звонит и куда писать. Сервер живёт по одному процессу на сессию и узнаёт
  * это из окружения, поэтому агенту не нужно представляться (спецификация,
@@ -17,6 +25,8 @@ import type { MapChanges } from './watch-map.js';
 export interface McpContext {
   /** Корень проекта: пути артефактов в карте отсчитываются от него. */
   projectPath: string;
+  /** Есть только в хосте. Реестр и соединения не принадлежат процессу агента. */
+  mcpBroker?: (request: McpBrokerRequest, signal?: AbortSignal) => Promise<CallToolResult>;
   /** Internal fixture inventory adapter; never environment or protocol input. */
   roleCatalog?: (cwd: string) => Promise<RoleCatalog>;
   /** Immutable launch environment snapshot. Absence is safely disabled for legacy sessions. */

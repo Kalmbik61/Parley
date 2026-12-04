@@ -1,0 +1,156 @@
+import { randomUUID } from 'node:crypto';
+import { isAbsolute, resolve } from 'node:path';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { readMap, readRegistry, resolveValues, workPaths, type McpContext, type McpServerRecord } from '@parley/core';
+import { refKey, type SessionRef } from '@parley/protocol';
+import type { Log } from '../log.js';
+import { callTool, getPrompt, readResource } from './call.js';
+import { McpConnectionError } from './connection.js';
+import { McpPool, McpPoolError, type McpPoolContext } from './pool.js';
+
+type SessionBroker = NonNullable<McpContext['mcpBroker']>;
+type Catalog = {
+  id: string;
+  title: string;
+  status: 'ready' | 'failing' | 'auth-required' | 'unavailable';
+  tools: unknown[];
+  resources: unknown[];
+  prompts: unknown[];
+};
+const catalogKeys = ['tools', 'resources', 'prompts'] as const;
+const textResult = (value: unknown): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+
+function visible(record: McpServerRecord, projectDir: string): boolean {
+  return record.enabled && (record.projects.length === 0 ||
+    record.projects.some(project => isAbsolute(project) && resolve(project) === projectDir));
+}
+
+function inAllowList(record: McpServerRecord, tool: string): boolean {
+  return typeof record.policy !== 'object' || record.policy.allow.includes(tool);
+}
+
+function unavailable(server: string): Error {
+  return new Error(`MCP server "${server}" is not available to this session.`);
+}
+
+async function catalogOf(
+  pool: McpPool, record: McpServerRecord, ctx: McpPoolContext, query: string | null, full: boolean,
+): Promise<Catalog | null> {
+  const terms = query?.toLowerCase().trim().split(/\s+/) ?? [];
+  const matches = (...fields: (string | undefined)[]): boolean => {
+    const haystack = fields.join(' ').toLowerCase();
+    return terms.every(term => haystack.includes(term));
+  };
+  const serverMatches = matches(record.id, record.title);
+  const base = { id: record.id, title: record.title };
+  try {
+    const [toolList, resourceList, promptList] = await pool.withConnection(record, ctx, connection =>
+      Promise.all([connection.listTools(), connection.listResources(), connection.listPrompts()]));
+    const tools = toolList.filter(tool => inAllowList(record, tool.name) &&
+      (serverMatches || matches(tool.name, tool.description)));
+    const resources = resourceList.filter(resource => serverMatches || matches(resource.name, resource.uri, resource.description));
+    const prompts = promptList.filter(prompt => serverMatches || matches(prompt.name, prompt.description));
+    if (!full && !serverMatches && tools.length === 0 && resources.length === 0 && prompts.length === 0) return null;
+    return {
+      ...base,
+      status: 'ready',
+      tools: tools.map(({ name, description, inputSchema }) => full ? { name, description, inputSchema } : name),
+      resources: full ? resources : resources.map(resource => resource.uri),
+      prompts: full ? prompts : prompts.map(prompt => prompt.name),
+    };
+  } catch (error) {
+    if (!full && !serverMatches) return null;
+    const status = error instanceof McpPoolError && error.kind === 'failing' ? 'failing'
+      : error instanceof McpConnectionError && error.code === 'auth-required' ? 'auth-required' : 'unavailable';
+    // Ошибка сервера может содержать stderr или тело ответа HTTP. В каталоге достаточно статуса.
+    return { ...base, status, tools: [], resources: [], prompts: [] };
+  }
+}
+
+function boundedCatalog(catalogs: Catalog[], maxBytes: number): CallToolResult {
+  const result = { servers: [] as Catalog[], omittedServers: 0, omittedEntries: 0 };
+  // Сначала место для карточек серверов, потом для элементов. Схемы всегда целые, а не обрезанный JSON.
+  let remaining = maxBytes - Buffer.byteLength(JSON.stringify(result)) - 32;
+  const selected: Array<{ source: Catalog; row: Catalog }> = [];
+  for (const source of catalogs) {
+    const row = { ...source, tools: [], resources: [], prompts: [] };
+    const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (bytes > remaining) {
+      result.omittedServers++;
+      continue;
+    }
+    remaining -= bytes;
+    result.servers.push(row);
+    selected.push({ source, row });
+  }
+  for (const { source, row } of selected) {
+    for (const key of catalogKeys) {
+      for (const entry of source[key]) {
+        const bytes = Buffer.byteLength(JSON.stringify(entry)) + 1;
+        if (bytes > remaining) {
+          result.omittedEntries++;
+          continue;
+        }
+        remaining -= bytes;
+        row[key].push(entry);
+      }
+    }
+  }
+  return textResult(result);
+}
+
+/** Пул один на маршрут хоста. Контекст брокера связан с токеном сессии, а не полями запроса агента. */
+export function createSessionMcpBroker(log: Log) {
+  const pool = new McpPool({ resolveValues, log });
+  return {
+    forSession(ref: SessionRef): SessionBroker {
+      const sessionId = refKey(ref);
+      const projectDir = resolve(ref.projectPath);
+      return async (request, signal) => {
+        // Читаем атомарный снимок на каждый вызов, даже если исполнитель сессии и соединение уже существуют.
+        const records = (await readRegistry()).filter(record => visible(record, projectDir));
+        const candidates = request.server === null ? records : records.filter(record => record.id === request.server);
+        if (request.server !== null && candidates.length === 0) throw unavailable(request.server);
+        if (request.op === 'find' && candidates.length === 0) return boundedCatalog([], request.maxBytes);
+
+        const map = await readMap(ref.projectPath, ref.workId);
+        const session = map.sessions.find(entry => entry.id === ref.sessionId);
+        if (session === undefined) throw new Error('Registered MCP servers require an active Parley session.');
+        signal?.throwIfAborted();
+        const ctx = { sessionId, projectDir, cwd: session.worktree?.path ?? projectDir };
+
+        if (request.op === 'find') {
+          const catalogs = await Promise.all(candidates.map(record =>
+            catalogOf(pool, record, ctx, request.query, request.server !== null)));
+          return boundedCatalog(catalogs.filter(catalog => catalog !== null), request.maxBytes);
+        }
+
+        const record = candidates[0]!;
+        // HTTP callId нужен маршруту для повтора; имя артефакта назначает хост, чтобы сессии не могли выбрать один путь.
+        const base = {
+          callId: randomUUID(),
+          artifactsDir: workPaths(ref.projectPath, ref.workId).artifacts,
+          ...(signal === undefined ? {} : { signal }),
+        };
+        if (request.op === 'call') {
+          if (record.policy === 'ask') {
+            throw new Error(`Tool "${request.tool}" on MCP server "${record.id}" requires approval by policy; permission prompts are not available yet.`);
+          }
+          if (!inAllowList(record, request.tool)) {
+            throw new Error(`Tool "${request.tool}" is not allowed by the policy of MCP server "${record.id}".`);
+          }
+          const { truncated, artifacts, ...result } = await callTool(pool, record, ctx, {
+            ...base, name: request.tool, args: request.arguments,
+          });
+          return { ...result, ...(truncated ? { truncated, artifacts } : {}) };
+        }
+        return textResult(request.op === 'readResource'
+          ? await readResource(pool, record, ctx, { ...base, uri: request.uri })
+          : await getPrompt(pool, record, ctx, { ...base, name: request.name, args: request.arguments }));
+      };
+    },
+    closeSession(ref: SessionRef): Promise<void> {
+      return pool.closeSession(refKey(ref));
+    },
+  };
+}
