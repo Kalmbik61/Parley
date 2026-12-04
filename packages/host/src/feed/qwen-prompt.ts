@@ -43,6 +43,8 @@ const feedbackFooters = [
 
 function permissionKind(name: string): 'allow_once' | 'allow_always' | 'reject_once' | null {
   if (/^(Yes, allow once|Да, разрешить один раз)$/u.test(name)) return 'allow_once';
+  // Auto mode without a classifier verdict: the row leaves auto mode and allows this call once.
+  if (/^Switch to Default Mode and allow once(?: \(recommended\))?$/u.test(name)) return 'allow_once';
   if (/^(Yes, allow always|Да, всегда разрешать)$/u.test(name)) return 'allow_always';
   // Scoped rows carry the rule text between the prefix and the scope suffix (0.27.2 exec and MCP dialogs).
   if (/^(Always allow(?: .*)? in this project|Всегда разрешать(?: .*)? в этом проекте)$/u.test(name)) return 'allow_always';
@@ -85,8 +87,16 @@ export function recogniseQwenPrompt(lines: readonly string[], kind: QwenPromptKi
       clipped = true;
     }
   }
+  // A long command wraps the `? Tool … ←` header over several rows: join them back into one header line.
+  const tail = lines.slice(0, end).findLastIndex(line => /\s←\s*$/u.test(line));
+  let top = tail;
+  while (top > 0 && lines[top]!.trim() !== '' && !/^\s*\?\s+\S/u.test(lines[top]!)) top--;
+  const wrapped = tail > top && top > start && /^\s*\?\s+\S/u.test(lines[top]!);
+  if (wrapped) start = top;
   if (start < 0) return null;
-  let dialog = lines.slice(start, end);
+  let dialog = wrapped
+    ? [lines.slice(start, tail + 1).map(line => line.trim()).join(' '), ...lines.slice(tail + 1, end)]
+    : lines.slice(start, end);
   if (/[│█]\s*$/u.test(dialog[0]!)) {
     dialog = dialog.slice(0, dialog.findLastIndex(line => line.trim() !== '') + 1);
     const column = stringWidth(dialog[0]!.trimEnd());

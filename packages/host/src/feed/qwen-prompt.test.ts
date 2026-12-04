@@ -381,6 +381,50 @@ describe('native Qwen dialogs', () => {
       const lines = shellPermission.map(line => line.replace("Always allow run 'touch *' commands in this project", 'Always allow everything everywhere'));
       expect(parse(lines)).toBeNull();
     });
+
+    // Live qwen dialog when the auto-mode classifier cannot decide: the second row leaves auto mode.
+    const unclassified = [
+      "? Shell cd /tmp/probe && cat a.toml 2>/dev/null | head -40 (Read configs) ←",
+      '',
+      "  ⚠ Auto Mode couldn't classify this action (Classifier stage 1 unavailable)",
+      '',
+      '  cd /tmp/probe && cat a.toml 2>/dev/null | head -40',
+      '',
+      " Allow execution of: 'cd, cat, head'?",
+      '',
+      ' › 1. Yes, allow once',
+      '   2. Switch to Default Mode and allow once (recommended)',
+      '   3. No, suggest changes (esc)',
+      wait,
+    ];
+
+    it('recognises the auto-mode fallback dialog with its switch-and-allow row', async () => {
+      const prompt = parse(unclassified);
+      expect(prompt?.card).toMatchObject({
+        kind: 'permission',
+        permissionOptions: [
+          { optionId: '1', kind: 'allow_once' },
+          { optionId: '2', kind: 'allow_once', name: 'Switch to Default Mode and allow once (recommended)' },
+          { optionId: '3', kind: 'reject_once' },
+        ],
+      });
+      const write = vi.fn();
+      expect(await answerQwenPrompt(prompt!, { kind: 'permission', behavior: 'allow', optionId: '2' },
+        { current: () => true, screen: () => unclassified, write })).toBe(true);
+      expect(write.mock.calls).toEqual([['2']]);
+    });
+
+    it('recognises a dialog whose long header wraps over two rows', () => {
+      const lines = [
+        '? Shell cd /tmp/probe/.worktrees/mcp-t41/packages && cat kimi/*.toml opencode/*.toml',
+        '  grok/user/*/*.toml 2>/dev/null | head -40 (Read kimi/opencode/grok configs) ←',
+        ...unclassified.slice(1),
+      ];
+      const card = parse(lines)?.card;
+      expect(card).toMatchObject({ kind: 'permission', toolName: 'Shell' });
+      expect(card?.kind === 'permission' ? card.permissionOptions?.map(entry => entry.kind) : null)
+        .toEqual(['allow_once', 'allow_once', 'reject_once']);
+    });
   });
 });
 
