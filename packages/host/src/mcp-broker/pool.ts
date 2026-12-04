@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import type { McpServerRecord } from '@parley/core';
+import type { Log } from '../log.js';
 import { McpConnection } from './connection.js';
 import type { McpConnectionValues } from './connection.js';
 
@@ -56,6 +57,8 @@ export type McpValuesResolver = (record: McpServerRecord) => Promise<Record<stri
 
 export interface McpPoolOptions {
   resolveValues: McpValuesResolver;
+  /** Журнал хоста для уведомлений внешних серверов. */
+  log?: Log;
   /** Простой до закрытия соединения, мс (по умолчанию 10 мин). */
   idleTimeoutMs?: number;
   /** Падений в окне до статуса `failing` (по умолчанию 3). */
@@ -178,6 +181,7 @@ export class McpPool {
   private readonly failingReasons = new Map<string, string>();
   private readonly statusListeners: Array<(event: McpPoolStatusEvent) => void> = [];
   private readonly resolveValues: McpValuesResolver;
+  private readonly log: Log | undefined;
   private readonly idleTimeoutMs: number;
   private readonly crashLimit: number;
   private readonly crashWindowMs: number;
@@ -185,6 +189,7 @@ export class McpPool {
 
   constructor(options: McpPoolOptions) {
     this.resolveValues = options.resolveValues;
+    this.log = options.log;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.crashLimit = options.crashLimit ?? DEFAULT_CRASH_LIMIT;
     this.crashWindowMs = options.crashWindowMs ?? DEFAULT_CRASH_WINDOW_MS;
@@ -313,6 +318,8 @@ export class McpPool {
       entry.sessions.delete(sessionId);
       if (entry.scopeKey === sessionId || entry.sessions.size === 0) {
         disposals.push(this.dispose(entry));
+      } else if (entry.connection !== null) {
+        disposals.push(entry.connection.notifications.closeSession(sessionId));
       }
     }
     await Promise.all(disposals);
@@ -382,7 +389,7 @@ export class McpPool {
           ? // §4.3: cwd stdio — папка сессии из контекста, env записи поверх минимального окружения.
             { env: values, cwd: ctx.cwd }
           : { headers: values };
-      connection = await McpConnection.connect(record, connValues);
+      connection = await McpConnection.connect(record, connValues, this.log);
     } catch (cause) {
       // Упавшее подключение — не падение сервера: падения считаем только по живым соединениям.
       if (entry.state === 'connecting') {
