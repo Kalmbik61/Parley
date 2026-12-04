@@ -83,3 +83,20 @@ describe('mcp.import: параметры', () => {
     expect(mcpRecordDraftSchema.safeParse({ id: 'x', title: 'T', transport: { kind: 'sse', url: 'https://a.test/s', headers: {} }, auth: 'basic' }).success).toBe(false);
   });
 });
+
+describe('mcp.move и mcp.return: параметры', () => {
+  const source = { provider: 'opencode', file: '/example/opencode.jsonc', name: 'demo' };
+
+  it('перенос принимает параметры копирования', () => {
+    expect(METHODS['mcp.move'].parse({ source, id: 'demo', title: 'Сервер' })).toEqual({
+      source, id: 'demo', title: 'Сервер',
+    });
+  });
+
+  it('возврат принимает id резервной копии, но не путь к ней', () => {
+    const backupId = '1796380000000-12345678-1234-1234-1234-123456789abc';
+    expect(METHODS['mcp.return'].parse({ source, backupId })).toEqual({ source, backupId });
+    expect(METHODS['mcp.return'].safeParse({ source, backupId: '../backup' }).success).toBe(false);
+    expect(METHODS['mcp.return'].safeParse({ source, backupId, backupFile: '/example/backup' }).success).toBe(false);
+  });
+});

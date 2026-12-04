@@ -113,3 +113,17 @@ export type McpRecordDraft = z.infer<typeof mcpRecordDraftSchema>;
 export type McpProbeParams = z.infer<typeof mcpProbeRequest>;
 export type McpImportParams = z.infer<typeof mcpImportRequest>;
 export type McpOriginParams = z.infer<typeof mcpOriginSchema>;
+
+/** Перенос использует те же параметры, что копирование (§4.6, T4.2). */
+export const mcpMoveRequest = mcpImportRequest;
+
+/** Возврат использует полученный при переносе id соседней резервной копии, а не произвольный путь. */
+export const mcpReturnRequest = z.strictObject({
+  source: mcpOriginSchema,
+  backupId: z.string().regex(/^\d{13}-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
+});
+
+export type McpMoveParams = z.infer<typeof mcpMoveRequest>;
+export type McpMoveResult = McpImportResult & { backupId: string };
+export type McpReturnParams = z.infer<typeof mcpReturnRequest>;
+export type McpReturnResult = { restored: true };

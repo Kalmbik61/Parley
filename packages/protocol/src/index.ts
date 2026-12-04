@@ -114,9 +114,9 @@ export type { CapabilityMcpInput, CapabilityMcpAdd, CapabilityMcpTarget, Capabil
 export { mcpDiscoverRequest } from './mcp-discover.js';
 export type { McpDiscoverParams, McpDiscoverResult, McpDiscoveryDiagnostic, McpDiscoveryRow } from './mcp-discover.js';
 
-// Проверка подключения и перенос записи в реестр (план 2026-12-04, задача T4.1).
-export { mcpImportRequest, mcpOriginSchema, mcpProbeRequest, mcpRecordDraftSchema, mcpTransportSchema } from './mcp-probe.js';
-export type { McpImportParams, McpImportResult, McpOriginParams, McpProbeParams, McpProbeResult, McpRecordDraft } from './mcp-probe.js';
+// Проверка подключения, копирование, перенос и возврат записи (план 2026-12-04, T4.1–T4.2).
+export { mcpImportRequest, mcpMoveRequest, mcpOriginSchema, mcpProbeRequest, mcpRecordDraftSchema, mcpReturnRequest, mcpTransportSchema } from './mcp-probe.js';
+export type { McpImportParams, McpImportResult, McpMoveParams, McpMoveResult, McpOriginParams, McpProbeParams, McpProbeResult, McpRecordDraft, McpReturnParams, McpReturnResult } from './mcp-probe.js';
 export { capabilityActionReason, capabilityActionAvailability, capabilityMcpActions, capabilityMcpAddAvailability } from './capability-snapshot.js';
 export type { CapabilityActionReason, CapabilityActionAvailability, CapabilityMcpActions, CapabilityMcpAddAvailability } from './capability-snapshot.js';
 

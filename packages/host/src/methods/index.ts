@@ -444,6 +444,8 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     // метода пишут — реестр и секреты.
     'mcp.probe': mcp.mcpProbe as AnyHandler,
     'mcp.import': mcp.mcpImport as AnyHandler,
+    'mcp.move': mcp.mcpMove as AnyHandler,
+    'mcp.return': mcp.mcpReturn as AnyHandler,
   };
   if (deps.feed !== undefined) {
     const feed = createFeedHandlers({ feed: deps.feed });
