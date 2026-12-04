@@ -1,6 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type {
   CallToolResult,
@@ -9,6 +8,8 @@ import type {
   ResourceContents,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpServerRecord } from '@parley/core';
+import type { McpConnection } from './connection.js';
+import type { McpProgressEvent } from './notifications.js';
 import { McpPoolError } from './pool.js';
 import type { McpPool, McpPoolContext } from './pool.js';
 
@@ -56,6 +57,8 @@ export interface McpCallToolRequest extends McpCallBase {
   /** Имя инструмента из каталога сервера. */
   name: string;
   args?: Record<string, unknown>;
+  /** Событие хоста для наблюдателя прогресса вызова. */
+  onProgress?: (event: McpProgressEvent) => void;
 }
 
 export interface McpReadResourceRequest extends McpCallBase {
@@ -406,7 +409,7 @@ async function runRequest<T>(
   ctx: McpPoolContext,
   label: string,
   request: McpCallBase,
-  send: (client: Client, options: RequestOptions) => Promise<T>,
+  send: (connection: McpConnection, options: RequestOptions) => Promise<T>,
 ): Promise<T> {
   const external = request.signal;
   if (external?.aborted === true) {
@@ -430,7 +433,7 @@ async function runRequest<T>(
   external?.addEventListener('abort', onExternalAbort, { once: true });
   try {
     return await pool.withConnection(record, ctx, (connection) =>
-      send(connection.client, {
+      send(connection, {
         signal: controller.signal,
         timeout: timeoutMs + SDK_TIMEOUT_GRACE_MS,
       }),
@@ -478,9 +481,15 @@ export async function callTool(
     ctx,
     `tool "${request.name}"`,
     request,
-    (client, options) =>
-      // Второй аргумент — схема результата; оставляем дефолтную CallToolResultSchema.
-      client.callTool({ name: request.name, arguments: request.args ?? {} }, undefined, options),
+    ({ client, notifications }, options) =>
+      notifications.withProgress(request.callId, request.onProgress, (progressToken) =>
+        // Второй аргумент — схема результата; оставляем дефолтную CallToolResultSchema.
+        client.callTool({
+          name: request.name,
+          arguments: request.args ?? {},
+          ...(progressToken === undefined ? {} : { _meta: { progressToken } }),
+        }, undefined, options),
+      ),
   );
   // SDK объявляет результат объединением со старой формой `{toolResult}` — она приходит только
   // с CompatibilityCallToolResultSchema, которую мы не передаём.
@@ -526,7 +535,7 @@ export async function readResource(
     ctx,
     `resource "${request.uri}"`,
     request,
-    (client, options) => client.readResource({ uri: request.uri }, options),
+    ({ client }, options) => client.readResource({ uri: request.uri }, options),
   );
   const contents = raw.contents as unknown as MutableResourceContent[];
   const targets: LimitTargets = { texts: [], binaries: [] };
@@ -554,7 +563,7 @@ export async function getPrompt(
     ctx,
     `prompt "${request.name}"`,
     request,
-    (client, options) =>
+    ({ client }, options) =>
       client.getPrompt({ name: request.name, arguments: request.args ?? {} }, options),
   );
   const messages = raw.messages as unknown as MutablePromptMessage[];

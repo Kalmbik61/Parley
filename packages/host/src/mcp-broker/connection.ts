@@ -14,7 +14,9 @@ import type {
 import { Stream } from 'node:stream';
 import type { Readable } from 'node:stream';
 import type { McpServerRecord, McpTransport } from '@parley/core';
+import type { Log } from '../log.js';
 import { readHostVersion } from '../version.js';
+import { CatalogCache, McpNotifications } from './notifications.js';
 import { isMcpAuthError, MCP_AUTH_REQUIRED_MESSAGE } from './oauth.js';
 
 /**
@@ -231,10 +233,18 @@ export class McpConnection {
   /** Клиент SDK: им пользуются слои выше (пул T2.2, вызовы T2.3). */
   readonly client: Client;
   /** Возможности сервера из ответа `initialize`. */
-  readonly capabilities: ServerCapabilities;
+  get capabilities(): ServerCapabilities {
+    return this.client.getServerCapabilities() ?? {};
+  }
   /** Идентификатор записи — для сообщений (§4.3: `server <id> exited …`). */
   readonly serverId: string;
+  readonly notifications: McpNotifications;
 
+  private readonly catalogs = {
+    tools: new CatalogCache<Tool>(),
+    resources: new CatalogCache<Resource>(),
+    prompts: new CatalogCache<Prompt>(),
+  };
   private readonly transport: Transport;
   private readonly stderr: StderrTail;
 
@@ -243,13 +253,15 @@ export class McpConnection {
     client: Client,
     transport: Transport,
     stderr: StderrTail,
-    capabilities: ServerCapabilities,
+    log?: Log,
   ) {
     this.serverId = serverId;
     this.client = client;
     this.transport = transport;
     this.stderr = stderr;
-    this.capabilities = capabilities;
+    this.notifications = new McpNotifications(client, serverId, (catalog) => {
+      this.catalogs[catalog].clear();
+    }, log);
   }
 
   /**
@@ -259,6 +271,7 @@ export class McpConnection {
   static async connect(
     record: McpServerRecord,
     values: McpConnectionValues = {},
+    log?: Log,
   ): Promise<McpConnection> {
     const stderr = new StderrTail();
     const transport = createTransport(record, values, stderr);
@@ -266,6 +279,7 @@ export class McpConnection {
       { name: 'parley-host', title: 'Parley', version: readHostVersion() },
       { capabilities: {} },
     );
+    const connection = new McpConnection(record.id, client, transport, stderr, log);
     try {
       await client.connect(transport);
     } catch (cause) {
@@ -295,13 +309,7 @@ export class McpConnection {
         record.auth === 'oauth' ? { stderrTail: tail } : { cause, stderrTail: tail },
       );
     }
-    return new McpConnection(
-      record.id,
-      client,
-      transport,
-      stderr,
-      client.getServerCapabilities() ?? {},
-    );
+    return connection;
   }
 
   /** Хвост последних 2 КБ stderr процесса — пустая строка для HTTP/SSE (§4.3, ошибки падения пула). */
@@ -313,34 +321,41 @@ export class McpConnection {
     if (!this.capabilities.tools) {
       return [];
     }
-    return listAll(this.serverId, 'tools/list', async (cursor) => {
-      const result = await this.client.listTools(cursor === undefined ? {} : { cursor });
-      return { entries: result.tools, nextCursor: result.nextCursor };
-    });
+    return this.catalogs.tools.get(() =>
+      listAll(this.serverId, 'tools/list', async (cursor) => {
+        const result = await this.client.listTools(cursor === undefined ? {} : { cursor });
+        return { entries: result.tools, nextCursor: result.nextCursor };
+      }),
+    );
   }
 
   async listResources(): Promise<Resource[]> {
     if (!this.capabilities.resources) {
       return [];
     }
-    return listAll(this.serverId, 'resources/list', async (cursor) => {
-      const result = await this.client.listResources(cursor === undefined ? {} : { cursor });
-      return { entries: result.resources, nextCursor: result.nextCursor };
-    });
+    return this.catalogs.resources.get(() =>
+      listAll(this.serverId, 'resources/list', async (cursor) => {
+        const result = await this.client.listResources(cursor === undefined ? {} : { cursor });
+        return { entries: result.resources, nextCursor: result.nextCursor };
+      }),
+    );
   }
 
   async listPrompts(): Promise<Prompt[]> {
     if (!this.capabilities.prompts) {
       return [];
     }
-    return listAll(this.serverId, 'prompts/list', async (cursor) => {
-      const result = await this.client.listPrompts(cursor === undefined ? {} : { cursor });
-      return { entries: result.prompts, nextCursor: result.nextCursor };
-    });
+    return this.catalogs.prompts.get(() =>
+      listAll(this.serverId, 'prompts/list', async (cursor) => {
+        const result = await this.client.listPrompts(cursor === undefined ? {} : { cursor });
+        return { entries: result.prompts, nextCursor: result.nextCursor };
+      }),
+    );
   }
 
   /** Закрывает соединение; для stdio SDK завершает процесс (`stdin.end()`, затем SIGTERM). Повтор вызова безопасен. */
   async close(): Promise<void> {
+    this.notifications.close();
     await this.client.close().catch(() => {});
     // Если `client.close()` не дошёл до транспорта (гонка закрытий), транспорт закрываем сами.
     await this.transport.close().catch(() => {});
