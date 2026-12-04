@@ -62,6 +62,8 @@ export const FEED_CHILD_RESULT_LIMIT = 2 * 1024;
 /** Вызов инструмента: идёт, закончился, упал, отклонён человеком (Esc, «Deny» или прерывание). */
 export type FeedToolStatus = 'running' | 'done' | 'failed' | 'rejected';
 
+export type FeedMcpOutcome = 'ok' | 'error' | 'cancelled' | 'timeout';
+
 /**
  * Карточка, которая ждёт человека. `allowed`/`denied` — решение разрешения или плана из окна,
  * `answered` — ответ на вопрос из окна, `elsewhere` — ответили в терминале или карточку сняли иначе,
@@ -151,6 +153,11 @@ export interface FeedTool extends FeedItemBase {
   /** Вызов субагента — лежит внутри его карточки, а не в общем потоке. */
   agentId?: string;
   endedAt?: string;
+  /** Состояние вызова реестра MCP. Прогресс хранится только до завершения вызова. */
+  mcp?: {
+    progress?: { progress: number; total?: number; message?: string };
+    outcome?: FeedMcpOutcome;
+  };
 }
 
 /** Общее у карточек, ждущих человека. */

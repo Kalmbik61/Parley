@@ -98,10 +98,10 @@ describe('Корни MCP', () => {
     const fixture = record('session');
     await updateRegistry(() => [fixture]);
     let publish!: Parameters<WorksService['onChange']>[0];
-    const broker = createSessionMcpBroker(log, undefined, (listener) => {
+    const broker = createSessionMcpBroker(log, { onWorksChange: (listener) => {
       publish = listener;
       return () => {};
-    });
+    } });
     const firstRef = { projectPath: projectDir, workId: work.id, sessionId: 's-01' };
     const secondRef = { ...firstRef, sessionId: 's-02' };
     const first = broker.forSession(firstRef);

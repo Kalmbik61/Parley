@@ -676,6 +676,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     contextFor: toolContextFor,
     log,
     onWorksChange: (listener) => worksService.onChange(listener),
+    onMcpCall: (ref, item) => feedService.mcpCall(ref, item),
     // Qwen readiness needs the agent's Parley MCP client connected (spec 2026-11-11, 3.4 amendment).
     generationOf: (ref) => activityService.processGeneration(ref),
     onList: (ref, generation, names) => {
