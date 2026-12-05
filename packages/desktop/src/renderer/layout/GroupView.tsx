@@ -38,6 +38,7 @@ import { AgentsBody } from './bodies/AgentsBody.js';
 import { BoardBody } from './bodies/BoardBody.js';
 import { MailBody } from './bodies/MailBody.js';
 import { MissingBody } from './bodies/MissingBody.js';
+import { RepoDiffBody } from './bodies/RepoDiffBody.js';
 import { RoomBody } from './bodies/RoomBody.js';
 import { TerminalBody } from './bodies/TerminalBody.js';
 import { dndId, type DropTargetData } from './dnd.js';
@@ -119,6 +120,16 @@ function TabBody({ tab, entry, host, onMissing }: TabBodyProps): JSX.Element {
         />
       );
     }
+    case 'repo-diff':
+      return (
+        <RepoDiffBody
+          bridge={host.bridge}
+          workKey={workKeyOf(entry.projectPath, entry.map.work.id)}
+          entry={entry}
+          tab={tab}
+          font={{ family: host.fontFamily, size: host.fontSize }}
+        />
+      );
     case 'file':
       return (
         <FileBody

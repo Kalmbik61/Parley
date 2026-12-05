@@ -124,6 +124,14 @@ describe('tabMeta — тест 6', () => {
     expect(meta.title).toBe('Changes S02 · abcdef1');
   });
 
+  it('repo-diff: «Changes <путь копии>», с коммитом — ещё 7 символов hash', () => {
+    const branch = tabMeta({ kind: 'repo-diff', id: 'repo-diff:g/b', repo: 'g/b', commit: null }, e);
+    expect(branch.title).toBe('Changes g/b');
+    expect(branch.icon).toBe('diff');
+    const commit = tabMeta({ kind: 'repo-diff', id: 'repo-diff:a:abcdef1234', repo: 'a', commit: 'abcdef1234567' }, e);
+    expect(commit.title).toBe('Changes a · abcdef1');
+  });
+
   it('file: имя файла из пути', () => {
     const meta = tabMeta({ kind: 'file', id: 'file:p:src/index.ts', root: { kind: 'project' }, path: 'src/index.ts' }, e);
     expect(meta.title).toBe('index.ts');

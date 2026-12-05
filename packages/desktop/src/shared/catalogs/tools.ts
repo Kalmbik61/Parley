@@ -54,6 +54,8 @@ const en = {
     discardAllConfirmTitle: 'Uncommitted changes will be lost',
     discardAllConfirm: 'Discard anyway',
     noChanges: 'No changes',
+    /** Тело вкладки диффа вложенного репозитория, которого в ответе `changes.repos` больше нет. */
+    repoGone: 'This repository is no longer in the project folder',
     /** Тело «Изменений» по `data.reason` ошибки git (кусок 8.2a, спека 13): `review/state.ts#changesErrorText`. */
     gitMissing: 'Git not found',
     notARepo: 'This folder is not a git repository',
@@ -183,6 +185,9 @@ const en = {
     /** `Changes S02` без коммита, `Changes S02 · a1b2c3d` — с ним (первые 7 hex, спека 5.2). */
     diffTitle: (sessionTag: string, shortHash: string | null): string =>
       shortHash === null ? `Changes ${sessionTag}` : `Changes ${sessionTag} · ${shortHash}`,
+    /** Вкладка диффа вложенного репозитория: путь копии от папки проекта, у коммита — ещё 7 hex. */
+    repoDiffTitle: (repo: string, shortHash: string | null): string =>
+      shortHash === null ? `Changes ${repo}` : `Changes ${repo} · ${shortHash}`,
     openTab: 'Open…',
     /** Пустая группа (спека окна 2026-09-29, 1.8): заголовок и подсказка под ним. */
     noOpenTabs: 'No open tabs',
@@ -554,6 +559,7 @@ const ru = {
     mergeInto: (base) => `Объединить с «${base}»`, discard: 'Отбросить',
     discardAllConfirmTitle: 'Незакоммиченные изменения будут потеряны',
     discardAllConfirm: 'Всё равно отбросить', noChanges: 'Изменений нет', gitMissing: 'Git не найден',
+    repoGone: 'Этого репозитория больше нет в папке проекта',
     notARepo: 'В этой папке нет репозитория Git',
     worktreeCorrupt: 'Файл .git рабочего дерева больше не указывает на проект. Git здесь не запускается.',
     merged: (base) => `Объединено с «${base}»`,
@@ -614,6 +620,7 @@ const ru = {
   tabs: {
     tablist: 'Вкладки', mail: 'Почта',
     diffTitle: (sessionTag, shortHash) => `Изменения ${sessionTag}${shortHash === null ? '' : ` · ${shortHash}`}`,
+    repoDiffTitle: (repo, shortHash) => `Изменения ${repo}${shortHash === null ? '' : ` · ${shortHash}`}`,
     openTab: 'Открыть…', noOpenTabs: 'Нет открытых вкладок',
     emptyGroup: 'Откройте сессию в боковой панели или найдите её в палитре ⌘J.',
     closedToast: 'Вкладка закрыта. ⌘⇧T откроет её снова.', tooSmall: 'Места для ещё одной группы не хватает',

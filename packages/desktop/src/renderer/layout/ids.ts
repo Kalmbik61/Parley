@@ -18,6 +18,7 @@ export const tabId: {
   agents(): 'agents';
   room(roomId: string): string;
   diff(sessionId: string, commit: string | null): string;
+  repoDiff(repo: string, commit: string | null): string;
   file(root: FileRootSpec, path: string): string;
   browser(random?: () => number): string;
 } = {
@@ -27,6 +28,7 @@ export const tabId: {
   agents: () => 'agents',
   room: (roomId) => `room:${roomId}`,
   diff: (sessionId, commit) => (commit === null ? `diff:${sessionId}` : `diff:${sessionId}:${commit}`),
+  repoDiff: (repo, commit) => (commit === null ? `repo-diff:${repo}` : `repo-diff:${repo}:${commit}`),
   file: (root, path) =>
     root.kind === 'project' ? `file:p:${path}` : root.kind === 'external' ? `file:x:${path}` : `file:w:${root.sessionId}:${path}`,
   browser: (random = Math.random) => `browser:${randomHex(6, random)}`,

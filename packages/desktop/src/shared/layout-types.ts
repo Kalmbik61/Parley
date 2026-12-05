@@ -60,6 +60,8 @@ export type TabSpec =
   | { kind: 'room'; id: string; roomId: string; view?: 'board' }
   // commit: null — все изменения ветки, иначе один коммит.
   | { kind: 'diff'; id: string; sessionId: string; commit: string | null }
+  // Дифф вложенного репозитория не-git проекта (план 2026-12-05, §4.5): repo — путь копии от папки проекта.
+  | { kind: 'repo-diff'; id: string; repo: string; commit: string | null }
   // path — относительный; у корня `external` — абсолютный.
   | { kind: 'file'; id: string; root: FileRootSpec; path: string }
   // viewport: нет поля — Fit (спека 2026-10-07-browser-devtools-agent-design.md, 4.2); размер переживает перезапуск.

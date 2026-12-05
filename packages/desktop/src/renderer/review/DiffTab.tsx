@@ -200,7 +200,7 @@ const SETTLE_MS = 1000;
 /** Прокрутка человека — колесо, касание, мышь (ползунок) или клавиши — снимает удержание сразу. */
 const USER_SCROLL = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
-interface DiffViewProps {
+export interface DiffViewProps {
   bridge: ParleyBridge;
   workKey: string;
   tabId: string;
@@ -221,7 +221,7 @@ function useUnsent(notes: SectionNotes | null, files: DiffFile[]): DiffNote[] {
   }, [all, files]);
 }
 
-function DiffView({ bridge, workKey, tabId, root, files, mode, version, font, notes }: DiffViewProps): JSX.Element {
+export function DiffView({ bridge, workKey, tabId, root, files, mode, version, font, notes }: DiffViewProps): JSX.Element {
   const status = useMonacoReady();
   const view = useUiStore((state) => state.ui.diffView);
   const dark = useUiStore((state) => state.dark);
