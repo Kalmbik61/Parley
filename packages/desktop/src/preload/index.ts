@@ -501,8 +501,8 @@ const bridge = {
     cancel: (signalId: string) => ipcRenderer.invoke('files:cancel', signalId) as Promise<void>,
     gitShow: (root: FileRoot, rev: string, path: string) =>
       ipcRenderer.invoke('files:git-show', root, rev, path) as Promise<TextFile | null>,
-    gitCommitFiles: (root: FileRoot, hash: string) =>
-      ipcRenderer.invoke('files:git-commit-files', root, hash) as Promise<DiffFile[]>,
+    gitCommitFiles: (root: FileRoot, hash: string, repo?: string) =>
+      ipcRenderer.invoke('files:git-commit-files', root, hash, repo) as Promise<DiffFile[]>,
     gitStatus: (root: FileRoot) =>
       ipcRenderer.invoke('files:git-status', root) as Promise<Record<string, GitStatusLetter>>,
   },
