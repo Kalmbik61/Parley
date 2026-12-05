@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActivityService } from '../activity/activity-service.js';
 import type { PtyManager } from '../pty/pty-manager.js';
+import { createSender } from '../pty/send.js';
 import { createGrokJournalSessions } from './journal-session.js';
 
 const ref: SessionRef = { projectPath: '/p', workId: 'w-0001', sessionId: 's-01' };
@@ -26,15 +28,24 @@ function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
   const listeners = new Map<string, Array<(ref: SessionRef) => void>>();
   const emit = (event: string) => { for (const listener of listeners.get(event) ?? []) listener(ref); };
   const terminal = { pid: 7, provider: 'grok', grokTerminal: true as const, startedAt, draft: false, submitted: 0,
-    screen: screen('idle-after-turn'), alive: false };
+    screen: screen('idle-after-turn'), alive: false, hostDraft: false, paste: true, writes: [] as string[],
+    onPaste: () => screen('typed-not-submitted') };
   const pty = {
     on: (event: string, listener: (ref: SessionRef) => void) => {
       listeners.set(event, [...listeners.get(event) ?? [], listener]);
       return () => {};
     },
     get: () => terminal.alive ? { pid: terminal.pid, provider: terminal.provider, grokTerminal: terminal.grokTerminal,
-      startedAt: terminal.startedAt, hasDraft: () => terminal.draft, submittedAt: () => terminal.submitted } : undefined,
+      startedAt: terminal.startedAt, hasDraft: () => terminal.draft || terminal.hostDraft, submittedAt: () => terminal.submitted,
+      bracketedPaste: () => terminal.paste } : undefined,
     screenText: () => terminal.screen,
+    write: (_ref: SessionRef, data: string) => {
+      terminal.writes.push(data);
+      if (data !== '\r') { terminal.screen = terminal.onPaste(); return; }
+      terminal.submitted = Date.now();
+      terminal.screen = screen('idle-after-turn');
+    },
+    setHostDraft: (_ref: SessionRef, value: boolean) => { terminal.hostDraft = value; },
   } as unknown as PtyManager;
   const activity: string[] = [];
   const readyChanged = vi.fn();
@@ -47,7 +58,7 @@ function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
   const exit = () => { if (!terminal.alive) return; terminal.alive = false; emit('exit'); };
   exits.push(exit);
   return {
-    sessions, terminal, activity, readyChanged, exit, emit, consumed,
+    pty, sessions, terminal, activity, readyChanged, exit, emit, consumed,
     start() { sessions.prepare(ref, { home, cwd, sessionId: ID }); terminal.alive = true; emit('start'); },
     async write(updates: string[], events: string[] = []) {
       await mkdir(dir, { recursive: true });
@@ -154,15 +165,15 @@ describe('activity of a native Grok conversation', () => {
   });
 });
 
-describe('grokReady', () => {
-  async function ready(startedAt?: number) {
-    const h = harness(startedAt);
-    h.start();
-    await h.write([], [event('mcp_server_connected', { server_name: 'parley' })]);
-    await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(true));
-    return h;
-  }
+async function ready(startedAt?: number) {
+  const h = harness(startedAt);
+  h.start();
+  await h.write([], [event('mcp_server_connected', { server_name: 'parley' })]);
+  await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(true));
+  return h;
+}
 
+describe('grokReady', () => {
   it('is true for a live idle conversation with an empty composer, and says so once', async () => {
     const h = await ready();
     expect(h.sessions.ready(ref, false, 'inbox')).toBe(true);
@@ -263,5 +274,76 @@ describe('grokReady', () => {
     await h.write([], [event('mcp_server_connected', { server_name: 'parley' })]);
     await vi.waitFor(() => expect(h.readyChanged).toHaveBeenCalledTimes(2));
     expect(h.sessions.ready(ref, false, 'inbox')).toBe(true);
+  });
+});
+
+describe('pty.send into a native Grok TUI', () => {
+  async function typing() {
+    const h = await ready();
+    const send = createSender({
+      pty: h.pty,
+      activity: { get: () => undefined, qwenBlocked: () => false } as unknown as ActivityService,
+      wake: { inFlight: () => false, enterDelayMs: 0 },
+      grokJournal: h.sessions,
+    });
+    return { ...h, send };
+  }
+  const nothing = (reason: string) => ({ inserted: false, submitted: false, reason });
+
+  it('types a ready conversation one bracketed paste and Enter, newlines staying inside the paste', async () => {
+    const h = await typing();
+    expect(await h.send({ ref, text: 'one\ntwo\n\nthree', submit: true })).toEqual({ inserted: true, submitted: true, reason: null });
+    expect(h.terminal.writes).toEqual(['\x1b[200~one\ntwo\n\nthree\x1b[201~', '\r']);
+    expect(h.terminal.hostDraft).toBe(false);
+  });
+
+  it.each([
+    ['a composer that holds text', 'typed-not-submitted'],
+    ['a question dialog on screen', 'question-dialog'],
+    ['a plan review on screen', 'plan-approval'],
+    ['a permission dialog on screen', 'permission-dialog'],
+    ['the folder trust dialog', 'folder-trust'],
+  ])('writes nothing with %s', async (_what, name) => {
+    const h = await typing();
+    h.terminal.screen = screen(name);
+    expect(await h.send({ ref, text: 'hello', submit: true })).toEqual(nothing('busy'));
+    expect(h.terminal.writes).toEqual([]);
+  });
+
+  it('writes nothing over a draft of the human and without bracketed paste', async () => {
+    const h = await typing();
+    h.terminal.draft = true;
+    expect(await h.send({ ref, text: 'hello', submit: true })).toEqual(nothing('busy'));
+    h.terminal.draft = false;
+    h.terminal.paste = false;
+    expect(await h.send({ ref, text: 'hello', submit: true })).toEqual(nothing('busy'));
+    expect(h.terminal.writes).toEqual([]);
+  });
+
+  it('writes nothing while a turn runs (busy) or the journal waits for a permission (blocked)', async () => {
+    const h = await typing();
+    await h.write([], [event('turn_started')]);
+    await vi.waitFor(() => expect(h.sessions.state(ref)?.turnOpen).toBe(true));
+    expect(await h.send({ ref, text: 'hello', submit: true })).toEqual(nothing('busy'));
+    await h.write([call('execute', 'run_terminal_command')],
+      [event('permission_requested', { tool_name: 'run_terminal_command' }, '2026-12-05T19:30:02.000Z')]);
+    await vi.waitFor(() => expect(h.sessions.state(ref)?.dialog?.kind).toBe('permission'));
+    expect(await h.send({ ref, text: 'hello', submit: true })).toEqual(nothing('blocked'));
+    expect(h.terminal.writes).toEqual([]);
+  });
+
+  it('refuses a draft without Enter and Send now', async () => {
+    const h = await typing();
+    expect(await h.send({ ref, text: 'hello', submit: false })).toEqual(nothing('blocked'));
+    expect(await h.send({ ref, text: 'hello', submit: true, intent: 'steer' })).toEqual(nothing('blocked'));
+    expect(h.terminal.writes).toEqual([]);
+  });
+
+  it('presses no Enter when a dialog takes the screen during the pause', async () => {
+    const h = await typing();
+    h.terminal.onPaste = () => screen('permission-dialog');
+    expect(await h.send({ ref, text: 'hello', submit: true }))
+      .toEqual({ inserted: true, submitted: false, reason: 'blocked-before-enter' });
+    expect(h.terminal.writes).toEqual(['\x1b[200~hello\x1b[201~']);
   });
 });

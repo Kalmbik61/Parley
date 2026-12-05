@@ -555,6 +555,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     opencodeServer: (ref) => opencodeSupervisor.get(ref),
     kimiNativeDecide: (ref, requestId, decision) => kimiNative.decide(ref, requestId, decision),
     kimiBlocksChat: (ref) => sessionsService.kimiBlocksChat(ref),
+    grokTurnOpen: (ref) => grokJournal.state(ref)?.turnOpen === true,
   });
   // Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): путь `/agent/browser` на сервере хуков и свой
   // реестр токенов — у всех провайдеров. Операцию исполняет окно с возможностью `browser-agent`.
@@ -1009,13 +1010,14 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       compacting: (ref) => compactionService?.holds(ref) === true,
       windowCounters,
       kimiReady: kimiNative.ready,
-      grokReady: (ref) => {
+      // With an ACP runtime (Windows) it decides; a native TUI is judged by its journal and screen.
+      grokReady: (ref, draft, purpose) => {
         const state = grok.state(ref);
-        return state?.owner === 'chat' && !state.busy;
+        return state ? state.owner === 'chat' && !state.busy : grokJournal.ready(ref, draft, purpose);
       },
       grokOwnedByTerminal: (ref) => {
         const owner = grok.state(ref)?.owner;
-        return owner === 'switching' || owner === 'terminal' || (owner === undefined && ptyManager.get(ref) !== undefined);
+        return owner === 'switching' || owner === 'terminal';
       },
       grokTerminalOnly: (ref) => process.platform !== 'win32' && grok.state(ref) === null,
       grokSubmit: grok.submit,
@@ -1060,6 +1062,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
     kimiSendTarget: kimiNative.sendTarget,
     grokSubmit: grok.submit,
+    grokJournal,
   });
   const secretOf = (entry: ProviderEntry): Promise<string | null> =>
     entry.runner.secret === undefined ? Promise.resolve(null) : readSecret(entry.runner.secret);

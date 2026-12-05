@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { HUMAN, updateMap } from '@parley/core';
 import { afterEach, expect, it, vi } from 'vitest';
 import { connectRaw, hello, removeHome, tempHome, waitConnected, type RawMessage, type TestClient } from '../../test/helpers.js';
 import { startHost, type RunningHost } from '../host.js';
@@ -16,7 +17,9 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-// A native TUI that writes its journal the way Grok does, and stays alive.
+// A native TUI that writes its journal the way Grok does, and stays alive. With a `stub-idle` file in its folder it
+// starts idle and takes input as the TUI does: a bracketed paste fills the composer, Enter starts a turn with that text
+// (a text starting with `long` stays running until Ctrl+C).
 const stub = `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -40,7 +43,56 @@ if (at === -1) process.exit(2);
 const id = args[at + 1];
 const dir = path.join(process.env.GROK_HOME, 'sessions', encodeURIComponent(process.cwd()), id);
 fs.mkdirSync(dir, { recursive: true });
+const append = (file, text) => fs.appendFileSync(path.join(dir, file), text);
+const record = (type, extra) => append('events.jsonl', JSON.stringify({ ts: new Date().toISOString(), type, ...extra }) + '\\n');
 const line = (update) => JSON.stringify({ timestamp_us: Date.now() * 1000, method: 'session/update', params: { sessionId: id, update } }) + '\\n';
+if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
+  const draw = (text) => process.stdout.write(['\\x1b[2J\\x1b[H', '  ╭' + '─'.repeat(60) + '╮',
+    '  │ ❯ ' + text.replace(/\\r|\\n/g, ' ').padEnd(56) + ' │', '  ╰' + '─'.repeat(60) + '╯', '  Shift+Tab:mode'].join('\\r\\n'));
+  record('mcp_server_connected', { server_name: 'parley' });
+  append('updates.jsonl', '');
+  process.stdin.setRawMode(true);
+  process.stdout.write('\\x1b[?2004h');
+  draw('');
+  let input = '';
+  let composer = '';
+  let turn = 0;
+  let running = false;
+  // As Grok: the event of the end is written some milliseconds before the update.
+  const end = (stop, outcome) => {
+    running = false;
+    record('turn_ended', { outcome });
+    append('updates.jsonl', line({ sessionUpdate: 'turn_completed', stop_reason: stop }));
+  };
+  process.stdin.on('data', (data) => {
+    input += data.toString('utf8');
+    for (;;) {
+      const paste = /^\\x1b\\[200~([\\s\\S]*?)\\x1b\\[201~/.exec(input);
+      if (paste) { input = input.slice(paste[0].length); composer = paste[1].replace(/\\r/g, '\\n'); draw(composer); continue; }
+      if (input.startsWith('\\x1b[200~')) return;
+      if (input === '') return;
+      const key = input[0];
+      input = input.slice(1);
+      if (key === '\\r' && composer !== '') {
+        const text = composer;
+        composer = '';
+        record('turn_started', { turn_number: turn });
+        append('updates.jsonl', line({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text }, _meta: { promptIndex: turn++ } }));
+        running = true;
+        if (!text.startsWith('long')) {
+          append('updates.jsonl', line({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done: ' + text } }));
+          end('end_turn', 'completed');
+        }
+        draw('');
+      } else if (key === '\\x03') {
+        append('stub-input.log', 'ctrl-c\\n');
+        if (running) end('cancelled', 'cancelled');
+      }
+    }
+  });
+  setInterval(() => {}, 1000);
+  return;
+}
 fs.writeFileSync(path.join(dir, 'events.jsonl'),
   JSON.stringify({ ts: new Date().toISOString(), type: 'turn_started', turn_number: 0 }) + '\\n');
 fs.writeFileSync(path.join(dir, 'updates.jsonl'),
@@ -50,10 +102,12 @@ process.stdin.resume();
 setInterval(() => {}, 1000);
 `;
 
-it.skipIf(process.platform === 'win32')('feeds the Chat and the activity of a native Grok session from its journal through the host', async () => {
+/** A host with the stub CLI, a client of it and a fresh project. */
+async function boot(idle = false) {
   const home = await tempHome();
   const project = await mkdtemp(path.join(tmpdir(), 'parley-grok-host-'));
   dirs.push(project);
+  if (idle) await writeFile(path.join(project, 'stub-idle'), '');
   const profile = path.join(project, 'profile');
   await mkdir(profile);
   const binary = path.join(project, 'grok-stub');
@@ -77,6 +131,11 @@ it.skipIf(process.platform === 'win32')('feeds the Chat and the activity of a na
       return message.result as Record<string, unknown>;
     }
   };
+  return { home, project, profile, activity, call };
+}
+
+it.skipIf(process.platform === 'win32')('feeds the Chat and the activity of a native Grok session from its journal through the host', async () => {
+  const { home, project, activity, call } = await boot();
   try {
     const created = await call('sessions.create', { projectPath: project, workId: null, provider: 'grok', label: 'Grok', task: '', parent: null });
     const ref = created.ref;
@@ -96,3 +155,42 @@ it.skipIf(process.platform === 'win32')('feeds the Chat and the activity of a na
     await removeHome(home);
   }
 }, 20_000);
+
+it.skipIf(process.platform === 'win32')('types Chat text into the native TUI, shows its turn once and stops a running one', async () => {
+  const { home, project, profile, activity, call } = await boot(true);
+  try {
+    const { ref } = await call('sessions.create', { projectPath: project, workId: null, provider: 'grok', label: 'Grok', task: '', parent: null });
+    const items = async () => (await call('feed.snapshot', { ref })).items as Array<{ kind: string; text?: string; interrupted?: boolean }>;
+    // Until the journal and the composer are there nothing is typed: the send is `busy`.
+    const send = (text: string) => vi.waitFor(async () =>
+      expect(await call('pty.send', { ref, text, submit: true })).toMatchObject({ submitted: true }), { timeout: 8000, interval: 200 });
+    await send('first line\nsecond line');
+    await vi.waitFor(async () => expect((await items()).map(item => item.kind)).toEqual(['prompt', 'text', 'turn']), { timeout: 8000 });
+    expect((await items()).filter(item => item.kind === 'prompt').map(item => item.text)).toEqual(['first line\nsecond line']);
+    // Outside a turn Stop writes nothing.
+    await vi.waitFor(async () => { await items(); expect(activity.at(-1)).not.toBe('working'); }, { timeout: 8000 });
+    await call('feed.interrupt', { ref });
+    await send('long work');
+    await vi.waitFor(async () => expect((await items()).filter(item => item.kind === 'prompt')).toHaveLength(2), { timeout: 8000 });
+    expect(await call('pty.send', { ref, text: 'during the turn', submit: true })).toMatchObject({ inserted: false, reason: 'busy' });
+    await call('feed.interrupt', { ref });
+    await vi.waitFor(async () => expect((await items()).at(-1)).toMatchObject({ kind: 'turn', interrupted: true }), { timeout: 8000 });
+    expect((await items()).filter(item => item.kind === 'prompt').map(item => item.text)).toEqual(['first line\nsecond line', 'long work']);
+    const sessions = path.join(profile, 'sessions', encodeURIComponent(await realpath(project)));
+    const [id] = await readdir(sessions);
+    expect(await readFile(path.join(sessions, id!, 'stub-input.log'), 'utf8')).toBe('ctrl-c\n');
+    // Mail to the free live session: the wake service types one pointer through the same TUI.
+    const target = ref as { projectPath: string; workId: string; sessionId: string };
+    await updateMap(target.projectPath, target.workId, (_map, letters) => {
+      letters.add({ roomId: null, kind: 'note', from: HUMAN, to: [target.sessionId], text: 'A synthetic letter' });
+    });
+    const pointers = async () => (await items()).filter(item => item.kind === 'prompt' && item.text!.endsWith('Call check_inbox.'));
+    await vi.waitFor(async () => expect(await pointers()).toHaveLength(1), { timeout: 15_000, interval: 200 });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    expect(await pointers()).toHaveLength(1);
+  } finally {
+    await host!.context.shutdown('test-end');
+    host = undefined;
+    await removeHome(home);
+  }
+}, 45_000);

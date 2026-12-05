@@ -21,6 +21,8 @@ export interface FakePty {
   humanDraft: boolean;
   hostDraft: boolean;
   paste: boolean;
+  /** Родной TUI Grok (`PtyHandle.grokTerminal`). */
+  grokTerminal: boolean;
   /** Видимая область экрана для `screenText`; пустая по умолчанию. */
   screen: string[];
   emitDraft(ref: SessionRef): void;
@@ -40,6 +42,7 @@ export function fakePty(): FakePty {
     humanDraft: false,
     hostDraft: false,
     paste: false,
+    grokTerminal: false,
     screen: [],
     emitDraft(ref) {
       for (const listener of draftListeners) listener(ref, state.humanDraft || state.hostDraft);
@@ -58,6 +61,7 @@ export function fakePty(): FakePty {
     cols: 80,
     rows: 24,
     provider: state.provider,
+    ...(state.grokTerminal ? { grokTerminal: true as const } : {}),
     hasDraft: () => state.humanDraft || state.hostDraft,
     bracketedPaste: () => state.paste,
   });

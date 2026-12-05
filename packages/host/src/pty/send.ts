@@ -12,6 +12,7 @@ import { refKey } from '@parley/protocol';
 import type { SendResult, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import { HostError } from '../errors.js';
+import type { GrokJournalSessions } from '../grok/journal-session.js';
 import type { KIMI_STEER_DRAFT_KEY, KIMI_STEER_KEY } from '../kimi/native-screen.js';
 import type { Log } from '../log.js';
 import type { WakeService } from '../wake/wake-service.js';
@@ -24,6 +25,8 @@ import type { AttemptOutcome } from './type-and-submit.js';
 /** Предел текста `pty.send` — 64 КиБ в байтах UTF-8 (сквозные ограничения плана). */
 const MAX_SEND_BYTES = 64 * 1024;
 export const KIMI_ENTER_DELAY_MS = 150;
+/** The pause between the paste into the native Grok TUI and its Enter. */
+export const GROK_ENTER_DELAY_MS = 150;
 
 export type KimiSendTarget =
   | { id: string | null; mode: 'idle' }
@@ -55,6 +58,8 @@ export function createSender(deps: {
   /** Замок смены модели и effort этой сессии занят: клавиши смены идут в PTY, текст среди них не нужен. */
   switching?: (ref: SessionRef) => boolean;
   grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
+  /** The journal of a native Grok TUI: the only judge of whether it can be typed into. */
+  grokJournal?: Pick<GrokJournalSessions, 'state' | 'ready'>;
   kimiSendTarget?: (ref: SessionRef, draft: boolean, steer: boolean) => KimiSendTarget | undefined;
 }): (
   params: { ref: SessionRef; text: string; submit: boolean; requestedAt?: number | undefined; intent?: 'steer' | undefined },
@@ -104,8 +109,10 @@ export function createSender(deps: {
       return refused(reason);
     };
 
-    if (handle.provider === 'grok') {
-      if (!submit || intent === 'steer' || deps.switching?.(ref) === true) return refuse('blocked');
+    // A native Grok TUI is typed into like the other TUIs; without one (Windows) the text goes to the ACP runtime.
+    const grokTui = handle.provider === 'grok' && handle.grokTerminal === true ? deps.grokJournal : undefined;
+    if (handle.provider === 'grok' && (!submit || intent === 'steer' || deps.switching?.(ref) === true)) return refuse('blocked');
+    if (handle.provider === 'grok' && grokTui === undefined) {
       const result = deps.grokSubmit?.(ref, clean) ?? 'blocked';
       if (result !== 'submitted') return refuse(result);
       note('submitted', Math.round(performance.now() - startedAt), null);
@@ -118,7 +125,7 @@ export function createSender(deps: {
     const inputBlocked = () => {
       const state = deps.activity.get(ref);
       const compact = state?.metrics?.compaction;
-      return choiceInProgress(ref, deps) || state?.activity.activity === 'blocked' ||
+      return choiceInProgress(ref, deps) || state?.activity.activity === 'blocked' || grokTui?.state(ref)?.dialog !== undefined ||
         deps.activity.qwenBlocked(ref) || (steer && (compact === 'pending' || compact === 'running'));
     };
     if (inputBlocked()) return refuse('blocked');
@@ -132,10 +139,12 @@ export function createSender(deps: {
     // сессии это может быть вопрос доверия к папке, где Enter выбрал бы «Yes, proceed»
     // (fix-final-b). Отвечаем как на blocked: человек смотрит в терминал сам.
     const target = kimi ? deps.kimiSendTarget?.(ref, false, steer) : undefined;
-    if (kimi ? target === undefined : !hookedSince(live, handle.startedAt)) return refuse('blocked');
+    if (grokTui === undefined && (kimi ? target === undefined : !hookedSince(live, handle.startedAt))) return refuse('blocked');
     const key = refKey(ref);
     if (deps.wake.inFlight(ref) || waiting.has(key)) return refuse('busy');
     const paste = handle.bracketedPaste();
+    // Grok — only a bracketed paste into an idle TUI with an empty composer: anything else writes not a byte.
+    if (grokTui !== undefined && (!paste || !grokTui.ready(ref))) return refuse('busy');
     // Codex — всегда вставкой: без неё поток знаков он не считает вставкой, и Enter внутри него отправил бы
     // сообщение раньше времени. Режима вставки нет — TUI ещё не поднялся, и писать в него нечего.
     // Qwen Code — always typed: LF is a newline in its field and only `\r` submits, while a large bracketed paste is
@@ -162,6 +171,8 @@ export function createSender(deps: {
         // blocked приходит хуком с задержкой: запрос разрешения мог появиться за паузу.
         beforeEnter: () => {
           if (inputBlocked() || (steer && !deps.pty.get(ref)?.bracketedPaste())) return false;
+          // The paste is on screen, and still no turn and no dialog.
+          if (grokTui !== undefined) return grokTui.ready(ref, true);
           if (!kimi) return true;
           const current = deps.kimiSendTarget?.(ref, true, steer);
           if (current === undefined || current.id !== target?.id) return false;
@@ -176,6 +187,7 @@ export function createSender(deps: {
             return kimiTarget.key;
           },
         } : {}),
+        ...(grokTui === undefined ? {} : { delayMs: GROK_ENTER_DELAY_MS }),
         // Codex: Tab keeps ordinary sends queued, Enter is the explicit native steer.
         ...(codex ? {
           delayMs: CODEX_SUBMIT_DELAY_MS,

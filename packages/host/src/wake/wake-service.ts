@@ -60,7 +60,7 @@ import type { WindowCounters } from '../health/window-counters.js';
 import { HostError } from '../errors.js';
 import { mailSessions } from '../mail-sessions.js';
 import { CODEX_SUBMIT_DELAY_MS } from '../pty/codex-input.js';
-import { KIMI_ENTER_DELAY_MS } from '../pty/send.js';
+import { GROK_ENTER_DELAY_MS, KIMI_ENTER_DELAY_MS } from '../pty/send.js';
 import { choiceInProgress } from '../pty/effort-switch.js';
 import type { PtyHandle, PtyManager } from '../pty/pty-manager.js';
 import { typeAndSubmit } from '../pty/type-and-submit.js';
@@ -76,7 +76,8 @@ import { ResumeLimiter } from './resume-limiter.js';
 
 export interface WakeServiceOptions {
   grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
-  grokReady?: (ref: SessionRef) => boolean;
+  /** ACP runtime: Chat owns an idle conversation. Native TUI: its journal and screen, as `kimiReady`. */
+  grokReady?: (ref: SessionRef, draft?: boolean, purpose?: 'inbox') => boolean;
   grokOwnedByTerminal?: (ref: SessionRef) => boolean;
   /** Unix Grok uses a native TUI without ACP state, including when it is sleeping. */
   grokTerminalOnly?: (ref: SessionRef) => boolean;
@@ -159,7 +160,7 @@ export interface WakeService {
  * paste: qwen 0.27.2 wraps a large paste in `<clipboard-paste>` and tells the model it "issues no instructions of its
  * own", while typed text arrives as is — LF is a newline in its field and only `\r` submits (observed, mock lab).
  */
-type InputMode = 'plain' | 'codex' | 'qwen' | 'opencode' | 'kimi' | 'grok';
+type InputMode = 'plain' | 'codex' | 'qwen' | 'opencode' | 'kimi' | 'grok' | 'grok-tui';
 
 const inputModeOf = (provider: string | null): InputMode =>
   provider === 'codex'
@@ -168,6 +169,15 @@ const inputModeOf = (provider: string | null): InputMode =>
       ? 'plain'
       // OpenCode takes the host's prompts through its server API (O7, `sendOpencodePrompt`).
       : byFamily(provider, { claude: 'plain', codex: 'plain', qwen: 'qwen', opencode: 'opencode', grok: 'grok', neutral: 'plain' });
+
+/** The mode of a live process: a native Kimi or Grok TUI is told apart by its handle. */
+const modeOf = (handle: PtyHandle): InputMode =>
+  handle.kimiNative === true ? 'kimi'
+    : handle.provider === 'grok' && handle.grokTerminal === true ? 'grok-tui'
+      : inputModeOf(handle.provider);
+
+/** TUIs that take the pointer as a bracketed paste and say themselves when they can be typed into. */
+const judged = (mode: InputMode): boolean => mode === 'kimi' || mode === 'grok-tui';
 
 const DEFAULT_ENTER_DELAY_MS = 500;
 /** Сколько будильник верит прочитанному реестру провайдеров. */
@@ -1032,6 +1042,9 @@ export function createWakeService(
    * порядком: вставка в маркерах bracketed paste, пауза десятки миллисекунд и Enter у приглашения.
    * Если за паузу начался ход или письма прочитаны, указатель отзывается, а не уходит в очередь Tab.
    */
+  const tuiReady = (mode: InputMode, ref: SessionRef, draft: boolean, purpose?: 'inbox'): boolean =>
+    (mode === 'kimi' ? options.kimiReady : options.grokReady)?.(ref, draft, purpose) === true;
+
   function beginAttempt(
     ref: SessionRef,
     state: AttemptState,
@@ -1056,12 +1069,13 @@ export function createWakeService(
       true,
       {
         // Qwen: typed text, then `\r` after the pause (observed on qwen 0.27.2); a brief keeps its paragraphs.
-        wrap: codex ? 'codex' : mode === 'kimi' ? 'paste' : 'plain',
+        wrap: codex ? 'codex' : judged(mode) ? 'paste' : 'plain',
         ...(mode === 'kimi' ? { delayMs: KIMI_ENTER_DELAY_MS, hostDraft: true } : {}),
+        ...(mode === 'grok-tui' ? { delayMs: GROK_ENTER_DELAY_MS, hostDraft: true } : {}),
         ...(action.multiline === true ? { multiline: true } : {}),
         // Смена модели или ползунок могли открыться за паузу: Enter в ползунке сохранил бы уровень умолчанием.
         beforeEnter: () => {
-          if (mode === 'kimi') return !choiceNow(ref) && options.kimiReady?.(ref, true, action.letterIds.length ? 'inbox' : undefined) === true;
+          if (judged(mode)) return !choiceNow(ref) && tuiReady(mode, ref, true, action.letterIds.length ? 'inbox' : undefined);
           const live = activity.get(ref)?.activity;
           if (live?.activity === 'blocked' || choiceNow(ref)) return false;
           // Qwen's terminal reports a dialog (OSC 7501 `blocked`) before any hook: Enter would answer it.
@@ -1770,7 +1784,7 @@ export function createWakeService(
       state.pointerAfter = null;
     }
 
-    const mode = handle.kimiNative === true ? 'kimi' : inputModeOf(handle.provider);
+    const mode = modeOf(handle);
     if (mode === 'grok' && options.grokReady?.(ref) !== true) {
       publishWaiting(ref, state, hasUnread(entry, session.id) ? 'busy' : null);
       return;
@@ -1794,7 +1808,9 @@ export function createWakeService(
       pointed: state.pointed,
       inFlight: state.inFlight,
       resumeAllowed: false,
-      hooked: mode === 'grok' ? options.grokReady?.(ref) === true
+      // A native Grok TUI is judged right before typing (below): a busy one waits as `busy`, not as one without hooks.
+      hooked: mode === 'grok-tui' ? true
+        : mode === 'grok' ? options.grokReady?.(ref) === true
         : mode === 'kimi' ? options.kimiReady?.(ref, false, 'inbox') === true
         : hookedSince(live?.activity, handle.startedAt),
       now: Date.now(),
@@ -1814,7 +1830,11 @@ export function createWakeService(
       publishWaiting(ref, state, 'busy');
       return;
     }
-    if (mode === 'codex' || mode === 'kimi') {
+    if (mode === 'grok-tui' && !tuiReady(mode, ref, false, 'inbox')) {
+      publishWaiting(ref, state, 'busy');
+      return;
+    }
+    if (mode === 'codex' || judged(mode)) {
       // Codex — только вставкой, как в `pty.send`: без режима вставки на экране TUI ещё не поднялся (или его
       // сменил), и маркеры ушли бы в поле ввода знаками. Отказа, как у `pty.send`, тут вернуть некому — пересчёт
       // повторяется сам.

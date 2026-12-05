@@ -225,6 +225,8 @@ export interface FeedServiceDeps {
 
 export interface FeedServiceOptions {
   kimiRespond?: (ref: SessionRef, requestId: string, response: KimiResponse) => void;
+  /** The journal of a native Grok TUI shows a running turn: only then Ctrl+C stops it. */
+  grokTurnOpen?: (ref: SessionRef) => boolean;
   kimiBlocksChat?: (ref: SessionRef) => boolean;
   kimiNativeDecide?: (ref: SessionRef, requestId: string, decision: FeedDecision) => Promise<Result<'feed.decide'>>;
   maxItems?: number;
@@ -3985,7 +3987,13 @@ export function createFeedService(
     },
 
     interrupt(ref) {
-      if (sessionOf(ref).provider === 'grok') throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');
+      if (sessionOf(ref).provider === 'grok') {
+        // The ACP runtime of Windows cancels through its own method.
+        if (deps.pty.get(ref)?.grokTerminal !== true) throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');
+        // Ctrl+C stops a turn of the native TUI (fact 14); outside a turn it is not Parley's to press.
+        if (options.grokTurnOpen?.(ref) === true) deps.pty.write(ref, '\x03');
+        return;
+      }
       if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Use the Kimi Terminal to interrupt the native process');
       const handle = deps.pty.get(ref);
       if (handle === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
