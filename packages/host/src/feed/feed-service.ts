@@ -123,11 +123,13 @@ import { answerQwenPrompt, recogniseQwenPrompt, type QwenPrompt, type QwenPrompt
 import { createQwenTail } from './qwen-source.js';
 import { fetchOpencodeMessages, readOpencodeCache, writeOpencodeCache, type OpencodeAddress } from './opencode-source.js';
 import { createFeedImageStore } from './image-store.js';
+import { createGrokJournal } from '../grok/journal.js';
+import type { GrokJournalReading } from '../grok/journal-session.js';
 import type { GrokRequest, GrokRequestClosed, GrokSessionUpdate } from '../grok/transport.js';
 import {
-  finishGrokReplay, grokAnswer, grokCard, grokCardId, grokContextStamp, grokPrompt as projectGrokPrompt,
-  grokUpdate as projectGrokUpdate, newGrokReplay, putGrokItems, readGrokFeed, stageGrokReplay,
-  writeGrokFeed, type GrokContextStamp, type GrokFeedRun,
+  closeGrokJournalTurn, finishGrokReplay, foldGrokJournal, grokAnswer, grokCard, grokCardId, grokContextStamp,
+  grokPrompt as projectGrokPrompt, grokUpdate as projectGrokUpdate, newGrokJournalFold, newGrokReplay, putGrokItems,
+  readGrokFeed, stageGrokReplay, writeGrokFeed, type GrokContextStamp, type GrokFeedRun, type GrokJournalFold,
 } from './grok-feed.js';
 import { kimiInteraction, type KimiInteraction } from './kimi-interactions.js';
 import { stashClaudeRecord, stashCodexRecord, stashHookBody } from './stash.js';
@@ -181,6 +183,8 @@ const PLAN_TOOL = 'ExitPlanMode';
 const SAFE_AGENT_ID = /^[A-Za-z0-9_-]{1,80}$/;
 /** Как часто лента Codex перечитывает журналы, пока у сессии есть подписчики и живой процесс. */
 const CODEX_POLL_MS = 2_000;
+/** A turn that only `events.jsonl` ended waits this long for `turn_completed` and the last blocks. */
+const GROK_ENDED_GRACE_MS = 1000;
 /** Сколько ждать первого хука после старта процесса Codex, прежде чем сказать «одобряет терминал» (спека 5.7). */
 export const CODEX_HOOK_GRACE_MS = 15_000;
 /**
@@ -284,6 +288,10 @@ export interface FeedService {
   grokRequestClosed(ref: SessionRef, run: string, request: GrokRequestClosed): void;
   grokTurnEnd(ref: SessionRef, run: string, result: { stopReason: string; message?: string }): void;
   grokDisconnect(ref: SessionRef, run: string): void;
+  /** Native Grok TUI: records of the on-disk journal. `false` — the feed does not hold this reading: read it from zero. */
+  grokJournal(ref: SessionRef, reading: GrokJournalReading): boolean;
+  /** The process of that reading exited and the journal is read to the end: an open turn is over. */
+  grokJournalEnd(ref: SessionRef, reading: object): void;
   kimiHasHistory(ref: SessionRef): boolean;
   kimiArchive(ref: SessionRef, archive: string): Promise<void>;
   kimiRemoveArchive(ref: SessionRef, archive: string): Promise<void>;
@@ -494,6 +502,8 @@ interface SessionFeed {
   grokSessionId?: string;
   grokFirstContext?: GrokContextStamp;
   grokSavePending?: true;
+  /** The native TUI journal behind the feed; `reading` is absent after a cold load. */
+  grokJournal?: { fold: GrokJournalFold; reading: object | undefined };
   kimiInteractions?: Map<string, KimiInteraction>;
   kimiNative?: { id: string; seen: Set<string>; legacy?: { rows: { kind: 'prompt' | 'text'; text: string }[]; at: number; failed: boolean } };
   /**
@@ -2844,12 +2854,40 @@ export function createFeedService(
     for (const feed of woken) void seedAside(feed.ref);
   });
 
+  /**
+   * A cold load of a native TUI conversation: the same fold over its journal from the start. `false` — there is no
+   * journal to read (or the session is not of this kind), and the cache stands in.
+   */
+  async function seedGrokJournal(feed: SessionFeed, sessionId: string): Promise<boolean> {
+    const binding = sessionOf(feed.ref).grokBinding;
+    // Windows and an attached ACP transport keep the cache and `session/load`.
+    if (process.platform === 'win32' || feed.grok !== undefined || binding === undefined) return false;
+    const batch = await createGrokJournal({ home: binding.home, cwd: binding.cwd, sessionId }).read().catch((error: unknown) => {
+      log.warn('Grok journal could not be read', { ref: feed.ref, error: String(error) });
+      return 'missing' as const;
+    });
+    if (typeof batch === 'string') return false;
+    // A live reading, an ACP attachment or another conversation overtook this one.
+    if (!feedCurrent(feed) || feed.live || feed.grok !== undefined || sessionOf(feed.ref).providerSessionId !== sessionId) return true;
+    const fold = newGrokJournalFold(sessionId);
+    const read = foldGrokJournal({ ...emptyFeedState(), permissionMode: feed.state.permissionMode }, fold, batch, now(), 0);
+    // Without a process a turn the journal left open is over, at the time of its last item.
+    const closed = deps.pty.get(feed.ref) === undefined
+      ? closeGrokJournalTurn(read.state, fold, read.state.items.at(-1)?.at ?? at()) : { state: read.state, changes: [] };
+    feed.seeded = true;
+    feed.grokSessionId = sessionId;
+    feed.grokJournal = { fold, reading: undefined };
+    commit(feed, { state: closed.state, changes: [...read.changes, ...closed.changes] });
+    return true;
+  }
+
   async function seedGrok(feed: SessionFeed): Promise<void> {
     if (feed.live || feed.seeded) return;
     const sessionId = sessionOf(feed.ref).providerSessionId;
     if (!sessionId) return;
     const key = refKey(feed.ref);
     for (let saving = grokWrites.get(key); saving !== undefined; saving = grokWrites.get(key)) await saving;
+    if (await seedGrokJournal(feed, sessionId)) return;
     const archive = await readGrokFeed(feed.ref, sessionId);
     if (!feedCurrent(feed) || feed.live || sessionOf(feed.ref).providerSessionId !== sessionId) return;
     feed.seeded = true;
@@ -3410,6 +3448,41 @@ export function createFeedService(
       closeGrokTurn(feed, 'disconnected');
       flush(feed);
       delete (feed as SessionFeed).grok;
+    },
+
+    grokJournal(ref, { reading, sessionId, reset, batch }) {
+      if (stopped) return true;
+      const feed = feedOf(ref, 'grok');
+      if (feed.provider !== 'grok' || feed.grok !== undefined || !feedCurrent(feed)) return true;
+      if (reset) {
+        // The journal is the whole conversation. What the feed held (a cache, an earlier reading) leaves first, in a
+        // revision of its own: clients upsert in place and only then remove, so one delta would misplace shared ids.
+        delete feed.grokSessionId;
+        const held = feed.state.items;
+        feed.state = { ...emptyFeedState(), permissionMode: feed.state.permissionMode };
+        if (held.length > 0) {
+          feed.batch.upsert.clear();
+          for (const item of held) feed.batch.removed.add(item.id);
+          feed.sizes.clear();
+          feed.bytes = 0;
+          flush(feed);
+        }
+        feed.live = true;
+        feed.grokSessionId = sessionId;
+        feed.grokJournal = { fold: newGrokJournalFold(sessionId), reading };
+      }
+      const journal = feed.grokJournal;
+      if (journal?.reading !== reading) return false;
+      const update = foldGrokJournal(feed.state, journal.fold, batch, now(), GROK_ENDED_GRACE_MS);
+      if (update.state !== feed.state) commit(feed, update);
+      return true;
+    },
+
+    grokJournalEnd(ref, reading) {
+      const feed = feeds.get(refKey(ref));
+      if (stopped || feed?.grokJournal?.reading !== reading) return;
+      commit(feed, closeGrokJournalTurn(feed.state, feed.grokJournal.fold, at()));
+      flush(feed);
     },
 
     kimiHasHistory(ref) {

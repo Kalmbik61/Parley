@@ -153,6 +153,7 @@ import { ensurePacketHookLauncher } from './hooks/packet-hook-launcher.js';
 import { createInlineMail, hookWithInlineMail } from './hooks/inline-mail.js';
 import { appendMailJournal } from './feed/mail-journal.js';
 import { createSilentEndings } from './endings/silent-endings.js';
+import { createGrokJournalSessions } from './grok/journal-session.js';
 import { createGrokSessions } from './grok/sessions.js';
 import { grokSessionState } from './methods/grok.js';
 import { createSessionsService } from './sessions/sessions-service.js';
@@ -900,6 +901,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
     fence: (ref) => { browserEndpoint.unregister(ref); toolsEndpoint.forget(ref); },
   });
+  // The Chat of a native Grok TUI reads the conversation journal while its PTY lives (plan 2026-12-05).
+  const grokJournal = createGrokJournalSessions({
+    pty: ptyManager,
+    log,
+    feed: feedService.grokJournal,
+    ended: feedService.grokJournalEnd,
+  });
   const grokTerminalReady = process.platform !== 'win32' && 'grokFinishHistory' in feedService
     && typeof feedService.grokFinishHistory === 'function';
   const grok = createGrokSessions({
@@ -925,6 +933,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       opencode: opencodeSupervisor,
       opencodeEvents,
       grok,
+      grokJournal,
       ...(grokTerminalReady ? { grokTerminalReplay: true as const } : {}),
       kimiNative,
       kimiHasHistory: feedService.kimiHasHistory,

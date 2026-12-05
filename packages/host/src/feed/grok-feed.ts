@@ -10,6 +10,7 @@ import {
   feedItem, FEED_DECISION_ANSWERS, FEED_DECISION_ANSWER_LIMIT, FEED_DECISION_MESSAGE_LIMIT, type SessionRef,
 } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import type { GrokJournalBatch } from '../grok/journal.js';
 import type { GrokRequest, GrokSessionUpdate } from '../grok/transport.js';
 
 export interface GrokFeedRun {
@@ -169,6 +170,95 @@ export function grokUpdate(state: FeedState, run: GrokFeedRun, frame: GrokSessio
     if (text?.kind === 'text' && text.streaming) return putGrokItems(state, { ...text, streaming: false }, row);
   }
   return putGrokItems(state, row);
+}
+
+/** The fold of one reading of a native Grok journal into the feed. */
+export interface GrokJournalFold {
+  /** The run id is fixed, so every reading of a journal gives the same item ids. */
+  run: GrokFeedRun;
+  /** `promptIndex` of the open turn; `events.jsonl` calls it `turn_number`. */
+  turn: number | undefined;
+  /** `turn_number` of the last `turn_started`: `turn_ended` does not name its turn. */
+  started: number | undefined;
+  /** Turns that `events.jsonl` ended and the updates have not closed yet. `seen` is the host time of the report. */
+  ended: Map<number, { at: string; interrupted: boolean; seen: number }>;
+}
+
+export function newGrokJournalFold(sessionId: string): GrokJournalFold {
+  return {
+    run: { id: 'journal', sessionId, seen: new Set(), pending: new Map(), textId: undefined, promptActive: false, turnSeq: 0 },
+    turn: undefined, started: undefined, ended: new Map(),
+  };
+}
+
+/** Closes the open turn of a journal, with the outcome of `events.jsonl` when it has one; otherwise as interrupted. */
+export function closeGrokJournalTurn(state: FeedState, fold: GrokJournalFold, at: string): FeedUpdate {
+  if (!fold.run.promptActive) return { state, changes: [] };
+  const end = fold.turn === undefined ? undefined : fold.ended.get(fold.turn);
+  if (fold.turn !== undefined) fold.ended.delete(fold.turn);
+  fold.run.promptActive = false;
+  fold.run.textId = undefined;
+  return closeFeedTurn(state, end?.at ?? at, { interrupted: end?.interrupted ?? true });
+}
+
+/**
+ * New journal records into the feed. `turn_completed` closes a turn; a turn that only `events.jsonl` ended is closed
+ * `graceMs` after that report, since `turn_completed` and the last blocks land a moment later.
+ */
+export function foldGrokJournal(state: FeedState, fold: GrokJournalFold, batch: GrokJournalBatch, now: number,
+  graceMs: number): FeedUpdate {
+  const changes: FeedItem[] = [];
+  const take = (update: FeedUpdate | undefined): void => {
+    if (update === undefined) return;
+    state = update.state;
+    changes.push(...update.changes);
+  };
+  for (const event of batch.events) {
+    if (event.type === 'turn_started') {
+      fold.started = typeof event.turn_number === 'number' ? event.turn_number : undefined;
+      if (fold.started !== undefined) fold.ended.delete(fold.started);
+    } else if (event.type === 'turn_ended' && fold.started !== undefined) {
+      const time = Date.parse(string(event.ts) ?? '');
+      fold.ended.set(fold.started, { at: new Date(Number.isNaN(time) ? now : time).toISOString(),
+        interrupted: event.outcome !== 'completed', seen: now });
+    }
+  }
+  for (const { frame, at } of batch.updates) {
+    if (frame.meta?.isReplay === true) continue;
+    const kind = frame.update.sessionUpdate;
+    if (kind === 'user_message_chunk') {
+      const content = record(frame.update.content);
+      if (content.type !== 'text' || typeof content.text !== 'string') continue;
+      const index = record(frame.update._meta).promptIndex;
+      const turn = typeof index === 'number' ? index : undefined;
+      // Further blocks of the prompt that opened the turn.
+      if (fold.run.promptActive && (turn === undefined || turn === fold.turn)) continue;
+      const eventId = string(frame.meta?.eventId);
+      if (eventId !== undefined) {
+        if (fold.run.seen.has(eventId)) continue;
+        fold.run.seen.add(eventId);
+      }
+      // A new prompt over an open turn: its `turn_completed` never reached the journal.
+      take(closeGrokJournalTurn(state, fold, at));
+      fold.turn = turn;
+      fold.run.promptActive = true;
+      take(grokPrompt(state, fold.run, content.text, at));
+    } else if (!fold.run.promptActive) {
+      continue;
+    } else if (kind === 'turn_completed') {
+      if (fold.turn !== undefined) fold.ended.delete(fold.turn);
+      fold.run.promptActive = false;
+      fold.run.textId = undefined;
+      take(closeFeedTurn(state, at, { interrupted: frame.update.stop_reason !== 'end_turn' }));
+    } else {
+      take(grokUpdate(state, fold.run, frame, at));
+      // The journal writes a whole block per record: the next one is a separate message.
+      if (kind === 'agent_message_chunk') fold.run.textId = undefined;
+    }
+  }
+  const end = fold.turn === undefined ? undefined : fold.ended.get(fold.turn);
+  if (end !== undefined && now - end.seen >= graceMs) take(closeGrokJournalTurn(state, fold, end.at));
+  return { state, changes };
 }
 
 export function grokCard(state: FeedState, run: GrokFeedRun, request: GrokRequest, at: string): FeedCard | undefined {

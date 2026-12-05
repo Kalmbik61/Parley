@@ -1,0 +1,238 @@
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { FeedItem } from '@parley/core';
+import type { SessionRef } from '@parley/protocol';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fakeClient, fakeFeedDeps, REF, silentLog, type FakeFeedDeps } from '../../test/feed-fakes.js';
+import { createGrokJournalSessions } from '../grok/journal-session.js';
+import type { PtyManager } from '../pty/pty-manager.js';
+import { createFeedService, type FeedService } from './feed-service.js';
+import { readGrokFeed, writeGrokFeed } from './grok-feed.js';
+
+const IDS = {
+  'two-turns': 'f3e932e2-0c8d-4120-ae5a-5159659e9ca8',
+  interactions: '550e07a8-a977-4be6-aa4e-6ec59c56fd01',
+  'paste-cancel': '8f705a77-ec20-4b0f-8ccc-4dce573b9a3b',
+} as const;
+type Name = keyof typeof IDS;
+const cwd = '/tmp/grok-probe/project';
+
+let root: string;
+const services: FeedService[] = [];
+beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'parley-grok-journal-feed-')); });
+afterEach(async () => {
+  for (const service of services.splice(0)) await service.stop();
+  await rm(root, { recursive: true, force: true });
+});
+
+const recorded = (name: Name, file: 'updates.jsonl' | 'events.jsonl') =>
+  readFile(new URL(`../grok/fixtures/journals/${name}/${file}`, import.meta.url), 'utf8');
+const home = () => path.join(root, 'grok-home');
+const dirOf = (id: string) => path.join(home(), 'sessions', encodeURIComponent(cwd), id);
+const ref = (): SessionRef => ({ ...REF, projectPath: path.join(root, 'project') });
+
+async function writeJournal(id: string, updates: string, events: string) {
+  await mkdir(dirOf(id), { recursive: true });
+  await writeFile(path.join(dirOf(id), 'updates.jsonl'), updates);
+  await writeFile(path.join(dirOf(id), 'events.jsonl'), events);
+}
+const copy = async (name: Name) =>
+  writeJournal(IDS[name], await recorded(name, 'updates.jsonl'), await recorded(name, 'events.jsonl'));
+
+function service(id: string, now?: () => number): { feed: FeedService; fake: FakeFeedDeps } {
+  const fake = fakeFeedDeps([{ ref: ref(), provider: 'grok', providerSessionId: id, grokBinding: { home: home(), cwd } }]);
+  fake.setProcess(null);
+  const feed = createFeedService(fake.deps, { imagesDir: path.join(root, 'images'), batchMs: 5, ...(now ? { now } : {}) });
+  services.push(feed);
+  return { feed, fake };
+}
+
+/** The feed of a session whose native TUI runs: the journal reading is bound to its PTY. */
+function live(id: string) {
+  const built = service(id);
+  let pid: number | undefined;
+  const pty = { on: built.fake.deps.pty.on, get: () => pid === undefined ? undefined
+    : { pid, provider: 'grok', grokTerminal: true, hasDraft: () => false } } as unknown as PtyManager;
+  built.fake.deps.pty.get = pty.get;
+  const journal = createGrokJournalSessions({ pty, log: silentLog(), feed: built.feed.grokJournal, ended: built.feed.grokJournalEnd });
+  return {
+    ...built,
+    start(next = 7) {
+      journal.prepare(ref(), { home: home(), cwd, sessionId: id });
+      pid = next;
+      built.fake.emitStart(ref());
+    },
+    exit() { pid = undefined; built.fake.emitExit(ref()); },
+  };
+}
+
+const items = async (feed: FeedService) => (await feed.snapshot(ref())).items;
+const of = <K extends FeedItem['kind']>(list: readonly FeedItem[], kind: K) =>
+  list.filter((item): item is Extract<FeedItem, { kind: K }> => item.kind === kind);
+
+it('loads two recorded turns with exact prompts, texts and tool rows', async () => {
+  await copy('two-turns');
+  const list = await items(service(IDS['two-turns']).feed);
+  expect(of(list, 'prompt').map(item => item.text)).toEqual([
+    'Reply with exactly the text PROBE-ONE and nothing else.',
+    'Run the shell command `echo probe-two` and report its output.',
+  ]);
+  expect(of(list, 'text').map(item => item.text)).toEqual([
+    'PROBE-ONE', "I'll run that command and report the output.", expect.stringContaining('probe-two'),
+  ]);
+  expect(of(list, 'text').every(item => !item.streaming)).toBe(true);
+  expect(of(list, 'tool')).toEqual([expect.objectContaining({ status: 'done', name: 'Execute `echo probe-two`' })]);
+  expect(of(list, 'turn')).toHaveLength(2);
+  expect(of(list, 'turn').some(item => item.interrupted)).toBe(false);
+  expect(list.map(item => item.kind)).toEqual(['prompt', 'text', 'turn', 'prompt', 'text', 'tool', 'text', 'turn']);
+  expect(list[0]!.at).toBe('2026-12-05T19:35:56.493Z');
+});
+
+it('loads the recorded interactions with the written file as a diff and every turn closed', async () => {
+  await copy('interactions');
+  const list = await items(service(IDS.interactions).feed);
+  expect(of(list, 'prompt').map(item => item.text)[0]).toBe(
+    'Create a file named probe.txt in the current directory containing the single line hello. Use your file writing tool, not the shell.');
+  expect(of(list, 'prompt')).toHaveLength(4);
+  expect(of(list, 'turn')).toHaveLength(4);
+  expect(of(list, 'tool').some(item => item.status === 'running')).toBe(false);
+  const write = of(list, 'tool').find(item => item.name === 'Write `/tmp/grok-probe/project/probe.txt`');
+  expect(write?.patch?.flatMap(hunk => hunk.lines)).toContain('+hello');
+  expect(of(list, 'text').map(item => item.text)).toEqual(expect.arrayContaining(['Blue', 'HTTP/2 200']));
+});
+
+it('marks the cancelled turn of the recorded paste as interrupted and keeps the pasted newline', async () => {
+  await copy('paste-cancel');
+  const list = await items(service(IDS['paste-cancel']).feed);
+  expect(of(list, 'prompt')[0]!.text).toBe('Reply with exactly: LINE-A\nthen on a second line: LINE-B');
+  expect(of(list, 'turn').map(item => item.interrupted === true)).toEqual([false, true]);
+});
+
+it.each(Object.keys(IDS) as Name[])('feeds %s in pieces with the same result as one read, and again after a restart', async name => {
+  await copy(name);
+  const first = service(IDS[name]).feed;
+  const whole = await items(first);
+  // Neither the journal nor the cache of that load is left for the live reading below.
+  await first.stop();
+  await rm(dirOf(IDS[name]), { recursive: true });
+  await rm(ref().projectPath, { recursive: true, force: true });
+
+  const session = live(IDS[name]);
+  const client = fakeClient();
+  session.feed.subscribe(ref(), client);
+  session.start();
+  expect(await items(session.feed)).toEqual([]);
+  const updates = Buffer.from(await recorded(name, 'updates.jsonl'));
+  const events = Buffer.from(await recorded(name, 'events.jsonl'));
+  await writeJournal(IDS[name], '', '');
+  const pieces = 5;
+  for (let part = 0; part < pieces; part++) {
+    // Cuts fall in the middle of lines.
+    const slice = (data: Buffer) => data.subarray(Math.floor(data.length * part / pieces), Math.floor(data.length * (part + 1) / pieces));
+    await appendFile(path.join(dirOf(IDS[name]), 'updates.jsonl'), slice(updates));
+    await appendFile(path.join(dirOf(IDS[name]), 'events.jsonl'), slice(events));
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  await vi.waitFor(async () => expect(await items(session.feed)).toEqual(whole), { timeout: 4000 });
+  const ids = whole.map(item => item.id);
+  expect(new Set(ids).size).toBe(ids.length);
+
+  // The deltas end in the same set.
+  await vi.waitFor(() => {
+    const seen = new Map<string, FeedItem>();
+    for (const message of client.sent) {
+      if (!('event' in message) || message.event !== 'feed.changed') continue;
+      const data = message.data as { upsert: FeedItem[]; removed: string[] };
+      for (const item of data.upsert) seen.set(item.id, item);
+      for (const id of data.removed) seen.delete(id);
+    }
+    expect([...seen.keys()]).toEqual(ids);
+  });
+
+  session.exit();
+  expect(await items(service(IDS[name]).feed)).toEqual(whole);
+});
+
+it('replaces a cached history with the journal of the resumed process, without duplicates', async () => {
+  const id = IDS['two-turns'];
+  const stale: FeedItem[] = [{ kind: 'prompt', id: 'grok:prompt:40', at: '2026-12-05T10:00:00.000Z', text: 'from the cache', images: 0 }];
+  await writeGrokFeed(ref(), id, stale);
+  const session = live(id);
+  expect((await items(session.feed)).map(item => item.id)).toContain('grok:prompt:40');
+  await copy('two-turns');
+  session.start();
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'prompt')).toHaveLength(2));
+  expect((await items(session.feed)).map(item => item.id)).not.toContain('grok:prompt:40');
+  const list = await items(session.feed);
+  session.exit();
+  await session.feed.stop();
+  // The cache of the ended conversation holds what the journal gave.
+  expect((await readGrokFeed(ref(), id))?.items).toEqual(list);
+});
+
+it('keeps the cache when there is no journal, and stays empty without both', async () => {
+  const id = IDS['two-turns'];
+  expect(await items(service(id).feed)).toEqual([]);
+  await writeGrokFeed(ref(), id, [{ kind: 'prompt', id: 'grok:prompt:1', at: '2026-12-05T10:00:00.000Z', text: 'cached', images: 0 }]);
+  await mkdir(dirOf(id), { recursive: true });
+  expect(of(await items(service(id).feed), 'prompt').map(item => item.text)).toEqual(['cached']);
+});
+
+const update = (sessionUpdate: string, extra: Record<string, unknown> = {}, ms = 1000) => JSON.stringify({
+  timestamp_us: 1_796_499_000_000_000 + ms * 1000, method: 'session/update',
+  params: { sessionId: IDS['two-turns'], update: { sessionUpdate, ...extra }, _meta: { eventId: `${sessionUpdate}-${ms}` } },
+}) + '\n';
+const prompt = (text: string, promptIndex: number, ms: number) =>
+  update('user_message_chunk', { content: { type: 'text', text }, _meta: { promptIndex } }, ms);
+const answer = (text: string, ms: number) => update('agent_message_chunk', { content: { type: 'text', text } }, ms);
+const event = (type: string, extra: Record<string, unknown>) => JSON.stringify({ ts: '2026-12-05T19:30:09.000Z', type, ...extra }) + '\n';
+
+it('skips unknown update kinds without errors', async () => {
+  const unknown = ['hook_execution', 'agent_thought_chunk', 'plan', 'background_tasks', 'subagent_spawned', 'brand_new_kind']
+    .map((kind, index) => update(kind, { content: { type: 'text', text: 'noise' }, entries: [] }, 2000 + index)).join('');
+  await writeJournal(IDS['two-turns'], prompt('hello', 0, 1) + unknown + 'broken\n' + answer('done', 3000) +
+    update('turn_completed', { stop_reason: 'end_turn' }, 4000), event('brand_new_event', {}));
+  const { feed, fake } = service(IDS['two-turns']);
+  expect((await items(feed)).map(item => item.kind)).toEqual(['prompt', 'text', 'turn']);
+  expect(fake.log.warn).not.toHaveBeenCalled();
+});
+
+it('closes a turn that events.jsonl ended without turn_completed, cold and live', async () => {
+  const id = IDS['two-turns'];
+  const events = event('turn_started', { turn_number: 0 }) + event('turn_ended', { outcome: 'completed' }) +
+    event('turn_started', { turn_number: 1 }) + event('turn_ended', { outcome: 'error' });
+  await writeJournal(id, prompt('first', 0, 1) + answer('one', 2) + prompt('second', 1, 3) + answer('two', 4), events);
+  const cold = await items(service(id).feed);
+  expect(of(cold, 'turn').map(item => item.interrupted === true)).toEqual([false, true]);
+
+  const session = live(id);
+  session.start();
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'turn')).toHaveLength(2), { timeout: 4000 });
+  expect(await items(session.feed)).toEqual(cold);
+});
+
+it('leaves a running turn open while the process lives and closes it after a last read on exit', async () => {
+  const id = IDS['two-turns'];
+  await writeJournal(id, prompt('long work', 0, 1), event('turn_started', { turn_number: 0 }));
+  const session = live(id);
+  session.start();
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'prompt')).toHaveLength(1));
+  expect(of(await items(session.feed), 'turn')).toEqual([]);
+  await appendFile(path.join(dirOf(id), 'updates.jsonl'), answer('half', 2));
+  session.exit();
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'turn')).toEqual([expect.objectContaining({ interrupted: true })]));
+  expect(of(await items(session.feed), 'text').map(item => item.text)).toEqual(['half']);
+  // Without a process the same open turn is over for a cold load too.
+  expect(of(await items(service(id).feed), 'turn')).toEqual([expect.objectContaining({ interrupted: true })]);
+});
+
+it('rebuilds from zero when the journal gets shorter', async () => {
+  const id = IDS['two-turns'];
+  await writeJournal(id, prompt('a long first prompt of the old file', 0, 1) + answer('old answer', 2), '');
+  const session = live(id);
+  session.start();
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'text')).toHaveLength(1));
+  await writeFile(path.join(dirOf(id), 'updates.jsonl'), prompt('new', 0, 3));
+  await vi.waitFor(async () => expect((await items(session.feed)).map(item => item.kind === 'prompt' ? item.text : item.kind)).toEqual(['new']));
+});

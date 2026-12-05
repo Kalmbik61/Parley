@@ -3697,8 +3697,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     };
     const grok = createGrokSessions({ feed });
     const deferFirst = vi.fn();
+    const grokJournal = { prepare: vi.fn() };
     const service = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
-      grok, deferFirst, grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
+      grok, grokJournal, deferFirst, grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
     });
     const row = async () => (await readMap(project, workId)).sessions.find(item => item.id === sessionId);
     const records = async () => {
@@ -3739,6 +3740,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       expect(grok.state(ref)).toBeNull();
       expect(feed.grokStart).not.toHaveBeenCalled();
       expect(deferFirst).not.toHaveBeenCalled();
+      const journalSource = { home: (await row())!.grokBinding!.home, cwd: await realpath(project), sessionId: savedId };
+      expect(grokJournal.prepare.mock.calls).toEqual([[ref, journalSource]]);
 
       await service.stop(ref);
       expect((await row())?.lifecycle).toBe('sleeping');
@@ -3764,6 +3767,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       expect(existsSync(resumedSocket)).toBe(false);
       expect(after.filter(entry => entry.kind === 'subscriber' || entry.method !== undefined)).toEqual([]);
       expect((await row())?.providerSessionId).toBe(savedId);
+      expect(grokJournal.prepare.mock.calls).toEqual([[ref, journalSource], [ref, journalSource]]);
 
       process.kill(resumed!.pid, 'SIGHUP');
       await vi.waitFor(async () => expect((await row())?.lifecycle).toBe('sleeping'));

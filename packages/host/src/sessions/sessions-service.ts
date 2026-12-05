@@ -16,6 +16,7 @@ import { hostText } from '../host-text.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import type { GrokJournalSessions } from '../grok/journal-session.js';
 import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '../grok/native-terminal.js';
 import type { GrokRuntimeState, GrokSessions } from '../grok/sessions.js';
 import {
@@ -474,6 +475,8 @@ export interface SessionsFeedOptions {
   grok?: GrokSessions;
   /** The feed can positively align replay with the saved prefix before accepting native Terminal turns. */
   grokTerminalReplay?: true;
+  /** The journal reader of the native Grok TUI: told which conversation the PTY about to start writes. */
+  grokJournal?: Pick<GrokJournalSessions, 'prepare'>;
   kimiNative?: KimiNativeSessions;
   kimiHasHistory?(ref: SessionRef): boolean;
   kimiSeedCheckpoint?(ref: SessionRef, archive: string): Promise<void>;
@@ -1752,6 +1755,7 @@ export function createSessionsService(
               validateSpawnBudget(unixGrok.launch.command, unixGrok.launch.args, unixGrok.launch.env, await spawnLimits());
               if (stoppedWhileStarting.has(key) || closing.has(key)) throw new HostError('conflict', 'Grok startup was stopped.');
               grokConversationId = id;
+              feed.grokJournal?.prepare(ref, { home, cwd, sessionId: id });
               const terminal = pty.start(ref, unixGrok.launch);
               grokHomes.set(key, unixGrok);
               return track(terminal);
