@@ -420,6 +420,7 @@ export {
   joinDiffFiles,
   mergeCheck,
   mergeWorktree,
+  nestedRepoChanges,
   NothingToCommitError,
   parseCommits,
   parseMergeTree,
@@ -439,10 +440,20 @@ export type {
   GitStateReason,
   MergeCheck,
   MergeResult,
+  NestedChanges,
   ProjectChanges,
   RemoveCopyResult,
+  RepoChanges,
   WorktreeDiff,
 } from './work/worktree.js';
+export {
+  discoverNestedCheckouts,
+  NESTED_MAX_CHECKOUTS,
+  NESTED_MAX_DIRS,
+  NESTED_SCAN_DEPTH,
+  resolveNestedCheckout,
+} from './work/nested-repos.js';
+export type { NestedCheckout, NestedDiscovery } from './work/nested-repos.js';
 export {
   createWork,
   deleteSessionFiles,
