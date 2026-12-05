@@ -47,7 +47,7 @@ function readField(question: FeedQuestion, at: number, draft: CardDraft): { vali
 }
 
 export function QuestionCard({ item }: { item: FeedQuestionCard }): JSX.Element {
-  const { workKey, tabId } = useChatEnv();
+  const { workKey, tabId, keysOnly } = useChatEnv();
   const { key, deciding, note, decide } = useCardDecision(item.cardId);
   const draft = useChatUiStore((state) => state.cardDrafts[key] ?? EMPTY_CARD_DRAFT);
   const openTerminal = (): void => {
@@ -162,7 +162,7 @@ export function QuestionCard({ item }: { item: FeedQuestionCard }): JSX.Element 
             </label>
           );
         })}
-        {field === undefined && !directText ? (
+        {field === undefined && !directText && keysOnly !== true ? (
           <label className="flex min-w-0 cursor-pointer items-center gap-2">
             <input type={kind} name={group} data-testid="card-other" checked={otherOn} disabled={deciding} onChange={pickOther} className="shrink-0" />
             <span className="font-medium">{S.chat.card.other}</span>

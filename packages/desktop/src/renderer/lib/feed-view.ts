@@ -14,7 +14,7 @@
 
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { CODEX_FEED_MIN_VERSION, FEED_CODEX_FEATURE, FEED_MIN_VERSION, FEED_OPENCODE_FEATURE, FEED_QWEN_FEATURE, GROK_CHAT_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, OPENCODE_FEED_MIN_VERSION, QWEN_FEED_MIN_VERSION, isCustomProviderId, refKey, type SessionRef } from '@parley/protocol';
+import { CODEX_FEED_MIN_VERSION, FEED_CODEX_FEATURE, FEED_MIN_VERSION, FEED_OPENCODE_FEATURE, FEED_QWEN_FEATURE, GROK_CHAT_FEATURE, GROK_SHARED_TERMINAL_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, OPENCODE_FEED_MIN_VERSION, QWEN_FEED_MIN_VERSION, isCustomProviderId, refKey, type SessionRef } from '@parley/protocol';
 import type { TabSpec, TerminalView } from '../../shared/layout-types.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
@@ -42,11 +42,12 @@ function atLeast(version: string, min: string): boolean {
   return at === -1 || have[at]! > need[at]!;
 }
 
-export type FeedUnavailableReason = 'grok-chat-off' | 'host-unsupported' | 'provider-unsupported' | 'unknown-version' | 'old-version';
+export type FeedUnavailableReason = 'host-unsupported' | 'provider-unsupported' | 'unknown-version' | 'old-version';
 
 export function feedUnavailableReason({ hostMethods: methods, features, provider, family, version }: FeedAvailabilityInput): FeedUnavailableReason | null {
   if (!methods.has('feed.snapshot')) return 'host-unsupported';
-  if (provider === 'grok') return features?.has(GROK_CHAT_FEATURE) ? null : 'grok-chat-off';
+  // Grok: the journal of the shared terminal, or the ACP runtime of an older host.
+  if (provider === 'grok') return features?.has(GROK_SHARED_TERMINAL_FEATURE) || features?.has(GROK_CHAT_FEATURE) ? null : 'host-unsupported';
   if (provider === 'kimi') return features?.has(KIMI_SHARED_TERMINAL_FEATURE) || methods.has('kimi.getState') ? null : 'host-unsupported';
   if (provider === 'codex') {
     if (!features?.has(FEED_CODEX_FEATURE)) return 'host-unsupported';

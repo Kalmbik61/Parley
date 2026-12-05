@@ -116,9 +116,11 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
         {state === 'waiting' && (onSendNow !== undefined || onRemove !== undefined) ? (
           <span className="flex items-center gap-2 text-xs">
             <span>{S.chat.queued}</span>
-            <Button type="button" size="xs" variant="outline" onClick={onSendNow}>
-              {S.outbox.sendNow}
-            </Button>
+            {onSendNow === undefined ? null : (
+              <Button type="button" size="xs" variant="outline" onClick={onSendNow}>
+                {S.outbox.sendNow}
+              </Button>
+            )}
             <Button type="button" size="icon-xs" variant="ghost" aria-label={S.outbox.remove} title={S.outbox.remove} onClick={onRemove}>
               <X className="size-3.5" aria-hidden="true" />
             </Button>

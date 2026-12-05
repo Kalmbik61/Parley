@@ -18,8 +18,8 @@
  * Вид «Chat» (план 2026-10-01, решение 6, решение контролёра Ж): у вкладки в эффективном виде `chat`
  * поверхности терминала нет — размонтирование и есть `pty.detach`, переход в терминал монтирует её
  * заново обычным `pty.attach` со снимком экрана. Вместо неё слой держит подписку на ленту сессии
- * (`FeedSubscription`) — на каждую открытую вкладку, а не только активную в группе. У Grok подписка
- * остаётся и в виде Terminal: Chat и Terminal — два вида одного процесса, переключение его не останавливает.
+ * (`FeedSubscription`) — на каждую открытую вкладку, а не только активную в группе. У Grok на старом хосте
+ * (ACP, без `grok-shared-terminal`) подписка остаётся и в виде Terminal.
  * Когда хост знает
  * ленту, поверхность опускается под тулбар вкладки с сегментом (`TAB_TOOLBAR_PX`). Пока доступность
  * вида неизвестна (`effectiveView` — `null`: первый ответ `providers.list` не пришёл), у вкладки нет ни
@@ -29,7 +29,7 @@
  */
 
 import { useLayoutEffect, useMemo } from 'react';
-import { refKey, type SessionRef } from '@parley/protocol';
+import { GROK_SHARED_TERMINAL_FEATURE, refKey, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
 import type { BrowserOwner, BrowserPanelSpec, BrowserTarget } from '../../shared/layout-types.js';
@@ -39,6 +39,7 @@ import { PanelSurface } from '../browser/panel/PanelSurface.js';
 import { panelRuntimeKey, usePanelRuntime } from '../browser/panel/runtime.js';
 import { TAB_TOOLBAR_PX } from '../chat/ChatToolbar.js';
 import { FeedSubscription } from '../chat/use-feed.js';
+import { useHostFeature } from '../lib/capabilities.js';
 import { effectiveView, useFeedAvailability, useHostHasFeed, useStartedKeys } from '../lib/feed-view.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
 import { useWorksStore } from '../store/works.js';
@@ -72,6 +73,7 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
     state.entries.find((item) => workKeyOf(item.projectPath, item.map.work.id) === workKey),
   );
   const feedAvailable = useFeedAvailability();
+  const grokShared = useHostFeature(GROK_SHARED_TERMINAL_FEATURE);
   const started = useStartedKeys();
   const topInset = useHostHasFeed() ? TAB_TOOLBAR_PX : 0;
 
@@ -129,8 +131,8 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
         const available = feedAvailable(provider);
         const view = effectiveView(tab, available, started(refKey(sessionRefOf(tab.sessionId))));
         if (view === null) continue;
-        // When Chat is supported, Grok keeps its feed beside the shared live terminal.
-        if (view === 'chat' || (provider === 'grok' && available)) {
+        // The ACP runtime of an older host keeps the Grok feed beside its terminal.
+        if (view === 'chat' || (provider === 'grok' && available && !grokShared)) {
           surfaces.push({ kind: 'feed', tabId: tab.id, sessionId: tab.sessionId });
         }
         if (view === 'chat') continue;
