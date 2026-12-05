@@ -14,6 +14,8 @@ const IDS = {
   'two-turns': 'f3e932e2-0c8d-4120-ae5a-5159659e9ca8',
   interactions: '550e07a8-a977-4be6-aa4e-6ec59c56fd01',
   'paste-cancel': '8f705a77-ec20-4b0f-8ccc-4dce573b9a3b',
+  // two-turns continued by a second process of the same conversation.
+  resumed: 'f3e932e2-0c8d-4120-ae5a-5159659e9ca8',
 } as const;
 type Name = keyof typeof IDS;
 const cwd = '/tmp/grok-probe/project';
@@ -26,8 +28,37 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-const recorded = (name: Name, file: 'updates.jsonl' | 'events.jsonl') =>
-  readFile(new URL(`../grok/fixtures/journals/${name}/${file}`, import.meta.url), 'utf8');
+/**
+ * What a resumed process appends (facts 18, 19, 21): `promptIndex` and `turn_number` go on, while `eventId` and
+ * `chunkId` start again and repeat those of earlier records with other content.
+ */
+function secondProcess(file: 'updates.jsonl' | 'events.jsonl'): string {
+  if (file === 'events.jsonl') {
+    return [2, 3].map(turn => event('turn_started', { turn_number: turn }) + event('turn_ended', { outcome: 'completed' })).join('');
+  }
+  const row = (ms: number, sessionUpdate: string, extra: Record<string, unknown>, meta: Record<string, unknown>) =>
+    JSON.stringify({ timestamp_us: 1_796_499_400_000_000 + ms * 1000, method: 'session/update',
+      params: { sessionId: IDS.resumed, update: { sessionUpdate, ...extra }, _meta: meta } }) + '\n';
+  const earlier = (n: number) => ({ eventId: `${IDS.resumed}-${n}` });
+  const chunk = { promptId: 'second-process', chunkId: 1 };
+  const text = (value: string) => ({ content: { type: 'text', text: value } });
+  const asked = (value: string, promptIndex: number) => ({ ...text(value), _meta: { promptIndex } });
+  const call = { toolCallId: 'call-resumed', title: 'Execute `echo resumed`' };
+  return row(1, 'user_message_chunk', asked('third prompt', 2), earlier(3))
+    + row(2, 'agent_message_chunk', text('third answer'), earlier(34))
+    + row(3, 'tool_call', { ...call, rawInput: { command: 'echo resumed' } }, earlier(55))
+    + row(4, 'tool_call_update', { toolCallId: call.toolCallId, status: 'completed', rawOutput: 'resumed' }, earlier(57))
+    + row(5, 'agent_message_chunk', text('third tail'), chunk)
+    + row(6, 'turn_completed', { stop_reason: 'end_turn' }, earlier(39))
+    + row(7, 'user_message_chunk', asked('fourth prompt', 3), earlier(41))
+    + row(8, 'agent_message_chunk', text('fourth answer'), chunk)
+    + row(9, 'turn_completed', { stop_reason: 'end_turn' }, earlier(83));
+}
+
+const recorded = async (name: Name, file: 'updates.jsonl' | 'events.jsonl') => {
+  const stored = await readFile(new URL(`../grok/fixtures/journals/${name === 'resumed' ? 'two-turns' : name}/${file}`, import.meta.url), 'utf8');
+  return name === 'resumed' ? stored + secondProcess(file) : stored;
+};
 const home = () => path.join(root, 'grok-home');
 const dirOf = (id: string) => path.join(home(), 'sessions', encodeURIComponent(cwd), id);
 const ref = (): SessionRef => ({ ...REF, projectPath: path.join(root, 'project') });
@@ -107,6 +138,24 @@ it('marks the cancelled turn of the recorded paste as interrupted and keeps the 
   const list = await items(service(IDS['paste-cancel']).feed);
   expect(of(list, 'prompt')[0]!.text).toBe('Reply with exactly: LINE-A\nthen on a second line: LINE-B');
   expect(of(list, 'turn').map(item => item.interrupted === true)).toEqual([false, true]);
+});
+
+it('keeps every record of a resumed conversation although its event ids repeat', async () => {
+  await copy('resumed');
+  const list = await items(service(IDS.resumed).feed);
+  expect(of(list, 'prompt').map(item => item.text)).toEqual([
+    'Reply with exactly the text PROBE-ONE and nothing else.',
+    'Run the shell command `echo probe-two` and report its output.',
+    'third prompt', 'fourth prompt',
+  ]);
+  expect(of(list, 'text').map(item => item.text)).toEqual([
+    'PROBE-ONE', "I'll run that command and report the output.", expect.stringContaining('probe-two'),
+    'third answer', 'third tail', 'fourth answer',
+  ]);
+  expect(of(list, 'tool').map(item => [item.name, item.status])).toEqual([
+    ['Execute `echo probe-two`', 'done'], ['Execute `echo resumed`', 'done'],
+  ]);
+  expect(of(list, 'turn').map(item => item.interrupted === true)).toEqual([false, false, false, false]);
 });
 
 it.each(Object.keys(IDS) as Name[])('feeds %s in pieces with the same result as one read, and again after a restart', async name => {

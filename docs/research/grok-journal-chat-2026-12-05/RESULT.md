@@ -38,6 +38,15 @@ and type into the PTY; no leader socket and no ACP connection are needed.
 | 16 | `--rules <text>` reaches the system prompt of a new session: the text is in `<session dir>/system_prompt.txt` before the first turn. | probe 3 (`grep -c` of the marker gave 1; the file itself was not copied) |
 | 17 | One slow MCP server keeps `mcp_init_completed` back for tens of seconds while the composer already accepts input. `mcp_server_connected` per server arrives early. | `journals/paste-cancel/events.jsonl` |
 
+## Measured on the 44 journals already on this machine (metadata only, no content read)
+
+| # | Fact |
+|---|------|
+| 18 | `_meta.eventId` is not unique within a journal. After the process restarts (a resumed conversation) the counter starts again and collides with earlier records of different content. One journal has 6 such pairs, for example the same id on an early `agent_thought_chunk` and a later `tool_call_update`, and on an early `tool_call` and a later `hook_execution`. A reader that drops records by `eventId` loses real frames after a resume. |
+| 19 | `_meta.promptIndex` of `user_message_chunk` and `turn_number` of `turn_started` stay continuous across restarts: 0..16 and 0..13 in the two longest journals. |
+| 20 | No journal has two `agent_message_chunk` records in a row: one record is one finished block. |
+| 21 | Within one process the `eventId` numbers are not in write order (324 backward steps in 44 files), so the order of lines, not the id, is the order of the conversation. |
+
 ## Not verified
 
 - Questions with several entries (`Tab: next answer`), `multiSelect`, and the free-text option `z`.

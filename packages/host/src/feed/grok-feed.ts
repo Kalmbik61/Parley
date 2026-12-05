@@ -18,6 +18,8 @@ export interface GrokFeedRun {
   /** Bind the first valid wire session for a new run; a restore already knows its ID. */
   sessionId: string | null;
   seen: Set<string>;
+  /** The source hands out every frame once, in conversation order: none is dropped as a repeat. */
+  ordered?: true;
   pending: Map<string, GrokRequest>;
   textId: string | undefined;
   replay?: GrokReplay;
@@ -122,8 +124,8 @@ export function grokPrompt(state: FeedState, run: GrokFeedRun, text: string, at:
 
 export function grokUpdate(state: FeedState, run: GrokFeedRun, frame: GrokSessionUpdate, at: string): FeedUpdate | undefined {
   const { update, phase, meta } = frame;
-  const eventId = string(meta?.eventId) ?? (typeof meta?.chunkId === 'number' && typeof meta.promptId === 'string'
-    ? `${meta.promptId}:chunk:${meta.chunkId}` : undefined);
+  const eventId = run.ordered ? undefined : string(meta?.eventId)
+    ?? (typeof meta?.chunkId === 'number' && typeof meta.promptId === 'string' ? `${meta.promptId}:chunk:${meta.chunkId}` : undefined);
   if (eventId !== undefined) {
     if (run.seen.has(eventId)) return;
     if (run.seen.size >= 8_192) run.seen.delete(run.seen.values().next().value!);
@@ -172,7 +174,10 @@ export function grokUpdate(state: FeedState, run: GrokFeedRun, frame: GrokSessio
   return putGrokItems(state, row);
 }
 
-/** The fold of one reading of a native Grok journal into the feed. */
+/**
+ * The fold of one reading of a native Grok journal into the feed. A journal is read by offset, and its `eventId` starts
+ * again after a process restart (facts 18, 21): the order of lines is the order of the conversation.
+ */
 export interface GrokJournalFold {
   /** The run id is fixed, so every reading of a journal gives the same item ids. */
   run: GrokFeedRun;
@@ -186,7 +191,8 @@ export interface GrokJournalFold {
 
 export function newGrokJournalFold(sessionId: string): GrokJournalFold {
   return {
-    run: { id: 'journal', sessionId, seen: new Set(), pending: new Map(), textId: undefined, promptActive: false, turnSeq: 0 },
+    run: { id: 'journal', sessionId, seen: new Set(), ordered: true, pending: new Map(), textId: undefined, promptActive: false,
+      turnSeq: 0 },
     turn: undefined, started: undefined, ended: new Map(),
   };
 }
@@ -233,11 +239,6 @@ export function foldGrokJournal(state: FeedState, fold: GrokJournalFold, batch: 
       const turn = typeof index === 'number' ? index : undefined;
       // Further blocks of the prompt that opened the turn.
       if (fold.run.promptActive && (turn === undefined || turn === fold.turn)) continue;
-      const eventId = string(frame.meta?.eventId);
-      if (eventId !== undefined) {
-        if (fold.run.seen.has(eventId)) continue;
-        fold.run.seen.add(eventId);
-      }
       // A new prompt over an open turn: its `turn_completed` never reached the journal.
       take(closeGrokJournalTurn(state, fold, at));
       fold.turn = turn;
