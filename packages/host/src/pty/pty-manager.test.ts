@@ -710,6 +710,28 @@ it('stamps the submits of a native Grok terminal, from the host and from the hum
   vi.restoreAllMocks();
 });
 
+it('does not take the key that answers a dialog of the native Grok TUI for an unsent draft', async () => {
+  const manager = createPtyManager(fakeHost());
+  const process = controlled(1);
+  const sessionRef = ref();
+  const handle = manager.start(sessionRef, { ...launch(), provider: 'grok', grokTerminal: true, process: process.process });
+  const draw = async (name: string) => {
+    const rows = (await readFile(new URL(`../grok/fixtures/screens/${name}.txt`, import.meta.url), 'utf8')).split('\n');
+    process.data(`\x1b[2J\x1b[H${rows.join('\r\n')}`);
+    const marker = rows.findLast((row) => row.trim() !== '')!.trim();
+    await waitFor(() => (manager.screenText(sessionRef) ?? []).some((row) => row.trim() === marker));
+  };
+  for (const [name, key] of [['folder-trust', 'y'], ['question-dialog', '2'], ['permission-dialog', '3'], ['plan-approval', 'a']] as const) {
+    await draw(name);
+    manager.input(sessionRef, key);
+    expect([name, handle.hasDraft()]).toEqual([name, false]);
+  }
+  await draw('idle-after-turn');
+  manager.input(sessionRef, 'y');
+  expect(handle.hasDraft()).toBe(true);
+  process.exit();
+});
+
 describe('PtyManager: display-only terminal status', () => {
   const osc = (fields: string) => '\x1b]7501;' + fields + '\x07';
 
