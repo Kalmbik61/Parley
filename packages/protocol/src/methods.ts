@@ -9,6 +9,7 @@ import type {
   ParleyConfig,
   MergeCheck,
   MergeResult,
+  NestedChanges,
   ProjectChanges,
   RemoveCopyResult,
   RoomUsage,
@@ -404,6 +405,8 @@ export const METHODS = {
   'changes.project': z.object({ ref: sessionRef, patch: z.boolean().optional() }),
   'changes.version': z.object({ ref: sessionRef }),
   'changes.commitProject': z.object({ ref: sessionRef, message: z.string().min(1).max(10000) }),
+  // Изменения вложенных репозиториев не-git проекта: вид общий для папки, поэтому без сессии.
+  'changes.repos': z.object({ projectPath: z.string() }),
   // Пачка окна — до 500 id (500 мс тишины); пустую слать незачем.
   'mail.markRead': z.object({
     projectPath: z.string(),
@@ -735,6 +738,7 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'changes.project': ProjectChanges;
   'changes.version': { version: string };
   'changes.commitProject': { commit: string };
+  'changes.repos': NestedChanges;
   'mail.markRead': { marked: number };
   'pty.send': SendResult;
   'pty.screenText': { lines: string[] };

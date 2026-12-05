@@ -73,6 +73,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'pty.send',
   'worktrees.mergeCheck',
   'changes.project',
+  'changes.repos',
   'changes.commitProject',
   'rooms.addMember',
   'rooms.resolveProposal',
