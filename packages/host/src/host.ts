@@ -556,6 +556,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     kimiNativeDecide: (ref, requestId, decision) => kimiNative.decide(ref, requestId, decision),
     kimiBlocksChat: (ref) => sessionsService.kimiBlocksChat(ref),
     grokTurnOpen: (ref) => grokJournal.state(ref)?.turnOpen === true,
+    grokDecide: (ref, cardId, decision) => grokJournal.decide(ref, cardId, decision),
   });
   // Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): путь `/agent/browser` на сервере хуков и свой
   // реестр токенов — у всех провайдеров. Операцию исполняет окно с возможностью `browser-agent`.
@@ -909,6 +910,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     log,
     feed: feedService.grokJournal,
     ended: feedService.grokJournalEnd,
+    card: feedService.grokJournalCard,
+    cardDone: feedService.grokJournalCardDone,
     activity: activityService.grokActivity,
     readyChanged: (ref) => wakeService.grokReadyChanged(ref),
   });

@@ -3,13 +3,15 @@ import { constants } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  closeFeedTurn, FEED_INPUT_LIMIT, FEED_PATCH_LINES, FEED_TEXT_LIMIT, finishTool, newText, newTool, textPairToHunks, workPaths,
+  closeFeedTurn, FEED_INPUT_LIMIT, FEED_PATCH_LINES, FEED_TEXT_LIMIT, finishTool, newText, newTool, settleCards,
+  textPairToHunks, workPaths,
   type FeedCard, type FeedDecision, type FeedItem, type FeedPatchHunk, type FeedState, type FeedTool, type FeedUpdate,
 } from '@parley/core';
 import {
   feedItem, FEED_DECISION_ANSWERS, FEED_DECISION_ANSWER_LIMIT, FEED_DECISION_MESSAGE_LIMIT, type SessionRef,
 } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import { grokQuestions } from '../grok/cards.js';
 import type { GrokJournalBatch } from '../grok/journal.js';
 import type { GrokRequest, GrokSessionUpdate } from '../grok/transport.js';
 
@@ -34,6 +36,7 @@ const limit = (value: string) => value.slice(0, FEED_INPUT_LIMIT);
 
 export const grokCardId = (run: GrokFeedRun, requestId: string) => `grok:${run.id}:card:${requestId}`;
 const toolId = (run: GrokFeedRun, wireId: string) => `grok:${run.id}:turn:${run.turnSeq}:call:${wireId}`;
+export { toolId as grokToolId };
 
 interface GrokDiff {
   path: string;
@@ -207,6 +210,52 @@ export function closeGrokJournalTurn(state: FeedState, fold: GrokJournalFold, at
   return closeFeedTurn(state, end?.at ?? at, { interrupted: end?.interrupted ?? true });
 }
 
+/** The number of the next plan card under review. */
+export const grokPlanRevision = (state: FeedState) => state.items.reduce((max, item) =>
+  item.kind === 'plan' && item.review !== undefined ? Math.max(max, item.review.revision) : max, 0) + 1;
+
+/**
+ * The receipt of a question or a plan review in the journal: the card of the call closes with what was chosen. It is
+ * made here for a history that never showed it waiting.
+ */
+function grokJournalReceipt(state: FeedState, run: GrokFeedRun, update: GrokSessionUpdate['update'], at: string):
+  FeedUpdate | undefined {
+  if (update.sessionUpdate !== 'tool_call_update' || (update.status !== 'completed' && update.status !== 'failed')) return;
+  const wireId = string(update.toolCallId);
+  if (wireId === undefined) return;
+  const cardId = grokCardId(run, wireId);
+  const previous = state.items.find(item => item.id === cardId);
+  if (previous !== undefined && !(previous.kind === 'question' || previous.kind === 'plan')) return;
+  // `events.jsonl` can end the turn before the receipt is read: the journal's answer then replaces "answered elsewhere".
+  if (previous !== undefined && previous.state !== 'pending' && previous.state !== 'elsewhere') return;
+  const raw = record(update.rawOutput);
+  const base = { at: previous?.at ?? at, id: cardId, cardId, toolUseId: previous?.toolUseId ?? toolId(run, wireId),
+    toolInput: {}, settledAt: at };
+  if (raw.type === 'AskUserQuestion') {
+    const answered = record(raw.UserAnswered).answers;
+    const list = Array.isArray(answered) ? answered.map(record) : [];
+    const questions = previous?.kind === 'question' ? previous.questions : grokQuestions(list.map(answer => ({
+      question: answer.question,
+      multiSelect: Array.isArray(answer.picked) && answer.picked.length > 1,
+      options: Array.isArray(answer.options) ? answer.options.map((label, index) => ({ label,
+        description: Array.isArray(answer.descriptions) ? answer.descriptions[index] : undefined })) : [],
+    })));
+    if (questions !== undefined && list.length > 0) {
+      const answers = Object.fromEntries(list.map(answer => [limit(string(answer.question) ?? ''),
+        limit(Array.isArray(answer.picked) ? answer.picked.filter(value => typeof value === 'string').join(', ') : '')]));
+      return putGrokItems(state, { ...base, kind: 'question', toolName: 'AskUserQuestion', state: 'answered', questions, answers });
+    }
+  }
+  const approved = raw.type === 'ExitPlanMode' ? string(record(raw.PlanReady).plan_content) : undefined;
+  if (approved !== undefined) {
+    return putGrokItems(state, { ...base, kind: 'plan', toolName: 'ExitPlanMode', state: 'allowed', plan: limit(approved),
+      planFilePath: null, review: { revision: (previous?.kind === 'plan' ? previous.review?.revision : undefined)
+        ?? grokPlanRevision(state) }, ...(approved.length > FEED_INPUT_LIMIT ? { truncated: true } : {}) });
+  }
+  // Dismissed, or a form of the receipt that is not known.
+  return previous?.state === 'pending' ? settleCards(state, 'elsewhere', at, [cardId]) : undefined;
+}
+
 /**
  * New journal records into the feed. `turn_completed` closes a turn; a turn that only `events.jsonl` ended is closed
  * `graceMs` after that report, since `turn_completed` and the last blocks land a moment later.
@@ -253,6 +302,7 @@ export function foldGrokJournal(state: FeedState, fold: GrokJournalFold, batch: 
       take(closeFeedTurn(state, at, { interrupted: frame.update.stop_reason !== 'end_turn' }));
     } else {
       take(grokUpdate(state, fold.run, frame, at));
+      take(grokJournalReceipt(state, fold.run, frame.update, at));
       // The journal writes a whole block per record: the next one is a separate message.
       if (kind === 'agent_message_chunk') fold.run.textId = undefined;
     }
@@ -300,8 +350,7 @@ export function grokCard(state: FeedState, run: GrokFeedRun, request: GrokReques
     if (new Set(questions.map(q => q.question)).size !== questions.length) return;
     return { ...base, kind: 'question', toolUseId, toolName: 'AskUserQuestion', questions };
   }
-  const revision = state.items.reduce((max, item) =>
-    item.kind === 'plan' && item.review !== undefined ? Math.max(max, item.review.revision) : max, 0) + 1;
+  const revision = grokPlanRevision(state);
   const plan = request.planContent ?? '';
   return {
     ...base, kind: 'plan', toolUseId, toolName: 'ExitPlanMode', plan: limit(plan),

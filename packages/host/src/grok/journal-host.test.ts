@@ -19,7 +19,9 @@ afterEach(async () => {
 
 // A native TUI that writes its journal the way Grok does, and stays alive. With a `stub-idle` file in its folder it
 // starts idle and takes input as the TUI does: a bracketed paste fills the composer, Enter starts a turn with that text
-// (a text starting with `long` stays running until Ctrl+C).
+// (a text starting with `long` stays running until Ctrl+C). A text starting with `ask` opens a question menu that the
+// digit of an option answers; with `ask and leave` the menu leaves the screen later while the question still waits. A text starting with `ask` opens a question menu that the
+// digit of an option answers; with `ask and leave` the menu leaves the screen later while the question still waits.
 const stub = `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -58,6 +60,12 @@ if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
   let composer = '';
   let turn = 0;
   let running = false;
+  let asked;
+  const question = { question: 'Which color do you prefer?', options: [{ label: 'Red', description: 'Prefer red.' },
+    { label: 'Blue', description: 'Prefer blue.' }] };
+  const menu = () => process.stdout.write(['\\x1b[2J\\x1b[H  ┃', '  ┃  ' + question.question, '  ┃',
+    '  ┃  1 (○) Red   Prefer red.', '  ┃  2 (○) Blue  Prefer blue.', '  ┃  z (○) Type your answer here', '  ┃',
+    '  ┃  ↑/↓ navigate · y copy    Enter:submit', '  ┃', '  Tab:next answer  │  Esc:scrollback'].join('\\r\\n'));
   // As Grok: the event of the end is written some milliseconds before the update.
   const end = (stop, outcome) => {
     running = false;
@@ -73,12 +81,36 @@ if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
       if (input === '') return;
       const key = input[0];
       input = input.slice(1);
+      if (asked !== undefined) {
+        append('stub-input.log', 'key ' + JSON.stringify(key) + '\\n');
+        const picked = question.options[Number(key) - 1];
+        if (picked === undefined) continue;
+        append('updates.jsonl', line({ sessionUpdate: 'tool_call_update', toolCallId: asked, status: 'completed',
+          rawOutput: { type: 'AskUserQuestion', UserAnswered: { answers: [{ question: question.question,
+            options: question.options.map((option) => option.label), picked: [picked.label] }] } } }));
+        asked = undefined;
+        end('end_turn', 'completed');
+        draw('');
+        continue;
+      }
       if (key === '\\r' && composer !== '') {
         const text = composer;
         composer = '';
         record('turn_started', { turn_number: turn });
         append('updates.jsonl', line({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text }, _meta: { promptIndex: turn++ } }));
         running = true;
+        if (text.startsWith('ask')) {
+          const id = 'call-ask-' + turn;
+          // As Grok: a call comes once the model answered, never in the millisecond its turn started.
+          setTimeout(() => {
+            asked = id;
+            append('updates.jsonl', line({ sessionUpdate: 'tool_call', toolCallId: id, title: 'ask_user_question',
+              rawInput: { questions: [question] }, _meta: { 'x.ai/tool': { name: 'ask_user_question', kind: 'ask_user' } } }));
+            menu();
+            if (text === 'ask and leave') setTimeout(() => draw(''), 1500);
+          }, 50);
+          continue;
+        }
         if (!text.startsWith('long')) {
           append('updates.jsonl', line({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done: ' + text } }));
           end('end_turn', 'completed');
@@ -188,6 +220,47 @@ it.skipIf(process.platform === 'win32')('types Chat text into the native TUI, sh
     await vi.waitFor(async () => expect(await pointers()).toHaveLength(1), { timeout: 15_000, interval: 200 });
     await new Promise(resolve => setTimeout(resolve, 1000));
     expect(await pointers()).toHaveLength(1);
+  } finally {
+    await host!.context.shutdown('test-end');
+    host = undefined;
+    await removeHome(home);
+  }
+}, 45_000);
+
+it.skipIf(process.platform === 'win32')('answers a question of the native TUI from Chat with one key, and with none once its menu is gone', async () => {
+  const { home, project, profile, call } = await boot(true);
+  try {
+    const { ref } = await call('sessions.create', { projectPath: project, workId: null, provider: 'grok', label: 'Grok', task: '', parent: null });
+    type Card = { kind: string; cardId: string; state: string; answers?: Record<string, string> };
+    const snapshot = async () => await call('feed.snapshot', { ref }) as { items: Card[]; decisions: string | null };
+    const send = (text: string) => vi.waitFor(async () =>
+      expect(await call('pty.send', { ref, text, submit: true })).toMatchObject({ submitted: true }), { timeout: 8000, interval: 200 });
+    const waiting = (decisions: string) => vi.waitFor(async () => {
+      const feed = await snapshot();
+      const cards = feed.items.filter(item => item.kind === 'question' && item.state === 'pending');
+      expect([cards.length, feed.decisions]).toEqual([1, decisions]);
+      return cards[0]!;
+    }, { timeout: 8000, interval: 100 });
+    const keys = async () => {
+      const sessions = path.join(profile, 'sessions', encodeURIComponent(await realpath(project)));
+      return readFile(path.join(sessions, (await readdir(sessions))[0]!, 'stub-input.log'), 'utf8');
+    };
+    const decision = { kind: 'question', answers: { 'Which color do you prefer?': 'Blue' } };
+
+    await send('ask me');
+    const first = await waiting('window');
+    expect(await call('feed.decide', { ref, cardId: first.cardId, decision }))
+      .toEqual({ applied: false, state: 'pending', awaitingConfirmation: true });
+    await vi.waitFor(async () => expect((await snapshot()).items.find(item => item.cardId === first.cardId))
+      .toMatchObject({ state: 'answered', answers: decision.answers }), { timeout: 8000, interval: 100 });
+    expect(await keys()).toBe('key "2"\n');
+
+    await send('ask and leave');
+    const second = await waiting('window');
+    await waiting('terminal');
+    expect(await call('feed.decide', { ref, cardId: second.cardId, decision })).toEqual({ applied: false, state: 'pending' });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(await keys()).toBe('key "2"\n');
   } finally {
     await host!.context.shutdown('test-end');
     host = undefined;

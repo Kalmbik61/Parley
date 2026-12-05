@@ -18,3 +18,117 @@ export function grokComposer(view: readonly string[]): { empty: boolean } | unde
   if (!top.test(view[start]!) || !/^\s*│ ❯.*│$/.test(view[start + 1]!)) return;
   return { empty: end === start + 2 && /^\s*│ ❯\s*│$/.test(view[start + 1]!) };
 }
+
+export interface GrokMenuOption {
+  key: string;
+  name: string;
+}
+
+/**
+ * A menu of the native TUI that takes one key, recognized by its whole shape; `fingerprint` — the rows the shape was
+ * read from. `question`, `body` — what the menu asks about, to be compared with the journal.
+ */
+export type GrokMenu = { options: GrokMenuOption[]; fingerprint: string } & (
+  | { kind: 'question'; question: string }
+  | { kind: 'permission'; body: string }
+  | { kind: 'plan' | 'trust' });
+
+/** The bar of a dialog with up to two spaces of its padding. */
+const bar = /^\s{0,3}┃ {0,2}/;
+/** `3 (●) Yes, proceed`; a row without a key has a space for it. */
+const choice = /^(\d|z| ) \((○|●)\) (.*)$/;
+
+const text = (view: readonly string[]) => view.map(line => line.trim()).filter(line => line !== '');
+
+/** The dialog bar at the bottom of the screen: its rows and the key legend under it. */
+function dialogRows(view: readonly string[]) {
+  const end = view.findLastIndex(line => dialog.test(line));
+  if (end < 0) return;
+  const under = text(view.slice(end + 1));
+  if (under.length === 0 || under.length > FOOTER_ROWS) return;
+  let start = end;
+  while (start > 0 && dialog.test(view[start - 1]!)) start--;
+  const rows = view.slice(start, end + 1);
+  return {
+    rows: rows.map(line => line.replace(bar, '').trimEnd()).filter(line => line !== ''),
+    footer: under.join(' '),
+    fingerprint: [...rows.map(line => line.trimEnd()), ...under].join('\n'),
+  };
+}
+
+function choices(rows: readonly string[]) {
+  const found = rows.map(row => choice.exec(row));
+  if (found.some(row => row === null)) return;
+  return found.map(row => ({ key: row![1]!, selected: row![2] === '●', name: row![3]!.trim() }));
+}
+
+function questionMenu({ rows, footer, fingerprint }: NonNullable<ReturnType<typeof dialogRows>>): GrokMenu | undefined {
+  if (!footer.includes('Esc:scrollback') || !footer.includes('Tab:next answer')) return;
+  if (!/^↑\/↓ navigate\b.*\bEnter:submit$/.test(rows.at(-1)?.trim() ?? '')) return;
+  const first = rows.findIndex(row => choice.test(row));
+  if (first < 1) return;
+  const list = choices(rows.slice(first, -1));
+  const own = list?.pop();
+  // The free text row closes the list; selected or filled, the keys go into its field.
+  if (own?.key !== 'z' || own.selected || own.name !== 'Type your answer here') return;
+  if (list!.length === 0 || list!.some((option, index) => option.key !== String(index + 1))) return;
+  return { kind: 'question', question: rows.slice(0, first).map(row => row.trim()).join(' '), fingerprint,
+    options: list!.map(({ key, name }) => ({ key, name })) };
+}
+
+function permissionMenu({ rows, footer, fingerprint }: NonNullable<ReturnType<typeof dialogRows>>): GrokMenu | undefined {
+  if (!footer.includes('Ctrl+c:cancel') || !/\d\/\d:select/.test(footer) || !rows[0]?.startsWith('›')) return;
+  let at = 1;
+  const body: string[] = [];
+  while (rows[at]?.startsWith('│')) body.push(rows[at++]!.slice(1).trim());
+  if (/^←\/→ .*scope.*\be edit pattern$/.test(rows[at] ?? '')) at++;
+  const list = choices(rows.slice(at));
+  if (list === undefined) return;
+  const keyed = list.filter(option => /^\d$/.test(option.key));
+  if (new Set(keyed.map(option => option.key)).size !== keyed.length) return;
+  const options: GrokMenuOption[] = [];
+  let approve = 0;
+  let reject = 0;
+  for (const { key, name } of keyed) {
+    if (name === 'Yes, proceed') approve++;
+    else if (name === 'No, reject' || name === 'No, reject (type to add feedback)') reject++;
+    // A rejection row that reads otherwise holds typed feedback.
+    else if (name.startsWith('No, reject')) return;
+    else if (!name.startsWith('Always allow: ') || options.some(option => option.name.startsWith('Always allow: '))) continue;
+    options.push({ key, name: name.startsWith('No, reject') ? 'No, reject' : name });
+  }
+  if (approve !== 1 || reject !== 1) return;
+  return { kind: 'permission', body: body.join(' '), options, fingerprint };
+}
+
+function planMenu(view: readonly string[]): GrokMenu | undefined {
+  const footer = text(view).at(-1) ?? '';
+  if (!['a:approve', 'q:quit plan', 'Tab:prompt'].every(hint => footer.includes(hint))) return;
+  const end = view.findLastIndex(line => /^\s*╰─.*\bplan approval ─╯\s*$/.test(line));
+  if (end < 2 || text(view.slice(end + 1)).length !== 1) return;
+  if (!/^\s*│ ❯ Build anything\s*│\s*$/.test(view[end - 1]!) || !top.test(view[end - 2]!.trimEnd())) return;
+  const above = view.slice(0, end - 2);
+  const box = above.findLastIndex(line => /╭─ plan\.md ─/.test(line));
+  const buttons = above.findLastIndex(line => /│\s+a approve\s+\|\s+s request changes\s+\|/.test(line));
+  if (box < 0 || buttons < box || text(above.slice(buttons + 1)).at(-1) !== '◆ Waiting for plan approval') return;
+  return { kind: 'plan', options: [{ key: 'a', name: 'approve' }],
+    fingerprint: view.slice(box).map(line => line.trimEnd()).join('\n') };
+}
+
+function trustMenu(view: readonly string[]): GrokMenu | undefined {
+  const lines = text(view);
+  const asked = lines.indexOf('Do you trust the contents of this directory?');
+  if (asked < 0) return;
+  const rest = lines.slice(asked + 1);
+  const approve = rest.findIndex(line => /^Yes, proceed\s+y$/.test(line));
+  if (approve < 0 || !/^No, quit\s+n$/.test(rest[approve + 1] ?? '')) return;
+  return { kind: 'trust', options: [{ key: 'y', name: 'Yes, proceed' }, { key: 'n', name: 'No, quit' }],
+    fingerprint: lines.slice(asked).join('\n') };
+}
+
+/** The menu the screen shows now, if its shape is a known one. */
+export function grokMenu(view: readonly string[]): GrokMenu | undefined {
+  const rows = dialogRows(view);
+  if (rows !== undefined) return questionMenu(rows) ?? permissionMenu(rows);
+  return planMenu(view) ?? trustMenu(view);
+}

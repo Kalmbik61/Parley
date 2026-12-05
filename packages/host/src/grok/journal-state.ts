@@ -16,6 +16,25 @@ export interface GrokDialog {
   since: string;
 }
 
+/** A tool call that has not ended, with what its latest records say about it. */
+export interface GrokCall {
+  name: string;
+  kind: string | undefined;
+  at: number;
+  title?: string;
+  input?: Record<string, unknown>;
+  content?: unknown[];
+}
+
+/** `permission_requested` without `permission_resolved`; `readAt` is the host clock when the record was read. */
+export interface GrokPermission {
+  toolName: string;
+  since: string;
+  readAt: number;
+  /** Set on the record when `permission_resolved` takes it out of the conversation. */
+  decision?: string;
+}
+
 export interface GrokConversation {
   readonly startedAt: number;
   turnOpen: boolean;
@@ -23,10 +42,9 @@ export interface GrokConversation {
   boundary: number;
   parley: boolean;
   /** Tool calls without a closing `tool_call_update`, in the order they appeared. */
-  calls: Map<string, { name: string; kind: string | undefined; at: number }>;
+  calls: Map<string, GrokCall>;
   closed: Set<string>;
-  /** `permission_requested` without `permission_resolved`; `readAt` is the host clock when the record was read. */
-  permissions: Array<{ toolName: string; since: string; readAt: number }>;
+  permissions: GrokPermission[];
 }
 
 const string = (value: unknown) => typeof value === 'string' ? value : undefined;
@@ -54,7 +72,7 @@ export function applyGrokBatch(state: GrokConversation, batch: GrokJournalBatch,
       state.permissions.push({ toolName: string(event.tool_name) ?? 'Tool', since: ts, readAt: now });
     } else if (event.type === 'permission_resolved') {
       const at = state.permissions.findIndex(item => item.toolName === (string(event.tool_name) ?? 'Tool'));
-      if (at >= 0) state.permissions.splice(at, 1);
+      if (at >= 0) state.permissions.splice(at, 1)[0]!.decision = string(event.decision) ?? '';
     } else if (event.type === 'mcp_server_connected' && event.server_name === 'parley') {
       state.parley = true;
     }
@@ -73,8 +91,13 @@ export function applyGrokBatch(state: GrokConversation, batch: GrokJournalBatch,
     if (time <= state.boundary || state.closed.has(id)) continue;
     const tool = record(record(update._meta)['x.ai/tool']);
     const known = state.calls.get(id);
+    const title = string(update.title) ?? known?.title;
+    const input = update.rawInput == null ? known?.input : record(update.rawInput);
+    const content = Array.isArray(update.content) ? update.content : known?.content;
     state.calls.set(id, {
       name: string(tool.name) ?? known?.name ?? 'Tool', kind: string(tool.kind) ?? known?.kind, at: known?.at ?? time,
+      ...(title === undefined ? {} : { title }), ...(input === undefined ? {} : { input }),
+      ...(content === undefined ? {} : { content }),
     });
   }
   return steps;

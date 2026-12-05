@@ -124,11 +124,13 @@ import { createQwenTail } from './qwen-source.js';
 import { fetchOpencodeMessages, readOpencodeCache, writeOpencodeCache, type OpencodeAddress } from './opencode-source.js';
 import { createFeedImageStore } from './image-store.js';
 import { createGrokJournal } from '../grok/journal.js';
+import { GROK_JOURNAL_CARD } from '../grok/cards.js';
 import type { GrokJournalReading } from '../grok/journal-session.js';
 import type { GrokRequest, GrokRequestClosed, GrokSessionUpdate } from '../grok/transport.js';
 import {
   closeGrokJournalTurn, finishGrokReplay, foldGrokJournal, grokAnswer, grokCard, grokCardId, grokContextStamp,
-  grokPrompt as projectGrokPrompt, grokUpdate as projectGrokUpdate, newGrokJournalFold, newGrokReplay, putGrokItems,
+  grokPlanRevision, grokPrompt as projectGrokPrompt, grokToolId, grokUpdate as projectGrokUpdate, newGrokJournalFold,
+  newGrokReplay, putGrokItems,
   readGrokFeed, stageGrokReplay, writeGrokFeed, type GrokContextStamp, type GrokFeedRun, type GrokJournalFold,
 } from './grok-feed.js';
 import { kimiInteraction, type KimiInteraction } from './kimi-interactions.js';
@@ -225,6 +227,8 @@ export interface FeedServiceDeps {
 
 export interface FeedServiceOptions {
   kimiRespond?: (ref: SessionRef, requestId: string, response: KimiResponse) => void;
+  /** The answer to a card of a native Grok TUI: a key into its menu. */
+  grokDecide?: (ref: SessionRef, cardId: string, decision: FeedDecision) => Result<'feed.decide'>;
   /** The journal of a native Grok TUI shows a running turn: only then Ctrl+C stops it. */
   grokTurnOpen?: (ref: SessionRef) => boolean;
   kimiBlocksChat?: (ref: SessionRef) => boolean;
@@ -294,6 +298,10 @@ export interface FeedService {
   grokJournal(ref: SessionRef, reading: GrokJournalReading): boolean;
   /** The process of that reading exited and the journal is read to the end: an open turn is over. */
   grokJournalEnd(ref: SessionRef, reading: object): void;
+  /** The card of the dialog a native Grok TUI shows now, and whether the window may answer it. */
+  grokJournalCard(ref: SessionRef, reading: object, card: FeedCard, answerable: boolean): void;
+  /** That dialog is gone; a card its journal receipt did not close takes `decision`, or was answered elsewhere. */
+  grokJournalCardDone(ref: SessionRef, reading: object, cardId: string, decision?: FeedDecision): void;
   kimiHasHistory(ref: SessionRef): boolean;
   kimiArchive(ref: SessionRef, archive: string): Promise<void>;
   kimiRemoveArchive(ref: SessionRef, archive: string): Promise<void>;
@@ -2883,6 +2891,12 @@ export function createFeedService(
     return true;
   }
 
+  /** The feed of the running journal reading of a native Grok TUI. */
+  function grokJournalFeed(ref: SessionRef, reading: object) {
+    const feed = feeds.get(refKey(ref));
+    return stopped || feed?.grokJournal?.reading !== reading ? undefined : { feed, journal: feed.grokJournal };
+  }
+
   async function seedGrok(feed: SessionFeed): Promise<void> {
     if (feed.live || feed.seeded) return;
     const sessionId = sessionOf(feed.ref).providerSessionId;
@@ -3481,10 +3495,43 @@ export function createFeedService(
     },
 
     grokJournalEnd(ref, reading) {
-      const feed = feeds.get(refKey(ref));
-      if (stopped || feed?.grokJournal?.reading !== reading) return;
-      commit(feed, closeGrokJournalTurn(feed.state, feed.grokJournal.fold, at()));
+      const found = grokJournalFeed(ref, reading);
+      if (found === undefined) return;
+      const { feed, journal } = found;
+      commit(feed, closeGrokJournalTurn(feed.state, journal.fold, at()));
+      // Without a process there is no dialog to answer.
+      const waiting = feed.state.items.filter(item => isPendingCard(item) && item.id.startsWith(GROK_JOURNAL_CARD)).map(item => item.id);
+      if (waiting.length > 0) commit(feed, settleCards(feed.state, 'elsewhere', at(), waiting));
+      if (feed.decisions === 'window') setDecisions(feed, 'terminal');
       flush(feed);
+    },
+
+    grokJournalCard(ref, reading, card, answerable) {
+      const found = grokJournalFeed(ref, reading);
+      if (found === undefined) return;
+      const { feed, journal } = found;
+      const previous = feed.state.items.find(item => item.id === card.id);
+      if (previous !== undefined && !isPendingCard(previous)) return;
+      const next: FeedCard = {
+        ...card,
+        toolUseId: previous !== undefined && isCard(previous) ? previous.toolUseId
+          : card.toolUseId === null ? null : grokToolId(journal.fold.run, card.toolUseId),
+        ...(card.kind === 'plan' ? { review: previous?.kind === 'plan' && previous.review !== undefined
+          ? previous.review : { revision: grokPlanRevision(feed.state) } } : {}),
+      };
+      if (JSON.stringify(previous) !== JSON.stringify(next)) commit(feed, putGrokItems(feed.state, next));
+      setDecisions(feed, answerable ? 'window' : 'terminal');
+    },
+
+    grokJournalCardDone(ref, reading, cardId, decision) {
+      const found = grokJournalFeed(ref, reading);
+      if (found === undefined) return;
+      const { feed } = found;
+      if (feed.state.items.some(item => item.id === cardId && isPendingCard(item))) {
+        commit(feed, decision === undefined ? settleCards(feed.state, 'elsewhere', at(), [cardId])
+          : applyDecision(feed.state, cardId, decision, at()));
+      }
+      setDecisions(feed, 'terminal');
     },
 
     kimiHasHistory(ref) {
@@ -3897,6 +3944,11 @@ export function createFeedService(
       }
       const current: FeedCardState = card.state;
       if (current !== 'pending') return { applied: false, state: current };
+      // A native TUI has no request to respond to: the answer is a key into its menu.
+      if (feed.provider === 'grok' && feed.grok === undefined && cardId.startsWith(GROK_JOURNAL_CARD)
+        && options.grokDecide !== undefined) {
+        return Promise.resolve(options.grokDecide(ref, cardId, decision));
+      }
       if (feed.provider === 'grok') {
         const request = feed.grok?.pending.get(cardId);
         if (!feedCurrent(feed) || request === undefined || feed.grok === undefined) return { applied: false, state: current };

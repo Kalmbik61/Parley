@@ -52,6 +52,7 @@ function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
   const consumed = { events: 0 };
   const sessions = createGrokJournalSessions({
     pty, log: { warn: vi.fn() }, feed: (_ref, { batch }) => { consumed.events += batch.events.length; return true; }, ended: vi.fn(),
+    card: vi.fn(), cardDone: vi.fn(),
     activity: (_ref, state) => { activity.push(state); }, readyChanged,
   });
   const dir = path.join(home, 'sessions', encodeURIComponent(cwd), ID);

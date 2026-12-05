@@ -8,6 +8,7 @@
 import { constants } from 'node:fs';
 import { open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { FEED_INPUT_LIMIT } from '@parley/core';
 import type { GrokSessionUpdate } from './transport.js';
 
 export const GROK_JOURNAL_SEED_MAX_BYTES = 32 * 1024 * 1024;
@@ -162,4 +163,27 @@ export function createGrokJournal(source: GrokJournalSource, options: { seedMaxB
       };
     },
   };
+}
+
+/** `plan.md` of a conversation, cut at the limit of a card. */
+export interface GrokPlanFile {
+  text: string;
+  truncated: boolean;
+}
+
+export async function readGrokPlan(source: GrokJournalSource): Promise<GrokPlanFile | undefined> {
+  const dir = await findGrokConversation(source);
+  if (dir === undefined) return;
+  let handle;
+  try { handle = await open(path.join(dir, 'plan.md'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch { return; }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return;
+    const chunk = Buffer.alloc(Math.min(info.size, FEED_INPUT_LIMIT));
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, 0);
+    return { text: chunk.subarray(0, bytesRead).toString('utf8'), truncated: info.size > bytesRead };
+  } finally {
+    await handle.close();
+  }
 }
