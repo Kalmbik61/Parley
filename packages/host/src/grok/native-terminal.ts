@@ -16,6 +16,8 @@ interface NativeOptions {
   sessionId: string;
   env: NodeJS.ProcessEnv;
   mcp: GrokMcpServer;
+  /** The Parley session layer, passed as `--rules`. Empty or absent: no flag. */
+  rules?: string;
 }
 
 export interface NativeGrokTerminal {
@@ -51,6 +53,7 @@ export async function prepareGrokTerminal(options: NativeOptions): Promise<Nativ
   const env = { ...grokSubscriptionEnv(options.env), HOME: temporaryHome, GROK_HOME: profile };
   const socket = join(temporaryHome, 'leader.sock');
   const args = ['--no-auto-update', '--leader-socket', socket, bind === 'new' ? '--session-id' : '--resume', sessionId];
+  if (options.rules) args.push('--rules', options.rules);
   return {
     launch: { cwd, command, args, env, provider: 'grok', grokTerminal: true },
     socket,

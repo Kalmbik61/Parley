@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -48,6 +48,21 @@ it('plans a Grok ACP launch with a role and first brief, never a guessed ID or r
   expect(resumed.grokAcp?.savedId).toBe('native-grok-id');
   expect(resumed.grokAcp?.firstContext).toBeUndefined();
   expect(resumed.deferredPrompt).toBeUndefined();
+});
+
+it('carries the current Parley session layer as TUI rules on every launch and resume', async () => {
+  await mkdir(project, { recursive: true });
+  await writeFile(path.join(project, 'PARLEY.md'), 'Use synthetic fixtures only.');
+  const { workId, entry } = await session();
+  const options = { grokAcp: true as const, agent: { url: 'http://127.0.0.1:5959', token: 'synthetic-token' } };
+  const plan = await planLaunch(project, workId, entry, options);
+  expect(plan.grokAcp?.rules).toContain('Team rules of this project (PARLEY.md):\nUse synthetic fixtures only.');
+  expect(plan.grokAcp?.rules).toBe(plan.grokAcp?.firstContext);
+
+  await writeFile(path.join(project, 'PARLEY.md'), 'Use amended fixtures only.');
+  const resumed = await planResume(project, workId, { ...entry, providerSessionId: 'native-grok-id' }, options);
+  expect(resumed.grokAcp?.rules).toContain('Team rules of this project (PARLEY.md):\nUse amended fixtures only.');
+  expect(resumed.grokAcp?.firstContext).toBeUndefined();
 });
 
 it('refuses a read-only Grok role instead of presenting Plan mode as confinement', async () => {

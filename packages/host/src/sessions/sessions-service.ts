@@ -1745,6 +1745,7 @@ export function createSessionsService(
               unixGrok = await prepareGrokTerminal({
                 command, cwd, profile: home, sessionId: id, bind: plan.grokAcp.savedId === null ? 'new' : 'resume',
                 env: clean, mcp: parley,
+                ...(plan.grokAcp.rules === undefined ? {} : { rules: plan.grokAcp.rules }),
               });
               await unixGrok.verify();
               if (plan.deferredPrompt !== undefined) unixGrok.launch.args.push(plan.deferredPrompt);
