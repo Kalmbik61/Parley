@@ -58,8 +58,8 @@ afterEach(() => {
  * в компоненте, и на своём зеркале сбрасывается перед каждым тестом, чтобы
  * прошлый тест не оставил, например, `appearance: 'dark'`.
  */
-function openSettings(bridge: ReturnType<typeof createFakeBridge>, locked: Record<string, string> = {}): void {
-  bridge.setHandler('settings.get', () => ({ config: CONFIG, locked }));
+function openSettings(bridge: ReturnType<typeof createFakeBridge>, locked: Record<string, string> = {}, config = CONFIG): void {
+  bridge.setHandler('settings.get', () => ({ config, locked }));
   useUiStore.setState({ ui: DEFAULT_UI, uiLoaded: false });
   useUiStore.getState().init(bridge);
   render(<SettingsDialog open bridge={bridge} onOpenChange={() => {}} />);
@@ -1161,8 +1161,26 @@ describe('SettingsDialog — «Let agents use the browser» (спека брау
   });
 });
 
+describe('SettingsDialog — провайдер MCP sampling', () => {
+  it('читает mcpSamplingProvider и сохраняет выбранный id через settings.set', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('mcp.list', () => ({ records: [] }));
+    bridge.setHandler('mcp.discover', () => ({ rows: [], diagnostics: [] }));
+    bridge.setHandler('providers.list', () => ({ providers: [{ id: 'glm', label: 'GLM', available: true, family: 'claude' }] }));
+    bridge.setHandler('settings.set', () => ({ config: { ...CONFIG, mcpSamplingProvider: 'glm' } }));
+    openSettings(bridge, {}, { ...CONFIG, mcpSamplingProvider: 'claude' });
+    switchTo('MCP');
+    const select = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Sampling provider' });
+    await waitFor(() => expect(select.value).toBe('claude'));
+    await screen.findByRole('option', { name: 'GLM' });
+    fireEvent.change(select, { target: { value: 'glm' } });
+    await waitFor(() => expect(select.value).toBe('glm'));
+    expect(bridge.calls).toContainEqual({ method: 'settings.set', params: { key: 'mcpSamplingProvider', value: 'glm' } });
+  });
+});
+
 describe('SettingsDialog — навигация слева (живая проверка 2026-10-17)', () => {
-  it('секции — вертикальный список в прежнем порядке, содержимое — в панели с прокруткой', async () => {
+  it('секции — вертикальный список с MCP после Providers, содержимое — в панели с прокруткой', async () => {
     const bridge = createFakeBridge();
     openSettings(bridge);
 
@@ -1174,6 +1192,7 @@ describe('SettingsDialog — навигация слева (живая пров�
       'Agents',
       'Projects',
       'Providers',
+      'MCP',
       'Notifications',
       'Browser',
       'Voice',

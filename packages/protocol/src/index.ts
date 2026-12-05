@@ -115,8 +115,8 @@ export { mcpDiscoverRequest } from './mcp-discover.js';
 export type { McpDiscoverParams, McpDiscoverResult, McpDiscoveryDiagnostic, McpDiscoveryRow } from './mcp-discover.js';
 
 // Проверка подключения, копирование, перенос и возврат записи (план 2026-12-04, T4.1–T4.2).
-export { mcpImportRequest, mcpMoveRequest, mcpOriginSchema, mcpProbeRequest, mcpRecordDraftSchema, mcpReturnRequest, mcpTransportSchema } from './mcp-probe.js';
-export type { McpImportParams, McpImportResult, McpMoveParams, McpMoveResult, McpOriginParams, McpProbeParams, McpProbeResult, McpRecordDraft, McpReturnParams, McpReturnResult } from './mcp-probe.js';
+export { mcpImportRequest, mcpMoveRequest, mcpOriginSchema, mcpProbeRequest, mcpRecordDraftSchema, mcpReturnRequest, mcpTransportSchema, mcpRecordIdRequest, mcpSaveRequest, mcpSetEnabledRequest, mcpSignInRequest } from './mcp-probe.js';
+export type { McpCheck, McpRegistryEntry, McpImportParams, McpImportResult, McpMoveParams, McpMoveResult, McpOriginParams, McpProbeParams, McpProbeResult, McpRecordDraft, McpReturnParams, McpReturnResult } from './mcp-probe.js';
 export { capabilityActionReason, capabilityActionAvailability, capabilityMcpActions, capabilityMcpAddAvailability } from './capability-snapshot.js';
 export type { CapabilityActionReason, CapabilityActionAvailability, CapabilityMcpActions, CapabilityMcpAddAvailability } from './capability-snapshot.js';
 

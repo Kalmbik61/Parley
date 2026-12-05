@@ -29,7 +29,8 @@
     "./session-names": "./dist/work/names.js",
     "./resource-policy": "./dist/work/resource-policy.js",
     "./swarms": "./dist/work/swarms.js",
-    "./home": "./dist/home.js"
+    "./home": "./dist/home.js",
+    "./mcp-registry-types": "./dist/mcp-registry/types.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
