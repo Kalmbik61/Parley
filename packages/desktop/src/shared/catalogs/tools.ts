@@ -56,6 +56,16 @@ const en = {
     noChanges: 'No changes',
     /** Тело вкладки диффа вложенного репозитория, которого в ответе `changes.repos` больше нет. */
     repoGone: 'This repository is no longer in the project folder',
+    /** Вид «Изменений» не-git проекта с вложенными репозиториями — `review/NestedChangesPanel.tsx`. */
+    repos: {
+      title: 'Repositories',
+      worktree: 'worktree',
+      detached: 'Detached HEAD',
+      failed: "Git couldn't read this repository",
+      outside: (n: number): string => (n === 1 ? '1 worktree outside the project folder' : `${n} worktrees outside the project folder`),
+      truncated: 'Not all repositories are shown — the folder search hit its limit',
+      none: 'No git repositories in this folder',
+    },
     /** Тело «Изменений» по `data.reason` ошибки git (кусок 8.2a, спека 13): `review/state.ts#changesErrorText`. */
     gitMissing: 'Git not found',
     notARepo: 'This folder is not a git repository',
@@ -560,6 +570,13 @@ const ru = {
     discardAllConfirmTitle: 'Незакоммиченные изменения будут потеряны',
     discardAllConfirm: 'Всё равно отбросить', noChanges: 'Изменений нет', gitMissing: 'Git не найден',
     repoGone: 'Этого репозитория больше нет в папке проекта',
+    repos: {
+      title: 'Репозитории', worktree: 'рабочее дерево', detached: 'Отсоединённый HEAD',
+      failed: 'Git не смог прочитать этот репозиторий',
+      outside: (n) => `${ruCount(n, ['рабочее дерево', 'рабочих дерева', 'рабочих деревьев'])} вне папки проекта`,
+      truncated: 'Показаны не все репозитории: поиск по папке дошёл до предела',
+      none: 'В этой папке нет репозиториев Git',
+    },
     notARepo: 'В этой папке нет репозитория Git',
     worktreeCorrupt: 'Файл .git рабочего дерева больше не указывает на проект. Git здесь не запускается.',
     merged: (base) => `Объединено с «${base}»`,
