@@ -678,9 +678,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     generationOf: (ref) => activityService.processGeneration(ref),
     onList: (ref, generation, names) => {
       activityService.mcpListed(ref, generation);
-      if (generation !== null && generation === activityService.processGeneration(ref) && kimiNative.has(ref)) {
-        kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames()]);
-      }
+      if (generation === null || generation !== activityService.processGeneration(ref)) return;
+      if (kimiNative.has(ref)) kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames()]);
+      grokJournal.listed(ref, names);
     },
   });
   const inlineMail = createInlineMail({
@@ -901,12 +901,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
     fence: (ref) => { browserEndpoint.unregister(ref); toolsEndpoint.forget(ref); },
   });
-  // The Chat of a native Grok TUI reads the conversation journal while its PTY lives (plan 2026-12-05).
+  // A native Grok TUI is read from its conversation journal while its PTY lives (plan 2026-12-05): Chat, activity,
+  // readiness for input.
   const grokJournal = createGrokJournalSessions({
     pty: ptyManager,
     log,
     feed: feedService.grokJournal,
     ended: feedService.grokJournalEnd,
+    activity: activityService.grokActivity,
+    readyChanged: (ref) => wakeService.grokReadyChanged(ref),
   });
   const grokTerminalReady = process.platform !== 'win32' && 'grokFinishHistory' in feedService
     && typeof feedService.grokFinishHistory === 'function';

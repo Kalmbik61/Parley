@@ -86,7 +86,8 @@ function live(id: string) {
   const pty = { on: built.fake.deps.pty.on, get: () => pid === undefined ? undefined
     : { pid, provider: 'grok', grokTerminal: true, hasDraft: () => false } } as unknown as PtyManager;
   built.fake.deps.pty.get = pty.get;
-  const journal = createGrokJournalSessions({ pty, log: silentLog(), feed: built.feed.grokJournal, ended: built.feed.grokJournalEnd });
+  const journal = createGrokJournalSessions({ pty, log: silentLog(), feed: built.feed.grokJournal, ended: built.feed.grokJournalEnd,
+    activity: vi.fn(), readyChanged: vi.fn() });
   return {
     ...built,
     start(next = 7) {

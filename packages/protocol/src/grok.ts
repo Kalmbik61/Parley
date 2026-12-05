@@ -3,6 +3,8 @@ import type { FeedCard, FeedCardState } from '@parley/core';
 import type { SessionRef } from './types.js';
 
 export const GROK_CHAT_FEATURE = 'grok-chat';
+/** Chat and Terminal of a Grok session share one native TUI: the Chat is read from its journal. Not on Windows. */
+export const GROK_SHARED_TERMINAL_FEATURE = 'grok-shared-terminal';
 
 export const grokGeneration = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const grokChoiceId = z.string().min(1).max(1024);

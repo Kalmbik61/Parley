@@ -169,14 +169,27 @@ function activityChanges(ref: SessionRef): Array<{ activity: string; metrics: un
 }
 
 describe('createActivityService', () => {
-  it('native Grok without ACP events stays idle/unseen and accepts sleeping on exit', async () => {
+  it('native Grok follows the states of its journal past the silence threshold and sleeps clean', async () => {
     const { ref } = await activeSession({ provider: 'grok' });
     const w = await works();
-    const a = activity(w);
+    const a = activity(w, { silenceThresholdMs: 50 });
     await a.start();
     a.processStarted(ref);
     await settle();
+    // Before the journal appears the host knows nothing of the TUI.
     expect(a.get(ref)?.activity.activity).toMatch(/^(idle|unseen)$/);
+    a.grokActivity(ref, 'ready');
+    expect(a.get(ref)?.activity.activity).toBe('idle');
+    a.grokActivity(ref, 'working');
+    await settle();
+    expect(a.get(ref)?.activity.activity).toBe('working');
+    a.grokActivity(ref, 'blocked');
+    expect(a.get(ref)?.activity.activity).toBe('blocked');
+    a.grokActivity(ref, 'working');
+    expect(a.get(ref)?.activity.activity).toBe('working');
+    a.grokActivity(ref, 'ended');
+    expect(a.get(ref)?.activity.activity).toBe('unseen');
+    a.terminalStopped(ref);
     await updateMap(project, ref.workId, map => transitionSession(map, ref.sessionId, 'sleeping'));
     await waitFor(() => w.entry(project, ref.workId)?.map.sessions.find(item => item.id === ref.sessionId)?.lifecycle === 'sleeping');
     expect(a.get(ref)?.activity.need).toBeNull();

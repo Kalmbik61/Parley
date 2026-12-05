@@ -690,6 +690,26 @@ it('fences late PTY data and exit callbacks after another generation owns the re
   expect(manager.get(sessionRef)).toBeUndefined();
 });
 
+it('stamps the submits of a native Grok terminal, from the host and from the human', () => {
+  const manager = createPtyManager(fakeHost());
+  const process = controlled(1);
+  const sessionRef = ref();
+  const handle = manager.start(sessionRef, { ...launch(), provider: 'grok', grokTerminal: true, process: process.process });
+  expect(handle.submittedAt?.()).toBe(0);
+  manager.write(sessionRef, '\x1b[200~two\rlines\x1b[201~');
+  manager.input(sessionRef, 'x');
+  expect(handle.submittedAt?.()).toBe(0);
+  const before = Date.now();
+  manager.write(sessionRef, '\r');
+  expect(handle.submittedAt?.()).toBeGreaterThanOrEqual(before);
+  const written = handle.submittedAt!();
+  vi.spyOn(Date, 'now').mockReturnValueOnce(written + 1000);
+  manager.input(sessionRef, '\r');
+  expect(handle.submittedAt?.()).toBe(written + 1000);
+  process.exit();
+  vi.restoreAllMocks();
+});
+
 describe('PtyManager: display-only terminal status', () => {
   const osc = (fields: string) => '\x1b]7501;' + fields + '\x07';
 

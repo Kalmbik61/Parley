@@ -41,7 +41,8 @@ const id = args[at + 1];
 const dir = path.join(process.env.GROK_HOME, 'sessions', encodeURIComponent(process.cwd()), id);
 fs.mkdirSync(dir, { recursive: true });
 const line = (update) => JSON.stringify({ timestamp_us: Date.now() * 1000, method: 'session/update', params: { sessionId: id, update } }) + '\\n';
-fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+fs.writeFileSync(path.join(dir, 'events.jsonl'),
+  JSON.stringify({ ts: new Date().toISOString(), type: 'turn_started', turn_number: 0 }) + '\\n');
 fs.writeFileSync(path.join(dir, 'updates.jsonl'),
   line({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'typed in the TUI' }, _meta: { promptIndex: 0 } }) +
   line({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'journal answer' } }));
@@ -49,7 +50,7 @@ process.stdin.resume();
 setInterval(() => {}, 1000);
 `;
 
-it.skipIf(process.platform === 'win32')('feeds the Chat of a native Grok session from its journal through the host', async () => {
+it.skipIf(process.platform === 'win32')('feeds the Chat and the activity of a native Grok session from its journal through the host', async () => {
   const home = await tempHome();
   const project = await mkdtemp(path.join(tmpdir(), 'parley-grok-host-'));
   dirs.push(project);
@@ -64,11 +65,13 @@ it.skipIf(process.platform === 'win32')('feeds the Chat of a native Grok session
   await waitConnected(client.socket);
   await hello(client, await readFile(hostPaths(home).token, 'utf8'));
   let next = 0;
+  const activity: string[] = [];
   const call = async (method: string, params: unknown) => {
     const id = ++next;
     client!.send({ id, method, params });
     for (;;) {
       const message: RawMessage = await client!.next();
+      if (message.event === 'activity.changed') activity.push((message.data as { activity: { activity: string } }).activity.activity);
       if (message.id !== id) continue;
       if (message.error !== undefined) throw new Error(JSON.stringify(message.error));
       return message.result as Record<string, unknown>;
@@ -80,6 +83,7 @@ it.skipIf(process.platform === 'win32')('feeds the Chat of a native Grok session
     await vi.waitFor(async () => {
       const items = (await call('feed.snapshot', { ref })).items as Array<{ kind: string; text?: string }>;
       expect(items.map(item => item.text)).toEqual(['typed in the TUI', 'journal answer']);
+      expect(activity.at(-1)).toBe('working');
     }, { timeout: 8000 });
     await call('sessions.stop', { ref });
     await vi.waitFor(async () => {

@@ -132,6 +132,11 @@ function terminalOwnsInput(session: Session): boolean {
   return session.grokTerminal === true && (session.grokTerminalReady === undefined || session.grokTerminalReady());
 }
 
+/** A key that hands the composer of a native TUI to its agent. */
+function isSubmit(session: Session, data: string): boolean {
+  return (session.kimiNative === true && isKimiSubmitKey(data)) || (session.grokTerminal === true && data === '\r');
+}
+
 function toHandle(session: Session): PtyHandle {
   return {
     ref: session.ref,
@@ -146,7 +151,7 @@ function toHandle(session: Session): PtyHandle {
     ...(terminalOwnsInput(session) ? { grokTerminal: true } : {}),
     rawInputRevision: () => session.rawInputRevision,
     ...(session.kimiNative === true || session.provider === 'codex' ? { inputRevision: () => session.inputRevision } : {}),
-    ...(session.kimiNative === true ? { submittedAt: () => session.submittedAt } : {}),
+    ...(session.kimiNative === true || session.grokTerminal === true ? { submittedAt: () => session.submittedAt } : {}),
     hasDraft: () => session.draft.hasDraft || session.draft.hasHostDraft,
     bracketedPaste: () => session.screen.bracketedPaste(),
   };
@@ -427,7 +432,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
     write(ref, data) {
       const session = requireSession(ref);
       if (session.provider === 'grok' && !terminalOwnsInput(session)) return;
-      if (session.kimiNative === true && isKimiSubmitKey(data)) session.submittedAt = Date.now();
+      if (isSubmit(session, data)) session.submittedAt = Date.now();
       session.process.write(data);
     },
 
@@ -437,7 +442,7 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       session.inputRevision++;
       session.rawInputRevision++;
       const kimiSubmit = session.kimiNative === true && isKimiSubmitKey(data);
-      if (kimiSubmit) session.submittedAt = Date.now();
+      if (isSubmit(session, data)) session.submittedAt = Date.now();
       const before = session.draft.hasDraft;
       const hostBefore = session.draft.hasHostDraft;
       // Track native queue/steer like Return without changing any bytes sent.

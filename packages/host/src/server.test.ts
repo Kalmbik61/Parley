@@ -627,6 +627,9 @@ describe('роль remote: белый список этапа A (спека мо
     const desktop = await connectAs(home, token, 'desktop');
     expect(desktop.answer.methods).toEqual(protocolMethods());
     expect(desktop.answer.features).toContain(REMOTE_POLICY_FEATURE);
+    for (const { features } of [remote.answer, desktop.answer]) {
+      expect(features.includes('grok-shared-terminal')).toBe(process.platform !== 'win32');
+    }
     remote.client.close();
     desktop.client.close();
   });

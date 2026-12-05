@@ -266,5 +266,5 @@ export type * from './human-overview.js';
 export { KIMI_NATIVE_TERMINAL_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, KIMI_PTY_GENERATION_FEATURE, KIMI_LAUNCH_MODES_FEATURE, kimiConfigOption, kimiElicitationSchema, kimiPermissionOption, kimiResponse } from './kimi.js';
 export type { KimiControl, KimiConfigOption, KimiMethodResults, KimiPermissionContent, KimiRequest, KimiResponse, KimiState } from './kimi.js';
 
-export { GROK_CHAT_FEATURE, grokConfigOption, grokModeId } from './grok.js';
+export { GROK_CHAT_FEATURE, GROK_SHARED_TERMINAL_FEATURE, grokConfigOption, grokModeId } from './grok.js';
 export type { GrokConfigOption, GrokModeId, GrokOwner, GrokRoomAction, GrokSessionState, GrokStateChanged } from './grok.js';
