@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import './styles/tokens.css';
+@import './styles/diff-lines.css';
 @import './styles/base.css';
 @import './styles/scrollbars.css';
 @import './styles/agent-spinner.css';

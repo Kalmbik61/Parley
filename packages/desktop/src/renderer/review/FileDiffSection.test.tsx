@@ -8,16 +8,35 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiffFile, FileRoot, TextFile } from '../../shared/files-types.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { monacoMock } from '../test-utils/monaco-mock.js';
-import { FileDiffSection, placeholderHeight, type FileDiffSectionProps } from './FileDiffSection.js';
+import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import {
+  FileDiffSection,
+  placeholderHeight,
+  type FileDiffSectionProps,
+} from './FileDiffSection.js';
 
-vi.mock('@monaco-editor/react', async () => (await import('../test-utils/monaco-mock.js')).monacoReactMock);
-vi.mock('../files/editor/monaco-setup.js', async () => (await import('../test-utils/monaco-mock.js')).monacoSetupMock);
+vi.mock(
+  '@monaco-editor/react',
+  async () => (await import('../test-utils/monaco-mock.js')).monacoReactMock,
+);
+vi.mock(
+  '../files/editor/monaco-setup.js',
+  async () => (await import('../test-utils/monaco-mock.js')).monacoSetupMock,
+);
 
 const ROOT: FileRoot = { workKey: '/tmp/proj w-a', spec: { kind: 'worktree', sessionId: 's-02' } };
 const BASE = 'a'.repeat(40);
 
 function text(value: string, extra: Partial<TextFile> = {}): TextFile {
-  return { text: value, mtimeMs: 1, size: value.length, binary: false, utf8: true, readOnlyReason: null, ...extra };
+  return {
+    text: value,
+    mtimeMs: 1,
+    size: value.length,
+    binary: false,
+    utf8: true,
+    readOnlyReason: null,
+    ...extra,
+  };
 }
 
 let bridge: FakeBridge;
@@ -49,7 +68,13 @@ async function flush(): Promise<void> {
   });
 }
 
-const M = (path: string): DiffFile => ({ path, status: 'M', oldPath: null, additions: 3, deletions: 1 });
+const M = (path: string): DiffFile => ({
+  path,
+  status: 'M',
+  oldPath: null,
+  additions: 3,
+  deletions: 1,
+});
 
 beforeEach(() => {
   monacoMock.reset();
@@ -123,7 +148,14 @@ describe('FileDiffSection', () => {
 
   it('длинный путь переименования — обрезается, полный текст в title', async () => {
     const long = `${'very-long-folder-name/'.repeat(20)}file.ts`;
-    render(<FileDiffSection {...props({ path: long, status: 'R', oldPath: 'old.ts', additions: null, deletions: null }, { live: false })} />);
+    render(
+      <FileDiffSection
+        {...props(
+          { path: long, status: 'R', oldPath: 'old.ts', additions: null, deletions: null },
+          { live: false },
+        )}
+      />,
+    );
     const title = screen.getByTitle(`old.ts → ${long}`);
     expect(title.className).toContain('truncate');
     expect(title.className).toContain('min-w-0');
@@ -131,6 +163,111 @@ describe('FileDiffSection', () => {
 
   it('заголовок — значок файла по пути (спека значков 3.4)', () => {
     render(<FileDiffSection {...props(M('src/package.json'), { live: false })} />);
-    expect(document.querySelector('img[data-file-icon]')?.getAttribute('src')).toMatch(/nodejs\.svg$/);
+    expect(document.querySelector('img[data-file-icon]')?.getAttribute('src')).toMatch(
+      /nodejs\.svg$/,
+    );
+  });
+
+  it('изменённый файл остаётся DiffEditor из двух сторон', async () => {
+    bridge.setGitShow(ROOT, BASE, 'a.ts', text('old\n'));
+    bridge.setFile(ROOT, 'a.ts', text('new\n'));
+    render(<FileDiffSection {...props(M('a.ts'))} />);
+    await flush();
+    expect(monacoMock.diffEditors).toHaveLength(1);
+    expect(monacoMock.editors).toHaveLength(0);
+    expect(monacoMock.diffEditors[0]?.original.text).toBe('old\n');
+    expect(monacoMock.diffEditors[0]?.modified.text).toBe('new\n');
+    expect(document.querySelector('[data-diff-whole]')).toBeNull();
+  });
+
+  it('новый файл — один read-only редактор с «+» на всех строках, без диффа и с заметками на modified', async () => {
+    bridge.setFile(ROOT, 'fresh.ts', text('a\nb\n'));
+    render(
+      <FileDiffSection
+        {...props(
+          { path: 'fresh.ts', status: 'A', oldPath: null, additions: 2, deletions: 0 },
+          {
+            notes: {
+              workKey: ROOT.workKey,
+              sessionId: 's-02',
+              entry: makeWork('w-a', {
+                projectPath: '/tmp/proj',
+                sessions: [makeSession('s-02', 'two')],
+              }),
+              send: () => {},
+            },
+          },
+        )}
+      />,
+    );
+    await flush();
+    expect(monacoMock.diffEditors).toHaveLength(0);
+    expect(monacoMock.editors).toHaveLength(1);
+    const editor = monacoMock.editors[0];
+    expect(editor?.text).toBe('a\nb\n');
+    expect(editor?.options.readOnly).toBe(true);
+    expect(editor?.options.lineDecorationsWidth).toBe(16);
+    expect(editor?.decorations).toEqual([
+      {
+        range: { startLineNumber: 1, startColumn: 1, endLineNumber: 3, endColumn: 1 },
+        options: {
+          isWholeLine: true,
+          className: 'parley-diff-added-line',
+          marginClassName: 'parley-diff-added-margin',
+          linesDecorationsClassName: 'parley-diff-added-glyph',
+        },
+      },
+    ]);
+    expect(
+      document.querySelector('[data-diff-path="fresh.ts"]')?.getAttribute('data-diff-whole'),
+    ).toBe('modified');
+    const gutters = document.querySelectorAll('[data-testid="gutter-add"]');
+    expect(gutters).toHaveLength(1);
+    expect(gutters[0]?.getAttribute('data-side')).toBe('modified');
+    expect((screen.getByTestId('monaco-textarea') as HTMLTextAreaElement).readOnly).toBe(true);
+  });
+
+  it('удалённый файл — один read-only редактор с «−» на всех строках и заметками на original', async () => {
+    bridge.setGitShow(ROOT, BASE, 'gone.ts', text('was\n'));
+    render(
+      <FileDiffSection
+        {...props(
+          { path: 'gone.ts', status: 'D', oldPath: null, additions: 0, deletions: 1 },
+          {
+            notes: {
+              workKey: ROOT.workKey,
+              sessionId: 's-02',
+              entry: makeWork('w-a', {
+                projectPath: '/tmp/proj',
+                sessions: [makeSession('s-02', 'two')],
+              }),
+              send: () => {},
+            },
+          },
+        )}
+      />,
+    );
+    await flush();
+    expect(monacoMock.diffEditors).toHaveLength(0);
+    expect(monacoMock.editors).toHaveLength(1);
+    const editor = monacoMock.editors[0];
+    expect(editor?.text).toBe('was\n');
+    expect(editor?.options.readOnly).toBe(true);
+    expect(editor?.decorations[0]?.options.className).toBe('parley-diff-removed-line');
+    expect(editor?.decorations[0]?.options.linesDecorationsClassName).toBe(
+      'parley-diff-removed-glyph',
+    );
+    expect(editor?.decorations[0]?.range).toEqual({
+      startLineNumber: 1,
+      startColumn: 1,
+      endLineNumber: 2,
+      endColumn: 1,
+    });
+    expect(
+      document.querySelector('[data-diff-path="gone.ts"]')?.getAttribute('data-diff-whole'),
+    ).toBe('original');
+    const gutters = document.querySelectorAll('[data-testid="gutter-add"]');
+    expect(gutters).toHaveLength(1);
+    expect(gutters[0]?.getAttribute('data-side')).toBe('original');
   });
 });
