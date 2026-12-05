@@ -4,6 +4,13 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Added
+
+- **MCP server registry.** Parley sessions can discover and call registered MCP tools, read resources, and fetch prompts. Tool policies support allow lists and per-call approval. Servers can request human input and, with a supported Claude-like provider, request a text reply without access to the session context.
+- **Provider MCP config migration.** Host methods can copy a server into Parley, move it out of the provider config after making a backup, or restore the provider config from that backup. The Parley skill and `read_guide` topic `mcp` explain how the registry works.
+
 ## 0.42.0
 
 ### Added
