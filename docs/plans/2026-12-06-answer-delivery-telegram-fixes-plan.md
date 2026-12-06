@@ -101,8 +101,8 @@
     `grokAnswer(card, request, feedDecisionFor(card, code), at)` определён, а `respond` получает
     `optionId` этого варианта;
   - Qwen: `recogniseQwenPrompt` на экране подтверждения shell из `feed/qwen-prompt.test.ts`
-    (`shellPermission`); `answerQwenPrompt(prompt, feedDecisionFor(prompt.card, 'x0'), io)` возвращает
-    `true` и пишет `'1'`.
+    (тест с «Allow execution of: 'touch'?», ~405-450; экран скопировать в новый тест);
+    `answerQwenPrompt(prompt, feedDecisionFor(prompt.card, 'x0'), io)` возвращает `true` и пишет `'1'`.
 - `service.test.ts`: нажатие кнопки варианта вызывает `feed.decide` с `optionId` и закрывает карточку
   квитанцией «разрешено»/«запрещено»; вопрос с `field` (id `answer`, варианты `A`, `B`), нажатие `q1`
   → `feed.decide` получает `{ kind: 'question', answers: { <вопрос>: 'B' }, values: { answer: 'B' } }`;
@@ -189,8 +189,11 @@
 
 ## T4. Kimi: карточка не устаревает после ввода в терминале и изменения размера
 
-Файлы: `packages/host/src/kimi/native-session.ts`; тесты — новый файл рядом с
-`native-session-steer.test.ts` на том же стенде.
+Файлы: `packages/host/src/kimi/native-session.ts`; тесты — новый файл
+`packages/host/src/kimi/native-session-card-refresh.test.ts`. Стенд собрать из существующих:
+запрос одобрения через wire — как в `native-session-activity.test.ts`; подмена `inputRevision` и
+`rawInputRevision` у `pty.manager.get`, помощники `raw()` и `resize()` — как в `fixture` из
+`native-cache-hint.test.ts`. Существующие тесты не менять.
 
 Сейчас: `publishRequests` записывает `pending.shown` один раз (`??=`, строки ~195 и ~202): поколение
 PTY, `inputRevision` и отпечаток меню. `decide` требует, чтобы `inputRevision` и отпечаток совпадали
