@@ -33,7 +33,7 @@ const CALL_FIXTURE = fileURLToPath(
 );
 
 /** Сколько ждать файла-маркера отмены от дочернего процесса. */
-const MARKER_WAIT_MS = 4000;
+const MARKER_WAIT_MS = 10000;
 
 function callRecord(id: string): McpServerRecord {
   const transport = {
@@ -72,8 +72,13 @@ function decodedSize(block: ContentBlock | undefined): number {
 async function waitForMarker(path: string): Promise<{ requestId: number; reason: string }> {
   const deadline = Date.now() + MARKER_WAIT_MS;
   while (Date.now() < deadline) {
+    // Под нагрузкой полного прогона файл может быть виден раньше, чем дописан: ждём целый JSON.
     if (existsSync(path)) {
-      return JSON.parse(readFileSync(path, 'utf8')) as { requestId: number; reason: string };
+      try {
+        return JSON.parse(readFileSync(path, 'utf8')) as { requestId: number; reason: string };
+      } catch {
+        // ещё не дописан
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
   }

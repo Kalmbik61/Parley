@@ -160,7 +160,7 @@ describe('читатель MCP-конфига Grok', () => {
     const { diagnostics } = await discoverGrok({ userHome: home, env: {} });
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]!.message).not.toContain('SECRET-XYZ');
-    expect(diagnostics[0]!.message).toContain('строка 4');
+    expect(diagnostics[0]!.message).toContain('line 4');
   });
 
   it('отсутствующий файл — пусто и без диагностик', async () => {

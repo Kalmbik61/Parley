@@ -66,7 +66,7 @@ function entryTransport(name: string, data: Record<string, unknown>): { transpor
   const kind = transportKind(data);
   if (kind === 'stdio') {
     const command = typeof data.command === 'string' ? data.command : '';
-    if (command === '') return { problem: `Сервер «${name}»: stdio без command` };
+    if (command === '') return { problem: `Server "${name}": stdio without command` };
     const args = Array.isArray(data.args)
       ? data.args.filter((arg): arg is string => typeof arg === 'string')
       : [];
@@ -76,10 +76,10 @@ function entryTransport(name: string, data: Record<string, unknown>): { transpor
   }
   if (kind === 'http' || kind === 'sse') {
     const url = typeof data.url === 'string' ? data.url : '';
-    if (url === '') return { problem: `Сервер «${name}»: ${kind} без url` };
+    if (url === '') return { problem: `Server "${name}": ${kind} without url` };
     return { transport: { kind, url, headers: stringValues(data.headers) } };
   }
-  return { problem: `Сервер «${name}»: ни command, ни url` };
+  return { problem: `Server "${name}": neither command nor url` };
 }
 
 /**
@@ -93,7 +93,7 @@ function toServer(
   ctx: { provider: string; file: string; scope: DiscoveredScope; userHome: string },
 ): DiscoveredServer | DiscoveryDiagnostic {
   const data = object(raw);
-  if (!data) return { file: ctx.file, message: `Сервер «${name}»: запись не объект` };
+  if (!data) return { file: ctx.file, message: `Server "${name}": entry is not an object` };
   const built = entryTransport(name, data);
   if ('problem' in built) return { file: ctx.file, message: built.problem };
   const transport: McpTransport = withoutValues(built.transport);
@@ -127,14 +127,14 @@ function collectServers(
   if (value === undefined) return { servers, diagnostics };
   const map = object(value);
   if (!map) {
-    diagnostics.push({ file: ctx.file, message: 'Блок mcpServers не объект' });
+    diagnostics.push({ file: ctx.file, message: 'mcpServers block is not an object' });
     return { servers, diagnostics };
   }
   const entries = Object.entries(map);
   if (entries.length > 2000)
     diagnostics.push({
       file: ctx.file,
-      message: `Слишком много серверов (${entries.length}), часть пропущена`,
+      message: `Too many servers (${entries.length}), some were skipped`,
     });
   for (const [name, raw] of entries.slice(0, 2000)) {
     if (name === PARLEY_SERVER) continue;
@@ -173,10 +173,10 @@ async function readClaudeConfig(
   if (read.status === 'invalid')
     return {
       servers: [],
-      diagnostics: [{ file, message: `Не удалось разобрать JSON (${read.code})` }],
+      diagnostics: [{ file, message: `Could not parse JSON (${read.code})` }],
     };
   const data = object(read.data);
-  if (!data) return { servers: [], diagnostics: [{ file, message: 'Корень конфига не объект' }] };
+  if (!data) return { servers: [], diagnostics: [{ file, message: 'Config root is not an object' }] };
   const ctx = { provider, file, userHome: options.userHome };
   const user = collectServers(data.mcpServers, { ...ctx, scope: 'user' });
   const project = { servers: [] as DiscoveredServer[], diagnostics: [] as DiscoveryDiagnostic[] };
@@ -240,9 +240,9 @@ export const readClaude: DiscoveryReader = async (options) => {
         });
         servers.push(...collected.servers);
         diagnostics.push(...collected.diagnostics);
-      } else diagnostics.push({ file: projectFile, message: 'Корень конфига не объект' });
+      } else diagnostics.push({ file: projectFile, message: 'Config root is not an object' });
     } else if (read.status === 'invalid') {
-      diagnostics.push({ file: projectFile, message: `Не удалось разобрать JSON (${read.code})` });
+      diagnostics.push({ file: projectFile, message: `Could not parse JSON (${read.code})` });
     }
   }
 

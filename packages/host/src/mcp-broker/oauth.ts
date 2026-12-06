@@ -20,7 +20,7 @@ import type { McpSecretId, McpServerRecord } from '@parley/core';
 import type { Log } from '../log.js';
 
 export const MCP_OAUTH_CALLBACK_PATH = '/mcp/oauth/callback';
-export const MCP_AUTH_REQUIRED_MESSAGE = 'нужен вход в Настройках → MCP';
+export const MCP_AUTH_REQUIRED_MESSAGE = 'sign-in required in Settings → MCP';
 
 const LOGIN_TTL_MS = 10 * 60 * 1000;
 
@@ -373,29 +373,29 @@ export function createMcpOAuthService(options: McpOAuthOptions): McpOAuthService
     try {
       query = new URL(req.url ?? '', 'http://127.0.0.1').searchParams;
     } catch {
-      html(res, 400, 'Вход не выполнен. Вернитесь в Настройки → MCP и попробуйте снова.');
+      html(res, 400, 'Sign-in failed. Return to Settings → MCP and try again.');
       return;
     }
     const state = query.get('state');
     const login = state === null ? undefined : pending.get(state);
     if (state === null || login === undefined) {
       options.log.warn('MCP OAuth callback rejected', { reason: 'state' });
-      html(res, 400, 'Вход не выполнен. Вернитесь в Настройки → MCP и попробуйте снова.');
+      html(res, 400, 'Sign-in failed. Return to Settings → MCP and try again.');
       return;
     }
     pending.delete(state);
     try {
       const code = query.get('code');
       if (code === null || query.has('error')) {
-        html(res, 400, 'Вход не выполнен. Вернитесь в Настройки → MCP и попробуйте снова.');
+        html(res, 400, 'Sign-in failed. Return to Settings → MCP and try again.');
         return;
       }
       await login.transport.finishAuth(code);
       options.log.info('MCP OAuth sign-in completed', { serverId: login.serverId });
-      html(res, 200, 'Вход выполнен. Можно закрыть эту страницу и вернуться в Parley.');
+      html(res, 200, 'Signed in. You can close this page and return to Parley.');
     } catch {
       options.log.warn('MCP OAuth callback failed', { serverId: login.serverId });
-      html(res, 400, 'Вход не выполнен. Вернитесь в Настройки → MCP и попробуйте снова.');
+      html(res, 400, 'Sign-in failed. Return to Settings → MCP and try again.');
     } finally {
       await login.transport.close().catch(() => {});
     }

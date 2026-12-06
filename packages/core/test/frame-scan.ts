@@ -182,6 +182,27 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
     reason:
       'спека провайдеров 4.3 и спека своих провайдеров 5.2: свежий ключ добавляется только в финальное окружение процесса GLM или своего провайдера после очистки, не в план или настройки',
   },
+  {
+    file: 'packages/host/src/mcp-discovery/claude.ts',
+    rule: 'запись в каталоги агентов',
+    line: "const userFile = path.join(options.userHome, '.claude.json');",
+    reason:
+      'план реестра MCP (2026-12-04), T3.1/T6.2: обнаружение и план запуска только читают .claude.json (readJsonFile, O_RDONLY); переносить запись может только mcp.move (T4.2): он делает побайтную копию и отказывает при конфликте',
+  },
+  {
+    file: 'packages/host/src/mcp-discovery/claude.ts',
+    rule: 'запись в каталоги агентов',
+    line: "const providerFile = path.join(customProviderDir(id, home), '.claude.json');",
+    reason:
+      'план реестра MCP (2026-12-04), T3.1/T6.2: обнаружение и план запуска только читают .claude.json (readJsonFile, O_RDONLY); переносить запись может только mcp.move (T4.2): он делает побайтную копию и отказывает при конфликте',
+  },
+  {
+    file: 'packages/host/src/mcp-discovery/launch-plan.ts',
+    rule: 'запись в каталоги агентов',
+    line: "const file = path.join(dir, '.claude.json');",
+    reason:
+      'план реестра MCP (2026-12-04), T3.1/T6.2: обнаружение и план запуска только читают .claude.json (readJsonFile, O_RDONLY); переносить запись может только mcp.move (T4.2): он делает побайтную копию и отказывает при конфликте',
+  },
 ];
 
 /** Снимает ли явное исключение эту находку: файл, правило и строка (после `trim`) совпадают. */

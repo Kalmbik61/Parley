@@ -85,7 +85,7 @@ describe('MCP OAuth: DCR, PKCE, callback и обновление токена', 
     const response = await fetch(callback);
     const body = await response.text();
     expect(response.status).toBe(200);
-    expect(body).toContain('Вход выполнен');
+    expect(body).toContain('Signed in');
     for (const secret of Object.values(OAUTH_FIXTURE_SECRETS)) expect(body).not.toContain(secret);
     expect(body).not.toContain(callback.searchParams.get('code') ?? 'missing-code');
     return body;

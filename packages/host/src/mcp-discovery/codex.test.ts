@@ -171,9 +171,9 @@ describe('читатель MCP-серверов Codex', () => {
     expect(servers).toEqual([]);
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]!.file).toBe(file);
-    expect(diagnostics[0]!.message).toContain('TOML не разбирается');
+    expect(diagnostics[0]!.message).toContain('TOML does not parse');
     // Позицию даёт `smol-toml`: `[mcp_servers` без скобки — четвёртая строка фикстуры.
-    expect(diagnostics[0]!.message).toMatch(/строка 4, столбец 13/);
+    expect(diagnostics[0]!.message).toMatch(/line 4, column 13/);
   });
 
   it('записи плохого качества — диагностики, годный сервер найден', async () => {
@@ -181,8 +181,8 @@ describe('читатель MCP-серверов Codex', () => {
     const { servers, diagnostics } = await discoverCodex({ userHome: path.join(FIXTURES, 'bad-entry'), env: {} });
     expect(servers.map(server => server.name)).toEqual(['ok']);
     expect(diagnostics).toEqual([
-      { file, message: 'сервер legacy разобран не как таблица' },
-      { file, message: 'сервер headless: нет ни command, ни url' },
+      { file, message: 'server legacy is not a table' },
+      { file, message: 'server headless: neither command nor url' },
     ]);
   });
 
@@ -190,7 +190,7 @@ describe('читатель MCP-серверов Codex', () => {
     const file = path.join(FIXTURES, 'scalar-section', '.codex', 'config.toml');
     expect(await discoverCodex({ userHome: path.join(FIXTURES, 'scalar-section'), env: {} })).toEqual({
       servers: [],
-      diagnostics: [{ file, message: 'секция mcp_servers разобрана не как таблица' }],
+      diagnostics: [{ file, message: 'mcp_servers section is not a table' }],
     });
   });
 
@@ -213,7 +213,7 @@ describe('читатель MCP-серверов Codex', () => {
     await mkdir(file, { recursive: true });
     expect(await discoverCodex({ userHome: dir, env: {} })).toEqual({
       servers: [],
-      diagnostics: [{ file, message: 'файл не читается: EISDIR' }],
+      diagnostics: [{ file, message: 'file is not readable: EISDIR' }],
     });
   });
 });

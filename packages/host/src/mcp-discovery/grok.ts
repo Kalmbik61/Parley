@@ -57,7 +57,7 @@ function tomlMessage(error: unknown): string {
   const where =
     line === undefined
       ? ''
-      : ` (строка ${line}${column === undefined ? '' : `, столбец ${column}`})`;
+      : ` (line ${line}${column === undefined ? '' : `, column ${column}`})`;
   return `${head}${where}`;
 }
 
@@ -121,20 +121,20 @@ async function readLayer(
     return {
       entries: [],
       disabled: [],
-      diagnostic: `Не удалось прочитать файл: ${String(code ?? error)}`,
+      diagnostic: `Could not read file: ${String(code ?? error)}`,
     };
   }
   let document: unknown;
   try {
     document = parseToml(raw);
   } catch (error) {
-    return { entries: [], disabled: [], diagnostic: `TOML не разбирается: ${tomlMessage(error)}` };
+    return { entries: [], disabled: [], diagnostic: `TOML does not parse: ${tomlMessage(error)}` };
   }
   if (!isRecord(document))
-    return { entries: [], disabled: [], diagnostic: 'Файл не является таблицей конфигурации' };
+    return { entries: [], disabled: [], diagnostic: 'File is not a configuration table' };
   const servers = document.mcp_servers;
   if (servers !== undefined && !isRecord(servers)) {
-    return { entries: [], disabled: [], diagnostic: 'Секция [mcp_servers] не является таблицей' };
+    return { entries: [], disabled: [], diagnostic: '[mcp_servers] section is not a table' };
   }
   return {
     entries: Object.entries(servers ?? {}).filter(([, entry]) => isRecord(entry)) as [

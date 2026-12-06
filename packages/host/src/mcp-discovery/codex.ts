@@ -129,7 +129,7 @@ function tomlMessage(error: unknown): string {
   const head = typeof e?.message === 'string' ? (e.message.split('\n', 1)[0] ?? '').trim() : String(error);
   const line = typeof e?.line === 'number' ? e.line : undefined;
   const column = typeof e?.column === 'number' ? e.column : undefined;
-  const where = line === undefined ? '' : ` (строка ${line}${column === undefined ? '' : `, столбец ${column}`})`;
+  const where = line === undefined ? '' : ` (line ${line}${column === undefined ? '' : `, column ${column}`})`;
   return `${head}${where}`;
 }
 
@@ -180,7 +180,7 @@ function entryTransport(entry: Record<string, unknown>): { transport: McpTranspo
     return { transport: { kind: 'http', url, headers } };
   }
   const command = string(entry['command']);
-  if (command === undefined) return { problem: 'нет ни command, ни url' };
+  if (command === undefined) return { problem: 'neither command nor url' };
   const env: McpValueMap = { ...stringValues(entry['env']) };
   const vars = entry['env_vars'];
   if (Array.isArray(vars)) {
@@ -257,18 +257,18 @@ async function readEntries(file: string): Promise<{ servers: Record<string, unkn
   } catch (error) {
     // Отсутствующий конфиг — норма (Codex создаёт его при первом запуске), а не находка.
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { servers: {}, diagnostics: [] };
-    return { servers: {}, diagnostics: [{ file, message: `файл не читается: ${ioMessage(error)}` }] };
+    return { servers: {}, diagnostics: [{ file, message: `file is not readable: ${ioMessage(error)}` }] };
   }
   let document: unknown;
   try {
     document = parseToml(text);
   } catch (error) {
-    return { servers: {}, diagnostics: [{ file, message: `TOML не разбирается: ${tomlMessage(error)}` }] };
+    return { servers: {}, diagnostics: [{ file, message: `TOML does not parse: ${tomlMessage(error)}` }] };
   }
   const section = record(document) ? document['mcp_servers'] : undefined;
   if (section === undefined) return { servers: {}, diagnostics: [] };
   if (!record(section))
-    return { servers: {}, diagnostics: [{ file, message: 'секция mcp_servers разобрана не как таблица' }] };
+    return { servers: {}, diagnostics: [{ file, message: 'mcp_servers section is not a table' }] };
   return { servers: section, diagnostics: [] };
 }
 
@@ -287,12 +287,12 @@ export async function discoverCodex(options: DiscoveryOptions): Promise<CodexDis
       // Свой сервер человеку не предлагается: он уже в Parley (§4.6).
       if (name === MCP_SERVER_NAME) continue;
       if (!record(raw)) {
-        diagnostics.push({ file: target.file, message: `сервер ${name} разобран не как таблица` });
+        diagnostics.push({ file: target.file, message: `server ${name} is not a table` });
         continue;
       }
       const parsed = parseEntry(name, target.file, target.scope, raw, options.userHome);
       if ('server' in parsed) servers.push(parsed.server);
-      else diagnostics.push({ file: target.file, message: `сервер ${name}: ${parsed.problem}` });
+      else diagnostics.push({ file: target.file, message: `server ${name}: ${parsed.problem}` });
     }
   }
 
