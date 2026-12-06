@@ -1,0 +1,38 @@
+
+> @parley/host@0.42.0 test /Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/packages/host
+> vitest run --passWithNoTests "src/feed/codex-follow-up.test.ts"
+
+
+ RUN  v2.1.9 /Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/packages/host
+
+ ❯ src/feed/codex-follow-up.test.ts (17 tests | 1 failed) 7ms
+   × live Codex 0.166 follow-up delivery > returns from an already-open second question before selecting a first-question option 3ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/feed/codex-follow-up.test.ts > live Codex 0.166 follow-up delivery > returns from an already-open second question before selecting a first-question option
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/feed/codex-follow-up.test.ts:124:87
+    122|   it('returns from an already-open second question before selecting a …
+    123|     const { io, writes } = scenario(['free-80x24', 'open-80x24'].map(l…
+    124|     expect(await submitCodexFollowUp(io, liveColor, 'green', [liveColo…
+       |                                                                                       ^
+    125|     expect(writes).toEqual(['\x1b[1;2C', '2']);
+    126|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 16 passed (17)
+   Start at  13:01:21
+   Duration  987ms (transform 480ms, setup 7ms, collect 763ms, tests 7ms, environment 0ms, prepare 26ms)
+
+ ELIFECYCLE  Test failed. See above for more details.

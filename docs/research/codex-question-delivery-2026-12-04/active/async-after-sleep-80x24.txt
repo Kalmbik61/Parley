@@ -1,0 +1,24 @@
+                                                                                returned, wait using write_stdin
+↪ Re: Which color do you prefer?
+
+  purple please
+
+
+• Ran sleep 45
+  └ (no output)
+
+? Which color do you prefer?
+
+  • red
+  • green
+  • blue
+
+? Any shade details?
+
+  Worked for 58s • 12:59
+
+
+› Ask Codex to do anything
+
+  GPT-6.1-Sol low · fix/codex-question-delivery · Context 95% left · 167K in · …
+  ? for shortcuts                                     ⚠ 4 warnings · f2 to view

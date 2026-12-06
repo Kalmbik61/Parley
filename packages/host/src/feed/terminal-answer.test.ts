@@ -199,3 +199,25 @@ describe('cleanAnswer', () => {
     expect(cleanAnswer('plain text')).toBe('plain text');
   });
 });
+
+// Live Codex 0.166.0 captures; provenance is in docs/research/codex-question-delivery-2026-12-04.
+it('replays the 2026-12-04 native notes answer without changing the supported protocol', async () => {
+  const capture = (name: string) => screenOf(`question-probe-2026-12-04-question-${name}-80x24`);
+  const screens = ['other-selected', 'notes-open', 'notes-typed', 'answered'].map(capture);
+  const writes: string[] = [];
+  const expected = ['\t', TEXT, '\r'];
+  let index = 0;
+  const result = await typeOwnAnswer({
+    pty: {
+      screenText: () => screens[index]!,
+      write: (_ref, key) => {
+        expect(key).toBe(expected[index]);
+        writes.push(key);
+        index++;
+      },
+    },
+    sleep: async () => {},
+  }, REF, promptOf(screens[0]!), TEXT);
+  expect(result).toBe('done');
+  expect(writes).toEqual(expected);
+});

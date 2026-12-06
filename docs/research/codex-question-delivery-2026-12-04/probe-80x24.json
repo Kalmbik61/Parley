@@ -1,0 +1,20 @@
+{
+  "cols": 80,
+  "rows": 24,
+  "args": [
+    "-C",
+    "/Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/",
+    "-m",
+    "gpt-6.1-sol",
+    "-c",
+    "model_reasoning_effort=\"low\"",
+    "-c",
+    "project_doc_max_bytes=0",
+    "-c",
+    "developer_instructions=\"For this UI probe, call the requested question tool once, do not use any other tools, then stop.\"",
+    "--disable",
+    "hooks"
+  ],
+  "version": "codex-cli 0.166.0",
+  "capturedAt": "2026-12-04T09:18:41.796Z"
+}

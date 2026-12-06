@@ -1,0 +1,9 @@
+{"key":"\u001b"}
+{"wait":"Ask Codex to do anything","key":"Call request_user_input_async once with two questions: \"Which color do you prefer?\" with options red, green, blue; and \"Any shade details?\" with no options. Then run sleep 45 in the shell and wait for it to finish. Do nothing else.","delay":400}
+{"key":"\r","delay":300}
+{"key":"\u001b[1;2D","delay":300}
+{"key":"4","snap":"async-other-120x40","delay":150}
+{"key":"\u001b[200~purple please\u001b[201~","snap":"async-typed-120x40","delay":150}
+{"key":"\u001b[1;2D","snap":"async-free-80x24","delay":150}
+{"key":"\u001b[200~very light purple\u001b[201~","snap":"async-free-typed-80x24","delay":150}
+{"key":"\r","snap":"async-free-submitted-80x24","delay":150}
