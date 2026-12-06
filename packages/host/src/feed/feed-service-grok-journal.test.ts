@@ -299,6 +299,39 @@ it('takes a prompt of an open turn for a new one unless it is a block of the sam
   expect(await items(session.feed)).toEqual(cold);
 });
 
+it('keeps the interrupted mark of an abandoned turn whose number the next turn reuses, whole, cold and in pieces', async () => {
+  const id = IDS['two-turns'];
+  // Grok does not count a prompt abandoned before its first token: the next prompt has the same promptIndex and turn_number (E2).
+  const updates = prompt('first', 0, 1) + prompt('second', 0, 2001) + answer('two', 2002) +
+    update('turn_completed', { stop_reason: 'end_turn' }, 2003);
+  const events = event('turn_started', { turn_number: 0 }) + event('turn_started', { turn_number: 0 }) +
+    event('turn_ended', { outcome: 'completed' });
+  const marks = (list: readonly FeedItem[]) => of(list, 'turn').map(item => item.interrupted === true);
+  await writeJournal(id, updates, events);
+  const cold = await items(service(id).feed);
+  expect(marks(cold)).toEqual([true, false]);
+
+  const whole = live(id);
+  whole.start();
+  await vi.waitFor(async () => expect(marks(await items(whole.feed))).toEqual([true, false]), { timeout: 4000 });
+  expect(await items(whole.feed)).toEqual(cold);
+  await whole.feed.stop();
+
+  await rm(dirOf(id), { recursive: true });
+  await rm(ref().projectPath, { recursive: true, force: true });
+  const pieces = live(id);
+  pieces.start();
+  await writeJournal(id, '', '');
+  const parts = 4;
+  for (let part = 0; part < parts; part++) {
+    const slice = (data: string) => Buffer.from(data).subarray(Math.floor(data.length * part / parts), Math.floor(data.length * (part + 1) / parts));
+    await appendFile(path.join(dirOf(id), 'events.jsonl'), slice(events));
+    await appendFile(path.join(dirOf(id), 'updates.jsonl'), slice(updates));
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  await vi.waitFor(async () => expect(marks(await items(pieces.feed))).toEqual([true, false]), { timeout: 4000 });
+});
+
 it('keeps two blocks of one prompt, less than a second apart, as one prompt', async () => {
   const id = IDS['two-turns'];
   await writeJournal(id, prompt('part one', 0, 1) + prompt('part two', 0, 500) + answer('done', 600) +

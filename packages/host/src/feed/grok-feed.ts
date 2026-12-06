@@ -205,11 +205,14 @@ export function newGrokJournalFold(sessionId: string): GrokJournalFold {
   };
 }
 
-/** Closes the open turn of a journal, with the outcome of `events.jsonl` when it has one; otherwise as interrupted. */
-export function closeGrokJournalTurn(state: FeedState, fold: GrokJournalFold, at: string): FeedUpdate {
+/**
+ * Closes the open turn of a journal, with the outcome of `events.jsonl` when it has one; otherwise as interrupted.
+ * `abandoned`: the turn is over without an end and its number is the next turn's: the outcome of that number is not its own.
+ */
+export function closeGrokJournalTurn(state: FeedState, fold: GrokJournalFold, at: string, abandoned = false): FeedUpdate {
   if (!fold.run.promptActive) return { state, changes: [] };
-  const end = fold.turn === undefined ? undefined : fold.ended.get(fold.turn);
-  if (fold.turn !== undefined) fold.ended.delete(fold.turn);
+  const end = fold.turn === undefined || abandoned ? undefined : fold.ended.get(fold.turn);
+  if (fold.turn !== undefined && !abandoned) fold.ended.delete(fold.turn);
   fold.run.promptActive = false;
   fold.run.textId = undefined;
   return closeFeedTurn(state, end?.at ?? at, { interrupted: end?.interrupted ?? true });
@@ -297,7 +300,8 @@ export function foldGrokJournal(state: FeedState, fold: GrokJournalFold, batch: 
       if (fold.run.promptActive && (turn === undefined || turn === fold.turn)
         && !(written - (fold.promptAt ?? written) >= GROK_PROMPT_BLOCKS_MS)) continue;
       // A new prompt over an open turn: its `turn_completed` never reached the journal.
-      take(closeGrokJournalTurn(state, fold, at));
+      // Grok does not count a prompt abandoned before its first token: the new prompt then has the same number (E2).
+      take(closeGrokJournalTurn(state, fold, at, turn !== undefined && turn === fold.turn));
       fold.turn = turn;
       fold.promptAt = written;
       fold.run.promptActive = true;
