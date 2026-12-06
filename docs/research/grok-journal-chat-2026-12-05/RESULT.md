@@ -2,7 +2,7 @@
 
 Live probes of the installed CLI, 2026-12-05, `grok 1.0.97 (945b2101f8a1)`, macOS arm64, the
 human's signed-in profile (`~/.grok`), a throwaway project folder. No product code was changed.
-Probed by s-796 (lead). Cost: 12 short model turns on the SuperGrok subscription; money not measured.
+Probed by s-796 (lead). Cost: 12 short model turns on the signed-in Grok subscription; money not measured.
 
 ## Question
 
@@ -34,7 +34,7 @@ and type into the PTY; no leader socket and no ACP connection are needed.
 | 12 | A real permission prompt: `permission_requested` with no `permission_resolved` and `phase: permission_prompt`. The TUI menu has keyed options: `1` Always allow: <pattern>, `3` Yes, proceed, `4` No, reject, `5` Never allow: <pattern>, and one unkeyed "always-approve mode" row. Key `3` gave `permission_resolved {decision: 'allow', wait_ms: 16199}`. | `screens/permission-dialog.txt`, `journals/interactions/events.jsonl` |
 | 13 | Auto-allowed tools also log `permission_requested` and `permission_resolved` with `wait_ms` 0-3. That includes `ask_user_question` and `exit_plan_mode`, which then wait for the human in their own dialog. | `journals/interactions/events.jsonl` |
 | 14 | Ctrl+C during a turn cancels it: `turn_completed {stop_reason: 'cancelled'}` and `turn_ended {outcome: 'cancelled', cancellation_context.trigger: 'ctrl_c'}`. | `journals/paste-cancel` |
-| 15 | Shift+Tab cycles modes: Normal, Plan, Auto-review, Always-Approve. `current_mode_update` is written at the next turn; `yolo_toggled` is written at once. The chosen mode is saved to the profile at once: `[ui] permission_mode` in `<GROK_HOME>/config.toml` changed from `"always-approve"` to `"ask"` during the cycling (file time 19:40Z, found later the same day). Parley must never press Shift+Tab on its own. | `screens/mode-*.txt`, `config.toml` before and after |
+| 15 | Shift+Tab cycles modes: Normal, Plan, Auto-review, Always-Approve. `current_mode_update` is written at the next turn; `yolo_toggled` is written at once. The chosen mode is saved to the profile at once: `[ui] permission_mode` in `<GROK_HOME>/config.toml` was rewritten to the mode the cycling stopped on (file time 19:40Z, found later the same day). Parley must never press Shift+Tab on its own. | `screens/mode-*.txt`, `config.toml` before and after |
 | 16 | `--rules <text>` reaches the system prompt of a new session: the text is in `<session dir>/system_prompt.txt` before the first turn. | probe 3 (`grep -c` of the marker gave 1; the file itself was not copied) |
 | 17 | One slow MCP server keeps `mcp_init_completed` back for tens of seconds while the composer already accepts input. `mcp_server_connected` per server arrives early. | `journals/paste-cancel/events.jsonl` |
 
@@ -72,10 +72,10 @@ and type into the PTY; no leader socket and no ACP connection are needed.
   for that folder under `~/.grok/sessions/`.
 - Ctrl+O (expected: toggle auto-approve) copied the last answer to the system clipboard and wrote
   `~/.grok/last-copy.txt` (69 bytes).
-- The Shift+Tab cycling changed the human's `~/.grok/config.toml`: `[ui] permission_mode` went from
-  `"always-approve"` (read at 19:28Z, before the probes) to `"ask"` (the mode the cycling stopped on).
+- The Shift+Tab cycling rewrote `[ui] permission_mode` in the profile's `config.toml` (its value was
+  read at 19:28Z, before the probes) to `"ask"`, the mode the cycling stopped on.
   Not noticed during the probes; found at 21:30Z. The live checks of 2026-12-06 ran in `"ask"`
-  without any mode key; after them the lead set the line back to `"always-approve"` by hand
+  without any mode key; after them the lead set the line back to its earlier value by hand
   (one line of `config.toml`, nothing else in the file changed).
 
 ## Files
