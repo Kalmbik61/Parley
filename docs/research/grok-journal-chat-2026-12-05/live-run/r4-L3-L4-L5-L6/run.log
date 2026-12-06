@@ -1,0 +1,10 @@
+[0.2s] host is up, home /tmp/live/out5/ph
+[7.2s] L8a: fail
+[18.4s] L3: pass
+[28.6s] L4: pass
+[32.6s] L5: measured
+[32.7s] L6: fail
+[34.7s] L7: measured
+[42.7s] L9: measured
+[51.0s] L8: fail
+[56.0s] done, turns spent 6

@@ -1,0 +1,162 @@
+{
+  "L0": {
+    "status": "running",
+    "secondsToDialog": 3.6,
+    "dialogKind": "trust",
+    "menuOptions": [
+      {
+        "key": "y",
+        "name": "Yes, proceed"
+      },
+      {
+        "key": "n",
+        "name": "No, quit"
+      }
+    ],
+    "conversationDirExistsDuringDialog": false,
+    "filesDuringDialog": {
+      "updates": false,
+      "events": false
+    },
+    "composerDuringDialog": null,
+    "readySendProbe": {
+      "inserted": false,
+      "submitted": false,
+      "reason": "busy"
+    },
+    "hostWritesBeforeY": [],
+    "feedItemsDuringDialog": 0,
+    "activityDuringDialog": "idle",
+    "writesBeforeYNonTerminalReplies": [],
+    "secondsYToComposer": 0.11,
+    "secondsStartToComposer": 6.74,
+    "secondsYToEventsJsonl": 0.11,
+    "filesTenSecondsAfterComposerReady": {
+      "updates": false,
+      "events": true,
+      "all": [
+        "chat_history.jsonl",
+        "events.jsonl",
+        "prompt_context.json",
+        "summary.json",
+        "summary.json.lock",
+        "system_prompt.txt",
+        "title_refresh_idx"
+      ]
+    },
+    "frameDuringDialog": "  /p/t/c/s/8/s/l/out/project-1796554071378\n                                                     ⠀⠀⠀⠀⠀⠀⣀⣀⡀⠀⠀⠀⢀⠄\n                                                     ⠀⠀⠀⣠⣾⠿⠛⠛⠛⠛⢀⡴⠁⠀\n                                                     ⠀⠀⣼⡟⠁⠀⠀⠀⢀⡴⠻⣿⡀⠀\n                                                     ⠀⠀⣿⡇⠀⠀⠀⠔⠁⠀⠀⣿⡇⠀\n                                                     ⠀⠀⢹⣷⠀⠀⠀⠀⠀⢀⣴⡿⠀⠀\n                                                     ⠀⢀⠞⠁⠠⢶⣶⣶⣶⠿⠋⠀⠀⠀\n                                                     ⠐⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀\n                                      Do you trust the contents of this directory?\n                    /tmp/live/out/project-1796554071378\n                                Grok Build may run or modify contents in this directory,\n                                                 posing security risks.\n                                             Yes, proceed                 y\n                                             No, quit                     n\n                                                                                                    Grok Build  1.0.97",
+    "writesAfterY": [
+      "y"
+    ]
+  },
+  "L0b": {
+    "status": "pending-y",
+    "argv": [
+      "--no-auto-update",
+      "--leader-socket",
+      "/tmp/parley-grok-VVyMeu/leader.sock",
+      "--session-id",
+      "312d8d1f-4475-46a6-8fe4-b982a78f9904",
+      "--rules",
+      "<layer 4540 chars>"
+    ],
+    "rulesAt": 5,
+    "rulesArgFollowsFlag": true,
+    "layerLength": 4540,
+    "layerLine": "You are inside Parley; coordinate through the tools of the parley MCP server.",
+    "keyboardSequences": {
+      "CSI > n u (kitty push)": [],
+      "CSI = n u (kitty set)": [],
+      "CSI > 4 ; n m (modifyOtherKeys)": [],
+      "CSI ? u (kitty query)": [],
+      "CSI ? 2004 h (bracketed paste)": [
+        "\"\\u001b[?2004h\""
+      ],
+      "CSI ? 1004 h (focus events)": [
+        "\"\\u001b[?1004h\""
+      ]
+    },
+    "rawBytesAtDialog": 5919,
+    "rawStartHex": "1b5d303b67726f6b071b5b3f31303439681b5b3f31303030681b5b3f31303032681b5b3f31303033681b5b3f31303135681b5b3f31303036681b5b3f31303034681b5b3f32303034681b5b3f32356c1b5d31323b7267623a63362f63362f6336071b5d373530313b3f1b5c1b5b3e30711b5b3f32303236681b5b313b31481b5b33393b34383b353b3233336d202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020",
+    "keyboardSequencesWholeStart": {
+      "CSI > n u (kitty push)": [],
+      "CSI = n u (kitty set)": [],
+      "CSI < n u (kitty pop)": [],
+      "CSI > 4 ; n m (modifyOtherKeys)": [],
+      "CSI ? u (kitty query)": [],
+      "CSI ? 2004 h (bracketed paste)": [
+        "\"\\u001b[?2004h\""
+      ],
+      "CSI ? 1004 h (focus events)": [
+        "\"\\u001b[?1004h\""
+      ],
+      "CSI ? 1049 h (alt screen)": [
+        "\"\\u001b[?1049h\""
+      ],
+      "CSI ? 1000 h (mouse)": [
+        "\"\\u001b[?1000h\"",
+        "\"\\u001b[?1002h\"",
+        "\"\\u001b[?1003h\"",
+        "\"\\u001b[?1006h\"",
+        "\"\\u001b[?1004h\""
+      ]
+    },
+    "rawBytesWholeStart": 7943,
+    "systemPromptExists": true,
+    "systemPromptBytes": 9878,
+    "systemPromptContainsLayerLine": true
+  },
+  "L1": {
+    "status": "fail",
+    "error": "timeout: pty.send accepted",
+    "refusedSends": 101,
+    "distinctRefusals": [
+      "{\"inserted\":false,\"submitted\":false,\"reason\":\"busy\"}"
+    ],
+    "updatesJsonlExists": false,
+    "eventsJsonlExists": true,
+    "sessionDirFiles": [
+      "chat_history.jsonl",
+      "events.jsonl",
+      "prompt_context.json",
+      "summary.json",
+      "summary.json.lock",
+      "system_prompt.txt",
+      "title_refresh_idx"
+    ],
+    "activity": "idle",
+    "feedItems": 0,
+    "composer": {
+      "empty": true
+    },
+    "writesToPty": [],
+    "frame": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                   1.3k / 256k │ [Dashboard]\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts"
+  },
+  "L2": {
+    "status": "fail",
+    "error": "timeout: the L2 turn in the feed"
+  },
+  "runError": "aborted by the verifier at gate after-L2",
+  "turnsSpent": 1,
+  "turnsInJournal": 1,
+  "spawns": [
+    {
+      "n": 1,
+      "pid": 88933,
+      "command": "/Users/user/.grok/bin/grok",
+      "args": [
+        "--no-auto-update",
+        "--leader-socket",
+        "/tmp/parley-grok-VVyMeu/leader.sock",
+        "--session-id",
+        "312d8d1f-4475-46a6-8fe4-b982a78f9904",
+        "--rules",
+        "<4540 chars>"
+      ],
+      "exit": null,
+      "writes": 5
+    }
+  ],
+  "conversation": "312d8d1f-4475-46a6-8fe4-b982a78f9904",
+  "sessionDir": "/Users/user/.grok/sessions/%2Fprivate%2Ftmp%2Fclaude-501%2Fs%2F886871915681%2Fscratchpad%2Flive%2Fout%2Fproject-1796554071378/312d8d1f-4475-46a6-8fe4-b982a78f9904"
+}

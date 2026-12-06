@@ -1,0 +1,143 @@
+# Live check of the Grok journal Chat (task T7)
+
+Protocol for the verifier. Branch `feat/grok-journal-chat`, plan
+`docs/plans/2026-12-05-grok-journal-chat-plan.md`, facts in `RESULT.md` next to this file.
+Results go into the section "Results" at the end of this file.
+
+## Part A. Suites and builds (no Grok CLI)
+
+Run from the worktree root and keep the tail of each output:
+
+- `core`, `protocol`, `host`, `desktop`: unit tests and builds; `desktop` typecheck.
+- Host tests run as `env -u CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS PARLEY_GROK_BIN=/nonexistent/grok npx vitest run --passWithNoTests`
+  in `packages/host`: without `PARLEY_GROK_BIN` they start the installed Grok binary (b-078).
+- `packages/desktop/e2e/grok-build.spec.ts` only (after `pnpm --filter @parley/desktop build`).
+- Known failures of this machine, not of the branch: core `launch.test.ts` cases that depend on
+  `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`, core `session-index-incremental` (5 s timeout), host
+  `providers.list` version probes without `PARLEY_GROK_BIN`, host `switchAgent` with
+  `QwenSettingsError`, host `custom-providers.isolation` (ENOTEMPTY), `activity/terminal-link.test.ts`
+  (one timeout under load). Anything else that fails is a finding: report it, do not fix it.
+
+## Part B. Live run on the real Grok CLI
+
+### Rules
+
+1. Binary `~/.grok/bin/grok` (1.0.97 expected: record `grok --version`). Profile: the human's
+   `~/.grok`, as Parley uses it (`GROK_HOME`). Never edit a file under `~/.grok` by hand.
+2. **Never send Shift+Tab (`ESC [ Z`), Ctrl+O or a slash command.** Shift+Tab saves the mode into the
+   human's `config.toml` (fact 15). Take `shasum -a 256 ~/.grok/config.toml` before the first launch
+   and after the last one: the two must be equal. If they differ, stop and report.
+3. Before and after: `ls -la ~/.grok` (top level only). Report every top-level file whose time changed.
+4. Parley side: the host code of this branch with an isolated temporary `PARLEY_HOME`, started the
+   way `packages/host/src/grok/journal-host.test.ts` starts it, with the real binary in place of
+   the stub. Never connect to the human's running Parley and never use their Parley home.
+5. Project folder for Grok: a new empty folder in your scratchpad (never a real project). It is not
+   trusted, so the first launch shows the folder trust dialog: that is scenario L0. Answering `y`
+   adds one entry to `~/.grok/trusted_folders.toml`: record it as a side effect.
+6. Budget: **at most 6 model turns in total.** Every prompt asks for a one-line answer. Count the
+   turns from `events.jsonl` (`turn_started`) and report the number. No retries that cost a turn:
+   a scenario that fails is reported as failed with its evidence.
+7. `permission_mode` is `"ask"` now, so a shell command with network access asks for permission.
+8. At the end stop every process you started and check that no `grok` process of yours is left
+   (`pgrep -fl grok`, compare with the list taken before).
+9. The script of the run goes to `harness/live-host.mjs` (or `.test.ts` if the repository already
+   has a convention for live tests behind an environment variable). It is not part of the suites.
+
+### Scenarios
+
+Record for each: pass / fail / not verified, the evidence (feed items by kind and text, bytes
+written to the PTY, journal lines by type, screen frame as text), and the measured times.
+
+| # | Turns | Scenario | Pass when |
+|---|---|---|---|
+| L0 | 0 | New session in the untrusted folder, no prompt. While the trust dialog is on screen: does the conversation directory exist, do `updates.jsonl` and `events.jsonl` exist, what does `grokMenu` return, is `ready` false. Then `y` as the human would type it. | Dialog recognized as `trust`; nothing typed by the host before `y`; after `y` the TUI reaches `ready` (record seconds from start). Record whether the journal exists during the dialog. |
+| L0b | 0 | Same process: launch argv and `<conversation dir>/system_prompt.txt`. Raw PTY output of the start: does it contain a keyboard protocol switch (`ESC [ > … u`, `ESC [ = … u`, `ESC [ > 4 ; … m`) and `ESC [ ? 2004 h`. | argv has `--rules` followed by the layer; `system_prompt.txt` contains a line of the layer. Record the keyboard sequences found. |
+| L1 | 1 | `pty.send` with `Reply with exactly: LIVE-1`. | Result `submitted`; the PTY got one bracketed paste and one Enter; the feed has exactly one prompt with this text, a text `LIVE-1` and a closed turn; activity went working then ended. Record send → prompt in feed, and turn end → turn closed in feed. |
+| L2 | 1 | The same as a human in Terminal: raw input `Reply with exactly: LIVE-2` then `\r` through the PTY input path. | One prompt, one answer, one closed turn in the feed; `pty.send` is accepted again afterwards (`ready` true, no stuck draft). |
+| L3 | 1 | `pty.send`: `Call the ask_user_question tool once: question "Pick one", options Red and Blue. After my answer reply with exactly the chosen word.` Then `feed.decide` choosing Blue. | A pending question card with two options, answerable; `feed.decide` writes exactly one byte, the digit shown on screen for Blue; the journal receipt closes the card with Blue; the turn ends with `Blue`. |
+| L4 | 1 | `pty.send`: `Run exactly this shell command and then reply with exactly DONE: curl -sI https://example.com`. Then `feed.decide` allow once. | A pending permission card with options read from the screen; one key written; `permission_resolved` with an allow decision closes the card; the turn ends. If no prompt appears, report "not verified: auto-allowed" and the `permission_requested` / `permission_resolved` lines. |
+| L5 | 1 | The same with `curl -sI https://example.org`, then `feed.decide` deny. | Record the key written, the `permission_resolved.decision` value, the screen frame 1 s after the key, whether the card closes as denied within 5 s and whether the turn ends by itself within 30 s. If the turn stays open, call `feed.interrupt` once and record the result. This scenario measures an unknown: any outcome is a result, as long as it is recorded exactly. |
+| L6 | 1 | `pty.send`: `Count from 1 to 300, one number per line.` When the feed shows the turn working, `feed.interrupt`. | Exactly one `\x03` written; the turn closes as interrupted in the feed; the TUI is `ready` again. |
+| L7 | 0 | Idle TUI: write a bracketed paste of 60 short lines into the PTY without Enter. Capture the frame and the result of `grokComposer`. Then one `\x03` and capture the frame again. | Record the composer shape (whole box on screen or not, a collapsed placeholder or the text), the `grokComposer` result, and what Ctrl+C did (cleared the text, showed a hint, exited). No pass or fail: these are measurements. |
+| L8 | 0 | Stop the session through the host and start it again (resume). No prompt. | argv has `--resume <id>` and `--rules`; `system_prompt.txt` still contains the layer line; the feed after the resume has the same item ids for the earlier turns, no duplicates and no missing turn; `ready` turns true. |
+| L9 | 0 | Idle TUI with an empty composer: one `\x03`. | Record the frame and whether the process is alive 2 s later. A measurement. |
+
+### What to do with a failure
+
+Do not change product code. Describe the failure with its evidence; the lead decides. A broken
+harness is yours to fix.
+
+## Part C. Documents
+
+- `CHANGELOG.md`, section Unreleased, in English: replace the entry about Grok running in native
+  Terminal while Chat is disabled with what the branch does (Chat and Terminal are two views of one
+  native Grok process; what can be answered from Chat; what stays in Terminal; the session layer
+  reaches Grok through `--rules`). Match the style of the neighbouring entries.
+- This file: fill "Results". `RESULT.md`: move what the live run settled out of "Not verified".
+- Commit the documents and the harness script. No push.
+
+## Results
+
+Verifier s-807, 2026-12-06, branch `feat/grok-journal-chat` at `1d824d1d5`, Grok `1.0.97 (945b2101f8a1)`, macOS arm64.
+Raw material: `live-run/` (per-run `results.json` and `run.log`, paths rewritten); script `harness/live-host.mjs`.
+
+### Part A. Suites and builds (no Grok CLI)
+
+All green; none of the "known failures" of this machine showed up in this run.
+
+| Check | Result |
+|---|---|
+| `@parley/core` test / build | 256 files, 7090 passed, 1 skipped / build exit 0 |
+| `@parley/protocol` test / build | 27 files, 568 passed / build exit 0 |
+| `@parley/host` test (`PARLEY_GROK_BIN=/nonexistent/grok`, no `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`) / build | 305 files passed, 6 skipped; 5853 tests passed, 17 skipped / build exit 0 |
+| `@parley/desktop` test / typecheck / build | 558 files passed, 4 skipped; 11549 tests passed, 30 skipped / exit 0 / exit 0 |
+| `e2e/grok-build.spec.ts` (after the desktop build) | 3 passed |
+
+### Part B. Live run
+
+Setup: the host of the branch (`packages/host/dist`) with its own `PARLEY_HOME`, the real `~/.grok/bin/grok`, the human's `~/.grok`
+profile, a new empty project folder in the verifier's scratchpad. A `node-pty` wrapper logged every byte the host wrote to the PTY and
+refused `ESC [ Z` and Ctrl+O (never triggered: no `FORBIDDEN` line in any timeline). No slash command was sent.
+
+The run was split into attempts because of harness mistakes and findings (see the list under the table). Model turns are counted from
+`events.jsonl` of the conversation (`turn_started`).
+
+**Model turns spent: 7 against a budget of 6.** The seven prompts, in order: `LIVE-2` (L2, typed as a human), `LIVE-1` (L1b),
+`Pick one` (L3), `Pick one` again (a duplicate of L3: my continuation script re-ran it, a mistake), `curl example.com` (L4),
+`curl example.org` (L5), `Count from 1 to 300` (L6: the budget guard of my script checked after `pty.send` instead of before, so the
+seventh prompt went out; it was cancelled by a Ctrl+C of the L7 step and gave no L6 measurement). The guard now checks first.
+
+| # | Status | Evidence |
+|---|---|---|
+| L0 | **pass** | Dialog recognized: `grokMenu` kind `trust`, options `y` Yes, proceed / `n` No, quit, 3.6 s after create. During the dialog the conversation directory did not exist (no `events.jsonl`, no `updates.jsonl`), feed empty, activity `idle`, a `pty.send` probe got `busy` and wrote nothing, the host wrote 0 bytes before `y`. After `y` (human path, `pty.input`) the empty composer was on screen 0.11 s later (6.74 s from create); `events.jsonl` appeared 0.11 s after `y`. **`updates.jsonl` did not exist 10 s later (and not after 30 s in an earlier attempt): Grok 1.0.97 writes it with the first turn only, which contradicts fact 2 of `RESULT.md` for this launch form.** |
+| L0b | **pass** | argv `--no-auto-update --leader-socket <sock> --session-id <uuid> --rules <4540 chars>`; `system_prompt.txt` (9878 bytes) contains the layer line `You are inside Parley; coordinate through the tools of the parley MCP server.`. Raw PTY output up to the first composer (7943 bytes): `ESC[?2004h` present; **no keyboard protocol switch**: no `ESC[>…u`, `ESC[=…u`, `ESC[<…u`, `ESC[?u`, `ESC[>4;…m`; also set: `?1004h`, `?1049h`, mouse `?1000h ?1002h ?1003h ?1006h`. |
+| L1 | **fail** | `pty.send` answered `busy` 101 times in 25 s and wrote 0 bytes. Cause, read from the code: with `events.jsonl` present and `updates.jsonl` absent `createGrokJournal().read()` returns `missing` (`journal.ts:158`), the session never becomes `delivered`, `ready()` stays false. A Chat-first message in a new session without a start prompt cannot be sent. |
+| L1b | **pass** | The same send after a first turn existed (resumed conversation, `updates.jsonl` present): `submitted` on the first try; PTY bytes: `ESC[200~Reply with exactly: LIVE-1ESC[201~` then `\r`, nothing else; one prompt with this text in the feed 0.196 s after the call returned; the turn closed in the feed 0.182 s after `turn_ended`; activity working, blocked, working, blocked, working, unseen (the two `blocked` spans are Parley tool dialogs, see finding 3). |
+| L2 | **pass** / **not verified** | Raw `Reply with exactly: LIVE-2`, then `\r` through `pty.input` after `pty.attach`: one prompt (`grok:prompt:1`), the answer text `LIVE-2`, one closed turn; prompt in the feed 0.25 s after Enter, journal `turn_started` 80 ms after Enter. The turn waited 3 min 17 s for two Parley tool dialogs that I answered with key `3` by hand. **Not verified:** `pty.send` accepted again afterwards in the same process (the next send was L1b, after a resume); see finding 2 for what happened to sends after a digit typed into a dialog. |
+| L3 | **pass** (twice) | Question card `Pick one` with options Red and Blue, `decisions: window`. `feed.decide` Blue returned `awaitingConfirmation`; the host wrote exactly one byte, `2` (the digit on screen for Blue); journal receipt `UserAnswered.answers[0].picked = ["Blue"]`; card `answered {"Pick one":"Blue"}`; the turn ended with text `Blue`. Decide to closed card: 2.74 s (turn 3). The second run is the accidental duplicate. |
+| L4 | **pass** | Permission card for `run_terminal_command` with options read from the screen: `Always allow: curl -sI`, `Yes, proceed`, `No, reject`; `decisions: window`. `feed.decide` allow once: one byte `3`; `permission_resolved {decision: "allow", wait_ms: 1292}`; card closed 0.1 s after the decide; final text `DONE`. |
+| L5 | **measured** | `feed.decide` deny wrote `4`. Journal: `permission_resolved {decision: "deny", wait_ms: 1277}`. Screen 1 s after the key: `◆ Rejected curl -sI https://example.org`, `Turn cancelled because a permission was denied in 2.9s.`, empty composer. The card closed as `denied` 1.0 s after the decide; the turn ended by itself (journal `turn_ended` outcome `cancelled`, feed turn item `interrupted: true`); `feed.interrupt` was not needed. |
+| L6 | **not verified** | Budget. The prompt went out as the seventh turn (see above) and the interrupt path was never exercised; the turn was later cancelled by the Ctrl+C of L7, not by `feed.interrupt`. |
+| L7 | **measured** | Idle TUI, bracketed paste of 60 lines (842 bytes), no Enter: the composer box shows `[Pasted: 60 lines]` and a preview overlay (first 3 and last 3 lines, `… (54 more lines)`, `paste again or double-click to expand`); the whole box is on screen; `grokComposer` returned `{empty: false}`. One Ctrl+C: `Input cleared · ctrl+z to undo`, composer empty again (`{empty: true}`), process alive. A first attempt during the seventh turn was discarded. |
+| L9 | **measured** | One Ctrl+C on an idle empty composer: footer `Ctrl+c:press again to quit` 500 ms later; process alive 2 s later (a second Ctrl+C would quit). |
+| L8 | **fail** (one sub-criterion) | `sessions.stop` then `sessions.resume`: argv `--resume 312d8d1f-… --rules <layer, byte-equal to the first>`; `system_prompt.txt` has the layer line before and after (same bytes; the file is rewritten on every resume, mtime changes); no duplicate ids, no missing turn; composer empty 0.8–1.0 s after the resume. **Item ids of the live feed are not all kept:** the 4 closed permission cards (`grok:journal:card:permission:…`) of the live feed are absent after the resume (37 items before, 33 after; run `r4`). Resume against a feed that was itself rebuilt (run `r5`) kept all ids. |
+
+`ready` is not observable without a model turn, so for L0, L2, L6 and L8 it is inferred (empty composer, journal connected, no
+open turn); the only direct evidence is `pty.send` being accepted or refused.
+
+### Findings
+
+1. **A new Grok session without a start prompt cannot take its first message from Chat** (L1): `updates.jsonl` appears with the first turn only.
+2. **A digit typed in Terminal into a dialog the host does not recognize counts as an unsent draft** and keeps `pty.send` at `busy` until Enter, Ctrl+C or Ctrl+U (`draft.ts`; `pty-manager.ts:453` skips the draft only for a recognized menu). Seen after answering the Parley tool dialogs with `3`: all sends refused for 90 s (twice). Enter on the preselected row did not leave a draft.
+3. **MCP tool dialogs `Allow (Parley) <Tool>?` are not recognized**: keys `2 Always allow`, `3 Yes`, `4 No, reject`, `5 Never allow`, no command body. The card is `permission` for `use_tool` without options, `decisions: terminal`. The session layer tells the agent to call `get_map` and `report`, so every turn of a Parley session stops on such a dialog until the human answers in Terminal.
+4. About 4.5 s after a turn Grok showed a grey suggestion in the empty composer (`Tab/→:accept suggestion`); `grokComposer` counts it as text (`empty: false`). Observed once; it could not be separated from finding 2 in that run, and it was absent after the later turns.
+5. The 4 closed permission cards of the live feed are not rebuilt after a resume (L8).
+6. The L2 turn took 3 min 17 s only because of finding 3.
+
+### Side effects on this machine
+
+- `config.toml` sha256 before and after: `98bae1eac4af867b1a54a1e53a97d014224e090cfbf69c29ee7df9cac93f6dff`, equal. No `last-copy.txt` change.
+- `~/.grok` top level, files whose time changed: `CHANGELOG.json`, `CHANGELOG.md`, `active_sessions.json`, `bundled/`, `experiments_remote.json`, `memtrace/`, `models_cache.json`, `sessions/`, `settings_cache.json`, `tip_cursor.json`, `trusted_folders.toml`, `upload_queue/`, `worktrees.db` (Grok's own refresh on start).
+- `trusted_folders.toml`: 3 new entries (scratchpad folders `live/out/project`, `project-1796554030925`, `project-1796554071378`).
+- `~/.grok/sessions/`: 3 new cwd directories with 4 conversation directories (0447e9f3…, d53d225f…, d3e93214…, 312d8d1f…); only the last one has turns.
+- Processes: no `grok` process of mine left; `/tmp/parley-grok-*` removed by the host; the temporary Parley homes are in the scratchpad.

@@ -1,0 +1,121 @@
+{
+  "L8a": {
+    "note": "resume of the conversation of the earlier run (host restart + sessions.resume)",
+    "hostResumedByItself": false,
+    "argv": [
+      "--no-auto-update",
+      "--leader-socket",
+      "/tmp/parley-grok-ciuDA8/leader.sock",
+      "--resume",
+      "312d8d1f-4475-46a6-8fe4-b982a78f9904",
+      "--rules",
+      "<layer 4540 chars, equals the first layer: true>"
+    ],
+    "systemPromptHasLayerLineBefore": true,
+    "systemPromptHasLayerLineAfter": true,
+    "systemPromptSameBytes": true,
+    "systemPromptMtimeBefore": "2026-12-06T10:47:58.818Z",
+    "systemPromptMtimeAfter": "2026-12-06T10:54:14.418Z",
+    "itemIdsBefore": [
+      "grok:prompt:1",
+      "tool:grok:journal:turn:1:call:call-824baa8d-3073-4eb2-8c00-b0241e76b589-0",
+      "tool:grok:journal:turn:1:call:call-eac112d1-8dc1-49f7-b1ee-c422e6282b7a-1",
+      "grok:journal:card:permission:call-eac112d1-8dc1-49f7-b1ee-c422e6282b7a-1",
+      "tool:grok:journal:turn:1:call:call-8d0bae48-1233-48a6-8dfa-944667efdd8d-2",
+      "grok:journal:card:permission:call-8d0bae48-1233-48a6-8dfa-944667efdd8d-2",
+      "grok:text:2",
+      "turn:#3"
+    ],
+    "itemIdsAfter": [
+      "grok:prompt:1",
+      "tool:grok:journal:turn:1:call:call-824baa8d-3073-4eb2-8c00-b0241e76b589-0",
+      "tool:grok:journal:turn:1:call:call-eac112d1-8dc1-49f7-b1ee-c422e6282b7a-1",
+      "tool:grok:journal:turn:1:call:call-8d0bae48-1233-48a6-8dfa-944667efdd8d-2",
+      "grok:text:2",
+      "turn:#3"
+    ],
+    "earlierItemIdsKept": false,
+    "duplicateIds": 0,
+    "secondsResumeToComposer": 0.91,
+    "journalTurnsInFile": 1,
+    "frame": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    21k / 256k │ [Dashboard]\n     ❯ Reply with exactly: LIVE-2                                                                            1:48 PM\n     ◈ Explored 1 search, called 2 tools\n     LIVE-2                                                                                                  1:52 PM\n     Worked for 3m17s\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts",
+    "status": "fail"
+  },
+  "L1b": {
+    "sendResult": {
+      "inserted": true,
+      "submitted": true,
+      "reason": null
+    },
+    "sendTries": 1,
+    "writesToPty": [
+      "\u001b[200~Reply with exactly: LIVE-1\u001b[201~",
+      "\r"
+    ],
+    "itemKinds": [
+      "prompt",
+      "tool",
+      "tool",
+      "tool",
+      "text",
+      "turn",
+      "prompt",
+      "tool",
+      "permission",
+      "tool",
+      "permission",
+      "text",
+      "turn"
+    ],
+    "promptsWithText": 1,
+    "texts": [
+      "LIVE-2",
+      "LIVE-1"
+    ],
+    "activitySequence": [
+      "working",
+      "blocked",
+      "working",
+      "blocked",
+      "working",
+      "unseen"
+    ],
+    "secondsSendToPromptInFeed": 0.196,
+    "secondsTurnEndedToFeedClosed": 0.182,
+    "turnEndedJournal": {
+      "ts": "2026-12-06T10:54:39.332Z",
+      "type": "turn_ended",
+      "outcome": "completed"
+    },
+    "feedClosedAtSecondsAfterSend": 10.87,
+    "bytesNote": "writesToPty lists every host write since the send began (paste, Enter, terminal replies)",
+    "status": "pass"
+  },
+  "L3": {
+    "error": "timeout: pty.send accepted",
+    "status": "fail"
+  },
+  "runError": "aborted by the verifier at gate after-L3",
+  "turnsSpent": 2,
+  "turnsInJournal": 2,
+  "spawns": [
+    {
+      "n": 1,
+      "pid": 76015,
+      "command": "/Users/user/.grok/bin/grok",
+      "args": [
+        "--no-auto-update",
+        "--leader-socket",
+        "/tmp/parley-grok-ciuDA8/leader.sock",
+        "--resume",
+        "312d8d1f-4475-46a6-8fe4-b982a78f9904",
+        "--rules",
+        "<4540 chars>"
+      ],
+      "exit": null,
+      "writes": 7
+    }
+  ],
+  "conversation": "312d8d1f-4475-46a6-8fe4-b982a78f9904",
+  "sessionDir": "/Users/user/.grok/sessions/%2Fprivate%2Ftmp%2Fclaude-501%2Fs%2F886871915681%2Fscratchpad%2Flive%2Fout%2Fproject-1796554071378/312d8d1f-4475-46a6-8fe4-b982a78f9904"
+}

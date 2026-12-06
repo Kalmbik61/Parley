@@ -1,0 +1,6 @@
+[0.4s] host is up, home /tmp/live/out/ph
+[15.8s] L0: pass
+[15.8s] L0b: pass
+[15.8s] gate after-L0: touch /tmp/live/out/ctl/after-L0.go
+[30.3s] run stopped: Error: aborted by the verifier at gate after-L0
+[33.2s] done, turns spent 0
