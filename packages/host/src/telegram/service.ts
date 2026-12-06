@@ -669,6 +669,13 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
       }
       throw error;
     }
+    // Клавиша ушла, подтверждения от агента ещё нет: карточку закроет дельта ленты, а следующий текст не должен идти в неё.
+    if (!result.applied && result.state === 'pending' && result.awaitingConfirmation === true) {
+      state.audit({ kind: 'decision', shortId, cardId: record.cardId, result: 'submitted (awaiting confirmation)' });
+      const current = freshFeed(shortId);
+      if (current?.wait !== undefined) state.putCard(shortId, withoutWait(current));
+      return texts().answerSubmitted;
+    }
     state.audit({ kind: 'decision', shortId, cardId: record.cardId, result: result.applied ? 'applied' : `not applied (${result.state})` });
     if (result.applied) {
       closeCard(shortId, line(decisionReceipt(final)));
