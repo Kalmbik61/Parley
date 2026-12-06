@@ -40,7 +40,8 @@ const sessionFlag = args.includes('--session-id') ? '--session-id' : args.includ
 if (leaderSocket && sessionFlag && !args.includes('agent')) await terminal();
 
 // The native TUI: it writes the journal of its conversation as Grok does, keeps a composer on screen and takes input.
-// A prompt starting with `E2E wait` stays running until Ctrl+C, `E2E question`, `E2E write` and `E2E mcp` stop at a dialog
+// A prompt starting with `E2E wait` stays running until Ctrl+C, `E2E early` is taken back into the composer by it with no end
+// of the turn, `E2E question`, `E2E write` and `E2E mcp` stop at a dialog
 // that one key answers. A folder holding `.grok-stub-trust` asks for trust first, and writes no journal before `y`.
 async function terminal() {
   const id = flagValue(sessionFlag);
@@ -68,14 +69,21 @@ async function terminal() {
   let running = false;
   let dialog;
   let quitting = false;
+  // A prompt starting with `E2E early` is interrupted before its first token: Ctrl+C puts it back into the composer and no
+  // end of the turn is written, as Grok 1.0.97 does.
+  let restore;
   let trusting = existsSync(trustFile);
   const width = 70;
   const bar = rows => rows.map(row => `  ┃  ${row}`.trimEnd());
   const draw = () => {
+    // As Grok: while a turn runs, the status row above the composer or the dialog ends with [stop], and the footer
+    // offers Ctrl+c:cancel.
+    const status = running ? ['  ⠦ Waiting for response… 1.6s      1.6s ⇣1k [stop]'] : [];
     const bottom = dialog
-      ? [...bar(['', ...dialog.rows, '']), `  ${dialog.footer}`]
-      : [`  ╭${'─'.repeat(width)}╮`, `  │ ❯ ${composer.replace(/\n/g, ' ').slice(-(width - 4)).padEnd(width - 3)}│`,
-        `  ╰${'─'.repeat(width - 18)} Grok 4.7 (high) ─╯`, '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
+      ? [...status, ...bar(['', ...dialog.rows, '']), `  ${dialog.footer}`]
+      : [...status, `  ╭${'─'.repeat(width)}╮`, `  │ ❯ ${composer.replace(/\n/g, ' ').slice(-(width - 4)).padEnd(width - 3)}│`,
+        `  ╰${'─'.repeat(width - 18)} Grok 4.7 (high) ─╯`,
+        running ? '  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts' : '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
     const screen = trusting
       ? ['  Do you trust the contents of this directory?', '', '      Yes, proceed                 y', '      No, quit                     n']
       : ['  Grok fixture Terminal', ...shown.slice(-6).map(text => `     ${text}`), '', ...bottom];
@@ -176,6 +184,7 @@ async function terminal() {
     // As Grok: the records of a turn follow its start, and a call comes once the model answered.
     setTimeout(() => {
       journal({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: prompt }, _meta: { promptIndex: turn } });
+      if (prompt.startsWith('E2E early')) { restore = prompt; return draw(); }
       if (prompt.startsWith('E2E wait')) say('Waiting for cancellation');
       else if (prompt.startsWith('E2E question')) return question();
       else if (prompt.startsWith('E2E write')) return permission();
@@ -212,7 +221,8 @@ async function terminal() {
       return dialog.key(key);
     }
     if (key === '\x03') {
-      if (running) end('cancelled', 'cancelled');
+      if (restore !== undefined) { composer = restore; restore = undefined; running = false; }
+      else if (running) end('cancelled', 'cancelled');
       else if (composer !== '') composer = '';
       // A second Ctrl+C on a free TUI quits it, as the real one does (`Ctrl+c:press again to quit`).
       else if (quitting) process.exit(0);

@@ -186,17 +186,22 @@ export interface GrokJournalFold {
   run: GrokFeedRun;
   /** `promptIndex` of the open turn; `events.jsonl` calls it `turn_number`. */
   turn: number | undefined;
+  /** The time of the first block of the open turn's prompt. */
+  promptAt: number | undefined;
   /** `turn_number` of the last `turn_started`: `turn_ended` does not name its turn. */
   started: number | undefined;
   /** Turns that `events.jsonl` ended and the updates have not closed yet. `seen` is the host time of the report. */
   ended: Map<number, { at: string; interrupted: boolean; seen: number }>;
 }
 
+/** Blocks of one prompt are written within this time; a later `user_message_chunk` is another prompt. */
+const GROK_PROMPT_BLOCKS_MS = 1000;
+
 export function newGrokJournalFold(sessionId: string): GrokJournalFold {
   return {
     run: { id: 'journal', sessionId, seen: new Set(), ordered: true, pending: new Map(), textId: undefined, promptActive: false,
       turnSeq: 0 },
-    turn: undefined, started: undefined, ended: new Map(),
+    turn: undefined, promptAt: undefined, started: undefined, ended: new Map(),
   };
 }
 
@@ -286,11 +291,15 @@ export function foldGrokJournal(state: FeedState, fold: GrokJournalFold, batch: 
       if (content.type !== 'text' || typeof content.text !== 'string') continue;
       const index = record(frame.update._meta).promptIndex;
       const turn = typeof index === 'number' ? index : undefined;
-      // Further blocks of the prompt that opened the turn.
-      if (fold.run.promptActive && (turn === undefined || turn === fold.turn)) continue;
+      const written = Date.parse(at);
+      // Further blocks of the prompt that opened the turn: the same index, written together. A prompt that repeats the
+      // index later is a new one over a turn the TUI abandoned (live re-check, D3).
+      if (fold.run.promptActive && (turn === undefined || turn === fold.turn)
+        && !(written - (fold.promptAt ?? written) >= GROK_PROMPT_BLOCKS_MS)) continue;
       // A new prompt over an open turn: its `turn_completed` never reached the journal.
       take(closeGrokJournalTurn(state, fold, at));
       fold.turn = turn;
+      fold.promptAt = written;
       fold.run.promptActive = true;
       take(grokPrompt(state, fold.run, content.text, at));
     } else if (!fold.run.promptActive) {

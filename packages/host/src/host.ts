@@ -910,6 +910,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     log,
     feed: feedService.grokJournal,
     ended: feedService.grokJournalEnd,
+    abandoned: feedService.grokJournalAbandon,
     card: feedService.grokJournalCard,
     cardDone: feedService.grokJournalCardDone,
     activity: activityService.grokActivity,

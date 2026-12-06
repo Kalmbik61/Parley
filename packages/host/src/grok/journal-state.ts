@@ -106,6 +106,12 @@ export function applyGrokBatch(state: GrokConversation, batch: GrokJournalBatch,
   return steps;
 }
 
+/** The TUI shows a free composer while the journal keeps the turn open: that turn was abandoned. */
+export function abandonGrokTurn(state: GrokConversation): void {
+  state.turnOpen = false;
+  state.permissions = [];
+}
+
 /** The dialog of the TUI that waits for the human now. */
 export function grokDialog(state: GrokConversation, now: number): GrokDialog | undefined {
   const permission = state.permissions.find(item => now - item.readAt >= GROK_PERMISSION_WAIT_MS);

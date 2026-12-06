@@ -298,6 +298,8 @@ export interface FeedService {
   grokJournal(ref: SessionRef, reading: GrokJournalReading): boolean;
   /** The process of that reading exited and the journal is read to the end: an open turn is over. */
   grokJournalEnd(ref: SessionRef, reading: object): void;
+  /** The TUI shows a free composer while that reading keeps a turn open: the turn was abandoned, it is closed as interrupted. */
+  grokJournalAbandon(ref: SessionRef, reading: object): void;
   /** The card of the dialog a native Grok TUI shows now, and whether the window may answer it. */
   grokJournalCard(ref: SessionRef, reading: object, card: FeedCard, answerable: boolean): void;
   /** That dialog is gone; a card its journal receipt did not close takes `decision`, or was answered elsewhere. */
@@ -3504,6 +3506,12 @@ export function createFeedService(
       if (waiting.length > 0) commit(feed, settleCards(feed.state, 'elsewhere', at(), waiting));
       if (feed.decisions === 'window') setDecisions(feed, 'terminal');
       flush(feed);
+    },
+
+    grokJournalAbandon(ref, reading) {
+      const found = grokJournalFeed(ref, reading);
+      if (found === undefined) return;
+      commit(found.feed, closeGrokJournalTurn(found.feed.state, found.journal.fold, at()));
     },
 
     grokJournalCard(ref, reading, card, answerable) {

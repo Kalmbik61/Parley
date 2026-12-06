@@ -41,6 +41,8 @@ function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
     screenText: () => terminal.screen,
     write: (_ref: SessionRef, data: string) => {
       terminal.writes.push(data);
+      // Ctrl+C on a composer that holds text clears it, as the TUI does.
+      if (data === '\x03') { terminal.screen = screen('idle-after-turn'); return; }
       if (data !== '\r') { terminal.screen = terminal.onPaste(); return; }
       terminal.submitted = Date.now();
       terminal.screen = screen('idle-after-turn');
@@ -49,17 +51,18 @@ function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
   } as unknown as PtyManager;
   const activity: string[] = [];
   const readyChanged = vi.fn();
+  const abandoned = vi.fn();
   const consumed = { events: 0 };
   const sessions = createGrokJournalSessions({
     pty, log: { warn: vi.fn() }, feed: (_ref, { batch }) => { consumed.events += batch.events.length; return true; }, ended: vi.fn(),
-    card: vi.fn(), cardDone: vi.fn(),
+    card: vi.fn(), cardDone: vi.fn(), abandoned,
     activity: (_ref, state) => { activity.push(state); }, readyChanged,
   });
   const dir = path.join(home, 'sessions', encodeURIComponent(cwd), ID);
   const exit = () => { if (!terminal.alive) return; terminal.alive = false; emit('exit'); };
   exits.push(exit);
   return {
-    pty, sessions, terminal, activity, readyChanged, exit, emit, consumed,
+    pty, sessions, terminal, activity, readyChanged, abandoned, exit, emit, consumed,
     start() { sessions.prepare(ref, { home, cwd, sessionId: ID }); terminal.alive = true; emit('start'); },
     /** The files of a conversation as Grok 1.0.97 starts it: `events.jsonl` only, `updates.jsonl` comes with the first turn. */
     async writeEvents(events: string[]) {
@@ -346,6 +349,131 @@ describe('interrupt of a native Grok TUI', () => {
     h.start();
     await turnOpen(h, true);
     expect(h.sessions.interrupt(ref)).toBe(true);
+  });
+});
+
+// Grok 1.0.97 restores a prompt interrupted before its first token into the composer and writes no end of that turn until
+// the process exits (live re-check, D3).
+describe('a turn the TUI abandoned', () => {
+  const ABANDON_MS = 1500;
+  const started = () => event('turn_started', {}, new Date().toISOString());
+  const turnOpen = (h: Awaited<ReturnType<typeof ready>>, open: boolean, timeout = 4000) =>
+    vi.waitFor(() => expect(h.sessions.state(ref)?.turnOpen).toBe(open), { timeout });
+
+  async function abandoned(name = 'prompt-restored-after-interrupt') {
+    const h = await ready();
+    h.terminal.screen = screen('running-turn');
+    await h.write([], [started()]);
+    await turnOpen(h, true);
+    h.terminal.screen = screen(name);
+    return h;
+  }
+
+  it('is closed as interrupted once the screen shows a free TUI for 1.5 s, in the state, the feed and the activity', async () => {
+    const h = await abandoned();
+    const since = Date.now();
+    await pause(ABANDON_MS - 400);
+    expect(h.sessions.state(ref)?.turnOpen).toBe(true);
+    await turnOpen(h, false);
+    expect(Date.now() - since).toBeGreaterThanOrEqual(ABANDON_MS - 200);
+    expect(h.abandoned).toHaveBeenCalledTimes(1);
+    expect(h.activity.at(-1)).toBe('ended');
+  });
+
+  it('opens no second turn and adds no row when the end of the turn is written at the exit of the process', async () => {
+    const h = await abandoned();
+    await turnOpen(h, false);
+    await h.write([update('turn_completed', { stop_reason: 'interrupted' }, new Date().toISOString())],
+      [event('turn_ended', { outcome: 'interrupted' }, new Date().toISOString())]);
+    await pause(300);
+    expect(h.sessions.state(ref)?.turnOpen).toBe(false);
+    expect(h.activity.at(-1)).toBe('ended');
+    expect(h.abandoned).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays open as long as the screen shows a running turn', async () => {
+    const h = await ready();
+    h.terminal.screen = screen('running-turn');
+    await h.write([], [started()]);
+    await turnOpen(h, true);
+    await pause(2300);
+    expect(h.sessions.state(ref)?.turnOpen).toBe(true);
+    expect(h.abandoned).not.toHaveBeenCalled();
+    expect(h.activity.at(-1)).toBe('working');
+  });
+
+  it('is not closed while a dialog of the journal waits, whatever the screen shows', async () => {
+    const h = await ready();
+    h.terminal.screen = screen('prompt-restored-after-interrupt');
+    await h.write([call('execute', 'run_terminal_command')], [started(),
+      event('permission_requested', { tool_name: 'run_terminal_command' }, new Date().toISOString())]);
+    await vi.waitFor(() => expect(h.sessions.state(ref)?.dialog?.kind).toBe('permission'));
+    await pause(2300);
+    expect(h.sessions.state(ref)?.turnOpen).toBe(true);
+    expect(h.abandoned).not.toHaveBeenCalled();
+  });
+
+  it('is not closed when the running screen comes back before 1.5 s have passed', async () => {
+    const h = await abandoned();
+    await pause(1000);
+    h.terminal.screen = screen('running-turn');
+    await pause(1000);
+    h.terminal.screen = screen('prompt-restored-after-interrupt');
+    await pause(1000);
+    expect(h.sessions.state(ref)?.turnOpen).toBe(true);
+    await turnOpen(h, false);
+  });
+
+  it('is not closed on a screen without a composer, such as a dialog the journal does not know', async () => {
+    const h = await abandoned('mcp-permission-dialog');
+    await pause(2200);
+    expect(h.sessions.state(ref)?.turnOpen).toBe(true);
+  });
+
+  describe('Ctrl+C after a Stop from Chat', () => {
+    const erased = (h: Awaited<ReturnType<typeof ready>>) => h.terminal.writes.filter(data => data === '\x03');
+
+    it('clears the restored prompt once, and the conversation is ready again', async () => {
+      const h = await abandoned();
+      expect(h.sessions.interrupt(ref)).toBe(true);
+      await turnOpen(h, false);
+      await vi.waitFor(() => expect(erased(h)).toEqual(['\x03']));
+      await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(true));
+      await pause(300);
+      expect(erased(h)).toEqual(['\x03']);
+    });
+
+    it('writes nothing over an empty composer: Ctrl+C there arms the quit of the TUI', async () => {
+      const h = await abandoned('turn-failed-notice');
+      h.sessions.interrupt(ref);
+      await turnOpen(h, false);
+      await pause(300);
+      expect(erased(h)).toEqual([]);
+    });
+
+    it('writes nothing over a draft of the human', async () => {
+      const h = await abandoned();
+      h.sessions.interrupt(ref);
+      h.terminal.draft = true;
+      await turnOpen(h, false);
+      await pause(300);
+      expect(erased(h)).toEqual([]);
+    });
+
+    it('writes nothing when the human abandoned the turn in Terminal', async () => {
+      const h = await abandoned();
+      await turnOpen(h, false);
+      await pause(300);
+      expect(erased(h)).toEqual([]);
+    });
+
+    it('writes nothing for a suggestion: it is no text to clear', async () => {
+      const h = await abandoned('composer-suggestion');
+      h.sessions.interrupt(ref);
+      await turnOpen(h, false);
+      await pause(300);
+      expect(erased(h)).toEqual([]);
+    });
   });
 });
 

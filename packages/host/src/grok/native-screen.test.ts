@@ -1,18 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { grokComposer, grokMenu } from './native-screen.js';
+import { grokComposer, grokMenu, grokTurnRunning } from './native-screen.js';
 
 const frame = (name: string) => readFileSync(new URL(`fixtures/screens/${name}.txt`, import.meta.url), 'utf8')
   .split('\n').map(line => line.trimEnd());
 
 describe('grokComposer', () => {
   it.each(['idle-before-first-turn', 'idle-after-turn', 'cancelled', 'mode-normal', 'mode-plan', 'mode-auto-review',
-    'mode-always-approve'])('sees an empty composer in %s', name => {
+    'mode-always-approve', 'running-turn', 'turn-failed-notice'])('sees an empty composer in %s', name => {
     expect(grokComposer(frame(name))).toEqual({ empty: true });
   });
 
   // The plan review keeps a composer with a placeholder under its dialog.
-  it.each(['typed-not-submitted', 'pasted-multiline', 'plan-approval'])('sees a composer with text in %s', name => {
+  it.each(['typed-not-submitted', 'pasted-multiline', 'plan-approval', 'prompt-restored-after-interrupt'])('sees a composer with text in %s', name => {
     expect(grokComposer(frame(name))).toEqual({ empty: false });
   });
 
@@ -31,13 +31,36 @@ describe('grokComposer', () => {
     expect(grokComposer(bare)).toEqual({ empty: true });
   });
 
-  it('refuses a composer under a dialog bar, an old frame in the scrollback and a draft below an empty first line', () => {
+  it('refuses a dialog bar at the place of the composer, an old frame in the scrollback and a draft below an empty first line', () => {
     const idle = ['  ╭────╮', '  │ ❯    │', '  ╰────╯', '  Shift+Tab:mode'];
     expect(grokComposer(idle)).toEqual({ empty: true });
-    expect(grokComposer(['  ┃  Which color?', ...idle])).toBeUndefined();
+    // A notice above the box (`┃  Turn failed: …`) is no dialog: the box under it is the composer.
+    expect(grokComposer(['  ┃  Turn failed', ...idle])).toEqual({ empty: true });
+    expect(grokComposer([...idle, '  ┃  Which color?', '  Esc:scrollback'])).toBeUndefined();
+    expect(grokComposer([...idle, '  ┃  Which color?', '  ┃', '  Esc:scrollback'])).toBeUndefined();
     expect(grokComposer([...idle, 'a', 'b', 'c', 'd'])).toBeUndefined();
     expect(grokComposer(['  ╭────╮', '  │ ❯    │', '  │   second │', '  ╰────╯'])).toEqual({ empty: false });
     expect(grokComposer([])).toBeUndefined();
+  });
+});
+
+describe('grokTurnRunning', () => {
+  // The status row above the composer or the dialog ends with `[stop]` while a turn runs; the footer then has `Ctrl+c:cancel`.
+  it.each(['running-turn', 'mcp-permission-dialog', 'mcp-permission-dialog-2', 'permission-dialog'])('sees a running turn in %s', name => {
+    expect(grokTurnRunning(frame(name))).toBe(true);
+  });
+
+  it.each(['idle-before-first-turn', 'idle-after-turn', 'cancelled', 'mode-normal', 'composer-suggestion', 'typed-not-submitted',
+    'pasted-multiline', 'prompt-restored-after-interrupt', 'turn-failed-notice', 'folder-trust'])('sees no running turn in %s', name => {
+    expect(grokTurnRunning(frame(name))).toBe(false);
+  });
+
+  it('takes the footer of a visible composer for a running turn, and a [stop] far above the composer for text', () => {
+    const idle = ['  ╭────╮', '  │ ❯    │', '  ╰────╯', '  Shift+Tab:mode'];
+    expect(grokTurnRunning([...idle.slice(0, 3), '  Shift+Tab:mode  │  Ctrl+c:cancel'])).toBe(true);
+    expect(grokTurnRunning(['  Press [stop]', '  more text', ...idle])).toBe(false);
+    expect(grokTurnRunning(['  working 3s  [stop]', '', ...idle])).toBe(true);
+    expect(grokTurnRunning([])).toBe(false);
   });
 });
 
@@ -70,7 +93,8 @@ describe('grokMenu', () => {
   });
 
   it.each(['idle-before-first-turn', 'idle-after-turn', 'cancelled', 'typed-not-submitted', 'pasted-multiline', 'mode-normal',
-    'mode-plan', 'mode-auto-review', 'mode-always-approve'])('sees no menu in %s', name => {
+    'mode-plan', 'mode-auto-review', 'mode-always-approve', 'running-turn', 'prompt-restored-after-interrupt',
+    'turn-failed-notice', 'composer-suggestion'])('sees no menu in %s', name => {
     expect(grokMenu(frame(name))).toBeUndefined();
   });
 

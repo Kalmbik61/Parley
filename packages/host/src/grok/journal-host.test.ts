@@ -49,8 +49,11 @@ const append = (file, text) => fs.appendFileSync(path.join(dir, file), text);
 const record = (type, extra) => append('events.jsonl', JSON.stringify({ ts: new Date().toISOString(), type, ...extra }) + '\\n');
 const line = (update) => JSON.stringify({ timestamp_us: Date.now() * 1000, method: 'session/update', params: { sessionId: id, update } }) + '\\n';
 if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
-  const draw = (text) => process.stdout.write(['\\x1b[2J\\x1b[H', '  ╭' + '─'.repeat(60) + '╮',
-    '  │ ❯ ' + text.replace(/\\r|\\n/g, ' ').padEnd(56) + ' │', '  ╰' + '─'.repeat(60) + '╯', '  Shift+Tab:mode'].join('\\r\\n'));
+  // As Grok: while a turn runs, a status row ends with [stop] and the footer has Ctrl+c:cancel.
+  let running = false;
+  const draw = (text) => process.stdout.write(['\\x1b[2J\\x1b[H', ...(running ? ['  ⠦ Waiting for response… 1.6s      1.6s ⇣1k [stop]'] : []),
+    '  ╭' + '─'.repeat(60) + '╮', '  │ ❯ ' + text.replace(/\\r|\\n/g, ' ').padEnd(56) + ' │', '  ╰' + '─'.repeat(60) + '╯',
+    running ? '  Shift+Tab:mode  │  Ctrl+c:cancel' : '  Shift+Tab:mode'].join('\\r\\n'));
   // As Grok 1.0.97: the events file is there at once, the updates file comes with the first turn.
   record('mcp_server_connected', { server_name: 'parley' });
   process.stdin.setRawMode(true);
@@ -59,7 +62,9 @@ if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
   let input = '';
   let composer = '';
   let turn = 0;
-  let running = false;
+  // A prompt starting with early is interrupted before the first token: Ctrl+C puts it back into the composer and no end
+  // of the turn is written (live re-check, D3).
+  let restore;
   let asked;
   const question = { question: 'Which color do you prefer?', options: [{ label: 'Red', description: 'Prefer red.' },
     { label: 'Blue', description: 'Prefer blue.' }] };
@@ -99,6 +104,7 @@ if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
         record('turn_started', { turn_number: turn });
         append('updates.jsonl', line({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text }, _meta: { promptIndex: turn++ } }));
         running = true;
+        if (text.startsWith('early')) { restore = text; draw(''); continue; }
         if (text.startsWith('ask')) {
           const id = 'call-ask-' + turn;
           // As Grok: a call comes once the model answered, never in the millisecond its turn started.
@@ -118,7 +124,9 @@ if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
         draw('');
       } else if (key === '\\x03') {
         append('stub-input.log', 'ctrl-c\\n');
-        if (running) end('cancelled', 'cancelled');
+        if (restore !== undefined) { composer = restore; restore = undefined; running = false; draw(composer); }
+        else if (running) { end('cancelled', 'cancelled'); draw(''); }
+        else if (composer !== '') { composer = ''; draw(''); }
       }
     }
   });
@@ -220,6 +228,35 @@ it.skipIf(process.platform === 'win32')('types Chat text into the native TUI, sh
     await vi.waitFor(async () => expect(await pointers()).toHaveLength(1), { timeout: 15_000, interval: 200 });
     await new Promise(resolve => setTimeout(resolve, 1000));
     expect(await pointers()).toHaveLength(1);
+  } finally {
+    await host!.context.shutdown('test-end');
+    host = undefined;
+    await removeHome(home);
+  }
+}, 45_000);
+
+it.skipIf(process.platform === 'win32')('closes a turn interrupted before its first token, clears the restored prompt and takes the next message', async () => {
+  const { home, project, profile, activity, call } = await boot(true);
+  try {
+    const { ref } = await call('sessions.create', { projectPath: project, workId: null, provider: 'grok', label: 'Grok', task: '', parent: null });
+    const items = async () => (await call('feed.snapshot', { ref })).items as Array<{ kind: string; text?: string; interrupted?: boolean }>;
+    const send = (text: string) => vi.waitFor(async () =>
+      expect(await call('pty.send', { ref, text, submit: true })).toMatchObject({ submitted: true }), { timeout: 8000, interval: 200 });
+    await send('early work');
+    await vi.waitFor(async () => expect((await items()).map(item => item.kind)).toEqual(['prompt']), { timeout: 8000 });
+    await call('feed.interrupt', { ref });
+    // The TUI wrote no end: the feed closes the turn once the screen has shown a free TUI for a while.
+    await vi.waitFor(async () => expect((await items()).at(-1)).toMatchObject({ kind: 'turn', interrupted: true }), { timeout: 8000 });
+    expect(activity.at(-1)).not.toBe('working');
+    const sessions = path.join(profile, 'sessions', encodeURIComponent(await realpath(project)));
+    const log = path.join(sessions, (await readdir(sessions))[0]!, 'stub-input.log');
+    // The first Ctrl+C is the Stop, the second one clears the prompt the TUI put back; nothing else.
+    await vi.waitFor(async () => expect(await readFile(log, 'utf8')).toBe('ctrl-c\nctrl-c\n'), { timeout: 8000 });
+    await send('after the stop');
+    await vi.waitFor(async () => expect((await items()).filter(item => item.kind === 'prompt').map(item => item.text))
+      .toEqual(['early work', 'after the stop']), { timeout: 8000 });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(await readFile(log, 'utf8')).toBe('ctrl-c\nctrl-c\n');
   } finally {
     await host!.context.shutdown('test-end');
     host = undefined;

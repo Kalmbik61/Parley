@@ -11,20 +11,43 @@ const FOOTER_ROWS = 3;
 /** The hint under a composer that shows a grey suggestion in place of text. */
 const SUGGESTION_HINT = 'Tab/→:accept suggestion';
 
+/** The box of the composer at the bottom of the screen: its rows, and whether it holds no text. */
+function composerBox(view: readonly string[]): { start: number; end: number; empty: boolean; suggestion?: true } | undefined {
+  const end = view.findLastIndex(line => bottom.test(line));
+  const under = view.slice(end + 1);
+  // A dialog bar under the box means the box is an old frame; above it, a notice (`┃  Turn failed: …`) the box stands under.
+  if (end < 2 || under.filter(line => line.trim() !== '').length > FOOTER_ROWS || under.some(line => dialog.test(line))) return;
+  let start = end - 1;
+  while (start > 0 && side.test(view[start]!)) start--;
+  if (!top.test(view[start]!) || !/^\s*│ ❯.*│$/.test(view[start + 1]!)) return;
+  if (end !== start + 2) return { start, end, empty: false };
+  if (/^\s*│ ❯\s*│$/.test(view[start + 1]!)) return { start, end, empty: true };
+  return under.some(line => line.includes(SUGGESTION_HINT)) ? { start, end, empty: true, suggestion: true } : { start, end, empty: false };
+}
+
 /**
  * The composer at the bottom of the screen, and whether it holds no text. A placeholder counts as text; the grey
  * suggestion of an empty composer (`suggestion`) does not: what the human typed is the draft flag's to tell.
  */
 export function grokComposer(view: readonly string[]): { empty: boolean; suggestion?: true } | undefined {
-  if (view.some(line => dialog.test(line))) return;
-  const end = view.findLastIndex(line => bottom.test(line));
-  if (end < 2 || view.slice(end + 1).filter(line => line.trim() !== '').length > FOOTER_ROWS) return;
-  let start = end - 1;
-  while (start > 0 && side.test(view[start]!)) start--;
-  if (!top.test(view[start]!) || !/^\s*│ ❯.*│$/.test(view[start + 1]!)) return;
-  if (end !== start + 2) return { empty: false };
-  if (/^\s*│ ❯\s*│$/.test(view[start + 1]!)) return { empty: true };
-  return view.slice(end + 1).some(line => line.includes(SUGGESTION_HINT)) ? { empty: true, suggestion: true } : { empty: false };
+  const box = composerBox(view);
+  return box === undefined ? undefined : { empty: box.empty, ...(box.suggestion ? { suggestion: true as const } : {}) };
+}
+
+/** The status row of a running turn ends with `[stop]`. */
+const RUNNING = /\[stop\](?:\s*[▴▾─━│]+)?\s*$/;
+
+/**
+ * Does the screen show a turn in progress: the status row right above the composer or the dialog ends with `[stop]`, or
+ * the footer under a visible composer offers `Ctrl+c:cancel`. A free TUI has neither.
+ */
+export function grokTurnRunning(view: readonly string[]): boolean {
+  const box = composerBox(view);
+  const first = box?.start ?? dialogRows(view)?.start;
+  if (first === undefined) return false;
+  const status = view.slice(0, first).findLast(line => line.trim() !== '');
+  if (status !== undefined && RUNNING.test(status)) return true;
+  return box !== undefined && view.slice(box.end + 1).some(line => line.includes('Ctrl+c:cancel'));
 }
 
 export interface GrokMenuOption {
@@ -59,6 +82,7 @@ function dialogRows(view: readonly string[]) {
   while (start > 0 && dialog.test(view[start - 1]!)) start--;
   const rows = view.slice(start, end + 1);
   return {
+    start,
     rows: rows.map(line => line.replace(bar, '').trimEnd()).filter(line => line !== ''),
     footer: under.join(' '),
     fingerprint: [...rows.map(line => line.trimEnd()), ...under].join('\n'),

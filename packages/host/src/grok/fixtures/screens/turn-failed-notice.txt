@@ -1,0 +1,21 @@
+  /p/t/c/s/8/s/l/out/project-1796554071378                                                    24k / 256k │ [Dashboard]
+     ❯ Reply with exactly: RE-1                                                                              2:38 PM
+     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM
+     ◈ Explored 1 search, called 2 tools
+     RE-1                                                                                                    2:38 PM
+     Worked for 22s
+                                                                                                                       ▴
+                                                                                                                      ━━
+     ❯ Reply with exactly: RE-2                                                                              2:38 PM   ─
+                                                                                                                       ─
+                                                                                                                       ▾
+     ◈ Called 2 tools
+     RE-2                                                                                                    2:38 PM
+     Worked for 16s
+     ❯ Count from 1 to 300, one number per line.                                                             2:38 PM
+  ┃  Turn failed: Grok stopped before this turn finished (the agent process exited or was restarted). Committed tool
+  ┃  results were kept.
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                                │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯
+  Shift+Tab:mode  │  Ctrl+x:shortcuts

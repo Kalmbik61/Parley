@@ -9,15 +9,20 @@ import { refKey, type Result, type SessionRef } from '@parley/protocol';
 import type { Log } from '../log.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { grokInteraction } from './cards.js';
-import { applyGrokBatch, grokDialog, newGrokConversation, type GrokConversation, type GrokDialog,
+import { abandonGrokTurn, applyGrokBatch, grokDialog, newGrokConversation, type GrokConversation, type GrokDialog,
   type GrokPermission } from './journal-state.js';
 import { createGrokJournal, readGrokPlan, type GrokJournal, type GrokJournalBatch, type GrokJournalSource,
   type GrokPlanFile } from './journal.js';
-import { grokComposer } from './native-screen.js';
+import { grokComposer, grokTurnRunning } from './native-screen.js';
 
 const POLL_MS = 120;
 /** The gap between a submit and the repaint of the TUI or the first record of its turn. */
 const SUBMIT_SETTLE_MS = 350;
+/**
+ * A turn the journal keeps open while the screen shows a free TUI — for this long, and this long after the turn began —
+ * was abandoned: Grok writes no end for a turn interrupted before its first token until the process exits.
+ */
+const ABANDON_MS = 1500;
 /** How long the journal may take to confirm a key pressed for a card; after it the card is for Terminal. */
 const CONFIRM_MS = 5000;
 
@@ -46,6 +51,8 @@ interface Options {
   feed(ref: SessionRef, reading: GrokJournalReading): boolean;
   /** The process of this reading exited and its journal is read to the end. */
   ended(ref: SessionRef, reading: object): void;
+  /** The turn this reading keeps open was abandoned: the feed closes it as interrupted. */
+  abandoned(ref: SessionRef, reading: object): void;
   /** Called on every poll while a dialog waits. `answerable` — a key of the window can answer it now. */
   card(ref: SessionRef, reading: object, card: FeedCard, answerable: boolean): void;
   /** The dialog of a card is gone; `decision` — the journal says how a permission was resolved. */
@@ -89,6 +96,8 @@ interface Live {
   sent: Map<string, { at: number; always: boolean }>;
   /** The turn that got its Ctrl+C: a second one on a TUI that is free again would close it (live check, L9). */
   stopped?: string;
+  /** Since when the screen shows a free TUI under a turn of the journal. */
+  freeSince?: number;
   warned?: true;
   queue: Promise<void>;
   timer?: ReturnType<typeof setTimeout>;
@@ -207,6 +216,34 @@ export function createGrokJournalSessions(options: Options) {
     return grokComposer(pty.screenText(ref) ?? [])?.empty === !draft;
   }
 
+  const turnKey = (conversation: GrokConversation) => `${conversation.turns}:${conversation.boundary}`;
+
+  /**
+   * The journal keeps a turn open, no dialog waits and the screen has shown a free TUI for a while: the turn is closed.
+   * When this host stopped it and the TUI put its prompt back into the composer, one Ctrl+C clears that text; on an
+   * empty composer Ctrl+C would arm the quit of the TUI, and a text of the human is not the host's to clear.
+   */
+  function closeAbandoned(live: Live): void {
+    const { conversation, journal } = live;
+    const view = pty.screenText(live.ref) ?? [];
+    const composer = grokComposer(view);
+    const free = live.delivered && conversation.turnOpen && grokDialog(conversation, Date.now()) === undefined
+      && composer !== undefined && !grokTurnRunning(view);
+    if (!free || journal === undefined) {
+      delete live.freeSince;
+      return;
+    }
+    const now = Date.now();
+    live.freeSince ??= now;
+    if (now - live.freeSince < ABANDON_MS || now - conversation.boundary < ABANDON_MS) return;
+    delete live.freeSince;
+    const stopped = live.stopped === turnKey(conversation);
+    abandonGrokTurn(conversation);
+    options.abandoned(live.ref, journal);
+    publish(live, []);
+    if (stopped && !composer.empty && pty.get(live.ref)?.hasDraft() === false) pty.write(live.ref, '\x03');
+  }
+
   function signalReady(live: Live): void {
     const isReady = ready(live.ref);
     if (isReady && live.wasReady !== true) options.readyChanged(live.ref);
@@ -253,6 +290,7 @@ export function createGrokJournalSessions(options: Options) {
       if (!running(live)) return;
       live.timer = setTimeout(() => tick(live), POLL_MS);
       live.timer.unref();
+      closeAbandoned(live);
       signalReady(live);
     }).catch((error: unknown) => {
       options.log.warn('Grok readiness could not be projected', { ref: live.ref, error: String(error) });
@@ -303,7 +341,7 @@ export function createGrokJournalSessions(options: Options) {
     interrupt(ref: SessionRef): boolean {
       const live = liveByRef.get(refKey(ref));
       if (live === undefined || !live.delivered || !running(live) || !live.conversation.turnOpen) return false;
-      const turn = `${live.conversation.turns}:${live.conversation.boundary}`;
+      const turn = turnKey(live.conversation);
       if (live.stopped === turn) return false;
       live.stopped = turn;
       return true;

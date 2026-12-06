@@ -144,6 +144,16 @@ test('Chat and Terminal are two views of one native Grok process', async () => {
     expect(await items(window, ref)).toEqual(
       expect.arrayContaining([expect.objectContaining({ kind: 'turn', interrupted: true })]));
     expect(await processOf(window, ref)).toEqual(started);
+
+    // Stop before the first token: the TUI takes the prompt back and never ends the turn; Chat closes it and clears the field.
+    await chatSend(window, 'E2E early');
+    await chat.getByTestId('chat-stop').click();
+    await expect.poll(async () => (await items(window, ref)).filter(item => item.kind === 'turn' && item.interrupted === true).length,
+      { timeout: 8000 }).toBe(2);
+    await expect(chat.getByTestId('chat-stop')).toHaveCount(0);
+    await chatSend(window, 'E2E after early');
+    await expect(reply('Grok answered: E2E after early')).toHaveCount(1);
+    expect(await processOf(window, ref)).toEqual(started);
     const image = testInfo.outputPath('grok-shared-terminal-chat.png');
     await chat.screenshot({ path: image });
     await testInfo.attach('Grok Chat of the shared terminal', { path: image, contentType: 'image/png' });

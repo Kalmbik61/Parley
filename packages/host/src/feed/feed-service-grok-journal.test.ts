@@ -81,14 +81,17 @@ function service(id: string, now?: () => number, grokInterrupt?: (ref: SessionRe
 }
 
 /** The feed of a session whose native TUI runs: the journal reading is bound to its PTY. */
-function live(id: string) {
+function live(id: string, view?: string[]) {
   const built = service(id, undefined, target => journal.interrupt(target));
   let pid: number | undefined;
   const pty = { on: built.fake.deps.pty.on, get: () => pid === undefined ? undefined
-    : { pid, provider: 'grok', grokTerminal: true, startedAt: 0, hasDraft: () => false } } as unknown as PtyManager;
+    : { pid, provider: 'grok', grokTerminal: true, startedAt: 0, hasDraft: () => false },
+  // Without a screen the TUI shows nothing: no dialog is recognized and no turn is abandoned.
+  ...(view === undefined ? {} : { screenText: () => view }) } as unknown as PtyManager;
   built.fake.deps.pty.get = pty.get;
   const journal = createGrokJournalSessions({ pty, log: silentLog(), feed: built.feed.grokJournal, ended: built.feed.grokJournalEnd,
-    card: built.feed.grokJournalCard, cardDone: built.feed.grokJournalCardDone, activity: vi.fn(), readyChanged: vi.fn() });
+    card: built.feed.grokJournalCard, cardDone: built.feed.grokJournalCardDone, abandoned: built.feed.grokJournalAbandon,
+    activity: vi.fn(), readyChanged: vi.fn() });
   return {
     ...built,
     start(next = 7) {
@@ -277,6 +280,52 @@ it('leaves a running turn open while the process lives and closes it after a las
   expect(of(await items(session.feed), 'text').map(item => item.text)).toEqual(['half']);
   // Without a process the same open turn is over for a cold load too.
   expect(of(await items(service(id).feed), 'turn')).toEqual([expect.objectContaining({ interrupted: true })]);
+});
+
+it('takes a prompt of an open turn for a new one unless it is a block of the same prompt, cold and live', async () => {
+  const id = IDS['two-turns'];
+  // A turn the TUI abandoned has no end; the next prompt repeats its `promptIndex` (live re-check, D3).
+  const abandoned = prompt('first', 0, 1) + answer('one', 2) + prompt('second', 0, 5001) + answer('two', 5002) +
+    update('turn_completed', { stop_reason: 'end_turn' }, 5003);
+  await writeJournal(id, abandoned, event('turn_started', { turn_number: 0 }));
+  const shape = (list: readonly FeedItem[]) => list.map(item => item.kind === 'prompt' || item.kind === 'text' ? item.text
+    : item.kind === 'turn' ? `turn:${item.interrupted === true}` : item.kind);
+  const cold = await items(service(id).feed);
+  expect(shape(cold)).toEqual(['first', 'one', 'turn:true', 'second', 'two', 'turn:false']);
+
+  const session = live(id);
+  session.start();
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'turn')).toHaveLength(2), { timeout: 4000 });
+  expect(await items(session.feed)).toEqual(cold);
+});
+
+it('keeps two blocks of one prompt, less than a second apart, as one prompt', async () => {
+  const id = IDS['two-turns'];
+  await writeJournal(id, prompt('part one', 0, 1) + prompt('part two', 0, 500) + answer('done', 600) +
+    update('turn_completed', { stop_reason: 'end_turn' }, 700), event('turn_started', { turn_number: 0 }));
+  const list = await items(service(id).feed);
+  expect(of(list, 'prompt').map(item => item.text)).toEqual(['part one']);
+  expect(of(list, 'turn')).toHaveLength(1);
+});
+
+it('closes a turn the TUI abandoned as interrupted and ignores the records written when the process exits', async () => {
+  const id = IDS['two-turns'];
+  const view = (await readFile(new URL('../grok/fixtures/screens/prompt-restored-after-interrupt.txt', import.meta.url), 'utf8'))
+    .split('\n').map(row => row.trimEnd());
+  const stamp = new Date().toISOString();
+  await writeJournal(id, update('user_message_chunk', { content: { type: 'text', text: 'Count to 300' }, _meta: { promptIndex: 2 } }, 1) ,
+    JSON.stringify({ ts: stamp, type: 'turn_started', turn_number: 2 }) + '\n');
+  const session = live(id, view);
+  session.start();
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'prompt')).toHaveLength(1));
+  await vi.waitFor(async () => expect(of(await items(session.feed), 'turn')).toEqual([expect.objectContaining({ interrupted: true })]),
+    { timeout: 5000 });
+  const closed = await items(session.feed);
+  await appendFile(path.join(dirOf(id), 'updates.jsonl'), update('turn_completed', { stop_reason: 'interrupted' }, 9000));
+  await appendFile(path.join(dirOf(id), 'events.jsonl'), JSON.stringify({ ts: new Date().toISOString(), type: 'turn_ended', outcome: 'interrupted' }) + '\n');
+  session.exit();
+  await new Promise(resolve => setTimeout(resolve, 400));
+  expect(await items(session.feed)).toEqual(closed);
 });
 
 it('rebuilds from zero when the journal gets shorter', async () => {
