@@ -485,6 +485,11 @@ interface SessionFeed {
     prompt: QwenPrompt | null;
     rawRevision?: number;
     answering: boolean;
+    /**
+     * The prompt whose custom-answer editor a failed host attempt left open: it is ours to finish, not the person's.
+     * Terminal input after the attempt (a changed `rawInputRevision`) hands the editor back to the person.
+     */
+    editorLeft?: { prompt: QwenPrompt; rawRevision: number | undefined };
   };
 
   /** OpenCode 2.x: state of the feed read from the session's server or cache. */
@@ -2082,7 +2087,12 @@ export function createFeedService(
       if (!wait || wait.answering || !feedCurrent(feed) || deps.pty.get(ref)?.pid !== pid) return;
       const parsed = recogniseQwenPrompt(deps.pty.screenText(ref) ?? [], wait.kind, '', at());
       // When someone is typing a custom answer in the terminal, leave its editor in their hands.
-      const next = parsed?.card.kind === 'question' && !parsed.review && !parsed.folderTrust && parsed.rows.at(-1)?.selected ? null : parsed;
+      // The editor a failed host attempt left behind is not theirs: the card waits for a retry.
+      const editing = parsed?.card.kind === 'question' && !parsed.review && !parsed.folderTrust && parsed.rows.at(-1)?.selected;
+      const left = editing && wait.editorLeft !== undefined && wait.editorLeft.prompt === wait.prompt &&
+        wait.editorLeft.rawRevision === deps.pty.get(ref)?.rawInputRevision?.() && parsed.fingerprint === wait.prompt.fingerprint;
+      const next = editing && !left ? null : parsed;
+      if (!left) delete wait.editorLeft;
       const revision = next?.folderTrust ? deps.pty.get(ref)?.rawInputRevision?.() : undefined;
       if (next?.fingerprint === wait.prompt?.fingerprint && revision === wait.rawRevision) return;
       if (revision === undefined) delete wait.rawRevision;
@@ -2121,13 +2131,23 @@ export function createFeedService(
         pty?.pid === wait.pid && pty.rawInputRevision?.() === inputRevision;
     };
     wait.answering = true;
+    let wrote = false;
     try {
       const applied = await answerQwenPrompt(prompt, decision, {
         current,
         screen: () => deps.pty.screenText(feed.ref),
-        write: keys => deps.pty.write(feed.ref, keys),
-      });
-      if (!applied || !current()) return { applied: false, state: 'pending' };
+        write: keys => { wrote = true; deps.pty.write(feed.ref, keys); },
+      }, { resume: wait.editorLeft?.prompt === prompt && wait.editorLeft.rawRevision === inputRevision });
+      if (!applied || !current()) {
+        // Keys went out and the same question still shows the selected own row: the editor is the host's leftover.
+        const seen = deps.pty.screenText(feed.ref);
+        const shown = seen && recogniseQwenPrompt(seen, wait.kind, '', at());
+        const open = wrote && current() && prompt.card.kind === 'question' && !prompt.review && !prompt.folderTrust &&
+          !prompt.card.questions[0]!.multiSelect && shown && shown.fingerprint === prompt.fingerprint && shown.rows.at(-1)?.selected;
+        if (open) wait.editorLeft = { prompt, rawRevision: inputRevision };
+        return { applied: false, state: 'pending' };
+      }
+      delete wait.editorLeft;
       const reviewAnswer = decision.kind === 'question' ? decision.values?.answer : undefined;
       const recorded = (prompt.review || prompt.folderTrust) && prompt.card.kind === 'question' && decision.kind === 'question' && typeof reviewAnswer === 'string'
         ? { ...decision, answers: { [prompt.card.questions[0]!.question]: reviewAnswer } } : decision;
