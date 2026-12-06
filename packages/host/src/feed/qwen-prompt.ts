@@ -287,7 +287,7 @@ export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecisio
       previous = label;
       return same;
     };
-    // The redraw after typing can be slow, or a Qwen survey can sit over the editor for a moment.
+    // The redraw after typing can be slow.
     return await waitFor(stable, 75) && send('\r', s => echoed(s) && s.rows.at(-1)!.label === previous);
   }
   if (question.multiSelect) {

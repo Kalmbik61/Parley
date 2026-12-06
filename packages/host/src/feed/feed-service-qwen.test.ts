@@ -213,6 +213,22 @@ describe('feed of a Qwen Code session', () => {
       expect(fakes.writes).toEqual([]);
     });
 
+    it('hands the editor to the person once terminal input arrives after the failed attempt', async () => {
+      let inputRevision = 0;
+      const process = fakes.deps.pty.get(REF)!;
+      vi.spyOn(fakes.deps.pty, 'get').mockReturnValue({ ...process, rawInputRevision: () => inputRevision });
+      const card = await openCard();
+      await fail(card);
+      // The person typed in the terminal; what the editor shows now is the tail of the answer by chance.
+      inputRevision++;
+      fakes.setScreen(echo('ge'));
+      fakes.emitOutput(REF);
+      const snapshot = await service.snapshot(REF);
+      expect(snapshot.items.find(item => item.id === card.id)).toMatchObject({ state: 'elsewhere' });
+      expect(snapshot.decisions).toBe('terminal');
+      expect(fakes.writes).toEqual(['3', 'Orange']);
+    });
+
     it('does not type over someone else\'s text left in the editor', async () => {
       const card = await openCard();
       await fail(card);
