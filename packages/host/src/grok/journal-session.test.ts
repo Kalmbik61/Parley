@@ -61,6 +61,11 @@ function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
   return {
     pty, sessions, terminal, activity, readyChanged, exit, emit, consumed,
     start() { sessions.prepare(ref, { home, cwd, sessionId: ID }); terminal.alive = true; emit('start'); },
+    /** The files of a conversation as Grok 1.0.97 starts it: `events.jsonl` only, `updates.jsonl` comes with the first turn. */
+    async writeEvents(events: string[]) {
+      await mkdir(dir, { recursive: true });
+      await appendFile(path.join(dir, 'events.jsonl'), events.map(line => line + '\n').join(''));
+    },
     async write(updates: string[], events: string[] = []) {
       await mkdir(dir, { recursive: true });
       await appendFile(path.join(dir, 'updates.jsonl'), updates.map(line => line + '\n').join(''));
@@ -182,6 +187,18 @@ describe('grokReady', () => {
     expect(h.readyChanged.mock.calls).toEqual([[ref]]);
   });
 
+  it('is true on a new conversation whose journal has no updates.jsonl yet, and the first turn then reads on', async () => {
+    const h = harness();
+    h.start();
+    await h.writeEvents([event('mcp_server_connected', { server_name: 'parley' })]);
+    await vi.waitFor(() => expect(h.sessions.ready(ref, false, 'inbox')).toBe(true));
+    await vi.waitFor(() => expect(h.readyChanged).toHaveBeenCalledTimes(1));
+    await h.writeEvents([event('turn_started')]);
+    await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(false));
+    await h.write([update('agent_message_chunk', { content: { type: 'text', text: 'hi' } })], [event('turn_ended', {}, '2026-12-05T19:30:05.000Z')]);
+    await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(true));
+  });
+
   it('is false before the journal is there', async () => {
     const h = harness();
     h.start();
@@ -238,6 +255,26 @@ describe('grokReady', () => {
     expect(h.sessions.ready(ref, true)).toBe(true);
   });
 
+  describe('with the grey suggestion of an empty composer', () => {
+    it('is true while the human typed nothing, and false over a draft of the human', async () => {
+      const h = await ready();
+      h.terminal.screen = screen('composer-suggestion');
+      expect(h.sessions.ready(ref)).toBe(true);
+      h.terminal.draft = true;
+      expect(h.sessions.ready(ref)).toBe(false);
+    });
+
+    it('is not a pasted text: a host that pastes waits for the composer to hold it', async () => {
+      const h = await ready();
+      h.terminal.screen = screen('composer-suggestion');
+      expect(h.sessions.ready(ref, true)).toBe(false);
+      h.terminal.hostDraft = true;
+      expect(h.sessions.ready(ref, true)).toBe(false);
+      h.terminal.screen = screen('typed-not-submitted');
+      expect(h.sessions.ready(ref, true)).toBe(true);
+    });
+  });
+
   it('is false over a draft of the human', async () => {
     const h = await ready();
     h.terminal.draft = true;
@@ -275,6 +312,40 @@ describe('grokReady', () => {
     await h.write([], [event('mcp_server_connected', { server_name: 'parley' })]);
     await vi.waitFor(() => expect(h.readyChanged).toHaveBeenCalledTimes(2));
     expect(h.sessions.ready(ref, false, 'inbox')).toBe(true);
+  });
+});
+
+describe('interrupt of a native Grok TUI', () => {
+  const turnOpen = (h: Awaited<ReturnType<typeof ready>>, open: boolean) =>
+    vi.waitFor(() => expect(h.sessions.state(ref)?.turnOpen).toBe(open), { timeout: 3000 });
+
+  it('lets Ctrl+C go once per turn, outside a turn never, and once more in the next turn', async () => {
+    const h = await ready();
+    expect(h.sessions.interrupt(ref)).toBe(false);
+    await h.write([], [event('turn_started', {}, '2026-12-05T19:30:01.000Z')]);
+    await turnOpen(h, true);
+    expect(h.sessions.interrupt(ref)).toBe(true);
+    expect(h.sessions.interrupt(ref)).toBe(false);
+    await h.write([], [event('turn_ended', { outcome: 'cancelled' }, '2026-12-05T19:30:03.000Z')]);
+    await turnOpen(h, false);
+    expect(h.sessions.interrupt(ref)).toBe(false);
+    await h.write([], [event('turn_started', {}, '2026-12-05T19:30:05.000Z')]);
+    await turnOpen(h, true);
+    expect(h.sessions.interrupt(ref)).toBe(true);
+    expect(h.sessions.interrupt(ref)).toBe(false);
+  });
+
+  it('forgets the turn with the process: the next process gets its Ctrl+C', async () => {
+    const h = await ready();
+    await h.write([], [event('turn_started', {}, '2026-12-05T19:30:01.000Z')]);
+    await turnOpen(h, true);
+    expect(h.sessions.interrupt(ref)).toBe(true);
+    h.exit();
+    await pause(100);
+    expect(h.sessions.interrupt(ref)).toBe(false);
+    h.start();
+    await turnOpen(h, true);
+    expect(h.sessions.interrupt(ref)).toBe(true);
   });
 });
 

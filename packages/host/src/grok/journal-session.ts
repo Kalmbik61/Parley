@@ -87,6 +87,8 @@ interface Live {
   shown?: Shown;
   /** Dialogs a key was pressed into: no second key, whatever the journal says. */
   sent: Map<string, { at: number; always: boolean }>;
+  /** The turn that got its Ctrl+C: a second one on a TUI that is free again would close it (live check, L9). */
+  stopped?: string;
   warned?: true;
   queue: Promise<void>;
   timer?: ReturnType<typeof setTimeout>;
@@ -297,6 +299,15 @@ export function createGrokJournalSessions(options: Options) {
     },
     /** The answer of the window to a card of the running conversation. */
     decide,
+    /** Should Ctrl+C go to the TUI now: a turn runs and has not been stopped yet. Once per turn. */
+    interrupt(ref: SessionRef): boolean {
+      const live = liveByRef.get(refKey(ref));
+      if (live === undefined || !live.delivered || !running(live) || !live.conversation.turnOpen) return false;
+      const turn = `${live.conversation.turns}:${live.conversation.boundary}`;
+      if (live.stopped === turn) return false;
+      live.stopped = turn;
+      return true;
+    },
     /** May the host type into the TUI now; `inbox` — also: can the agent read the mail it is pointed to. */
     ready,
     /** The tool list the Parley MCP server of the running process asked for. */

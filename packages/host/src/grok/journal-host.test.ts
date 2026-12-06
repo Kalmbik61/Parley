@@ -51,8 +51,8 @@ const line = (update) => JSON.stringify({ timestamp_us: Date.now() * 1000, metho
 if (fs.existsSync(path.join(process.cwd(), 'stub-idle'))) {
   const draw = (text) => process.stdout.write(['\\x1b[2J\\x1b[H', '  ╭' + '─'.repeat(60) + '╮',
     '  │ ❯ ' + text.replace(/\\r|\\n/g, ' ').padEnd(56) + ' │', '  ╰' + '─'.repeat(60) + '╯', '  Shift+Tab:mode'].join('\\r\\n'));
+  // As Grok 1.0.97: the events file is there at once, the updates file comes with the first turn.
   record('mcp_server_connected', { server_name: 'parley' });
-  append('updates.jsonl', '');
   process.stdin.setRawMode(true);
   process.stdout.write('\\x1b[?2004h');
   draw('');

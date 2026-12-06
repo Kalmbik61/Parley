@@ -40,8 +40,8 @@ const sessionFlag = args.includes('--session-id') ? '--session-id' : args.includ
 if (leaderSocket && sessionFlag && !args.includes('agent')) await terminal();
 
 // The native TUI: it writes the journal of its conversation as Grok does, keeps a composer on screen and takes input.
-// A prompt starting with `E2E wait` stays running until Ctrl+C, `E2E question` and `E2E write` stop at a dialog that one
-// key answers. A folder holding `.grok-stub-trust` asks for trust first, and writes no journal before `y`.
+// A prompt starting with `E2E wait` stays running until Ctrl+C, `E2E question`, `E2E write` and `E2E mcp` stop at a dialog
+// that one key answers. A folder holding `.grok-stub-trust` asks for trust first, and writes no journal before `y`.
 async function terminal() {
   const id = flagValue(sessionFlag);
   if (!profile || !/^[a-f0-9-]{36}$/i.test(id)) throw new Error('Missing or invalid fixture conversation');
@@ -67,6 +67,7 @@ async function terminal() {
   let turns = 0;
   let running = false;
   let dialog;
+  let quitting = false;
   let trusting = existsSync(trustFile);
   const width = 70;
   const bar = rows => rows.map(row => `  ┃  ${row}`.trimEnd());
@@ -141,6 +142,31 @@ async function terminal() {
     draw();
   };
 
+  // An MCP tool asks as Grok 1.0.97 does: the permission is for `use_tool`, the dialog names the tool and has no command.
+  const mcpPermission = () => {
+    const toolCallId = `call-mcp-${turns}`;
+    journal({ sessionUpdate: 'tool_call', toolCallId, title: 'use_tool', rawInput: { tool_name: 'parley__get_map', tool_input: {} },
+      _meta: { 'x.ai/tool': { name: 'use_tool', kind: 'use_tool' } } });
+    record('permission_requested', { tool_name: 'use_tool' });
+    dialog = {
+      rows: ['›  Allow (Parley) Get Map?', '│ (Parley) Get Map', '← widen scope', '', '2 (○) Always allow: (Parley) Get Map', '3 (●) Yes',
+        '4 (○) No, reject (type to add feedback)', '5 (○) Never allow: (Parley) Get Map',
+        "  (○) Yes, and don't ask again for anything (always-approve mode)"],
+      footer: '2/5:select  │  Tab:next option  │  ←:scope  │  Ctrl+c:cancel  │  Esc:scrollback',
+      key(key) {
+        if (!['2', '3', '4', '5'].includes(key)) return;
+        const allow = key === '2' || key === '3';
+        record('permission_resolved', { tool_name: 'use_tool', decision: allow ? 'allow' : 'reject', wait_ms: 100 });
+        if (allow) appendFileSync(path.join(cwd, 'grok-mcp.txt'), 'called\n');
+        done(toolCallId, { type: 'MCP', tool_name: 'get_map', server_name: 'parley', output: { OkayOutput: 'map' } });
+        dialog = undefined;
+        say(allow ? 'Tool allowed' : 'Tool rejected');
+        end('end_turn', 'completed');
+      },
+    };
+    draw();
+  };
+
   const submit = prompt => {
     running = true;
     const turn = turns++;
@@ -153,6 +179,7 @@ async function terminal() {
       if (prompt.startsWith('E2E wait')) say('Waiting for cancellation');
       else if (prompt.startsWith('E2E question')) return question();
       else if (prompt.startsWith('E2E write')) return permission();
+      else if (prompt.startsWith('E2E mcp')) return mcpPermission();
       else {
         say(`Grok answered: ${prompt}`);
         end('end_turn', 'completed');
@@ -164,15 +191,16 @@ async function terminal() {
   const open = () => {
     trusting = false;
     mkdirSync(dir, { recursive: true });
-    append('events.jsonl', '');
-    append('updates.jsonl', '');
-    turns = readFileSync(path.join(dir, 'updates.jsonl'), 'utf8').split('\n').filter(line => line.includes('"user_message_chunk"')).length;
+    // As Grok 1.0.97: `updates.jsonl` is created by the first turn, not before.
+    turns = existsSync(path.join(dir, 'updates.jsonl'))
+      ? readFileSync(path.join(dir, 'updates.jsonl'), 'utf8').split('\n').filter(line => line.includes('"user_message_chunk"')).length : 0;
     record('mcp_server_connected', { server_name: 'parley' });
     draw();
     if (positional) submit(positional);
   };
 
   const take = key => {
+    if (key !== '\x03') quitting = false;
     if (trusting) {
       if (key === 'n') process.exit(0);
       if (key !== 'y') return;
@@ -185,7 +213,10 @@ async function terminal() {
     }
     if (key === '\x03') {
       if (running) end('cancelled', 'cancelled');
-      else composer = '';
+      else if (composer !== '') composer = '';
+      // A second Ctrl+C on a free TUI quits it, as the real one does (`Ctrl+c:press again to quit`).
+      else if (quitting) process.exit(0);
+      else quitting = true;
     } else if (key === '\r') {
       const prompt = composer.trim();
       if (!prompt || running) return;

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as screens from './screen.js';
+import { grokMenu } from '../grok/native-screen.js';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import type { CodexSignal } from './codex-terminal.js';
@@ -710,26 +711,49 @@ it('stamps the submits of a native Grok terminal, from the host and from the hum
   vi.restoreAllMocks();
 });
 
-it('does not take the key that answers a dialog of the native Grok TUI for an unsent draft', async () => {
-  const manager = createPtyManager(fakeHost());
-  const process = controlled(1);
-  const sessionRef = ref();
-  const handle = manager.start(sessionRef, { ...launch(), provider: 'grok', grokTerminal: true, process: process.process });
-  const draw = async (name: string) => {
-    const rows = (await readFile(new URL(`../grok/fixtures/screens/${name}.txt`, import.meta.url), 'utf8')).split('\n');
+describe('the draft of a native Grok TUI', () => {
+  const frames = new URL('../grok/fixtures/screens/', import.meta.url);
+  const frame = async (name: string) => (await readFile(new URL(`${name}.txt`, frames), 'utf8')).split('\n').map((row) => row.trimEnd());
+
+  /** A key typed on a screen: does the host take it for the start of an unsent message? */
+  async function typed(rows: string[], key: string): Promise<boolean> {
+    const manager = createPtyManager(fakeHost());
+    const process = controlled(1);
+    const sessionRef = ref();
+    const handle = manager.start(sessionRef, { ...launch(), provider: 'grok', grokTerminal: true, process: process.process });
     process.data(`\x1b[2J\x1b[H${rows.join('\r\n')}`);
     const marker = rows.findLast((row) => row.trim() !== '')!.trim();
     await waitFor(() => (manager.screenText(sessionRef) ?? []).some((row) => row.trim() === marker));
-  };
-  for (const [name, key] of [['folder-trust', 'y'], ['question-dialog', '2'], ['permission-dialog', '3'], ['plan-approval', 'a']] as const) {
-    await draw(name);
     manager.input(sessionRef, key);
-    expect([name, handle.hasDraft()]).toEqual([name, false]);
+    const draft = handle.hasDraft();
+    process.exit();
+    return draft;
   }
-  await draw('idle-after-turn');
-  manager.input(sessionRef, 'y');
-  expect(handle.hasDraft()).toBe(true);
-  process.exit();
+
+  it.each([
+    ['folder-trust', 'y'], ['question-dialog', '2'], ['permission-dialog', '3'], ['plan-approval', 'a'],
+    ['mcp-permission-dialog', '3'], ['mcp-permission-dialog-2', '2'],
+  ])('does not take the key that answers the dialog %s for an unsent draft', async (name, key) => {
+    expect(await typed(await frame(name), key)).toBe(false);
+  });
+
+  it('does not take a key typed into a dialog of an unknown form for a draft: the bar of a dialog is no composer', async () => {
+    const unknown = (await frame('mcp-permission-dialog')).map((row) => row.replace('Ctrl+c:cancel', 'Ctrl+c:something'));
+    expect(grokMenu(unknown)).toBeUndefined();
+    expect(await typed(unknown, '3')).toBe(false);
+    const other = (await frame('permission-dialog')).map((row) => row.replace('Yes, proceed', 'Yes, maybe'));
+    expect(grokMenu(other)).toBeUndefined();
+    expect(await typed(other, '3')).toBe(false);
+  });
+
+  it('does not take a key for a draft when no composer is on screen', async () => {
+    expect(await typed(['  ◆ Running something', '', '  nothing to type into'], 'x')).toBe(false);
+  });
+
+  it.each(['idle-after-turn', 'idle-before-first-turn', 'composer-suggestion', 'typed-not-submitted'])(
+    'takes a printable key in the composer of %s for the start of a draft', async (name) => {
+      expect(await typed(await frame(name), 'y')).toBe(true);
+    });
 });
 
 describe('PtyManager: display-only terminal status', () => {

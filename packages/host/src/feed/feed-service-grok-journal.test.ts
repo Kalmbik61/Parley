@@ -71,18 +71,18 @@ async function writeJournal(id: string, updates: string, events: string) {
 const copy = async (name: Name) =>
   writeJournal(IDS[name], await recorded(name, 'updates.jsonl'), await recorded(name, 'events.jsonl'));
 
-function service(id: string, now?: () => number, grokTurnOpen?: (ref: SessionRef) => boolean): { feed: FeedService; fake: FakeFeedDeps } {
+function service(id: string, now?: () => number, grokInterrupt?: (ref: SessionRef) => boolean): { feed: FeedService; fake: FakeFeedDeps } {
   const fake = fakeFeedDeps([{ ref: ref(), provider: 'grok', providerSessionId: id, grokBinding: { home: home(), cwd } }]);
   fake.setProcess(null);
   const feed = createFeedService(fake.deps, { imagesDir: path.join(root, 'images'), batchMs: 5, ...(now ? { now } : {}),
-    ...(grokTurnOpen ? { grokTurnOpen } : {}) });
+    ...(grokInterrupt ? { grokInterrupt } : {}) });
   services.push(feed);
   return { feed, fake };
 }
 
 /** The feed of a session whose native TUI runs: the journal reading is bound to its PTY. */
 function live(id: string) {
-  const built = service(id, undefined, target => journal.state(target)?.turnOpen === true);
+  const built = service(id, undefined, target => journal.interrupt(target));
   let pid: number | undefined;
   const pty = { on: built.fake.deps.pty.on, get: () => pid === undefined ? undefined
     : { pid, provider: 'grok', grokTerminal: true, startedAt: 0, hasDraft: () => false } } as unknown as PtyManager;
@@ -289,18 +289,25 @@ it('rebuilds from zero when the journal gets shorter', async () => {
   await vi.waitFor(async () => expect((await items(session.feed)).map(item => item.kind === 'prompt' ? item.text : item.kind)).toEqual(['new']));
 });
 
-it('stops a running turn of the native TUI with Ctrl+C and writes not a byte outside a turn', async () => {
+it('stops a running turn of the native TUI with one Ctrl+C per turn and writes not a byte outside a turn', async () => {
   const id = IDS['two-turns'];
   await writeJournal(id, prompt('long work', 0, 1), event('turn_started', { turn_number: 0 }));
   const session = live(id);
   session.start();
   await vi.waitFor(() => expect(session.turnOpen()).toBe(true));
   session.feed.interrupt(ref());
+  // A second Ctrl+C on a TUI that is free again would close it (live check L9).
+  session.feed.interrupt(ref());
   expect(session.fake.writes).toEqual(['\x03']);
   await appendFile(path.join(dirOf(id), 'events.jsonl'), event('turn_ended', { outcome: 'cancelled' }));
   await vi.waitFor(() => expect(session.turnOpen()).toBe(false), { timeout: 4000 });
   session.feed.interrupt(ref());
   expect(session.fake.writes).toEqual(['\x03']);
+  await appendFile(path.join(dirOf(id), 'events.jsonl'), event('turn_started', { turn_number: 1 }));
+  await vi.waitFor(() => expect(session.turnOpen()).toBe(true), { timeout: 4000 });
+  session.feed.interrupt(ref());
+  session.feed.interrupt(ref());
+  expect(session.fake.writes).toEqual(['\x03', '\x03']);
 });
 
 it('leaves a Grok session without a native terminal to its own cancel', async () => {

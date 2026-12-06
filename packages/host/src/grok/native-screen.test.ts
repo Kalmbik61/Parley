@@ -16,8 +16,19 @@ describe('grokComposer', () => {
     expect(grokComposer(frame(name))).toEqual({ empty: false });
   });
 
-  it.each(['question-dialog', 'permission-dialog', 'folder-trust'])('sees no composer in %s', name => {
-    expect(grokComposer(frame(name))).toBeUndefined();
+  it.each(['question-dialog', 'permission-dialog', 'mcp-permission-dialog', 'mcp-permission-dialog-2', 'folder-trust'])(
+    'sees no composer in %s', name => {
+      expect(grokComposer(frame(name))).toBeUndefined();
+    });
+
+  // The grey suggestion of an empty composer is not text of the human: the footer says `Tab/→:accept suggestion`.
+  it('takes a suggestion in the composer for an empty one, and says it is there', () => {
+    expect(grokComposer(frame('composer-suggestion'))).toEqual({ empty: true, suggestion: true });
+    const typed = frame('composer-suggestion').map(line => line.replace('Tab/→:accept suggestion  │  ', ''));
+    expect(typed).not.toEqual(frame('composer-suggestion'));
+    expect(grokComposer(typed)).toEqual({ empty: false });
+    const bare = frame('composer-suggestion').map(line => line.replace('Reply with exactly: LIVE-0 ', '').replace('Tab/→:accept suggestion  │  ', ''));
+    expect(grokComposer(bare)).toEqual({ empty: true });
   });
 
   it('refuses a composer under a dialog bar, an old frame in the scrollback and a draft below an empty first line', () => {
@@ -42,6 +53,14 @@ describe('grokMenu', () => {
     expect(grokMenu(frame('permission-dialog'))).toEqual({ kind: 'permission', body: 'curl -sI https://example.com | head -1', fingerprint,
       options: [{ key: '1', name: 'Always allow: curl -sI' }, { key: '3', name: 'Yes, proceed' },
         { key: '4', name: 'No, reject' }] });
+  });
+
+  it('reads the permission dialog of an MCP tool: its label, and the keyed rows without Never allow', () => {
+    expect(grokMenu(frame('mcp-permission-dialog'))).toEqual({ kind: 'permission', body: '(Parley) Get Map', mcp: '(Parley) Get Map', fingerprint,
+      options: [{ key: '2', name: 'Always allow: (Parley) Get Map' }, { key: '3', name: 'Yes' }, { key: '4', name: 'No, reject' }] });
+    expect(grokMenu(frame('mcp-permission-dialog-2'))).toEqual({ kind: 'permission', mcp: '(Parley) Report', fingerprint,
+      body: '(Parley) Report { "status": "done", "summary": "LIVE-2" }',
+      options: [{ key: '2', name: 'Always allow: (Parley) Report' }, { key: '3', name: 'Yes' }, { key: '4', name: 'No, reject' }] });
   });
 
   it('reads the plan review and the folder trust dialog', () => {
@@ -70,6 +89,11 @@ describe('grokMenu', () => {
     ['feedback is typed into the rejection', 'permission-dialog', '(type to add feedback)', 'because'],
     ['there is no plain approval row', 'permission-dialog', 'Yes, proceed', 'Yes, maybe'],
     ['the permission legend is gone', 'permission-dialog', 'Ctrl+c:cancel', ''],
+    ['a command dialog approves with a bare Yes', 'permission-dialog', 'Yes, proceed', 'Yes'],
+    ['the MCP legend is gone', 'mcp-permission-dialog', 'Ctrl+c:cancel', ''],
+    ['the MCP title names another tool than its body', 'mcp-permission-dialog', 'Allow (Parley) Get Map?', 'Allow (Parley) Report?'],
+    ['the MCP approval row says something else', 'mcp-permission-dialog', '3 (●) Yes', '3 (●) Yes, maybe'],
+    ['an MCP rejection holds typed feedback', 'mcp-permission-dialog', '(type to add feedback)', 'because'],
     ['the composer of the plan review holds text', 'plan-approval', 'Build anything', 'a draft      '],
     ['the focus left the plan', 'plan-approval', 'a:approve', 'Enter:send'],
     ['the trust question is another', 'folder-trust', 'Do you trust', 'Did you trust'],

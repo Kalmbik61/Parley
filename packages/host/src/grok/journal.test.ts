@@ -71,6 +71,28 @@ describe('createGrokJournal', () => {
     expect(batch.events).toEqual([expect.objectContaining({ type: 'turn_started', turn_number: 0 })]);
   });
 
+  // Grok 1.0.97 writes `updates.jsonl` with the first turn only (live check, finding 1).
+  it('connects with events.jsonl alone and reads updates.jsonl from its first line once it appears', async () => {
+    const journal = createGrokJournal({ home, cwd, sessionId });
+    await mkdir(dir(), { recursive: true });
+    expect(await journal.read()).toBe('missing');
+    await writeFile(events(), '{"ts":"2026-12-05T19:35:56.237Z","type":"mcp_server_connected","server_name":"parley"}\n');
+    const first = await batchOf(journal);
+    expect(first.updates).toEqual([]);
+    expect(first.events).toEqual([expect.objectContaining({ type: 'mcp_server_connected' })]);
+    expect(await batchOf(journal)).toEqual({ updates: [], events: [] });
+    await writeFile(updates(), line('one') + line('two'));
+    expect(texts(await batchOf(journal))).toEqual(['one', 'two']);
+    await appendFile(updates(), line('three'));
+    expect(texts(await batchOf(journal))).toEqual(['three']);
+  });
+
+  it('connects with updates.jsonl alone', async () => {
+    await mkdir(dir(), { recursive: true });
+    await writeFile(updates(), line('only'));
+    expect(texts(await batchOf(createGrokJournal({ home, cwd, sessionId })))).toEqual(['only']);
+  });
+
   it('skips broken lines, other methods and other conversations', async () => {
     await mkdir(dir(), { recursive: true });
     await writeFile(updates(), 'not json\n{}\n' + line('foreign', 'session/update', 'another') +

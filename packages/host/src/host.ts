@@ -555,7 +555,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     opencodeServer: (ref) => opencodeSupervisor.get(ref),
     kimiNativeDecide: (ref, requestId, decision) => kimiNative.decide(ref, requestId, decision),
     kimiBlocksChat: (ref) => sessionsService.kimiBlocksChat(ref),
-    grokTurnOpen: (ref) => grokJournal.state(ref)?.turnOpen === true,
+    grokInterrupt: (ref) => grokJournal.interrupt(ref),
     grokDecide: (ref, cardId, decision) => grokJournal.decide(ref, cardId, decision),
   });
   // Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): путь `/agent/browser` на сервере хуков и свой

@@ -229,8 +229,8 @@ export interface FeedServiceOptions {
   kimiRespond?: (ref: SessionRef, requestId: string, response: KimiResponse) => void;
   /** The answer to a card of a native Grok TUI: a key into its menu. */
   grokDecide?: (ref: SessionRef, cardId: string, decision: FeedDecision) => Result<'feed.decide'>;
-  /** The journal of a native Grok TUI shows a running turn: only then Ctrl+C stops it. */
-  grokTurnOpen?: (ref: SessionRef) => boolean;
+  /** The journal of a native Grok TUI shows a running turn that was not stopped yet: only then Ctrl+C goes, once per turn. */
+  grokInterrupt?: (ref: SessionRef) => boolean;
   kimiBlocksChat?: (ref: SessionRef) => boolean;
   kimiNativeDecide?: (ref: SessionRef, requestId: string, decision: FeedDecision) => Promise<Result<'feed.decide'>>;
   maxItems?: number;
@@ -4042,8 +4042,8 @@ export function createFeedService(
       if (sessionOf(ref).provider === 'grok') {
         // The ACP runtime of Windows cancels through its own method.
         if (deps.pty.get(ref)?.grokTerminal !== true) throw new HostError('conflict', 'Cancel the active Grok ACP prompt instead');
-        // Ctrl+C stops a turn of the native TUI (fact 14); outside a turn it is not Parley's to press.
-        if (options.grokTurnOpen?.(ref) === true) deps.pty.write(ref, '\x03');
+        // Ctrl+C stops a turn of the native TUI (fact 14); outside a turn, and for a second time, it would close the TUI.
+        if (options.grokInterrupt?.(ref) === true) deps.pty.write(ref, '\x03');
         return;
       }
       if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Use the Kimi Terminal to interrupt the native process');

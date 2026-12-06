@@ -8,15 +8,23 @@ const dialog = /^\s{0,3}┃/;
 /** Rows under the composer: the key hints. More than this means the box is not the active one. */
 const FOOTER_ROWS = 3;
 
-/** The composer at the bottom of the screen, and whether it holds no text. A placeholder counts as text. */
-export function grokComposer(view: readonly string[]): { empty: boolean } | undefined {
+/** The hint under a composer that shows a grey suggestion in place of text. */
+const SUGGESTION_HINT = 'Tab/→:accept suggestion';
+
+/**
+ * The composer at the bottom of the screen, and whether it holds no text. A placeholder counts as text; the grey
+ * suggestion of an empty composer (`suggestion`) does not: what the human typed is the draft flag's to tell.
+ */
+export function grokComposer(view: readonly string[]): { empty: boolean; suggestion?: true } | undefined {
   if (view.some(line => dialog.test(line))) return;
   const end = view.findLastIndex(line => bottom.test(line));
   if (end < 2 || view.slice(end + 1).filter(line => line.trim() !== '').length > FOOTER_ROWS) return;
   let start = end - 1;
   while (start > 0 && side.test(view[start]!)) start--;
   if (!top.test(view[start]!) || !/^\s*│ ❯.*│$/.test(view[start + 1]!)) return;
-  return { empty: end === start + 2 && /^\s*│ ❯\s*│$/.test(view[start + 1]!) };
+  if (end !== start + 2) return { empty: false };
+  if (/^\s*│ ❯\s*│$/.test(view[start + 1]!)) return { empty: true };
+  return view.slice(end + 1).some(line => line.includes(SUGGESTION_HINT)) ? { empty: true, suggestion: true } : { empty: false };
 }
 
 export interface GrokMenuOption {
@@ -30,7 +38,8 @@ export interface GrokMenuOption {
  */
 export type GrokMenu = { options: GrokMenuOption[]; fingerprint: string } & (
   | { kind: 'question'; question: string }
-  | { kind: 'permission'; body: string }
+  // `mcp` — the label of an MCP tool that asks (`(Parley) Get Map`): its dialog has no command body.
+  | { kind: 'permission'; body: string; mcp?: string }
   | { kind: 'plan' | 'trust' });
 
 /** The bar of a dialog with up to two spaces of its padding. */
@@ -81,7 +90,10 @@ function permissionMenu({ rows, footer, fingerprint }: NonNullable<ReturnType<ty
   let at = 1;
   const body: string[] = [];
   while (rows[at]?.startsWith('│')) body.push(rows[at++]!.slice(1).trim());
-  if (/^←\/→ .*scope.*\be edit pattern$/.test(rows[at] ?? '')) at++;
+  // `Allow (Parley) Get Map?` over a body of the same label: an MCP tool, whose keyed rows say `Yes`, not `Yes, proceed`.
+  const mcp = /^›\s+Allow (\(.+?\) .+)\?$/.exec(rows[0]!)?.[1];
+  const asked = mcp !== undefined && body[0] === mcp ? mcp : undefined;
+  if (/^←(\/→)? .*\bscope\b/.test(rows[at] ?? '')) at++;
   const list = choices(rows.slice(at));
   if (list === undefined) return;
   const keyed = list.filter(option => /^\d$/.test(option.key));
@@ -90,7 +102,7 @@ function permissionMenu({ rows, footer, fingerprint }: NonNullable<ReturnType<ty
   let approve = 0;
   let reject = 0;
   for (const { key, name } of keyed) {
-    if (name === 'Yes, proceed') approve++;
+    if (name === 'Yes, proceed' || (asked !== undefined && name === 'Yes')) approve++;
     else if (name === 'No, reject' || name === 'No, reject (type to add feedback)') reject++;
     // A rejection row that reads otherwise holds typed feedback.
     else if (name.startsWith('No, reject')) return;
@@ -98,7 +110,7 @@ function permissionMenu({ rows, footer, fingerprint }: NonNullable<ReturnType<ty
     options.push({ key, name: name.startsWith('No, reject') ? 'No, reject' : name });
   }
   if (approve !== 1 || reject !== 1) return;
-  return { kind: 'permission', body: body.join(' '), options, fingerprint };
+  return { kind: 'permission', body: body.join(' '), ...(asked === undefined ? {} : { mcp: asked }), options, fingerprint };
 }
 
 function planMenu(view: readonly string[]): GrokMenu | undefined {

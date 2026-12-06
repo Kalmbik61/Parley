@@ -2,6 +2,7 @@
  * The journal of a native Grok TUI conversation (plan 2026-12-05, "Модель"): `updates.jsonl` (the `session/update`
  * stream) and `events.jsonl` (turns, phases, permissions) in `<GROK_HOME>/sessions/<dir of cwd>/<conversation id>/`.
  * Read by polling from a byte offset: on macOS `fs.watch` does not deliver appends to a file that stays open.
+ * A file that appears later is read from its first line.
  * Only lines ended by a newline are consumed; an unfinished one waits for its continuation, kept as bytes.
  */
 
@@ -155,7 +156,8 @@ export function createGrokJournal(source: GrokJournalSource, options: { seedMaxB
       const events = await tails.events();
       const updates = await tails.updates();
       if (events === 'truncated' || updates === 'truncated') return 'truncated';
-      if (updates === 'missing' && !found) return 'missing';
+      // Grok 1.0.97 writes `updates.jsonl` with the first turn only: the journal is there once either file is.
+      if (updates === 'missing' && events === 'missing' && !found) return 'missing';
       found = true;
       return {
         updates: (updates === 'missing' ? [] : updates).flatMap(line => journalUpdate(line, source.sessionId) ?? []),

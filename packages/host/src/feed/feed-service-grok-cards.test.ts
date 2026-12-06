@@ -347,3 +347,71 @@ describe('forms Chat does not answer', () => {
     expect(session.terminal.keys).toEqual([]);
   });
 });
+
+// Grok 1.0.97 asks for a Parley tool with `Allow (Parley) Get Map?` (live check, finding 3): the permission is for
+// `use_tool`, the tool itself is named by the call.
+describe('permission of an MCP tool', () => {
+  const mcp = (file: 'updates' | 'events') => read(`journals/mcp-permission/${file}.jsonl`).trim()
+    .replaceAll('312d8d1f-4475-46a6-8fe4-b982a78f9904', ID).split('\n');
+  const updates = mcp('updates');
+  const events = mcp('events');
+  /** Up to the request: the call and `permission_requested`; the rest is what the answer brings. */
+  const asked = events.findIndex(line => line.includes('permission_requested')) + 1;
+  const options = [{ name: 'Always allow: (Parley) Get Map', kind: 'allow_always' }, { name: 'Yes', kind: 'allow_once' },
+    { name: 'No, reject', kind: 'reject_once' }];
+
+  async function waiting(call = updates[0]!, view = screen('mcp-permission-dialog'), decisions: 'window' | 'terminal' = 'window') {
+    const session = live();
+    session.start();
+    session.terminal.screen = view;
+    await write([call], events.slice(0, asked));
+    return { ...session, card: await session.pending(decisions) };
+  }
+
+  it('shows the MCP tool by its name with Yes, Always allow and No, reject, and closes the card by the journal', async () => {
+    const session = await waiting();
+    expect(session.card).toMatchObject({ kind: 'permission', toolName: 'parley__get_map', toolInput: {}, permissionOptions: options });
+    session.terminal.screen = idle;
+    await write(updates.slice(1), events.slice(asked));
+    await vi.waitFor(async () => expect(await session.cards()).toEqual([expect.objectContaining(
+      { cardId: session.card.cardId, state: 'allowed' })]), { timeout: 4000 });
+    expect((await session.snapshot()).decisions).toBe('terminal');
+  });
+
+  it.each([
+    ['once', { kind: 'permission', behavior: 'allow' }, '3'],
+    ['always', { kind: 'permission', behavior: 'allow', always: true }, '2'],
+    ['reject', { kind: 'permission', behavior: 'deny' }, '4'],
+  ] as const)('answers %s with exactly one key', async (_what, decision, key) => {
+    const session = await waiting();
+    expect(await session.decide(session.card, decision)).toEqual({ applied: false, state: 'pending', awaitingConfirmation: true });
+    expect(await session.decide(session.card, decision)).toEqual({ applied: false, state: 'pending', awaitingConfirmation: true });
+    expect(session.terminal.keys).toEqual([key]);
+  });
+
+  it('never offers Never allow, and takes the name of the tool from the title of the call when it has no input', async () => {
+    const bare = JSON.parse(updates[0]!) as { params: { update: Record<string, unknown> } };
+    bare.params.update.title = 'parley__get_map';
+    delete bare.params.update.rawInput;
+    const session = await waiting(JSON.stringify(bare));
+    expect(session.card).toMatchObject({ kind: 'permission', toolName: 'parley__get_map' });
+    expect(session.card.kind === 'permission' ? session.card.permissionOptions?.map(option => option.name) : []).toEqual(
+      options.map(option => option.name));
+    await session.decide(session.card, { kind: 'permission', behavior: 'allow' });
+    expect(session.terminal.keys).toEqual(['3']);
+  });
+
+  it('leaves the card to Terminal and presses no key when the dialog on screen asks about another tool', async () => {
+    const session = await waiting(updates[0], screen('mcp-permission-dialog-2'), 'terminal');
+    expect(session.card).toMatchObject({ kind: 'permission', toolName: 'parley__get_map' });
+    expect(session.card.kind === 'permission' ? session.card.permissionOptions : undefined).toBeUndefined();
+    expect((await session.decide(session.card, { kind: 'permission', behavior: 'allow' })).applied).toBe(false);
+    expect(session.terminal.keys).toEqual([]);
+  });
+
+  it('leaves the card to Terminal when the dialog on screen is not an MCP one', async () => {
+    const session = await waiting(updates[0], screen('permission-dialog'), 'terminal');
+    expect((await session.decide(session.card, { kind: 'permission', behavior: 'allow' })).applied).toBe(false);
+    expect(session.terminal.keys).toEqual([]);
+  });
+});

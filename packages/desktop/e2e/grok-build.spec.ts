@@ -150,7 +150,7 @@ test('Chat and Terminal are two views of one native Grok process', async () => {
   });
 });
 
-test('a question and a command permission of the native TUI are answered from Chat with one key each', async () => {
+test('a question, a command permission and an MCP tool permission of the native TUI are answered from Chat with one key each', async () => {
   const testInfo = test.info();
   test.setTimeout(60_000);
   await withDesktop(async ({ window, work }) => {
@@ -175,10 +175,18 @@ test('a question and a command permission of the native TUI are answered from Ch
     await expect(reply('Command allowed')).toBeVisible();
     await expect(pending).toHaveCount(0);
     expect(await readFile(path.join(work.projectPath, 'grok-notes.txt'), 'utf8')).toBe('approved\n');
-    expect(await readFile(path.join(work.projectPath, '.grok-stub-keys'), 'utf8')).toBe('"2"\n"3"\n');
+
+    // A tool of the Parley MCP server asks as `Allow (Parley) Get Map?`: the card names the tool, `Yes` allows once.
+    await chatSend(window, 'E2E mcp');
+    await expect(pending).toContainText('parley__get_map');
+    await pending.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(reply('Tool allowed')).toBeVisible();
+    await expect(pending).toHaveCount(0);
+    expect(await readFile(path.join(work.projectPath, 'grok-mcp.txt'), 'utf8')).toBe('called\n');
+    expect(await readFile(path.join(work.projectPath, '.grok-stub-keys'), 'utf8')).toBe('"2"\n"3"\n"3"\n');
     expect(await items(window, ref)).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'question', state: 'answered' }),
-      expect.objectContaining({ kind: 'permission', state: 'allowed' }),
+      expect.objectContaining({ kind: 'permission', state: 'allowed', toolName: 'parley__get_map' }),
     ]));
   });
 });

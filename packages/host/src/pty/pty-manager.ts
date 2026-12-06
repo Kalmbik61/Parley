@@ -14,7 +14,7 @@ import path from 'node:path';
 import { refKey } from '@parley/protocol';
 import type { SessionRef, TerminalStatus } from '@parley/protocol';
 import type { HostContext } from '../context.js';
-import { grokMenu } from '../grok/native-screen.js';
+import { grokComposer, grokMenu } from '../grok/native-screen.js';
 import type { WindowCounters } from '../health/window-counters.js';
 import { isKimiSubmitKey } from '../kimi/native-screen.js';
 import { codexCompacting, codexSignalOfOsc, createOscReader, type CodexSignal } from './codex-terminal.js';
@@ -448,10 +448,11 @@ export function createPtyManager(host: HostContext, windowCounters?: WindowCount
       const hostBefore = session.draft.hasHostDraft;
       // Track native queue/steer like Return without changing any bytes sent.
       // The Kimi screen gate still checks the actual editor before host input.
-      // A key typed into a dialog of the native Grok TUI is its answer: nothing of it stays in the composer, and no
-      // Enter follows that would clear a draft.
-      const answersDialog = session.grokTerminal === true && grokMenu(session.screen.text()) !== undefined;
-      if (!answersDialog) session.draft.input(kimiSubmit ? '\r' : data);
+      // Only a key typed into a visible composer of the native Grok TUI can start a draft. A key typed into a dialog,
+      // recognized or not, is its answer: nothing of it stays in the composer, and no Enter follows that would clear it.
+      const view = session.grokTerminal === true ? session.screen.text() : undefined;
+      const intoComposer = view === undefined || (grokComposer(view) !== undefined && grokMenu(view) === undefined);
+      if (intoComposer) session.draft.input(kimiSubmit ? '\r' : data);
       session.process.write(data);
       forwardDraftChange(session, before, hostBefore);
     },

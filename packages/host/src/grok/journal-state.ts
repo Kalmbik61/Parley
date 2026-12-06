@@ -40,6 +40,8 @@ export interface GrokConversation {
   turnOpen: boolean;
   /** The last `turn_started` or `turn_ended`: an older call cannot wait any more, however late it is read. */
   boundary: number;
+  /** How many turns this reading has seen start. */
+  turns: number;
   parley: boolean;
   /** Tool calls without a closing `tool_call_update`, in the order they appeared. */
   calls: Map<string, GrokCall>;
@@ -52,7 +54,7 @@ const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 export function newGrokConversation(startedAt: number): GrokConversation {
-  return { startedAt, turnOpen: false, boundary: 0, parley: false, calls: new Map(), closed: new Set(), permissions: [] };
+  return { startedAt, turnOpen: false, boundary: 0, turns: 0, parley: false, calls: new Map(), closed: new Set(), permissions: [] };
 }
 
 /** Applies new records and returns the turn steps in the order of `events.jsonl`. */
@@ -64,6 +66,7 @@ export function applyGrokBatch(state: GrokConversation, batch: GrokJournalBatch,
     if (!(time >= state.startedAt)) continue;
     if (event.type === 'turn_started' || event.type === 'turn_ended') {
       state.turnOpen = event.type === 'turn_started';
+      if (state.turnOpen) state.turns++;
       state.boundary = time;
       state.permissions = [];
       for (const [id, call] of state.calls) if (call.at <= time) state.calls.delete(id);

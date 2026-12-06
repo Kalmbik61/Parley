@@ -26,6 +26,14 @@ const record = (value: unknown): Record<string, unknown> =>
 const limit = (value: string) => value.slice(0, FEED_INPUT_LIMIT);
 /** The screen wraps and pads: texts are compared without their spaces. */
 const compact = (value: string) => value.replace(/\s+/g, '');
+/** `(Parley) Get Map` and `parley__get_map` name one tool: compared by letters and digits alone. */
+const letters = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+/** An MCP tool is called through `use_tool`: the journal names it in the input, or in the title of a later update. */
+function mcpToolName(call: GrokCall | undefined): string | undefined {
+  if (call?.name !== 'use_tool') return;
+  return string(call.input?.tool_name) ?? (call.title !== undefined && call.title !== call.name ? call.title : undefined);
+}
 
 export const grokRequestId = (dialog: GrokDialog) => dialog.kind === 'permission'
   ? `permission:${dialog.toolCallId ?? `${dialog.since}:${dialog.toolName}`}`
@@ -58,7 +66,7 @@ function permissionPreview(content: readonly unknown[] | undefined): FeedPermiss
 }
 
 const permissionKind = (name: string): FeedPermissionOption['kind'] =>
-  name === 'Yes, proceed' ? 'allow_once' : name === 'No, reject' ? 'reject_once' : 'allow_always';
+  name === 'Yes, proceed' || name === 'Yes' ? 'allow_once' : name === 'No, reject' ? 'reject_once' : 'allow_always';
 
 export function grokInteraction(dialog: GrokDialog, call: GrokCall | undefined, plan: GrokPlanFile | undefined,
   view: readonly string[]): GrokInteraction {
@@ -93,10 +101,13 @@ export function grokInteraction(dialog: GrokDialog, call: GrokCall | undefined, 
       decision.kind === 'plan-review' && decision.action === 'approve' ? seen.options[0]!.key : undefined } };
   }
 
-  const tool = newTool(id, limit(call?.title ?? dialog.toolName), call?.input ?? {}, dialog.since, null);
+  const mcp = mcpToolName(call);
+  const tool = newTool(id, limit(mcp ?? call?.title ?? dialog.toolName), mcp === undefined ? call?.input ?? {} : record(call?.input?.tool_input),
+    dialog.since, null);
   const command = string(call?.input?.command);
-  // Only a menu that shows the command of this call is answered: another prompt may be the one on screen.
-  const menu = seen?.kind === 'permission' && command !== undefined && compact(seen.body) === compact(command) ? seen : undefined;
+  // Only a menu that shows the command, or the MCP tool, of this call is answered: another prompt may be the one on screen.
+  const menu = seen?.kind === 'permission' && (command !== undefined ? compact(seen.body) === compact(command)
+    : mcp !== undefined && seen.mcp !== undefined && letters(seen.mcp) === letters(mcp)) ? seen : undefined;
   const options: FeedPermissionOption[] = menu?.options.map(option => {
     const kind = permissionKind(option.name);
     return { optionId: limit(`${kind}:${option.name}`), name: limit(option.name), kind };
