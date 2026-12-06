@@ -141,3 +141,23 @@ open turn); the only direct evidence is `pty.send` being accepted or refused.
 - `trusted_folders.toml`: 3 new entries (scratchpad folders `live/out/project`, `project-1796554030925`, `project-1796554071378`).
 - `~/.grok/sessions/`: 3 new cwd directories with 4 conversation directories (0447e9f3…, d53d225f…, d3e93214…, 312d8d1f…); only the last one has turns.
 - Processes: no `grok` process of mine left; `/tmp/parley-grok-*` removed by the host; the temporary Parley homes are in the scratchpad.
+
+## Part D. Re-check after T8 (protocol)
+
+Branch at `793db75ce` or later. The rules of Part B apply, with these changes:
+
+- Budget: **at most 3 model turns.** The guard counts before every send; a send that would be the
+  fourth turn is not made.
+- Project folder: one of the folders already trusted by the first run (no new trust entries).
+- Never press "Always allow" (key `2`) or "Never allow" (key `5`): they would write a rule into the
+  human's Grok profile. Answer MCP tool dialogs with "allow once" only.
+- Rebuild the host (`pnpm --filter @parley/host build`) before the run.
+
+| # | Turns | Scenario | Pass when |
+|---|---|---|---|
+| D1 | 1 | New session without a start prompt in the trusted folder. Before any turn: is `pty.send` accepted. Then `pty.send` `Reply with exactly: RE-1`. Every `Allow (Parley) …?` dialog of the turn is answered with `feed.decide` allow once. | The first send is `submitted` on the first try; the feed shows the prompt, the answer `RE-1` and a closed turn. Each MCP dialog gives a pending permission card named after the MCP tool with options read from the screen and `decisions: window`; each `feed.decide` writes exactly one byte `3`; `permission_resolved allow` closes the card; nothing is typed in Terminal by hand. |
+| D2 | 1 | After D1 wait up to 10 s for the suggestion (`Tab/→:accept suggestion`). Then `pty.send` `Reply with exactly: RE-2`. In this turn answer the first MCP dialog as a human in Terminal: raw `3` through the PTY input path (others with `feed.decide`). | The send is `submitted`; `user_message_chunk` holds exactly the sent text. Record whether the suggestion was on screen at the send and the frame right after the paste (does the footer keep `accept suggestion`). If no suggestion appeared in 10 s, send anyway and report "suggestion not observed". |
+| D3 | 1 | `pty.send` `Count from 1 to 300, one number per line.` right after D2 ended. When the feed shows the turn working (answer an MCP dialog with `feed.decide` if one comes first), call `feed.interrupt` twice, 200 ms apart. | The send is accepted on the first try (no draft left by the `3` typed in D2). Exactly one `\x03` in the PTY bytes; the turn closes as interrupted in the feed; the process is alive and the composer is empty 3 s later. |
+| D4 | 0 | Stop and resume through the host, no prompt. | No duplicate and no missing turn; `pty.send` would be accepted (composer empty, journal connected). Record how many closed permission cards the feed had before and has after: their absence after a resume is a known limit (plan T8, item 6), not a failure. |
+
+Results go into "Results of the re-check" below.
