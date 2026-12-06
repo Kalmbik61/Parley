@@ -48,7 +48,7 @@ function removeJsonEntry(text: string, source: McpServerOrigin): string {
   const keys = jsonEntryPath(data, source);
 
   // Валидность проверена парсером. Токены нужны только для границ свойств в исходном тексте.
-  const tokens = Array.from(masked.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:,]|[^\s{}\[\]:,"]+/g));
+  const tokens = Array.from(masked.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}[\]:,]|[^\s{}[\]:,"]+/g));
   const skipValue = (start: number): number => {
     if (tokens[start]?.[0] !== '{' && tokens[start]?.[0] !== '[') return start + 1;
     let depth = 1;

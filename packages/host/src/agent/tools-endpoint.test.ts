@@ -239,7 +239,7 @@ describe('MCP реестр в инструментах сессии', () => {
   it('обновляет одну строку ленты при старте, прогрессе и завершении вызова MCP', async () => {
     const at = Date.parse('2026-12-04T00:00:00.000Z');
     let now = at;
-    let feed: FeedService | undefined;
+    let feed: FeedService | undefined = undefined;
     const updates: FeedTool[] = [];
     const { endpoint, ref, post } = await boot({
       now: () => now,

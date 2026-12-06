@@ -146,7 +146,7 @@ function parseAnswer(raw: string): CreateMessageResult {
     const model = Object.keys(output.modelUsage ?? {})[0];
     if (output.type === 'result' && output.subtype === 'success' && output.is_error === false &&
         typeof output.result === 'string' && Buffer.byteLength(output.result) <= ANSWER_LIMIT &&
-        model !== undefined && /^[a-z0-9][a-z0-9._:/\[\]-]{0,127}$/i.test(model)) {
+        model !== undefined && /^[a-z0-9][a-z0-9._:/[\]-]{0,127}$/i.test(model)) {
       return { role: 'assistant', content: { type: 'text', text: output.result }, model };
     }
   } catch {
@@ -160,7 +160,7 @@ export async function sample(
 ): Promise<CreateMessageResult> {
   const hints = params.modelPreferences?.hints ?? [];
   const model = hints.find(({ name }) =>
-    name !== undefined && /^[a-z0-9][a-z0-9._:\[\]-]{0,127}$/i.test(name) &&
+    name !== undefined && /^[a-z0-9][a-z0-9._:[\]-]{0,127}$/i.test(name) &&
     entry.models?.some(({ id }) => id === name),
   )?.name;
   const dropped = [

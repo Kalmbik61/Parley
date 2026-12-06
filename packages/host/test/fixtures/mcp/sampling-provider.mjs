@@ -1,5 +1,7 @@
 // Подмена Claude CLI. Не делает сетевых запросов и не пользуется учётной записью.
+import { Buffer } from 'node:buffer';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { setInterval } from 'node:timers';
 
 const args = process.argv.slice(2);
 const systemPath = args[args.indexOf('--system-prompt-file') + 1];

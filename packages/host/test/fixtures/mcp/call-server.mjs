@@ -15,7 +15,9 @@
  * `fixture://image` (3 МБ blob). Промпт `note`: аргумент `chars` делает первое сообщение
  * длинным, второе остаётся коротким — так видно суммарный бюджет текста на вызов.
  */
+import { Buffer } from 'node:buffer';
 import { writeFileSync } from 'node:fs';
+import { setTimeout } from 'node:timers';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {

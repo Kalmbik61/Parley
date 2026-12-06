@@ -32,6 +32,7 @@ function call<M extends MethodName>(window: Page, method: M, params: Params<M>):
   return window.evaluate(([name, args]) => window.parley!.call(name, args), [method, params] as const);
 }
 
+// eslint-disable-next-line no-empty-pattern -- Playwright requires a destructured first parameter to pass TestInfo.
 test('обнаруживает MCP Claude, переносит с резервной копией и вызывает из сессии', async ({}, testInfo) => {
   test.setTimeout(60_000);
   const home = await makeTempHome('settings-mcp');

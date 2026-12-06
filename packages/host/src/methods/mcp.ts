@@ -64,6 +64,7 @@ function withValues(transport: McpTransport, values: McpValueMap): McpTransport 
   return transport.kind === 'stdio' ? { ...transport, env: values } : { ...transport, headers: values };
 }
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the key is destructured only to drop it from the copy
 function summary({ fingerprint: _fingerprint, transport, ...record }: McpServerRecord, check: McpCheck | null): McpRegistryEntry {
   const names = Object.fromEntries(Object.keys(valuesOf(transport)).map((key) => [key, 'set' as const]));
   return { ...record, check, transport: transport.kind === 'stdio' ? { ...transport, env: names } : { ...transport, headers: names } };
@@ -146,6 +147,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
 
     mcpMove: async (params) => {
       const result = await moveServer(importOptions(params));
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the key is destructured only to drop it from the copy
       const { id, backupId: _backup, ...check } = result;
       checks.set(id, check);
       return result;
@@ -160,6 +162,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
       if (create && previous !== undefined) throw new HostError('conflict', 'MCP server id is already in use.');
       if (!create && previous === undefined) throw new HostError('not_found', 'MCP server is not in the registry.');
       // Происхождение — только от переноса; форма его не заменяет.
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the key is destructured only to drop it from the copy
       const { origin: _origin, ...input } = draft;
       if (!input.title.trim() || input.projects?.some((project) => !path.isAbsolute(project))) {
         throw new HostError('bad_request', 'An MCP server needs a title and absolute project paths.');

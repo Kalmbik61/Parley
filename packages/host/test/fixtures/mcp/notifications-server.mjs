@@ -1,4 +1,5 @@
 // Фикстура T2.4: живые уведомления MCP по stdio.
+import { setImmediate } from 'node:timers';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
