@@ -126,6 +126,7 @@ it('does not publish or refresh a request that was already acted on', async () =
     f.resize();
     f.pty.screen = [...approval(0)];
     await settle();
+    await expect.poll(f.cards, poll).toEqual([]);
     expect(await f.decide(allow)).toEqual({ applied: false, state: 'pending' });
     expect(f.pty.writes).toEqual(['2']);
   });
