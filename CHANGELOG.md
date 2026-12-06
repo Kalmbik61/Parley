@@ -8,7 +8,7 @@ All notable changes to Parley are documented in this file.
 
 ### Fixed
 
-- **Telegram buttons work for Codex, Kimi, Qwen and Grok.** Permission cards show one button per choice the agent offers, and the choice you press reaches the agent. Questions with an answer field pass the selected value. Cards Telegram cannot answer (free text, multiple choice, plan review) arrive without buttons and say to answer at the Mac. Kimi's own-answer option stays in the terminal.
+- **Telegram buttons work for Qwen and Kimi.** Permission cards show one button per choice the agent offers, and the choice you press reaches the agent. Questions with an answer field pass the selected value. Cards Telegram cannot answer (free text, multiple choice, plan review) arrive without buttons and say to answer at the Mac. Kimi's own-answer option stays in the terminal. Grok cards, when there are any, get the same buttons.
 - **Telegram tells you when an answer is sent but not yet confirmed.** For agents that confirm later, such as Codex, the bot replies "Answer sent. Waiting for the agent to confirm." instead of "not ready", and the card closes once the agent confirms.
 - **Qwen custom answers can be completed from Chat.** If the answer text was typed but Enter did not go out, the card stays open and the next send finishes it instead of closing as answered in the terminal. If you type in the terminal yourself, the card closes as before. The host also waits longer for the typed text to appear.
 - **Kimi question and approval cards no longer go stale.** Typing in the Terminal or resizing the window used to make every later answer from Chat fail; answers are now accepted again as long as the same menu is on screen.
