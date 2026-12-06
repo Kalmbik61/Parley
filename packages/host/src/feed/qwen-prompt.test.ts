@@ -10,6 +10,10 @@ const feedback = ['', '\u25cf\ufe0e How is Qwen doing this session? (optional)',
 const russianFeedback = ['', '\u25cf Как дела у Qwen в этой сессии? (необязательно)', '', '1: Хорошо 2: Плохо 3: Нормально 0: Отклонить'];
 const review = [header, ' Colour ✓  Sizes  ▸ Submit', '', ' Your answers:', '   Colour: Green', '   Sizes: (not answered)',
   '', ' Ready to submit your answers?', '', '   ❯ 1. Submit answers', '     2. Cancel', nav, wait];
+// Live Qwen 0.27.2 / host headless-xterm capture at 190x30: TextInput's 50-column
+// viewport shows only this tail of the 107-character answer, with no cursor glyph.
+const longOther = 'abcdefghijklmnopqrstuvwxyz'.repeat(4) + 'END';
+const longOtherEcho = 'wxyzEND';
 
 function question(lines: string[]) {
   const result = recogniseQwenPrompt(lines, 'question', 'card', '2026-11-23T00:00:00Z');
@@ -127,6 +131,121 @@ describe('native Qwen dialogs', () => {
     expect(await answerQwenPrompt(question(initial), { kind: 'question', answers: { 'Which colour?': 'Orange' } },
       { current: () => true, screen: () => lines, write })).toBe(true);
     expect(write.mock.calls).toEqual([['0'], ['3'], ['Orange'], ['\r']]);
+  });
+
+  describe('Other input echo', () => {
+    const editor = nativeQuestion.map(line => line.replace('❯ 1.', '  1.').replace('     3. Type something...', '   ❯ 3. > Type something...'));
+    const echo = (text: string) => editor.map(line => line.replace('> Type something...', '> ' + text));
+
+    function fixture(afterTyping: () => string[]) {
+      let typed = false;
+      let lines = nativeQuestion;
+      const screen = () => typed ? afterTyping() : lines;
+      const write = vi.fn((keys: string) => {
+        if (keys === '3') lines = editor;
+        else if (keys !== '\r') typed = true;
+      });
+      return { current: () => true, screen, write };
+    }
+
+    it('submits a long answer from its captured viewport tail', async () => {
+      const io = fixture(() => echo(longOtherEcho));
+      expect(await answerQwenPrompt(question(nativeQuestion), { kind: 'question', answers: { 'Which colour?': longOther } }, io)).toBe(true);
+      expect(io.write.mock.calls).toEqual([['3'], [longOther], ['\r']]);
+    });
+
+    it('waits for two consecutive identical echoes after a transient full echo', async () => {
+      let reads = 0;
+      const io = fixture(() => echo(++reads === 2 ? 'Ora' : 'Orange'));
+      expect(await answerQwenPrompt(question(nativeQuestion), { kind: 'question', answers: { 'Which colour?': 'Orange' } }, io)).toBe(true);
+      expect(reads).toBeGreaterThanOrEqual(5);
+      expect(io.write.mock.calls).toEqual([['3'], ['Orange'], ['\r']]);
+    });
+
+    it('accepts an echo that appears 1.5 seconds after the text was typed', async () => {
+      vi.useFakeTimers();
+      try {
+        let reads = 0;
+        const io = fixture(() => ++reads <= 38 ? editor : echo('Orange'));
+        const result = answerQwenPrompt(question(nativeQuestion), { kind: 'question', answers: { 'Which colour?': 'Orange' } }, io);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(await result).toBe(true);
+        expect(io.write.mock.calls).toEqual([['3'], ['Orange'], ['\r']]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    describe('resuming a custom answer left by a failed attempt', () => {
+      const resume = { resume: true };
+      const decide = (text: string) => ({ kind: 'question', answers: { 'Which colour?': text } }) as const;
+      const io = (lines: () => string[], onWrite: (keys: string) => void = () => {}) => {
+        const write = vi.fn(onWrite);
+        return { current: () => true, screen: lines, write };
+      };
+
+      it('presses only Enter when the editor already holds the whole short answer', async () => {
+        const target = io(() => echo('Orange'));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['\r']]);
+      });
+
+      it('presses only Enter when the editor shows the tail of a long answer', async () => {
+        const target = io(() => echo(longOtherEcho));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide(longOther), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['\r']]);
+      });
+
+      it('types the text without pressing the row number when the editor is empty', async () => {
+        let lines = editor;
+        const target = io(() => lines, keys => { if (keys === 'Orange') lines = echo('Orange'); });
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['Orange'], ['\r']]);
+      });
+
+      it('writes nothing when the editor holds someone else\'s text', async () => {
+        const target = io(() => echo('someone else'));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(false);
+        expect(target.write).not.toHaveBeenCalled();
+      });
+
+      it('writes nothing when feedback covers the open editor', async () => {
+        const target = io(() => [...echo('Orange'), ...feedback]);
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(false);
+        expect(target.write).not.toHaveBeenCalled();
+      });
+
+      it('still opens the editor itself when it is closed', async () => {
+        let lines = nativeQuestion;
+        const target = io(() => lines, keys => {
+          if (keys === '3') lines = editor;
+          if (keys === 'Orange') lines = echo('Orange');
+        });
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['3'], ['Orange'], ['\r']]);
+      });
+
+      it('does not take over an open editor without resume', async () => {
+        const target = io(() => echo('Orange'));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target)).toBe(false);
+        expect(target.write).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each(['missing', 'placeholder', 'unrelated', 'unselected', 'unstable', 'changed before Enter'])('does not submit an %s echo', async change => {
+      let reads = 0;
+      const io = fixture(() => {
+        reads++;
+        if (change === 'missing') return echo('abc');
+        if (change === 'placeholder') return editor;
+        if (change === 'unrelated') return echo('someone else');
+        if (change === 'unselected') return nativeQuestion;
+        if (change === 'changed before Enter' && reads >= 3) return echo('someone else');
+        return echo(change === 'unstable' && reads % 2 === 0 ? 'END' : longOtherEcho);
+      });
+      expect(await answerQwenPrompt(question(nativeQuestion), { kind: 'question', answers: { 'Which colour?': longOther } }, io)).toBe(false);
+      expect(io.write.mock.calls).toEqual([['3'], [longOther]]);
+    });
   });
 
   it.each([{}, { 'Which colour?': '' }, { 'Which colour?': 'bad\ranswer' }, { 'Which colour?': ' spaced ' },
@@ -260,7 +379,7 @@ describe('native Qwen dialogs', () => {
   describe('joined multiselect answers', () => {
     const multiHeader = '? AskUserQuestion Ask user 1 question ←';
     const multiNav = ' ↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel';
-    function multiFixture(labels: readonly string[]) {
+    function multiFixture(labels: readonly string[], viewport = false) {
       let selected = 1;
       const checked = new Set<number>();
       let editor: string | null = null;
@@ -268,7 +387,7 @@ describe('native Qwen dialogs', () => {
       const screen = (): string[] => [
         multiHeader, ' Toppings', '', ' Which toppings?', '',
         ...labels.map((label, i) => `${selected === i + 1 ? '   ❯ ' : '     '}${checked.has(i + 1) ? '[✓]' : '[ ]'} ${i + 1}. ${label}`),
-        selected === customNumber ? `   ❯ [ ] ${customNumber}. > ${editor || 'Type something...'}` : `     [ ] ${customNumber}. Type something...`,
+        selected === customNumber ? `   ❯ [ ] ${customNumber}. > ${(viewport && editor === longOther ? longOtherEcho : editor) || 'Type something...'}` : `     [ ] ${customNumber}. Type something...`,
         multiNav, wait,
       ];
       const write = vi.fn((keys: string) => {
@@ -306,6 +425,29 @@ describe('native Qwen dialogs', () => {
       expect(await answerQwenPrompt(recogniseQwenPrompt(screen(), 'question', 'card', '')!, decide('Nuts, sweet crunch'),
         { current: () => true, screen, write })).toBe(true);
       expect(write.mock.calls).toEqual([['1'], [' '], ['4'], ['sweet crunch'], ['\r']]);
+    });
+
+    it('submits picked labels and a long Other answer from its viewport tail', async () => {
+      const { screen, write } = multiFixture(['Nuts', 'Cream', 'Honey'], true);
+      expect(await answerQwenPrompt(recogniseQwenPrompt(screen(), 'question', 'card', '')!, decide('Nuts, ' + longOther),
+        { current: () => true, screen, write })).toBe(true);
+      expect(write.mock.calls).toEqual([['1'], [' '], ['4'], [longOther], ['\r']]);
+    });
+
+    it('does not submit Other if checked choices change while its echo settles', async () => {
+      const { screen, write } = multiFixture(['Nuts', 'Cream', 'Honey'], true);
+      const initial = screen();
+      let reads = 0;
+      const changingScreen = () => {
+        const lines = screen();
+        if (write.mock.calls.some(([keys]) => keys === longOther) && ++reads >= 2) {
+          return lines.map(line => line.replace('[✓] 1.', '[ ] 1.'));
+        }
+        return lines;
+      };
+      expect(await answerQwenPrompt(recogniseQwenPrompt(initial, 'question', 'card', '')!, decide('Nuts, ' + longOther),
+        { current: () => true, screen: changingScreen, write })).toBe(false);
+      expect(write.mock.calls).toEqual([['1'], [' '], ['4'], [longOther]]);
     });
 
     it('types an answer that matches no label as the Other text', async () => {

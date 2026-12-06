@@ -147,6 +147,98 @@ describe('feed of a Qwen Code session', () => {
     expect(fakes.writes).toEqual(['0']);
   });
 
+  describe('a custom answer whose Enter did not go out', () => {
+    const editor = questionScreen.map(line => line.replace('❯ 1.', '  1.').replace('     3. Type something...', '   ❯ 3. > Type something...'));
+    const echo = (text: string) => editor.map(line => line.replace('> Type something...', '> ' + text));
+    const orange = { kind: 'question', answers: { 'Which colour?': 'Orange' } } as const;
+
+    /** Typing works, but the redraw with the typed text does not arrive until `fakes.setScreen(echo(...))`. */
+    async function openCard() {
+      fakes.setScreen(questionScreen);
+      fakes.emitStatus(REF, { state: 'blocked', kind: 'question', msg: null });
+      const card = (await service.snapshot(REF)).items.find(item => item.kind === 'question')!;
+      const write = fakes.deps.pty.write;
+      vi.spyOn(fakes.deps.pty, 'write').mockImplementation((ref, keys) => {
+        write(ref, keys);
+        if (keys === '3') fakes.setScreen(editor);
+      });
+      return card;
+    }
+    async function fail(card: FeedItem) {
+      vi.useFakeTimers();
+      try {
+        const result = service.decide(REF, card.id, orange);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(await result).toEqual({ applied: false, state: 'pending' });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it('keeps the card pending in the window and finishes the answer with Enter on the next try', async () => {
+      const card = await openCard();
+      await fail(card);
+      expect(fakes.writes).toEqual(['3', 'Orange']);
+      fakes.setScreen(echo('Orange'));
+      fakes.emitOutput(REF);
+      const snapshot = await service.snapshot(REF);
+      expect(snapshot.items.find(item => item.id === card.id)).toMatchObject({ state: 'pending' });
+      expect(snapshot.decisions).toBe('window');
+      expect(snapshot.items.filter(item => item.kind === 'question')).toHaveLength(1);
+
+      expect(await service.decide(REF, card.id, orange)).toEqual({ applied: true, state: 'answered' });
+      expect(fakes.writes).toEqual(['3', 'Orange', '\r']);
+      expect((await service.snapshot(REF)).items.find(item => item.id === card.id)).toMatchObject({ state: 'answered', answers: orange.answers });
+    });
+
+    it('closes the card as answered elsewhere when the person submits it in the terminal', async () => {
+      const card = await openCard();
+      await fail(card);
+      fakes.setScreen([]);
+      fakes.emitOutput(REF);
+      const snapshot = await service.snapshot(REF);
+      expect(snapshot.items.find(item => item.id === card.id)).toMatchObject({ state: 'elsewhere' });
+      expect(snapshot.decisions).toBe('terminal');
+    });
+
+    it('leaves an editor opened by the person to the terminal when the host never tried', async () => {
+      fakes.setScreen(questionScreen);
+      fakes.emitStatus(REF, { state: 'blocked', kind: 'question', msg: null });
+      const card = (await service.snapshot(REF)).items.find(item => item.kind === 'question')!;
+      fakes.setScreen(echo('Ora'));
+      fakes.emitOutput(REF);
+      const snapshot = await service.snapshot(REF);
+      expect(snapshot.items.find(item => item.id === card.id)).toMatchObject({ state: 'elsewhere' });
+      expect(snapshot.decisions).toBe('terminal');
+      expect(fakes.writes).toEqual([]);
+    });
+
+    it('hands the editor to the person once terminal input arrives after the failed attempt', async () => {
+      let inputRevision = 0;
+      const process = fakes.deps.pty.get(REF)!;
+      vi.spyOn(fakes.deps.pty, 'get').mockReturnValue({ ...process, rawInputRevision: () => inputRevision });
+      const card = await openCard();
+      await fail(card);
+      // The person typed in the terminal; what the editor shows now is the tail of the answer by chance.
+      inputRevision++;
+      fakes.setScreen(echo('ge'));
+      fakes.emitOutput(REF);
+      const snapshot = await service.snapshot(REF);
+      expect(snapshot.items.find(item => item.id === card.id)).toMatchObject({ state: 'elsewhere' });
+      expect(snapshot.decisions).toBe('terminal');
+      expect(fakes.writes).toEqual(['3', 'Orange']);
+    });
+
+    it('does not type over someone else\'s text left in the editor', async () => {
+      const card = await openCard();
+      await fail(card);
+      fakes.setScreen(echo('someone else'));
+      fakes.emitOutput(REF);
+      expect(await service.decide(REF, card.id, orange)).toEqual({ applied: false, state: 'pending' });
+      expect(fakes.writes).toEqual(['3', 'Orange']);
+    });
+  });
+
   it('yields to a terminal keystroke before its effect is visible on the question', async () => {
     let inputRevision = 0;
     const process = fakes.deps.pty.get(REF)!;

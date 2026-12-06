@@ -1,0 +1,108 @@
+
+> @parley/core@0.42.0 test /Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/packages/core
+> vitest run --passWithNoTests "src/feed/codex/follow-up-screen.test.ts" "src/feed/codex/apply-codex.test.ts"
+
+
+ RUN  v2.1.9 /Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/packages/core
+
+ ❯ src/feed/codex/follow-up-screen.test.ts (6 tests | 4 failed) 8ms
+   × Codex 0.166 live follow-up editor > reads the first question in open-80x24 5ms
+     → expected { …(6) } to match object { …(6) }
+(1 matching property omitted from actual)
+   × Codex 0.166 live follow-up editor > reads the first question in open-120x40 1ms
+     → expected { …(6) } to match object { …(6) }
+(1 matching property omitted from actual)
+   × Codex 0.166 live follow-up editor > reads the second question with a blank line after its position and a previous-question footer 1ms
+     → expected null to match object { title: 'Any shade details?', …(5) }
+   × Codex 0.166 live follow-up editor > reads the complete short free-text draft 0ms
+     → expected null to match object { title: 'Any shade details?', …(1) }
+ ✓ src/feed/codex/apply-codex.test.ts (49 tests) 9ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/feed/codex/follow-up-screen.test.ts > Codex 0.166 live follow-up editor > reads the first question in open-80x24
+ FAIL  src/feed/codex/follow-up-screen.test.ts > Codex 0.166 live follow-up editor > reads the first question in open-120x40
+AssertionError: expected { …(6) } to match object { …(6) }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  Object {
+    "next": true,
+    "options": Array [
+      "red",
+      "green",
+      "blue",
+      "Other",
+    ],
+    "position": "1 of 2",
+-   "previous": false,
+    "selected": 0,
+    "title": "Which color do you prefer?",
+  }
+
+ ❯ src/feed/codex/follow-up-screen.test.ts:13:52
+     11|
+     12|   it.each(['open-80x24', 'open-120x40'])('reads the first question in …
+     13|     expect(readCodexFollowUpScreen(capture(name))).toMatchObject({
+       |                                                    ^
+     14|       title: 'Which color do you prefer?', options: ['red', 'green', '…
+     15|       position: '1 of 2', selected: 0, next: true, previous: false,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  src/feed/codex/follow-up-screen.test.ts > Codex 0.166 live follow-up editor > reads the second question with a blank line after its position and a previous-question footer
+AssertionError: expected null to match object { title: 'Any shade details?', …(5) }
+
+- Expected:
+Object {
+  "input": "Type your answer",
+  "next": false,
+  "options": Array [],
+  "position": "2 of 2",
+  "previous": true,
+  "title": "Any shade details?",
+}
+
++ Received:
+null
+
+ ❯ src/feed/codex/follow-up-screen.test.ts:20:60
+     18|
+     19|   it('reads the second question with a blank line after its position a…
+     20|     expect(readCodexFollowUpScreen(capture('free-80x24'))).toMatchObje…
+       |                                                            ^
+     21|       title: 'Any shade details?', options: [], input: 'Type your answ…
+     22|       position: '2 of 2', next: false, previous: true,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/feed/codex/follow-up-screen.test.ts > Codex 0.166 live follow-up editor > reads the complete short free-text draft
+AssertionError: expected null to match object { title: 'Any shade details?', …(1) }
+
+- Expected:
+Object {
+  "input": "very light purple",
+  "title": "Any shade details?",
+}
+
++ Received:
+null
+
+ ❯ src/feed/codex/follow-up-screen.test.ts:27:66
+     25|
+     26|   it('reads the complete short free-text draft', () => {
+     27|     expect(readCodexFollowUpScreen(capture('free-typed-80x24'))).toMat…
+       |                                                                  ^
+     28|       title: 'Any shade details?', input: 'very light purple',
+     29|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  4 failed | 51 passed (55)
+   Start at  13:00:59
+   Duration  458ms (transform 76ms, setup 20ms, collect 85ms, tests 17ms, environment 0ms, prepare 74ms)
+
+ ELIFECYCLE  Test failed. See above for more details.

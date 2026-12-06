@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { FeedQuestion } from '@parley/core';
 import { submitCodexFollowUp } from './codex-follow-up.js';
@@ -93,5 +94,53 @@ describe('submitCodexFollowUp', () => {
     const changed = scenario([editor(plain), editor(choices)]);
     expect(await submitCodexFollowUp(changed.io, plain, 'Large', [plain])).toBe(false);
     expect(changed.writes).toEqual(['\x1b[200~Large\x1b[201~']);
+  });
+});
+
+// Реальный завершённый ход 0.166.0: текст вопроса есть, редактора очереди нет.
+it('does not send a queued answer into the completed live probe composer', async () => {
+  const capture = readFileSync(new URL('../../../core/src/feed/codex/__fixtures__/prompts/question-probe-2026-12-04-shift-left-after-turn-120x40.txt', import.meta.url), 'utf8').split('\n');
+  const question: FeedQuestion = { ...choices, question: 'Which color do you prefer?',
+    options: ['Red', 'Green', 'Blue'].map(label => ({ label, description: null })) };
+  const { io, writes } = scenario([capture]);
+  expect(await submitCodexFollowUp(io, question, 'Green', [question])).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+const live = (name: string): string[] => readFileSync(new URL(`../../../core/src/feed/codex/__fixtures__/prompts/follow-up-0.166-${name}.txt`, import.meta.url), 'utf8').split('\n');
+const liveColor: FeedQuestion = { ...choices, question: 'Which color do you prefer?',
+  options: ['red', 'green', 'blue'].map(label => ({ label, description: null })) };
+const liveShade: FeedQuestion = { ...plain, question: 'Any shade details?' };
+
+describe('live Codex 0.166 follow-up delivery', () => {
+  it('opens the queue, advances to the second question and submits its free text', async () => {
+    const { io, writes } = scenario(['collapsed-80x24', 'open-80x24', 'free-80x24', 'free-typed-80x24'].map(live));
+    expect(await submitCodexFollowUp(io, liveShade, 'very light purple', [liveColor, liveShade])).toBe(true);
+    expect(writes).toEqual([shiftLeft, shiftLeft, '\x1b[200~very light purple\x1b[201~', '\r']);
+  });
+
+  it('returns from an already-open second question before selecting a first-question option', async () => {
+    const { io, writes } = scenario(['free-80x24', 'open-80x24'].map(live));
+    expect(await submitCodexFollowUp(io, liveColor, 'green', [liveColor, liveShade])).toBe(true);
+    expect(writes).toEqual(['\x1b[1;2C', '2']);
+  });
+
+  it('preserves the captured Other selection and short-draft submission sequence', async () => {
+    const { io, writes } = scenario(['open-120x40', 'other-120x40', 'typed-120x40'].map(live));
+    expect(await submitCodexFollowUp(io, liveColor, 'purple please', [liveColor, liveShade])).toBe(true);
+    expect(writes).toEqual(['4', '\x1b[200~purple please\x1b[201~', '\r']);
+  });
+
+  it('stops after exploring both directions when the target is no longer in the visible queue', async () => {
+    const missing: FeedQuestion = { ...liveShade, question: 'No longer queued' };
+    const { io, writes } = scenario(['open-80x24', 'free-80x24', 'open-80x24'].map(live));
+    expect(await submitCodexFollowUp(io, missing, 'answer', [liveColor, liveShade, missing])).toBe(false);
+    expect(writes).toEqual([shiftLeft, '\x1b[1;2C']);
+  });
+
+  it('does not submit a long paste whose full text is hidden by Codex', async () => {
+    const { io, writes } = scenario(['other-120x40', 'long-80x24'].map(live));
+    expect(await submitCodexFollowUp(io, liveColor, 'purple '.repeat(200), [liveColor, liveShade])).toBe(false);
+    expect(writes).toEqual(['\x1b[200~' + 'purple '.repeat(200) + '\x1b[201~']);
   });
 });

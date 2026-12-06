@@ -442,3 +442,14 @@ it('keeps the compaction completion notice once without exposing its summary', (
   expect(notices[0]?.notice).toEqual({ type: 'compact', phase: 'post', trigger: null });
   expect(JSON.stringify(again.update.state)).not.toContain('PRIVATE_COMPACTION_SUMMARY');
 });
+
+it('correlates captured 0.166 async replies; accepted:true alone does not answer cards', () => {
+  const native = records('codex-follow-up-0.166');
+  const initial = applyCodexRecords(emptyFeedState(), native.slice(0, 2), emptyCodexCursor());
+  expect(ofKind(initial.update.state.items, 'question').map(card => card.state)).toEqual(['pending', 'pending']);
+  const replied = applyCodexRecords(initial.update.state, native.slice(2), initial.cursor);
+  expect(ofKind(replied.update.state.items, 'question').map(card => ({ state: card.state, answers: card.answers }))).toEqual([
+    { state: 'answered', answers: { 'Which color do you prefer?': 'purple please' } },
+    { state: 'answered', answers: { 'Any shade details?': 'very light purple' } },
+  ]);
+});

@@ -80,6 +80,8 @@ export interface OutboxPrompt {
   text: string;
   failed: boolean;
   flying: boolean;
+  /** Хост отклонил попытку (агент занят или показывает диалог), окно повторяет: строку можно убрать. */
+  retrying: boolean;
 }
 
 /** Письмо, которое сессия ещё не забрала (`metrics.pendingLetters`): подписи уже готовы, кнопок нет. */
@@ -568,9 +570,10 @@ export function FeedList({ items, queued, outbox = NO_OUTBOX, localPromptIds, on
                     <PromptItem
                       text={row.outbox.text}
                       state={row.outbox.failed ? 'failed' : 'waiting'}
+                      {...(row.outbox.retrying && !row.outbox.failed ? { retrying: true } : {})}
                       {...(row.outbox.failed && onRetryOutbox !== undefined ? { onRetry: () => onRetryOutbox?.(row.outbox.id) } : {})}
-                      {...(row.outbox.failed || !row.outbox.flying ? { onRemove: () => onRemoveOutbox?.(row.outbox.id) } : {})}
-                      {...(!row.outbox.failed && !row.outbox.flying && onSendNowOutbox !== undefined ? { onSendNow: () => onSendNowOutbox?.(row.outbox.id) } : {})}
+                      {...(row.outbox.failed || row.outbox.retrying || !row.outbox.flying ? { onRemove: () => onRemoveOutbox?.(row.outbox.id) } : {})}
+                      {...(!row.outbox.failed && !row.outbox.retrying && !row.outbox.flying && onSendNowOutbox !== undefined ? { onSendNow: () => onSendNowOutbox?.(row.outbox.id) } : {})}
                     />
                   )}
                 </div>

@@ -10,7 +10,8 @@
  * миниатюра — в чипе `.md`. Цитата Reply (`> …` в начале, `chat/reply.ts`) — над текстом, свёрнутая до трёх строк.
  *
  * Очередь окна (спека 2026-10-16, 4.3): серый элемент — `queued` (в очереди CLI), `submitted` (передан в CLI),
- * `waiting` (ждёт отправки окном: пока не ушло, у него «Send now» и ×; в полёте — «Sending…») и `failed` («Not sent» с Retry и ×). У всех `data-testid="chat-queued"` и `data-state`.
+ * `waiting` (ждёт отправки окном: пока не ушло, у него «Send now» и ×; в полёте — «Sending…»; с `retrying` — хост отклонил
+ * попытку, пока агент занят или показывает диалог: «Waiting for the agent» и ×) и `failed` («Not sent» с Retry и ×). У всех `data-testid="chat-queued"` и `data-state`.
  *
  * Под настоящим промптом — Copy и Send again (`MessageActions`, спека 2026-10-16, 3.1): Copy кладёт текст как
  * ушёл, с упоминаниями `@"путь"`, без пустых краёв; Send again ставит его как есть в очередь отправки.
@@ -42,13 +43,15 @@ export interface PromptItemProps {
   onRetry?: () => void;
   /** `waiting`: «Send now» — отдать в CLI, не дожидаясь конца хода. */
   onSendNow?: () => void;
-  /** `waiting` (не в полёте) и `failed`: × — убрать не ушедшее. */
+  /** `waiting` (не в полёте или `retrying`) и `failed`: × — убрать не ушедшее. */
   onRemove?: () => void;
+  /** `waiting`: хост отклоняет попытку, окно повторяет — вместо «Sending…» «Waiting for the agent». */
+  retrying?: boolean;
   /** Сообщение отправил помощник (спека 2026-10-14, 7.4): над пузырём «via assistant». */
   via?: boolean;
 }
 
-export function PromptItem({ text, images = 0, archived = false, nativeKimi, state, onRetry, onSendNow, onRemove, via }: PromptItemProps): JSX.Element {
+export function PromptItem({ text, images = 0, archived = false, nativeKimi, state, onRetry, onSendNow, onRemove, retrying = false, via }: PromptItemProps): JSX.Element {
   // Мост — только для миниатюр: `useChatEnv()` вне окружения бросает, а промпт без него рисуется (чипы без картинок).
   const env = useContext(ChatEnvContext);
   const bridge = env?.bridge ?? null;
@@ -112,13 +115,23 @@ export function PromptItem({ text, images = 0, archived = false, nativeKimi, sta
         {state === 'queued' ? <span className="text-xs">{S.chat.queued}</span> : null}
         {state === 'awaiting-kimi' ? <span className="text-xs">{S.chat.awaitingKimi}</span> : null}
         {state === 'submitted' ? <span className="text-xs">{env?.provider === 'grok' ? S.chat.grok.submitted : S.chat.submitted}</span> : null}
-        {state === 'waiting' && onSendNow === undefined && onRemove === undefined ? <span className="text-xs">{S.outbox.sending}</span> : null}
-        {state === 'waiting' && (onSendNow !== undefined || onRemove !== undefined) ? (
+        {state === 'waiting' && !retrying && onSendNow === undefined && onRemove === undefined ? <span className="text-xs">{S.outbox.sending}</span> : null}
+        {state === 'waiting' && !retrying && (onSendNow !== undefined || onRemove !== undefined) ? (
           <span className="flex items-center gap-2 text-xs">
             <span>{S.chat.queued}</span>
-            <Button type="button" size="xs" variant="outline" onClick={onSendNow}>
-              {S.outbox.sendNow}
+            {onSendNow === undefined ? null : (
+              <Button type="button" size="xs" variant="outline" onClick={onSendNow}>
+                {S.outbox.sendNow}
+              </Button>
+            )}
+            <Button type="button" size="icon-xs" variant="ghost" aria-label={S.outbox.remove} title={S.outbox.remove} onClick={onRemove}>
+              <X className="size-3.5" aria-hidden="true" />
             </Button>
+          </span>
+        ) : null}
+        {state === 'waiting' && retrying ? (
+          <span className="flex items-center gap-2 text-xs">
+            <span>{S.outbox.waitingAgent}</span>
             <Button type="button" size="icon-xs" variant="ghost" aria-label={S.outbox.remove} title={S.outbox.remove} onClick={onRemove}>
               <X className="size-3.5" aria-hidden="true" />
             </Button>
