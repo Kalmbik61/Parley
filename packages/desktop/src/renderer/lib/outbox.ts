@@ -10,7 +10,8 @@
  *
  * Владелец может держать очередь затвором (`options.ready`): пока он закрыт, голова остаётся `pending` и не уходит;
  * когда затвор мог открыться, владелец зовёт `kick`. Ждущий элемент (не в полёте) можно убрать (`remove`) или
- * пустить вперёд очереди (`prioritize`).
+ * пустить вперёд очереди (`prioritize`). Элемент, чья попытка вернула `retry` (получатель занят или ждёт человека),
+ * получает отметку `retrying`: его тоже можно убрать, хотя он «в полёте».
  */
 
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
@@ -36,6 +37,8 @@ export interface OutboxState<P> {
   byKey: Record<string, readonly OutboxItem<P>[]>;
   /** Id элемента в полёте по ключу; нет ключа — очередь свободна. */
   flying: Record<string, string>;
+  /** Id элемента по ключу, чья попытка вернула `retry`: отметка держится, пока он не ушёл, не отказал и не убран. */
+  retrying: Record<string, string>;
 }
 
 export interface Outbox<P> {
@@ -47,7 +50,10 @@ export interface Outbox<P> {
    * повтором: так ручной Retry обновляет метку времени отправки (`{ ...payload, ...patch }`).
    */
   retry(key: string, id: string, patch?: Partial<P>): void;
-  /** Убрать `failed`, `sent` или ждущий `pending`; элемент в полёте не убирается (спека, 5). */
+  /**
+   * Убрать `failed`, `sent` или ждущий `pending`; элемент в первой попытке не убирается (спека, 5). Элемент с отметкой
+   * `retrying` убирается всегда: между попытками сразу, во время попытки — когда она вернёт не `sent`.
+   */
   remove(key: string, id: string): void;
   /** Discard the key's deliveries and ignore completion or retry of a superseded attempt. */
   clear(key: string): void;
@@ -71,10 +77,13 @@ export function createOutbox<P>(
   attempt: (key: string, item: OutboxItem<P>) => Promise<AttemptResult>,
   options: OutboxOptions<P> = {},
 ): Outbox<P> {
-  const store = create<OutboxState<P>>(() => ({ byKey: {}, flying: {} }));
+  const store = create<OutboxState<P>>(() => ({ byKey: {}, flying: {}, retrying: {} }));
   let nextId = 0;
   /** Поколение: `resetForTests` гасит попытки, начатые до сброса. */
   let epoch = 0;
+  /** Элементы, чья попытка идёт сейчас (не ждёт `wait`), и те из них, что человек уже убрал. */
+  const attempting = new Set<string>();
+  const doomed = new Set<string>();
 
   const items = (key: string): readonly OutboxItem<P>[] => store.getState().byKey[key] ?? NONE;
   const setItems = (key: string, update: (was: readonly OutboxItem<P>[]) => readonly OutboxItem<P>[]): void =>
@@ -86,10 +95,18 @@ export function createOutbox<P>(
   const setFlying = (key: string, id: string | null): void =>
     store.setState((state) => {
       const flying = { ...state.flying };
-      if (id === null) delete flying[key];
-      else flying[key] = id;
-      return { flying };
+      if (id !== null) {
+        flying[key] = id;
+        return { flying };
+      }
+      delete flying[key];
+      if (!(key in state.retrying)) return { flying };
+      const retrying = { ...state.retrying };
+      delete retrying[key];
+      return { flying, retrying };
     });
+  const markRetrying = (key: string, id: string): void =>
+    store.setState((state) => (state.retrying[key] === id ? state : { retrying: { ...state.retrying, [key]: id } }));
 
   const settle = (key: string, id: string, outcome: AttemptResult): void => {
     if (outcome.kind === 'failed') patch(key, id, { status: 'failed' });
@@ -106,6 +123,7 @@ export function createOutbox<P>(
       return;
     }
     const current = (): boolean => started === epoch && store.getState().flying[key] === id;
+    attempting.add(id);
     let result: Promise<AttemptResult>;
     try {
       result = attempt(key, item);
@@ -115,11 +133,20 @@ export function createOutbox<P>(
     void result
       .catch((): AttemptResult => ({ kind: 'failed' }))
       .then(async (outcome) => {
+        attempting.delete(id);
         if (!current()) return;
+        // Человек убрал элемент во время повторной попытки: ушло — это отправленное, не ушло — убираем.
+        if (doomed.delete(id) && outcome.kind !== 'sent') {
+          patch(key, id, null);
+          setFlying(key, null);
+          pump(key);
+          return;
+        }
         if (outcome.kind !== 'retry') {
           settle(key, id, outcome);
           return;
         }
+        markRetrying(key, id);
         await outcome.wait().catch(() => undefined);
         if (current()) run(key, id, started);
       });
@@ -151,18 +178,35 @@ export function createOutbox<P>(
     },
     remove(key, id) {
       const item = items(key).find((entry) => entry.id === id);
-      if (item === undefined || (item.status === 'pending' && store.getState().flying[key] === id)) return;
+      if (item === undefined) return;
+      if (item.status === 'pending' && store.getState().flying[key] === id) {
+        if (store.getState().retrying[key] !== id) return;
+        if (attempting.has(id)) {
+          doomed.add(id);
+          return;
+        }
+        patch(key, id, null);
+        setFlying(key, null);
+        pump(key);
+        return;
+      }
       patch(key, id, null);
       pump(key);
     },
     clear(key) {
+      for (const item of items(key)) {
+        attempting.delete(item.id);
+        doomed.delete(item.id);
+      }
       store.setState((state) => {
         if (!(key in state.byKey) && !(key in state.flying)) return state;
         const byKey = { ...state.byKey };
         const flying = { ...state.flying };
+        const retrying = { ...state.retrying };
         delete byKey[key];
         delete flying[key];
-        return { byKey, flying };
+        delete retrying[key];
+        return { byKey, flying, retrying };
       });
     },
     prioritize(key, id, payloadPatch) {
@@ -186,7 +230,9 @@ export function createOutbox<P>(
     items,
     resetForTests() {
       epoch += 1;
-      store.setState({ byKey: {}, flying: {} });
+      attempting.clear();
+      doomed.clear();
+      store.setState({ byKey: {}, flying: {}, retrying: {} });
     },
   };
 }
@@ -194,6 +240,11 @@ export function createOutbox<P>(
 /** Элементы очереди по ключу для React; пустая — один и тот же массив. */
 export function useOutboxItems<P>(outbox: Outbox<P>, key: string): readonly OutboxItem<P>[] {
   return outbox.store((state) => state.byKey[key] ?? NONE);
+}
+
+/** Id элемента с отметкой `retrying` по ключу; `null` — такого нет. */
+export function useOutboxRetrying<P>(outbox: Outbox<P>, key: string): string | null {
+  return outbox.store((state) => state.retrying[key] ?? null);
 }
 
 /** Id элемента в полёте по ключу; `null` — очередь свободна. */

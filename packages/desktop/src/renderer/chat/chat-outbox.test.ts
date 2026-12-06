@@ -448,6 +448,26 @@ describe('chatOutbox — затвор на время хода', () => {
     expect(useChatUiStore.getState().promptEchoes[KEY]).toMatchObject([{ id, state: 'confirmed', promptId: 'first-prompt' }]);
   });
 
+  it('blocked-цикл: отметка retrying ставится, × убирает сообщение, повторы прекращаются, следующее уходит', async () => {
+    let reason: 'blocked' | null = 'blocked';
+    bridge.setHandler('pty.send', () =>
+      reason === null ? { inserted: true, submitted: true, reason: null } : { inserted: false, submitted: false, reason },
+    );
+    const id = chatOutbox.enqueue(KEY, payload('stuck'));
+    chatOutbox.enqueue(KEY, payload('next'));
+    await flush();
+    expect(chatOutbox.store.getState().retrying[KEY]).toBe(id);
+    expect(sentTexts()).toEqual(['stuck']);
+    await vi.advanceTimersByTimeAsync(CHAT_RETRY_MS);
+    expect(sentTexts()).toEqual(['stuck', 'stuck']);
+    reason = null;
+    chatOutbox.remove(KEY, id);
+    await flush();
+    expect(chatOutbox.items(KEY).map((entry) => entry.payload.text)).not.toContain('stuck');
+    await vi.advanceTimersByTimeAsync(CHAT_RETRY_MS * 3);
+    expect(sentTexts()).toEqual(['stuck', 'stuck', 'next']);
+  });
+
   it('живая сессия с идущим ходом: сообщение не уходит; ход закрылся — уходит', async () => {
     live();
     setFeed([prompt('p1', 'go')]);
