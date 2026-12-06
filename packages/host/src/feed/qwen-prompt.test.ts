@@ -162,6 +162,76 @@ describe('native Qwen dialogs', () => {
       expect(io.write.mock.calls).toEqual([['3'], ['Orange'], ['\r']]);
     });
 
+    it('accepts an echo that appears 1.5 seconds after the text was typed', async () => {
+      vi.useFakeTimers();
+      try {
+        let reads = 0;
+        const io = fixture(() => ++reads <= 38 ? editor : echo('Orange'));
+        const result = answerQwenPrompt(question(nativeQuestion), { kind: 'question', answers: { 'Which colour?': 'Orange' } }, io);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(await result).toBe(true);
+        expect(io.write.mock.calls).toEqual([['3'], ['Orange'], ['\r']]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    describe('resuming a custom answer left by a failed attempt', () => {
+      const resume = { resume: true };
+      const decide = (text: string) => ({ kind: 'question', answers: { 'Which colour?': text } }) as const;
+      const io = (lines: () => string[], onWrite: (keys: string) => void = () => {}) => {
+        const write = vi.fn(onWrite);
+        return { current: () => true, screen: lines, write };
+      };
+
+      it('presses only Enter when the editor already holds the whole short answer', async () => {
+        const target = io(() => echo('Orange'));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['\r']]);
+      });
+
+      it('presses only Enter when the editor shows the tail of a long answer', async () => {
+        const target = io(() => echo(longOtherEcho));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide(longOther), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['\r']]);
+      });
+
+      it('types the text without pressing the row number when the editor is empty', async () => {
+        let lines = editor;
+        const target = io(() => lines, keys => { if (keys === 'Orange') lines = echo('Orange'); });
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['Orange'], ['\r']]);
+      });
+
+      it('writes nothing when the editor holds someone else\'s text', async () => {
+        const target = io(() => echo('someone else'));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(false);
+        expect(target.write).not.toHaveBeenCalled();
+      });
+
+      it('writes nothing when feedback covers the open editor', async () => {
+        const target = io(() => [...echo('Orange'), ...feedback]);
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(false);
+        expect(target.write).not.toHaveBeenCalled();
+      });
+
+      it('still opens the editor itself when it is closed', async () => {
+        let lines = nativeQuestion;
+        const target = io(() => lines, keys => {
+          if (keys === '3') lines = editor;
+          if (keys === 'Orange') lines = echo('Orange');
+        });
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target, resume)).toBe(true);
+        expect(target.write.mock.calls).toEqual([['3'], ['Orange'], ['\r']]);
+      });
+
+      it('does not take over an open editor without resume', async () => {
+        const target = io(() => echo('Orange'));
+        expect(await answerQwenPrompt(question(nativeQuestion), decide('Orange'), target)).toBe(false);
+        expect(target.write).not.toHaveBeenCalled();
+      });
+    });
+
     it.each(['missing', 'placeholder', 'unrelated', 'unselected', 'unstable', 'changed before Enter'])('does not submit an %s echo', async change => {
       let reads = 0;
       const io = fixture(() => {
