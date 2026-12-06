@@ -8,7 +8,7 @@ All notable changes to Parley are documented in this file.
 
 ### Fixed
 
-- **Grok Chat and Terminal work again, as two views of one native Grok process.** xAI disabled leader mode remotely, so Parley now runs the Grok terminal UI alone and reads the conversation from the journal Grok writes to disk. A turn typed in either view appears in both, and switching views does not restart Grok. From Chat you can send a message, stop a running turn, answer a question with one choice, allow or deny a command, and approve a plan. Free-text answers, several questions at once, plan feedback, folder trust and any menu Parley does not recognize stay in Terminal, where Chat shows a waiting notice. Mail to a free session is typed into the terminal. The team rules, memory and role of a session reach Grok through `--rules` on every launch and resume.
+- **Grok Chat and Terminal work again, as two views of one native Grok process.** xAI disabled leader mode remotely, so Parley now runs the Grok terminal UI alone and reads the conversation from the journal Grok writes to disk. A turn typed in either view appears in both, and switching views does not restart Grok. From Chat you can send a message, stop a running turn, answer a question with one choice, allow or deny a command or an MCP tool call, and approve a plan. Free-text answers, several questions at once, plan feedback, folder trust and any menu Parley does not recognize stay in Terminal, where Chat shows a waiting notice. Mail to a free session is typed into the terminal. The team rules, memory and role of a session reach Grok through `--rules` on every launch and resume.
 
 ## 0.42.0
 
