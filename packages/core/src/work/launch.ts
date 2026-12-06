@@ -185,6 +185,8 @@ export interface LaunchPlan {
     mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>;
     savedId: string | null;
     firstContext?: string;
+    /** The current session layer for the native TUI (`--rules`), on every launch and resume. */
+    rules?: string;
   };
   /** Session-scoped values for the native Kimi PTY and its inherited MCP environment. */
   kimiNative?: {
@@ -619,6 +621,7 @@ async function plan(
   let blockBytes;
   let instructionsFile: string | undefined;
   let grokContext: string | undefined;
+  let grokRules: string | undefined;
   const hasSessionLayer = hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer || grok;
   const [globalParley, parley] = hasSessionLayer || kimi
     ? await Promise.all([readGlobalParleyMd(parleyHome()), readParleyMd(projectPath)])
@@ -679,6 +682,7 @@ async function plan(
     blockBytes = layer.blockBytes;
     diagnostics.push(...layer.warnings);
     if (grok && !resuming && layer.text !== '') grokContext = layer.text;
+    if (grok && layer.text !== '') grokRules = layer.text;
     if (hasSystemLayer) subs.systemPrompt = layer.text;
     if (hasDeveloperLayer) subs.developerInstructions = developerInstructions(layer.text);
     if (hasInstructionsLayer) {
@@ -761,6 +765,7 @@ async function plan(
       ({ name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) })),
     savedId: session.providerSessionId,
     ...(grokContext === undefined ? {} : { firstContext: grokContext }),
+    ...(grokRules === undefined ? {} : { rules: grokRules }),
   } : undefined;
   const { command, args } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
     : resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);

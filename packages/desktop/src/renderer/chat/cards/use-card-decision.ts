@@ -14,24 +14,25 @@ import { cardKey } from '../ui-store.js';
 export interface CardDecision {
   /** Ключ карточки в сторах (`cardKey`). */
   key: string;
-  /** Запрос уже в пути — кнопки выключены. */
+  /** Запрос уже в пути или окну отвечать нечем — кнопки выключены. */
   deciding: boolean;
   note: CardNote | null;
   decide: (decision: FeedDecision) => void;
 }
 
 export function useCardDecision(cardId: string): CardDecision {
-  const { sessionRef, readOnly, decideInContext } = useChatEnv();
+  const { sessionRef, readOnly, cardsInTerminal, decideInContext } = useChatEnv();
+  const closed = readOnly === true || cardsInTerminal === true;
   const key = cardKey(refKey(sessionRef), cardId);
-  const deciding = useFeedStore((state) => state.deciding[key] === true) || readOnly === true;
+  const deciding = useFeedStore((state) => state.deciding[key] === true) || closed;
   const note = useFeedStore((state) => state.notes[key] ?? null);
   const decide = useCallback(
     (decision: FeedDecision): void => {
-      if (readOnly) return;
+      if (closed) return;
       void useFeedStore.getState().decide(sessionRef, cardId, decision, decideInContext);
     },
     // `sessionRef` по значению — по его ключу.
-    [key, readOnly, decideInContext],
+    [key, closed, decideInContext],
   );
   return { key, deciding, note, decide };
 }

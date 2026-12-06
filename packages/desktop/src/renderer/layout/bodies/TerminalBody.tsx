@@ -13,7 +13,7 @@
 
 import { useEffect, useMemo } from 'react';
 import type { WorkSession } from '@parley/core';
-import { refKey, type SessionRef } from '@parley/protocol';
+import { GROK_SHARED_TERMINAL_FEATURE, refKey, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { PanelHost } from '../../browser/panel/PanelHost.js';
 import { ChatToolbar } from '../../chat/ChatToolbar.js';
@@ -21,6 +21,7 @@ import { useGrokState } from '../../chat/GrokConfigMenu.js';
 import { ChatView } from '../../chat/ChatView.js';
 import { useChatUiStore } from '../../chat/ui-store.js';
 import { FilePathLinksContext, type FilePathLinks } from '../../components/rooms/FilePathText.js';
+import { useHostFeature } from '../../lib/capabilities.js';
 import { effectiveView, useFeedAvailability, useHostHasFeed, useSessionStarted, type TerminalTab } from '../../lib/feed-view.js';
 import { sessionCwd } from '../../terminal/links.js';
 import type { SendWithToastDeps } from '../../terminal/send.js';
@@ -45,7 +46,9 @@ export function TerminalBody({ workKey, tab, session, sessionRef, active, bridge
   const available = useFeedAvailability()(session.provider);
   const started = useSessionStarted(sessionRef);
   const grok = session.provider === 'grok';
-  const grokState = useGrokState(bridge, sessionRef, grok && available === true);
+  // A host with the shared terminal has no ACP state of Grok to read.
+  const grokShared = useHostFeature(GROK_SHARED_TERMINAL_FEATURE);
+  const grokState = useGrokState(bridge, sessionRef, grok && available === true && !grokShared);
   const view = effectiveView(tab, available, started);
   const key = refKey(sessionRef);
   const chatDraft = available === true && session.provider !== 'kimi';

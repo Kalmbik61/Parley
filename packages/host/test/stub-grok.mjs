@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Deterministic ACP peer for Desktop E2E. Envelopes mirror tools/grok-mock-lab/fixtures.
+// Deterministic Grok CLI for Desktop E2E: the native TUI with its journal, and the ACP peer of the Windows runtime,
+// whose envelopes mirror tools/grok-mock-lab/fixtures.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { clearInterval, clearTimeout, setInterval, setTimeout } from 'node:timers';
@@ -36,53 +37,236 @@ if (args.join(' ') === '--no-auto-update inspect --json') {
 }
 const leaderSocket = flagValue('--leader-socket');
 const sessionFlag = args.includes('--session-id') ? '--session-id' : args.includes('--resume') ? '--resume' : undefined;
-if (leaderSocket && sessionFlag && !args.includes('agent')) {
-  writeFileSync(leaderSocket, '');
+if (leaderSocket && sessionFlag && !args.includes('agent')) await terminal();
+
+// The native TUI: it writes the journal of its conversation as Grok does, keeps a composer on screen and takes input.
+// A prompt starting with `E2E wait` stays running until Ctrl+C, `E2E early` is taken back into the composer by it with no end
+// of the turn, `E2E question`, `E2E write` and `E2E mcp` stop at a dialog
+// that one key answers. A folder holding `.grok-stub-trust` asks for trust first, and writes no journal before `y`.
+async function terminal() {
   const id = flagValue(sessionFlag);
-  const file = stateFile(id);
-  const seen = new Set();
-  const replyOf = (turn) => (turn.updates ?? []).map(item => {
-    const content = item.update?.content;
-    return content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
-  }).join('');
-  const mirror = () => {
-    if (!existsSync(file)) return;
-    let thread;
-    try { thread = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
-    for (const turn of thread.history ?? []) {
-      if (seen.has(turn.promptId)) continue;
-      seen.add(turn.promptId);
-      if (String(turn.promptId).startsWith('fixture-native-')) continue;
-      console.log(String(turn.prompt ?? ''));
-      const reply = replyOf(turn);
-      if (reply) console.log(reply);
-    }
+  if (!profile || !/^[a-f0-9-]{36}$/i.test(id)) throw new Error('Missing or invalid fixture conversation');
+  const cwd = process.cwd();
+  const dir = path.join(profile, 'sessions', encodeURIComponent(cwd), id);
+  const valued = new Set(['--leader-socket', '--session-id', '--resume', '--rules']);
+  const positional = args.filter((arg, at) => !arg.startsWith('--') && !valued.has(args[at - 1])).at(-1);
+  const trustFile = path.join(cwd, '.grok-stub-trust');
+  const append = (file, text) => appendFileSync(path.join(dir, file), text);
+  const record = (type, extra = {}) => append('events.jsonl', JSON.stringify({ ts: new Date().toISOString(), type, ...extra }) + '\n');
+  let event = 0;
+  const journal = (update, method = 'session/update') => append('updates.jsonl', JSON.stringify({
+    timestamp: Math.floor(Date.now() / 1000), timestamp_us: Date.now() * 1000, method,
+    params: { sessionId: id, update, _meta: { eventId: `${id}-${process.pid}-${++event}`, agentTimestampMs: Date.now() } },
+  }) + '\n');
+  const say = text => {
+    journal({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+    shown.push(text);
   };
-  const timer = setInterval(mirror, 40);
-  timer.unref?.();
-  console.log('Grok fixture Terminal ready');
-  createInterface({ input: process.stdin }).on('line', prompt => {
-    if (prompt.trim() === '/exit') {
-      clearInterval(timer);
-      process.exit(0);
+
+  const shown = [];
+  let composer = '';
+  let turns = 0;
+  let running = false;
+  let dialog;
+  let quitting = false;
+  // A prompt starting with `E2E early` is interrupted before its first token: Ctrl+C puts it back into the composer and no
+  // end of the turn is written, as Grok 1.0.97 does.
+  let restore;
+  let trusting = existsSync(trustFile);
+  const width = 70;
+  const bar = rows => rows.map(row => `  ┃  ${row}`.trimEnd());
+  const draw = () => {
+    // As Grok: while a turn runs, the status row above the composer or the dialog ends with [stop], and the footer
+    // offers Ctrl+c:cancel.
+    const status = running ? ['  ⠦ Waiting for response… 1.6s      1.6s ⇣1k [stop]'] : [];
+    const bottom = dialog
+      ? [...status, ...bar(['', ...dialog.rows, '']), `  ${dialog.footer}`]
+      : [...status, `  ╭${'─'.repeat(width)}╮`, `  │ ❯ ${composer.replace(/\n/g, ' ').slice(-(width - 4)).padEnd(width - 3)}│`,
+        `  ╰${'─'.repeat(width - 18)} Grok 4.7 (high) ─╯`,
+        running ? '  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts' : '  Shift+Tab:mode  │  Ctrl+x:shortcuts'];
+    const screen = trusting
+      ? ['  Do you trust the contents of this directory?', '', '      Yes, proceed                 y', '      No, quit                     n']
+      : ['  Grok fixture Terminal', ...shown.slice(-6).map(text => `     ${text}`), '', ...bottom];
+    process.stdout.write(`\x1b[2J\x1b[H${screen.join('\r\n')}`);
+  };
+
+  const end = (stop, outcome) => {
+    running = false;
+    dialog = undefined;
+    // As Grok: the event of the end is written some milliseconds before the update.
+    record('turn_ended', { outcome });
+    setTimeout(() => {
+      journal({ sessionUpdate: 'turn_completed', stop_reason: stop }, '_x.ai/session/update');
+      draw();
+    }, 20);
+  };
+  const done = (toolCallId, rawOutput) => journal({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput });
+
+  const question = () => {
+    const toolCallId = `call-question-${turns}`;
+    const asked = 'Which color do you prefer?';
+    const options = [{ label: 'Red', description: 'Prefer red.' }, { label: 'Blue', description: 'Prefer blue.' }];
+    journal({ sessionUpdate: 'tool_call', toolCallId, title: 'ask_user_question', rawInput: { questions: [{ question: asked, options }] },
+      _meta: { 'x.ai/tool': { name: 'ask_user_question', kind: 'ask_user' } } });
+    dialog = {
+      rows: [asked, '', '1 (○) Red   Prefer red.', '2 (○) Blue  Prefer blue.', 'z (○) Type your answer here', '',
+        '↑/↓ navigate · y copy    Enter:submit'],
+      footer: 'Tab:next answer  │  Esc:scrollback',
+      key(key) {
+        const picked = options[Number(key) - 1];
+        if (!picked) return;
+        done(toolCallId, { type: 'AskUserQuestion', UserAnswered: { answers: [
+          { question: asked, options: options.map(option => option.label), picked: [picked.label] }] } });
+        dialog = undefined;
+        say(`Question answer: ${picked.label}`);
+        end('end_turn', 'completed');
+      },
+    };
+    draw();
+  };
+
+  const permission = () => {
+    const toolCallId = `call-write-${turns}`;
+    const command = 'echo approved >> grok-notes.txt';
+    journal({ sessionUpdate: 'tool_call', toolCallId, title: 'run_terminal_command', rawInput: { command },
+      _meta: { 'x.ai/tool': { name: 'run_terminal_command', kind: 'execute' } } });
+    journal({ sessionUpdate: 'tool_call_update', toolCallId, title: `Execute \`${command}\``, rawInput: { command },
+      content: [{ type: 'content', content: { type: 'text', text: 'Write the note' } }] });
+    record('permission_requested', { tool_name: 'run_terminal_command' });
+    dialog = {
+      rows: ['›  Write the note', `│ ${command}`, '←/→ widen/narrow scope · e edit pattern', '', '3 (●) Yes, proceed',
+        '4 (○) No, reject (type to add feedback)'],
+      footer: '3/4:select  │  Tab:next option  │  Ctrl+c:cancel  │  Esc:scrollback',
+      key(key) {
+        if (key !== '3' && key !== '4') return;
+        record('permission_resolved', { tool_name: 'run_terminal_command', decision: key === '3' ? 'allow' : 'reject', wait_ms: 100 });
+        if (key === '3') appendFileSync(path.join(cwd, 'grok-notes.txt'), 'approved\n');
+        done(toolCallId, { type: 'Bash', exit_code: key === '3' ? 0 : 1 });
+        dialog = undefined;
+        say(key === '3' ? 'Command allowed' : 'Command rejected');
+        end('end_turn', 'completed');
+      },
+    };
+    draw();
+  };
+
+  // An MCP tool asks as Grok 1.0.97 does: the permission is for `use_tool`, the dialog names the tool and has no command.
+  const mcpPermission = () => {
+    const toolCallId = `call-mcp-${turns}`;
+    journal({ sessionUpdate: 'tool_call', toolCallId, title: 'use_tool', rawInput: { tool_name: 'parley__get_map', tool_input: {} },
+      _meta: { 'x.ai/tool': { name: 'use_tool', kind: 'use_tool' } } });
+    record('permission_requested', { tool_name: 'use_tool' });
+    dialog = {
+      rows: ['›  Allow (Parley) Get Map?', '│ (Parley) Get Map', '← widen scope', '', '2 (○) Always allow: (Parley) Get Map', '3 (●) Yes',
+        '4 (○) No, reject (type to add feedback)', '5 (○) Never allow: (Parley) Get Map',
+        "  (○) Yes, and don't ask again for anything (always-approve mode)"],
+      footer: '2/5:select  │  Tab:next option  │  ←:scope  │  Ctrl+c:cancel  │  Esc:scrollback',
+      key(key) {
+        if (!['2', '3', '4', '5'].includes(key)) return;
+        const allow = key === '2' || key === '3';
+        record('permission_resolved', { tool_name: 'use_tool', decision: allow ? 'allow' : 'reject', wait_ms: 100 });
+        if (allow) appendFileSync(path.join(cwd, 'grok-mcp.txt'), 'called\n');
+        done(toolCallId, { type: 'MCP', tool_name: 'get_map', server_name: 'parley', output: { OkayOutput: 'map' } });
+        dialog = undefined;
+        say(allow ? 'Tool allowed' : 'Tool rejected');
+        end('end_turn', 'completed');
+      },
+    };
+    draw();
+  };
+
+  const submit = prompt => {
+    running = true;
+    const turn = turns++;
+    shown.push(`❯ ${prompt}`);
+    record('turn_started', { turn_number: turn });
+    draw();
+    // As Grok: the records of a turn follow its start, and a call comes once the model answered.
+    setTimeout(() => {
+      journal({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: prompt }, _meta: { promptIndex: turn } });
+      if (prompt.startsWith('E2E early')) { restore = prompt; return draw(); }
+      if (prompt.startsWith('E2E wait')) say('Waiting for cancellation');
+      else if (prompt.startsWith('E2E question')) return question();
+      else if (prompt.startsWith('E2E write')) return permission();
+      else if (prompt.startsWith('E2E mcp')) return mcpPermission();
+      else {
+        say(`Grok answered: ${prompt}`);
+        end('end_turn', 'completed');
+      }
+      draw();
+    }, 60);
+  };
+
+  const open = () => {
+    trusting = false;
+    mkdirSync(dir, { recursive: true });
+    // As Grok 1.0.97: `updates.jsonl` is created by the first turn, not before.
+    turns = existsSync(path.join(dir, 'updates.jsonl'))
+      ? readFileSync(path.join(dir, 'updates.jsonl'), 'utf8').split('\n').filter(line => line.includes('"user_message_chunk"')).length : 0;
+    record('mcp_server_connected', { server_name: 'parley' });
+    draw();
+    if (positional) submit(positional);
+  };
+
+  const take = key => {
+    if (key !== '\x03') quitting = false;
+    if (trusting) {
+      if (key === 'n') process.exit(0);
+      if (key !== 'y') return;
+      rmSync(trustFile, { force: true });
+      return open();
     }
-    if (!prompt.trim() || !existsSync(file)) return;
-    const thread = JSON.parse(readFileSync(file, 'utf8'));
-    const promptId = `fixture-native-${(thread.turn ?? 0) + 1}`;
-    const text = `Terminal answered: ${prompt}`;
-    thread.turn = (thread.turn ?? 0) + 1;
-    thread.history = [...(thread.history ?? []), {
-      prompt, promptId, stopReason: 'end_turn', updates: [{
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
-        meta: { eventId: `native-${promptId}`, promptId },
-      }],
-    }];
-    writeFileSync(file, JSON.stringify(thread));
-    seen.add(promptId);
-    console.log(text);
+    if (dialog) {
+      appendFileSync(path.join(cwd, '.grok-stub-keys'), JSON.stringify(key) + '\n');
+      return dialog.key(key);
+    }
+    if (key === '\x03') {
+      if (restore !== undefined) { composer = restore; restore = undefined; running = false; }
+      else if (running) end('cancelled', 'cancelled');
+      else if (composer !== '') composer = '';
+      // A second Ctrl+C on a free TUI quits it, as the real one does (`Ctrl+c:press again to quit`).
+      else if (quitting) process.exit(0);
+      else quitting = true;
+    } else if (key === '\r') {
+      const prompt = composer.trim();
+      if (!prompt || running) return;
+      composer = '';
+      if (prompt === '/exit') process.exit(0);
+      return submit(prompt);
+    } else if (key >= ' ') composer += key;
+    draw();
+  };
+
+  writeFileSync(leaderSocket, '');
+  process.stdin.setRawMode(true);
+  process.stdin.setEncoding('utf8');
+  process.stdout.write('\x1b[?2004h');
+  if (trusting) draw();
+  else open();
+  let input = '';
+  process.stdin.on('data', data => {
+    input += data;
+    while (input !== '') {
+      if (input.startsWith('\x1b[200~')) {
+        const close = input.indexOf('\x1b[201~');
+        if (close === -1) return;
+        composer += input.slice(6, close).replace(/\r\n?/g, '\n');
+        input = input.slice(close + 6);
+        draw();
+        continue;
+      }
+      // Replies of the terminal emulator and arrow keys are not text.
+      if (input[0] === '\x1b') {
+        const sequence = input[1] === '[' ? /^[0-9;?>]*[ -/]*[@-~]/.exec(input.slice(2)) : null;
+        input = input.slice(sequence ? 2 + sequence[0].length : 1);
+        continue;
+      }
+      const key = input[0];
+      input = input.slice(1);
+      take(key);
+    }
   });
   await new Promise(resolve => process.stdin.once('end', resolve));
-  clearInterval(timer);
   process.exit(0);
 }
 const subscriber = args.includes('agent') && args.includes('--leader') && Boolean(leaderSocket);

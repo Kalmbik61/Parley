@@ -1,0 +1,15 @@
+{"ts": "2026-12-06T10:49:07.590Z", "type": "phase_changed", "phase": "streaming_reasoning"}
+{"ts": "2026-12-06T10:49:07.590Z", "type": "phase_changed", "phase": "streaming_reasoning"}
+{"ts": "2026-12-06T10:49:07.680Z", "type": "phase_changed", "phase": "tool_execution"}
+{"ts": "2026-12-06T10:49:07.680Z", "type": "tool_started", "tool_name": "use_tool"}
+{"ts": "2026-12-06T10:49:07.681Z", "type": "phase_changed", "phase": "permission_prompt"}
+{"ts": "2026-12-06T10:49:07.681Z", "type": "permission_requested", "tool_name": "use_tool"}
+{"ts": "2026-12-06T10:51:52.205Z", "type": "permission_resolved", "tool_name": "use_tool", "decision": "allow", "wait_ms": 164524}
+{"ts": "2026-12-06T10:51:52.205Z", "type": "phase_changed", "phase": "tool_execution"}
+{"ts": "2026-12-06T10:51:52.206Z", "type": "mcp_tool_call_started", "server_name": "parley", "tool_name": "get_map", "call_id": "parley__get_map", "timeout_sec": 6000}
+{"ts": "2026-12-06T10:51:52.212Z", "type": "mcp_tool_call_completed", "server_name": "parley", "tool_name": "get_map", "call_id": "parley__get_map", "duration_ms": 5, "success": true, "is_timeout": false, "reconnect_attempted": false, "auth_retry_attempted": false}
+{"ts": "2026-12-06T10:51:52.214Z", "type": "tool_completed", "tool_name": "use_tool", "duration_ms": 8, "outcome": "success", "tool_call_id": "call-eac112d1-8dc1-49f7-b1ee-c422e6282b7a-1"}
+{"ts": "2026-12-06T10:51:52.214Z", "type": "loop_started", "loop_index": 2}
+{"ts": "2026-12-06T10:51:52.215Z", "type": "phase_changed", "phase": "waiting_for_model"}
+{"ts": "2026-12-06T10:51:54.516Z", "type": "first_token"}
+{"ts": "2026-12-06T10:51:54.516Z", "type": "phase_changed", "phase": "streaming_reasoning"}

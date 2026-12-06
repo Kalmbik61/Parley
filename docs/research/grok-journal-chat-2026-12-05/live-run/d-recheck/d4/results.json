@@ -1,0 +1,123 @@
+{
+  "D4": {
+    "hostSeesEmptyComposer": false,
+    "screenHasDialogBar": true,
+    "note": "the session was stopped by the end of the D1-D3 run; resumed by a new host on the same PARLEY_HOME (no prompt, no model turn). \"Before\" is the last feed snapshot of that run.",
+    "hostResumedByItself": false,
+    "argv": [
+      "--no-auto-update",
+      "--leader-socket",
+      "/tmp/parley-grok-KARkP0/leader.sock",
+      "--resume",
+      "9cb26830-96bc-443c-b0f3-dadf3f72d844",
+      "--rules",
+      "<layer 4540 chars, equals the first layer: true>"
+    ],
+    "itemsBefore": 17,
+    "itemsAfter": 14,
+    "turnItemsBefore": 2,
+    "turnItemsAfter": 3,
+    "promptsBefore": [
+      "Reply with exactly: RE-1",
+      "Reply with exactly: RE-2",
+      "Count from 1 to 300, one number per line."
+    ],
+    "promptsAfter": [
+      "Reply with exactly: RE-1",
+      "Reply with exactly: RE-2",
+      "Count from 1 to 300, one number per line."
+    ],
+    "duplicateIds": 0,
+    "closedPermissionCardsBefore": 4,
+    "closedPermissionCardsAfter": 0,
+    "kindsBefore": [
+      "prompt",
+      "text",
+      "tool",
+      "tool",
+      "permission",
+      "tool",
+      "permission",
+      "text",
+      "turn",
+      "prompt",
+      "tool",
+      "permission",
+      "tool",
+      "permission",
+      "text",
+      "turn",
+      "prompt"
+    ],
+    "kindsAfter": [
+      "prompt",
+      "text",
+      "tool",
+      "tool",
+      "tool",
+      "text",
+      "turn",
+      "prompt",
+      "tool",
+      "tool",
+      "text",
+      "turn",
+      "prompt",
+      "turn"
+    ],
+    "journalTurnsBeforeResume": 3,
+    "journalTurnsAfter": 3,
+    "lastJournalEventsBeforeResume": [
+      "mcp_config_resolved",
+      "mcp_server_starting",
+      "mcp_server_connected",
+      "mcp_init_completed"
+    ],
+    "systemPromptHasLayerLine": true,
+    "systemPromptSameBytes": true,
+    "secondsResumeToComposer": 1.04,
+    "composerAfter": null,
+    "journalFiles": [
+      "announcement_state.json",
+      "chat_history.jsonl",
+      "chat_history.jsonl.lock",
+      "events.jsonl",
+      "prompt_context.json",
+      "resources_state.json",
+      "rewind_points.jsonl",
+      "rewind_points.jsonl.lock",
+      "signals.json",
+      "summary.json",
+      "summary.json.lock",
+      "system_prompt.txt",
+      "title_refresh_idx",
+      "tool_definitions.json",
+      "updates.jsonl",
+      "updates.jsonl.lock",
+      "usage.json",
+      "usage.json.lock"
+    ],
+    "frame": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    24k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-1                                                                              2:38 PM\n     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM\n     ◈ Explored 1 search, called 2 tools\n     RE-1                                                                                                    2:38 PM\n     Worked for 22s\n                                                                                                                       ▴\n                                                                                                                      ━━\n     ❯ Reply with exactly: RE-2                                                                              2:38 PM   ─\n                                                                                                                       ─\n                                                                                                                       ▾\n     ◈ Called 2 tools\n     RE-2                                                                                                    2:38 PM\n     Worked for 16s\n     ❯ Count from 1 to 300, one number per line.                                                             2:38 PM\n  ┃  Turn failed: Grok stopped before this turn finished (the agent process exited or was restarted). Committed tool\n  ┃  results were kept.\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts",
+    "readyNote": "host readiness is inferred (empty composer, journal files present, no open turn): a pty.send probe would be a fourth turn",
+    "status": "fail"
+  },
+  "turnsSpent": 0,
+  "spawns": [
+    {
+      "n": 1,
+      "pid": 53043,
+      "command": "/Users/user/.grok/bin/grok",
+      "args": [
+        "--no-auto-update",
+        "--leader-socket",
+        "/tmp/parley-grok-KARkP0/leader.sock",
+        "--resume",
+        "9cb26830-96bc-443c-b0f3-dadf3f72d844",
+        "--rules",
+        "<4540 chars>"
+      ],
+      "exit": null,
+      "writes": 0
+    }
+  ]
+}

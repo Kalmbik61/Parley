@@ -29,7 +29,7 @@ function settledStatus(item: FeedPlanCard): string {
 }
 
 export function PlanCard({ item }: { item: FeedPlanCard }): JSX.Element {
-  const { bridge, workKey, tabId } = useChatEnv();
+  const { bridge, workKey, tabId, keysOnly } = useChatEnv();
   const { key, deciding, note, decide } = useCardDecision(item.cardId);
   const feedback = useChatUiStore(state => state.cardDrafts[key]?.message ?? '');
   const preview = (
@@ -37,6 +37,10 @@ export function PlanCard({ item }: { item: FeedPlanCard }): JSX.Element {
       <RoomMarkdown text={item.plan} labelOf={noLabel} onOpenExternal={(url) => void bridge.app.openExternal(url)} />
     </div>
   );
+  const openTerminal = (): void => {
+    if (workKey === undefined || tabId === undefined) return;
+    useLayoutStore.getState().apply(workKey, (layout) => updateTab(layout, tabId, { view: 'terminal' }));
+  };
   if (item.review !== undefined) {
     return (
       <CardFrame item={item} status={item.state === 'pending' ? null : settledStatus(item)}>
@@ -46,18 +50,26 @@ export function PlanCard({ item }: { item: FeedPlanCard }): JSX.Element {
         {item.review.feedback === undefined ? null : <p className="m-0 whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{item.review.feedback}</p>}
         {item.state !== 'pending' ? null : (
           <>
-            <Textarea aria-label={S.chat.card.denyMessage} placeholder={S.chat.card.denyMessage}
-              data-testid="card-plan-feedback" value={feedback} maxLength={FEED_DECISION_MESSAGE_LIMIT} disabled={deciding}
-              onChange={event => useChatUiStore.getState().setCardDraft(key, { message: event.target.value })} />
+            {keysOnly === true ? null : (
+              <Textarea aria-label={S.chat.card.denyMessage} placeholder={S.chat.card.denyMessage}
+                data-testid="card-plan-feedback" value={feedback} maxLength={FEED_DECISION_MESSAGE_LIMIT} disabled={deciding}
+                onChange={event => useChatUiStore.getState().setCardDraft(key, { message: event.target.value })} />
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" size="xs" data-testid="card-plan-approve" disabled={deciding}
                 onClick={() => decide({ kind: 'plan-review', action: 'approve' })}>
                 {S.rooms.accept}
               </Button>
-              <Button type="button" size="xs" variant="outline" data-testid="card-plan-return" disabled={deciding || feedback.trim() === ''}
-                onClick={() => decide({ kind: 'plan-review', action: 'return', feedback: feedback.trim() })}>
-                {S.rooms.returnForRework}
-              </Button>
+              {keysOnly === true ? (
+                <Button type="button" size="xs" variant="outline" data-testid="card-open-terminal" onClick={openTerminal}>
+                  {S.chat.card.openTerminal}
+                </Button>
+              ) : (
+                <Button type="button" size="xs" variant="outline" data-testid="card-plan-return" disabled={deciding || feedback.trim() === ''}
+                  onClick={() => decide({ kind: 'plan-review', action: 'return', feedback: feedback.trim() })}>
+                  {S.rooms.returnForRework}
+                </Button>
+              )}
             </div>
             <CardNote note={note} />
           </>
@@ -66,11 +78,6 @@ export function PlanCard({ item }: { item: FeedPlanCard }): JSX.Element {
     );
   }
   if (item.state !== 'pending') return <CardFrame item={item} status={settledStatus(item)} />;
-
-  const openTerminal = (): void => {
-    if (workKey === undefined || tabId === undefined) return;
-    useLayoutStore.getState().apply(workKey, (layout) => updateTab(layout, tabId, { view: 'terminal' }));
-  };
   return (
     <CardFrame item={item} status={null}>
       {preview}

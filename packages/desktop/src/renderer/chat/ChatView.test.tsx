@@ -3828,3 +3828,137 @@ it('makes Kimi Chat read-only until ownership returns, without acting on a tab c
   act(() => bridge.emit('kimi.control', { ref: REF, control: { owner: 'chat', canTakeover: true } }));
   expect(await screen.findByRole('textbox')).toBeDefined();
 });
+
+describe('Chat of a native Grok TUI (shared terminal)', () => {
+  const settle = async (ms = 300): Promise<void> => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  const session = (): WorkSession => makeSession('s-01', 'Grok', { provider: 'grok' });
+  const activity = (value: 'idle' | 'working' | 'blocked', patch: Parameters<typeof makeActivity>[2] = {}): void =>
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, value, patch)]), loaded: true }));
+  const question: FeedQuestionCard = { id: 'grok:journal:card:call-1', cardId: 'grok:journal:card:call-1', at: AT, state: 'pending',
+    kind: 'question', toolName: 'ask_user_question', toolUseId: null, toolInput: {},
+    questions: [{ question: 'Which colour?', header: null, options: [{ label: 'Red', description: null }, { label: 'Blue', description: null }], multiSelect: false }] };
+  let dispose: (() => void) | undefined;
+
+  const open = async (items: FeedItem[], decisions: 'window' | 'terminal' | null = null): Promise<void> => {
+    bridge.setHandler('feed.subscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.unsubscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.snapshot', () => ({ schemaVersion: 1, mode: null, revision: 1, items, ...(decisions === null ? {} : { decisions }) }));
+    dispose = useFeedStore.getState().init(bridge);
+    useFeedStore.getState().open(REF);
+    renderBody(session(), 'chat');
+    await settle();
+  };
+  const change = async (revision: number, upsert: FeedItem[], decisions?: 'window' | 'terminal'): Promise<void> => {
+    act(() => bridge.emit('feed.changed', { ref: REF, mode: null, revision, upsert, removed: [], ...(decisions === undefined ? {} : { decisions }) }));
+    await settle();
+  };
+  const calls = (method: string) => bridge.calls.filter(call => call.method === method);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['grok-shared-terminal'],
+      methods: [...FEED_METHODS, 'feed.decide', 'feed.interrupt', 'pty.screenText'] } });
+    useProvidersStore.setState({ providers: [{ id: 'grok', label: 'Grok Build', available: true, version: '1.0.97', limits: null }], loaded: true });
+    useWorksStore.setState({ entries: [makeWork(REF.workId, { projectPath: REF.projectPath, sessions: [session()] })] });
+    bridge.setHandler('pty.screenText', () => ({ lines: ['', 'Do you trust the contents of this directory?', ''] }));
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    bridge.setHandler('feed.interrupt', () => ({ ok: true }));
+    activity('idle');
+  });
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    vi.useRealTimers();
+  });
+
+  it('types into the TUI without an ACP state and asks the host for none', async () => {
+    await open([prompt('p1', 'hi'), turn('t1')]);
+    const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: S.chat.composer.grokLabel });
+    expect(field.disabled).toBe(false);
+    expect(screen.queryByText(S.chat.grok.starting)).toBeNull();
+    expect(screen.queryByTestId('grok-config')).toBeNull();
+    expect(screen.queryByTestId('chat-stop')).toBeNull();
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+    fireEvent.change(field, { target: { value: 'next step' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await settle();
+    expect(calls('pty.send')).toEqual([{ method: 'pty.send', params: expect.objectContaining({ ref: REF, text: 'next step', submit: true }) }]);
+    expect(bridge.calls.some(call => call.method.startsWith('grok.'))).toBe(false);
+  });
+
+  it('holds a message until the running turn ends, offers no Send now and stops the turn through the feed', async () => {
+    activity('working');
+    await open([prompt('p1', 'long task')]);
+    const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: S.chat.composer.grokLabel });
+    fireEvent.change(field, { target: { value: 'after that' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await settle(3000);
+    expect(calls('pty.send')).toEqual([]);
+    expect(screen.getByText('after that')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: S.outbox.sendNow })).toBeNull();
+    fireEvent.click(screen.getByTestId('chat-stop'));
+    await settle(0);
+    expect(calls('feed.interrupt')).toEqual([{ method: 'feed.interrupt', params: { ref: REF } }]);
+    expect(bridge.notified.filter(call => call.method === 'pty.input')).toEqual([]);
+    activity('idle', { turnEndedAt: AT });
+    await change(2, [turn('t1')]);
+    await settle(1500);
+    expect(calls('pty.send')).toHaveLength(1);
+    expect(bridge.calls.some(call => call.method.startsWith('grok.'))).toBe(false);
+  });
+
+  it('invites to Terminal while the live TUI has written no journal', async () => {
+    activity('idle', { lastEventAt: null });
+    await open([]);
+    expect(screen.getByTestId('chat-terminal-prompt-title').textContent).toBe(S.chat.grok.waiting);
+    expect(screen.getByTestId('chat-terminal-prompt-screen').textContent).toBe('Do you trust the contents of this directory?');
+    activity('idle');
+    await settle();
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+  });
+
+  it('answers a card only while the host confirms its menu, once, and waits for the journal', async () => {
+    activity('blocked');
+    await open([prompt('p1', 'ask me'), question], 'terminal');
+    const option = () => screen.getByRole<HTMLInputElement>('radio', { name: 'Blue' });
+    expect(option().disabled).toBe(true);
+    expect(screen.queryByTestId('card-other')).toBeNull();
+    expect(screen.getByTestId('chat-terminal-prompt')).toBeTruthy();
+
+    await change(2, [], 'window');
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+    expect(option().disabled).toBe(false);
+    bridge.setHandler('feed.decide', () => ({ applied: false, state: 'pending', awaitingConfirmation: true }));
+    fireEvent.click(option());
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await settle();
+    expect(calls('feed.decide')).toEqual([{ method: 'feed.decide', params: { ref: REF, cardId: question.cardId,
+      decision: { kind: 'question', answers: { 'Which colour?': 'Blue' } } } }]);
+    expect(screen.getByTestId<HTMLButtonElement>('card-submit').disabled).toBe(true);
+    expect(screen.queryByTestId('card-note')).toBeNull();
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await settle();
+    // No confirmation in time: the host hands the card to Terminal and nothing is sent again.
+    await change(3, [], 'terminal');
+    expect(screen.getByTestId('chat-terminal-prompt')).toBeTruthy();
+    expect(screen.getByTestId<HTMLButtonElement>('card-submit').disabled).toBe(true);
+    expect(calls('feed.decide')).toHaveLength(1);
+    await change(4, [{ ...question, state: 'answered', answers: { 'Which colour?': 'Blue' } }]);
+    expect(screen.queryByTestId('chat-pending-cards')).toBeNull();
+  });
+
+  it('offers a plan only for approval: changes go through Terminal', async () => {
+    const plan: FeedItem = { id: 'grok:journal:card:call-2', cardId: 'grok:journal:card:call-2', at: AT, state: 'pending', kind: 'plan',
+      toolName: 'exit_plan_mode', toolUseId: null, toolInput: {}, plan: '# Plan', planFilePath: null, review: { revision: 1 } };
+    activity('blocked');
+    await open([prompt('p1', 'plan it'), plan], 'window');
+    expect(screen.getByTestId<HTMLButtonElement>('card-plan-approve').disabled).toBe(false);
+    expect(screen.queryByTestId('card-plan-return')).toBeNull();
+    expect(screen.queryByTestId('card-plan-feedback')).toBeNull();
+    expect(screen.getByTestId('card-open-terminal').textContent).toBe(S.chat.card.openTerminal);
+  });
+});

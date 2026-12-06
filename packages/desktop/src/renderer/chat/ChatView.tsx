@@ -68,7 +68,7 @@ import { toast } from 'sonner';
 import type { FeedItem } from '@parley/core';
 import { pendingCards } from '@parley/core/card-gist';
 import { needReason } from '@parley/core/stuck';
-import { HOST_ERROR_REASONS, KIMI_PTY_GENERATION_FEATURE, isCustomProviderId, refKey, type ModelOption, type PendingLetter, type SessionRef } from '@parley/protocol';
+import { GROK_SHARED_TERMINAL_FEATURE, HOST_ERROR_REASONS, KIMI_PTY_GENERATION_FEATURE, isCustomProviderId, refKey, type ModelOption, type PendingLetter, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, providerName, S } from '../../shared/strings.js';
@@ -224,8 +224,12 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const codex = provider === 'codex';
   const kimi = provider === 'kimi';
   const grok = provider === 'grok';
+  // With the shared terminal the feed comes from the journal of the native TUI; an older host runs Grok through ACP.
+  const grokShared = useHostFeature(GROK_SHARED_TERMINAL_FEATURE);
+  const grokNative = grok && grokShared;
+  const grokAcp = grok && !grokShared;
   const canReadGrokState = useHostSupports('grok.getState');
-  const localGrokState = useGrokState(bridge, sessionRef, grok && canReadGrokState && grokState === undefined);
+  const localGrokState = useGrokState(bridge, sessionRef, grokAcp && canReadGrokState && grokState === undefined);
   const grokControls = grokState ?? localGrokState;
   const providerInfo = useProvidersStore((state) => state.providers.find((item) => item.id === provider));
   const items = feed?.items ?? NO_ITEMS;
@@ -242,14 +246,15 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   );
   const { readOnly: kimiReadOnly, shared: kimiShared } = useKimiControl(bridge, sessionRef, kimi, session?.kimiTerminal !== undefined, live);
   const grokSwitching = grokControls.state?.owner === 'switching';
-  const grokReadOnly = grok && (grokSwitching || (live && (grokControls.state === null || grokControls.state.sessionId === null)));
+  const grokReadOnly = grokAcp && (grokSwitching || (live && (grokControls.state === null || grokControls.state.sessionId === null)));
   const readOnly = kimiReadOnly || grokReadOnly;
   const compactionStatus = codex && !readOnly && session !== undefined && activityEntry?.terminalStatus?.state === 'compacting'
     ? terminalStatusLabel(session, activityEntry) : null;
   const feedActive = turnActive(items);
-  // Shared Kimi activity can arrive before the feed, including turns without a new prompt row.
-  const nativeWorking = kimiShared && activity?.activity === 'working' && !activity.heldByBackground;
-  const nativeEnded = kimiShared && (activity?.activity === 'idle' || activity?.activity === 'unseen') && activity.turnEndedAt !== null;
+  // Shared Kimi activity can arrive before the feed, including turns without a new prompt row; so can that of Grok.
+  const sharedTui = kimiShared || grokNative;
+  const nativeWorking = sharedTui && activity?.activity === 'working' && !activity.heldByBackground;
+  const nativeEnded = sharedTui && (activity?.activity === 'idle' || activity?.activity === 'unseen') && activity.turnEndedAt !== null;
   const active = live && (grokControls.state?.busy === true || nativeWorking || (feedActive && !nativeEnded));
   const kimiGenerationHost = useHostFeature(KIMI_PTY_GENERATION_FEATURE);
   const kimiWaitsForCard = kimi && (kimiGenerationHost || kimiShared);
@@ -271,7 +276,13 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
     (isCustomProviderId(provider) && providerInfo?.family == null)) &&
     need?.kind !== 'startup' && need?.kind !== 'sign-in' && need?.kind !== 'limit';
   const startupWait = (kimiShared || (!kimiWaitsForCard && canReadScreen)) && need?.kind === 'startup' && activeCards.length === 0;
-  const showBanner = useHeldFor((waiting || startupWait) && !qwenWaitsForCard, BANNER_DELAY_MS);
+  // The native Grok TUI has written no journal yet (the folder trust question, a first start): only its screen says why.
+  const activityLoaded = useActivityStore((state) => state.loaded);
+  const grokStarting = grokNative && live && activityLoaded && (activity?.lastEventAt ?? null) === null;
+  // A card of the native Grok TUI takes one key: while the host cannot confirm its menu, it is answered in the terminal.
+  const cardsInTerminal = grokNative && feed?.decisions === 'terminal';
+  const showBanner = useHeldFor((waiting || startupWait || grokStarting || (cardsInTerminal && activeCards.length > 0)) &&
+    !qwenWaitsForCard, BANNER_DELAY_MS);
   const canSwitch = useHostSupports('sessions.switchAgent');
   const providerMissing = useProviderMissing(provider);
   const providerList = useProvidersStore((state) => state.providers);
@@ -305,7 +316,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const [modeBusy, setModeBusy] = useState(false);
   const [choiceBusy, setChoiceBusy] = useState(false);
   // Текст ожидания без известной нужды: у Qwen и OpenCode свой (одобрения идут в терминале), у прочих общий.
-  const waitingText = providerInfo?.family === 'qwen' ? S.chat.waitingBanner.qwenApproval : providerInfo?.family === 'opencode' ? S.chat.waitingBanner.opencodeApproval : S.chat.waitingBanner.text;
+  const waitingText = grokNative ? S.chat.grok.waiting : providerInfo?.family === 'qwen' ? S.chat.waitingBanner.qwenApproval : providerInfo?.family === 'opencode' ? S.chat.waitingBanner.opencodeApproval : S.chat.waitingBanner.text;
   const models = providerInfo?.models ?? NO_MODELS;
   // Уровни модели из карты — тот же список, по которому хост проверит выбор; модели в карте нет — уровни «Default».
   const efforts = effortChoices(providerInfo, storedModel);
@@ -544,7 +555,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
 
   // Агент работает, а видимого признака в ленте нет: последний элемент не пишущийся текст и нет карточки.
   const lastItem = items.at(-1);
-  const showWorking = !readOnly && active && !(kimiShared && blocked) &&
+  const showWorking = !readOnly && active && !(sharedTui && blocked) &&
     !(lastItem?.kind === 'text' && lastItem.streaming) && activeCards.length === 0;
   const turnStart = (feedActive ? items.findLast((item) => item.kind === 'prompt')?.at : undefined) ??
     (nativeWorking ? activity?.lastEventAt ?? null : null);
@@ -552,7 +563,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   // Stop — метод хоста: он шлёт Esc и сам закрывает ход, который CLI бросил без записи (ответа ещё не было),
   // стирая возвращённый в поле терминала текст промпта. Хост без метода — прежний Esc в терминал.
   const stop = (): void => {
-    if (grok) {
+    if (grokAcp) {
       if (canInterruptGrok && grokControls.state?.owner === 'chat') {
         void bridge.call('grok.interrupt', { ref: sessionRef, generation: grokControls.state.generation }).catch((error: unknown) => {
           console.warn('[parley] grok.interrupt', decodeIpcError(error).message);
@@ -589,12 +600,13 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
       workKey,
       tabId: tab.id,
       readOnly,
+      ...(grokNative ? { keysOnly: true, cardsInTerminal } : {}),
       ...(readOnly ? {} : { resend: (text: string) => {
         chatOutbox.enqueue(sessionKey, { ref: sessionRef, text, deps: sendDeps, requestedAt: Date.now() });
       },
       reply: (text: string) => setReplyTo({ sessionKey, quote: text }) }),
     }),
-    [bridge, sessionKey, provider, workKey, tab.id, sendDeps, readOnly],
+    [bridge, sessionKey, provider, workKey, tab.id, sendDeps, readOnly, grokNative, cardsInTerminal],
   );
 
   // Лента — цель броска карточки доски (письмо сессии); нативный drop файлов выше не затронут.
@@ -674,7 +686,8 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             localPromptIds={localPromptIds}
             {...(readOnly ? {} : {
               onRetryOutbox: (id: string) => chatOutbox.retry(sessionKey, id, { requestedAt: Date.now() }),
-              onSendNowOutbox: (id: string) => chatOutbox.prioritize(sessionKey, id, { now: true }),
+              // The host never types into a running turn of a native Grok TUI.
+              ...(grokNative ? {} : { onSendNowOutbox: (id: string) => chatOutbox.prioritize(sessionKey, id, { now: true }) }),
             })}
             onRemoveOutbox={(id) => chatOutbox.remove(sessionKey, id)}
             letters={letters}
@@ -690,9 +703,9 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
         </ImagePreviewHost>
         {showCard && !kimiReadOnly ? <NotRunningCard sessionRef={sessionRef} onResume={() => resumeSession(bridge, sessionRef)} /> : null}
         {switchKind !== null && session !== undefined ? <SwitchBanner session={session} kind={switchKind} sessionRef={sessionRef} label={providerLabel} /> : null}
-        {!readOnly && !grok && showBanner && kimiWaitsForCard ? (
+        {!readOnly && !grokAcp && showBanner && kimiWaitsForCard ? (
           <WaitingBanner workKey={workKey} tabId={tab.id} text={S.chat.kimi.waitingForRequest} showTerminal={kimiShared} />
-        ) : !readOnly && !grok && showBanner && canReadScreen ? (
+        ) : !readOnly && !grokAcp && showBanner && canReadScreen ? (
           <TerminalPromptPanel
             workKey={workKey}
             tabId={tab.id}
@@ -701,8 +714,8 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
             title={need === null ? waitingText : needReason(need, new Date(), providerName(provider, providerInfo?.label ?? ''))}
             active={visible}
           />
-        ) : !readOnly && !grok && showBanner ? (
-          <WaitingBanner workKey={workKey} tabId={tab.id} {...(providerInfo?.family === 'qwen' || providerInfo?.family === 'opencode' ? { text: waitingText } : {})} />
+        ) : !readOnly && !grokAcp && showBanner ? (
+          <WaitingBanner workKey={workKey} tabId={tab.id} {...(grokNative || providerInfo?.family === 'qwen' || providerInfo?.family === 'opencode' ? { text: waitingText } : {})} />
         ) : null}
         {trustCard === undefined ? null : <WaitingForTrust cardId={trustCard.id} testId="chat-waiting-for-trust" className="mx-3 mb-2" />}
         {showHooksHint ? (
@@ -760,7 +773,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
           attachments={attachments}
           onAttachmentsChange={(next) => useChatUiStore.getState().setAttachments(sessionKey, next)}
           onSubmit={submit}
-          {...(active && (grok ? canInterruptGrok : !kimiShared || canInterrupt) ? { onStop: stop } : {})}
+          {...(active && (grokAcp ? canInterruptGrok : !sharedTui || canInterrupt) ? { onStop: stop } : {})}
         />}
       </div>
     </ChatEnvContext.Provider>

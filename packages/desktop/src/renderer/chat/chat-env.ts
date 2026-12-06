@@ -15,6 +15,10 @@ export interface ChatEnv {
   provider?: string;
   readOnly?: boolean;
   decideInContext?: CardDecisionRoute;
+  /** Карточку принимает одна клавиша TUI (родной Grok): своего текста и замечаний к плану нет. */
+  keysOnly?: boolean;
+  /** Сейчас окно ни одну карточку ответить не может: кнопки выключены, ответ — в терминале. */
+  cardsInTerminal?: boolean;
   /** Работа и вкладка вида «Chat»: карточке плана нужны, чтобы уйти в терминал («Change the plan…»). */
   workKey?: string;
   tabId?: string;

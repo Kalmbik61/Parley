@@ -57,6 +57,23 @@ it('passes a new conversation id on the leader socket instead of --resume', asyn
   }
 });
 
+it('passes the session layer with --rules and omits the flag for an empty layer', async () => {
+  const rules = 'Synthetic Parley rules.\nSecond line.';
+  const terminal = await prepareGrokTerminal({ ...input, rules });
+  try {
+    expect(terminal.launch.args).toEqual(['--no-auto-update', '--leader-socket', terminal.socket, '--resume', 'saved-native-id', '--rules', rules]);
+  } finally {
+    await terminal.dispose();
+  }
+  const empty = await prepareGrokTerminal({ ...input, rules: '' });
+  try {
+    expect(empty.launch.args).not.toContain('--rules');
+    expect(empty.launch.args.at(-1)).toBe('saved-native-id');
+  } finally {
+    await empty.dispose();
+  }
+});
+
 it('leaves the supplied user HOME and Grok profile unchanged, with a fresh HOME per launch', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'parley-grok-user-home-'));
   const home = path.join(root, 'home');

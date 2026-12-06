@@ -277,8 +277,7 @@ function renderBranchChip(session: WorkSession, sessions: readonly WorkSession[]
 
 export function ChatToolbar({ workKey, tabId, view, available, provider, modeLabelText = null, model = null, modeMenu, choiceMenu, sessionConfig, agents, processes, micTargetId, metrics = null, contextChip, compactingInComposer = false }: ChatToolbarProps): JSX.Element {
   const reason = useFeedUnavailableReason(provider);
-  const unavailableTitle = reason === 'grok-chat-off' ? S.chat.grok.chatOff
-    : reason === 'unknown-version' ? S.chat.versionUnknown
+  const unavailableTitle = reason === 'unknown-version' ? S.chat.versionUnknown
     : reason === 'host-unsupported' ? S.chat.hostFeedUnsupported
       : reason === 'provider-unsupported' ? S.chat.providerFeedUnsupported : S.chat.terminalOnlyFor(provider);
   const entries = useWorksStore(state => state.entries);

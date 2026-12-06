@@ -3687,6 +3687,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     setEnv('PARLEY_GROK_BIN', stub);
     setEnv('GROK_HOME', path.join(project, 'test-profile'));
     setEnv('XAI_API_KEY', 'synthetic-not-a-key');
+    await writeFile(path.join(project, 'PARLEY.md'), 'Synthetic rule for the Grok TUI.');
     const host = fakeHost();
     const pty = createPtyManager(host);
     const feed = {
@@ -3696,8 +3697,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     };
     const grok = createGrokSessions({ feed });
     const deferFirst = vi.fn();
+    const grokJournal = { prepare: vi.fn() };
     const service = createSessionsService(host, fakeWorks(), pty, fakeActivity(), {
-      grok, deferFirst, grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
+      grok, grokJournal, deferFirst, grokTerminalReplay: true, agent: { url: () => 'http://127.0.0.1:9999/agent/browser', register: () => 'synthetic-test-token', unregister: () => {} },
     });
     const row = async () => (await readMap(project, workId)).sessions.find(item => item.id === sessionId);
     const records = async () => {
@@ -3713,6 +3715,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       return found.sort((left, right) => left.at - right.at || left.pid - right.pid);
     };
     const socketOf = (argv: string[]) => argv[argv.indexOf('--leader-socket') + 1];
+    const rulesOf = (argv: string[]) => argv.includes('--rules') ? argv[argv.indexOf('--rules') + 1] : undefined;
     try {
       const launchAt = performance.now();
       expect(await service.launch(ref, 'launch')).toBe('started');
@@ -3727,6 +3730,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       const tui = first.find(entry => entry.kind === 'tui' && entry.pid === terminal?.pid);
       expect(tui?.argv).toEqual(expect.arrayContaining(['--leader-socket', '--session-id', savedId]));
       expect(tui?.argv.at(-1)).toContain('Work on the synthetic launch brief.');
+      expect(rulesOf(tui!.argv)).toContain('Team rules of this project (PARLEY.md):\nSynthetic rule for the Grok TUI.');
+      // `--rules <layer>` stands right before the positional prompt.
+      expect(tui?.argv.indexOf('--rules')).toBe(tui!.argv.length - 3);
       expect(tui?.argv).not.toContain('--resume');
       const socket = socketOf(tui!.argv);
       expect(existsSync(socket)).toBe(false);
@@ -3734,6 +3740,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       expect(grok.state(ref)).toBeNull();
       expect(feed.grokStart).not.toHaveBeenCalled();
       expect(deferFirst).not.toHaveBeenCalled();
+      const journalSource = { home: (await row())!.grokBinding!.home, cwd: await realpath(project), sessionId: savedId };
+      expect(grokJournal.prepare.mock.calls).toEqual([[ref, journalSource]]);
 
       await service.stop(ref);
       expect((await row())?.lifecycle).toBe('sleeping');
@@ -3751,12 +3759,15 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       const resumedTui = after.find(entry => entry.kind === 'tui' && entry.pid === resumed?.pid);
       expect(resumedTui?.argv).toEqual(expect.arrayContaining(['--leader-socket', '--resume', savedId]));
       expect(resumedTui?.argv.at(-1)).toBe('check the synthetic inbox');
+      expect(rulesOf(resumedTui!.argv)).toContain('Team rules of this project (PARLEY.md):\nSynthetic rule for the Grok TUI.');
+      expect(resumedTui?.argv.indexOf('--rules')).toBe(resumedTui!.argv.length - 3);
       expect(resumedTui?.argv).not.toContain('--session-id');
       const resumedSocket = socketOf(resumedTui!.argv);
       expect(resumedSocket).not.toBe(socket);
       expect(existsSync(resumedSocket)).toBe(false);
       expect(after.filter(entry => entry.kind === 'subscriber' || entry.method !== undefined)).toEqual([]);
       expect((await row())?.providerSessionId).toBe(savedId);
+      expect(grokJournal.prepare.mock.calls).toEqual([[ref, journalSource], [ref, journalSource]]);
 
       process.kill(resumed!.pid, 'SIGHUP');
       await vi.waitFor(async () => expect((await row())?.lifecycle).toBe('sleeping'));

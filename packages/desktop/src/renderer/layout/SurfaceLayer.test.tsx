@@ -465,7 +465,7 @@ describe('SurfaceLayer — вид «Chat» (план 2026-10-01, решение 
     });
   };
 
-  it('mounts only Terminal for Grok when Chat is disabled, including a saved Chat view', async () => {
+  it('mounts only Terminal for Grok on a host without Grok Chat, including a saved Chat view', async () => {
     useWorksStore.setState({ entries: [entry([{ ...session('a', 'Grok'), provider: 'grok' }])] });
     setLayout({
       type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:a', sessionId: 'a', view: 'chat' }],
@@ -480,7 +480,28 @@ describe('SurfaceLayer — вид «Chat» (план 2026-10-01, решение 
     expect(screen.queryByRole('textbox', { name: 'Message to Grok' })).toBeNull();
   });
 
-  it('switches Grok between Chat and Terminal without stopping the session', async () => {
+  it('picks the surfaces of a native Grok tab like those of any other provider', async () => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['grok-shared-terminal'],
+      methods: FEED_METHODS } });
+    useWorksStore.setState({ entries: [entry([{ ...session('a', 'Grok'), provider: 'grok' }])] });
+    setLayout({
+      type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:a', sessionId: 'a', view: 'chat' }],
+      activeTabId: 'terminal:a',
+    }, 'g1');
+    renderWork();
+    await flush();
+    expect(screen.getByRole('textbox', { name: 'Message to Grok' })).toBeTruthy();
+    expect(surface('terminal:a')).toBeNull();
+    expect(feedCalls('feed.subscribe', 'a')).toBe(1);
+
+    setView('terminal:a', 'terminal');
+    await flush();
+    expect(surface('terminal:a')).not.toBeNull();
+    expect(feedCalls('feed.unsubscribe', 'a')).toBe(1);
+    expect(bridge.calls.some(call => call.method.startsWith('grok.') || call.method === 'pty.stop' || call.method === 'sessions.stop')).toBe(false);
+  });
+
+  it('keeps the ACP feed of an older host beside the Grok terminal and switches without stopping the session', async () => {
     useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', features: ['grok-chat'],
       methods: [...FEED_METHODS, 'grok.getState'] } });
     useWorksStore.setState({ entries: [entry([{ ...session('a', 'Grok'), provider: 'grok' }])] });

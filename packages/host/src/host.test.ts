@@ -48,6 +48,8 @@ describe('startHost', () => {
         features: expect.not.arrayContaining(['grok-chat']),
         methods: expect.not.arrayContaining(['grok.getState']),
       });
+      expect((response.result as { features: string[] }).features.includes('grok-shared-terminal'))
+        .toBe(process.platform !== 'win32');
     } finally {
       client.close();
     }

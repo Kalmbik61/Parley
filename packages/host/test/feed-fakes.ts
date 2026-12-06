@@ -27,7 +27,8 @@ type ActivityListener = (
 type StatusListener = (ref: SessionRef, status: import('../src/pty/qwen-terminal.js').QwenStatus) => void;
 type ExitListener = (ref: SessionRef) => void;
 /** `lifecycle` — жизненный цикл сессии в карте; `archived` — работа сессии в архиве (`work.status`). */
-type FakeSession = { ref: SessionRef; provider?: string; lifecycle?: string; archived?: boolean; providerSessionId?: string; agentRevision?: string };
+type FakeSession = { ref: SessionRef; provider?: string; lifecycle?: string; archived?: boolean; providerSessionId?: string; agentRevision?: string;
+  grokBinding?: { home: string; cwd: string } };
 /** Что индекс логов сообщает слушателям: какие сессии задела запись. */
 export type FakeLogChange = { affects(session: { id: string }): boolean };
 type WorksListener = (snapshot: unknown, previous: unknown) => void;
@@ -78,7 +79,7 @@ function worksSnapshotOf(sessions: FakeSession[]): { entries: FakeEntry[] } {
       };
       entries.set(key, entry);
     }
-    entry.map.sessions.push({ id: session.ref.sessionId, provider: session.provider ?? 'claude', ...(session.agentRevision === undefined ? {} : { agentRevision: session.agentRevision }), ...(session.providerSessionId === undefined ? {} : { providerSessionId: session.providerSessionId }) });
+    entry.map.sessions.push({ id: session.ref.sessionId, provider: session.provider ?? 'claude', ...(session.grokBinding === undefined ? {} : { grokBinding: session.grokBinding }), ...(session.agentRevision === undefined ? {} : { agentRevision: session.agentRevision }), ...(session.providerSessionId === undefined ? {} : { providerSessionId: session.providerSessionId }) });
   }
   return { entries: Array.from(entries.values()) };
 }
@@ -114,6 +115,7 @@ export function fakeFeedDeps(initial: FakeSession[] = [{ ref: REF }]): FakeFeedD
             sessions: own.map((session) => ({
               id: session.ref.sessionId,
               provider: session.provider ?? 'claude',
+              ...(session.grokBinding === undefined ? {} : { grokBinding: session.grokBinding }),
               ...(session.agentRevision === undefined ? {} : { agentRevision: session.agentRevision }),
               ...(session.lifecycle === undefined ? {} : { lifecycle: session.lifecycle }),
               ...(session.providerSessionId === undefined ? {} : { providerSessionId: session.providerSessionId }),

@@ -239,6 +239,8 @@ it.each([
   });
   const pty = fakePty();
   pty.provider = 'grok';
+  pty.grokTerminal = terminalOnly;
+  pty.paste = true;
   pty.live = !sleeping;
   const entry = () => ({ projectPath: project, map: readStoredMap(project, workId) });
   let mail: (notice: MailNotice) => void = () => {};
@@ -257,13 +259,15 @@ it.each([
     if (later) await updateMap(project, workId, (_map, letters) => {
       letters.add({ roomId: null, kind: 'note', from: HUMAN, to: [ref.sessionId], text: 'Arrived during launch' });
     });
+    // As the real launch: the session is active once its process runs.
+    if (outcome === 'started') await updateMap(project, workId, map => { transitionSession(map, ref.sessionId, 'active'); });
     pty.live = outcome === 'started';
     return outcome;
   });
   const submit = vi.fn();
   const host = { log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, broadcast: vi.fn() } as unknown as HostContext;
   const wake = createWakeService(host, works, activity, pty.manager, { launch }, {
-    grokTerminalOnly: () => terminalOnly, grokOwnedByTerminal: () => terminalOnly && pty.live, grokReady: () => false, grokSubmit: submit,
+    grokTerminalOnly: () => terminalOnly, grokOwnedByTerminal: () => false, grokReady: () => false, grokSubmit: submit,
     settleMs: 0, settleMaxMs: 0,
   });
   try {
@@ -299,5 +303,96 @@ it.each([
     expect(pty.writes).toEqual([]);
   } finally {
     wake.stop();
+  }
+});
+
+/** A live native Grok TUI with one letter on the way: `tui` is what its journal and screen say. */
+async function nativeGrok(tui: { ready: boolean; activity: 'idle' | 'working' }) {
+  const { work } = await createWork(project, { title: 'Native Grok' });
+  const workId = work.id;
+  const ref = { projectPath: project, workId, sessionId: 's-01' };
+  await updateMap(project, workId, map => {
+    addSession(map, { provider: 'grok', label: 'Grok', task: '' });
+    transitionSession(map, ref.sessionId, 'active');
+  });
+  const pty = fakePty();
+  pty.provider = 'grok';
+  pty.grokTerminal = true;
+  pty.paste = true;
+  const entry = () => ({ projectPath: project, map: readStoredMap(project, workId) });
+  let mail: (notice: MailNotice) => void = () => {};
+  let changed: () => void = () => {};
+  const works = {
+    snapshot: () => ({ entries: [entry()], branches: {} }), entry,
+    onChange: (listener: () => void) => { changed = listener; return () => {}; },
+    onMail: (listener: typeof mail) => { mail = listener; return () => {}; },
+  } as unknown as WorksService;
+  const activity = {
+    onChange: () => () => {}, mailWaiting: vi.fn(),
+    get: () => ({ activity: { activity: tui.activity } }),
+  } as unknown as ActivityService;
+  // As the journal readiness: asked about its own typed text, the composer holds exactly that.
+  const grokReady = vi.fn((_ref: unknown, draft?: boolean) => tui.ready && (draft === true) === pty.hostDraft);
+  const submit = vi.fn();
+  const host = { log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, broadcast: vi.fn() } as unknown as HostContext;
+  const wake = createWakeService(host, works, activity, pty.manager, { launch: vi.fn() } as unknown as SessionsService,
+    { grokReady, grokOwnedByTerminal: () => false, grokSubmit: submit, settleMs: 0, settleMaxMs: 0 });
+  wake.start();
+  await updateMap(project, workId, (_map, letters) => {
+    letters.add({ roomId: null, kind: 'note', from: HUMAN, to: [ref.sessionId], text: 'A synthetic letter' });
+  });
+  mail(noticeOf(workId, { added: [letter('m-01', HUMAN, [ref.sessionId])] }));
+  return { wake, ref, pty, activity, grokReady, submit, change: () => changed() };
+}
+
+const pointer = ['\x1b[200~New messages (1). Call check_inbox.\x1b[201~', '\r'];
+const enter = () => new Promise(resolve => setTimeout(resolve, 300));
+
+it('types one mail pointer into a free native Grok TUI as a paste and Enter', async () => {
+  const h = await nativeGrok({ ready: true, activity: 'idle' });
+  try {
+    await vi.waitFor(() => expect(h.pty.writes).toEqual(pointer));
+    h.wake.grokReadyChanged(h.ref);
+    h.change();
+    await enter();
+    expect(h.pty.writes).toEqual(pointer);
+    expect(h.grokReady).toHaveBeenCalledWith(h.ref, false, 'inbox');
+    expect(h.grokReady).toHaveBeenCalledWith(h.ref, true, 'inbox');
+    expect(h.submit).not.toHaveBeenCalled();
+  } finally {
+    h.wake.stop();
+  }
+});
+
+it('holds the mail of a busy native Grok TUI and types the pointer once after its turn', async () => {
+  const tui: { ready: boolean; activity: 'idle' | 'working' } = { ready: false, activity: 'working' };
+  const h = await nativeGrok(tui);
+  try {
+    await vi.waitFor(() => expect(h.activity.mailWaiting).toHaveBeenLastCalledWith(h.ref, 'busy'));
+    await enter();
+    expect(h.pty.writes).toEqual([]);
+    tui.ready = true;
+    tui.activity = 'idle';
+    h.wake.grokReadyChanged(h.ref);
+    await vi.waitFor(() => expect(h.pty.writes).toEqual(pointer));
+    h.wake.grokReadyChanged(h.ref);
+    await enter();
+    expect(h.pty.writes).toEqual(pointer);
+  } finally {
+    h.wake.stop();
+  }
+});
+
+it('types no pointer into an idle native Grok TUI that is not ready, and names the draft of the human', async () => {
+  const tui: { ready: boolean; activity: 'idle' | 'working' } = { ready: false, activity: 'idle' };
+  const h = await nativeGrok(tui);
+  try {
+    await vi.waitFor(() => expect(h.activity.mailWaiting).toHaveBeenLastCalledWith(h.ref, 'busy'));
+    h.pty.humanDraft = true;
+    h.pty.emitDraft(h.ref);
+    await vi.waitFor(() => expect(h.activity.mailWaiting).toHaveBeenLastCalledWith(h.ref, 'draft'));
+    expect(h.pty.writes).toEqual([]);
+  } finally {
+    h.wake.stop();
   }
 });

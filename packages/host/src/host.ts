@@ -153,6 +153,7 @@ import { ensurePacketHookLauncher } from './hooks/packet-hook-launcher.js';
 import { createInlineMail, hookWithInlineMail } from './hooks/inline-mail.js';
 import { appendMailJournal } from './feed/mail-journal.js';
 import { createSilentEndings } from './endings/silent-endings.js';
+import { createGrokJournalSessions } from './grok/journal-session.js';
 import { createGrokSessions } from './grok/sessions.js';
 import { grokSessionState } from './methods/grok.js';
 import { createSessionsService } from './sessions/sessions-service.js';
@@ -554,6 +555,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     opencodeServer: (ref) => opencodeSupervisor.get(ref),
     kimiNativeDecide: (ref, requestId, decision) => kimiNative.decide(ref, requestId, decision),
     kimiBlocksChat: (ref) => sessionsService.kimiBlocksChat(ref),
+    grokInterrupt: (ref) => grokJournal.interrupt(ref),
+    grokDecide: (ref, cardId, decision) => grokJournal.decide(ref, cardId, decision),
   });
   // Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): путь `/agent/browser` на сервере хуков и свой
   // реестр токенов — у всех провайдеров. Операцию исполняет окно с возможностью `browser-agent`.
@@ -677,9 +680,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     generationOf: (ref) => activityService.processGeneration(ref),
     onList: (ref, generation, names) => {
       activityService.mcpListed(ref, generation);
-      if (generation !== null && generation === activityService.processGeneration(ref) && kimiNative.has(ref)) {
-        kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames()]);
-      }
+      if (generation === null || generation !== activityService.processGeneration(ref)) return;
+      if (kimiNative.has(ref)) kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames()]);
+      grokJournal.listed(ref, names);
     },
   });
   const inlineMail = createInlineMail({
@@ -900,6 +903,19 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
     fence: (ref) => { browserEndpoint.unregister(ref); toolsEndpoint.forget(ref); },
   });
+  // A native Grok TUI is read from its conversation journal while its PTY lives (plan 2026-12-05): Chat, activity,
+  // readiness for input.
+  const grokJournal = createGrokJournalSessions({
+    pty: ptyManager,
+    log,
+    feed: feedService.grokJournal,
+    ended: feedService.grokJournalEnd,
+    abandoned: feedService.grokJournalAbandon,
+    card: feedService.grokJournalCard,
+    cardDone: feedService.grokJournalCardDone,
+    activity: activityService.grokActivity,
+    readyChanged: (ref) => wakeService.grokReadyChanged(ref),
+  });
   const grokTerminalReady = process.platform !== 'win32' && 'grokFinishHistory' in feedService
     && typeof feedService.grokFinishHistory === 'function';
   const grok = createGrokSessions({
@@ -925,6 +941,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       opencode: opencodeSupervisor,
       opencodeEvents,
       grok,
+      grokJournal,
       ...(grokTerminalReady ? { grokTerminalReplay: true as const } : {}),
       kimiNative,
       kimiHasHistory: feedService.kimiHasHistory,
@@ -997,13 +1014,14 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       compacting: (ref) => compactionService?.holds(ref) === true,
       windowCounters,
       kimiReady: kimiNative.ready,
-      grokReady: (ref) => {
+      // With an ACP runtime (Windows) it decides; a native TUI is judged by its journal and screen.
+      grokReady: (ref, draft, purpose) => {
         const state = grok.state(ref);
-        return state?.owner === 'chat' && !state.busy;
+        return state ? state.owner === 'chat' && !state.busy : grokJournal.ready(ref, draft, purpose);
       },
       grokOwnedByTerminal: (ref) => {
         const owner = grok.state(ref)?.owner;
-        return owner === 'switching' || owner === 'terminal' || (owner === undefined && ptyManager.get(ref) !== undefined);
+        return owner === 'switching' || owner === 'terminal';
       },
       grokTerminalOnly: (ref) => process.platform !== 'win32' && grok.state(ref) === null,
       grokSubmit: grok.submit,
@@ -1048,6 +1066,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
     kimiSendTarget: kimiNative.sendTarget,
     grokSubmit: grok.submit,
+    grokJournal,
   });
   const secretOf = (entry: ProviderEntry): Promise<string | null> =>
     entry.runner.secret === undefined ? Promise.resolve(null) : readSecret(entry.runner.secret);
