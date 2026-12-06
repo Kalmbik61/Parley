@@ -74,7 +74,9 @@ and type into the PTY; no leader socket and no ACP connection are needed.
   `~/.grok/last-copy.txt` (69 bytes).
 - The Shift+Tab cycling changed the human's `~/.grok/config.toml`: `[ui] permission_mode` went from
   `"always-approve"` (read at 19:28Z, before the probes) to `"ask"` (the mode the cycling stopped on).
-  Not noticed during the probes; found at 21:30Z.
+  Not noticed during the probes; found at 21:30Z. The live checks of 2026-12-06 ran in `"ask"`
+  without any mode key; after them the lead set the line back to `"always-approve"` by hand
+  (one line of `config.toml`, nothing else in the file changed).
 
 ## Files
 
