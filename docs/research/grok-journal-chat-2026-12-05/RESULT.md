@@ -82,5 +82,10 @@ and type into the PTY; no leader socket and no ACP connection are needed.
   `events.jsonl`. Paths are rewritten to `/tmp/grok-probe/project` and `/Users/user`, hook run
   details are emptied, MCP server names are replaced, MCP start and failure events are dropped.
 - `screens/*.txt`: 120x40 TUI frames rendered with `@xterm/headless`.
+- `journals/mcp-permission`, `screens/mcp-permission-dialog*.txt`, `screens/composer-suggestion.txt`: from the T7 live run.
+  One MCP tool permission (`use_tool` -> `parley__get_map`): the `tool_call` has `title: "use_tool"` and the real name only in
+  `rawInput.tool_name`; the `tool_call_update` that renames it to `parley__get_map` is written when the permission is resolved,
+  not when it is asked. The tool output is cut, paths are rewritten. The frames are the non-empty rows of the 120x40 screen as
+  `pty.screenText` returned them, sampled every 500 ms.
 - `harness/probe.mjs`, `harness/drive.mjs`: the PTY scripts. `drive.mjs` obeys control files
   (`ctl/send`, `ctl/shot`, `ctl/quit`) and logs new journal records.
