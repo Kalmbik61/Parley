@@ -1,0 +1,400 @@
+{
+  "D1": {
+    "filesAtComposer": [
+      "chat_history.jsonl",
+      "events.jsonl",
+      "prompt_context.json",
+      "summary.json",
+      "summary.json.lock",
+      "system_prompt.txt",
+      "title_refresh_idx"
+    ],
+    "secondsCreateToComposer": 0.21,
+    "sendAnswer": {
+      "inserted": true,
+      "submitted": true,
+      "reason": null
+    },
+    "sendTries": 1,
+    "firstTry": true,
+    "refusals": [],
+    "promptsWithText": 1,
+    "texts": [
+      "I'll send that exact reply and hand the result back through Parley.",
+      "RE-1"
+    ],
+    "turnClosed": true,
+    "itemKinds": [
+      "prompt",
+      "text",
+      "tool",
+      "tool",
+      "permission",
+      "tool",
+      "permission",
+      "text",
+      "turn"
+    ],
+    "dialogCards": [
+      {
+        "cardId": "grok:journal:card:permission:call-dd812948-9649-4849-8d38-8bf13a68075c-1",
+        "toolName": "parley__get_map",
+        "options": [
+          "Always allow: (Parley) Get Map [allow_always]",
+          "Yes [allow_once]",
+          "No, reject [reject_once]"
+        ],
+        "decisionsMode": "window",
+        "cardJson": "{\"at\":\"2026-12-06T11:38:21.907Z\",\"id\":\"grok:journal:card:permission:call-dd812948-9649-4849-8d38-8bf13a68075c-1\",\"cardId\":\"grok:journal:card:permission:call-dd812948-9649-4849-8d38-8bf13a68075c-1\",\"state\":\"pending\",\"toolUseId\":\"grok:journal:turn:1:call:call-dd812948-9649-4849-8d38-8bf13a68075c-1\",\"toolInput\":{},\"kind\":\"permission\",\"toolName\":\"parley__get_map\",\"suggestions\":[],\"notified\":false,\"permissionOptions\":[{\"optionId\":\"allow_always:Always allow: (Parley) Get Map\",\"name\":\"Always allow: (Parley) Get Map\",\"kind\":\"allow_always\"},{\"optionId\":\"allow_once:Yes\",\"name\":\"Yes\",\"kind\":\"allow_once\"}",
+        "frame": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    21k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-1                                                                              2:38 PM\n     ◆ Thought for 12.3s\n     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM\n     ◆ Search tools parley get_map report (5 results)\n     ◆ Parley Get Map\n   ◆ Running (Parley) Get Map 1.3s                                                                   17s ⇣21.2k [stop]\n  ┃\n  ┃  ›  Allow (Parley) Get Map?\n  ┃  │ (Parley) Get Map\n  ┃  ← widen scope\n  ┃\n  ┃  2 (○) Always allow: (Parley) Get Map\n  ┃  3 (●) Yes\n  ┃  4 (○) No, reject (type to add feedback)\n  ┃  5 (○) Never allow: (Parley) Get Map\n  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n  ┃\n  2/5:select  │  Tab:next option  │  ←:scope  │  Ctrl+c:cancel  │  Esc:scrollback",
+        "t": 23.88,
+        "answeredBy": "feed.decide allow",
+        "decideResult": {
+          "applied": false,
+          "state": "pending",
+          "awaitingConfirmation": true
+        },
+        "writesAfterDecide": [
+          "3"
+        ],
+        "closedWithin8s": true,
+        "secondsDecideToClosed": 0.11
+      },
+      {
+        "cardId": "grok:journal:card:permission:call-313a22e7-f43f-4b62-aa54-500357e68449-2",
+        "toolName": "parley__report",
+        "options": [
+          "Always allow: (Parley) Report [allow_always]",
+          "Yes [allow_once]",
+          "No, reject [reject_once]"
+        ],
+        "decisionsMode": "window",
+        "cardJson": "{\"at\":\"2026-12-06T11:38:26.199Z\",\"id\":\"grok:journal:card:permission:call-313a22e7-f43f-4b62-aa54-500357e68449-2\",\"cardId\":\"grok:journal:card:permission:call-313a22e7-f43f-4b62-aa54-500357e68449-2\",\"state\":\"pending\",\"toolUseId\":\"grok:journal:turn:1:call:call-313a22e7-f43f-4b62-aa54-500357e68449-2\",\"toolInput\":{\"status\":\"done\",\"summary\":\"RE-1\"},\"kind\":\"permission\",\"toolName\":\"parley__report\",\"suggestions\":[],\"notified\":false,\"permissionOptions\":[{\"optionId\":\"allow_always:Always allow: (Parley) Report\",\"name\":\"Always allow: (Parley) Report\",\"kind\":\"allow_always\"},{\"optionId\":\"allow_once:Yes\",\"nam",
+        "frame": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    22k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-1                                                                              2:38 PM\n     ◆ Thought for 12.3s\n     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM\n     ◈ Explored 1 search, called 1 tool\n     ◆ Parley Report\n   ◆ Running (Parley) Report 1.2s                                                                    21s ⇣22.2k [stop]\n  ┃\n  ┃  ›  Allow (Parley) Report?\n  ┃  │ (Parley) Report\n  ┃  │ {\n  ┃  │   \"status\": \"done\",\n  ┃  │   \"summary\": \"RE-1\"\n  ┃  │ }\n  ┃  ← widen scope\n  ┃\n  ┃  2 (○) Always allow: (Parley) Report\n  ┃  3 (●) Yes\n  ┃  4 (○) No, reject (type to add feedback)\n  ┃  5 (○) Never allow: (Parley) Report\n  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n  ┃\n  2/5:select  │  Tab:next option  │  ←:scope  │  Ctrl+f:expand  │  Ctrl+c:cancel  │  Esc:scrollback",
+        "t": 28.07,
+        "answeredBy": "feed.decide allow",
+        "decideResult": {
+          "applied": false,
+          "state": "pending",
+          "awaitingConfirmation": true
+        },
+        "writesAfterDecide": [
+          "3"
+        ],
+        "closedWithin8s": true,
+        "secondsDecideToClosed": 0.1
+      }
+    ],
+    "permissionRequestedInJournal": 3,
+    "permissionResolvedAllowInJournal": 3,
+    "humanWritesDuringD1": [],
+    "sessionDirFilesAfter": [
+      "announcement_state.json",
+      "chat_history.jsonl",
+      "chat_history.jsonl.lock",
+      "events.jsonl",
+      "prompt_context.json",
+      "resources_state.json",
+      "rewind_points.jsonl",
+      "rewind_points.jsonl.lock",
+      "signals.json",
+      "summary.json",
+      "summary.json.lock",
+      "system_prompt.txt",
+      "title_refresh_idx",
+      "tool_definitions.json",
+      "updates.jsonl",
+      "updates.jsonl.lock",
+      "usage.json",
+      "usage.json.lock"
+    ],
+    "writesToPtySinceSend": [
+      "3",
+      "3"
+    ],
+    "journalPermissionEvents": [
+      {
+        "ts": "2026-12-06T11:38:20.710Z",
+        "type": "permission_requested",
+        "tool_name": "search_tool"
+      },
+      {
+        "ts": "2026-12-06T11:38:20.711Z",
+        "type": "permission_resolved",
+        "tool_name": "search_tool",
+        "decision": "allow",
+        "wait_ms": 1
+      },
+      {
+        "ts": "2026-12-06T11:38:21.907Z",
+        "type": "permission_requested",
+        "tool_name": "use_tool"
+      },
+      {
+        "ts": "2026-12-06T11:38:23.233Z",
+        "type": "permission_resolved",
+        "tool_name": "use_tool",
+        "decision": "allow",
+        "wait_ms": 1326
+      },
+      {
+        "ts": "2026-12-06T11:38:26.199Z",
+        "type": "permission_requested",
+        "tool_name": "use_tool"
+      },
+      {
+        "ts": "2026-12-06T11:38:27.417Z",
+        "type": "permission_resolved",
+        "tool_name": "use_tool",
+        "decision": "allow",
+        "wait_ms": 1218
+      }
+    ],
+    "status": "pass"
+  },
+  "D2": {
+    "suggestionObservedWithin10s": false,
+    "secondsToSuggestion": null,
+    "suggestionOnScreenAtSend": false,
+    "composerBeforeSend": {
+      "empty": true
+    },
+    "frameBeforeSend": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    22k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-1                                                                              2:38 PM\n     ◆ Thought for 12.3s\n     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM\n     ◈ Explored 1 search, called 2 tools\n     RE-1                                                                                                    2:38 PM\n     Worked for 23s\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts",
+    "sendAnswer": {
+      "inserted": true,
+      "submitted": true,
+      "reason": null
+    },
+    "sendTries": 1,
+    "firstTry": true,
+    "refusals": [],
+    "userMessageChunks": [
+      "Reply with exactly: RE-1",
+      "Reply with exactly: RE-2"
+    ],
+    "lastChunkEqualsSentText": true,
+    "sampledFramesAroundSend": [
+      {
+        "t": 41.131,
+        "suggestion": false,
+        "footer": "Shift+Tab:mode  │  Ctrl+x:shortcuts",
+        "composer": {
+          "empty": true
+        },
+        "text": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    22k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-1                                                                              2:38 PM\n     ◆ Thought for 12.3s\n     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM\n     ◈ Explored 1 search, called 2 tools\n     RE-1                                                                                                    2:38 PM\n     Worked for 23s\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts"
+      },
+      {
+        "t": 41.255,
+        "suggestion": false,
+        "footer": "Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts",
+        "composer": {
+          "empty": false
+        },
+        "text": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    22k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-1                                                                              2:38 PM\n     ◆ Thought for 12.3s\n     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM\n     ◈ Explored 1 search, called 2 tools\n     RE-1                                                                                                    2:38 PM\n     Worked for 23s\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯ Reply with exactly: RE-2                                                                                       │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts"
+      },
+      {
+        "t": 41.296,
+        "suggestion": false,
+        "footer": "Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts",
+        "composer": {
+          "empty": true
+        },
+        "text": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    22k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-2                                                                              2:38 PM\n                                                                                                                       ▴\n                                                                                                                       ─\n                                                                                                                      ━━\n                                                                                                                       ▾\n   ⠦ Waiting for response… 0.0s                                                                     0.0s ⇣22.3k [stop]\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts"
+      },
+      {
+        "t": 41.337,
+        "suggestion": false,
+        "footer": "Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts",
+        "composer": {
+          "empty": true
+        },
+        "text": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    22k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-2                                                                              2:38 PM\n                                                                                                                       ▴\n                                                                                                                       ─\n                                                                                                                      ━━\n                                                                                                                       ▾\n   ⠴ Waiting for response… 0.0s                                                                     0.0s ⇣22.3k [stop]\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts"
+      },
+      {
+        "t": 41.462,
+        "suggestion": false,
+        "footer": "Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts",
+        "composer": {
+          "empty": true
+        },
+        "text": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    22k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-2                                                                              2:38 PM\n                                                                                                                       ▴\n                                                                                                                       ─\n                                                                                                                      ━━\n                                                                                                                       ▾\n   ⠦ Waiting for response… 0.1s                                                                     0.1s ⇣22.3k [stop]\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯                                                                                                                │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts"
+      }
+    ],
+    "suggestionInFirstSamplesAfterCall": [
+      {
+        "t": 41.131,
+        "suggestion": false
+      },
+      {
+        "t": 41.172,
+        "suggestion": false
+      },
+      {
+        "t": 41.213,
+        "suggestion": false
+      },
+      {
+        "t": 41.255,
+        "suggestion": false
+      },
+      {
+        "t": 41.296,
+        "suggestion": false
+      },
+      {
+        "t": 41.337,
+        "suggestion": false
+      }
+    ],
+    "dialogCards": [
+      {
+        "cardId": "grok:journal:card:permission:call-c9f3c73a-e09d-484c-b85e-6b496905e487-3",
+        "toolName": "parley__get_map",
+        "options": [
+          "Always allow: (Parley) Get Map [allow_always]",
+          "Yes [allow_once]",
+          "No, reject [reject_once]"
+        ],
+        "decisionsMode": "window",
+        "cardJson": "{\"at\":\"2026-12-06T11:38:51.209Z\",\"id\":\"grok:journal:card:permission:call-c9f3c73a-e09d-484c-b85e-6b496905e487-3\",\"cardId\":\"grok:journal:card:permission:call-c9f3c73a-e09d-484c-b85e-6b496905e487-3\",\"state\":\"pending\",\"toolUseId\":\"grok:journal:turn:5:call:call-c9f3c73a-e09d-484c-b85e-6b496905e487-3\",\"toolInput\":{},\"kind\":\"permission\",\"toolName\":\"parley__get_map\",\"suggestions\":[],\"notified\":false,\"permissionOptions\":[{\"optionId\":\"allow_always:Always allow: (Parley) Get Map\",\"name\":\"Always allow: (Parley) Get Map\",\"kind\":\"allow_always\"},{\"optionId\":\"allow_once:Yes\",\"name\":\"Yes\",\"kind\":\"allow_once\"}",
+        "frame": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    23k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-2                                                                              2:38 PM\n     ◆ Thought for 9.0s\n     ◆ Parley Get Map\n                                                                                                                       ▴\n                                                                                                                       ─\n                                                                                                                      ━━\n                                                                                                                       ▾\n   ◆ Running (Parley) Get Map 1.2s                                                                   11s ⇣23.1k [stop]\n  ┃\n  ┃  ›  Allow (Parley) Get Map?\n  ┃  │ (Parley) Get Map\n  ┃  ← widen scope\n  ┃\n  ┃  2 (○) Always allow: (Parley) Get Map\n  ┃  3 (●) Yes\n  ┃  4 (○) No, reject (type to add feedback)\n  ┃  5 (○) Never allow: (Parley) Get Map\n  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n  ┃\n  2/5:select  │  Tab:next option  │  ←:scope  │  Ctrl+c:cancel  │  Esc:scrollback",
+        "t": 53.15,
+        "answeredBy": "human raw key 3 through pty.input",
+        "closedWithin8s": true,
+        "secondsDecideToClosed": 0.11
+      },
+      {
+        "cardId": "grok:journal:card:permission:call-2955177c-0dde-4c6d-bc98-83e329085467-4",
+        "toolName": "parley__report",
+        "options": [
+          "Always allow: (Parley) Report [allow_always]",
+          "Yes [allow_once]",
+          "No, reject [reject_once]"
+        ],
+        "decisionsMode": "window",
+        "cardJson": "{\"at\":\"2026-12-06T11:38:54.376Z\",\"id\":\"grok:journal:card:permission:call-2955177c-0dde-4c6d-bc98-83e329085467-4\",\"cardId\":\"grok:journal:card:permission:call-2955177c-0dde-4c6d-bc98-83e329085467-4\",\"state\":\"pending\",\"toolUseId\":\"grok:journal:turn:5:call:call-2955177c-0dde-4c6d-bc98-83e329085467-4\",\"toolInput\":{\"status\":\"done\",\"summary\":\"RE-2\"},\"kind\":\"permission\",\"toolName\":\"parley__report\",\"suggestions\":[],\"notified\":false,\"permissionOptions\":[{\"optionId\":\"allow_always:Always allow: (Parley) Report\",\"name\":\"Always allow: (Parley) Report\",\"kind\":\"allow_always\"},{\"optionId\":\"allow_once:Yes\",\"nam",
+        "frame": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    24k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-2                                                                              2:38 PM\n     ◈ Called 1 tool\n     ◆ Parley Report\n                                                                                                                       ▴\n                                                                                                                       ─\n                                                                                                                      ━━\n                                                                                                                       ▾\n   ◆ Running (Parley) Report 1.2s                                                                    14s ⇣24.1k [stop]\n  ┃\n  ┃  ›  Allow (Parley) Report?\n  ┃  │ (Parley) Report\n  ┃  │ {\n  ┃  │   \"status\": \"done\",\n  ┃  │   \"summary\": \"RE-2\"\n  ┃  │ }\n  ┃  ← widen scope\n  ┃\n  ┃  2 (○) Always allow: (Parley) Report\n  ┃  3 (●) Yes\n  ┃  4 (○) No, reject (type to add feedback)\n  ┃  5 (○) Never allow: (Parley) Report\n  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n  ┃\n  2/5:select  │  Tab:next option  │  ←:scope  │  Ctrl+f:expand  │  Ctrl+c:cancel  │  Esc:scrollback",
+        "t": 56.31,
+        "answeredBy": "feed.decide allow",
+        "decideResult": {
+          "applied": false,
+          "state": "pending",
+          "awaitingConfirmation": true
+        },
+        "writesAfterDecide": [
+          "3"
+        ],
+        "closedWithin8s": true,
+        "secondsDecideToClosed": 0.11
+      }
+    ],
+    "humanWritesDuringD2": [
+      {
+        "t": 53.147,
+        "data": "3",
+        "why": "D2 first MCP dialog"
+      }
+    ],
+    "texts": [
+      "I'll send that exact reply and hand the result back through Parley.",
+      "RE-1",
+      "RE-2"
+    ],
+    "journalPermissionEvents": [
+      {
+        "ts": "2026-12-06T11:38:51.209Z",
+        "type": "permission_requested",
+        "tool_name": "use_tool"
+      },
+      {
+        "ts": "2026-12-06T11:38:52.498Z",
+        "type": "permission_resolved",
+        "tool_name": "use_tool",
+        "decision": "allow",
+        "wait_ms": 1288
+      },
+      {
+        "ts": "2026-12-06T11:38:54.376Z",
+        "type": "permission_requested",
+        "tool_name": "use_tool"
+      },
+      {
+        "ts": "2026-12-06T11:38:55.657Z",
+        "type": "permission_resolved",
+        "tool_name": "use_tool",
+        "decision": "allow",
+        "wait_ms": 1280
+      }
+    ],
+    "writesToPtySinceSend": [
+      "\u001b[200~Reply with exactly: RE-2\u001b[201~",
+      "\r",
+      "3",
+      "3"
+    ],
+    "status": "pass"
+  },
+  "D3": {
+    "sendAnswer": {
+      "inserted": true,
+      "submitted": true,
+      "reason": null
+    },
+    "sendTries": 1,
+    "firstTry": true,
+    "refusals": [],
+    "turnWasOpenAtInterrupt": true,
+    "dialogCardsBeforeInterrupt": [],
+    "interrupt1": {
+      "ok": true
+    },
+    "interrupt2": {
+      "ok": true
+    },
+    "writesSinceInterrupt": [
+      "\u0003"
+    ],
+    "ctrlCCount": 1,
+    "turnItem": null,
+    "secondsInterruptToClosed": null,
+    "processAlive3sAfter": true,
+    "composerAfter3s": {
+      "empty": false
+    },
+    "frameAfter3s": "  /p/t/c/s/8/s/l/out/project-1796554071378                                                    24k / 256k │ [Dashboard]\n     ❯ Reply with exactly: RE-1                                                                              2:38 PM\n     ◆ Thought for 12.3s\n     I'll send that exact reply and hand the result back through Parley.                                     2:38 PM\n     ◈ Explored 1 search, called 2 tools\n     RE-1                                                                                                    2:38 PM\n     Worked for 23s\n                                                                                                                       ▴\n                                                                                                                      ━━\n     ❯ Reply with exactly: RE-2                                                                              2:38 PM   ─\n                                                                                                                       ▾\n     ◈ Called 2 tools\n     RE-2                                                                                                    2:38 PM\n     Worked for 16s\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ❯ Count from 1 to 300, one number per line.                                                                      │\n  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯\n  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts",
+    "journalEnded": {
+      "ts": "2026-12-06T11:38:56.962Z",
+      "type": "turn_ended",
+      "outcome": "completed"
+    },
+    "journalPermissionEvents": [],
+    "status": "fail"
+  },
+  "D4": {
+    "error": "timeout: an idle empty composer",
+    "status": "fail"
+  },
+  "turnsSpent": 3,
+  "turnsInJournal": 3,
+  "trustedFoldersUnchanged": true,
+  "spawns": [
+    {
+      "n": 1,
+      "pid": 47259,
+      "command": "/Users/user/.grok/bin/grok",
+      "args": [
+        "--no-auto-update",
+        "--leader-socket",
+        "/tmp/parley-grok-h8wKdo/leader.sock",
+        "--session-id",
+        "9cb26830-96bc-443c-b0f3-dadf3f72d844",
+        "--rules",
+        "<4540 chars>"
+      ],
+      "exit": null,
+      "writes": 11
+    }
+  ],
+  "conversation": "9cb26830-96bc-443c-b0f3-dadf3f72d844",
+  "sessionDir": "/Users/user/.grok/sessions/%2Ftmp%2Flive%2Fproject/9cb26830-96bc-443c-b0f3-dadf3f72d844"
+}
