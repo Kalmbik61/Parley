@@ -192,14 +192,15 @@ export function createKimiNativeSession(options: Options) {
       if (pending.interaction === 'approval' && typeof pending.request.action === 'string') {
         const menu = kimiPermissionMenu(screen, pending.request.action);
         if (menu === undefined) continue;
-        pending.shown ??= { generation: live.pty.generation, inputRevision: rawRevision, fingerprint: menu.fingerprint };
+        // Re-read on every pass: a resize or Terminal input moves the revision, and decide() still checks it.
+        pending.shown = { generation: live.pty.generation, inputRevision: rawRevision, fingerprint: menu.fingerprint };
         cards.push({ kind: 'permission', id: pending.id, toolCallId, title: pending.request.action, options: menu.options, content: [] });
       } else if (pending.interaction === 'question') {
         const data = questionValues(pending);
         if (data === undefined) continue;
         const menu = kimiQuestionMenu(screen, data.question, data.labels);
         if (menu === undefined) continue;
-        pending.shown ??= { generation: live.pty.generation, inputRevision: rawRevision, fingerprint: menu.fingerprint };
+        pending.shown = { generation: live.pty.generation, inputRevision: rawRevision, fingerprint: menu.fingerprint };
         cards.push({ kind: 'elicitation', id: pending.id, toolCallId, message: data.question, requestedSchema: {
           type: 'object', required: ['answer'], properties: { answer: { type: 'string', title: data.question, enum: menu.labels } },
         } });
