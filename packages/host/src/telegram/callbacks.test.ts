@@ -31,3 +31,10 @@ describe('optionIndex', () => {
     expect(optionIndex(CALLBACK_CODES.option(5))).toBe(5);
   });
 });
+
+describe('CALLBACK_CODES.permissionOption', () => {
+  it('x<index>, разбирается как код pc1', () => {
+    expect(CALLBACK_CODES.permissionOption(2)).toBe('x2');
+    expect(parseCallback('pc1:abc:x2')).toEqual({ family: 'pc1', shortId: 'abc', code: 'x2' });
+  });
+});

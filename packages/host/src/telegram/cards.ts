@@ -2,7 +2,7 @@
 
 import type { AppLocale } from '@parley/core/i18n';
 import { cardDetail } from '@parley/core/card-gist';
-import type { FeedCard, FeedDecision, FeedQuestionCard, Proposal } from '@parley/core';
+import type { FeedCard, FeedDecision, FeedPermissionCard, FeedPermissionOption, FeedQuestionCard, Proposal } from '@parley/core';
 import type { ActionVerb, AssistantProposal, ConsentCard } from '@parley/protocol';
 import { CALLBACK_CODES } from './callbacks.js';
 import { clipText, escapeHtml } from './format.js';
@@ -41,15 +41,50 @@ function questionBlock(card: FeedQuestionCard, question: number): string | null 
 
 export function questionKeyboard(card: FeedQuestionCard, shortId: string, question: number, locale: AppLocale = 'en'): InlineKeyboard {
   const B = telegramButtons(locale);
-  const options = card.questions[question]?.options ?? [];
-  return [
-    ...options.map((option, index) => [button(label(option.label), pc1(shortId, CALLBACK_CODES.option(index)))]),
-    [button(B.other, pc1(shortId, CALLBACK_CODES.other))],
-  ];
+  const item = card.questions[question];
+  const rows = (item?.options ?? []).map((option, index) => [button(label(option.label), pc1(shortId, CALLBACK_CODES.option(index)))]);
+  // Структурный вопрос принимает только свои варианты: своего ответа у поля нет.
+  return item?.field === undefined ? [...rows, [button(B.other, pc1(shortId, CALLBACK_CODES.other))]] : rows;
+}
+
+/**
+ * Варианты разрешения провайдера, которые бот показывает, с индексом в `permissionOptions`. Kimi «Reject with feedback»
+ * (`reject_always`) хост намеренно оставляет терминалу. Пусто — у карточки нет вариантов провайдера.
+ */
+function shownPermissionOptions(card: FeedPermissionCard): Array<{ option: FeedPermissionOption; index: number }> {
+  const hidden = card.cardId.startsWith('kimi:');
+  return (card.permissionOptions ?? []).flatMap((option, index) => (hidden && option.kind === 'reject_always' ? [] : [{ option, index }]));
+}
+
+const hasProviderOptions = (card: FeedPermissionCard): boolean => (card.permissionOptions?.length ?? 0) > 0;
+
+/** Может ли Telegram ответить на карточку: иначе она уходит без кнопок, ответ — у Mac. */
+export function canAnswerInTelegram(card: FeedCard): boolean {
+  if (card.kind === 'permission') return !hasProviderOptions(card) || shownPermissionOptions(card).length > 0;
+  if (card.kind === 'plan') return card.review === undefined;
+  return card.questions.every((item) => item.field === undefined || (item.field.type === 'choice' && !item.multiSelect));
+}
+
+/**
+ * Итоговое решение по вопросу с полями: `values[field.id]` — `value ?? label` варианта, чья подпись равна ответу
+ * (как в окне). Карточка без полей и чужое решение возвращаются как есть.
+ */
+export function withFieldValues(card: FeedCard, decision: FeedDecision): FeedDecision {
+  if (card.kind !== 'question' || decision.kind !== 'question') return decision;
+  const values: NonNullable<Extract<FeedDecision, { kind: 'question' }>['values']> = {};
+  for (const item of card.questions) {
+    const answer = decision.answers[item.question];
+    const option = item.field === undefined || answer === undefined ? undefined : item.options.find((candidate) => candidate.label === answer);
+    if (item.field !== undefined && option !== undefined) values[item.field.id] = option.value ?? option.label;
+  }
+  return Object.keys(values).length === 0 ? decision : { ...decision, values };
 }
 
 function feedKeyboard(card: FeedCard, shortId: string, question: number, locale: AppLocale): InlineKeyboard {
   const B = telegramButtons(locale);
+  if (card.kind === 'permission' && hasProviderOptions(card)) {
+    return shownPermissionOptions(card).map(({ option, index }) => [button(label(option.name), pc1(shortId, CALLBACK_CODES.permissionOption(index)))]);
+  }
   if (card.kind === 'permission') {
     const row = [button(B.allow, pc1(shortId, CALLBACK_CODES.allow)), button(B.deny, pc1(shortId, CALLBACK_CODES.deny))];
     return card.suggestions.length > 0 ? [row, [button(B.allowAlways, pc1(shortId, CALLBACK_CODES.allowAlways))]] : [row];
@@ -251,6 +286,12 @@ export function receiptText(originalHtml: string, line: string): string {
  * Код не из этой карточки → `null`.
  */
 export function feedDecisionFor(card: FeedCard, code: string, answer?: string, question = 0): FeedDecision | 'other' | null {
+  if (card.kind === 'permission' && hasProviderOptions(card)) {
+    const match = /^x(\d+)$/.exec(code);
+    const shown = match === null ? undefined : shownPermissionOptions(card).find(({ index }) => index === Number(match[1]));
+    if (shown === undefined) return null;
+    return { kind: 'permission', behavior: shown.option.kind.startsWith('allow_') ? 'allow' : 'deny', optionId: shown.option.optionId };
+  }
   if (card.kind === 'permission') {
     if (code === CALLBACK_CODES.allow) return { kind: 'permission', behavior: 'allow' };
     if (code === CALLBACK_CODES.allowAlways) return card.suggestions.length > 0 ? { kind: 'permission', behavior: 'allow', always: true } : null;
@@ -264,7 +305,7 @@ export function feedDecisionFor(card: FeedCard, code: string, answer?: string, q
   }
   const item = card.questions[question];
   if (item === undefined) return null;
-  if (code === CALLBACK_CODES.other) return answer === undefined ? 'other' : { kind: 'question', answers: { [item.question]: answer } };
+  if (code === CALLBACK_CODES.other) return item.field !== undefined ? null : answer === undefined ? 'other' : { kind: 'question', answers: { [item.question]: answer } };
   const match = /^q(\d+)$/.exec(code);
   const option = match === null ? undefined : item.options[Number(match[1])];
   return option === undefined ? null : { kind: 'question', answers: { [item.question]: option.label } };

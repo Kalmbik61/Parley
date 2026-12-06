@@ -47,7 +47,7 @@ import type { BotApi } from './api.js';
 import { createAssistantBridge } from './assistant-bridge.js';
 import type { AssistantBridge } from './assistant-bridge.js';
 import { CALLBACK_CODES, parseCallback } from './callbacks.js';
-import { assistantCardMessage, consentCardMessage, feedCardMessage, feedDecisionFor, receiptText, roomCardMessage } from './cards.js';
+import { assistantCardMessage, canAnswerInTelegram, consentCardMessage, feedCardMessage, feedDecisionFor, receiptText, roomCardMessage, withFieldValues } from './cards.js';
 import { clipText, escapeHtml, lastLines } from './format.js';
 import { classify } from './ingress.js';
 import { createLinkCode, deepLink, LINK_ATTEMPTS, matchLinkCode } from './link.js';
@@ -592,7 +592,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
 
   function sendFeedCard(ref: SessionRef, name: string, where: string, card: FeedCard, buttons: boolean): void {
     const shortId = state.newShortId();
-    const message = feedCardMessage(card, { sessionName: name, where, projectPath: ref.projectPath, shortId, buttons }, 0, locale());
+    const message = feedCardMessage(card, { sessionName: name, where, projectPath: ref.projectPath, shortId, buttons: buttons && canAnswerInTelegram(card) }, 0, locale());
     inflight.set(card.cardId, ref);
     subscribe(ref);
     send(
@@ -657,7 +657,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
         onApplied?.();
         return '';
       }
-      final = { kind: 'question', answers };
+      final = withFieldValues(card, { kind: 'question', answers });
     }
     let result: Result<'feed.decide'>;
     try {

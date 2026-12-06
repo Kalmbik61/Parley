@@ -647,6 +647,92 @@ describe('createTelegramService: карточки ленты', () => {
     expect(sent()).toEqual([]);
   });
 
+  it('кнопка варианта провайдера: decide получает optionId, карточка закрывается квитанцией «разрешено» / «запрещено»', async () => {
+    await bootLinked();
+    const withOptions = {
+      ...PERMISSION,
+      permissionOptions: [
+        { optionId: '1', name: 'Yes, allow once', kind: 'allow_once' },
+        { optionId: '4', name: 'No, suggest changes', kind: 'reject_once' },
+      ],
+    } as FeedCard;
+    const message = await blockWith(withOptions);
+    expect(buttons(message).map((button) => button.text)).toEqual(['Yes, allow once', 'No, suggest changes']);
+
+    push([tap(lastOutId, buttons(message)[1]!.callback_data)]);
+    await settle();
+    expect(feed.decide).toHaveBeenCalledWith(REF, 'c1', { kind: 'permission', behavior: 'deny', optionId: '4' });
+    expect(edits()[0]?.params.text).toContain('Denied');
+    expect(edits()[0]?.params.reply_markup).toEqual({ inline_keyboard: [] });
+
+    journal.length = 0;
+    feed.decide.mockClear();
+    feedItems = [{ ...withOptions, cardId: 'c6', id: 'c6' } as FeedCard];
+    setActivity('working');
+    setActivity('blocked');
+    await settle();
+    push([tap(lastOutId, buttons(sent().at(-1)!)[0]!.callback_data)]);
+    await settle();
+    expect(feed.decide).toHaveBeenCalledWith(REF, 'c6', { kind: 'permission', behavior: 'allow', optionId: '1' });
+    expect(edits().at(-1)?.params.text).toContain('Allowed');
+  });
+
+  it('вопрос с field: нажатие варианта шлёт values[field.id] вместе с answers, кнопки Other нет', async () => {
+    await bootLinked();
+    const fielded = {
+      ...QUESTION,
+      questions: [
+        {
+          question: 'Pick?',
+          header: null,
+          multiSelect: false,
+          options: [{ label: 'A', description: null }, { label: 'B', description: null }],
+          field: { id: 'answer', type: 'choice', required: true },
+        },
+      ],
+    } as FeedCard;
+    const message = await blockWith(fielded);
+    expect(buttons(message).map((button) => button.callback_data.split(':')[2])).toEqual(['q0', 'q1']);
+
+    push([tap(lastOutId, buttons(message)[1]!.callback_data)]);
+    await settle();
+    expect(feed.decide).toHaveBeenCalledWith(REF, 'c2', { kind: 'question', answers: { 'Pick?': 'B' }, values: { answer: 'B' } });
+  });
+
+  it('вопрос с field из нескольких частей: values собраны по всем вопросам в итоговом решении', async () => {
+    await bootLinked();
+    const q = (question: string, id: string): object => ({
+      question,
+      header: null,
+      multiSelect: false,
+      options: [{ label: 'Shown', description: null, value: `${id}-value` }],
+      field: { id, type: 'choice', required: true },
+    });
+    const first = await blockWith({ ...QUESTION, questions: [q('One?', 'one'), q('Two?', 'two')] } as FeedCard);
+    const shortId = shortIdOf(first);
+    push([tap(lastOutId, `pc1:${shortId}:q0`)]);
+    await settle();
+    expect(feed.decide).not.toHaveBeenCalled();
+    push([tap(lastOutId, `pc1:${shortId}:q0`)]);
+    await settle();
+    expect(feed.decide).toHaveBeenCalledWith(REF, 'c2', {
+      kind: 'question',
+      answers: { 'One?': 'Shown', 'Two?': 'Shown' },
+      values: { one: 'one-value', two: 'two-value' },
+    });
+  });
+
+  it('карточка, на которую Telegram ответить не может, уходит без клавиатуры', async () => {
+    await bootLinked();
+    const textField = {
+      ...QUESTION,
+      questions: [{ question: 'Name?', header: null, multiSelect: false, options: [], field: { id: 'name', type: 'text', required: true } }],
+    } as FeedCard;
+    const message = await blockWith(textField);
+    expect(message.params.reply_markup).toBeUndefined();
+    expect(message.params.text).toContain(T.waitingAtMac('Backend'));
+  });
+
   it('HTML не разобран (400) — повтор тем же текстом без parse_mode и без тегов', async () => {
     await bootLinked();
     replies.sendMessage = (params) =>
