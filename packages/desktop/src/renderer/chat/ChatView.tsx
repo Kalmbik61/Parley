@@ -107,7 +107,7 @@ import { useAssistantSent, viaAssistantIds } from './assistant-sent.js';
 import { ChatEnvContext, type ChatEnv } from './chat-env.js';
 import { chatOutbox } from './chat-outbox.js';
 import { promptHistory } from './history.js';
-import { useOutboxFlying, useOutboxItems } from '../lib/outbox.js';
+import { useOutboxFlying, useOutboxItems, useOutboxRetrying } from '../lib/outbox.js';
 import { ChatFindBar, type FindView } from './ChatFindBar.js';
 import { ChatToolbar, modeLabel, type ModeChoice } from './ChatToolbar.js';
 import { openAgentsPanel } from '../agents/open-agents.js';
@@ -364,6 +364,7 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
   const echoes = useChatUiStore((state) => state.promptEchoes[sessionKey] ?? NO_ECHOES);
   const outboxItems = useOutboxItems(chatOutbox, sessionKey);
   const flyingId = useOutboxFlying(chatOutbox, sessionKey);
+  const retryingId = useOutboxRetrying(chatOutbox, sessionKey);
   const { queued, localPromptIds, outbox } = useMemo(() => {
     const queued: QueuedPrompt[] = [];
     const localPromptIds = new Map<string, string>();
@@ -385,10 +386,10 @@ export function ChatView({ workKey, tab, sessionRef, visible, live, bridge, send
     }
     // Лента может подтвердить промпт раньше ответа на pty.send. Не показываем вторую строку из очереди.
     const outbox = outboxItems.filter((item) => !sentIds.has(item.id)).map((item) => ({
-      id: item.id, text: item.payload.text, failed: item.status === 'failed', flying: item.id === flyingId,
+      id: item.id, text: item.payload.text, failed: item.status === 'failed', flying: item.id === flyingId, retrying: item.id === retryingId,
     }));
     return { queued, localPromptIds, outbox };
-  }, [echoes, outboxItems, flyingId]);
+  }, [echoes, outboxItems, flyingId, retryingId]);
   // Письма, которые сессия ещё не забрала, — серыми за очередью окна. Причина та же, что в строке доставки комнаты, а пока
   // сжатие ждёт или идёт — сжатие: будильник тогда пишет просто `busy`.
   const letters = useMemo(() => {

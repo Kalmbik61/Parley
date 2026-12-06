@@ -43,6 +43,8 @@ const feedbackFooters = [
 
 function permissionKind(name: string): 'allow_once' | 'allow_always' | 'reject_once' | null {
   if (/^(Yes, allow once|Да, разрешить один раз)$/u.test(name)) return 'allow_once';
+  // Auto mode without a classifier verdict: the row leaves auto mode and allows this call once.
+  if (/^Switch to Default Mode and allow once(?: \(recommended\))?$/u.test(name)) return 'allow_once';
   if (/^(Yes, allow always|Да, всегда разрешать)$/u.test(name)) return 'allow_always';
   // Scoped rows carry the rule text between the prefix and the scope suffix (0.27.2 exec and MCP dialogs).
   if (/^(Always allow(?: .*)? in this project|Всегда разрешать(?: .*)? в этом проекте)$/u.test(name)) return 'allow_always';
@@ -85,8 +87,16 @@ export function recogniseQwenPrompt(lines: readonly string[], kind: QwenPromptKi
       clipped = true;
     }
   }
+  // A long command wraps the `? Tool … ←` header over several rows: join them back into one header line.
+  const tail = lines.slice(0, end).findLastIndex(line => /\s←\s*$/u.test(line));
+  let top = tail;
+  while (top > 0 && lines[top]!.trim() !== '' && !/^\s*\?\s+\S/u.test(lines[top]!)) top--;
+  const wrapped = tail > top && top > start && /^\s*\?\s+\S/u.test(lines[top]!);
+  if (wrapped) start = top;
   if (start < 0) return null;
-  let dialog = lines.slice(start, end);
+  let dialog = wrapped
+    ? [lines.slice(start, tail + 1).map(line => line.trim()).join(' '), ...lines.slice(tail + 1, end)]
+    : lines.slice(start, end);
   if (/[│█]\s*$/u.test(dialog[0]!)) {
     dialog = dialog.slice(0, dialog.findLastIndex(line => line.trim() !== '') + 1);
     const column = stringWidth(dialog[0]!.trimEnd());
@@ -183,7 +193,11 @@ function splitJoinedAnswer(answer: string, labels: readonly string[]): { values:
   return { values, other: rest };
 }
 
-export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecision, io: IO): Promise<boolean> {
+/**
+ * `resume` continues a custom single-choice answer whose editor an earlier failed attempt of the host left open:
+ * the typed text is verified and confirmed, never retyped over someone else's.
+ */
+export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecision, io: IO, options?: { resume?: boolean }): Promise<boolean> {
   const { card } = prompt;
   if (prompt.folderTrust) {
     if (decision.kind !== 'question') return false;
@@ -201,8 +215,8 @@ export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecisio
     const seen = lines && recogniseQwenPrompt(lines, card.kind, card.id, card.at);
     return seen?.fingerprint === prompt.fingerprint && (allowFeedback || !seen.feedback) ? seen : null;
   }
-  async function waitFor(check: (seen: QwenPrompt) => boolean): Promise<boolean> {
-    for (let i = 0; i < 24; i++) {
+  async function waitFor(check: (seen: QwenPrompt) => boolean, attempts = 24): Promise<boolean> {
+    for (let i = 0; i < attempts; i++) {
       const seen = read();
       if (!seen) return false;
       if (check(seen)) return true;
@@ -228,9 +242,11 @@ export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecisio
   const custom = prompt.rows.at(-1)!;
   const validText = (text: unknown): text is string => typeof text === 'string' && !!text &&
     text.length <= FEED_DECISION_ANSWER_LIMIT && !/[\p{Cc}\p{Cf}]/u.test(text) && text.trim() === text;
-  async function prepare(): Promise<boolean> {
+  async function prepare(resume = false): Promise<boolean> {
     const seen = read(true);
-    if (!seen || (!seen.review && seen.rows.at(-1)!.selected)) return false;
+    if (!seen) return false;
+    // Feedback over an open editor is never dismissed: the dismissal key could land in the text.
+    if (!seen.review && seen.rows.at(-1)!.selected && !(resume && !seen.feedback)) return false;
     if (!seen.feedback) return true;
     const rows = JSON.stringify(seen.rows);
     // Native 0 dismisses the optional rating without voting. No answer key may reach that overlay.
@@ -243,19 +259,26 @@ export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecisio
     }
     return false;
   }
-  async function typeOther(text: string, valid: (seen: QwenPrompt) => boolean = () => true): Promise<boolean> {
+  async function typeOther(text: string, valid: (seen: QwenPrompt) => boolean = () => true, resume = false): Promise<boolean> {
     if (!validText(text)) return false;
     const empty = (s: QwenPrompt) => valid(s) && s.rows.at(-1)!.selected && customLabel.test(s.rows.at(-1)!.label.slice(2));
-    const seen = read();
-    if (!seen || seen.rows.at(-1)!.selected) return false;
-    if (!send(custom.number, s => valid(s) && !s.rows.at(-1)!.selected)) return false;
-    if (!await waitFor(empty) || !send(text, empty)) return false;
     const echoed = (s: QwenPrompt) => {
       const row = s.rows.at(-1)!;
       const visible = row.label.slice(2);
       return valid(s) && row.selected && row.label.startsWith('> ') && !!visible &&
         !customLabel.test(visible) && text.endsWith(visible);
     };
+    const seen = read();
+    if (!seen) return false;
+    const open = seen.rows.at(-1)!.selected;
+    if (open && !resume) return false;
+    // A resumed attempt keeps text already in the editor, but never types over text that is not this answer.
+    if (open && !echoed(seen) && !empty(seen)) return false;
+    if (!open) {
+      if (!send(custom.number, s => valid(s) && !s.rows.at(-1)!.selected)) return false;
+      if (!await waitFor(empty)) return false;
+    }
+    if ((!open || empty(seen)) && !send(text, empty)) return false;
     let previous: string | undefined;
     // Qwen's 50-column TextInput exposes a suffix. Wait for its redraw to settle.
     const stable = (s: QwenPrompt) => {
@@ -264,7 +287,8 @@ export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecisio
       previous = label;
       return same;
     };
-    return await waitFor(stable) && send('\r', s => echoed(s) && s.rows.at(-1)!.label === previous);
+    // The redraw after typing can be slow.
+    return await waitFor(stable, 75) && send('\r', s => echoed(s) && s.rows.at(-1)!.label === previous);
   }
   if (question.multiSelect) {
     const choices = prompt.rows.slice(0, -1);
@@ -295,12 +319,12 @@ export async function answerQwenPrompt(prompt: QwenPrompt, decision: FeedDecisio
   if (!answer) return false;
   const choice = (prompt.review ? prompt.rows : prompt.rows.slice(0, -1)).find(row => row.label === answer);
   if (prompt.review ? !choice && answer !== prompt.previous : !choice && !validText(answer)) return false;
-  if (!await prepare()) return false;
+  if (!await prepare(options?.resume && !choice)) return false;
   if (prompt.review) {
     if (answer === prompt.previous) return send('\x1b[D');
     if (!choice || !send(choice.number) || !await waitFor(s => s.rows.find(row => row.number === choice.number)?.selected === true)) return false;
     return send('\r', s => s.rows.find(row => row.number === choice.number)?.selected === true);
   }
   if (choice) return send(choice.number, s => !s.rows.at(-1)!.selected);
-  return typeOther(answer);
+  return typeOther(answer, undefined, options?.resume);
 }

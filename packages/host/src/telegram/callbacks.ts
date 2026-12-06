@@ -12,6 +12,8 @@ export const CALLBACK_CODES = {
   accept: 'y',
   returnNote: 'r',
   option: (index: number): string => `q${index}`,
+  /** Вариант разрешения провайдера: индекс в `permissionOptions` карточки. */
+  permissionOption: (index: number): string => `x${index}`,
 } as const;
 
 export function parseCallback(data: string): Callback | null {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { FeedPermissionCard, FeedPlanCard, FeedQuestionCard, Proposal } from '@parley/core';
+import type { FeedPermissionCard, FeedPermissionOption, FeedPlanCard, FeedQuestionCard, Proposal } from '@parley/core';
 import type { AssistantProposal, ConsentCard } from '@parley/protocol';
-import { ASSISTANT_CARD_MAX, assistantCardMessage, consentCardMessage, feedCardMessage, feedDecisionFor, questionKeyboard, receiptText, roomCardMessage, type CardMeta } from './cards.js';
+import { ASSISTANT_CARD_MAX, assistantCardMessage, canAnswerInTelegram, consentCardMessage, feedCardMessage, feedDecisionFor, questionKeyboard, receiptText, roomCardMessage, withFieldValues, type CardMeta } from './cards.js';
 
 const meta: CardMeta = { sessionName: 'S03 Ruslan', where: 'Parley · my_harnas', projectPath: '/p/my_harnas', shortId: 'aB3dE9fG', buttons: true };
 
@@ -261,5 +261,164 @@ describe('consentCardMessage', () => {
         { text: 'Deny', callback_data: 'pc1:cn1:d' },
       ],
     ]);
+  });
+});
+
+describe('карточка разрешения с вариантами провайдера (permissionOptions)', () => {
+  // Форма Qwen: пункты 2 и 3 оба allow_always.
+  const qwenOptions: FeedPermissionOption[] = [
+    { optionId: '1', name: 'Yes, allow once', kind: 'allow_once' },
+    { optionId: '2', name: "Always allow run 'touch *' in this project", kind: 'allow_always' },
+    { optionId: '3', name: "Always allow run 'touch *' for this user", kind: 'allow_always' },
+    { optionId: '4', name: 'No, suggest changes (esc)', kind: 'reject_once' },
+  ];
+  const withOptions = (permissionOptions: FeedPermissionOption[], cardId = 'qwen-dialog:1'): FeedPermissionCard => ({ ...permission(), cardId, id: cardId, permissionOptions });
+
+  it('кнопка на каждый вариант, по одной в строке, с текстом name; код x<index>', () => {
+    const { keyboard } = feedCardMessage(withOptions(qwenOptions), meta);
+    expect(codes(keyboard)).toEqual(['pc1:aB3dE9fG:x0', 'pc1:aB3dE9fG:x1', 'pc1:aB3dE9fG:x2', 'pc1:aB3dE9fG:x3']);
+    expect(keyboard?.every((row) => row.length === 1)).toBe(true);
+    expect(keyboard?.[0]?.[0]?.text).toBe('Yes, allow once');
+  });
+  it('длинное name обрезано до 64 знаков', () => {
+    const { keyboard } = feedCardMessage(withOptions([{ optionId: '1', name: 'y'.repeat(200), kind: 'allow_once' }]), meta);
+    expect(keyboard?.[0]?.[0]?.text).toHaveLength(64);
+  });
+  it('решение несёт optionId и behavior по kind', () => {
+    const card = withOptions(qwenOptions);
+    expect(feedDecisionFor(card, 'x0')).toEqual({ kind: 'permission', behavior: 'allow', optionId: '1' });
+    expect(feedDecisionFor(card, 'x2')).toEqual({ kind: 'permission', behavior: 'allow', optionId: '3' });
+    expect(feedDecisionFor(card, 'x3')).toEqual({ kind: 'permission', behavior: 'deny', optionId: '4' });
+  });
+  it('a, A, d и код вне диапазона дают null', () => {
+    const card = { ...withOptions(qwenOptions), suggestions: [{}] };
+    for (const code of ['a', 'A', 'd', 'x4', 'x9', 'q0']) expect(feedDecisionFor(card, code)).toBeNull();
+  });
+  it('x<index> на карточку без permissionOptions → null', () => {
+    expect(feedDecisionFor(permission([{}]), 'x0')).toBeNull();
+  });
+  it('пустой permissionOptions — как карточка без вариантов', () => {
+    const card = withOptions([]);
+    expect(codes(feedCardMessage(card, meta).keyboard)).toEqual(['pc1:aB3dE9fG:a', 'pc1:aB3dE9fG:d']);
+    expect(feedDecisionFor(card, 'a')).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+  it('kimi: reject_always скрыт, его код → null, индексы остальных сохранены', () => {
+    const kimi = withOptions(
+      [
+        { optionId: 'approve', name: 'Approve once', kind: 'allow_once' },
+        { optionId: 'approve_for_session', name: 'Approve for session', kind: 'allow_always' },
+        { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        { optionId: 'reject_feedback', name: 'Reject with feedback', kind: 'reject_always' },
+      ],
+      'kimi:approval_1',
+    );
+    expect(codes(feedCardMessage(kimi, meta).keyboard)).toEqual(['pc1:aB3dE9fG:x0', 'pc1:aB3dE9fG:x1', 'pc1:aB3dE9fG:x2']);
+    expect(feedDecisionFor(kimi, 'x3')).toBeNull();
+    expect(feedDecisionFor(kimi, 'x2')).toEqual({ kind: 'permission', behavior: 'deny', optionId: 'reject' });
+  });
+  it('reject_always у не-kimi карточки показан', () => {
+    const card = withOptions([{ optionId: '9', name: 'Never', kind: 'reject_always' }]);
+    expect(codes(feedCardMessage(card, meta).keyboard)).toEqual(['pc1:aB3dE9fG:x0']);
+    expect(feedDecisionFor(card, 'x0')).toEqual({ kind: 'permission', behavior: 'deny', optionId: '9' });
+  });
+});
+
+describe('вопрос с полем (field)', () => {
+  const fieldCard = (over: Partial<FeedQuestionCard['questions'][number]> = {}, extra = false): FeedQuestionCard => ({
+    ...question(['A', 'B']),
+    questions: [
+      {
+        question: 'Pick?',
+        header: null,
+        multiSelect: false,
+        options: [
+          { label: 'A', description: null },
+          { label: 'Beta', description: null, value: 'B' },
+        ],
+        field: { id: 'answer', type: 'choice', required: true },
+        ...over,
+      },
+      ...(extra
+        ? [{ question: 'Then?', header: null, multiSelect: false, options: [{ label: 'Yes', description: null, value: 'y' }], field: { id: 'second', type: 'choice' as const, required: true } }]
+        : []),
+    ],
+  });
+
+  it('кнопки Other нет', () => {
+    expect(codes(feedCardMessage(fieldCard(), meta).keyboard)).toEqual(['pc1:aB3dE9fG:q0', 'pc1:aB3dE9fG:q1']);
+    expect(feedDecisionFor(fieldCard(), 'o')).toBeNull();
+    expect(feedDecisionFor(fieldCard(), 'o', 'free text')).toBeNull();
+  });
+  it('у вопроса без field Other остаётся', () => {
+    expect(codes(feedCardMessage(question(['A']), meta).keyboard)).toContain('pc1:aB3dE9fG:o');
+  });
+  it('withFieldValues: значение берётся из value, иначе из label', () => {
+    const card = fieldCard({}, true);
+    expect(withFieldValues(card, { kind: 'question', answers: { 'Pick?': 'Beta', 'Then?': 'Yes' } })).toEqual({
+      kind: 'question',
+      answers: { 'Pick?': 'Beta', 'Then?': 'Yes' },
+      values: { answer: 'B', second: 'y' },
+    });
+    expect(withFieldValues(fieldCard({ options: [{ label: 'A', description: null }] }), { kind: 'question', answers: { 'Pick?': 'A' } })).toEqual({
+      kind: 'question',
+      answers: { 'Pick?': 'A' },
+      values: { answer: 'A' },
+    });
+  });
+  it('withFieldValues: карточка без field, чужое решение и неизвестный ответ — без values', () => {
+    const plain = question(['A']);
+    const decision = { kind: 'question' as const, answers: { 'Which one?': 'A' } };
+    expect(withFieldValues(plain, decision)).toBe(decision);
+    expect(withFieldValues(fieldCard(), { kind: 'question', answers: { 'Pick?': 'nothing' } })).toEqual({ kind: 'question', answers: { 'Pick?': 'nothing' } });
+    const allow = { kind: 'permission' as const, behavior: 'allow' as const };
+    expect(withFieldValues(fieldCard(), allow)).toBe(allow);
+  });
+});
+
+describe('вопрос Kimi со строкой Other, добавленной хостом', () => {
+  const asked = (cardId: string): FeedQuestionCard => ({ ...question(['Alpha', 'Beta', 'Other']), cardId, id: cardId });
+  it('kimi: Other не показан, q2 → null, остальные коды на месте', () => {
+    const card = asked('kimi:question_1');
+    expect(codes(feedCardMessage(card, meta).keyboard)).toEqual(['pc1:aB3dE9fG:q0', 'pc1:aB3dE9fG:q1', 'pc1:aB3dE9fG:o']);
+    expect(feedCardMessage(card, meta).text).not.toContain('- Other');
+    expect(feedDecisionFor(card, 'q2')).toBeNull();
+    expect(feedDecisionFor(card, 'q1')).toEqual({ kind: 'question', answers: { 'Which one?': 'Beta' } });
+  });
+  it('без префикса kimi: три варианта', () => {
+    const card = asked('c1');
+    expect(codes(feedCardMessage(card, meta).keyboard)).toEqual(['pc1:aB3dE9fG:q0', 'pc1:aB3dE9fG:q1', 'pc1:aB3dE9fG:q2', 'pc1:aB3dE9fG:o']);
+    expect(feedDecisionFor(card, 'q2')).toEqual({ kind: 'question', answers: { 'Which one?': 'Other' } });
+  });
+  it('kimi: вариант Other не последний — остаётся', () => {
+    const card = { ...question(['Other', 'Beta']), cardId: 'kimi:question_2' };
+    expect(feedDecisionFor(card, 'q0')).toEqual({ kind: 'question', answers: { 'Which one?': 'Other' } });
+  });
+});
+
+describe('canAnswerInTelegram', () => {
+  const opt = (kind: FeedPermissionOption['kind']): FeedPermissionOption => ({ optionId: '1', name: 'n', kind });
+  it('обычные карточки — можно', () => {
+    expect(canAnswerInTelegram(permission())).toBe(true);
+    expect(canAnswerInTelegram(plan)).toBe(true);
+    expect(canAnswerInTelegram(question(['A']))).toBe(true);
+    expect(canAnswerInTelegram({ ...permission(), permissionOptions: [opt('allow_once')] })).toBe(true);
+  });
+  it('вопрос с field не-choice или multiSelect — нельзя', () => {
+    const q = (patch: object): FeedQuestionCard => ({ ...question(['A']), questions: [{ ...question(['A']).questions[0]!, field: { id: 'f', type: 'choice', required: true }, ...patch }] });
+    expect(canAnswerInTelegram(q({}))).toBe(true);
+    expect(canAnswerInTelegram(q({ field: { id: 'f', type: 'text', required: true } }))).toBe(false);
+    expect(canAnswerInTelegram(q({ field: { id: 'f', type: 'boolean', required: true } }))).toBe(false);
+    expect(canAnswerInTelegram(q({ multiSelect: true }))).toBe(false);
+  });
+  it('план с review — нельзя', () => {
+    expect(canAnswerInTelegram({ ...plan, review: { revision: 1 } })).toBe(false);
+  });
+  it('kimi с одним лишь reject_always — нельзя', () => {
+    expect(canAnswerInTelegram({ ...permission(), cardId: 'kimi:approval_1', permissionOptions: [opt('reject_always')] })).toBe(false);
+  });
+  it('карточка «без кнопок» уходит со строкой про Mac', () => {
+    const { text, keyboard } = feedCardMessage({ ...plan, review: { revision: 1 } }, { ...meta, buttons: canAnswerInTelegram({ ...plan, review: { revision: 1 } }) });
+    expect(keyboard).toBeNull();
+    expect(text).toContain('waiting for you at the Mac');
   });
 });
