@@ -32,17 +32,27 @@ const button = (text: string, data: string): { text: string; callback_data: stri
 const pc1 = (shortId: string, code: string): string => `pc1:${shortId}:${code}`;
 const label = (text: string): string => (text.length > BUTTON_MAX ? `${text.slice(0, BUTTON_MAX - 1)}…` : text);
 
+/**
+ * Варианты вопроса, которые бот показывает, с индексом в `options`. У Kimi последняя строка `Other` добавлена хостом
+ * (`kimiQuestionMenu`): по ней хост лишь открывает редактор в терминале, а у телефона терминала нет.
+ */
+function shownQuestionOptions(card: FeedQuestionCard, question: number): Array<{ option: FeedQuestionCard['questions'][number]['options'][number]; index: number }> {
+  const options = card.questions[question]?.options ?? [];
+  const hideLast = card.cardId.startsWith('kimi:') && options.at(-1)?.label === 'Other';
+  return options.flatMap((option, index) => (hideLast && index === options.length - 1 ? [] : [{ option, index }]));
+}
+
 /** Вопрос с индексом `question`: сам вопрос и варианты построчно. */
 function questionBlock(card: FeedQuestionCard, question: number): string | null {
   const item = card.questions[question];
   if (item === undefined) return null;
-  return [item.question, ...item.options.map((option) => `- ${option.label}`)].join('\n');
+  return [item.question, ...shownQuestionOptions(card, question).map(({ option }) => `- ${option.label}`)].join('\n');
 }
 
 export function questionKeyboard(card: FeedQuestionCard, shortId: string, question: number, locale: AppLocale = 'en'): InlineKeyboard {
   const B = telegramButtons(locale);
   const item = card.questions[question];
-  const rows = (item?.options ?? []).map((option, index) => [button(label(option.label), pc1(shortId, CALLBACK_CODES.option(index)))]);
+  const rows = shownQuestionOptions(card, question).map(({ option, index }) => [button(label(option.label), pc1(shortId, CALLBACK_CODES.option(index)))]);
   // Структурный вопрос принимает только свои варианты: своего ответа у поля нет.
   return item?.field === undefined ? [...rows, [button(B.other, pc1(shortId, CALLBACK_CODES.other))]] : rows;
 }
@@ -307,6 +317,6 @@ export function feedDecisionFor(card: FeedCard, code: string, answer?: string, q
   if (item === undefined) return null;
   if (code === CALLBACK_CODES.other) return item.field !== undefined ? null : answer === undefined ? 'other' : { kind: 'question', answers: { [item.question]: answer } };
   const match = /^q(\d+)$/.exec(code);
-  const option = match === null ? undefined : item.options[Number(match[1])];
+  const option = match === null ? undefined : shownQuestionOptions(card, question).find(({ index }) => index === Number(match[1]))?.option;
   return option === undefined ? null : { kind: 'question', answers: { [item.question]: option.label } };
 }

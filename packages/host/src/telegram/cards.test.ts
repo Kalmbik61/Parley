@@ -375,6 +375,26 @@ describe('вопрос с полем (field)', () => {
   });
 });
 
+describe('вопрос Kimi со строкой Other, добавленной хостом', () => {
+  const asked = (cardId: string): FeedQuestionCard => ({ ...question(['Alpha', 'Beta', 'Other']), cardId, id: cardId });
+  it('kimi: Other не показан, q2 → null, остальные коды на месте', () => {
+    const card = asked('kimi:question_1');
+    expect(codes(feedCardMessage(card, meta).keyboard)).toEqual(['pc1:aB3dE9fG:q0', 'pc1:aB3dE9fG:q1', 'pc1:aB3dE9fG:o']);
+    expect(feedCardMessage(card, meta).text).not.toContain('- Other');
+    expect(feedDecisionFor(card, 'q2')).toBeNull();
+    expect(feedDecisionFor(card, 'q1')).toEqual({ kind: 'question', answers: { 'Which one?': 'Beta' } });
+  });
+  it('без префикса kimi: три варианта', () => {
+    const card = asked('c1');
+    expect(codes(feedCardMessage(card, meta).keyboard)).toEqual(['pc1:aB3dE9fG:q0', 'pc1:aB3dE9fG:q1', 'pc1:aB3dE9fG:q2', 'pc1:aB3dE9fG:o']);
+    expect(feedDecisionFor(card, 'q2')).toEqual({ kind: 'question', answers: { 'Which one?': 'Other' } });
+  });
+  it('kimi: вариант Other не последний — остаётся', () => {
+    const card = { ...question(['Other', 'Beta']), cardId: 'kimi:question_2' };
+    expect(feedDecisionFor(card, 'q0')).toEqual({ kind: 'question', answers: { 'Which one?': 'Other' } });
+  });
+});
+
 describe('canAnswerInTelegram', () => {
   const opt = (kind: FeedPermissionOption['kind']): FeedPermissionOption => ({ optionId: '1', name: 'n', kind });
   it('обычные карточки — можно', () => {
