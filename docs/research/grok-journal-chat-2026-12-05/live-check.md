@@ -206,3 +206,33 @@ MCP tool dialogs are answered with `feed.decide` allow once.
 | E4 | 0 | `sessions.stop` and `sessions.resume` in the same host, no prompt. | No duplicate and no missing turn: three prompts, three closed turns (two interrupted). Record the frame after the resume; `grokComposer` finds the composer under any `┃` notice and it is empty; `grokTurnRunning` is false. |
 
 Results go into "Results of the second re-check" below.
+
+### Results of the second re-check
+
+Verifier s-807, 2026-12-06, branch `feat/grok-journal-chat` at `dbd87b435` (T9 rework `560222d74`), host rebuilt, Grok `1.0.97 (945b2101f8a1)`.
+Script `harness/live-recheck-e.mjs` (one run, one session, E1-E4); raw results in `live-run/e-recheck/`. Project folder: the trusted `project-1796554071378`, no trust
+dialog, `trusted_folders.toml` unchanged.
+
+**Model turns spent: 3 of 3** (`turn_started` count in `events.jsonl`: 3), the guard counted before every `pty.send`. PTY writes of the run, all of them: 3 bracketed
+pastes + 3 Enter, key `3` three times (the Parley dialogs of E2 and E3, all by `feed.decide`), `\x03` three times (two in E1, one in E3). The keys `2` and `5`,
+Shift+Tab, Ctrl+O and slash commands were never written; "press again to quit" was never on screen (a 30 ms screen sampler watched the whole run).
+
+| # | Status | Evidence |
+|---|---|---|
+| E1 | **pass** | New session, first `pty.send` accepted on the first try. `feed.interrupt` was called 4 ms after the host showed the turn `working` and the journal had `turn_started`, `loop_started`, `phase_changed waiting_for_model` and no `first_token`. Two `\x03` in all: **#1 at 6.620 s**, frame 24 ms before: `⠙ Waiting for response… 0.1s … [stop]`, composer box empty, `Ctrl+c:cancel` (composer empty, turn running); **#2 at 8.304 s** (1.68 s later), frame 15 ms before: the turn is not running, the composer holds `❯ Count from 1 to 300, one number per line.` (the prompt the TUI put back), footer `Enter:send` (composer not empty, no draft). The feed closed the turn as interrupted 1.7 s after the interrupt (`turn:#2 interrupted: true`); activity left `working`. 3 s after the last `\x03`: composer empty, footer `Shift+Tab:mode │ Ctrl+x:shortcuts`, no `press again to quit`, process alive. The journal has no end for this turn (tail: `turn_started`, `phase_changed waiting_for_model`), so the close came from the screen rule. |
+| E2 | **pass** | Right after E1, `pty.send` `Reply with exactly: RE-3` accepted on the first try (0 refusals). The feed has the new prompt, the answer `RE-3`, two Parley cards (`parley__get_map`, `parley__report`, `decisions: window`, each `feed.decide` wrote one byte `3`) and a turn item that is **not** interrupted; the E1 turn item before it is interrupted, so two separate turn items (1 → 2). The journal closed the E2 turn (`turn_ended completed`). No `\x03` after the send. **`promptIndex` of both `user_message_chunk` records is 0, and `turn_number` of both `turn_started` events is 0:** Grok did not count the abandoned E1 prompt, so these numbers cannot tell the two turns apart; the feed ids did (`grok:prompt:1`, `turn:#2`, …, `grok:prompt:6`, `turn:#8`; no duplicates). |
+| E3 | **pass** | Accepted on the first try. The first MCP dialog (`get_map`) was answered by `feed.decide`; the interrupt came on `phase_changed streaming_text` (screen: the numbers 1…, `[stop]`). Exactly one `\x03` (frame before it: composer empty, turn running); no second one. Journal `turn_ended {outcome: cancelled, cancellation_context.trigger: ctrl_c}`; the feed closed the turn as interrupted 0.16 s later (`durationMs` 10951); process alive; 3 s later composer empty, `Turn cancelled by user in 10s.` above it, no `press again to quit`, `grokTurnRunning` false. |
+| E4 | **FAIL** | `sessions.stop` + `sessions.resume` in the same host. Argv `--resume 96f323af-… --rules <layer, equal to the first>`; layer line in `system_prompt.txt`, same bytes. No duplicate id; three prompts and three turn items before and after; journal turns 3 before and after. After the resume the composer is empty and found by `grokComposer` (1.3 s), `grokTurnRunning` false, no `┃` row on screen (frame in `results.json`). **But only one of the two interrupted turns keeps its mark:** turn items before `[interrupted, plain, interrupted]`, after `[plain, plain, interrupted]`. The E1 turn, which the journal never closed, is rebuilt as an ordinary finished turn without an answer. Closed permission cards: 3 before, 0 after (the known limit, plan T8 item 6). |
+
+### Findings of the second re-check
+
+1. T9 works on the real CLI for the cases of D3/D4: an interrupt before the first token is closed by the screen rule (1.7 s), the returned prompt is erased by exactly one more `\x03` only on a non-empty composer, an interrupt after the first token needs one `\x03`, and the resumed TUI no longer hides the composer.
+2. **A turn interrupted before its first token loses its `interrupted` mark after a stop and resume** (E4): the journal holds no end for it, the cold rebuild shows it as a finished turn. The prompt and the turn stay, nothing is duplicated.
+3. Grok numbers the abandoned prompt 0 and the next one 0 as well (`promptIndex`, `turn_number`); the journal cannot tell an abandoned turn from the turn that follows it by these numbers.
+
+### Side effects of the second re-check
+
+- `~/.grok/config.toml` sha256 before and after: `98bae1eac4af867b1a54a1e53a97d014224e090cfbf69c29ee7df9cac93f6dff`, equal. `trusted_folders.toml` sha256 `14d776b4…70fd` before and after.
+- `~/.grok/sessions/` gained one conversation directory, `96f323af-7f3f-4ac2-9b04-88079748f6fc`, in the cwd directory of the trusted folder; Grok's own refresh touched its usual top-level files.
+- No `grok` or script process left; no `/tmp/parley-grok-*`; the temporary Parley home and raw timelines stay in the verifier's scratchpad.
+
