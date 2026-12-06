@@ -190,3 +190,19 @@ PTY writes of the host and of the script, all of them: 3 bracketed pastes + 3 En
 - `~/.grok/config.toml` sha256 before and after: `98bae1eac4af867b1a54a1e53a97d014224e090cfbf69c29ee7df9cac93f6dff`, equal. `trusted_folders.toml` sha256 `14d776b4…70fd` before and after (35 lines, no new entry).
 - `~/.grok/sessions/` gained one conversation directory, `9cb26830-96bc-443c-b0f3-dadf3f72d844`, in the cwd directory of the trusted folder; Grok's own refresh touched its usual top-level files.
 - No `grok` or script process left; no `/tmp/parley-grok-*`; temporary Parley homes and raw timelines stay in the verifier's scratchpad.
+
+## Part E. Second re-check after T9 (protocol)
+
+Branch at `560222d74` or later. The rules of Parts B and D apply: at most **3 model turns**, the
+guard counts before every send; a trusted folder; never keys `2` or `5` in a dialog, Shift+Tab,
+Ctrl+O or a slash command; `config.toml` hash equal before and after; host rebuilt before the run.
+MCP tool dialogs are answered with `feed.decide` allow once.
+
+| # | Turns | Scenario | Pass when |
+|---|---|---|---|
+| E1 | 1 | New session, no start prompt. `pty.send` `Count from 1 to 300, one number per line.`; call `feed.interrupt` as soon as the journal shows `turn_started` (before the first token). | Exactly one interrupting `\x03`. Within 5 s the feed closes the turn as interrupted and activity leaves `working`. If the TUI put the prompt back into the composer, exactly one more `\x03` follows and only while the composer was not empty; 3 s later the composer is empty, the footer does not show `press again to quit`, the process is alive. Record every `\x03` with its time and the frame before it. |
+| E2 | 1 | Right after E1: `pty.send` `Reply with exactly: RE-3`. | Accepted on the first try. The feed shows it as a new prompt with its own answer and a closed turn that is **not** interrupted (so the turn was closed by the journal, not by the abandon rule), separate from the interrupted turn of E1. Record `promptIndex` of both `user_message_chunk` records and `turn_number` of both `turn_started` events. |
+| E3 | 1 | `pty.send` `Count from 1 to 300, one number per line.`; wait for `phase_changed` with `streaming_text` (or the first tool or text record), then `feed.interrupt`. | Exactly one `\x03`; the journal writes the end of the turn; the feed closes it as interrupted; the process is alive. Record the composer 3 s later (empty or not) and whether a second `\x03` was written. |
+| E4 | 0 | `sessions.stop` and `sessions.resume` in the same host, no prompt. | No duplicate and no missing turn: three prompts, three closed turns (two interrupted). Record the frame after the resume; `grokComposer` finds the composer under any `┃` notice and it is empty; `grokTurnRunning` is false. |
+
+Results go into "Results of the second re-check" below.
