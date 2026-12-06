@@ -109,6 +109,14 @@ export type { RoleList, RoleSummary, SessionRole } from '@parley/core';
 
 export { capabilityMcpInput, capabilityMcpWriteScope, capabilityMcpAdd, capabilityMcpTarget, capabilityActionResult } from './capability-actions.js';
 export type { CapabilityMcpInput, CapabilityMcpAdd, CapabilityMcpTarget, CapabilityActionResult } from './capability-actions.js';
+
+// Сводка поиска MCP-серверов у провайдеров (план 2026-12-04, задача T3.7).
+export { mcpDiscoverRequest } from './mcp-discover.js';
+export type { McpDiscoverParams, McpDiscoverResult, McpDiscoveryDiagnostic, McpDiscoveryRow } from './mcp-discover.js';
+
+// Проверка подключения, копирование, перенос и возврат записи (план 2026-12-04, T4.1–T4.2).
+export { mcpImportRequest, mcpMoveRequest, mcpOriginSchema, mcpProbeRequest, mcpRecordDraftSchema, mcpReturnRequest, mcpTransportSchema, mcpRecordIdRequest, mcpSaveRequest, mcpSetEnabledRequest, mcpSignInRequest } from './mcp-probe.js';
+export type { McpCheck, McpRegistryEntry, McpImportParams, McpImportResult, McpMoveParams, McpMoveResult, McpOriginParams, McpProbeParams, McpProbeResult, McpRecordDraft, McpReturnParams, McpReturnResult } from './mcp-probe.js';
 export { capabilityActionReason, capabilityActionAvailability, capabilityMcpActions, capabilityMcpAddAvailability } from './capability-snapshot.js';
 export type { CapabilityActionReason, CapabilityActionAvailability, CapabilityMcpActions, CapabilityMcpAddAvailability } from './capability-snapshot.js';
 
@@ -257,7 +265,9 @@ export type { TelegramMethodResults, TelegramPolling, TelegramStatus } from './t
 export { voiceProviderMethodSchemas } from './voice-provider.js';
 export type { VoiceProviderCheck, VoiceProviderCheckCode, VoiceProviderMethodResults, VoiceProviderState } from './voice-provider.js';
 export { consentMethodSchemas } from './consents.js';
-export type { AgentSwitchCard, ConsentCard, ConsentMethodResults, FolderTrustCard, ProjectMcpCard, ProjectMcpServer, RoleChange, RoleChangeAck, TrustRecord } from './consents.js';
+export { MCP_ELICITATION_CONSENT_PREFIX, MCP_ELICITATION_MAX_FIELDS, MCP_ELICITATION_MAX_TEXT, isMcpElicitationFieldName, matchesMcpElicitationFields, mcpElicitationDefaults, mcpElicitationFormValues } from './remote/mcp-elicitation.js';
+export type { McpElicitationField, McpElicitationValues } from './remote/mcp-elicitation.js';
+export type { AgentSwitchCard, ConsentCard, ConsentDecision, ConsentMethodResults, FolderTrustCard, McpCallCard, McpElicitationCard, ProjectMcpCard, ProjectMcpServer, RoleChange, RoleChangeAck, TrustRecord } from './consents.js';
 export { CODEX_ACCOUNT_PREFIX, CUSTOM_PROVIDER_PREFIX, customProviderMethodSchemas, isCodexAccountId, isCustomProviderId, isManagedProviderId } from './custom-providers.js';
 export type { QwenAuthHints } from './qwen-auth.js';
 export type { CustomAccountInfo, CustomEndpointInfo, CustomProviderAuth, CustomProviderInfo, CustomProviderKind, CustomProviderMethodResults, CustomProviderSaveParams, CustomProviderModels, KimiLoginRegion } from './custom-providers.js';

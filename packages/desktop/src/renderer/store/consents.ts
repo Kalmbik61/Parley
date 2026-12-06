@@ -10,7 +10,7 @@
 
 import { create } from 'zustand';
 import type { WindowWorkEntry } from '@parley/core';
-import type { AgentSwitchCard, ConsentCard, FolderTrustCard } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, ConsentDecision, FolderTrustCard, McpElicitationValues } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { isKnownConsent } from '../lib/known-consent.js';
@@ -27,7 +27,7 @@ export interface ConsentsState {
   init: (bridge: ConsentBridge) => () => void;
   /** `consents.decide`; ошибку хоста бросает вызывающему (тост — у него). */
   /** `enabled` и `revision` — только для карточки `project-mcp`: включённые пары и номер списка, который видел человек. */
-  decide: (id: string, decision: 'allow' | 'deny', enabled?: Array<{ name: string; fingerprint: string }>, revision?: number) => Promise<{ applied: boolean }>;
+  decide: (id: string, decision: ConsentDecision, enabled?: Array<{ name: string; fingerprint: string }>, revision?: number, elicitationValues?: McpElicitationValues) => Promise<{ applied: boolean }>;
   ask: (id: string) => void;
   stopAsking: () => void;
 }
@@ -78,12 +78,12 @@ export const useConsentsStore = create<ConsentsState>((set, get) => ({
       unsubscribe();
     };
   },
-  decide: async (id, decision, enabled, revision) => {
+  decide: async (id, decision, enabled, revision, elicitationValues) => {
     if (current === null) throw new Error('consents: not connected');
     const card = get().cards.find((item) => item.id === id);
     // `allow` on a card that changes the role carries the change the human saw (spec 2026-11-12, 2.4).
     const roleChange = decision === 'allow' && card?.kind === 'agent-switch' && card.roleChange !== undefined ? { from: card.roleChange.from, to: card.roleChange.to } : undefined;
-    const { applied } = await current.call('consents.decide', { id, decision, ...(enabled === undefined ? {} : { enabled }), ...(revision === undefined ? {} : { revision }), ...(roleChange === undefined ? {} : { roleChange }) });
+    const { applied } = await current.call('consents.decide', { id, decision, ...(enabled === undefined ? {} : { enabled }), ...(revision === undefined ? {} : { revision }), ...(roleChange === undefined ? {} : { roleChange }), ...(elicitationValues === undefined ? {} : { elicitationValues }) });
     return { applied };
   },
   ask: (id) => set({ asking: id }),

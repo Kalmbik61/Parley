@@ -2,12 +2,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { SymbolView } from 'expo-symbols';
-import type { AgentSwitchCard, ConsentCard, FolderTrustCard, ProjectMcpCard } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, ConsentDecision, FolderTrustCard, McpCallCard, McpElicitationValues, ProjectMcpCard } from '@parley/protocol';
 import { spacing, typography, useColors } from '../theme';
 import { Button } from '../ui/Button';
 import { enabledPairs, folderName, MCP_AT_MAC, mcpShapeKey, mcpTitle, projectMcpDrawable, TRUST_BODY, TRUST_LINE, trustRequestedBy, trustTitle } from './consent-model';
 import { DEMO } from '../dev/flags';
 import { DEMO_MCP_ON } from '../dev/demo';
+import { McpElicitationView } from './McpElicitationView';
 import { timeAgo } from './model';
 import type { ConsentRow } from './use-consents';
 
@@ -18,7 +19,7 @@ interface ConsentCardViewProps {
   row: ConsentRow;
   now: number;
   canAct: boolean;
-  onDecide(card: ConsentCard, decision: 'allow' | 'deny', enabled?: Enabled): void;
+  onDecide(card: ConsentCard, decision: ConsentDecision, enabled?: Enabled, values?: McpElicitationValues): void;
   onOpenSession?(): void;
   /** The label of the session that is continued (from the projection). */
   switchLabel?: string;
@@ -29,6 +30,17 @@ interface ConsentCardViewProps {
 export function ConsentCardView(props: ConsentCardViewProps) {
   const card = props.row.card;
   if (card.kind === 'project-mcp') return <ProjectMcpCardView {...props} card={card} />;
+  if (card.kind === 'mcp-elicitation') return (
+    <McpElicitationView
+      key={card.id}
+      card={card}
+      busy={props.row.busy}
+      canAct={props.canAct && props.row.canDecide}
+      message={props.row.message ?? (!props.row.canDecide ? MCP_AT_MAC : !props.canAct ? PAUSED : null)}
+      onDecide={(decision, values) => props.onDecide(card, decision, undefined, values)}
+    />
+  );
+  if (card.kind === 'mcp-call') return <McpCallCardView {...props} card={card} />;
   return <ClassicConsentCard {...props} card={card} />;
 }
 
@@ -108,6 +120,72 @@ function ProjectMcpCardView({ row, now, canAct, onDecide, card }: ConsentCardVie
           )}
         </>
       )}
+    </View>
+  );
+}
+
+function McpCallCardView({ row, now, canAct, onDecide, card }: ConsentCardViewProps & { card: McpCallCard }) {
+  const c = useColors();
+  const ago = timeAgo(card.at, now);
+  const disabled = !canAct || row.busy;
+  return (
+    <View style={[styles.card, { backgroundColor: c.surface, opacity: row.settled ? 0.7 : 1 }]}>
+      <View style={styles.top}>
+        <View style={styles.meta}>
+          <SymbolView name="server.rack" size={16} tintColor={c.needsYou} />
+          <Text allowFontScaling style={[typography.caption1, { color: c.label2 }]}>
+            {card.sampling === undefined ? 'MCP tool call' : 'MCP sampling request'}{ago === null ? '' : ` · ${ago}`}
+          </Text>
+        </View>
+        <Text allowFontScaling style={[typography.headline, { color: c.label }]}>{card.server}.{card.tool}</Text>
+        <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>Session {card.ref.sessionId}</Text>
+        {card.sampling === undefined ? (
+          <>
+            <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>Arguments (values hidden)</Text>
+            <Text allowFontScaling style={[typography.footnote, { color: c.label, fontFamily: 'Menlo' }]}>
+              {card.argumentPreview || 'No arguments'}
+            </Text>
+          </>
+        ) : (
+          <>
+            <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>
+              Allow once sends this text to {card.sampling.provider} for a reply. Maximum tokens: {card.sampling.maxTokens}
+            </Text>
+            {card.sampling.systemPrompt === undefined ? null : (
+              <Text allowFontScaling style={[typography.footnote, { color: c.label }]}>
+                System prompt{'\n'}{card.sampling.systemPrompt}
+              </Text>
+            )}
+            {card.sampling.messages.map((message, index) => (
+              <Text key={index} allowFontScaling style={[typography.footnote, { color: c.label }]}>
+                {message.role}{'\n'}{message.text}
+              </Text>
+            ))}
+          </>
+        )}
+        {card.hints.readOnlyHint === true ? (
+          <Text allowFontScaling style={[typography.footnote, { color: c.label2 }]}>Server reports this tool is read-only.</Text>
+        ) : null}
+        {card.hints.destructiveHint === true ? (
+          <Text allowFontScaling style={[typography.footnote, { color: c.needsYou }]}>Server reports this tool may make destructive changes.</Text>
+        ) : null}
+      </View>
+      {!row.settled && row.canDecide ? (
+        <>
+          <View style={styles.pair}>
+            <Button title="Deny" flex disabled={disabled} onPress={() => onDecide(card, 'deny')} />
+            <Button title="Allow once" variant="prominent" flex disabled={disabled} onPress={() => onDecide(card, 'allow')} />
+          </View>
+          {card.sampling === undefined ? (
+            <Button title="Always allow this tool" disabled={disabled} onPress={() => onDecide(card, 'always-allow')} />
+          ) : null}
+        </>
+      ) : null}
+      {row.message !== null || !row.canDecide || !canAct ? (
+        <Text accessibilityLiveRegion="polite" allowFontScaling style={[typography.subheadline, { color: c.label2 }]}>
+          {row.message ?? (!row.canDecide ? MCP_AT_MAC : PAUSED)}
+        </Text>
+      ) : null}
     </View>
   );
 }

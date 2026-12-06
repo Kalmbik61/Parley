@@ -7,11 +7,12 @@
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request, type Server } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
@@ -23,19 +24,30 @@ import {
   addSession,
   buildRoleCatalog,
   createRemoteToolRunner,
+  fingerprint,
+  recordDefaults,
   createWork,
   ENGINE,
   HUMAN,
+  readRegistry,
   readStoredMap,
   resolveProposal,
   updateMap,
+  updateRegistry,
   workPaths,
+  type FeedTool,
+  type McpServerRecord,
   type ProviderRow,
   type ToolLaunch,
 } from '@parley/core';
-import type { SessionRef } from '@parley/protocol';
+import { METHODS, feedItem, type SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeFeedDeps } from '../../test/feed-fakes.js';
+import { createConsentsService } from '../consents/consents-service.js';
+import { createFeedService, type FeedService } from '../feed/feed-service.js';
 import type { ActivityService } from '../activity/activity-service.js';
+import type { Handler, RequestInfo } from '../context.js';
+import { createConsentHandlers } from '../methods/consents.js';
 import { createBrowserEndpoint } from './browser-endpoint.js';
 import { createAttemptsEndpoint } from './attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './tool-context.js';
@@ -91,6 +103,8 @@ async function boot(
     now?: () => number;
     pollMs?: number;
     onList?: (ref: SessionRef, generation: number | null) => void;
+    onMcpCall?: (ref: SessionRef, item: FeedTool) => void;
+    openElicitationUrl?: (url: string, signal: AbortSignal) => Promise<void>;
     generationOf?: (ref: SessionRef) => number | null;
   } = {},
 ) {
@@ -124,12 +138,23 @@ async function boot(
   const contextFor = vi.fn(standard);
   // Журнал маршрута — свой, отдельный от журнала реестра токенов: тест смотрит только на то, что пишет `/agent/tools`.
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const broadcast = vi.fn();
+  const noop = async () => {};
+  const consents = createConsentsService({
+    home, host: { broadcast, log }, trust: { grant: noop },
+    continueLaunch: noop, refuseLaunch: noop, switchAgent: noop, tellRequester: noop,
+    noticeFailure: vi.fn(), isLive: async () => false,
+  });
   const endpoint = createToolsEndpoint({
+    requestMcpElicitation: (...args) => consents.requestMcpElicitation(...args),
+    requestMcpCall: (...args) => consents.requestMcpCall(...args),
     authenticate: (req) => registry.authenticate(req),
     contextFor,
     log,
+    ...(options.openElicitationUrl === undefined ? {} : { openElicitationUrl: options.openElicitationUrl }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.onList === undefined ? {} : { onList: options.onList }),
+    ...(options.onMcpCall === undefined ? {} : { onMcpCall: options.onMcpCall }),
     ...(options.generationOf === undefined ? {} : { generationOf: options.generationOf }),
   });
   // Закрытия соединений считает сам тест: его слушатель `close` ставится раньше хостового, и когда счётчик вырос,
@@ -162,6 +187,8 @@ async function boot(
     endpoint,
     contextFor,
     log,
+    consents,
+    broadcast,
     /** Обычная сборка контекста: тест подменяет `contextFor` на раз и зовёт её же после задержки. */
     standard,
     providerRows,
@@ -189,6 +216,486 @@ const sendCall = (text: string, callId: string = randomUUID()) => ({ op: 'call',
 const waitCall = (callId: string = randomUUID()) => ({ op: 'call', launch: {}, name: 'wait_for', args: { target: 'inbox', timeoutSec: 600 }, callId });
 const textOf = (envelope: Envelope): string => ((envelope.result as { content: { text: string }[] }).content[0] as { text: string }).text;
 const toolNames = (envelope: Envelope): string[] => (envelope.result as { tools: { name: string }[] }).tools.map((tool) => tool.name);
+
+const mcpNames = ['mcp_find', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt'];
+const fixtureTransport = {
+  kind: 'stdio' as const,
+  command: process.execPath,
+  args: [fileURLToPath(new URL('../../test/fixtures/mcp/call-server.mjs', import.meta.url))],
+  env: {},
+};
+const serverRecord = (overrides: Partial<McpServerRecord> = {}): McpServerRecord => ({
+  ...recordDefaults(fixtureTransport),
+  id: 'fixture',
+  title: 'Fixture',
+  auth: 'none',
+  transport: fixtureTransport,
+  fingerprint: fingerprint(fixtureTransport),
+  policy: 'allow',
+  ...overrides,
+});
+
+describe('MCP реестр в инструментах сессии', () => {
+  it('обновляет одну строку ленты при старте, прогрессе и завершении вызова MCP', async () => {
+    const at = Date.parse('2026-12-04T00:00:00.000Z');
+    let now = at;
+    let feed: FeedService | undefined = undefined;
+    const updates: FeedTool[] = [];
+    const { endpoint, ref, post } = await boot({
+      now: () => now,
+      onMcpCall(target, item) {
+        updates.push(item);
+        feed?.mcpCall(target, item);
+        if (item.mcp?.progress !== undefined) now = at + 2000;
+      },
+    });
+    feed = createFeedService(fakeFeedDeps([{ ref, provider: 'claude' }]).deps);
+    const call = (tool: string, args: Record<string, unknown> = {}) => ({
+      op: 'call', launch: {}, name: 'mcp_call', callId: randomUUID(),
+      args: { server: 'fixture', tool, arguments: args },
+    });
+    try {
+      await updateRegistry(() => [serverRecord({
+        transport: { ...fixtureTransport, env: { FIXTURE_PROGRESS_SECRET: 'fixture-env-secret' } },
+      })]);
+      const request = call('slow', { ms: 350, apiKey: 'fixture-argument-secret' });
+      const pending = post(request);
+      await expect.poll(async () => (await feed.snapshot(ref)).items[0], POLL).toMatchObject({
+        status: 'running', mcp: { progress: { progress: 2, total: 5 } },
+      });
+      expect((await pending).result).toMatchObject({ content: [{ text: 'done' }] });
+
+      const [started, progressing, finished] = updates.map(item => feedItem.parse(item));
+      expect(updates).toHaveLength(3);
+      expect(started).toMatchObject({ kind: 'tool', name: 'fixture.slow', status: 'running', input: {}, mcp: {} });
+      expect(progressing).toMatchObject({
+        id: started!.id, status: 'running',
+        mcp: { progress: { progress: 2, total: 5, message: 'Обработка [redacted] [redacted]' } },
+      });
+      expect(finished).toMatchObject({
+        id: started!.id, status: 'done', endedAt: new Date(at + 2000).toISOString(), mcp: { outcome: 'ok' },
+      });
+      expect(updates[2]!.mcp?.progress).toBeUndefined();
+      expect(JSON.stringify(updates)).not.toMatch(/fixture-(env|argument)-secret/);
+
+      await post(request);
+      expect(updates).toHaveLength(3);
+      expect((await post(call('unknown'))).result).toMatchObject({ isError: true });
+      expect((await feed.snapshot(ref)).items).toEqual([
+        finished,
+        expect.objectContaining({ name: 'fixture.unknown', status: 'failed', mcp: { outcome: 'error' } }),
+      ]);
+    } finally {
+      endpoint.forget(ref);
+      feed.stop();
+    }
+  });
+
+  it('показывает новую запись в уже запущенной сессии и вызывает её инструмент через удалённый исполнитель', async () => {
+    const { endpoint, ref, url, token, contextFor } = await boot();
+    const runner = createRemoteToolRunner({ url, token }, {});
+    const call = (name: string, args: Record<string, unknown> = {}) => runner.call(name, args, undefined);
+    try {
+      expect((await runner.list()).map(tool => tool.name)).toEqual(expect.arrayContaining(mcpNames));
+      const first = await call('mcp_find');
+      expect(JSON.parse((first.content[0] as { text: string }).text).servers).toEqual([]);
+
+      await updateRegistry(() => [serverRecord()]);
+      const compact = await call('mcp_find', { query: 'big_text' });
+      expect(JSON.stringify(compact)).toContain('big_text');
+      expect(JSON.stringify(compact)).not.toContain('inputSchema');
+      const detail = await call('mcp_find', { server: 'fixture' });
+      const catalog = JSON.parse((detail.content[0] as { text: string }).text);
+      expect(catalog.servers).toMatchObject([{
+        id: 'fixture',
+        status: 'ready',
+        tools: expect.arrayContaining([expect.objectContaining({ name: 'big_text', inputSchema: {
+          type: 'object', properties: { bytes: { type: 'integer' }, parts: { type: 'integer' } }, additionalProperties: false,
+        } })]),
+        resources: expect.arrayContaining([expect.objectContaining({ uri: 'fixture://note' })]),
+        prompts: expect.arrayContaining([expect.objectContaining({ name: 'note' })]),
+      }]);
+      const answer = await call('mcp_call', { server: 'fixture', tool: 'blob', arguments: { bytes: 3 } });
+      expect(answer.content).toEqual([{ type: 'image', mimeType: 'image/png', data: 'Wlpa' }]);
+      expect(contextFor).toHaveBeenCalledTimes(1);
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
+  it('не открывает запись другого проекта или выключенный сервер даже при явном обращении', async () => {
+    const { endpoint, ref, url, token } = await boot();
+    const runner = createRemoteToolRunner({ url, token }, { toolProfile: 'short' });
+    await updateRegistry(() => [
+      serverRecord({ id: 'other', projects: [path.join(project, 'other')] }),
+      serverRecord({ id: 'disabled', enabled: false }),
+      serverRecord({ id: 'own', projects: [project] }),
+    ]);
+    try {
+      expect((await runner.list()).map(tool => tool.name)).toEqual(expect.arrayContaining(mcpNames));
+      const catalog = await runner.call('mcp_find', {}, undefined);
+      expect(JSON.parse((catalog.content[0] as { text: string }).text).servers.map((r: { id: string }) => r.id)).toEqual(['own']);
+      for (const server of ['other', 'disabled']) {
+        expect(await runner.call('mcp_find', { server }, undefined)).toMatchObject({ isError: true });
+        expect(await runner.call('mcp_call', { server, tool: 'big_text', arguments: { bytes: 2 } }, undefined)).toMatchObject({ isError: true });
+        expect(await runner.call('mcp_read_resource', { server, uri: 'fixture://note' }, undefined)).toMatchObject({ isError: true });
+        expect(await runner.call('mcp_get_prompt', { server, name: 'note' }, undefined)).toMatchObject({ isError: true });
+      }
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
+  it('отменяет внешний вызов и не исполняет его повторно с тем же callId', async () => {
+    const onMcpCall = vi.fn();
+    const { endpoint, ref, post, raw } = await boot({ onMcpCall });
+    await updateRegistry(() => [serverRecord()]);
+    const launch = {};
+    const marker = path.join(home, 'cancelled.json');
+    const controller = new AbortController();
+    const call = {
+      op: 'call', launch, callId: randomUUID(), name: 'mcp_call',
+      args: { server: 'fixture', tool: 'slow', arguments: { ms: 1500, marker } },
+    };
+    try {
+      // Соединение уже готово, чтобы обрывать именно `tools/call`, а не запуск процесса.
+      await post({ op: 'call', launch, callId: randomUUID(), name: 'mcp_find', args: { server: 'fixture' } });
+      const pending = raw(call, { signal: controller.signal });
+      const cancellation = setTimeout(() => controller.abort(), 150);
+      try {
+        await expect(pending).rejects.toThrow();
+      } finally {
+        clearTimeout(cancellation);
+      }
+      await expect.poll(() => readFile(marker, 'utf8'), POLL).toContain('requestId');
+      expect((await post(call)).result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('cancelled') }] });
+      expect(onMcpCall).toHaveBeenCalledTimes(2);
+      expect(onMcpCall).toHaveBeenLastCalledWith(ref, expect.objectContaining({
+        name: 'fixture.slow', status: 'rejected', mcp: { outcome: 'cancelled' },
+      }));
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
+  it('отличает тайм-аут MCP от других ошибок вызова', async () => {
+    const onMcpCall = vi.fn();
+    const { endpoint, ref, post } = await boot({ onMcpCall });
+    try {
+      await updateRegistry(() => [serverRecord({ timeoutSec: 1 })]);
+      const result = await post({
+        op: 'call', launch: {}, name: 'mcp_call', callId: randomUUID(),
+        args: { server: 'fixture', tool: 'slow', arguments: { ms: 5000 } },
+      });
+      expect(result.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('timed out') }] });
+      expect(onMcpCall).toHaveBeenLastCalledWith(ref, expect.objectContaining({
+        name: 'fixture.slow', status: 'failed', mcp: { outcome: 'timeout' },
+      }));
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
+  it('применяет актуальный список разрешённых инструментов, сохраняя доступ к ресурсам и промптам', async () => {
+    const { endpoint, ref, url, token } = await boot();
+    const runner = createRemoteToolRunner({ url, token }, {});
+    const call = (name: string, args: Record<string, unknown> = {}) => runner.call(name, { server: 'fixture', ...args }, undefined);
+    await updateRegistry(() => [serverRecord({ policy: { allow: ['big_text'] } })]);
+    try {
+      const catalog = await call('mcp_find');
+      expect(JSON.parse((catalog.content[0] as { text: string }).text).servers[0].tools.map((tool: { name: string }) => tool.name)).toEqual(['big_text']);
+      const request = { tool: 'big_text', arguments: { bytes: 2 } };
+      expect((await call('mcp_call', request)).content).toEqual([{ type: 'text', text: 'xx' }]);
+      await updateRegistry(() => [serverRecord({ policy: { allow: [] } })]);
+      expect(await call('mcp_call', request)).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/policy|allow/i) }] });
+      expect((await call('mcp_read_resource', { uri: 'fixture://note' })).content).toEqual([{ type: 'text', text: expect.stringContaining('короткий ресурс') }]);
+      expect((await call('mcp_get_prompt', { name: 'note', arguments: { text: 'Тест промпта' } })).content).toEqual([{ type: 'text', text: expect.stringContaining('Тест промпта') }]);
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
+  const askCall = (tool = 'big_text', args: Record<string, unknown> = { bytes: 2 }) => ({
+    op: 'call', launch: {}, callId: randomUUID(), name: 'mcp_call',
+    args: { server: 'fixture', tool, arguments: args },
+  });
+
+  const elicitationRecord = (overrides: Partial<McpServerRecord> = {}) => serverRecord({
+    transport: { ...fixtureTransport, args: [fileURLToPath(new URL('../../test/fixtures/mcp/elicitation-server.mjs', import.meta.url))] },
+    ...overrides,
+  });
+
+  it('показывает форму во время вызова и передаёт все типы полей в MCP', async () => {
+    const { endpoint, ref, post, consents, broadcast, log } = await boot();
+    await updateRegistry(() => [elicitationRecord()]);
+    const response = post(askCall('elicit', {}));
+    try {
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      const [card] = consents.list();
+      expect(card).toMatchObject({
+        kind: 'mcp-elicitation', ref, server: 'fixture', message: 'Choose fixture values', mode: 'form',
+        fields: [
+          { name: 'name', type: 'string', required: true },
+          { name: 'amount', type: 'number', required: true },
+          { name: 'count', type: 'integer', required: true },
+          { name: 'enabled', type: 'boolean', required: true },
+          { name: 'color', type: 'enum', required: true },
+        ],
+      });
+      const decide = createConsentHandlers({ consents, home })['consents.decide'] as Handler<'consents.decide'>;
+      const phone = { client: { role: 'remote' } } as RequestInfo;
+      const values = { name: 'fixture-private-value', amount: 2.5, count: 0, enabled: false, color: 'green' };
+      for (const invalid of [
+        {}, { ...values, name: 12 }, { ...values, amount: '2.5' }, { ...values, count: 0.1 },
+        { ...values, enabled: 'false' }, { ...values, color: 'blue' }, { ...values, extra: true },
+      ]) {
+        const params = METHODS['consents.decide'].parse({ id: card!.id, decision: 'allow', elicitationValues: invalid });
+        await expect(decide(params, phone)).rejects.toMatchObject({ code: 'bad_request' });
+      }
+      const params = METHODS['consents.decide'].parse({ id: card!.id, decision: 'allow', elicitationValues: values });
+      expect(await decide(params, phone)).toMatchObject({ applied: true });
+      expect((await response).result).toMatchObject({
+        structuredContent: { capability: { form: {}, url: {} }, result: { action: 'accept', content: values } },
+      });
+      expect(broadcast).toHaveBeenCalledWith('consents.changed', { upsert: [card], removed: [] });
+      expect(broadcast).toHaveBeenCalledWith('consents.changed', { upsert: [], removed: [card!.id] });
+      for (const spy of [broadcast, log.info, log.warn, log.error]) {
+        expect(JSON.stringify(spy.mock.calls)).not.toContain(values.name);
+      }
+    } finally {
+      endpoint.forget(ref);
+      consents.stop();
+    }
+  });
+
+  it.each([['deny', 'decline'], ['cancel', 'cancel'], [null, 'cancel']] as const)(
+    'возвращает исход формы %s → %s', async (decision, action) => {
+      const { endpoint, ref, post, consents } = await boot();
+      await updateRegistry(() => [elicitationRecord({ timeoutSec: 1 })]);
+      const response = post(askCall('elicit', {}));
+      try {
+        await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+        if (decision !== null) {
+          const decide = createConsentHandlers({ consents, home })['consents.decide'] as Handler<'consents.decide'>;
+          const params = METHODS['consents.decide'].parse({ id: consents.list()[0]!.id, decision });
+          await decide(params, { client: { role: 'remote' } } as RequestInfo);
+        }
+        expect((await response).result).toMatchObject({ structuredContent: { result: { action } } });
+        expect(consents.list()).toEqual([]);
+      } finally {
+        endpoint.forget(ref);
+        consents.stop();
+      }
+    },
+  );
+
+  it.each([
+    { type: 'object', properties: { nested: { type: 'object', properties: {} } } },
+    { type: 'object', properties: { text: { type: 'string', pattern: '^abc' } } },
+    { type: 'object', properties: {}, required: ['missing'] },
+  ])('отклоняет неподдерживаемую схему без карточки: %j', async (schema) => {
+    const { endpoint, ref, post, consents, broadcast } = await boot();
+    await updateRegistry(() => [elicitationRecord()]);
+    try {
+      expect((await post(askCall('elicit', { schema }))).result).toMatchObject({
+        structuredContent: { result: { action: 'decline' } },
+      });
+      expect(broadcast).not.toHaveBeenCalled();
+    } finally {
+      endpoint.forget(ref);
+      consents.stop();
+    }
+  });
+
+  it.each(['call', 'session'] as const)('снимает форму при отмене: %s', async (cancel) => {
+    const { endpoint, ref, post, consents } = await boot();
+    await updateRegistry(() => [elicitationRecord()]);
+    const controller = new AbortController();
+    const response = post(askCall('elicit', {}), { signal: controller.signal }).catch(() => null);
+    try {
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      const id = consents.list()[0]!.id;
+      if (cancel === 'call') controller.abort();
+      else endpoint.forget(ref);
+      await expect.poll(() => consents.list(), POLL).toEqual([]);
+      expect(await consents.decide(id, 'allow')).toMatchObject({ applied: false });
+      await response;
+    } finally {
+      controller.abort();
+      endpoint.forget(ref);
+      consents.stop();
+    }
+  });
+
+  it('открывает URL только после подтверждения и ждёт совпадающий complete', async () => {
+    const openElicitationUrl = vi.fn(async () => {});
+    const { endpoint, ref, post, consents, log } = await boot({ openElicitationUrl });
+    const url = 'https://example.test/sign-in?fixture=private-url-query';
+    const completeMarker = path.join(home, 'complete');
+    await updateRegistry(() => [elicitationRecord()]);
+    let settled = false;
+    const response = post(askCall('elicit', { url, completeMarker })).finally(() => { settled = true; });
+    try {
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      const [card] = consents.list();
+      expect(card).toMatchObject({ kind: 'mcp-elicitation', mode: 'url', ref, url, message: 'Open the fixture site' });
+      expect(openElicitationUrl).not.toHaveBeenCalled();
+      await consents.decide(card!.id, 'allow');
+      await expect.poll(() => openElicitationUrl, POLL).toHaveBeenCalledWith(url, expect.any(AbortSignal));
+      expect(settled).toBe(false);
+      await writeFile(completeMarker, '');
+      expect((await response).result).toMatchObject({ structuredContent: { result: { action: 'accept' } } });
+      expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private-url-query');
+    } finally {
+      endpoint.forget(ref);
+      consents.stop();
+    }
+  });
+
+  it('отменяет подтверждённый URL без уведомления на общем тайм-ауте вызова', async () => {
+    const openElicitationUrl = vi.fn(async () => {});
+    const { endpoint, ref, post, consents } = await boot({ openElicitationUrl });
+    await updateRegistry(() => [elicitationRecord({ timeoutSec: 1 })]);
+    const response = post(askCall('elicit', { url: 'https://example.test/' }));
+    try {
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      await consents.decide(consents.list()[0]!.id, 'allow');
+      expect((await response).result).toMatchObject({ structuredContent: { result: { action: 'cancel' } } });
+      expect(openElicitationUrl).toHaveBeenCalledTimes(1);
+      expect(consents.list()).toEqual([]);
+    } finally {
+      endpoint.forget(ref);
+      consents.stop();
+    }
+  });
+
+  it('не показывает карточку для URL с неподдерживаемой схемой', async () => {
+    const openElicitationUrl = vi.fn(async () => {});
+    const { endpoint, ref, post, consents, broadcast } = await boot({ openElicitationUrl });
+    await updateRegistry(() => [elicitationRecord()]);
+    try {
+      expect((await post(askCall('elicit', { url: 'file:///tmp/fixture' }))).result).toMatchObject({
+        structuredContent: { result: { action: 'decline' } },
+      });
+      expect(openElicitationUrl).not.toHaveBeenCalled();
+      expect(broadcast).not.toHaveBeenCalled();
+    } finally {
+      endpoint.forget(ref);
+      consents.stop();
+    }
+  });
+
+  it('отклоняет запрос на общем соединении и вне вызова инструмента', async () => {
+    const { endpoint, ref, post, consents, broadcast } = await boot();
+    try {
+      await updateRegistry(() => [elicitationRecord()]);
+      const list = await post({ ...askCall(), name: 'mcp_find', args: { server: 'fixture' } });
+      expect(JSON.stringify(list.result)).toContain('decline');
+      await updateRegistry(() => [elicitationRecord({ scope: 'shared' })]);
+      expect((await post(askCall('elicit', {}))).result).toMatchObject({
+        structuredContent: { result: { action: 'decline' } },
+      });
+      expect(broadcast).not.toHaveBeenCalled();
+    } finally {
+      endpoint.forget(ref);
+      consents.stop();
+    }
+  });
+
+  it('держит вызов до ответа, не раскрывает значения аргументов и возвращает отказ агенту', async () => {
+    const { endpoint, ref, post, consents, broadcast } = await boot();
+    await updateRegistry(() => [serverRecord({ policy: 'ask', transport: { ...fixtureTransport, env: { TOKEN: 'fixture-secret' } } })]);
+    let settled = false;
+    const response = post(askCall('big_text', { bytes: 2, token: 'fixture-secret', ['x'.repeat(800)]: 'long' }))
+      .finally(() => { settled = true; });
+    try {
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      const [card] = consents.list();
+      expect(card).toMatchObject({ kind: 'mcp-call', ref, server: 'fixture', tool: 'big_text', hints: { readOnlyHint: true } });
+      const preview = card?.kind === 'mcp-call' ? card.argumentPreview : '';
+      expect(preview).toContain('bytes');
+      expect(preview.length).toBeLessThanOrEqual(240);
+      expect(JSON.stringify(card)).not.toContain('fixture-secret');
+      expect(settled).toBe(false);
+      expect(broadcast).toHaveBeenCalledWith('consents.changed', { upsert: [card], removed: [] });
+      expect(await consents.decide(card!.id, 'deny', 'phone')).toEqual({ applied: true, state: 'denied' });
+      expect((await response).result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/denied/i) }] });
+      expect((await readRegistry())[0]?.policy).toBe('ask');
+      expect(consents.list()).toEqual([]);
+    } finally {
+      consents.stop();
+      endpoint.forget(ref);
+    }
+  });
+
+  it('разрешает один вызов без записи, а постоянное разрешение пропускает следующий вызов без карточки', async () => {
+    const { endpoint, ref, post, consents, broadcast } = await boot();
+    const decide = createConsentHandlers({ consents, home })['consents.decide'] as Handler<'consents.decide'>;
+    const phone = { client: { role: 'remote' } } as RequestInfo;
+    await updateRegistry(() => [serverRecord({ policy: 'ask' })]);
+    try {
+      const once = post(askCall());
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      expect(await consents.decide(consents.list()[0]!.id, 'allow')).toEqual({ applied: true, state: 'allowed' });
+      expect(textOf(await once)).toBe('xx');
+      expect((await readRegistry())[0]?.policy).toBe('ask');
+
+      const always = post(askCall());
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      const decision = METHODS['consents.decide'].parse({ id: consents.list()[0]!.id, decision: 'always-allow' });
+      expect(await decide(decision, phone)).toEqual({ applied: true, state: 'allowed' });
+      expect((await readRegistry())[0]?.policy).toEqual({ allow: ['big_text'] });
+      expect(textOf(await always)).toBe('xx');
+      broadcast.mockClear();
+      expect(textOf(await post(askCall()))).toBe('xx');
+      expect((await post(askCall('blob'))).result).toMatchObject({ isError: true });
+      expect(consents.list()).toEqual([]);
+      expect(broadcast).not.toHaveBeenCalled();
+    } finally {
+      consents.stop();
+      endpoint.forget(ref);
+    }
+  });
+
+  it('снимает карточку при отмене HTTP-вызова и отклоняет запоздалое решение', async () => {
+    const { endpoint, ref, post, consents, broadcast } = await boot();
+    await updateRegistry(() => [serverRecord({ policy: 'ask' })]);
+    const controller = new AbortController();
+    const call = askCall();
+    const response = expect(post(call, { signal: controller.signal })).rejects.toThrow();
+    try {
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      const { id } = consents.list()[0]!;
+      controller.abort();
+      await response;
+      await expect.poll(() => consents.list(), POLL).toEqual([]);
+      expect(broadcast).toHaveBeenCalledWith('consents.changed', { upsert: [], removed: [id] });
+      expect(await consents.decide(id, 'always-allow')).toMatchObject({ applied: false });
+      expect((await readRegistry())[0]?.policy).toBe('ask');
+      expect((await post(call)).result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('cancelled') }] });
+    } finally {
+      controller.abort();
+      consents.stop();
+      endpoint.forget(ref);
+    }
+  });
+
+  it('возвращает тайм-аут ожидания согласия и удаляет карточку', async () => {
+    const { endpoint, ref, post, consents, broadcast } = await boot();
+    await updateRegistry(() => [serverRecord({ policy: 'ask', timeoutSec: 1 })]);
+    const response = post(askCall());
+    try {
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      const { id } = consents.list()[0]!;
+      expect((await response).result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('timed out after 1 s') }] });
+      expect(consents.list()).toEqual([]);
+      expect(broadcast).toHaveBeenCalledWith('consents.changed', { upsert: [], removed: [id] });
+    } finally {
+      consents.stop();
+      endpoint.forget(ref);
+    }
+  });
+});
 
 /**
  * Только заголовки с заявленным `Content-Length`, без тела: хост обязан отказать по одному заголовку, не дожидаясь тела

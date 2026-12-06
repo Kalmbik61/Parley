@@ -1,0 +1,6 @@
+# Выдуманный конфиг по `CODEX_HOME` (T3.2): каталог называется `codex`, а не `.codex`, —
+# читатель обязан взять путь из окружения, а не молча пойти в `<дом>/.codex`.
+
+[mcp_servers.relocated]
+command = "bin/relocated-mcp"
+args = ["--from-env"]

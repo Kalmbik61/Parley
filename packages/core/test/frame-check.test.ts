@@ -278,6 +278,9 @@ describe('исключения рамки: statusline.ts среди них бо�
       'packages/core/src/providers.ts | API провайдеров',
       'packages/core/src/secrets.ts | секрет GLM вне хранилища',
       'packages/host/src/sessions/provider-env.ts | ключ GLM вне окружения процесса',
+      'packages/host/src/mcp-discovery/claude.ts | запись в каталоги агентов',
+      'packages/host/src/mcp-discovery/claude.ts | запись в каталоги агентов',
+      'packages/host/src/mcp-discovery/launch-plan.ts | запись в каталоги агентов',
     ]);
     for (const exception of FRAME_EXCEPTIONS) {
       expect(exception.reason, exception.file).not.toBe('');
@@ -444,7 +447,7 @@ describe('рамочный тест репозитория (тест 6)', () => 
     expect(hits, report).toEqual([]);
   });
 
-  // Нынешних «близких» совпадений в исходниках восемь (без явных исключений FRAME_EXCEPTIONS), все в комментариях — сверено
+  // Нынешних «близких» совпадений в исходниках шестнадцать (без явных исключений FRAME_EXCEPTIONS), все в комментариях — сверено
   // по факту (raw-скан без фильтра комментариев) при написании этого раунда
   // исправлений. Если список изменится, этот тест укажет ровно на новую строку,
   // не пропустив её молча в общем «all clean».
@@ -478,7 +481,17 @@ describe('рамочный тест репозитория (тест 6)', () => 
         'packages/core/src/codex/discover.ts:9',
         'packages/core/src/providers.ts:20',
         'packages/core/src/providers.ts:369',
-        'packages/core/src/work/mcp-config.ts:229',
+        'packages/core/src/work/mcp-config.ts:234',
+        // Комментарии обнаружения MCP (план реестра MCP 2026-12-04): описания источников `.claude.json`
+        // и `.codex/config.toml`; сами пути читателей — в FRAME_EXCEPTIONS.
+        'packages/host/src/mcp-discovery/claude.ts:163',
+        'packages/host/src/mcp-discovery/claude.ts:216',
+        'packages/host/src/mcp-discovery/claude.ts:5',
+        'packages/host/src/mcp-discovery/claude.ts:8',
+        'packages/host/src/mcp-discovery/codex.ts:5',
+        'packages/host/src/mcp-discovery/grok.ts:11',
+        'packages/host/src/mcp-discovery/index.ts:6',
+        'packages/host/src/mcp-discovery/types.ts:69',
         // Комментарии кэша каталога ролей: правка `.codex/config.toml` (строка 21) и список проектных `.codex/config.toml`
         // (строка 44) — слова в описании подписи входов; сама подпись собирает путь из частей и регэксп не задевает.
         'packages/host/src/methods/role-catalog-cache.ts:21',

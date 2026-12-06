@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "beta": {
+      "type": "http",
+      "url": "https://beta.example.com/mcp",
+      "headers": { "Authorization": "SECRET_B" }
+    }
+  }
+}

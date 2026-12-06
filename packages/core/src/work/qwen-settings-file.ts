@@ -146,6 +146,7 @@ export async function readQwenBase(file: string): Promise<Json | null> {
 export interface QwenSettingsOptions {
   /** The Parley MCP server: the same stdio command and env Claude gets (`mcpConfig`). */
   mcp: McpConfigParams;
+  excludeMcpServers?: readonly string[];
   /** Host hook receiver; without it only the journal command hook is written. */
   hookUrl?: string;
   /** The session has an agent channel: browser tools and `close_session` run without a question (D7). */
@@ -200,6 +201,11 @@ export function qwenSettings(base: Json | null, options: QwenSettingsOptions): Q
   if (isObject(permissions) && permissions['allow'] !== undefined && !Array.isArray(permissions['allow'])) throw refuse('permissions.allow', 'is not a list');
 
   // Step 3: Parley's additions.
+  const exclude = options.excludeMcpServers?.filter((name) => name !== MCP_SERVER_NAME);
+  if (exclude?.length) {
+    const previous = isObject(mcp) && Array.isArray(mcp['excluded']) ? mcp['excluded'] : [];
+    settings['mcp'] = { ...(isObject(mcp) ? mcp : {}), excluded: [...new Set([...previous, ...exclude])] };
+  }
   const { type: _type, ...server } = mcpConfig(options.mcp).mcpServers[MCP_SERVER_NAME]!;
   void _type;
   settings['mcpServers'] = {

@@ -1,4 +1,5 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'smol-toml';
@@ -147,8 +148,12 @@ export function mcpConfig({
 }
 
 /** Содержимое файла для `claude --mcp-config`. */
-export function mcpConfigJson(params: McpConfigParams): string {
-  return `${JSON.stringify(mcpConfig(params), null, 2)}\n`;
+export function mcpConfigJson(
+  params: McpConfigParams,
+  providerServers?: Readonly<Record<string, Record<string, unknown>>>,
+): string {
+  const { mcpServers } = mcpConfig(params);
+  return `${JSON.stringify({ mcpServers: { ...providerServers, ...mcpServers } }, null, 2)}\n`;
 }
 
 /** Одиночный суррогат UTF-16: старший без младшего следом или младший без старшего перед ним. */
@@ -271,24 +276,26 @@ export async function writeMcpConfig(
   command?: string,
   channel = false,
   snapshot: Pick<McpConfigParams, 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'agent'> = {},
+  providerServers?: Readonly<Record<string, Record<string, unknown>>>,
 ): Promise<string> {
   const paths = workPaths(projectPath, workId);
   const file = path.join(paths.mcp, `${sessionId}.json`);
   await ensureStateDir(projectPath);
   await mkdir(paths.mcp, { recursive: true });
-  await writeFile(
-    file,
-    mcpConfigJson({
+  const handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    // Здесь токен канала и значения настроек провайдера. Закрываем права старого файла до записи.
+    await handle.chmod(0o600);
+    await handle.truncate();
+    await handle.writeFile(mcpConfigJson({
       ...snapshot,
       workDir: paths.dir,
       sessionId,
       ...(command === undefined ? {} : { command }),
       ...(channel ? { channel } : {}),
-    }),
-    { encoding: 'utf8', mode: 0o600 },
-  );
-  // В файле — токен канала агента: читать его может только сам человек. `mode` у `writeFile` действует лишь при
-  // создании, а файл переписывается на каждом запуске, и прежний мог лечь с 0644, — права ставятся явно.
-  await chmod(file, 0o600);
+    }, providerServers), 'utf8');
+  } finally {
+    await handle.close();
+  }
   return file;
 }

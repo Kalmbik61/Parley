@@ -27,8 +27,14 @@ export interface BacklogTakeContext {
   itemText?: string;
 }
 
+/** Возвраты доступны после переключения вкладок, но не после перезапуска окна. */
+export interface McpMoveBackup {
+  source: import('@parley/protocol').McpOriginParams;
+  backupId: string;
+}
+
 /** Вкладки диалога настроек: `openSettingsDialog(section)` открывает его на нужной. */
-export type SettingsSection = 'appearance' | 'terminal' | 'agents' | 'notifications' | 'browser' | 'voice' | 'assistant' | 'providers' | 'projects' | 'remote' | 'about';
+export type SettingsSection = 'appearance' | 'terminal' | 'agents' | 'notifications' | 'browser' | 'voice' | 'assistant' | 'providers' | 'mcp' | 'projects' | 'remote' | 'about';
 
 export interface DialogsState {
   /**
@@ -94,6 +100,9 @@ export interface UiState {
   closeProjectPanel(): void;
   /** Вкладка, с которой откроются настройки (`openSettingsDialog(section)`). */
   settingsSection: SettingsSection;
+  mcpMoveBackups: McpMoveBackup[];
+  rememberMcpMove: (backup: McpMoveBackup) => void;
+  forgetMcpMove: (backupId: string) => void;
   /** Провайдер, выбранный в Settings → Providers: id, `'new'` — выбор вендора, `null` — по умолчанию (спека своих провайдеров, раздел 4). */
   settingsProvider: string | 'new' | null;
   /**
@@ -245,6 +254,9 @@ export const useUiStore = create<UiState>((set, get) => {
     openProjectPanel: (projectPath) => set({ projectPanel: projectPath }),
     closeProjectPanel: () => set({ projectPanel: null }),
     settingsSection: 'appearance',
+    mcpMoveBackups: [],
+    rememberMcpMove: (backup) => set((state) => ({ mcpMoveBackups: [backup, ...state.mcpMoveBackups] })),
+    forgetMcpMove: (backupId) => set((state) => ({ mcpMoveBackups: state.mcpMoveBackups.filter((item) => item.backupId !== backupId) })),
     settingsProvider: null,
     settingsSignIn: false,
     visibleSessionRefs: {},

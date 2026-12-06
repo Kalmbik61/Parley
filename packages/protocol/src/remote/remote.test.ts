@@ -139,6 +139,29 @@ describe('allowlist', () => {
     expect(checkRemoteParams('consents.decide', null)).toBe(false);
   });
 
+  it('пропускает три решения для карточки MCP-вызова только с её id и без полей других карточек', () => {
+    const id = 'mcp-call-3ebf7a62-5581-432a-98ff-719d57ed3fb6';
+    for (const decision of ['allow', 'deny', 'always-allow']) {
+      expect(checkRemoteParams('consents.decide', { id, decision })).toBe(true);
+    }
+    expect(checkRemoteParams('consents.decide', { id: 'mcp-call-1', decision: 'always-allow' })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id: 'c-1', decision: 'always-allow' })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'allow', enabled: [] })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'always-allow', revision: 1 })).toBe(false);
+  });
+
+  it('пропускает ответ на живую форму MCP с телефона, не меняя правила других карточек', () => {
+    const id = 'mcp-elicitation-3ebf7a62-5581-432a-98ff-719d57ed3fb6';
+    const elicitationValues = { string: 'fixture', number: 0, flag: false };
+    for (const decision of ['allow', 'deny', 'cancel']) expect(checkRemoteParams('consents.decide', { id, decision })).toBe(true);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'allow', elicitationValues })).toBe(true);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'allow', elicitationValues: { invalid: {} } })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'deny', elicitationValues })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id, decision: 'always-allow' })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id: 'c-01', decision: 'allow', elicitationValues })).toBe(false);
+    expect(checkRemoteParams('consents.decide', { id: 'c-01', decision: 'cancel' })).toBe(false);
+  });
+
   it('A28 (critic m6): consents.decide takes only id c-NN and decision', () => {
     expect(checkRemoteParams('consents.decide', { id: 'c-07', decision: 'deny' })).toBe(true);
     expect(checkRemoteParams('consents.decide', { id: 'c-1', decision: 'allow', extra: 1 })).toBe(false);

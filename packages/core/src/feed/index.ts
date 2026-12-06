@@ -45,6 +45,7 @@ export type {
   FeedState,
   FeedStream,
   FeedText,
+  FeedMcpOutcome,
   FeedTool,
   FeedToolResponse,
   FeedToolStatus,

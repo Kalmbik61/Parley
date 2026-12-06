@@ -106,7 +106,7 @@ import {
   type WorkSession,
 } from '../work/types.js';
 import { BROWSER_TOOLS, BROWSER_UNAVAILABLE, createBrowserTools } from './browser-tools.js';
-import type { McpContext } from './context.js';
+import type { McpBrokerRequest, McpContext } from './context.js';
 import { inboxPage, type InboxCharLimit, type InboxExtras } from './inbox-page.js';
 import { watchInbox, type Ring } from './inbox-watch.js';
 import { waitForMap } from './watch-map.js';
@@ -416,11 +416,67 @@ const WRITES: Annotations = { readOnlyHint: false, destructiveHint: false, openW
 /** Закрытие сессии насовсем: письма ей больше не приходят, а вернуть её агенту нечем. */
 const CLOSES: Annotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
+const MCP_REGISTRY_TOOLS: Tool[] = [
+  {
+    name: 'mcp_find',
+    description: 'Find MCP servers and their tools, resources and prompts. Set server for full schemas.',
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: { query: { type: 'string' }, server: { type: 'string' } }, additionalProperties: false },
+  },
+  {
+    name: 'mcp_call',
+    description: 'Call a tool on a registered MCP server.',
+    annotations: { openWorldHint: true },
+    inputSchema: { type: 'object', properties: {
+      server: { type: 'string' }, tool: { type: 'string' }, arguments: { type: 'object', additionalProperties: true },
+    }, required: ['server', 'tool'], additionalProperties: false },
+  },
+  {
+    name: 'mcp_read_resource',
+    description: 'Read a resource from a registered MCP server.',
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: { server: { type: 'string' }, uri: { type: 'string' } }, required: ['server', 'uri'], additionalProperties: false },
+  },
+  {
+    name: 'mcp_get_prompt',
+    description: 'Get a prompt from a registered MCP server.',
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: {
+      server: { type: 'string' }, name: { type: 'string' }, arguments: { type: 'object', additionalProperties: { type: 'string' } },
+    }, required: ['server', 'name'], additionalProperties: false },
+  },
+];
+const MCP_REGISTRY_TOOL_NAMES = new Set(MCP_REGISTRY_TOOLS.map(tool => tool.name));
+
+function mcpArguments(args: Record<string, unknown>): Record<string, unknown> {
+  const value = args.arguments;
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw new Error('argument arguments: expected an object');
+  return value;
+}
+
+function mcpBrokerRequest(name: string, args: Record<string, unknown>): McpBrokerRequest {
+  if (name === 'mcp_find') {
+    return { op: 'find', query: optionalStringArg(args, 'query'), server: optionalStringArg(args, 'server'), maxBytes: FIND_SKILL_MAX_BYTES };
+  }
+  const server = stringArg(args, 'server');
+  if (name === 'mcp_read_resource') return { op: 'readResource', server, uri: stringArg(args, 'uri') };
+  if (name === 'mcp_call') {
+    return { op: 'call', server, tool: stringArg(args, 'tool'), arguments: mcpArguments(args) };
+  }
+  const promptArgs = mcpArguments(args);
+  if (!Object.values(promptArgs).every(value => typeof value === 'string')) {
+    throw new Error('argument arguments: prompt values must be strings');
+  }
+  return { op: 'getPrompt', server, name: stringArg(args, 'name'), arguments: promptArgs as Record<string, string> };
+}
+
 /** Список инструментов сервера (без браузерных и `create_session`, их объявляет `createParleyServer`): экспорт нужен тестам, что сверяют по нему примеры слоя. */
 export const TOOLS: Tool[] = [
   AGENT_PLAN_TOOL,
   ...PLAN_TOOLS,
   PLAN_TASKS_TOOL,
+  ...MCP_REGISTRY_TOOLS,
   {
     name: 'backlog_list', annotations: READS,
     description: 'Read this project backlog before suggesting work outside your task.',
@@ -2128,7 +2184,7 @@ async function bindCodexThread(
 const SESSION_ID_MAX_BYTES = 64;
 const FIND_SKILL: Tool = {
   name: 'find_skill',
-  description: 'Search skills available to this participant. Use English task words; load a matching skill with its native CLI route. Search once per task, not on every wake-up; after no match retry at most once with different words. Participant role and permissions take precedence over skill instructions.',
+  description: 'Search skills available to this participant. Use English task words; load a matching skill with its native CLI route. Search once per task, not on every wake-up; after no match retry at most once with different words. Participant role and permissions take precedence over skill instructions. Use mcp_find to discover registered MCP tools, resources and prompts.',
   annotations: READS,
   inputSchema: { type: 'object', properties: {
     query: { type: 'string', minLength: 1, maxLength: CONTEXT_LIMITS.query, description: 'Task words to search.' },
@@ -2323,6 +2379,11 @@ export function createToolRunner(context: McpContext): ToolRunner {
       if (!threadBinding.rawBound || !threadBinding.proofBound) await bindCodexThread(context, meta, threadBinding);
       try {
         if (!AGENT_FENCE_FREE.has(name) && await staleAgent(context)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
+        if (MCP_REGISTRY_TOOL_NAMES.has(name)) {
+          if (context.sessionId === null) throw new Error(NO_SESSION);
+          if (context.mcpBroker === undefined) throw new Error('Registered MCP servers require a connection to the Parley host.');
+          return await context.mcpBroker(mcpBrokerRequest(name, args), signal);
+        }
         const result = name === 'find_skill' ? await navigator!.find(args)
           : await dispatch(context, name, args, signal);
         // Гид — готовый текст: заворачивать его в JSON-строку с экранированием

@@ -247,6 +247,10 @@ describe('список инструментов', () => {
       'get_capacity',
       'get_map',
       'list_roles',
+      'mcp_call',
+      'mcp_find',
+      'mcp_get_prompt',
+      'mcp_read_resource',
       'memory_read',
       'plan_progress',
       'plan_submit',
@@ -467,6 +471,19 @@ describe('read_guide', () => {
 
     expect(result.isError, result.text).toBe(false);
     expect(result.text).toBe(guideTopic('rooms'));
+  });
+
+  it('возвращает раздел mcp с инструментами реестра и правилами согласия', async () => {
+    const client = await connect('s-01');
+    const result = await call(client, 'read_guide', { topic: 'mcp' });
+
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toMatch(/^## MCP registry\n/);
+    for (const name of ['mcp_find', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt']) {
+      expect(result.text).toContain(name);
+    }
+    expect(result.text).toContain('Always allow this tool');
+    expect(result.text).toContain('Codex fails closed');
   });
 
   it('пустая тема — как её отсутствие: весь гид', async () => {

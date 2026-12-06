@@ -1,0 +1,35 @@
+{
+  // Фикстура T3.4: выдуманные серверы и значения, настоящих ключей и путей человека нет.
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    /* Сервер Parley — читатель обязан пропустить эту запись. */
+    "parley": {
+      "type": "local",
+      "command": ["/usr/local/bin/parley", "mcp"],
+      "environment": {
+        "PARLEY_CHANNEL": "fixture",
+      },
+      "enabled": true,
+    },
+    "context7": {
+      "type": "local",
+      "command": ["npx", "-y", "@upstash/context7-mcp"],
+      "environment": {
+        // значение не должно выйти наружу — читатель возвращает только имя ключа
+        "CONTEXT7_API_KEY": "ctx7-fake-secret-value",
+      },
+      // без «enabled» — сервер включён (молчание OpenCode по умолчанию)
+    },
+    "postgres-ro": {
+      "type": "local",
+      "command": ["docker", "run", "-i", "--rm", "mcp/postgres:1"],
+      "enabled": false,
+    },
+    // битая запись: поле называется «cmd», а не «command» — диагностика вместо сервера
+    "typo": {
+      "type": "local",
+      "cmd": ["echo", "hello"],
+    },
+  },
+  "autoupdate": false,
+}

@@ -621,7 +621,8 @@ function closeTexts(draft: FeedDraft): void {
 /** Конец хода без `Stop`: вызовы, оставшиеся `running` в общем потоке, — прерваны человеком. */
 function rejectRunningTools(draft: FeedDraft, at: string): void {
   for (const tool of draft.filter(isMainTool)) {
-    if (tool.status === 'running') draft.put({ ...tool, status: 'rejected', endedAt: at });
+    // Статус внешнего вызова MCP определяет брокер, а не конец хода провайдера.
+    if (tool.status === 'running' && tool.mcp === undefined) draft.put({ ...tool, status: 'rejected', endedAt: at });
   }
 }
 

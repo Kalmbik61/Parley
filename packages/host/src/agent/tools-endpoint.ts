@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   AGENT_TOOLS_REQUEST_BYTES,
   createToolRunner,
+  type FeedTool,
   type McpContext,
   type RemoteToolRequest,
   type RemoteToolResponse,
@@ -9,7 +10,10 @@ import {
   type ToolRunner,
 } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
+import type { ConsentsService } from '../consents/consents-service.js';
 import type { Log } from '../log.js';
+import { createSessionMcpBroker } from '../mcp-broker/session-tools.js';
+import type { WorksService } from '../works/works-service.js';
 
 /**
  * Сколько после конца вызова хост помнит его результат по `callId` (спека хранилища 6.4): клиент повторяет запрос с тем же
@@ -24,12 +28,14 @@ export const CALL_REPLAY_LIMIT = 256;
 const CALL_ID_MAX_CHARS = 128;
 
 /**
- * Инструменты, которые получают отмену и кончают ожидание сами: в core сигнал передаётся только им (`dispatch`). Исход
- * «отменено» хранить незачем, повторить их безопасно. Остальные отмены не видят и доходят до конца, поэтому запись о них —
- * ключ идемпотентности: повтор после оборванного запроса получает тот же вызов, а не второе исполнение записи
- * (спека хранилища 6.4). Появится в core другой инструмент с сигналом — его имя добавляется сюда.
+ * Инструменты, видящие отмену. Чтение карты и ожидание письма можно начать заново; внешний MCP-инструмент
+ * мог успеть выполнить действие до отмены, поэтому повтор получает сохранённый исход.
  */
-const CANCELLABLE_TOOLS: ReadonlySet<string> = new Set(['wait_for', 'get_map']);
+const CANCELLABLE_TOOLS: ReadonlyMap<string, 'discard' | 'replay'> = new Map([
+  ['wait_for', 'discard'],
+  ['get_map', 'discard'],
+  ['mcp_call', 'replay'],
+]);
 
 type CallResult = Awaited<ReturnType<ToolRunner['call']>>;
 
@@ -130,17 +136,22 @@ const toolFailure = (error: unknown): CallResult => ({
  * тела запроса и токена (спека хранилища 6.4): иначе неверный маршрут или сбой сборки исполнителя видел бы один агент.
  *
  * Повтор (6.4): вызов с уже виденным `callId` отдаёт тот же результат — и идущему, и законченному. Запоминание — на
- * `CALL_REPLAY_TTL_MS` после конца вызова, не больше `CALL_REPLAY_LIMIT` на сессию. Исключение — `wait_for` и `get_map`,
- * которые шли, когда клиент закрыл соединение: они видят отмену, их запись снимается, и повтор с тем же `callId`
- * исполняется заново, а не получает исход «отменено». Остальные инструменты отмены не видят и доходят до конца: их запись
- * остаётся, и повтор после оборванного запроса присоединяется к идущему вызову, не исполняя запись второй раз.
+ * `CALL_REPLAY_TTL_MS` после конца вызова, не больше `CALL_REPLAY_LIMIT` на сессию. Если клиент ушёл до ответа,
+ * `wait_for` и `get_map` отменяются и могут быть повторены. `mcp_call` тоже отменяется, но его результат остаётся:
+ * внешний сервер мог уже выполнить действие. Остальные вызовы сохраняют запись, пока идут и после конца.
  */
 export function createToolsEndpoint(options: {
   authenticate(req: IncomingMessage): SessionRef | undefined;
   contextFor(ref: SessionRef, launch: ToolLaunch): Promise<McpContext>;
   /** Журнал хоста: сюда идут отказы маршрута с причиной. */
   log: Log;
+  /** Обновления worktree для живых подключений к серверам MCP. */
+  onWorksChange?: WorksService['onChange'];
   now?: () => number;
+  requestMcpCall?: ConsentsService['requestMcpCall'];
+  requestMcpElicitation?: ConsentsService['requestMcpElicitation'];
+  openElicitationUrl?: (url: string, signal: AbortSignal) => Promise<void>;
+  onMcpCall?(ref: SessionRef, item: FeedTool): void;
   /**
    * The process generation of the session when a request arrives (`ActivityService.processGeneration`); it goes back to
    * `onList` with the answer, so a list asked by a replaced process does not count for its successor.
@@ -159,6 +170,14 @@ export function createToolsEndpoint(options: {
 } {
   const { log } = options;
   const now = options.now ?? Date.now;
+  const mcpBroker = createSessionMcpBroker(log, {
+    ...(options.requestMcpElicitation === undefined ? {} : { requestMcpElicitation: options.requestMcpElicitation }),
+    ...(options.openElicitationUrl === undefined ? {} : { openElicitationUrl: options.openElicitationUrl }),
+    ...(options.requestMcpCall === undefined ? {} : { requestMcpCall: options.requestMcpCall }),
+    ...(options.onWorksChange === undefined ? {} : { onWorksChange: options.onWorksChange }),
+    ...(options.onMcpCall === undefined ? {} : { onCall: options.onMcpCall }),
+    now,
+  });
   const sessions = new Map<string, SessionTools>();
 
   function toolsOf(ref: SessionRef, launch: ToolLaunch): SessionTools {
@@ -169,7 +188,8 @@ export function createToolsEndpoint(options: {
     const created: SessionTools = {
       launchKey,
       launch,
-      runner: options.contextFor(ref, launch).then(createToolRunner),
+      runner: options.contextFor(ref, launch).then(context =>
+        createToolRunner({ ...context, mcpBroker: mcpBroker.forSession(ref) })),
       calls: new Map(),
     };
     // Не собрался — запись не держится: следующий запрос попробует снова, а не получит тот же отказ.
@@ -214,10 +234,8 @@ export function createToolsEndpoint(options: {
         },
       ),
     };
-    // Клиент ушёл, пока шёл вызов, который видит отмену: его исход «отменено» читать некому, и под `callId` он не остаётся
-    // (повтор исполнится заново). Законченный вызов остаётся: ответ потерян, но результат настоящий. Вызов, не видящий
-    // отмены, остаётся и пока идёт: повтор присоединится к нему.
-    if (CANCELLABLE_TOOLS.has(request.name)) {
+    // Безопасно повторяемый вызов забываем только при обрыве до ответа. Уже законченный выдаёт сохранённый исход.
+    if (CANCELLABLE_TOOLS.get(request.name) === 'discard') {
       controller.signal.addEventListener(
         'abort',
         () => {
@@ -322,6 +340,7 @@ export function createToolsEndpoint(options: {
     },
     forget(ref) {
       sessions.delete(refKey(ref));
+      void mcpBroker.closeSession(ref).catch(() => log.warn('could not close MCP connections for session'));
     },
     launchOf(ref) {
       const known = sessions.get(refKey(ref));

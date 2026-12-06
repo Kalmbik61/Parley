@@ -91,6 +91,7 @@ import type {
   FeedItem,
   FeedQuestionCard,
   FeedState,
+  FeedTool,
   FeedUpdate,
   RawRecord,
   RolloutRecord,
@@ -331,6 +332,7 @@ export interface FeedService {
    * `text` — точный `additionalContext`, `at` — время ответа хоста (то же, что в журнале почты). Не письмо — ничего.
    */
   delivered(ref: SessionRef, text: string, at: string): void;
+  mcpCall(ref: SessionRef, item: FeedTool): void;
   /** Событие хука от приёмника: ответ — сразу или после решения человека. */
   onHook(request: HookRequest): void;
   /** Снимок ленты сессии или, с `agentId`, ленты субагента из его журнала. */
@@ -1680,6 +1682,17 @@ export function createFeedService(
     for (const waiter of seedWaiters) if (waiter.key === key) waiter.foreground = true;
   }
 
+  /** Журнал провайдера не содержит событий брокера, прилетевших до посева. */
+  function withMcpCalls(feed: SessionFeed, state: FeedState): FeedState {
+    const calls = feed.state.items.filter(item => item.kind === 'tool' && item.mcp !== undefined);
+    if (calls.length === 0) return state;
+    const ids = new Set(calls.map(item => item.id));
+    return {
+      ...state,
+      items: [...state.items.filter(item => !ids.has(item.id)), ...calls].sort((a, b) => a.at.localeCompare(b.at)),
+    };
+  }
+
   function seedClaude(feed: SessionFeed, provider: string, foreground: boolean): Promise<void> {
     if (feed.seeding !== undefined) return feed.seeding;
     const file = isClaudeCode(provider) ? deps.activity.logFile(feed.ref) : null;
@@ -1695,7 +1708,7 @@ export function createFeedService(
         if (grown === null || feed.live || !feedCurrent(feed)) return;
         const seeded = closeBrokenTurn(grown);
         // Режим, который хост уже сверил по подвалу (`noteMode`), свежее записи журнала.
-        const state = { ...seeded, permissionMode: feed.state.permissionMode ?? seeded.permissionMode };
+        const state = withMcpCalls(feed, { ...seeded, permissionMode: feed.state.permissionMode ?? seeded.permissionMode });
         feed.state = state;
         feed.sizes = new Map();
         feed.bytes = 0;
@@ -1753,11 +1766,11 @@ export function createFeedService(
         }
         // Журнал не содержит карточек по экрану: сохраняем их вместе с id, уже показанными в Chat.
         const terminalCards = feed.state.items.filter((item) => isCard(item) && 'via' in item && item.via === 'terminal' && !isCodexFollowUp(item));
-        const state = terminalCards.length === 0 ? replayed : {
+        const state = withMcpCalls(feed, terminalCards.length === 0 ? replayed : {
           ...replayed,
           items: [...replayed.items, ...terminalCards],
           seq: Math.max(replayed.seq, feed.state.seq),
-        };
+        });
         feed.state = state;
         feed.codex = {
           tail, cursor: seeded.cursor, agents: new Map(), queue: Promise.resolve(),
@@ -1817,7 +1830,7 @@ export function createFeedService(
         const state = deps.pty.get(feed.ref) === undefined ? closeBrokenTurn(seeded.state) : closedByQwenStop(feed, seeded.state);
         // A transcript seed can finish after the native dialog has opened or been answered.
         const cards = feed.state.items.filter(item => isCard(item) && item.id.startsWith('qwen-dialog:'));
-        feed.state = cards.length ? { ...state, items: [...state.items, ...cards].sort((a, b) => a.at.localeCompare(b.at)) } : state;
+        feed.state = withMcpCalls(feed, cards.length ? { ...state, items: [...state.items, ...cards].sort((a, b) => a.at.localeCompare(b.at)) } : state);
         feed.qwen = { tail, cursor: seeded.cursor, queue: Promise.resolve() };
         feed.sizes = new Map();
         feed.bytes = 0;
@@ -2031,7 +2044,7 @@ export function createFeedService(
         if (!feedCurrent(feed)) return;
         const seeded = feedFromOpencodeMessages(messages, { limit: maxItems });
         // Without a server nothing of the last turn is running any more: an open turn is a broken one.
-        const state = live === null ? closeBrokenTurn(seeded.state) : seeded.state;
+        const state = withMcpCalls(feed, live === null ? closeBrokenTurn(seeded.state) : seeded.state);
         feed.state = state;
         feed.opencode = { cursor: seeded.cursor, digest: live?.digest ?? null, queue: Promise.resolve() };
         feed.sizes = new Map();
@@ -2940,7 +2953,7 @@ export function createFeedService(
     const time = at();
     let state: FeedState = { ...emptyFeedState(), seq, items };
     state = settleCards(state, 'stale', time).state;
-    state = closeFeedTurn(state, time).state;
+    state = withMcpCalls(feed, closeFeedTurn(state, time).state);
     commit(feed, { state, changes: [...state.items] });
   }
 
@@ -3043,7 +3056,8 @@ export function createFeedService(
     try {
       const items = await readKimiArchiveItems(feed.ref, archive);
       if (!feedCurrent(feed) || feed.live) return;
-      commit(feed, { state: { ...emptyFeedState(), items, seq: kimiArchiveSequence(items) }, changes: items });
+      const state = withMcpCalls(feed, { ...emptyFeedState(), items, seq: kimiArchiveSequence(items) });
+      commit(feed, { state, changes: [...state.items] });
       feed.seeded = true;
     } catch (error) {
       log.warn('Kimi Chat archive could not be loaded', { ref: feed.ref, error: String(error) });
@@ -3349,6 +3363,17 @@ export function createFeedService(
 
   return {
     onHook,
+    mcpCall(ref, item) {
+      if (stopped) return;
+      const feed = feedOf(ref);
+      const index = feed.state.items.findIndex(current => current.id === item.id);
+      // Позднее событие не переносит вызов в другой тред и не возвращает вытесненную строку.
+      if (index === -1 && (item.status !== 'running' || item.mcp?.progress !== undefined)) return;
+      const items = feed.state.items.slice();
+      if (index === -1) items.push(item);
+      else items[index] = item;
+      commit(feed, { state: { ...feed.state, items }, changes: [item] });
+    },
     async grokStart(ref, run, options) {
       if (stopped) return { replayHistory: false };
       const feed = feedOf(ref, 'grok');

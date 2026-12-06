@@ -19,12 +19,14 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "@parley/core": "workspace:*",
     "@parley/protocol": "workspace:*",
     "@xterm/addon-serialize": "^0.14",
     "@xterm/headless": "^5",
     "node-pty": "^1",
     "ogg-opus-decoder": "1.7.5",
+    "smol-toml": "1.9.0",
     "string-width": "5.1.2"
   }
 }

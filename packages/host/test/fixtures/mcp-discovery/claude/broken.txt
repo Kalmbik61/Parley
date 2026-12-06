@@ -1,0 +1,1 @@
+{ "mcpServers": { "oops": { this is not valid json

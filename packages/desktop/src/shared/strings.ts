@@ -134,6 +134,7 @@ export const S = {
 
   /** Настройки — `settings/SettingsDialog.tsx`. */
   get settings() { return preferencesStrings[appI18n.locale].settings; },
+  get mcpSettings() { return preferencesStrings[appI18n.locale].mcpSettings; },
 
   /** Тост о новой версии — `renderer/update/update-notice.ts` (V6 плана релиза 0.1.0). */
   get update() { return systemStrings[appI18n.locale].update; },

@@ -62,6 +62,8 @@ import { createFeedHandlers } from './feed.js';
 import { createHistoryHandlers } from './history.js';
 import { createJournalHandlers } from './journal.js';
 import { createMemoryHandlers } from './memory.js';
+import type { McpOAuthService } from '../mcp-broker/oauth.js';
+import { createMcpHandlers } from './mcp.js';
 import { hostInfo, hostShutdown } from './host.js';
 import { mailMarkRead } from './mail.js';
 import { createProcessesHandlers } from './processes.js';
@@ -104,6 +106,7 @@ import { createWorktreesHandlers } from './worktrees.js';
 import { worksCreate, createWorksDelete, worksList, worksMailState, worksSync, worksRename, worksSetCloseFinished, worksSetStatus } from './works.js';
 
 export interface MethodDeps {
+  mcpOAuth?: McpOAuthService;
   works: WorksService;
   activity: ActivityService;
   pty: PtyManager;
@@ -292,6 +295,10 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   const worktrees = createWorktreesHandlers(deps);
   const changes = createChangesHandlers(deps);
   const capabilities = createCapabilitiesHandlers();
+  // Реестр MCP (`mcp.*`): дом провайдеров — тот же, что у `capabilities.get`, окружение — процесса хоста.
+  const mcp = createMcpHandlers(deps.mcpOAuth === undefined ? {} : {
+    authProvider: deps.mcpOAuth.authProvider, startLogin: deps.mcpOAuth.startLogin,
+  });
   // Один кэш на `roles.list` и `recipes.list`: оба просят один и тот же каталог по одному `cwd`. Хост делит его и с
   // инструментами агентов, поэтому берёт готовый из `deps`.
   const roleCatalog = deps.roleCatalog ?? createCachedCatalog();
@@ -435,6 +442,19 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     'capabilities.plugins.enable': capabilities.capabilitiesPluginsEnable as AnyHandler,
     'capabilities.plugins.disable': capabilities.capabilitiesPluginsDisable as AnyHandler,
     'capabilities.plugins.addMarketplace': capabilities.capabilitiesPluginsAddMarketplace as AnyHandler,
+    // Сводка поиска серверов у провайдеров (план 2026-12-04, T3.7): только чтение.
+    'mcp.discover': mcp.mcpDiscover as AnyHandler,
+    // Проверка подключения черновика и «Скопировать в Parley» (план 2026-12-04, T4.1): эти два
+    // метода пишут — реестр и секреты.
+    'mcp.probe': mcp.mcpProbe as AnyHandler,
+    'mcp.import': mcp.mcpImport as AnyHandler,
+    'mcp.move': mcp.mcpMove as AnyHandler,
+    'mcp.return': mcp.mcpReturn as AnyHandler,
+    'mcp.list': mcp.mcpList as AnyHandler,
+    'mcp.save': mcp.mcpSave as AnyHandler,
+    'mcp.remove': mcp.mcpRemove as AnyHandler,
+    'mcp.setEnabled': mcp.mcpSetEnabled as AnyHandler,
+    'mcp.signIn': mcp.mcpSignIn as AnyHandler,
   };
   if (deps.feed !== undefined) {
     const feed = createFeedHandlers({ feed: deps.feed });

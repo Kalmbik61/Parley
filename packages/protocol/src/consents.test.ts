@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { AgentSwitchCard, ConsentCard, FolderTrustCard, TrustRecord } from './consents.js';
+import type { AgentSwitchCard, ConsentCard, FolderTrustCard, McpCallCard, ProjectMcpCard, TrustRecord } from './consents.js';
 import { consentMethodSchemas } from './consents.js';
 import type { EventData } from './events.js';
 import { METHODS } from './methods.js';
@@ -11,10 +11,11 @@ describe('согласия и доверие к папке: методы окн�
     expect(Object.keys(consentMethodSchemas).sort()).toEqual(['consents.decide', 'consents.list', 'trust.check', 'trust.grant', 'trust.list', 'trust.revoke']);
   });
 
-  it('consents.decide принимает allow и deny, отвергает прочее и пустой id', () => {
+  it('consents.decide принимает allow, deny и always-allow, отвергает прочее и пустой id', () => {
     const schema = METHODS['consents.decide'];
     expect(schema.safeParse({ id: 'c-01', decision: 'allow' }).success).toBe(true);
     expect(schema.safeParse({ id: 'c-01', decision: 'deny' }).success).toBe(true);
+    expect(schema.safeParse({ id: 'mcp-call-3ebf7a62-5581-432a-98ff-719d57ed3fb6', decision: 'always-allow' }).success).toBe(true);
     expect(schema.safeParse({ id: 'c-01', decision: 'maybe' }).success).toBe(false);
     expect(schema.safeParse({ id: '', decision: 'allow' }).success).toBe(false);
   });
@@ -50,8 +51,8 @@ describe('согласия и доверие к папке: методы окн�
     expectTypeOf<EventData<'consents.changed'>>().toEqualTypeOf<{ upsert: ConsentCard[]; removed: string[] }>();
   });
 
-  it('ConsentCard — объединение по kind: folder-trust и agent-switch', () => {
-    expectTypeOf<ConsentCard>().toEqualTypeOf<FolderTrustCard | AgentSwitchCard>();
+  it('ConsentCard — объединение по kind', () => {
+    expectTypeOf<ConsentCard>().toEqualTypeOf<FolderTrustCard | AgentSwitchCard | ProjectMcpCard | McpCallCard>();
     expectTypeOf<AgentSwitchCard['kind']>().toEqualTypeOf<'agent-switch'>();
     expectTypeOf<AgentSwitchCard['requestedBy']>().toEqualTypeOf<{ sessionId: string; label: string }>();
     expectTypeOf<AgentSwitchCard['model']>().toEqualTypeOf<string | null>();

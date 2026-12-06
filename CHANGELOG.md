@@ -6,6 +6,11 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **MCP server registry.** Parley sessions can discover and call registered MCP tools, read resources, and fetch prompts. Tool policies support allow lists and per-call approval. Servers can request human input and, with a supported Claude-like provider, request a text reply without access to the session context.
+- **Provider MCP config migration.** Host methods can copy a server into Parley, move it out of the provider config after making a backup, or restore the provider config from that backup. The Parley skill and `read_guide` topic `mcp` explain how the registry works.
+
 ### Fixed
 
 - **Telegram buttons work for Qwen and Kimi.** Permission cards show one button per choice the agent offers, and the choice you press reaches the agent. Questions with an answer field pass the selected value. Cards Telegram cannot answer (free text, multiple choice, plan review) arrive without buttons and say to answer at the Mac. Kimi's own-answer option stays in the terminal. Grok cards, when there are any, get the same buttons.

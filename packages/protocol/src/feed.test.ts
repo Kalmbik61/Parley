@@ -356,7 +356,7 @@ describe('пределы и версия', () => {
     expect(FEED_OPENCODE_FEATURE).toBe('feed-opencode');
     expect(OPENCODE_FEED_MIN_VERSION).toBe('2.2.7');
     expect(core.PROVIDERS['opencode']?.runner.minVersion).toBeDefined();
-    expect(FEED_SCHEMA_VERSION).toBe(4);
+    expect(FEED_SCHEMA_VERSION).toBe(5);
     expect(FEED_MAIL_FEATURE).toBe('feed-mail');
     expect(FEED_MAIL_TEXT_LIMIT).toBe(core.FEED_MAIL_TEXT_LIMIT);
   });

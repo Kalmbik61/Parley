@@ -1,0 +1,33 @@
+disabled_mcp_servers = ["off-by-list"]
+
+[mcp_servers.filesystem]
+command = "npx"
+args = ["-y", "@example/server-filesystem", "/srv/notes"]
+env = { NOTES_TOKEN = "secret-from-user", LOG_LEVEL = "debug" }
+cwd = "/srv"
+startup_timeout_sec = 30
+
+[mcp_servers.parley]
+command = "/Applications/Parley.app/Contents/MacOS/parley-mcp"
+args = ["--grok-native"]
+
+[mcp_servers.off-by-list]
+command = "echo"
+args = ["gone"]
+
+[mcp_servers.off-by-flag]
+command = "echo"
+args = ["off"]
+enabled = false
+
+[mcp_servers.web]
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer secret-token", X-Trace = "on" }
+
+[mcp_servers.stream]
+url = "https://mcp.example.com/sse"
+type = "sse"
+
+[mcp_servers.bearer]
+url = "https://mcp.example.com/auth"
+bearer_token_env_var = "EXAMPLE_BEARER_TOKEN"

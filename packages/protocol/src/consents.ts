@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { isMcpElicitationValues, type McpElicitationField, type McpElicitationValues } from './remote/mcp-elicitation.js';
 import type { SessionRef } from './types.js';
 
 /** Согласие на папку (`trust.json`). Копия типа ядра: протокол берёт из core только типы, нужные снимкам. */
@@ -18,7 +19,7 @@ export interface TrustRecord {
 
 /** Общие поля карточки согласия. */
 interface ConsentCardBase {
-  /** `c-NN`, сквозной у хоста. */
+  /** `c-NN` для постоянных карточек, уникальный ID для карточек живого вызова. */
   id: string;
   projectPath: string;
   at: string;
@@ -89,8 +90,36 @@ export interface ProjectMcpCard extends ConsentCardBase {
   requestedBy: { source: 'agent' | 'resume' | 'launch'; sessionId?: string; workId?: string; label?: string };
 }
 
-/** Карточка согласия. Хранит хост (`consents.json`), в `consents.list` отдаются только ждущие. */
-export type ConsentCard = FolderTrustCard | AgentSwitchCard | ProjectMcpCard;
+/** Согласие на один живой вызов MCP. Карточка исчезает при отмене или тайм-ауте. */
+export interface McpCallCard extends ConsentCardBase {
+  kind: 'mcp-call';
+  ref: SessionRef;
+  server: string;
+  tool: string;
+  argumentPreview: string;
+  hints: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  /** Запрос отдельной генерации, не вызов инструмента. Решение только на этот запрос. */
+  sampling?: {
+    provider: string;
+    messages: Array<{ role: 'user' | 'assistant'; text: string }>;
+    systemPrompt?: string;
+    maxTokens: number;
+  };
+}
+
+/** Только запрос живого вызова. В карточке нет введённых человеком значений. */
+export type McpElicitationCard = ConsentCardBase & {
+  kind: 'mcp-elicitation';
+  ref: SessionRef;
+  server: string;
+  message: string;
+} & ({ mode: 'form'; fields: McpElicitationField[] } | { mode: 'url'; url: string });
+
+/** `always-allow` только для `mcp-call`, `cancel` только для `mcp-elicitation`. */
+export type ConsentDecision = 'allow' | 'deny' | 'always-allow' | 'cancel';
+
+/** В `consents.list` отдаются только ждущие карточки. */
+export type ConsentCard = FolderTrustCard | AgentSwitchCard | ProjectMcpCard | McpCallCard | McpElicitationCard;
 
 export const consentMethodSchemas = {
   'consents.list': z.object({}),
@@ -101,7 +130,8 @@ export const consentMethodSchemas = {
    */
   'consents.decide': z.object({
     id: z.string().min(1),
-    decision: z.enum(['allow', 'deny']),
+    decision: z.enum(['allow', 'deny', 'always-allow', 'cancel']),
+    elicitationValues: z.custom<McpElicitationValues>(isMcpElicitationValues, 'Invalid MCP elicitation values').optional(),
     enabled: z.array(z.object({ name: z.string().min(1).max(200), fingerprint: z.string().min(1).max(200) })).max(200).optional(),
     revision: z.number().int().min(1).optional(),
     /** The role change the human saw on an `agent-switch` card; required by the host when the card loses read-only. */

@@ -992,7 +992,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
   // ── Карточки согласия на папку ─────────────────────────────────────────────────────────────────
 
   /** `S03 Ruslan (agent)`; без названной сессии — только источник запуска. */
-  const consentLabel = (card: ConsentCard): string => {
+  const consentLabel = (card: Exclude<ConsentCard, { kind: 'mcp-call' | 'mcp-elicitation' }>): string => {
     if (card.kind === 'agent-switch') return card.requestedBy.label;
     const { requestedBy } = card;
     const who = requestedBy.label ?? requestedBy.sessionId;
@@ -1003,7 +1003,7 @@ export function createTelegramService(deps: TelegramServiceDeps): TelegramServic
     const sendKey = `consent:${card.id}`;
     // Карточка серверов MCP (спека 2026-11-02, 7) в Telegram не уходит: выбор серверов делает окно или остров, а кнопка
     // «Trust» без выбора включила бы не то, что человек ожидает.
-    if (card.kind === 'project-mcp') return;
+    if (card.kind === 'project-mcp' || card.kind === 'mcp-call' || card.kind === 'mcp-elicitation') return;
     if (cfg?.telegramCards !== true || sending.has(sendKey)) return;
     if (state.cardsFor((record) => record.kind === 'consent' && record.consentId === card.id).length > 0) return;
     const shortId = state.newShortId();

@@ -1,0 +1,11 @@
+{
+  "mcp": {
+    "sqlite": {
+      "type": "local",
+      "command": ["uvx", "mcp-sqlite", "--db", "./dev.db"],
+      "environment": {
+        "SQLITE_READONLY": "1"
+      }
+    }
+  }
+}

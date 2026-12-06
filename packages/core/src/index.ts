@@ -68,7 +68,7 @@ export type { AllSessionsOptions } from './all-sessions.js';
 export { codexLogId, defaultCodexRoot, discoverCodexSessions } from './codex/discover.js';
 export type { DiscoveredCodexSession } from './codex/discover.js';
 export { qwenHome } from './qwen/home.js';
-export { QWEN_HOOK_EVENTS, QwenSettingsError } from './work/qwen-settings-file.js';
+export { QWEN_HOOK_EVENTS, QWEN_SYSTEM_SETTINGS_ENV, QwenSettingsError, qwenSystemSettingsPath } from './work/qwen-settings-file.js';
 export { qwenAuthHints } from './qwen/auth-state.js';
 export { defaultQwenRoot, discoverQwenSessions, isQwenTranscriptPath, qwenLogId } from './qwen/discover.js';
 export type { DiscoveredQwenSession } from './qwen/discover.js';
@@ -450,7 +450,7 @@ export {
   recordCodexProcessThread,
   UNTITLED_WORK,
 } from './work/launch.js';
-export type { LaunchOptions, LaunchPlan, NewSessionResult, StartedProcess } from './work/launch.js';
+export type { LaunchOptions, LaunchPlan, NewSessionResult, ProviderMcpLaunchPlan, StartedProcess } from './work/launch.js';
 export { querySpawnLimits, validateSpawnBudget, SpawnBudgetError } from './work/session-layer.js';
 export type { SpawnLimits } from './work/session-layer.js';
 export { grantTrust, isTrusted, listTrust, readTrust, revokeTrust, trustFilePath, trustKey } from './work/trust.js';
@@ -519,12 +519,15 @@ export {
   SecretFormatError,
   clearSecret,
   listCustomSecretIds,
+  listMcpSecretIds,
   normalizeSecret,
+  readMcpSecret,
   readSecret,
   secretHint,
+  writeMcpSecret,
   writeSecret,
 } from './secrets.js';
-export type { SecretId } from './secrets.js';
+export type { McpSecretId, SecretId } from './secrets.js';
 export {
   TELEGRAM_TOKEN_RE,
   telegramBotId,
@@ -1031,3 +1034,34 @@ export {
   toWorktreeSeed,
 } from './work/worktree-seed.js';
 export type { SeedDeps, SeedReport, SeedSkip, SeedSkipReason } from './work/worktree-seed.js';
+
+// MCP registry: record model, fingerprint and the registry file (plan 2026-12-04, stage 1).
+export { McpRegistryError, readRegistry, registryPath, updateRegistry } from './mcp-registry/store.js';
+export type { RegistryWriteOptions } from './mcp-registry/store.js';
+export { removeRecord, removeRecordSecrets, resolveValues, writeRecordSecret } from './mcp-registry/secrets.js';
+export { fingerprint } from './mcp-registry/fingerprint.js';
+export type { FingerprintOptions } from './mcp-registry/fingerprint.js';
+export {
+  MCP_TIMEOUT_DEFAULT_SEC,
+  MCP_TIMEOUT_MAX_SEC,
+  REGISTRY_ID_PATTERN,
+  defaultScope,
+  recordDefaults,
+} from './mcp-registry/types.js';
+export type {
+  DiscoveredScope,
+  DiscoveredServer,
+  HttpTransport,
+  McpAuth,
+  McpPolicy,
+  McpRegistryFile,
+  McpSampling,
+  McpScope,
+  McpServerOrigin,
+  McpServerRecord,
+  McpTransport,
+  McpValue,
+  McpValueMap,
+  SseTransport,
+  StdioTransport,
+} from './mcp-registry/types.js';

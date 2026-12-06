@@ -1,0 +1,15 @@
+# Выдуманный проектный конфиг Codex (T3.2): читается, когда задан `options.project`.
+
+[mcp_servers.db]
+command = "/usr/local/bin/db-mcp"
+args = ["--read-only"]
+
+# То же имя и тот же сервер, что в пользовательском конфиге: читатель не сливает слои, а отдаёт
+# обе записи — у них разные `file` и `scope`, но одинаковый `fingerprint`.
+[mcp_servers.filesystem]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/srv/files"]
+
+[mcp_servers.parley]
+command = "node"
+args = ["/opt/parley/mcp-server.js"]

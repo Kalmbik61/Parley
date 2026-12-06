@@ -13,8 +13,8 @@ import { hostText } from '../host-text.js';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { refKey } from '@parley/protocol';
-import type { AgentSwitchCard, ConsentCard, FolderTrustCard, ProjectMcpCard, RoleChange, RoleChangeAck, SessionRef, TrustRecord } from '@parley/protocol';
+import { matchesMcpElicitationFields, MCP_ELICITATION_CONSENT_PREFIX, refKey } from '@parley/protocol';
+import type { AgentSwitchCard, ConsentCard, ConsentDecision, FolderTrustCard, McpCallCard, McpElicitationCard, McpElicitationValues, ProjectMcpCard, RoleChange, RoleChangeAck, SessionRef, TrustRecord } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import type { McpConsentStore } from './project-mcp.js';
@@ -31,6 +31,12 @@ export interface ConsentChange {
   upsert: ConsentCard[];
   removed: string[];
 }
+
+type LiveMcpCard = McpCallCard | McpElicitationCard;
+type LiveFields = 'id' | 'kind' | 'projectPath' | 'at' | 'state';
+type ElicitationInput<C = McpElicitationCard> = C extends McpElicitationCard ? Omit<C, LiveFields> : never;
+export type McpElicitationAnswer = { action: 'accept'; content?: McpElicitationValues } | { action: 'decline' | 'cancel' };
+type DecisionResult = { applied: boolean; state: ConsentCard['state'] };
 
 export interface ConsentsService {
   /** Только ждущие карточки. */
@@ -55,6 +61,13 @@ export interface ConsentsService {
     input: { projectPath: string; repo: string; servers: ProjectMcpCard['servers']; requestedBy: ProjectMcpCard['requestedBy'] },
     hold: HeldLaunch,
   ): ConsentCard | null;
+  /** Согласие живого вызова. Не переживает отмену вызова или перезапуск хоста. */
+  requestMcpCall(
+    input: Omit<McpCallCard, 'id' | 'kind' | 'projectPath' | 'at' | 'state'>,
+    signal: AbortSignal,
+    persistAllow?: () => Promise<void>,
+  ): Promise<'allow' | 'deny'>;
+  requestMcpElicitation(input: ElicitationInput, signal: AbortSignal): Promise<McpElicitationAnswer>;
   /**
    * `by` — откуда пришло решение (запись в `trust.json`); окно и остров — `window`. Второе решение по той же
    * карточке — `applied: false`. Продолжение или отказ удержанных запусков идут в фоне: ответ не ждёт запуска
@@ -64,12 +77,13 @@ export interface ConsentsService {
    */
   decide(
     id: string,
-    decision: 'allow' | 'deny',
+    decision: ConsentDecision,
     by?: TrustRecord['by'],
     enabled?: ReadonlyArray<{ name: string; fingerprint: string }>,
     revision?: number,
     roleChange?: RoleChangeAck,
-  ): Promise<{ applied: boolean; state: ConsentCard['state'] }>;
+    elicitationValues?: McpElicitationValues,
+  ): Promise<DecisionResult>;
   onChange(listener: (change: ConsentChange) => void): () => void;
   stop(): void;
 }
@@ -95,11 +109,19 @@ export interface ConsentsDeps {
   isLive(ref: SessionRef): Promise<boolean>;
 }
 
+interface PendingMcpConsent {
+  card: LiveMcpCard;
+  decide(decision: ConsentDecision, values?: McpElicitationValues): Promise<DecisionResult>;
+  cancel(reason: unknown): void;
+}
+
+type StoredConsent = Exclude<ConsentCard, LiveMcpCard>;
+
 interface ConsentsFile {
   version: 1;
   /** Последний выданный номер карточки: сквозной счёт переживает обрезку решённых карточек. */
   seq: number;
-  cards: ConsentCard[];
+  cards: StoredConsent[];
   holds: Record<string, HeldLaunch[]>;
 }
 
@@ -137,7 +159,7 @@ function validRoleChange(value: unknown): value is RoleChange {
   );
 }
 
-function validCard(value: unknown): value is ConsentCard {
+function validCard(value: unknown): value is StoredConsent {
   return (
     isRecord(value) &&
     typeof value['id'] === 'string' &&
@@ -176,6 +198,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
   const listeners = new Set<(change: ConsentChange) => void>();
   let stopped = false;
   const state = load();
+  const liveMcp = new Map<string, PendingMcpConsent>();
 
   function load(): ConsentsFile {
     const empty: ConsentsFile = { version: 1, seq: 0, cards: [], holds: {} };
@@ -236,7 +259,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     }
   }
 
-  const pending = (): ConsentCard[] => state.cards.filter((card) => card.state === 'pending');
+  const pending = (): StoredConsent[] => state.cards.filter((card) => card.state === 'pending');
 
   /** Решённые карточки старше последних `DECIDED_KEPT` забываются. */
   function trimDecided(): void {
@@ -323,8 +346,37 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
     }
   }
 
+  function holdMcp<T>(
+    card: LiveMcpCard,
+    signal: AbortSignal,
+    decide: (decision: ConsentDecision, values: McpElicitationValues | undefined, answer: (result: T) => boolean) => Promise<DecisionResult>,
+  ): Promise<T> {
+    signal.throwIfAborted();
+    if (stopped) throw new Error('MCP consent is no longer available.');
+    return new Promise((resolve, reject) => {
+      const finish = (): boolean => {
+        if (!liveMcp.delete(card.id)) return false;
+        signal.removeEventListener('abort', abort);
+        emit({ upsert: [], removed: [card.id] });
+        return true;
+      };
+      const cancel = (reason: unknown): void => { if (finish()) reject(reason); };
+      const abort = (): void => cancel(signal.reason);
+      liveMcp.set(card.id, {
+        card, cancel,
+        decide: (decision, values) => decide(decision, values, result => {
+          if (!finish()) return false;
+          resolve(result);
+          return true;
+        }),
+      });
+      signal.addEventListener('abort', abort, { once: true });
+      emit({ upsert: [{ ...card }], removed: [] });
+    });
+  }
+
   return {
-    list: () => pending().map((card) => ({ ...card })),
+    list: () => [...pending(), ...[...liveMcp.values()].map(({ card }) => card)].map((card) => ({ ...card })),
 
     request(input, hold) {
       const existing = pending().find((card) => card.kind === 'folder-trust' && card.folder === input.folder);
@@ -339,7 +391,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
         return { ...existing };
       }
       state.seq += 1;
-      const card: ConsentCard = {
+      const card: FolderTrustCard = {
         id: `c-${String(state.seq).padStart(2, '0')}`,
         kind: 'folder-trust',
         folder: input.folder,
@@ -423,10 +475,59 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
       return { ...card };
     },
 
-    async decide(id, decision, by = 'window', enabled, revision, roleChange) {
+    async requestMcpCall(input, signal, persistAllow) {
+      const card: McpCallCard = {
+        ...input, id: `mcp-call-${randomUUID()}`, kind: 'mcp-call', projectPath: input.ref.projectPath,
+        at: new Date().toISOString(), state: 'pending',
+      };
+      let deciding = false;
+      return holdMcp<'allow' | 'deny'>(card, signal, async (decision, values, answer) => {
+        if (decision === 'cancel' || values !== undefined) throw new HostError('bad_request', 'Not an MCP elicitation card.');
+        if (deciding) return { applied: false, state: 'pending' };
+        if (card.sampling !== undefined && decision !== 'allow' && decision !== 'deny') {
+          throw new HostError('bad_request', 'MCP sampling consent only supports allow or deny.');
+        }
+        if (decision === 'always-allow') {
+          if (persistAllow === undefined) throw new HostError('bad_request', 'This MCP request cannot be always allowed.');
+          deciding = true;
+          try {
+            await persistAllow();
+          } finally {
+            deciding = false;
+          }
+        }
+        const applied = answer(decision === 'deny' ? 'deny' : 'allow');
+        return { applied, state: !applied || decision === 'deny' ? 'denied' : 'allowed' };
+      });
+    },
+
+    async requestMcpElicitation(input, signal) {
+      const card: McpElicitationCard = {
+        ...input, id: `${MCP_ELICITATION_CONSENT_PREFIX}${randomUUID()}`, kind: 'mcp-elicitation',
+        projectPath: input.ref.projectPath, at: new Date().toISOString(), state: 'pending',
+      };
+      return holdMcp<McpElicitationAnswer>(card, signal, async (decision, values, answer) => {
+        if (decision === 'always-allow') throw new HostError('bad_request', 'MCP elicitation cannot be allowed permanently.');
+        if (decision !== 'allow' || card.mode === 'url') {
+          if (values !== undefined) throw new HostError('bad_request', 'This decision does not take form values.');
+          const action = decision === 'allow' ? 'accept' : decision === 'deny' ? 'decline' : 'cancel';
+          return { applied: answer({ action }), state: action === 'accept' ? 'allowed' : 'denied' };
+        }
+        if (values === undefined || !matchesMcpElicitationFields(card.fields, values)) {
+          throw new HostError('bad_request', 'Check the required MCP form fields and their values.');
+        }
+        return { applied: answer({ action: 'accept', content: values }), state: 'allowed' };
+      });
+    },
+
+    async decide(id, decision, by = 'window', enabled, revision, roleChange, elicitationValues) {
+      const live = liveMcp.get(id);
+      if (live !== undefined) return live.decide(decision, elicitationValues);
       const card = state.cards.find((candidate) => candidate.id === id);
       // Незнакомая карточка — уже закрытая (решена давно и забыта): «уже решено», а не ошибка.
       if (card === undefined) return { applied: false, state: 'denied' };
+      if (decision === 'cancel' || elicitationValues !== undefined) throw new HostError('bad_request', 'Not an MCP elicitation card.');
+      if (decision === 'always-allow') throw new HostError('bad_request', 'Only MCP call cards support always allowing a tool.');
       if (card.state !== 'pending') return { applied: false, state: card.state };
       // Потеря read-only разрешается только тем, кто её видел (спека 2026-11-12, 2.4): до всякого изменения, карточка ждёт.
       if (
@@ -499,6 +600,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
 
     stop() {
       stopped = true;
+      for (const call of liveMcp.values()) call.cancel(new Error('MCP consent was cancelled because the host stopped.'));
       listeners.clear();
     },
   };
