@@ -13,7 +13,7 @@ import type { SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { ChatEnvContext } from './chat-env.js';
-import { FeedList } from './FeedList.js';
+import { FeedList, type OutboxPrompt } from './FeedList.js';
 import { TRANSCRIPT_TAIL } from './items/AgentItem.js';
 
 // Копия экспортов позволяет поставить scoped spy на CJS-export, сохранив настоящий хук.
@@ -567,5 +567,40 @@ describe('FeedList — поиск ⌘F (план 2026-11-01, задача 9)', (
     view.rerender(withFind(finished(), target('nope', 1)));
     await settle();
     expect(scroller.scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe('FeedList — строка очереди окна', () => {
+  const row = (patch: Partial<OutboxPrompt>): OutboxPrompt => ({ id: 'o1', text: 'hello', failed: false, flying: false, retrying: false, ...patch });
+  const renderOutbox = (entry: OutboxPrompt): { onRemove: ReturnType<typeof vi.fn>; onSendNow: ReturnType<typeof vi.fn> } => {
+    const onRemove = vi.fn();
+    const onSendNow = vi.fn();
+    render(
+      <ChatEnvContext.Provider value={{ bridge, sessionRef: REF }}>
+        <FeedList items={[]} queued={[]} note={null} outbox={[entry]} onRemoveOutbox={onRemove} onSendNowOutbox={onSendNow} />
+      </ChatEnvContext.Provider>,
+    );
+    return { onRemove, onSendNow };
+  };
+
+  it('первая попытка в полёте — «Sending…», без × и «Send now»', () => {
+    renderOutbox(row({ flying: true }));
+    const grey = screen.getByTestId('chat-queued');
+    expect(grey.textContent).toContain(S.outbox.sending);
+    expect(within(grey).queryByRole('button')).toBeNull();
+  });
+
+  it('элемент с отметкой retrying — «Waiting for the agent» и ×, без «Send now» и «Sending…»; × зовёт onRemove', () => {
+    const { onRemove } = renderOutbox(row({ flying: true, retrying: true }));
+    const grey = screen.getByTestId('chat-queued');
+    expect(grey.textContent).toContain(S.outbox.waitingAgent);
+    expect(grey.textContent).not.toContain(S.outbox.sending);
+    expect(within(grey).queryByRole('button', { name: S.outbox.sendNow })).toBeNull();
+    fireEvent.click(within(grey).getByRole('button', { name: S.outbox.remove }));
+    expect(onRemove).toHaveBeenCalledWith('o1');
+  });
+
+  it('новая подпись — по-английски «Waiting for the agent»', () => {
+    expect(S.outbox.waitingAgent).toBe('Waiting for the agent');
   });
 });

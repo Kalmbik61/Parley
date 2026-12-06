@@ -324,4 +324,105 @@ describe('outbox — очередь отправки', () => {
     outbox.enqueue('k', 'a');
     expect(started).toHaveLength(1);
   });
+
+  describe('retrying — ожидание агента', () => {
+    /** Элемент `a` после первого исхода `retry`: между попытками, `wait` ещё не вышел. */
+    async function waiting(): Promise<{
+      outbox: ReturnType<typeof createOutbox<string>>;
+      started: Array<{ id: string; text: string; done: Deferred<AttemptResult> }>;
+      id: string;
+      wait: Deferred<void>;
+    }> {
+      const { outbox, started } = manual();
+      const id = outbox.enqueue('k', 'a');
+      outbox.enqueue('k', 'b');
+      const wait = deferred<void>();
+      started[0]?.done.resolve({ kind: 'retry', wait: () => wait.promise });
+      await flush();
+      return { outbox, started, id, wait };
+    }
+
+    it('первый исход retry ставит отметку retrying; до него отметки нет', async () => {
+      const { outbox, started } = manual();
+      const id = outbox.enqueue('k', 'a');
+      expect(outbox.store.getState().retrying.k).toBeUndefined();
+      started[0]?.done.resolve({ kind: 'retry', wait: () => Promise.resolve() });
+      await flush();
+      expect(outbox.store.getState().retrying.k).toBe(id);
+    });
+
+    it('отметка держится между попытками и снимается, когда элемент ушёл', async () => {
+      const { outbox, started, id, wait } = await waiting();
+      wait.resolve();
+      await flush();
+      expect(started).toHaveLength(2);
+      expect(outbox.store.getState().retrying.k).toBe(id);
+      started[1]?.done.resolve({ kind: 'sent' });
+      await flush();
+      expect(outbox.store.getState().retrying.k).toBeUndefined();
+      expect(started.map((entry) => entry.text)).toEqual(['a', 'a', 'b']);
+    });
+
+    it('отметка снимается, когда повтор вернул failed', async () => {
+      const { outbox, started, wait } = await waiting();
+      wait.resolve();
+      await flush();
+      started[1]?.done.resolve({ kind: 'failed' });
+      await flush();
+      expect(outbox.store.getState().retrying.k).toBeUndefined();
+      expect(outbox.items('k')[0]?.status).toBe('failed');
+    });
+
+    it('× между попытками убирает элемент сразу: попытка не запускается повторно, следующий уходит', async () => {
+      const { outbox, started, id, wait } = await waiting();
+      outbox.remove('k', id);
+      expect(outbox.items('k').map((item) => item.payload)).toEqual(['b']);
+      expect(outbox.store.getState().retrying.k).toBeUndefined();
+      expect(started.map((entry) => entry.text)).toEqual(['a', 'b']);
+      wait.resolve();
+      await flush();
+      expect(started.map((entry) => entry.text)).toEqual(['a', 'b']);
+      expect(outbox.store.getState().flying.k).toBe(outbox.items('k')[0]?.id);
+    });
+
+    it('× во время повторной попытки убирает элемент, когда она вернула retry', async () => {
+      const { outbox, started, id, wait } = await waiting();
+      wait.resolve();
+      await flush();
+      expect(started).toHaveLength(2);
+      outbox.remove('k', id);
+      expect(outbox.items('k')).toHaveLength(2);
+      const again = deferred<void>();
+      started[1]?.done.resolve({ kind: 'retry', wait: () => again.promise });
+      await flush();
+      expect(outbox.items('k').map((item) => item.payload)).toEqual(['b']);
+      expect(started.map((entry) => entry.text)).toEqual(['a', 'a', 'b']);
+      again.resolve();
+      await flush();
+      expect(started.map((entry) => entry.text)).toEqual(['a', 'a', 'b']);
+    });
+
+    it('× во время повторной попытки, которая вернула sent: сообщение ушло, элемент отправлен', async () => {
+      const { outbox, started, id, wait } = await waiting();
+      wait.resolve();
+      await flush();
+      outbox.remove('k', id);
+      started[1]?.done.resolve({ kind: 'sent', keepAs: 'm-1' });
+      await flush();
+      expect(outbox.items('k')[0]).toMatchObject({ id, status: 'sent', sentAs: 'm-1' });
+      expect(started.map((entry) => entry.text)).toEqual(['a', 'a', 'b']);
+    });
+
+    it('первая попытка в полёте по-прежнему не убирается, и после неё × не остаётся висеть', async () => {
+      const { outbox, started } = manual();
+      const id = outbox.enqueue('k', 'a');
+      outbox.remove('k', id);
+      expect(outbox.items('k')).toHaveLength(1);
+      started[0]?.done.resolve({ kind: 'retry', wait: () => Promise.resolve() });
+      await flush();
+      // Прежний × на первую попытку не считается: элемент остался и пошёл на повтор.
+      expect(outbox.items('k')).toHaveLength(1);
+      expect(started.map((entry) => entry.text)).toEqual(['a', 'a']);
+    });
+  });
 });

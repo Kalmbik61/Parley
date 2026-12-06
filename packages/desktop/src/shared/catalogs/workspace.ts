@@ -28,6 +28,7 @@ const en = {
   /** Очередь отправки окна (спека 2026-10-16, 4): серые элементы Chat и комнаты. */
   outbox: {
     sending: 'Sending…',
+    waitingAgent: 'Waiting for the agent',
     waiting: 'Waiting',
     sendNow: 'Send now',
     notSent: 'Not sent',
@@ -684,7 +685,7 @@ const ru = {
     ago: (relative) => `${relative} назад`,
   },
   common: { cancel: 'Отмена', close: 'Закрыть', delete: 'Удалить', done: 'Готово', retry: 'Повторить', copy: 'Копировать', send: 'Отправить' },
-  outbox: { sending: 'Отправляем…', waiting: 'Ожидает', sendNow: 'Отправить сейчас', notSent: 'Не отправлено', remove: 'Убрать' },
+  outbox: { sending: 'Отправляем…', waitingAgent: 'Ждём агента', waiting: 'Ожидает', sendNow: 'Отправить сейчас', notSent: 'Не отправлено', remove: 'Убрать' },
   states: {
     working: 'работает', blocked: 'ждёт вас', unseen: 'завершено · не просмотрено', idle: 'простаивает',
     pending: 'ожидает запуска', asleep: 'спит', closed: 'закрыта', done: 'готово', failed: 'сбой',

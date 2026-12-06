@@ -556,24 +556,6 @@ export function effectiveCodexWriteApprovals(
   return version !== null && feedSupported(version, CODEX_AUTO_MIN_VERSION) ? 'auto' : 'terminal';
 }
 
-const GROK_LEADER_WAIT_MS = 5_000;
-
-/** The TUI creates the socket after spawn. Fail if it dies or the file never appears. */
-async function waitForGrokLeader(socket: string, tuiAlive: () => boolean): Promise<void> {
-  const deadline = Date.now() + GROK_LEADER_WAIT_MS;
-  for (;;) {
-    if (!tuiAlive()) throw new HostError('conflict', 'Grok Terminal exited before its leader socket was ready.');
-    try {
-      await stat(socket);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    if (Date.now() >= deadline) throw new HostError('conflict', 'Grok Terminal did not create its leader socket.');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-
 export function createSessionsService(
   host: HostContext,
   works: WorksService,
@@ -1718,6 +1700,7 @@ export function createSessionsService(
       let handle: PtyHandle;
       let grokOpened: Awaited<ReturnType<GrokSessions['open']>> | undefined;
       let grokBinding: WorkSession['grokBinding'];
+      let grokConversationId: string | undefined;
       let unixGrok: NativeGrokTerminal | undefined;
       const previousGitGrant = gitWriteGrants.get(key);
       try {
@@ -1779,21 +1762,12 @@ export function createSessionsService(
                 env: clean, mcp: parley,
               });
               await unixGrok.verify();
+              if (plan.deferredPrompt !== undefined) unixGrok.launch.args.push(plan.deferredPrompt);
+              validateSpawnBudget(unixGrok.launch.command, unixGrok.launch.args, unixGrok.launch.env, await spawnLimits());
               if (stoppedWhileStarting.has(key) || closing.has(key)) throw new HostError('conflict', 'Grok startup was stopped.');
+              grokConversationId = id;
               const terminal = pty.start(ref, unixGrok.launch);
               grokHomes.set(key, unixGrok);
-              const tuiAlive = () => pty.get(ref)?.pid === terminal.pid;
-              await waitForGrokLeader(unixGrok.socket, tuiAlive);
-              grokOpened = await feed.grok.open(ref, {
-                ...plan.grokAcp, savedId: id, cwd, command, env: { ...clean, GROK_HOME: home },
-                leaderSocket: unixGrok.socket, tuiAlive,
-                ...(grokBinding.replayRequired === true ? { replayHistory: true } : {}),
-                ...(options.grokHandoff === undefined ? {} : { handoff: options.grokHandoff }),
-              });
-              if (grokOpened.sessionId !== id || duplicate(grokOpened.sessionId)) {
-                throw new HostError('conflict', 'Grok returned a conversation already owned by another Parley session.');
-              }
-              if (!tuiAlive()) throw new HostError('conflict', 'Grok Terminal exited before its leader socket was ready.');
               return track(terminal);
             }
           }
@@ -1851,7 +1825,7 @@ export function createSessionsService(
           };
           for (let attempt = 1; ; attempt += 1) {
             try {
-              await startSession(ref.projectPath, ref.workId, ref.sessionId, grokOpened?.sessionId ?? plan.providerSessionId, stamp,
+              await startSession(ref.projectPath, ref.workId, ref.sessionId, grokOpened?.sessionId ?? grokConversationId ?? plan.providerSessionId, stamp,
                 plan.env['PARLEY_NATIVE_CONTEXT_REVISION'], grokBinding);
               break;
             } catch (error) {
@@ -1867,7 +1841,7 @@ export function createSessionsService(
       })();
       // Выходу нужен только момент, а не результат: ошибку старта получит вызывающий.
       starting.set(key, started.catch(() => {}));
-      if (plan.deferredPrompt !== undefined && grokOpened === undefined) {
+      if (plan.deferredPrompt !== undefined && grokOpened === undefined && session.provider !== 'grok') {
         try {
           feed.deferFirst?.(ref, handle.pid, plan.deferredPrompt);
         } catch (error) {

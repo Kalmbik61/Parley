@@ -1015,8 +1015,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       },
       grokOwnedByTerminal: (ref) => {
         const owner = grok.state(ref)?.owner;
-        return owner === 'switching' || owner === 'terminal';
+        return owner === 'switching' || owner === 'terminal' || (owner === undefined && ptyManager.get(ref) !== undefined);
       },
+      grokTerminalOnly: (ref) => process.platform !== 'win32' && grok.state(ref) === null,
       grokSubmit: grok.submit,
       // Возврат после сброса лимита (спека застрявших 6.3): окно провайдера из службы лимитов, сроки — рычаги E2E.
       limits: limitsService,
@@ -1454,7 +1455,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     activity: activityService,
     pty: ptyManager,
     sessions: sessionsService,
-    grok,
     kimiAuth,
     swarms: swarmsService,
     wake: wakeService,

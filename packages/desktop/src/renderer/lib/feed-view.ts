@@ -42,11 +42,11 @@ function atLeast(version: string, min: string): boolean {
   return at === -1 || have[at]! > need[at]!;
 }
 
-export type FeedUnavailableReason = 'host-unsupported' | 'provider-unsupported' | 'unknown-version' | 'old-version';
+export type FeedUnavailableReason = 'grok-chat-off' | 'host-unsupported' | 'provider-unsupported' | 'unknown-version' | 'old-version';
 
 export function feedUnavailableReason({ hostMethods: methods, features, provider, family, version }: FeedAvailabilityInput): FeedUnavailableReason | null {
   if (!methods.has('feed.snapshot')) return 'host-unsupported';
-  if (provider === 'grok') return features?.has(GROK_CHAT_FEATURE) ? null : 'host-unsupported';
+  if (provider === 'grok') return features?.has(GROK_CHAT_FEATURE) ? null : 'grok-chat-off';
   if (provider === 'kimi') return features?.has(KIMI_SHARED_TERMINAL_FEATURE) || methods.has('kimi.getState') ? null : 'host-unsupported';
   if (provider === 'codex') {
     if (!features?.has(FEED_CODEX_FEATURE)) return 'host-unsupported';

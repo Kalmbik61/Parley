@@ -268,3 +268,19 @@ describe('Codex startup choices', () => {
     expect(recogniseCodexStartupPrompt([...lines, '› Ask Codex to do anything'])).toBeNull();
   });
 });
+
+// These captures characterize the live version; no parser defect was reproduced.
+describe('Codex 0.166.0 live probe on 2026-12-04', () => {
+  it('recognizes the synchronous question and preserves identity when Other is selected', () => {
+    const first = prompt('question-probe-2026-12-04-question-80x24');
+    const other = prompt('question-probe-2026-12-04-question-other-selected-80x24');
+    expect(first.kind).toBe('question');
+    expect(first.options.map(option => option.label)).toEqual(['Red', 'Green', 'Blue', 'None of the above']);
+    expect(other.fingerprint).toBe(first.fingerprint);
+    expect(other.selected).toBe(3);
+  });
+
+  it('does not treat the completed async transcript as an active synchronous question', () => {
+    expect(recogniseCodexPrompt(screen('question-probe-2026-12-04-shift-left-after-turn-120x40'))).toBeNull();
+  });
+});

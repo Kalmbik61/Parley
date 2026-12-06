@@ -78,6 +78,8 @@ export interface WakeServiceOptions {
   grokSubmit?: (ref: SessionRef, text: string) => 'submitted' | 'busy' | 'blocked';
   grokReady?: (ref: SessionRef) => boolean;
   grokOwnedByTerminal?: (ref: SessionRef) => boolean;
+  /** Unix Grok uses a native TUI without ACP state, including when it is sleeping. */
+  grokTerminalOnly?: (ref: SessionRef) => boolean;
   kimiReady?: (ref: SessionRef, draft?: boolean, purpose?: 'inbox') => boolean;
   /** Счётчики окна строки состояния: каждый `recompute` сессии — одна запись. */
   windowCounters?: WindowCounters;
@@ -807,13 +809,14 @@ export function createWakeService(
   /**
    * Поднимает спящую: указатель последним аргументом, если провайдер его
    * принимает (`{prompt}` в `resumeArgs`), иначе — без промпта и с печатью
-   * указателя после первого простоя нового процесса.
+   * указателя после первого простоя нового процесса. Terminal-only Grok получает сами письма
+   * в argv: после успешного запуска они прочитаны без ожидания хуков ACP.
    */
   async function resumeSession(
     ref: SessionRef,
     session: WorkSession,
     state: AttemptState,
-    action: { text: string; letterIds: string[]; launchClass: 'human' | 'mail' } & DeliveryTrace,
+    action: { text: string; letterIds: string[]; letters: Message[]; launchClass: 'human' | 'mail' } & DeliveryTrace,
   ): Promise<void> {
     state.resuming = true;
     // Свежая попытка после перезапуска хоста тратится на этот подъём; если подъёма не вышло (нечем, удержан, бюджет), она возвращается.
@@ -853,11 +856,15 @@ export function createWakeService(
       // Qwen has no `{prompt}` and fires no `idle_prompt` before a turn, so "after the first idle" would never come: its
       // readiness (OSC 7501 idle + Parley MCP connected, `hookedSince`) already holds the pointer until it can be typed.
 
+      const terminalPrompt = withPrompt && session.provider === 'grok' && options.grokTerminalOnly?.(ref) === true;
+      const prompt = terminalPrompt
+        ? 'Parley messages delivered with this launch (full contents below; marked read after startup):\n' + JSON.stringify({ messages: action.letters })
+        : action.text;
       const launchStartedAt = performance.now();
       let outcome: Awaited<ReturnType<SessionsService['launch']>>;
       const choice = { by: 'wake', launchClass: action.launchClass };
       try {
-        outcome = await sessions.launch(ref, 'resume', withPrompt ? { ...choice, prompt: action.text } : choice);
+        outcome = await sessions.launch(ref, 'resume', withPrompt ? { ...choice, prompt } : choice);
       } catch (error) {
         logDelivery(ref, action, 'resume', launchStartedAt, 'failed');
         throw error;
@@ -882,6 +889,17 @@ export function createWakeService(
         state.resuming = false;
         publishWaiting(ref, state, outcome === 'held' ? 'folder-trust' : 'queued');
         return;
+      }
+      if (outcome === 'started' && terminalPrompt && pty.get(ref) !== undefined) {
+        await writeLettersAsync(ref.projectPath, ref.workId, letters => {
+          letters.markRead(ref.sessionId, action.letterIds, new Date().toISOString());
+        });
+        state.promptIds = [];
+        state.resumedAt = null;
+        state.earlyExit = undefined;
+        state.failures = 0;
+        state.freshRunning = false;
+        recompute(ref);
       }
       logDelivery(ref, action, 'resume', launchStartedAt, 'launched');
       const earlyExit = state.earlyExit;
@@ -1684,7 +1702,7 @@ export function createWakeService(
         const launchClass = input.unread.some((message) => message.from === HUMAN && letterIds.includes(message.id))
           ? 'human'
           : 'mail';
-        void resumeSession(ref, session, state, { ...action, ...traceOf(input.unread, letterIds), launchClass });
+        void resumeSession(ref, session, state, { ...action, letters: input.unread.filter(message => letterIds.includes(message.id)), ...traceOf(input.unread, letterIds), launchClass });
       } else if (action.kind === 'none' && action.reason === 'resume-limit' && heldWait === null) limitNotice(ref);
       else if (action.kind === 'none' && action.reason === 'settling') settleLater(ref, state, action.retryInMs);
       publishWaiting(

@@ -1,0 +1,21 @@
+{
+  "cols": 120,
+  "rows": 40,
+  "args": [
+    "-C",
+    "/Users/kalmbik61/Desktop/MY/my_harnas/.worktrees/codex-question-delivery/",
+    "-m",
+    "gpt-6.1-sol",
+    "-c",
+    "model_reasoning_effort=\"low\"",
+    "-c",
+    "project_doc_max_bytes=0",
+    "-c",
+    "developer_instructions=\"For this UI probe, call the requested question tool once, then run sleep 45 in the shell and wait for completion. Do nothing else.\"",
+    "--disable",
+    "hooks"
+  ],
+  "version": "codex-cli 0.174.0",
+  "capturedAt": "2026-12-04T09:55:23.399Z",
+  "versionEvidence": "TUI header and codex --version; launcher current changed to 0.174.0 before this probe"
+}

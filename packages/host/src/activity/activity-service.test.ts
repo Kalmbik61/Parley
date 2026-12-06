@@ -169,6 +169,20 @@ function activityChanges(ref: SessionRef): Array<{ activity: string; metrics: un
 }
 
 describe('createActivityService', () => {
+  it('native Grok without ACP events stays idle/unseen and accepts sleeping on exit', async () => {
+    const { ref } = await activeSession({ provider: 'grok' });
+    const w = await works();
+    const a = activity(w);
+    await a.start();
+    a.processStarted(ref);
+    await settle();
+    expect(a.get(ref)?.activity.activity).toMatch(/^(idle|unseen)$/);
+    await updateMap(project, ref.workId, map => transitionSession(map, ref.sessionId, 'sleeping'));
+    await waitFor(() => w.entry(project, ref.workId)?.map.sessions.find(item => item.id === ref.sessionId)?.lifecycle === 'sleeping');
+    expect(a.get(ref)?.activity.need).toBeNull();
+    expect(a.get(ref)?.activity.activity).not.toBe('working');
+  });
+
   it('1: UserPromptSubmit → working; Stop → unseen; markSeen → idle', async () => {
     const { ref } = await activeSession();
     const w = await works();
