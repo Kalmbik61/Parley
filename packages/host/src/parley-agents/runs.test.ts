@@ -1,0 +1,567 @@
+import { spawn } from 'node:child_process';
+import type { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
+import { openMemoryDb } from '@parley/core';
+import {
+  AGENT_RUNS_CONCURRENT,
+  AGENT_RUNS_KEEP,
+  commandNamesDir,
+  createAgentRuns,
+  psCommandOf,
+  type AgentRun,
+  type AgentRunsDeps,
+  type RunInput,
+  type RunState,
+} from './runs.js';
+import type { RunEnd, RunHandle, RunRequest, RunResult } from './run-executor.js';
+
+const HOME = '/home/parley-test';
+const dirOf = (id: string): string => `${HOME}/agents/runs/${id}`;
+const T0 = Date.UTC(2026, 11, 7, 10, 0, 0);
+const MINUTE = 60_000;
+
+interface Fake {
+  request: RunRequest;
+  started(pid: number | null): void;
+  end(result: RunResult): void;
+  fail(error: Error): void;
+  cancelled: boolean;
+}
+
+function setup(extra: Partial<AgentRunsDeps> = {}, db: DatabaseSync = openMemoryDb()) {
+  const fakes: Fake[] = [];
+  const clock = { at: T0 };
+  const execute = vi.fn((request: RunRequest, started: (pid: number | null) => void): RunHandle => {
+    let resolve: (result: RunResult) => void = () => {};
+    let reject: (error: Error) => void = () => {};
+    const fake: Fake = { request, started, end: (result) => resolve(result), fail: (error) => reject(error), cancelled: false };
+    fakes.push(fake);
+    return {
+      // Как настоящий исполнитель: отмена снаружи даёт итог `interrupted`.
+      cancel: () => {
+        fake.cancelled = true;
+        resolve(ended({ state: 'interrupted', summary: 'The run was cancelled.' }));
+      },
+      done: new Promise<RunResult>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      }),
+    };
+  });
+  const log = vi.fn();
+  const runs = createAgentRuns({ db, home: HOME, execute, now: () => clock.at, log, ...extra });
+  return { runs, fakes, execute, db, clock, log };
+}
+
+const input = (extra: Partial<RunInput> = {}): RunInput => ({
+  scheduleId: null,
+  agent: 'daily',
+  expectedHash: null,
+  projectPath: '/project',
+  task: 'check the build',
+  provider: 'claude',
+  model: null,
+  trigger: 'manual',
+  maxMinutes: 10,
+  ...extra,
+});
+const ended = (end: RunEnd, extra: Partial<RunResult> = {}): RunResult => ({ end, agentHash: 'hash-real', calls: 0, toolRefs: [], usage: null, providerSessionId: null, ...extra });
+const done = (summary = 'all good'): RunResult => ended({ state: 'done', summary });
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const rowOf = (db: DatabaseSync, id: string) => db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(id) as unknown as Record<string, unknown> | undefined;
+
+/** Запись, оставшаяся от прежнего хоста (минуя очередь). */
+function seed(db: DatabaseSync, row: { id: string; state: RunState; pid?: number | null; scheduleId?: string | null; minute?: number }): void {
+  const created = new Date(T0 - 60 * MINUTE + (row.minute ?? 0) * MINUTE).toISOString();
+  db.prepare(
+    `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, project_path, task, provider, model, "trigger", state, pid, max_minutes, created_at, started_at) VALUES (?, ?, 'daily', '', '/project', 'task', 'claude', NULL, 'manual', ?, ?, 10, ?, ?)`,
+  ).run(row.id, row.scheduleId ?? null, row.state, row.pid ?? null, created, row.state === 'running' ? created : null);
+}
+
+describe('очередь запусков агентов', () => {
+  it('второй запуск ждёт первого; порядок по созданию', async () => {
+    const { runs, fakes, execute } = setup();
+    expect(AGENT_RUNS_CONCURRENT).toBe(1);
+    const a = runs.submit(input({ task: 'a' }));
+    const b = runs.submit(input({ task: 'b' }));
+    const c = runs.submit(input({ task: 'c' }));
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(fakes[0]!.request.runId).toBe(a.id);
+    expect([runs.get(a.id)?.state, runs.get(b.id)?.state, runs.get(c.id)?.state]).toEqual(['running', 'queued', 'queued']);
+    fakes[0]!.end(done());
+    await settled();
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(fakes[1]!.request.runId).toBe(b.id);
+    expect(runs.get(c.id)?.state).toBe('queued');
+    fakes[1]!.end(done());
+    await settled();
+    expect(fakes[2]!.request.runId).toBe(c.id);
+    fakes[2]!.end(done());
+    await settled();
+    expect([a, b, c].map((run) => runs.get(run.id)?.state)).toEqual(['done', 'done', 'done']);
+  });
+
+  it('каждое состояние пишется в базу раньше, чем его услышит слушатель', async () => {
+    const { runs, fakes, db } = setup();
+    const heard: Array<{ event: RunState; stored: unknown }> = [];
+    runs.onChanged((run) => heard.push({ event: run.state, stored: rowOf(db, run.id)?.state }));
+    const run = runs.submit(input());
+    fakes[0]!.end(done());
+    await settled();
+    expect(heard.map((item) => item.event)).toEqual(['queued', 'running', 'done']);
+    for (const item of heard) expect(item.stored).toBe(item.event);
+    expect(runs.get(run.id)?.state).toBe('done');
+  });
+
+  it('запрос исполнителю собран из записи: ручной запуск без хеша, расписание с хешем', () => {
+    const { runs, fakes } = setup();
+    const manual = runs.submit(input({ model: 'haiku', maxMinutes: 7, task: 'x' }));
+    expect(fakes[0]!.request).toEqual({ runId: manual.id, agent: 'daily', expectedHash: null, projectPath: '/project', task: 'x', provider: 'claude', model: 'haiku', maxMinutes: 7 });
+    fakes[0]!.end(done());
+    return settled().then(() => {
+      const scheduled = runs.submit(input({ scheduleId: 's1', expectedHash: 'hash-saved', trigger: 'schedule' }));
+      expect(fakes[1]!.request).toMatchObject({ runId: scheduled.id, expectedHash: 'hash-saved' });
+    });
+  });
+
+  it('pid от исполнителя пишется в запись идущего запуска', () => {
+    const { runs, fakes, db } = setup();
+    const run = runs.submit(input());
+    expect(rowOf(db, run.id)?.pid).toBeNull();
+    fakes[0]!.started(4321);
+    expect(rowOf(db, run.id)?.pid).toBe(4321);
+  });
+
+  it('итог исполнителя записан целиком: состояние, причина, вызовы, расход, сессия провайдера', async () => {
+    const { runs, fakes, db } = setup();
+    const toolRefs = [{ tool: 'read_file', ok: true, at: 5 }];
+    const usage = { inputTokens: 10, outputTokens: 20, costUsd: 0.5 };
+    const manual = runs.submit(input());
+    fakes[0]!.end(ended({ state: 'needs_human', summary: 'look at this' }, { calls: 3, toolRefs, usage, providerSessionId: 'sess-1' }));
+    await settled();
+    expect(runs.get(manual.id)).toMatchObject({ state: 'needs_human', reason: null, summary: 'look at this', toolCalls: 3, toolRefs, usage, agentHash: 'hash-real' });
+    expect(rowOf(db, manual.id)).toMatchObject({ provider_session_id: 'sess-1', tool_calls: 3 });
+    expect(runs.get(manual.id)?.startedAt).toBe(new Date(T0).toISOString());
+    expect(runs.get(manual.id)?.endedAt).toBe(new Date(T0).toISOString());
+
+    // У расписания сохранённый хеш остаётся: исполнитель при `agent-changed` вернёт чужой.
+    const scheduled = runs.submit(input({ scheduleId: 's1', expectedHash: 'hash-saved', trigger: 'schedule' }));
+    fakes[1]!.end(ended({ state: 'failed', reason: 'agent-changed', summary: 'edited' }));
+    await settled();
+    expect(runs.get(scheduled.id)).toMatchObject({ state: 'failed', reason: 'agent-changed', agentHash: 'hash-saved', toolRefs: [], usage: null });
+  });
+
+  it('итоги nothing и interrupted от исполнителя; у отмены причина cancelled', async () => {
+    const { runs, fakes } = setup();
+    const a = runs.submit(input());
+    fakes[0]!.end(ended({ state: 'nothing', summary: 'nothing to do' }));
+    await settled();
+    const b = runs.submit(input());
+    runs.cancel(b.id);
+    await settled();
+    expect(runs.get(a.id)).toMatchObject({ state: 'nothing', reason: null });
+    expect(runs.get(b.id)).toMatchObject({ state: 'interrupted', reason: 'cancelled' });
+  });
+
+  it('отвергнутое обещание исполнителя — failed/other, а исключение при старте — failed/start; очередь идёт дальше', async () => {
+    let calls = 0;
+    const fakeSetup = setup();
+    const execute = vi.fn((request: RunRequest, started: (pid: number | null) => void): RunHandle => {
+      calls += 1;
+      if (calls === 1) throw new Error('no binary');
+      return fakeSetup.execute(request, started);
+    });
+    const { runs, db } = setup({ execute });
+    const first = runs.submit(input());
+    // Исключение синхронное: запись уже закрыта, а второй запуск не завис в очереди.
+    expect(runs.get(first.id)).toMatchObject({ state: 'failed', reason: 'start' });
+    expect(runs.get(first.id)?.summary).toContain('no binary');
+    const second = runs.submit(input());
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(rowOf(db, second.id)?.state).toBe('running');
+    const rejected = fakeSetup.fakes[0]!;
+    rejected.fail(new Error('boom'));
+    await settled();
+    expect(runs.get(second.id)).toMatchObject({ state: 'failed', reason: 'other' });
+    expect(runs.get(second.id)?.summary).toContain('boom');
+    const third = runs.submit(input());
+    expect(runs.get(third.id)?.state).toBe('running');
+  });
+
+  it('ни одна запись не остаётся queued или running после конца всех путей', async () => {
+    const { runs, fakes, db } = setup();
+    runs.submit(input());
+    const b = runs.submit(input());
+    const c = runs.submit(input());
+    runs.cancel(b.id);
+    fakes[0]!.end(done());
+    await settled();
+    runs.cancel(c.id);
+    await settled();
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM agent_runs WHERE state IN ('queued', 'running')`).get()).toEqual({ n: 0 });
+  });
+
+  it('skip даёт запись skipped без запуска и сообщает слушателям', () => {
+    const { runs, execute, db } = setup();
+    const heard: AgentRun[] = [];
+    runs.onChanged((run) => heard.push(run));
+    const run = runs.skip(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }), 'previous-run-alive');
+    expect(execute).not.toHaveBeenCalled();
+    expect(run).toMatchObject({ state: 'skipped', reason: 'previous-run-alive', scheduleId: 's1', startedAt: null, toolCalls: 0 });
+    expect(run.endedAt).toBe(run.createdAt);
+    expect(heard.map((item) => item.state)).toEqual(['skipped']);
+    expect(rowOf(db, run.id)?.state).toBe('skipped');
+  });
+
+  it('alive и aliveManual видят очередь и идущий, но не конец', async () => {
+    const { runs, fakes } = setup();
+    expect(runs.alive('s1')).toBe(false);
+    expect(runs.aliveManual('daily')).toBe(false);
+    runs.submit(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' })); // идёт
+    runs.submit(input({ agent: 'other' })); // ждёт
+    expect(runs.alive('s1')).toBe(true);
+    expect(runs.alive('s2')).toBe(false);
+    expect(runs.aliveManual('daily')).toBe(false); // ручного запуска daily нет: идёт запуск расписания
+    expect(runs.aliveManual('other')).toBe(true); // ручной стоит в очереди
+    fakes[0]!.end(done());
+    await settled();
+    expect(runs.alive('s1')).toBe(false);
+    fakes[1]!.end(done());
+    await settled();
+    expect(runs.aliveManual('other')).toBe(false);
+  });
+
+  it('spentMinutes: завершённые, идущий до now, начатые раньше окна не входят, длительность не больше maxMinutes', async () => {
+    const { runs, fakes, clock } = setup();
+    runs.submit(input()); // A: T0 … T0+4
+    clock.at = T0 + 4 * MINUTE;
+    fakes[0]!.end(done());
+    await settled();
+    runs.submit(input()); // B: T0+4 … T0+7
+    clock.at = T0 + 7 * MINUTE;
+    fakes[1]!.end(done());
+    await settled();
+    runs.submit(input()); // C идёт с T0+7
+    runs.submit(input({ maxMinutes: 1 })); // D ждёт: минут не тратит
+    runs.skip(input(), 'previous-run-alive'); // пропуск тоже
+    clock.at = T0 + 9 * MINUTE;
+    expect(runs.spentMinutes(0)).toBe(4 + 3 + 2);
+    expect(runs.spentMinutes(T0 + 1)).toBe(3 + 2); // A начат до окна
+    expect(runs.spentMinutes(T0 + 7 * MINUTE)).toBe(2);
+    expect(runs.spentMinutes(T0 + 8 * MINUTE)).toBe(0);
+    // C кончился, D стартовал в T0+9 и длился час при пределе в минуту: считается не больше предела.
+    fakes[2]!.end(done());
+    await settled();
+    clock.at = T0 + 59 * MINUTE;
+    fakes[3]!.end(done());
+    await settled();
+    expect(runs.spentMinutes(T0 + 9 * MINUTE)).toBe(1);
+  });
+
+  it('отмена в очереди сразу даёт interrupted; исполнитель для неё не зовётся', () => {
+    const { runs, execute, fakes } = setup();
+    runs.submit(input());
+    const waiting = runs.submit(input());
+    expect(runs.cancel(waiting.id)).toBe(true);
+    expect(runs.get(waiting.id)).toMatchObject({ state: 'interrupted', reason: 'cancelled', startedAt: null });
+    expect(runs.cancel(waiting.id)).toBe(false);
+    fakes[0]!.end(done());
+    return settled().then(() => expect(execute).toHaveBeenCalledTimes(1));
+  });
+
+  it('отмена идущего идёт через RunHandle.cancel; запись закрывается итогом исполнителя', async () => {
+    const { runs, fakes } = setup();
+    const run = runs.submit(input());
+    expect(runs.cancel(run.id)).toBe(true);
+    expect(fakes[0]!.cancelled).toBe(true);
+    await settled();
+    expect(runs.get(run.id)).toMatchObject({ state: 'interrupted', reason: 'cancelled' });
+    expect(runs.cancel(run.id)).toBe(false);
+    expect(runs.cancel('run-unknown')).toBe(false);
+  });
+
+  it('если запись finish уже сделана, отмена не затирает её исходом interrupted', async () => {
+    const { runs, fakes } = setup();
+    const run = runs.submit(input());
+    // Исполнитель и после отмены вернул исход из записи `finish`.
+    fakes[0]!.end(done('finished before the cancel'));
+    runs.cancel(run.id);
+    await settled();
+    expect(runs.get(run.id)).toMatchObject({ state: 'done', summary: 'finished before the cancel' });
+  });
+
+  it('слушатель, отменивший запуск в момент running, до исполнителя не доводит его', () => {
+    const { runs, execute } = setup();
+    runs.onChanged((run) => {
+      if (run.state === 'running') runs.cancel(run.id);
+    });
+    const run = runs.submit(input());
+    expect(execute).not.toHaveBeenCalled();
+    expect(runs.get(run.id)).toMatchObject({ state: 'interrupted', reason: 'cancelled' });
+  });
+
+  it('обрезка: до AGENT_RUNS_KEEP завершённых на расписание и отдельно для ручных; ждущие и идущие целы', async () => {
+    const { runs, fakes, db, clock } = setup();
+    const running = runs.submit(input());
+    const waiting = runs.submit(input());
+    const manual: string[] = [];
+    for (let i = 0; i < AGENT_RUNS_KEEP + 3; i += 1) manual.push(runs.skip(input({ task: `m${i}` }), 'previous-run-alive').id);
+    const scheduled: string[] = [];
+    for (let i = 0; i < 3; i += 1) scheduled.push(runs.skip(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }), 'previous-run-alive').id);
+    const count = (where: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM agent_runs WHERE ${where}`).get() as { n: number }).n);
+    expect(count(`schedule_id IS NULL AND state = 'skipped'`)).toBe(AGENT_RUNS_KEEP);
+    expect(count(`schedule_id = 's1'`)).toBe(3);
+    expect(runs.get(manual[0]!)).toBeNull(); // самые старые ушли
+    expect(runs.get(manual.at(-1)!)).not.toBeNull();
+    expect(runs.get(running.id)?.state).toBe('running');
+    expect(runs.get(waiting.id)?.state).toBe('queued');
+    // Конец запуска тоже обрезает: к 50 пропускам добавился завершённый, самый свежий по концу, хотя создан первым.
+    clock.at = T0 + MINUTE;
+    fakes[0]!.end(done());
+    await settled();
+    expect(count(`schedule_id IS NULL AND state NOT IN ('queued', 'running')`)).toBe(AGENT_RUNS_KEEP);
+    expect(runs.get(running.id)?.state).toBe('done');
+  });
+
+  it('list: новые первыми, фильтр по расписанию, предел; get неизвестной записи — null', () => {
+    const { runs } = setup();
+    const a = runs.skip(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }), 'x');
+    const b = runs.skip(input(), 'x');
+    const c = runs.skip(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }), 'x');
+    expect(runs.list({}).map((run) => run.id)).toEqual([c.id, b.id, a.id]);
+    expect(runs.list({ scheduleId: 's1' }).map((run) => run.id)).toEqual([c.id, a.id]);
+    expect(runs.list({ limit: 1 }).map((run) => run.id)).toEqual([c.id]);
+    expect(runs.list({ scheduleId: 'none' })).toEqual([]);
+    expect(runs.get('run-unknown')).toBeNull();
+  });
+
+  it('слушатель, бросивший исключение, очередь не ломает; отписка работает', async () => {
+    const { runs, fakes, log } = setup();
+    runs.onChanged(() => {
+      throw new Error('listener broke');
+    });
+    const heard: RunState[] = [];
+    const off = runs.onChanged((run) => heard.push(run.state));
+    const run = runs.submit(input());
+    fakes[0]!.end(done());
+    await settled();
+    expect(runs.get(run.id)?.state).toBe('done');
+    expect(heard).toEqual(['queued', 'running', 'done']);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('listener failed: listener broke'));
+    off();
+    runs.skip(input(), 'x');
+    expect(heard).toHaveLength(3);
+  });
+
+  it('stop отменяет идущий запуск и не меняет запись; после stop очередь не стартует', async () => {
+    const { runs, fakes, execute, db } = setup();
+    const heard: RunState[] = [];
+    const run = runs.submit(input());
+    const waiting = runs.submit(input());
+    runs.onChanged((item) => heard.push(item.state));
+    runs.stop();
+    expect(fakes[0]!.cancelled).toBe(true);
+    await settled();
+    expect(rowOf(db, run.id)?.state).toBe('running');
+    expect(rowOf(db, waiting.id)?.state).toBe('queued');
+    expect(heard).toEqual([]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    // Её поправит recover следующего хоста.
+    const next = setup({}, db);
+    await next.runs.recover();
+    expect(next.runs.get(run.id)).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+    expect(next.runs.get(waiting.id)).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+    expect(next.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('восстановление после перезапуска хоста', () => {
+  it('queued и running становятся interrupted с host-restart; ничего не запускается; завершённые не тронуты', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-q', state: 'queued', minute: 1 });
+    seed(db, { id: 'run-old-r', state: 'running', minute: 0 });
+    seed(db, { id: 'run-old-d', state: 'done', minute: 2 });
+    const commandOf = vi.fn(async () => null);
+    const { runs, execute } = setup({ commandOf }, db);
+    const heard: Array<[string, RunState]> = [];
+    runs.onChanged((run) => heard.push([run.id, run.state]));
+    await runs.recover();
+    expect(runs.get('run-old-r')).toMatchObject({ state: 'interrupted', reason: 'host-restart', summary: 'The host restarted while this run was going.' });
+    expect(runs.get('run-old-q')).toMatchObject({ state: 'interrupted', reason: 'host-restart', summary: 'The host restarted before this run started.' });
+    expect(runs.get('run-old-d')).toMatchObject({ state: 'done', reason: null });
+    expect(runs.get('run-old-r')?.endedAt).toBe(new Date(T0).toISOString());
+    expect(heard).toEqual([['run-old-r', 'interrupted'], ['run-old-q', 'interrupted']]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(commandOf).not.toHaveBeenCalled(); // у записей нет pid
+    await runs.recover();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('живой процесс, чья строка команды называет папку запуска записи, получает сигнал', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-r', state: 'running', pid: 4242 });
+    const commandOf = vi.fn(async () => `claude -p --mcp-config ${dirOf('run-old-r')}/mcp.json --max-turns 100 Task: go`);
+    const kill = vi.fn();
+    const { runs } = setup({ commandOf, kill }, db);
+    await runs.recover();
+    expect(commandOf).toHaveBeenCalledWith(4242);
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(kill).toHaveBeenCalledWith(4242);
+    expect(runs.get('run-old-r')).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+  });
+
+  it('pid занят чужим процессом: сигнала нет, запись всё равно interrupted', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-r', state: 'running', pid: 4242 });
+    const kill = vi.fn();
+    const log = vi.fn();
+    const { runs } = setup({ commandOf: async () => '/usr/bin/vim notes.txt', kill, log }, db);
+    await runs.recover();
+    expect(kill).not.toHaveBeenCalled();
+    expect(runs.get('run-old-r')).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('left alone'));
+  });
+
+  it('чужие пути, похожие на папку запуска, не совпадают: другой id, другой дом, чужой префикс', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-ab', state: 'running', pid: 11 });
+    seed(db, { id: 'run-cd', state: 'running', pid: 12, minute: 1 });
+    seed(db, { id: 'run-ef', state: 'running', pid: 13, minute: 2 });
+    const lines: Record<number, string> = {
+      11: `claude --mcp-config ${dirOf('run-abc')}/mcp.json`, // id записи — начало чужого id
+      12: `claude --mcp-config /elsewhere${dirOf('run-cd')}/mcp.json`, // тот же хвост пути под другим домом
+      13: `claude --mcp-config ${dirOf('run-ef')}-copy/mcp.json`, // продолжение id
+    };
+    const kill = vi.fn();
+    const { runs } = setup({ commandOf: async (pid) => lines[pid] ?? null, kill }, db);
+    await runs.recover();
+    expect(kill).not.toHaveBeenCalled();
+    for (const id of ['run-ab', 'run-cd', 'run-ef']) expect(runs.get(id)?.state).toBe('interrupted');
+  });
+
+  it('путь папки запуска в конце строки длиной больше 30 КиБ находится', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-r', state: 'running', pid: 4242 });
+    const long = `claude -p ${'a'.repeat(31 * 1024)} --mcp-config ${dirOf('run-old-r')}`;
+    expect(long.length).toBeGreaterThan(30 * 1024);
+    const kill = vi.fn();
+    const { runs } = setup({ commandOf: async () => long, kill }, db);
+    await runs.recover();
+    expect(kill).toHaveBeenCalledWith(4242);
+  });
+
+  it('pid без процесса — не ошибка; ошибка чтения строки и ошибка сигнала тоже не мешают закрыть запись', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-gone', state: 'running', pid: 100 });
+    seed(db, { id: 'run-ps-broke', state: 'running', pid: 101, minute: 1 });
+    seed(db, { id: 'run-kill-broke', state: 'running', pid: 102, minute: 2 });
+    seed(db, { id: 'run-esrch', state: 'running', pid: 103, minute: 3 });
+    const kill = vi.fn((pid: number) => {
+      throw Object.assign(new Error('kill failed'), { code: pid === 102 ? 'EPERM' : 'ESRCH' });
+    });
+    const log = vi.fn();
+    const commandOf = vi.fn(async (pid: number) => {
+      if (pid === 100) return null;
+      if (pid === 101) throw new Error('ps failed');
+      return `claude ${dirOf(pid === 102 ? 'run-kill-broke' : 'run-esrch')}/mcp.json`;
+    });
+    const { runs } = setup({ commandOf, kill, log }, db);
+    await expect(runs.recover()).resolves.toBeUndefined();
+    for (const id of ['run-gone', 'run-ps-broke', 'run-kill-broke', 'run-esrch']) expect(runs.get(id)).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+    expect(kill).toHaveBeenCalledTimes(2);
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('could not signal process 103'));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not read the command of process 101'));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not signal process 102'));
+  });
+
+  it('pid 0, 1, отрицательный и дробный не сигналятся и даже не читаются', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-p0', state: 'running', pid: 0 });
+    seed(db, { id: 'run-p1', state: 'running', pid: 1, minute: 1 });
+    seed(db, { id: 'run-pn', state: 'running', pid: -7, minute: 2 });
+    seed(db, { id: 'run-pf', state: 'running', pid: 5.5, minute: 3 });
+    const commandOf = vi.fn(async () => `claude ${HOME}`);
+    const kill = vi.fn();
+    const { runs } = setup({ commandOf, kill }, db);
+    await runs.recover();
+    expect(commandOf).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+    for (const id of ['run-p0', 'run-p1', 'run-pn', 'run-pf']) expect(runs.get(id)?.state).toBe('interrupted');
+  });
+
+  it('запуск, поставленный во время recover, ждёт его конца и не закрывается как сирота', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-r', state: 'running', pid: 4242 });
+    let release: (command: string | null) => void = () => {};
+    const commandOf = vi.fn(() => new Promise<string | null>((resolve) => (release = resolve)));
+    const kill = vi.fn();
+    const { runs, execute, fakes } = setup({ commandOf, kill }, db);
+    const recovering = runs.recover();
+    const fresh = runs.submit(input());
+    expect(execute).not.toHaveBeenCalled();
+    expect(runs.get(fresh.id)?.state).toBe('queued');
+    release(`claude ${dirOf('run-old-r')}/mcp.json`);
+    await recovering;
+    expect(kill).toHaveBeenCalledWith(4242);
+    expect(runs.get('run-old-r')).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(fakes[0]!.request.runId).toBe(fresh.id);
+    expect(runs.get(fresh.id)?.state).toBe('running');
+  });
+
+  it('recover не закрывает запуски, созданные этим же хостом до него', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-r', state: 'running' });
+    const { runs, execute } = setup({}, db);
+    const mine = runs.submit(input());
+    const next = runs.submit(input());
+    await runs.recover();
+    expect(runs.get('run-old-r')?.state).toBe('interrupted');
+    expect(runs.get(mine.id)?.state).toBe('running');
+    expect(runs.get(next.id)?.state).toBe('queued');
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('после recover очередь работает как обычно', async () => {
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-q', state: 'queued' });
+    const { runs, fakes } = setup({}, db);
+    await runs.recover();
+    const run = runs.submit(input());
+    expect(fakes).toHaveLength(1);
+    fakes[0]!.end(done());
+    await settled();
+    expect(runs.get(run.id)?.state).toBe('done');
+    expect(runs.get('run-old-q')?.state).toBe('interrupted');
+  });
+});
+
+describe('чтение процесса', () => {
+  it('commandNamesDir: путь целым словом', () => {
+    const dir = dirOf('run-1');
+    expect(commandNamesDir(`x --cfg=${dir}/mcp.json`, dir)).toBe(true);
+    expect(commandNamesDir(`x ${dir}`, dir)).toBe(true);
+    expect(commandNamesDir(dir, dir)).toBe(true);
+    expect(commandNamesDir(`x ${dir}2/mcp.json`, dir)).toBe(false);
+    expect(commandNamesDir(`x /y${dir}/mcp.json`, dir)).toBe(false);
+    expect(commandNamesDir(`x ${dir}2 ${dir}/mcp.json`, dir)).toBe(true);
+    expect(commandNamesDir('x', dir)).toBe(false);
+  });
+
+  it('psCommandOf: длинная строка команды не обрезается, а исчезнувший процесс даёт null', async () => {
+    const marker = `${'z'.repeat(40_000)}-end`;
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', marker], { stdio: 'ignore' });
+    try {
+      const pid = child.pid as number;
+      await vi.waitFor(async () => {
+        const command = await psCommandOf(pid);
+        expect(command?.endsWith(marker)).toBe(true);
+      });
+    } finally {
+      child.kill();
+    }
+    const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+    await new Promise((resolve) => gone.once('exit', resolve));
+    expect(await psCommandOf(gone.pid as number)).toBeNull();
+  });
+});
