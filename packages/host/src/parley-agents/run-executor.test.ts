@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,24 @@ import { agentRunBlockText } from './run-ready.js';
 import { RUN_FINISH_GRACE_MS, RUN_MINUTES_DEFAULT, RUN_WATCH_MS, createRunExecutor, type RunExecutorDeps, type RunRequest, type RunResult } from './run-executor.js';
 import { createRunTokens, type RunFinish, type RunTokens } from './run-tokens.js';
 
+// Подмена `node:fs/promises` нужна одному тесту: медленная запись конфига MCP. Без `gate` вызовы идут в настоящий fs.
+const slowWrite = vi.hoisted(() => ({ gate: null as Promise<void> | null, entered: null as (() => void) | null }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      const file = String(args[0]);
+      if (slowWrite.gate === null || !file.endsWith('mcp.json')) return actual.writeFile(...args);
+      // Запись, которая ещё идёт, когда остановка уже пришла: ворота открываются позже, и только тогда папка и файл появляются.
+      slowWrite.entered?.();
+      await slowWrite.gate;
+      await actual.mkdir(path.dirname(file), { recursive: true });
+      return actual.writeFile(...args);
+    },
+  };
+});
+
 const entry = PROVIDERS.claude as unknown as ProviderEntry;
 /** Минимальная версия CLI для запуска без человека: из кода ядра, а не из текста теста. */
 const MIN_VERSION = AGENT_RUN_MIN_VERSIONS[entry.runner.command]!;
@@ -38,6 +56,8 @@ beforeEach(async () => {
   await writeFile(path.join(home, 'agents', 'reviewer.md'), agentFileText(AGENT));
 });
 afterEach(async () => {
+  slowWrite.gate = null;
+  slowWrite.entered = null;
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -758,6 +778,31 @@ describe('исполнитель запуска: подготовка не ви�
     });
     await s.execute(request()).done;
     expect(issuedAt).toEqual({ binary: 0, launchEnv: 0, spawn: 1 });
+  });
+
+  it('остановка во время медленной записи конфига: запуск ждёт конец записи и только потом убирает папку, следов не остаётся', async () => {
+    let open: () => void = () => {};
+    slowWrite.gate = new Promise<void>((resolve) => { open = resolve; });
+    const entered = vi.fn();
+    slowWrite.entered = entered;
+    const s = setup({ end: null });
+    const handle = s.execute(request());
+    let finished = false;
+    void handle.done.then(() => { finished = true; });
+    await vi.waitFor(() => expect(entered).toHaveBeenCalled());
+    handle.cancel();
+    await flush();
+    // запись ещё идёт: уборка не вправе удалить папку раньше неё
+    expect(finished).toBe(false);
+    open();
+    const result = await handle.done;
+    expect(result.end).toEqual({ state: 'interrupted', summary: 'The run was cancelled.' });
+    expect(s.run).not.toHaveBeenCalled();
+    await expectClean(s);
+    // запись закончилась до уборки, а не после: папки нет и позже
+    await flush();
+    await expect(stat(runDir())).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectClean(s);
   });
 
   it('отмена сразу после выдачи токена: токен отзван, конфиг не пишется, процесса нет, папка убрана', async () => {

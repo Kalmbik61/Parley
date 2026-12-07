@@ -185,6 +185,14 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
       halt();
       return work;
     };
+    // Последняя начатая файловая операция запуска (папки, конфиг): `guard` отпускает подготовку по остановке, а сама операция
+    // идёт дальше и могла бы создать файл или папку уже после уборки. `finally` дожидается её (успеха или сбоя), прежде чем
+    // удалять папку запуска. Внешние вызовы (провайдеры, ready, версия, бинарь, окружение) сюда не входят: они могут не ответить.
+    let lastFile: Promise<void> = Promise.resolve();
+    const guardFile = <T>(work: Promise<T>): Promise<T> => {
+      lastFile = work.then(() => undefined, () => undefined);
+      return guard(work);
+    };
     const empty = { calls: 0, toolRefs: [] as RunRecord['toolRefs'], usage: null, providerSessionId: null };
     const failed = (reason: RunFailure, summary: string, extra: Partial<RunResult> = {}): RunResult => {
       deps.log?.(`Agent run ${request.runId} failed: ${reason}`);
@@ -266,11 +274,11 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
 
         // 3. Всё, что может ждать внешний мир, — до токена: папки, рабочая папка с проверкой репозитория, бинарь, окружение.
         owned = true;
-        await guard(privateDir(path.join(deps.home, 'agents', 'runs')));
-        await guard(privateDir(runDir));
+        await guardFile(privateDir(path.join(deps.home, 'agents', 'runs')));
+        await guardFile(privateDir(runDir));
         // Нейтральная постоянная рабочая папка вне репозиториев git.
         const workdir = path.join(deps.home, 'agents', 'workdir');
-        await guard(privateDir(workdir));
+        await guardFile(privateDir(workdir));
         const repository = await guard(repositoryAbove(workdir));
         if (repository !== null) {
           throw new StartError(`The agent working folder sits inside a git repository (${repository}); an unattended run needs a folder outside any repository.`);
@@ -284,8 +292,8 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         // Промпт идёт в аргумент, файла для него нет.
         token = deps.tokens.issue({ runId: request.runId, agent: request.agent, projectPath: request.projectPath, tools });
         halt();
-        await guard(writeFile(mcpFile, agentRunMcpJson({ url, token }), { mode: 0o600 }));
-        await guard(chmod(mcpFile, 0o600));
+        await guardFile(writeFile(mcpFile, agentRunMcpJson({ url, token }), { mode: 0o600 }));
+        await guardFile(chmod(mcpFile, 0o600));
 
         // 5. Разбор потока: сырая строка сначала идёт сторожу, потом обычному разборщику семейства.
         const parse = (line: string): AssistantStreamEvent[] => {
@@ -367,6 +375,8 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         if (owned) {
           deps.tokens.revoke(request.runId);
           deps.tokens.take(request.runId);
+          // Незаконченная запись или создание папки не должны пережить уборку: ждём последнюю файловую операцию.
+          await lastFile;
           await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
         }
       }
