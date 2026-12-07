@@ -1912,7 +1912,7 @@ describe('происхождение сессии и запуск рецепто
     expect(back.sessions[0]?.recipeStart).toEqual({ key: 'k', row: 0, at });
   });
 
-  it('битые origin, recipeStart и start не читаются', () => {
+  it('битые origin и recipeStart не читаются, а битый start комнаты отбрасывается', () => {
     const bad = (patch: Record<string, unknown>) => {
       const map = emptyMap();
       Object.assign(addSession(map, { provider: 'claude', label: '', task: '' }), patch);
@@ -1924,7 +1924,9 @@ describe('происхождение сессии и запуск рецепто
     }
     const map = emptyMap();
     for (const start of [{ by: '', key: 'k' }, { by: 's-01', key: '' }, 'x']) {
-      expect(() => parseMap(JSON.stringify({ ...map, rooms: [roomOf(map, { start })] }), 'map.json')).toThrow('invalid room start');
+      const read = parseMap(JSON.stringify({ ...map, rooms: [roomOf(map, { start })] }), 'map.json');
+      expect(read.rooms).toHaveLength(1);
+      expect('start' in read.rooms[0]!).toBe(false);
     }
   });
 

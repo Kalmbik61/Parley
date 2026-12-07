@@ -761,7 +761,8 @@ function migrateRoom(room: unknown, sessions: WorkSession[]): void {
   // Пороги входа (`joinedSeq`): битое поле убирается, комната читается как без порогов.
   if (room['joinedSeq'] !== undefined && !isJoinedSeq(room['joinedSeq'])) delete room['joinedSeq'];
   const start = room['start'];
-  if (start !== undefined && !(isRecord(start) && nonEmptyString(start['by']) && nonEmptyString(start['key']))) throw new Error('invalid room start');
+  // Запуск рецепта (`start`) — учёт, а не поле прав: битое поле убирается, как `memberLog`.
+  if (start !== undefined && !(isRecord(start) && nonEmptyString(start['by']) && nonEmptyString(start['key']))) delete room['start'];
 }
 
 /**
@@ -828,6 +829,7 @@ function migrateSession(session: Record<string, unknown>): void {
   if (role !== null && (!isRecord(role) || !['builtin', 'claude', 'codex', 'parley'].includes(String(role['source'])) ||
     typeof role['name'] !== 'string' || role['name'] === '')) throw new Error('invalid session role');
   delete session['agent'];
+  // `origin` и `recipeStart` решают, кто вправе запускать рецепты: битое поле не убирается, а отказывает.
   if (session['origin'] !== undefined && typeof session['origin'] !== 'string') throw new Error('invalid session origin');
   const recipeStart = session['recipeStart'];
   if (recipeStart !== undefined && !(isRecord(recipeStart) && nonEmptyString(recipeStart['key']) &&
