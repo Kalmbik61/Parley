@@ -245,7 +245,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
 
         // 2. Провайдер и команда. Команду собирает только `agentRunCommand`: путь конфига известен заранее, токен в аргументы не входит.
         if (!RUN_ID.test(request.runId)) return failed('start', 'The run id is not valid.');
-        const entry = (await guard(deps.providers()))[request.provider];
+        const registry = await guard(deps.providers());
+        // Своё свойство: сохранённый id вроде `constructor` не должен найти функцию из прототипа.
+        const entry = Object.hasOwn(registry, request.provider) ? registry[request.provider] : undefined;
         if (entry === undefined) return failed('provider-not-ready', `Unknown provider ${request.provider}.`);
         const tools = runToolNames(agent.tools);
         const systemPrompt = agentRunPrompt({

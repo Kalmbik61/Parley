@@ -204,6 +204,18 @@ describe('исполнитель запуска: шаги 1–2 не запус�
     }
   });
 
+  it('id провайдера из прототипа объекта (constructor, __proto__, toString) — неизвестный провайдер, процесса и токена нет', async () => {
+    for (const provider of ['constructor', '__proto__', 'toString']) {
+      const s = setup();
+      const result = await s.execute(request({ provider })).done;
+      expect(stateOf(result)).toBe('failed:provider-not-ready');
+      expect(result.end.summary).toBe(`Unknown provider ${provider}.`);
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.issued).toEqual([]);
+      await expectClean(s);
+    }
+  });
+
   it('адреса маршрута нет — start; значение с дефисом и неверный id — start', async () => {
     for (const [options, req] of [
       [{ deps: { endpointUrl: () => null } }, request()],
