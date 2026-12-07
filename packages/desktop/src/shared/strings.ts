@@ -479,6 +479,7 @@ const NOTICE_DETAIL: Record<NoticeKind, string> = {
   'machine-over-limit': 'started over the machine limit',
   'deps-clone-unavailable': 'dependencies were not cloned into the new worktree',
   'deps-clone-mismatch': 'cloned dependencies do not match the lock file',
+  'agent-schedule-paused': 'an agent schedule is paused',
   'kimi-unload-repaired': 'Kimi history repaired — poisoned tool announcements removed, the session resumes',
   'kimi-unload-blocked': 'Kimi unload_tools repair stopped — check the session and its wire backup',
 };
@@ -513,10 +514,11 @@ export function noticeText(notice: HostNotice, label?: string): string {
   // `role-missing`: the host's own sentence names the provider and what changed (spec 2026-11-12, 2.5). A text that starts
   // with the session (`@s02 …`, `S02 …`) is shown as is; other texts (the launch warning "The saved role is no longer
   // available…") get the label in front. English windows fall back to the generic phrase for Cyrillic from older hosts.
-  const own = notice.kind === 'role-missing' ? notice.text.trim() : '';
+  // `agent-schedule-paused` is the same: the host's sentence names the agent and the reason, and it has no session, so no label.
+  const own = notice.kind === 'role-missing' || notice.kind === 'agent-schedule-paused' ? notice.text.trim() : '';
   if (own !== '' && (appI18n.locale === 'ru' || !/[А-Яа-яЁё]/.test(own))) {
     const sentence = /[.!?]$/.test(own) ? own : `${own}.`;
-    return label === undefined || /^(@s|S)\d+\b/.test(own) ? sentence : `${label}: ${sentence}`;
+    return label === undefined || notice.kind === 'agent-schedule-paused' || /^(@s|S)\d+\b/.test(own) ? sentence : `${label}: ${sentence}`;
   }
   const detail = notice.kind === 'map-migration-failed' ? unmovedWorkDetail(notice.text) : noticeDetails()[notice.kind];
   if (label === undefined) return `${detail.charAt(0).toUpperCase()}${detail.slice(1)}.`;
