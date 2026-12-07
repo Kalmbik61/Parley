@@ -937,7 +937,7 @@ describe('WorkSidebar — архивные работы под ссылкой п
     expect(cardKeys()).toEqual([keyOf(live), keyOf(archBeta)]);
     expect(link('/p/alpha')?.textContent).toBe('1 archived');
     const group = document.querySelector<HTMLElement>('[data-section="/p/beta"]') as HTMLElement;
-    expect(group.lastElementChild).toBe(link('/p/beta'));
+    expect(group.querySelector('[data-group-rail]')?.lastElementChild).toBe(link('/p/beta'));
   });
 
   it('общий показ архивных раскрывает всё, и ссылок в группах нет', () => {

@@ -34,7 +34,7 @@ import { usePaletteStore } from '../palette/store.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
 import { BatchActions } from './BatchActions.js';
-import { ProjectArchivedLink, ProjectGroup } from './ProjectGroup.js';
+import { GroupRail, ProjectArchivedLink, ProjectGroup } from './ProjectGroup.js';
 import type { SidebarSection } from './sort.js';
 import { selectionClear, selectionCounts, selectionOrder, selectionSyncOrder, useMultiSelectionStore } from './selection.js';
 import { useSidebarKeys } from './use-sidebar-keys.js';
@@ -404,10 +404,10 @@ function VirtualList({ scrollRef, rows, renderCard, onToggleCollapsed, onNewWork
                 {...(onOpenBoard === undefined ? {} : { onOpenBoard })}
                 headerOnly
               />
-            ) : row.kind === 'archived' ? (
-              <ProjectArchivedLink section={row.section} />
             ) : (
-              renderCard(row.entry)
+              <GroupRail section={row.section}>
+                {row.kind === 'archived' ? <ProjectArchivedLink section={row.section} /> : renderCard(row.entry)}
+              </GroupRail>
             )}
           </div>
         );

@@ -67,6 +67,25 @@ export function ProjectArchivedLink({ section }: { section: SidebarSection }): J
   );
 }
 
+/**
+ * Рейка группы: вертикаль цвета проекта из-под его круга (центр круга — 16px от края заголовка), на ней — карточки
+ * и ссылка «N archived». Видно, какие работы к какому проекту относятся, без наведения. «Закреплённые» без круга —
+ * рейка цвета линий дерева. При виртуализации рейку рисует каждая строка: `flex-col` держит верхний отступ карточки
+ * внутри рейки, и отрезки соседних строк смыкаются в одну линию.
+ */
+export function GroupRail({ section, children }: { section: SidebarSection; children: ReactNode }): JSX.Element {
+  const color = section.kind === 'pinned' ? null : projectColor(section.projectPath ?? section.key);
+  return (
+    <div
+      data-group-rail=""
+      className={cn('ml-[15px] flex min-w-0 flex-col border-l-2 pl-1.5', color === null && 'border-work-sidebar-tree-line')}
+      style={color === null ? undefined : { borderColor: `color-mix(in srgb, ${color} 70%, transparent)` }}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** Сумма значков роёв по работам группы: у свёрнутой группы карточек не видно, и значок встаёт в её заголовок. */
 function groupSwarmBadge(section: SidebarSection): ReturnType<typeof swarmBadgeView> {
   let active = 0;
@@ -156,8 +175,12 @@ export function ProjectGroup({ section, onToggleCollapsed, onNewWork, onOpenBoar
           </button>
         </div>
       )}
-      {children}
-      {headerOnly ? null : <ProjectArchivedLink section={section} />}
+      {headerOnly || section.collapsed ? null : (
+        <GroupRail section={section}>
+          {children}
+          <ProjectArchivedLink section={section} />
+        </GroupRail>
+      )}
     </div>
   );
 }
