@@ -42,7 +42,7 @@ const PROVIDERS = {
 };
 
 /** Variables of the session this script may be started from; the default run drops them (see childEnv). */
-const SESSION_ENV = /^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_EFFORT$|CLAUDE_PID$|PARLEY_)/;
+const SESSION_ENV = /^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_EFFORT$|CLAUDE_PID$|PARLEY_|HARNAS_)/;
 
 // Names of the files planted by --nested. The settings file name is built from parts: the frame check of the
 // repository pins every literal mention of provider settings files in sources.

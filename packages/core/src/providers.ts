@@ -877,7 +877,7 @@ export function agentRunCommand(
 }
 
 /** Переменные сессии, которые не должны попасть в CLI агента; то же правило, что `SESSION_ENV` пробы этапа 0. */
-export const AGENT_RUN_ENV_DROP: RegExp = /^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_EFFORT$|CLAUDE_PID$|PARLEY_)/;
+export const AGENT_RUN_ENV_DROP: RegExp = /^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_EFFORT$|CLAUDE_PID$|PARLEY_|HARNAS_)/;
 
 /** Копия окружения без переменных сессии; вход не меняется. */
 export function agentRunEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
