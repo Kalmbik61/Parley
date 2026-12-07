@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RUN_TOKEN_PREFIX, createRunTokens, type RunAdmission } from './run-tokens.js';
+import { RUN_TOKEN_PREFIX, RUN_TOOL_CALLS_MAX, createRunTokens, type RunAdmission } from './run-tokens.js';
 
 const admission = (runId: string, tools: string[] = ['read_file', 'finish']): RunAdmission => ({ runId, agent: 'reviewer', projectPath: '/work/app', tools });
 
@@ -38,9 +38,12 @@ describe('токены запусков агентов', () => {
   it('после отзыва токен ничей, а запись вызова и итога ничего не меняет', () => {
     const tokens = createRunTokens();
     const token = tokens.issue(admission('run-a'));
+    // Счёт ведёт reserve, а не recordTool: без резерва вызов в `calls` не попал бы.
+    expect(tokens.reserve('run-a')).toBe(true);
     tokens.recordTool('run-a', 'read_file', true);
     tokens.revoke('run-a');
     expect(tokens.admissionOf(token)).toBeNull();
+    expect(tokens.reserve('run-a')).toBe(false);
     tokens.recordTool('run-a', 'read_file', true);
     expect(tokens.recordFinish('run-a', { outcome: 'done', summary: 'late' })).toBe(false);
     expect(tokens.peek('run-a')).toEqual({ calls: 1, toolRefs: [{ tool: 'read_file', ok: true, at: expect.any(Number) }], finish: null });
@@ -50,6 +53,9 @@ describe('токены запусков агентов', () => {
     let at = 100;
     const tokens = createRunTokens(() => at++);
     tokens.issue(admission('run-a'));
+    // Счёт вызовов ведёт reserve до исполнения; recordTool только дописывает ссылку.
+    tokens.reserve('run-a');
+    tokens.reserve('run-a');
     tokens.recordTool('run-a', 'read_file', true);
     tokens.recordTool('run-a', 'git_log', false);
     const record = tokens.peek('run-a');
@@ -82,5 +88,37 @@ describe('токены запусков агентов', () => {
     tokens.recordTool('run-x', 'read_file', true);
     expect(tokens.recordFinish('run-x', { outcome: 'done', summary: 's' })).toBe(false);
     expect(tokens.peek('run-x')).toEqual({ calls: 0, toolRefs: [], finish: null });
+  });
+
+  it('reserve: растит счётчик до предела, на пределе — false и записи не меняются', () => {
+    const tokens = createRunTokens();
+    tokens.issue(admission('run-a'));
+    for (let i = 0; i < RUN_TOOL_CALLS_MAX - 1; i += 1) expect(tokens.reserve('run-a')).toBe(true);
+    expect(tokens.peek('run-a').calls).toBe(RUN_TOOL_CALLS_MAX - 1);
+    expect(tokens.reserve('run-a')).toBe(true);
+    expect(tokens.reserve('run-a')).toBe(false);
+    expect(tokens.reserve('run-a')).toBe(false);
+    expect(tokens.peek('run-a')).toEqual({ calls: RUN_TOOL_CALLS_MAX, toolRefs: [], finish: null });
+  });
+
+  it('reserve: recordTool вызовы не считает, а после записанного итога резерва нет', () => {
+    const tokens = createRunTokens();
+    tokens.issue(admission('run-a'));
+    tokens.recordTool('run-a', 'read_file', true);
+    expect(tokens.peek('run-a').calls).toBe(0);
+    expect(tokens.reserve('run-a')).toBe(true);
+    expect(tokens.recordFinish('run-a', { outcome: 'done', summary: 's' })).toBe(true);
+    expect(tokens.reserve('run-a')).toBe(false);
+    expect(tokens.peek('run-a').calls).toBe(1);
+  });
+
+  it('reserve: отозванный токен и запуск без токена ничего не резервируют', () => {
+    const tokens = createRunTokens();
+    expect(tokens.reserve('run-x')).toBe(false);
+    expect(tokens.peek('run-x')).toEqual({ calls: 0, toolRefs: [], finish: null });
+    tokens.issue(admission('run-a'));
+    tokens.revoke('run-a');
+    expect(tokens.reserve('run-a')).toBe(false);
+    expect(tokens.peek('run-a').calls).toBe(0);
   });
 });

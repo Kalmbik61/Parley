@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
-import { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer } from './run-server.js';
+import { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer, mcpModeFromEnv } from './run-server.js';
 import { AGENT_RUN_TOOLS } from './run-tools.js';
 
 const URL = 'http://127.0.0.1:1/agent-run';
@@ -125,6 +125,16 @@ describe('parley-mcp в режиме запуска', () => {
 });
 
 describe('режим запуска по окружению', () => {
+  it('выбор режима: запуск выигрывает у помощника и сессии под обоими префиксами', () => {
+    const run = { PARLEY_AGENT_RUN_URL: URL, PARLEY_AGENT_RUN_TOKEN: TOKEN };
+    const inherited = { PARLEY_ASSISTANT_URL: URL, HARNAS_ASSISTANT_URL: URL, PARLEY_SESSION_ID: 's-1', HARNAS_SESSION_ID: 's-1' };
+    expect(mcpModeFromEnv({ ...inherited, ...run })).toBe('run');
+    expect(mcpModeFromEnv({ HARNAS_ASSISTANT_URL: URL, ...run })).toBe('run');
+    expect(mcpModeFromEnv({ ...inherited, HARNAS_AGENT_RUN_URL: URL })).toBe('run');
+    expect(mcpModeFromEnv(inherited)).toBe('assistant');
+    expect(mcpModeFromEnv({ PARLEY_SESSION_ID: 's-1' })).toBe('session');
+    expect(mcpModeFromEnv({})).toBe('session');
+  });
   it('без PARLEY_AGENT_RUN_URL сервера нет: процесс остаётся в режиме сессии', () => {
     expect(agentRunServerFromEnv({})).toBeUndefined();
     expect(agentRunServerFromEnv({ PARLEY_AGENT_RUN_URL: '', PARLEY_AGENT_RUN_TOKEN: 't' })).toBeUndefined();

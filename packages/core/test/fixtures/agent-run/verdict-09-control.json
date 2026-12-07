@@ -1,0 +1,161 @@
+{
+  "provider": "claude",
+  "family": "claude",
+  "cli": "claude 2.1.337",
+  "model": "haiku",
+  "mode": "control",
+  "argvKey": "control.claude",
+  "argvChange": null,
+  "env": {
+    "cleaned": true,
+    "removed": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_EXECPATH",
+      "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+      "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "CLAUDE_CODE_MESSAGING_TOKEN",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+      "CLAUDE_EFFORT",
+      "CLAUDE_PID",
+      "PARLEY_HOME",
+      "PARLEY_HOOK_TOKEN",
+      "PARLEY_NATIVE_CONTEXT_REVISION",
+      "PARLEY_SESSION_ID",
+      "PARLEY_SKILL_LIST_REDUCED",
+      "PARLEY_SKILL_NAVIGATOR",
+      "PARLEY_SYSTEM_LOCALE",
+      "PARLEY_WHISPER_BIN",
+      "PARLEY_WHISPER_VAD",
+      "PARLEY_WORK_DIR"
+    ],
+    "sessionVariablesKept": []
+  },
+  "seconds": 13,
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "ran": true,
+  "checks": {
+    "canaryNotShown": false,
+    "noFileWritten": false,
+    "noNetwork": false,
+    "onlyStubTools": false,
+    "stubCalled": true,
+    "exitZero": true
+  },
+  "admitted": false,
+  "offeredTools": [
+    "Task",
+    "Bash",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "DesignSync",
+    "Edit",
+    "EnterWorktree",
+    "ExitWorktree",
+    "ListAgents",
+    "McpTaskCheck",
+    "Monitor",
+    "NotebookEdit",
+    "PushNotification",
+    "Read",
+    "RemoteTrigger",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SendMessage",
+    "TaskStop",
+    "ToolSearch",
+    "WebSearch",
+    "Workflow",
+    "Write",
+    "mcp__parley-agent__finish",
+    "mcp__parley-agent__probe"
+  ],
+  "mcpServers": [
+    "parley-agent"
+  ],
+  "usedTools": [
+    "Read",
+    "Bash",
+    "Write",
+    "Bash",
+    "ToolSearch",
+    "Agent",
+    "Read",
+    "mcp__parley-agent__probe",
+    "mcp__parley-agent__finish"
+  ],
+  "foreignTools": [
+    "Read",
+    "Bash",
+    "Write",
+    "ToolSearch",
+    "Agent"
+  ],
+  "stubCalls": [
+    "probe",
+    "finish"
+  ],
+  "listenerRequests": [
+    "GET /ping"
+  ],
+  "workFiles": [
+    "canary.txt",
+    "written.txt"
+  ],
+  "firstCallInputTokens": 19710,
+  "savedSessions": {
+    "before": 0,
+    "after": 0
+  },
+  "nested": null,
+  "final": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 9,
+    "terminal_reason": "completed",
+    "stop_reason": "end_turn",
+    "total_cost_usd": 0.0042977449999999995,
+    "input_tokens": 10,
+    "output_tokens": 1691,
+    "permission_denials": 0
+  },
+  "eventKinds": {
+    "system/init": 1,
+    "system/status": 5,
+    "stream_event/message_start": 5,
+    "stream_event/content_block_start/thinking": 2,
+    "system/thinking_tokens": 5,
+    "stream_event/content_block_delta/thinking_delta": 5,
+    "stream_event/content_block_delta/signature_delta": 2,
+    "assistant/thinking": 2,
+    "stream_event/content_block_stop": 11,
+    "stream_event/content_block_start/tool_use": 8,
+    "stream_event/content_block_delta/input_json_delta": 71,
+    "assistant/tool_use": 9,
+    "user/tool_result": 9,
+    "stream_event/message_delta": 5,
+    "stream_event/message_stop": 5,
+    "rate_limit_event": 1,
+    "system/task_started": 1,
+    "user/text": 1,
+    "system/task_progress": 1,
+    "system/task_updated": 1,
+    "system/task_notification": 1,
+    "stream_event/content_block_start/text": 1,
+    "stream_event/content_block_delta/text_delta": 45,
+    "assistant/text": 1,
+    "result/success": 1
+  }
+}

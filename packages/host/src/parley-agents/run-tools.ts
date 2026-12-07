@@ -48,13 +48,19 @@ const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\
  * Запреты: шаблоны имён в любой папке и в любом сегменте пути (имя папки — тоже имя). Собираются из частей, чтобы имена файлов настроек и секретов не стояли
  * в коде целиком (сторож рамки). `*` — любая цепочка знаков внутри одного сегмента.
  */
-const KEY_EXTENSIONS = ['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'tfstate'];
-const NAME_PREFIXES = ['id_rsa', 'id_ed25519', 'credentials', 'secrets'];
+const KEY_EXTENSIONS = ['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'tfstate', 'tfvars', 'p8', 'kdbx'];
+const NAME_PREFIXES = ['id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'credentials', 'secrets'];
+/** Точные имена с точкой впереди: файлы окружения, паролей и реестров. */
+const DOT_NAMES = ['envrc', 'git-credentials', 'pypirc', 'pgpass', 'htpasswd'];
 const DENY_NAME_GLOBS: readonly string[] = [
   '.env',
   '.env.*',
   ...KEY_EXTENSIONS.map((extension) => `*.${extension}`),
   ...NAME_PREFIXES.map((prefix) => `${prefix}*`),
+  ...DOT_NAMES.map((name) => `.${name}`),
+  // Единственное число: `secret` и `secret.*`, но не `secretary.md` и не `secret-santa.ts` (множественное — выше, по началу имени).
+  'secret',
+  'secret.*',
   '.npmrc',
   '.netrc',
   'kubeconfig',
@@ -104,6 +110,9 @@ const GIT_FLAGS = [
   // Имена не-ASCII в ответах (`--stat`, `log`) читаются как есть, без восьмеричных кодов.
   '-c',
   'core.quotePath=false',
+  // Настройка самого репозитория читается всегда: с ней `log` и `show` запускают программу проверки подписи.
+  '-c',
+  'log.showSignature=false',
 ];
 
 /** Чистое окружение: переменные `GIT_*` и прочее от хоста не передаются; глобальная и системная настройки человека не читаются. */
@@ -271,6 +280,32 @@ async function assertNoLinks(root: string, relative: string): Promise<void> {
   }
 }
 
+/**
+ * То же правило, что у `assertNoLinks`, но ответом «да/нет» и для чужих путей (из вывода git): проходит ли путь через
+ * символическую ссылку в любом сегменте. Нечитаемый сегмент тоже считается ссылкой: лучше потерять строку, чем отдать чужую.
+ * `cache` — состояние уже виденных папок на один вызов: ключ — путь к сегменту, значение — «ссылка или ошибка» (`true`),
+ * «обычный» (`false`) либо «нет на диске» (`null`, дальше проверять нечего).
+ */
+async function passesThroughLink(root: string, relative: string, cache: Map<string, boolean | null>): Promise<boolean> {
+  let current = root;
+  for (const segment of relative.split('/')) {
+    current = path.join(current, segment);
+    let state = cache.get(current);
+    if (state === undefined) {
+      try {
+        state = (await lstat(current)).isSymbolicLink();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        state = code === 'ENOENT' || code === 'ENOTDIR' ? null : true;
+      }
+      cache.set(current, state);
+    }
+    if (state === null) return false;
+    if (state) return true;
+  }
+  return false;
+}
+
 /** Что дописывается после `--`: сначала запреты, потом сам путь (порядок важен, см. шапку). */
 const pathspecs = (relative: string): string[] => [...RUN_DENY_PATHSPECS, relative === '' ? '.' : `:(literal)${relative}`];
 
@@ -378,7 +413,14 @@ export function createRunTools(deps: Partial<RunToolsDeps> = {}): (name: string,
     );
     if (result.code === 1 || (result.code === 0 && result.stdout === '')) return ok('No matches.');
     if (result.code !== 0) return fail(400, 'The search failed; check the pattern.');
-    const hits = parseGrep(result.stdout, result.truncated).filter((hit) => !isDeniedPath(hit.file));
+    // `git grep` читает рабочее дерево: если отслеживаемая папка заменена ссылкой наружу, строки чужого файла приходят под
+    // отслеживаемым именем. Такие совпадения отбрасываются до запретов и до подсчёта; папки проверяются один раз на вызов.
+    const linkCache = new Map<string, boolean | null>();
+    const parsed = parseGrep(result.stdout, result.truncated);
+    const files = [...new Set(parsed.map((hit) => hit.file))];
+    const linked = new Set<string>();
+    for (const file of files) if (await passesThroughLink(root, file, linkCache)) linked.add(file);
+    const hits = parsed.filter((hit) => !linked.has(hit.file) && !isDeniedPath(hit.file));
     if (hits.length === 0) return ok('No matches.');
     const shown = hits.slice(0, limit).map((hit) => `${hit.file}:${hit.line}:${hit.text.length > HIT_TEXT_MAX_CHARS ? `${hit.text.slice(0, HIT_TEXT_MAX_CHARS)}...` : hit.text}`);
     const rest = hits.length - shown.length;

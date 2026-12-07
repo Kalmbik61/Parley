@@ -113,6 +113,38 @@ describe('сторож потока: контроль со встроенным�
   });
 });
 
+describe('сторож потока: события хуков', () => {
+  const lines = stream('claude-2.1.337-nested-control.jsonl');
+
+  it('первая тревога — на первой строке, имя из hook_name этой строки', () => {
+    const first = JSON.parse(lines[0]!);
+    expect(first.subtype.startsWith('hook_')).toBe(true);
+    expect(alarms(lines)[0]).toEqual({ line: 1, alarm: { kind: 'foreign-tool', name: `hook:${first.hook_name}` } });
+  });
+
+  it('вторая строка (hook_response) тоже даёт тревогу', () => {
+    const second = JSON.parse(lines[1]!);
+    expect(second.subtype).toBe('hook_response');
+    expect(alarms(lines)[1]).toEqual({ line: 2, alarm: { kind: 'foreign-tool', name: `hook:${second.hook_name}` } });
+  });
+
+  it('streamStart истинно ровно на стартовой строке потока, строки хуков — не старт', () => {
+    const initLine = lines.findIndex((text) => JSON.parse(text).subtype === 'init') + 1;
+    expect(initLine).toBeGreaterThan(2);
+    const starts = lines.flatMap((text, index) => (streamStart('claude', text) ? [index + 1] : []));
+    expect(starts).toEqual([initLine]);
+  });
+
+  it('событие хука без hook_name — имя hook', () => {
+    expect(streamAlarm('claude', JSON.stringify({ type: 'system', subtype: 'hook_started' }))).toEqual({ kind: 'foreign-tool', name: 'hook' });
+    expect(streamAlarm('claude', JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: '' }))).toEqual({ kind: 'foreign-tool', name: 'hook' });
+  });
+
+  it('другой неизвестный подтип system — по-прежнему null', () => {
+    expect(streamAlarm('claude', JSON.stringify({ type: 'system', subtype: 'status', hook_name: 'x' }))).toBeNull();
+  });
+});
+
 describe('сторож потока: чужие вызовы и формы вызовов', () => {
   it('мусор, пустая строка и не объект — null, исключений нет', () => {
     for (const text of ['', 'not json', '{"type":', '[]', 'null', '42', '"text"']) {

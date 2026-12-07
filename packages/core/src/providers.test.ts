@@ -2176,8 +2176,9 @@ describe('запуск агента без человека: шаблоны и �
       'CLAUDE_EFFORT', 'CLAUDE_PID', 'PARLEY_HOME', 'PARLEY_HOOK_TOKEN', 'PARLEY_NATIVE_CONTEXT_REVISION',
       'PARLEY_SESSION_ID', 'PARLEY_SKILL_LIST_REDUCED', 'PARLEY_SKILL_NAVIGATOR', 'PARLEY_SYSTEM_LOCALE',
       'PARLEY_WHISPER_BIN', 'PARLEY_WHISPER_VAD', 'PARLEY_WORK_DIR',
+      'HARNAS_ASSISTANT_URL', 'HARNAS_AGENT_RUN_URL', 'HARNAS_AGENT_RUN_TOKEN',
     ];
-    expect(dropped).toHaveLength(25);
+    expect(dropped).toHaveLength(28);
     const kept = ['HOME', 'PATH', 'TMPDIR', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'MY_PARLEY_X'];
     const input: NodeJS.ProcessEnv = {};
     for (const name of [...dropped, ...kept]) input[name] = `v-${name}`;

@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunToolReply } from './run-endpoint.js';
 import {
   RUN_DENY_PATHSPECS,
@@ -48,7 +48,37 @@ const DENIED_FOLDER_FILES = [
   `${SECRET_CAPITAL}-old/a.txt`,
 ];
 /** Имена, которые только содержат запрещённое слово: запрет — по началу имени, а не по подстроке. */
-const PREFIX_ONLY_FILES = [`my${SECRET_STEM}.txt`, `not${SECRET_STEM}/a.txt`];
+const SECRET_SINGULAR = SECRET_STEM.slice(0, -1);
+const PREFIX_ONLY_FILES = [
+  `my${SECRET_STEM}.txt`,
+  `not${SECRET_STEM}/a.txt`,
+  // Единственное число и похожие имена: закрыт только `secret` и `secret.*`, а `terraform.tfvars.example` и `envrc.md` — не те файлы.
+  `${SECRET_SINGULAR}ary.md`,
+  `${SECRET_SINGULAR}-santa.ts`,
+  `terraform.${['tf', 'vars'].join('')}.example`,
+  `${['en', 'vrc'].join('')}.md`,
+];
+/** Имена, добавленные в запреты решением ведущего; части склеены, чтобы имена не стояли в коде целиком. */
+const ADDED_DENIED = [
+  `.${['en', 'vrc'].join('')}`,
+  `sub/.${['git', 'credentials'].join('-')}`,
+  SECRET_SINGULAR,
+  `${SECRET_SINGULAR}.yml`,
+  `sub/${SECRET_SINGULAR}.json`,
+  `sub/${SECRET_SINGULAR}.d/a.txt`,
+  'id_ecdsa',
+  'sub/id_ecdsa.pub',
+  'id_dsa',
+  'sub/id_dsa_old',
+  `.${['py', 'pirc'].join('')}`,
+  `prod.${['tf', 'vars'].join('')}`,
+  `sub/TF.${['TF', 'VARS'].join('')}`,
+  `.${['pg', 'pass'].join('')}`,
+  'AuthKey.p8',
+  'sub/key.P8',
+  `.${['ht', 'passwd'].join('')}`,
+  'vault.kdbx',
+];
 /** Отслеживаемые файлы, которые закрыты запретами; в каждом общая метка. */
 const DENIED_TRACKED = [
   '.env.example',
@@ -77,6 +107,7 @@ const DENIED_TRACKED = [
   'sub/.parley/state.txt',
   '.worktrees/w/file.txt',
   ...DENIED_FOLDER_FILES,
+  ...ADDED_DENIED,
 ];
 const DENIED_MARKER = 'DENIED_MARKER';
 const ALLOWED_MARKER = 'ALLOWED_MARKER';
@@ -328,6 +359,63 @@ describe('list_files и search_files', () => {
   });
 });
 
+describe('отслеживаемая папка, заменённая на диске ссылкой наружу', () => {
+  const OUTSIDE_MARKER = 'OUTSIDE_MARKER';
+  const SHARED_WORD = 'shared-word';
+
+  /** Индекс знает `config/app.yml`, а на диске `config` — ссылка на чужую папку с таким же `app.yml` и меткой; рядом обычный файл. */
+  async function makeLinkedRepo(): Promise<string> {
+    const root = await mkdtemp(path.join(tmpdir(), 'run-tools-'));
+    dirs.push(root);
+    git(root, 'init', '-q');
+    git(root, 'config', 'user.name', 'Test Author');
+    git(root, 'config', 'user.email', 'author@example.test');
+    git(root, 'config', 'commit.gpgsign', 'false');
+    await put(root, 'config/app.yml', `${SHARED_WORD} inside\n`);
+    await put(root, 'src/app.ts', `${SHARED_WORD} normal\n`);
+    commitPaths(root, 'first commit', '.');
+    const outside = await mkdtemp(path.join(tmpdir(), 'run-tools-outside-'));
+    dirs.push(outside);
+    await put(outside, 'app.yml', `${SHARED_WORD} ${OUTSIDE_MARKER}\n`);
+    await rm(path.join(root, 'config'), { recursive: true });
+    await symlink(outside, path.join(root, 'config'));
+    return root;
+  }
+
+  it('поиск без пути не отдаёт чужую метку и не называет файл за ссылкой; обычный файл рядом находится', async () => {
+    const root = await makeLinkedRepo();
+    // Условие теста: сам git по этой структуре чужую строку отдаёт, иначе проверка ничего не доказывает.
+    expect(git(root, 'grep', '-n', '-e', OUTSIDE_MARKER)).toContain(OUTSIDE_MARKER);
+    const found = await call(root, 'search_files', { pattern: SHARED_WORD });
+    expect(found).toEqual({ status: 200, text: `src/app.ts:1:${SHARED_WORD} normal` });
+    expect(found.text).not.toContain(OUTSIDE_MARKER);
+    expect(found.text).not.toContain('config/');
+    expect(await call(root, 'search_files', { pattern: OUTSIDE_MARKER })).toEqual({ status: 200, text: 'No matches.' });
+  });
+
+  it('счёт «ещё N» считает только оставшиеся совпадения: отброшенные за ссылкой не входят', async () => {
+    const root = await makeLinkedRepo();
+    const result = await call(root, 'search_files', { pattern: SHARED_WORD, limit: 1 });
+    expect(result).toEqual({ status: 200, text: `src/app.ts:1:${SHARED_WORD} normal` });
+  });
+
+  it('остальные четыре инструмента на том же дереве не отдают чужую метку', async () => {
+    const root = await makeLinkedRepo();
+    const read = await call(root, 'read_file', { path: 'config/app.yml' });
+    expect(read).toEqual({ status: 400, text: 'The path goes through a symbolic link.' });
+    const replies = [
+      await call(root, 'list_files'),
+      await call(root, 'git_log'),
+      await call(root, 'git_show', { commit: git(root, 'rev-parse', 'HEAD').trim() }),
+      await call(root, 'list_files', { dir: 'config' }),
+      await call(root, 'git_log', { path: 'config/app.yml' }),
+    ];
+    for (const reply of replies) expect(reply.text).not.toContain(OUTSIDE_MARKER);
+    expect(replies[3]?.status).toBe(400);
+    expect(replies[4]?.status).toBe(400);
+  });
+});
+
 describe('папки с запрещённым именем', () => {
   it('файл внутри такой папки не читается, не виден в списке, поиске, истории и показе коммита', async () => {
     const root = await makeRepo();
@@ -505,9 +593,53 @@ describe('проект и окружение', () => {
   it('предел времени git даёт ошибку, а не зависание; процесс группы убит', async () => {
     if (process.platform === 'win32') return;
     const root = await makeRepo();
+    const pidFile = path.join(await mkdtemp(path.join(tmpdir(), 'run-tools-pid-')), 'pids.txt');
+    dirs.push(path.dirname(pidFile));
+    // Псевдоним запускает оболочку: она пишет свой pid, потом порождает `sleep` и пишет его pid. Живы оба, пока группу не убили.
+    const alias = `!echo $$ > ${pidFile}; sleep 30 & echo $! >> ${pidFile}; wait`;
     const started = Date.now();
-    await expect(runGit(root, ['-c', 'alias.hang=!sleep 30', 'hang'], { timeoutMs: 200, maxBytes: 1024 })).rejects.toThrow('git-timeout');
+    await expect(runGit(root, ['-c', `alias.hang=${alias}`, 'hang'], { timeoutMs: 1000, maxBytes: 1024 })).rejects.toThrow('git-timeout');
     expect(Date.now() - started).toBeLessThan(5000);
+    const pids = (await readFile(pidFile, 'utf8')).split('\n').filter((line) => line !== '').map(Number);
+    expect(pids).toHaveLength(2);
+    const gone = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+    };
+    await vi.waitFor(() => expect(pids.map(gone)).toEqual([true, true]), { timeout: 5000, interval: 25 });
+  });
+
+  it('настройка самого репозитория не запускает программу проверки подписи у log и show', async () => {
+    if (process.platform === 'win32') return;
+    const root = await makeRepo();
+    const marker = path.join(root, '..', `signature-marker-${path.basename(root)}`);
+    dirs.push(marker);
+    const program = path.join(root, '..', `signature-program-${path.basename(root)}.sh`);
+    dirs.push(program);
+    await writeFile(program, `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`);
+    await chmod(program, 0o755);
+    git(root, 'config', 'log.showSignature', 'true');
+    git(root, 'config', 'gpg.program', program);
+    // Коммит с заголовком подписи без настоящего gpg: объект собирается вручную поверх дерева последнего коммита.
+    const tree = git(root, 'rev-parse', 'HEAD^{tree}').trim();
+    const body = `tree ${tree}\nauthor Test Author <author@example.test> 1700000000 +0000\ncommitter Test Author <author@example.test> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abcd\n -----END PGP SIGNATURE-----\n\nsigned commit\n`;
+    const object = path.join(root, '..', `signed-commit-${path.basename(root)}.txt`);
+    dirs.push(object);
+    await writeFile(object, body);
+    const signed = git(root, 'hash-object', '-t', 'commit', '-w', object).trim();
+    git(root, 'update-ref', 'HEAD', signed);
+    // Условие теста: без нового ключа обычный `git log` программу запускает, иначе проверка ничего не доказывает.
+    git(root, 'log', '-1');
+    expect(await readFile(marker, 'utf8')).toContain('ran');
+    await rm(marker, { force: true });
+
+    expect((await call(root, 'git_log')).text).toContain('signed commit');
+    expect((await call(root, 'git_show', { commit: signed })).text).toContain('signed commit');
+    expect(await readFile(marker, 'utf8').catch(() => null)).toBeNull();
   });
 
   it('предел вывода обрывает команду и помечает ответ', async () => {

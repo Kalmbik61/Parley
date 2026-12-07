@@ -76,10 +76,21 @@ export function createAgentRunServer(options: AgentRunServerOptions): Server {
 
 /**
  * Сервер запуска по окружению процесса (`PARLEY_AGENT_RUN_URL`, `PARLEY_AGENT_RUN_TOKEN`); `undefined` — переменной
- * нет, процесс не в режиме запуска. Ветка `mcp/server.ts` ставится после ветки помощника и до ветки сессии.
+ * нет, процесс не в режиме запуска. Ветка `mcp/server.ts` ставится первой: до ветки помощника и ветки сессии.
  */
 export function agentRunServerFromEnv(env: NodeJS.ProcessEnv): Server | undefined {
   const url = envValue(env, 'AGENT_RUN_URL');
   if (url === undefined) return undefined;
   return createAgentRunServer({ url, token: envValue(env, 'AGENT_RUN_TOKEN') ?? '' });
+}
+
+/**
+ * Какой режим выбирает `mcp/server.ts` по окружению (кроме флага Kimi в argv). Запуск проверяется первым:
+ * его переменные записаны в конфиг именно этого сервера для именно этого запуска и важнее унаследованных
+ * от хоста переменных помощника или сессии.
+ */
+export function mcpModeFromEnv(env: NodeJS.ProcessEnv): 'run' | 'assistant' | 'session' {
+  if (envValue(env, 'AGENT_RUN_URL') !== undefined) return 'run';
+  if (envValue(env, 'ASSISTANT_URL') !== undefined) return 'assistant';
+  return 'session';
 }
