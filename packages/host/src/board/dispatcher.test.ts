@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BOARD_ATTEMPTS_MAX, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
   BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
-  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, addSession, aliveRunsList, openMemoryDb, transitionSession,
+  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
+  transitionSession,
 } from '@parley/core';
 import type { BoardItem, DispatchRow, ResourceLimits, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
@@ -10,6 +11,7 @@ import { HostError } from '../errors.js';
 import type { HostText } from '../host-text.js';
 import type { SessionLive } from '../activity/activity-service.js';
 import type { CreateSessionInput, CreatedSession, LaunchOutcome } from '../sessions/sessions-service.js';
+import type { StartRecipeInput, StartRecipeResult } from '../recipes/start-recipe.js';
 import { createDispatchStore } from './dispatch-store.js';
 import { createBoardDispatcher } from './dispatcher.js';
 
@@ -59,6 +61,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     move: async (): Promise<void> => undefined,
     readFails: 0,
     onReadMap: (): void => undefined,
+    onReadCards: (): void => undefined,
   };
   const created: CreateSessionInput[] = [];
   const closed: SessionRef[] = [];
@@ -87,8 +90,8 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
   const take = vi.fn(async (input: Parameters<typeof import('../backlog/take-card.js').takeCard>[0]) => {
     events.push('take');
     await hooks.take();
-    const target = input.target as { workId: string; sessionId: string };
-    card().taken = `${target.workId}/${target.sessionId}`;
+    const target = input.target as { workId: string; sessionId?: string; roomId?: string };
+    card().taken = `${target.workId}/${target.sessionId ?? target.roomId}`;
     card().state = 'in-progress';
     return [];
   });
@@ -112,11 +115,52 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
   const activity = new Map<string, SessionLive>();
   const letters = new Map<string, number>();
   const held = new Set<string>();
+  /** Команда ключа: живые сессии с `recipeStart.key` берутся на свои строки, недостающие создаются (как sg-98, 5.6). */
+  const teamFor = (key: string, rows: number): string[] => {
+    const ids: string[] = [];
+    for (let row = 0; row < rows; row += 1) {
+      const alive = work.sessions.find((one) => one.recipeStart?.key === key && one.recipeStart.row === row && one.lifecycle !== 'closed');
+      if (alive !== undefined) {
+        ids.push(alive.id);
+        continue;
+      }
+      const session = addSession(work, { provider: 'claude', label: '', task: 'member', recipeStart: { key, row, at: new Date(clock).toISOString() } });
+      session.id = `s-${next++}`;
+      ids.push(session.id);
+    }
+    return ids;
+  };
+  const recipeHooks = {
+    start: async (input: StartRecipeInput): Promise<void> => { void input; },
+    archive: async (): Promise<void> => undefined,
+  };
+  const startRecipe = vi.fn(async (input: StartRecipeInput): Promise<StartRecipeResult> => {
+    events.push('start');
+    await recipeHooks.start(input);
+    const key = input.key!;
+    const answer = (roomId: string, members: string[], existing: boolean): StartRecipeResult => ({
+      workId: WORK, roomId, leadSessionId: members[0]!, sessionIds: members, recipeId: input.recipeId, mode: 'verified', existing,
+    });
+    const ready = work.rooms.find((room) => room.start?.key === key && !isRoomArchived(room));
+    if (ready !== undefined) return answer(ready.id, [...ready.members], true);
+    const members = teamFor(key, 4);
+    const room = addRoom(work, { title: input.title ?? 'room', creator: 'human', ownerId: null, members, lead: members[0]! });
+    room.start = { by: 'board', key };
+    return answer(room.id, members, false);
+  });
+  const archiveRoom = vi.fn(async (_path: string, _workId: string, roomId: string): Promise<void> => {
+    events.push(`archive ${roomId}`);
+    await recipeHooks.archive();
+    work.rooms.find((room) => room.id === roomId)!.archivedAt = new Date(clock).toISOString();
+  });
   const dispatcher = createBoardDispatcher({
     store,
     sessions,
     take,
-    readCards: async () => cards.map((item) => ({ ...item })),
+    readCards: async () => {
+      hooks.onReadCards();
+      return cards.map((item) => ({ ...item }));
+    },
     returnCard,
     heldOf: (ref) => held.has(ref.sessionId),
     readMap: async () => {
@@ -129,6 +173,9 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     },
     limits: async () => limits,
     roleTitle: async (_path, role) => (role === 'builtin:executor' ? 'Executor' : null),
+    startRecipe,
+    recipeName: async (_path, recipeId) => (recipeId === 'builtin:plan-build' ? 'Plan and build' : recipeId === 'project:long' ? 'L'.repeat(200) : null),
+    archiveRoom,
     leanAgents: async () => false,
     markReview,
     activityOf: (ref) => activity.get(ref.sessionId),
@@ -140,10 +187,14 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-012', workId: WORK,
     target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false,
   });
+  const delegateRecipe = (recipeId = 'builtin:plan-build', worktree = false) => dispatcher.delegate({
+    cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-012', workId: WORK,
+    target: { kind: 'recipe', recipeId }, provider: 'claude', model: null, worktree,
+  });
   const row = (id: string): DispatchRow => store.get(id)!;
   return {
     db, store, dispatcher, sessions, take, moveCard, markReview, cards, card, events, created, closed, notices, hooks, delegate, row,
-    work, activity, letters, held, returnCard,
+    work, activity, letters, held, returnCard, startRecipe, archiveRoom, recipeHooks, delegateRecipe, teamFor,
     session: (id: string) => work.sessions.find((candidate) => candidate.id === id)!,
     advance(ms: number) { clock += ms; },
     now: () => clock,
@@ -1210,5 +1261,234 @@ describe('board dispatcher: S2–S7', () => {
     await t.dispatcher.recover();
     expect(count()).toBeLessThanOrEqual(BOARD_FINISHED_PER_CARD + 1); // запись с наибольшим номером prune не трогает
     expect(t.store.listByState(['waiting'])).toHaveLength(1);
+  });
+});
+
+describe('board dispatcher: старт по рецепту (задача 2.3)', () => {
+  const KEY = (id: string, attempt = 1) => `board:b-012:${id}-${attempt}`;
+  const refused = (code: string) => new HostError('bad_request', `${code}: refused`, { code });
+  const keySessions = (t: ReturnType<typeof setup>, key: string) => t.work.sessions.filter((one) => one.recipeStart?.key === key);
+
+  it('успех: start с ключом попытки, названием = метка, целью и brief карточки; взятие комнатой; running с runRef комнаты', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe('builtin:plan-build', true);
+    expect(row.worktree).toBe(false); // решение 14
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    const label = `b-012 · Plan and build · ${row.id}-1`;
+    expect(t.startRecipe).toHaveBeenCalledWith({
+      projectPath: WORK_PROJECT, workId: WORK, recipeId: 'builtin:plan-build', goal: 'Update zod',
+      starter: { kind: 'board', cardId: 'b-012' }, key: KEY(row.id), brief: expect.stringContaining('Fix the types.'), title: label, provider: 'claude',
+    });
+    const room = t.work.rooms[0]!;
+    expect(t.take).toHaveBeenCalledWith({ projectPath: CARD_PROJECT, id: 'b-012', target: { projectPath: WORK_PROJECT, workId: WORK, roomId: room.id } });
+    expect(t.row(row.id)).toMatchObject({ state: 'running', attempts: 1, retries: 0, label, runRef: `${WORK}/${room.id}` });
+    expect(t.card().taken).toBe(`${WORK}/${room.id}`);
+    expect(t.sessions.create).not.toHaveBeenCalled();
+    expect(t.store.startsSince(WORK, new Date(T0).toISOString())).toBe(1);
+  });
+
+  it('Delegate с неизвестным рецептом — bad_request до записи', async () => {
+    const t = setup();
+    await expect(t.delegateRecipe('project:nope')).rejects.toMatchObject({ code: 'bad_request' });
+    expect(t.store.listProject(CARD_PROJECT)).toHaveLength(0);
+  });
+
+  it('длинное имя рецепта режется до 120 знаков названия комнаты, хвост метки цел', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe('project:long');
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    const label = t.row(row.id).label!;
+    expect(label).toHaveLength(120);
+    expect(label.startsWith('b-012 · LLLL')).toBe(true);
+    expect(label.endsWith(` · ${row.id}-1`)).toBe(true);
+    expect(t.startRecipe.mock.calls[0]![0].title).toBe(label);
+  });
+
+  for (const code of ['recipe-limit', 'fanout', 'new-sessions']) {
+    it(`${code} — waiting: limit-work, попытка не тратится, строки starts нет`, async () => {
+      const t = setup();
+      t.recipeHooks.start = async () => { throw refused(code); };
+      const row = await t.delegateRecipe();
+      t.advance(BOARD_START_DELAY_MS);
+      await t.dispatcher.tick();
+      expect(t.row(row.id)).toMatchObject({ state: 'waiting', reason: 'limit-work', attempts: 0 });
+      expect(t.store.startsSince(WORK, new Date(T0).toISOString())).toBe(0);
+    });
+  }
+
+  it('recipe-missing — failed: recipe-gone с уведомлением', async () => {
+    const t = setup();
+    t.recipeHooks.start = async () => { throw refused('recipe-missing'); };
+    const row = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'recipe-gone' });
+    expect(t.notices).toHaveLength(1);
+  });
+
+  it('workspace-archived — cancelled: work-unavailable', async () => {
+    const t = setup();
+    t.recipeHooks.start = async () => { throw refused('workspace-archived'); };
+    const row = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'cancelled', reason: 'work-unavailable' });
+  });
+
+  it('N3: взятие проиграно — 4 сессии ключа закрыты, комната в архиве, затем failed: taken-elsewhere', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    t.hooks.take = async () => { throw new SharedStateError('backlog-conflict'); };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    const room = t.work.rooms[0]!;
+    const team = keySessions(t, KEY(row.id));
+    expect(team).toHaveLength(4);
+    expect(team.every((one) => one.lifecycle === 'closed')).toBe(true);
+    expect(isRoomArchived(room)).toBe(true);
+    // Р12 для команды: сначала сессии, потом архив, итог — последним.
+    expect(t.events).toEqual(['start', 'take', ...team.map((one) => `close ${one.id}`), `archive ${room.id}`]);
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'taken-elsewhere', retries: 0 });
+  });
+
+  it('N3: partial пять раз с двумя созданными сессиями — обе закрыты, комнаты нет, failed: retries-used; новых сессий не прибавлялось', async () => {
+    const t = setup();
+    t.recipeHooks.start = async (input) => {
+      t.teamFor(input.key!, 2);
+      throw new HostError('internal', 'partial: created two; call start_recipe again', { code: 'partial' });
+    };
+    const row = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    for (let i = 0; i < BOARD_RETRIES_MAX; i += 1) {
+      await t.dispatcher.tick();
+      if (i < BOARD_RETRIES_MAX - 1) {
+        expect(t.row(row.id)).toMatchObject({ state: 'waiting', reason: 'start-failed', detail: '', attempts: 1, retries: i + 1 });
+        t.advance(BOARD_START_SPACING_MS);
+      }
+    }
+    expect(t.startRecipe).toHaveBeenCalledTimes(BOARD_RETRIES_MAX);
+    expect(new Set(t.startRecipe.mock.calls.map(([input]) => input.key))).toEqual(new Set([KEY(row.id)]));
+    const team = keySessions(t, KEY(row.id));
+    expect(team).toHaveLength(2);
+    expect(team.every((one) => one.lifecycle === 'closed')).toBe(true);
+    expect(t.work.rooms).toHaveLength(0);
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'retries-used', detail: 'start-failed', retries: 0 });
+  });
+
+  it('Cancel во время start — созданное убрано, запись cancelled, карточка не взята', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    t.recipeHooks.start = async () => { t.dispatcher.cancel(row.id); };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.take).not.toHaveBeenCalled();
+    expect(keySessions(t, KEY(row.id)).every((one) => one.lifecycle === 'closed')).toBe(true);
+    expect(isRoomArchived(t.work.rooms[0]!)).toBe(true);
+    expect(t.row(row.id).state).toBe('cancelled');
+  });
+
+  it('решение 15: Cancel после start и до взятия — карточка не взята, созданное убрано, cancelled', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    let reads = 0;
+    t.hooks.onReadCards = () => {
+      reads += 1;
+      if (reads === 2) t.dispatcher.cancel(row.id); // второе чтение карточек — перед взятием
+    };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.take).not.toHaveBeenCalled();
+    expect(keySessions(t, KEY(row.id)).every((one) => one.lifecycle === 'closed')).toBe(true);
+    expect(isRoomArchived(t.work.rooms[0]!)).toBe(true);
+    expect(t.row(row.id).state).toBe('cancelled');
+  });
+
+  it('уборка не удалась — отметка retries, следующий тик дочищает и снимает её', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    t.hooks.take = async () => { throw new SharedStateError('backlog-conflict'); };
+    let fails = 1;
+    t.recipeHooks.archive = async () => { if (fails-- > 0) throw new Error('disk'); };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'taken-elsewhere', retries: 1 });
+    expect(isRoomArchived(t.work.rooms[0]!)).toBe(false);
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(isRoomArchived(t.work.rooms[0]!)).toBe(true);
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', retries: 0 });
+  });
+
+  it('recover: starting с комнатой ключа — start тем же ключом, вторая комната не создана, running', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    const members = t.teamFor(KEY(row.id), 4);
+    const room = addRoom(t.work, { title: 'r', creator: 'human', ownerId: null, members, lead: members[0]! });
+    room.start = { by: 'board', key: KEY(row.id) };
+    t.store.update(row.id, { state: 'starting', attempts: 1, label: `b-012 · Plan and build · ${row.id}-1`, runRef: null });
+    await t.dispatcher.recover();
+    expect(t.startRecipe).toHaveBeenCalledTimes(1);
+    expect(t.startRecipe.mock.calls[0]![0].key).toBe(KEY(row.id));
+    expect(t.work.rooms).toHaveLength(1);
+    expect(t.row(row.id)).toMatchObject({ state: 'running', runRef: `${WORK}/${room.id}` });
+    expect(t.card().taken).toBe(`${WORK}/${room.id}`);
+  });
+
+  it('recover: комната ключа в архиве — cancelled, start не зван', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    const members = t.teamFor(KEY(row.id), 2);
+    const room = addRoom(t.work, { title: 'r', creator: 'human', ownerId: null, members, lead: members[0]! });
+    room.start = { by: 'board', key: KEY(row.id) };
+    room.archivedAt = new Date(T0).toISOString();
+    t.store.update(row.id, { state: 'starting', attempts: 1, runRef: null });
+    await t.dispatcher.recover();
+    expect(t.startRecipe).not.toHaveBeenCalled();
+    expect(t.row(row.id).state).toBe('cancelled');
+  });
+
+  it('решение 16 и 3: карточку забрали у живой комнаты — комната цела; новый Delegate ждёт previous-run-open, после архива стартует', async () => {
+    const t = setup();
+    const first = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    const room = t.work.rooms[0]!;
+    delete t.card().taken;
+    t.card().state = 'backlog';
+    await t.dispatcher.tick();
+    expect(t.row(first.id).state).toBe('cancelled');
+    expect(isRoomArchived(room)).toBe(false);
+    expect(t.closed).toHaveLength(0);
+    const second = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(second.id)).toMatchObject({ state: 'waiting', reason: 'previous-run-open', detail: t.row(first.id).label });
+    room.archivedAt = new Date(t.now()).toISOString();
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.row(second.id).state).toBe('running');
+  });
+
+  it('решение 13: watched — все участники; признак не ведущего продлевает аренду; архив комнаты — failed: room-archived, карточка назад', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    const room = t.work.rooms[0]!;
+    for (const id of room.members) transitionSession(t.work, id, 'active');
+    await t.dispatcher.tick();
+    expect(t.dispatcher.watched().map((ref) => ref.sessionId)).toEqual(room.members);
+    t.advance(BOARD_LEASE_IDLE_MS - 60_000);
+    t.dispatcher.sign({ projectPath: WORK_PROJECT, workId: WORK, sessionId: room.members[3]! }, t.now());
+    t.advance(120_000);
+    await t.dispatcher.tick();
+    expect(t.row(row.id).state).toBe('running');
+    room.archivedAt = new Date(t.now()).toISOString();
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'room-archived' });
+    expect(t.card().taken).toBeUndefined();
+    expect(t.notices.at(-1)!.text).toContain('the room was archived');
   });
 });

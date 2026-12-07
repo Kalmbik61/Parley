@@ -34,6 +34,7 @@ import {
   isRoomArchived,
   isStaleHostLock,
   limitsFromConfig,
+  listRecipeCatalog,
   loadConfig,
   markBoardReview,
   loadProviders,
@@ -135,7 +136,7 @@ import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-e
 import { swarmMemberOf } from './swarms/spawn.js';
 import { createSwarmsService } from './swarms/swarms-service.js';
 import { createHistoryService } from './rooms/history-service.js';
-import { addRoomMember, createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
+import { addRoomMember, archiveHumanRoom, createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
 import { ASSISTANT_PATH, createAssistantEndpoint } from './assistant/assistant-endpoint.js';
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
@@ -682,14 +683,16 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Каталог ролей хоста один на окно (`roles.list`, `recipes.list`) и агентов (`list_roles`): без общего кэша каждый
   // `list_roles` агента заново читал бы конфигурацию Codex (`codex app-server`, до 8 с) — так хост уже подвисал.
   const roleCatalog = createCachedCatalog();
+  // Один стартер рецептов на маршрут агента и диспетчер доски (план доски, 2.3): общий замок на ключ запуска.
+  const recipeStarter = createRecipeStarter({
+    createSession: (input) => sessionsService.create(input),
+    roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
+    providers: listProviderRows,
+    now: Date.now,
+  });
   const recipeEndpoint = createRecipeEndpoint({
     authenticate: (req) => browserEndpoint.authenticate(req),
-    starter: createRecipeStarter({
-      createSession: (input) => sessionsService.create(input),
-      roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
-      providers: listProviderRows,
-      now: Date.now,
-    }),
+    starter: recipeStarter,
   });
   // Инструменты агента исполняются здесь, в процессе хоста (спека хранилища 6.3, 6.9): карту работы открывает только хост.
   // Строки провайдеров для `get_map {field: "providers"}` — те же, что у `/agent/providers`: ходить к себе по HTTP
@@ -1328,6 +1331,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     leanAgents: async () => (await loadConfig()).config.leanAgents,
     roleTitle: async (projectPath, role) =>
       roleSummaries(await roleCatalog(projectPath, { codex: true })).roles.find((candidate) => candidate.id === role)?.name ?? null,
+    startRecipe: (input) => recipeStarter.start(input),
+    recipeName: async (projectPath, recipeId) => {
+      const catalog = await listRecipeCatalog({ projectPath, roles: await roleCatalog(projectPath, { codex: true }) });
+      const entry = catalog.entries.find((candidate) => candidate.status === 'valid' && candidate.recipe.id === recipeId);
+      return entry !== undefined && entry.status === 'valid' ? entry.recipe.name : null;
+    },
+    archiveRoom: (projectPath, workId, roomId) => archiveHumanRoom({ projectPath, workId, roomId, stopSessions: false }, sessionsService),
     activityOf: (ref) => activityService.get(ref),
     lastLetterFrom,
     heldOf: (ref) => consentsService.heldFor(ref),

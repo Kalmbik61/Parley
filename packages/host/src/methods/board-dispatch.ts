@@ -59,7 +59,6 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     });
 
   const delegate: Handler<'board.dispatch.delegate'> = async (params) => {
-    if (params.target.kind === 'recipe') throw new HostError('bad_request', hostText('boardRecipesUnavailable'));
     const cardProjectPath = await canonical(params.projectPath);
     absolute(params.workProjectPath);
     // Работа — известная и живая работа того же проекта, как у `takeCard`.

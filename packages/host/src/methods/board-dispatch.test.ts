@@ -37,6 +37,7 @@ function build(cardChangedThrows = false) {
     markReview: vi.fn(),
     limits: vi.fn(),
     roleTitle: async () => 'Executor',
+    recipeName: async (_p: string, id: string) => (id === 'builtin:plan-build' ? 'Plan and build' : null),
     leanAgents: async () => false,
     notify: () => {},
   } as never);
@@ -92,10 +93,13 @@ describe('board.dispatch methods', () => {
     }
   });
 
-  it('refuses a recipe target in stage 1', async () => {
-    const { methods, params } = await setup();
-    await expect(methods['board.dispatch.delegate']!({ ...params, target: { kind: 'recipe', recipeId: 'r' } }))
-      .rejects.toMatchObject({ code: 'bad_request', message: 'Recipes are not available on this host yet.' });
+  it('delegate takes a recipe from the host catalog (Own worktree off) and refuses an unknown one before writing', async () => {
+    const { methods, params, store } = await setup();
+    await expect(methods['board.dispatch.delegate']!({ ...params, target: { kind: 'recipe', recipeId: 'project:nope' } }))
+      .rejects.toMatchObject({ code: 'bad_request', message: 'Unknown recipe: project:nope' });
+    expect(store.listByState(['waiting'])).toHaveLength(0);
+    const view = await methods['board.dispatch.delegate']!({ ...params, target: { kind: 'recipe', recipeId: 'builtin:plan-build' }, worktree: true });
+    expect(view).toMatchObject({ state: 'waiting', target: { kind: 'recipe', recipeId: 'builtin:plan-build' }, worktree: false });
   });
 
   it('refuses an unknown work and a work of another project', async () => {
