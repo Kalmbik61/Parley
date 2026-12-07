@@ -232,17 +232,23 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const every = form.getByLabel('Run every', { exact: true });
     const save = form.getByRole('button', { name: 'Save', exact: true });
     // Поле интервала лежит у нижнего края прокручиваемой части: строки о нём должны быть видны на экране, а не только в дереве.
-    await every.scrollIntoViewIfNeeded();
+    const scroller = form.locator('.overflow-y-auto').first();
+    // Прокручиваемая область до конца (внизу есть отступ под затухание): и поле, и строка под ним целиком на экране для снимков.
+    const scrollToEnd = async (): Promise<void> => { await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; }); };
     await every.fill('10');
+    await scrollToEnd();
     await expect(form.locator('[data-schedule-problem]')).toHaveText('The shortest interval is 15 minutes.');
     await expect(form.locator('[data-schedule-problem]')).toBeInViewport();
+    await expect(every).toBeInViewport({ ratio: 1 });
     await expect(save).toBeDisabled();
     await snapBoth(electronApp, window, 'schedule-form-too-short');
 
     await every.fill(String(EVERY_MINUTES));
     await expect(form.locator('[data-schedule-problem]')).toHaveCount(0);
     await expect(form.locator('[data-schedule-per-day]')).toHaveText('about 96 runs a day; all schedules share 180 minutes a day');
-    await expect(form.locator('[data-schedule-per-day]')).toBeInViewport();
+    await scrollToEnd();
+    await expect(every).toBeInViewport({ ratio: 1 });
+    await expect(form.locator('[data-schedule-per-day]')).toBeInViewport({ ratio: 1 });
     await expect(save).toBeEnabled();
     await snapBoth(electronApp, window, 'schedule-form');
     await save.click();
