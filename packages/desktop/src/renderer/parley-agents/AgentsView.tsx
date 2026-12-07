@@ -1,5 +1,6 @@
-/** Вид вкладки «Agents»: шапка с Refresh и «New agent», блок «On schedule», список агентов с «Run now», запуски и файлы, которые не удалось прочитать. */
-import { useState } from 'react';
+/** Вид вкладки «Agents»: шапка с «New agent» и значком Refresh справа, блок «On schedule», список агентов с «Run now», запуски и файлы, которые не удалось прочитать. */
+import { useEffect, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
@@ -13,6 +14,7 @@ import { ScheduleForm } from './ScheduleForm.js';
 import { ScheduleList } from './ScheduleList.js';
 
 const BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent';
+const ICON_BUTTON = 'ml-auto shrink-0 rounded-full p-1 text-muted-foreground outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring';
 
 export interface AgentsViewProps {
   bridge: ParleyBridge;
@@ -48,6 +50,15 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   /** Запуск, открытый в подробностях. */
   const [openRun, setOpenRun] = useState<string | null>(null);
 
+  const listOnScreen = supported && form === null && scheduleForm === null && runNow === null && openRun === null;
+  const refresh = (): void => { void load(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
+  /** Пока на экране список, возврат в окно перечитывает то же, что Refresh; формы не трогаем. */
+  useEffect(() => {
+    if (!listOnScreen) return;
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  });
+
   if (!supported) {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
@@ -62,8 +73,10 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
-        <button type="button" className={BUTTON} onClick={() => { void load(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); }}>{S.parleyAgents.refresh}</button>
         <button type="button" className={BUTTON} onClick={() => setForm('new')}>{S.parleyAgents.newAgent}</button>
+        <button type="button" className={ICON_BUTTON} aria-label={S.parleyAgents.refresh} title={S.parleyAgents.refresh} onClick={refresh}>
+          <RefreshCw aria-hidden size={14} />
+        </button>
       </div>
       {dir !== null && <p className="truncate text-xs text-muted-foreground" title={dir}>{S.parleyAgents.folder(dir)}</p>}
       {status === 'loading' && <p className="text-sm text-muted-foreground">{S.parleyAgents.loading}</p>}

@@ -223,3 +223,55 @@ it('прокручиваемая область вкладки затухает 
   const { container } = render(<AgentsView bridge={createFakeBridge()} />);
   expect(container.querySelector('.overflow-y-auto')?.className).toContain('mask-image');
 });
+
+it('Refresh — значок без текста с именем и title, стоит после «New agent» в шапке', () => {
+  ready({});
+  render(<AgentsView bridge={createFakeBridge()} />);
+  const refresh = screen.getByRole('button', { name: S.parleyAgents.refresh });
+  expect(refresh.textContent).toBe('');
+  expect(refresh.getAttribute('title')).toBe(S.parleyAgents.refresh);
+  const newAgent = screen.getByRole('button', { name: S.parleyAgents.newAgent });
+  expect(newAgent.compareDocumentPosition(refresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(newAgent.parentElement).toBe(refresh.parentElement);
+});
+
+it('возврат фокуса в окно перечитывает список, запуски и расписания; без методов хоста — только список', async () => {
+  connectRuns(SCHEDULE_METHODS);
+  ready({});
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  bridge.setHandler('agents.runs', () => ({ runs: [] }));
+  bridge.setHandler('agents.schedules', () => ({ schedules: [], budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.focus(window);
+  await waitFor(() => expect(bridge.calls.map(call => call.method).sort()).toEqual(['agents.list', 'agents.runs', 'agents.schedules']));
+  cleanup();
+  connectRuns(['agents.list']);
+  const old = createFakeBridge();
+  old.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  render(<AgentsView bridge={old} />);
+  fireEvent.focus(window);
+  await waitFor(() => expect(old.calls.map(call => call.method)).toEqual(['agents.list']));
+});
+
+it('при открытой форме фокус окна ничего не перечитывает', async () => {
+  ready({});
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.newAgent }));
+  fireEvent.focus(window);
+  await act(async () => { await Promise.resolve(); });
+  expect(bridge.calls.length).toBe(0);
+});
+
+it('после размонтирования фокус окна ничего не перечитывает', async () => {
+  ready({});
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  render(<AgentsView bridge={bridge} />);
+  cleanup();
+  fireEvent.focus(window);
+  await act(async () => { await Promise.resolve(); });
+  expect(bridge.calls.length).toBe(0);
+});
