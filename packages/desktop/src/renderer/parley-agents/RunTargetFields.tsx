@@ -19,6 +19,13 @@ type ProviderRow = Result<'providers.list'>['providers'][number];
 /** Значение пункта «по умолчанию»: у Radix пустой строки в пункте быть не может. */
 const DEFAULT_MODEL = '__default';
 
+/**
+ * Открытый список не выше места, которое окну даёт Radix (`--radix-select-content-available-height`), и прокручивается внутри:
+ * общий `SelectContent` держит `max-h-96`, и на окне 800×500 длинный список (семь провайдеров по две строки) у нижнего поля
+ * вставал вверх и уходил за верхний край. Остальные экраны с `Select` остаются как были.
+ */
+export const FIT_LIST = 'max-h-[min(24rem,var(--radix-select-content-available-height))]';
+
 /** Начальный выбор формы правки; у «Run now» его нет. */
 export interface RunTargetInitial { project: string; provider: string; model: string | null }
 
@@ -96,7 +103,7 @@ export function RunTargetFields({ target, busy }: RunTargetFieldsProps): JSX.Ele
         {projects.length === 0 ? <p className="text-muted-foreground">{F.noProjects}</p> : (
           <Select value={target.project ?? ''} disabled={busy} onValueChange={target.setProject}>
             <SelectTrigger aria-label={F.project} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
+            <SelectContent className={FIT_LIST} collisionPadding={8}>
               {projects.map(path => <SelectItem key={path} value={path} title={path}>{projectName(path)}</SelectItem>)}
             </SelectContent>
           </Select>
@@ -108,7 +115,7 @@ export function RunTargetFields({ target, busy }: RunTargetFieldsProps): JSX.Ele
         {providers === null ? <p className="text-muted-foreground">{F.providerLoading}</p> : (
           <Select value={target.provider ?? ''} disabled={busy} onValueChange={target.setProvider}>
             <SelectTrigger aria-label={F.provider} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
+            <SelectContent className={FIT_LIST} collisionPadding={8}>
               {providers.map(row => {
                 const ok = row.agentRuns === true;
                 const why = ok ? null : (row.agentRunsReason ?? F.providerUnavailable);
@@ -132,7 +139,7 @@ export function RunTargetFields({ target, busy }: RunTargetFieldsProps): JSX.Ele
           <span className="text-xs text-muted-foreground">{F.model}</span>
           <Select value={target.model ?? DEFAULT_MODEL} disabled={busy} onValueChange={(value) => target.setModel(value === DEFAULT_MODEL ? null : value)}>
             <SelectTrigger aria-label={F.model} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
+            <SelectContent className={FIT_LIST} collisionPadding={8}>
               <SelectItem value={DEFAULT_MODEL}>{F.modelDefault}</SelectItem>
               {models.map(item => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}
             </SelectContent>
