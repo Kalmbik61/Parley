@@ -119,6 +119,11 @@ export interface RoleChoice {
   name: string;
 }
 
+/** Роль из строки списка: имя — часть id после двоеточия (основа файла), а не подпись: у роли Parley они различаются. */
+export function roleChoiceOf(row: { id: string; source: RoleChoice['source'] }): RoleChoice {
+  return { source: row.source, name: row.id.slice(row.id.indexOf(':') + 1) };
+}
+
 export interface SessionForm {
   projectPath: string;
   workId: string | null;
