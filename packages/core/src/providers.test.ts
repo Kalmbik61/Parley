@@ -2072,6 +2072,41 @@ describe('запуск агента без человека: шаблоны и �
     expect(args).not.toContain('mcp__parley-assistant__*');
   });
 
+  it.each(['prompt', 'mcpConfig', 'systemPrompt'] as const)('обязательное поле %s: нет или пусто — исключение с именем поля', (name) => {
+    const missing = { ...literal, [name]: undefined };
+    expect(() => agentRunCommand(PROVIDERS.claude, missing)).toThrow(`"${name}"`);
+    expect(() => agentRunCommand(PROVIDERS.claude, { ...literal, [name]: '' })).toThrow(`"${name}"`);
+  });
+
+  it.each(['--tools=default', '-x', '- item'])('промпт %s похож на флаг — исключение без значения в тексте', (prompt) => {
+    let message = '';
+    try {
+      agentRunCommand(PROVIDERS.claude, { ...literal, prompt });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain('"prompt" starts with a dash');
+    expect(message).not.toContain(prompt);
+  });
+
+  it.each(['model', 'mcpConfig', 'systemPrompt'] as const)('значение %s с дефисом в начале — исключение', (name) => {
+    expect(() => agentRunCommand(PROVIDERS.claude, { ...literal, [name]: '--secret-value' })).toThrow(`"${name}" starts with a dash`);
+    expect(() => agentRunCommand(PROVIDERS.claude, { ...literal, [name]: '--secret-value' })).not.toThrow(/secret-value/);
+  });
+
+  it('дефис внутри промпта допустим и встаёт сразу за -p без изменений', () => {
+    for (const prompt of ['Task: - item', 'first line\n- second line\n--third']) {
+      const args = agentRunCommand(PROVIDERS.claude, { ...literal, prompt })!.args;
+      expect(args[args.indexOf('-p') + 1]).toBe(prompt);
+    }
+  });
+
+  it('не допущенная запись даёт null без исключения при любых значениях', async () => {
+    const codex = (await loadProviders())['codex']!;
+    expect(agentRunCommand(codex, {})).toBeNull();
+    expect(agentRunCommand(codex, { prompt: '--tools=default' })).toBeNull();
+  });
+
   it('модель подставляется, а без модели выпадает вместе с флагом', () => {
     const withModel = agentRunCommand(PROVIDERS.claude, { ...literal, model: 'haiku' })!.args;
     expect(withModel[withModel.indexOf('--model') + 1]).toBe('haiku');

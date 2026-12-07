@@ -854,13 +854,24 @@ export function agentRunBlock(entry: ProviderEntry, version: string | null): Age
   return null;
 }
 
-/** Команда запуска агента; `null` — семейство не допущено или команда подменена. Версию проверяет вызывающий через `agentRunBlock`. */
+/**
+ * Команда запуска агента; `null` — семейство не допущено или команда подменена. Версию проверяет вызывающий через
+ * `agentRunBlock`. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
+ * начинаются с `-`: иначе CLI прочёл бы значение как флаг, а `substituteArgs` молча убрал бы флаг без значения.
+ * Это ошибка вызывающего, а не состояние провайдера, поэтому бросаем исключение; в тексте только имя поля, не значение.
+ */
 export function agentRunCommand(
   entry: ProviderEntry,
   subs: RunnerSubstitutions,
 ): { command: string; args: string[] } | null {
   const block = agentRunBlock(entry, null);
   if (block === 'unsupported' || block === 'custom-command') return null;
+  for (const name of ['prompt', 'mcpConfig', 'systemPrompt'] as const) {
+    if (subs[name] === undefined || subs[name] === '') throw new Error(`agent run argument "${name}" is required`);
+  }
+  for (const name of ['prompt', 'model', 'mcpConfig', 'systemPrompt'] as const) {
+    if (subs[name]?.startsWith('-') === true) throw new Error(`agent run argument "${name}" starts with a dash`);
+  }
   const family = providerFamily(entry) as AgentRunFamily;
   return { command: entry.runner.command, args: substituteArgs(AGENT_RUN_TEMPLATES[family], subs) };
 }
