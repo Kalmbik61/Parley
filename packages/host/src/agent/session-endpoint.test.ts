@@ -73,4 +73,11 @@ describe('agent session endpoint', () => {
     }
     expect(create).not.toHaveBeenCalled();
   });
+  it("launchBy и deferLaunch агент не передаёт: отказ до create (спека диспетчера доски, Р11)", async () => {
+    const { post, create } = await setup();
+    for (const extra of [{ launchBy: 'board' }, { deferLaunch: true }, { launchBy: 'board', deferLaunch: true }]) {
+      expect(JSON.parse((await post({ ...args, ...extra })).body)).toEqual({ ok: false, error: { code: 'bad_request', message: 'Unknown session argument.' } });
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
 });

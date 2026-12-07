@@ -447,6 +447,23 @@ describe('запуск рецепта с хоста (спека запуска �
     expect(after.messages).toEqual(before.messages);
   });
 
+  it("сессия доски (launchBy: 'board', origin board) с ролью builtin:planner — отказ origin; карта не изменилась", async () => {
+    const board = await service.create({
+      projectPath: project, workId, provider: 'claude', label: 'b-012 · Planner · bd7-1', task: 'Started from the board', parent: null,
+      role: { source: 'builtin', name: 'planner' }, launchBy: 'board', deferLaunch: true,
+    });
+    const before = stored();
+
+    const origin = await refusedWith(starter().start(input({ starter: { kind: 'session', sessionId: board.sessionId } })));
+    expect(origin.code).toBe('origin');
+    expect(origin.message).toBe(`origin: ${board.sessionId} was created by the board; only a session the human started may start a recipe. Ask the human.`);
+
+    expect(calls).toHaveLength(0);
+    const after = stored();
+    expect(after.sessions).toEqual(before.sessions);
+    expect(after.rooms).toEqual(before.rooms);
+  });
+
   it('четвёртый запуск за час — recipe-limit; упавший (partial) запуск занимает место', async () => {
     const debug = (goal: string): StartRecipeInput => input({ recipeId: 'builtin:debug', goal });
     await starter().start(debug('First bug'));

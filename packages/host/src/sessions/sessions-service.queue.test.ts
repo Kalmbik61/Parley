@@ -13,11 +13,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addSession, createWork, ENGINE, readMap, readStoredMap, saveConfig, updateMap } from '@parley/core';
+import { addSession, compareQueued, createWork, ENGINE, readMap, readStoredMap, saveConfig, updateMap } from '@parley/core';
 import type { LaunchClass, MachineTicket, WorkSession } from '@parley/core';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { HostContext } from '../context.js';
+import { HostError } from '../errors.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import type { WorksService } from '../works/works-service.js';
 import { createSessionsService } from './sessions-service.js';
@@ -516,6 +517,48 @@ describe('create(): сессия в очереди', () => {
     const session = await sessionOf(created);
     expect(session.worktree?.createdAt).toBeNull();
     expect(existsSync(session.worktree?.path as string)).toBe(false);
+  });
+});
+
+describe("launchBy: 'board' (спека диспетчера доски, Р11)", () => {
+  it('create при занятой машине ставит запуск в очередь классом agent, позади запуска человека, вставшего позже', async () => {
+    const { workId, ref } = await workWith(1);
+    const { capacity, admit } = fakeCapacity(QUEUE);
+    const { sessions, pty } = rig(capacity);
+
+    const created = await sessions.create({ projectPath: project, workId, provider: 'claude', label: 'Board', task: 'Implement', parent: null, launchBy: 'board' });
+    await sleep(5);
+    expect(await sessions.launch(ref(1), 'launch')).toBe('queued');
+
+    expect(created.queued).toBe('machine-limit');
+    expect(pty.get(created)).toBeUndefined();
+    expect(admit).toHaveBeenCalledWith({ ref: { projectPath: project, workId, sessionId: created.sessionId }, launchClass: 'agent' });
+    const board = (await sessionOf(created)).queued!;
+    const human = (await sessionOf(ref(1))).queued!;
+    expect(board).toMatchObject({ class: 'agent', mode: 'launch', by: 'board' });
+    expect(human).toMatchObject({ class: 'human' });
+    expect(human.at > board.at).toBe(true);
+    // Порядок очереди: класс раньше времени — человек, вставший позже, идёт первым.
+    expect([board, human].sort(compareQueued)).toEqual([human, board]);
+    expect(await attemptsOf(created)).toEqual([expect.objectContaining({ actor: 'board', state: 'released' })]);
+  });
+
+  it('launch с by board при исчерпанном workConcurrent — HostError resource-budget; ёмкость не спрашивают', async () => {
+    await saveConfig({ workConcurrent: 1 });
+    const { ref } = await workWith(2);
+    const { capacity, admit } = fakeCapacity(START);
+    const { sessions, pty } = rig(capacity);
+    await sessions.launch(ref(1), 'launch');
+    admit.mockClear();
+
+    const refused = await sessions.launch(ref(2), 'launch', { by: 'board' }).then(() => null, (error: unknown) => error);
+
+    expect(refused).toBeInstanceOf(HostError);
+    expect(refused).toMatchObject({ code: 'conflict', data: { code: 'resource-budget', reason: 'concurrent', scope: 'work', limit: 1 } });
+    expect(admit).not.toHaveBeenCalled();
+    expect(pty.get(ref(2))).toBeUndefined();
+    expect((await sessionOf(ref(2))).lifecycle).toBe('pending');
+    expect(await attemptsOf(ref(2))).toEqual([]);
   });
 });
 

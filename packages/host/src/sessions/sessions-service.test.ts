@@ -3192,6 +3192,72 @@ describe('agent-created workspace peers', () => {
   });
 });
 
+describe("launchBy: 'board' (спека диспетчера доски, Р11; спека запуска рецепта, 3)", () => {
+  it('deferLaunch: pending с origin board, без createdBy и без резерва; создание учтено; launch by board берёт резерв с актором board', async () => {
+    const work = await createWork(project, { title: 'Board', goal: '' });
+    const pty = createPtyManager(fakeHost());
+    const start = vi.spyOn(pty, 'start');
+    const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity());
+    try {
+      const ref = await service.create({ projectPath: project, workId: work.work.id, provider: 'claude', label: 'b-012 · Executor · bd7-1', task: 'Started from the board', parent: null, launchBy: 'board', deferLaunch: true });
+      const pending = await readMap(project, work.work.id);
+      const session = pending.sessions.find(row => row.id === ref.sessionId)!;
+      expect(session).toMatchObject({ lifecycle: 'pending', origin: 'board' });
+      expect(session.createdBy ?? null).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+      expect(pending.resources?.attempts ?? []).toEqual([]);
+      expect(pending.resources?.spawned).toBe(1);
+      expect(pending.resources?.recent).toEqual([expect.objectContaining({ kind: 'session', room: null })]);
+      await service.launch(ref, 'launch', { by: 'board' });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect((await readMap(project, work.work.id)).resources?.attempts.find(row => row.session === ref.sessionId)).toMatchObject({ actor: 'board', state: 'spent' });
+    } finally { await service.stopAll(); }
+  });
+
+  it('без deferLaunch: резерв при создании с актором board, запуск сразу; origin board и без поля origin на входе', async () => {
+    const work = await createWork(project, { title: 'Board', goal: '' });
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    try {
+      // Даже переданный обвязкой `origin` не перекрывает доску: отметка `board` — всегда.
+      const ref = await service.create({ projectPath: project, workId: work.work.id, provider: 'claude', label: 'Board', task: 'Implement', parent: null, launchBy: 'board', origin: 'assistant' });
+      const map = await readMap(project, work.work.id);
+      expect(map.sessions.find(row => row.id === ref.sessionId)?.origin).toBe('board');
+      expect(map.resources?.attempts.find(row => row.session === ref.sessionId)).toMatchObject({ actor: 'board', state: 'spent' });
+    } finally { await service.stopAll(); }
+  });
+
+  it('исчерпан workNewSessions — ResourceDeniedError new-sessions/work, сессии в карте нет', async () => {
+    setEnv('PARLEY_WORK_NEW_SESSIONS', '1');
+    const work = await createWork(project, { title: 'Board', goal: '' });
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Board', task: 'Implement', parent: null, launchBy: 'board' as const, deferLaunch: true };
+    await service.create(input);
+    await expect(service.create(input)).rejects.toMatchObject({ name: 'ResourceDeniedError', code: 'new-sessions', scope: 'work', limit: 1 });
+    expect((await readMap(project, work.work.id)).sessions).toHaveLength(1);
+  });
+
+  it('работа в архиве — отказ, сессии в карте нет', async () => {
+    const work = await createWork(project, { title: 'Board', goal: '' });
+    await updateMap(project, work.work.id, map => { map.work.status = 'archived'; });
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    await expect(service.create({ projectPath: project, workId: work.work.id, provider: 'claude', label: 'Board', task: 'Implement', parent: null, launchBy: 'board', deferLaunch: true }))
+      .rejects.toThrow('archived');
+    expect((await readMap(project, work.work.id)).sessions).toHaveLength(0);
+  });
+
+  it('launchBy с requestedBy — bad_request; пустая задача — отказ; deferLaunch с requestedBy s-12 — отказ', async () => {
+    const work = await createWork(project, { title: 'Board', goal: '' });
+    const caller = await createPendingSession(project, work.work.id, { provider: 'claude', label: 'Caller', task: 'Coordinate', parent: null, contextFrom: [] });
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Board', task: 'Implement', parent: null };
+    await expect(service.create({ ...input, launchBy: 'board', requestedBy: caller })).rejects.toMatchObject({ name: 'HostError', code: 'bad_request' });
+    await expect(service.create({ ...input, launchBy: 'board', requestedBy: ENGINE, deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(service.create({ ...input, launchBy: 'board', task: '  ' })).rejects.toMatchObject({ code: 'bad_request', message: 'Agent-created sessions require a workspace and task.' });
+    await expect(service.create({ ...input, requestedBy: 's-12', deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may defer a session launch.' });
+    expect((await readMap(project, work.work.id)).sessions).toHaveLength(1);
+  });
+});
+
 describe('происхождение сессии при создании (спека запуска рецепта, 5.1)', () => {
   const START = { key: 'rk-1', row: 2, at: '2026-12-07T10:00:00.000Z' };
 
