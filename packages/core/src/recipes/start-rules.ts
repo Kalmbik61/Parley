@@ -101,8 +101,17 @@ const inWindow = (iso: string, now: number): boolean => {
   return Number.isFinite(at) && now - at < RESOURCE_WINDOW_MS;
 };
 
-/** Число запусков за час: комнаты со `start`, упавшие попытки без комнаты и идущие в этом процессе (спека 5.3). */
-export function checkRecipeStartRate(map: WorkMap, inFlight: ReadonlySet<string>, now: number): RecipeStartRefusal | null {
+/**
+ * Число запусков за час: комнаты со `start`, упавшие попытки без комнаты и идущие в этом процессе (спека 5.3).
+ * `continuing` — ключ, чей незаконченный запуск продолжает этот вызов: его упавшая попытка уже занимает место, и повтор
+ * не отказывается из-за своего же места. Комнаты со `start` считаются все, с этим ключом тоже.
+ */
+export function checkRecipeStartRate(
+  map: WorkMap,
+  inFlight: ReadonlySet<string>,
+  now: number,
+  continuing?: string,
+): RecipeStartRefusal | null {
   const counted = new Set<string>();
   let count = 0;
   for (const room of map.rooms) {
@@ -113,7 +122,7 @@ export function checkRecipeStartRate(map: WorkMap, inFlight: ReadonlySet<string>
   const failed = new Set<string>();
   for (const session of map.sessions) {
     const start = session.recipeStart;
-    if (start === undefined || !inWindow(start.at, now) || counted.has(start.key)) continue;
+    if (start === undefined || !inWindow(start.at, now) || counted.has(start.key) || start.key === continuing) continue;
     failed.add(start.key);
   }
   count += failed.size;

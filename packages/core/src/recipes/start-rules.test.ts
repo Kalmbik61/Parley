@@ -205,6 +205,38 @@ describe('число запусков', () => {
   });
 });
 
+describe('продолжение незаконченного запуска', () => {
+  it('две комнаты и упавший запуск K: с continuing K — допуск, без него — recipe-limit', () => {
+    const map = emptyMap();
+    startedRoom(map, 'k1', 40);
+    startedRoom(map, 'k2', 20);
+    failedStart(map, 'K', 0, 5);
+    expect(checkRecipeStartRate(map, new Set(), NOW)?.code).toBe('recipe-limit');
+    expect(checkRecipeStartRate(map, new Set(), NOW, 'K')).toBeNull();
+  });
+
+  it('три комнаты в окне и сессии K старше окна — recipe-limit и с continuing K', () => {
+    const map = emptyMap();
+    for (const minutes of [50, 30, 10]) startedRoom(map, `k${minutes}`, minutes);
+    failedStart(map, 'K', 0, 90);
+    expect(checkRecipeStartRate(map, new Set(), NOW, 'K')?.code).toBe('recipe-limit');
+  });
+
+  it('комната с ключом K считается и при continuing K; другой упавший ключ J считается', () => {
+    const map = emptyMap();
+    startedRoom(map, 'K', 30);
+    startedRoom(map, 'k2', 20);
+    failedStart(map, 'J', 0, 5);
+    expect(checkRecipeStartRate(map, new Set(), NOW, 'K')?.code).toBe('recipe-limit');
+    const other = emptyMap();
+    startedRoom(other, 'k1', 30);
+    failedStart(other, 'J', 0, 10);
+    failedStart(other, 'K', 0, 5);
+    expect(checkRecipeStartRate(other, new Set(), NOW, 'K')).toBeNull();
+    expect(checkRecipeStartRate(other, new Set(['k4']), NOW, 'K')?.code).toBe('recipe-limit');
+  });
+});
+
 describe('поиск по ключу', () => {
   it('roomByStartKey не находит комнату в архиве', () => {
     const map = emptyMap();
