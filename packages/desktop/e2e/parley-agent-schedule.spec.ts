@@ -315,12 +315,14 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(nav.locator('[data-agents-waiting="1"]')).toBeVisible();
     // Уведомление хоста в строке статуса — его собственное предложение с именем агента.
     const notice = window.getByText(`Schedule for "${AGENT_NAME}" is paused: the agent file changed after the schedule was saved.`, { exact: true });
-    // Текст держит `<span class="truncate">` строки статуса (`StatusBar.tsx`, `noticeLine`): при 800 px он может быть обрезан
-    // многоточием, но в DOM лежит целиком, поэтому проверяется текст элемента, а не видимость.
+    // Текст держит `<span class="truncate">` строки статуса (`StatusBar.tsx`, `noticeLine`): свежее уведомление минуту держит
+    // минимальную ширину, поэтому при 800 px оно на экране и шире нуля; в DOM текст лежит целиком, даже если обрезан многоточием.
     await expect(notice).toHaveCount(1);
     await expect(notice).toHaveText(`Schedule for "${AGENT_NAME}" is paused: the agent file changed after the schedule was saved.`);
     const noticeBox = await notice.boundingBox();
     console.log(`[schedule] notice box: ${noticeBox === null ? 'none' : `${noticeBox.width}x${noticeBox.height}`}`);
+    await expect(notice).toBeInViewport();
+    expect(noticeBox?.width ?? 0).toBeGreaterThan(0);
     // Запусков не прибавилось: ни строки в списке, ни старта заглушки, ни записи «skipped».
     await expect(runRows).toHaveCount(1);
     await expect(row.locator('[data-schedule-last]')).toHaveText(/^Last run: done · /);
