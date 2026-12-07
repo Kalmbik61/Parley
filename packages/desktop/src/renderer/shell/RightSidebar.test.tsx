@@ -229,7 +229,7 @@ describe('вкладка Agents (спека 2026-10-07, 5.1)', () => {
   it('третья кнопка; выбор пишет tab agents, панель — AgentsPanel', async () => {
     const saveUi = vi.spyOn(bridge.app, 'saveUi');
     await renderShell([ENTRY]);
-    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Subagents' }));
     expect(saveUi).toHaveBeenLastCalledWith({ rightSidebar: { open: true, width: 320, tab: 'agents' } });
     expect(screen.getByTestId('agents-panel')).toBeTruthy();
   });
