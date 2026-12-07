@@ -155,6 +155,18 @@ describe('DelegateDialog · рецепт', () => {
     expect(document.querySelector('[data-card-action="delegate-go"]')!.hasAttribute('disabled')).toBe(true);
   });
 
+  it('в режиме рецепта чекбокса Own worktree нет и уходит worktree: false; в режиме роли он возвращается со своим значением', async () => {
+    await open();
+    fireEvent.click(document.querySelector('[data-delegate-field="worktree"]')!);
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="recipe"]')!); });
+    expect(document.querySelector('[data-delegate-field="worktree"]')).toBeNull();
+    fireEvent.change(document.querySelector('[data-delegate-field="recipe"]')!, { target: { value: 'builtin:review' } });
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'recipe', recipeId: 'builtin:review' }, worktree: false });
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="role"]')!); });
+    expect(document.querySelector('[data-delegate-field="worktree"]')?.getAttribute('data-state')).toBe('checked');
+  });
+
   it('рецепт не выбран — кнопка выключена; без recipes.list переключателя нет, форма как для роли', async () => {
     await open();
     await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="recipe"]')!); });

@@ -91,7 +91,7 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
       const { id } = await ensureId(bridge, card);
       await bridge.call('board.dispatch.delegate', {
         projectPath: card.project.projectPath, workProjectPath: entry.projectPath, cardId: id, workId: entry.map.work.id,
-        target: mode === 'recipe' ? { kind: 'recipe', recipeId } : { kind: 'role', role: roleId }, provider, model: null, worktree: worktreeAvailable && worktree,
+        target: mode === 'recipe' ? { kind: 'recipe', recipeId } : { kind: 'role', role: roleId }, provider, model: null, worktree: mode === 'role' && worktreeAvailable && worktree,
       });
       void useDispatchStore.getState().refresh(bridge, card.project.projectPath);
       onClose();
@@ -166,7 +166,7 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
           <div className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.workField}
             <span className="truncate text-sm font-normal text-foreground" data-delegate-field="work" title={entry?.projectPath}>{entry === null ? S.backlog.noWorkspace : entry.map.work.title}</span>
           </div>
-          {worktreeAvailable && (
+          {worktreeAvailable && mode === 'role' && (
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={worktree} data-delegate-field="worktree" onCheckedChange={value => setWorktree(value === true)} />
               {D.ownWorktree}
