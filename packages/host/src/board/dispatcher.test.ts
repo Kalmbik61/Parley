@@ -236,9 +236,25 @@ describe('board dispatcher: delegate and start', () => {
     t.advance(BOARD_START_DELAY_MS);
     await t.dispatcher.tick();
     expect(t.row(row.id)).toMatchObject({
-      state: 'returning', returnTo: { state: 'waiting', reason: 'limit-work' }, returnTries: 1, attempts: 0, retries: 1,
+      state: 'returning', reason: 'limit-work', returnTo: { state: 'waiting', reason: 'limit-work' }, returnTries: 1, attempts: 0, retries: 1,
     });
     expect(t.closed).toHaveLength(1);
+  });
+
+  it('returning после исчерпанных повторов сам говорит причину: reason retries-used, detail — код limit-work', async () => {
+    const t = setup();
+    t.hooks.launch = async () => { throw budgetRefusal(); };
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    for (let i = 0; i < BOARD_RETRIES_MAX; i += 1) {
+      if (i === BOARD_RETRIES_MAX - 1) t.hooks.move = async () => { throw new Error('disk'); };
+      await t.dispatcher.tick();
+      t.advance(BOARD_TICK_MS);
+    }
+    expect(t.row(row.id)).toMatchObject({
+      state: 'returning', reason: 'retries-used', detail: 'limit-work', returnTo: { state: 'failed', reason: 'retries-used' },
+    });
+    expect(t.notices).toHaveLength(1);
   });
 
   it('I8: cancel во время await create — созданная сессия закрыта, launch не зван, запись cancelled', async () => {
