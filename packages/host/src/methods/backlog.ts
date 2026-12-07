@@ -12,6 +12,7 @@ import type { RequestInfo } from '../context.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
 import { HostError } from '../errors.js';
 import { knownMap, takeCard } from '../backlog/take-card.js';
+import type { BoardDispatcher } from '../board/dispatcher.js';
 
 export type BacklogHandlers = { [M in BacklogMethodName]: (params: BacklogMethodParams<M>, request?: RequestInfo) => Promise<BacklogMethodResults[M]> };
 
@@ -113,7 +114,10 @@ async function planIdsOf(sharedDir: string): Promise<Set<string>> {
   return ids;
 }
 
-export function createBacklogHandlers(service?: BacklogService): BacklogHandlers {
+/** Which methods change a card the dispatcher may be waiting on or running (the window's moves, edits, takes, transfers). */
+const CARD_METHODS = new Set<BacklogMethodName>(['backlog.move', 'backlog.remove', 'backlog.transfer', 'backlog.take', 'backlog.update']);
+
+export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pick<BoardDispatcher, 'cardChanged'>): BacklogHandlers {
   const validate = <M extends BacklogMethodName>(method: M, params: BacklogMethodParams<M>): BacklogMethodParams<M> => {
     const parsed = backlogMethodSchemas[method].safeParse(params);
     if (!parsed.success) throw new HostError('bad_request', hostText('invalidBacklog'));
@@ -127,7 +131,7 @@ export function createBacklogHandlers(service?: BacklogService): BacklogHandlers
       return await readBacklogSnapshot(params.projectPath, diagnostics ?? []);
     } catch (error) { throw safeError(error); }
   };
-  return {
+  const handlers: BacklogHandlers = {
     'backlog.subscribe': async (params, request) => {
       try {
         const input = validate('backlog.subscribe', params);
@@ -188,4 +192,24 @@ export function createBacklogHandlers(service?: BacklogService): BacklogHandlers
     'backlog.preferences.set': params => run('backlog.preferences.set', params, async input => { await setBacklogRule(input.projectPath, input.rule); }),
     'backlog.file.set': params => run('backlog.file.set', params, async input => setBacklogFile(input.projectPath, input.file)),
   };
+  if (dispatcher === undefined) return handlers;
+  // After a SUCCESSFUL write only; the dispatcher's own failure never changes the answer of the method.
+  // The older `index` way names no card id, so it tells the dispatcher nothing; the window sends ids.
+  const notify = async (params: { projectPath: string; id?: string | undefined }): Promise<void> => {
+    try {
+      if (params.id === undefined) return;
+      dispatcher.cardChanged((await sharedProjectPaths(params.projectPath)).context.projectPath, params.id);
+    } catch { /* ignored */ }
+  };
+  const wrapped = { ...handlers };
+  for (const method of CARD_METHODS) {
+    const inner = handlers[method as keyof BacklogHandlers] as (params: never, request?: RequestInfo) => Promise<unknown>;
+    (wrapped as Record<string, unknown>)[method] = async (params: { projectPath: string; id?: string }, request?: RequestInfo) => {
+      const result = await inner(params as never, request);
+      await notify(params);
+      return result;
+    };
+  }
+  return wrapped;
 }
+

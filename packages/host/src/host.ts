@@ -33,7 +33,9 @@ import {
   isTrusted,
   isRoomArchived,
   isStaleHostLock,
+  limitsFromConfig,
   loadConfig,
+  markBoardReview,
   loadProviders,
   PARLEY,
   providerFamily,
@@ -51,6 +53,7 @@ import {
   sessionMcpExtraToolNames,
   providerReadinessError,
   readHostLock,
+  readBoardItems,
   readMap,
   readSecret,
   rewriteArtifactRefs,
@@ -141,6 +144,10 @@ import { createAgentRunReady } from './parley-agents/run-ready.js';
 import { createAgentRuns } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
 import { scheduleNotice } from './methods/parley-agents.js';
+import { createBoardDispatcher } from './board/dispatcher.js';
+import { createDispatchStore } from './board/dispatch-store.js';
+import { lastLetterFrom, wireSigns } from './board/signs.js';
+import { returnTakenCard, takeCard } from './backlog/take-card.js';
 import { createScheduler } from './parley-agents/scheduler.js';
 import type { Scheduler } from './parley-agents/scheduler.js';
 import { createScheduleStore } from './parley-agents/schedules.js';
@@ -1307,6 +1314,35 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
     log: (line) => log.info(line),
   });
+  // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
+  const dispatchStore = createDispatchStore(sideDb);
+  const boardDispatcher = createBoardDispatcher({
+    store: dispatchStore,
+    sessions: sessionsService,
+    take: takeCard,
+    readCards: async (projectPath) => (await readBoardItems(projectPath)).items,
+    returnCard: (projectPath, id, runRef) => returnTakenCard({ projectPath, id, taken: runRef }),
+    readMap: (projectPath, workId) => readMap(projectPath, workId),
+    markReview: (projectPath, ids, takenBy) => markBoardReview(projectPath, ids, takenBy),
+    limits: async () => limitsFromConfig((await loadConfig()).config),
+    leanAgents: async () => (await loadConfig()).config.leanAgents,
+    roleTitle: async (projectPath, role) =>
+      roleSummaries(await roleCatalog(projectPath, { codex: true })).roles.find((candidate) => candidate.id === role)?.name ?? null,
+    activityOf: (ref) => activityService.get(ref),
+    lastLetterFrom,
+    heldOf: (ref) => consentsService.heldFor(ref),
+    notify: ({ text }) =>
+      handle.context.broadcast('host.notice', {
+        kind: 'board-start-failed', ref: null, text: text.in(handle.context.locale?.()), at: new Date().toISOString(),
+      }),
+    log: (line) => log.info(line),
+  });
+  boardDispatcher.onChanged((projectPath) => handle.context.broadcast('board.dispatch.changed', { projectPath }));
+  let unwireBoardSigns: (() => void) | undefined;
+  handle.context.onShutdown(async () => {
+    unwireBoardSigns?.();
+    boardDispatcher.stop();
+  });
   // Request голосовых поручений: durable в той же базе, связан с job по ключу; закрытие голоса job не отменяет.
   const assistantRequests = createRequests({ db: sideDb, jobs: assistantJobs });
   jobPrompt = createJobPrompt({
@@ -1546,6 +1582,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     roleCatalog,
     backlog: backlogService,
+    boardDispatch: { dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId) },
     planEffects,
     autonomousEngine,
     history,
@@ -1795,6 +1832,18 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       agentScheduler.start();
     } catch (error) {
       log.warn('agent scheduler: start failed', { error: String(error) });
+    }
+    // Диспетчер доски: догонка простоя и разбор `starting` прошлого хоста, потом тик и признаки жизни. Сбой хост не останавливает.
+    try {
+      await boardDispatcher.recover();
+    } catch (error) {
+      log.warn('board dispatcher: recovery failed', { error: String(error) });
+    }
+    try {
+      boardDispatcher.start();
+      unwireBoardSigns = wireSigns({ activity: activityService, dispatcher: boardDispatcher, watched: () => boardDispatcher.watched() });
+    } catch (error) {
+      log.warn('board dispatcher: start failed', { error: String(error) });
     }
   } else {
     // Первое чтение отказало (битый works-index.json — спека 10, «Карта повреждена»): сбой не

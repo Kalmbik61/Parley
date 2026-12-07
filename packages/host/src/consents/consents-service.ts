@@ -41,6 +41,8 @@ type DecisionResult = { applied: boolean; state: ConsentCard['state'] };
 export interface ConsentsService {
   /** Только ждущие карточки. */
   list(): ConsentCard[];
+  /** Ждущая карточка держит запуск этой сессии: только чтение. */
+  heldFor(ref: SessionRef): boolean;
   /** Одна карточка на `folder`: второй запрос добавляет удержание к ждущей карточке. */
   request(
     input: { projectPath: string; folder: string; requestedBy: FolderTrustCard['requestedBy'] },
@@ -376,6 +378,7 @@ export function createConsentsService(deps: ConsentsDeps): ConsentsService {
   }
 
   return {
+    heldFor: (ref) => pending().some((card) => (state.holds[card.id] ?? []).some((hold) => refKey(hold.ref) === refKey(ref))),
     list: () => [...pending(), ...[...liveMcp.values()].map(({ card }) => card)].map((card) => ({ ...card })),
 
     request(input, hold) {

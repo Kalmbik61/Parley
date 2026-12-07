@@ -52,6 +52,8 @@ import type { VoiceTelemetry } from '../voice/telemetry.js';
 import { createVoiceHandlers, type VoiceDeps } from './voice.js';
 import { createAuthHandlers } from './auth.js';
 import { createBacklogHandlers } from './backlog.js';
+import { createBoardDispatchHandlers } from './board-dispatch.js';
+import type { BoardDispatchMethodDeps } from './board-dispatch.js';
 import { createCapacityHandlers } from './capacity.js';
 import { createConsentHandlers } from './consents.js';
 import { contextLetter, contextMessages, contextText } from './context-pages.js';
@@ -137,6 +139,8 @@ export interface MethodDeps {
   roleCatalog?: ReturnType<typeof createCachedCatalog>;
   /** Live project backlog subscriptions; manual methods also work without this service. */
   backlog?: BacklogService;
+  /** Диспетчер доски (`board.dispatch.*`, окно); без него методов нет, а методы бэклога карточку не сообщают. */
+  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged'> };
   /** One host authority for durable plan delivery and export retries. */
   planEffects?: PlanEffectsService;
   autonomousEngine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>;
@@ -315,7 +319,8 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   const compaction = deps.compaction === undefined ? null : createCompactionMethods(deps.compaction);
 
   const methods: Partial<Record<MethodName, AnyHandler>> = {
-    ...createBacklogHandlers(deps.backlog),
+    ...createBacklogHandlers(deps.backlog, deps.boardDispatch?.dispatcher),
+    ...(deps.boardDispatch === undefined ? {} : createBoardDispatchHandlers(deps.boardDispatch)),
     ...createJournalHandlers(deps.works),
     ...createMemoryHandlers(),
     ...createHistoryHandlers(),

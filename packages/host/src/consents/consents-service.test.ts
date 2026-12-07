@@ -77,6 +77,16 @@ describe('ConsentsService', () => {
     ]);
   });
 
+  it('heldFor: true, пока ждущая карточка держит запуск этой сессии', async () => {
+    const { service } = build();
+    expect(service.heldFor(ref('s-02'))).toBe(false);
+    const card = service.request(input, hold('s-02'));
+    expect(service.heldFor(ref('s-02'))).toBe(true);
+    expect(service.heldFor(ref('s-09'))).toBe(false);
+    await service.decide(card.id, 'allow');
+    expect(service.heldFor(ref('s-02'))).toBe(false);
+  });
+
   it('request: тот же запуск дважды — одно удержание; другая папка — другая карточка', async () => {
     const { service, continueLaunch } = build();
 

@@ -13,6 +13,7 @@ import {
   NOTIFICATIONS,
   PROTOCOL_VERSION,
   ROOMS_MAIL_FEATURE,
+  BOARD_DISPATCH_FEATURE,
   WORKS_SYNC_FEATURE,
   encodeLine,
 } from '@parley/protocol';
@@ -623,9 +624,16 @@ describe('роль remote: белый список этапа A (спека мо
     expect(remote.answer.methods).toContain('hello');
     expect(remote.answer.methods).toContain('works.list');
     expect(remote.answer.features).toContain(REMOTE_POLICY_FEATURE);
+    // Диспетчер доски: флаг только в локальном `hello`, методы удалённому клиенту закрыты.
+    expect(remote.answer.features).not.toContain(BOARD_DISPATCH_FEATURE);
+    expect(remote.answer.methods).not.toContain('board.dispatch.list');
+    remote.client.send({ id: 12, method: 'board.dispatch.list', params: { projectPath: '/p' } });
+    expect((await remote.client.next()).error).toMatchObject({ code: 'unknown_method' });
 
     const desktop = await connectAs(home, token, 'desktop');
     expect(desktop.answer.methods).toEqual(protocolMethods());
+    expect(desktop.answer.methods).toContain('board.dispatch.list');
+    expect(desktop.answer.features).toContain(BOARD_DISPATCH_FEATURE);
     expect(desktop.answer.features).toContain(REMOTE_POLICY_FEATURE);
     for (const { features } of [remote.answer, desktop.answer]) {
       expect(features.includes('grok-shared-terminal')).toBe(process.platform !== 'win32');

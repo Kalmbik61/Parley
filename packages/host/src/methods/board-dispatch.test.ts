@@ -1,0 +1,126 @@
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BOARD_ATTEMPTS_MAX, createWork, openMemoryDb, readBoardItems } from '@parley/core';
+import { dispatchView } from '@parley/protocol';
+import { createDispatchStore } from '../board/dispatch-store.js';
+import { createBoardDispatcher } from '../board/dispatcher.js';
+import type { BoardDispatcher } from '../board/dispatcher.js';
+import { createBacklogHandlers } from './backlog.js';
+import { createBoardDispatchHandlers } from './board-dispatch.js';
+
+let root: string;
+let project: string;
+let previous: string | undefined;
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-board-dispatch-')));
+  project = root;
+  previous = process.env['PARLEY_HOME'];
+  process.env['PARLEY_HOME'] = path.join(root, 'home');
+});
+afterEach(async () => {
+  if (previous === undefined) delete process.env['PARLEY_HOME']; else process.env['PARLEY_HOME'] = previous;
+  await rm(root, { recursive: true, force: true });
+});
+
+function build(cardChangedThrows = false) {
+  const store = createDispatchStore(openMemoryDb());
+  const dispatcher = createBoardDispatcher({
+    store,
+    sessions: { create: vi.fn(), launch: vi.fn(), close: vi.fn() } as never,
+    take: vi.fn(),
+    readCards: async (p) => (await readBoardItems(p)).items,
+    returnCard: async () => true,
+    readMap: vi.fn(),
+    markReview: vi.fn(),
+    limits: vi.fn(),
+    roleTitle: async () => 'Executor',
+    leanAgents: async () => false,
+    notify: () => {},
+  } as never);
+  const changed: string[] = [];
+  dispatcher.onChanged((p) => changed.push(p));
+  const base = dispatcher.cardChanged.bind(dispatcher);
+  const guarded: BoardDispatcher = {
+    ...dispatcher,
+    cardChanged: (p, id) => { if (cardChangedThrows) throw new Error('boom'); base(p, id); },
+  };
+  const methods = createBoardDispatchHandlers({ dispatcher, get: (id) => store.get(id) }) as Record<string, (params: unknown) => Promise<any>>;
+  const backlog = createBacklogHandlers(undefined, guarded);
+  return { store, dispatcher, methods, backlog, changed };
+}
+
+async function setup(env = build()) {
+  const work = await createWork(project, { title: 'Work' });
+  const added = await env.backlog['backlog.add']({ projectPath: project, title: 'Update zod' });
+  const cardId = added.items[0]!.id!;
+  const params = {
+    projectPath: project, workProjectPath: project, cardId, workId: work.work.id,
+    target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false,
+  };
+  return { ...env, workId: work.work.id, cardId, params };
+}
+
+describe('board.dispatch methods', () => {
+  it('delegate writes a waiting record without internal fields and sends the change event', async () => {
+    const { methods, params, changed } = await setup();
+    const view = await methods['board.dispatch.delegate']!(params);
+    expect(view).toMatchObject({ state: 'waiting', cardId: params.cardId, attempts: 0 });
+    expect(dispatchView.safeParse(view).success).toBe(true);
+    for (const key of ['retries', 'ackAt', 'returnTo', 'returnTries', 'seenResult', 'seenSummaryHash']) expect(view).not.toHaveProperty(key);
+    expect(changed).toEqual([project]);
+    expect(await methods['board.dispatch.list']!({ projectPath: project })).toHaveLength(1);
+  });
+
+  it('answers not_found for an unknown record', async () => {
+    const { methods } = await setup();
+    for (const name of ['cancel', 'startNow', 'retry', 'keepWaiting', 'clear']) {
+      await expect(methods[`board.dispatch.${name}`]!({ rowId: 'bd99' }), name).rejects.toMatchObject({ code: 'not_found' });
+    }
+  });
+
+  it('refuses a recipe target in stage 1', async () => {
+    const { methods, params } = await setup();
+    await expect(methods['board.dispatch.delegate']!({ ...params, target: { kind: 'recipe', recipeId: 'r' } }))
+      .rejects.toMatchObject({ code: 'bad_request', message: 'Recipes are not available on this host yet.' });
+  });
+
+  it('refuses an unknown work and a work of another project', async () => {
+    const { methods, params } = await setup();
+    await expect(methods['board.dispatch.delegate']!({ ...params, workId: 'w-9999' })).rejects.toMatchObject({ code: 'not_found' });
+    const other = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-board-other-')));
+    try {
+      const foreign = await createWork(other, { title: 'Other' });
+      await expect(methods['board.dispatch.delegate']!({ ...params, workProjectPath: other, workId: foreign.work.id }))
+        .rejects.toMatchObject({ code: 'bad_request' });
+    } finally { await rm(other, { recursive: true, force: true }); }
+  });
+
+  it('retry after all attempts are used is a conflict with the fixed sentence', async () => {
+    const { methods, params, store } = await setup();
+    const row = store.insert({
+      cardProjectPath: project, workProjectPath: project, cardId: params.cardId, workId: params.workId, trigger: 'delegate',
+      target: params.target as never, provider: 'claude', model: null, worktree: false, prompt: '', state: 'failed', reason: 'retries-used',
+      detail: '', startAt: new Date().toISOString(), attempts: BOARD_ATTEMPTS_MAX, retries: 0, returnTo: null, returnTries: 0,
+      seenResult: null, seenSummaryHash: null, label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: null,
+    });
+    await expect(methods['board.dispatch.retry']!({ rowId: row.id })).rejects.toMatchObject({
+      code: 'conflict', message: 'All 3 attempts are used. Clear Delegate to start over.',
+    });
+  });
+
+  it('backlog.move of a waiting card to Done cancels the record', async () => {
+    const { methods, params, backlog, store } = await setup();
+    const view = await methods['board.dispatch.delegate']!(params);
+    await backlog['backlog.move']({ projectPath: project, id: params.cardId, to: 'done', version: (await backlog['backlog.get']({ projectPath: project })).version });
+    await vi.waitFor(() => expect(store.get(view.id)?.state).toBe('cancelled'));
+  });
+
+  it('a failing cardChanged never changes the answer of the backlog method', async () => {
+    const { backlog, params } = await setup(build(true));
+    const snapshot = await backlog['backlog.move']({ projectPath: project, id: params.cardId, to: 'done', version: (await backlog['backlog.get']({ projectPath: project })).version });
+    expect(snapshot.items.find((item) => item.id === params.cardId)?.state).toBe('done');
+  });
+});
