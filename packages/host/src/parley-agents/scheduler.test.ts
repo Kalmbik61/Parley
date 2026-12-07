@@ -158,8 +158,10 @@ const gate = (): { promise: Promise<void>; open(): void } => {
 const runsOf = (t: Setup, scheduleId = 'sch-1') => t.runs.list({ scheduleId, limit: 100 });
 
 afterEach(() => {
-  vi.useRealTimers();
+  // Сначала шпионы, потом настоящие таймеры: шпион на setTimeout под подставными часами оборачивает подставной setTimeout, и
+  // `useRealTimers` до `restoreAllMocks` оставил бы его глобальным для следующих тестов.
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('планировщик агентов: тик', () => {
@@ -874,7 +876,8 @@ describe('планировщик агентов: таймер', () => {
   });
 
   it('таймер не держит процесс: unref() вызывается', () => {
-    const t = setup(); // настоящие таймеры: первый тик далеко (0.9 разброса), stop() его снимает
+    vi.useRealTimers(); // прототип берётся у настоящего таймера, что бы ни шло раньше
+    const t = setup(); // первый тик далеко (0.9 разброса), stop() его снимает
     const probe = setTimeout(() => {}, 0);
     clearTimeout(probe);
     const unref = vi.spyOn(Object.getPrototypeOf(probe) as { unref(): unknown }, 'unref');
