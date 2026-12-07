@@ -1,9 +1,9 @@
 import { hostText } from '../host-text.js';
 import path from 'node:path';
 import {
-  SharedStateError, boardMove, boardTake, boardTransfer, ensureBoardInbox, planBacklogIds, readBoardItems, inspectSharedIgnore, isRoomArchived, isRoomClosed, acceptBacklogSuggestion, addBacklogItem, dismissBacklogSuggestion, listBacklogSuggestions,
-  readBacklog, readMap, readProjectPreferences, readSharedFile, readWorksIndex, setBacklogFile, setBacklogRule, sharedProjectPaths,
-  updateBacklogItem, removeBacklogItem, workVersion,
+  SharedStateError, boardMove, boardTransfer, ensureBoardInbox, planBacklogIds, readBoardItems, inspectSharedIgnore, acceptBacklogSuggestion, addBacklogItem, dismissBacklogSuggestion, listBacklogSuggestions,
+  readMap, readProjectPreferences, readSharedFile, readWorksIndex, setBacklogFile, setBacklogRule, sharedProjectPaths,
+  updateBacklogItem, removeBacklogItem,
 } from '@parley/core';
 import type { SharedDiagnostic } from '@parley/core';
 import { BACKLOG_SNAPSHOT_MAX_BYTES, backlogMethodSchemas, backlogSnapshot } from '@parley/protocol';
@@ -11,6 +11,7 @@ import type { BacklogAuthor, BacklogMethodName, BacklogMethodParams, BacklogMeth
 import type { RequestInfo } from '../context.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
 import { HostError } from '../errors.js';
+import { knownMap, takeCard } from '../backlog/take-card.js';
 
 export type BacklogHandlers = { [M in BacklogMethodName]: (params: BacklogMethodParams<M>, request?: RequestInfo) => Promise<BacklogMethodResults[M]> };
 
@@ -24,16 +25,6 @@ function safeError(error: unknown): HostError {
 }
 function absolute(projectPath: string): void {
   if (!path.isAbsolute(projectPath) || projectPath.includes('\0')) throw new HostError('bad_request', hostText('absoluteProjectPath'));
-}
-
-async function knownMap(projectPath: string, workId: string) {
-  // Карта — строки базы (спека хранилища 6.9): известна та работа, что лежит под этим проектом и загружается.
-  // Версия — до карты: запись между ними даст запоздавший `revision`, а не устаревшую карту под свежим. Путь проекта в
-  // `revision` не входит: он уже есть в `author.projectPath`, а длина строки в протоколе ограничена.
-  const version = workVersion(projectPath, workId);
-  const map = await readMap(projectPath, workId);
-  if (version === undefined || map.work.id !== workId || map.sessions.length > 100_000) throw new SharedStateError('shared-state-unsafe');
-  return { map, project: projectPath, revision: `${workId}:${version}` };
 }
 
 /** Suggestions lack a persisted project identity. Only a unique verified known map proves the author. */
@@ -102,35 +93,7 @@ export async function readBacklogSnapshot(projectPath: string, diagnostics: Shar
   throw new SharedStateError('backlog-conflict');
 }
 
-async function take(params: BacklogMethodParams<'backlog.take'>): Promise<SharedDiagnostic[]> {
-  absolute(params.target.projectPath);
-  const [source, target] = await Promise.all([sharedProjectPaths(params.projectPath), sharedProjectPaths(params.target.projectPath)]);
-  if (source.context.projectPath !== target.context.projectPath) throw new HostError('bad_request', hostText('targetOtherProject'));
-  const map = (await knownMap(params.target.projectPath, params.target.workId).catch(() => null))?.map;
-  if (!map || map.work.status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
-  let taken: string;
-  if ('roomId' in params.target) {
-    const roomId = params.target.roomId;
-    const room = map.rooms.find(row => row.id === roomId);
-    // Архивная комната не цель для действий (архив комнат, 5.3): писать в неё нельзя, пока человек не вернёт её.
-    if (!room || isRoomClosed(map, room) || isRoomArchived(room))
-      throw new HostError('not_found', hostText('liveTargetRoom'));
-    taken = `${params.target.workId}/${params.target.roomId}`;
-  } else {
-    const sessionId = params.target.sessionId;
-    const session = map.sessions.find(row => row.id === sessionId);
-    if (!session || session.lifecycle === 'closed') throw new HostError('not_found', hostText('liveTargetSession'));
-    taken = `${params.target.workId}/${params.target.sessionId}`;
-  }
-  const document = await readBacklog(params.projectPath);
-  if (params.index !== undefined && document.version !== params.version) throw new SharedStateError('backlog-conflict');
-  const item = params.id === undefined ? document.items[params.index!] : document.items.find(row => row.id === params.id);
-  if (!item) throw new HostError('not_found', hostText('backlogItemGone'));
-  if (item.checked || (item.taken !== undefined && item.taken !== taken)) throw new SharedStateError('backlog-conflict');
-  // A lost successful response may be retried for the same existing target without recreating a room.
-  if (item.taken === taken) return [];
-  return (await boardTake(params.projectPath, params.id ?? params.index!, taken, { expectedVersion: params.version })).diagnostics;
-}
+const take = (params: BacklogMethodParams<'backlog.take'>): Promise<SharedDiagnostic[]> => takeCard(params);
 
 /** Card ids that belong to plans of works sharing this project's state directory; such cards are not transferred. */
 async function planIdsOf(sharedDir: string): Promise<Set<string>> {

@@ -1,0 +1,62 @@
+import path from 'node:path';
+import {
+  SharedStateError, boardTake, isRoomArchived, isRoomClosed, readBacklog, readMap, sharedProjectPaths, workVersion,
+} from '@parley/core';
+import type { SharedDiagnostic } from '@parley/core';
+import { hostText } from '../host-text.js';
+import { HostError } from '../errors.js';
+
+/** The live session or room a board card is taken into, with the path and id of its work. */
+export type TakeTarget = { projectPath: string; workId: string } & ({ sessionId: string } | { roomId: string });
+
+export type TakeCardInput = {
+  /** Path of the card's project. */
+  projectPath: string;
+  /** Card id; `index` (with `version`) is the window's older way to name the card. */
+  id?: string | undefined;
+  index?: number | undefined;
+  version?: string | undefined;
+  target: TakeTarget;
+};
+
+export async function knownMap(projectPath: string, workId: string) {
+  // Карта — строки базы (спека хранилища 6.9): известна та работа, что лежит под этим проектом и загружается.
+  // Версия — до карты: запись между ними даст запоздавший `revision`, а не устаревшую карту под свежим. Путь проекта в
+  // `revision` не входит: он уже есть в `author.projectPath`, а длина строки в протоколе ограничена.
+  const version = workVersion(projectPath, workId);
+  const map = await readMap(projectPath, workId);
+  if (version === undefined || map.work.id !== workId || map.sessions.length > 100_000) throw new SharedStateError('shared-state-unsafe');
+  return { map, project: projectPath, revision: `${workId}:${version}` };
+}
+
+/** Takes a board card into a live target; the same checks serve the window method and the host. */
+export async function takeCard(input: TakeCardInput): Promise<SharedDiagnostic[]> {
+  const { target } = input;
+  if (!path.isAbsolute(target.projectPath) || target.projectPath.includes('\0')) throw new HostError('bad_request', hostText('absoluteProjectPath'));
+  const [source, targetPaths] = await Promise.all([sharedProjectPaths(input.projectPath), sharedProjectPaths(target.projectPath)]);
+  if (source.context.projectPath !== targetPaths.context.projectPath) throw new HostError('bad_request', hostText('targetOtherProject'));
+  const map = (await knownMap(target.projectPath, target.workId).catch(() => null))?.map;
+  if (!map || map.work.status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
+  let taken: string;
+  if ('roomId' in target) {
+    const roomId = target.roomId;
+    const room = map.rooms.find(row => row.id === roomId);
+    // Архивная комната не цель для действий (архив комнат, 5.3): писать в неё нельзя, пока человек не вернёт её.
+    if (!room || isRoomClosed(map, room) || isRoomArchived(room))
+      throw new HostError('not_found', hostText('liveTargetRoom'));
+    taken = `${target.workId}/${target.roomId}`;
+  } else {
+    const sessionId = target.sessionId;
+    const session = map.sessions.find(row => row.id === sessionId);
+    if (!session || session.lifecycle === 'closed') throw new HostError('not_found', hostText('liveTargetSession'));
+    taken = `${target.workId}/${target.sessionId}`;
+  }
+  const document = await readBacklog(input.projectPath);
+  if (input.index !== undefined && document.version !== input.version) throw new SharedStateError('backlog-conflict');
+  const item = input.id === undefined ? document.items[input.index!] : document.items.find(row => row.id === input.id);
+  if (!item) throw new HostError('not_found', hostText('backlogItemGone'));
+  if (item.checked || (item.taken !== undefined && item.taken !== taken)) throw new SharedStateError('backlog-conflict');
+  // A lost successful response may be retried for the same existing target without recreating a room.
+  if (item.taken === taken) return [];
+  return (await boardTake(input.projectPath, input.id ?? input.index!, taken, input.version === undefined ? {} : { expectedVersion: input.version })).diagnostics;
+}
