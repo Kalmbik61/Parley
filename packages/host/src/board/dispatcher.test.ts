@@ -1,12 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_ATTEMPTS_MAX, BOARD_RETRIES_MAX, BOARD_START_DELAY_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS,
-  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, aliveRunsList, openMemoryDb,
+  BOARD_ATTEMPTS_MAX, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
+  BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
+  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, addSession, aliveRunsList, openMemoryDb, transitionSession,
 } from '@parley/core';
 import type { BoardItem, DispatchRow, ResourceLimits, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import type { HostText } from '../host-text.js';
+import type { SessionLive } from '../activity/activity-service.js';
 import type { CreateSessionInput, CreatedSession, LaunchOutcome } from '../sessions/sessions-service.js';
 import { createDispatchStore } from './dispatch-store.js';
 import { createBoardDispatcher } from './dispatcher.js';
@@ -38,11 +40,15 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
   const card = (): BoardItem => cards[0]!;
   let next = 900;
   let limits: ResourceLimits = { ...DEFAULT_RESOURCE_LIMITS, ...options.limits };
-  const map = (): WorkMap => ({
+  // Одна карта работы на тест: create, launch и close меняют её функциями ядра — строки сессий настоящей формы.
+  const work: WorkMap = {
     schemaVersion: 2,
     work: { id: WORK, title: 'w', goal: '', status: 'active', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString() },
     sessions: [],
     rooms: [],
+  };
+  const map = (): WorkMap => ({
+    ...structuredClone(work),
     ...(recent > 0 ? { resources: { seq: 0, spawned: 0, spawnedByRoom: {}, attempts: [], recent: Array.from({ length: recent }, () => ({ kind: 'session' as const, at: new Date(clock).toISOString(), room: null })) } } : {}),
   });
   let recent = 0;
@@ -51,6 +57,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     launch: async (): Promise<LaunchOutcome> => 'started',
     take: async (): Promise<void> => undefined,
     move: async (): Promise<void> => undefined,
+    readFails: 0,
   };
   const created: CreateSessionInput[] = [];
   const closed: SessionRef[] = [];
@@ -60,15 +67,20 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
       events.push('create');
       created.push(input);
       await hooks.create(input);
-      return { projectPath: input.projectPath, workId: input.workId!, sessionId: `s-${next++}` };
+      const session = addSession(work, { provider: input.provider, label: input.label, task: input.task });
+      session.id = `s-${next++}`;
+      return { projectPath: input.projectPath, workId: input.workId!, sessionId: session.id };
     }),
     launch: vi.fn(async (ref: SessionRef): Promise<LaunchOutcome> => {
       events.push(`launch ${ref.sessionId}`);
-      return hooks.launch();
+      const outcome = await hooks.launch();
+      if (outcome === 'started') transitionSession(work, ref.sessionId, 'active');
+      return outcome;
     }),
     close: vi.fn(async (ref: SessionRef): Promise<void> => {
       events.push(`close ${ref.sessionId}`);
       closed.push(ref);
+      transitionSession(work, ref.sessionId, 'closed');
     }),
   };
   const take = vi.fn(async (input: Parameters<typeof import('../backlog/take-card.js').takeCard>[0]) => {
@@ -86,16 +98,30 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     delete card().taken;
     card().state = 'backlog';
   });
+  const markReview = vi.fn(async (_path: string, ids: string[]) => {
+    for (const id of ids) if (id === card().id) card().state = 'review';
+  });
+  const activity = new Map<string, SessionLive>();
+  const letters = new Map<string, number>();
   const dispatcher = createBoardDispatcher({
     store,
     sessions,
     take,
     readCards: async () => cards.map((item) => ({ ...item })),
     moveCard,
-    readMap: async () => map(),
+    readMap: async () => {
+      if (hooks.readFails > 0) {
+        hooks.readFails -= 1;
+        throw new Error('database is locked');
+      }
+      return map();
+    },
     limits: async () => limits,
     roleTitle: async (_path, role) => (role === 'builtin:executor' ? 'Executor' : null),
     leanAgents: async () => false,
+    markReview,
+    activityOf: (ref) => activity.get(ref.sessionId),
+    lastLetterFrom: (ref) => letters.get(ref.sessionId) ?? null,
     notify: (notice: { cardId: string; text: HostText }) => notices.push({ cardId: notice.cardId, text: notice.text.english, ru: notice.text.in('ru') }),
     now: () => clock,
   });
@@ -105,7 +131,9 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
   });
   const row = (id: string): DispatchRow => store.get(id)!;
   return {
-    db, store, dispatcher, sessions, take, moveCard, cards, card, events, created, closed, notices, hooks, delegate, row,
+    db, store, dispatcher, sessions, take, moveCard, markReview, cards, card, events, created, closed, notices, hooks, delegate, row,
+    work, activity, letters,
+    session: (id: string) => work.sessions.find((candidate) => candidate.id === id)!,
     advance(ms: number) { clock += ms; },
     now: () => clock,
     setLimits(patch: Partial<ResourceLimits>) { limits = { ...DEFAULT_RESOURCE_LIMITS, ...patch }; },
@@ -357,7 +385,15 @@ describe('board dispatcher: limits', () => {
     delete base.id; delete base.createdAt; delete base.updatedAt;
     const others = [['b-004', 'running'], ['b-007', 'needs-you'], ['b-011', 'running']] as const;
     for (const [cardId, state] of others) {
-      t.store.insert({ ...(base as Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt'>), cardId, state, startAt: new Date(T0 - 1).toISOString() });
+      // Живой запуск настоящий: сессия в карте и карточка, взятая ею, — иначе тик аренды снял бы запись.
+      const session = addSession(t.work, { provider: 'claude', label: cardId, task: 't' });
+      transitionSession(t.work, session.id, 'active');
+      const runRef = `${WORK}/${session.id}`;
+      t.cards.push({ id: cardId, title: cardId, details: '', checked: false, section: null, state: 'in-progress', taken: runRef });
+      t.store.insert({
+        ...(base as Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt'>), cardId, state, runRef, lastSeenAt: new Date(T0).toISOString(),
+        startAt: new Date(T0 - 1).toISOString(),
+      });
     }
     t.advance(BOARD_START_DELAY_MS);
     await t.dispatcher.tick();
@@ -566,5 +602,370 @@ describe('board dispatcher: corrections C1–C8', () => {
     expect(error).toBeInstanceOf(HostError);
     expect((error as HostError).message).toBe('This card already waits to start or runs.');
     expect((error as HostError).displayMessage('ru')).toBe('Эта карточка уже ждёт старта или в работе.');
+  });
+});
+
+/** Запуск, доведённый до running обычным путём; возвращает запись и id сессии. */
+async function running(t: ReturnType<typeof setup>) {
+  const row = await t.delegate();
+  t.advance(BOARD_START_DELAY_MS);
+  await t.dispatcher.tick();
+  const current = t.row(row.id);
+  expect(current.state).toBe('running');
+  return { id: row.id, sessionId: current.runRef!.split('/')[1]! };
+}
+
+describe('board dispatcher: lease (1.7)', () => {
+  it('сессию закрыли — карточка в Backlog, затем failed, одно уведомление', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    transitionSession(t.work, sessionId, 'closed');
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.events.at(-1)).toBe('move b-012 backlog (row running)');
+    expect(t.row(id)).toMatchObject({ state: 'failed', reason: 'session-closed', attempts: 1 });
+    expect(t.row(id).doneAt).not.toBeNull();
+    expect(t.notices).toMatchObject([{ text: 'Card b-012 stopped: the session was closed before it handed in the card.' }]);
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.notices).toHaveLength(1);
+  });
+
+  it('сессию закрыли, а карточку не вернуть — returning, затем пять неудач — failed: return-failed, detail — код, retries прежний', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    t.hooks.move = async () => { throw new Error('disk'); };
+    transitionSession(t.work, sessionId, 'closed');
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.row(id)).toMatchObject({ state: 'returning', reason: 'session-closed', returnTo: { state: 'failed', reason: 'session-closed' }, returnTries: 1 });
+    for (let i = 0; i < 10; i += 1) {
+      t.advance(BOARD_TICK_MS);
+      await t.dispatcher.tick();
+    }
+    expect(t.moveCard).toHaveBeenCalledTimes(BOARD_RETURN_TRIES_MAX);
+    expect(t.row(id)).toMatchObject({ state: 'failed', reason: 'return-failed', detail: 'session-closed', retries: 0, returnTries: BOARD_RETURN_TRIES_MAX });
+    expect(t.notices.map((notice) => notice.text)).toEqual([
+      'Card b-012 stopped: the session was closed before it handed in the card.',
+      'Card b-012 could not be returned to Backlog; move it back by hand.',
+    ]);
+  });
+
+  it('returning с returnTo cancelled после удачного возврата — cancelled', async () => {
+    const t = setup();
+    const { id } = await running(t);
+    t.store.update(id, { state: 'returning', returnTo: { state: 'cancelled', reason: null }, returnTries: 1 });
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.card().taken).toBeUndefined();
+    expect(t.row(id)).toMatchObject({ state: 'cancelled', returnTo: null });
+  });
+
+  it('report(failed) — needs-you, карточка In progress, taken прежний; Keep waiting — running, тот же failed больше не переводит', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    const session = t.session(sessionId);
+    session.result = 'failed';
+    session.resultAt = new Date(t.now()).toISOString();
+    session.summary = 'tests do not build\nmore';
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'reported-failed', detail: 'tests do not build' });
+    expect(t.card()).toMatchObject({ state: 'in-progress', taken: `${WORK}/${sessionId}` });
+    expect(t.moveCard).not.toHaveBeenCalled();
+    expect(t.notices).toEqual([]);
+    expect(t.dispatcher.keepWaiting(id)?.state).toBe('running');
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.row(id).state).toBe('running');
+  });
+
+  it('решение 5: needs-you сам не лечится — активность вернулась, запись ждёт человека', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    const session = t.session(sessionId);
+    session.result = 'failed';
+    session.resultAt = new Date(t.now()).toISOString();
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    t.dispatcher.sign({ projectPath: WORK_PROJECT, workId: WORK, sessionId }, t.now());
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.row(id).state).toBe('needs-you');
+  });
+
+  it('2 часа тишины при работе других сессий — needs-you: silent; признак этой сессии продлевает аренду', async () => {
+    const t = setup();
+    const { id } = await running(t);
+    const other = addSession(t.work, { provider: 'claude', label: 'busy', task: 't' });
+    transitionSession(t.work, other.id, 'active');
+    for (let minute = 0; minute < 100; minute += 20) {
+      t.advance(20 * 60_000);
+      t.session(other.id).summary = `step ${minute}`; // карта пишется другой сессией — не признак
+      await t.dispatcher.tick();
+    }
+    expect(t.row(id).state).toBe('running');
+    t.dispatcher.sign({ projectPath: WORK_PROJECT, workId: WORK, sessionId: other.id }, t.now()); // чужой признак
+    t.advance(BOARD_LEASE_IDLE_MS - 100 * 60_000 + 1);
+    await t.dispatcher.tick();
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'silent' });
+    expect(t.notices).toEqual([]);
+
+    const u = setup();
+    const run = await running(u);
+    u.advance(BOARD_LEASE_IDLE_MS - 60_000);
+    u.dispatcher.sign({ projectPath: WORK_PROJECT, workId: WORK, sessionId: run.sessionId }, u.now());
+    u.advance(2 * 60_000);
+    await u.dispatcher.tick();
+    expect(u.row(run.id).state).toBe('running');
+  });
+
+  it('письмо от сессии и новый summary без активности — признаки жизни', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    t.advance(BOARD_LEASE_IDLE_MS - 60_000);
+    t.letters.set(sessionId, t.now());
+    t.advance(2 * 60_000);
+    await t.dispatcher.tick();
+    expect(t.row(id)).toMatchObject({ state: 'running', lastSeenAt: new Date(t.now() - 2 * 60_000).toISOString() });
+
+    const u = setup();
+    const run = await running(u);
+    u.advance(BOARD_LEASE_IDLE_MS - 60_000);
+    u.session(run.sessionId).summary = 'halfway there';
+    await u.dispatcher.tick();
+    expect(u.row(run.id)).toMatchObject({ state: 'running', lastSeenAt: new Date(u.now()).toISOString() });
+    u.advance(2 * 60_000);
+    await u.dispatcher.tick();
+    expect(u.row(run.id).state).toBe('running');
+  });
+
+  it('сдал done без карточки — через 10 минут карточка в Review, запись done с пояснением', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    const session = t.session(sessionId);
+    session.result = 'done';
+    session.resultAt = new Date(t.now()).toISOString();
+    t.advance(BOARD_REPORT_GRACE_MS - 1);
+    await t.dispatcher.tick();
+    expect(t.markReview).not.toHaveBeenCalled();
+    t.advance(1);
+    await t.dispatcher.tick();
+    expect(t.markReview).toHaveBeenCalledWith(CARD_PROJECT, ['b-012'], [`${WORK}/${sessionId}`]);
+    expect(t.row(id)).toMatchObject({ state: 'done', detail: 'Reported done without naming the card' });
+  });
+
+  it('карточка в Review — done', async () => {
+    const t = setup();
+    const { id } = await running(t);
+    t.card().state = 'review';
+    await t.dispatcher.tick();
+    expect(t.row(id).state).toBe('done');
+  });
+
+  it('rule:review с закрытым проверяющим — failed, карточка в Review не двигается', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    t.store.update(id, { trigger: 'rule:review' });
+    t.card().state = 'review';
+    transitionSession(t.work, sessionId, 'closed');
+    await t.dispatcher.tick();
+    expect(t.moveCard).not.toHaveBeenCalled();
+    expect(t.card().state).toBe('review');
+    expect(t.row(id)).toMatchObject({ state: 'failed', reason: 'session-closed' });
+  });
+
+  it(`сбой чтения работы запись не завершает; ${BOARD_READ_FAILURES_MAX} подряд — needs-you: silent с пояснением`, async () => {
+    const t = setup();
+    const { id } = await running(t);
+    t.hooks.readFails = BOARD_READ_FAILURES_MAX - 1;
+    for (let i = 0; i < BOARD_READ_FAILURES_MAX - 1; i += 1) {
+      t.advance(BOARD_TICK_MS);
+      await t.dispatcher.tick();
+    }
+    expect(t.row(id).state).toBe('running');
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick(); // чтение удалось — счёт сброшен
+    t.hooks.readFails = BOARD_READ_FAILURES_MAX;
+    for (let i = 0; i < BOARD_READ_FAILURES_MAX; i += 1) {
+      t.advance(BOARD_TICK_MS);
+      await t.dispatcher.tick();
+    }
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'silent', detail: 'The workspace could not be read' });
+    expect(t.moveCard).not.toHaveBeenCalled();
+  });
+
+  it('карточку вернул человек — cancelled без движения карточки', async () => {
+    const t = setup();
+    const { id } = await running(t);
+    delete t.card().taken;
+    t.card().state = 'backlog';
+    await t.dispatcher.tick();
+    expect(t.row(id).state).toBe('cancelled');
+    expect(t.moveCard).not.toHaveBeenCalled();
+  });
+
+  it('watched — сессии running и needs-you', async () => {
+    const t = setup();
+    const { sessionId } = await running(t);
+    expect(t.dispatcher.watched()).toEqual([{ projectPath: WORK_PROJECT, workId: WORK, sessionId }]);
+  });
+});
+
+describe('board dispatcher: sleep (1.7)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Таймеры подделаны, а время диспетчера — свои часы теста: сон — шаг часов без срабатывания таймеров. */
+  async function fire(t: ReturnType<typeof setup>, ms: number) {
+    for (let left = ms; left > 0; left -= 1_000) {
+      const step = Math.min(1_000, left);
+      t.advance(step);
+      await vi.advanceTimersByTimeAsync(step);
+    }
+  }
+
+  it('сон 2 часа: waiting, чей срок пришёлся на сон, — expired, create не зван; running — не silent', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const run = await running(t);
+    const waiting = await t.dispatcher.delegate({
+      cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-013', workId: WORK,
+      target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false,
+    }).catch(() => null);
+    expect(waiting).toBeNull(); // карточки b-013 нет — заведём её
+    t.cards.push({ id: 'b-013', title: 'second', details: '', checked: false, section: null, state: 'backlog' });
+    const second = await t.dispatcher.delegate({
+      cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-013', workId: WORK,
+      target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false,
+    });
+    t.dispatcher.start();
+    t.advance(2 * 60 * 60_000); // сон: часы ушли, таймер не шёл
+    await fire(t, BOARD_TICK_MS);
+    expect(t.row(second.id).state).toBe('waiting'); // первый тик после сна ничего не разбирает
+    await fire(t, BOARD_WAKE_DELAY_MS);
+    expect(t.row(second.id)).toMatchObject({ state: 'expired', reason: 'overdue' });
+    expect(t.sessions.create).toHaveBeenCalledTimes(1);
+    expect(t.row(run.id).state).toBe('running');
+    await fire(t, BOARD_TICK_MS);
+    expect(t.row(run.id).state).toBe('running');
+    t.dispatcher.stop();
+  });
+
+  it('сон 20 минут: созревшая waiting получает новый срок через 120 с, второй — ещё через 30 с; в тике догонки старта нет', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.cards.push({ id: 'b-013', title: 'second', details: '', checked: false, section: null, state: 'backlog' });
+    const first = await t.delegate();
+    const second = await t.dispatcher.delegate({
+      cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-013', workId: WORK,
+      target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false,
+    });
+    t.dispatcher.start();
+    t.advance(20 * 60_000);
+    await fire(t, BOARD_TICK_MS);
+    await fire(t, BOARD_WAKE_DELAY_MS);
+    expect(t.sessions.create).not.toHaveBeenCalled();
+    expect(t.row(first.id).startAt).toBe(new Date(t.now() + BOARD_START_DELAY_MS).toISOString());
+    expect(t.row(second.id).startAt).toBe(new Date(t.now() + BOARD_START_DELAY_MS + BOARD_START_SPACING_MS).toISOString());
+    await fire(t, BOARD_START_DELAY_MS);
+    expect(t.sessions.create).toHaveBeenCalledTimes(1); // первая — в свой срок
+    await fire(t, BOARD_TICK_MS);
+    expect(t.sessions.create).toHaveBeenCalledTimes(2); // вторая — не раньше чем через 30 с после первой
+    t.dispatcher.stop();
+  });
+});
+
+describe('board dispatcher: recover (1.7)', () => {
+  /** Запись `starting` прошлого экземпляра хоста: попытка 1, метка своя. */
+  async function starting(t: ReturnType<typeof setup>) {
+    const row = await t.delegate();
+    t.store.update(row.id, { state: 'starting', attempts: 1, label: `b-012 · Executor · ${row.id}-1` });
+    return row.id;
+  }
+
+  it('starting без сессии — waiting, попытка возвращена', async () => {
+    const t = setup();
+    const id = await starting(t);
+    await t.dispatcher.recover();
+    expect(t.row(id)).toMatchObject({ state: 'waiting', attempts: 0 });
+    expect(t.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('starting с pending-сессией своей метки — без второго create: взятие, подъём, running', async () => {
+    const t = setup();
+    const id = await starting(t);
+    const session = addSession(t.work, { provider: 'claude', label: 'b-012 · Executor', task: `Started (attempt 1 of 3, board record ${id}-1).` });
+    await t.dispatcher.recover();
+    expect(t.sessions.create).not.toHaveBeenCalled();
+    expect(t.events).toEqual(['take', `launch ${session.id}`]);
+    expect(t.row(id)).toMatchObject({ state: 'running', runRef: `${WORK}/${session.id}` });
+  });
+
+  it('pending-сессия уже взяла карточку — шаги 5–7 без второго взятия', async () => {
+    const t = setup();
+    const id = await starting(t);
+    const session = addSession(t.work, { provider: 'claude', label: 'x', task: `board record ${id}-1` });
+    t.card().taken = `${WORK}/${session.id}`;
+    t.card().state = 'in-progress';
+    await t.dispatcher.recover();
+    expect(t.take).not.toHaveBeenCalled();
+    expect(t.row(id).state).toBe('running');
+  });
+
+  it('сессия прошлого Delegate (другая запись) не связывается; переименованная своя находится по задаче', async () => {
+    const t = setup();
+    const id = await starting(t);
+    addSession(t.work, { provider: 'claude', label: `b-012 · Executor · ${id}-1`, task: 'board record bd99-1' });
+    await t.dispatcher.recover();
+    expect(t.row(id)).toMatchObject({ state: 'waiting', attempts: 0 });
+
+    const u = setup();
+    const own = await starting(u);
+    const renamed = addSession(u.work, { provider: 'claude', label: 'my favourite session', task: `board record ${own}-1` });
+    transitionSession(u.work, renamed.id, 'active');
+    await u.dispatcher.recover();
+    expect(u.sessions.create).not.toHaveBeenCalled();
+    expect(u.row(own)).toMatchObject({ state: 'running', runRef: `${WORK}/${renamed.id}` });
+  });
+
+  it('решение 2: закрытая сессия того же ключа не считается — найдена не закрытая', async () => {
+    const t = setup();
+    const id = await starting(t);
+    const old = addSession(t.work, { provider: 'claude', label: 'old', task: `board record ${id}-1` });
+    transitionSession(t.work, old.id, 'closed');
+    const fresh = addSession(t.work, { provider: 'claude', label: 'new', task: `board record ${id}-1` });
+    transitionSession(t.work, fresh.id, 'active');
+    await t.dispatcher.recover();
+    expect(t.row(id)).toMatchObject({ state: 'running', runRef: `${WORK}/${fresh.id}` });
+  });
+
+  it('простой хоста 31 минута со сроком внутри — expired; ждавшая предела час после простоя 5 минут — не expired', async () => {
+    const t = setup();
+    const row = await t.delegate();
+    t.store.markTick(new Date(t.now()).toISOString());
+    t.advance(31 * 60_000);
+    await t.dispatcher.recover();
+    expect(t.row(row.id)).toMatchObject({ state: 'expired', reason: 'overdue' });
+
+    const u = setup();
+    const limited = await u.delegate();
+    u.advance(60 * 60_000);
+    u.store.update(limited.id, { reason: 'limit-hour' });
+    u.store.markTick(new Date(u.now()).toISOString());
+    u.advance(5 * 60_000);
+    await u.dispatcher.recover();
+    expect(u.row(limited.id)).toMatchObject({ state: 'waiting', reason: 'limit-hour', startAt: limited.startAt });
+  });
+
+  it('первый тик после recover() ничего не стартует, следующий — стартует', async () => {
+    const t = setup();
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS + 1); // срок прошёл до простоя: догонка его не переносит
+    await t.dispatcher.recover();
+    await t.dispatcher.tick();
+    expect(t.sessions.create).not.toHaveBeenCalled();
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id).state).toBe('running');
   });
 });

@@ -155,6 +155,8 @@ const catalog = defineCatalog(
     boardRoleMissing: 'Failed: the role {role} is not found',
     boardAttemptsUsed: 'All {max} attempts are used. Clear Delegate to start over',
     boardStartFailed: 'Failed: {cause}',
+    boardSessionClosed: 'the session was closed before it handed in the card',
+    boardReturnFailed: 'Card {card} could not be returned to Backlog; move it back by hand.',
     autoReviewUnavailable:
       'Codex {version} is older than {minimum}: Auto-review is unavailable, approvals are asked in the terminal. Update Codex to use it.',
     worktreeCreateFailed: 'worktree for {session} was not created: {detail}',
@@ -377,6 +379,8 @@ const catalog = defineCatalog(
     boardRoleMissing: 'Не удалось: роль {role} не найдена',
     boardAttemptsUsed: 'Все попытки ({max}) использованы. Снимите Delegate, чтобы начать заново',
     boardStartFailed: 'Не удалось: {cause}',
+    boardSessionClosed: 'сессию закрыли раньше, чем она сдала карточку',
+    boardReturnFailed: 'Карточку {card} не удалось вернуть в Backlog; верните её вручную.',
     autoReviewUnavailable:
       'Минимальная версия Codex для автопроверки — {minimum}. В версии {version} разрешения запрашиваются в терминале. Чтобы включить автопроверку, обновите Codex.',
     worktreeCreateFailed: 'Не удалось создать рабочее дерево для сессии {session}: {detail}',

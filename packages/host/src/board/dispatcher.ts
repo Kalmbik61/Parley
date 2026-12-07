@@ -18,7 +18,8 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
-  BOARD_ATTEMPTS_MAX, BOARD_RETRIES_MAX, BOARD_START_DELAY_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX,
+  BOARD_ATTEMPTS_MAX, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS, BOARD_TICK_MS,
+  BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, recordTag, runVerdict,
   ResourceDeniedError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
   startText,
 } from '@parley/core';
@@ -33,6 +34,8 @@ import type { SessionsService } from '../sessions/sessions-service.js';
 import type { takeCard } from '../backlog/take-card.js';
 import { budgetFits } from './budget.js';
 import type { DispatchStore } from './dispatch-store.js';
+import { observeRun, runSessionId, summaryHash } from './observe.js';
+import type { SessionLive } from '../activity/activity-service.js';
 
 export interface BoardDispatcher {
   delegate(input: {
@@ -53,6 +56,12 @@ export interface BoardDispatcher {
   list(cardProjectPath: string): DispatchRow[];
   onChanged(listener: (cardProjectPath: string) => void): () => void;
   tick(): Promise<void>;
+  /** До первого тика (хост зовёт после чтения работ): догонка простоя и разбор `starting` прошлого экземпляра. */
+  recover(): Promise<void>;
+  /** Признак жизни сессии запуска (активность): только запоминается в памяти, ничего не пишет и запись не завершает. */
+  sign(ref: SessionRef, at: number): void;
+  /** Сессии запусков `running` и `needs-you` — за чьей активностью следить (`wireSigns`). */
+  watched(): SessionRef[];
   start(): void;
   stop(): void;
 }
@@ -67,6 +76,12 @@ export interface BoardDispatcherDeps {
   limits(): Promise<ResourceLimits>;
   roleTitle(workProjectPath: string, role: string): Promise<string | null>;
   leanAgents(): Promise<boolean>;
+  /** `markBoardReview` ядра: сдал `done` без карточки — карточка в Review. */
+  markReview(cardProjectPath: string, ids: string[], takenBy: string[]): Promise<unknown>;
+  /** Живая активность сессии (`ActivityService.get`). */
+  activityOf?(ref: SessionRef): SessionLive | undefined;
+  /** Время последнего письма от сессии (`signs.ts`, `lastLetterFrom`). */
+  lastLetterFrom?(ref: SessionRef): number | null;
   /** Текст — `HostText`: подключение (1.8b) переводит его по языку окна, как `refuseLaunch`. */
   notify(notice: { cardId: string; text: HostText }): void;
   now?(): number;
@@ -84,6 +99,8 @@ interface Outcome {
 }
 
 const HOUR_MS = 60 * 60_000;
+const DONE_WITHOUT_CARD = 'Reported done without naming the card';
+const WORKSPACE_UNREADABLE = 'The workspace could not be read';
 const DETAIL_MAX = 200;
 const TERMINAL: ReadonlySet<DispatchState> = new Set<DispatchState>(['done', 'failed', 'cancelled', 'expired']);
 
@@ -133,6 +150,21 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   let started = false;
   let stopped = false;
   let ticking = false;
+  let lastFiredAt = now();
+  let afterSleep = false;
+  let sleepFrom = 0;
+  /** Разрыв, который догоняет следующий тик (сон машины); этот тик ничего не стартует (Review Focus 5). */
+  let pendingGap: { from: number; to: number } | null = null;
+  /** Тик сразу после `recover()` тоже ничего не стартует. */
+  let holdStarts = false;
+  /** Записи, начатые этим экземпляром хоста: `recover()` их не трогает. */
+  const own = new Set<string>();
+  /** `starting` прошлого экземпляра, чью работу не удалось прочитать при `recover()`: тик повторяет до BOARD_READ_FAILURES_MAX. */
+  const orphans = new Map<string, number>();
+  /** Подряд неудачных чтений по работе (в памяти, не в таблице); на BOARD_READ_FAILURES_MAX — `needs-you: silent`. */
+  const readFailures = new Map<string, number>();
+  /** Последний признак жизни по сессии запуска (`sign`). */
+  const signs = new Map<string, number>();
 
   function changed(cardProjectPath: string): void {
     for (const listener of listeners) {
@@ -154,8 +186,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   }
 
   /** Решение 3 ведущего: строка не того состояния или с незнакомой целью не стартует, а гасится, чтобы не держать карточку. */
-  function sane(row: DispatchRow, state: DispatchState): boolean {
-    if (row.state === state && row.target.kind === 'role' && row.target.role !== '') return true;
+  function sane(row: DispatchRow, states: readonly DispatchState[]): boolean {
+    if (states.includes(row.state) && row.target.kind === 'role' && row.target.role !== '') return true;
     write(row.id, { state: 'cancelled', reason: 'start-failed' });
     log(`board dispatcher: record ${row.id} is unreadable or has an unknown target; cancelled`);
     return false;
@@ -302,31 +334,42 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return;
     }
 
+    await afterCreate(withRef, session, false);
+  }
+
+  /**
+   * Шаги 4–7 спеки («Старт») для созданной сессии с записанным `runRef`. `taken` — карточку уже взяла эта сессия
+   * (`recover()` нашёл её такой): шаг 4 пропускается.
+   */
+  async function afterCreate(withRef: DispatchRow, session: SessionRef, taken: boolean): Promise<void> {
+    const sessionId = session.sessionId;
     // 4. Карточка ещё раз, затем взятие.
-    let mayBeTaken = false;
-    try {
-      const fresh = (await deps.readCards(row.cardProjectPath)).find((item) => item.id === row.cardId);
-      if (fresh === undefined || fresh.state !== 'backlog' || fresh.taken !== undefined) {
-        await settle(withRef, session, false, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(row.cardId, hostText('boardTakenElsewhere')) });
+    let mayBeTaken = taken;
+    if (!taken) {
+      try {
+        const fresh = (await deps.readCards(withRef.cardProjectPath)).find((item) => item.id === withRef.cardId);
+        if (fresh === undefined || fresh.state !== 'backlog' || fresh.taken !== undefined) {
+          await settle(withRef, session, false, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(withRef.cardId, hostText('boardTakenElsewhere')) });
+          return;
+        }
+        if (store.get(withRef.id)?.state !== 'starting') {
+          await settle(withRef, session, false, { state: 'cancelled', reason: null });
+          return;
+        }
+        mayBeTaken = true;
+        await deps.take({ projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, sessionId } });
+      } catch (error) {
+        if (mayBeTaken && isTakeLost(error)) {
+          await settle(withRef, session, true, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(withRef.cardId, hostText('boardTakenElsewhere')) });
+        } else {
+          await settle(withRef, session, mayBeTaken, retryOutcome(withRef, error, 'start-failed'));
+        }
         return;
       }
-      if (store.get(row.id)?.state !== 'starting') {
-        await settle(withRef, session, false, { state: 'cancelled', reason: null });
-        return;
-      }
-      mayBeTaken = true;
-      await deps.take({ projectPath: row.cardProjectPath, id: row.cardId, target: { projectPath: row.workProjectPath, workId: row.workId, sessionId } });
-    } catch (error) {
-      if (mayBeTaken && isTakeLost(error)) {
-        await settle(withRef, session, true, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(row.cardId, hostText('boardTakenElsewhere')) });
-      } else {
-        await settle(withRef, session, mayBeTaken, retryOutcome(withRef, error, 'start-failed'));
-      }
-      return;
     }
 
     // Отмена во время взятия: подъёма не будет.
-    if (store.get(row.id)?.state !== 'starting') {
+    if (store.get(withRef.id)?.state !== 'starting') {
       await settle(withRef, session, true, { state: 'cancelled', reason: null });
       return;
     }
@@ -334,7 +377,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     // 5. Бюджет ещё раз — до подъёма.
     let fits: boolean;
     try {
-      fits = budgetFits(await deps.readMap(row.workProjectPath, row.workId), await deps.limits(), 1, now());
+      fits = budgetFits(await deps.readMap(withRef.workProjectPath, withRef.workId), await deps.limits(), 1, now());
     } catch (error) {
       await settle(withRef, session, true, retryOutcome(withRef, error, 'start-failed'));
       return;
@@ -354,7 +397,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
 
     // 7. running — условно; проиграна — отмена во время подъёма.
-    const running = write(row.id, { state: 'running', reason: null, detail: '', lastSeenAt: iso() }, { state: 'starting' });
+    const running = write(withRef.id, { state: 'running', reason: null, detail: '', lastSeenAt: iso() }, { state: 'starting' });
     if (running === null) await settle(withRef, session, true, { state: 'cancelled', reason: null });
   }
 
@@ -439,6 +482,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const label = sessionLabel(row.cardId, title, row.id, attempt);
     const begun = write(row.id, { state: 'starting', attempts: attempt, retries, label, runRef: null, reason: null, detail: '' }, { state: 'waiting' });
     if (begun === null) return;
+    own.add(row.id);
     store.noteStart(row.id, row.workId, attempt, iso(at));
     await runStart(begun, card, role);
   }
@@ -447,7 +491,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function startDue(): Promise<void> {
     for (const listed of store.listByState(['waiting'])) {
       if (stopped) break;
-      if (!sane(listed, 'waiting')) continue;
+      if (!sane(listed, ['waiting'])) continue;
       const at = now();
       if (at - Date.parse(listed.createdAt) > BOARD_WAIT_MAX_MS) {
         write(listed.id, { state: 'expired', reason: 'waited-too-long' }, { state: 'waiting' });
@@ -462,12 +506,224 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  // ---- аренда, возврат, сон, восстановление (задача 1.7) ----
+
+  const refKey = (ref: SessionRef): string => `${ref.workId}/${ref.sessionId}`;
+  const runRefOf = (row: DispatchRow): SessionRef | null => {
+    const sessionId = runSessionId(row);
+    return sessionId === null ? null : { projectPath: row.workProjectPath, workId: row.workId, sessionId };
+  };
+
+  /** Догонка разрыва (сон машины или простой хоста) для живых записей: `catchUp` ядра, разводка стартов по индексу. */
+  function catchUpAll(gap: { from: number; to: number }): void {
+    let index = 0;
+    for (const row of store.listByState(['waiting', 'running', 'needs-you'])) { // конечный список живых записей
+      const patch = catchUp(row, gap, row.state === 'waiting' ? index : 0);
+      if (patch === null) continue;
+      if (row.state === 'waiting' && patch.startAt !== undefined) index += 1;
+      write(row.id, patch, { state: row.state });
+    }
+  }
+
+  /** Чтения тика кешируются: несколько записей одной работы делят одно чтение и один счёт неудач. */
+  function tickReader() {
+    const cards = new Map<string, Promise<BoardItem[]>>();
+    const maps = new Map<string, Promise<WorkMap>>();
+    const failed = new Set<string>();
+    const once = <T,>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> => {
+      let hit = cache.get(key);
+      if (hit === undefined) {
+        hit = read();
+        cache.set(key, hit);
+      }
+      return hit;
+    };
+    return {
+      async read(row: DispatchRow): Promise<{ cards: BoardItem[]; map: WorkMap } | null> {
+        try {
+          const result = {
+            cards: await once(cards, row.cardProjectPath, () => deps.readCards(row.cardProjectPath)),
+            map: await once(maps, `${row.workProjectPath}\u0000${row.workId}`, () => deps.readMap(row.workProjectPath, row.workId)),
+          };
+          if (!failed.has(row.workId)) readFailures.delete(row.workId);
+          return result;
+        } catch (error) {
+          log(`board dispatcher: could not read the workspace of ${row.id}: ${message(error)}`);
+          if (!failed.has(row.workId)) {
+            failed.add(row.workId);
+            readFailures.set(row.workId, (readFailures.get(row.workId) ?? 0) + 1);
+          }
+          // Сбой чтения сам запись не завершает; BOARD_READ_FAILURES_MAX подряд по работе — `needs-you: silent`.
+          if ((readFailures.get(row.workId) ?? 0) >= BOARD_READ_FAILURES_MAX && row.state === 'running') {
+            write(row.id, { state: 'needs-you', reason: 'silent', detail: WORKSPACE_UNREADABLE }, { state: 'running' });
+          }
+          return null;
+        }
+      },
+    };
+  }
+
+  /** Тик для `running` и `needs-you`: наблюдение → `runVerdict` → действие. Не больше BOARD_RUNS_ALIVE_MAX на работу. */
+  async function watchRuns(reader: ReturnType<typeof tickReader>): Promise<void> {
+    const watchedKeys = new Set<string>();
+    for (const listed of store.listByState(['running', 'needs-you'])) {
+      if (stopped) break;
+      if (!sane(listed, ['running', 'needs-you'])) continue;
+      const row = listed;
+      const ref = runRefOf(row);
+      if (ref !== null) watchedKeys.add(refKey(ref));
+      const seen = await reader.read(row);
+      if (seen === null) continue;
+      let letterAt: number | null = null;
+      try {
+        letterAt = ref === null ? null : deps.lastLetterFrom?.(ref) ?? null;
+      } catch (error) {
+        log(`board dispatcher: could not read the letters of ${row.id}: ${message(error)}`);
+      }
+      const signed = ref === null ? null : signs.get(refKey(ref)) ?? null;
+      const lastSignAt = signed === null ? letterAt : letterAt === null ? signed : Math.max(signed, letterAt);
+      const observation = observeRun(row, { cards: seen.cards, map: seen.map, activity: ref === null ? undefined : deps.activityOf?.(ref), lastSignAt });
+      const at = now();
+      const verdict = runVerdict(row, observation, at);
+
+      // Учёт без оповещения окна: увиденный отчёт и последний признак жизни (переживает перезапуск хоста).
+      const book: Partial<DispatchRow> = {};
+      if (observation.reportChanged) {
+        const found = seen.map.sessions.find((candidate) => candidate.id === ref?.sessionId);
+        book.seenResult = found?.result ?? null;
+        book.seenSummaryHash = summaryHash(found?.summary ?? null);
+      }
+      const lastSeen = row.lastSeenAt === null ? null : Date.parse(row.lastSeenAt);
+      const life = verdict.kind === 'keep' && verdict.seenAt !== null ? verdict.seenAt : lastSignAt;
+      if (life !== null && (lastSeen === null || life > lastSeen)) book.lastSeenAt = iso(life);
+      if (Object.keys(book).length > 0) store.update(row.id, book, { state: row.state });
+
+      switch (verdict.kind) {
+        case 'keep':
+          break;
+        case 'done':
+          write(row.id, { state: 'done', reason: null, detail: '' }, { state: row.state });
+          break;
+        case 'review-without-card':
+          try {
+            await deps.markReview(row.cardProjectPath, [row.cardId], row.runRef === null ? [] : [row.runRef]);
+            write(row.id, { state: 'done', reason: 'done-without-card', detail: DONE_WITHOUT_CARD }, { state: row.state });
+          } catch (error) {
+            log(`board dispatcher: could not move card ${row.cardId} to Review: ${message(error)}`);
+          }
+          break;
+        case 'dead': {
+          const notice = stopText(row.cardId, hostText('boardSessionClosed'));
+          const returned = verdict.returnCard ? await returnCard(row) : true;
+          const wrote = returned
+            ? write(row.id, { state: 'failed', reason: verdict.reason, detail: '' }, { state: row.state })
+            : write(row.id, {
+              state: 'returning', reason: verdict.reason, detail: '', returnTo: { state: 'failed', reason: verdict.reason }, returnTries: 1,
+            }, { state: row.state });
+          if (wrote !== null) deps.notify({ cardId: row.cardId, text: notice });
+          break;
+        }
+        case 'needs-you':
+          // Решение 5: из needs-you — только Keep waiting, итог или уход карточки; уведомления нет, карточка не двигается.
+          write(row.id, { state: 'needs-you', reason: verdict.reason, detail: verdict.detail }, { state: row.state });
+          break;
+        case 'cancelled':
+          write(row.id, { state: 'cancelled', reason: null }, { state: row.state });
+          break;
+      }
+    }
+    for (const key of [...signs.keys()]) if (!watchedKeys.has(key)) signs.delete(key);
+  }
+
+  /** `returning`: возврат на каждом тике; удался — `returnTo`; BOARD_RETURN_TRIES_MAX неудач — `failed: return-failed`. */
+  async function watchReturning(): Promise<void> {
+    for (const listed of store.listByState(['returning'])) {
+      if (stopped) break;
+      if (!sane(listed, ['returning'])) continue;
+      const to = listed.returnTo ?? { state: 'cancelled' as const, reason: null };
+      if (await returnCard(listed)) {
+        // Счётчики попытки и повторов уже записаны при уходе в `returning`; `retries` возврат не трогает.
+        write(listed.id, { state: to.state, reason: to.reason, returnTo: null }, { state: 'returning' });
+        continue;
+      }
+      const tries = listed.returnTries + 1;
+      if (tries >= BOARD_RETURN_TRIES_MAX) {
+        // Решение 10: в detail — код причины, ради которой возвращали.
+        const wrote = write(listed.id, { state: 'failed', reason: 'return-failed', detail: to.reason ?? '', returnTo: null, returnTries: tries }, { state: 'returning' });
+        if (wrote !== null) deps.notify({ cardId: listed.cardId, text: hostText('boardReturnFailed', { card: listed.cardId }) });
+      } else {
+        write(listed.id, { returnTries: tries }, { state: 'returning' });
+      }
+    }
+  }
+
+  /** `starting` прошлого экземпляра: сессия ищется по `board record <id>-<попытка>` в задаче, не по метке. */
+  async function recoverStarting(row: DispatchRow): Promise<boolean> {
+    let map: WorkMap;
+    let cards: BoardItem[];
+    try {
+      map = await deps.readMap(row.workProjectPath, row.workId);
+      cards = await deps.readCards(row.cardProjectPath);
+    } catch (error) {
+      log(`board dispatcher: could not read the workspace to recover ${row.id}: ${message(error)}`);
+      return false;
+    }
+    const tag = recordTag(row.id, row.attempts);
+    // Решение 2: после возвращённой попытки у той же записи может быть закрытая сессия с тем же ключом — берём не закрытую.
+    const found = map.sessions.filter((candidate) => candidate.task.includes(tag) && candidate.lifecycle !== 'closed').at(-1);
+    if (found === undefined) {
+      // Не найдена или закрыта: карточка (если взята этим запуском) — назад, попытка возвращается.
+      await settle(row, null, row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
+      return true;
+    }
+    const session: SessionRef = { projectPath: row.workProjectPath, workId: row.workId, sessionId: found.id };
+    const runRef = `${row.workId}/${found.id}`;
+    const withRef = row.runRef === runRef ? row : write(row.id, { runRef }, { state: 'starting' });
+    if (withRef === null) return true;
+    if (found.lifecycle === 'pending' && (found.queued ?? null) === null) {
+      const takenByIt = cards.find((item) => item.id === row.cardId)?.taken === runRef;
+      await afterCreate(withRef, session, takenByIt);
+    } else {
+      // Поднята (или стоит в очереди машины): запуск идёт.
+      write(row.id, { state: 'running', reason: null, detail: '', lastSeenAt: iso() }, { state: 'starting' });
+    }
+    return true;
+  }
+
+  async function retryOrphans(): Promise<void> {
+    for (const [id, tries] of [...orphans]) {
+      const row = store.get(id);
+      if (row === null || row.state !== 'starting') {
+        orphans.delete(id);
+        continue;
+      }
+      if (await recoverStarting(row)) {
+        orphans.delete(id);
+      } else if (tries + 1 >= BOARD_READ_FAILURES_MAX) {
+        // Работа так и не читается: запуск не продолжить; карточка (если взята им) — назад, попытка возвращается.
+        orphans.delete(id);
+        await settle(row, null, row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
+      } else {
+        orphans.set(id, tries + 1);
+      }
+    }
+  }
+
   async function tick(): Promise<void> {
     if (ticking || stopped) return;
     ticking = true;
     try {
-      await startDue();
-      // Задача 1.7 добавляет сюда ветки running / needs-you / returning.
+      const at = now();
+      store.markTick(iso(at));
+      const gap = pendingGap;
+      pendingGap = null;
+      if (gap !== null) catchUpAll({ from: gap.from, to: at });
+      await retryOrphans();
+      await watchReturning();
+      await watchRuns(tickReader());
+      // После сна и после recover() этот тик ничего не стартует: сроки уже разведены (Review Focus 5).
+      if (gap === null && !holdStarts) await startDue();
+      holdStarts = false;
     } catch (error) {
       log(`board dispatcher: the tick failed: ${message(error)}`);
     } finally {
@@ -476,14 +732,31 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  function onTimer(): void {
+    timer = null;
+    if (stopped) return;
+    const at = now();
+    const from = lastFiredAt;
+    lastFiredAt = at;
+    if (!afterSleep && at - from > 2 * tickMs) {
+      // Машина спала: таймер не шёл, а часы шли. Сроки разбираются после BOARD_WAKE_DELAY_MS, с догонкой разрыва.
+      afterSleep = true;
+      sleepFrom = from;
+      arm(BOARD_WAKE_DELAY_MS);
+      return;
+    }
+    if (afterSleep) {
+      afterSleep = false;
+      pendingGap = { from: sleepFrom, to: at };
+    }
+    void tick();
+  }
+
   function arm(delayMs: number): void {
     if (timer !== null) clearTimeout(timer);
     timer = null;
     if (!started || stopped) return;
-    timer = setTimeout(() => {
-      timer = null;
-      void tick();
-    }, delayMs);
+    timer = setTimeout(onTimer, delayMs);
     timer.unref?.();
   }
 
@@ -579,10 +852,39 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return () => listeners.delete(listener);
     },
     tick,
+    async recover() {
+      const at = now();
+      const ticked = store.tickedAt();
+      const from = ticked === null ? at : Date.parse(ticked);
+      catchUpAll({ from: Number.isNaN(from) ? at : from, to: at });
+      for (const row of store.listByState(['starting'])) { // конечный список; записи этого экземпляра не трогаются
+        if (own.has(row.id) || !sane(row, ['starting'])) continue;
+        try {
+          if (!(await recoverStarting(row))) orphans.set(row.id, 1);
+        } catch (error) {
+          log(`board dispatcher: could not recover ${row.id}: ${message(error)}`);
+        }
+      }
+      // `returning` доводит тик; первый тик после recover() не стартует ничего.
+      holdStarts = true;
+      store.markTick(iso(at));
+      lastFiredAt = at;
+    },
+    sign(ref, at) {
+      const key = refKey(ref);
+      if (at > (signs.get(key) ?? 0)) signs.set(key, at);
+    },
+    watched() {
+      return store.listByState(['running', 'needs-you']).flatMap((row) => {
+        const ref = runRefOf(row);
+        return ref === null ? [] : [ref];
+      });
+    },
     start() {
       if (started) return;
       started = true;
       stopped = false;
+      lastFiredAt = now();
       arm(tickMs);
     },
     stop() {

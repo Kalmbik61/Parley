@@ -1,0 +1,56 @@
+// Наблюдение за запуском доски (план доски, задача 1.7): что видно о карточке и сессии запуска на этом тике.
+import { createHash } from 'node:crypto';
+import type { BoardItem, DispatchRow, RunObservation, WorkMap } from '@parley/core';
+import type { SessionLive } from '../activity/activity-service.js';
+
+const SUMMARY_LINE_MAX = 200;
+
+/** Хэш `summary` строки сессии: смена его с прошлого тика — признак жизни (отчёт приходит в карту, а не событием). */
+export function summaryHash(summary: string | null): string | null {
+  return summary === null ? null : createHash('sha256').update(summary).digest('hex').slice(0, 16);
+}
+
+/** Id сессии запуска из `runRef` (`w-0054/s-900`); комната (`r-…`) — этап 2. */
+export function runSessionId(row: Pick<DispatchRow, 'runRef' | 'workId'>): string | null {
+  if (row.runRef === null || !row.runRef.startsWith(`${row.workId}/s-`)) return null;
+  return row.runRef.slice(row.workId.length + 1);
+}
+
+export function observeRun(
+  row: DispatchRow,
+  input: { cards: BoardItem[]; map: WorkMap | null; activity: SessionLive | undefined; lastSignAt: number | null },
+): RunObservation {
+  const card = input.cards.find((item) => item.id === row.cardId);
+  const sessionId = runSessionId(row);
+  let session: RunObservation['session'] = null;
+  let reportChanged = false;
+  if (input.map !== null && sessionId !== null) {
+    const found = input.map.sessions.find((candidate) => candidate.id === sessionId);
+    if (found === undefined) {
+      // Решение 4 ведущего: сессию удалили из работы — это смерть, а не «сессии нет» (иначе карточка ждала бы 2 часа).
+      session = { lifecycle: 'closed', result: null, resultAt: null, summaryFirstLine: '', wakeBlockedSince: null, waitsForHuman: false };
+    } else {
+      const summary = found.summary ?? null;
+      const firstLine = (summary ?? '').split('\n').find((line) => line.trim() !== '')?.trim().slice(0, SUMMARY_LINE_MAX) ?? '';
+      session = {
+        lifecycle: found.lifecycle,
+        result: found.result,
+        resultAt: found.resultAt,
+        summaryFirstLine: firstLine,
+        wakeBlockedSince: found.wakeBlocked?.since ?? null,
+        // Аренда не тикает, пока сессия ждёт человека (`blocked`) или ещё не поднята: `pending` после `launch` — это
+        // запуск, ждущий согласия на папку или слота машины; ни то, ни другое не тишина агента.
+        waitsForHuman: input.activity?.activity.activity === 'blocked' || found.lifecycle === 'pending',
+      };
+      reportChanged = (found.result ?? null) !== row.seenResult || summaryHash(summary) !== row.seenSummaryHash;
+    }
+  }
+  return {
+    card: card === undefined ? 'missing' : card.state,
+    takenByRun: card !== undefined && row.runRef !== null && card.taken === row.runRef,
+    session,
+    room: null,
+    lastSignAt: input.lastSignAt,
+    reportChanged,
+  };
+}
