@@ -628,16 +628,28 @@ describe('планировщик агентов: конец запуска', () 
       t.scheduler.stop();
     });
 
-    it('тревога ручного запуска, когда семейство его провайдера неизвестно, не ставит на паузу никого', async () => {
-      const t = setup();
-      t.families.delete('claude');
-      t.add({ id: 'q', provider: 'claude', nextDueAt: iso(T0 + HOUR) });
-      t.scheduler.start();
-      t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 'by hand', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
-      await endRun(t, 0, failedWith('tool-escape'));
-      expect(t.store.get('q')).toMatchObject({ state: 'active', pauseReason: null });
-      expect(t.notify).not.toHaveBeenCalled();
-      t.scheduler.stop();
+    it('тревога ручного запуска, когда семейство его провайдера неизвестно (null или family бросил), ставит на паузу активные расписания того же провайдера; расписание другого провайдера идёт', async () => {
+      for (const mode of ['null', 'throws'] as const) {
+        const t = setup();
+        t.families.delete('claude');
+        t.families.set('codex', 'codex');
+        t.add({ id: 'q', provider: 'claude', nextDueAt: iso(T0 + HOUR) });
+        t.add({ id: 'r', provider: 'claude', nextDueAt: iso(T0 + HOUR) });
+        t.add({ id: 'o', provider: 'codex', nextDueAt: iso(T0 + HOUR) });
+        t.add({ id: 'h', provider: 'claude', state: 'paused', pauseReason: 'human', nextDueAt: iso(T0 + HOUR) });
+        t.scheduler.start();
+        t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 'by hand', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+        t.runs.submit({ scheduleId: 'q', agent: 'watcher', expectedHash: 'hash-1', projectPath: '/work/project', task: 'Check the build', provider: 'claude', model: null, trigger: 'schedule', maxMinutes: 10 });
+        t.fail.family = mode === 'throws';
+        await endRun(t, 0, failedWith('tool-escape'));
+        for (const id of ['q', 'r']) expect(t.store.get(id), `${mode}: ${id}`).toMatchObject({ state: 'paused', pauseReason: 'tool-escape', failures: 0 });
+        expect(t.store.get('o'), mode).toMatchObject({ state: 'active', pauseReason: null });
+        expect(t.store.get('h'), mode).toMatchObject({ state: 'paused', pauseReason: 'human' });
+        expect(runsOf(t, 'q'), mode).toEqual([expect.objectContaining({ state: 'interrupted', reason: 'cancelled' })]);
+        expect(t.notify, mode).toHaveBeenCalledOnce();
+        expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ id: 'q' }), 'tool-escape', 'Build watcher');
+        t.scheduler.stop();
+      }
     });
 
     it('семейство неизвестно: на паузу встаёт только само расписание', async () => {

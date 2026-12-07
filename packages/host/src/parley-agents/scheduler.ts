@@ -318,17 +318,22 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         family = (await lookupFamily(provider)) ?? null;
         if (stopped) return paused;
       }
-      if (family === null) return paused; // семейство неизвестно: пауза только у самого расписания
+      // Семейство неизвестно: у расписания с тревогой пауза только у него самого; у ручного запуска — у активных расписаний с тем же провайдером.
+      if (family === null && origin !== null) return paused;
       for (const other of store.list()) {
         if (stopped) return paused;
         if ((origin !== null && other.id === origin.id) || other.state !== 'active') continue;
-        let otherFamily: string | null;
-        if (familyCache.has(other.provider)) otherFamily = familyCache.get(other.provider) ?? null;
-        else {
-          otherFamily = (await lookupFamily(other.provider)) ?? null;
-          if (stopped) return paused;
+        if (family === null) {
+          if (other.provider !== provider) continue;
+        } else {
+          let otherFamily: string | null;
+          if (familyCache.has(other.provider)) otherFamily = familyCache.get(other.provider) ?? null;
+          else {
+            otherFamily = (await lookupFamily(other.provider)) ?? null;
+            if (stopped) return paused;
+          }
+          if (otherFamily !== family) continue;
         }
-        if (otherFamily !== family) continue;
         // Перечитываем: пока ждали семейство, расписание могли поставить на паузу или удалить.
         const fresh = store.get(other.id);
         if (fresh === null || fresh.state !== 'active') continue;
@@ -346,8 +351,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   /**
    * Тревога `tool-escape` у ручного запуска («Run now»): расписаний у него нет, но CLI тот же. Без этого следующий запуск по расписанию,
    * без человека, исполнил бы тот же хук и только тогда поставил семейство на паузу. Ставятся на паузу активные расписания семейства
-   * `provider` запуска, их живые запуски отменяются; уведомление одно — за первое из них (порядок списка хранилища). Активных расписаний
-   * семейства нет — ничего не пишется и не шлётся. Другие ручные запуски в очереди не отменяются никогда.
+   * `provider` запуска, их живые запуски отменяются; уведомление одно — за первое из них (порядок списка хранилища). Семейство провайдера
+   * запуска неизвестно (`null` или `family()` бросил) — то же для активных расписаний с тем же провайдером, других не трогаем. Активных
+   * расписаний семейства нет — ничего не пишется и не шлётся. Другие ручные запуски в очереди не отменяются никогда.
    */
   async function onManualEscape(run: AgentRun): Promise<void> {
     const paused = await pauseFamily(run.provider, null);
