@@ -132,16 +132,17 @@ export interface AfterRun {
  * Что делает с расписанием причина сбоя. `Record` по `RunFailure` вместо `switch` с запасной веткой: код причины, добавленный в
  * `RunFailure` позже, перестанет собираться, а не молча сочтётся сбоем или пустым местом.
  * - `count` — сбой, счётчик растёт, на `SCHEDULE_FAILURES_MAX` пауза `failures`;
- * - `keep` — счётчик не меняется (лимит подписки не вина расписания);
  * - `tool-escape` — пауза `tool-escape` (все расписания того же семейства CLI ставит на паузу планировщик, 4.3).
  */
-const FAILURE_EFFECT: Record<RunFailure, 'count' | 'keep' | 'tool-escape'> = {
+const FAILURE_EFFECT: Record<RunFailure, 'count' | 'tool-escape'> = {
   'agent-missing': 'count',
   'agent-invalid': 'count',
   'agent-changed': 'count',
   'provider-not-ready': 'count',
   start: 'count',
-  limit: 'keep',
+  // Лимит подписки считается сбоем: без свежих данных лимитов пропуск `limit-near` молчит, и расписание каждый период запускало бы CLI,
+  // который тут же отказывает. Три таких подряд — пауза с уведомлением, человек возобновляет, когда лимит вернётся.
+  limit: 'count',
   timeout: 'count',
   'turn-limit': 'count',
   'tool-escape': 'tool-escape',
@@ -170,7 +171,6 @@ export function afterRun(schedule: AgentSchedule, run: { state: RunState; reason
       return { failures: schedule.failures, pause: 'needs-human' };
     case 'failed': {
       const effect = Object.hasOwn(FAILURE_EFFECT, run.reason ?? '') ? FAILURE_EFFECT[run.reason as RunFailure] : 'count';
-      if (effect === 'keep') return keep;
       if (effect === 'tool-escape') return { failures: schedule.failures, pause: 'tool-escape' };
       const failures = schedule.failures + 1;
       return { failures, pause: failures >= SCHEDULE_FAILURES_MAX ? 'failures' : null };

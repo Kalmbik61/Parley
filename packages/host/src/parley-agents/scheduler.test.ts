@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openMemoryDb, type MemoryPressure, type ParsedAgent, type ProviderLimits } from '@parley/core';
 import { createAgentRuns, RUN_SPENT_WINDOW_MS, type AgentRuns, type RunInput } from './runs.js';
 import type { RunEnd, RunHandle, RunRequest, RunResult } from './run-executor.js';
-import { nextDue, RUN_MINUTES_PER_DAY, type AgentSchedule, type PauseReason } from './schedule-rules.js';
+import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_FAILURES_MAX, type AgentSchedule, type PauseReason } from './schedule-rules.js';
 import { createScheduleStore, type ScheduleStore } from './schedules.js';
 import { createScheduler, SCHEDULE_JITTER_MS, SCHEDULE_TICK_MS, SCHEDULE_WAKE_DELAY_MS } from './scheduler.js';
 
@@ -367,9 +367,9 @@ describe('планировщик агентов: конец запуска', () 
     t.scheduler.stop();
   });
 
-  it('успех между сбоями обнуляет счёт; причина limit счёт не меняет', async () => {
+  it('успех между сбоями обнуляет счёт; причина limit считается сбоем: счёт растёт, а не стоит на месте', async () => {
     const t = setup();
-    t.add({ failures: 2 });
+    t.add({ failures: 1 });
     t.scheduler.start();
     await t.scheduler.tick();
     await endRun(t, 0, failedWith('limit'));
@@ -379,6 +379,21 @@ describe('планировщик агентов: конец запуска', () 
     await endRun(t, 1, doneRun());
     expect(t.store.get('sch-1')).toMatchObject({ failures: 0, state: 'active' });
     expect(t.notify).not.toHaveBeenCalled();
+    t.scheduler.stop();
+  });
+
+  it('три отказа по лимиту подряд ставят паузу failures с одним уведомлением: расписание не стучится в CLI до конца срока', async () => {
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    for (let i = 0; i < SCHEDULE_FAILURES_MAX; i += 1) {
+      await t.scheduler.tick();
+      await endRun(t, i, failedWith('limit'));
+      t.clock.at += 15 * MINUTE;
+    }
+    expect(t.store.get('sch-1')).toMatchObject({ failures: SCHEDULE_FAILURES_MAX, state: 'paused', pauseReason: 'failures' });
+    expect(t.notify).toHaveBeenCalledOnce();
+    expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ id: 'sch-1' }), 'failures', 'Build watcher');
     t.scheduler.stop();
   });
 

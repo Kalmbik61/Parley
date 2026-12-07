@@ -59,7 +59,7 @@ export const pauseReasonsMatchProtocol: SameUnion<PauseReason, SchedulePauseReas
  */
 const PAUSE_SENTENCE: Record<PauseReason, string> = {
   human: 'it was paused by you',
-  failures: `the last ${SCHEDULE_FAILURES_MAX} runs in a row failed`,
+  failures: `it failed ${SCHEDULE_FAILURES_MAX} times with no successful run in between`,
   'needs-human': 'the agent asked for your attention',
   expired: `it has been running for ${SCHEDULE_EXPIRY_DAYS} days and stops until you resume it`,
   'agent-changed': 'the agent file changed after the schedule was saved',

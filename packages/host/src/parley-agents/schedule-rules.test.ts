@@ -192,14 +192,15 @@ describe('afterRun', () => {
     expect(afterRun(schedule({ failures: 1 }), run('failed', 'tool-escape'))).toEqual({ failures: 1, pause: 'tool-escape' });
   });
 
-  it('failed с limit не меняет счётчик и не ставит паузу', () => {
-    expect(afterRun(schedule({ failures: 2 }), run('failed', 'limit'))).toEqual({ failures: 2, pause: null });
+  it('failed с limit — обычный сбой: счётчик растёт, третий подряд даёт паузу failures', () => {
+    expect(afterRun(schedule({ failures: 0 }), run('failed', 'limit'))).toEqual({ failures: 1, pause: null });
+    expect(afterRun(schedule({ failures: SCHEDULE_FAILURES_MAX - 1 }), run('failed', 'limit'))).toEqual({ failures: SCHEDULE_FAILURES_MAX, pause: 'failures' });
   });
 
   // Все коды причин из объединения `RunFailure`; `satisfies` не даст пропустить новый код.
   const COUNTED = {
     'agent-missing': true, 'agent-invalid': true, 'agent-changed': true, 'provider-not-ready': true, start: true,
-    limit: false, timeout: true, 'turn-limit': true, 'tool-escape': false, 'unknown-event': true, 'no-result': true, other: true,
+    limit: true, timeout: true, 'turn-limit': true, 'tool-escape': false, 'unknown-event': true, 'no-result': true, other: true,
   } satisfies Record<RunFailure, boolean>;
 
   for (const [reason, counted] of Object.entries(COUNTED)) {

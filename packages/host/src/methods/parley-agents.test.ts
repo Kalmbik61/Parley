@@ -777,7 +777,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       expect(text).not.toMatch(/[А-Яа-яЁё]/);
     }
     expect(new Set(texts).size).toBe(PAUSE_REASONS.length);
-    expect(scheduleNoticeText('Build watcher', 'failures')).toBe('Schedule for "Build watcher" is paused: the last 3 runs in a row failed.');
+    expect(scheduleNoticeText('Build watcher', 'failures')).toBe('Schedule for "Build watcher" is paused: it failed 3 times with no successful run in between.');
     expect(scheduleNoticeText('Build watcher', 'agent-changed')).toBe('Schedule for "Build watcher" is paused: the agent file changed after the schedule was saved.');
     expect(scheduleNoticeText('Build watcher', 'agent-missing')).toBe('Schedule for "Build watcher" is paused: the agent file is missing or invalid.');
     expect(scheduleNoticeText('Build watcher', 'needs-human')).toBe('Schedule for "Build watcher" is paused: the agent asked for your attention.');
