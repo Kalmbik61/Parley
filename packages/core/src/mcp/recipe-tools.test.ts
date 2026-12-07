@@ -76,13 +76,21 @@ describe('start_recipe MCP', () => {
 
   it('existing, queued и held дают фразы в порядке спеки', async () => {
     const client = await connect(await startEndpoint());
-    answer.body = { ok: true, result: { ...RESULT, existing: true, queued: 'machine-limit', held: 'folder-trust' } };
+    answer.body = { ok: true, result: { ...RESULT, existing: true, queued: { 's-12': 'machine-limit' }, held: { 's-13': 'folder-trust' } } };
     const result = await call(client, ARGS);
     expect(result.blocks).toHaveLength(5);
     expect(result.blocks[1]).toMatch(/^The lead proposes a room plan/);
     expect(result.blocks[2]).toMatch(/^This recipe was already started/);
     expect(result.blocks[3]).toMatch(/^Some sessions are queued/);
     expect(result.blocks[4]).toMatch(/^Some sessions wait for the human/);
+  });
+
+  it('пустой словарь и строка в queued и held фраз не дают', async () => {
+    const client = await connect(await startEndpoint());
+    for (const value of [{}, 'machine-limit']) {
+      answer.body = { ok: true, result: { ...RESULT, queued: value, held: value } };
+      expect((await call(client, ARGS)).blocks).toHaveLength(2);
+    }
   });
 
   it('отказ хоста — isError и code: message', async () => {

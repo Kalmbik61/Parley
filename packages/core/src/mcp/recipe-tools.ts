@@ -28,7 +28,8 @@ const HELD = 'Some sessions wait for the human (folder trust or project MCP serv
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const error = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
 const text = (value: string) => ({ type: 'text' as const, text: value });
-const present = (value: unknown): boolean => typeof value === 'string' && value !== '';
+/** `queued` и `held` — словари «сессия → причина»; фраза нужна, только если в словаре есть хотя бы одна сессия. */
+const present = (value: unknown): boolean => isRecord(value) && Object.keys(value).length > 0;
 
 /** Запуск рецепта идёт в маршрут хоста по токену сессии; комнату, работу и допуск определяет хост. */
 export async function startRecipe(agent: AgentChannel, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
