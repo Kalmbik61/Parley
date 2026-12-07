@@ -100,6 +100,7 @@ describe('RoomRecipeChip: who started it', () => {
     render(<RoomRecipeChip recipe={recipe} startedBy="board" />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Plan & build' })); });
     expect(screen.getByText('Started from a board card').tagName).toBe('P');
+    expect(screen.getByRole('button', { name: 'Plan & build' }).getAttribute('title')).toBe('Recipe: Plan & build · started from a board card');
     expect(screen.queryByRole('button', { name: /Started/ })).toBeNull();
   });
 

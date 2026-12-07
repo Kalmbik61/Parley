@@ -23,7 +23,7 @@ export function RoomRecipeChip({ recipe, startedBy, onOpenSession }: {
         <PopoverTrigger asChild>
           <button
             type="button"
-            title={startedBy === undefined ? S.recipes.chip(name) : S.recipes.chipStarted(name, startedBy === 'board' ? S.recipes.startedFromBoard : sessionTag(startedBy.sessionId))}
+            title={startedBy === undefined ? S.recipes.chip(name) : startedBy === 'board' ? S.recipes.chipFromBoard(name) : S.recipes.chipStarted(name, sessionTag(startedBy.sessionId))}
             className="inline-flex h-7 max-w-[260px] min-w-0 items-center rounded-full border border-border px-3 text-xs hover:bg-foreground/7"
           >
             <span className="truncate">{name}</span>
