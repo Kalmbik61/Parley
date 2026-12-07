@@ -116,6 +116,8 @@ function setup(options: Options = {}) {
 }
 
 const finishWith = (outcome: RunFinish['outcome'] = 'done', summary = 'All good.') => (ctx: Ctx) => {
+  // как маршрут: сначала резерв вызова, потом ссылка на него
+  ctx.tokens.reserve('run-1');
   ctx.tokens.recordTool('run-1', 'read_file', true);
   ctx.tokens.recordFinish('run-1', { outcome, summary });
 };
@@ -242,7 +244,12 @@ describe('исполнитель запуска: допуск, папки, ар�
 
   it('условие 2: переменные сессии не доходят до процесса ни из launchEnv, ни из окружения хоста', async () => {
     vi.stubEnv('CLAUDE_CODE_ENTRYPOINT', 'cli');
-    const dirty = { PATH: '/usr/bin', KEEP_ME: '1', CLAUDECODE: '1', CLAUDE_CODE_SSE_PORT: '5', CLAUDE_EFFORT: 'high', CLAUDE_PID: '9', PARLEY_HOME: '/h', PARLEY_SESSION_ID: 's-1' };
+    // старый префикс HARNAS_ тоже не доходит до процесса: и из launchEnv, и из окружения хоста
+    vi.stubEnv('HARNAS_SESSION_ID', 's-old');
+    const dirty = {
+      PATH: '/usr/bin', KEEP_ME: '1', CLAUDECODE: '1', CLAUDE_CODE_SSE_PORT: '5', CLAUDE_EFFORT: 'high', CLAUDE_PID: '9',
+      PARLEY_HOME: '/h', PARLEY_SESSION_ID: 's-1', HARNAS_HOME: '/old', HARNAS_SESSION_ID: 's-old', HARNAS_ASSISTANT_URL: 'http://127.0.0.1:1',
+    };
     const s = setup({ deps: { launchEnv: async () => dirty } });
     await s.execute(request()).done;
     const env = s.specs[0]!.env;
@@ -288,13 +295,29 @@ describe('исполнитель запуска: поток и сторож', ()
   it('стартовое событие вперёд — запуск идёт; строки до него без событий модели допустимы', async () => {
     const s = setup({
       during: (ctx) => {
-        ctx.feed({ type: 'system', subtype: 'hook_started' }, INIT, DELTA('thinking'), RESULT_OK);
+        ctx.feed({ type: 'system', subtype: 'status' }, INIT, DELTA('thinking'), RESULT_OK);
         finishWith('done', 'Reviewed.')(ctx);
       },
     });
     const result = await s.execute(request()).done;
     expect(result.end).toEqual({ state: 'done', summary: 'Reviewed.' });
     expect(s.cancel).not.toHaveBeenCalled();
+  });
+
+  it('событие хука до стартового — отмена с tool-escape, в итоге имя хука (без hook_name — просто hook)', async () => {
+    const named = setup({ end: null, during: (ctx) => ctx.feed({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' }, INIT) });
+    const result = await named.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:tool-escape');
+    expect(result.end.summary).toContain('hook:SessionStart:startup');
+    expect(named.cancel).toHaveBeenCalled();
+    await expectClean(named);
+    const bare = setup({ end: null, during: (ctx) => ctx.feed({ type: 'system', subtype: 'hook_response' }, INIT) });
+    const bareResult = await bare.execute(request()).done;
+    expect(stateOf(bareResult)).toBe('failed:tool-escape');
+    expect(bareResult.end.summary).toContain('hook');
+    expect(bareResult.end.summary).not.toContain('hook:');
+    expect(bare.cancel).toHaveBeenCalled();
+    await expectClean(bare);
   });
 
   it('чужой инструмент в потоке отменяет запуск сразу: tool-escape, дальнейший поток не читается', async () => {
@@ -337,7 +360,10 @@ describe('исполнитель запуска: поток и сторож', ()
     const s = setup({
       during: (ctx) => {
         ctx.feed(INIT, DELTA('ok'), RESULT_OK);
+        // как маршрут: счётчик ведёт reserve, recordTool дописывает только ссылку
+        ctx.tokens.reserve('run-1');
         ctx.tokens.recordTool('run-1', 'read_file', true);
+        ctx.tokens.reserve('run-1');
         ctx.tokens.recordTool('run-1', 'git_log', false);
         ctx.tokens.recordFinish('run-1', { outcome: 'done', summary: 'Done.' });
       },
