@@ -5,9 +5,11 @@ import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { useBoardStore } from './board-store.js';
+import { useActivityStore } from '../store/activity.js';
+import { useConsentsStore } from '../store/consents.js';
 import { useDispatchStore } from './dispatch-store.js';
 import type { DispatchView } from '@parley/protocol';
-import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { BoardCardView } from './BoardCardView.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
 import type { BacklogState } from '@parley/protocol';
@@ -284,5 +286,19 @@ describe('BoardCardView · диспетчер', () => {
     expect(line.className).toContain('truncate');
     expect(line.getAttribute('title')).toContain('X' + 'x'.repeat(79));
   });
-});
 
+  it('running: сессия спрашивает человека или запуск ждёт согласия — «Waits for you», иначе From the board', () => {
+    put([record({ state: 'running', attempts: 1, runRef: 'w-01/s-01' })]);
+    const view = <ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>;
+    render(view);
+    expect(screen.getByText('From the board · attempt 1 of 3')).toBeTruthy();
+    act(() => { useActivityStore.setState({ byRef: activityMap([makeActivity({ projectPath: '/p', workId: 'w-01', sessionId: 's-01' }, 'blocked')]) }); });
+    expect(screen.getByText('Waits for you: the session asks you something')).toBeTruthy();
+    act(() => { useActivityStore.setState({ byRef: {} }); });
+    expect(screen.getByText('From the board · attempt 1 of 3')).toBeTruthy();
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Codex', { provider: 'codex', lifecycle: 'pending' })] })] });
+    act(() => { useConsentsStore.setState({ cards: [{ id: 'c1', kind: 'folder-trust', state: 'pending', projectPath: '/p', folder: '/p', requestedBy: { source: 'launch' } } as never] }); });
+    expect(screen.getByText('Waits for you: the launch needs your consent')).toBeTruthy();
+    act(() => { useConsentsStore.setState({ cards: [] }); useActivityStore.setState({ byRef: {} }); });
+  });
+});

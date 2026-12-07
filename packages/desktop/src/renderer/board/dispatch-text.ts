@@ -42,23 +42,43 @@ function reasonText(row: DispatchView): string {
   return S.board.dispatch.reason[reason];
 }
 
+const isReason = (code: string): boolean => Object.prototype.hasOwnProperty.call(S.board.dispatch.reason, code);
+
+/** Причина повторов: код из `detail` → фраза; `limit-work` читается как «бюджет так и остался заполненным», неизвестное и пустое — как есть или общая фраза. */
+function retriesCause(row: DispatchView): string {
+  const code = row.detail;
+  if (code === 'limit-work') return S.board.dispatch.stayedFull;
+  if (isReason(code)) return S.board.dispatch.reason[code as DispatchReason];
+  return code === '' ? S.board.dispatch.reason['retries-used'] : code;
+}
+
+/** Причина возврата у `return-failed`: код причины в `detail`; неизвестное печатается как есть. */
+function returnCause(code: string): string {
+  return isReason(code) ? S.board.dispatch.reason[code as DispatchReason] : code;
+}
+
+/** Чего ждёт живая сессия записи `running`: спрашивает человека или запуск ждёт согласия (решает окно по живому состоянию). */
+export type RunWait = 'asks' | 'consent' | null;
+
 /** Номер попытки для строки: у записи без начатых попыток («Not started») суффикса нет. */
 const attempt = (row: DispatchView): string => (row.attempts > 0 ? ` · ${S.board.dispatch.attemptOf(row.attempts, ATTEMPTS_MAX)}` : '');
 
 /** Строка карточки под её колонкой; пустая — нечего сказать. `map` нужна, чтобы узнать, что сессия ещё ждёт слота машины. */
-export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | null): string {
+export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | null, wait: RunWait = null): string {
   switch (row.state) {
     case 'waiting': return S.board.dispatch.startsIn(countdown(row.startAt, now), roleName(row), providerName(row.provider));
     case 'starting': return S.board.dispatch.starting;
     case 'running': {
       const session = row.runRef === null || map === null ? undefined : map.sessions.find(item => item.id === row.runRef!.slice(row.runRef!.lastIndexOf('/') + 1));
+      if (wait === 'asks') return S.board.dispatch.waitsFor(S.board.dispatch.asksYou);
+      if (wait === 'consent') return S.board.dispatch.waitsFor(S.board.dispatch.needsConsent);
       return session?.lifecycle === 'pending' ? S.board.dispatch.queued : S.board.dispatch.fromBoard(row.attempts, ATTEMPTS_MAX);
     }
     case 'needs-you': return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
     case 'returning': return S.board.dispatch.failed(`${reasonText(row)}. ${S.board.dispatch.returnFailed}`);
     case 'failed':
-      if (row.reason === 'return-failed') return S.board.dispatch.failed(`${row.detail === '' ? '' : `${row.detail}. `}${S.board.dispatch.returnFailed}`);
-      if (row.reason === 'retries-used') return `${S.board.dispatch.failedAfterTries(RETRIES_MAX, reasonText(row))}${attempt(row)}`;
+      if (row.reason === 'return-failed') return S.board.dispatch.failed(`${row.detail === '' ? '' : `${returnCause(row.detail)}. `}${S.board.dispatch.returnFailed}`);
+      if (row.reason === 'retries-used') return `${S.board.dispatch.failedAfterTries(RETRIES_MAX, retriesCause(row))}${attempt(row)}`;
       if (row.reason === 'attempts-used') return S.board.dispatch.attemptsUsed(ATTEMPTS_MAX);
       return `${S.board.dispatch.failed(reasonText(row))}${attempt(row)}`;
     case 'expired': return S.board.dispatch.notStarted(reasonText(row));
@@ -77,7 +97,7 @@ export function dispatchHistory(rows: readonly DispatchView[], now: Date): strin
   const lines: string[] = [];
   for (const row of [...rows].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
     if (row.trigger === 'delegate') lines.push(S.board.dispatch.history.delegated(roleName(row), relativeTimeAgo(row.createdAt, now)));
-    if (row.label !== null && row.attempts > 0) lines.push(S.board.dispatch.history.started(row.attempts, row.label));
+    if (row.label !== null && row.attempts > 0) lines.push(S.board.dispatch.history.started(row.attempts, row.label, relativeTimeAgo(row.startAt, now)));
     if (row.reason === 'done-without-card') lines.push(S.board.dispatch.history.reportedWithoutCard);
     else if (row.state === 'failed' || row.state === 'expired') {
       lines.push(S.board.dispatch.history.ended(Math.max(row.attempts, 1), reasonText(row), relativeTimeAgo(row.doneAt ?? row.updatedAt, now)));

@@ -9,6 +9,8 @@ import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Textarea } from '../ui/textarea.js';
 import { useWorksStore } from '../store/works.js';
+import { useActivityStore } from '../store/activity.js';
+import { useConsentsStore } from '../store/consents.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { dndId, type DragSourceData } from '../layout/dnd.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
@@ -18,6 +20,7 @@ import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
 import { dispatchAction, useDispatchStore } from './dispatch-store.js';
+import { runWait } from './dispatch-live.js';
 import { useSecondTick } from './dispatch-tick.js';
 import { ATTEMPTS_MAX, cardDispatch, dispatchLine, waitLine } from './dispatch-text.js';
 import { SendToMenu } from './SendToMenu.js';
@@ -39,7 +42,9 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
   // Отсчёт идёт раз в секунду только у карточки с ждущей записью.
   const now = useSecondTick(alive?.state === 'waiting');
   const dispatchMap = alive === null ? null : (entries.find(entry => entry.map.work.id === alive.workId && entry.projectPath === alive.workProjectPath)?.map ?? null);
-  const aliveLine = alive === null ? '' : dispatchLine(alive, now, dispatchMap);
+  const activity = useActivityStore(s => s.byRef);
+  const consents = useConsentsStore(s => s.cards);
+  const aliveLine = alive === null ? '' : dispatchLine(alive, now, dispatchMap, runWait(alive, entries, activity, consents));
   const returnFailed = last !== null && last.reason === 'return-failed' && state === 'in-progress' ? last : null;
   const taken = resolveTaken(item.taken, project, entries);
   // Цель пропала посреди Return…: поле уходит вместе с ней, Accept и Return… возвращаются на карточку.

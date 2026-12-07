@@ -35,6 +35,10 @@ describe('dispatchLine', () => {
     expect(dispatchLine(row({ state: 'running', attempts: 1, runRef: 'w-01/s-01' }), NOW, null)).toBe('From the board · attempt 1 of 3');
     const map = makeWork('w-01', { sessions: [makeSession('s-01', 'S', { lifecycle: 'pending' })] }).map;
     expect(dispatchLine(row({ state: 'running', attempts: 1, runRef: 'w-01/s-01' }), NOW, map)).toBe('Queued: the machine is at its limit');
+    const running = row({ state: 'running', attempts: 1, runRef: 'w-01/s-01' });
+    expect(dispatchLine(running, NOW, null, 'asks')).toBe('Waits for you: the session asks you something');
+    expect(dispatchLine(running, NOW, null, 'consent')).toBe('Waits for you: the launch needs your consent');
+    expect(dispatchLine(running, NOW, map, 'asks')).toBe('Waits for you: the session asks you something');
     expect(dispatchLine(row({ state: 'needs-you', reason: 'reported-failed', detail: 'tests do not build' }), NOW, null))
       .toBe('Waits for you: the session reported failed: tests do not build');
     expect(dispatchLine(row({ state: 'needs-you', reason: 'cannot-wake' }), NOW, null)).toBe('Waits for you: the session cannot be woken');
@@ -43,9 +47,17 @@ describe('dispatchLine', () => {
       .toBe('Failed: the session was closed before it handed in the card · attempt 1 of 3');
     expect(dispatchLine(row({ state: 'failed', reason: 'room-archived', attempts: 1 }), NOW, null)).toBe('Failed: the room was archived · attempt 1 of 3');
     expect(dispatchLine(row({ state: 'failed', reason: 'retries-used', attempts: 1 }), NOW, null))
+      .toBe('Failed after 5 tries: the retries are used · attempt 1 of 3');
+    expect(dispatchLine(row({ state: 'failed', reason: 'retries-used', detail: 'limit-work', attempts: 1 }), NOW, null))
       .toBe('Failed after 5 tries: the workspace launch budget stayed full · attempt 1 of 3');
-    expect(dispatchLine(row({ state: 'failed', reason: 'return-failed', detail: 'the session was closed' }), NOW, null))
-      .toBe('Failed: the session was closed. The card could not be returned; move it back by hand.');
+    expect(dispatchLine(row({ state: 'failed', reason: 'retries-used', detail: 'provider-unavailable', attempts: 1 }), NOW, null))
+      .toBe('Failed after 5 tries: the provider is not available · attempt 1 of 3');
+    expect(dispatchLine(row({ state: 'failed', reason: 'retries-used', detail: 'weird text', attempts: 1 }), NOW, null))
+      .toBe('Failed after 5 tries: weird text · attempt 1 of 3');
+    expect(dispatchLine(row({ state: 'failed', reason: 'retries-used', detail: 'toString', attempts: 1 }), NOW, null))
+      .toBe('Failed after 5 tries: toString · attempt 1 of 3');
+    expect(dispatchLine(row({ state: 'failed', reason: 'return-failed', detail: 'session-closed' }), NOW, null))
+      .toBe('Failed: the session was closed before it handed in the card. The card could not be returned; move it back by hand.');
     expect(dispatchLine(row({ state: 'returning', reason: 'return-failed' }), NOW, null)).toContain('move it back by hand.');
     expect(dispatchLine(row({ state: 'expired', reason: 'overdue' }), NOW, null))
       .toBe('Not started: Parley was closed or the Mac was asleep when it was due');
@@ -86,10 +98,10 @@ describe('cardDispatch и roleName', () => {
 
 describe('dispatchHistory', () => {
   it('строки по записи', () => {
-    const lines = dispatchHistory([row({ state: 'failed', reason: 'session-closed', attempts: 1, label: 'b-012 · Executor · bd7-1', doneAt: '2026-12-08T09:59:00Z' })], NOW);
+    const lines = dispatchHistory([row({ state: 'failed', reason: 'session-closed', attempts: 1, label: 'b-012 · Executor · bd7-1', doneAt: '2026-12-08T09:59:00Z', startAt: '2026-12-08T09:59:00Z' })], NOW);
     expect(lines).toEqual([
       'Delegated to Executor · 9m ago',
-      'Attempt 1 started: b-012 · Executor · bd7-1',
+      'Attempt 1 started: b-012 · Executor · bd7-1 · 1m ago',
       'Attempt 1 failed: the session was closed before it handed in the card · 1m ago',
     ]);
   });
