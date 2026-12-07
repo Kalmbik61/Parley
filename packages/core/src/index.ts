@@ -318,6 +318,8 @@ export { leadRecipeBlock, recipeLeadBlock, recipeLeadsPending, reconcileRecipeLe
 export { BUILTIN_RECIPES } from './recipes/builtin.js';
 export { listRecipeCatalog, expandRecipe, recipeCatalogView, snapshotRecipe } from './recipes/catalog.js';
 export { parseProjectRecipe, projectRecipeId } from './recipes/parse.js';
+export { recipeLaunchRows, launchModel, launchEffort } from './recipes/launch-rows.js';
+export type { LaunchProviderInfo, RecipeLaunchRow } from './recipes/launch-rows.js';
 export {
   AGENT_DOCUMENT_MAX_BYTES,
   AGENT_FILE_STEM,
