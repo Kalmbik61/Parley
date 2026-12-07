@@ -7,10 +7,15 @@
  * Строка с неизвестным `state` или `pause_reason` (не из `SCHEDULE_STATES` и `PAUSE_REASONS`: запись новой версии, порча
  * базы) хост не роняет: расписание читается как `paused`, а неизвестная причина паузы — как `null`. Такое расписание не
  * запустится, пока человек не возобновит его («Resume» перепишет оба поля).
+ * Так же читается строка с числами, с которыми правила не справятся: `every_minutes` не целое в пределах
+ * `SCHEDULE_EVERY_MIN…SCHEDULE_EVERY_MAX` (0 и 1 гнали бы запуск каждый тик, дробное и нечисловое роняли бы `nextDue` на каждом тике) или
+ * `max_minutes` не целое в `1…RUN_MINUTES_MAX` (`submit` бросал бы раз в период без слова человеку). Сами значения отдаются как записаны:
+ * окно их показывает, а починить строку может только правка, которая их проверяет.
  */
 
 import type { DatabaseSync } from 'node:sqlite';
-import { PAUSE_REASONS, SCHEDULE_STATES, type AgentSchedule, type PauseReason, type ScheduleState } from './schedule-rules.js';
+import { RUN_MINUTES_MAX } from './runs.js';
+import { PAUSE_REASONS, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_STATES, type AgentSchedule, type PauseReason, type ScheduleState } from './schedule-rules.js';
 
 export interface ScheduleStore {
   /** Все расписания по порядку создания. */
@@ -65,9 +70,12 @@ const COLUMNS = {
 const isState = (value: string): value is ScheduleState => (SCHEDULE_STATES as readonly string[]).includes(value);
 const isPauseReason = (value: string): value is PauseReason => (PAUSE_REASONS as readonly string[]).includes(value);
 
+const isWithin = (value: unknown, min: number, max: number): boolean => Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+
 function fromRaw(row: Raw): AgentSchedule {
   const knownState = isState(row.state);
   const knownReason = row.pause_reason === null || isPauseReason(row.pause_reason);
+  const usableNumbers = isWithin(row.every_minutes, SCHEDULE_EVERY_MIN, SCHEDULE_EVERY_MAX) && isWithin(row.max_minutes, 1, RUN_MINUTES_MAX);
   return {
     id: row.id,
     agent: row.agent,
@@ -78,8 +86,8 @@ function fromRaw(row: Raw): AgentSchedule {
     model: row.model,
     everyMinutes: row.every_minutes,
     maxMinutes: row.max_minutes,
-    // неизвестное значение — расписание на паузе, а не падение хоста
-    state: knownState && knownReason ? (row.state as ScheduleState) : 'paused',
+    // неизвестное значение или числа, негодные правилам, — расписание на паузе, а не падение хоста
+    state: knownState && knownReason && usableNumbers ? (row.state as ScheduleState) : 'paused',
     pauseReason: row.pause_reason !== null && isPauseReason(row.pause_reason) ? row.pause_reason : null,
     nextDueAt: row.next_due_at,
     expiresAt: row.expires_at,

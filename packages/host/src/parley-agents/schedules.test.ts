@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { openMemoryDb } from '@parley/core';
 import { createScheduleStore } from './schedules.js';
+import { RUN_MINUTES_MAX } from './runs.js';
+import { SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN } from './schedule-rules.js';
 import type { AgentSchedule } from './schedule-rules.js';
 
 const T0 = Date.UTC(2026, 11, 7, 10, 0, 0);
@@ -118,6 +120,46 @@ describe('createScheduleStore', () => {
     store.update('sch-1', { state: 'active' });
     db.prepare(`UPDATE agent_schedules SET pause_reason = 'from-the-future' WHERE id = 'sch-1'`).run();
     expect(store.get('sch-1')?.state).toBe('paused');
+  });
+
+  it('строка с негодным интервалом или пределом минут читается как пауза, значения отдаются как записаны; граничные значения читаются как есть', () => {
+    const { db, store } = setup();
+    store.insert(schedule());
+    const set = (column: 'every_minutes' | 'max_minutes', value: number | string): void => {
+      db.prepare(`UPDATE agent_schedules SET ${column} = ? WHERE id = 'sch-1'`).run(value);
+    };
+    const bad: Array<['every_minutes' | 'max_minutes', number | string]> = [
+      ['every_minutes', 0], ['every_minutes', 1], ['every_minutes', SCHEDULE_EVERY_MIN - 1], ['every_minutes', SCHEDULE_EVERY_MAX + 1],
+      ['every_minutes', 15.5], ['every_minutes', 'soon'], ['every_minutes', -30],
+      ['max_minutes', 0], ['max_minutes', RUN_MINUTES_MAX + 1], ['max_minutes', 2.5], ['max_minutes', 'long'], ['max_minutes', -1],
+    ];
+    for (const [column, value] of bad) {
+      store.update('sch-1', { state: 'active' });
+      set(column, value);
+      const read = store.get('sch-1');
+      expect(read?.state, `${column}=${String(value)}`).toBe('paused');
+      expect(column === 'every_minutes' ? read?.everyMinutes : read?.maxMinutes).toBe(value);
+      expect(store.list()[0]?.state).toBe('paused');
+      db.prepare(`UPDATE agent_schedules SET every_minutes = 15, max_minutes = 10 WHERE id = 'sch-1'`).run();
+    }
+    // границы допустимого не трогаются
+    for (const [column, value] of [['every_minutes', SCHEDULE_EVERY_MIN], ['every_minutes', SCHEDULE_EVERY_MAX], ['max_minutes', 1], ['max_minutes', RUN_MINUTES_MAX]] as const) {
+      store.update('sch-1', { state: 'active' });
+      set(column, value);
+      expect(store.get('sch-1')?.state, `${column}=${value}`).toBe('active');
+      db.prepare(`UPDATE agent_schedules SET every_minutes = 15, max_minutes = 10 WHERE id = 'sch-1'`).run();
+    }
+  });
+
+  it('возобновление через update не делает активной строку с негодными числами: после чтения она снова на паузе', () => {
+    const { db, store } = setup();
+    store.insert(schedule({ state: 'paused', pauseReason: 'human' }));
+    db.prepare(`UPDATE agent_schedules SET every_minutes = 1 WHERE id = 'sch-1'`).run();
+    store.update('sch-1', { state: 'active', pauseReason: null, failures: 0 });
+    expect(store.get('sch-1')).toMatchObject({ state: 'paused', everyMinutes: 1 });
+    // правка, которая проверяет числа, чинит строку
+    store.update('sch-1', { everyMinutes: 30 });
+    expect(store.get('sch-1')).toMatchObject({ state: 'active', everyMinutes: 30 });
   });
 
   it('человек возобновляет расписание с битой строкой: update перезаписывает оба поля', () => {
