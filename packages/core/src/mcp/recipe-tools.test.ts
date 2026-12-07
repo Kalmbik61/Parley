@@ -64,6 +64,25 @@ describe('start_recipe MCP', () => {
     expect((await (await connect()).listTools()).tools.map(tool => tool.name)).not.toContain('start_recipe');
   });
 
+  it('recipeTool=off: start_recipe не в списке, а вызов по имени идёт на хост и возвращает его отказ', async () => {
+    const url = await startEndpoint();
+    const server = createParleyServer({
+      projectPath: '/fixture', workId: 'w-01', workDir: '/fixture/.parley/works/w-01', sessionId: 's-01', channel: false,
+      agent: { url, token: TOKEN }, recipeTool: 'off',
+    });
+    const client = new Client({ name: 'test', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    opened.push({ client, server });
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    expect(names).not.toContain('start_recipe');
+    expect(names).toContain('create_session');
+    answer.body = { ok: false, error: { code: 'role', message: 'the built-in executor role may not start a recipe.' } };
+    expect(await call(client, ARGS)).toEqual({ isError: true, blocks: ['role: the built-in executor role may not start a recipe.'] });
+    expect(requests).toHaveLength(1);
+  });
+
   it('успех: JSON и фраза про письмо ведущего, одна фраза без existing, queued и held', async () => {
     const client = await connect(await startEndpoint());
     const result = await call(client, ARGS);

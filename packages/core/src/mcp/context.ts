@@ -41,6 +41,8 @@ export interface McpContext {
   agentRevision?: string;
   /** Профиль инструментов запуска (снимок окружения): `short` прячет три инструмента памяти; нет — полный набор. */
   toolProfile?: ToolProfile;
+  /** `off` (только точное значение): сервер не объявляет `start_recipe`; вызов по имени всё равно идёт на хост. */
+  recipeTool?: 'off';
   /** Internal isolated adapter fixture; never protocol/environment input. */
   skillCatalog?: (session: WorkSession, cwd: string) => Promise<SkillCatalog | null>;
   workId: string;
@@ -179,6 +181,7 @@ export function contextFromEnv(env: NodeJS.ProcessEnv = process.env): McpContext
     ...(envValue(env, 'AGENT_REVISION') === undefined ? {} : { agentRevision: envValue(env, 'AGENT_REVISION')! }),
     // Только точное `short`: чужое значение — не наша настройка, и сервер объявляет полный набор.
     ...(envValue(env, 'TOOL_PROFILE') === 'short' ? { toolProfile: 'short' as const } : {}),
+    ...(envValue(env, 'RECIPE_TOOL') === 'off' ? { recipeTool: 'off' as const } : {}),
     ...(agent === undefined ? {} : { agent }),
   };
 }

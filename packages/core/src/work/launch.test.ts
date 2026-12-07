@@ -3460,6 +3460,39 @@ describe('Codex: политика одобрений, доверие к папк
     expect(layer).toContain('then end the turn; without it the result goes nowhere.');
   });
 
+  it.each(planners)('start_recipe скрыт (%s): Codex с запрещённой ролью — обе переменные в -c', async (_name, planner) => {
+    const { workId, session } = await codexWith('executor');
+    const server = parseTomlAssignment((await planner(project, workId, session)).args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
+    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
+    expect(server.env.PARLEY_RECIPE_TOOL).toBe('off');
+    expect(server.env.HARNAS_RECIPE_TOOL).toBe('off');
+    const allowed = await codexWith('planner');
+    const open = parseTomlAssignment((await planner(project, allowed.workId, allowed.session)).args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
+    expect(open.env).not.toHaveProperty('PARLEY_RECIPE_TOOL');
+  });
+
+  it('start_recipe скрыт: файл --mcp-config Claude несёт RECIPE_TOOL=off по роли, origin и recipeStart; без запрета — нет', async () => {
+    const variants: Array<[string, Record<string, unknown>, boolean]> = [
+      ['executor', { role: { source: 'builtin', name: 'executor' } }, true],
+      ['origin', { origin: 'agent' }, true],
+      ['recipeStart', { recipeStart: { recipeId: 'builtin:plan-build', roomId: 'r-1', startedAt: '2026-12-07T00:00:00.000Z' } }, true],
+      ['без роли', {}, false],
+      ['planner', { role: { source: 'builtin', name: 'planner' } }, false],
+      ['parley:watcher', { role: { source: 'parley', name: 'watcher' } }, false],
+    ];
+    for (const [name, patch, hidden] of variants) {
+      const { workId, sessionId } = await pending('claude');
+      const session = { ...(await sessionOf(workId, sessionId)), ...patch } as Awaited<ReturnType<typeof sessionOf>>;
+      const plan = await planLaunch(project, workId, session, hookOptions);
+      const file = plan.args[plan.args.indexOf('--mcp-config') + 1] as string;
+      const env = JSON.parse(await readFile(file, 'utf8')).mcpServers.parley.env as Record<string, string>;
+      if (hidden) {
+        expect(env.PARLEY_RECIPE_TOOL, name).toBe('off');
+        expect(env.HARNAS_RECIPE_TOOL, name).toBe('off');
+      } else expect(env, name).not.toHaveProperty('PARLEY_RECIPE_TOOL');
+    }
+  });
+
   it('пользовательский шаблон Codex без {trust} или без {approvals}: одна диагностика provider-override-gap, свои флаги остаются; с обоими — нет', async () => {
     const { workId, session } = await codexWith('executor');
     const own = ['-a', 'never', '-c', '{mcpConfig}', '-c', '{developerInstructions}'];

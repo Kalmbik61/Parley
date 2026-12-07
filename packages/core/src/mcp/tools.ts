@@ -864,8 +864,8 @@ function packetTarget(map: WorkMap, sessionId: string, roomId: string | undefine
  * Инструменты, которые сервер добавляет к каталогу `ToolRunner.list` при канале агента: браузер окна и создание сессий.
  * Один источник для `ListTools` и для имён в пакете состояния, чтобы пакет не разошёлся со списком сервера.
  */
-function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean): Tool[] {
-  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, START_RECIPE_TOOL] : [])];
+function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, recipeHidden = false): Tool[] {
+  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
 }
 
 /** Extras appended by createParleyServer after its authenticated remote runner's list. */
@@ -877,7 +877,7 @@ export function sessionMcpExtraToolNames(): string[] {
 function declaredToolNames(context: McpContext): string[] {
   const names = TOOLS.filter((tool) => toolDeclaredInProfile(context, tool)).map((tool) => tool.name);
   if (context.skillNavigator === true) names.push(FIND_SKILL.name);
-  const channel = context.agent === undefined && context.hasAgentChannel !== true ? [] : agentChannelTools(BROWSER_TOOLS, context.sessionId !== null);
+  const channel = context.agent === undefined && context.hasAgentChannel !== true ? [] : agentChannelTools(BROWSER_TOOLS, context.sessionId !== null, context.recipeTool === 'off');
   return [...names, ...channel.map((tool) => tool.name)];
 }
 
@@ -2450,7 +2450,7 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
   const browser = context.agent === undefined ? null : createBrowserTools(context.agent, { clientName: () => server.getClientVersion()?.name });
   const sessionAgent = sessionId === null ? undefined : context.agent;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...await tools.list(), ...agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined)],
+    tools: [...await tools.list(), ...agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off')],
   }));
   server.setRequestHandler(
     CallToolRequestSchema,
