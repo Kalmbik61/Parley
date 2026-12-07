@@ -367,6 +367,8 @@ const en = {
         due: 'next run is due',
         /** Пауза без причины. */
         paused: 'paused',
+        /** Пауза, а запуск расписания ещё идёт или ждёт: причина паузы, если есть, стоит после этой фразы. */
+        pausedRunning: 'paused · a run is still going',
         /** Пауза по коду причины; неизвестный код показывается как есть после слова «paused». */
         pause: {
           human: 'paused',
@@ -388,13 +390,16 @@ const en = {
       delete: 'Delete',
       deleteConfirm: (agent: string, project: string, every: string) => `Delete the schedule for “${agent}” in ${project}, ${every}? Past runs stay in the list.`,
       deleteConfirmButton: 'Delete schedule',
+      deleteRunning: 'A run under way finishes; cancel it first if you want it stopped.',
       cancel: 'Cancel',
+      cancelRun: 'Cancel run',
       runStarted: 'Run started. It is listed under Runs.',
       failed: {
         runNow: 'Could not start the run.',
         pause: 'Could not pause the schedule.',
         resume: 'Could not resume the schedule.',
         delete: 'Could not delete the schedule.',
+        cancelRun: 'Could not cancel the run.',
       },
       form: {
         titleNew: 'New schedule',
@@ -839,6 +844,7 @@ const ru = {
         next: (duration: string) => `следующий запуск через ${duration}`,
         due: 'пора запускать',
         paused: 'на паузе',
+        pausedRunning: 'на паузе · запуск ещё идёт',
         pause: {
           human: 'на паузе',
           failures: 'на паузе · несколько сбоев подряд',
@@ -859,13 +865,16 @@ const ru = {
       delete: 'Удалить',
       deleteConfirm: (agent: string, project: string, every: string) => `Удалить расписание агента «${agent}» в проекте ${project}, ${every}? Прошлые запуски останутся в списке.`,
       deleteConfirmButton: 'Удалить расписание',
+      deleteRunning: 'Идущий запуск закончится сам; если его нужно остановить, сначала отмените его.',
       cancel: 'Отмена',
+      cancelRun: 'Отменить запуск',
       runStarted: 'Запуск начат. Он виден в списке запусков.',
       failed: {
         runNow: 'Не удалось начать запуск.',
         pause: 'Не удалось поставить расписание на паузу.',
         resume: 'Не удалось возобновить расписание.',
         delete: 'Не удалось удалить расписание.',
+        cancelRun: 'Не удалось отменить запуск.',
       },
       form: {
         titleNew: 'Новое расписание',

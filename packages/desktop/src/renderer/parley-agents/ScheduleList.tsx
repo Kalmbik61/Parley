@@ -1,7 +1,9 @@
 /**
  * Блок «On schedule»: каждое расписание автономных запусков, что оно стоит и почему не идёт. Список берётся из стора, который
  * обновляет `AgentsSync` по `agents.changed`; здесь только вид и кнопки. Решает хост: окно ничего не скрывает из его ответа
- * и показывает отказ его словами. «Pause» и «Resume» зовут хост сразу, без вопроса; «Delete» сначала спрашивает.
+ * и показывает отказ его словами. «Pause», «Resume» и «Cancel run» зовут хост сразу, без вопроса; «Delete» сначала спрашивает.
+ * Хост отменяет при паузе и удалении только ждущий запуск, идущий дорабатывает: поэтому у строки с живым запуском есть
+ * «Cancel run». «Run now» может ждать хоста до 30 секунд — пока он в пути, остальные кнопки строки живы.
  * Время — раз в минуту (`useNow`), опроса нет.
  */
 import { useEffect, useRef, useState } from 'react';
@@ -17,7 +19,7 @@ import { hostSentence, runStateText } from './run-text.js';
 import { everyText, isWaiting, scheduleStateText } from './schedule-text.js';
 
 /** Какие методы есть у хоста: кнопка без метода не показывается. */
-export interface ScheduleCapabilities { save: boolean; set: boolean; remove: boolean; run: boolean }
+export interface ScheduleCapabilities { save: boolean; set: boolean; remove: boolean; run: boolean; cancel: boolean }
 
 export interface ScheduleListProps {
   bridge: ParleyBridge;
@@ -30,7 +32,7 @@ export interface ScheduleListProps {
   onEdit: (id: string) => void;
 }
 
-type Action = 'runNow' | 'pause' | 'resume' | 'delete';
+type Action = 'runNow' | 'pause' | 'resume' | 'delete' | 'cancelRun';
 
 const BUTTON = 'shrink-0 rounded-md px-2 py-1 text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50';
 
@@ -38,12 +40,16 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   bridge: ParleyBridge; schedule: ScheduleView; now: Date; can: ScheduleCapabilities; onEdit: (id: string) => void;
 }): JSX.Element {
   const L = S.parleyAgents.schedules;
+  /** Pause, Resume, Delete и Cancel run: один запрос за раз. */
   const [busy, setBusy] = useState(false);
+  /** «Run now» в пути: он ждёт готовности провайдера до 30 секунд и не должен держать остальные кнопки. */
+  const [runBusy, setRunBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   /** Запрос в пути: второй клик в том же такте видит это раньше, чем перерисовка выключит кнопки. */
   const inflight = useRef(false);
+  const inflightRun = useRef(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
@@ -52,12 +58,19 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const waiting = isWaiting(schedule);
   const paused = schedule.state === 'paused';
   const last = schedule.lastRun;
+  /** Живой запуск расписания, который можно отменить с этой строки. */
+  const cancellableRunId = schedule.running && last !== null ? last.id : null;
 
-  /** Один запрос на строку за раз; ответ после ухода строки ничего не трогает; отказ показан словами хоста. */
+  /**
+   * Один запрос на строку за раз, «Run now» — со своим флагом; ответ после ухода строки ничего не трогает; отказ показан
+   * словами хоста.
+   */
   const act = async (action: Action, call: () => Promise<unknown>): Promise<void> => {
-    if (inflight.current) return;
-    inflight.current = true;
-    setBusy(true); setError(null); setStarted(false);
+    const flag = action === 'runNow' ? inflightRun : inflight;
+    const setFlag = action === 'runNow' ? setRunBusy : setBusy;
+    if (flag.current) return;
+    flag.current = true;
+    setFlag(true); setError(null); setStarted(false);
     try {
       await call();
       if (!alive.current) return;
@@ -69,8 +82,8 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
       console.warn(`[parley] schedule ${action}`, err);
       if (alive.current) { setError(hostSentence(err, L.failed[action])); setConfirmDelete(false); }
     } finally {
-      inflight.current = false;
-      if (alive.current) setBusy(false);
+      flag.current = false;
+      if (alive.current) setFlag(false);
     }
   };
 
@@ -80,6 +93,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   }));
   const setState = (next: 'active' | 'paused'): Promise<void> =>
     act(next === 'paused' ? 'pause' : 'resume', () => bridge.call('agents.setSchedule', { id: schedule.id, state: next }));
+  const cancelRun = (runId: string): Promise<void> => act('cancelRun', () => bridge.call('agents.cancelRun', { runId }));
   const remove = (): Promise<void> => act('delete', () => bridge.call('agents.deleteSchedule', { id: schedule.id }));
 
   return (
@@ -102,7 +116,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
       {started && error === null && <p role="status" className="text-xs text-muted-foreground">{L.runStarted}</p>}
       {confirmDelete ? (
         <div className="space-y-2 rounded-xl border border-destructive/40 p-2" role="group" aria-label={`${L.delete}: ${name}`} data-schedule-confirm>
-          <p className="break-words text-xs">{L.deleteConfirm(name, schedule.projectPath, everyText(schedule.everyMinutes))}</p>
+          <p className="break-words text-xs">{L.deleteConfirm(name, schedule.projectPath, everyText(schedule.everyMinutes))}{schedule.running && ` ${L.deleteRunning}`}</p>
           <div className="flex flex-wrap gap-2">
             {/* Безопасная кнопка первая и в фокусе: Enter сразу после открытия вопроса ничего не удаляет. */}
             <Button type="button" size="sm" variant="outline" autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>{L.cancel}</Button>
@@ -111,10 +125,11 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
         </div>
       ) : (
         <span className="flex min-w-0 flex-wrap items-center gap-1">
-          {can.run && <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.runNow}: ${name}`} onClick={() => void runNow()}>{L.runNow}</button>}
+          {can.run && <button type="button" className={BUTTON} disabled={runBusy} aria-label={`${L.runNow}: ${name}`} onClick={() => void runNow()}>{L.runNow}</button>}
           {can.set && (paused
             ? <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.resume}: ${name}`} onClick={() => void setState('active')}>{L.resume}</button>
             : <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.pause}: ${name}`} onClick={() => void setState('paused')}>{L.pause}</button>)}
+          {can.cancel && cancellableRunId !== null && <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.cancelRun}: ${name}`} data-schedule-cancel-run onClick={() => void cancelRun(cancellableRunId)}>{L.cancelRun}</button>}
           {can.save && <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.edit}: ${name}`} onClick={() => onEdit(schedule.id)}>{L.edit}</button>}
           {can.remove && <button type="button" className={`${BUTTON} ml-auto`} disabled={busy} aria-label={`${L.delete}: ${name}`} onClick={() => setConfirmDelete(true)}>{L.delete}</button>}
         </span>

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ScheduleView } from '@parley/protocol';
 import { setAppLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { formatDuration } from '../lib/metrics-line.js';
@@ -74,6 +75,18 @@ describe('schedule-text', () => {
   it('пауза без причины и неизвестный код показаны, а не потеряны', () => {
     expect(scheduleStateText(makeSchedule('s1', { state: 'paused', pauseReason: null }), SCHEDULE_NOW)).toBe(T().paused);
     expect(scheduleStateText(makeSchedule('s1', { state: 'paused', pauseReason: 'new-code' as never }), SCHEDULE_NOW)).toBe(`${T().paused} · new-code`);
+  });
+
+  it('пауза с идущим запуском: фраза о запуске, причина паузы остаётся после неё; активное расписание не затронуто', () => {
+    const alive = (patch: Partial<ScheduleView>): ScheduleView => makeSchedule('s1', { running: true, ...patch });
+    expect(scheduleStateText(alive({ state: 'paused', pauseReason: 'human' }), SCHEDULE_NOW)).toBe(T().pausedRunning);
+    expect(scheduleStateText(alive({ state: 'paused', pauseReason: null }), SCHEDULE_NOW)).toBe(T().pausedRunning);
+    expect(scheduleStateText(alive({ state: 'paused', pauseReason: 'needs-human' }), SCHEDULE_NOW)).toBe(`${T().pausedRunning} · the agent needs your attention`);
+    expect(scheduleStateText(alive({ state: 'paused', pauseReason: 'new-code' as never }), SCHEDULE_NOW)).toBe(`${T().pausedRunning} · new-code`);
+    expect(scheduleStateText(alive({ state: 'paused', pauseReason: 'expired' }), SCHEDULE_NOW)).toBe(`${T().pausedRunning} · ${T().pause['expired']}`);
+    expect(scheduleStateText(alive({}), SCHEDULE_NOW)).toBe(T().waiting);
+    setAppLocale('ru');
+    expect(scheduleStateText(alive({ state: 'paused', pauseReason: 'needs-human' }), SCHEDULE_NOW)).toBe(`${T().pausedRunning} · ${T().pause['needs-human']!.replace(`${T().paused} · `, '')}`);
   });
 
   it('и английский, и русский каталог: у каждой причины паузы и пропуска есть свой непустой текст', () => {

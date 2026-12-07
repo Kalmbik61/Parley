@@ -38,7 +38,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const showRuns = methods.has('agents.runs');
   /** Блок расписаний есть, только если хост умеет `agents.schedules`; каждая кнопка — только если есть её метод. */
   const showSchedules = methods.has('agents.schedules');
-  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun };
+  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun, cancel: methods.has('agents.cancelRun') };
   /** Открытая форма: `'new'` — новый агент, строка — имя файла правимого; `null` — виден список. */
   const [form, setForm] = useState<'new' | string | null>(null);
   /** Открытая форма расписания: `'new'` — новое, строка — id правимого; `null` — не открыта. */

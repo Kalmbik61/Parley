@@ -45,7 +45,8 @@ export function waitingCount(schedules: readonly ScheduleView[]): number {
 }
 
 /**
- * Состояние расписания словами: «running», «next run in 12m», «paused · the agent file changed…». Пауза никогда не
+ * Состояние расписания словами: «running», «next run in 12m», «paused · the agent file changed…»; пауза с идущим запуском
+ * начинается словами «paused · a run is still going». Пауза никогда не
  * показывает «next run in…»; код причины, которого нет в каталоге, показывается как есть. Активное расписание с вышедшим
  * сроком действия названо истёкшим: хост поставит его на паузу на ближайшем тике.
  */
@@ -53,8 +54,11 @@ export function scheduleStateText(schedule: ScheduleView, now: number): string {
   const T = S.parleyAgents.schedules.state;
   if (schedule.state === 'paused') {
     const reason = schedule.pauseReason;
-    if (reason === null) return T.paused;
-    return T.pause[reason] ?? `${T.paused} · ${reason}`;
+    const text = reason === null ? T.paused : T.pause[reason] ?? `${T.paused} · ${reason}`;
+    if (!schedule.running) return text;
+    // Запуск ещё идёт: слово «paused» заменено фразой о нём, причина паузы остаётся после неё.
+    const rest = text.startsWith(`${T.paused} · `) ? text.slice(T.paused.length + 3) : text === T.paused ? '' : text;
+    return rest === '' ? T.pausedRunning : `${T.pausedRunning} · ${rest}`;
   }
   const expires = isoMs(schedule.expiresAt);
   if (expires !== null && now >= expires) return T.pause['expired'] ?? '';

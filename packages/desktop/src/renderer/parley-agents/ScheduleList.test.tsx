@@ -10,7 +10,7 @@ import { ScheduleList, type ScheduleCapabilities } from './ScheduleList.js';
 import { everyText, scheduleStateText } from './schedule-text.js';
 
 const L = S.parleyAgents.schedules;
-const CAN: ScheduleCapabilities = { save: true, set: true, remove: true, run: true };
+const CAN: ScheduleCapabilities = { save: true, set: true, remove: true, run: true, cancel: true };
 const BUDGET = { spentMinutes: 42, reservedMinutes: 0, limitMinutes: 180 };
 
 function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; readFailed?: boolean; budget?: typeof BUDGET | null } = {}) {
@@ -20,6 +20,7 @@ function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; r
   bridge.setHandler('agents.setSchedule', () => ({ ok: true }));
   bridge.setHandler('agents.deleteSchedule', () => ({ ok: true }));
   bridge.setHandler('agents.runNow', () => ({ runId: 'run-1' }));
+  bridge.setHandler('agents.cancelRun', () => ({ ok: true }));
   const onNew = vi.fn();
   const onEdit = vi.fn();
   const view = render(<ScheduleList bridge={bridge} schedules={schedules} budget={patch.budget === undefined ? BUDGET : patch.budget}
@@ -80,7 +81,7 @@ it('пустой список — подсказка, кнопка New schedule 
 });
 
 it('кнопок без методов хоста нет', () => {
-  setup([makeSchedule('s1')], { can: { save: false, set: false, remove: false, run: false } });
+  setup([makeSchedule('s1')], { can: { save: false, set: false, remove: false, run: false, cancel: false } });
   expect(screen.queryAllByRole('button')).toEqual([]);
 });
 
@@ -217,4 +218,76 @@ it('ответ запроса после ухода строки ничего н
   // Строки нет, поэтому перечитывание не затевается из ушедшей строки.
   expect(calls(bridge, 'agents.schedules').length).toBe(loads);
   expect(useParleyAgentsStore.getState().schedulesFailed).toBe(false);
+});
+
+const alive = (patch: Partial<ScheduleView> = {}): ScheduleView =>
+  makeSchedule('s1', { running: true, lastRun: makeRun('r1', { scheduleId: 's1', state: 'running', startedAt: '2026-12-07T11:58:00.000Z' }), ...patch });
+
+it('«Cancel run» есть только у строки с живым запуском, известным последним запуском и методом хоста', () => {
+  setup([makeSchedule('s1')]);
+  expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
+  cleanup();
+  setup([alive({ lastRun: null })]);
+  expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
+  cleanup();
+  setup([alive()], { can: { ...CAN, cancel: false } });
+  expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
+  cleanup();
+  setup([alive()]);
+  expect(button(L.cancelRun)).toBeTruthy();
+});
+
+it('«Cancel run» зовёт agents.cancelRun с id последнего запуска, без вопроса, и перечитывает список', async () => {
+  const { bridge } = setup([alive()]);
+  fireEvent.click(button(L.cancelRun));
+  await waitFor(() => expect(calls(bridge, 'agents.cancelRun')).toHaveLength(1));
+  expect(calls(bridge, 'agents.cancelRun')[0]!.params).toEqual({ runId: 'r1' });
+  expect(document.querySelector('[data-schedule-confirm]')).toBeNull();
+  await waitFor(() => expect(calls(bridge, 'agents.schedules')).toHaveLength(1));
+});
+
+it('отказ хоста при «Cancel run» — его слова в строке; без слов хоста — фраза каталога', async () => {
+  const sentence = 'This run already ended.';
+  const { bridge } = setup([alive()]);
+  bridge.setHandler('agents.cancelRun', () => { throw { code: 'conflict', message: sentence }; });
+  fireEvent.click(button(L.cancelRun));
+  expect((await screen.findByRole('alert')).textContent).toBe(sentence);
+  bridge.setHandler('agents.cancelRun', () => { throw new Error("Error invoking remote method 'x'"); });
+  fireEvent.click(button(L.cancelRun));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(L.failed.cancelRun));
+});
+
+it('пауза с идущим запуском говорит об этом в строке; без запуска строка прежняя', () => {
+  const paused = alive({ state: 'paused', pauseReason: 'human' });
+  setup([paused]);
+  expect(document.querySelector('[data-schedule-status]')?.textContent).toBe('paused · a run is still going');
+  expect(button(L.resume)).toBeTruthy();
+  expect(button(L.cancelRun)).toBeTruthy();
+});
+
+it('«Delete» при живом запуске добавляет к вопросу фразу про него; без запуска её нет', () => {
+  setup([alive()]);
+  fireEvent.click(button(L.delete));
+  expect(document.querySelector('[data-schedule-confirm]')?.textContent).toContain(L.deleteRunning);
+  cleanup();
+  setup([makeSchedule('s1')]);
+  fireEvent.click(button(L.delete));
+  expect(document.querySelector('[data-schedule-confirm]')?.textContent).not.toContain(L.deleteRunning);
+});
+
+it('«Run now» в пути не выключает Pause, Delete и Cancel run, а себя — выключает; второй «Run now» не уходит', async () => {
+  let release!: () => void;
+  const { bridge } = setup([alive()]);
+  bridge.setHandler('agents.runNow', () => new Promise<{ runId: string }>(done => { release = () => done({ runId: 'run-2' }); }));
+  fireEvent.click(button(L.runNow));
+  await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
+  expect((button(L.runNow) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(button(L.runNow));
+  expect(calls(bridge, 'agents.runNow')).toHaveLength(1);
+  expect((button(L.pause) as HTMLButtonElement).disabled).toBe(false);
+  expect((button(L.delete) as HTMLButtonElement).disabled).toBe(false);
+  expect((button(L.cancelRun) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(button(L.pause));
+  await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
+  await act(async () => { release(); await Promise.resolve(); });
 });
