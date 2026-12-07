@@ -76,6 +76,15 @@ function customInfo(entry: ProviderEntry, signedIn: boolean | null, auth: Accoun
   };
 }
 
+/** Ответ `agentRunReady` для строки списка: `agentRuns` и, при отказе, его причина (`agentRunsReason`). */
+async function agentRunVerdict(
+  agentRunReady: (entry: ProviderEntry) => Promise<string | null>,
+  entry: ProviderEntry,
+): Promise<{ agentRuns: true } | { agentRuns: false; agentRunsReason: string }> {
+  const reason = await agentRunReady(entry).catch(() => hostText('agentRunCheckFailed').english);
+  return reason === null ? { agentRuns: true } : { agentRuns: false, agentRunsReason: reason };
+}
+
 /**
  * `available` — провайдер готов к запуску: команда видна в PATH (или через `PARLEY_*_BIN`-оверрайд
  * (прежний `HARNAS_*_BIN` тоже)), а для GLM подходят версия CLI и сохранённый ключ. `models`,
@@ -173,8 +182,9 @@ export function createProvidersList(
           models: selectableModels(entry),
           effort: supportsEffort(entry),
           argsOverridden: entry.argsOverridden === true,
-          // Тот же вопрос, что задаёт `agents.runNow`: флаг истинен ровно тогда, когда запуск был бы разрешён. Сбой проверки — «нельзя».
-          ...(agentRunReady === undefined ? {} : { agentRuns: await agentRunReady(entry).then((reason) => reason === null, () => false) }),
+          // Тот же вопрос, что задаёт `agents.runNow`, один вызов: флаг истинен ровно тогда, когда запуск был бы разрешён, а при отказе
+          // рядом лежит предложение `agentRunReady`. Сбой самой проверки — «нельзя» с постоянным предложением.
+          ...(agentRunReady === undefined ? {} : await agentRunVerdict(agentRunReady, entry)),
           ...(check === undefined ? {} : { check }),
           ...(custom === undefined ? {} : { custom }),
           ...(supportsNativeSignIn(entry) && auth !== undefined ? { nativeSignIn: { signingIn: auth.signingIn(entry.id) } } : {}),

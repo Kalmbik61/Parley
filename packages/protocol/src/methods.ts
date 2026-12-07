@@ -549,6 +549,8 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
        * хост до запусков агентов; окно читает «нельзя».
        */
       agentRuns?: boolean;
+      /** Почему `agentRuns` ложно: предложение для человека, что сделать. Есть ровно тогда, когда `agentRuns` равно `false`. */
+      agentRunsReason?: string;
       /** Версия CLI из пробы на старте хоста; `null` — не узнали. */
       version?: string | null;
       /**

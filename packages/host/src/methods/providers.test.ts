@@ -11,6 +11,7 @@ import type { HostOptions, RunningHost } from '../host.js';
 import { hostPaths } from '../paths.js';
 import { VERSION_NULL_TTL_MS } from '../providers/versions.js';
 import type { ProviderVersions } from '../providers/versions.js';
+import { hostText } from '../host-text.js';
 import { createAgentRunReady } from '../parley-agents/run-ready.js';
 import { createProvidersList } from './providers.js';
 
@@ -540,7 +541,7 @@ describe('providers.list: agentRuns — автономный запуск раз
   it('флаг не выдумывается: без agentRunReady поля нет (хост без запусков агентов)', async () => {
     await boot();
     const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
-    expect(providers.every((provider) => !('agentRuns' in provider))).toBe(true);
+    expect(providers.every((provider) => !('agentRuns' in provider) && !('agentRunsReason' in provider))).toBe(true);
   });
 
   it('флаг равен «agentRunReady вернул null» для каждого провайдера; claude и GLM разрешены, остальные нет', async () => {
@@ -549,7 +550,13 @@ describe('providers.list: agentRuns — автономный запуск раз
     const agentRunReady = createAgentRunReady({ ready: async () => null, version: (command) => versions.get(command), probe: (command) => versions.fresh(command) });
     const { providers } = await createProvidersList(versions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, agentRunReady)({}, {} as RequestInfo);
     const registry = await loadProviders();
-    for (const row of providers) expect(row.agentRuns, row.id).toBe((await agentRunReady(registry[row.id]!)) === null);
+    for (const row of providers) {
+      const answer = await agentRunReady(registry[row.id]!);
+      expect(row.agentRuns, row.id).toBe(answer === null);
+      // Разрешён — поля причины нет; отказ — ровно предложение agentRunReady.
+      if (answer === null) expect(row, row.id).not.toHaveProperty('agentRunsReason');
+      else expect(row.agentRunsReason, row.id).toBe(answer);
+    }
     const flags = Object.fromEntries(providers.map((row) => [row.id, row.agentRuns]));
     expect(flags['claude']).toBe(true);
     expect(flags['codex']).toBe(false);
@@ -559,23 +566,33 @@ describe('providers.list: agentRuns — автономный запуск раз
 
   it('старая или неизвестная версия CLI и неготовый провайдер — false', async () => {
     await boot();
-    const flagOf = async (version: string | null, ready: string | null) => {
+    const rowOf = async (version: string | null, ready: string | null) => {
       const versions = cli(version);
       const agentRunReady = createAgentRunReady({ ready: async () => ready, version: (command) => versions.get(command), probe: (command) => versions.fresh(command) });
       const { providers } = await createProvidersList(versions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, agentRunReady)({}, {} as RequestInfo);
-      return providers.find((row) => row.id === 'claude')?.agentRuns;
+      return { row: providers.find((row) => row.id === 'claude'), agentRunReady };
     };
-    expect(await flagOf(MIN, null)).toBe(true);
-    expect(await flagOf('2.0.0', null)).toBe(false);
-    expect(await flagOf(null, null)).toBe(false);
-    expect(await flagOf(MIN, 'Sign in first')).toBe(false);
+    const allowed = await rowOf(MIN, null);
+    expect(allowed.row?.agentRuns).toBe(true);
+    expect(allowed.row).not.toHaveProperty('agentRunsReason');
+    // Каждый отказ: флаг false и ровно предложение agentRunReady для этого провайдера.
+    for (const [version, ready] of [['2.0.0', null], [null, null], [MIN, 'Sign in first']] as const) {
+      const { row, agentRunReady } = await rowOf(version, ready);
+      const expected = await agentRunReady((await loadProviders())['claude']!);
+      expect(expected, `${String(version)} ${String(ready)}`).not.toBeNull();
+      expect(row?.agentRuns).toBe(false);
+      expect(row?.agentRunsReason).toBe(expected);
+    }
+    expect((await rowOf(MIN, 'Sign in first')).row?.agentRunsReason).toBe('Sign in first');
   });
 
-  it('проверка упала — false, список всё равно отвечает', async () => {
+  it('проверка упала — false и постоянное предложение, список всё равно отвечает', async () => {
     await boot();
     const { providers } = await createProvidersList(cli(MIN), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, async () => { throw new Error('boom'); })({}, {} as RequestInfo);
     expect(providers.length).toBeGreaterThan(0);
     expect(providers.every((row) => row.agentRuns === false)).toBe(true);
+    expect(providers.every((row) => row.agentRunsReason === hostText('agentRunCheckFailed').english)).toBe(true);
+    expect(hostText('agentRunCheckFailed').english).toBe('Parley could not check whether this provider can run agents without a person');
   });
 });
 
