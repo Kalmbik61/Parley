@@ -244,7 +244,7 @@ describe('BoardCardView · диспетчер', () => {
   it('failed — Start again и Clear; три попытки — Start again выключена с подсказкой', () => {
     put([record({ state: 'failed', reason: 'session-closed', attempts: 1 })]);
     render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
-    expect(names()).toEqual(['dispatch-start-again', 'dispatch-clear', 'send-to']);
+    expect(names()).toEqual(['dispatch-start-again', 'dispatch-clear', 'send-to', 'delegate']);
     fireEvent.click(screen.getByText(S.board.dispatch.startAgain));
     expect(bridge.call).toHaveBeenCalledWith('board.dispatch.retry', { rowId: 'bd7' });
     cleanup();

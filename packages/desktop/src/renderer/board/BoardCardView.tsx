@@ -23,6 +23,7 @@ import { dispatchAction, useDispatchStore } from './dispatch-store.js';
 import { runWait } from './dispatch-live.js';
 import { useSecondTick } from './dispatch-tick.js';
 import { ATTEMPTS_MAX, cardDispatch, dispatchLine, waitLine } from './dispatch-text.js';
+import { DelegateDialog } from './DelegateDialog.js';
 import { SendToMenu } from './SendToMenu.js';
 import type { TargetInfo } from './target-info.js';
 
@@ -34,6 +35,7 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
   const entries = useWorksStore(s => s.entries);
   const sendingTo = useBoardStore(s => s.sending.get(cardKey(card)));
   const [returning, setReturning] = useState(false);
+  const [delegating, setDelegating] = useState(false);
   const [note, setNote] = useState('');
   // Диспетчер: без флага хоста записей нет и карточка такая же, как раньше.
   const dispatchSupported = useDispatchStore(s => s.supported);
@@ -138,7 +140,18 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
         </div>
       )}
       {state === 'backlog' && sendingTo !== undefined && <div className="min-w-0 truncate text-xs text-muted-foreground" data-board-sending="">{S.board.sending(sendingTo)}</div>}
-      {state === 'backlog' && alive === null && <div><SendToMenu bridge={bridge} card={card} /></div>}
+      {state === 'backlog' && alive === null && (
+        <div className="flex flex-wrap gap-1.5">
+          <SendToMenu bridge={bridge} card={card} />
+          {dispatchSupported && (
+            <>
+              <Button type="button" size="sm" variant="outline" data-card-action="delegate" disabled={project.inbox || sendingTo !== undefined}
+                {...(project.inbox ? { title: S.board.dispatch.delegateInbox } : null)} onClick={() => setDelegating(true)}>{S.board.dispatch.delegate}</Button>
+              {delegating && <DelegateDialog bridge={bridge} card={card} open onClose={() => setDelegating(false)} />}
+            </>
+          )}
+        </div>
+      )}
       {state === 'in-progress' && (targetLost || alive?.state === 'needs-you' || alive?.state === 'returning' || returnFailed !== null) && (
         <div className="flex flex-wrap gap-1.5">
           {alive?.state === 'needs-you' && (

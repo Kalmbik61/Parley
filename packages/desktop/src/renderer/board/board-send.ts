@@ -11,12 +11,27 @@ import { isRoomArchived } from '../lib/room-archive.js';
 import { roomLiveLead } from '../lib/room-lead.js';
 import { sessionRowLabel } from '../lib/participant.js';
 import { folderName } from '../sidebar/sort.js';
+import { workKey } from '../../shared/work-keys.js';
 import { useUiStore } from '../store/ui.js';
 import { ensureId, transferCard } from './board-actions.js';
 import { cardKey } from './board-model.js';
 import type { BoardCard, BoardProject } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
+
+/**
+ * Работа нового сеанса: первая активная работа проекта в порядке его путей; у «Входящих» — работа активной вкладки.
+ * Общее правило «New session…» и «Delegate…».
+ */
+export function dialogWorkOf(project: BoardProject, entries: readonly WindowWorkEntry[], activeKey: string | null): WindowWorkEntry | null {
+  if (project.inbox) return entries.find(entry => entry.map.work.status === 'active' && workKey(entry.projectPath, entry.map.work.id) === activeKey) ?? null;
+  // `paths` отсортирован по алфавиту, и worktree может стоять в нём раньше основной копии, поэтому основной путь идёт первым явно.
+  for (const path of [project.projectPath, ...project.paths]) {
+    const entry = entries.find(row => row.projectPath === path && row.map.work.status === 'active');
+    if (entry) return entry;
+  }
+  return null;
+}
 
 export interface SendTarget { entry: WindowWorkEntry; kind: 'session' | 'room'; id: string; label: string }
 
