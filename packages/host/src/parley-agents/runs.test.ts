@@ -474,6 +474,72 @@ describe('очередь запусков агентов', () => {
   });
 });
 
+describe('конец запуска, который не удалось записать', () => {
+  /** База отказывает ровно один раз — на записи конечного состояния (`settle`). */
+  function refuseOneEndWrite(db: DatabaseSync): void {
+    const prepare = db.prepare.bind(db);
+    let refuse = 1;
+    Object.assign(db, {
+      prepare: (sql: string) => {
+        if (refuse > 0 && sql.startsWith('UPDATE agent_runs SET state = ?')) {
+          refuse -= 1;
+          throw new Error('database is locked');
+        }
+        return prepare(sql);
+      },
+    });
+  }
+  /** Запуск расписания закончился, запись конца отвергнута: запись `running`, следующий запуск уже идёт. */
+  async function failedEnd() {
+    const db = openMemoryDb();
+    const ctx = setup({}, db);
+    const first = ctx.runs.submit(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }));
+    const second = ctx.runs.submit(input({ task: 'next' }));
+    const heard: RunState[] = [];
+    ctx.runs.onChanged((run) => {
+      if (run.id === first.id) heard.push(run.state);
+    });
+    refuseOneEndWrite(db);
+    ctx.fakes[0]!.end(done('real outcome'));
+    await settled();
+    return { ...ctx, first, second, heard };
+  }
+
+  it('запись конца отвергнута: запись остаётся running, расписание живо, а следующий запуск всё равно стартует', async () => {
+    const { runs, db, execute, fakes, first, second, heard, log } = await failedEnd();
+    expect(rowOf(db, first.id)).toMatchObject({ state: 'running', ended_at: null });
+    expect(runs.alive('s1')).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(fakes[1]!.request.runId).toBe(second.id);
+    expect(runs.get(second.id)?.state).toBe('running');
+    expect(heard).toEqual([]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`could not record the end of ${first.id}: database is locked`));
+  });
+
+  it.each([['submit'], ['skip']])('следующий %s пишет сохранённый конец: настоящий итог в записи, слушатель слышит его один раз', async (kind) => {
+    const { runs, first, heard } = await failedEnd();
+    if (kind === 'submit') runs.submit(input({ task: 'third' }));
+    else runs.skip(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }), 'previous-run-alive');
+    expect(runs.get(first.id)).toMatchObject({ state: 'done', summary: 'real outcome', agentHash: 'h' });
+    expect(runs.get(first.id)?.endedAt).not.toBeNull();
+    expect(runs.alive('s1')).toBe(false);
+    expect(heard).toEqual(['done']);
+    // Записанный конец больше не хранится: ещё один случай ничего не повторяет.
+    runs.skip(input(), 'x');
+    expect(heard).toEqual(['done']);
+  });
+
+  it('stop бросает сохранённые концы: запись остаётся running до recover следующего хоста', async () => {
+    const { runs, db, first } = await failedEnd();
+    runs.stop();
+    runs.skip(input(), 'x');
+    expect(rowOf(db, first.id)?.state).toBe('running');
+    const next = setup({}, db);
+    await next.runs.recover();
+    expect(next.runs.get(first.id)).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+  });
+});
+
 describe('восстановление после перезапуска хоста', () => {
   it('queued и running становятся interrupted с host-restart; ничего не запускается; завершённые не тронуты', async () => {
     const db = openMemoryDb();

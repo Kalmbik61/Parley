@@ -13,7 +13,8 @@
  *   исполнитель бросил или его обещание отвергнуто;
  * - `interrupted` с причиной `host-restart` — `recover`; он же стирает папки `agents/runs/*`, оставшиеся от упавшего хоста.
  * Ни один путь живого хоста не оставляет запись в `queued` или `running`. Исключение одно: `stop()` не пишет ничего, запись
- * поправит `recover` следующего хоста. Запуск сам не повторяется никогда.
+ * поправит `recover` следующего хоста. Конец, который не удалось записать (база занята), хранится в памяти и пишется заново в
+ * начале каждого `pump` и `skip`; `stop()` такие концы бросает. Запуск сам не повторяется никогда.
  */
 
 import { execFile } from 'node:child_process';
@@ -238,6 +239,8 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
   /** Пока `recover` читает процессы, очередь ничего не запускает: старая сирота не должна идти рядом с новым запуском. */
   let recovering = false;
   let stopped = false;
+  /** Концы запусков, которые не удалось записать: запись остаётся `running`, пока конец не запишется или не придёт `stop`. */
+  const unwritten = new Map<string, Final>();
 
   const get = (id: string): AgentRun | null => {
     const row = db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(id) as unknown as Raw | undefined;
@@ -295,9 +298,32 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     return run;
   }
 
+  /** Конец запуска записывается; не вышло — хранится и пишется заново (`writeUnwritten`). */
+  function writeEnd(id: string, end: Final): void {
+    try {
+      settle(id, 'running', end);
+    } catch (error) {
+      unwritten.set(id, end);
+      deps.log?.(`agent runs: could not record the end of ${id}: ${(error as Error).message}; it will be written again`);
+    }
+  }
+
+  /** Повтор сохранённых концов: записанный ведёт себя как обычный конец (обрезка, событие). */
+  function writeUnwritten(): void {
+    for (const [id, end] of [...unwritten]) {
+      try {
+        settle(id, 'running', end);
+        unwritten.delete(id);
+      } catch (error) {
+        deps.log?.(`agent runs: could not record the end of ${id} again: ${(error as Error).message}`);
+      }
+    }
+  }
+
   let pumping = false;
   let repump = false;
-  function pump(): void {
+  /** `retry` — сперва записать сохранённые концы; `finish` зовёт без него: запись только что не удалась, повтор — при следующем случае. */
+  function pump(retry = true): void {
     if (stopped) return;
     // Слушатель, зовущий submit или cancel изнутри события, не запускает второй разбор поверх первого.
     if (pumping) {
@@ -306,6 +332,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     }
     pumping = true;
     try {
+      if (retry) writeUnwritten();
       do {
         repump = false;
         pumpOnce();
@@ -378,26 +405,22 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
   function finish(id: string, result: RunResult | null, error: unknown): void {
     live.delete(id);
     if (stopped) return; // запись остаётся `running`: её поправит `recover` следующего хоста
-    try {
-      if (result === null) {
-        settle(id, 'running', { state: 'failed', reason: 'other', summary: `The run ended with an error: ${(error as Error)?.message ?? String(error)}` });
-      } else {
-        const { end } = result;
-        settle(id, 'running', {
-          state: end.state,
-          reason: end.state === 'failed' ? end.reason : end.state === 'interrupted' ? 'cancelled' : null,
-          summary: end.summary,
-          calls: result.calls,
-          resultJson: JSON.stringify({ toolRefs: result.toolRefs, usage: result.usage }),
-          providerSessionId: result.providerSessionId,
-          agentHash: result.agentHash,
-        });
-      }
-    } catch (writeError) {
-      deps.log?.(`agent runs: could not record the end of ${id}: ${(writeError as Error).message}`);
+    if (result === null) {
+      writeEnd(id, { state: 'failed', reason: 'other', summary: `The run ended with an error: ${(error as Error)?.message ?? String(error)}` });
+    } else {
+      const { end } = result;
+      writeEnd(id, {
+        state: end.state,
+        reason: end.state === 'failed' ? end.reason : end.state === 'interrupted' ? 'cancelled' : null,
+        summary: end.summary,
+        calls: result.calls,
+        resultJson: JSON.stringify({ toolRefs: result.toolRefs, usage: result.usage }),
+        providerSessionId: result.providerSessionId,
+        agentHash: result.agentHash,
+      });
     }
     try {
-      pump();
+      pump(false);
     } catch (pumpError) {
       deps.log?.(`agent runs: the queue stopped: ${(pumpError as Error).message}`);
     }
@@ -463,6 +486,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
       return run;
     },
     skip(input, reason) {
+      writeUnwritten();
       const run = insert(input, 'skipped', reason);
       prune(run.scheduleId);
       emit(run);
@@ -550,6 +574,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
         entry.handle?.cancel();
       }
       live.clear();
+      unwritten.clear();
     },
   };
 }
