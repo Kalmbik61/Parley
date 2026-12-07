@@ -8,6 +8,7 @@ import {
   commandNamesDir,
   createAgentRuns,
   psCommandOf,
+  RUN_SPENT_WINDOW_MS,
   type AgentRun,
   type AgentRunsDeps,
   type RunInput,
@@ -321,6 +322,69 @@ describe('очередь запусков агентов', () => {
     await settled();
     expect(count(`schedule_id IS NULL AND state NOT IN ('queued', 'running')`)).toBe(AGENT_RUNS_KEEP);
     expect(runs.get(running.id)?.state).toBe('done');
+  });
+
+  /** `count` завершённых запусков группы: i-й начат в T0 + 10·i минут и длится 5; возвращает их id. */
+  async function finishedRuns(ctx: ReturnType<typeof setup>, count: number, schedule: boolean): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      ctx.clock.at = T0 + i * 10 * MINUTE;
+      const run = ctx.runs.submit(schedule ? input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule', maxMinutes: 10 }) : input());
+      ids.push(run.id);
+      ctx.clock.at += 5 * MINUTE;
+      ctx.fakes.at(-1)!.end(done());
+      await settled();
+    }
+    return ids;
+  }
+  const countRows = (db: DatabaseSync, where: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM agent_runs WHERE ${where}`).get() as { n: number }).n);
+
+  it('обрезка не трогает запуски из окна суточного предела: ни по числу запусков, ни под потоком пропусков', async () => {
+    expect(RUN_SPENT_WINDOW_MS).toBe(24 * 60 * MINUTE);
+    const ctx = setup();
+    const { runs, db, clock } = ctx;
+    // 60 запусков расписания за 10 часов: больше AGENT_RUNS_KEEP, но все в окне.
+    const started = await finishedRuns(ctx, 60, true);
+    clock.at = T0 + 600 * MINUTE;
+    expect(countRows(db, `schedule_id = 's1' AND state = 'done'`)).toBe(60);
+    expect(runs.spentMinutes(clock.at - RUN_SPENT_WINDOW_MS)).toBe(60 * 5);
+    // 60 пропусков того же расписания: пропуски режутся по счёту (остаётся AGENT_RUNS_KEEP), 60 начатых целы, расход не изменился.
+    for (let i = 0; i < 60; i += 1) runs.skip(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }), 'previous-run-alive');
+    expect(countRows(db, `schedule_id = 's1' AND state = 'done'`)).toBe(60);
+    expect(countRows(db, `schedule_id = 's1' AND state = 'skipped'`)).toBe(AGENT_RUNS_KEEP);
+    expect(runs.spentMinutes(clock.at - RUN_SPENT_WINDOW_MS)).toBe(60 * 5);
+    // Часы ушли за окно: cutoff = T0 + 305 мин, начатые раньше (i = 0…30) вышли из окна. Конец ещё одного запуска обрезает.
+    clock.at = T0 + RUN_SPENT_WINDOW_MS + 305 * MINUTE;
+    const last = runs.submit(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }));
+    clock.at += 5 * MINUTE;
+    ctx.fakes.at(-1)!.end(done());
+    await settled();
+    // Позиции по концу: новый запуск, 50 пропусков, 60 начатых. Сверх счёта: самый старый пропуск и все начатые;
+    // из начатых удаляются только вышедшие из окна (i = 0…30), остальные 29 остаются, хотя тоже сверх счёта.
+    expect(countRows(db, `schedule_id = 's1' AND state = 'skipped'`)).toBe(AGENT_RUNS_KEEP - 1);
+    expect(countRows(db, `schedule_id = 's1' AND state = 'done'`)).toBe(29 + 1);
+    for (const id of started.slice(0, 31)) expect(runs.get(id)).toBeNull();
+    for (const id of started.slice(31)) expect(runs.get(id)?.state).toBe('done');
+    expect(runs.get(last.id)?.state).toBe('done');
+    expect(runs.spentMinutes(clock.at - RUN_SPENT_WINDOW_MS)).toBe(29 * 5 + 5);
+  });
+
+  it('то же для ручной группы: из окна не удаляется ничего, вышедшие из окна и сверх счёта уходят', async () => {
+    const ctx = setup();
+    const { runs, db, clock } = ctx;
+    const started = await finishedRuns(ctx, 55, false);
+    expect(countRows(db, `schedule_id IS NULL AND state = 'done'`)).toBe(55);
+    clock.at = T0 + 600 * MINUTE;
+    expect(runs.spentMinutes(clock.at - RUN_SPENT_WINDOW_MS)).toBe(55 * 5);
+    // cutoff = T0 + 205 мин: вышли из окна i = 0…20. Новый запуск занимает верхнюю позицию, сверх счёта остаются i = 5…0.
+    clock.at = T0 + RUN_SPENT_WINDOW_MS + 205 * MINUTE;
+    runs.submit(input());
+    clock.at += 5 * MINUTE;
+    ctx.fakes.at(-1)!.end(done());
+    await settled();
+    expect(countRows(db, `schedule_id IS NULL AND state = 'done'`)).toBe(AGENT_RUNS_KEEP);
+    for (const id of started.slice(0, 6)) expect(runs.get(id)).toBeNull();
+    for (const id of started.slice(6)) expect(runs.get(id)?.state).toBe('done');
   });
 
   it('list: новые первыми, фильтр по расписанию, предел; get неизвестной записи — null', () => {

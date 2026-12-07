@@ -25,8 +25,13 @@ import type { RunHandle, RunRequest, RunResult } from './run-executor.js';
 import type { RunRecord } from './run-tokens.js';
 
 export const AGENT_RUNS_CONCURRENT = 1;
-/** Сколько последних завершённых записей хранится на расписание и отдельно для ручных запусков. */
+/** Сколько последних завершённых записей хранится на расписание и отдельно для ручных запусков (запуски из окна предела — сверх счёта). */
 export const AGENT_RUNS_KEEP = 50;
+/**
+ * Окно, за которое считается суточный предел минут. Планировщик (задача 4.3) зовёт `spentMinutes(now() - RUN_SPENT_WINDOW_MS)`,
+ * а обрезка не вправе его укорачивать: запись запуска, начатого в этом окне, не удаляется, сколько бы записей ни было.
+ */
+export const RUN_SPENT_WINDOW_MS = 24 * 60 * 60_000;
 /** Потолок `list` по запросу. */
 const LIST_MAX = 200;
 /** Длина итога в записи. */
@@ -260,13 +265,15 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
 
   /**
    * Лишние завершённые записи группы (расписание или ручные) сверх `AGENT_RUNS_KEEP`, старейшие по времени конца: только что
-   * закончившийся долгий запуск не уходит первым. Ждущие и идущие не удаляются.
+   * закончившийся долгий запуск не уходит первым. Удаляется лишь запись, у которой нет `started_at` (пропуск, отмена в очереди)
+   * или `started_at` старше `RUN_SPENT_WINDOW_MS`: запуск из окна суточного предела считается в `spentMinutes` и остаётся,
+   * сколько бы записей ни было. Ждущие и идущие не удаляются.
    */
   function prune(scheduleId: string | null): void {
     try {
       db.prepare(
-        `DELETE FROM agent_runs WHERE id IN (SELECT id FROM agent_runs WHERE schedule_id IS ? AND state NOT IN ('queued', 'running') ORDER BY COALESCE(ended_at, created_at) DESC, rowid DESC LIMIT -1 OFFSET ?)`,
-      ).run(scheduleId, AGENT_RUNS_KEEP);
+        `DELETE FROM agent_runs WHERE id IN (SELECT id FROM agent_runs WHERE schedule_id IS ? AND state NOT IN ('queued', 'running') ORDER BY COALESCE(ended_at, created_at) DESC, rowid DESC LIMIT -1 OFFSET ?) AND (started_at IS NULL OR started_at < ?)`,
+      ).run(scheduleId, AGENT_RUNS_KEEP, iso(Math.max(0, now() - RUN_SPENT_WINDOW_MS)));
     } catch (error) {
       deps.log?.(`agent runs: pruning failed: ${(error as Error).message}`);
     }
