@@ -353,7 +353,7 @@ describe('очередь запусков агентов', () => {
     expect(countRows(db, `schedule_id = 's1' AND state = 'done'`)).toBe(60);
     expect(countRows(db, `schedule_id = 's1' AND state = 'skipped'`)).toBe(AGENT_RUNS_KEEP);
     expect(runs.spentMinutes(clock.at - RUN_SPENT_WINDOW_MS)).toBe(60 * 5);
-    // Часы ушли за окно: cutoff = T0 + 305 мин, начатые раньше (i = 0…30) вышли из окна. Конец ещё одного запуска обрезает.
+    // Часы ушли за окно: запуск кончается через 5 минут, так что cutoff при обрезке = T0 + 310 мин, начатые раньше (i = 0…30) вышли из окна. Конец ещё одного запуска обрезает.
     clock.at = T0 + RUN_SPENT_WINDOW_MS + 305 * MINUTE;
     const last = runs.submit(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }));
     clock.at += 5 * MINUTE;
@@ -431,6 +431,37 @@ describe('очередь запусков агентов', () => {
     expect(heard).toEqual([]);
     expect(execute).toHaveBeenCalledTimes(1);
     // Её поправит recover следующего хоста.
+    const next = setup({}, db);
+    await next.runs.recover();
+    expect(next.runs.get(run.id)).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+    expect(next.runs.get(waiting.id)).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
+    expect(next.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([['итог'], ['отказ']])('%s исполнителя после stop ничего не пишет и не запускает следующий; запись поправит recover', async (kind) => {
+    // Исполнитель, который на отмену не отвечает: его обещание кончается позже, уже после stop().
+    let settle: { resolve(result: RunResult): void; reject(error: Error): void } = { resolve: () => {}, reject: () => {} };
+    const execute = vi.fn(
+      (): RunHandle => ({
+        cancel: () => {},
+        done: new Promise<RunResult>((resolve, reject) => {
+          settle = { resolve, reject };
+        }),
+      }),
+    );
+    const { runs, db } = setup({ execute });
+    const run = runs.submit(input());
+    const waiting = runs.submit(input());
+    const heard: RunState[] = [];
+    runs.onChanged((item) => heard.push(item.state));
+    runs.stop();
+    if (kind === 'итог') settle.resolve(done('too late'));
+    else settle.reject(new Error('too late'));
+    await settled();
+    expect(rowOf(db, run.id)).toMatchObject({ state: 'running', summary: '', ended_at: null });
+    expect(rowOf(db, waiting.id)?.state).toBe('queued');
+    expect(heard).toEqual([]);
+    expect(execute).toHaveBeenCalledTimes(1);
     const next = setup({}, db);
     await next.runs.recover();
     expect(next.runs.get(run.id)).toMatchObject({ state: 'interrupted', reason: 'host-restart' });
@@ -623,6 +654,8 @@ describe('чтение процесса', () => {
       });
     } finally {
       child.kill();
+      // Тест не оставляет процесса: ждём настоящего выхода (если он уже случился, события не будет).
+      if (child.exitCode === null && child.signalCode === null) await new Promise((resolve) => child.once('exit', resolve));
     }
     const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
     await new Promise((resolve) => gone.once('exit', resolve));
