@@ -43,6 +43,8 @@ describe('dispatchLine', () => {
       .toBe('Waits for you: the session reported failed: tests do not build');
     expect(dispatchLine(row({ state: 'needs-you', reason: 'cannot-wake' }), NOW, null)).toBe('Waits for you: the session cannot be woken');
     expect(dispatchLine(row({ state: 'needs-you', reason: 'silent' }), NOW, null)).toBe('No activity for 2 h');
+    expect(dispatchLine(row({ state: 'needs-you', reason: 'silent', detail: 'something else' }), NOW, null)).toBe('No activity for 2 h');
+    expect(dispatchLine(row({ state: 'needs-you', reason: 'silent', detail: 'workspace-unreadable' }), NOW, null)).toBe('Waits for you: the workspace could not be read');
     expect(dispatchLine(row({ state: 'failed', reason: 'session-closed', attempts: 1 }), NOW, null))
       .toBe('Failed: the session was closed before it handed in the card · attempt 1 of 3');
     expect(dispatchLine(row({ state: 'failed', reason: 'room-archived', attempts: 1 }), NOW, null)).toBe('Failed: the room was archived · attempt 1 of 3');

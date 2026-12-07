@@ -562,6 +562,7 @@ const en = {
       delegateInbox: 'Move the card to a project first.',
       noProvider: 'No provider is available.',
       asksYou: 'the session asks you something',
+      workUnreadable: 'the workspace could not be read',
       needsConsent: 'the launch needs your consent',
       history: {
         delegated: (role: string, time: string): string => `Delegated to ${role} · ${time}`,
@@ -1107,6 +1108,7 @@ const ru = {
       delegateInbox: "Сначала перенесите карточку в проект.",
       noProvider: "Нет доступного провайдера.",
       asksYou: "сессия о чём-то спрашивает вас",
+      workUnreadable: "не удаётся прочитать работу",
       needsConsent: "запуску нужно ваше согласие",
       history: {
         delegated: (role: string, time: string): string => `Передано роли ${role} · ${time}`,

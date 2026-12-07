@@ -74,7 +74,9 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (wait === 'consent') return S.board.dispatch.waitsFor(S.board.dispatch.needsConsent);
       return session?.lifecycle === 'pending' ? S.board.dispatch.queued : S.board.dispatch.fromBoard(row.attempts, ATTEMPTS_MAX);
     }
-    case 'needs-you': return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
+    case 'needs-you':
+      if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
+      return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
     case 'returning': return S.board.dispatch.failed(`${reasonText(row)}. ${S.board.dispatch.returnFailed}`);
     case 'failed':
       if (row.reason === 'return-failed') return S.board.dispatch.failed(`${row.detail === '' ? '' : `${returnCause(row.detail)}. `}${S.board.dispatch.returnFailed}`);
