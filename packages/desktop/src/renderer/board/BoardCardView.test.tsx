@@ -5,6 +5,8 @@ import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { useBoardStore } from './board-store.js';
+import { useDispatchStore } from './dispatch-store.js';
+import type { DispatchView } from '@parley/protocol';
 import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { BoardCardView } from './BoardCardView.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
@@ -33,6 +35,9 @@ beforeEach(() => {
   actions.moveCard.mockClear();
   actions.returnCard.mockClear();
   useBoardStore.setState({ sending: new Map() });
+  useDispatchStore.setState({ supported: false, rows: new Map() });
+  bridge.call.mockReset();
+  bridge.call.mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -188,3 +193,96 @@ describe('BoardCardView — перетаскивание', () => {
     expect(screen.queryByRole('group', { name: S.roomBoard.working })).toBeNull();
   });
 });
+
+describe('BoardCardView · диспетчер', () => {
+  const record = (patch: Partial<DispatchView> = {}): DispatchView => ({
+    id: 'bd7', cardProjectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-01', trigger: 'delegate',
+    target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false, prompt: '',
+    state: 'waiting', reason: null, detail: '', startAt: new Date(Date.now() + 118_000).toISOString(), attempts: 0, label: null, runRef: null,
+    lastSeenAt: null, doneAt: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...patch,
+  });
+  const put = (rows: DispatchView[], supported = true): void => { useDispatchStore.setState({ supported, rows: new Map([['/p', rows]]) }); };
+
+  it('без флага записи не видны, карточка как сегодня', () => {
+    put([record()], false);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['send-to']);
+    expect(document.querySelector('[data-board-dispatch]')).toBeNull();
+  });
+
+  it('waiting — Start now и Cancel зовут свои методы, «Send to…» нет', () => {
+    put([record()]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['dispatch-start-now', 'dispatch-cancel']);
+    expect(screen.getByText(/^Starts in 1:\d\d · Executor · Claude$/)).toBeTruthy();
+    fireEvent.click(screen.getByText(S.board.dispatch.startNow));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.startNow', { rowId: 'bd7' });
+    fireEvent.click(screen.getByText(S.board.dispatch.cancel));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.cancel', { rowId: 'bd7' });
+  });
+
+  it('starting — строка без кнопок', () => {
+    put([record({ state: 'starting' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual([]);
+    expect(screen.getByText('Starting…')).toBeTruthy();
+  });
+
+  it('needs-you — Keep waiting и Back to backlog', () => {
+    put([record({ state: 'needs-you', reason: 'silent', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['dispatch-keep-waiting', 'back-visible']);
+    expect(screen.getByText(S.board.dispatch.noActivity)).toBeTruthy();
+    fireEvent.click(screen.getByText(S.board.dispatch.keepWaiting));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.keepWaiting', { rowId: 'bd7' });
+    fireEvent.click(screen.getByText(S.board.backToBacklog));
+    expect(actions.moveCard).toHaveBeenCalledWith(bridge, expect.anything(), 'backlog');
+  });
+
+  it('failed — Start again и Clear; три попытки — Start again выключена с подсказкой', () => {
+    put([record({ state: 'failed', reason: 'session-closed', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['dispatch-start-again', 'dispatch-clear', 'send-to']);
+    fireEvent.click(screen.getByText(S.board.dispatch.startAgain));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.retry', { rowId: 'bd7' });
+    cleanup();
+    put([record({ state: 'failed', reason: 'session-closed', attempts: 3 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const again = screen.getByText(S.board.dispatch.startAgain).closest('button')!;
+    expect(again.hasAttribute('disabled')).toBe(true);
+    expect(again.getAttribute('title')).toBe(S.board.dispatch.attemptsUsed(3));
+  });
+
+  it('return-failed на In progress — строка и Back to backlog', () => {
+    put([record({ state: 'failed', reason: 'return-failed', detail: 'the session was closed' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(/move it back by hand\.$/)).toBeTruthy();
+    expect(names()).toEqual(['back-visible']);
+  });
+
+  it('отсчёт тикает раз в секунду только у ждущей записи', () => {
+    vi.useFakeTimers();
+    try {
+      const spy = vi.spyOn(globalThis, 'setInterval');
+      put([record({ state: 'running', attempts: 1 })]);
+      render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+      expect(spy.mock.calls.filter(call => call[1] === 1000)).toHaveLength(0);
+      cleanup();
+      put([record({ startAt: new Date(Date.now() + 118_000).toISOString() })]);
+      render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+      expect(screen.getByText(/^Starts in 1:5[5-9]|^Starts in 1:58/)).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(screen.getByText(/^Starts in 1:5[0-9]/)).toBeTruthy();
+      expect(spy.mock.calls.filter(call => call[1] === 1000).length).toBeGreaterThan(0);
+    } finally { vi.restoreAllMocks(); vi.useRealTimers(); }
+  });
+
+  it('длинная роль усекается с title', () => {
+    put([record({ target: { kind: 'role', role: 'parley:' + 'x'.repeat(80) } })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const line = document.querySelector('[data-board-dispatch] span')!;
+    expect(line.className).toContain('truncate');
+    expect(line.getAttribute('title')).toContain('X' + 'x'.repeat(79));
+  });
+});
+

@@ -17,6 +17,9 @@ import { cardKey, resolveTaken } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
+import { dispatchAction, useDispatchStore } from './dispatch-store.js';
+import { useSecondTick } from './dispatch-tick.js';
+import { ATTEMPTS_MAX, cardDispatch, dispatchLine, waitLine } from './dispatch-text.js';
 import { SendToMenu } from './SendToMenu.js';
 import type { TargetInfo } from './target-info.js';
 
@@ -24,12 +27,20 @@ export interface BoardCardViewProps { bridge: BoardBridge; card: BoardCard; targ
 
 export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewProps): JSX.Element {
   const { item, project, state } = card;
-  const now = new Date();
   const showTarget = state === 'in-progress' || state === 'review';
   const entries = useWorksStore(s => s.entries);
   const sendingTo = useBoardStore(s => s.sending.get(cardKey(card)));
   const [returning, setReturning] = useState(false);
   const [note, setNote] = useState('');
+  // Диспетчер: без флага хоста записей нет и карточка такая же, как раньше.
+  const dispatchSupported = useDispatchStore(s => s.supported);
+  const dispatchRows = useDispatchStore(s => s.rows.get(project.projectPath));
+  const { alive, last } = dispatchSupported && dispatchRows !== undefined ? cardDispatch(dispatchRows, item.id ?? null) : { alive: null, last: null };
+  // Отсчёт идёт раз в секунду только у карточки с ждущей записью.
+  const now = useSecondTick(alive?.state === 'waiting');
+  const dispatchMap = alive === null ? null : (entries.find(entry => entry.map.work.id === alive.workId && entry.projectPath === alive.workProjectPath)?.map ?? null);
+  const aliveLine = alive === null ? '' : dispatchLine(alive, now, dispatchMap);
+  const returnFailed = last !== null && last.reason === 'return-failed' && state === 'in-progress' ? last : null;
   const taken = resolveTaken(item.taken, project, entries);
   // Цель пропала посреди Return…: поле уходит вместе с ней, Accept и Return… возвращаются на карточку.
   if (returning && taken === null) { setReturning(false); setNote(''); }
@@ -95,10 +106,41 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
           )}
         </div>
       )}
+      {alive !== null && aliveLine !== '' && (state === 'backlog' || state === 'in-progress') && (
+        <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground" data-board-dispatch={alive.state}>
+          <span className="min-w-0 truncate" title={aliveLine}>{aliveLine}</span>
+          {state === 'backlog' && waitLine(alive) !== '' && <span className="min-w-0 truncate" title={waitLine(alive)}>{waitLine(alive)}</span>}
+        </div>
+      )}
+      {returnFailed !== null && (
+        <div className="min-w-0 truncate text-xs text-muted-foreground" title={dispatchLine(returnFailed, now, null)} data-board-dispatch="return-failed">{dispatchLine(returnFailed, now, null)}</div>
+      )}
+      {state === 'backlog' && alive === null && last !== null && (
+        <div className="min-w-0 truncate text-xs text-muted-foreground" title={dispatchLine(last, now, null)} data-board-dispatch={last.state}>{dispatchLine(last, now, null)}</div>
+      )}
+      {state === 'backlog' && alive?.state === 'waiting' && (
+        <div className="flex flex-wrap gap-1.5">
+          <Button type="button" size="sm" data-card-action="dispatch-start-now" onClick={() => { void dispatchAction(bridge, 'board.dispatch.startNow', alive); }}>{S.board.dispatch.startNow}</Button>
+          <Button type="button" size="sm" variant="outline" data-card-action="dispatch-cancel" onClick={() => { void dispatchAction(bridge, 'board.dispatch.cancel', alive); }}>{S.board.dispatch.cancel}</Button>
+        </div>
+      )}
+      {state === 'backlog' && alive === null && last !== null && (
+        <div className="flex flex-wrap gap-1.5">
+          <Button type="button" size="sm" data-card-action="dispatch-start-again" disabled={last.attempts >= ATTEMPTS_MAX}
+            {...(last.attempts >= ATTEMPTS_MAX ? { title: S.board.dispatch.attemptsUsed(ATTEMPTS_MAX) } : null)}
+            onClick={() => { void dispatchAction(bridge, 'board.dispatch.retry', last); }}>{S.board.dispatch.startAgain}</Button>
+          <Button type="button" size="sm" variant="outline" data-card-action="dispatch-clear" onClick={() => { void dispatchAction(bridge, 'board.dispatch.clear', last); }}>{S.board.dispatch.clear}</Button>
+        </div>
+      )}
       {state === 'backlog' && sendingTo !== undefined && <div className="min-w-0 truncate text-xs text-muted-foreground" data-board-sending="">{S.board.sending(sendingTo)}</div>}
-      {state === 'backlog' && <div><SendToMenu bridge={bridge} card={card} /></div>}
-      {state === 'in-progress' && targetLost && (
-        <div><Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button></div>
+      {state === 'backlog' && alive === null && <div><SendToMenu bridge={bridge} card={card} /></div>}
+      {state === 'in-progress' && (targetLost || alive?.state === 'needs-you' || alive?.state === 'returning' || returnFailed !== null) && (
+        <div className="flex flex-wrap gap-1.5">
+          {alive?.state === 'needs-you' && (
+            <Button type="button" size="sm" data-card-action="dispatch-keep-waiting" onClick={() => { void dispatchAction(bridge, 'board.dispatch.keepWaiting', alive); }}>{S.board.dispatch.keepWaiting}</Button>
+          )}
+          <Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button>
+        </div>
       )}
       {state === 'review' && !returning && (
         <div className="flex flex-wrap gap-1.5">

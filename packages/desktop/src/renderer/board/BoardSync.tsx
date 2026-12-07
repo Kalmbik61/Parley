@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
 import { useHostStore } from '../store/host.js';
 import { useWorksStore } from '../store/works.js';
-import { hostMethods } from '../lib/capabilities.js';
+import { BOARD_DISPATCH_FEATURE } from '@parley/protocol';
+import { hostFeatures, hostMethods } from '../lib/capabilities.js';
 import { boardProjectPaths } from './board-model.js';
 import { dropSlot, ensureSlot, loadSlot, setSlotLive, useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
+import { dropDispatchRows, useDispatchStore } from './dispatch-store.js';
 
 /** Методы хоста, без которых доска не работает. */
 const REQUIRED = [
@@ -24,6 +26,8 @@ export function BoardSync({ bridge }: { bridge: BoardBridge }): null {
   const inboxPath = useBoardStore(s => s.inboxPath);
   const methods = hostMethods(status);
   const supported = REQUIRED.every(method => methods.has(method));
+  // Флаг диспетчера приходит в локальном `hello`; без него записей не читаем и ни одного вызова нет.
+  const dispatchSupported = supported && hostFeatures(status).has(BOARD_DISPATCH_FEATURE) && methods.has('board.dispatch.list');
   // Карта работ меняется часто, набор проектов — редко: сравниваем по значению.
   const pathsKey = boardProjectPaths(entries).join('\n');
   const subscribed = useRef(new Set<string>());
@@ -33,6 +37,17 @@ export function BoardSync({ bridge }: { bridge: BoardBridge }): null {
   useEffect(() => {
     useBoardStore.setState({ supported });
   }, [supported]);
+
+  useEffect(() => {
+    useDispatchStore.setState({ supported: dispatchSupported });
+    if (!dispatchSupported) { useDispatchStore.setState({ rows: new Map() }); return; }
+    const watched = new Set(pathsKey === '' ? [] : pathsKey.split('\n'));
+    for (const path of useDispatchStore.getState().rows.keys()) if (!watched.has(path)) dropDispatchRows(path);
+    for (const path of watched) void useDispatchStore.getState().refresh(bridge, path);
+    return bridge.on('board.dispatch.changed', event => {
+      if (watched.has(event.projectPath)) void useDispatchStore.getState().refresh(bridge, event.projectPath);
+    });
+  }, [bridge, dispatchSupported, pathsKey, connections]);
 
   useEffect(() => {
     if (!supported) {
