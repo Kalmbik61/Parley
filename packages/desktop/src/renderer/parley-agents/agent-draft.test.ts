@@ -1,3 +1,5 @@
+// @vitest-environment node
+// Черновик без DOM, а полный рантайм @parley/core под jsdom не грузится (mcp-config.ts требует URL со схемой file).
 import { describe, expect, it } from 'vitest';
 import { agentFileText, parseAgentFile } from '@parley/core';
 import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, agentStem, draftProblem, type AgentDraft } from './agent-draft.js';

@@ -40,7 +40,9 @@ it('создание: agents.save с replace=false, затем форма зак
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
   fill();
-  fireEvent.click(screen.getByLabelText('Files'));
+  fireEvent.click(screen.getByLabelText(F.files));
+  fireEvent.click(screen.getByLabelText(F.git));
+  fireEvent.click(screen.getByLabelText(F.git));
   fireEvent.click(screen.getByRole('button', { name: F.save }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(saves(bridge)[0]!.params).toEqual({
