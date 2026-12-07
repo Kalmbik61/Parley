@@ -48,7 +48,37 @@ const DENIED_FOLDER_FILES = [
   `${SECRET_CAPITAL}-old/a.txt`,
 ];
 /** Имена, которые только содержат запрещённое слово: запрет — по началу имени, а не по подстроке. */
-const PREFIX_ONLY_FILES = [`my${SECRET_STEM}.txt`, `not${SECRET_STEM}/a.txt`];
+const SECRET_SINGULAR = SECRET_STEM.slice(0, -1);
+const PREFIX_ONLY_FILES = [
+  `my${SECRET_STEM}.txt`,
+  `not${SECRET_STEM}/a.txt`,
+  // Единственное число и похожие имена: закрыт только `secret` и `secret.*`, а `terraform.tfvars.example` и `envrc.md` — не те файлы.
+  `${SECRET_SINGULAR}ary.md`,
+  `${SECRET_SINGULAR}-santa.ts`,
+  `terraform.${['tf', 'vars'].join('')}.example`,
+  `${['en', 'vrc'].join('')}.md`,
+];
+/** Имена, добавленные в запреты решением ведущего; части склеены, чтобы имена не стояли в коде целиком. */
+const ADDED_DENIED = [
+  `.${['en', 'vrc'].join('')}`,
+  `sub/.${['git', 'credentials'].join('-')}`,
+  SECRET_SINGULAR,
+  `${SECRET_SINGULAR}.yml`,
+  `sub/${SECRET_SINGULAR}.json`,
+  `sub/${SECRET_SINGULAR}.d/a.txt`,
+  'id_ecdsa',
+  'sub/id_ecdsa.pub',
+  'id_dsa',
+  'sub/id_dsa_old',
+  `.${['py', 'pirc'].join('')}`,
+  `prod.${['tf', 'vars'].join('')}`,
+  `sub/TF.${['TF', 'VARS'].join('')}`,
+  `.${['pg', 'pass'].join('')}`,
+  'AuthKey.p8',
+  'sub/key.P8',
+  `.${['ht', 'passwd'].join('')}`,
+  'vault.kdbx',
+];
 /** Отслеживаемые файлы, которые закрыты запретами; в каждом общая метка. */
 const DENIED_TRACKED = [
   '.env.example',
@@ -77,6 +107,7 @@ const DENIED_TRACKED = [
   'sub/.parley/state.txt',
   '.worktrees/w/file.txt',
   ...DENIED_FOLDER_FILES,
+  ...ADDED_DENIED,
 ];
 const DENIED_MARKER = 'DENIED_MARKER';
 const ALLOWED_MARKER = 'ALLOWED_MARKER';

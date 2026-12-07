@@ -48,13 +48,19 @@ const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\
  * Запреты: шаблоны имён в любой папке и в любом сегменте пути (имя папки — тоже имя). Собираются из частей, чтобы имена файлов настроек и секретов не стояли
  * в коде целиком (сторож рамки). `*` — любая цепочка знаков внутри одного сегмента.
  */
-const KEY_EXTENSIONS = ['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'tfstate'];
-const NAME_PREFIXES = ['id_rsa', 'id_ed25519', 'credentials', 'secrets'];
+const KEY_EXTENSIONS = ['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'tfstate', 'tfvars', 'p8', 'kdbx'];
+const NAME_PREFIXES = ['id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'credentials', 'secrets'];
+/** Точные имена с точкой впереди: файлы окружения, паролей и реестров. */
+const DOT_NAMES = ['envrc', 'git-credentials', 'pypirc', 'pgpass', 'htpasswd'];
 const DENY_NAME_GLOBS: readonly string[] = [
   '.env',
   '.env.*',
   ...KEY_EXTENSIONS.map((extension) => `*.${extension}`),
   ...NAME_PREFIXES.map((prefix) => `${prefix}*`),
+  ...DOT_NAMES.map((name) => `.${name}`),
+  // Единственное число: `secret` и `secret.*`, но не `secretary.md` и не `secret-santa.ts` (множественное — выше, по началу имени).
+  'secret',
+  'secret.*',
   '.npmrc',
   '.netrc',
   'kubeconfig',
