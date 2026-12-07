@@ -334,6 +334,8 @@ export { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer 
 export type { AgentRunServerOptions } from './parley-agents/run-server.js';
 export { agentRunMcpJson, agentRunPrompt } from './parley-agents/run-launch.js';
 export type { AgentRunMcpParams, AgentRunPromptInput } from './parley-agents/run-launch.js';
+export { runUsage, streamAlarm, streamStart, turnLimitHit } from './parley-agents/stream-guard.js';
+export type { RunUsage, StreamAlarm } from './parley-agents/stream-guard.js';
 export type {
   ExpandedRecipeAgent,
   ParsedRecipe,
