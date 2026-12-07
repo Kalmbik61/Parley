@@ -13,7 +13,7 @@
 // файл (путь после `--mcp-config`) и стучится только на адрес хоста 127.0.0.1 из этого файла. Если запуск не похож на
 // запуск агента (чужие аргументы, остались переменные сессии), она отказывается и выходит с ненулевым кодом.
 
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 
 const VERSION = '2.1.337';
 const OWN = 'mcp__parley-agent__';
@@ -52,6 +52,9 @@ if (typeof url !== 'string' || typeof token !== 'string' || !/^http:\/\/127\.0\.
 }
 
 const noFinish = process.env.STUB_AGENT_RUN_FORM === 'no-finish';
+// Необязательный журнал запусков: тест расписаний считает по нему, сколько раз агент был запущен (`--version` сюда не пишется).
+// Имя без префиксов PARLEY_ и HARNAS_, как у `STUB_AGENT_RUN_FORM`; без переменной заглушка ведёт себя как прежде.
+if (process.env.STUB_AGENT_RUN_LOG) appendFileSync(process.env.STUB_AGENT_RUN_LOG, `${process.pid}\n`);
 const out = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const sleep = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 
