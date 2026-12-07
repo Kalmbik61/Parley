@@ -46,6 +46,8 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exists, setExists] = useState(false);
+  /** Имя, под которым хост отдал агента при загрузке: подтверждение удаления называет сохранённый файл, а не черновик поля. */
+  const [savedName, setSavedName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   /** Номер текущей формы: ответ, пришедший после закрытия или смены агента, ничего не трогает. */
   const generation = useRef(0);
@@ -56,13 +58,14 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
   useEffect(() => {
     const current = ++generation.current;
     setDraft(EMPTY); setLoaded(stem === null); setGone(false); setFileTouched(false);
-    setBusy(false); setError(null); setExists(false); setConfirmDelete(false);
+    setBusy(false); setError(null); setExists(false); setConfirmDelete(false); setSavedName('');
     if (stem !== null) {
       void bridge.call('agents.get', { stem }).then((result) => {
         if (current !== generation.current) return;
         if (result.agent === null) { setGone(true); return; }
         const { agent } = result;
         setDraft({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions });
+        setSavedName(agent.name);
         setLoaded(true);
       }).catch((err: unknown) => {
         if (current !== generation.current) return;
@@ -183,7 +186,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
         </div>
         {confirmDelete ? (
           <div className="space-y-2 rounded-xl border border-destructive/40 p-3" role="group" aria-label={F.deleteAgent}>
-            <p className="text-xs">{F.deleteConfirm(draft.name)}</p>
+            <p className="text-xs">{F.deleteConfirm(savedName, `${stem ?? ''}.md`)}</p>
             <div className="flex gap-2">
               <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void remove()}>{F.deleteConfirmButton}</Button>
               <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirmDelete(false)}>{F.cancel}</Button>

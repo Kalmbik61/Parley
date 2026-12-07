@@ -90,7 +90,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
               {invalid.map((row, index) => (
                 <li key={`${row.file}:${index}`} className="truncate rounded-lg bg-card px-2.5 py-1.5 text-xs text-muted-foreground"
                   data-invalid={row.code} title={row.file === '' ? reason(row.code) : S.parleyAgents.invalidFile(row.file, reason(row.code))}>
-                  {row.file === '' ? reason(row.code) : S.parleyAgents.invalidFile(row.file, reason(row.code))}
+                  {row.file === '' ? reason(row.code) : <><bdi>{row.file}</bdi>{S.parleyAgents.invalidFile('', reason(row.code))}</>}
                 </li>
               ))}
             </ul>

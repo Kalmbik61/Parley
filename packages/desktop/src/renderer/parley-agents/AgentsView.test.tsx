@@ -57,8 +57,13 @@ it('агент: имя, описание и подписи групп инстр
 it('неверный файл — строка с именем файла и причиной по коду', () => {
   ready({ invalid: [{ file: 'bad.md', code: 'invalid-yaml' }, { file: 'odd.md', code: 'no-such-code' }] });
   render(<AgentsView bridge={createFakeBridge()} />);
-  expect(screen.getByText(S.parleyAgents.invalidFile('bad.md', S.parleyAgents.reasons['invalid-yaml']!))).toBeTruthy();
-  expect(screen.getByText(S.parleyAgents.invalidFile('odd.md', S.parleyAgents.unknownReason))).toBeTruthy();
+  const rows = [...document.querySelectorAll('[data-invalid]')];
+  expect(rows.map(row => row.textContent)).toEqual([
+    S.parleyAgents.invalidFile('bad.md', S.parleyAgents.reasons['invalid-yaml']!),
+    S.parleyAgents.invalidFile('odd.md', S.parleyAgents.unknownReason),
+  ]);
+  // Имя файла с диска изолировано от окружающего текста: символы направления в нём не переворачивают причину.
+  expect(rows.map(row => row.querySelector('bdi')?.textContent)).toEqual(['bad.md', 'odd.md']);
   expect(screen.queryByText(S.parleyAgents.empty)).toBeNull();
 });
 

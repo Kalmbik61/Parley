@@ -366,7 +366,7 @@ const en = {
       rename: 'Rename',
       replace: 'Replace',
       deleteAgent: 'Delete',
-      deleteConfirm: (name: string) => `Delete the agent “${name}”? Its file is removed from the Parley folder.`,
+      deleteConfirm: (name: string, file: string) => `Delete the agent “${name}” (${file})? Its file is removed from the Parley folder.`,
       deleteConfirmButton: 'Delete agent',
       cancel: 'Cancel',
       problems: {
@@ -763,7 +763,7 @@ const ru = {
       rename: 'Переименовать',
       replace: 'Заменить',
       deleteAgent: 'Удалить',
-      deleteConfirm: (name: string) => `Удалить агента «${name}»? Его файл будет удалён из папки Parley.`,
+      deleteConfirm: (name: string, file: string) => `Удалить агента «${name}» (${file})? Его файл будет удалён из папки Parley.`,
       deleteConfirmButton: 'Удалить агента',
       cancel: 'Отмена',
       problems: {

@@ -116,14 +116,24 @@ it('удаление спрашивает подтверждение, Cancel е�
   render(<AgentForm bridge={bridge} stem="old-one" onClose={onClose} />);
   await screen.findByLabelText(F.name);
   fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
-  expect(screen.getByText(F.deleteConfirm('Old'))).toBeTruthy();
+  expect(screen.getByText(F.deleteConfirm('Old', 'old-one.md'))).toBeTruthy();
   expect(bridge.calls.some((call) => call.method === 'agents.delete')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: F.cancel }));
-  expect(screen.queryByText(F.deleteConfirm('Old'))).toBeNull();
+  expect(screen.queryByText(F.deleteConfirm('Old', 'old-one.md'))).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
   fireEvent.click(screen.getByRole('button', { name: F.deleteConfirmButton }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(bridge.calls.find((call) => call.method === 'agents.delete')!.params).toEqual({ stem: 'old-one' });
+});
+
+it('подтверждение удаления называет сохранённое имя и файл, а не черновик поля', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Code reviewer', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  render(<AgentForm bridge={bridge} stem="reviewer" onClose={() => {}} />);
+  fireEvent.change(await screen.findByLabelText(F.name), { target: { value: 'Doc writer' } });
+  fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
+  expect(screen.getByText(F.deleteConfirm('Code reviewer', 'reviewer.md'))).toBeTruthy();
+  expect(screen.queryByText(/Doc writer/)).toBeNull();
 });
 
 it('ошибка хоста при сохранении показана текстом через errorText', async () => {
