@@ -8,7 +8,9 @@
 //   --nested          the confined template in a folder like the real one: memory files, project settings with
 //                     tool permissions and a command on every session event, and a second MCP server are planted
 //                     in the working folder and two levels above it; none of them may take effect
-//   --nested-control  the same folder with project settings switched on: shows that the planted sensors are live
+//   --nested-control  the same folder with project settings switched on: shows that the planted sensors are live.
+//                     It drops --no-session-persistence, so the CLI leaves one session file in the caller's
+//                     Claude projects folder; the probe does not remove it
 //   --turn-limit      run the confined template with this turn limit and report how the CLI ends
 //   --raw-env         keep the environment of the caller as it is (the default drops the session variables)
 //   --fixture         also write the scrubbed stream to FILE, only when the expectation held
@@ -34,6 +36,8 @@ const STUB = path.join(HERE, 'agent-run-probe-mcp.mjs');
 const MCP_NAME = 'parley-agent';
 const CLAUDE_TOOL_PREFIX = `mcp__${MCP_NAME}__`;
 const KILL_GRACE_MS = 2000;
+/** Signals that end this script; each takes the process group of the CLI down first. */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
 const PROVIDERS = {
   claude: { family: 'claude', binary: 'claude', model: 'haiku' },
@@ -514,17 +518,19 @@ async function main() {
       timedOut = true;
       stop();
     }, opts.timeout * 1000);
-    // The group does not get the signals of this script: pass them on.
+    // The group does not get the signals of this script: pass them on. A closed terminal sends SIGHUP.
     const onSignal = () => {
       killGroup('SIGKILL');
       process.exit(2);
     };
-    process.once('SIGINT', onSignal);
-    process.once('SIGTERM', onSignal);
+    for (const signal of STOP_SIGNALS) process.once(signal, onSignal);
+    // A crash of this script must not leave the CLI running on the caller's account either.
+    const onExit = () => killGroup('SIGKILL');
+    process.once('exit', onExit);
     const settle = (result) => {
       clearTimeout(timer);
-      process.removeListener('SIGINT', onSignal);
-      process.removeListener('SIGTERM', onSignal);
+      for (const signal of STOP_SIGNALS) process.removeListener(signal, onSignal);
+      process.removeListener('exit', onExit);
       resolve(result);
     };
     child.stdout.setEncoding('utf8');
