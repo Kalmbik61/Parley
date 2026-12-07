@@ -17,6 +17,7 @@
 import { chmod, lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  agentRunBlock,
   agentRunCommand,
   agentRunEnv,
   agentRunMcpJson,
@@ -34,6 +35,7 @@ import {
   type RunUsage,
 } from '@parley/core';
 import { runTurn, type TurnHandle, type TurnSpec } from '../assistant/turn.js';
+import { agentRunBlockText } from './run-ready.js';
 import type { RunRecord, RunTokens } from './run-tokens.js';
 
 export const RUN_MINUTES_DEFAULT = 10;
@@ -91,6 +93,11 @@ export interface RunExecutorDeps {
   providers(): Promise<Record<string, ProviderEntry>>;
   /** Причина отказа или `null`; включает `agentRunBlock` (подключение — задача 3.4). */
   ready(entry: ProviderEntry): Promise<string | null>;
+  /**
+   * Версия CLI команды (та же проба, что у `binary`); `null` — не узнали. Условие аудита «не старше минимума» держит сам
+   * исполнитель через `agentRunBlock`, а не то, что подключено в `ready`: ошибка подключения не обходит условие.
+   */
+  version(command: string): Promise<string | null>;
   launchEnv(entry: ProviderEntry): Promise<NodeJS.ProcessEnv>;
   binary(command: string): Promise<string>;
   tokens: RunTokens;
@@ -239,6 +246,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         if (command === null) return failed('provider-not-ready', `${entry.label} can't run agents without a person.`);
         const problem = await guard(deps.ready(entry));
         if (problem !== null) return failed('provider-not-ready', problem);
+        // Версия — условие аудита; исполнитель проверяет её сам, сразу после `ready` и до всего остального в запуске.
+        const block = agentRunBlock(entry, await guard(deps.version(entry.runner.command)));
+        if (block !== null) return failed('provider-not-ready', `${agentRunBlockText(entry, block)} (${block})`);
         const url = deps.endpointUrl();
         if (url === null) return failed('start', 'Parley is still starting — try again.');
         halt();

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENT_RUN_ENV_DROP,
   AGENT_RUN_MCP_NAME,
+  AGENT_RUN_MIN_VERSIONS,
   PROVIDERS,
   agentFileText,
   agentRunCommand,
@@ -15,10 +16,14 @@ import {
   type ProviderEntry,
 } from '@parley/core';
 import type { TurnEnd, TurnHandle, TurnSpec } from '../assistant/turn.js';
+import { agentRunBlockText } from './run-ready.js';
 import { RUN_MINUTES_DEFAULT, RUN_WATCH_MS, createRunExecutor, type RunExecutorDeps, type RunRequest, type RunResult } from './run-executor.js';
 import { createRunTokens, type RunFinish, type RunTokens } from './run-tokens.js';
 
 const entry = PROVIDERS.claude as unknown as ProviderEntry;
+/** Минимальная версия CLI для запуска без человека: из кода ядра, а не из текста теста. */
+const MIN_VERSION = AGENT_RUN_MIN_VERSIONS[entry.runner.command]!;
+const [MAJOR, MINOR, PATCH] = MIN_VERSION.split('.').map(Number) as [number, number, number];
 const AGENT = { name: 'Reviewer', description: 'Reads the repo', tools: ['files', 'git'] as ('files' | 'git')[], instructions: 'Look at recent commits and report.' };
 const INIT = { type: 'system', subtype: 'init', session_id: 'sid-1', tools: ['mcp__parley-agent__finish'], mcp_servers: [{ name: 'parley-agent', status: 'connected' }] };
 const DELTA = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
@@ -102,6 +107,7 @@ function setup(options: Options = {}) {
     home,
     providers: async () => ({ claude: options.provider ?? entry }),
     ready: async () => null,
+    version: async () => MIN_VERSION,
     launchEnv: async () => ({ PATH: '/usr/bin' }),
     binary: async (command) => `/bin/${command}`,
     tokens,
@@ -190,6 +196,55 @@ describe('исполнитель запуска: шаги 1–2 не запус�
       expect(s.run).not.toHaveBeenCalled();
       expect(s.issued).toEqual([]);
     }
+  });
+});
+
+describe('исполнитель запуска: версию CLI держит сам исполнитель', () => {
+  const older = `${MAJOR}.${MINOR}.${PATCH - 1}`;
+  const newer = `${MAJOR}.${MINOR}.${PATCH + 1}`;
+
+  it('версия неизвестна (null) — provider-not-ready с названием причины; ready «всё хорошо» этого не обходит', async () => {
+    const version = vi.fn(async () => null);
+    const s = setup({ deps: { ready: async () => null, version } });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:provider-not-ready');
+    expect(result.end.summary).toBe(`${agentRunBlockText(entry, 'version-unknown')} (version-unknown)`);
+    expect(version).toHaveBeenCalledWith(entry.runner.command);
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.issued).toEqual([]);
+    await expectClean(s);
+  });
+
+  it('версия старше минимума — provider-not-ready, процесса и токена нет', async () => {
+    const s = setup({ deps: { version: async () => older } });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:provider-not-ready');
+    expect(result.end.summary).toBe(`${agentRunBlockText(entry, 'version-old')} (version-old)`);
+    expect(result.end.summary).toContain(MIN_VERSION);
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.issued).toEqual([]);
+    await expectClean(s);
+  });
+
+  it('минимум и версия новее — запуск идёт', async () => {
+    for (const version of [MIN_VERSION, newer, `${MAJOR + 1}.0.0`]) {
+      const s = setup({ deps: { version: async () => version } });
+      expect(stateOf(await s.execute(request()).done)).toBe('failed:no-result');
+      expect(s.run).toHaveBeenCalledTimes(1);
+      expect(s.issued).toHaveLength(1);
+    }
+  });
+
+  it('ready отказал — версию не спрашивают; версия спрашивается после ready и до адреса маршрута и токена', async () => {
+    const refused = vi.fn(async () => null);
+    const first = setup({ deps: { ready: async () => 'Sign in first', version: refused } });
+    expect(stateOf(await first.execute(request()).done)).toBe('failed:provider-not-ready');
+    expect(refused).not.toHaveBeenCalled();
+    // версия старая и адреса маршрута нет: отказ по версии приходит раньше, чем «Parley is still starting»
+    const endpointUrl = vi.fn(() => null);
+    const second = setup({ deps: { version: async () => older, endpointUrl } });
+    expect(stateOf(await second.execute(request()).done)).toBe('failed:provider-not-ready');
+    expect(endpointUrl).not.toHaveBeenCalled();
   });
 });
 
@@ -627,8 +682,8 @@ describe('исполнитель запуска: уборка при любом 
   });
 });
 
-type Hung = 'providers' | 'ready' | 'binary' | 'launchEnv';
-const HUNG: Hung[] = ['providers', 'ready', 'binary', 'launchEnv'];
+type Hung = 'providers' | 'ready' | 'version' | 'binary' | 'launchEnv';
+const HUNG: Hung[] = ['providers', 'ready', 'version', 'binary', 'launchEnv'];
 /** Зависимость, которая ждёт ворота (пока их не откроют — «навсегда»); `entered` — её позвали. */
 function hanging(which: Hung) {
   let release: () => void = () => {};
@@ -637,6 +692,7 @@ function hanging(which: Hung) {
   const deps: Record<Hung, Partial<RunExecutorDeps>> = {
     providers: { providers: async () => { entered(); await gate; return { claude: entry }; } },
     ready: { ready: async () => { entered(); await gate; return null; } },
+    version: { version: async () => { entered(); await gate; return MIN_VERSION; } },
     binary: { binary: async (command) => { entered(); await gate; return `/bin/${command}`; } },
     launchEnv: { launchEnv: async () => { entered(); await gate; return { PATH: '/usr/bin' }; } },
   };

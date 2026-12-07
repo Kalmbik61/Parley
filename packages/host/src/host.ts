@@ -1258,6 +1258,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         home: agentRunsHome,
         providers: () => loadProviders(),
         ready: agentRunReady,
+        // Та же проба, что у `binary` ниже: `fresh` ищет бинарь через `findRunnerBinary(command, process.env)` и спрашивает у него версию.
+        version: (command) => providerVersions.fresh(command),
         launchEnv: assistantLaunchEnv,
         binary: (command) => findRunnerBinary(command, process.env),
         tokens: agentRunTokens,
