@@ -107,6 +107,10 @@ const CLAUDE: FamilyRules = {
         return Array.isArray(event.mcp_servers) ? serverListAlarm(event.mcp_servers) : null;
       }
       if (typeof event.subtype === 'string' && event.subtype.startsWith('task_')) return foreign(SUBAGENT);
+      // событие хука до или после старта: в допущенном запуске настройки закрыты, значит чужая команда уже исполнялась
+      if (typeof event.subtype === 'string' && event.subtype.startsWith('hook_')) {
+        return foreign(typeof event.hook_name === 'string' && event.hook_name !== '' ? `hook:${event.hook_name}` : 'hook');
+      }
       return null;
     }
 
