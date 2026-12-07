@@ -19,13 +19,16 @@ import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
   BOARD_ATTEMPTS_MAX, BOARD_RETRIES_MAX, BOARD_START_DELAY_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX,
-  ResourceDeniedError, SharedStateError, aliveRunsText, boardInboxPath, roleFromId, sessionLabel, startDecision, startText,
+  ResourceDeniedError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
+  startText,
 } from '@parley/core';
 import type {
   BoardItem, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, ResourceLimits, WorkMap,
 } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import { hostText } from '../host-text.js';
+import type { HostText } from '../host-text.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { takeCard } from '../backlog/take-card.js';
 import { budgetFits } from './budget.js';
@@ -64,7 +67,8 @@ export interface BoardDispatcherDeps {
   limits(): Promise<ResourceLimits>;
   roleTitle(workProjectPath: string, role: string): Promise<string | null>;
   leanAgents(): Promise<boolean>;
-  notify(notice: { cardId: string; text: string }): void;
+  /** Текст — `HostText`: подключение (1.8b) переводит его по языку окна, как `refuseLaunch`. */
+  notify(notice: { cardId: string; text: HostText }): void;
   now?(): number;
   tickMs?: number;
   log?(line: string): void;
@@ -76,12 +80,12 @@ interface Outcome {
   reason: DispatchReason | null;
   detail?: string;
   patch?: Partial<DispatchRow>;
-  notice?: string;
+  notice?: HostText;
 }
 
 const HOUR_MS = 60 * 60_000;
 const DETAIL_MAX = 200;
-const BUDGET_STAYED_FULL = 'the workspace launch budget stayed full';
+const TERMINAL: ReadonlySet<DispatchState> = new Set<DispatchState>(['done', 'failed', 'cancelled', 'expired']);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const firstLine = (text: string): string => (text.split('\n').find((line) => line.trim() !== '') ?? '').trim().slice(0, DETAIL_MAX);
@@ -105,7 +109,17 @@ function isInbox(projectPath: string): boolean {
   }
 }
 
-const stopText = (cardId: string, text: string): string => `Card ${cardId} stopped: ${text}.`;
+/** `Card <id> stopped: <text>.` на обоих языках: вложенный текст переводится тем же языком. */
+const stopText = (cardId: string, text: HostText): HostText => ({
+  english: hostText('boardStopped', { card: cardId, text: text.english }).english,
+  in: (locale) => hostText('boardStopped', { card: cardId, text: text.in(locale) }).in(locale),
+});
+const failedAfterTries = (cause: HostText): HostText => ({
+  english: hostText('boardFailedAfterTries', { max: BOARD_RETRIES_MAX, cause: cause.english }).english,
+  in: (locale) => hostText('boardFailedAfterTries', { max: BOARD_RETRIES_MAX, cause: cause.in(locale) }).in(locale),
+});
+/** Причина из внешней ошибки — строка как есть, без перевода. */
+const plain = (text: string): HostText => ({ english: text, in: () => text });
 
 export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatcher {
   const { store, sessions } = deps;
@@ -132,7 +146,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
   /** Запись с оповещением окна; `expect` — условная запись, `null` — состояние уже другое и ничего не записано. */
   function write(id: string, patch: Partial<DispatchRow>, expect?: { state: DispatchState }): DispatchRow | null {
-    const row = store.update(id, patch, expect);
+    // C7: каждое итоговое состояние ставит `doneAt` здесь, а не у каждого вызова.
+    const full = patch.state !== undefined && TERMINAL.has(patch.state) && patch.doneAt === undefined ? { ...patch, doneAt: iso() } : patch;
+    const row = store.update(id, full, expect);
     if (row !== null) changed(row.cardProjectPath);
     return row;
   }
@@ -206,7 +222,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (retries >= BOARD_RETRIES_MAX) {
       return {
         state: 'failed', reason: 'retries-used', detail: code, patch: { retries },
-        notice: stopText(row.cardId, `Failed after ${BOARD_RETRIES_MAX} tries: ${cause}`),
+        notice: stopText(row.cardId, failedAfterTries(plain(cause))),
       };
     }
     return { state: 'waiting', reason: code, detail: cause, patch: { retries, startAt: iso(now() + BOARD_START_DELAY_MS) } };
@@ -222,13 +238,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (retries >= BOARD_RETRIES_MAX) {
       return {
         state: 'failed', reason: 'retries-used', detail: 'limit-work', patch: { retries },
-        notice: stopText(row.cardId, `Failed after ${BOARD_RETRIES_MAX} tries: ${BUDGET_STAYED_FULL}`),
+        notice: stopText(row.cardId, failedAfterTries(hostText('boardBudgetStayedFull'))),
       };
     }
     return { state: 'waiting', reason: 'limit-work', patch: retries === 1 ? { retries, attempts: row.attempts - 1 } : { retries } };
   }
 
-  function failNow(row: DispatchRow, reason: DispatchReason, text: string, expect: DispatchState): void {
+  function failNow(row: DispatchRow, reason: DispatchReason, text: HostText, expect: DispatchState): void {
     if (write(row.id, { state: 'failed', reason, detail: '' }, { state: expect }) !== null) {
       deps.notify({ cardId: row.cardId, text: stopText(row.cardId, text) });
     }
@@ -261,9 +277,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       });
       sessionId = created.sessionId;
     } catch (error) {
-      // Отказ порогов работы до создания: попытка не тратится; прочее — повтор с пределом.
-      if (error instanceof ResourceDeniedError) await settle(row, null, false, { state: 'waiting', reason: 'limit-work', patch: { attempts: attempt - 1 } });
-      else await settle(row, null, false, retryOutcome(row, error, 'provider-unavailable'));
+      // Отказ порогов работы до создания (гонка после проверки C2): попытка не тратится. `bad_request` (роль не
+      // подходит провайдеру, работу только что убрали в архив) через две минуты не исправится (C3): сразу `failed`.
+      // Прочее — повтор с пределом.
+      if (error instanceof ResourceDeniedError) {
+        await settle(row, null, false, { state: 'waiting', reason: 'limit-work', patch: { attempts: attempt - 1 } });
+      } else if (error instanceof HostError && error.code === 'bad_request') {
+        const cause = firstLine(message(error)) || 'the start failed';
+        await settle(row, null, false, {
+          state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })),
+        });
+      } else {
+        await settle(row, null, false, retryOutcome(row, error, 'provider-unavailable'));
+      }
       return;
     }
     const session = ref(sessionId);
@@ -281,7 +307,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     try {
       const fresh = (await deps.readCards(row.cardProjectPath)).find((item) => item.id === row.cardId);
       if (fresh === undefined || fresh.state !== 'backlog' || fresh.taken !== undefined) {
-        await settle(withRef, session, false, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(row.cardId, 'Failed: the card was taken elsewhere') });
+        await settle(withRef, session, false, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(row.cardId, hostText('boardTakenElsewhere')) });
         return;
       }
       if (store.get(row.id)?.state !== 'starting') {
@@ -292,7 +318,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       await deps.take({ projectPath: row.cardProjectPath, id: row.cardId, target: { projectPath: row.workProjectPath, workId: row.workId, sessionId } });
     } catch (error) {
       if (mayBeTaken && isTakeLost(error)) {
-        await settle(withRef, session, true, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(row.cardId, 'Failed: the card was taken elsewhere') });
+        await settle(withRef, session, true, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(row.cardId, hostText('boardTakenElsewhere')) });
       } else {
         await settle(withRef, session, mayBeTaken, retryOutcome(withRef, error, 'start-failed'));
       }
@@ -314,7 +340,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return;
     }
     if (!fits) {
-      await settle(withRef, session, true, { state: 'waiting', reason: 'limit-work', patch: { attempts: attempt - 1 } });
+      // C1: тот же круг «создать, получить отказ, закрыть», что и отказ при подъёме, — тот же предел BOARD_RETRIES_MAX.
+      await settle(withRef, session, true, budgetOutcome(withRef));
       return;
     }
 
@@ -371,7 +398,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       title = null;
     }
     if (title === null) {
-      failNow(row, 'role-missing', `Failed: the role ${role} is not found`, 'waiting');
+      failNow(row, 'role-missing', hostText('boardRoleMissing', { role }), 'waiting');
       return;
     }
 
@@ -384,6 +411,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const retries = same ? row.retries : 0;
 
     const at = now();
+    const limits = await deps.limits();
+    // C2: дневной порог созданий исчерпан — create отказал бы; без строки starts и без create.
+    if (recentCreations(map, 'session', at) >= limits.workNewSessions) {
+      waitWith('limit-work');
+      return;
+    }
     const alive = store.aliveRuns(row.workId);
     const lastStart = store.lastStartAt();
     const decision = startDecision({ ...row, attempts: attempt - 1 }, {
@@ -391,13 +424,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       startsLastHour: store.startsSince(row.workId, iso(at - HOUR_MS)), // BOARD_STARTS_PER_HOUR
       aliveRuns: alive.length, // BOARD_RUNS_ALIVE_MAX
       lastStartAt: lastStart === null ? null : Date.parse(lastStart), // BOARD_START_SPACING_MS
-      budgetFits: budgetFits(map, await deps.limits(), 1, at),
+      budgetFits: budgetFits(map, limits, 1, at),
     });
     if (!decision.start) {
       if (decision.reason === 'attempts-used') {
-        failNow(row, 'attempts-used', `All ${BOARD_ATTEMPTS_MAX} attempts are used. Clear Delegate to start over`, 'waiting');
+        failNow(row, 'attempts-used', hostText('boardAttemptsUsed', { max: BOARD_ATTEMPTS_MAX }), 'waiting');
       } else {
-        waitWith(decision.reason, decision.reason === 'limit-alive' ? aliveRunsText(alive) : '');
+        waitWith(decision.reason, decision.reason === 'limit-alive' ? aliveRunsList(alive) : '');
       }
       return;
     }
@@ -464,8 +497,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const card = (await deps.readCards(cardProjectPath)).find((item) => item.id === cardId);
     for (const row of rows) {
       if (row.state === 'waiting') {
+        // C5: ход самого человека — не `card-gone`; ту причину пишет только тик, заметив перемену сам.
         if (card === undefined || card.state !== 'backlog' || card.taken !== undefined) {
-          write(row.id, { state: 'cancelled', reason: 'card-gone' }, { state: 'waiting' });
+          write(row.id, { state: 'cancelled', reason: null }, { state: 'waiting' });
         }
       } else if (card?.taken !== row.runRef) {
         // Человек вернул или переотправил карточку: запись снимается, карточка не двигается.
@@ -477,19 +511,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   return {
     async delegate(input) {
       const trigger = input.trigger ?? 'delegate';
-      if (input.target.kind !== 'role') throw new HostError('bad_request', 'Only a role can be delegated for now');
+      if (input.target.kind !== 'role') throw new HostError('bad_request', hostText('boardDelegateRoleOnly'));
       try {
         roleFromId(input.target.role);
       } catch {
-        throw new HostError('bad_request', `Unknown role: ${input.target.role}`);
+        throw new HostError('bad_request', hostText('boardUnknownRole', { role: input.target.role }));
       }
-      if (isInbox(input.cardProjectPath)) throw new HostError('bad_request', 'A card in Inbox cannot be delegated; move it to a project first');
+      if (isInbox(input.cardProjectPath)) throw new HostError('bad_request', hostText('boardInboxCard'));
       const card = (await deps.readCards(input.cardProjectPath)).find((item) => item.id === input.cardId);
-      if (card === undefined || card.id === null) throw new HostError('not_found', 'The card is gone');
-      if (card.state !== 'backlog' || card.taken !== undefined) throw new HostError('conflict', 'Only a card in Backlog that nobody took can be delegated');
-      if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', 'This card already waits to start or runs');
+      if (card === undefined || card.id === null) throw new HostError('not_found', hostText('boardCardGone'));
+      if (card.state !== 'backlog' || card.taken !== undefined) throw new HostError('conflict', hostText('boardCardNotFree'));
+      if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', hostText('boardCardBusy'));
       if (store.waiting(input.workId) >= BOARD_WAITING_MAX) {
-        throw new HostError('conflict', `Too many cards wait to start in this workspace (${BOARD_WAITING_MAX})`);
+        throw new HostError('conflict', hostText('boardTooManyWaiting', { max: BOARD_WAITING_MAX }));
       }
       const row = store.insert({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
@@ -521,7 +555,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const at = now();
       return write(rowId, {
         state: 'waiting', reason: null, detail: '', retries: 0, returnTo: null, returnTries: 0,
-        startAt: iso(at + BOARD_START_DELAY_MS), createdAt: iso(at),
+        startAt: iso(at + BOARD_START_DELAY_MS), createdAt: iso(at), doneAt: null,
       }, { state: row.state });
     },
     keepWaiting(rowId) {
@@ -530,7 +564,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     clear(rowId) {
       const row = store.get(rowId);
       if (row === null || (row.state !== 'failed' && row.state !== 'expired')) return null;
-      return write(rowId, { state: 'cancelled' }, { state: row.state });
+      return write(rowId, { state: 'cancelled', reason: null, detail: '' }, { state: row.state });
     },
     cardChanged(cardProjectPath, cardId) {
       void reconcile(cardProjectPath, cardId).catch((error: unknown) => {

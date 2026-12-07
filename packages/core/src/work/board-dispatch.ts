@@ -73,9 +73,13 @@ export function recordTag(rowId: string, attempt: number): string {
   return `board record ${rowId}-${attempt}`;
 }
 
+/** Только список карточек, держащих места: его пишет хост в `detail`, фразу вокруг собирает окно. */
+export function aliveRunsList(cards: readonly { cardId: string; needsYou: boolean }[]): string {
+  return cards.map((c) => (c.needsYou ? `${c.cardId} (waits for you)` : c.cardId)).join(', ');
+}
+
 export function aliveRunsText(cards: readonly { cardId: string; needsYou: boolean }[]): string {
-  const list = cards.map((c) => (c.needsYou ? `${c.cardId} (waits for you)` : c.cardId)).join(', ');
-  return `Waits: ${cards.length} board runs are already working: ${list}`;
+  return `Waits: ${cards.length} board runs are already working: ${aliveRunsList(cards)}`;
 }
 
 export function sessionLabel(cardId: string, roleTitle: string, rowId: string, attempt: number): string {

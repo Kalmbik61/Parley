@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   BOARD_ATTEMPTS_MAX, BOARD_RETRIES_MAX, BOARD_START_DELAY_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS,
-  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, aliveRunsText, openMemoryDb,
+  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, aliveRunsList, openMemoryDb,
 } from '@parley/core';
 import type { BoardItem, DispatchRow, ResourceLimits, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import type { HostText } from '../host-text.js';
 import type { CreateSessionInput, CreatedSession, LaunchOutcome } from '../sessions/sessions-service.js';
 import { createDispatchStore } from './dispatch-store.js';
 import { createBoardDispatcher } from './dispatcher.js';
@@ -42,7 +43,9 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     work: { id: WORK, title: 'w', goal: '', status: 'active', createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString() },
     sessions: [],
     rooms: [],
+    ...(recent > 0 ? { resources: { seq: 0, spawned: 0, spawnedByRoom: {}, attempts: [], recent: Array.from({ length: recent }, () => ({ kind: 'session' as const, at: new Date(clock).toISOString(), room: null })) } } : {}),
   });
+  let recent = 0;
   const hooks = {
     create: async (input: CreateSessionInput): Promise<void> => { void input; },
     launch: async (): Promise<LaunchOutcome> => 'started',
@@ -51,7 +54,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
   };
   const created: CreateSessionInput[] = [];
   const closed: SessionRef[] = [];
-  const notices: { cardId: string; text: string }[] = [];
+  const notices: { cardId: string; text: string; ru: string }[] = [];
   const sessions = {
     create: vi.fn(async (input: CreateSessionInput): Promise<CreatedSession> => {
       events.push('create');
@@ -93,7 +96,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     limits: async () => limits,
     roleTitle: async (_path, role) => (role === 'builtin:executor' ? 'Executor' : null),
     leanAgents: async () => false,
-    notify: (notice) => notices.push(notice),
+    notify: (notice: { cardId: string; text: HostText }) => notices.push({ cardId: notice.cardId, text: notice.text.english, ru: notice.text.in('ru') }),
     now: () => clock,
   });
   const delegate = () => dispatcher.delegate({
@@ -106,6 +109,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     advance(ms: number) { clock += ms; },
     now: () => clock,
     setLimits(patch: Partial<ResourceLimits>) { limits = { ...DEFAULT_RESOURCE_LIMITS, ...patch }; },
+    setRecentCreations(n: number) { recent = n; },
   };
 }
 
@@ -192,7 +196,10 @@ describe('board dispatcher: delegate and start', () => {
     expect(attemptsAfter.slice(0, 5)).toEqual([0, 1, 1, 1, 1]);
     expect(new Set(t.created.map((input) => input.label))).toEqual(new Set([`b-012 · Executor · ${row.id}-1`]));
     expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'retries-used', detail: 'limit-work', retries: BOARD_RETRIES_MAX, attempts: 1 });
-    expect(t.notices).toEqual([{ cardId: 'b-012', text: 'Card b-012 stopped: Failed after 5 tries: the workspace launch budget stayed full.' }]);
+    expect(t.notices).toEqual([{
+      cardId: 'b-012', text: 'Card b-012 stopped: Failed after 5 tries: the workspace launch budget stayed full.',
+      ru: 'Карточка b-012 остановлена: Не удалось за 5 попыток: бюджет запусков работы так и не освободился.',
+    }]);
     expect(t.card().taken).toBeUndefined();
     // Каждый create — строка часового предела.
     expect(t.store.startsSince(WORK, new Date(T0).toISOString())).toBe(BOARD_RETRIES_MAX);
@@ -215,7 +222,7 @@ describe('board dispatcher: delegate and start', () => {
     await t.dispatcher.tick();
     expect(t.sessions.launch).not.toHaveBeenCalled();
     expect(t.events).toEqual(['create', 'take', 'move b-012 backlog (row starting)', 'close s-900']);
-    expect(t.row(row.id)).toMatchObject({ state: 'waiting', reason: 'limit-work', attempts: 0, retries: 0 });
+    expect(t.row(row.id)).toMatchObject({ state: 'waiting', reason: 'limit-work', attempts: 0, retries: 1 });
   });
 
   it('create отказывает порогом работы (ResourceDeniedError) — waiting: limit-work, попытка возвращена', async () => {
@@ -356,10 +363,11 @@ describe('board dispatcher: limits', () => {
     await t.dispatcher.tick();
     expect(t.sessions.create).not.toHaveBeenCalled();
     expect(t.row(ownId)).toMatchObject({ state: 'waiting', reason: 'limit-alive' });
-    expect(t.row(ownId).detail).toBe(aliveRunsText([
+    // C6: в detail — только список; фразу вокруг собирает окно.
+    expect(t.row(ownId).detail).toBe(aliveRunsList([
       { cardId: 'b-004', needsYou: false }, { cardId: 'b-007', needsYou: true }, { cardId: 'b-011', needsYou: false },
     ]));
-    expect(t.row(ownId).detail).toBe('Waits: 3 board runs are already working: b-004, b-007 (waits for you), b-011');
+    expect(t.row(ownId).detail).toBe('b-004, b-007 (waits for you), b-011');
   });
 
   it('spacing: прошлый старт хоста 10 с назад — ждёт', async () => {
@@ -395,7 +403,7 @@ describe('board dispatcher: limits', () => {
     }
     expect(t.sessions.create).toHaveBeenCalledTimes(BOARD_RETRIES_MAX);
     expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'retries-used', detail: 'provider-unavailable', attempts: 1, retries: BOARD_RETRIES_MAX });
-    expect(t.notices).toEqual([{ cardId: 'b-012', text: 'Card b-012 stopped: Failed after 5 tries: provider is not ready.' }]);
+    expect(t.notices).toMatchObject([{ cardId: 'b-012', text: 'Card b-012 stopped: Failed after 5 tries: provider is not ready.' }]);
   });
 
   it(`попыток на запись не больше ${BOARD_ATTEMPTS_MAX}: retry после третьей отказывает`, async () => {
@@ -466,6 +474,97 @@ describe('board dispatcher: cardChanged', () => {
     t.card().taken = `${WORK}/s-1`;
     t.card().state = 'in-progress';
     t.dispatcher.cardChanged(CARD_PROJECT, 'b-012');
-    await vi.waitFor(() => expect(t.row(row.id)).toMatchObject({ state: 'cancelled', reason: 'card-gone' }));
+    // C5: ход человека — без причины.
+    await vi.waitFor(() => expect(t.row(row.id)).toMatchObject({ state: 'cancelled', reason: null }));
+  });
+});
+
+describe('board dispatcher: corrections C1–C8', () => {
+  it('C1: пять кругов, где предпроверка проходит, а проверка перед подъёмом нет, — пять create, затем failed, шестого нет', async () => {
+    const t = setup();
+    t.hooks.take = async () => { t.setLimits({ workConcurrent: 0 }); };
+    t.hooks.move = async () => { t.setLimits({}); };
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    for (let i = 0; i < 10; i += 1) {
+      await t.dispatcher.tick();
+      t.advance(BOARD_TICK_MS);
+    }
+    expect(t.sessions.create).toHaveBeenCalledTimes(BOARD_RETRIES_MAX);
+    expect(t.sessions.launch).not.toHaveBeenCalled();
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'retries-used', detail: 'limit-work', attempts: 1 });
+    expect(t.notices).toHaveLength(1);
+  });
+
+  it('C2: дневной порог созданий исчерпан — waiting: limit-work, без строки starts и без create', async () => {
+    const t = setup({ limits: { workNewSessions: 3 } });
+    t.setRecentCreations(3);
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.create).not.toHaveBeenCalled();
+    expect(t.store.startsSince(WORK, new Date(T0).toISOString())).toBe(0);
+    expect(t.row(row.id)).toMatchObject({ state: 'waiting', reason: 'limit-work', attempts: 0 });
+  });
+
+  it('C3: create с bad_request — сразу failed: start-failed, detail — первая строка, одно уведомление, без повтора', async () => {
+    const t = setup();
+    t.hooks.create = async () => { throw new HostError('bad_request', 'The workspace is archived.\nmore'); };
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.create).toHaveBeenCalledTimes(1);
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail: 'The workspace is archived.', retries: 0 });
+    expect(t.notices).toMatchObject([{ text: 'Card b-012 stopped: Failed: The workspace is archived..' }]);
+  });
+
+  it('C4: clear снимает причину и detail', async () => {
+    const t = setup();
+    t.hooks.take = async () => { throw new SharedStateError('backlog-conflict'); };
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id).reason).toBe('taken-elsewhere');
+    expect(t.dispatcher.clear(row.id)).toMatchObject({ state: 'cancelled', reason: null, detail: '' });
+  });
+
+  it('C5: тик, заметив карточку взятой сам, пишет card-gone', async () => {
+    const t = setup();
+    const row = await t.delegate();
+    t.card().taken = `${WORK}/s-3`;
+    t.card().state = 'in-progress';
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'cancelled', reason: 'card-gone' });
+  });
+
+  it('C7: итоговые состояния ставят doneAt, retry его снимает', async () => {
+    const t = setup();
+    const row = await t.delegate();
+    expect(t.row(row.id).doneAt).toBeNull();
+    t.advance(1_000);
+    expect(t.dispatcher.cancel(row.id)?.doneAt).toBe(new Date(t.now()).toISOString());
+    expect(t.dispatcher.retry(row.id)?.doneAt).toBeNull();
+    t.card().taken = `${WORK}/s-3`;
+    t.card().state = 'in-progress';
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'cancelled', doneAt: new Date(t.now()).toISOString() });
+    const u = setup();
+    const expired = await u.delegate();
+    u.advance(BOARD_WAIT_MAX_MS + 1);
+    await u.dispatcher.tick();
+    expect(u.row(expired.id)).toMatchObject({ state: 'expired', doneAt: new Date(u.now()).toISOString() });
+  });
+
+  it('C8: отказы Delegate и уведомления — тексты хоста на обоих языках', async () => {
+    const t = setup();
+    await t.delegate();
+    const error = await t.delegate().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HostError);
+    expect((error as HostError).message).toBe('This card already waits to start or runs.');
+    expect((error as HostError).displayMessage('ru')).toBe('Эта карточка уже ждёт старта или в работе.');
   });
 });

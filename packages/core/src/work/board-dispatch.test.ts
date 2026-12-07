@@ -3,7 +3,7 @@ import {
   ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BRIEF_MAX, BOARD_LEASE_IDLE_MS, BOARD_OVERDUE_MAX_MS,
   BOARD_REPORT_GRACE_MS, BOARD_RETURN_TRIES_MAX, BOARD_RETRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
-  aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
+  aliveRunsList, aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
   type DispatchRow, type RunObservation, type StartGate,
 } from './board-dispatch.js';
 
@@ -166,6 +166,14 @@ describe('catchUp', () => {
     expect(catchUp(row({ state: 'needs-you' }), gap, 0)).toEqual({ lastSeenAt: iso(NOW) });
     expect(catchUp(row({ state: 'starting' }), gap, 0)).toBeNull();
     expect(catchUp(row({ state: 'returning' }), gap, 0)).toBeNull();
+  });
+});
+
+describe('aliveRunsList', () => {
+  it('только список: needs-you помечены, без фразы вокруг', () => {
+    expect(aliveRunsList([
+      { cardId: 'b-004', needsYou: false }, { cardId: 'b-007', needsYou: true }, { cardId: 'b-011', needsYou: false },
+    ])).toBe('b-004, b-007 (waits for you), b-011');
   });
 });
 
