@@ -324,6 +324,13 @@ describe('ссылки между темами гида', () => {
     expect(flat('rooms')).toContain('`add_to_room(room, session)` (topic `lead`).');
   });
 
+  it('«Комнаты» объясняют start_recipe: режимы, лимит и приёмку плана человеком', () => {
+    const rooms = flat('rooms');
+    expect(rooms).toContain('start_recipe starts a recipe in checklist, verified or autonomous mode');
+    expect(rooms).toContain('3 recipe starts per workspace per hour');
+    expect(rooms).toContain('the human accepts it before work starts');
+  });
+
   it('«Комнаты» называют ответ на прямое письмо человека: send_message(to: "human") вне комнаты, в комнате — по-прежнему ошибка', () => {
     const rooms = flat('rooms');
     expect(rooms).toContain(

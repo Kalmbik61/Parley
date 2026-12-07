@@ -817,6 +817,13 @@ describe('бюджет вставки в байтах (P34)', () => {
     expect(stable).toContain('{field:plan,id,rev}');
   });
 
+  it('строка create_session отсылает слова человека о рецептах к start_recipe, а число строк прежнее', () => {
+    const stable = stableGuidance(options[0]);
+    expect(stable).toContain('means start_recipe, not your CLI\'s Workflow tool or subagents');
+    expect(stable.split('\n').filter((l) => l.startsWith('create_session')).length).toBe(1);
+    expect(guidanceBudgetProblems(systemGuidance(mapOf('Authorization', 'x'), 's-03', options[0]), stable)).toEqual([]);
+  });
+
   it('стабильная часть и вся вставка укладываются в байтовые потолки, а диагностика это видит', () => {
     for (const option of options) {
       const stable = stableGuidance(option);
@@ -853,8 +860,8 @@ describe('бюджет вставки в байтах (P34)', () => {
   });
 
   it('длинная цель у потолка остаётся текстом, вставка в бюджете', () => {
-    // 3900, а не 4000: стабильная часть варианта removed занимает ~4140 байт, строка сессии — ещё 83.
-    const goal = 'g'.repeat(3900);
+    // 3750, а не 4000: стабильная часть варианта removed занимает ~4306 байт, строка сессии — ещё 83.
+    const goal = 'g'.repeat(3750);
     const text = systemGuidance(mapOf('Authorization', goal), 's-03', { skillNavigator: true, skillList: 'removed' });
     expect(text).toContain(`Workspace goal: ${goal}`);
     expect(guidanceBudgetProblems(text, stableGuidance({ skillNavigator: true, skillList: 'removed' }))).toEqual([]);

@@ -34,7 +34,8 @@ export const LETTER_MAX_CHARS = 4096;
 export const LETTER_SOFT_CHARS = 1200;
 
 /** Стабильная политика вставки: не зависит от id сессии и данных работы. */
-export const STABLE_POLICY_MAX_BYTES = 4160;
+// 4160 + 150: фраза о start_recipe в строке create_session (sg-98, спека 4.3): 144 байта текста, 150 по contextBytes.
+export const STABLE_POLICY_MAX_BYTES = 4310;
 /** Вся системная вставка: стабильная политика и строка сессии с названием и целью. */
 export const GUIDANCE_MAX_BYTES = 8192;
 /** Бриф сессии целиком. Общий потолок аргумента (98304) проверяет сборка слоя, этот — только бриф. */
