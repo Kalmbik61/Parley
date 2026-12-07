@@ -288,6 +288,7 @@ export {
   addRoom,
   addRoomArchivedLetters,
   addRoomOriginMessage,
+  addRoomStartMessage,
   addSystemMessage,
   archiveRoom,
   archiveAgentRoom,
@@ -314,6 +315,8 @@ export {
   canReadRoom,
 } from './work/rooms.js';
 export type { LeadChange, NewRoom } from './work/rooms.js';
+export { addRecipeRoom } from './work/recipe-room.js';
+export type { RecipeRoomInit } from './work/recipe-room.js';
 export { leadRecipeBlock, recipeLeadBlock, recipeLeadsPending, reconcileRecipeLeads } from './work/recipe-lead.js';
 export { BUILTIN_RECIPES } from './recipes/builtin.js';
 export { listRecipeCatalog, expandRecipe, recipeCatalogView, snapshotRecipe } from './recipes/catalog.js';

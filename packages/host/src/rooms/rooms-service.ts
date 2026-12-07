@@ -13,7 +13,7 @@
 import { resolveAutonomousProposal } from './autonomous-engine.js';
 import {
   addMember,
-  addRoom,
+  addRecipeRoom,
   addRoomArchivedLetters,
   addRoomOriginMessage,
   archiveRoom,
@@ -29,7 +29,6 @@ import {
   recipeLeadsPending,
   reconcileRecipeLeads,
   joinNotice,
-  leaveOtherRooms,
   ProposalConflictError,
   renameRoom,
   reopenRoom,
@@ -115,7 +114,7 @@ export async function createHumanRoom(input: Params<'rooms.create'>): Promise<st
       throw bad(hostText('roomInvalidOrigin'));
     }
 
-    const room = addRoom(map, {
+    const room = addRecipeRoom(map, letters, {
       title: input.title,
       creator: HUMAN,
       ownerId: null,
@@ -124,13 +123,6 @@ export async function createHumanRoom(input: Params<'rooms.create'>): Promise<st
       ...(input.mode === undefined ? {} : { mode: input.mode }),
       ...(input.recipe === undefined ? {} : { recipe: input.recipe }),
     });
-    // Слой строится из карты при запуске: ведущий, ещё не запущенный (`pending`), получит плейбук им, и письмо
-    // не нужно. Запущенный раньше комнаты (окно создаёт сессии до неё) слой уже получил без рецепта — ему
-    // плейбук придёт письмом, как новому ведущему (`reconcileRecipeLeads`).
-    if (room.recipe != null && map.sessions.find((session) => session.id === lead)?.lifecycle === 'pending') {
-      room.recipeLeadNotified = lead;
-    }
-    for (const id of members) leaveOtherRooms(map, letters, id, room.id, room.createdAt);
     roomId = room.id;
     if (origin !== undefined) addRoomOriginMessage(map, letters, room.id, origin);
     if (input.quiet !== true) {

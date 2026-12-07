@@ -288,6 +288,18 @@ export function addRoomOriginMessage(
   return addSystemMessage(map, letters, roomId, text, at);
 }
 
+/** Первая строка ленты комнаты, которую запустила сессия рецептом (план sg-98, 1.2). Никого не будит. */
+export function addRoomStartMessage(
+  map: WorkMap,
+  letters: LetterTx,
+  roomId: string,
+  start: { by: string; recipeName: string },
+  at = new Date().toISOString(),
+): Message {
+  const text = `Started by ${sessionMention(start.by)} from recipe ${start.recipeName}`;
+  return addSystemMessage(map, letters, roomId, text, at);
+}
+
 /** Комната карты по id; нет такой — отказ запроса. */
 function findRoom(map: WorkMap, roomId: string): Room {
   const room = map.rooms.find((candidate) => candidate.id === roomId);
