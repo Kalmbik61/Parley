@@ -11,12 +11,13 @@
  * - `done` / `nothing` / `needs_human` / `failed` / `interrupted` — `finish` по итогу исполнителя; `interrupted` с причиной
  *   `cancelled` — ещё `cancel` ждущей записи и отмена идущей до старта исполнителя; `failed` с причиной `start` или `other` —
  *   исполнитель бросил или его обещание отвергнуто;
- * - `interrupted` с причиной `host-restart` — `recover`.
+ * - `interrupted` с причиной `host-restart` — `recover`; он же стирает папки `agents/runs/*`, оставшиеся от упавшего хоста.
  * Ни один путь живого хоста не оставляет запись в `queued` или `running`. Исключение одно: `stop()` не пишет ничего, запись
  * поправит `recover` следующего хоста. Запуск сам не повторяется никогда.
  */
 
 import { execFile } from 'node:child_process';
+import { lstat, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
@@ -427,6 +428,32 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     }
   }
 
+  /**
+   * Папки запуска (в них адрес и токен канала) стирает исполнитель в своём `finally`; после падения хоста или `stop()` он не
+   * доходит. Остаются только папки запусков этого же хоста (`own`). Запись стирается по имени из папки; ссылка внутри папки
+   * удаляется сама, а цель ссылки `rm` не трогает. Ошибка одной записи не мешает остальным и восстановлению.
+   */
+  async function removeLeftoverRunDirs(): Promise<void> {
+    const runsDir = path.join(deps.home, 'agents', 'runs');
+    let names: string[];
+    try {
+      // Сама `agents/runs`, ставшая ссылкой, — не наша папка: за ней не идём.
+      if (!(await lstat(runsDir)).isDirectory()) return;
+      names = await readdir(runsDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') deps.log?.(`agent runs: could not read the run folders: ${(error as Error).message}`);
+      return;
+    }
+    for (const name of names) {
+      if (own.has(name)) continue;
+      try {
+        await rm(path.join(runsDir, name), { recursive: true, force: true });
+      } catch (error) {
+        deps.log?.(`agent runs: could not remove the run folder ${name}: ${(error as Error).message}`);
+      }
+    }
+  }
+
   return {
     submit(input) {
       const run = insert(input, 'queued', null);
@@ -509,6 +536,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
             deps.log?.(`agent runs: recover ${row.id} failed: ${(error as Error).message}`);
           }
         }
+        await removeLeftoverRunDirs();
       } finally {
         recovering = false;
       }

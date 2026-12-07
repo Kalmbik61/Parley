@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openMemoryDb } from '@parley/core';
 import {
   AGENT_RUNS_CONCURRENT,
@@ -628,6 +632,62 @@ describe('восстановление после перезапуска хос�
     await settled();
     expect(runs.get(run.id)?.state).toBe('done');
     expect(runs.get('run-old-q')?.state).toBe('interrupted');
+  });
+});
+
+describe('папки запусков после падения хоста', () => {
+  const homes: string[] = [];
+  afterEach(async () => {
+    for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true });
+  });
+  const newHome = async (): Promise<string> => {
+    const home = await mkdtemp(path.join(tmpdir(), 'parley-runs-'));
+    homes.push(home);
+    return home;
+  };
+  const runDir = async (home: string, id: string): Promise<string> => {
+    const dir = path.join(home, 'agents', 'runs', id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'mcp.json'), '{"token":"secret"}');
+    return dir;
+  };
+
+  it('папка записи running и папка записи, которой уже нет, стираются; папка запуска этого хоста остаётся', async () => {
+    const home = await newHome();
+    const db = openMemoryDb();
+    seed(db, { id: 'run-old-r', state: 'running' });
+    const orphan = await runDir(home, 'run-old-r');
+    const unknown = await runDir(home, 'run-no-row');
+    const { runs } = setup({ home }, db);
+    const mine = runs.submit(input());
+    const mineDir = await runDir(home, mine.id);
+    await runs.recover();
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(unknown)).toBe(false);
+    expect(existsSync(path.join(mineDir, 'mcp.json'))).toBe(true);
+    expect(runs.get(mine.id)?.state).toBe('running');
+  });
+
+  it('ссылка внутри agents/runs удаляется сама; папка и файл, на которые она указывает, целы', async () => {
+    const home = await newHome();
+    const outside = await mkdtemp(path.join(tmpdir(), 'parley-outside-'));
+    homes.push(outside);
+    await writeFile(path.join(outside, 'keep.txt'), 'keep');
+    await runDir(home, 'run-real');
+    const link = path.join(home, 'agents', 'runs', 'run-link');
+    await symlink(outside, link);
+    const { runs } = setup({ home });
+    await runs.recover();
+    expect(existsSync(link)).toBe(false);
+    expect(existsSync(path.join(home, 'agents', 'runs', 'run-real'))).toBe(false);
+    expect(await readFile(path.join(outside, 'keep.txt'), 'utf8')).toBe('keep');
+  });
+
+  it('agents/runs нет совсем — recover проходит без ошибки и без записи в журнал', async () => {
+    const home = await newHome();
+    const { runs, log } = setup({ home });
+    await expect(runs.recover()).resolves.toBeUndefined();
+    expect(log).not.toHaveBeenCalled();
   });
 });
 
