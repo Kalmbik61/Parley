@@ -306,7 +306,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
    * этом CLI только что исполнился чужой код, и ничего его семейства само стартовать не должно. Пауза и сбор запусков — в одном
    * синхронном куске, без ожидания между ними; отмена — одним вызовом в конце. Если семейства всех расписаний уже известны (кэш тика),
    * весь разбор идёт без единого ожидания и очередь не успевает запустить следующую запись; иначе (провайдера не было в тике, `family()`
-   * сбоил) идущие к тому времени запуски тоже отменяются. Возвращает поставленные на паузу расписания в порядке списка хранилища.
+   * сбоил) идущие к тому времени запуски тоже отменяются. Семейство `provider` неизвестно (`null` или `family()` бросил) — на паузу встают
+   * активные расписания с тем же `provider`, и у расписания с тревогой, и у ручного запуска. Возвращает поставленные на паузу расписания в порядке списка хранилища.
    */
   async function pauseFamily(provider: string, origin: AgentSchedule | null): Promise<AgentSchedule[]> {
     const doomed = origin === null ? [] : aliveRunIds(origin.id);
@@ -318,8 +319,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         family = (await lookupFamily(provider)) ?? null;
         if (stopped) return paused;
       }
-      // Семейство неизвестно: у расписания с тревогой пауза только у него самого; у ручного запуска — у активных расписаний с тем же провайдером.
-      if (family === null && origin !== null) return paused;
+      // Семейство неизвестно: и у расписания с тревогой, и у ручного запуска пауза у активных расписаний с тем же провайдером (ниже), других не трогаем.
       for (const other of store.list()) {
         if (stopped) return paused;
         if ((origin !== null && other.id === origin.id) || other.state !== 'active') continue;

@@ -652,16 +652,26 @@ describe('планировщик агентов: конец запуска', () 
       }
     });
 
-    it('семейство неизвестно: на паузу встаёт только само расписание', async () => {
+    it('семейство неизвестно: на паузу встают само расписание и активные расписания того же провайдера, их живые запуски отменяются; другой провайдер идёт, прежняя причина паузы остаётся', async () => {
       const t = setup();
-      threeSchedules(t);
       t.families.set('claude', null);
+      t.families.set('codex', 'codex');
+      t.add({ id: 'a', provider: 'claude' });
+      t.add({ id: 'b', provider: 'claude', nextDueAt: iso(T0 + HOUR) });
+      t.add({ id: 'c', provider: 'codex', nextDueAt: iso(T0 + HOUR) });
+      t.add({ id: 'h', provider: 'claude', state: 'paused', pauseReason: 'human', nextDueAt: iso(T0 + HOUR) });
       t.scheduler.start();
       await t.scheduler.tick();
+      t.runs.submit({ scheduleId: 'b', agent: 'watcher', expectedHash: 'hash-1', projectPath: '/work/project', task: 'Check the build', provider: 'claude', model: null, trigger: 'schedule', maxMinutes: 10 });
+      t.runs.submit({ scheduleId: 'c', agent: 'watcher', expectedHash: 'hash-1', projectPath: '/work/project', task: 'Check the build', provider: 'codex', model: null, trigger: 'schedule', maxMinutes: 10 });
       await endRun(t, 0, failedWith('tool-escape'));
-      expect(t.store.get('a')?.state).toBe('paused');
-      expect(t.store.get('b')?.state).toBe('active');
+      for (const id of ['a', 'b']) expect(t.store.get(id), id).toMatchObject({ state: 'paused', pauseReason: 'tool-escape' });
+      expect(t.store.get('c')).toMatchObject({ state: 'active', pauseReason: null });
+      expect(t.store.get('h')).toMatchObject({ state: 'paused', pauseReason: 'human' });
+      expect(runsOf(t, 'b')).toEqual([expect.objectContaining({ state: 'interrupted', reason: 'cancelled' })]);
+      expect(['queued', 'running']).toContain(runsOf(t, 'c')[0]?.state);
       expect(t.notify).toHaveBeenCalledOnce();
+      expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'tool-escape', 'Build watcher');
       t.scheduler.stop();
     });
 
