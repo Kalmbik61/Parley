@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { addSession, runVerdict, transitionSession } from '@parley/core';
+import { addRoom, addSession, runVerdict, transitionSession } from '@parley/core';
 import type { BoardItem, DispatchRow, WorkMap } from '@parley/core';
 import type { SessionLive } from '../activity/activity-service.js';
-import { observeRun, summaryHash } from './observe.js';
+import { observeRun, runRoomId, summaryHash } from './observe.js';
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -79,3 +79,89 @@ describe('observeRun', () => {
     expect(observeRun(known, { cards, map, activity: undefined, lastSignAt: null }).reportChanged).toBe(false);
   });
 });
+
+describe('observeRun: комната запуска', () => {
+  function roomFixture() {
+    const { map, session, cards, row } = fixture();
+    const room = addRoom(map, { title: 'b-012 · plan-build', creator: 'human', ownerId: null, members: [session.id], lead: session.id });
+    const runRef = `${WORK}/${room.id}`;
+    return { map, session, room, cards: [{ ...cards[0]!, taken: runRef }], row: { ...row, runRef, target: { kind: 'recipe', recipeId: 'builtin:plan-build' } as DispatchRow['target'] } };
+  }
+  const base = { activity: undefined, lastSignAt: null };
+
+  it('runRoomId узнаёт только комнату своей работы', () => {
+    const { row } = roomFixture();
+    expect(runRoomId(row)).toMatch(/^r-/);
+    expect(runRoomId({ ...row, runRef: `${WORK}/s-01` })).toBeNull();
+  });
+
+  it('открытая комната с живым ведущим — keep', () => {
+    const { map, cards, row } = roomFixture();
+    const seen = observeRun(row, { cards, map, ...base });
+    expect(seen.room).toEqual({ archived: false, liveLead: true, plan: 'none' });
+    expect(seen.takenByRun).toBe(true);
+    expect(runVerdict(row, seen, NOW).kind).toBe('keep');
+  });
+
+  it('комната в архиве — dead room-archived с возвратом карточки', () => {
+    const { map, room, cards, row } = roomFixture();
+    map.rooms.find((candidate) => candidate.id === room.id)!.archivedAt = iso(NOW);
+    const seen = observeRun(row, { cards, map, ...base });
+    expect(seen.room?.archived).toBe(true);
+    expect(runVerdict(row, seen, NOW)).toEqual({ kind: 'dead', reason: 'room-archived', returnCard: true });
+  });
+
+  it('комнаты нет в карте — как архив', () => {
+    const { map, cards, row } = roomFixture();
+    map.rooms = [];
+    expect(runVerdict(row, observeRun(row, { cards, map, ...base }), NOW).kind).toBe('dead');
+  });
+
+  it('ведущего нет — needs-you room-no-lead, а не session-closed', () => {
+    const { map, session, cards, row } = roomFixture();
+    transitionSession(map, session.id, 'closed');
+    const seen = observeRun(row, { cards, map, ...base });
+    expect(seen).toMatchObject({ session: null, room: { liveLead: false } });
+    expect(runVerdict(row, seen, NOW)).toEqual({ kind: 'needs-you', reason: 'room-no-lead', detail: '' });
+  });
+
+  it('вместо закрытого ведущего подменяет живой участник', () => {
+    const { map, session, room, cards, row } = roomFixture();
+    const other = addSession(map, { provider: 'claude', label: 'o', task: 't' });
+    map.rooms.find((candidate) => candidate.id === room.id)!.members.push(other.id);
+    transitionSession(map, session.id, 'closed');
+    const seen = observeRun(row, { cards, map, ...base });
+    expect(seen.room?.liveLead).toBe(true);
+    expect(runVerdict(row, seen, NOW).kind).toBe('keep');
+  });
+
+  it('план предложен — аренда не тикает, даже при долгой тишине', () => {
+    const { map, room, cards, row } = roomFixture();
+    map.rooms.find((candidate) => candidate.id === room.id)!.proposal = {
+      kind: 'decision', id: 'p-01', from: 's-01', text: 't', rev: 0, at: iso(NOW),
+      plan: { id: 'pl-01', roomId: room.id, mode: 'verified', status: 'proposed', rev: 1, goal: '', items: [], backlog: [], acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null },
+    } as never;
+    const old = { ...row, lastSeenAt: iso(NOW - 10 * 3_600_000), updatedAt: iso(NOW - 10 * 3_600_000) };
+    const seen = observeRun(old, { cards, map, ...base });
+    expect(seen.room?.plan).toBe('proposed');
+    expect(seen.session?.waitsForHuman).toBe(true);
+    expect(runVerdict(old, seen, NOW)).toEqual({ kind: 'keep', seenAt: NOW });
+  });
+
+  it('план отменён — needs-you plan-cancelled', () => {
+    const { map, room, cards, row } = roomFixture();
+    map.plans = [{ id: 'pl-01', roomId: room.id, mode: 'verified', status: 'cancelled', rev: 1, goal: '', items: [], backlog: [], acceptedAt: null, completedAt: null, cancelledAt: iso(NOW), completionSummary: null }];
+    const seen = observeRun(row, { cards, map, ...base });
+    expect(seen.room?.plan).toBe('cancelled');
+    expect(runVerdict(row, seen, NOW)).toEqual({ kind: 'needs-you', reason: 'plan-cancelled', detail: '' });
+  });
+
+  it('любой участник blocked или с согласием — ожидание человека', () => {
+    const { map, cards, row } = roomFixture();
+    const blocked = { activity: { activity: 'blocked' } } as unknown as SessionLive;
+    expect(observeRun(row, { cards, map, ...base }).session?.waitsForHuman).toBe(false);
+    expect(observeRun(row, { cards, map, ...base, memberActivities: [undefined, blocked] }).session?.waitsForHuman).toBe(true);
+    expect(observeRun(row, { cards, map, ...base, anyMemberHeld: true }).session?.waitsForHuman).toBe(true);
+  });
+});
+
