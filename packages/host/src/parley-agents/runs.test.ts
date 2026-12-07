@@ -524,10 +524,10 @@ describe('очередь запусков агентов', () => {
 });
 
 describe('конец запуска, который не удалось записать', () => {
-  /** База отказывает ровно один раз — на записи конечного состояния (`settle`). */
-  function refuseOneEndWrite(db: DatabaseSync): void {
+  /** База отказывает `times` раз (по умолчанию один) — на записи конечного состояния (`settle`). */
+  function refuseOneEndWrite(db: DatabaseSync, times = 1): void {
     const prepare = db.prepare.bind(db);
-    let refuse = 1;
+    let refuse = times;
     Object.assign(db, {
       prepare: (sql: string) => {
         if (refuse > 0 && sql.startsWith('UPDATE agent_runs SET state = ?')) {
@@ -539,7 +539,7 @@ describe('конец запуска, который не удалось запи
     });
   }
   /** Запуск расписания закончился, запись конца отвергнута: запись `running`, следующий запуск уже идёт. */
-  async function failedEnd() {
+  async function failedEnd(refusals = 1) {
     const db = openMemoryDb();
     const ctx = setup({}, db);
     const first = ctx.runs.submit(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }));
@@ -548,14 +548,15 @@ describe('конец запуска, который не удалось запи
     ctx.runs.onChanged((run) => {
       if (run.id === first.id) heard.push(run.state);
     });
-    refuseOneEndWrite(db);
+    refuseOneEndWrite(db, refusals);
     ctx.fakes[0]!.end(done('real outcome'));
     await settled();
     return { ...ctx, first, second, heard };
   }
 
   it('запись конца отвергнута: запись остаётся running, расписание живо, а следующий запуск всё равно стартует', async () => {
-    const { runs, db, execute, fakes, first, second, heard, log } = await failedEnd();
+    // Два отказа: второй приходится на повтор внутри `alive` — пока база отказывает, расписание живо.
+    const { runs, db, execute, fakes, first, second, heard, log } = await failedEnd(2);
     expect(rowOf(db, first.id)).toMatchObject({ state: 'running', ended_at: null });
     expect(runs.alive('s1')).toBe(true);
     expect(execute).toHaveBeenCalledTimes(2);
@@ -563,6 +564,10 @@ describe('конец запуска, который не удалось запи
     expect(runs.get(second.id)?.state).toBe('running');
     expect(heard).toEqual([]);
     expect(log).toHaveBeenCalledWith(expect.stringContaining(`could not record the end of ${first.id}: database is locked`));
+    // База ожила: следующий вопрос «жив ли» пишет конец, расписание свободно, окно слышит итог один раз.
+    expect(runs.alive('s1')).toBe(false);
+    expect(runs.get(first.id)).toMatchObject({ state: 'done', summary: 'real outcome' });
+    expect(heard).toEqual(['done']);
   });
 
   it.each([['submit'], ['skip']])('следующий %s пишет сохранённый конец: настоящий итог в записи, слушатель слышит его один раз', async (kind) => {
@@ -624,6 +629,81 @@ describe('конец запуска, который не удалось запи
     runs.skip(input(), 'x');
     expect(runs.get(id)).toMatchObject({ state: 'interrupted', reason: 'cancelled' });
     expect(heard).toEqual(['running', 'interrupted']);
+  });
+
+  it('ручной запуск с отвергнутым концом: aliveManual сам пишет конец, агент свободен, слушатель слышит итог один раз', async () => {
+    const db = openMemoryDb();
+    const { runs, fakes } = setup({}, db);
+    const run = runs.submit(input());
+    const heard: RunState[] = [];
+    runs.onChanged((changed) => {
+      if (changed.id === run.id) heard.push(changed.state);
+    });
+    refuseOneEndWrite(db);
+    fakes[0]!.end(done('real outcome'));
+    await settled();
+    expect(rowOf(db, run.id)?.state).toBe('running');
+    expect(heard).toEqual([]);
+    // Запись `running` без запуска не держит агента: ответ приходит после повторной записи конца.
+    expect(runs.aliveManual('daily')).toBe(false);
+    expect(runs.get(run.id)).toMatchObject({ state: 'done', summary: 'real outcome' });
+    expect(heard).toEqual(['done']);
+    expect(runs.aliveManual('daily')).toBe(false);
+    expect(heard).toEqual(['done']);
+  });
+
+  it('запуск расписания с отвергнутым концом: alive сам пишет конец, расписание свободно, слушатель слышит итог один раз', async () => {
+    const db = openMemoryDb();
+    const { runs, fakes } = setup({}, db);
+    const run = runs.submit(input({ scheduleId: 's1', expectedHash: 'h', trigger: 'schedule' }));
+    const heard: RunState[] = [];
+    runs.onChanged((changed) => {
+      if (changed.id === run.id) heard.push(changed.state);
+    });
+    refuseOneEndWrite(db);
+    fakes[0]!.end(done('real outcome'));
+    await settled();
+    expect(rowOf(db, run.id)?.state).toBe('running');
+    expect(runs.alive('s1')).toBe(false);
+    expect(runs.get(run.id)).toMatchObject({ state: 'done', summary: 'real outcome' });
+    expect(heard).toEqual(['done']);
+    expect(runs.alive('s1')).toBe(false);
+    expect(heard).toEqual(['done']);
+  });
+
+  it('запись дошла до базы, а чтение после неё бросило: следующий вопрос «жив ли» всё равно отдаёт окну итог, ровно один раз', async () => {
+    const db = openMemoryDb();
+    const { runs, fakes, log } = setup({}, db);
+    const run = runs.submit(input());
+    const heard: RunState[] = [];
+    runs.onChanged((changed) => {
+      if (changed.id === run.id) heard.push(changed.state);
+    });
+    // Конечная запись проходит, а `get` сразу за ней (в `settle`) бросает один раз.
+    const prepare = db.prepare.bind(db);
+    let written = false;
+    let thrown = false;
+    Object.assign(db, {
+      prepare: (sql: string) => {
+        if (written && !thrown && sql === 'SELECT * FROM agent_runs WHERE id = ?') {
+          thrown = true;
+          throw new Error('database is locked');
+        }
+        if (sql.startsWith('UPDATE agent_runs SET state = ?')) written = true;
+        return prepare(sql);
+      },
+    });
+    fakes[0]!.end(done('real outcome'));
+    await settled();
+    expect(thrown).toBe(true);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`could not record the end of ${run.id}: database is locked`));
+    expect(rowOf(db, run.id)).toMatchObject({ state: 'done', summary: 'real outcome' });
+    expect(heard).toEqual([]);
+    expect(runs.aliveManual('daily')).toBe(false);
+    expect(heard).toEqual(['done']);
+    expect(runs.aliveManual('daily')).toBe(false);
+    runs.skip(input(), 'x');
+    expect(heard).toEqual(['done']);
   });
 
   it('stop бросает сохранённые концы: запись остаётся running до recover следующего хоста', async () => {

@@ -14,7 +14,8 @@
  * - `interrupted` с причиной `host-restart` — `recover`; он же стирает папки `agents/runs/*`, оставшиеся от упавшего хоста.
  * Ни один путь живого хоста не оставляет запись в `queued` или `running`. Исключение одно: `stop()` не пишет ничего, запись
  * поправит `recover` следующего хоста. Конец, который не удалось записать (база занята), хранится в памяти и пишется заново в
- * начале каждого `pump` и `skip`; `stop()` такие концы бросает. Запуск сам не повторяется никогда.
+ * начале каждого `pump`, `skip`, `alive` и `aliveManual` (ручной запуск до `submit` не доходит, пока `aliveManual` говорит «жив»);
+ * `stop()` такие концы бросает. Запуск сам не повторяется никогда.
  */
 
 import { execFile } from 'node:child_process';
@@ -327,13 +328,21 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     }
   }
 
-  /** Повтор сохранённых концов: записанный ведёт себя как обычный конец (обрезка, событие). */
+  /**
+   * Повтор сохранённых концов: записанный ведёт себя как обычный конец (обрезка, событие). Запись, которая уже не `running`
+   * (прошлая попытка дошла до базы, а упала позже), не пишется второй раз, но окно слышит её текущее состояние один раз.
+   * Конец вынимается из хранилища до записи: слушатель, спросивший `alive` изнутри события, не повторит его.
+   */
   function writeUnwritten(): void {
     for (const [id, end] of [...unwritten]) {
+      unwritten.delete(id);
       try {
-        settle(id, 'running', end);
-        unwritten.delete(id);
+        if (settle(id, 'running', end) === null) {
+          const run = get(id);
+          if (run !== null) emit(run);
+        }
       } catch (error) {
+        unwritten.set(id, end);
         deps.log?.(`agent runs: could not record the end of ${id} again: ${(error as Error).message}`);
       }
     }
@@ -533,9 +542,11 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
       return (rows as unknown as Raw[]).map(fromRaw);
     },
     alive(scheduleId) {
+      writeUnwritten();
       return db.prepare(`SELECT 1 AS found FROM agent_runs WHERE schedule_id = ? AND state IN ('queued', 'running') LIMIT 1`).get(scheduleId) !== undefined;
     },
     aliveManual(agent) {
+      writeUnwritten();
       return db.prepare(`SELECT 1 AS found FROM agent_runs WHERE agent = ? AND "trigger" = 'manual' AND state IN ('queued', 'running') LIMIT 1`).get(agent) !== undefined;
     },
     spentMinutes(sinceMs) {
