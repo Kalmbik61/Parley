@@ -823,7 +823,7 @@ export type { RoleChoice, RequiredRolePermissions, ResolvedRoleChoice } from './
 export type { RoleCatalog, RoleDefinition, RoleDiagnostic } from './roles/types.js';
 export { readCodexRoleContext, projectCodexRoleContext, readCodexNativeContext } from './roles/context.js';
 export type { CodexRoleContext, CodexContextOptions, CodexNativeContext } from './roles/context.js';
-export { sessionRole, roleId, roleFromId, sessionRoleCatalog, prepareSessionRole, roleForProvider, roleChangeOnSwitch, assertRoleDelivery, roleSummaries, roleProvider, roleModel } from './work/agents.js';
+export { sessionRole, roleId, roleFromId, sessionRoleCatalog, prepareSessionRole, roleForProvider, roleChangeOnSwitch, assertRoleDelivery, roleSummaries, roleProvider, roleModel, roleIsPortable } from './work/agents.js';
 export type { SessionRoleCatalogOptions, RoleChange, RoleSummary, RoleList } from './work/agents.js';
 export { isKimiPermissionMode } from './work/types.js';
 export type { KimiPermissionMode, SessionRole } from './work/types.js';

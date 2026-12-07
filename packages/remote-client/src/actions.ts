@@ -192,7 +192,7 @@ export interface CreateSessionParams {
   label: string;
   task: string;
   model?: string | null;
-  role?: { source: 'builtin' | 'claude' | 'codex'; name: string } | null;
+  role?: { source: 'builtin' | 'claude' | 'codex' | 'parley'; name: string } | null;
   worktree?: boolean;
 }
 

@@ -1216,6 +1216,43 @@ describe('source-qualified role choices and explicit defaults', () => {
     expect(sent).toMatchObject({ provider: 'codex', role: { source: 'codex', name: 'Planner' } });
     expect(Object.hasOwn(sent, 'effort')).toBe(false); expect(Object.hasOwn(sent, 'model')).toBe(false);
   });
+  it('роль Parley в списке с подписью «Parley»; выбор не блокирует провайдера и не меняет выбранного; уходит source parley', async () => {
+    const parley = { id: 'parley:watcher', name: 'Watcher', source: 'parley' as const, provider: 'claude', description: 'Agent', model: null, effort: null, readOnly: false };
+    bridge.setHandler('roles.list', async () => ({ roles: [...roles, parley], diagnostics: [], partial: false }));
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Codex'));
+    await chooseOption(roleControl(), 'Watcher · Parley');
+    const providers = within(rows()[0]!).getByRole('radiogroup', { name: 'Agent 1' });
+    expect(within(providers).getAllByRole('radio').some(item => (item as HTMLButtonElement).disabled)).toBe(false);
+    expect(providerRadio(0, 'Codex').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(providerRadio(0, 'GLM'));
+    expect(providerRadio(0, 'GLM').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'glm', role: { source: 'parley', name: 'watcher' } });
+  });
+  it('роль Parley не подсказывает провайдера: до касания пилюль остаётся умолчание, а не номинальный провайдер роли', async () => {
+    // Номинальный провайдер роли — codex, умолчание диалога — claude: подсказка сменила бы строку на Codex.
+    const parley = { id: 'parley:watcher', name: 'Watcher', source: 'parley' as const, provider: 'codex', description: 'Agent', model: null, effort: null, readOnly: false };
+    bridge.setHandler('roles.list', async () => ({ roles: [...roles, parley], diagnostics: [], partial: false }));
+    await renderDialog();
+    const before = providerRadio(0, 'Claude').getAttribute('aria-checked');
+    expect(before).toBe('true');
+    await chooseOption(roleControl(), 'Watcher · Parley');
+    expect(providerRadio(0, 'Claude').getAttribute('aria-checked')).toBe('true');
+    expect(providerRadio(0, 'Codex').getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'claude', role: { source: 'parley', name: 'watcher' } });
+  });
+  it('встроенная роль до касания пилюль по-прежнему подсказывает свой провайдер', async () => {
+    const reviewer = { id: 'builtin:reviewer', name: 'Reviewer', source: 'builtin' as const, provider: 'codex', description: 'Review', model: null, effort: null, readOnly: false, models: { claude: null, codex: null } };
+    bridge.setHandler('roles.list', async () => ({ roles: [reviewer], diagnostics: [], partial: false }));
+    await renderDialog();
+    expect(providerRadio(0, 'Claude').getAttribute('aria-checked')).toBe('true');
+    await chooseOption(roleControl(), 'Reviewer · Builtin');
+    expect(providerRadio(0, 'Codex').getAttribute('aria-checked')).toBe('true');
+  });
   it('explicit Model Default clears a role default with null while untouched effort remains absent', async () => {
     bridge.setHandler('roles.list', async () => ({ roles, diagnostics: [], partial: false }));
     await renderDialog();
@@ -2645,6 +2682,23 @@ it('starts Grok Build from the regular dialog and disables unsupported read-only
   expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'grok' });
 });
 
+it('на Grok Build роль Parley не выключена, а пилюля Grok после её выбора остаётся доступной', async () => {
+  bridge.setHandler('providers.list', async () => ({ providers: [...PROVIDERS,
+    { id: 'grok', label: 'Grok Build', family: 'grok', available: true, version: '1.0.92' }] }));
+  bridge.setHandler('roles.list', async () => ({ roles: [
+    { id: 'parley:watcher', name: 'Watcher', source: 'parley', provider: 'claude', description: '',
+      model: null, effort: null, readOnly: false },
+  ], diagnostics: [], partial: false }));
+  await renderDialog();
+  fireEvent.click(providerRadio(0, 'Grok Build'));
+  fireEvent.keyDown(within(rows()[0]!).getByRole('combobox', { name: 'Role' }), { key: 'ArrowDown' });
+  const option = (await screen.findByText(/Watcher/)).closest('[role=option]');
+  expect(option?.getAttribute('aria-disabled')).not.toBe('true');
+  fireEvent.click(option!);
+  expect((providerRadio(0, 'Grok Build') as HTMLButtonElement).disabled).toBe(false);
+  expect(providerRadio(0, 'Grok Build').getAttribute('aria-checked')).toBe('true');
+});
+
 describe('Kimi Code in the dialog', () => {
   const nativeKimi = {
     id: 'kimi', label: 'Kimi Code', available: true, version: '2.7.3', effort: true,
@@ -2781,6 +2835,18 @@ describe('Qwen Code in the dialog', () => {
     expect(planner.getAttribute('aria-disabled')).toBe('true');
     expect(planner.getAttribute('title')).toBe(S.roles.readOnlyUnavailableOnQwen);
     expect(screen.getByRole('option', { name: /Executor/ }).getAttribute('aria-disabled')).not.toBe('true');
+  });
+
+  it('роль Parley на Qwen Code не выключена, а её выбор не гасит пилюлю Qwen Code', async () => {
+    const parley = { id: 'parley:watcher', name: 'Watcher', source: 'parley' as const, provider: 'claude', description: 'Agent', model: null, effort: null, readOnly: false };
+    bridge.setHandler('roles.list', async () => ({ roles: [...roles, parley], diagnostics: [], partial: false }));
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Qwen Code'));
+    fireEvent.keyDown(roleControl(), { key: 'ArrowDown' });
+    expect((await screen.findByRole('option', { name: /Watcher/ })).getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(screen.getByRole('option', { name: /Watcher/ }));
+    expect((providerRadio(0, 'Qwen Code') as HTMLButtonElement).disabled).toBe(false);
+    expect(providerRadio(0, 'Qwen Code').getAttribute('aria-checked')).toBe('true');
   });
 
   it('a read-only role chosen first turns the Qwen Code pill off with the reason', async () => {

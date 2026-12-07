@@ -5,13 +5,21 @@
  */
 
 import type { RoleSummary } from './agents.js';
+import type { SessionRole } from './types.js';
+
+/** Роль не привязана к провайдеру: встроенная и агент Parley. У ролей Claude Code и Codex провайдер свой. */
+export function roleIsPortable(source: SessionRole['source']): boolean {
+  return source === 'builtin' || source === 'parley';
+}
 
 /**
  * Провайдер строки агента. Роль из Claude Code или Codex навязывает свой провайдер; у встроенной роли выбранный
- * провайдер главнее своего, а своего нет — берётся умолчание.
+ * провайдер главнее своего, а своего нет — берётся умолчание. Роль Parley провайдера не подсказывает: без выбора
+ * берётся умолчание, как без роли.
  */
 export function roleProvider(role: Pick<RoleSummary, 'source' | 'provider'> | undefined, chosen: string | null, fallback: string | null): string | null {
-  return role !== undefined && role.source !== 'builtin' ? role.provider : chosen ?? role?.provider ?? fallback;
+  if (role?.source === 'parley') return chosen ?? fallback;
+  return role !== undefined && !roleIsPortable(role.source) ? role.provider : chosen ?? role?.provider ?? fallback;
 }
 
 /**

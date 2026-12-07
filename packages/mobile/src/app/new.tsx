@@ -27,6 +27,7 @@ import {
   defaultWorkspace,
   hasDraft,
   launchRoom,
+  roleChoiceOf,
   launchSession,
   letterProblem,
   methodMissing,
@@ -234,7 +235,7 @@ export default function NewScreen() {
   const pickRole = async () => {
     if (roles.length === 0) return;
     const i = await choose('Role', ['None', ...roles.map((r) => r.name)]);
-    if (i !== null) setRole(i === 0 ? null : { source: roles[i - 1]!.source, name: roles[i - 1]!.name });
+    if (i !== null) setRole(i === 0 ? null : roleChoiceOf(roles[i - 1]!));
   };
   const toggleMember = (id: string) => {
     haptic.selection();

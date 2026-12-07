@@ -10,6 +10,7 @@ import {
   defaultWorkspace,
   hasDraft,
   launchRoom,
+  roleChoiceOf,
   launchSession,
   workspaceOptions,
   letterProblem,
@@ -311,5 +312,12 @@ describe('sendFirstLetter', () => {
     expect(await sendFirstLetter(off, room, 'go')).toEqual({ kind: 'refused', code: 'unknown_method', message: OFF_ON_MAC });
     const lost = client({ sendRoomMessage: vi.fn(async () => ({ outcome: 'lost' })) });
     expect(await sendFirstLetter(lost, room, 'go')).toEqual({ kind: 'unconfirmed', message: NOT_CONFIRMED });
+  });
+});
+
+describe('roleChoiceOf', () => {
+  it('имя роли — часть id после двоеточия, а не подпись', () => {
+    expect(roleChoiceOf({ id: 'parley:watcher', source: 'parley' })).toEqual({ source: 'parley', name: 'watcher' });
+    expect(roleChoiceOf({ id: 'builtin:executor', source: 'builtin' })).toEqual({ source: 'builtin', name: 'executor' });
   });
 });

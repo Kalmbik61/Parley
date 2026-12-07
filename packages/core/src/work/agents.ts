@@ -7,7 +7,10 @@ import { discoverCodexRoles } from '../roles/codex.js';
 import { readCodexRoleContext, type CodexContextOptions } from '../roles/context.js';
 import { findRunnerBinary } from './find-binary.js';
 import { byFamily, claudeConfigDirFor, isClaudeCode, loadProviders, providerFamily, type ProviderEntry } from '../providers.js';
-import type { RoleCatalog } from '../roles/types.js';
+import type { ParleyRole, RoleCatalog } from '../roles/types.js';
+import { listParleyAgents } from '../parley-agents/catalog.js';
+import { parleyHome } from '../home.js';
+import { roleIsPortable } from './role-choice.js';
 import type { SessionRole, WorkSession } from './types.js';
 import { createTranslator, type AppLocale } from '../i18n/index.js';
 import { roleChangeCatalog } from '../i18n/role-change-catalog.js';
@@ -35,7 +38,7 @@ export function roleFromId(id: string): SessionRole {
   const colon = id.indexOf(':');
   const source = id.slice(0, colon);
   const name = id.slice(colon + 1);
-  if (!['builtin', 'claude', 'codex'].includes(source) || !name) throw new Error('invalid-role');
+  if (!['builtin', 'claude', 'codex', 'parley'].includes(source) || !name) throw new Error('invalid-role');
   return { source: source as SessionRole['source'], name };
 }
 
@@ -104,13 +107,26 @@ export interface SessionRoleCatalogOptions {
   /** Internal fixture adapter, never protocol input. */
   context?: (options: CodexContextOptions) => ReturnType<typeof readCodexRoleContext>;
 }
+/**
+ * Агенты Parley как роли каталога. Неверные файлы пропускаются без диагностик (решение П2): причину показывает
+ * `agents.list`. Дом, который нельзя разрешить, даёт пустой список.
+ */
+async function parleyRoleCatalog(env: NodeJS.ProcessEnv, homeDir?: string): Promise<RoleCatalog> {
+  try {
+    const { agents } = await listParleyAgents(parleyHome(env, homeDir));
+    const roles: ParleyRole[] = agents.map(agent => ({ id: agent.id, source: 'parley', name: agent.name, description: agent.description,
+      provider: 'claude', readOnly: false, prompt: agent.instructions, tools: [...agent.tools] }));
+    return { roles, diagnostics: [], partial: false };
+  } catch { return { roles: [], diagnostics: [], partial: false }; }
+}
 /** Current native inventory. No cached role defaults or manually merged trust/config. */
 export async function sessionRoleCatalog(cwd: string, options: SessionRoleCatalogOptions = {}): Promise<RoleCatalog> {
   const homeDir = options.homeDir ?? homedir();
   const env = options.env ?? process.env;
   const configDir = options.provider ? claudeConfigDirFor(options.provider, env) : env.CLAUDE_CONFIG_DIR;
   const claude = await discoverClaudeRoles({ cwd, homeDir, ...(configDir ? { configDir } : {}) });
-  if (!options.codex) return buildRoleCatalog(claude);
+  const parley = await parleyRoleCatalog(env, options.homeDir);
+  if (!options.codex) return buildRoleCatalog(claude, parley);
   const registry = await loadProviders();
   const entry = registry.codex;
   const flags = entry ? nativeConfigArgs(entry) : { args: [], unsupported: true };
@@ -122,7 +138,7 @@ export async function sessionRoleCatalog(cwd: string, options: SessionRoleCatalo
   } catch { context = { verified: false, layers: [], diagnostics: [{ source: 'codex', code: 'context-unverified' }] }; }
   const native = context.verified ? await discoverCodexRoles({ cwd, homeDir, configLayers: context.layers, ...(env.CODEX_HOME ? { codexHome: env.CODEX_HOME } : {}) })
     : { roles: [], diagnostics: context.diagnostics, partial: true };
-  return buildRoleCatalog(claude, native);
+  return buildRoleCatalog(claude, native, parley);
 }
 
 /** Prove native option positions with the supported default template grammar only.
@@ -226,7 +242,8 @@ export function assertRoleDelivery(entry: ProviderEntry, choice: ResolvedRoleCho
   }
 }
 export async function prepareSessionRole(cwd: string, entry: ProviderEntry, choice: RoleChoice, catalog?: RoleCatalog): Promise<ResolvedRoleChoice> {
-  const current = catalog ?? (choice.roleId?.startsWith('builtin:') || !choice.roleId ? buildRoleCatalog() : await sessionRoleCatalog(cwd, { codex: choice.roleId.startsWith('codex:'), provider: entry }));
+  const current = catalog ?? (choice.roleId?.startsWith('builtin:') || !choice.roleId ? buildRoleCatalog()
+    : choice.roleId.startsWith('parley:') ? buildRoleCatalog(await parleyRoleCatalog(process.env)) : await sessionRoleCatalog(cwd, { codex: choice.roleId.startsWith('codex:'), provider: entry }));
   if (choice.roleId?.startsWith('codex:') && current.diagnostics.some(item => item.source === 'codex' && (item.code === 'context-unverified' || item.code === 'unsupported-config'))) throw new RoleChoiceError('role-context-unverified');
   const resolved = resolveRoleChoice(current, isClaudeCode(entry) ? { ...choice, claudeCode: true } : choice);
   assertRoleDelivery(entry, resolved);
@@ -253,7 +270,7 @@ export async function roleForProvider(cwd: string, entry: ProviderEntry, role: S
   };
   // A built-in role has no per-family variant: the target accepts it or the session continues without a role
   // (spec 2026-11-12, 2.1). Read-only built-ins are refused by Qwen Code and `neutral` runners.
-  if (role.source === 'builtin') return await accepts(role, 'existing') ? role : null;
+  if (roleIsPortable(role.source)) return await accepts(role, 'existing') ? role : null;
   // Qwen Code has no native roles: a Claude or Codex role does not carry over (spec 2026-11-11, 3.6, D10).
   const source = byFamily(entry, { claude: 'claude' as const, codex: 'codex' as const, qwen: null, opencode: null, neutral: null });
   if (source === role.source) return await accepts(role, 'existing') ? role : null;
@@ -298,7 +315,7 @@ export interface RoleSummary {
 }
 export interface RoleList { roles: RoleSummary[]; partial: boolean; diagnostics: Array<{ source: SessionRole['source']; code: string }> }
 /** Правило провайдера и модели роли живёт в чистом модуле: его берёт и окно (`@parley/core/role-choice`). */
-export { roleProvider, roleModel } from './role-choice.js';
+export { roleProvider, roleModel, roleIsPortable } from './role-choice.js';
 /** Public whitelist: never expose native prompt, path or raw config. */
 export function roleSummaries(catalog: RoleCatalog): RoleList {
   return { partial: catalog.partial, diagnostics: catalog.diagnostics.map(({ source, code }) => ({ source, code })), roles: catalog.roles.map(role => {

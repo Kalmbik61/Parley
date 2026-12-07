@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { EFFORT_TOKEN_RE, PROTOCOL_VERSION } from './index.js';
 import type { EffortOption } from './index.js';
+import { backlogAuthor } from './backlog.js';
 import { METHODS, NOTIFICATIONS } from './methods.js';
 import type { Params, PermissionModeChoice, Result } from './methods.js';
 import type { RoleChange } from './consents.js';
@@ -801,7 +802,13 @@ describe('session role protocol compatibility', () => {
   it('accepts old omitted choices, exact nullable clears, and source-qualified role data', () => {
     expect(METHODS['sessions.create'].safeParse(base).success).toBe(true);
     expect(METHODS['sessions.create'].safeParse({ ...base, model: null, effort: null, role: { source: 'builtin', name: 'planner' } })).toMatchObject({ success: true, data: { model: null, effort: null, role: { source: 'builtin', name: 'planner' } } });
+    expect(METHODS['sessions.create'].safeParse({ ...base, role: { source: 'parley', name: 'watcher' } }).success).toBe(true);
     expect(METHODS['sessions.create'].safeParse({ ...base, role: { source: 'unknown', name: 'planner' } }).success).toBe(false);
+  });
+  it('автор карточки доски: источник parley принят, неизвестный отклонён', () => {
+    const author = { projectPath: '/p', workId: 'w-1', sessionId: 's-1', label: 'Plan', revision: '1' };
+    expect(backlogAuthor.safeParse({ ...author, role: { source: 'parley', name: 'watcher' } }).success).toBe(true);
+    expect(backlogAuthor.safeParse({ ...author, role: { source: 'unknown', name: 'watcher' } }).success).toBe(false);
   });
   it('accepts current participant scope for safe role listings', () => {
     expect(METHODS['roles.list'].safeParse({ projectPath: '/p', ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-1' } }).success).toBe(true);
@@ -1013,6 +1020,8 @@ describe('swarms.* — рой из окна (спека роя v1, 6)', () => {
     expect(METHODS['swarms.create'].safeParse(create).success).toBe(true);
     expect(METHODS['swarms.create'].safeParse({ ...create, tag: 'Аудит', model: 'opus', effort: 'high', role: null }).success).toBe(true);
     expect(METHODS['swarms.create'].safeParse({ ...create, role: { source: 'builtin', name: 'researcher' } }).success).toBe(true);
+    expect(METHODS['swarms.create'].safeParse({ ...create, role: { source: 'parley', name: 'watcher' } }).success).toBe(true);
+    expect(METHODS['swarms.create'].safeParse({ ...create, role: { source: 'unknown', name: 'watcher' } }).success).toBe(false);
     for (const tag of ['', 'x'.repeat(25), 'a\nb', 'a\rb']) expect(METHODS['swarms.create'].safeParse({ ...create, tag }).success).toBe(false);
     expect(METHODS['swarms.create'].safeParse({ ...create, tag: 'x'.repeat(24) }).success).toBe(true);
     expect(METHODS['swarms.create'].safeParse({ ...create, objective: 'x'.repeat(4097) }).success).toBe(false);

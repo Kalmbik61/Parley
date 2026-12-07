@@ -818,7 +818,7 @@ function migrateSession(session: Record<string, unknown>): void {
       ? { source: 'claude', name: session['agent'] } : null;
   }
   const role = session['role'];
-  if (role !== null && (!isRecord(role) || !['builtin', 'claude', 'codex'].includes(String(role['source'])) ||
+  if (role !== null && (!isRecord(role) || !['builtin', 'claude', 'codex', 'parley'].includes(String(role['source'])) ||
     typeof role['name'] !== 'string' || role['name'] === '')) throw new Error('invalid session role');
   delete session['agent'];
   // Создатель только для сайдбара: битое значение читается как «нет создателя», карта из-за него не ломается.
@@ -886,7 +886,7 @@ function normalizeBinding(entry: unknown): Record<string, unknown> | null {
   for (const key of ['model', 'effort', 'providerSessionId', 'startedAt']) if (!nullableString(entry[key])) entry[key] = null;
   if (entry['usage'] !== undefined && !isRecord(entry['usage'])) delete entry['usage'];
   const role = entry['role'];
-  if (role !== undefined && role !== null && !(isRecord(role) && ['builtin', 'claude', 'codex'].includes(String(role['source'])) &&
+  if (role !== undefined && role !== null && !(isRecord(role) && ['builtin', 'claude', 'codex', 'parley'].includes(String(role['source'])) &&
     typeof role['name'] === 'string' && role['name'] !== '')) delete entry['role'];
   if (entry['costUsd'] !== undefined && entry['costUsd'] !== null && !(typeof entry['costUsd'] === 'number' && Number.isFinite(entry['costUsd']) && entry['costUsd'] >= 0)) delete entry['costUsd'];
   return entry;

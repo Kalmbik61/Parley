@@ -31,7 +31,7 @@ export const backlogItem = z.strictObject({
   state: backlogState.optional(),
 });
 export const backlogAuthor = z.strictObject({ projectPath: project, workId, sessionId, label: text, revision: version,
-  role: z.strictObject({ source: z.enum(['builtin', 'claude', 'codex']), name: text }).nullable() });
+  role: z.strictObject({ source: z.enum(['builtin', 'claude', 'codex', 'parley']), name: text }).nullable() });
 export type BacklogAuthor = z.infer<typeof backlogAuthor>;
 export const backlogSuggestion = z.strictObject({
   id: suggestionId, kind: z.enum(['bug', 'debt', 'idea']), title: text, details: text, why: text,

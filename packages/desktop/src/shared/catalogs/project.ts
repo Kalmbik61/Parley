@@ -243,7 +243,7 @@ const en = {
   },
   roles: {
     readOnly: 'Read only', unavailable: 'Role unavailable', providerLocked: 'Native roles use their own provider',
-    option: (name: string, source: 'builtin' | 'claude' | 'codex'): string => `${name} · ${{ builtin: 'Builtin', claude: 'Claude', codex: 'Codex' }[source]}`,
+    option: (name: string, source: 'builtin' | 'claude' | 'codex' | 'parley'): string => `${name} · ${{ builtin: 'Builtin', claude: 'Claude', codex: 'Codex', parley: 'Parley' }[source]}`,
     defaultEffort: (effort: string): string => `Default effort: ${effort}`,
     readOnlyUnavailableOnQwen: 'Read-only roles are not available on Qwen Code yet',
     opencodeReadOnlyNote: 'OpenCode read-only: no file edits, no shell. Parley tools stay allowed; execute can read the network.',
@@ -519,7 +519,7 @@ const ru = {
   },
   roles: {
     readOnly: 'Только чтение', unavailable: 'Роль недоступна', providerLocked: 'Роль CLI использует своего провайдера',
-    option: (name, source) => `${name} · ${{ builtin: 'Встроенная', claude: 'Claude', codex: 'Codex' }[source]}`,
+    option: (name, source) => `${name} · ${{ builtin: 'Встроенная', claude: 'Claude', codex: 'Codex', parley: 'Parley' }[source]}`,
     defaultEffort: (effort) => `Усилие по умолчанию: ${effort}`,
     readOnlyUnavailableOnQwen: "В Qwen Code пока недоступны роли только для чтения",
     opencodeReadOnlyNote: "OpenCode в режиме чтения: без правок файлов и команд оболочки. Инструменты Parley доступны, а execute может читать данные из сети.",

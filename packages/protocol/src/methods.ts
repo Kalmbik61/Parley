@@ -177,7 +177,7 @@ export const METHODS = {
     label: z.string(),
     task: z.string(),
     parent: z.null(),
-    role: z.object({ source: z.enum(['builtin', 'claude', 'codex']), name: z.string().min(1).max(4096) }).nullable().optional(),
+    role: z.object({ source: z.enum(['builtin', 'claude', 'codex', 'parley']), name: z.string().min(1).max(4096) }).nullable().optional(),
     agent: z.string().min(1).max(4096).optional(),
     worktree: z.boolean().optional(),
     // Модель и усилие из диалога запуска (дизайн комнат, 3.2). Провайдер без флага их отбрасывает
@@ -215,7 +215,7 @@ export const METHODS = {
     tag: z.string().min(1).max(24).regex(/^[^\r\n]*$/),
     objective: z.string().max(4096),
     provider: z.string(),
-    role: z.object({ source: z.enum(['builtin', 'claude', 'codex']), name: z.string().min(1).max(4096) }).nullable().optional(),
+    role: z.object({ source: z.enum(['builtin', 'claude', 'codex', 'parley']), name: z.string().min(1).max(4096) }).nullable().optional(),
     model: z.string().max(200).regex(/^(?:[^\s-]\S*)?$/).nullable().optional(),
     effort: z.string().regex(EFFORT_TOKEN_RE).nullable().optional(),
   }),

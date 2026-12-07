@@ -214,7 +214,7 @@ test.describe('сквозная проверка апгрейда Parley, офл
     task?: string;
     worktree?: boolean;
     agent?: string;
-    role?: { source: 'builtin' | 'claude' | 'codex'; name: string };
+    role?: { source: 'builtin' | 'claude' | 'codex' | 'parley'; name: string };
     projectPath?: string;
   }
 

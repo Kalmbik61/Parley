@@ -7,6 +7,8 @@ import { createPendingSession, planLaunch, planNew, planResume } from './launch.
 import { assertRoleDelivery, prepareSessionRole, roleForProvider } from './agents.js';
 import { roleModel } from './role-choice.js';
 import { modelForTier } from '../roles/builtin.js';
+import { agentFileText } from '../parley-agents/file.js';
+import { agentsDir } from '../parley-agents/catalog.js';
 import { buildRoleCatalog, resolveRoleChoice } from '../roles/catalog.js';
 import type { RoleCatalog } from '../roles/types.js';
 import { PROVIDERS } from '../providers.js';
@@ -50,7 +52,7 @@ afterEach(async () => {
   await Promise.all([home, project].map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function qwenSession(task = 'run the e2e suite', role?: { source: 'builtin'; name: string }) {
+async function qwenSession(task = 'run the e2e suite', role?: { source: 'builtin' | 'parley'; name: string }) {
   const created = await createWork(project, { title: 'Auth', goal: 'email login' });
   const workId = created.work.id;
   const sessionId = await createPendingSession(project, workId, { provider: 'qwen', label: 'tests', task, ...(role === undefined ? {} : { role }) });
@@ -228,6 +230,20 @@ describe('roles on qwen (spec 2026-11-11, 3.6, D10)', () => {
       await planResume(project, workId, { ...session, providerSessionId: RESUME_ID }),
     ]) {
       expect(valueOf(plan.args, '--append-system-prompt')).toContain(`(builtin:${name})`);
+      expect(plan.args).not.toContain('-m');
+    }
+  });
+
+  it('роль Parley запускается и возобновляется с текстом агента и без модели роли', async () => {
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), 'watcher.md'), agentFileText({ name: 'Watcher', description: 'Watches', tools: [], instructions: 'Watch the build and report.\n' }));
+    const { workId, session } = await qwenSession('do it', { source: 'parley', name: 'watcher' });
+    for (const plan of [
+      await planLaunch(project, workId, session),
+      await planResume(project, workId, { ...session, providerSessionId: RESUME_ID }),
+    ]) {
+      expect(valueOf(plan.args, '--append-system-prompt')).toContain('(parley:watcher)');
+      expect(valueOf(plan.args, '--append-system-prompt')).toContain('Watch the build and report.');
       expect(plan.args).not.toContain('-m');
     }
   });
