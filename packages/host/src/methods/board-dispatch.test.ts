@@ -74,6 +74,17 @@ describe('board.dispatch methods', () => {
     expect(await methods['board.dispatch.list']!({ projectPath: project })).toHaveLength(1);
   });
 
+  it('list skips a record that does not fit the schema and keeps the rest', async () => {
+    const env = await setup();
+    const lines: string[] = [];
+    const methods = createBoardDispatchHandlers({ dispatcher: env.dispatcher, get: (id) => env.store.get(id), log: (l) => lines.push(l) }) as Record<string, (params: unknown) => Promise<any>>;
+    const good = await methods['board.dispatch.delegate']!(env.params);
+    const bad = env.store.insert({ ...env.store.get(good.id)!, id: undefined, cardId: 'card-x', state: 'cancelled' } as never);
+    const listed = await methods['board.dispatch.list']!({ projectPath: project });
+    expect(listed.map((v: { id: string }) => v.id)).toEqual([good.id]);
+    expect(lines).toEqual([expect.stringContaining(bad.id)]);
+  });
+
   it('answers not_found for an unknown record', async () => {
     const { methods } = await setup();
     for (const name of ['cancel', 'startNow', 'retry', 'keepWaiting', 'clear']) {

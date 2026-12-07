@@ -13,17 +13,20 @@ export interface BoardDispatchMethodDeps {
   dispatcher: Pick<BoardDispatcher, 'delegate' | 'cancel' | 'startNow' | 'retry' | 'keepWaiting' | 'clear' | 'list'>;
   /** Запись по номеру: нужна только `retry`, чтобы отличить «попытки кончились» от «записи нет». */
   get(rowId: string): DispatchRow | null;
+  log?(line: string): void;
 }
 
 /** Явный список полей: внутренние счётчики наружу не уходят, а ответ проверяется той же схемой, что видит окно. */
-export function dispatchViewOf(row: DispatchRow): DispatchView {
-  return dispatchView.parse({
+function viewInput(row: DispatchRow): unknown {
+  return {
     id: row.id, cardProjectPath: row.cardProjectPath, workProjectPath: row.workProjectPath, cardId: row.cardId, workId: row.workId,
     trigger: row.trigger, target: row.target, provider: row.provider, model: row.model, worktree: row.worktree, prompt: row.prompt,
     state: row.state, reason: row.reason, detail: row.detail, startAt: row.startAt, attempts: row.attempts, label: row.label,
     runRef: row.runRef, lastSeenAt: row.lastSeenAt, doneAt: row.doneAt, createdAt: row.createdAt, updatedAt: row.updatedAt,
-  });
+  };
 }
+
+export const dispatchViewOf = (row: DispatchRow): DispatchView => dispatchView.parse(viewInput(row));
 
 function absolute(projectPath: string): void {
   if (!path.isAbsolute(projectPath) || projectPath.includes('\0')) throw new HostError('bad_request', hostText('absoluteProjectPath'));
@@ -47,7 +50,13 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
   };
 
   const list: Handler<'board.dispatch.list'> = async ({ projectPath }) =>
-    dispatcher.list(await canonical(projectPath)).map(dispatchViewOf);
+    // Одна запись, не прошедшая схему, не прячет остальные: её пропускают и называют в журнале.
+    dispatcher.list(await canonical(projectPath)).flatMap((row) => {
+      const parsed = dispatchView.safeParse(viewInput(row));
+      if (parsed.success) return [parsed.data];
+      deps.log?.(`board dispatch: record ${row.id} does not fit the window schema and is left out of the list`);
+      return [];
+    });
 
   const delegate: Handler<'board.dispatch.delegate'> = async (params) => {
     if (params.target.kind === 'recipe') throw new HostError('bad_request', hostText('boardRecipesUnavailable'));

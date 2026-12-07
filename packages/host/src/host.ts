@@ -1582,7 +1582,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     roleCatalog,
     backlog: backlogService,
-    boardDispatch: { dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId) },
+    boardDispatch: { dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId), log: (line) => log.info(line) },
     planEffects,
     autonomousEngine,
     history,
