@@ -108,3 +108,14 @@ it('провайдер: известный показан названием, н
   setup(makeDetail('r1', { provider: 'mystery', model: null }));
   await screen.findByText('mystery');
 });
+
+it('прокручиваемый список полей гасит нижний край маской, а запас внизу той же высоты', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.run', () => ({ run: makeDetail('r1', { state: 'done' }) }));
+  render(<RunDetails bridge={bridge} runId="r1" onClose={() => {}} />);
+  await screen.findByRole('heading', { level: 2 });
+  const list = document.querySelector('dl') as HTMLElement;
+  expect(list.className).toContain('overflow-y-auto');
+  expect(list.className).toContain('[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]');
+  expect(list.className).toContain('pb-6');
+});

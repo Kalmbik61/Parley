@@ -24,7 +24,7 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
 
   // Запуски читаются при подключении и по `agents.changed` с `runs`; таймеров опроса нет. Хост без `agents.runs` — ни одного вызова.
   useEffect(() => {
-    if (!runsSupported) { useParleyAgentsStore.setState({ runs: [] }); return; }
+    if (!runsSupported) { useParleyAgentsStore.getState().clearRuns(); return; }
     void useParleyAgentsStore.getState().loadRuns(bridge);
   }, [bridge, runsSupported, connections]);
 

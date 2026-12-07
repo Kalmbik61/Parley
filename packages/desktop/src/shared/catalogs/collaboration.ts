@@ -282,18 +282,19 @@ const en = {
     runs: {
       title: 'Runs',
       empty: 'No runs yet. Use “Run now” on an agent to start one.',
+      readFailed: 'Could not read the runs.',
       runNow: 'Run now',
       open: 'Details',
       /** Слово состояния запуска (`AgentRunState`). */
       states: {
-        queued: 'queued', running: 'running', done: 'done', nothing: 'nothing to report', needs_human: 'needs you',
+        queued: 'queued', running: 'running', done: 'done', nothing: 'nothing to report', needs_human: 'needs your attention',
         failed: 'failed', interrupted: 'interrupted', skipped: 'skipped',
       } as Record<string, string>,
       /** Причина по коду: сбои исполнителя, отмена, перезапуск хоста и пропуски планировщика. Неизвестный код показывается как есть. */
       reasons: {
         'agent-missing': 'agent file missing', 'agent-invalid': 'agent file not valid', 'agent-changed': 'agent edited after it was scheduled',
         'provider-not-ready': 'provider not ready', start: 'could not start', limit: 'usage limit reached', timeout: 'time limit reached',
-        'turn-limit': 'turn limit reached', 'tool-escape': 'tried a tool it was not given', 'unknown-event': 'unexpected output from the CLI',
+        'turn-limit': 'turn limit reached', 'tool-escape': 'something outside the agent\'s tools ran', 'unknown-event': 'unexpected output from the CLI',
         'no-result': 'no result', other: 'error',
         cancelled: 'cancelled', 'host-restart': 'Parley restarted',
         'previous-run-alive': 'previous run still going', memory: 'low memory', 'daily-budget': 'daily time limit reached',
@@ -306,6 +307,8 @@ const en = {
         provider: 'Provider',
         providerLoading: 'Loading providers…',
         providerUnavailable: 'Not available for agents.',
+        providersFailed: 'Could not read the providers.',
+        noProviderCanRun: 'No provider can run agents now. Open the list to see why.',
         model: 'Model',
         modelDefault: 'Default',
         task: 'Task',
@@ -366,7 +369,7 @@ const en = {
       rename: 'Rename',
       replace: 'Replace',
       deleteAgent: 'Delete',
-      deleteConfirm: (name: string) => `Delete the agent “${name}”? Its file is removed from the Parley folder.`,
+      deleteConfirm: (name: string, file: string) => `Delete the agent “${name}” (${file})? Its file is removed from the Parley folder.`,
       deleteConfirmButton: 'Delete agent',
       cancel: 'Cancel',
       problems: {
@@ -681,16 +684,17 @@ const ru = {
     runs: {
       title: 'Запуски',
       empty: 'Запусков пока нет. Нажмите «Запустить» у агента.',
+      readFailed: 'Не удалось прочитать запуски.',
       runNow: 'Запустить',
       open: 'Подробности',
       states: {
-        queued: 'в очереди', running: 'идёт', done: 'готово', nothing: 'сообщить нечего', needs_human: 'нужен ответ',
+        queued: 'в очереди', running: 'идёт', done: 'готово', nothing: 'сообщить нечего', needs_human: 'нужно ваше внимание',
         failed: 'сбой', interrupted: 'прервано', skipped: 'пропущено',
       } as Record<string, string>,
       reasons: {
         'agent-missing': 'файл агента не найден', 'agent-invalid': 'файл агента неверный', 'agent-changed': 'агента изменили после создания расписания',
         'provider-not-ready': 'провайдер не готов', start: 'не удалось начать', limit: 'исчерпан лимит', timeout: 'вышло время',
-        'turn-limit': 'исчерпан предел ходов', 'tool-escape': 'попытка взять не выданный инструмент', 'unknown-event': 'неожиданный вывод CLI',
+        'turn-limit': 'исчерпан предел ходов', 'tool-escape': 'сработало что-то вне инструментов агента', 'unknown-event': 'неожиданный вывод CLI',
         'no-result': 'нет результата', other: 'ошибка',
         cancelled: 'отменено', 'host-restart': 'Parley перезапустился',
         'previous-run-alive': 'прошлый запуск ещё идёт', memory: 'мало памяти', 'daily-budget': 'исчерпан суточный предел времени',
@@ -703,6 +707,8 @@ const ru = {
         provider: 'Провайдер',
         providerLoading: 'Загружаю провайдеров…',
         providerUnavailable: 'Для агентов недоступен.',
+        providersFailed: 'Не удалось прочитать список провайдеров.',
+        noProviderCanRun: 'Сейчас ни один провайдер не может запускать агентов. Откройте список, чтобы узнать причину.',
         model: 'Модель',
         modelDefault: 'По умолчанию',
         task: 'Задача',
@@ -763,7 +769,7 @@ const ru = {
       rename: 'Переименовать',
       replace: 'Заменить',
       deleteAgent: 'Удалить',
-      deleteConfirm: (name: string) => `Удалить агента «${name}»? Его файл будет удалён из папки Parley.`,
+      deleteConfirm: (name: string, file: string) => `Удалить агента «${name}» (${file})? Его файл будет удалён из папки Parley.`,
       deleteConfirmButton: 'Удалить агента',
       cancel: 'Отмена',
       problems: {

@@ -18,8 +18,12 @@ export interface ParleyAgentsState {
   invalid: Array<{ file: string; code: string }>;
   /** Запуски, новые первыми — как их отдаёт `agents.runs`. */
   runs: AgentRunView[];
+  /** Последнее чтение запусков не удалось: список может быть устаревшим. */
+  runsFailed: boolean;
   load(bridge: AgentsBridge): Promise<void>;
   loadRuns(bridge: AgentsBridge): Promise<void>;
+  /** Запусков больше нет (у хоста нет метода): список пуст, ответ уже в пути отбрасывается. */
+  clearRuns(): void;
 }
 
 /** Номер последнего запроса: ответ с другим номером запоздал и отбрасывается. */
@@ -33,6 +37,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   agents: [],
   invalid: [],
   runs: [],
+  runsFailed: false,
   load: async (bridge) => {
     const id = ++lastRequest;
     // Прежний список остаётся на экране, пока читается новый: «loading» только у первого чтения.
@@ -51,10 +56,16 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
     try {
       const result = await bridge.call('agents.runs', {});
       if (id !== lastRunsRequest) return;
-      set({ runs: result.runs });
+      set({ runs: result.runs, runsFailed: false });
     } catch {
-      // Прежний список остаётся: следующее событие или переподключение перечитает его.
+      // Прежний список остаётся и помечен: следующее чтение, событие или Refresh перечитает его.
+      if (id !== lastRunsRequest) return;
+      set({ runsFailed: true });
     }
+  },
+  clearRuns: () => {
+    lastRunsRequest += 1;
+    set({ runs: [], runsFailed: false });
   },
 }));
 
@@ -62,5 +73,5 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
 export function resetParleyAgents(): void {
   lastRequest += 1;
   lastRunsRequest += 1;
-  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], runs: [] });
+  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], runs: [], runsFailed: false });
 }

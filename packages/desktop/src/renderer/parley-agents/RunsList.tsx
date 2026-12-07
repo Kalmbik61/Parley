@@ -16,14 +16,17 @@ export interface RunsListProps {
   /** Имя агента по имени файла; нет — показывается само имя файла. */
   agentName: (stem: string) => string;
   onOpen: (runId: string) => void;
+  /** Последнее чтение запусков не удалось. */
+  readFailed?: boolean;
 }
 
-export function RunsList({ runs, agentName, onOpen }: RunsListProps): JSX.Element {
+export function RunsList({ runs, agentName, onOpen, readFailed = false }: RunsListProps): JSX.Element {
   const R = S.parleyAgents.runs;
   const now = useNow(60_000);
   return (
     <section aria-label={R.title} className="flex min-w-0 flex-col gap-1">
       <h3 className="px-1 text-sm font-medium">{R.title}</h3>
+      {readFailed && <p role="alert" className="px-1 text-xs text-destructive">{R.readFailed}</p>}
       {runs.length === 0 ? <p className="px-1 text-sm text-muted-foreground">{R.empty}</p> : (
         <ul className="flex flex-col gap-1">
           {runs.map((run) => {

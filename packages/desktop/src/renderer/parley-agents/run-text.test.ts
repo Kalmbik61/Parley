@@ -25,6 +25,12 @@ describe('run-text', () => {
     for (const code of codes) expect(R.reasons[code], code).toBeTruthy();
   });
 
+  it('needs_human — «needs your attention», tool-escape не обвиняет агента', () => {
+    expect(R.states.needs_human).toBe('needs your attention');
+    expect(runStateText({ state: 'needs_human', reason: null })).toBe('needs your attention');
+    expect(runReasonText('tool-escape')).toBe("something outside the agent's tools ran");
+  });
+
   it('неизвестный код показывается как есть', () => {
     expect(runReasonText('some-new-code')).toBe('some-new-code');
     expect(runStateText({ state: 'failed', reason: 'some-new-code' })).toBe(`${R.states.failed} · some-new-code`);

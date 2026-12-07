@@ -41,6 +41,7 @@ export function RunNowForm({ bridge, stem, onClose }: RunNowFormProps): JSX.Elem
     [entries, hidden],
   );
   const [providers, setProviders] = useState<ProviderRow[] | null>(null);
+  const [providersFailed, setProvidersFailed] = useState(false);
   const [project, setProject] = useState<string | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
@@ -54,7 +55,7 @@ export function RunNowForm({ bridge, stem, onClose }: RunNowFormProps): JSX.Elem
       if (alive) setProviders(result.providers);
     }).catch((err: unknown) => {
       console.warn('[parley] providers.list', err);
-      if (alive) setProviders([]);
+      if (alive) { setProviders([]); setProvidersFailed(true); }
     });
     return () => { alive = false; };
   }, [bridge]);
@@ -125,6 +126,8 @@ export function RunNowForm({ bridge, stem, onClose }: RunNowFormProps): JSX.Elem
               </SelectContent>
             </Select>
           )}
+          {providersFailed && <p role="alert" className="text-xs text-destructive">{F.providersFailed}</p>}
+          {providers !== null && !providersFailed && usable.length === 0 && <p className="text-xs text-muted-foreground">{F.noProviderCanRun}</p>}
         </div>
         {models.length > 0 && (
           <div className="flex min-w-0 flex-col gap-1">

@@ -116,37 +116,57 @@ it('удаление спрашивает подтверждение, Cancel е�
   render(<AgentForm bridge={bridge} stem="old-one" onClose={onClose} />);
   await screen.findByLabelText(F.name);
   fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
-  expect(screen.getByText(F.deleteConfirm('Old'))).toBeTruthy();
+  expect(screen.getByText(F.deleteConfirm('Old', 'old-one.md'))).toBeTruthy();
   expect(bridge.calls.some((call) => call.method === 'agents.delete')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: F.cancel }));
-  expect(screen.queryByText(F.deleteConfirm('Old'))).toBeNull();
+  expect(screen.queryByText(F.deleteConfirm('Old', 'old-one.md'))).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
   fireEvent.click(screen.getByRole('button', { name: F.deleteConfirmButton }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(bridge.calls.find((call) => call.method === 'agents.delete')!.params).toEqual({ stem: 'old-one' });
 });
 
-it('ошибка хоста при сохранении показана текстом через errorText', async () => {
+it('подтверждение удаления называет сохранённое имя и файл, а не черновик поля', async () => {
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.save', () => { throw Object.assign(new Error('boom'), { code: 'bad_request' }); });
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Code reviewer', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  render(<AgentForm bridge={bridge} stem="reviewer" onClose={() => {}} />);
+  fireEvent.change(await screen.findByLabelText(F.name), { target: { value: 'Doc writer' } });
+  fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
+  expect(screen.getByText(F.deleteConfirm('Code reviewer', 'reviewer.md'))).toBeTruthy();
+  expect(screen.queryByText(/Doc writer/)).toBeNull();
+});
+
+it('ошибка хоста при сохранении: слова хоста; без слов — фраза по коду', async () => {
+  const bridge = createFakeBridge();
+  let message = 'The instructions are too long for this provider.';
+  bridge.setHandler('agents.save', () => { throw Object.assign(new Error(message), { code: 'bad_request' }); });
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
   fill();
   fireEvent.click(screen.getByRole('button', { name: F.save }));
-  const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toBe(errorText('bad_request', S.errors.actions.saveAgent));
+  expect((await screen.findByRole('alert')).textContent).toBe('The instructions are too long for this provider.');
+  message = '';
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(errorText('bad_request', S.errors.actions.saveAgent)));
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it('ошибка хоста при удалении показана, форма остаётся', async () => {
+it('ошибка хоста при удалении: слова хоста, форма остаётся', async () => {
   const bridge = createFakeBridge();
   bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
-  bridge.setHandler('agents.delete', () => { throw Object.assign(new Error('boom'), { code: 'internal' }); });
+  bridge.setHandler('agents.delete', () => { throw Object.assign(new Error('Could not remove the file.'), { code: 'internal' }); });
   render(<AgentForm bridge={bridge} stem="old-one" onClose={() => {}} />);
   await screen.findByLabelText(F.name);
   fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
   fireEvent.click(screen.getByRole('button', { name: F.deleteConfirmButton }));
-  expect((await screen.findByRole('alert')).textContent).toBe(errorText('internal', S.errors.actions.deleteAgent));
+  expect((await screen.findByRole('alert')).textContent).toBe('Could not remove the file.');
+});
+
+it('ошибка хоста при загрузке: слова хоста', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', () => { throw Object.assign(new Error('The agent file is locked.'), { code: 'internal' }); });
+  render(<AgentForm bridge={bridge} stem="x" onClose={() => {}} />);
+  expect((await screen.findByRole('alert')).textContent).toBe('The agent file is locked.');
 });
 
 it('Back закрывает форму без вызова хоста', () => {

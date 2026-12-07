@@ -172,3 +172,28 @@ it('нет проектов: сообщение, запуск выключен',
   task('x');
   expect(start().disabled).toBe(true);
 });
+
+it('providers.list упал: одна строка под полем, Run now выключена', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => { throw Object.assign(new Error('boom'), { code: 'internal' }); });
+  render(<RunNowForm bridge={bridge} stem="a" onClose={() => {}} />);
+  expect((await screen.findByText(F.providersFailed))).toBeTruthy();
+  expect(screen.queryByText(F.noProviderCanRun)).toBeNull();
+  task('Look');
+  expect(start().disabled).toBe(true);
+});
+
+it('ни один провайдер не может запускать агентов: строка под полем, Run now выключена', async () => {
+  setup([row({ id: 'codex', label: 'Codex', agentRuns: false, agentRunsReason: 'Update Codex.' })]);
+  expect(await screen.findByText(F.noProviderCanRun)).toBeTruthy();
+  expect(screen.queryByText(F.providersFailed)).toBeNull();
+  task('Look');
+  expect(start().disabled).toBe(true);
+});
+
+it('есть годный провайдер — ни одной из двух строк', async () => {
+  setup();
+  await screen.findByRole('combobox', { name: F.provider });
+  expect(screen.queryByText(F.noProviderCanRun)).toBeNull();
+  expect(screen.queryByText(F.providersFailed)).toBeNull();
+});

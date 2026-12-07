@@ -18,10 +18,11 @@ export type AgentProblem =
   | 'descriptionRequired' | 'descriptionTooLong' | 'descriptionInvalid'
   | 'instructionsRequired' | 'instructionsTooLong';
 
-/** Управляющие символы и разделители строк Unicode: как в core, имя и описание — одна строка. */
+/** Управляющие символы, разделители строк Unicode и знаки направления (U+202A–202E, U+2066–2069): как в core, имя и описание — одна строка. */
 const hasControl = (value: string): boolean => [...value].some((char) => {
   const code = char.charCodeAt(0);
-  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+    || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 });
 
 /** Имя файла по имени агента: `Code Reviewer!` → `code-reviewer`; пусто, если не из чего. */

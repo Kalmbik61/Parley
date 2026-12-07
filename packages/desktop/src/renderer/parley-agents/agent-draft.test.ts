@@ -45,6 +45,21 @@ describe('draftProblem', () => {
     ['instructionsTooLong', { instructions: 'x'.repeat(AGENT_INSTRUCTIONS_MAX_BYTES + 1) }],
   ] as const)('%s', (problem, patch) => { expect(draftProblem(with_(patch))).toBe(problem); });
 
+  const BIDI = ['‪', '‫', '‬', '‭', '‮', '⁦', '⁧', '⁨', '⁩'];
+  it('знаки направления в имени и описании отвергаются так же, как в core', () => {
+    for (const ch of BIDI) {
+      expect(draftProblem(with_({ name: `A${ch}B` })), ch.charCodeAt(0).toString(16)).toBe('nameInvalid');
+      expect(draftProblem(with_({ description: `A${ch}B` })), ch.charCodeAt(0).toString(16)).toBe('descriptionInvalid');
+      expect(coreAccepts(with_({ name: `A${ch}B` }))).toBe(false);
+      expect(coreAccepts(with_({ description: `A${ch}B` }))).toBe(false);
+    }
+  });
+  it('U+200E, U+200F, арабский и иврит допустимы; тело инструкций не затронуто', () => {
+    const rtl = with_({ name: 'A‎B‏', description: 'مراجع סוכן' });
+    expect(draftProblem(rtl)).toBeNull();
+    expect(coreAccepts(rtl)).toBe(true);
+    for (const ch of BIDI) expect(draftProblem(with_({ instructions: `Do${ch}work` }))).toBeNull();
+  });
   it('имя и описание считаются без крайних пробелов', () => {
     expect(draftProblem(with_({ name: ` ${'n'.repeat(AGENT_NAME_MAX)} `, description: ` ${'d'.repeat(AGENT_DESCRIPTION_MAX)} ` }))).toBeNull();
   });

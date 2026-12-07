@@ -90,7 +90,7 @@ export function RunDetails({ bridge, runId, onClose }: RunDetailsProps): JSX.Ele
         <h2 className="min-w-0 flex-1 truncate font-heading text-lg" title={agentName(run.agent)}>{agentName(run.agent)}</h2>
         <span className="max-w-[50%] shrink truncate text-sm text-muted-foreground" title={runStateText(run)}>{runStateText(run)}</span>
       </div>
-      <dl className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-sm">
+      <dl className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-6 text-sm [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]">
         {run.reason !== null && run.reason !== '' && field(D.reason, runReasonText(run.reason))}
         {field(D.summary, run.summary === '' ? D.noSummary : run.summary, run.summary === '' ? 'text-muted-foreground' : 'whitespace-pre-wrap break-words')}
         {field(D.task, run.task, 'whitespace-pre-wrap break-words')}
