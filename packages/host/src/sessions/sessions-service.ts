@@ -148,7 +148,7 @@ import {
   type UsageSummary,
 } from '@parley/core';
 import { HOST_ERROR_REASONS, refKey } from '@parley/protocol';
-import type { KimiControl, Result, SessionRef } from '@parley/protocol';
+import type { KimiControl, Params, Result, SessionRef } from '@parley/protocol';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
 import type { ConsentsService } from '../consents/consents-service.js';
 import type { ApprovedProjectMcpServer, ProjectMcp } from '../consents/project-mcp.js';
@@ -216,6 +216,34 @@ export interface CreateSessionInput {
    * При создании участников комнаты окно передаёт значение настройки `leanAgents`; королева роя всегда облегчённая (b-013).
    */
   lean?: boolean;
+  /**
+   * Откуда сессия (спека запуска рецепта, 5.1): только внутренние обвязки хоста (ассистент, запуск рецепта). Маршруты
+   * агента и метод окна поле не передают. Без него `create` выводит его сам: рой → `swarm`, движок → `engine`,
+   * сессия-вызывающий → `agent`; человек — без поля.
+   */
+  origin?: string;
+  /** Сессия создаётся запуском рецепта (спека запуска рецепта, 5.3, 5.6): переносится в запись как есть. */
+  recipeStart?: { key: string; row: number; at: string };
+}
+
+/**
+ * Обвязка ассистента острова (карточки действий, Telegram): его вход → вход `create`. Сессия ассистента — не человека
+ * (спека запуска рецепта, 5.1), поэтому несёт `origin: 'assistant'` на любой ветке `create`, в том числе с пустой задачей.
+ * `exactOptionalPropertyTypes`: zod даёт `role?: … | undefined`, а `CreateSessionInput` явного `undefined` ключом не
+ * принимает — как в `sessionsCreate` (methods/sessions.ts). Отсутствующая `model` остаётся без ключа, явный `null` доходит.
+ */
+export function assistantSessionInput(input: Omit<Params<'sessions.create'>, 'kimiPermissionMode'>): CreateSessionInput {
+  const { worktree, model, effort, role, agent, lean, ...rest } = input;
+  return {
+    ...rest,
+    origin: 'assistant',
+    ...(role === undefined ? {} : { role }),
+    ...(agent === undefined ? {} : { agent }),
+    ...(worktree === undefined ? {} : { worktree }),
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+    ...(lean === undefined ? {} : { lean }),
+  };
 }
 
 export type LaunchMode = 'launch' | 'resume' | 'new';
@@ -1960,11 +1988,15 @@ export function createSessionsService(
     choice: LaunchChoice,
     lean: boolean | undefined,
     kimiPermissionMode: KimiPermissionMode | undefined,
+    source: Pick<WorkSession, 'origin' | 'recipeStart'>,
   ): Promise<void> {
     const trimmed = label.trim();
     await updateMap(ref.projectPath, ref.workId, (map) => {
       const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
       if (session === undefined) return;
+      // Происхождение ложится в ту же запись, что выбор, до запуска процесса: сессии с процессом без поля не бывает.
+      if (source.origin !== undefined) session.origin = source.origin;
+      if (source.recipeStart !== undefined) session.recipeStart = source.recipeStart;
       if (trimmed !== '') session.label = trimmed;
       session.provider = provider;
       session.role = role;
@@ -2034,6 +2066,13 @@ export function createSessionsService(
     if (input.requestedBy !== undefined && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
     if (input.swarm !== undefined && (input.requestedBy === ENGINE || workId === null || !task.trim() || input.swarm.kind === 'add' && input.requestedBy === undefined)) throw new HostError('bad_request', hostText('swarmSessionNeedsCaller'));
     const agentConfig = input.requestedBy === undefined && input.swarm === undefined ? undefined : (await loadConfig()).config;
+    // Происхождение (спека запуска рецепта, 5.1): по нему хост решает, кто может запускать рецепты. Пишется на всех трёх
+    // ветках ниже; нет поля — сессию завёл человек.
+    const origin = input.origin ?? (input.swarm !== undefined ? 'swarm' : input.requestedBy === ENGINE ? 'engine' : input.requestedBy !== undefined ? 'agent' : undefined);
+    const source: Pick<WorkSession, 'origin' | 'recipeStart'> = {
+      ...(origin === undefined ? {} : { origin }),
+      ...(input.recipeStart === undefined ? {} : { recipeStart: input.recipeStart }),
+    };
     if (parent !== null) throw new HostError('bad_request', hostText('childSessionsUnsupported'));
     // Secret-dependent GLM must refuse before every create branch. Other providers keep their
     // existing create/launch failure behavior; all launches still use the shared preflight below.
@@ -2085,7 +2124,7 @@ export function createSessionsService(
       const created = await timer.step('record', () => createNewSession(projectPath, null, trial, trialProtocol));
       const ref = { projectPath, workId: created.workId, sessionId: created.session.id };
       logged.sessionId = ref.sessionId;
-      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode));
+      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode, source));
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, false));
       return timer.step('launch', () => createInteractive(ref, 'new', choice));
     }
@@ -2094,7 +2133,7 @@ export function createSessionsService(
       const created = await timer.step('record', () => createNewSession(projectPath, workId, trial, trialProtocol));
       const ref = { projectPath, workId, sessionId: created.session.id };
       logged.sessionId = ref.sessionId;
-      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode));
+      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode, source));
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, false));
       return timer.step('launch', () => createInteractive(ref, 'new', choice));
     }
@@ -2119,6 +2158,7 @@ export function createSessionsService(
         ...(lean === undefined ? {} : { lean }),
         ...(kimiPermissionMode === undefined ? {} : { kimiPermissionMode }),
         ...(trial === undefined ? {} : { trial }),
+        ...source,
       }, agentConfig === undefined ? undefined : (map, sessionId) => {
         const limits = limitsFromConfig(agentConfig);
         if (input.swarm !== undefined) {

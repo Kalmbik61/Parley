@@ -172,7 +172,7 @@ import { createSilentEndings } from './endings/silent-endings.js';
 import { createGrokJournalSessions } from './grok/journal-session.js';
 import { createGrokSessions } from './grok/sessions.js';
 import { grokSessionState } from './methods/grok.js';
-import { createSessionsService } from './sessions/sessions-service.js';
+import { assistantSessionInput, createSessionsService } from './sessions/sessions-service.js';
 import { createOpencodeSupervisor } from './opencode/server.js';
 import { createOpencodeBridge } from './opencode/events.js';
 import { providerLaunchEnv } from './sessions/provider-env.js';
@@ -1167,20 +1167,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     endpoint: { origin: () => hookServer.origin(), setToken: (run) => assistantEndpoint.setToken(run) },
     // Шаги плана карточки `actions` (спека 2026-10-28, 6.1): те же функции хоста, что зовёт окно.
     createWork: async (input) => (await createWork(input.projectPath, { title: input.title, goal: input.goal })).work.id,
-    // `exactOptionalPropertyTypes`: zod даёт `role?: … | undefined`, а `CreateSessionInput` явного `undefined` ключом не принимает —
-    // как в `sessionsCreate` (methods/sessions.ts). Отсутствующая `model` остаётся без ключа, явный `null` доходит.
-    createSession: (input) => {
-      const { worktree, model, effort, role, agent, lean, ...rest } = input;
-      return sessionsService.create({
-        ...rest,
-        ...(role === undefined ? {} : { role }),
-        ...(agent === undefined ? {} : { agent }),
-        ...(worktree === undefined ? {} : { worktree }),
-        ...(model === undefined ? {} : { model }),
-        ...(effort === undefined ? {} : { effort }),
-        ...(lean === undefined ? {} : { lean }),
-      });
-    },
+    // Вход ассистента → вход `create` с `origin: 'assistant'` (спека запуска рецепта, 5.1).
+    createSession: (input) => sessionsService.create(assistantSessionInput(input)),
     resume: (ref, prompt) => sessionsService.launch(ref, 'resume', { by: 'human', ...(prompt === null ? {} : { prompt }) }),
     interrupt: (ref) => feedService.interrupt(ref),
     stopSession: (ref) => sessionsService.stop(ref, 'human'),
