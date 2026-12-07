@@ -312,4 +312,29 @@ describe('BoardCardView · диспетчер', () => {
     expect(commits).toBe(before);
     act(() => { useConsentsStore.setState({ cards: [] }); useActivityStore.setState({ byRef: {} }); });
   });
+
+  it('строки причин переносятся до трёх строк, отсчёт остаётся в одной; карточка без записи как раньше', () => {
+    put([record({ state: 'failed', reason: 'session-closed', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const ended = document.querySelector('[data-board-dispatch="failed"]')!;
+    expect(ended.className).toContain('line-clamp-3');
+    expect(ended.className).toContain('[overflow-wrap:anywhere]');
+    expect(ended.className).not.toContain('truncate');
+    expect(ended.getAttribute('title')).toContain('the session was closed');
+    cleanup();
+    put([record({ state: 'needs-you', reason: 'reported-failed', detail: 'tests do not build', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="needs-you"] span')!.className).toContain('line-clamp-3');
+    cleanup();
+    put([record({ reason: 'limit-work' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const spans = [...document.querySelectorAll('[data-board-dispatch="waiting"] span')];
+    expect(spans[0]!.className).toContain('truncate');
+    expect(spans[1]!.className).toContain('line-clamp-3');
+    cleanup();
+    put([]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch]')).toBeNull();
+    expect(names()).toEqual(['send-to', 'delegate']);
+  });
 });

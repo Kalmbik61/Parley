@@ -121,28 +121,28 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
       )}
       {alive !== null && aliveLine !== '' && (state === 'backlog' || state === 'in-progress') && (
         <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground" data-board-dispatch={alive.state}>
-          <span className="min-w-0 truncate" title={aliveLine}>{aliveLine}</span>
-          {state === 'backlog' && waitLine(alive) !== '' && <span className="min-w-0 truncate" title={waitLine(alive)}>{waitLine(alive)}</span>}
+          <span className={alive.state === 'waiting' ? 'min-w-0 truncate' : 'line-clamp-3 min-w-0 [overflow-wrap:anywhere]'} title={aliveLine}>{aliveLine}</span>
+          {state === 'backlog' && waitLine(alive) !== '' && <span className="line-clamp-3 min-w-0 [overflow-wrap:anywhere]" title={waitLine(alive)}>{waitLine(alive)}</span>}
         </div>
       )}
       {returnFailed !== null && (
-        <div className="min-w-0 truncate text-xs text-muted-foreground" title={dispatchLine(returnFailed, now, null)} data-board-dispatch="return-failed">{dispatchLine(returnFailed, now, null)}</div>
+        <div className="line-clamp-3 min-w-0 [overflow-wrap:anywhere] text-xs text-muted-foreground" title={dispatchLine(returnFailed, now, null)} data-board-dispatch="return-failed">{dispatchLine(returnFailed, now, null)}</div>
       )}
       {state === 'backlog' && alive === null && last !== null && (
-        <div className="min-w-0 truncate text-xs text-muted-foreground" title={dispatchLine(last, now, null)} data-board-dispatch={last.state}>{dispatchLine(last, now, null)}</div>
+        <div className="line-clamp-3 min-w-0 [overflow-wrap:anywhere] text-xs text-muted-foreground" title={dispatchLine(last, now, null)} data-board-dispatch={last.state}>{dispatchLine(last, now, null)}</div>
       )}
       {state === 'backlog' && alive?.state === 'waiting' && (
         <div className="flex flex-wrap gap-1.5">
-          <Button type="button" size="sm" data-card-action="dispatch-start-now" onClick={() => { void dispatchAction(bridge, 'board.dispatch.startNow', alive); }}>{S.board.dispatch.startNow}</Button>
-          <Button type="button" size="sm" variant="outline" data-card-action="dispatch-cancel" onClick={() => { void dispatchAction(bridge, 'board.dispatch.cancel', alive); }}>{S.board.dispatch.cancel}</Button>
+          <Button type="button" size="sm" data-card-action="dispatch-start-now" onClick={() => { void dispatchAction(bridge, 'board.dispatch.startNow', alive, project.projectPath); }}>{S.board.dispatch.startNow}</Button>
+          <Button type="button" size="sm" variant="outline" data-card-action="dispatch-cancel" onClick={() => { void dispatchAction(bridge, 'board.dispatch.cancel', alive, project.projectPath); }}>{S.board.dispatch.cancel}</Button>
         </div>
       )}
       {state === 'backlog' && alive === null && last !== null && (
         <div className="flex flex-wrap gap-1.5">
           <Button type="button" size="sm" data-card-action="dispatch-start-again" disabled={last.attempts >= ATTEMPTS_MAX}
             {...(last.attempts >= ATTEMPTS_MAX ? { title: S.board.dispatch.attemptsUsed(ATTEMPTS_MAX) } : null)}
-            onClick={() => { void dispatchAction(bridge, 'board.dispatch.retry', last); }}>{S.board.dispatch.startAgain}</Button>
-          <Button type="button" size="sm" variant="outline" data-card-action="dispatch-clear" onClick={() => { void dispatchAction(bridge, 'board.dispatch.clear', last); }}>{S.board.dispatch.clear}</Button>
+            onClick={() => { void dispatchAction(bridge, 'board.dispatch.retry', last, project.projectPath); }}>{S.board.dispatch.startAgain}</Button>
+          <Button type="button" size="sm" variant="outline" data-card-action="dispatch-clear" onClick={() => { void dispatchAction(bridge, 'board.dispatch.clear', last, project.projectPath); }}>{S.board.dispatch.clear}</Button>
         </div>
       )}
       {state === 'backlog' && sendingTo !== undefined && <div className="min-w-0 truncate text-xs text-muted-foreground" data-board-sending="">{S.board.sending(sendingTo)}</div>}
@@ -161,7 +161,7 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
       {state === 'in-progress' && (targetLost || alive?.state === 'needs-you' || alive?.state === 'returning' || returnFailed !== null) && (
         <div className="flex flex-wrap gap-1.5">
           {alive?.state === 'needs-you' && (
-            <Button type="button" size="sm" data-card-action="dispatch-keep-waiting" onClick={() => { void dispatchAction(bridge, 'board.dispatch.keepWaiting', alive); }}>{S.board.dispatch.keepWaiting}</Button>
+            <Button type="button" size="sm" data-card-action="dispatch-keep-waiting" onClick={() => { void dispatchAction(bridge, 'board.dispatch.keepWaiting', alive, project.projectPath); }}>{S.board.dispatch.keepWaiting}</Button>
           )}
           <Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button>
         </div>
