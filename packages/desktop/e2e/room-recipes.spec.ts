@@ -213,7 +213,7 @@ test.describe('сессия запускает рецепт (sg-98)', () => {
   let home: string;
   let mcpLog: string;
   let app: ElectronApplication | null = null;
-  const shotsDir = path.resolve(dirname, '../../../docs/audits/2026-12-07/session-start-recipe-screens');
+  const shotsDir = path.resolve(dirname, '../test-results/session-start-recipe');
 
   type McpResult = { session: string; tool: string; isError: boolean; text: string };
   const readLog = async (): Promise<McpResult[]> =>
@@ -318,6 +318,7 @@ test.describe('сессия запускает рецепт (sg-98)', () => {
       await chip.click();
       await expect(window.locator('[data-recipe-started-by]')).toBeVisible();
       await window.waitForTimeout(600);
+      await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
       await window.screenshot({ path: path.join(shotsDir, file) });
       await window.keyboard.press('Escape');
       await expect(window.locator('[data-recipe-started-by]')).toHaveCount(0);
