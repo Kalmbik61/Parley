@@ -319,6 +319,20 @@ export { BUILTIN_RECIPES } from './recipes/builtin.js';
 export { listRecipeCatalog, expandRecipe, recipeCatalogView, snapshotRecipe } from './recipes/catalog.js';
 export { parseProjectRecipe, projectRecipeId } from './recipes/parse.js';
 export { recipeLaunchRows, launchModel, launchEffort } from './recipes/launch-rows.js';
+export {
+  RECIPE_REFUSED_BUILTIN_ROLES,
+  RECIPE_STARTABLE_MODES,
+  RECIPE_STARTS_PER_HOUR,
+  checkRecipeCaller,
+  checkRecipeMode,
+  checkRecipeStartRate,
+  recipeStartKey,
+  recipeToolHidden,
+  roleMayStartRecipe,
+  roomByStartKey,
+  sessionsByStartKey,
+} from './recipes/start-rules.js';
+export type { RecipeStartRefusal } from './recipes/start-rules.js';
 export type { LaunchProviderInfo, RecipeLaunchRow } from './recipes/launch-rows.js';
 export {
   AGENT_DOCUMENT_MAX_BYTES,
