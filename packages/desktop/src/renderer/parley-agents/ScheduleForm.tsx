@@ -118,10 +118,13 @@ export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.El
         </div>
       </div>
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
-        {problem !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-problem>{problem}</p>}
-        <p className="text-xs text-muted-foreground" data-schedule-notes>
-          {F.whileOpen} {F.expires(SCHEDULE_EXPIRY_DAYS)}{editing && ` ${F.editResets}`}
-        </p>
+        {problem !== null
+          ? <p role="alert" className="break-words text-xs text-destructive" data-schedule-problem>{problem}</p>
+          : (
+            <p className="text-xs text-muted-foreground" data-schedule-notes>
+              {F.whileOpen} {F.expires(SCHEDULE_EXPIRY_DAYS)}{editing && ` ${F.editResets}`}
+            </p>
+          )}
         {error !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-error>{error}</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={!canSave} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>

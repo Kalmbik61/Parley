@@ -94,7 +94,7 @@ it('строка о предельном времени в сутки: с рас
   expect(document.querySelector('[data-schedule-per-day]')?.textContent).toBe('about 96 runs a day');
 });
 
-it('причина, по которой Save выключен, стоит в нижней неподвижной части рядом с Save, а не в прокручиваемой', async () => {
+it('в нижней неподвижной части одна строка над кнопками: причина (alert), а пока причины нет — заметки', async () => {
   setup();
   await ready();
   task('Look');
@@ -103,12 +103,13 @@ it('причина, по которой Save выключен, стоит в н�
   expect(problem.textContent).toBe(L.problems.tooShort(15));
   expect(problem.getAttribute('role')).toBe('alert');
   expect(problem.closest('.overflow-y-auto')).toBeNull();
-  const notes = document.querySelector('[data-schedule-notes]') as HTMLElement;
-  expect(problem.parentElement).toBe(notes.parentElement);
   expect(problem.parentElement).toBe(save().parentElement?.parentElement);
-  expect(problem.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(document.querySelector('[data-schedule-notes]')).toBeNull();
   // Строка про запуски в сутки остаётся под полем, в прокручиваемой части.
   expect(document.querySelector('[data-schedule-per-day]')?.closest('.overflow-y-auto')).not.toBeNull();
+  every('15');
+  expect(document.querySelector('[data-schedule-problem]')).toBeNull();
+  expect(document.querySelector('[data-schedule-notes]')).not.toBeNull();
 });
 
 it('интервал меньше 15 минут не даёт сохранить, объяснение под полем; 15 — даёт', async () => {
