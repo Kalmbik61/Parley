@@ -406,6 +406,33 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (running === null) await settle(withRef, session, true, { state: 'cancelled', reason: null });
   }
 
+  /**
+   * Метка прежней записи этой карточки, чья сессия ещё в карте своей работы и не закрыта; `null` — таких нет;
+   * `undefined` — карту не прочитать (старта нет, запись ждёт). Список конечен: живые записи и последние 20 завершённых
+   * на карточку (`listProject`); своя прежняя попытка тоже считается.
+   */
+  async function openPreviousRun(row: DispatchRow, ownMap: WorkMap): Promise<string | null | undefined> {
+    const maps = new Map<string, WorkMap>([[`${row.workProjectPath}\u0000${row.workId}`, ownMap]]);
+    for (const earlier of store.listProject(row.cardProjectPath)) {
+      const sessionId = earlier.cardId === row.cardId ? runSessionId(earlier) : null;
+      if (sessionId === null) continue;
+      const key = `${earlier.workProjectPath}\u0000${earlier.workId}`;
+      let map = maps.get(key);
+      if (map === undefined) {
+        try {
+          map = await deps.readMap(earlier.workProjectPath, earlier.workId);
+        } catch (error) {
+          log(`board dispatcher: could not read the workspace of ${earlier.id} before starting ${row.id}: ${message(error)}`);
+          return undefined;
+        }
+        maps.set(key, map);
+      }
+      const session = map.sessions.find((candidate) => candidate.id === sessionId);
+      if (session !== undefined && session.lifecycle !== 'closed') return earlier.label ?? '';
+    }
+    return null;
+  }
+
   /** Проверки перед стартом и шаг 1; не прошло — запись остаётся `waiting` с причиной, попытка не тратится. */
   async function tryStart(listed: DispatchRow): Promise<void> {
     const row = store.get(listed.id);
@@ -436,6 +463,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
     if (map.work.status !== 'active') {
       write(row.id, { state: 'cancelled', reason: 'work-unavailable' }, { state: 'waiting' });
+      return;
+    }
+    // S1: прежняя сессия этой карточки ещё открыта (человек забрал карточку, но сессию не закрыл) — вторую не стартуем.
+    const previous = await openPreviousRun(row, map);
+    if (previous === undefined) return;
+    if (previous !== null) {
+      waitWith('previous-run-open', previous);
       return;
     }
     let title: string | null = null;

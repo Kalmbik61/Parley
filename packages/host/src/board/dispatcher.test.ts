@@ -1090,3 +1090,39 @@ describe('board dispatcher: corrections R1–R5', () => {
     expect(t.moveCard).not.toHaveBeenCalled();
   });
 });
+
+describe('board dispatcher: S1 — one live session per card', () => {
+  it('карточку забрали, сессия открыта: новый Delegate ждёт previous-run-open с меткой; сессию закрыли — стартует сам', async () => {
+    const t = setup();
+    const first = await running(t);
+    const label = t.row(first.id).label!;
+    delete t.card().taken; // человек вернул карточку в Backlog, сессию не закрыл
+    t.card().state = 'backlog';
+    await t.dispatcher.tick();
+    expect(t.row(first.id).state).toBe('cancelled');
+    const second = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.create).toHaveBeenCalledTimes(1);
+    expect(t.row(second.id)).toMatchObject({ state: 'waiting', reason: 'previous-run-open', detail: label, attempts: 0 });
+    expect(t.store.startsSince(WORK, new Date(T0).toISOString())).toBe(1);
+    transitionSession(t.work, first.sessionId, 'closed');
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.create).toHaveBeenCalledTimes(2);
+    expect(t.row(second.id).state).toBe('running');
+  });
+
+  it('своя прежняя попытка тоже считается: Start again при открытой сессии ждёт', async () => {
+    const t = setup();
+    const first = await running(t);
+    delete t.card().taken;
+    t.card().state = 'backlog';
+    await t.dispatcher.tick();
+    expect(t.dispatcher.retry(first.id)?.state).toBe('waiting');
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.create).toHaveBeenCalledTimes(1);
+    expect(t.row(first.id)).toMatchObject({ state: 'waiting', reason: 'previous-run-open' });
+  });
+});

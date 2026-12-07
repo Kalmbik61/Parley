@@ -20,6 +20,7 @@ export const dispatchReason = z.enum([
   'session-closed', 'room-archived',
   'reported-failed', 'cannot-wake', 'silent', 'room-no-lead', 'plan-cancelled',
   'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed',
+  'previous-run-open',
 ]);
 export const dispatchTrigger = z.enum(['delegate', 'rule:in-progress', 'rule:review']);
 export const dispatchTarget = z.union([

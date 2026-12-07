@@ -31,7 +31,8 @@ export type DispatchReason =
   | 'start-failed' | 'provider-unavailable' | 'role-missing' | 'recipe-gone' | 'taken-elsewhere' | 'card-gone' | 'work-unavailable'
   | 'session-closed' | 'room-archived'
   | 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled'
-  | 'done-without-card' | 'overdue' | 'waited-too-long' | 'attempts-used' | 'retries-used' | 'return-failed';
+  | 'done-without-card' | 'overdue' | 'waited-too-long' | 'attempts-used' | 'retries-used' | 'return-failed'
+  | 'previous-run-open';
 
 export interface DispatchRow {
   id: string; // bd<n>, например bd7
