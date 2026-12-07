@@ -1,7 +1,7 @@
 /** Чего ждёт сессия записи `running` по живому состоянию окна — тем же, что рисует сайдбар (`sessionAttention`, карточки согласия). */
 import type { WindowWorkEntry } from '@parley/core';
 import type { ConsentCard, DispatchView } from '@parley/protocol';
-import { sessionAttention } from '../attention/derive.js';
+import { roomAwaitsDecision, sessionAttention } from '../attention/derive.js';
 import { activityFor } from '../store/activity.js';
 import type { ActivityByRef } from './target-info.js';
 import { trustCardFor } from '../store/consents.js';
@@ -11,6 +11,11 @@ export function runWait(row: DispatchView | null, entries: readonly WindowWorkEn
   if (row === null || row.state !== 'running' || row.runRef === null) return null;
   const [workId, sessionId] = row.runRef.split('/');
   const entry = entries.find(item => item.projectPath === row.workProjectPath && item.map.work.id === workId);
+  // Запуск рецепта: ждёт ли комната решения человека (план ведущего) — аренда не тикает, карточка говорит об этом.
+  if (sessionId !== undefined && sessionId.startsWith('r-')) {
+    const room = entry?.map.rooms.find(item => item.id === sessionId);
+    return room !== undefined && roomAwaitsDecision(room) ? 'plan' : null;
+  }
   const session = entry?.map.sessions.find(item => item.id === sessionId);
   if (entry === undefined || session === undefined || workId === undefined) return null;
   const live = activityFor(activity, { projectPath: entry.projectPath, workId, sessionId: session.id })?.activity ?? null;

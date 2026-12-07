@@ -10,7 +10,7 @@ import { useActivityStore } from '../store/activity.js';
 import { useConsentsStore } from '../store/consents.js';
 import { useDispatchStore } from './dispatch-store.js';
 import type { DispatchView } from '@parley/protocol';
-import { activityMap, makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { BoardCardView } from './BoardCardView.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
 import type { BacklogState } from '@parley/protocol';
@@ -336,5 +336,19 @@ describe('BoardCardView · диспетчер', () => {
     render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
     expect(document.querySelector('[data-board-dispatch]')).toBeNull();
     expect(names()).toEqual(['send-to', 'delegate']);
+  });
+
+  it('запуск рецепта: комната ждёт плана — «Waits for you: the room plan»; план принят — снова From the board; в архиве — Failed', () => {
+    const room = { ...makeRoom('r-01', 'Plan'), proposal: { id: 'p-01', from: 's-01', text: 'plan', rev: 0, at: '2026-12-08T10:00:00.000Z' } };
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [room] })] });
+    put([record({ state: 'running', attempts: 1, runRef: 'w-01/r-01', target: { kind: 'recipe', recipeId: 'builtin:plan-build' } })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/r-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText('Waits for you: the room plan')).toBeTruthy();
+    act(() => { useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [{ ...room, proposal: null }] })] }); });
+    expect(screen.getByText('From the board · attempt 1 of 3')).toBeTruthy();
+    cleanup();
+    put([record({ state: 'failed', reason: 'room-archived', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText('Failed: the room was archived')).toBeTruthy();
   });
 });

@@ -58,7 +58,7 @@ function returnCause(code: string): string {
 }
 
 /** Чего ждёт живая сессия записи `running`: спрашивает человека или запуск ждёт согласия (решает окно по живому состоянию). */
-export type RunWait = 'asks' | 'consent' | null;
+export type RunWait = 'asks' | 'consent' | 'plan' | null;
 
 /** Номер попытки для строки: у записи без начатых попыток («Not started») суффикса нет. */
 const attempt = (row: DispatchView): string => (row.attempts > 0 ? ` · ${S.board.dispatch.attemptOf(row.attempts, ATTEMPTS_MAX)}` : '');
@@ -72,6 +72,7 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       const session = row.runRef === null || map === null ? undefined : map.sessions.find(item => item.id === row.runRef!.slice(row.runRef!.lastIndexOf('/') + 1));
       if (wait === 'asks') return S.board.dispatch.waitsFor(S.board.dispatch.asksYou);
       if (wait === 'consent') return S.board.dispatch.waitsFor(S.board.dispatch.needsConsent);
+      if (wait === 'plan') return S.board.dispatch.waitsFor(S.board.dispatch.roomPlan);
       return session?.lifecycle === 'pending' ? S.board.dispatch.queued : S.board.dispatch.fromBoard(row.attempts, ATTEMPTS_MAX);
     }
     case 'needs-you':
@@ -82,6 +83,8 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (row.reason === 'return-failed') return S.board.dispatch.failed(`${row.detail === '' ? '' : `${returnCause(row.detail)}. `}${S.board.dispatch.returnFailed}`);
       if (row.reason === 'retries-used') return `${S.board.dispatch.failedAfterTries(RETRIES_MAX, retriesCause(row))}${attempt(row)}`;
       if (row.reason === 'attempts-used') return S.board.dispatch.attemptsUsed(ATTEMPTS_MAX);
+      // Комната в архиве — строка спеки этапа 2 слово в слово, без номера попытки.
+      if (row.reason === 'room-archived') return S.board.dispatch.failed(reasonText(row));
       return `${S.board.dispatch.failed(reasonText(row))}${attempt(row)}`;
     case 'expired': return S.board.dispatch.notStarted(reasonText(row));
     case 'cancelled': return S.board.dispatch.cancelled(reasonText(row));

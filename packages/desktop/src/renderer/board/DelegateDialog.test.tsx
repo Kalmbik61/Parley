@@ -15,6 +15,14 @@ vi.mock('./board-actions.js', () => actions);
 vi.mock('sonner', () => ({ toast: vi.fn() }));
 
 const role = (id: string, name: string, source: string, provider = 'claude'): unknown => ({ id, name, description: '', source, provider, model: null, effort: null, readOnly: false });
+const recipes = (list: Array<[string, string, string[]]>): unknown => ({
+  partial: false, diagnostics: [],
+  entries: list.map(([id, name, statuses]) => ({
+    status: 'valid',
+    recipe: { id, source: 'builtin', name, description: '', mode: 'free', playbook: '', agents: [] },
+    agents: statuses.map((status, index) => ({ choice: { role: index === 0 ? 'builtin:planner' : 'builtin:executor', worktree: false, lead: index === 0 }, status, resolved: null })),
+  })),
+});
 const bridge = { call: vi.fn(), on: vi.fn() };
 const answers: Record<string, unknown> = {};
 const card = (inbox = false, projectPath = '/p', patch: Partial<BacklogRow> = {}): BoardCard => {
@@ -32,6 +40,7 @@ beforeEach(() => {
     'providers.list': { providers: [{ id: 'claude', label: 'Claude', available: true }, { id: 'codex', label: 'Codex', available: true }, { id: 'qwen', label: 'Qwen', available: false }] },
     'roles.list': { roles: [role('builtin:executor', 'Executor', 'builtin'), role('parley:my-role', 'My role', 'parley'), role('codex:fixer', 'Fixer', 'codex', 'codex')], diagnostics: [], partial: false },
     'worktrees.available': { available: true },
+    'recipes.list': recipes([['builtin:review', 'Review', ['ready', 'ready']], ['builtin:plan-build', 'Plan, build, review', ['ready', 'role-missing']]]),
   });
   actions.ensureId.mockReset();
   actions.ensureId.mockImplementation(async () => { order.push('ensureId'); return { id: 'b-001', version: 'v1' }; });
@@ -117,6 +126,45 @@ describe('DelegateDialog', () => {
 
   it('providersFor: переносимая роль — любой доступный', () => {
     expect(providersFor({ source: 'builtin', provider: 'claude' }, [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }])).toHaveLength(2);
+  });
+});
+
+describe('DelegateDialog · рецепт', () => {
+  const pick = async (id: string): Promise<void> => {
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="recipe"]')!); });
+    fireEvent.change(document.querySelector('[data-delegate-field="recipe"]')!, { target: { value: id } });
+  };
+
+  it('рецепт уходит как { kind: recipe, recipeId } с обоими путями; строка про free и discussion видна', async () => {
+    const onClose = await open();
+    await pick('builtin:review');
+    expect(screen.getByText('The board can start any recipe, including free and discussion rooms: your Delegate is the Go.')).toBeTruthy();
+    expect(document.querySelectorAll('[data-delegate-recipe-agents] li')).toHaveLength(2);
+    await go();
+    expect(order).toEqual(['ensureId', 'delegate']);
+    expect(delegateCall()?.[1]).toEqual({ projectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-01',
+      target: { kind: 'recipe', recipeId: 'builtin:review' }, provider: 'claude', model: null, worktree: false });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('рецепт с неготовой ролью недоступен: подсказка с ролью, кнопка выключена', async () => {
+    await open();
+    await pick('builtin:plan-build');
+    expect(document.querySelector('[data-agent-status="role-missing"]')!.textContent).toContain('Role not found: builtin:executor');
+    expect(screen.getByText(S.board.dispatch.recipeUnavailable)).toBeTruthy();
+    expect(document.querySelector('[data-card-action="delegate-go"]')!.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('рецепт не выбран — кнопка выключена; без recipes.list переключателя нет, форма как для роли', async () => {
+    await open();
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="recipe"]')!); });
+    expect(document.querySelector('[data-card-action="delegate-go"]')!.hasAttribute('disabled')).toBe(true);
+    cleanup();
+    answers['recipes.list'] = undefined;
+    await open();
+    expect(document.querySelector('[data-delegate-mode]')).toBeNull();
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'builtin:executor' } });
   });
 });
 

@@ -38,6 +38,9 @@ describe('dispatchLine', () => {
     const running = row({ state: 'running', attempts: 1, runRef: 'w-01/s-01' });
     expect(dispatchLine(running, NOW, null, 'asks')).toBe('Waits for you: the session asks you something');
     expect(dispatchLine(running, NOW, null, 'consent')).toBe('Waits for you: the launch needs your consent');
+    expect(dispatchLine(running, NOW, null, 'plan')).toBe('Waits for you: the room plan');
+    expect(dispatchLine(row({ state: 'needs-you', reason: 'room-no-lead' }), NOW, null)).toBe('Waits for you: the room has no live lead');
+    expect(dispatchLine(row({ state: 'needs-you', reason: 'plan-cancelled' }), NOW, null)).toBe('Waits for you: the room plan was cancelled');
     expect(dispatchLine(running, NOW, map, 'asks')).toBe('Waits for you: the session asks you something');
     expect(dispatchLine(row({ state: 'needs-you', reason: 'reported-failed', detail: 'tests do not build' }), NOW, null))
       .toBe('Waits for you: the session reported failed: tests do not build');
@@ -47,7 +50,7 @@ describe('dispatchLine', () => {
     expect(dispatchLine(row({ state: 'needs-you', reason: 'silent', detail: 'workspace-unreadable' }), NOW, null)).toBe('Waits for you: the workspace could not be read');
     expect(dispatchLine(row({ state: 'failed', reason: 'session-closed', attempts: 1 }), NOW, null))
       .toBe('Failed: the session was closed before it handed in the card · attempt 1 of 3');
-    expect(dispatchLine(row({ state: 'failed', reason: 'room-archived', attempts: 1 }), NOW, null)).toBe('Failed: the room was archived · attempt 1 of 3');
+    expect(dispatchLine(row({ state: 'failed', reason: 'room-archived', attempts: 1 }), NOW, null)).toBe('Failed: the room was archived');
     expect(dispatchLine(row({ state: 'failed', reason: 'retries-used', attempts: 1 }), NOW, null))
       .toBe('Failed after 5 tries: the retries are used · attempt 1 of 3');
     expect(dispatchLine(row({ state: 'failed', reason: 'retries-used', detail: 'limit-work', attempts: 1 }), NOW, null))

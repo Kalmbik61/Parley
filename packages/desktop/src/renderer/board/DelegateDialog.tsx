@@ -1,7 +1,10 @@
-/** Форма «Delegate…» (этап 1): роль, провайдер, работа, свой worktree. Модель и усилие не спрашиваются — их берёт роль. */
+/**
+ * Форма «Delegate…»: роль или рецепт (этап 2), провайдер, работа, свой worktree. Модель и усилие не спрашиваются — их берёт роль.
+ * Рецепт уходит как `{ kind: 'recipe', recipeId }`; форма показывает состав и статусы ролей, а рецепт с неготовой ролью недоступен.
+ */
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import type { RoleSummary } from '@parley/core';
+import type { RecipeCatalogView, RecipeEntryView, RoleSummary } from '@parley/core';
 import { roleIsPortable } from '@parley/core/role-choice';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
@@ -18,6 +21,14 @@ import type { BoardBridge } from './board-store.js';
 import { useDispatchStore } from './dispatch-store.js';
 
 const DEFAULT_ROLE = 'builtin:executor';
+type Mode = 'role' | 'recipe';
+type ValidRecipe = Extract<RecipeEntryView, { status: 'valid' }>;
+
+/** Не-`ready` строка делает рецепт недоступным: подсказка называет роль. */
+function notReady(entry: ValidRecipe): { role: string; status: string }[] {
+  return entry.agents.filter(agent => agent.status !== 'ready').map(agent => ({ role: agent.choice.role, status: agent.status }));
+}
+const roleLabel = (id: string): string => id.slice(id.indexOf(':') + 1);
 interface ProviderChoice { id: string; label: string }
 
 export interface DelegateDialogProps { bridge: BoardBridge; card: BoardCard; open: boolean; onClose(): void }
@@ -34,6 +45,9 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
   const entry = useMemo(() => dialogWorkOf(card.project, entries, activeKey), [card.project, entries, activeKey]);
   const [roles, setRoles] = useState<RoleSummary[]>([]);
   const [providers, setProviders] = useState<ProviderChoice[]>([]);
+  const [mode, setMode] = useState<Mode>('role');
+  const [catalog, setCatalog] = useState<RecipeCatalogView | null>(null);
+  const [recipeId, setRecipeId] = useState('');
   const [roleId, setRoleId] = useState(DEFAULT_ROLE);
   const [providerId, setProviderId] = useState('');
   const [worktree, setWorktree] = useState(false);
@@ -54,17 +68,21 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
         setRoles(result.roles);
         setRoleId(current => (result.roles.some(role => role.id === current) ? current : (result.roles.find(role => role.id === DEFAULT_ROLE) ?? result.roles[0])?.id ?? DEFAULT_ROLE));
       }, () => { if (!stale) setRoles([]); });
+      void bridge.call('recipes.list', { projectPath: workPath }).then(result => { if (!stale) setCatalog(result ?? null); }, () => { if (!stale) setCatalog(null); });
       void bridge.call('worktrees.available', { projectPath: workPath }).then(result => { if (!stale) setWorktreeAvailable(result.available); }, () => {});
     }
     return () => { stale = true; };
   }, [open, bridge, workPath]);
 
-  const role = roles.find(item => item.id === roleId);
+  const recipes = useMemo(() => (catalog?.entries ?? []), [catalog]);
+  const recipe = recipes.find((item): item is ValidRecipe => item.status === 'valid' && item.recipe.id === recipeId);
+  const recipeBlocked = mode === 'recipe' && (recipe === undefined || notReady(recipe).length > 0);
+  const role = mode === 'role' ? roles.find(item => item.id === roleId) : undefined;
   const choices = useMemo(() => providersFor(role, providers), [role, providers]);
   // Провайдер роли — по умолчанию; не подошёл или пропал — первый из подходящих.
   const provider = choices.some(item => item.id === providerId) ? providerId : (choices.find(item => item.id === role?.provider)?.id ?? choices[0]?.id ?? '');
   const noProvider = choices.length === 0;
-  const blocked = entry === null || noProvider || busy;
+  const blocked = entry === null || noProvider || busy || recipeBlocked;
 
   const submit = async (): Promise<void> => {
     if (entry === null || provider === '') return;
@@ -73,7 +91,7 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
       const { id } = await ensureId(bridge, card);
       await bridge.call('board.dispatch.delegate', {
         projectPath: card.project.projectPath, workProjectPath: entry.projectPath, cardId: id, workId: entry.map.work.id,
-        target: { kind: 'role', role: roleId }, provider, model: null, worktree: worktreeAvailable && worktree,
+        target: mode === 'recipe' ? { kind: 'recipe', recipeId } : { kind: 'role', role: roleId }, provider, model: null, worktree: worktreeAvailable && worktree,
       });
       void useDispatchStore.getState().refresh(bridge, card.project.projectPath);
       onClose();
@@ -94,6 +112,43 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
           <DialogDescription className="line-clamp-2 [overflow-wrap:anywhere]">{card.item.title}</DialogDescription>
         </DialogHeader>
         <div className="flex min-w-0 flex-col gap-2">
+          {catalog !== null && (
+            <div role="radiogroup" aria-label={D.modeRole + ' / ' + D.modeRecipe} className="flex gap-1.5" data-delegate-field="mode">
+              {(['role', 'recipe'] as const).map(value => (
+                <Button key={value} type="button" size="sm" variant={mode === value ? 'default' : 'outline'} role="radio" aria-checked={mode === value}
+                  data-delegate-mode={value} onClick={() => setMode(value)}>{value === 'role' ? D.modeRole : D.modeRecipe}</Button>
+              ))}
+            </div>
+          )}
+          {mode === 'recipe' ? (
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.recipeField}
+                <select value={recipeId} data-delegate-field="recipe" className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"
+                  onChange={event => setRecipeId(event.target.value)}>
+                  <option value="">{recipes.length === 0 ? D.noRecipes : S.recipes.none}</option>
+                  {recipes.map(item => item.status === 'valid'
+                    ? <option key={item.recipe.id} value={item.recipe.id}>{item.recipe.name}</option>
+                    : <option key={item.id} value={item.id} disabled>{S.recipes.invalidOption(item.file, S.recipes.reason[item.diagnostic.code] ?? item.diagnostic.code)}</option>)}
+                </select>
+              </label>
+              {recipe !== undefined && (
+                <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs" data-delegate-recipe-agents>
+                  {recipe.agents.map((agent, index) => (
+                    <li key={index} className="flex min-w-0 gap-1" data-agent-status={agent.status}>
+                      <span className="min-w-0 truncate" title={agent.choice.role}>{roleLabel(agent.choice.role)}{agent.choice.lead ? ' ★' : ''}</span>
+                      {agent.status !== 'ready' && (
+                        <span className="min-w-0 truncate text-destructive" title={agent.status === 'role-missing' ? S.recipes.roleMissing(agent.choice.role) : S.roles.unavailable}>
+                          {agent.status === 'role-missing' ? S.recipes.roleMissing(agent.choice.role) : `${S.roles.unavailable}: ${agent.status}`}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {recipe !== undefined && notReady(recipe).length > 0 && <p role="status" className="m-0 text-xs text-destructive" data-delegate-hint="recipe-unavailable">{D.recipeUnavailable}</p>}
+              <p className="m-0 text-xs text-muted-foreground" data-delegate-hint="recipe-note">{D.recipeNote}</p>
+            </div>
+          ) : (
           <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.roleField}
             <select value={roleId} data-delegate-field="role" className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"
               onChange={event => setRoleId(event.target.value)}>
@@ -101,6 +156,7 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
               {roles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </label>
+          )}
           <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.providerField}
             <select value={provider} data-delegate-field="provider" disabled={noProvider} className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"
               onChange={event => setProviderId(event.target.value)}>
