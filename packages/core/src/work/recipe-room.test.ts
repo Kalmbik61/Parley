@@ -31,10 +31,16 @@ describe('комната с рецептом одной функцией', () =>
 
   it('участник другой комнаты после создания из неё вышел', () => {
     const map = withSessions();
-    const old = addRoom(map, { title: 'Old', creator: HUMAN, members: ['s-01', 's-02'], lead: 's-01' });
+    addSession(map, { provider: 'claude', label: 'c', task: 'x' });
+    const old = addRoom(map, { title: 'Old', creator: HUMAN, members: ['s-01', 's-02', 's-03'], lead: 's-01' });
     const room = addRecipeRoom(map, mapLetterTx(map).letters, { ...init, members: ['s-02', 's-01'] });
     expect(room.id).not.toBe(old.id);
-    expect(map.rooms.find((r) => r.id === old.id)?.members).not.toContain('@s02');
+    const left = map.rooms.find((r) => r.id === old.id);
+    expect(left?.members).not.toContain('s-01');
+    expect(left?.members).not.toContain('s-02');
+    // Не участвовавший в новой комнате остаётся, а у ушедшего ведущего старой комнаты ведущего нет.
+    expect(left?.members).toEqual(['s-03']);
+    expect(left?.lead).toBeNull();
   });
 
   it('start пишется только если передан', () => {
