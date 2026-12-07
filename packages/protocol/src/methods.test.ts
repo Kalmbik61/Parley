@@ -806,7 +806,7 @@ describe('session role protocol compatibility', () => {
     expect(METHODS['sessions.create'].safeParse({ ...base, role: { source: 'unknown', name: 'planner' } }).success).toBe(false);
   });
   it('автор карточки доски: источник parley принят, неизвестный отклонён', () => {
-    const author = { projectPath: '/p', workId: 'w-1', sessionId: 's-1', label: 'Plan', revision: 1 };
+    const author = { projectPath: '/p', workId: 'w-1', sessionId: 's-1', label: 'Plan', revision: '1' };
     expect(backlogAuthor.safeParse({ ...author, role: { source: 'parley', name: 'watcher' } }).success).toBe(true);
     expect(backlogAuthor.safeParse({ ...author, role: { source: 'unknown', name: 'watcher' } }).success).toBe(false);
   });
