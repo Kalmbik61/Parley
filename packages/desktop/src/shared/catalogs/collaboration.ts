@@ -409,7 +409,10 @@ const en = {
         every: 'Run every',
         unit: 'Unit',
         units: { minutes: 'minutes', hours: 'hours', days: 'days' },
-        perDay: (n: number) => (n < 1 ? 'less than one run a day' : n === 1 ? 'about 1 run a day' : `about ${n} runs a day`),
+        /** `limit` — суточный предел времени без присмотра у всех расписаний вместе; без него фраза о нём опущена. */
+        perDay: (n: number, limit?: number) =>
+          (n < 1 ? 'less than one run a day' : n === 1 ? 'about 1 run a day' : `about ${n} runs a day`)
+          + (limit === undefined ? '' : `; all schedules share ${limit} minutes a day`),
         problems: {
           tooShort: (min: number) => `The shortest interval is ${min} minutes.`,
           tooLong: (days: number) => `The longest interval is ${days} days.`,
@@ -884,7 +887,9 @@ const ru = {
         every: 'Запускать раз в',
         unit: 'Единица',
         units: { minutes: 'минут', hours: 'часов', days: 'дней' },
-        perDay: (n: number) => (n < 1 ? 'меньше одного запуска в сутки' : `запусков в сутки: около ${n}`),
+        perDay: (n: number, limit?: number) =>
+          (n < 1 ? 'меньше одного запуска в сутки' : `запусков в сутки: около ${n}`)
+          + (limit === undefined ? '' : `; все расписания вместе получают ${limit} мин в сутки`),
         problems: {
           tooShort: (min: number) => `Самый короткий интервал — ${min} мин.`,
           tooLong: (days: number) => `Самый длинный интервал — ${days} дн.`,

@@ -1,7 +1,9 @@
 /**
  * Форма расписания: агент, проект, провайдер, модель, задание и интервал (число и единица). Поля цели общие с «Run now»
  * (`RunTargetFields`). Окно проверяет только то, что хост отвергнет заведомо (границы интервала, длина задания), и показывает
- * отказ хоста его словами. Расписание, удалённое при открытой форме, названо в форме, а сохранение выключено.
+ * отказ хоста его словами. Расписание, удалённое при открытой форме, названо в форме, а сохранение выключено. Строка о том, почему
+ * сохранить нельзя, стоит в нижней неподвижной части рядом с «Save»: в окне 800×500 поле интервала лежит у нижнего края
+ * прокручиваемой части, и подпись под ним ушла бы за край.
  */
 import { useId, useRef, useState } from 'react';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -37,6 +39,7 @@ export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.El
   const F = S.parleyAgents.schedules.form;
   const uid = useId();
   const agents = useParleyAgentsStore(s => s.agents);
+  const budget = useParleyAgentsStore(s => s.budget);
   const schedule = useParleyAgentsStore(s => (id === null ? undefined : s.schedules.find(row => row.id === id)));
   const editing = id !== null;
   // Начальные значения берутся один раз при открытии: поздняя перезагрузка списка не затирает то, что человек уже набрал.
@@ -111,11 +114,11 @@ export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.El
               </SelectContent>
             </Select>
           </div>
-          {entered && Number.isInteger(minutes) && minutes > 0 && <p className="text-xs text-muted-foreground" data-schedule-per-day>{F.perDay(runsPerDay(minutes))}</p>}
-          {problem !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-problem>{problem}</p>}
+          {entered && Number.isInteger(minutes) && minutes > 0 && <p className="text-xs text-muted-foreground" data-schedule-per-day>{F.perDay(runsPerDay(minutes), budget?.limitMinutes)}</p>}
         </div>
       </div>
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
+        {problem !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-problem>{problem}</p>}
         <p className="text-xs text-muted-foreground" data-schedule-notes>
           {F.whileOpen} {F.expires(SCHEDULE_EXPIRY_DAYS)}{editing && ` ${F.editResets}`}
         </p>

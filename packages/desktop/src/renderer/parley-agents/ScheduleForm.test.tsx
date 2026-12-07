@@ -78,6 +78,39 @@ it('подпись под интервалом: около N запусков в
   expect(screen.getByText(L.perDay(runsPerDay(15 * 60)))).toBeTruthy();
 });
 
+it('строка о предельном времени в сутки: с расходом из стора — общий предел, без расхода — прежняя', async () => {
+  useParleyAgentsStore.setState({ budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } });
+  setup();
+  await ready();
+  every('15');
+  const line = document.querySelector('[data-schedule-per-day]') as HTMLElement;
+  expect(line.textContent).toBe('about 96 runs a day; all schedules share 180 minutes a day');
+  expect(line.textContent).toBe(L.perDay(96, 180));
+  cleanup();
+  useParleyAgentsStore.setState({ budget: null });
+  setup();
+  await ready();
+  every('15');
+  expect(document.querySelector('[data-schedule-per-day]')?.textContent).toBe('about 96 runs a day');
+});
+
+it('причина, по которой Save выключен, стоит в нижней неподвижной части рядом с Save, а не в прокручиваемой', async () => {
+  setup();
+  await ready();
+  task('Look');
+  every('10');
+  const problem = document.querySelector('[data-schedule-problem]') as HTMLElement;
+  expect(problem.textContent).toBe(L.problems.tooShort(15));
+  expect(problem.getAttribute('role')).toBe('alert');
+  expect(problem.closest('.overflow-y-auto')).toBeNull();
+  const notes = document.querySelector('[data-schedule-notes]') as HTMLElement;
+  expect(problem.parentElement).toBe(notes.parentElement);
+  expect(problem.parentElement).toBe(save().parentElement?.parentElement);
+  expect(problem.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Строка про запуски в сутки остаётся под полем, в прокручиваемой части.
+  expect(document.querySelector('[data-schedule-per-day]')?.closest('.overflow-y-auto')).not.toBeNull();
+});
+
 it('интервал меньше 15 минут не даёт сохранить, объяснение под полем; 15 — даёт', async () => {
   const { bridge } = setup();
   await ready();
