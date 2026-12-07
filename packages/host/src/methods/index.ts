@@ -229,6 +229,10 @@ export const WORKS_GATED_METHODS = [
   'works.sync',
   'works.mailState',
   'agents.runNow',
+  // Расписание сверяет проект со снимком работ (сохранение); планировщик стартует после чтения работ, и правки расписаний ждут их же.
+  'agents.saveSchedule',
+  'agents.setSchedule',
+  'agents.deleteSchedule',
   'capacity.get',
   'decisions.list',
   'sessions.create',
@@ -330,7 +334,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
         // Проект известен, если он есть в снимке работ хоста: тот же признак, что `projectKnown` проверок телефона (host.ts).
         : { ...deps.agentRuns, projectKnown: (projectPath) => deps.works.snapshot().entries.some((entry) => entry.projectPath === projectPath) },
     ),
-    // Очередь запусков — из снимка работ: метод в `WORKS_GATED_METHODS`.
+    // Очередь запусков и расписания — из снимка работ: `agents.runNow` и три метода правки расписаний в `WORKS_GATED_METHODS`; `agents.schedules` только читает.
     ...(deps.capacityFeed === undefined ? {} : { 'capacity.get': createCapacityHandlers({ capacityFeed: deps.capacityFeed }).capacityGet as AnyHandler }),
     // Снимка работ не читают: не в `WORKS_GATED_METHODS`, окно спрашивает согласие ещё до создания работы.
     ...(deps.consents === undefined ? {} : createConsentHandlers({ consents: deps.consents, home: parleyHome() })),

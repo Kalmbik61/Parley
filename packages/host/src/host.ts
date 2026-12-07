@@ -34,7 +34,9 @@ import {
   loadConfig,
   loadProviders,
   PARLEY,
+  providerFamily,
   providerLabel,
+  readParleyAgent,
   updateMap,
   defaultQwenRoot,
   userClaudeConfigDir,
@@ -136,6 +138,10 @@ import { createRunPidRouter } from './parley-agents/run-pids.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
 import { createAgentRuns } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
+import { scheduleNotice } from './methods/parley-agents.js';
+import { createScheduler } from './parley-agents/scheduler.js';
+import type { Scheduler } from './parley-agents/scheduler.js';
+import { createScheduleStore } from './parley-agents/schedules.js';
 import { createRunTokens } from './parley-agents/run-tokens.js';
 import { createRunTools } from './parley-agents/run-tools.js';
 import { createJobTokens } from './assistant/job-tokens.js';
@@ -604,6 +610,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Очередь запусков строится позже (нужны база, готовность провайдеров и сервер хуков); остановка встаёт в очередь хуков раньше закрытия сервера.
   // eslint-disable-next-line prefer-const -- поздняя привязка: хук остановки читает её раньше присваивания
   let agentRuns: AgentRuns | undefined;
+  // Планировщик расписаний строится сразу за очередью; его остановка встаёт в очередь хуков раньше остановки очереди запусков.
+  // eslint-disable-next-line prefer-const -- поздняя привязка: хук остановки читает её раньше присваивания
+  let agentScheduler: Scheduler | undefined;
   const agentRunEndpoint = createRunEndpoint({
     log,
     tokens: agentRunTokens,
@@ -1024,6 +1033,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // После остановки сессий: их `SessionEnd` ещё доходят до ленты и получают ответ. Потом всем
   // висящим хукам — `{}`, и приёмник закрывается.
   // Идущий запуск агента отменяется, пока сервер хуков и его маршрут запуска ещё открыты.
+  // Раньше очереди запусков: остановленная очередь отменила бы запуски, и планировщик, ещё живой, решил бы, что расписаниям пора на паузу или в новый тик.
+  handle.context.onShutdown(async () => agentScheduler?.stop());
   handle.context.onShutdown(async () => agentRuns?.stop());
   handle.context.onShutdown(async () => {
     // Висящим операциям агента — `window_not_connected`, а не обрыв соединения.
@@ -1280,6 +1291,23 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   await agentRuns.recover().catch((error: unknown) => {
     log.warn('agent runs: recovery after the restart failed', { error: String(error) });
   });
+  // Расписания агентов (план агентов, 4.4): планировщик строится после очереди, но стартует только после чтения работ (ниже, рядом с напоминаниями).
+  const agentSchedules = createScheduleStore(sideDb);
+  agentScheduler = createScheduler({
+    store: agentSchedules,
+    runs: agentRuns,
+    readAgent: (stem) => readParleyAgent(stem, agentRunsHome),
+    // Семейство CLI провайдера из реестра: аккаунты и свои endpoint делят один бинарь, тревога `tool-escape` касается их всех.
+    family: async (provider) => {
+      const registry = await loadProviders();
+      return Object.hasOwn(registry, provider) ? providerFamily(registry[provider] as ProviderEntry) : null;
+    },
+    limits: limitsService,
+    pressure: pressureSensor,
+    notify: (_schedule, reason, agentName) => handle.context.broadcast('host.notice', scheduleNotice(agentName, reason)),
+    changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
+    log: (line) => log.info(line),
+  });
   // Request голосовых поручений: durable в той же базе, связан с job по ключу; закрытие голоса job не отменяет.
   const assistantRequests = createRequests({ db: sideDb, jobs: assistantJobs });
   jobPrompt = createJobPrompt({
@@ -1507,7 +1535,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
     mcpOAuth,
-    agentRuns: { runs: agentRuns, providers: () => loadProviders(), ready: agentRunReady },
+    agentRuns: {
+      runs: agentRuns,
+      providers: () => loadProviders(),
+      ready: agentRunReady,
+      schedules: { store: agentSchedules, rearm: () => agentScheduler?.rearm() },
+    },
     voice: {
       service: voiceSessions,
       usage: () => dailyBudget(workDb(), voiceDailyMinutes, new Date()),
@@ -1771,6 +1804,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   // Напоминания — после ворот работ и приёмника хуков: раньше ход помощника упёрся бы в «хоста ещё нет».
   reminders.start((reminder, late) => reminderTarget.onReminder(reminder, late));
+  // Расписания агентов — после очереди (`recover()` выше уже закрыл записи прошлого хоста) и после чтения работ: раньше первый запуск не нашёл бы проект.
+  // Сбой старта хост не останавливает: расписания не пойдут, остальное работает.
+  try {
+    agentScheduler.start();
+  } catch (error) {
+    log.warn('agent scheduler: start failed', { error: String(error) });
+  }
   // Сбой канала не должен останавливать хост.
   await telegram.start().catch((error: unknown) => {
     log.error('telegram не запустился', { error: String(error) });

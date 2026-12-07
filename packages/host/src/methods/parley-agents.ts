@@ -3,12 +3,16 @@ import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:f
 import path from 'node:path';
 import { agentFileText, agentsDir, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent } from '@parley/core';
 import type { ParleyAgent, ProviderEntry } from '@parley/core';
-import type { AgentDetail, AgentRunDetail, AgentRunView, AgentSummary } from '@parley/protocol';
-import type { AnyHandler, Handler } from '../context.js';
+import type { AgentDetail, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, SchedulePauseReason, ScheduleView } from '@parley/protocol';
+import type { AnyHandler, Handler, RequestInfo } from '../context.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
+import { RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { AgentRun, AgentRuns } from '../parley-agents/runs.js';
+import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
+import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules.js';
+import type { ScheduleStore } from '../parley-agents/schedules.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -29,13 +33,47 @@ export const agentRunTaskHasNul = (task: string): boolean => task.includes('\0')
 
 /** Что методам запусков нужно от хоста; без этого методы запусков не регистрируются. */
 export interface AgentRunMethodDeps {
-  runs: Pick<AgentRuns, 'submit' | 'get' | 'list' | 'cancel' | 'aliveManual'>;
+  runs: Pick<AgentRuns, 'submit' | 'get' | 'list' | 'cancel' | 'aliveManual' | 'alive' | 'spentMinutes' | 'queuedMinutes' | 'cancelMany'>;
   providers(): Promise<Record<string, ProviderEntry>>;
   /** `agentRunReady`: причина отказа или `null`. */
   ready(entry: ProviderEntry): Promise<string | null>;
   /** Проект есть в снимке работ хоста (тот же признак, что у проверок телефона). */
   projectKnown(projectPath: string): boolean;
+  /** Хранилище расписаний и планировщик (задача 4.4); без них методы расписаний не регистрируются. */
+  schedules?: {
+    store: ScheduleStore;
+    /** Планировщик пересчитывает таймер: расписания изменились. */
+    rearm(): void;
+    /** Настенные часы, мс; в тестах подставные. */
+    now?(): number;
+  };
 }
+
+// Причины паузы протокола и хоста — один набор: расхождение в любую сторону не соберётся.
+type SameUnion<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+export const pauseReasonsMatchProtocol: SameUnion<PauseReason, SchedulePauseReason> = true;
+
+/**
+ * Причина паузы предложением, которое подставляется в уведомление после двоеточия. `Record` по `PauseReason`: новая причина не соберётся,
+ * пока у неё нет фразы. `tool-escape` не обвиняет агента: запуск мог остановить хук или чужой сервер MCP самого CLI.
+ */
+const PAUSE_SENTENCE: Record<PauseReason, string> = {
+  human: 'it was paused by you',
+  failures: `the last ${SCHEDULE_FAILURES_MAX} runs in a row failed`,
+  'needs-human': 'the agent asked for your attention',
+  expired: `it has been running for ${SCHEDULE_EXPIRY_DAYS} days and stops until you resume it`,
+  'agent-changed': 'the agent file changed after the schedule was saved',
+  'agent-missing': 'the agent file is missing or invalid',
+  'tool-escape': "something outside the agent's tools ran during a run, so schedules on the same CLI are paused",
+};
+
+/** Текст уведомления `agent-schedule-paused`: `Schedule for "<имя>" is paused: <причина>.` */
+export const scheduleNoticeText = (agentName: string, reason: PauseReason): string => `Schedule for "${agentName}" is paused: ${PAUSE_SENTENCE[reason]}.`;
+
+/** Событие `host.notice` о паузе расписания: сессии нет, `ref` пуст. */
+export const scheduleNotice = (agentName: string, reason: PauseReason, at: Date = new Date()): HostNotice => ({
+  kind: 'agent-schedule-paused', ref: null, text: scheduleNoticeText(agentName, reason), at: at.toISOString(),
+});
 
 /** Явный список полей: новое поле записи наружу само не уйдёт, а `toolRefs` в списке не бывает никогда. */
 const runView = (run: AgentRun): AgentRunView => ({
@@ -114,25 +152,40 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   const handlers: Record<string, AnyHandler> = { 'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler };
   if (runMethods === undefined) return handlers;
-  const { runs } = runMethods;
+  const methodDeps: AgentRunMethodDeps = runMethods;
+  const { runs } = methodDeps;
 
-  // Порядок проверок договорный (задача 3.4), у каждой своя ошибка; процесс здесь не стартует — только запись в очереди.
-  const runNow: Handler<'agents.runNow'> = async (params) => {
+  /**
+   * Проверки цели запуска в договорном порядке (задача 3.4), у каждой своя ошибка: агент (есть, верен), проект, провайдер (собственное
+   * свойство реестра), модель, готовность, длина задания, NUL. Тем же порядком и теми же функциями идёт `agents.saveSchedule`: расписание
+   * не принимает то, что «Run now» отказал бы. Процесс здесь не стартует и ничего не пишется.
+   */
+  async function checkRunTarget(params: { stem: string; projectPath: string; provider: string; model?: string | null | undefined; task: string }): Promise<{ agent: ParleyAgent; task: string }> {
     const parsed = await readParleyAgent(params.stem, home);
     if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem: params.stem }));
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
-    if (!runMethods.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
-    const registry = await runMethods.providers();
-    const entry = Object.hasOwn(registry, params.provider) ? registry[params.provider] : undefined;
-    if (entry === undefined) throw new HostError('bad_request', hostText('agentRunProviderUnknown', { provider: params.provider }));
+    if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
+    const entry = await providerEntry(params.provider);
     // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
-    const modelError = params.model === undefined ? null : modelChoiceError(entry, params.model);
+    const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);
     if (modelError !== null) throw new HostError('bad_request', modelError);
-    const notReady = await runMethods.ready(entry);
+    const notReady = await methodDeps.ready(entry);
     if (notReady !== null) throw new HostError('bad_request', notReady);
     const task = params.task.trim();
     if (task.length < 1 || task.length > AGENT_RUN_TASK_MAX) throw new HostError('bad_request', hostText('agentRunTaskLength', { max: AGENT_RUN_TASK_MAX }));
     if (agentRunTaskHasNul(task)) throw new HostError('bad_request', hostText('agentRunTaskNul'));
+    return { agent: parsed.agent, task };
+  }
+  /** Запись провайдера по собственному свойству реестра: `__proto__` и `constructor` провайдерами не бывают. */
+  async function providerEntry(provider: string): Promise<ProviderEntry> {
+    const registry = await methodDeps.providers();
+    const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
+    if (entry === undefined) throw new HostError('bad_request', hostText('agentRunProviderUnknown', { provider }));
+    return entry;
+  }
+
+  const runNow: Handler<'agents.runNow'> = async (params) => {
+    const { task } = await checkRunTarget(params);
     // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
     if (runs.aliveManual(params.stem)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
     const run = runs.submit({
@@ -149,5 +202,101 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { run: run === null ? null : runDetail(run) };
   };
   const cancelRun: Handler<'agents.cancelRun'> = async ({ runId }) => ({ ok: runs.cancel(runId) });
-  return { ...handlers, 'agents.runNow': runNow as AnyHandler, 'agents.runs': listRuns as AnyHandler, 'agents.run': getRun as AnyHandler, 'agents.cancelRun': cancelRun as AnyHandler };
+  const withRuns: Record<string, AnyHandler> = { ...handlers, 'agents.runNow': runNow as AnyHandler, 'agents.runs': listRuns as AnyHandler, 'agents.run': getRun as AnyHandler, 'agents.cancelRun': cancelRun as AnyHandler };
+  const scheduleDeps = methodDeps.schedules;
+  if (scheduleDeps === undefined) return withRuns;
+  const { store } = scheduleDeps;
+  const now = scheduleDeps.now ?? Date.now;
+  const iso = (ms: number): string => new Date(ms).toISOString();
+
+  /** Каждая правка: планировщик пересчитывает таймер, окно перечитывает список. */
+  const changed = (request: RequestInfo): void => {
+    scheduleDeps.rearm();
+    request.host.broadcast('agents.changed', { what: 'schedules' });
+  };
+  /** Запуски расписания, что ещё стоят в очереди, отменяются: человек остановил расписание, само оно больше ничего не начинает. Идущий не трогается. */
+  const cancelQueued = (scheduleId: string): void => {
+    const queued = runs.list({ scheduleId, limit: 200 }).filter((run) => run.state === 'queued').map((run) => run.id);
+    if (queued.length > 0) runs.cancelMany(queued);
+  };
+
+  const schedulesList: Handler<'agents.schedules'> = async () => {
+    const names = new Map((await listParleyAgents(home)).agents.map((agent) => [agent.stem, agent.name]));
+    const at = now();
+    const views = store.list().map((schedule): ScheduleView => {
+      const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
+      return { ...schedule, agentName: names.get(schedule.agent) ?? null, running: runs.alive(schedule.id), lastRun: last === undefined ? null : runView(last) };
+    });
+    // То же число, что видит планировщик: начатое за окно плюс то, что уже стоит в очереди.
+    return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.queuedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };
+  };
+
+  // Задание расписания идёт теми же проверками и в том же порядке, что `agents.runNow`; затем границы интервала, расписание для правки и предел числа.
+  const saveSchedule: Handler<'agents.saveSchedule'> = async (params, request) => {
+    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task });
+    if (!Number.isInteger(params.everyMinutes) || params.everyMinutes < SCHEDULE_EVERY_MIN || params.everyMinutes > SCHEDULE_EVERY_MAX) {
+      throw new HostError('bad_request', hostText('scheduleEveryRange', { min: SCHEDULE_EVERY_MIN, max: SCHEDULE_EVERY_MAX }));
+    }
+    // Дальше — без `await`: число расписаний и запись не расходятся с другим запросом.
+    const existing = params.id === null ? null : store.get(params.id);
+    if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    if (existing === null && store.list().length >= SCHEDULES_MAX) throw new HostError('conflict', hostText('schedulesLimit', { max: SCHEDULES_MAX }));
+    const at = now();
+    const schedule: AgentSchedule = {
+      id: existing?.id ?? randomUUID(), agent: params.agent, agentHash: agent.hash, projectPath: params.projectPath, task,
+      provider: params.provider, model: params.model, everyMinutes: params.everyMinutes, maxMinutes: RUN_MINUTES_DEFAULT,
+      state: 'active', pauseReason: null,
+      // Первый запуск — через один интервал после сохранения (П6), а не в момент сохранения.
+      nextDueAt: nextDue(at, params.everyMinutes), expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000),
+      failures: 0, createdAt: existing?.createdAt ?? iso(at), updatedAt: iso(at),
+    };
+    if (existing === null) store.insert(schedule);
+    else store.update(existing.id, schedule); // `id` хранилище при правке не меняет
+    changed(request);
+    return { id: schedule.id };
+  };
+
+  const setSchedule: Handler<'agents.setSchedule'> = async ({ id, state }, request) => {
+    const existing = store.get(id);
+    if (existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    if (state === 'paused') {
+      store.update(id, { state: 'paused', pauseReason: 'human' });
+      cancelQueued(id);
+      changed(request);
+      return { ok: true as const };
+    }
+    // Возобновление: файл агента и провайдер перечитываются. Отказ оставляет расписание на паузе с прежней причиной.
+    const parsed = await readParleyAgent(existing.agent, home);
+    if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem: existing.agent }));
+    if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
+    const entry = await providerEntry(existing.provider);
+    const notReady = await methodDeps.ready(entry);
+    if (notReady !== null) throw new HostError('bad_request', notReady);
+    // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
+    const fresh = store.get(id);
+    if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    const at = now();
+    store.update(id, {
+      state: 'active', pauseReason: null, failures: 0, agentHash: parsed.agent.hash, nextDueAt: nextDue(at, fresh.everyMinutes),
+      // Срок действия продлевается, только если он истёк.
+      ...(at < Date.parse(fresh.expiresAt) ? {} : { expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000) }),
+    });
+    changed(request);
+    return { ok: true as const };
+  };
+
+  const deleteSchedule: Handler<'agents.deleteSchedule'> = async ({ id }, request) => {
+    if (store.get(id) === null) return { ok: true as const };
+    // Строки запусков остаются: суточный расход считается по ним. Идущий запуск идёт до конца.
+    cancelQueued(id);
+    store.delete(id);
+    changed(request);
+    return { ok: true as const };
+  };
+
+  return {
+    ...withRuns,
+    'agents.schedules': schedulesList as AnyHandler, 'agents.saveSchedule': saveSchedule as AnyHandler,
+    'agents.setSchedule': setSchedule as AnyHandler, 'agents.deleteSchedule': deleteSchedule as AnyHandler,
+  };
 }

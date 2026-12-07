@@ -234,7 +234,31 @@ describe('методы на старте хоста ждут первого чт
     expect(progress).toHaveBeenCalledWith(ref, request.client);
   });
 
-  it('перечень: plans.*, rooms.resolveProposal/setMode, works.list, agents.runNow, sessions.*, pty.*, feed.* и activity.seen', () => {
+  it('методы правки расписаний регистрируются только со хранилищем и ждут первого чтения работ, agents.schedules — нет', async () => {
+    let ready!: () => void;
+    const { deps } = fakeDeps(new Promise<void>((resolve) => { ready = resolve; }));
+    const mutating = ['agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule'] as const;
+    const all = [...mutating, 'agents.schedules'] as const;
+    for (const name of all) expect(createHostHandlers(deps).methods).not.toHaveProperty(name);
+
+    const get = vi.fn(() => null);
+    const rearm = vi.fn();
+    const agentRuns = { runs: {}, providers: async () => ({}), ready: async () => null, schedules: { store: { get, list: () => [], insert: () => {}, update: () => {}, delete: () => {} }, rearm } };
+    const { methods } = createHostHandlers({ ...deps, agentRuns } as unknown as MethodDeps);
+    for (const name of all) expect(methods[name]).toBeTypeOf('function');
+    for (const name of mutating) expect(WORKS_GATED_METHODS as readonly string[]).toContain(name);
+    expect(WORKS_GATED_METHODS as readonly string[]).not.toContain('agents.schedules');
+
+    // Удаление несуществующего расписания читает только хранилище: до чтения работ метод его не трогает.
+    const pending = methods['agents.deleteSchedule']!({ id: 'ghost' } as never, request);
+    await Promise.resolve();
+    expect(get).not.toHaveBeenCalled();
+    ready();
+    expect(await pending).toEqual({ ok: true });
+    expect(get).toHaveBeenCalledWith('ghost');
+  });
+
+  it('перечень: plans.*, rooms.resolveProposal/setMode, works.list, agents.runNow, три метода правки расписаний, sessions.*, pty.*, feed.* и activity.seen', () => {
     expect([...WORKS_GATED_METHODS].sort()).toEqual(
       [
         'rooms.resolveProposal',
@@ -247,8 +271,11 @@ describe('методы на старте хоста ждут первого чт
         'works.list',
         'works.sync',
         'works.mailState',
-        // Запуск агента сверяет проект со снимком работ.
+        // Запуск агента сверяет проект со снимком работ; расписания — тоже (сохранение), а планировщик стартует после чтения работ.
         'agents.runNow',
+        'agents.saveSchedule',
+        'agents.setSchedule',
+        'agents.deleteSchedule',
         'capacity.get',
         'decisions.list',
         'sessions.create',
