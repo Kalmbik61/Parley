@@ -1,6 +1,6 @@
 import path from 'node:path';
 import {
-  SharedStateError, boardTake, isRoomArchived, isRoomClosed, readBacklog, readMap, sharedProjectPaths, workVersion,
+  SharedStateError, boardMove, boardTake, isRoomArchived, isRoomClosed, readBacklog, readMap, sharedProjectPaths, workVersion,
 } from '@parley/core';
 import type { SharedDiagnostic } from '@parley/core';
 import { hostText } from '../host-text.js';
@@ -59,4 +59,18 @@ export async function takeCard(input: TakeCardInput): Promise<SharedDiagnostic[]
   // A lost successful response may be retried for the same existing target without recreating a room.
   if (item.taken === taken) return [];
   return (await boardTake(input.projectPath, input.id ?? input.index!, taken, input.version === undefined ? {} : { expectedVersion: input.version })).diagnostics;
+}
+
+/**
+ * Возврат карточки, взятой запуском доски (спека диспетчера, Р12): одна проверка-и-перенос. Карточки нет, она закрыта
+ * или взята не `taken` — `true`, ничего не сделано (возвращать нечего, чужую не трогаем). Иначе — в Backlog с той версией
+ * документа, что только что прочитана: если между чтением и записью карточку переотправили, `boardMove` бросает
+ * конфликт, и возврат повторит следующий тик. Ошибка ввода-вывода тоже бросается.
+ */
+export async function returnTakenCard(input: { projectPath: string; id: string; taken: string }): Promise<boolean> {
+  const document = await readBacklog(input.projectPath);
+  const item = document.items.find(row => row.id === input.id);
+  if (!item || item.checked || item.taken !== input.taken) return true;
+  await boardMove(input.projectPath, input.id, 'backlog', { expectedVersion: document.version });
+  return true;
 }

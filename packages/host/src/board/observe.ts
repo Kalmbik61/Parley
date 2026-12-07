@@ -18,7 +18,7 @@ export function runSessionId(row: Pick<DispatchRow, 'runRef' | 'workId'>): strin
 
 export function observeRun(
   row: DispatchRow,
-  input: { cards: BoardItem[]; map: WorkMap | null; activity: SessionLive | undefined; lastSignAt: number | null },
+  input: { cards: BoardItem[]; map: WorkMap | null; activity: SessionLive | undefined; held?: boolean; lastSignAt: number | null },
 ): RunObservation {
   const card = input.cards.find((item) => item.id === row.cardId);
   const sessionId = runSessionId(row);
@@ -38,9 +38,10 @@ export function observeRun(
         resultAt: found.resultAt,
         summaryFirstLine: firstLine,
         wakeBlockedSince: found.wakeBlocked?.since ?? null,
-        // Аренда не тикает, пока сессия ждёт человека (`blocked`) или ещё не поднята: `pending` после `launch` — это
-        // запуск, ждущий согласия на папку или слота машины; ни то, ни другое не тишина агента.
-        waitsForHuman: input.activity?.activity.activity === 'blocked' || found.lifecycle === 'pending',
+        // Аренда не тикает, пока сессия ждёт человека (`blocked`), его согласия на подъём (`held`) или слота машины
+        // (`pending` с записью очереди). Голая `pending` — подъём умер между `launch` и процессом: аренда тикает (R1).
+        waitsForHuman: input.activity?.activity.activity === 'blocked' || input.held === true
+          || (found.lifecycle === 'pending' && (found.queued ?? null) !== null),
       };
       reportChanged = (found.result ?? null) !== row.seenResult || summaryHash(summary) !== row.seenSummaryHash;
     }

@@ -38,15 +38,20 @@ describe('observeRun', () => {
     expect(runVerdict(row, seen, NOW).kind).toBe('keep');
   });
 
-  it('pending после подъёма (согласие или очередь) и активность blocked — waitsForHuman', () => {
-    const { map, session, cards, row } = fixture();
+  it('R1: waitsForHuman — blocked, согласие (held) или pending в очереди машины; голая pending — нет', () => {
+    const { map, cards, row } = fixture();
     const pending = addSession(map, { provider: 'claude', label: 'p', task: 't' });
-    const held = { ...row, runRef: `${WORK}/${pending.id}` };
-    expect(observeRun(held, { cards: [{ ...cards[0]!, taken: held.runRef }], map, activity: undefined, lastSignAt: null }).session?.waitsForHuman).toBe(true);
+    const run = { ...row, runRef: `${WORK}/${pending.id}` };
+    const own = [{ ...cards[0]!, taken: run.runRef }];
+    expect(observeRun(run, { cards: own, map, activity: undefined, lastSignAt: null }).session?.waitsForHuman).toBe(false);
+    expect(observeRun(run, { cards: own, map, activity: undefined, held: true, lastSignAt: null }).session?.waitsForHuman).toBe(true);
+    map.sessions.find((candidate) => candidate.id === pending.id)!.queued = {
+      class: 'agent', mode: 'launch', by: 'board', at: iso(NOW), reason: 'machine-limit', live: 18, limit: 18,
+    };
+    expect(observeRun(run, { cards: own, map, activity: undefined, lastSignAt: null }).session?.waitsForHuman).toBe(true);
     const blocked = { activity: { activity: 'blocked' } } as unknown as SessionLive;
     expect(observeRun(row, { cards, map, activity: blocked, lastSignAt: null }).session?.waitsForHuman).toBe(true);
     expect(observeRun(row, { cards, map, activity: undefined, lastSignAt: null }).session?.waitsForHuman).toBe(false);
-    void session;
   });
 
   it('wakeBlocked переносится', () => {

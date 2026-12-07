@@ -98,17 +98,26 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     delete card().taken;
     card().state = 'backlog';
   });
+  /** Форма `returnTakenCard`: чужую, закрытую или пропавшую карточку не трогает; `moveCard` — сам перенос. */
+  const returnCard = vi.fn(async (path: string, id: string, runRef: string): Promise<boolean> => {
+    const item = cards.find((candidate) => candidate.id === id);
+    if (item === undefined || item.checked || item.taken !== runRef) return true;
+    await moveCard(path, id, 'backlog');
+    return true;
+  });
   const markReview = vi.fn(async (_path: string, ids: string[]) => {
     for (const id of ids) if (id === card().id) card().state = 'review';
   });
   const activity = new Map<string, SessionLive>();
   const letters = new Map<string, number>();
+  const held = new Set<string>();
   const dispatcher = createBoardDispatcher({
     store,
     sessions,
     take,
     readCards: async () => cards.map((item) => ({ ...item })),
-    moveCard,
+    returnCard,
+    heldOf: (ref) => held.has(ref.sessionId),
     readMap: async () => {
       if (hooks.readFails > 0) {
         hooks.readFails -= 1;
@@ -132,7 +141,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
   const row = (id: string): DispatchRow => store.get(id)!;
   return {
     db, store, dispatcher, sessions, take, moveCard, markReview, cards, card, events, created, closed, notices, hooks, delegate, row,
-    work, activity, letters,
+    work, activity, letters, held, returnCard,
     session: (id: string) => work.sessions.find((candidate) => candidate.id === id)!,
     advance(ms: number) { clock += ms; },
     now: () => clock,
@@ -791,7 +800,7 @@ describe('board dispatcher: lease (1.7)', () => {
       t.advance(BOARD_TICK_MS);
       await t.dispatcher.tick();
     }
-    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'silent', detail: 'The workspace could not be read' });
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'silent', detail: 'workspace-unreadable' });
     expect(t.moveCard).not.toHaveBeenCalled();
   });
 
@@ -967,5 +976,117 @@ describe('board dispatcher: recover (1.7)', () => {
     t.advance(BOARD_TICK_MS);
     await t.dispatcher.tick();
     expect(t.row(row.id).state).toBe('running');
+  });
+});
+
+describe('board dispatcher: corrections R1–R5', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('R1: голая pending-сессия тикает аренду и через 2 часа — needs-you: silent', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    t.session(sessionId).lifecycle = 'pending'; // подъём умер между launch и процессом
+    t.advance(BOARD_LEASE_IDLE_MS + 1);
+    await t.dispatcher.tick();
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'silent' });
+  });
+
+  it('R1: pending в очереди машины и pending, ждущая согласия, аренду не тикают', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    const session = t.session(sessionId);
+    session.lifecycle = 'pending';
+    session.queued = { class: 'agent', mode: 'launch', by: 'board', at: new Date(t.now()).toISOString(), reason: 'machine-limit', live: 18, limit: 18 };
+    t.advance(BOARD_LEASE_IDLE_MS + 1);
+    await t.dispatcher.tick();
+    expect(t.row(id).state).toBe('running');
+
+    const u = setup();
+    const run = await running(u);
+    u.session(run.sessionId).lifecycle = 'pending';
+    u.held.add(run.sessionId);
+    u.advance(BOARD_LEASE_IDLE_MS + 1);
+    await u.dispatcher.tick();
+    expect(u.row(run.id).state).toBe('running');
+  });
+
+  it(`R2: markReview падает — счёт общий с чтениями; ${BOARD_READ_FAILURES_MAX} подряд — needs-you: silent; успех сбрасывает`, async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    const session = t.session(sessionId);
+    session.result = 'done';
+    session.resultAt = new Date(t.now()).toISOString();
+    t.markReview.mockRejectedValue(new Error('lock timeout'));
+    t.advance(BOARD_REPORT_GRACE_MS);
+    for (let i = 0; i < BOARD_READ_FAILURES_MAX - 1; i += 1) {
+      await t.dispatcher.tick();
+      t.advance(BOARD_TICK_MS);
+    }
+    expect(t.row(id).state).toBe('running');
+    await t.dispatcher.tick();
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'silent', detail: 'workspace-unreadable' });
+    expect(t.markReview).toHaveBeenCalledTimes(BOARD_READ_FAILURES_MAX);
+
+    const u = setup();
+    const run = await running(u);
+    const other = u.session(run.sessionId);
+    other.result = 'done';
+    other.resultAt = new Date(u.now()).toISOString();
+    u.markReview.mockRejectedValueOnce(new Error('x')).mockRejectedValueOnce(new Error('x'));
+    u.advance(BOARD_REPORT_GRACE_MS);
+    for (let i = 0; i < BOARD_READ_FAILURES_MAX; i += 1) {
+      await u.dispatcher.tick();
+      u.advance(BOARD_TICK_MS);
+    }
+    expect(u.row(run.id)).toMatchObject({ state: 'done', detail: 'Reported done without naming the card' });
+  });
+
+  it('R3: тик длиной три минуты — следующий тик через обычный шаг после его конца, не сон', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const row = await t.delegate();
+    let endedAt = 0;
+    t.hooks.create = () => new Promise<void>((resolve) => {
+      setTimeout(() => { endedAt = t.now(); resolve(); }, 3 * 60_000);
+    });
+    t.advance(BOARD_START_DELAY_MS - BOARD_TICK_MS);
+    t.dispatcher.start();
+    const marks: number[] = [];
+    for (let left = 6 * 60_000; left > 0; left -= 1_000) {
+      t.advance(1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const mark = t.store.tickedAt();
+      if (mark !== null && Date.parse(mark) !== marks.at(-1)) marks.push(Date.parse(mark));
+    }
+    expect(t.row(row.id).state).toBe('running');
+    expect(endedAt).toBeGreaterThan(0);
+    // Сон отложил бы следующий тик на BOARD_WAKE_DELAY_MS сверх шага; здесь он ровно через шаг после конца медленного.
+    const next = marks.find((at) => at > endedAt)!;
+    expect(next - endedAt).toBeLessThanOrEqual(BOARD_TICK_MS + 1_000);
+    t.dispatcher.stop();
+  });
+
+  it('R3: таймер, сработавший на два часа позже, — сон: тик откладывается на BOARD_WAKE_DELAY_MS', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.dispatcher.start();
+    t.advance(2 * 60 * 60_000);
+    t.advance(BOARD_TICK_MS);
+    await vi.advanceTimersByTimeAsync(BOARD_TICK_MS);
+    expect(t.store.tickedAt()).toBeNull();
+    t.advance(BOARD_WAKE_DELAY_MS);
+    await vi.advanceTimersByTimeAsync(BOARD_WAKE_DELAY_MS);
+    expect(t.store.tickedAt()).toBe(new Date(t.now()).toISOString());
+    t.dispatcher.stop();
+  });
+
+  it('R5: возврат идёт через returnCard с runRef; чужую карточку он не двигает', async () => {
+    const t = setup();
+    t.hooks.take = async () => { throw new SharedStateError('backlog-conflict'); };
+    await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.returnCard).toHaveBeenCalledWith(CARD_PROJECT, 'b-012', `${WORK}/s-900`);
+    expect(t.moveCard).not.toHaveBeenCalled();
   });
 });

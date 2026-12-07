@@ -4,8 +4,8 @@ import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { addBacklogItem, addSession, createWork, readBacklog, transitionSession, updateMap } from '@parley/core';
-import { takeCard } from './take-card.js';
+import { addBacklogItem, addSession, boardMove, createWork, readBacklog, readBoardItems, transitionSession, updateMap } from '@parley/core';
+import { returnTakenCard, takeCard } from './take-card.js';
 
 const run = promisify(execFile);
 let root: string;
@@ -65,5 +65,31 @@ describe('takeCard', () => {
     const id = await card(main);
     await takeCard({ projectPath: main, id, target: { projectPath: tree, workId, sessionId: 's-01' } });
     expect((await readBacklog(main)).items[0]!.taken).toBe(`${workId}/s-01`);
+  });
+});
+
+describe('returnTakenCard', () => {
+  it('returns a card taken by this run to Backlog', async () => {
+    const workId = await workWithSession(root, 'active');
+    const id = await card(root);
+    await takeCard({ projectPath: root, id, target: { projectPath: root, workId, sessionId: 's-01' } });
+    await expect(returnTakenCard({ projectPath: root, id, taken: `${workId}/s-01` })).resolves.toBe(true);
+    const item = (await readBoardItems(root)).items.find(row => row.id === id)!;
+    expect(item.taken).toBeUndefined();
+    expect(item.state).toBe('backlog');
+  });
+  it('leaves a card taken by another target, a done card and a missing card alone', async () => {
+    const workId = await workWithSession(root, 'active');
+    await updateMap(root, workId, map => { addSession(map, { provider: 'claude', label: 'Other', task: '' }); });
+    const id = await card(root);
+    await takeCard({ projectPath: root, id, target: { projectPath: root, workId, sessionId: 's-02' } });
+    await expect(returnTakenCard({ projectPath: root, id, taken: `${workId}/s-01` })).resolves.toBe(true);
+    expect((await readBacklog(root)).items[0]!.taken).toBe(`${workId}/s-02`);
+
+    await boardMove(root, id, 'done');
+    await expect(returnTakenCard({ projectPath: root, id, taken: `${workId}/s-02` })).resolves.toBe(true);
+    expect((await readBacklog(root)).items[0]!.checked).toBe(true);
+
+    await expect(returnTakenCard({ projectPath: root, id: 'b-999', taken: `${workId}/s-02` })).resolves.toBe(true);
   });
 });

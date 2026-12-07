@@ -71,7 +71,8 @@ export interface BoardDispatcherDeps {
   sessions: Pick<SessionsService, 'create' | 'launch' | 'close'>;
   take: typeof takeCard;
   readCards(cardProjectPath: string): Promise<BoardItem[]>;
-  moveCard(cardProjectPath: string, cardId: string, to: 'backlog'): Promise<void>;
+  /** `returnTakenCard` (backlog/take-card.ts): проверка «взята этим запуском» и перенос в Backlog одним шагом; бросок — не вернулась. */
+  returnCard(cardProjectPath: string, cardId: string, runRef: string): Promise<boolean>;
   readMap(workProjectPath: string, workId: string): Promise<WorkMap>;
   limits(): Promise<ResourceLimits>;
   roleTitle(workProjectPath: string, role: string): Promise<string | null>;
@@ -82,6 +83,8 @@ export interface BoardDispatcherDeps {
   activityOf?(ref: SessionRef): SessionLive | undefined;
   /** Время последнего письма от сессии (`signs.ts`, `lastLetterFrom`). */
   lastLetterFrom?(ref: SessionRef): number | null;
+  /** Подъём этой сессии ждёт согласия человека (папка проекта или серверы MCP проекта). */
+  heldOf?(ref: SessionRef): boolean;
   /** Текст — `HostText`: подключение (1.8b) переводит его по языку окна, как `refuseLaunch`. */
   notify(notice: { cardId: string; text: HostText }): void;
   now?(): number;
@@ -100,7 +103,8 @@ interface Outcome {
 
 const HOUR_MS = 60 * 60_000;
 const DONE_WITHOUT_CARD = 'Reported done without naming the card';
-const WORKSPACE_UNREADABLE = 'The workspace could not be read';
+/** Код в `detail` у `needs-you: silent`, когда работу не прочитать (R4): фразу окно берёт своё. */
+const WORKSPACE_UNREADABLE = 'workspace-unreadable';
 const DETAIL_MAX = 200;
 const TERMINAL: ReadonlySet<DispatchState> = new Set<DispatchState>(['done', 'failed', 'cancelled', 'expired']);
 
@@ -150,7 +154,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   let started = false;
   let stopped = false;
   let ticking = false;
-  let lastFiredAt = now();
+  /** Когда таймер должен сработать и с какой задержкой его ставили (R3: сон — опоздание таймера, а не длина тика). */
+  let armedFor = 0;
+  let armedDelay = 0;
   let afterSleep = false;
   let sleepFrom = 0;
   /** Разрыв, который догоняет следующий тик (сон машины); этот тик ничего не стартует (Review Focus 5). */
@@ -206,16 +212,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    * закрыта — возвращать нечего (`true`). Чтение или перенос упали — `false`: запись уйдёт в `returning`.
    */
   async function returnCard(row: DispatchRow): Promise<boolean> {
+    if (row.runRef === null) return true;
     try {
-      const card = (await deps.readCards(row.cardProjectPath)).find((item) => item.id === row.cardId);
-      if (card === undefined || card.state === 'done' || row.runRef === null || card.taken !== row.runRef) return true;
-      await deps.moveCard(row.cardProjectPath, row.cardId, 'backlog');
-      return true;
+      return await deps.returnCard(row.cardProjectPath, row.cardId, row.runRef);
     } catch (error) {
       log(`board dispatcher: could not return card ${row.cardId} of ${row.id}: ${message(error)}`);
       return false;
     }
   }
+
 
   /**
    * Уборка неудачного старта в порядке Р12: карточка (если могла быть взята), сессия, состояние. Итог пишется условно
@@ -530,6 +535,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const cards = new Map<string, Promise<BoardItem[]>>();
     const maps = new Map<string, Promise<WorkMap>>();
     const failed = new Set<string>();
+    const touched = new Set<string>();
     const once = <T,>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> => {
       let hit = cache.get(key);
       if (hit === undefined) {
@@ -545,22 +551,33 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
             cards: await once(cards, row.cardProjectPath, () => deps.readCards(row.cardProjectPath)),
             map: await once(maps, `${row.workProjectPath}\u0000${row.workId}`, () => deps.readMap(row.workProjectPath, row.workId)),
           };
-          if (!failed.has(row.workId)) readFailures.delete(row.workId);
+          touched.add(row.workId);
           return result;
         } catch (error) {
           log(`board dispatcher: could not read the workspace of ${row.id}: ${message(error)}`);
-          if (!failed.has(row.workId)) {
-            failed.add(row.workId);
-            readFailures.set(row.workId, (readFailures.get(row.workId) ?? 0) + 1);
-          }
-          // Сбой чтения сам запись не завершает; BOARD_READ_FAILURES_MAX подряд по работе — `needs-you: silent`.
-          if ((readFailures.get(row.workId) ?? 0) >= BOARD_READ_FAILURES_MAX && row.state === 'running') {
-            write(row.id, { state: 'needs-you', reason: 'silent', detail: WORKSPACE_UNREADABLE }, { state: 'running' });
-          }
+          fail(row);
           return null;
         }
       },
+      fail,
+      /** Конец тика: счёт «подряд» сбрасывают только работы, у которых за тик не было ни одного сбоя. */
+      finish(): void {
+        for (const workId of touched) if (!failed.has(workId)) readFailures.delete(workId);
+      },
     };
+    /**
+     * Сбой чтения или записи работы сам запись не завершает; BOARD_READ_FAILURES_MAX подряд по работе (один счёт на тик) —
+     * `needs-you: silent` с кодом `workspace-unreadable`.
+     */
+    function fail(row: DispatchRow): void {
+      if (!failed.has(row.workId)) {
+        failed.add(row.workId);
+        readFailures.set(row.workId, (readFailures.get(row.workId) ?? 0) + 1);
+      }
+      if ((readFailures.get(row.workId) ?? 0) >= BOARD_READ_FAILURES_MAX && row.state === 'running') {
+        write(row.id, { state: 'needs-you', reason: 'silent', detail: WORKSPACE_UNREADABLE }, { state: 'running' });
+      }
+    }
   }
 
   /** Тик для `running` и `needs-you`: наблюдение → `runVerdict` → действие. Не больше BOARD_RUNS_ALIVE_MAX на работу. */
@@ -582,7 +599,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }
       const signed = ref === null ? null : signs.get(refKey(ref)) ?? null;
       const lastSignAt = signed === null ? letterAt : letterAt === null ? signed : Math.max(signed, letterAt);
-      const observation = observeRun(row, { cards: seen.cards, map: seen.map, activity: ref === null ? undefined : deps.activityOf?.(ref), lastSignAt });
+      let held = false;
+      try {
+        held = ref !== null && deps.heldOf?.(ref) === true;
+      } catch (error) {
+        log(`board dispatcher: could not read the consents of ${row.id}: ${message(error)}`);
+      }
+      const observation = observeRun(row, {
+        cards: seen.cards, map: seen.map, activity: ref === null ? undefined : deps.activityOf?.(ref), held, lastSignAt,
+      });
       const at = now();
       const verdict = runVerdict(row, observation, at);
 
@@ -609,7 +634,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
             await deps.markReview(row.cardProjectPath, [row.cardId], row.runRef === null ? [] : [row.runRef]);
             write(row.id, { state: 'done', reason: 'done-without-card', detail: DONE_WITHOUT_CARD }, { state: row.state });
           } catch (error) {
+            // R2: тот же вердикт вернётся на следующем тике — счёт общий с чтениями, предел BOARD_READ_FAILURES_MAX.
             log(`board dispatcher: could not move card ${row.cardId} to Review: ${message(error)}`);
+            reader.fail(row);
           }
           break;
         case 'dead': {
@@ -632,6 +659,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           break;
       }
     }
+    reader.finish();
     for (const key of [...signs.keys()]) if (!watchedKeys.has(key)) signs.delete(key);
   }
 
@@ -736,12 +764,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     timer = null;
     if (stopped) return;
     const at = now();
-    const from = lastFiredAt;
-    lastFiredAt = at;
-    if (!afterSleep && at - from > 2 * tickMs) {
-      // Машина спала: таймер не шёл, а часы шли. Сроки разбираются после BOARD_WAKE_DELAY_MS, с догонкой разрыва.
+    if (!afterSleep && at - armedFor > 2 * tickMs) {
+      // Машина спала: таймер опоздал больше чем на два шага. Медленный тик сюда не попадает — следующий таймер ставится
+      // после его конца. Сроки разбираются после BOARD_WAKE_DELAY_MS, с догонкой разрыва от момента постановки таймера.
       afterSleep = true;
-      sleepFrom = from;
+      sleepFrom = armedFor - armedDelay;
       arm(BOARD_WAKE_DELAY_MS);
       return;
     }
@@ -756,6 +783,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (timer !== null) clearTimeout(timer);
     timer = null;
     if (!started || stopped) return;
+    armedDelay = delayMs;
+    armedFor = now() + delayMs;
     timer = setTimeout(onTimer, delayMs);
     timer.unref?.();
   }
@@ -868,7 +897,6 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       // `returning` доводит тик; первый тик после recover() не стартует ничего.
       holdStarts = true;
       store.markTick(iso(at));
-      lastFiredAt = at;
     },
     sign(ref, at) {
       const key = refKey(ref);
@@ -884,7 +912,6 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (started) return;
       started = true;
       stopped = false;
-      lastFiredAt = now();
       arm(tickMs);
     },
     stop() {
