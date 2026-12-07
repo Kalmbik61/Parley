@@ -5,6 +5,7 @@ import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentsView } from './AgentsView.js';
+import { BLOCK_BODY } from './block-style.js';
 import { useHostStore } from '../store/host.js';
 import { makeDetail, makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
@@ -277,7 +278,7 @@ it('после размонтирования фокус окна ничего �
   expect(bridge.calls.length).toBe(0);
 });
 
-const LINE = ['border-l', 'border-border', 'pl-2'];
+const LINE = BLOCK_BODY.split(' ');
 const hasLine = (el: Element | null): boolean => el !== null && LINE.every(c => el.classList.contains(c));
 /** Содержимое блока — первый потомок раздела с линией слева, заголовок — без линии. */
 const expectLined = (section: HTMLElement, heading: string): void => {

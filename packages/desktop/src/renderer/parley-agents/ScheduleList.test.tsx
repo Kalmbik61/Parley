@@ -4,6 +4,7 @@ import type { ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+import { BLOCK_BODY } from './block-style.js';
 import { makeRun, makeSchedule, SCHEDULE_NOW } from './fixtures.js';
 import { runStateText } from './run-text.js';
 import { ScheduleList, type ScheduleCapabilities } from './ScheduleList.js';
@@ -298,6 +299,6 @@ it('блок «On schedule»: заголовок без линии слева, �
   const heading = within(section as HTMLElement).getByRole('heading', { name: L.title });
   expect(heading.closest('[class*="border-l"]')).toBeNull();
   const body = section.querySelector('[data-schedule-budget]')!.parentElement!;
-  expect(['border-l', 'border-border', 'pl-2'].every(c => body.classList.contains(c))).toBe(true);
+  expect(BLOCK_BODY.split(' ').every(c => body.classList.contains(c))).toBe(true);
   expect(body.querySelector('[data-schedule]')).not.toBeNull();
 });

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
+import { BLOCK_BODY } from './block-style.js';
 import { makeRun } from './fixtures.js';
 import { RunsList } from './RunsList.js';
 import { runStateText } from './run-text.js';
@@ -76,6 +77,6 @@ it('блок «Runs»: заголовок без линии слева, соде
   const heading = within(section).getByRole('heading', { name: S.parleyAgents.runs.title });
   expect(heading.className).not.toContain('border-l');
   const body = section.querySelector('ul')!.parentElement!;
-  expect(['border-l', 'border-border', 'pl-2'].every(c => body.classList.contains(c))).toBe(true);
+  expect(BLOCK_BODY.split(' ').every(c => body.classList.contains(c))).toBe(true);
   expect(body.contains(heading)).toBe(false);
 });
