@@ -617,6 +617,81 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     await expect(t.run('agents.setSchedule', { id: 'ghost', state: 'paused' })).rejects.toMatchObject({ code: 'not_found', message: 'The schedule does not exist' });
   });
 
+  it('пауза по слову человека у расписания, которое уже на паузе, оставляет причину и строку как были; rearm и событие — только если что-то записано или отменено', async () => {
+    const t = setup();
+    await seed();
+    const { id } = await t.run('agents.saveSchedule', sched());
+    t.store.update(id, { state: 'paused', pauseReason: 'tool-escape' });
+    const before = t.store.get(id);
+    t.rearm.mockClear();
+    broadcast.mockClear();
+
+    // Ждущих запусков нет: ничего не записано и не отменено — ни rearm, ни события.
+    expect(await t.run('agents.setSchedule', { id, state: 'paused' })).toEqual({ ok: true });
+    expect(t.store.get(id)).toEqual(before);
+    expect(t.rearm).not.toHaveBeenCalled();
+    expect(changedBroadcasts()).toEqual([]);
+
+    // Ждущий запуск отменяется, причина остаётся `tool-escape`, строка не переписана; отмена — повод для rearm и события.
+    const running = t.submitFor(null);
+    const queued = t.submitFor(id);
+    expect([running.id, queued.id].map((runId) => t.runs.get(runId)?.state)).toEqual(['running', 'queued']);
+    expect(await t.run('agents.setSchedule', { id, state: 'paused' })).toEqual({ ok: true });
+    expect(t.runs.get(queued.id)?.state).toBe('interrupted');
+    expect(t.runs.get(running.id)?.state).toBe('running');
+    expect(t.store.get(id)).toEqual(before);
+    expect(t.rearm).toHaveBeenCalledTimes(1);
+    expect(changedBroadcasts()).toEqual([['agents.changed', { what: 'schedules' }]]);
+
+    // Активное расписание ставится на паузу как раньше: записано, причина human.
+    t.rearm.mockClear();
+    broadcast.mockClear();
+    const other = (await t.run('agents.saveSchedule', sched({ task: 'Other' }))).id;
+    await t.run('agents.setSchedule', { id: other, state: 'paused' });
+    expect(t.store.get(other)).toMatchObject({ state: 'paused', pauseReason: 'human' });
+    expect(t.rearm).toHaveBeenCalledTimes(2);
+  });
+
+  it('возобновление проходит те же проверки, что сохранение, по полям расписания: неизвестный проект и модель, которой у провайдера нет, отказывают; расписание остаётся на паузе как было', async () => {
+    const t = setup();
+    await seed();
+    const { id } = await t.run('agents.saveSchedule', sched());
+    t.store.update(id, { state: 'paused', pauseReason: 'failures', failures: 3 });
+    const untouched = () => {
+      expect(t.store.get(id)).toEqual(before);
+      expect(t.rearm).not.toHaveBeenCalled();
+      expect(changedBroadcasts()).toEqual([]);
+    };
+    let before = t.store.get(id);
+    t.rearm.mockClear();
+    broadcast.mockClear();
+
+    // Работу проекта убрали из Parley.
+    t.store.update(id, { projectPath: '/gone' });
+    before = t.store.get(id);
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toMatchObject({ code: 'bad_request', message: 'The project is not known to Parley' });
+    expect(t.ready).not.toHaveBeenCalled();
+    untouched();
+
+    // Модель, которой нет в списке провайдера: отказ той же функции, что у сохранения и «Run now».
+    t.store.update(id, { projectPath: PROJECT, model: 'gpt-5' });
+    before = t.store.get(id);
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/^model gpt-5 is not in the list of provider claude/) });
+    expect(t.ready).not.toHaveBeenCalled();
+    untouched();
+
+    // Задание, негодное правилам «Run now» (строку правили вручную): тот же отказ.
+    t.store.update(id, { model: null, task: 'x'.repeat(AGENT_RUN_TASK_MAX + 1) });
+    before = t.store.get(id);
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toMatchObject({ code: 'bad_request', message: `The task must be 1 to ${AGENT_RUN_TASK_MAX} characters` });
+    untouched();
+
+    // Всё исправлено: возобновление проходит.
+    t.store.update(id, { task: 'Check the diff' });
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).resolves.toEqual({ ok: true });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, failures: 0 });
+  });
+
   it('deleteSchedule: строка расписания уходит, ждущий запуск отменён, идущий остаётся, записи запусков и расход целы', async () => {
     const t = setup();
     await seed();

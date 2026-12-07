@@ -1789,12 +1789,21 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     // После сбора прерванных, а не сразу после чтения: sessions.interrupted тоже ждёт этих ворот
     // (раунд lane-r4, п. 4) — иначе окно на старте получало пустой список и баннера не было.
     markWorksReady();
+    // Расписания агентов — после очереди (`recover()` выше уже закрыл записи прошлого хоста) и после удачного чтения работ: раньше первый
+    // запуск не нашёл бы проект. Хост, не прочитавший свои работы, запусков без человека не начинает (ветка ниже).
+    // Сбой старта хост не останавливает: расписания не пойдут, остальное работает.
+    try {
+      agentScheduler.start();
+    } catch (error) {
+      log.warn('agent scheduler: start failed', { error: String(error) });
+    }
   } else {
     // Первое чтение отказало (битый works-index.json — спека 10, «Карта повреждена»): сбой не
     // фатален — хост остаётся, отказывается от снимка и показывает ошибку, а не падает в цикл
     // перезапусков окна. Снимок замораживается пустым (наблюдатели закрыты): ответ методов снимка
     // один и тот же до перезапуска хоста, окно не получит works.changed, противоречащий отказу.
     log.error('первое чтение работ не удалось', { error: worksFailure });
+    log.warn('расписания агентов не запущены: работы не прочитаны');
     await worksService.stop();
     failWorksReady(
       new HostError('internal', hostText('workspacesReadFailed', { worksFailure }), {
@@ -1804,13 +1813,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   // Напоминания — после ворот работ и приёмника хуков: раньше ход помощника упёрся бы в «хоста ещё нет».
   reminders.start((reminder, late) => reminderTarget.onReminder(reminder, late));
-  // Расписания агентов — после очереди (`recover()` выше уже закрыл записи прошлого хоста) и после чтения работ: раньше первый запуск не нашёл бы проект.
-  // Сбой старта хост не останавливает: расписания не пойдут, остальное работает.
-  try {
-    agentScheduler.start();
-  } catch (error) {
-    log.warn('agent scheduler: start failed', { error: String(error) });
-  }
   // Сбой канала не должен останавливать хост.
   await telegram.start().catch((error: unknown) => {
     log.error('telegram не запустился', { error: String(error) });

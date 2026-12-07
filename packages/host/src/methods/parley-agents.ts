@@ -215,9 +215,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     request.host.broadcast('agents.changed', { what: 'schedules' });
   };
   /** Запуски расписания, что ещё стоят в очереди, отменяются: человек остановил расписание, само оно больше ничего не начинает. Идущий не трогается. */
-  const cancelQueued = (scheduleId: string): void => {
+  const cancelQueued = (scheduleId: string): number => {
     const queued = runs.list({ scheduleId, limit: 200 }).filter((run) => run.state === 'queued').map((run) => run.id);
-    if (queued.length > 0) runs.cancelMany(queued);
+    return queued.length === 0 ? 0 : runs.cancelMany(queued);
   };
 
   const schedulesList: Handler<'agents.schedules'> = async () => {
@@ -264,24 +264,25 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const existing = store.get(id);
     if (existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
     if (state === 'paused') {
-      store.update(id, { state: 'paused', pauseReason: 'human' });
-      cancelQueued(id);
-      changed(request);
+      // Уже на паузе: причина и строка остаются как были (след тревоги `tool-escape` не стирается словом «human»); ждущие запуски всё равно отменяются.
+      let touched = false;
+      if (existing.state !== 'paused') {
+        store.update(id, { state: 'paused', pauseReason: 'human' });
+        touched = true;
+      }
+      if (cancelQueued(id) > 0) touched = true;
+      if (touched) changed(request);
       return { ok: true as const };
     }
-    // Возобновление: файл агента и провайдер перечитываются. Отказ оставляет расписание на паузе с прежней причиной.
-    const parsed = await readParleyAgent(existing.agent, home);
-    if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem: existing.agent }));
-    if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
-    const entry = await providerEntry(existing.provider);
-    const notReady = await methodDeps.ready(entry);
-    if (notReady !== null) throw new HostError('bad_request', notReady);
+    // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
+    // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
+    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task });
     // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
     const fresh = store.get(id);
     if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));
     const at = now();
     store.update(id, {
-      state: 'active', pauseReason: null, failures: 0, agentHash: parsed.agent.hash, nextDueAt: nextDue(at, fresh.everyMinutes),
+      state: 'active', pauseReason: null, failures: 0, agentHash: agent.hash, nextDueAt: nextDue(at, fresh.everyMinutes),
       // Человек сказал, что расписание нужно: срок действия продлевается всегда, а не только у истёкшего.
       expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000),
     });
