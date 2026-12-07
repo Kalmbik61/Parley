@@ -38,6 +38,12 @@ const REVIEWER_CHANGED = `${REVIEWER}Name the file you read first.\n`;
 const TASK = 'Read the README and report what the project is.';
 const EVERY_MINUTES = 15;
 const TICK_WAIT_MS = 90_000;
+/**
+ * «next run in 15m» с допуском 14–16 минут. Срок — через 15 минут от записи; `formatDuration` округляет до минуты, а окно считает
+ * «сейчас» один раз в минуту (`useNow(60_000)`): отставшие часы дают до минуты лишнего (16m), а секунды, прошедшие после записи, —
+ * до минуты меньше (14m). Меньше 14 или больше 16 при проверке сразу после записи быть не может.
+ */
+const NEXT_RUN = /^next run in 1[4-6]m$/;
 
 async function call<T>(window: Page, method: string, params: unknown): Promise<T> {
   return window.evaluate(
@@ -202,12 +208,23 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(form).toBeVisible();
     await expect(form.getByRole('combobox', { name: 'Agent' })).toHaveText(AGENT_NAME);
     await expect(form.getByRole('combobox', { name: 'Project' })).toBeVisible();
-    await expect(form.getByRole('combobox', { name: 'Provider' })).toBeVisible({ timeout: 20_000 });
-    await form.getByRole('combobox', { name: 'Provider' }).click();
-    const option = window.locator('[role="option"][data-provider="claude"]');
-    await expect(option).toBeVisible();
-    await expect(option).not.toHaveAttribute('aria-disabled', 'true');
-    await option.click();
+    const provider = form.getByRole('combobox', { name: 'Provider' });
+    await expect(provider).toBeVisible({ timeout: 20_000 });
+    // Форма прокручивается, а список провайдера рисуется вне формы и при 800×500 может выйти за видимую область окна, поэтому по
+    // пункту списка не кликаем: форма уже выбрала первого провайдера, который умеет запускать агентов (`useRunTarget`), — Claude.
+    // Список только открывается ради снимка (виден ли он человеку), закрывается Escape, а выбор проверяется по подписи в поле.
+    const listed = await call<{ providers: Array<{ id: string; label: string }> }>(window, 'providers.list', {});
+    const claudeLabel = listed.providers.find((row) => row.id === 'claude')?.label;
+    if (claudeLabel === undefined) throw new Error('The host lists no claude provider');
+    await provider.click();
+    const providerList = window.locator('[role="listbox"]');
+    await expect(providerList).toBeVisible();
+    await expect(providerList.locator('[role="option"][data-provider="claude"]')).toHaveAttribute('aria-selected', 'true');
+    await snapBoth(electronApp, window, 'schedule-form-provider-open');
+    await expect(providerList).toBeVisible();
+    await window.keyboard.press('Escape');
+    await expect(providerList).toHaveCount(0);
+    await expect(provider).toContainText(claudeLabel);
     await form.getByLabel('Task', { exact: true }).fill(TASK);
     await expect(form.getByRole('combobox', { name: 'Unit' })).toHaveText('minutes');
 
@@ -237,7 +254,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(row).toHaveAttribute('data-schedule-running', 'false');
     await expect(row.locator('[data-schedule-agent]')).toHaveText(AGENT_NAME);
     await expect(row.locator('[data-schedule-every]')).toHaveText(`every ${EVERY_MINUTES}m`);
-    await expect(row.locator('[data-schedule-status]')).toHaveText(/^next run in 1[4-6]m$/);
+    await expect(row.locator('[data-schedule-status]')).toHaveText(NEXT_RUN);
     await expect(row.locator('[data-schedule-task]')).toContainText(TASK);
     await expect(row.locator('[data-schedule-last]')).toHaveText('No runs yet');
     await expect(budget).toHaveText('Unattended time, last 24 hours: 0 of 180 min');
@@ -269,7 +286,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const movedDue = Date.parse(readDue(home, id));
     expect(movedDue).toBeGreaterThan(Date.now() + (EVERY_MINUTES - 1) * 60_000);
     expect(movedDue).toBeLessThanOrEqual(Date.now() + EVERY_MINUTES * 60_000);
-    await expect(row.locator('[data-schedule-status]')).toHaveText(/^next run in 1[4-6]m$/);
+    await expect(row.locator('[data-schedule-status]')).toHaveText(NEXT_RUN);
     // Предел суток не исчерпан: «N of 180 min», N мал (запуск заглушки идёт секунды).
     await expect(budget).toHaveText(/^Unattended time, last 24 hours: \d+ of 180 min$/);
     const spent = Number(/: (\d+) of 180 min$/.exec((await budget.innerText()).trim())?.[1]);
@@ -287,7 +304,10 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(nav.locator('[data-agents-waiting="1"]')).toBeVisible();
     // Уведомление хоста в строке статуса — его собственное предложение с именем агента.
     const notice = window.getByText(`Schedule for "${AGENT_NAME}" is paused: the agent file changed after the schedule was saved.`, { exact: true });
-    await expect(notice).toBeVisible();
+    // Текст держит `<span class="truncate">` строки статуса (`StatusBar.tsx`, `noticeLine`): при 800 px он может быть обрезан
+    // многоточием, но в DOM лежит целиком, поэтому проверяется текст элемента, а не видимость.
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toHaveText(`Schedule for "${AGENT_NAME}" is paused: the agent file changed after the schedule was saved.`);
     // Запусков не прибавилось: ни строки в списке, ни старта заглушки, ни записи «skipped».
     await expect(runRows).toHaveCount(1);
     await expect(row.locator('[data-schedule-last]')).toHaveText(/^Last run: done · /);
@@ -299,7 +319,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(row).toHaveAttribute('data-schedule-state', 'active', { timeout: 20_000 });
     await expect(row).toHaveAttribute('data-schedule-pause', '');
     await expect(badge).toHaveCount(0);
-    await expect(row.locator('[data-schedule-status]')).toHaveText(/^next run in 1[4-6]m$/);
+    await expect(row.locator('[data-schedule-status]')).toHaveText(NEXT_RUN);
     expect(Date.parse(readDue(home, id))).toBeGreaterThan(Date.now() + (EVERY_MINUTES - 1) * 60_000);
 
     // ── 5. «Pause» — сразу, без вопроса; «Delete» спрашивает и называет агента, проект и интервал ─────────────
