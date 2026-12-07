@@ -69,7 +69,7 @@ export interface AgentRun {
 export interface RunInput {
   scheduleId: string | null;
   agent: string;
-  /** `null` — «Run now»: хеш не сверяется. */
+  /** Решает запуск: у ручного — всегда `null` («Run now»: хеш не сверяется), у расписания — непустой сохранённый хеш. Иначе `submit` и `skip` бросают. */
   expectedHash: string | null;
   projectPath: string;
   task: string;
@@ -80,7 +80,7 @@ export interface RunInput {
 }
 
 export interface AgentRuns {
-  /** Запись `queued`, затем очередь. */
+  /** Запись `queued`, затем очередь. Бросает на неверное сочетание триггера и хеша: это ошибка вызывающего, запись не создаётся. */
   submit(input: RunInput): AgentRun;
   /** Запись `skipped` без запуска; `reason` — код причины. */
   skip(input: RunInput, reason: string): AgentRun;
@@ -256,8 +256,18 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     }
   };
 
+  /** Какую проверку хеша пройдёт запуск, решает триггер, а не сохранённая строка: пустой хеш у расписания проверку не отключает. */
+  function assertInput(input: RunInput): void {
+    if (input.trigger === 'manual') {
+      if (input.expectedHash !== null) throw new Error('A manual agent run must not carry a hash to check.');
+    } else if (typeof input.expectedHash !== 'string' || input.expectedHash === '') {
+      throw new Error('A scheduled agent run needs the saved hash of the agent file.');
+    }
+  }
+
   /** Новая запись `queued` или `skipped`; события и очередь — на вызывающем. */
   function insert(input: RunInput, state: 'queued' | 'skipped', reason: string | null): AgentRun {
+    assertInput(input);
     const stamp = now();
     const at = iso(stamp);
     const id = `run-${stamp.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -374,7 +384,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
         {
           runId: id,
           agent: row.agent,
-          expectedHash: row.agent_hash === '' ? null : row.agent_hash,
+          expectedHash: row.trigger === 'manual' ? null : row.agent_hash,
           projectPath: row.project_path,
           task: row.task,
           provider: row.provider,

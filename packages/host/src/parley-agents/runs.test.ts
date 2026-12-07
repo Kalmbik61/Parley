@@ -129,6 +129,40 @@ describe('очередь запусков агентов', () => {
     });
   });
 
+  it('триггер решает проверку хеша: расписание без хеша или с пустым и ручной с хешем отвергаются, запись не создаётся', () => {
+    const { runs, execute, db } = setup();
+    const rows = (): number => countRows(db, '1 = 1');
+    for (const expectedHash of [null, '']) {
+      expect(() => runs.submit(input({ scheduleId: 's1', expectedHash, trigger: 'schedule' }))).toThrow('needs the saved hash');
+      expect(() => runs.skip(input({ scheduleId: 's1', expectedHash, trigger: 'schedule' }), 'previous-run-alive')).toThrow('needs the saved hash');
+    }
+    expect(() => runs.submit(input({ expectedHash: 'hash-saved' }))).toThrow('must not carry a hash');
+    expect(() => runs.skip(input({ expectedHash: 'hash-saved' }), 'x')).toThrow('must not carry a hash');
+    expect(() => runs.submit(input({ expectedHash: '' }))).toThrow('must not carry a hash');
+    expect(rows()).toBe(0);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('исполнителю уходит хеш расписания из записи, у ручного запуска — null', async () => {
+    const { runs, fakes, db } = setup();
+    runs.submit(input({ scheduleId: 's1', expectedHash: 'hash-saved', trigger: 'schedule' }));
+    expect(fakes[0]!.request.expectedHash).toBe('hash-saved');
+    fakes[0]!.end(done());
+    await settled();
+    // Ручной запуск: в записи хеш пуст до конца запуска, исполнителю всё равно уходит null.
+    const manual = runs.submit(input());
+    expect(rowOf(db, manual.id)?.agent_hash).toBe('');
+    expect(fakes[1]!.request.expectedHash).toBeNull();
+    fakes[1]!.end(done());
+    await settled();
+    // Запись расписания с пустым хешем (ошибка записи, минуя submit) проверку не отключает: исполнитель получает пустую строку, а не null.
+    db.prepare(
+      `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, project_path, task, provider, model, "trigger", state, max_minutes, created_at) VALUES ('run-empty-hash', 's9', 'daily', '', '/project', 't', 'claude', NULL, 'schedule', 'queued', 10, ?)`,
+    ).run(new Date(T0).toISOString());
+    runs.submit(input());
+    expect(fakes.find((fake) => fake.request.runId === 'run-empty-hash')?.request.expectedHash).toBe('');
+  });
+
   it('pid от исполнителя пишется в запись идущего запуска', () => {
     const { runs, fakes, db } = setup();
     const run = runs.submit(input());
