@@ -69,16 +69,16 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 16', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 17', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(16);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(17);
     expect(existsSync(home)).toBe(false);
 
     workDb();
 
     expect(existsSync(path.join(home, 'parley.db'))).toBe(true);
     expect(pragma('journal_mode')).toBe('wal');
-    expect(pragma('user_version')).toBe(16);
+    expect(pragma('user_version')).toBe(17);
   });
 
   it('шаг 4 создаёт таблицы Assistant Core: idempotency_key уникален, состояния ограничены', () => {
@@ -156,7 +156,7 @@ describe('workDb', () => {
     closeWorkDb();
 
     expect(indexColumns('messages_sender')).toEqual(['project_path', 'work_id', 'room_id', 'sender', 'seq']);
-    expect(pragma('user_version')).toBe(16);
+    expect(pragma('user_version')).toBe(17);
     expect(workDb().prepare('SELECT id, sender FROM messages').all()).toEqual([{ id: 'm-01', sender: 'human' }]);
     expect(workDb().prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
   });
@@ -190,7 +190,7 @@ describe('workDb', () => {
   it('база версии 1 (письма в entries) поднимается до 2 при открытии: письмо в таблице с кандидатом, строки message ушли, версия работы прежняя', () => {
     writeV1(goodLetter);
 
-    expect(pragma('user_version')).toBe(16);
+    expect(pragma('user_version')).toBe(17);
 
     const db = workDb();
     expect(db.prepare('SELECT seq, id, sender, recipients, body FROM messages').all()).toEqual([
@@ -217,7 +217,7 @@ describe('workDb', () => {
     check.prepare(`UPDATE entries SET json = ?`).run(goodLetter);
     check.close();
 
-    expect(pragma('user_version')).toBe(16);
+    expect(pragma('user_version')).toBe(17);
   });
 
   it('отдаёт один и тот же дескриптор, пока PARLEY_HOME не меняется', () => {
@@ -229,7 +229,7 @@ describe('workDb', () => {
     insertEntry('w-0001', 'a');
     closeWorkDb();
 
-    expect(pragma('user_version')).toBe(16);
+    expect(pragma('user_version')).toBe(17);
     const works = workDb().prepare('SELECT id FROM works').all();
     expect(works).toEqual([{ id: 'w-0001' }]);
     expect(countEntries()).toBe(1);
@@ -517,6 +517,61 @@ describe('реестр миграций', () => {
     expect(() => step.up(db)).not.toThrow();
   });
 
+  it('шаг 17 создаёт agent_runs, agent_schedules и индекс agent_runs_schedule; повтор шага на готовой базе не падает', () => {
+    const db = workDb();
+    const names = db
+      .prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`)
+      .all()
+      .map((row) => String(row['name']));
+    expect(names).toEqual(['agent_runs', 'agent_runs_schedule', 'agent_schedules']);
+    const index = db.prepare(`PRAGMA index_info('agent_runs_schedule')`).all().map((row) => String(row['name']));
+    expect(index).toEqual(['schedule_id', 'created_at']);
+    const step = MIGRATIONS[16]!;
+    expect(step.version).toBe(17);
+    expect(() => step.up(db)).not.toThrow();
+  });
+
+  it('шаг 17: у строк agent_runs и agent_schedules работают значения по умолчанию, обязательные поля проверяются', () => {
+    const db = workDb();
+    db.prepare(
+      `INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at) VALUES ('r1', 'a', 'h', '/p', 't', 'claude', 'manual', 'queued', 10, '2026-12-07T00:00:00.000Z')`,
+    ).run();
+    expect(db.prepare(`SELECT summary, tool_calls, schedule_id, model, result_json, pid FROM agent_runs WHERE id = 'r1'`).get()).toEqual({
+      summary: '',
+      tool_calls: 0,
+      schedule_id: null,
+      model: null,
+      result_json: null,
+      pid: null,
+    });
+    expect(() => db.prepare(`INSERT INTO agent_runs (id) VALUES ('r2')`).run()).toThrow(/NOT NULL/);
+    db.prepare(
+      `INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at) VALUES ('s1', 'a', 'h', '/p', 't', 'claude', 60, 10, 'active', 'x', 'y', 'z', 'z')`,
+    ).run();
+    expect(db.prepare(`SELECT failures, pause_reason, model FROM agent_schedules WHERE id = 's1'`).get()).toEqual({ failures: 0, pause_reason: null, model: null });
+    expect(() => db.prepare(`INSERT INTO agent_schedules (id) VALUES ('s2')`).run()).toThrow(/NOT NULL/);
+  });
+
+  it('база версии 16 поднимается до последней: старые данные целы, таблицы запусков пусты', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v16.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 16));
+      expect(version(db)).toBe(16);
+      expect(tables(db)).not.toContain('agent_runs');
+      db.prepare(
+        `INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES ('/p', 'w-0001', 'Work', 'active', '2026-12-07T00:00:00.000Z', '{}', '{}')`,
+      ).run();
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(tables(db)).toEqual(expect.arrayContaining(['agent_runs', 'agent_schedules']));
+      expect(db.prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM agent_runs').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
   it('база версии 14 поднимается до последней: строки карточек целы, новые столбцы пусты', () => {
     mkdirSync(home, { recursive: true });
     const db = open(path.join(home, 'v14.db'));
@@ -533,7 +588,7 @@ describe('реестр миграций', () => {
     }
   });
 
-  it('база версии 15 (её уже открывал прежний код) поднимается до 16 через runMigrations: обычные и автономные строки целы, повторное открытие ничего не меняет', () => {
+  it('база версии 15 (её уже открывал прежний код) поднимается до последней через runMigrations: обычные и автономные строки целы, повторное открытие ничего не меняет', () => {
     mkdirSync(home, { recursive: true });
     const file = path.join(home, 'v15.db');
     const db = open(file);
@@ -546,7 +601,7 @@ describe('реестр миграций', () => {
     insert.run('p1', 'island', 'sent', null, null);
     insert.run('p2', 'auto', 'done', '{"steps":1,"started":[1],"confirmed":[1]}', 'pending');
     runMigrations(db);
-    expect(version(db)).toBe(16);
+    expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
     const select = 'SELECT proposal_id, decided_via, outcome, progress_json, result_json, result_state FROM assistant_cards ORDER BY proposal_id';
     const after = db.prepare(select).all();
     expect(after).toEqual([
@@ -557,7 +612,7 @@ describe('реестр миграций', () => {
     const again = open(file);
     try {
       runMigrations(again);
-      expect(version(again)).toBe(16);
+      expect(version(again)).toBe(WORK_DB_SCHEMA_VERSION);
       expect(again.prepare(select).all()).toEqual(after);
     } finally {
       again.close();
