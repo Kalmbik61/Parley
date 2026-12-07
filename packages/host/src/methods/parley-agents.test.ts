@@ -11,7 +11,7 @@ import type { RequestInfo } from '../context.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
 import { createAgentRuns } from '../parley-agents/runs.js';
-import { AGENT_RUN_TASK_MAX, createParleyAgentsHandlers } from './parley-agents.js';
+import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, createParleyAgentsHandlers } from './parley-agents.js';
 
 let home: string;
 let broadcast: ReturnType<typeof vi.fn>;
