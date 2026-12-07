@@ -1,0 +1,796 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openMemoryDb, type MemoryPressure, type ParsedAgent, type ProviderLimits } from '@parley/core';
+import { createAgentRuns, RUN_SPENT_WINDOW_MS, type AgentRuns, type RunInput } from './runs.js';
+import type { RunEnd, RunHandle, RunRequest, RunResult } from './run-executor.js';
+import { nextDue, RUN_MINUTES_PER_DAY, type AgentSchedule, type PauseReason } from './schedule-rules.js';
+import { createScheduleStore, type ScheduleStore } from './schedules.js';
+import { createScheduler, SCHEDULE_JITTER_MS, SCHEDULE_TICK_MS, SCHEDULE_WAKE_DELAY_MS } from './scheduler.js';
+
+// Тесты идут на настоящем хранилище расписаний и настоящей очереди запусков (`createAgentRuns` на `openMemoryDb()`) с подставным
+// исполнителем: так видно, что в очередь и в базу уходит на самом деле и что очередь отдаёт слушателю в конце запуска.
+// Исключения очереди и хранилища подставляются обёртками над настоящими объектами.
+
+const HOME = '/home/parley-test';
+const T0 = Date.UTC(2026, 11, 7, 10, 0, 0);
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+const agentFile = (stem: string, hash: string, name = 'Build watcher'): ParsedAgent => ({
+  status: 'valid',
+  agent: { stem, id: `parley:${stem}`, name, description: 'Watches the build', tools: [], instructions: 'Watch it.', hash },
+});
+
+const baseSchedule = (patch: Partial<AgentSchedule> = {}): AgentSchedule => ({
+  id: 'sch-1',
+  agent: 'watcher',
+  agentHash: 'hash-1',
+  projectPath: '/work/project',
+  task: 'Check the build',
+  provider: 'claude',
+  model: null,
+  everyMinutes: 15,
+  maxMinutes: 10,
+  state: 'active',
+  pauseReason: null,
+  nextDueAt: iso(T0),
+  expiresAt: iso(T0 + 7 * 24 * HOUR),
+  failures: 0,
+  createdAt: iso(T0 - HOUR),
+  updatedAt: iso(T0 - HOUR),
+  ...patch,
+});
+
+const ended = (end: RunEnd): RunResult => ({ end, agentHash: 'hash-1', calls: 0, toolRefs: [], usage: null, providerSessionId: null });
+const failedWith = (reason: Extract<RunEnd, { state: 'failed' }>['reason']): RunResult => ended({ state: 'failed', reason, summary: `failed: ${reason}` });
+const doneRun = (): RunResult => ended({ state: 'done', summary: 'all good' });
+
+interface Fake {
+  request: RunRequest;
+  end(result: RunResult): void;
+}
+
+function setup() {
+  const db = openMemoryDb();
+  const clock = { at: T0 };
+  // по умолчанию первый тик после start() далеко (0.9 разброса): тест, которому нужен тик сразу, ставит 0
+  const rnd = { value: 0.9 };
+  const store = createScheduleStore(db, () => clock.at);
+
+  // исполнитель запуска: запись идёт, пока тест не завершит её
+  const fakes: Fake[] = [];
+  const execute = vi.fn((request: RunRequest): RunHandle => {
+    let resolve: (result: RunResult) => void = () => {};
+    fakes.push({ request, end: (result) => resolve(result) });
+    return { cancel: () => resolve(ended({ state: 'interrupted', summary: 'cancelled' })), done: new Promise<RunResult>((res) => (resolve = res)) };
+  });
+  const log = vi.fn();
+  const real = createAgentRuns({ db, home: HOME, execute, now: () => clock.at, log });
+
+  // что ломается и что удерживается по требованию теста
+  const fail = { submit: false, skip: false, update: 0, family: false };
+  const hold: { readAgent: Promise<void> | null; family: Promise<void> | null } = { readAgent: null, family: null };
+  const submitted: string[] = [];
+  const dueAtSubmit: Array<string | undefined> = [];
+  const runs: AgentRuns = {
+    ...real,
+    submit: (input: RunInput) => {
+      submitted.push(input.scheduleId ?? '');
+      dueAtSubmit.push(store.get(input.scheduleId ?? '')?.nextDueAt);
+      if (fail.submit) throw new Error('queue is broken');
+      return real.submit(input);
+    },
+    skip: (input: RunInput, reason: string) => {
+      dueAtSubmit.push(store.get(input.scheduleId ?? '')?.nextDueAt);
+      if (fail.skip) throw new Error('queue is broken');
+      return real.skip(input, reason);
+    },
+    spentMinutes: vi.fn((since: number) => real.spentMinutes(since)),
+  };
+  const guardedStore: ScheduleStore = {
+    ...store,
+    update: (id, patch) => {
+      if (fail.update > 0) {
+        fail.update -= 1;
+        throw new Error('database is locked');
+      }
+      store.update(id, patch);
+    },
+  };
+
+  const agents = new Map<string, ParsedAgent | null | Error>([['watcher', agentFile('watcher', 'hash-1')]]);
+  const readAgent = vi.fn(async (stem: string): Promise<ParsedAgent | null> => {
+    if (hold.readAgent !== null) await hold.readAgent;
+    const found = agents.get(stem);
+    if (found instanceof Error) throw found;
+    return found ?? null;
+  });
+  const families = new Map<string, string | null>([['claude', 'claude']]);
+  const family = vi.fn(async (provider: string): Promise<string | null> => {
+    if (hold.family !== null) await hold.family;
+    if (fail.family) throw new Error('no provider registry');
+    return families.get(provider) ?? null;
+  });
+  const limitsNow: { value: ProviderLimits | null } = { value: null };
+  const limits = { get: vi.fn<(provider: string) => ProviderLimits | null>(() => limitsNow.value) };
+  const pressure: { level: MemoryPressure } = { level: 'normal' };
+  const notify = vi.fn();
+  const changed = vi.fn();
+
+  const scheduler = createScheduler({
+    store: guardedStore,
+    runs,
+    readAgent,
+    family,
+    limits,
+    pressure: { current: () => ({ level: pressure.level }) },
+    notify,
+    changed,
+    now: () => clock.at,
+    random: () => rnd.value,
+    log,
+  });
+
+  return {
+    db, clock, rnd, store, runs, real, scheduler, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
+    add: (patch: Partial<AgentSchedule> = {}): AgentSchedule => {
+      const schedule = baseSchedule(patch);
+      store.insert(schedule);
+      return schedule;
+    },
+  };
+}
+
+type Setup = ReturnType<typeof setup>;
+
+/** Макрозадача: очередь и слушатель успевают дойти до конца цепочки обещаний. */
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+/** Запуск расписания закончился: итог исполнителя, затем слушатель. */
+async function endRun(t: Setup, index: number, result: RunResult): Promise<void> {
+  t.fakes[index]!.end(result);
+  await flush();
+}
+const gate = (): { promise: Promise<void>; open(): void } => {
+  let open: () => void = () => {};
+  const promise = new Promise<void>((resolve) => (open = resolve));
+  return { promise, open };
+};
+const runsOf = (t: Setup, scheduleId = 'sch-1') => t.runs.list({ scheduleId, limit: 100 });
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('планировщик агентов: тик', () => {
+  it('расписание, чей срок настал, запускается: очередь получает хеш и предел расписания, срок уходит вперёд', async () => {
+    const t = setup();
+    t.add({ everyMinutes: 30, maxMinutes: 7, model: 'haiku' });
+    await t.scheduler.tick();
+    const [run] = runsOf(t);
+    expect(runsOf(t)).toHaveLength(1);
+    expect(run).toMatchObject({ scheduleId: 'sch-1', trigger: 'schedule', agent: 'watcher', agentHash: 'hash-1', maxMinutes: 7, provider: 'claude', model: 'haiku', projectPath: '/work/project', task: 'Check the build', state: 'running' });
+    expect(t.fakes[0]!.request).toMatchObject({ agent: 'watcher', expectedHash: 'hash-1', maxMinutes: 7 });
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 30));
+    expect(t.changed).toHaveBeenCalled();
+  });
+
+  it('расписание, чей срок не настал, не трогается и файл агента не читается', async () => {
+    const t = setup();
+    t.add({ nextDueAt: iso(T0 + 1) });
+    await t.scheduler.tick();
+    expect(t.readAgent).not.toHaveBeenCalled();
+    expect(runsOf(t)).toHaveLength(0);
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(iso(T0 + 1));
+  });
+
+  it('два расписания со сроком идут по порядку сроков, а не по порядку создания', async () => {
+    const t = setup();
+    t.add({ id: 'late', nextDueAt: iso(T0 - MINUTE) });
+    t.add({ id: 'early', nextDueAt: iso(T0 - 5 * MINUTE) });
+    await t.scheduler.tick();
+    expect(t.submitted).toEqual(['early', 'late']);
+  });
+
+  it('входные данные правил: хеш файла, лимиты провайдера расписания, давление памяти и расход за окно от now()', async () => {
+    const t = setup();
+    t.add({ provider: 'glm' });
+    t.limitsNow.value = { fiveHour: { usedPercent: 95, resetsAt: null }, week: null, at: iso(T0) };
+    await t.scheduler.tick();
+    expect(t.limits.get).toHaveBeenCalledWith('glm');
+    expect(t.runs.spentMinutes).toHaveBeenCalledWith(T0 - RUN_SPENT_WINDOW_MS);
+    expect(runsOf(t).map((run) => [run.state, run.reason])).toEqual([['skipped', 'limit-near']]);
+  });
+
+  it('критическое давление памяти даёт запись skipped и перенос срока без запуска', async () => {
+    const t = setup();
+    t.add({ everyMinutes: 20 });
+    t.pressure.level = 'critical';
+    await t.scheduler.tick();
+    expect(t.execute).not.toHaveBeenCalled();
+    const [skipped] = runsOf(t);
+    expect(skipped).toMatchObject({ state: 'skipped', reason: 'memory', trigger: 'schedule', scheduleId: 'sch-1', agentHash: 'hash-1' });
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 20));
+    expect(t.changed).toHaveBeenCalled();
+  });
+
+  it('исчерпанный суточный предел даёт пропуск daily-budget', async () => {
+    const t = setup();
+    t.add();
+    for (let i = 0; i < 3; i += 1) {
+      const started = iso(T0 - (5 - i) * HOUR);
+      t.db
+        .prepare(
+          `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, project_path, task, provider, model, "trigger", state, max_minutes, created_at, started_at, ended_at) VALUES (?, NULL, 'other', '', '/p', 't', 'claude', NULL, 'manual', 'done', 60, ?, ?, ?)`,
+        )
+        .run(`seed-${i}`, started, started, iso(T0 - (4 - i) * HOUR));
+    }
+    expect(t.real.spentMinutes(T0 - RUN_SPENT_WINDOW_MS)).toBe(RUN_MINUTES_PER_DAY);
+    await t.scheduler.tick();
+    expect(t.execute).not.toHaveBeenCalled();
+    expect(runsOf(t).map((run) => [run.state, run.reason])).toEqual([['skipped', 'daily-budget']]);
+  });
+
+  it('серия одинаковых пропусков пишется один раз, срок при этом переносится каждый раз; другая причина пишется снова', async () => {
+    const t = setup();
+    t.add({ everyMinutes: 15 });
+    t.pressure.level = 'critical';
+    await t.scheduler.tick();
+    t.clock.at += 15 * MINUTE;
+    await t.scheduler.tick();
+    t.clock.at += 15 * MINUTE;
+    await t.scheduler.tick();
+    expect(runsOf(t).map((run) => run.reason)).toEqual(['memory']);
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(t.clock.at, 15));
+    // давление спало, но предел лимита близок: причина другая — запись нужна
+    t.pressure.level = 'normal';
+    t.limitsNow.value = { fiveHour: null, week: { usedPercent: 90, resetsAt: null }, at: iso(t.clock.at) };
+    t.clock.at += 15 * MINUTE;
+    await t.scheduler.tick();
+    expect(runsOf(t).map((run) => run.reason)).toEqual(['limit-near', 'memory']);
+  });
+
+  it('пропуск из-за живого запуска: один запуск и одна запись пропуска, дальше тишина', async () => {
+    const t = setup();
+    t.add({ everyMinutes: 15 });
+    await t.scheduler.tick();
+    for (let i = 0; i < 3; i += 1) {
+      t.clock.at += 15 * MINUTE;
+      await t.scheduler.tick();
+    }
+    expect(t.execute).toHaveBeenCalledOnce();
+    expect(runsOf(t).map((run) => run.state)).toEqual(['skipped', 'running']);
+    expect(runsOf(t)[0]?.reason).toBe('previous-run-alive');
+  });
+});
+
+describe('планировщик агентов: паузы по правилам', () => {
+  it.each<[string, (t: Setup) => void, PauseReason, string]>([
+    ['срок действия вышел', (t) => t.store.update('sch-1', { expiresAt: iso(T0 - MINUTE) }), 'expired', 'Build watcher'],
+    ['файл агента пропал', (t) => t.agents.delete('watcher'), 'agent-missing', 'watcher'],
+    ['файл агента стал неверным', (t) => t.agents.set('watcher', { status: 'invalid', stem: 'watcher', file: 'watcher.md', code: 'invalid-yaml' }), 'agent-missing', 'watcher'],
+    ['файл агента изменён', (t) => t.agents.set('watcher', agentFile('watcher', 'hash-2', 'Build watcher v2')), 'agent-changed', 'Build watcher v2'],
+  ])('%s: пауза с причиной и одно уведомление с именем агента', async (_name, change, reason, agentName) => {
+    const t = setup();
+    t.add();
+    change(t);
+    await t.scheduler.tick();
+    expect(t.execute).not.toHaveBeenCalled();
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: reason });
+    expect(t.notify).toHaveBeenCalledOnce();
+    expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ id: 'sch-1', state: 'paused', pauseReason: reason }), reason, agentName);
+    expect(t.changed).toHaveBeenCalled();
+    // следующие тики паузу не повторяют
+    t.clock.at += 15 * MINUTE;
+    await t.scheduler.tick();
+    expect(t.notify).toHaveBeenCalledOnce();
+    expect(runsOf(t)).toHaveLength(0);
+  });
+});
+
+describe('планировщик агентов: конец запуска', () => {
+  it('три сбоя подряд ставят паузу failures с одним уведомлением; два сбоя паузы не дают', async () => {
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    for (let i = 0; i < 3; i += 1) {
+      await t.scheduler.tick();
+      await endRun(t, i, failedWith('start'));
+      expect(t.store.get('sch-1')?.failures).toBe(i + 1);
+      if (i < 2) {
+        expect(t.store.get('sch-1')?.state).toBe('active');
+        expect(t.notify).not.toHaveBeenCalled();
+      }
+      t.clock.at += 15 * MINUTE;
+    }
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'failures', failures: 3 });
+    expect(t.notify).toHaveBeenCalledOnce();
+    expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ pauseReason: 'failures' }), 'failures', 'Build watcher');
+    await t.scheduler.tick();
+    expect(t.execute).toHaveBeenCalledTimes(3);
+    t.scheduler.stop();
+  });
+
+  it('успех между сбоями обнуляет счёт; причина limit счёт не меняет', async () => {
+    const t = setup();
+    t.add({ failures: 2 });
+    t.scheduler.start();
+    await t.scheduler.tick();
+    await endRun(t, 0, failedWith('limit'));
+    expect(t.store.get('sch-1')).toMatchObject({ failures: 2, state: 'active' });
+    t.clock.at += 15 * MINUTE;
+    await t.scheduler.tick();
+    await endRun(t, 1, doneRun());
+    expect(t.store.get('sch-1')).toMatchObject({ failures: 0, state: 'active' });
+    expect(t.notify).not.toHaveBeenCalled();
+    t.scheduler.stop();
+  });
+
+  it('needs_human ставит паузу needs-human и шлёт одно уведомление', async () => {
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    await t.scheduler.tick();
+    await endRun(t, 0, ended({ state: 'needs_human', summary: 'I need a decision' }));
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'needs-human', failures: 0 });
+    expect(t.notify).toHaveBeenCalledOnce();
+    expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ pauseReason: 'needs-human' }), 'needs-human', 'Build watcher');
+    t.scheduler.stop();
+  });
+
+  it('запуск без изменений для расписания (done при нуле сбоев) в хранилище не пишется и changed не зовёт', async () => {
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    await t.scheduler.tick();
+    const before = t.store.get('sch-1');
+    const calls = t.changed.mock.calls.length;
+    t.clock.at += 5 * MINUTE; // часы хранилища ушли бы вперёд при любой записи
+    await endRun(t, 0, doneRun());
+    expect(t.store.get('sch-1')).toEqual(before);
+    expect(t.changed.mock.calls.length).toBe(calls);
+    expect(t.notify).not.toHaveBeenCalled();
+    t.scheduler.stop();
+  });
+
+  it('запись запуска без расписания (ручной запуск) слушатель не трогает', async () => {
+    const t = setup();
+    t.add({ nextDueAt: iso(T0 + HOUR) });
+    t.scheduler.start();
+    const calls = t.changed.mock.calls.length;
+    t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 't', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+    await endRun(t, 0, failedWith('start'));
+    expect(t.store.get('sch-1')?.failures).toBe(0);
+    expect(t.changed.mock.calls.length).toBe(calls);
+    t.scheduler.stop();
+  });
+
+  it('расписание уже на паузе к концу запуска: пишется только счётчик сбоев, причина и уведомление прежние', async () => {
+    const t = setup();
+    t.add({ failures: 2 });
+    t.scheduler.start();
+    await t.scheduler.tick();
+    t.store.update('sch-1', { state: 'paused', pauseReason: 'human' }); // человек поставил паузу, пока запуск шёл
+    await endRun(t, 0, failedWith('start'));
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'human', failures: 3 });
+    expect(t.notify).not.toHaveBeenCalled();
+    t.scheduler.stop();
+  });
+
+  it('расписание уже на паузе, а запуск дал tool-escape: причина заменяется и уведомление уходит', async () => {
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    await t.scheduler.tick();
+    t.store.update('sch-1', { state: 'paused', pauseReason: 'human' });
+    await endRun(t, 0, failedWith('tool-escape'));
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'tool-escape' });
+    expect(t.notify).toHaveBeenCalledOnce();
+    expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ pauseReason: 'tool-escape' }), 'tool-escape', 'Build watcher');
+    t.scheduler.stop();
+  });
+
+  it('расписание удалено к концу запуска: ничего не делается, расписание не воскресает', async () => {
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    await t.scheduler.tick();
+    t.store.delete('sch-1');
+    const calls = t.changed.mock.calls.length;
+    await endRun(t, 0, failedWith('start'));
+    expect(t.store.get('sch-1')).toBeNull();
+    expect(t.notify).not.toHaveBeenCalled();
+    expect(t.changed.mock.calls.length).toBe(calls);
+    expect(t.log).not.toHaveBeenCalled();
+    expect(runsOf(t)).toHaveLength(1); // запись запуска осталась: по ней считается расход
+    t.scheduler.stop();
+  });
+
+  describe('tool-escape', () => {
+    /** Три расписания: A идёт сейчас, B того же семейства (другой провайдер), C другого семейства. */
+    function threeSchedules(t: Setup): void {
+      t.families.set('glm', 'claude');
+      t.families.set('codex', 'codex');
+      t.add({ id: 'a', provider: 'claude' });
+      t.add({ id: 'b', provider: 'glm', nextDueAt: iso(T0 + HOUR) });
+      t.add({ id: 'c', provider: 'codex', nextDueAt: iso(T0 + HOUR) });
+    }
+
+    it('ставит на паузу все активные расписания того же семейства; уведомление одно, за расписание с тревогой', async () => {
+      const t = setup();
+      threeSchedules(t);
+      t.scheduler.start();
+      await t.scheduler.tick();
+      await endRun(t, 0, failedWith('tool-escape'));
+      expect(t.store.get('a')).toMatchObject({ state: 'paused', pauseReason: 'tool-escape' });
+      expect(t.store.get('b')).toMatchObject({ state: 'paused', pauseReason: 'tool-escape' });
+      expect(t.store.get('c')).toMatchObject({ state: 'active', pauseReason: null });
+      expect(t.notify).toHaveBeenCalledOnce();
+      expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'tool-escape', 'Build watcher');
+      t.scheduler.stop();
+    });
+
+    it('семейство неизвестно: на паузу встаёт только само расписание', async () => {
+      const t = setup();
+      threeSchedules(t);
+      t.families.set('claude', null);
+      t.scheduler.start();
+      await t.scheduler.tick();
+      await endRun(t, 0, failedWith('tool-escape'));
+      expect(t.store.get('a')?.state).toBe('paused');
+      expect(t.store.get('b')?.state).toBe('active');
+      expect(t.notify).toHaveBeenCalledOnce();
+      t.scheduler.stop();
+    });
+
+    it('исключение из family не роняет обработчик: само расписание на паузе и с уведомлением, остальные идут', async () => {
+      const t = setup();
+      threeSchedules(t);
+      t.scheduler.start();
+      await t.scheduler.tick();
+      t.fail.family = true;
+      await endRun(t, 0, failedWith('tool-escape'));
+      expect(t.store.get('a')).toMatchObject({ state: 'paused', pauseReason: 'tool-escape' });
+      expect(t.store.get('b')?.state).toBe('active');
+      expect(t.notify).toHaveBeenCalledOnce();
+      expect(t.log).toHaveBeenCalled();
+      t.scheduler.stop();
+    });
+
+    it('расписание, которое человек поставил на паузу, пока семейство определялось, причины не получает', async () => {
+      const t = setup();
+      threeSchedules(t);
+      t.scheduler.start();
+      await t.scheduler.tick();
+      const pending = gate();
+      t.hold.family = pending.promise;
+      t.fakes[0]!.end(failedWith('tool-escape'));
+      await flush();
+      t.store.update('b', { state: 'paused', pauseReason: 'human' });
+      pending.open();
+      await flush();
+      expect(t.store.get('b')).toMatchObject({ state: 'paused', pauseReason: 'human' });
+      t.scheduler.stop();
+    });
+  });
+});
+
+describe('планировщик агентов: исключения внутри тика', () => {
+  it('исключение из readAgent: строка в журнал, срок этого расписания уходит вперёд, тик идёт к следующему; наружу ничего не выходит', async () => {
+    const t = setup();
+    t.add({ id: 'broken', agent: 'broken', nextDueAt: iso(T0 - 5 * MINUTE) });
+    t.add({ id: 'fine', nextDueAt: iso(T0 - MINUTE) });
+    t.agents.set('broken', new Error('disk error'));
+    await expect(t.scheduler.tick()).resolves.toBeUndefined();
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('disk error'));
+    expect(t.store.get('broken')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(runsOf(t, 'fine')).toHaveLength(1);
+    // следующий тик через минуту больше не берёт сломанное расписание
+    t.clock.at += MINUTE;
+    t.log.mockClear();
+    await t.scheduler.tick();
+    expect(t.log).not.toHaveBeenCalled();
+  });
+
+  it('исключение из runs.submit: срок уже сдвинут до вызова очереди и остаётся сдвинутым', async () => {
+    const t = setup();
+    t.add();
+    t.fail.submit = true;
+    await expect(t.scheduler.tick()).resolves.toBeUndefined();
+    expect(t.dueAtSubmit).toEqual([nextDue(T0, 15)]); // на момент вызова очереди срок уже новый
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('queue is broken'));
+    expect(t.execute).not.toHaveBeenCalled();
+  });
+
+  it('исключение из runs.skip: срок сдвинут до вызова очереди', async () => {
+    const t = setup();
+    t.add();
+    t.pressure.level = 'critical';
+    t.fail.skip = true;
+    await expect(t.scheduler.tick()).resolves.toBeUndefined();
+    expect(t.dueAtSubmit).toEqual([nextDue(T0, 15)]);
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('queue is broken'));
+  });
+
+  it('первая запись в хранилище упала: очереди не касаются, срок сдвигается следующей записью', async () => {
+    const t = setup();
+    t.add();
+    t.fail.update = 1;
+    await expect(t.scheduler.tick()).resolves.toBeUndefined();
+    expect(t.submitted).toEqual([]);
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(t.log).toHaveBeenCalledWith(expect.stringContaining('database is locked'));
+  });
+
+  it('тик не входит повторно: второй вызов во время первого ничего не делает', async () => {
+    const t = setup();
+    t.add();
+    const pending = gate();
+    t.hold.readAgent = pending.promise;
+    const first = t.scheduler.tick();
+    const second = t.scheduler.tick();
+    await second;
+    expect(t.readAgent).toHaveBeenCalledOnce();
+    pending.open();
+    await first;
+    expect(t.submitted).toEqual(['sch-1']);
+    // после конца тик снова работает
+    t.hold.readAgent = null;
+    t.clock.at += 15 * MINUTE;
+    await t.scheduler.tick();
+    expect(t.readAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it('расписание, удалённое, пока читался файл агента, не запускается', async () => {
+    const t = setup();
+    t.add();
+    const pending = gate();
+    t.hold.readAgent = pending.promise;
+    const running = t.scheduler.tick();
+    t.store.delete('sch-1');
+    pending.open();
+    await running;
+    expect(t.submitted).toEqual([]);
+  });
+
+  it('расписание, поставленное на паузу, пока читался файл агента, не запускается', async () => {
+    const t = setup();
+    t.add();
+    const pending = gate();
+    t.hold.readAgent = pending.promise;
+    const running = t.scheduler.tick();
+    t.store.update('sch-1', { state: 'paused', pauseReason: 'human' });
+    pending.open();
+    await running;
+    expect(t.submitted).toEqual([]);
+    expect(t.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('планировщик агентов: после stop()', () => {
+  it('остановка посреди чтения файла агента: ни запуска, ни записи, ни уведомления, срок не тронут', async () => {
+    const t = setup();
+    t.add();
+    const pending = gate();
+    t.hold.readAgent = pending.promise;
+    const running = t.scheduler.tick();
+    t.scheduler.stop();
+    pending.open();
+    await running;
+    expect(t.submitted).toEqual([]);
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(iso(T0));
+    expect(t.notify).not.toHaveBeenCalled();
+    expect(t.changed).not.toHaveBeenCalled();
+    // и новые тики ничего не читают
+    await t.scheduler.tick();
+    expect(t.readAgent).toHaveBeenCalledOnce();
+  });
+
+  it('остановка посреди тика с двумя расписаниями: второе не берётся', async () => {
+    const t = setup();
+    t.add({ id: 'one', nextDueAt: iso(T0 - 2 * MINUTE) });
+    t.add({ id: 'two', nextDueAt: iso(T0 - MINUTE) });
+    const pending = gate();
+    t.hold.readAgent = pending.promise;
+    const running = t.scheduler.tick();
+    t.scheduler.stop();
+    pending.open();
+    await running;
+    expect(t.readAgent).toHaveBeenCalledOnce();
+    expect(t.submitted).toEqual([]);
+  });
+
+  it('конец запуска после stop() расписанию ничего не пишет: подписка снята', async () => {
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    await t.scheduler.tick();
+    t.scheduler.stop();
+    await endRun(t, 0, failedWith('tool-escape'));
+    expect(t.store.get('sch-1')).toMatchObject({ failures: 0, state: 'active', pauseReason: null });
+    expect(t.notify).not.toHaveBeenCalled();
+  });
+
+  it('остановка, пока определяется семейство: остальные расписания не ставятся на паузу и уведомления нет', async () => {
+    const t = setup();
+    t.families.set('glm', 'claude');
+    t.add({ id: 'a' });
+    t.add({ id: 'b', provider: 'glm', nextDueAt: iso(T0 + HOUR) });
+    t.scheduler.start();
+    await t.scheduler.tick();
+    const pending = gate();
+    t.hold.family = pending.promise;
+    t.fakes[0]!.end(failedWith('tool-escape'));
+    await flush();
+    t.scheduler.stop();
+    pending.open();
+    await flush();
+    expect(t.store.get('b')?.state).toBe('active');
+    expect(t.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('планировщик агентов: таймер', () => {
+  it('start() ждёт случайную долю разброса, ничего не запуская до неё; повторный start() таймер не удваивает', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.rnd.value = 0.5;
+    t.add();
+    t.scheduler.start();
+    t.scheduler.start();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_JITTER_MS * 0.5 - 1);
+    expect(t.execute).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.execute).toHaveBeenCalledOnce();
+    t.scheduler.stop();
+  });
+
+  it('таймер не ждёт дольше минуты и не крутится вхолостую: срок через час — шаги ровно по SCHEDULE_TICK_MS', async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    const t = setup();
+    t.rnd.value = 0;
+    t.add({ nextDueAt: iso(T0 + HOUR) });
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3 * SCHEDULE_TICK_MS);
+    const delays = spy.mock.calls.map((call) => call[1] as number);
+    expect(delays.length).toBeGreaterThanOrEqual(3);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(SCHEDULE_TICK_MS);
+    expect(delays.slice(1).every((delay) => delay === SCHEDULE_TICK_MS)).toBe(true);
+    t.scheduler.stop();
+  });
+
+  it('до ближайшего срока короче минуты таймер ждёт ровно столько и запускает расписание в срок', async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    const t = setup();
+    t.rnd.value = 0;
+    t.add({ nextDueAt: iso(T0 + 30_000) });
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spy.mock.calls.map((call) => call[1])).toContain(30_000);
+    t.clock.at = T0 + 30_000;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(t.execute).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.execute).toHaveBeenCalledOnce();
+    t.scheduler.stop();
+  });
+
+  it('просроченное расписание, которое тик не смог сдвинуть, не гоняет таймер вхолостую: следующий тик через шаг', async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    const t = setup();
+    t.rnd.value = 0;
+    t.add();
+    t.fail.update = 1000; // запись срока не удаётся никогда
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const delays = spy.mock.calls.map((call) => call[1] as number);
+    expect(delays.slice(1)).toEqual([SCHEDULE_TICK_MS]);
+    t.scheduler.stop();
+  });
+
+  it('после сна в три интервала расписание запускается один раз и не раньше задержки простоя', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.rnd.value = 0;
+    t.add({ everyMinutes: 15, nextDueAt: iso(T0 + 15 * MINUTE) });
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(0); // первый тик: срок не настал
+    // Mac спал: часы ушли на три интервала, таймер стоял
+    t.clock.at = T0 + 45 * MINUTE;
+    t.rnd.value = 0.5;
+    await vi.advanceTimersByTimeAsync(SCHEDULE_TICK_MS); // таймер сработал, разрыв больше двух шагов
+    expect(t.execute).not.toHaveBeenCalled();
+    const wake = SCHEDULE_WAKE_DELAY_MS + 0.5 * SCHEDULE_JITTER_MS;
+    await vi.advanceTimersByTimeAsync(wake - 1);
+    expect(t.execute).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.execute).toHaveBeenCalledOnce();
+    expect(runsOf(t)).toHaveLength(1);
+    // за все пропущенные периоды — один запуск; срок считается от текущего момента
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(t.clock.at, 15));
+    await vi.advanceTimersByTimeAsync(5 * SCHEDULE_TICK_MS);
+    expect(runsOf(t)).toHaveLength(1);
+    t.scheduler.stop();
+  });
+
+  it('задержка простоя не прерывается rearm(), даже если срок давно прошёл', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.rnd.value = 0;
+    t.add({ nextDueAt: iso(T0 + 15 * MINUTE) });
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(0);
+    t.clock.at = T0 + 45 * MINUTE;
+    await vi.advanceTimersByTimeAsync(SCHEDULE_TICK_MS);
+    t.scheduler.rearm();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_WAKE_DELAY_MS - 1);
+    expect(t.execute).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.execute).toHaveBeenCalledOnce();
+    t.scheduler.stop();
+  });
+
+  it('rearm() подтягивает таймер к новому, более близкому сроку', async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    const t = setup();
+    t.rnd.value = 0;
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(0); // расписаний нет: следующий шаг через минуту
+    t.add({ id: 'new', nextDueAt: iso(T0 + 10_000) });
+    t.scheduler.rearm();
+    expect(spy.mock.calls.at(-1)?.[1]).toBe(10_000);
+    t.clock.at = T0 + 10_000;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.submitted).toEqual(['new']);
+    t.scheduler.stop();
+  });
+
+  it('rearm() не откладывает уже взведённый таймер и до start() ничего не взводит', async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    const t = setup();
+    t.rnd.value = 0;
+    t.add({ nextDueAt: iso(T0 + HOUR) });
+    t.scheduler.rearm();
+    expect(vi.getTimerCount()).toBe(0);
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(40_000);
+    const armed = spy.mock.calls.length;
+    t.scheduler.rearm(); // новый таймер был бы не раньше уже взведённого: он остаётся
+    expect(spy.mock.calls.length).toBe(armed);
+    expect(vi.getTimerCount()).toBe(1);
+    t.scheduler.stop();
+  });
+
+  it('stop() снимает таймер и подписку: после него ничего не срабатывает', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.add();
+    t.scheduler.start();
+    expect(vi.getTimerCount()).toBe(1);
+    t.scheduler.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10 * SCHEDULE_TICK_MS);
+    expect(t.execute).not.toHaveBeenCalled();
+    expect(t.readAgent).not.toHaveBeenCalled();
+  });
+
+  it('таймер не держит процесс: unref() вызывается', () => {
+    const t = setup(); // настоящие таймеры: первый тик далеко (0.9 разброса), stop() его снимает
+    const probe = setTimeout(() => {}, 0);
+    clearTimeout(probe);
+    const unref = vi.spyOn(Object.getPrototypeOf(probe) as { unref(): unknown }, 'unref');
+    t.scheduler.start();
+    expect(unref).toHaveBeenCalled();
+    t.scheduler.stop();
+  });
+});
