@@ -384,7 +384,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     // Слушатель мог отменить запуск, пока ручки ещё нет: исполнитель не стартует.
     if (entry.cancelled) {
       live.delete(id);
-      settle(id, 'running', { state: 'interrupted', reason: 'cancelled', summary: 'The run was cancelled before it started.' });
+      writeEnd(id, { state: 'interrupted', reason: 'cancelled', summary: 'The run was cancelled before it started.' });
       return;
     }
     let handle: RunHandle;
@@ -410,7 +410,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
       );
     } catch (error) {
       live.delete(id);
-      settle(id, 'running', { state: 'failed', reason: 'start', summary: `The run could not start: ${(error as Error).message}` });
+      writeEnd(id, { state: 'failed', reason: 'start', summary: `The run could not start: ${(error as Error).message}` });
       return;
     }
     entry.handle = handle;

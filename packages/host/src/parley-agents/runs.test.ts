@@ -578,6 +578,54 @@ describe('конец запуска, который не удалось запи
     expect(heard).toEqual(['done']);
   });
 
+  it('исполнитель бросил при старте, запись конца отвергнута: submit не бросает, запись running, следующий submit пишет failed/start, слушатель слышит один раз', () => {
+    const base = setup();
+    let calls = 0;
+    const execute = vi.fn((request: RunRequest, started: (pid: number | null) => void): RunHandle => {
+      calls += 1;
+      if (calls === 1) throw new Error('no binary');
+      return base.execute(request, started);
+    });
+    const db = openMemoryDb();
+    const { runs, log } = setup({ execute }, db);
+    const heard: Array<[string, RunState]> = [];
+    runs.onChanged((run) => heard.push([run.id, run.state]));
+    refuseOneEndWrite(db);
+    // Исключение из записи конца наружу не выходит: submit возвращает запись.
+    const id = runs.submit(input()).id;
+    expect(rowOf(db, id)).toMatchObject({ state: 'running', ended_at: null });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`could not record the end of ${id}: database is locked`));
+    expect(heard.filter(([who]) => who === id).map(([, state]) => state)).toEqual(['queued', 'running']);
+    runs.submit(input({ task: 'next' }));
+    expect(runs.get(id)).toMatchObject({ state: 'failed', reason: 'start' });
+    expect(runs.get(id)?.summary).toContain('no binary');
+    expect(heard.filter(([who]) => who === id).map(([, state]) => state)).toEqual(['queued', 'running', 'failed']);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('отмена слушателем в момент running, запись конца отвергнута: submit не бросает, после повтора interrupted/cancelled', () => {
+    const db = openMemoryDb();
+    const { runs, execute } = setup({}, db);
+    let target: string | null = null;
+    const heard: RunState[] = [];
+    runs.onChanged((run) => {
+      if (run.state === 'running' && target === null) {
+        target = run.id;
+        runs.cancel(run.id);
+      }
+      if (run.id === target) heard.push(run.state);
+    });
+    refuseOneEndWrite(db);
+    // Исключение из записи конца наружу не выходит: submit возвращает запись.
+    const id = runs.submit(input()).id;
+    expect(execute).not.toHaveBeenCalled();
+    expect(rowOf(db, id)?.state).toBe('running');
+    expect(heard).toEqual(['running']);
+    runs.skip(input(), 'x');
+    expect(runs.get(id)).toMatchObject({ state: 'interrupted', reason: 'cancelled' });
+    expect(heard).toEqual(['running', 'interrupted']);
+  });
+
   it('stop бросает сохранённые концы: запись остаётся running до recover следующего хоста', async () => {
     const { runs, db, first } = await failedEnd();
     runs.stop();
