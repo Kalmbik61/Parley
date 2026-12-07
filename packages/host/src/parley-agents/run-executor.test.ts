@@ -17,7 +17,7 @@ import {
 } from '@parley/core';
 import type { TurnEnd, TurnHandle, TurnSpec } from '../assistant/turn.js';
 import { agentRunBlockText } from './run-ready.js';
-import { RUN_MINUTES_DEFAULT, RUN_WATCH_MS, createRunExecutor, type RunExecutorDeps, type RunRequest, type RunResult } from './run-executor.js';
+import { RUN_FINISH_GRACE_MS, RUN_MINUTES_DEFAULT, RUN_WATCH_MS, createRunExecutor, type RunExecutorDeps, type RunRequest, type RunResult } from './run-executor.js';
 import { createRunTokens, type RunFinish, type RunTokens } from './run-tokens.js';
 
 const entry = PROVIDERS.claude as unknown as ProviderEntry;
@@ -776,5 +776,84 @@ describe('исполнитель запуска: подготовка не ви�
     expect(real.admissionOf(issued[0]!)).toBeNull();
     expect(real.peek('run-1')).toEqual({ calls: 0, toolRefs: [], finish: null });
     expect(await readdir(path.join(home, 'agents', 'runs'))).toEqual([]);
+  });
+});
+
+describe('исполнитель запуска: записанный finish не держит процесс', () => {
+  it('процесс кончился сам в пределах срока — отмены нет, итог из записи, таймеров не осталось', async () => {
+    vi.useFakeTimers();
+    const s = setup({ end: null, during: (ctx) => { ctx.feed(INIT); finishWith('done', 'Fine.')(ctx); ctx.feed(DELTA('goodbye')); } });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(RUN_FINISH_GRACE_MS - 1000);
+    expect(s.cancel).not.toHaveBeenCalled();
+    s.resolve({ ok: true });
+    expect((await handle.done).end).toEqual({ state: 'done', summary: 'Fine.' });
+    await vi.advanceTimersByTimeAsync(RUN_FINISH_GRACE_MS * 2);
+    expect(s.cancel).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    await expectClean(s);
+  });
+
+  it('finish записан, поток идёт дальше — после срока процесс отменяется, итог — записанный finish', async () => {
+    vi.useFakeTimers();
+    const s = setup({ end: null, during: (ctx) => { ctx.feed(INIT, DELTA('one')); finishWith('needs_human', 'Look at this.')(ctx); ctx.feed(DELTA('two')); } });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(RUN_FINISH_GRACE_MS - 1000);
+    expect(s.cancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await handle.done;
+    expect(s.cancel).toHaveBeenCalledTimes(1);
+    expect(result.end).toEqual({ state: 'needs_human', summary: 'Look at this.' });
+    await expectClean(s);
+  });
+
+  it('finish замечен только шагом сторожа (поток молчит) — отмена после срока, итог — записанный finish', async () => {
+    vi.useFakeTimers();
+    const s = setup({ end: null, during: (ctx) => ctx.feed(INIT) });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    // как маршрут: итог записан между строками потока, новых строк нет
+    s.tokens.recordFinish('run-1', { outcome: 'nothing', summary: 'Nothing to do.' });
+    await vi.advanceTimersByTimeAsync(RUN_WATCH_MS);
+    expect(s.cancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(RUN_FINISH_GRACE_MS);
+    const result = await handle.done;
+    expect(s.cancel).toHaveBeenCalledTimes(1);
+    expect(result.end).toEqual({ state: 'nothing', summary: 'Nothing to do.' });
+    await expectClean(s);
+  });
+
+  it('тревога после finish внутри срока сильнее записи: tool-escape, а не done', async () => {
+    vi.useFakeTimers();
+    let ctx: Ctx | null = null;
+    const s = setup({ end: null, during: (c) => { ctx = c; c.feed(INIT); finishWith('done', 'Fine.')(c); } });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    // первая строка после записи запускает срок; тревога приходит до его конца
+    ctx!.feed(DELTA('still talking'));
+    await vi.advanceTimersByTimeAsync(5000);
+    ctx!.feed(FOREIGN);
+    const result = await handle.done;
+    expect(stateOf(result)).toBe('failed:tool-escape');
+    expect(s.cancel).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(RUN_FINISH_GRACE_MS * 2);
+    expect(s.cancel).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('таймер срока: unref(), снимается в finally', async () => {
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    const s = setup({ end: null, during: (ctx) => { ctx.feed(INIT); finishWith()(ctx); ctx.feed(DELTA('more')); } });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(spy.mock.calls.some((call) => call[1] === RUN_FINISH_GRACE_MS)).toBe(true));
+    const at = spy.mock.calls.findIndex((call) => call[1] === RUN_FINISH_GRACE_MS);
+    const timer = spy.mock.results[at]!.value as NodeJS.Timeout;
+    expect(timer.hasRef()).toBe(false);
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    s.resolve({ ok: true });
+    await handle.done;
+    expect(clear).toHaveBeenCalledWith(timer);
   });
 });

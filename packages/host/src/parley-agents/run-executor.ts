@@ -41,6 +41,8 @@ import type { RunRecord, RunTokens } from './run-tokens.js';
 export const RUN_MINUTES_DEFAULT = 10;
 /** Как часто настенные часы сверяются с пределом минут. */
 export const RUN_WATCH_MS = 30_000;
+/** Сколько процесс может жить после записанного `finish`: потом он отменяется (итог остаётся записанным `finish`). */
+export const RUN_FINISH_GRACE_MS = 15_000;
 /** Сколько знаков текста модели хранится (только как запасной итог). */
 const TEXT_KEEP = 8000;
 /** Сколько знаков хвоста текста модели попадает в итог `no-result`. */
@@ -205,9 +207,18 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         sawStart: false,
         error: null as string | null,
       };
+      // Записанный хостом `finish` не заканчивает процесс: модель может продолжать, расходуя подписку. Хост видит запись
+      // на каждой строке потока и на каждом шаге сторожа; с этого момента у процесса фиксированный срок дожить сам.
+      const grace: { timer: ReturnType<typeof setTimeout> | null } = { timer: null };
+      const noticeFinish = (): void => {
+        if (grace.timer !== null || stop !== null || deps.tokens.peek(request.runId).finish === null) return;
+        grace.timer = setTimeout(() => setStop({ kind: 'cancelled' }), RUN_FINISH_GRACE_MS);
+        grace.timer.unref();
+      };
       // Предел минут: у `runTurn` свой таймер, и отдельно настенные часы (спящий ноутбук не продлевает запуск).
       const watch = setInterval(() => {
         if (stop === null && now() - startedAt >= limitMs) setStop({ kind: 'timeout' });
+        noticeFinish();
       }, RUN_WATCH_MS);
       watch.unref();
       // Папку запуска убирает только тот, кто её создал (id запуска сначала проверен).
@@ -278,6 +289,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
 
         // 5. Разбор потока: сырая строка сначала идёт сторожу, потом обычному разборщику семейства.
         const parse = (line: string): AssistantStreamEvent[] => {
+          noticeFinish();
           if (stop !== null) return [];
           const alarm = streamAlarm(FAMILY, line);
           if (alarm !== null) {
@@ -351,6 +363,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
       } finally {
         // 9. Что бы ни случилось: токен отозван, записи забраны, папка запуска удалена.
         clearInterval(watch);
+        if (grace.timer !== null) clearTimeout(grace.timer);
         if (owned) {
           deps.tokens.revoke(request.runId);
           deps.tokens.take(request.runId);
