@@ -12,6 +12,7 @@
 import {
   addRecipeRoom,
   addRoomStartMessage,
+  addSystemMessage,
   assertMessageBudget,
   checkRecipeCaller,
   checkRecipeMode,
@@ -101,6 +102,10 @@ export const RECIPE_START_WAIT_MS = 300_000;
 const GOAL_MAX = 4096;
 const TITLE_MAX = 120;
 const RECIPE_ID_MAX = 200;
+const KEY_MAX = 200;
+const BRIEF_MAX = 4096;
+/** Ключ доски (спека диспетчера, «Интерфейс с sg-98»): `board:<cardId>:<id записи>-<попытка>`. */
+const BOARD_KEY = /^board:([A-Za-z0-9_-]+):[A-Za-z0-9_]+-[0-9]+$/;
 const TITLE_GOAL_CHARS = 60;
 
 /** Отказ с кодом из таблицы спеки: текст уже начинается с `<code>: `. */
@@ -108,6 +113,9 @@ const refusal = (code: string, message: string, extra: Record<string, unknown> =
   new HostError(wire, message, { code, ...extra });
 
 const badRequest = (text: string): HostError => refusal('bad_request', `bad_request: ${text}`);
+
+/** Тот же текст, что у `checkRecipeCaller` (core, start-rules.ts). */
+const ARCHIVED = 'workspace-archived: the workspace is archived.';
 
 /** Бюджет работы или комнаты — код `ResourceDeniedCode` и текст `deniedForAgent`. */
 const budgetRefusal = (error: ResourceDeniedError): HostError =>
@@ -147,6 +155,19 @@ function parseInput(input: StartRecipeInput): void {
   }
 }
 
+/** Вход доски: ключ по форме и той же карточки, `brief` до 4096, провайдер обязателен (вызывающей сессии нет). */
+function parseBoardInput(input: StartRecipeInput, cardId: string): string {
+  const key = input.key;
+  if (typeof key !== 'string' || key.length > KEY_MAX || BOARD_KEY.exec(key)?.[1] !== cardId) {
+    throw badRequest(`key must have the form board:${cardId}:<record>-<attempt>.`);
+  }
+  if (input.brief !== undefined && (typeof input.brief !== 'string' || input.brief.length > BRIEF_MAX)) {
+    throw badRequest(`brief must be a string of at most ${BRIEF_MAX} characters.`);
+  }
+  if (input.provider === undefined) throw badRequest('provider is required for a board start.');
+  return key;
+}
+
 /** Ответ по готовой комнате ключа: сессии — участники в порядке строк запуска. */
 function existingResult(map: WorkMap, room: Room, key: string, recipeId: string): StartRecipeResult {
   const rowOf = (id: string): number => {
@@ -168,10 +189,12 @@ function existingResult(map: WorkMap, room: Room, key: string, recipeId: string)
 const rowName = (index: number): string => `row ${index + 1}`;
 
 /** Задача сессии (спека 5.5): агентской сессии она обязательна, хост пишет её сам. */
-function memberTask(recipe: RecipeDefinition, lead: boolean, starter: string): string {
-  return lead
+function memberTask(recipe: RecipeDefinition, lead: boolean, starter: string, brief?: string): string {
+  const task = lead
     ? `You lead a Parley room started from the recipe "${recipe.name}" by ${starter}. Its goal arrives as a letter in a moment; the playbook is in your Parley context or arrives as a letter. Wait with wait_for("inbox", 1500), then plan with the human.`
     : `You are a participant of a Parley room started from the recipe "${recipe.name}". Your part arrives from the room lead as a letter: wait for it with wait_for("inbox", 1500).`;
+  // Доска дописывает текст карточки в задачу каждого участника (спека 3, поле `brief`).
+  return brief === undefined || brief.trim() === '' ? task : `${task}\n\n${brief}`;
 }
 
 /**
@@ -193,7 +216,7 @@ function modelChoice(row: RecipeLaunchRow, info: ProviderRow | undefined): Pick<
 }
 
 /** Бюджет до первой сессии (спека 5.4): команда из `count` новых сессий и одно письмо вызывающего. */
-function assertTeamBudget(map: WorkMap, callerId: string, count: number, limits: ResourceLimits, now: number): void {
+function assertTeamBudget(map: WorkMap, callerId: string | null, count: number, limits: ResourceLimits, now: number): void {
   if (count === 0) return;
   // `teamStartFits` читает только слоты и запуски; письма проверяет `assertMessageBudget` по хранилищу писем.
   const status = resourceStatus({ ...map, messages: [] }, limits, now);
@@ -205,7 +228,7 @@ function assertTeamBudget(map: WorkMap, callerId: string, count: number, limits:
   }
   const used = recentCreations(map, 'session', now);
   if (used + count > limits.workNewSessions) throw new ResourceDeniedError('new-sessions', 'work', used, limits.workNewSessions);
-  const room = roomOfSession(map, callerId);
+  const room = callerId === null ? null : roomOfSession(map, callerId);
   if (room !== null) {
     const roomUsed = recentCreations(map, 'session', now, room);
     if (roomUsed + count > limits.roomNewSessions) throw new ResourceDeniedError('new-sessions', 'room', roomUsed, limits.roomNewSessions);
@@ -233,32 +256,42 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
     }
   }
 
-  async function run(input: StartRecipeInput, callerId: string, key: string): Promise<StartRecipeResult> {
+  /**
+   * `callerId` — сессия-вызывающий; `null` — доска (спека 3, «Для доски»): без допуска вызывающего, режима и бюджета писем;
+   * работа в архиве и бюджет всей команды — до первой сессии; сессии `launchBy: 'board'`; комната человека; цель — от `human`.
+   */
+  async function run(input: StartRecipeInput, callerId: string | null, key: string): Promise<StartRecipeResult> {
     const { projectPath, workId } = input;
     const goal = input.goal.trim();
     const now = deps.now();
+    const board = input.starter.kind === 'board' ? input.starter.cardId : null;
 
     // Шаг 4: свежая карта — готовая комната ключа, допуск вызывающего, лимит запусков в час.
     const map = await readMap(projectPath, workId);
     const ready = roomByStartKey(map, key);
     if (ready !== null) return existingResult(map, ready, key, input.recipeId);
-    const callerRefusal = checkRecipeCaller(map, callerId);
-    if (callerRefusal !== null) throw refusal(callerRefusal.code, callerRefusal.message);
+    if (callerId === null) {
+      if (map.work.status === 'archived') throw refusal('workspace-archived', ARCHIVED);
+    } else {
+      const callerRefusal = checkRecipeCaller(map, callerId);
+      if (callerRefusal !== null) throw refusal(callerRefusal.code, callerRefusal.message);
+    }
     // Повтор незаконченного запуска не отказывается из-за своего же места: его упавшая попытка уже посчитана.
     const others = new Set([...inFlight.keys()].filter((other) => other !== key));
     const rate = checkRecipeStartRate(map, others, now, key);
     if (rate !== null) throw refusal(rate.code, rate.message);
-    const caller = map.sessions.find((session) => session.id === callerId)!;
+    const caller = callerId === null ? undefined : map.sessions.find((session) => session.id === callerId)!;
 
     // Шаг 5: каталог (роли — по рабочему каталогу вызывающего, как `list_roles`) и режим рецепта.
-    const roles = await deps.roleCatalog(caller.worktree?.path ?? projectPath);
+    const roles = await deps.roleCatalog(caller?.worktree?.path ?? projectPath);
     const catalog = await listRecipeCatalog({ projectPath, roles });
     const entry = catalog.entries.find((candidate) => candidate.status === 'valid' && candidate.recipe.id === input.recipeId);
     if (entry === undefined || entry.status !== 'valid') {
       throw refusal('recipe-missing', `recipe-missing: there is no valid recipe ${input.recipeId}; find one with list_roles {recipes: ""}.`);
     }
     const { recipe } = entry;
-    const modeRefusal = checkRecipeMode(recipe);
+    // Режим проверяется только для сессии: Delegate человека и есть его «Go» (доска запускает и free, и discussion).
+    const modeRefusal = callerId === null ? null : checkRecipeMode(recipe);
     if (modeRefusal !== null) throw refusal(modeRefusal.code, modeRefusal.message);
     const notReady = (index: number, role: string, status: string): HostError =>
       refusal('recipe-not-ready', `recipe-not-ready: ${rowName(index)} (${role}) is ${status}; fix the recipe or ask the human.`, { row: index + 1 });
@@ -270,7 +303,7 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
     const providers = await deps.providers();
     const rows = recipeLaunchRows(
       { agents: entry.agents.map(({ choice, status, resolved }) => ({ choice, status, resolved: resolved === null ? null : { provider: resolved.provider, model: resolved.model, effort: resolved.effort, readOnly: resolved.readOnly } })) },
-      { providers, fallbackProvider: input.provider ?? caller.provider },
+      { providers, fallbackProvider: input.provider ?? caller!.provider },
     );
     rows.forEach((row, index) => {
       if (row.status !== 'ready') throw notReady(index, row.role ?? row.roleMissing ?? '', row.status);
@@ -287,7 +320,8 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
     const missing = rows.length - rows.filter((_, index) => reused.has(index)).length;
     try {
       assertTeamBudget(map, callerId, missing, limits, now);
-      await updateMap(projectPath, workId, (current, letters) => {
+      // Доска бюджет писем не проверяет: цель идёт от `human`, такие письма бюджет не считает и не блокирует.
+      if (callerId !== null) await updateMap(projectPath, workId, (current, letters) => {
         assertCallerRate(letters, callerId, config.messageRate, now);
         assertMessageBudget(current, letters, { actor: callerId, room: null, messages: 1, recipients: 1, limits, now });
         throw new BudgetProbeDone();
@@ -317,9 +351,12 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
           workId,
           provider,
           label: '',
-          task: memberTask(recipe, row.lead, callerId),
+          task: callerId === null
+            ? memberTask(recipe, row.lead, `the board from card ${board!}`, input.brief)
+            : memberTask(recipe, row.lead, callerId),
           parent: null,
-          requestedBy: callerId,
+          // Доска: без `requestedBy` и `createdBy`, `origin: 'board'` пишет сам `create` (спека диспетчера, Р11).
+          ...(callerId === null ? { launchBy: 'board' as const } : { requestedBy: callerId }),
           recipeStart: { key, row: index, at: new Date(deps.now()).toISOString() },
           ...(row.role === null ? {} : { role: roleFromId(row.role) }),
           worktree: row.worktree && git,
@@ -346,7 +383,9 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
         }
         // Человек закрыл вызывающего (или убрал работу в архив), пока шёл запуск: запуск остановлен, комнаты нет, ведущий
         // планировать не начнёт. Созданные сессии остаются под вызывающим, ответ — `partial` с причиной отказа.
-        const callerGone = checkRecipeCaller(current, callerId);
+        const callerGone = callerId === null
+          ? (current.work.status === 'archived' ? { code: 'workspace-archived', message: ARCHIVED } : null)
+          : checkRecipeCaller(current, callerId);
         if (callerGone !== null) throw refusal(callerGone.code, callerGone.message);
         // Сессию могли закрыть или включить в комнату, пока создавались следующие: её строку создаст повтор.
         const alive = sessionsByStartKey(current, key);
@@ -356,20 +395,25 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
         const lead = members[leadIndex]!;
         const at = new Date(deps.now()).toISOString();
         const sendAt = deps.now();
-        assertCallerRate(letters, callerId, config.messageRate, sendAt);
-        assertMessageBudget(current, letters, { actor: callerId, room: null, messages: 1, recipients: 1, limits, now: sendAt });
+        if (callerId !== null) {
+          assertCallerRate(letters, callerId, config.messageRate, sendAt);
+          assertMessageBudget(current, letters, { actor: callerId, room: null, messages: 1, recipients: 1, limits, now: sendAt });
+        }
+        // Комнату доски ведёт человек: `creator: 'human'`, владельца нет, отчёт ведущего уходит человеку.
+        const owner = callerId ?? 'human';
         const room = addRecipeRoom(current, letters, {
           title: input.title?.trim() ?? `${recipe.name}: ${goal.slice(0, TITLE_GOAL_CHARS)}`,
-          creator: callerId,
+          creator: owner,
           ownerId: callerId,
           members,
           lead,
           mode: recipe.mode,
           recipe: snapshotRecipe(recipe),
-          start: { by: callerId, key },
+          start: { by: callerId ?? 'board', key },
         }, at);
-        addRoomStartMessage(current, letters, room.id, { by: callerId, recipeName: recipe.name }, at);
-        letters.add({ from: callerId, to: [lead], roomId: room.id, kind: 'note', text: goal });
+        if (callerId === null) addSystemMessage(current, letters, room.id, `Started from board card ${board!} with recipe ${recipe.name}`, at);
+        else addRoomStartMessage(current, letters, room.id, { by: callerId, recipeName: recipe.name }, at);
+        letters.add({ from: owner, to: [lead], roomId: room.id, kind: 'note', text: goal });
         result = {
           workId,
           roomId: room.id,
@@ -418,10 +462,11 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
 
   return {
     async start(input: StartRecipeInput): Promise<StartRecipeResult> {
-      if (input.starter.kind === 'board') throw badRequest('board starts are not available in this build.');
       parseInput(input);
-      const callerId = input.starter.sessionId;
-      const key = recipeStartKey(callerId, input.recipeId, input.goal);
+      const callerId = input.starter.kind === 'session' ? input.starter.sessionId : null;
+      const key = input.starter.kind === 'board'
+        ? parseBoardInput(input, input.starter.cardId)
+        : recipeStartKey(input.starter.sessionId, input.recipeId, input.goal);
       // Шаг 3: замок на ключ. Проверка и запись — без `await` между ними: второй такой же вызов ждёт первый.
       const running = inFlight.get(key);
       if (running !== undefined) return waitForSame(running);

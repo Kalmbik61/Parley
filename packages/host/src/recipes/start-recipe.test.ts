@@ -13,6 +13,7 @@ import {
   readStoredMap,
   recipeStartKey,
   saveConfig,
+  setWorkStatus,
   sessionMention,
   SYSTEM,
   updateMap,
@@ -537,9 +538,92 @@ describe('запуск рецепта с хоста (спека запуска �
     expect(calls).toHaveLength(0);
   });
 
-  it('kind: board — bad_request', async () => {
-    const refused = await refusedWith(starter().start(input({ starter: { kind: 'board', cardId: 'b-001' } })));
-    expect(refused.code).toBe('bad_request');
-    expect(refused.message).toBe('bad_request: board starts are not available in this build.');
+});
+
+describe('ветка board (спека диспетчера, «Интерфейс с sg-98»; план доски, 2.1)', () => {
+  const KEY = 'board:b-012:bd7-1';
+  const BRIEF = 'Card b-012: export the room plan as CSV.\nAcceptance: the button downloads a file.';
+  const board = (over: Partial<StartRecipeInput> = {}): StartRecipeInput => input({
+    goal: 'Export a room plan as CSV', starter: { kind: 'board', cardId: 'b-012' }, key: KEY, brief: BRIEF, provider: 'claude', ...over,
+  });
+
+  it('plan-build: 4 сессии launchBy board, origin board, recipeStart, без createdBy; комната human/null; задачи с brief; цель от human', async () => {
+    const result = await starter().start(board());
+    const map = stored();
+    expect(result).toMatchObject({ workId, recipeId: 'builtin:plan-build', mode: 'verified', existing: false });
+    expect(result.sessionIds).toHaveLength(4);
+    expect(calls).toHaveLength(4);
+    calls.forEach((call) => {
+      expect(call.launchBy).toBe('board');
+      expect(call).not.toHaveProperty('requestedBy');
+      expect(call.task).toContain(BRIEF);
+    });
+    const created = result.sessionIds.map((id) => map.sessions.find((session) => session.id === id)!);
+    created.forEach((session, row) => {
+      expect(session).toMatchObject({ origin: 'board', recipeStart: { key: KEY, row } });
+      expect(session.createdBy).toBeUndefined();
+    });
+    expect(created[0]!.task).toContain('started from the recipe "Plan & build" by the board from card b-012.');
+
+    const room = map.rooms.find((candidate) => candidate.id === result.roomId)!;
+    expect(room).toMatchObject({ creator: 'human', ownerId: null, lead: result.leadSessionId, members: result.sessionIds, start: { by: 'board', key: KEY } });
+    const feed = map.messages.filter((message) => message.roomId === room.id);
+    expect(feed[0]).toMatchObject({ from: SYSTEM, text: 'Started from board card b-012 with recipe Plan & build' });
+    expect(feed.filter((message) => message.from === 'human')).toEqual([
+      expect.objectContaining({ to: [result.leadSessionId], kind: 'note', text: 'Export a room plan as CSV' }),
+    ]);
+
+    // Повтор той же попытки — та же комната, ничего нового.
+    const again = await starter().start(board());
+    expect(again).toMatchObject({ roomId: result.roomId, existing: true });
+    expect(calls).toHaveLength(4);
+  });
+
+  it('workNewSessions вмещает 3, команда — 4: new-sessions до первой сессии', async () => {
+    await saveConfig({ workNewSessions: 3 });
+    const refused = await refusedWith(starter().start(board()));
+    expect(refused.code).toBe('new-sessions');
+    expect(refused.data['scope']).toBe('work');
+    expect(calls).toHaveLength(0);
+    expect(others(stored())).toHaveLength(0);
+  });
+
+  it('работа в архиве — workspace-archived до первой сессии', async () => {
+    await setWorkStatus(project, workId, 'archived');
+    const refused = await refusedWith(starter().start(board()));
+    expect(refused.code).toBe('workspace-archived');
+    expect(refused.message).toBe('workspace-archived: the workspace is archived.');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('бюджет писем работы исчерпан — доска всё равно создаёт комнату и шлёт цель ведущему', async () => {
+    const peer = await createPendingSession(project, workId, { provider: 'claude', label: 'Peer', task: 'Help', parent: null, contextFrom: [] });
+    await updateMap(project, workId, (_map, letters) => {
+      letters.add({ from: peer, to: [caller], roomId: null, kind: 'note', text: 'hello' });
+    });
+    await saveConfig({ workMessages: 1 });
+    const result = await starter().start(board());
+    const map = stored();
+    expect(map.rooms.find((room) => room.id === result.roomId)).toBeDefined();
+    expect(map.messages.filter((message) => message.from === 'human' && message.roomId === result.roomId)).toHaveLength(1);
+  });
+
+  it('доска запускает free рецепт; сессия с тем же рецептом — mode (правило sg-98 не тронуто)', async () => {
+    const result = await starter().start(board({ recipeId: 'builtin:review' }));
+    expect(result).toMatchObject({ mode: 'free', existing: false });
+    const refused = await refusedWith(starter().start(input({ recipeId: 'builtin:review' })));
+    expect(refused.code).toBe('mode');
+  });
+
+  it('ключ не по форме или чужой карточки, нет провайдера — bad_request, ни одной сессии', async () => {
+    const noKey = board();
+    delete noKey.key;
+    const noProvider = board();
+    delete noProvider.provider;
+    for (const wrong of [noKey, board({ key: 'board:b-099:bd7-1' }), board({ key: 'b-012' }), noProvider, board({ brief: 'x'.repeat(4097) })]) {
+      const refused = await refusedWith(starter().start(wrong));
+      expect(refused.code).toBe('bad_request');
+    }
+    expect(calls).toHaveLength(0);
   });
 });
