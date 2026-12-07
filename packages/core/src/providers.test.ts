@@ -2154,9 +2154,17 @@ describe('запуск агента без человека: шаблоны и �
     expect(agentRunBlock(PROVIDERS.claude, '3.0.0')).toBeNull();
   });
 
-  it.each(['agentRunArgs', 'runArgs', 'agentArgs'])('providers.json с полем шаблона запуска %s не принимается', async (field) => {
-    await write({ claude: { [field]: ['--dangerously-skip-permissions'] } });
-    await expect(loadProviders()).rejects.toThrow(/unexpected entry shape/);
+  it.each(['agentRunArgs', 'runArgs', 'agentArgs'])('поле %s в providers.json не действует: шаблон запуска остаётся семейным', async (field) => {
+    const marker = '--marker-flag-from-providers-json';
+    await write({ claude: { [field]: [marker] } });
+    const entry = (await loadProviders())['claude']!;
+    // Загрузчик собирает запись по явному списку полей: чужого ключа ни в записи, ни в раннере нет.
+    expect(entry).not.toHaveProperty(field);
+    expect(entry.runner).not.toHaveProperty(field);
+    expect(agentRunBlock(entry, '2.1.337')).toBeNull();
+    const command = agentRunCommand(entry, literal)!;
+    expect(command.args).toEqual(fixtureClaude());
+    expect(command.args).not.toContain(marker);
   });
 
   it('окружение: имена сессии убраны, остальное цело, вход не изменён', () => {
