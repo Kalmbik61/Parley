@@ -809,6 +809,68 @@ export function assistantCommand(
 }
 
 /**
+ * Семейства, которым аудит этапа 0 разрешил работать без человека (docs/audits/2026-12-07/agent-run-confinement.md).
+ * Codex сюда не входит: его запуск доказывается отдельной задачей.
+ */
+export const AGENT_RUN_FAMILIES = ['claude'] as const;
+export type AgentRunFamily = (typeof AGENT_RUN_FAMILIES)[number];
+
+/** Проверенная версия CLI по имени команды: ниже — запуск не допускается. Взято из аудита этапа 0. */
+export const AGENT_RUN_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.337' };
+
+/**
+ * Список аргументов запуска агента для Claude — доказанный пробой этапа 0 (ключ `claude` файла
+ * `test/fixtures/agent-run/argv.json`): аргументы помощника, но с MCP агента, без сохранения сессии и с пределом ходов.
+ * Порядок и состав не менять: тест сверяет список с фикстурой.
+ */
+const CLAUDE_AGENT_RUN_ARGS: readonly string[] = [
+  ...CLAUDE_ASSISTANT_ARGS.map((item) => (item === 'mcp__parley-assistant__*' ? 'mcp__parley-agent__*' : item)),
+  '--no-session-persistence', '--max-turns', '100',
+];
+
+/** Шаблоны запуска по семейству. Запись провайдера шаблон не задаёт и не меняет (решение П11). */
+const AGENT_RUN_TEMPLATES: Readonly<Record<AgentRunFamily, readonly string[]>> = { claude: CLAUDE_AGENT_RUN_ARGS };
+
+export type AgentRunBlock = 'unsupported' | 'custom-command' | 'version-unknown' | 'version-old';
+
+/**
+ * Почему запись нельзя запускать без человека; `null` — можно. Эталонная команда семейства берётся из `PROVIDERS`
+ * в коде, а не из реестра после `providers.json`: иначе подменённая команда стала бы эталоном сама для себя.
+ */
+export function agentRunBlock(entry: ProviderEntry, version: string | null): AgentRunBlock | null {
+  const family = providerFamily(entry);
+  if (family === null || !(AGENT_RUN_FAMILIES as readonly string[]).includes(family)) return 'unsupported';
+  if (entry.runner.command !== PROVIDERS[family as AgentRunFamily].runner.command) return 'custom-command';
+  const have = version === null ? null : parseVersion(version);
+  if (have === null) return 'version-unknown';
+  const need = parseVersion(AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? '');
+  if (need === null) return 'version-unknown';
+  for (let i = 0; i < 3; i += 1) {
+    if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
+  }
+  return null;
+}
+
+/** Команда запуска агента; `null` — семейство не допущено или команда подменена. Версию проверяет вызывающий через `agentRunBlock`. */
+export function agentRunCommand(
+  entry: ProviderEntry,
+  subs: RunnerSubstitutions,
+): { command: string; args: string[] } | null {
+  const block = agentRunBlock(entry, null);
+  if (block === 'unsupported' || block === 'custom-command') return null;
+  const family = providerFamily(entry) as AgentRunFamily;
+  return { command: entry.runner.command, args: substituteArgs(AGENT_RUN_TEMPLATES[family], subs) };
+}
+
+/** Переменные сессии, которые не должны попасть в CLI агента; то же правило, что `SESSION_ENV` пробы этапа 0. */
+export const AGENT_RUN_ENV_DROP: RegExp = /^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_EFFORT$|CLAUDE_PID$|PARLEY_)/;
+
+/** Копия окружения без переменных сессии; вход не меняется. */
+export function agentRunEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !AGENT_RUN_ENV_DROP.test(name)));
+}
+
+/**
  * Принимает ли провайдер модель при запуске. Решает шаблон, а не отдельный признак реестра:
  * флаг подтверждён документацией CLI ровно там, где он стоит в `args`, а оверрайд
  * `providers.json` без `{model}` честно его выключает. Не принимает — выбор молча

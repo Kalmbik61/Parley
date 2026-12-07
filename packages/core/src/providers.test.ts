@@ -2,12 +2,20 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { parseTomlAssignment } from '../test/toml-mini.js';
+import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from './custom-providers.js';
 import {
   EFFORT_DESCRIPTION_MAX,
   EFFORT_TOKEN,
   MODEL_LABEL_MAX,
   PROVIDERS,
+  AGENT_RUN_ENV_DROP,
+  AGENT_RUN_FAMILIES,
+  AGENT_RUN_MIN_VERSIONS,
+  agentRunBlock,
+  agentRunCommand,
+  agentRunEnv,
   assistantCommand,
   codexModelsFile,
   commandInPath,
@@ -2014,5 +2022,128 @@ describe('resolveModelEffort: пара модели и effort для окна и
     expect(resolveModelEffort(mine, { model: 'mine', effort: 'xhigh' })).toEqual({
       error: 'xhigh is not a level of mine; allowed: low, medium, high',
     });
+  });
+});
+
+describe('запуск агента без человека: шаблоны и допуск (решение П11)', () => {
+  const FIXTURE = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'agent-run', 'argv.json');
+  const probeSource = path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'gates', 'agent-run-probe.mjs');
+  // Подстановки, возвращающие плейсхолдеры буквально: так список из кода сравнивается с фикстурой пробы.
+  const literal = { prompt: '{prompt}', model: '{model}', mcpConfig: '{mcpConfig}', systemPrompt: '{systemPrompt}' };
+  let home = '';
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), 'parley-agent-run-'));
+    process.env.PARLEY_HOME = home;
+  });
+
+  afterEach(async () => {
+    delete process.env.PARLEY_HOME;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const fixtureClaude = (): string[] => (JSON.parse(readFileSync(FIXTURE, 'utf8')) as { claude: string[] }).claude;
+  const write = (data: unknown): Promise<void> => writeFile(providersFile(), JSON.stringify(data), 'utf8');
+  const endpoint: CustomProviderRecord = {
+    id: 'custom-local',
+    label: 'Local',
+    preset: null,
+    baseUrl: 'http://127.0.0.1:9999',
+    auth: 'bearer',
+    models: { opus: 'm', sonnet: 'm', haiku: 'm', subagent: 'm' },
+    contextWindow: null,
+    linkClaude: false,
+  };
+  const account: CustomProviderRecord = { kind: 'claude-account', id: 'custom-claude-2', label: '', link: true };
+
+  it('семейства и версии: допущен только claude, версия из аудита', () => {
+    expect([...AGENT_RUN_FAMILIES]).toEqual(['claude']);
+    expect(AGENT_RUN_MIN_VERSIONS).toEqual({ claude: '2.1.337' });
+  });
+
+  it('аргументы claude с подстановками равны ключу claude из argv.json', () => {
+    const command = agentRunCommand(PROVIDERS.claude, literal);
+    expect(command).toEqual({ command: 'claude', args: fixtureClaude() });
+  });
+
+  it('модель подставляется, а без модели выпадает вместе с флагом', () => {
+    const withModel = agentRunCommand(PROVIDERS.claude, { ...literal, model: 'haiku' })!.args;
+    expect(withModel[withModel.indexOf('--model') + 1]).toBe('haiku');
+    const noModel = { prompt: '{prompt}', mcpConfig: '{mcpConfig}', systemPrompt: '{systemPrompt}' };
+    const without = agentRunCommand(PROVIDERS.claude, noModel)!.args;
+    expect(without).not.toContain('--model');
+    expect(without).not.toContain('{model}');
+    expect(without).toEqual(fixtureClaude().filter((item, i, all) => item !== '--model' && all[i - 1] !== '--model'));
+  });
+
+  it('GLM, свой endpoint и аккаунт Claude получают шаблон семейства', async () => {
+    await writeCustomProviders([endpoint, account], customProvidersFile());
+    const registry = await loadProviders();
+    for (const id of ['glm', 'custom-local', 'custom-claude-2'] as const) {
+      const entry = registry[id]!;
+      expect(agentRunBlock(entry, '2.1.337')).toBeNull();
+      expect(agentRunCommand(entry, literal)).toEqual({ command: 'claude', args: fixtureClaude() });
+    }
+  });
+
+  it.each(['codex', 'qwen', 'opencode', 'grok', 'kimi'] as const)('%s не допущен: unsupported и нет команды', async (id) => {
+    const entry = (await loadProviders())[id]!;
+    expect(agentRunBlock(entry, '99.0.0')).toBe('unsupported');
+    expect(agentRunCommand(entry, literal)).toBeNull();
+  });
+
+  it('команда claude, подменённая в providers.json, — custom-command у claude и у аккаунта-копии', async () => {
+    await write({ claude: { command: '/opt/claude/bin/claude' } });
+    await writeCustomProviders([account], customProvidersFile());
+    const registry = await loadProviders();
+    for (const id of ['claude', 'custom-claude-2'] as const) {
+      expect(registry[id]!.runner.command).toBe('/opt/claude/bin/claude');
+      expect(agentRunBlock(registry[id]!, '2.1.337')).toBe('custom-command');
+      expect(agentRunCommand(registry[id]!, literal)).toBeNull();
+    }
+  });
+
+  it('версия: неизвестная, старая, равная и новая', () => {
+    expect(agentRunBlock(PROVIDERS.claude, null)).toBe('version-unknown');
+    expect(agentRunBlock(PROVIDERS.claude, 'no digits')).toBe('version-unknown');
+    expect(agentRunBlock(PROVIDERS.claude, '2.1.336 (Claude Code)')).toBe('version-old');
+    expect(agentRunBlock(PROVIDERS.claude, '1.9.999')).toBe('version-old');
+    expect(agentRunBlock(PROVIDERS.claude, '2.1.337 (Claude Code)')).toBeNull();
+    expect(agentRunBlock(PROVIDERS.claude, '2.2.0')).toBeNull();
+    expect(agentRunBlock(PROVIDERS.claude, '3.0.0')).toBeNull();
+  });
+
+  it.each(['agentRunArgs', 'runArgs', 'agentArgs'])('providers.json с полем шаблона запуска %s не принимается', async (field) => {
+    await write({ claude: { [field]: ['--dangerously-skip-permissions'] } });
+    await expect(loadProviders()).rejects.toThrow(/unexpected entry shape/);
+  });
+
+  it('окружение: имена сессии убраны, остальное цело, вход не изменён', () => {
+    const dropped = [
+      'CLAUDECODE', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS',
+      'CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
+      'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS',
+      'CLAUDE_EFFORT', 'CLAUDE_PID', 'PARLEY_HOME', 'PARLEY_HOOK_TOKEN', 'PARLEY_NATIVE_CONTEXT_REVISION',
+      'PARLEY_SESSION_ID', 'PARLEY_SKILL_LIST_REDUCED', 'PARLEY_SKILL_NAVIGATOR', 'PARLEY_SYSTEM_LOCALE',
+      'PARLEY_WHISPER_BIN', 'PARLEY_WHISPER_VAD', 'PARLEY_WORK_DIR',
+    ];
+    expect(dropped).toHaveLength(25);
+    const kept = ['HOME', 'PATH', 'TMPDIR', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'MY_PARLEY_X'];
+    const input: NodeJS.ProcessEnv = {};
+    for (const name of [...dropped, ...kept]) input[name] = `v-${name}`;
+    const snapshot = { ...input };
+    const out = agentRunEnv(input);
+    for (const name of dropped) expect(out).not.toHaveProperty(name);
+    for (const name of kept) expect(out[name]).toBe(`v-${name}`);
+    expect(input).toEqual(snapshot);
+    expect(out).not.toBe(input);
+  });
+
+  it('правило окружения равно SESSION_ENV пробы этапа 0', () => {
+    const match = /const SESSION_ENV = (\/.+\/);/.exec(readFileSync(probeSource, 'utf8'));
+    expect(match).not.toBeNull();
+    expect(AGENT_RUN_ENV_DROP.source).toBe(match![1]!.slice(1, -1));
+    expect(AGENT_RUN_ENV_DROP.flags).toBe('');
   });
 });
