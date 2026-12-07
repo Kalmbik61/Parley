@@ -40,6 +40,25 @@ it('ошибки схемы заголовка дают invalid-schema', () => {
   for (const header of bad) expect(code('a.md', doc(header)), header).toBe('invalid-schema');
 });
 
+const BIDI = ['‪', '‫', '‬', '‭', '‮', '⁦', '⁧', '⁨', '⁩'];
+
+it('знаки направления в имени и описании дают invalid-schema, как управляющий знак', () => {
+  for (const ch of BIDI) {
+    const hex = ch.charCodeAt(0).toString(16);
+    expect(code('a.md', doc(`name: "A${ch}B"\ndescription: B`)), `name ${hex}`).toBe('invalid-schema');
+    expect(code('a.md', doc(`name: A\ndescription: "B${ch}C"`)), `description ${hex}`).toBe('invalid-schema');
+  }
+});
+
+it('U+200E, U+200F и обычный арабский и иврит в имени и описании допустимы', () => {
+  expect(code('a.md', doc('name: "A‎B‏"\ndescription: "C‎D"'))).toBe('valid');
+  expect(code('a.md', doc('name: مراجع الكود\ndescription: סוכן לבדיקת קוד'))).toBe('valid');
+});
+
+it('тело инструкций со знаком направления по-прежнему допустимо', () => {
+  for (const ch of BIDI) expect(code('a.md', doc(base, `Do${ch}work.\n`)), ch.charCodeAt(0).toString(16)).toBe('valid');
+});
+
 it('граничные длины имени и описания допустимы', () => {
   expect(code('a.md', doc(`name: ${'x'.repeat(80)}\ndescription: ${'y'.repeat(300)}`))).toBe('valid');
 });

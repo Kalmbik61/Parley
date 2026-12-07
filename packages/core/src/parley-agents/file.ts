@@ -28,10 +28,11 @@ export type ParsedAgent =
   | { status: 'valid'; agent: ParleyAgent }
   | { status: 'invalid'; stem: string | null; file: string; code: AgentFileCode };
 
-/** Управляющие символы и разделители строк Unicode. */
+/** Управляющие символы, разделители строк Unicode и знаки направления (U+202A–202E, U+2066–2069): имя в окне не должно перевернуться. */
 const hasControl = (value: string): boolean => [...value].some(char => {
   const code = char.charCodeAt(0);
-  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+    || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 });
 const KEYS = ['name', 'description', 'tools'];
 
