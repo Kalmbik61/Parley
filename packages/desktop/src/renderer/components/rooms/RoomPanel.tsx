@@ -475,6 +475,11 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
     return session === undefined ? null : sessionRowLabel(sessionId, session.label);
   };
 
+  const roomStart = roomRecord?.start;
+  const startedBy = roomStart === undefined ? undefined
+    : roomStart.by === 'human' ? ('board' as const)
+    : { sessionId: roomStart.by, label: labelOf(roomStart.by) };
+
   // Упомянуть можно живую сессию комнаты: закрытая письма не получит.
   const members = model.participants.filter((participant) => !participant.closed);
   const handleLoadEarlier = (): void => {
@@ -605,7 +610,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
             />
           )
         }
-        usageChip={<RoomUsageChip bridge={bridge} entry={entry} roomId={roomId} active={active} providers={providers}/>} recipeChip={recipe == null ? undefined : <RoomRecipeChip recipe={recipe}/>} modeControl={<RoomModeControl key={draftKey} entry={entry} roomId={roomId} bridge={bridge}/>} title={model.title} subtitle={model.subtitle} archived={archived} participants={model.participants} now={now} onOpenSession={onOpenSession} onOpenPlan={(id) => openPlanInPanel({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: id })} />
+        usageChip={<RoomUsageChip bridge={bridge} entry={entry} roomId={roomId} active={active} providers={providers}/>} recipeChip={recipe == null ? undefined : <RoomRecipeChip recipe={recipe} startedBy={startedBy} onOpenSession={onOpenSession}/>} modeControl={<RoomModeControl key={draftKey} entry={entry} roomId={roomId} bridge={bridge}/>} title={model.title} subtitle={model.subtitle} archived={archived} participants={model.participants} now={now} onOpenSession={onOpenSession} onOpenPlan={(id) => openPlanInPanel({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: id })} />
       {showGrokActions && status === 'connected' ? (
         <RoomGrokActions key={connection + ':' + draftKey} bridge={bridge} projectPath={entry.projectPath}
           workId={entry.map.work.id} roomId={roomId} labelOf={labelOf} />
