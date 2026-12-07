@@ -783,6 +783,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
       <StatusBar
         status={status}
         noticeLine={noticeLine}
+        noticeAt={lastNotice?.at ?? null}
         wakePaused={wakePaused}
         onToggleWake={() => {
           // Отказ — тостом, как у действия палитры wake.toggle, а не необработанным отказом промиса.

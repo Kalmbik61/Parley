@@ -55,6 +55,8 @@ export interface StatusBarProps {
   status: HostStatus;
   /** Английский текст последнего уведомления хоста, уже собранный `noticeText` — пусто, если уведомлений ещё не было. */
   noticeLine: string;
+  /** Время показанного уведомления (`HostNotice.at`); `null` — уведомления нет. Свежее уведомление держит минимальную ширину. */
+  noticeAt: string | null;
   wakePaused: boolean | null;
   onToggleWake: () => void;
   /** «Restart» в подтверждении: AppShell перезапускает хост, отказ — тостом. */
@@ -326,9 +328,33 @@ function refreshErrorText(error: unknown): string {
   return errorText(code, S.errors.actions.refreshProviderLimits);
 }
 
+/** Сколько после своего времени уведомление хоста считается свежим и держит минимальную ширину. */
+const NOTICE_FRESH_MS = 60_000;
+/** Минимальная ширина свежего уведомления: провайдеры уступают ей место (лишние уходят в «…»). */
+const NOTICE_FRESH_MIN_WIDTH = 'min-w-[16rem]';
+
+/** Свежее ли уведомление: непустая строка, время разбирается и с него не прошла минута; будущее время — минута от сейчас. */
+function useNoticeFresh(noticeLine: string, noticeAt: string | null): boolean {
+  const until = useMemo(() => {
+    if (noticeLine === '' || noticeAt === null) return null;
+    const at = Date.parse(noticeAt);
+    return Number.isNaN(at) ? null : Math.min(at, Date.now()) + NOTICE_FRESH_MS;
+  }, [noticeLine, noticeAt]);
+  const [expiredFor, setExpiredFor] = useState<number | null>(null);
+  useEffect(() => {
+    if (until === null) return undefined;
+    const rest = until - Date.now();
+    if (rest <= 0) return undefined;
+    const timer = setTimeout(() => setExpiredFor(until), rest);
+    return () => clearTimeout(timer);
+  }, [until]);
+  return until !== null && expiredFor !== until && Date.now() < until;
+}
+
 export function StatusBar({
   status,
   noticeLine,
+  noticeAt,
   wakePaused,
   onToggleWake,
   onRestartHost,
@@ -338,6 +364,7 @@ export function StatusBar({
   onNextAttention,
 }: StatusBarProps): JSX.Element {
   const appVersion = useHostStore((state) => state.appVersion);
+  const noticeFresh = useNoticeFresh(noticeLine, noticeAt);
   // Хосту не хватает методов окна или он от другой сборки (окно обновили, хост остался прежним) — перезапуск.
   const outdated = missingMethods(status).length > 0 || otherHostBuild(status, appVersion) !== null;
   const snapshot = useProvidersStore((state) => state.providers);
@@ -406,8 +433,13 @@ export function StatusBar({
       </button>
       {status.state === 'connected' ? <InstallActivitySegment /> : null}
       <ConnectedProviders providers={providers} resets={roomy} onRestartHost={() => onRestartHostOpenChange(true)} />
-      {/* Уведомление хоста — заполнитель: берёт то, что осталось, и уступает первым. */}
-      <span className="min-w-0 flex-1 truncate text-right">{noticeLine}</span>
+      {/* Уведомление хоста — заполнитель: берёт то, что осталось, и уступает первым; свежее на минуту получает минимальную ширину. */}
+      <span
+        className={cn(noticeFresh ? NOTICE_FRESH_MIN_WIDTH : 'min-w-0', 'flex-1 truncate text-right')}
+        title={noticeLine === '' ? undefined : noticeLine}
+      >
+        {noticeLine}
+      </span>
       {/* Ниже 960 px зазоры между правыми сегментами тесные: места хватает именам провайдеров. */}
       <div className="flex shrink-0 items-center gap-1 min-[960px]:gap-3.5">
         {attentionText === '' ? null : (
