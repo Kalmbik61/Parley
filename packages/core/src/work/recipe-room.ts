@@ -1,7 +1,6 @@
 import type { RecipeSnapshot } from '../recipes/types.js';
 import type { LetterTx } from './letter-store.js';
-import { addRoom, addSystemMessage, leaveOtherRooms } from './rooms.js';
-import { sessionMention } from './thread.js';
+import { addRoom, leaveOtherRooms } from './rooms.js';
 import type { Room, RoomMode, WorkMap } from './types.js';
 
 export interface RecipeRoomInit {

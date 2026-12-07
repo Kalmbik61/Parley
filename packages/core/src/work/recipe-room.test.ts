@@ -34,7 +34,7 @@ describe('комната с рецептом одной функцией', () =>
     const old = addRoom(map, { title: 'Old', creator: HUMAN, members: ['s-01', 's-02'], lead: 's-01' });
     const room = addRecipeRoom(map, mapLetterTx(map).letters, { ...init, members: ['s-02', 's-01'] });
     expect(room.id).not.toBe(old.id);
-    expect(map.rooms.find((r) => r.id === old.id)?.members).not.toContain('s-02');
+    expect(map.rooms.find((r) => r.id === old.id)?.members).not.toContain('@s02');
   });
 
   it('start пишется только если передан', () => {
@@ -51,7 +51,7 @@ describe('комната с рецептом одной функцией', () =>
     const room = addRecipeRoom(map, tx, init);
     const message = addRoomStartMessage(map, tx, room.id, { by: 's-02', recipeName: 'Payments' });
     expect(message.text).toContain('Started by');
-    expect(message.text).toContain('s-02');
+    expect(message.text).toContain('@s02');
     expect(message.text).toContain('from recipe Payments');
   });
 });
