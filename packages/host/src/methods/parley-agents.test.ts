@@ -523,6 +523,49 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(changedBroadcasts()).toEqual([]);
   });
 
+  it('правка существующего отменяет ждущий запуск этого расписания до записи новых значений и оставляет идущий и чужие; отказанная правка не отменяет ничего', async () => {
+    const t = setup();
+    await seed();
+    await seed('other');
+    const first = (await t.run('agents.saveSchedule', sched())).id;
+    const second = (await t.run('agents.saveSchedule', sched({ agent: 'other' }))).id;
+    // Слот один: идущий — запуск второго расписания; ждут запуск первого (со старым заданием) и ручной.
+    const running = t.submitFor(second, { agent: 'other' });
+    const queued = t.submitFor(first);
+    const manual = t.submitFor(null);
+    expect([running.id, queued.id, manual.id].map((runId) => t.runs.get(runId)?.state)).toEqual(['running', 'queued', 'queued']);
+
+    // Отказ (задание пусто): ни расписание, ни очередь не тронуты.
+    const before = t.store.get(first);
+    await expect(t.run('agents.saveSchedule', sched({ id: first, task: '  ' }))).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(t.run('agents.saveSchedule', sched({ id: first, everyMinutes: 1 }))).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(t.run('agents.saveSchedule', sched({ id: 'ghost' }))).rejects.toMatchObject({ code: 'not_found' });
+    expect(t.runs.get(queued.id)?.state).toBe('queued');
+    expect(t.store.get(first)).toEqual(before);
+
+    // Правка идущего расписания: идущий запуск остаётся.
+    t.rearm.mockClear();
+    broadcast.mockClear();
+    const cancelMany = vi.spyOn(t.runs, 'cancelMany');
+    const update = vi.spyOn(t.store, 'update');
+    await t.run('agents.saveSchedule', sched({ id: second, agent: 'other', task: 'New task' }));
+    expect(t.runs.get(running.id)?.state).toBe('running');
+    expect(t.store.get(second)?.task).toBe('New task');
+
+    // Правка первого: ждущий запуск отменён, ручной и идущий остаются, отмена раньше записи новых значений.
+    cancelMany.mockClear();
+    update.mockClear();
+    await t.run('agents.saveSchedule', sched({ id: first, task: 'New task' }));
+    expect(t.runs.get(queued.id)?.state).toBe('interrupted');
+    expect(t.runs.get(manual.id)?.state).toBe('queued');
+    expect(t.runs.get(running.id)?.state).toBe('running');
+    expect(cancelMany).toHaveBeenCalledTimes(1);
+    expect(cancelMany.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0] as number);
+    expect(t.store.get(first)?.task).toBe('New task');
+    expect(t.rearm).toHaveBeenCalledTimes(2);
+    expect(changedBroadcasts()).toHaveLength(2);
+  });
+
   it('21-е расписание отклонено, правка существующего на пределе проходит', async () => {
     const t = setup();
     await seed();
@@ -612,7 +655,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(changedBroadcasts()).toEqual([]);
   });
 
-  it('возобновление перечитывает хеш, обнуляет счётчик, снимает причину и переносит срок; истёкший срок действия продлевается, неистёкший остаётся', async () => {
+  it('возобновление перечитывает хеш, обнуляет счётчик, снимает причину, переносит срок и всегда продлевает срок действия: и неистёкший, и истёкший', async () => {
     const t = setup();
     await seed();
     const { id } = await t.run('agents.saveSchedule', sched({ everyMinutes: 20 }));
@@ -628,9 +671,10 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
     expect(t.store.get(id)).toMatchObject({
       state: 'active', pauseReason: null, failures: 0, agentHash: newHash, nextDueAt: nextDue(t.clock.at, 20),
-      // срок действия ещё не вышел (7 дней от T0): прежний
-      expiresAt: iso(T0 + SCHEDULE_EXPIRY_DAYS * DAY),
+      // срок действия ещё не вышел (7 дней от T0), но возобновление всё равно продлевает его от сейчас
+      expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY),
     });
+    expect(Date.parse(t.store.get(id)?.expiresAt ?? '')).toBeGreaterThan(T0 + SCHEDULE_EXPIRY_DAYS * DAY);
     expect(t.rearm).toHaveBeenCalledTimes(1);
     expect(changedBroadcasts()).toEqual([['agents.changed', { what: 'schedules' }]]);
 

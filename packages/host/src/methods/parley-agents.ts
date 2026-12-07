@@ -251,7 +251,11 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       failures: 0, createdAt: existing?.createdAt ?? iso(at), updatedAt: iso(at),
     };
     if (existing === null) store.insert(schedule);
-    else store.update(existing.id, schedule); // `id` хранилище при правке не меняет
+    else {
+      // Ждущий запуск ушёл бы со старым заданием: правка отменяет его, как пауза и удаление. Идущий остаётся.
+      cancelQueued(existing.id);
+      store.update(existing.id, schedule); // `id` хранилище при правке не меняет
+    }
     changed(request);
     return { id: schedule.id };
   };
@@ -278,8 +282,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const at = now();
     store.update(id, {
       state: 'active', pauseReason: null, failures: 0, agentHash: parsed.agent.hash, nextDueAt: nextDue(at, fresh.everyMinutes),
-      // Срок действия продлевается, только если он истёк.
-      ...(at < Date.parse(fresh.expiresAt) ? {} : { expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000) }),
+      // Человек сказал, что расписание нужно: срок действия продлевается всегда, а не только у истёкшего.
+      expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000),
     });
     changed(request);
     return { ok: true as const };
