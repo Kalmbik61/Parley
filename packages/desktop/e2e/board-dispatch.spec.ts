@@ -187,6 +187,9 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
       'Failed: the session was closed before it handed in the card · attempt 1 of 3', { timeout: TICK_WAIT_MS });
     await expect(backlog.locator('[data-card-action="dispatch-start-again"]')).toBeEnabled();
     await expect(backlog.locator('[data-card-action="dispatch-clear"]')).toBeVisible();
+    // Доска была прокручена вправо для снимка needs-you: карточка Backlog возвращается в поле зрения целиком, от левого края.
+    await window.locator('section[aria-label="Backlog"]').scrollIntoViewIfNeeded();
+    await backlog.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'failed');
 
     // Start again: отсчёт снова.
