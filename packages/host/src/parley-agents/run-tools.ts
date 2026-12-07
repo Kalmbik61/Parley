@@ -45,7 +45,7 @@ const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/;
 const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 
 /**
- * Запреты: шаблоны имён в любой папке. Собираются из частей, чтобы имена файлов настроек и секретов не стояли
+ * Запреты: шаблоны имён в любой папке и в любом сегменте пути (имя папки — тоже имя). Собираются из частей, чтобы имена файлов настроек и секретов не стояли
  * в коде целиком (сторож рамки). `*` — любая цепочка знаков внутри одного сегмента.
  */
 const KEY_EXTENSIONS = ['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'tfstate'];
@@ -68,7 +68,8 @@ const DENY_DIRS: readonly string[] = ['.parley', '.worktrees'];
  * pathspec команды (см. шапку файла).
  */
 export const RUN_DENY_PATHSPECS: readonly string[] = [
-  ...DENY_NAME_GLOBS.map((glob) => `:(exclude,icase,glob)**/${glob}`),
+  // Имя под запретом и как файл, и как папка: закрыто всё, что лежит внутри такой папки.
+  ...DENY_NAME_GLOBS.flatMap((glob) => [`:(exclude,icase,glob)**/${glob}`, `:(exclude,icase,glob)**/${glob}/**`]),
   ...DENY_DIRS.map((dir) => `:(exclude,icase,glob)**/${dir}/**`),
 ];
 
@@ -76,12 +77,11 @@ const NAME_DENY_PATTERNS: readonly RegExp[] = DENY_NAME_GLOBS.map(
   (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')}$`, 'i'),
 );
 
-/** Второй замок: имя под запретом по разбору строки пути, независимо от git. */
+/** Второй замок: любой сегмент пути под запретом по разбору строки, независимо от git. */
 export function isDeniedPath(relative: string): boolean {
-  const segments = relative.split('/');
-  if (segments.some((segment) => DENY_DIRS.includes(segment.toLowerCase()))) return true;
-  const name = segments[segments.length - 1] ?? '';
-  return NAME_DENY_PATTERNS.some((pattern) => pattern.test(name));
+  return relative
+    .split('/')
+    .some((segment) => DENY_DIRS.includes(segment.toLowerCase()) || NAME_DENY_PATTERNS.some((pattern) => pattern.test(segment)));
 }
 
 export interface RunToolsDeps {

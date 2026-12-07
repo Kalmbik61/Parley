@@ -36,6 +36,19 @@ function git(cwd: string, ...args: string[]): string {
 
 const SECRET_STEM = ['sec', 'rets'].join('');
 const CREDENTIAL_STEM = ['cred', 'entials'].join('');
+const SECRET_CAPITAL = `${SECRET_STEM.charAt(0).toUpperCase()}${SECRET_STEM.slice(1)}`;
+/**
+ * Файлы внутри папок, чьё имя под запретом (имя папки — тоже имя). Вариант с заглавной буквы взят с другим
+ * продолжением имени: на файловой системе без учёта регистра `Secrets/` и `secrets/` — одна папка.
+ */
+const DENIED_FOLDER_FILES = [
+  `${SECRET_STEM}/prod.yaml`,
+  `${CREDENTIAL_STEM}/token.txt`,
+  `x/${SECRET_STEM}-prod/y/z.txt`,
+  `${SECRET_CAPITAL}-old/a.txt`,
+];
+/** Имена, которые только содержат запрещённое слово: запрет — по началу имени, а не по подстроке. */
+const PREFIX_ONLY_FILES = [`my${SECRET_STEM}.txt`, `not${SECRET_STEM}/a.txt`];
 /** Отслеживаемые файлы, которые закрыты запретами; в каждом общая метка. */
 const DENIED_TRACKED = [
   '.env.example',
@@ -63,6 +76,7 @@ const DENIED_TRACKED = [
   '.parley/state.txt',
   'sub/.parley/state.txt',
   '.worktrees/w/file.txt',
+  ...DENIED_FOLDER_FILES,
 ];
 const DENIED_MARKER = 'DENIED_MARKER';
 const ALLOWED_MARKER = 'ALLOWED_MARKER';
@@ -94,6 +108,7 @@ async function makeRepo(marker = 'main'): Promise<string> {
   await put(root, 'bin.dat', Buffer.from([1, 2, 0, 3]));
   await put(root, 'папка/файл.txt', `${ALLOWED_MARKER} привет мир\n`);
   await put(root, `${marker}-only.txt`, `${ALLOWED_MARKER}\n`);
+  for (const name of PREFIX_ONLY_FILES) await put(root, name, `${ALLOWED_MARKER} ${name}\n`);
   for (const name of DENIED_TRACKED) await put(root, name, `${DENIED_MARKER} ${name}\n`);
   await mkdir(path.join(root, 'config'), { recursive: true });
   await symlink('../.env', path.join(root, 'config/app.env'));
@@ -310,6 +325,41 @@ describe('list_files и search_files', () => {
     expect((await call(root, 'search_files', { pattern: 'a\0' })).status).toBe(400);
     expect((await call(root, 'search_files', {})).status).toBe(400);
     expect((await call(root, 'search_files', { pattern: 'a', limit: 201 })).status).toBe(400);
+  });
+});
+
+describe('папки с запрещённым именем', () => {
+  it('файл внутри такой папки не читается, не виден в списке, поиске, истории и показе коммита', async () => {
+    const root = await makeRepo();
+    for (const name of DENIED_FOLDER_FILES) {
+      expect(await call(root, 'read_file', { path: name }), name).toEqual({ status: 404, text: 'No such tracked file.' });
+      expect(await call(root, 'git_log', { path: name }), name).toEqual({ status: 200, text: 'No commits found.' });
+    }
+    const listed = (await call(root, 'list_files')).text.split('\n');
+    for (const name of DENIED_FOLDER_FILES) expect(listed, name).not.toContain(name);
+    expect(await call(root, 'list_files', { dir: SECRET_STEM })).toEqual({ status: 200, text: 'No tracked files here.' });
+    expect(await call(root, 'list_files', { dir: `${SECRET_CAPITAL}-old` })).toEqual({ status: 200, text: 'No tracked files here.' });
+    expect((await call(root, 'search_files', { pattern: DENIED_MARKER })).text).toBe('No matches.');
+    expect((await call(root, 'search_files', { pattern: DENIED_MARKER, path: SECRET_STEM })).text).toBe('No matches.');
+    const head = git(root, 'rev-parse', 'HEAD').trim();
+    const shown = await call(root, 'git_show', { commit: head });
+    expect(shown.text).toContain('src/app.ts');
+    expect(shown.text).toContain('+line 11');
+    expect(shown.text).not.toContain(CREDENTIAL_STEM);
+    expect(shown.text).not.toContain(SECRET_STEM);
+    expect(shown.text).not.toContain('CHANGED_MARKER');
+  });
+
+  it('запрет — по началу имени: имена с запретным словом внутри остаются читаемыми', async () => {
+    const root = await makeRepo();
+    for (const name of PREFIX_ONLY_FILES) {
+      const result = await call(root, 'read_file', { path: name });
+      expect(result.status, name).toBe(200);
+      expect(result.text, name).toContain(ALLOWED_MARKER);
+    }
+    const listed = (await call(root, 'list_files')).text.split('\n');
+    for (const name of PREFIX_ONLY_FILES) expect(listed, name).toContain(name);
+    expect((await call(root, 'search_files', { pattern: `not${SECRET_STEM}/a` })).text).toContain(`not${SECRET_STEM}/a.txt:1:`);
   });
 });
 
@@ -590,8 +640,10 @@ describe('запреты', () => {
 
   it('isDeniedPath закрывает те же имена, что список запретов, и пропускает обычные', () => {
     for (const name of DENIED_TRACKED) expect(isDeniedPath(name), name).toBe(true);
-    for (const name of ['.env', 'a/b/.ENV', 'x/.Env.test']) expect(isDeniedPath(name), name).toBe(true);
-    for (const name of ['src/app.ts', 'README.md', 'envelope.txt', 'my.env.ts', 'keyboard.ts', 'pem.txt', 'docs/note.md', 'папка/файл.txt', 'sub/.parleyx/a.txt', 'a.pem.txt']) {
+    for (const name of ['.env', 'a/b/.ENV', 'x/.Env.test', `a/${SECRET_STEM}-prod/b/c.txt`, `${SECRET_CAPITAL}/a.txt`, `deep/x.pem/inner.txt`]) {
+      expect(isDeniedPath(name), name).toBe(true);
+    }
+    for (const name of ['src/app.ts', 'README.md', 'envelope.txt', 'my.env.ts', 'keyboard.ts', 'pem.txt', 'docs/note.md', 'папка/файл.txt', 'sub/.parleyx/a.txt', 'a.pem.txt', ...PREFIX_ONLY_FILES]) {
       expect(isDeniedPath(name), name).toBe(false);
     }
   });
