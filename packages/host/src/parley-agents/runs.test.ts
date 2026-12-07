@@ -12,6 +12,7 @@ import {
   commandNamesDir,
   createAgentRuns,
   psCommandOf,
+  RUN_MINUTES_MAX,
   RUN_SPENT_WINDOW_MS,
   type AgentRun,
   type AgentRunsDeps,
@@ -161,6 +162,20 @@ describe('очередь запусков агентов', () => {
     ).run(new Date(T0).toISOString());
     runs.submit(input());
     expect(fakes.find((fake) => fake.request.runId === 'run-empty-hash')?.request.expectedHash).toBe('');
+  });
+
+  it('предел минут: 0, -1, 1.5, NaN и больше RUN_MINUTES_MAX отвергаются в submit и skip без записи; 1 и RUN_MINUTES_MAX принимаются', () => {
+    expect(RUN_MINUTES_MAX).toBe(60);
+    const { runs, execute, db } = setup();
+    for (const maxMinutes of [0, -1, 1.5, Number.NaN, RUN_MINUTES_MAX + 1]) {
+      expect(() => runs.submit(input({ maxMinutes }))).toThrow('minutes limit');
+      expect(() => runs.skip(input({ maxMinutes }), 'x')).toThrow('minutes limit');
+    }
+    expect(countRows(db, '1 = 1')).toBe(0);
+    expect(execute).not.toHaveBeenCalled();
+    const low = runs.skip(input({ maxMinutes: 1 }), 'x');
+    const high = runs.submit(input({ maxMinutes: RUN_MINUTES_MAX }));
+    expect([low.maxMinutes, high.maxMinutes]).toEqual([1, 60]);
   });
 
   it('pid от исполнителя пишется в запись идущего запуска', () => {

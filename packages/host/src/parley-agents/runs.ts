@@ -34,6 +34,11 @@ export const AGENT_RUNS_KEEP = 50;
  * а обрезка не вправе его укорачивать: запись запуска, начатого в этом окне, не удаляется, сколько бы записей ни было.
  */
 export const RUN_SPENT_WINDOW_MS = 24 * 60 * 60_000;
+/**
+ * Наибольший предел минут одного запуска. Исполнитель принимает предел `<= 0` за свои 10 минут, а `spentMinutes` режет запуск
+ * по `max_minutes` записи: предел вне `1…RUN_MINUTES_MAX` недосчитал бы суточный расход, поэтому `submit` и `skip` его отвергают.
+ */
+export const RUN_MINUTES_MAX = 60;
 /** Потолок `list` по запросу. */
 const LIST_MAX = 200;
 /** Длина итога в записи. */
@@ -76,11 +81,12 @@ export interface RunInput {
   provider: string;
   model: string | null;
   trigger: 'manual' | 'schedule';
+  /** Целое от 1 до `RUN_MINUTES_MAX`; иначе `submit` и `skip` бросают. */
   maxMinutes: number;
 }
 
 export interface AgentRuns {
-  /** Запись `queued`, затем очередь. Бросает на неверное сочетание триггера и хеша: это ошибка вызывающего, запись не создаётся. */
+  /** Запись `queued`, затем очередь. Бросает на неверное сочетание триггера и хеша и на предел минут вне допустимого: это ошибка вызывающего, запись не создаётся. */
   submit(input: RunInput): AgentRun;
   /** Запись `skipped` без запуска; `reason` — код причины. */
   skip(input: RunInput, reason: string): AgentRun;
@@ -256,12 +262,15 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     }
   };
 
-  /** Какую проверку хеша пройдёт запуск, решает триггер, а не сохранённая строка: пустой хеш у расписания проверку не отключает. */
+  /** Вход запуска: проверку хеша решает триггер, а не сохранённая строка (пустой хеш у расписания её не отключает); предел минут — целое `1…RUN_MINUTES_MAX`. */
   function assertInput(input: RunInput): void {
     if (input.trigger === 'manual') {
       if (input.expectedHash !== null) throw new Error('A manual agent run must not carry a hash to check.');
     } else if (typeof input.expectedHash !== 'string' || input.expectedHash === '') {
       throw new Error('A scheduled agent run needs the saved hash of the agent file.');
+    }
+    if (!Number.isInteger(input.maxMinutes) || input.maxMinutes < 1 || input.maxMinutes > RUN_MINUTES_MAX) {
+      throw new Error(`The minutes limit of an agent run must be a whole number from 1 to ${RUN_MINUTES_MAX}.`);
     }
   }
 
