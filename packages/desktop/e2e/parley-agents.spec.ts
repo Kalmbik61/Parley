@@ -114,6 +114,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(reviewer).toContainText('Git history');
     await expect(window.getByRole('heading', { name: 'Files that could not be read' })).toBeVisible();
     await expect(window.locator('[data-invalid="missing-frontmatter"]')).toHaveText('broken.md — the header between --- lines is missing');
+    await expect(window.getByRole('heading', { name: 'All agents' })).toBeVisible();
     await snapBoth(electronApp, window, 'list');
 
     // ── 3. Второй агент через форму: файл появляется в доме ───────────────────────────────────────────────────
