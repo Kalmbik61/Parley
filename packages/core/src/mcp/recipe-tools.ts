@@ -65,7 +65,9 @@ export async function startRecipe(agent: AgentChannel, args: Record<string, unkn
     }
   }
   if (isRecord(body) && body.ok === false && isRecord(body.error) && typeof body.error.code === 'string' && typeof body.error.message === 'string') {
-    return error(`${body.error.code}: ${body.error.message}`);
+    // Тексты отказов хоста уже начинаются с кода (спека, раздел 5): второй раз его не пишем.
+    const { code, message } = body.error;
+    return error(message.startsWith(`${code}: `) ? message : `${code}: ${message}`);
   }
   return error(NO_RESULT);
 }

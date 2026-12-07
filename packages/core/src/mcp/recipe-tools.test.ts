@@ -118,6 +118,13 @@ describe('start_recipe MCP', () => {
     expect(await call(client, ARGS)).toEqual({ isError: true, blocks: ['mode: x'] });
   });
 
+  it('текст отказа уже с кодом — код не повторяется', async () => {
+    const client = await connect(await startEndpoint());
+    const message = 'mode: recipe builtin:review runs in free mode, where work starts without a plan the human accepts; ask the human to start it from the New session or room dialog.';
+    answer.body = { ok: false, error: { code: 'mode', message } };
+    expect(await call(client, ARGS)).toEqual({ isError: true, blocks: [message] });
+  });
+
   it('сбой связи, HTTP не 200 и нечитаемый ответ — один текст про повтор без дублей', async () => {
     const client = await connect(await startEndpoint());
     for (const change of [() => { answer = { status: 500, body: {} }; }, () => { answer = { status: 200, body: { ok: true, result: { roomId: 'r-1' } } }; }]) {
