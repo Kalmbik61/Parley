@@ -819,7 +819,7 @@ describe('бюджет вставки в байтах (P34)', () => {
 
   it('строка create_session отсылает слова человека о рецептах к start_recipe, а число строк прежнее', () => {
     const stable = stableGuidance(options[0]);
-    expect(stable).toContain('means start_recipe, not your CLI\'s Workflow tool or subagents');
+    expect(stable).toContain('means start_recipe, not your CLI\'s Workflow tool or subagents (Parley does not show them); without start_recipe, ask the human.');
     expect(stable.split('\n').filter((l) => l.startsWith('create_session')).length).toBe(1);
     expect(guidanceBudgetProblems(systemGuidance(mapOf('Authorization', 'x'), 's-03', options[0]), stable)).toEqual([]);
   });
