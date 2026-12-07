@@ -1,27 +1,30 @@
 /** Вид вкладки «Agents»: шапка с Refresh и «New agent», список агентов и файлы, которые не удалось прочитать. */
+import { useState } from 'react';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { AgentForm } from './AgentForm.js';
 import { useParleyAgentsStore } from './agents-store.js';
 
 const BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent';
 
 export interface AgentsViewProps {
   bridge: ParleyBridge;
-  /** «New agent»: форму открывает следующая задача; без обработчика кнопка ничего не делает. */
-  onNewAgent?: () => void;
 }
 
-export function AgentsView({ bridge, onNewAgent }: AgentsViewProps): JSX.Element {
+export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const supported = useParleyAgentsStore(s => s.supported);
   const status = useParleyAgentsStore(s => s.status);
   const dir = useParleyAgentsStore(s => s.dir);
   const agents = useParleyAgentsStore(s => s.agents);
   const invalid = useParleyAgentsStore(s => s.invalid);
   const load = useParleyAgentsStore(s => s.load);
+  /** Открытая форма: `'new'` — новый агент, строка — имя файла правимого; `null` — виден список. */
+  const [form, setForm] = useState<'new' | string | null>(null);
 
   if (!supported) {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
+  if (form !== null) return <AgentForm bridge={bridge} stem={form === 'new' ? null : form} onClose={() => setForm(null)} />;
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
   const empty = status === 'ready' && agents.length === 0 && invalid.length === 0;
 
@@ -30,7 +33,7 @@ export function AgentsView({ bridge, onNewAgent }: AgentsViewProps): JSX.Element
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
         <button type="button" className={BUTTON} onClick={() => { void load(bridge); }}>{S.parleyAgents.refresh}</button>
-        <button type="button" className={BUTTON} onClick={onNewAgent}>{S.parleyAgents.newAgent}</button>
+        <button type="button" className={BUTTON} onClick={() => setForm('new')}>{S.parleyAgents.newAgent}</button>
       </div>
       {dir !== null && <p className="truncate text-xs text-muted-foreground" title={dir}>{S.parleyAgents.folder(dir)}</p>}
       {status === 'loading' && <p className="text-sm text-muted-foreground">{S.parleyAgents.loading}</p>}
@@ -46,7 +49,10 @@ export function AgentsView({ bridge, onNewAgent }: AgentsViewProps): JSX.Element
           <ul className="flex flex-col gap-2">
             {agents.map(agent => (
               <li key={agent.id} className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-2.5 text-sm" data-agent={agent.stem}>
-                <span className="truncate font-medium" title={agent.name}>{agent.name}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate font-medium" title={agent.name}>{agent.name}</span>
+                  <button type="button" className={BUTTON} aria-label={`${S.parleyAgents.edit}: ${agent.name}`} onClick={() => setForm(agent.stem)}>{S.parleyAgents.edit}</button>
+                </span>
                 <span className="truncate text-muted-foreground" title={agent.description}>{agent.description}</span>
                 <span className="flex min-w-0 flex-wrap gap-1 text-xs text-muted-foreground">
                   {agent.tools.length === 0
