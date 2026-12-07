@@ -170,7 +170,7 @@ const rowName = (index: number): string => `row ${index + 1}`;
 /** Задача сессии (спека 5.5): агентской сессии она обязательна, хост пишет её сам. */
 function memberTask(recipe: RecipeDefinition, lead: boolean, starter: string): string {
   return lead
-    ? `You lead a Parley room started from the recipe "${recipe.name}" by ${starter}. Its goal and the playbook arrive as letters in a moment: wait for them with wait_for("inbox", 1500), then plan with the human.`
+    ? `You lead a Parley room started from the recipe "${recipe.name}" by ${starter}. Its goal arrives as a letter in a moment; the playbook is in your Parley context or arrives as a letter. Wait with wait_for("inbox", 1500), then plan with the human.`
     : `You are a participant of a Parley room started from the recipe "${recipe.name}". Your part arrives from the room lead as a letter: wait for it with wait_for("inbox", 1500).`;
 }
 

@@ -173,8 +173,8 @@ describe('запуск рецепта с хоста (спека запуска �
     created.forEach((session, row) => {
       expect(session).toMatchObject({ origin: 'agent', createdBy: caller, recipeStart: { key, row } });
     });
-    expect(created[0]!.task).toContain('You lead a Parley room started from the recipe');
-    expect(created[1]!.task).toContain('You are a participant of a Parley room');
+    expect(created[0]!.task).toBe(`You lead a Parley room started from the recipe "Plan & build" by ${caller}. Its goal arrives as a letter in a moment; the playbook is in your Parley context or arrives as a letter. Wait with wait_for("inbox", 1500), then plan with the human.`);
+    expect(created[1]!.task).toBe('You are a participant of a Parley room started from the recipe "Plan & build". Your part arrives from the room lead as a letter: wait for it with wait_for("inbox", 1500).');
 
     const room = map.rooms.find((candidate) => candidate.id === result.roomId)!;
     expect(room).toMatchObject({
