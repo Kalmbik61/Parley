@@ -1,5 +1,6 @@
 import type { AssistantCardChanged, AssistantJobChanged, AssistantState } from './assistant.js';
 import type { TelegramStatus } from './telegram.js';
+import type { ParleyAgentsEvents } from './parley-agents.js';
 import type { ConsentCard } from './consents.js';
 import type { BacklogChanged } from './backlog.js';
 import type { BrowserAgentOpEvent } from './browser-agent.js';
@@ -107,6 +108,8 @@ export interface Events {
   /** Телефону: голосовая сессия закрыта (любая причина). */
   'voice.session.closed': VoiceEvents['voice.session.closed'];
   'telegram.changed': TelegramStatus;
+  /** Изменились файлы агентов Parley, их запуски или расписания: окно перечитывает нужный список. */
+  'agents.changed': ParleyAgentsEvents['agents.changed'];
   'kimi.control': { ref: SessionRef; control: KimiControl };
   'kimi.requests': { ref: SessionRef; requests: KimiRequest[] };
   'grok.stateChanged': GrokStateChanged;

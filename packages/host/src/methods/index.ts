@@ -70,6 +70,7 @@ import { createProcessesHandlers } from './processes.js';
 import { createPtyHandlers } from './pty.js';
 import type { ProcessMonitor } from '../pty/process-monitor.js';
 import { createCustomProviderHandlers } from './custom-providers.js';
+import { createParleyAgentsHandlers } from './parley-agents.js';
 import {
   createProvidersCheck,
   createProvidersClearKey,
@@ -318,6 +319,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     ...createVoiceTelemetryHandlers(deps.voiceTelemetry),
     ...(deps.telegram === undefined ? {} : createTelegramHandlers(deps.telegram)),
     ...createVoiceProviderHandlers(),
+    ...createParleyAgentsHandlers(parleyHome()),
     // Очередь запусков — из снимка работ: метод в `WORKS_GATED_METHODS`.
     ...(deps.capacityFeed === undefined ? {} : { 'capacity.get': createCapacityHandlers({ capacityFeed: deps.capacityFeed }).capacityGet as AnyHandler }),
     // Снимка работ не читают: не в `WORKS_GATED_METHODS`, окно спрашивает согласие ещё до создания работы.

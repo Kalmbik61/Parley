@@ -165,6 +165,8 @@ export const REMOTE_FORBIDDEN: readonly string[] = [
   'grok.roomActions',
   'grok.decideRoomAction',
   'telegram.*',
+  // Файлы агентов Parley лежат в доме хоста и правятся только с Мака.
+  'agents.*',
   'voiceProvider.*',
   'trust.grant',
   'trust.revoke',
