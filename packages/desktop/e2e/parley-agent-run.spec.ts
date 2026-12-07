@@ -66,6 +66,27 @@ async function setWindow(app: ElectronApplication, width: number, height: number
   await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, ...size }), { width, height });
 }
 
+/**
+ * Поле подробностей по подписи: `<dt>` с точным текстом и его `<dd>`. Подписи — из каталога строк (`details.duration` и др.).
+ */
+const fieldOf = (details: Locator, label: string): Locator =>
+  details.locator('dl > div').filter({ has: details.page().locator('dt', { hasText: new RegExp(`^${label}$`) }) }).locator('dd');
+
+/** Длительность законченного запуска короче минуты — секунды (`details.seconds` каталога: `${n}s`), а не тире. */
+const SECONDS = /^\d+s$/;
+
+/**
+ * Конец подробностей: прокручивается список полей (`<dl>` с `overflow-y-auto` в `RunDetails.tsx`) до низа; прокрутка
+ * считается осевшей, когда последняя строка вызовов инструментов видна целиком в окне, без сна. Потом — пара снимков.
+ */
+async function snapDetailsEnd(app: ElectronApplication, window: Page, details: Locator, name: string, dir: string = shots): Promise<void> {
+  await details.locator('dl').evaluate((list) => {
+    list.scrollTop = list.scrollHeight;
+  });
+  await expect(details.locator('li[data-tool]').last()).toBeInViewport({ ratio: 0.9 });
+  await snapBoth(app, window, name, dir);
+}
+
 const exists = (file: string): Promise<boolean> => access(file).then(() => true, () => false);
 
 /** Настройки человека git не читает: ни подписи коммитов, ни чужие шаблоны. */
@@ -238,7 +259,9 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
     await expect(details.locator('li[data-tool]')).toHaveCount(1);
     await expect(details.locator('li[data-tool="read_file"]')).toBeVisible();
     await expect(details.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
+    await expect(fieldOf(details, 'Duration')).toHaveText(SECONDS);
     await snapBoth(electronApp, window, 'details');
+    await snapDetailsEnd(electronApp, window, details, 'details-end');
     await details.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(details).toHaveCount(0);
     await expect(first).toBeVisible();
@@ -268,6 +291,8 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
     await expect(details).toContainText('no result');
     await expect(details.locator('li[data-tool="read_file"]')).toBeVisible();
     await expect(details.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
+    await expect(fieldOf(details, 'Duration')).toHaveText(SECONDS);
+    await snapDetailsEnd(electronApp, window, details, 'failed-details-end');
   });
 
   // Живая приёмка этапа 3: настоящий Claude CLI, один запуск, без повторов. Выключена без PARLEY_E2E_LIVE_AGENT_RUN=1:
@@ -345,6 +370,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
       const liveShots = path.join(shots, 'live');
       await mkdir(liveShots, { recursive: true });
       await snapBoth(electronApp, window, 'details', liveShots);
+      await snapDetailsEnd(electronApp, window, details, 'details-end', liveShots);
 
       await expect.poll(runFolders, { timeout: 20_000 }).toEqual([]);
     });
