@@ -4,7 +4,7 @@ import type { ExpandedRecipeAgent, RecipeAgentView } from './types.js';
 export interface LaunchProviderInfo {
   id: string;
   available: boolean;
-  family?: string;
+  family?: string | null;
   models?: ReadonlyArray<{ id: string; efforts?: ReadonlyArray<{ id: string }> | null }> | null;
   effort?: boolean;
 }

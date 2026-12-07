@@ -1445,6 +1445,86 @@ describe('рецепты комнат (P26, спека рецептов 6.1, 6.2
     ]);
   });
 
+  // Эталон строк рецепта (sg-98, 1.3): снят с диалога до перехода на строки core; литералы после правки не меняются.
+  describe('эталон: строки выбранного рецепта при снимке «claude доступен, codex нет»', () => {
+    const DEBUG = recipeEntry('builtin:debug', 'Debug', 'checklist', [
+      agentView({ role: 'builtin:executor', worktree: true, lead: false }),
+      agentView({ role: 'builtin:critic', worktree: false, lead: true }, 'codex'),
+    ]);
+    const PINNED = recipeEntry('project:pinned-ref', 'Pinned ref', 'free', [
+      agentView({ role: 'builtin:planner', worktree: false, lead: false, provider: 'claude', model: 'opus', effort: 'high' }),
+      agentView({ role: 'builtin:architect', worktree: true, lead: false }),
+    ]);
+    const unavailableCodex = PROVIDERS.map((provider) => (provider.id === 'codex' ? { ...provider, available: false } : provider));
+    const snapshot = async (name: string) => {
+      bridge.setHandler('providers.list', async () => ({ providers: unavailableCodex }));
+      stubRecipes([PLAN_BUILD, REVIEW, DEBUG, PINNED]);
+      const { onOpenChange } = await renderDialog();
+      await pick(name);
+      const shown = rows().map((row, index) => ({
+        role: roleOfRow(index),
+        claude: isChecked(providerRadio(index, 'Claude')),
+        model: within(row).queryByRole('combobox', { name: 'Model' })?.textContent ?? null,
+        effort: within(row).queryByRole('combobox', { name: 'Effort' })?.textContent ?? null,
+        worktree: worktreeButton(index).getAttribute('aria-pressed'),
+      }));
+      const lead = stars();
+      // Строка с недоступным codex не запускается: запуск смотрим только у рецепта, где все строки запускаемы.
+      if (name !== 'Pinned ref') return { shown, lead, mode: modeSelect().textContent };
+      fireEvent.click(button('Create room'));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      const started = callsOf('sessions.create').map((call) => ({
+        provider: call.provider, worktree: call.worktree,
+        model: 'model' in call ? call.model : '(absent)', effort: 'effort' in call ? call.effort : '(absent)',
+      }));
+      return { shown, lead, started, mode: (callsOf('rooms.create')[0] as { mode?: string }).mode ?? 'free', leadSession: callsOf('rooms.create')[0]!.lead };
+    };
+    // Недоступный codex: строка остаётся на провайдере роли (ни одна кнопка Claude не нажата) и не запускается.
+    it('Plan & build', async () => {
+      expect(await snapshot('Plan & build')).toEqual({
+        shown: [
+          { role: 'planner · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'false' },
+          { role: 'critic · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+          { role: 'executor · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'true' },
+          { role: 'reviewer · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+        ],
+        lead: ['true', 'false', 'false', 'false'], mode: 'Verified',
+      });
+    });
+    it('Review', async () => {
+      expect(await snapshot('Review')).toEqual({
+        shown: [
+          { role: 'reviewer · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+          { role: 'architect · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'false' },
+        ],
+        lead: ['true', 'false'], mode: 'Lightweight',
+      });
+    });
+    it('Debug', async () => {
+      expect(await snapshot('Debug')).toEqual({
+        shown: [
+          { role: 'executor · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'true' },
+          { role: 'critic · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+        ],
+        lead: ['false', 'true'], mode: 'Checklist',
+      });
+    });
+    it('Pinned ref: явные провайдер, модель и усилие уходят в запуск, незаданные — нет', async () => {
+      expect(await snapshot('Pinned ref')).toEqual({
+        shown: [
+          { role: 'planner · Builtin', claude: true, model: 'Opus', effort: 'High', worktree: 'false' },
+          { role: 'architect · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'true' },
+        ],
+        lead: ['true', 'false'],
+        started: [
+          { provider: 'claude', worktree: false, model: 'opus', effort: 'high' },
+          { provider: 'claude', worktree: true, model: '(absent)', effort: '(absent)' },
+        ],
+        mode: 'free', leadSession: 's-01',
+      });
+    });
+  });
+
   it('режим Discussion выбирается в диалоге и уходит в rooms.create явно', async () => {
     const { onOpenChange } = await renderDialog();
     await addAgent();
