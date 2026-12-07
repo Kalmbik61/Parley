@@ -1889,3 +1889,50 @@ describe('роль сессии parley в карте', () => {
     expect(Object.hasOwn(kept[1]!, 'role')).toBe(false);
   });
 });
+
+describe('происхождение сессии и запуск рецептом (origin, recipeStart, start)', () => {
+  const roundTrip = (map: WindowWorkMap): WindowWorkMap => parseMap(JSON.stringify(map), 'map.json');
+  const at = '2026-12-07T10:00:00.000Z';
+  const roomOf = (map: WorkMap, extra: Record<string, unknown>) => ({
+    id: 'r-01', title: 't', creator: HUMAN, ownerId: null, members: [], createdAt: map.work.createdAt, ...extra,
+  });
+
+  it('карта без новых полей читается и пишется без них', () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: '', task: '' });
+    const back = roundTrip(roundTrip(map));
+    for (const key of ['origin', 'recipeStart']) expect(Object.hasOwn(back.sessions[0]!, key)).toBe(false);
+  });
+
+  it('незнакомый origin сохраняется после чтения и записи', () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: '', task: '', origin: 'board', recipeStart: { key: 'k', row: 0, at } });
+    const back = roundTrip(roundTrip(map));
+    expect(back.sessions[0]?.origin).toBe('board');
+    expect(back.sessions[0]?.recipeStart).toEqual({ key: 'k', row: 0, at });
+  });
+
+  it('битые origin, recipeStart и start не читаются', () => {
+    const bad = (patch: Record<string, unknown>) => {
+      const map = emptyMap();
+      Object.assign(addSession(map, { provider: 'claude', label: '', task: '' }), patch);
+      return () => roundTrip(map);
+    };
+    expect(bad({ origin: 1 })).toThrow('invalid session origin');
+    for (const recipeStart of [{ key: '', row: 0, at }, { key: 'k', row: -1, at }, { key: 'k', row: 1.5, at }, { key: 'k', row: 0, at: 'x' }, 'k']) {
+      expect(bad({ recipeStart })).toThrow('invalid session recipe start');
+    }
+    const map = emptyMap();
+    for (const start of [{ by: '', key: 'k' }, { by: 's-01', key: '' }, 'x']) {
+      expect(() => parseMap(JSON.stringify({ ...map, rooms: [roomOf(map, { start })] }), 'map.json')).toThrow('invalid room start');
+    }
+  });
+
+  it('удаление сессии из start.by оставляет start.by прежним', () => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'claude', label: '', task: '' });
+    const parsed = parseMap(JSON.stringify({ ...map, rooms: [roomOf(map, { start: { by: session.id, key: 'k' } })] }), 'map.json');
+    removeSession(parsed, lt(parsed), session.id);
+    expect(parsed.rooms[0]?.start).toEqual({ by: session.id, key: 'k' });
+  });
+});

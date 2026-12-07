@@ -692,6 +692,20 @@ describe('план запуска', () => {
     expect(without.args).not.toContain('--agent');
   });
 
+  it('createPendingSession пишет origin и recipeStart в карту; без них ключей нет', async () => {
+    const created = await createWork(project, { title: 'Авторизация', goal: '' });
+    const workId = created.work.id;
+    const recipeStart = { key: 'k', row: 2, at: '2026-12-07T10:00:00.000Z' };
+    const withOrigin = await createPendingSession(project, workId, { provider: 'claude', label: 'a', task: 't', origin: 'agent', recipeStart });
+    const plain = await createPendingSession(project, workId, { provider: 'claude', label: 'b', task: 't' });
+    const first = await sessionOf(workId, withOrigin);
+    expect(first.origin).toBe('agent');
+    expect(first.recipeStart).toEqual(recipeStart);
+    const second = await sessionOf(workId, plain);
+    expect(Object.hasOwn(second, 'origin')).toBe(false);
+    expect(Object.hasOwn(second, 'recipeStart')).toBe(false);
+  });
+
   it('неизвестный провайдер — ошибка, а не запуск наугад', async () => {
     const { workId, sessionId } = await pending('выдуманный');
     await expect(planLaunch(project, workId, await sessionOf(workId, sessionId))).rejects.toThrow(

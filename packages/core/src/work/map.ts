@@ -112,6 +112,9 @@ export interface NewSession {
   parent?: string | null;
   /** Сессия-создатель (`create_session` агента); без поля — записи как до этого куска. */
   createdBy?: string;
+  /** Путь создания сессии; без поля ключа в записи нет. */
+  origin?: string;
+  recipeStart?: { key: string; row: number; at: string };
   contextFrom?: string[];
   /** Роль Claude Code, которой запустится сессия; без неё — обычная сессия. */
   agent?: string | null;
@@ -168,6 +171,8 @@ export function addSession(
     worktree: null,
     ...(init.workspace === undefined ? {} : { workspace: init.workspace }),
     ...(init.createdBy === undefined ? {} : { createdBy: init.createdBy }),
+    ...(init.origin === undefined ? {} : { origin: init.origin }),
+    ...(init.recipeStart === undefined ? {} : { recipeStart: init.recipeStart }),
     ...(init.model === undefined ? {} : { model: init.model }),
     ...(init.effort === undefined ? {} : { effort: init.effort }),
     ...(init.kimiPermissionMode === undefined ? {} : { kimiPermissionMode: init.kimiPermissionMode }),
@@ -755,6 +760,8 @@ function migrateRoom(room: unknown, sessions: WorkSession[]): void {
   if (room['memberLog'] !== undefined && !isMemberLog(room['memberLog'])) delete room['memberLog'];
   // Пороги входа (`joinedSeq`): битое поле убирается, комната читается как без порогов.
   if (room['joinedSeq'] !== undefined && !isJoinedSeq(room['joinedSeq'])) delete room['joinedSeq'];
+  const start = room['start'];
+  if (start !== undefined && !(isRecord(start) && nonEmptyString(start['by']) && nonEmptyString(start['key']))) throw new Error('invalid room start');
 }
 
 /**
@@ -821,6 +828,12 @@ function migrateSession(session: Record<string, unknown>): void {
   if (role !== null && (!isRecord(role) || !['builtin', 'claude', 'codex', 'parley'].includes(String(role['source'])) ||
     typeof role['name'] !== 'string' || role['name'] === '')) throw new Error('invalid session role');
   delete session['agent'];
+  if (session['origin'] !== undefined && typeof session['origin'] !== 'string') throw new Error('invalid session origin');
+  const recipeStart = session['recipeStart'];
+  if (recipeStart !== undefined && !(isRecord(recipeStart) && nonEmptyString(recipeStart['key']) &&
+    Number.isInteger(recipeStart['row']) && (recipeStart['row'] as number) >= 0 && isIsoTime(recipeStart['at']))) {
+    throw new Error('invalid session recipe start');
+  }
   // Создатель только для сайдбара: битое значение читается как «нет создателя», карта из-за него не ломается.
   if (session['createdBy'] !== undefined && session['createdBy'] !== null && typeof session['createdBy'] !== 'string') delete session['createdBy'];
   // Worktree появился в куске 4.1: до него все сессии работали прямо в проекте.
