@@ -544,6 +544,11 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
        * почему. Поля нет — замены нет или хост до нормалайзера.
        */
       argsOverridden?: boolean;
+      /**
+       * Автономный запуск агента Parley разрешён: ровно тогда, когда хост принял бы запуск (`agents.runNow`). Поля нет —
+       * хост до запусков агентов; окно читает «нельзя».
+       */
+      agentRuns?: boolean;
       /** Версия CLI из пробы на старте хоста; `null` — не узнали. */
       version?: string | null;
       /**

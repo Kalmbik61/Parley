@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PROVIDERS, addSession, createWork, selectableModels, updateMap, workPaths } from '@parley/core';
+import { AGENT_RUN_MIN_VERSIONS, PROVIDERS, addSession, createWork, loadProviders, selectableModels, updateMap, workPaths } from '@parley/core';
 import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import type { RequestInfo } from '../context.js';
@@ -11,6 +11,7 @@ import type { HostOptions, RunningHost } from '../host.js';
 import { hostPaths } from '../paths.js';
 import { VERSION_NULL_TTL_MS } from '../providers/versions.js';
 import type { ProviderVersions } from '../providers/versions.js';
+import { createAgentRunReady } from '../parley-agents/run-ready.js';
 import { createProvidersList } from './providers.js';
 
 let hosts: RunningHost[] = [];
@@ -529,6 +530,52 @@ describe('providers.list: каталог Codex от CLI и argsOverridden (сп�
     await handler({}, {} as RequestInfo);
 
     expect(refreshIfStale).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('providers.list: agentRuns — автономный запуск разрешён (план агентов, 3.4)', () => {
+  const MIN = AGENT_RUN_MIN_VERSIONS['claude'] as string;
+  const cli = (version: string | null): ProviderVersions => ({ ready: Promise.resolve(), get: (command) => (command === 'claude' ? version : null), fresh: async (command) => (command === 'claude' ? version : null) });
+
+  it('флаг не выдумывается: без agentRunReady поля нет (хост без запусков агентов)', async () => {
+    await boot();
+    const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
+    expect(providers.every((provider) => !('agentRuns' in provider))).toBe(true);
+  });
+
+  it('флаг равен «agentRunReady вернул null» для каждого провайдера; claude и GLM разрешены, остальные нет', async () => {
+    await boot();
+    const versions = cli(MIN);
+    const agentRunReady = createAgentRunReady({ ready: async () => null, version: (command) => versions.get(command), probe: (command) => versions.fresh(command) });
+    const { providers } = await createProvidersList(versions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, agentRunReady)({}, {} as RequestInfo);
+    const registry = await loadProviders();
+    for (const row of providers) expect(row.agentRuns, row.id).toBe((await agentRunReady(registry[row.id]!)) === null);
+    const flags = Object.fromEntries(providers.map((row) => [row.id, row.agentRuns]));
+    expect(flags['claude']).toBe(true);
+    expect(flags['codex']).toBe(false);
+    expect(flags['qwen']).toBe(false);
+    expect(flags['grok']).toBe(false);
+  });
+
+  it('старая или неизвестная версия CLI и неготовый провайдер — false', async () => {
+    await boot();
+    const flagOf = async (version: string | null, ready: string | null) => {
+      const versions = cli(version);
+      const agentRunReady = createAgentRunReady({ ready: async () => ready, version: (command) => versions.get(command), probe: (command) => versions.fresh(command) });
+      const { providers } = await createProvidersList(versions, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, agentRunReady)({}, {} as RequestInfo);
+      return providers.find((row) => row.id === 'claude')?.agentRuns;
+    };
+    expect(await flagOf(MIN, null)).toBe(true);
+    expect(await flagOf('2.0.0', null)).toBe(false);
+    expect(await flagOf(null, null)).toBe(false);
+    expect(await flagOf(MIN, 'Sign in first')).toBe(false);
+  });
+
+  it('проверка упала — false, список всё равно отвечает', async () => {
+    await boot();
+    const { providers } = await createProvidersList(cli(MIN), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, async () => { throw new Error('boom'); })({}, {} as RequestInfo);
+    expect(providers.length).toBeGreaterThan(0);
+    expect(providers.every((row) => row.agentRuns === false)).toBe(true);
   });
 });
 

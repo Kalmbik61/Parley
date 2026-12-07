@@ -71,6 +71,7 @@ import { createPtyHandlers } from './pty.js';
 import type { ProcessMonitor } from '../pty/process-monitor.js';
 import { createCustomProviderHandlers } from './custom-providers.js';
 import { createParleyAgentsHandlers } from './parley-agents.js';
+import type { AgentRunMethodDeps } from './parley-agents.js';
 import {
   createProvidersCheck,
   createProvidersClearKey,
@@ -108,6 +109,8 @@ import { worksCreate, createWorksDelete, worksList, worksMailState, worksSync, w
 
 export interface MethodDeps {
   mcpOAuth?: McpOAuthService;
+  /** Очередь автономных запусков агентов Parley и готовность провайдеров к ним (задача 3.4); без неё методы запусков не регистрируются. */
+  agentRuns?: Omit<AgentRunMethodDeps, 'projectKnown'>;
   works: WorksService;
   activity: ActivityService;
   pty: PtyManager;
@@ -225,6 +228,7 @@ export const WORKS_GATED_METHODS = [
   'works.list',
   'works.sync',
   'works.mailState',
+  'agents.runNow',
   'capacity.get',
   'decisions.list',
   'sessions.create',
@@ -319,7 +323,13 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     ...createVoiceTelemetryHandlers(deps.voiceTelemetry),
     ...(deps.telegram === undefined ? {} : createTelegramHandlers(deps.telegram)),
     ...createVoiceProviderHandlers(),
-    ...createParleyAgentsHandlers(parleyHome()),
+    ...createParleyAgentsHandlers(
+      parleyHome(),
+      deps.agentRuns === undefined
+        ? undefined
+        // Проект известен, если он есть в снимке работ хоста: тот же признак, что `projectKnown` проверок телефона (host.ts).
+        : { ...deps.agentRuns, projectKnown: (projectPath) => deps.works.snapshot().entries.some((entry) => entry.projectPath === projectPath) },
+    ),
     // Очередь запусков — из снимка работ: метод в `WORKS_GATED_METHODS`.
     ...(deps.capacityFeed === undefined ? {} : { 'capacity.get': createCapacityHandlers({ capacityFeed: deps.capacityFeed }).capacityGet as AnyHandler }),
     // Снимка работ не читают: не в `WORKS_GATED_METHODS`, окно спрашивает согласие ещё до создания работы.
@@ -337,7 +347,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     'works.rename': worksRename as AnyHandler,
     'works.setStatus': worksSetStatus as AnyHandler,
     'works.setCloseFinished': worksSetCloseFinished as AnyHandler,
-    'providers.list': createProvidersList(deps.providerVersions, deps.limits, deps.glmCheck, deps.codexCatalog, deps.customCheck, deps.auth, deps.cliUpdates, deps.qwenCatalog, deps.opencodeCatalog, deps.opencodeAuth, deps.kimiAuth, deps.kimiCatalog, deps.cliInstaller) as AnyHandler,
+    'providers.list': createProvidersList(deps.providerVersions, deps.limits, deps.glmCheck, deps.codexCatalog, deps.customCheck, deps.auth, deps.cliUpdates, deps.qwenCatalog, deps.opencodeCatalog, deps.opencodeAuth, deps.kimiAuth, deps.kimiCatalog, deps.cliInstaller, deps.agentRuns?.ready) as AnyHandler,
     'providers.setKey': createProvidersSetKey(deps.limits, deps.glmCheck, deps.customCheck) as AnyHandler,
     'providers.clearKey': createProvidersClearKey(deps.limits, deps.glmCheck, deps.customCheck) as AnyHandler,
     // Метод есть всегда (hello перечисляет все METHODS); без службы проверки пропускать нечего.

@@ -130,7 +130,12 @@ import { createSwarmsService } from './swarms/swarms-service.js';
 import { createHistoryService } from './rooms/history-service.js';
 import { addRoomMember, createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
 import { ASSISTANT_PATH, createAssistantEndpoint } from './assistant/assistant-endpoint.js';
-import { createRunEndpoint } from './parley-agents/run-endpoint.js';
+import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
+import { createRunExecutor } from './parley-agents/run-executor.js';
+import { createRunPidRouter } from './parley-agents/run-pids.js';
+import { createAgentRunReady } from './parley-agents/run-ready.js';
+import { createAgentRuns } from './parley-agents/runs.js';
+import type { AgentRuns } from './parley-agents/runs.js';
 import { createRunTokens } from './parley-agents/run-tokens.js';
 import { createRunTools } from './parley-agents/run-tools.js';
 import { createJobTokens } from './assistant/job-tokens.js';
@@ -596,6 +601,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const assistantJobTokens = createJobTokens();
   // Токены и маршрут инструментов автономных запусков агентов (план агентов, 2.3); файловые инструменты и git — `run-tools.ts` (задача 2.4).
   const agentRunTokens = createRunTokens();
+  // Очередь запусков строится позже (нужны база, готовность провайдеров и сервер хуков); остановка встаёт в очередь хуков раньше закрытия сервера.
+  // eslint-disable-next-line prefer-const -- поздняя привязка: хук остановки читает её раньше присваивания
+  let agentRuns: AgentRuns | undefined;
   const agentRunEndpoint = createRunEndpoint({
     log,
     tokens: agentRunTokens,
@@ -1015,6 +1023,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(() => swarmsService.stop());
   // После остановки сессий: их `SessionEnd` ещё доходят до ленты и получают ответ. Потом всем
   // висящим хукам — `{}`, и приёмник закрывается.
+  // Идущий запуск агента отменяется, пока сервер хуков и его маршрут запуска ещё открыты.
+  handle.context.onShutdown(async () => agentRuns?.stop());
   handle.context.onShutdown(async () => {
     // Висящим операциям агента — `window_not_connected`, а не обрыв соединения.
     browserEndpoint.close();
@@ -1115,6 +1125,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       : null;
   };
   const assistantLaunchEnv = async (entry: ProviderEntry): Promise<NodeJS.ProcessEnv> => providerLaunchEnv(entry, process.env, {}, await secretOf(entry));
+  // Автономный запуск агента (план агентов, 3.4): обычная готовность, затем `agentRunBlock`. Одна функция — и допуск запуска, и флаг `agentRuns`.
+  const agentRunReady = createAgentRunReady({
+    ready: sessionReady,
+    version: (command) => providerVersions.get(command),
+    probe: (command) => providerVersions.fresh(command),
+  });
   const assistantCards = createCardStore(sideDb);
   const reminders = createReminderStore({ home: parleyHome(), log: (line) => log.info(line) });
   assistantService = createAssistantService({
@@ -1229,6 +1245,38 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     // Событие слежения, вернувшееся после лимита, прошло политику очереди: Request снятых неактуальны (спека автономии §6.3).
     onServiceDrop: (drops) => serviceMessages?.dropped(drops),
     log: (line) => log.info(line),
+  });
+  // Запуски агентов Parley (план агентов, 3.4). Дом один: от него исполнитель читает файлы агентов, а очередь узнаёт сироту по
+  // папке запуска. Токены — те же, что у маршрута запуска; `launchEnv` и `binary` — те же функции, что у заданий помощника.
+  const agentRunsHome = parleyHome();
+  const agentRunPids = createRunPidRouter();
+  agentRuns = createAgentRuns({
+    db: sideDb,
+    home: agentRunsHome,
+    execute: agentRunPids.execute(
+      createRunExecutor({
+        home: agentRunsHome,
+        providers: () => loadProviders(),
+        ready: agentRunReady,
+        launchEnv: assistantLaunchEnv,
+        binary: (command) => findRunnerBinary(command, process.env),
+        tokens: agentRunTokens,
+        // Адрес маршрута запуска на сервере хуков; пока сервер не поднят — `null`, а не угаданный адрес.
+        endpointUrl: () => {
+          const origin = hookServer.origin();
+          return origin === null ? null : `${origin}${AGENT_RUN_PATH}`;
+        },
+        started: agentRunPids.started,
+        log: (line) => log.warn(line),
+      }),
+    ),
+    log: (line) => log.info(line),
+  });
+  // Каждая смена состояния запуска — окну: оно перечитывает список запусков.
+  agentRuns.onChanged(() => handle.context.broadcast('agents.changed', { what: 'runs' }));
+  // Один раз при старте, до первого запуска и после открытия базы: записи прошлого хоста закрываются. Сбой не останавливает хост.
+  await agentRuns.recover().catch((error: unknown) => {
+    log.warn('agent runs: recovery after the restart failed', { error: String(error) });
   });
   // Request голосовых поручений: durable в той же базе, связан с job по ключу; закрытие голоса job не отменяет.
   const assistantRequests = createRequests({ db: sideDb, jobs: assistantJobs });
@@ -1457,6 +1505,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
     mcpOAuth,
+    agentRuns: { runs: agentRuns, providers: () => loadProviders(), ready: agentRunReady },
     voice: {
       service: voiceSessions,
       usage: () => dailyBudget(workDb(), voiceDailyMinutes, new Date()),

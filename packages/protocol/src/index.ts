@@ -261,7 +261,7 @@ export type {
   VoiceTelemetryRow,
 } from './assistant.js';
 export { parleyAgentsMethodSchemas } from './parley-agents.js';
-export type { AgentDetail, AgentSummary, ParleyAgentsEvents, ParleyAgentsMethodResults } from './parley-agents.js';
+export type { AgentDetail, AgentRunDetail, AgentRunState, AgentRunView, AgentSummary, ParleyAgentsEvents, ParleyAgentsMethodResults } from './parley-agents.js';
 export { telegramMethodSchemas } from './telegram.js';
 export type { TelegramMethodResults, TelegramPolling, TelegramStatus } from './telegram.js';
 export { voiceProviderMethodSchemas } from './voice-provider.js';

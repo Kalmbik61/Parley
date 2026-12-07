@@ -115,6 +115,7 @@ export function createProvidersList(
   kimiAuth?: Pick<KimiAuth, 'current' | 'refreshIfStale'>,
   kimiCatalog?: Pick<import('../providers/kimi-catalog.js').KimiCatalog, 'refreshIfStale'>,
   installer?: Pick<CliInstaller, 'current'>,
+  agentRunReady?: (entry: ProviderEntry) => Promise<string | null>,
 ): Handler<'providers.list'> {
   return async () => {
     catalog?.refreshIfStale();
@@ -172,6 +173,8 @@ export function createProvidersList(
           models: selectableModels(entry),
           effort: supportsEffort(entry),
           argsOverridden: entry.argsOverridden === true,
+          // Тот же вопрос, что задаёт `agents.runNow`: флаг истинен ровно тогда, когда запуск был бы разрешён. Сбой проверки — «нельзя».
+          ...(agentRunReady === undefined ? {} : { agentRuns: await agentRunReady(entry).then((reason) => reason === null, () => false) }),
           ...(check === undefined ? {} : { check }),
           ...(custom === undefined ? {} : { custom }),
           ...(supportsNativeSignIn(entry) && auth !== undefined ? { nativeSignIn: { signingIn: auth.signingIn(entry.id) } } : {}),

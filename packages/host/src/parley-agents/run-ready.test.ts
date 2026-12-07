@@ -1,0 +1,67 @@
+import { describe, expect, it, vi } from 'vitest';
+import { AGENT_RUN_MIN_VERSIONS, PROVIDERS } from '@parley/core';
+import type { ProviderEntry } from '@parley/core';
+import { agentRunBlockText, createAgentRunReady } from './run-ready.js';
+
+const claude: ProviderEntry = PROVIDERS.claude;
+const codex: ProviderEntry = PROVIDERS.codex;
+const custom: ProviderEntry = { ...PROVIDERS.claude, runner: { ...PROVIDERS.claude.runner, command: 'my-claude' } };
+const MIN = AGENT_RUN_MIN_VERSIONS['claude'] as string;
+
+function setup(over: { ready?: string | null; cached?: string | null; probed?: string | null } = {}) {
+  const ready = vi.fn(async () => over.ready ?? null);
+  const probe = vi.fn(async () => over.probed ?? null);
+  const version = vi.fn(() => over.cached ?? null);
+  return { ready, probe, version, check: createAgentRunReady({ ready, probe, version }) };
+}
+
+describe('agentRunReady', () => {
+  it('сначала обычная готовность: её причина возвращается как есть, версию не спрашивают', async () => {
+    const { check, version, probe } = setup({ ready: 'Add a key first', cached: MIN });
+    expect(await check(claude)).toBe('Add a key first');
+    expect(version).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('версия не ниже минимума из core — запуск разрешён', async () => {
+    expect(await setup({ cached: MIN }).check(claude)).toBeNull();
+    expect(await setup({ cached: '9.9.9' }).check(claude)).toBeNull();
+  });
+
+  it('каждая причина agentRunBlock — свой английский текст, который говорит, что делать', async () => {
+    expect(await setup({ cached: MIN }).check(codex)).toBe(agentRunBlockText(codex, 'unsupported'));
+    expect(agentRunBlockText(codex, 'unsupported')).toContain('cannot run agents without a person');
+    expect(await setup({ cached: MIN }).check(custom)).toBe(agentRunBlockText(custom, 'custom-command'));
+    expect(agentRunBlockText(custom, 'custom-command')).toContain('Use the built-in provider');
+    const old = await setup({ cached: '2.0.0' }).check(claude);
+    expect(old).toBe(`Update the ${claude.label} CLI to ${MIN} or newer to run agents without a person.`);
+    const unknown = await setup().check(claude);
+    expect(unknown).toBe(agentRunBlockText(claude, 'version-unknown'));
+    expect(unknown).toContain('could not read');
+    for (const text of [old, unknown, agentRunBlockText(codex, 'unsupported'), agentRunBlockText(custom, 'custom-command')]) {
+      expect(text).not.toMatch(/[А-Яа-яЁё]/);
+    }
+  });
+
+  it('пустой кэш версии: один раз спрашивается проба; её ответ решает', async () => {
+    const good = setup({ probed: MIN });
+    expect(await good.check(claude)).toBeNull();
+    expect(good.probe).toHaveBeenCalledTimes(1);
+    expect(good.probe).toHaveBeenCalledWith('claude');
+    const old = setup({ probed: '1.0.0' });
+    expect(await old.check(claude)).toContain('Update the');
+    expect(old.probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('версия в кэше есть — пробу не зовут', async () => {
+    const { check, probe } = setup({ cached: MIN, probed: '0.0.1' });
+    await check(claude);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('проба не дала версии — отказ «version-unknown», а не пропуск', async () => {
+    const { check, probe } = setup({ probed: null });
+    expect(await check(claude)).toBe(agentRunBlockText(claude, 'version-unknown'));
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+});
