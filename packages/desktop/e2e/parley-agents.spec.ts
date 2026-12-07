@@ -146,6 +146,12 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await sessionDialog.locator('[data-agent-row]').first().getByRole('combobox', { name: 'Role' }).click();
     await expect(window.getByRole('option', { name: 'Code reviewer · Parley' })).toBeVisible({ timeout: 20_000 });
     await expect(window.getByRole('option', { name: 'Doc writer · Parley' })).toBeVisible();
+    // В окне 800×500 список ролей виден лишь сверху: `toBeVisible` верно и для строки за краем списка, поэтому оба
+    // пункта Parley подводятся в видимую часть. Список — по id: `parley:doc-writer`, затем `parley:reviewer` (он последний).
+    await window.getByRole('option', { name: 'Code reviewer · Parley' }).scrollIntoViewIfNeeded();
+    await window.getByRole('option', { name: 'Doc writer · Parley' }).scrollIntoViewIfNeeded();
+    await expect(window.getByRole('option', { name: 'Code reviewer · Parley' })).toBeInViewport({ ratio: 1 });
+    await expect(window.getByRole('option', { name: 'Doc writer · Parley' })).toBeInViewport({ ratio: 1 });
     await snapBoth(electronApp, window, 'dialog-roles');
     await window.keyboard.press('Escape');
     await expect(window.getByRole('option')).toHaveCount(0);
