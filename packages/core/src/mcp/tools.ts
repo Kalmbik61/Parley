@@ -87,6 +87,7 @@ import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tool
 import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
 import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
+import { RECIPE_START_UNAVAILABLE, START_RECIPE_TOOL, startRecipe } from './recipe-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
 import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
 import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
@@ -864,7 +865,7 @@ function packetTarget(map: WorkMap, sessionId: string, roomId: string | undefine
  * Один источник для `ListTools` и для имён в пакете состояния, чтобы пакет не разошёлся со списком сервера.
  */
 function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean): Tool[] {
-  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL] : [])];
+  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, START_RECIPE_TOOL] : [])];
 }
 
 /** Extras appended by createParleyServer after its authenticated remote runner's list. */
@@ -2473,6 +2474,11 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
         return sessionAgent === undefined
           ? { content: [{ type: 'text', text: SWARM_UNAVAILABLE }], isError: true }
           : (request.params.name === 'create_swarm' ? createSwarm : swarmAdd)(sessionAgent, args, extra.signal);
+      }
+      if (request.params.name === 'start_recipe') {
+        return sessionAgent === undefined
+          ? { content: [{ type: 'text', text: RECIPE_START_UNAVAILABLE }], isError: true }
+          : startRecipe(sessionAgent, args, extra.signal);
       }
       return tools.call(request.params.name, args, request.params._meta, extra.signal);
     },
