@@ -115,7 +115,7 @@ export function providerChoices(state: Pick<RemoteState, 'providers'>): Provider
 // ---- forms ----
 
 export interface RoleChoice {
-  source: 'builtin' | 'claude' | 'codex';
+  source: 'builtin' | 'claude' | 'codex' | 'parley';
   name: string;
 }
 

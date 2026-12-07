@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { BUILTIN_ROLES } from '../roles/builtin.js';
+import { AGENT_FILE_STEM } from '../parley-agents/file.js';
 import { parseMarkdownFrontmatter } from '../skills/frontmatter.js';
 import type { ParsedRecipe, RecipeAgent, RecipeCode } from './types.js';
 
@@ -19,6 +20,7 @@ function roleId(value: unknown): value is string {
   if (!scalar(value)) return false;
   const colon = value.indexOf(':'); const source = value.slice(0, colon); const name = value.slice(colon + 1);
   if (colon < 0 || !name || name.length > 4096) return false;
+  if (source === 'parley') return AGENT_FILE_STEM.test(name);
   return source === 'builtin' ? BUILTIN_ROLES.some(role => role.id === value) : source === 'claude' || source === 'codex';
 }
 export function parseProjectRecipe(file: string, text: string): ParsedRecipe {

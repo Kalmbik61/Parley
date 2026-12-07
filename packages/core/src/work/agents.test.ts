@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentDirs, assertAgent, listAgents, prepareSessionRole, roleForProvider, roleChangeOnSwitch, sessionRoleCatalog, assertRoleDelivery, projectSkillRunnerContext, roleProvider, roleModel } from './agents.js';
+import { agentDirs, assertAgent, listAgents, prepareSessionRole, roleForProvider, roleChangeOnSwitch, sessionRoleCatalog, assertRoleDelivery, projectSkillRunnerContext, roleProvider, roleModel, roleIsPortable, roleFromId, roleId, roleSummaries } from './agents.js';
+import { agentFileText } from '../parley-agents/file.js';
+import { agentsDir } from '../parley-agents/catalog.js';
 import { PROVIDERS } from '../providers.js';
 import { modelForTier } from '../roles/builtin.js';
 import { OPENCODE_FAMILY_ENTRY } from '../../test/family-fixtures.js';
@@ -431,5 +433,96 @@ describe('roleChangeOnSwitch', () => {
     expect(await roleChangeOnSwitch(project, PROVIDERS.qwen, 'Qwen Code', null, buildRoleCatalog())).toBeNull();
     expect(await roleChangeOnSwitch(project, PROVIDERS.codex, 'Codex', { source: 'builtin', name: 'architect' }, buildRoleCatalog())).toBeNull();
     expect(await roleChangeOnSwitch(project, PROVIDERS.claude, 'Claude', { source: 'builtin', name: 'architect' }, buildRoleCatalog())).toBeNull();
+  });
+});
+
+describe('роль Parley (агент из папки agents)', () => {
+  let parleyHome = '';
+  const writeAgent = async (stem: string, name = 'Watcher', instructions = 'Watch the build and report.\n'): Promise<void> => {
+    await mkdir(agentsDir(parleyHome), { recursive: true });
+    await writeFile(path.join(agentsDir(parleyHome), `${stem}.md`), agentFileText({ name, description: 'Watches', tools: ['files'], instructions }));
+  };
+  beforeEach(async () => {
+    parleyHome = await mkdtemp(path.join(tmpdir(), 'parley-home-'));
+    vi.stubEnv('PARLEY_HOME', parleyHome);
+  });
+  afterEach(async () => { await rm(parleyHome, { recursive: true, force: true }); });
+
+  it('sessionRoleCatalog добавляет роль, а неверный файл пропускает без роли и без диагностики', async () => {
+    await writeAgent('watcher');
+    await writeFile(path.join(agentsDir(parleyHome), 'broken.md'), 'no frontmatter');
+    const catalog = await sessionRoleCatalog(project, { homeDir: claudeHome, env: { PARLEY_HOME: parleyHome, CLAUDE_CONFIG_DIR: claudeHome } });
+    expect(catalog.roles.find(role => role.id === 'parley:watcher')).toMatchObject({ source: 'parley', name: 'Watcher', provider: 'claude', readOnly: false, prompt: expect.stringContaining('Watch the build and report.'), tools: ['files'] });
+    expect(catalog.roles.some(role => role.id === 'parley:broken')).toBe(false);
+    expect(catalog.diagnostics.filter(item => item.source === 'parley')).toEqual([]);
+    expect(catalog.partial).toBe(false);
+  });
+
+  it('без папки agents каталог прежний: ролей parley нет', async () => {
+    const catalog = await sessionRoleCatalog(project, { homeDir: claudeHome, env: { PARLEY_HOME: parleyHome, CLAUDE_CONFIG_DIR: claudeHome } });
+    expect(catalog.roles.some(role => role.source === 'parley')).toBe(false);
+  });
+
+  it('prepareSessionRole: роль принимается на любом провайдере без role-provider-mismatch и несёт текст агента', async () => {
+    await writeAgent('watcher');
+    for (const [entry, provider] of [[PROVIDERS.claude, 'claude'], [PROVIDERS.codex, 'codex'], [PROVIDERS.qwen, 'qwen'], [OPENCODE_FAMILY_ENTRY, 'opencode']] as const) {
+      for (const mode of ['create', 'existing'] as const) {
+        const resolved = await prepareSessionRole(project, entry, { roleId: 'parley:watcher', provider, mode });
+        expect(resolved, `${provider} ${mode}`).toMatchObject({ provider, model: null, nativeAgent: null, readOnly: false, warnings: [] });
+        expect(resolved.roleText).toContain('Your role in this workspace: Watcher (parley:watcher).');
+      }
+    }
+  });
+
+  it('роль без файла: create — role-missing, existing — предупреждение, как у любой пропавшей роли', async () => {
+    await expect(prepareSessionRole(project, PROVIDERS.claude, { roleId: 'parley:gone', provider: 'claude', mode: 'create' })).rejects.toThrow('role-missing');
+    expect((await prepareSessionRole(project, PROVIDERS.claude, { roleId: 'parley:gone', provider: 'claude', mode: 'existing' })).warnings).toEqual([{ code: 'role-missing', roleId: 'parley:gone' }]);
+  });
+
+  it('Kimi отказывает роли Parley той же ошибкой, что и встроенной', async () => {
+    await writeAgent('watcher');
+    const refusal = async (id: string): Promise<string> => {
+      try { await prepareSessionRole(project, PROVIDERS.kimi, { roleId: id, provider: 'kimi', mode: 'create' }); return 'accepted'; }
+      catch (error) { return (error as Error).message; }
+    };
+    expect(await refusal('builtin:executor')).toBe('role-permissions-unavailable');
+    expect(await refusal('parley:watcher')).toBe(await refusal('builtin:executor'));
+  });
+
+  it('roleForProvider: роль Parley не привязана к провайдеру, как встроенная', async () => {
+    await writeAgent('watcher');
+    for (const entry of [PROVIDERS.claude, PROVIDERS.codex, PROVIDERS.qwen]) {
+      expect(await roleForProvider(project, entry, { source: 'parley', name: 'watcher' })).toEqual({ source: 'parley', name: 'watcher' });
+    }
+  });
+
+  it('roleChangeOnSwitch: переход между провайдерами с ролью Parley ничего не меняет', async () => {
+    await writeAgent('watcher');
+    const catalog = await sessionRoleCatalog(project, { homeDir: claudeHome, env: { PARLEY_HOME: parleyHome, CLAUDE_CONFIG_DIR: claudeHome } });
+    expect(await roleChangeOnSwitch(project, PROVIDERS.codex, 'Codex', { source: 'parley', name: 'watcher' }, catalog)).toBeNull();
+  });
+
+  it('roleSummaries: у роли Parley нет models, провайдер номинальный, модель null', async () => {
+    await writeAgent('watcher');
+    const catalog = await sessionRoleCatalog(project, { homeDir: claudeHome, env: { PARLEY_HOME: parleyHome, CLAUDE_CONFIG_DIR: claudeHome } });
+    const summary = roleSummaries(catalog).roles.find(role => role.id === 'parley:watcher')!;
+    expect(summary).toEqual({ id: 'parley:watcher', name: 'Watcher', description: 'Watches', source: 'parley', provider: 'claude', model: null, effort: null, readOnly: false });
+    expect(Object.hasOwn(summary, 'models')).toBe(false);
+    expect(Object.hasOwn(roleSummaries(catalog).roles.find(role => role.id === 'builtin:executor')!, 'models')).toBe(true);
+  });
+
+  it('roleIsPortable, roleProvider и roleModel: parley не навязывает провайдера, модель null', () => {
+    expect(['builtin', 'parley', 'claude', 'codex'].map(source => roleIsPortable(source as 'builtin'))).toEqual([true, true, false, false]);
+    const summary = { source: 'parley', provider: 'claude', model: null } as const;
+    expect(roleProvider(summary, 'codex', 'glm')).toBe('codex');
+    expect(roleProvider(summary, null, 'glm')).toBe('claude');
+    for (const provider of ['claude', 'codex', 'qwen', 'kimi', null]) expect(roleModel(summary, provider)).toBeNull();
+  });
+
+  it('roleFromId и roleId: круг для parley, неизвестный источник по-прежнему invalid-role', () => {
+    expect(roleFromId('parley:watcher')).toEqual({ source: 'parley', name: 'watcher' });
+    expect(roleId(roleFromId('parley:watcher'))).toBe('parley:watcher');
+    expect(() => roleFromId('bogus:watcher')).toThrow('invalid-role');
+    expect(() => roleFromId('parley:')).toThrow('invalid-role');
   });
 });

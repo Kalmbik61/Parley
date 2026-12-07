@@ -1855,3 +1855,37 @@ it('rejects invalid Kimi launch preferences instead of falling back to provider 
   expect(() => parseMap(JSON.stringify(invalid), 'map.json')).toThrow();
   expect(() => parseMap(JSON.stringify(wrongProvider), 'map.json')).toThrow();
 });
+
+describe('роль сессии parley в карте', () => {
+  const roundTrip = (map: WindowWorkMap): WindowWorkMap => parseMap(JSON.stringify(map), 'map.json');
+  it('сессия с ролью parley читается и пишется без изменений', () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: '', task: '', role: { source: 'parley', name: 'watcher' } });
+    expect(roundTrip(map).sessions[0]?.role).toEqual({ source: 'parley', name: 'watcher' });
+  });
+  it('роль прежнего источника читается как раньше, а отсутствующее поле остаётся отсутствующим', () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: '', task: '', role: { source: 'builtin', name: 'planner' } });
+    addSession(map, { provider: 'claude', label: '', task: '', role: { source: 'codex', name: 'fixer' } });
+    const back = roundTrip(map);
+    expect(back.sessions.map(row => row.role)).toEqual([{ source: 'builtin', name: 'planner' }, { source: 'codex', name: 'fixer' }]);
+    for (const key of ['model', 'effort', 'createdBy']) expect(Object.hasOwn(back.sessions[0]!, key)).toBe(false);
+  });
+  it('неизвестный источник по-прежнему даёт invalid session role', () => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'claude', label: '', task: '' });
+    Object.assign(session, { role: { source: 'bogus', name: 'x' } });
+    expect(() => roundTrip(map)).toThrow('invalid session role');
+    Object.assign(session, { role: { source: 'parley', name: '' } });
+    expect(() => roundTrip(map)).toThrow('invalid session role');
+  });
+  it('роль в записи previousAgents: parley остаётся, неизвестный источник снимает только поле role', () => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'claude', label: '', task: '' });
+    const entry = (role: unknown) => ({ provider: 'codex', model: null, effort: null, providerSessionId: null, startedAt: null, endedAt: '2026-12-07T00:00:00.000Z', requestedBy: 'human', reason: 'manual', carried: 'handover', role });
+    Object.assign(session, { previousAgents: [entry({ source: 'parley', name: 'watcher' }), entry({ source: 'bogus', name: 'x' })] });
+    const kept = roundTrip(map).sessions[0]!.previousAgents!;
+    expect(kept[0]!.role).toEqual({ source: 'parley', name: 'watcher' });
+    expect(Object.hasOwn(kept[1]!, 'role')).toBe(false);
+  });
+});

@@ -12,7 +12,7 @@ import type { WorkSwarm } from './swarms.js';
 export type { SessionStatus, SessionLifecycle, SessionResult } from './session-state.js';
 
 /** Статус работы. `archived` в списке не показывается (дизайн TUI, раздел 8). */
-export interface SessionRole { source: 'builtin' | 'claude' | 'codex'; name: string }
+export interface SessionRole { source: 'builtin' | 'claude' | 'codex' | 'parley'; name: string }
 
 export type WorkStatus = 'active' | 'done' | 'archived';
 

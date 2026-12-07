@@ -50,3 +50,11 @@ it('accepts discussion project recipes with unchanged playbook and composition',
  ]);
  expect(parseProjectRecipe('unknown.md', document(undefined, 'debate'))).toMatchObject({ status: 'invalid', diagnostic: { code: 'invalid-schema' } });
 });
+
+it('роль parley:<имя> принимается, если имя подходит под образец файла агента', () => {
+ const result = parseProjectRecipe('sample.md', document('  - role: parley:watcher\n    lead: true\n  - role: builtin:executor'));
+ expect(result).toMatchObject({ status: 'valid' });
+ if (result.status === 'valid') expect(result.recipe.agents.map(agent => agent.role)).toEqual(['parley:watcher', 'builtin:executor']);
+ for (const bad of ['parley:../x', 'parley:', 'parley:a/b', 'parley:.hidden', 'parley:' + 'a'.repeat(65)])
+  expect(parseProjectRecipe('sample.md', document(`  - role: ${JSON.stringify(bad)}\n    lead: true\n  - role: builtin:executor`)), bad).toMatchObject({ status: 'invalid', diagnostic: { code: 'invalid-role' } });
+});

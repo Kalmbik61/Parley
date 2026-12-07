@@ -1,3 +1,4 @@
+import type { AgentToolGroup } from '../parley-agents/file.js';
 import type { MetadataDiagnosticCode } from '../skills/types.js';
 
 export type RoleProvider = 'claude' | 'codex';
@@ -35,9 +36,15 @@ export interface CodexRole extends RoleBase {
   effort: string | null;
   sandboxMode: SandboxMode | null;
 }
-export type RoleDefinition = BuiltinRole | ClaudeRole | CodexRole;
+/** Агент Parley: роль не привязана к провайдеру, модель и усилие не задаёт, как встроенная. */
+export interface ParleyRole extends RoleBase {
+  source: 'parley';
+  prompt: string;
+  tools: AgentToolGroup[];
+}
+export type RoleDefinition = BuiltinRole | ClaudeRole | CodexRole | ParleyRole;
 export interface RoleDiagnostic {
-  source: 'builtin' | 'claude' | 'codex';
+  source: 'builtin' | 'claude' | 'codex' | 'parley';
   code:
     | MetadataDiagnosticCode
     | 'duplicate-role'

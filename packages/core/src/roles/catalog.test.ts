@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildRoleCatalog, resolveRoleChoice } from './catalog.js';
-import type { ClaudeRole, CodexRole, RoleCatalog } from './types.js';
+import type { ClaudeRole, CodexRole, ParleyRole, RoleCatalog } from './types.js';
 const codex: CodexRole = {
   id: 'codex:reviewer',
   source: 'codex',
@@ -250,5 +250,45 @@ describe('role catalog and selection', () => {
       /role-context-unverified/,
     );
     expect(resolveRoleChoice(catalog, { roleId: 'builtin:reviewer' }).readOnly).toBe(true);
+  });
+});
+
+describe('роль Parley в каталоге', () => {
+  const parley: ParleyRole = {
+    id: 'parley:watcher',
+    source: 'parley',
+    name: 'Watcher',
+    description: 'Watches the build',
+    provider: 'claude',
+    readOnly: false,
+    prompt: 'Watch the build and report.',
+    tools: ['files'],
+  };
+  const catalog = buildRoleCatalog(native([parley]));
+
+  it('попадает в каталог со своим id рядом со встроенными', () => {
+    expect(catalog.roles.find((role) => role.id === 'parley:watcher')).toMatchObject({ source: 'parley', name: 'Watcher' });
+    expect(catalog.partial).toBe(false);
+    expect(catalog.diagnostics).toEqual([]);
+  });
+
+  it.each(['claude', 'codex', 'qwen', 'opencode'])('провайдер %s не даёт role-provider-mismatch', (provider) => {
+    const resolved = resolveRoleChoice(catalog, { roleId: 'parley:watcher', provider });
+    expect(resolved.provider).toBe(provider);
+    expect(resolved.warnings).toEqual([]);
+  });
+
+  it('модель и усилие роль не задаёт, нативного агента нет, текст роли строится как у встроенной', () => {
+    const resolved = resolveRoleChoice(catalog, { roleId: 'parley:watcher', provider: 'codex' });
+    expect(resolved).toMatchObject({ model: null, effort: null, nativeAgent: null, readOnly: false, sandboxMode: 'workspace-write' });
+    expect(resolved.roleText).toBe('Your role in this workspace: Watcher (parley:watcher).\nWatch the build and report.');
+    // Умолчания провайдера подхватываются, как у сессии без роли.
+    expect(resolveRoleChoice(catalog, { roleId: 'parley:watcher', provider: 'codex', providerDefaults: { provider: 'codex', model: 'm', effort: 'high' } }))
+      .toMatchObject({ model: 'm', effort: 'high' });
+  });
+
+  it('«только чтение» на сессии с ролью Parley по-прежнему задаёт человек, а не роль', () => {
+    expect(resolveRoleChoice(catalog, { roleId: 'parley:watcher', provider: 'codex', requiredPermissions: { readOnly: true } }))
+      .toMatchObject({ readOnly: true, sandboxMode: 'read-only' });
   });
 });

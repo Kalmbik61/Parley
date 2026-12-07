@@ -94,8 +94,8 @@ export function infoOf(env: AgentEnv, row: AgentRow): ProviderOption | undefined
 }
 
 /** Источник роли строки: из каталога ролей, а пока он не ответил — из самого id (`claude:name`). */
-export function roleSource(env: AgentEnv, row: AgentRow): 'builtin' | 'claude' | 'codex' {
-  return roleOf(env, row)?.source ?? ((row.role ?? '').slice(0, (row.role ?? '').indexOf(':')) as 'builtin' | 'claude' | 'codex');
+export function roleSource(env: AgentEnv, row: AgentRow): 'builtin' | 'claude' | 'codex' | 'parley' {
+  return roleOf(env, row)?.source ?? ((row.role ?? '').slice(0, (row.role ?? '').indexOf(':')) as 'builtin' | 'claude' | 'codex' | 'parley');
 }
 
 /** Свой worktree строки или общий флажок диалога. */

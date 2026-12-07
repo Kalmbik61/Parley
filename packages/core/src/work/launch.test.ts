@@ -34,6 +34,8 @@ import { applyAgentSwitch } from './agent-switch.js';
 import { BROWSER_PRIORITY_RULE } from './guidance.js';
 import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from '../custom-providers.js';
 import { PROVIDERS } from '../providers.js';
+import { agentFileText } from '../parley-agents/file.js';
+import { agentsDir } from '../parley-agents/catalog.js';
 import { setResult } from './map.js';
 import { defaultSessionName } from './names.js';
 import { submitPlanItem } from './plans.js';
@@ -2019,6 +2021,48 @@ describe('current role delivery on every session mode', () => {
       }
     }
     expect(Object.hasOwn((await sessionOf(created.work.id, sessionId)), 'model')).toBe(false);
+  });
+  /** Агент Parley в папке `agents` дома этого теста (`PARLEY_HOME` — `home`). */
+  async function parleyAgent(stem: string): Promise<void> {
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), `${stem}.md`), agentFileText({ name: 'Watcher', description: 'Watches', tools: [], instructions: 'Watch the build and report.\n' }));
+  }
+  it.each(['claude', 'codex'])('роль Parley: текст агента доходит при запуске, новой сессии и resume, «только чтения» нет (%s)', async provider => {
+    await parleyAgent('watcher');
+    const created = await createWork(project, { title: 'Roles', goal: '' });
+    const sessionId = await createPendingSession(project, created.work.id, { provider, label: '', task: '', role: { source: 'parley', name: 'watcher' } });
+    const session = await sessionOf(created.work.id, sessionId);
+    session.providerSessionId = provider === 'claude' ? 'c0ffee00-1111-2222-3333-444455556666' : 'native-id';
+    if (provider === 'claude') await claudeTranscript(session.providerSessionId);
+    for (const planner of [planNew, planLaunch, planResume]) {
+      const plan = await planner(project, created.work.id, session);
+      if (provider === 'claude') {
+        const layer = plan.args[plan.args.indexOf('--append-system-prompt') + 1];
+        expect(layer).toContain('Your role in this workspace: Watcher (parley:watcher).');
+        expect(layer).toContain('Watch the build and report.');
+        expect(plan.args).not.toContain('--disallowedTools');
+        expect(plan.args).not.toContain('--agent');
+        expect(plan.args).not.toContain('--model');
+      } else {
+        const layer = plan.args.find(arg => arg.startsWith('developer_instructions='));
+        expect(layer).toContain('parley:watcher');
+        expect(layer).toContain('Watch the build and report.');
+        expect(plan.args).toContain('sandbox_mode="workspace-write"');
+      }
+    }
+    // Модель и усилие роль не задаёт и в карту их не пишет.
+    expect(Object.hasOwn((await sessionOf(created.work.id, sessionId)), 'model')).toBe(false);
+  });
+  it('Kimi: роль Parley отказывает той же ошибкой, что и встроенная роль', async () => {
+    await parleyAgent('watcher');
+    const created = await createWork(project, { title: 'Roles', goal: '' });
+    const refusal = async (role: { source: 'builtin' | 'parley'; name: string }): Promise<string> => {
+      const id = await createPendingSession(project, created.work.id, { provider: 'kimi', label: '', task: '', role });
+      try { await planLaunch(project, created.work.id, await sessionOf(created.work.id, id)); return 'accepted'; } catch (error) { return (error as Error).message; }
+    };
+    const builtin = await refusal({ source: 'builtin', name: 'executor' });
+    expect(builtin).toContain('role-');
+    expect(await refusal({ source: 'parley', name: 'watcher' })).toBe(builtin);
   });
   it('GLM: «только чтение» встроенной роли и текст роли доходят при запуске и при resume', async () => {
     const created = await createWork(project, { title: 'Roles', goal: '' });

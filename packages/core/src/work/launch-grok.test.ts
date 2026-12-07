@@ -5,6 +5,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPendingSession, planLaunch, planResume } from './launch.js';
 import { createWork, readMap } from './store.js';
+import { agentFileText } from '../parley-agents/file.js';
+import { agentsDir } from '../parley-agents/catalog.js';
 
 let root: string;
 let project: string;
@@ -19,11 +21,11 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function session(role = 'executor') {
+async function session(role = 'executor', source: 'builtin' | 'parley' = 'builtin') {
   const { work } = await createWork(project, { title: 'Grok test' });
   const id = await createPendingSession(project, work.id, {
     label: 'Grok agent', provider: 'grok', task: 'Check this synthetic project.',
-    role: { source: 'builtin', name: role },
+    role: { source, name: role },
   });
   return { workId: work.id, entry: (await readMap(project, work.id)).sessions.find(item => item.id === id)! };
 }
@@ -68,4 +70,13 @@ it('carries the current Parley session layer as TUI rules on every launch and re
 it('refuses a read-only Grok role instead of presenting Plan mode as confinement', async () => {
   const { workId, entry } = await session('reviewer');
   await expect(planLaunch(project, workId, entry, { grokAcp: true })).rejects.toThrow(/role-permissions-unavailable/);
+});
+
+it('роль Parley запускается на Grok: текст агента идёт в первом контексте ACP', async () => {
+  await mkdir(agentsDir(path.join(root, 'home')), { recursive: true });
+  await writeFile(path.join(agentsDir(path.join(root, 'home')), 'watcher.md'), agentFileText({ name: 'Watcher', description: 'Watches', tools: [], instructions: 'Watch the build and report.\n' }));
+  const { workId, entry } = await session('watcher', 'parley');
+  const plan = await planLaunch(project, workId, entry, { grokAcp: true as const, agent: { url: 'http://127.0.0.1:5959', token: 'synthetic-token' } });
+  expect(plan.grokAcp?.firstContext).toContain('Your role in this workspace: Watcher (parley:watcher).');
+  expect(plan.grokAcp?.firstContext).toContain('Watch the build and report.');
 });
