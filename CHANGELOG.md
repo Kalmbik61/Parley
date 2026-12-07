@@ -10,6 +10,7 @@ All notable changes to Parley are documented in this file.
 
 - **MCP server registry.** Parley sessions can discover and call registered MCP tools, read resources, and fetch prompts. Tool policies support allow lists and per-call approval. Servers can request human input and, with a supported Claude-like provider, request a text reply without access to the session context.
 - **Provider MCP config migration.** Host methods can copy a server into Parley, move it out of the provider config after making a backup, or restore the provider config from that backup. The Parley skill and `read_guide` topic `mcp` explain how the registry works.
+- **Workspaces in the sidebar group their works visibly.** A line in the workspace colour runs down from its dot, and the workspace's works and its "N archived" link sit on that line, so it is clear which works belong to which workspace without hovering.
 
 ### Fixed
 
