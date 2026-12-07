@@ -211,8 +211,8 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const provider = form.getByRole('combobox', { name: 'Provider' });
     await expect(provider).toBeVisible({ timeout: 20_000 });
     // Форма прокручивается, а список провайдера рисуется вне формы и при 800×500 может выйти за видимую область окна, поэтому по
-    // пункту списка не кликаем: форма уже выбрала первого провайдера, который умеет запускать агентов (`useRunTarget`), — Claude.
-    // Список только открывается ради снимка (виден ли он человеку), закрывается Escape, а выбор проверяется по подписи в поле.
+    // форма уже выбрала первого провайдера, который умеет запускать агентов (`useRunTarget`), — Claude; список открывается ради снимка,
+    // затем по пункту Claude кликает обычный локатор, а выбор проверяется по подписи в поле.
     const listed = await call<{ providers: Array<{ id: string; label: string }> }>(window, 'providers.list', {});
     const claudeLabel = listed.providers.find((row) => row.id === 'claude')?.label;
     if (claudeLabel === undefined) throw new Error('The host lists no claude provider');
@@ -222,7 +222,8 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(providerList.locator('[role="option"][data-provider="claude"]')).toHaveAttribute('aria-selected', 'true');
     await snapBoth(electronApp, window, 'schedule-form-provider-open');
     await expect(providerList).toBeVisible();
-    await window.keyboard.press('Escape');
+    // Регрессия: список не выше окна и прокручивается внутри, поэтому пункт Claude (первый) доступен обычному клику.
+    await providerList.locator('[role="option"][data-provider="claude"]').click();
     await expect(providerList).toHaveCount(0);
     await expect(provider).toContainText(claudeLabel);
     await form.getByLabel('Task', { exact: true }).fill(TASK);
@@ -308,6 +309,8 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     // многоточием, но в DOM лежит целиком, поэтому проверяется текст элемента, а не видимость.
     await expect(notice).toHaveCount(1);
     await expect(notice).toHaveText(`Schedule for "${AGENT_NAME}" is paused: the agent file changed after the schedule was saved.`);
+    const noticeBox = await notice.boundingBox();
+    console.log(`[schedule] notice box: ${noticeBox === null ? 'none' : `${noticeBox.width}x${noticeBox.height}`}`);
     // Запусков не прибавилось: ни строки в списке, ни старта заглушки, ни записи «skipped».
     await expect(runRows).toHaveCount(1);
     await expect(row.locator('[data-schedule-last]')).toHaveText(/^Last run: done · /);
