@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AgentSummary } from '@parley/protocol';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
-import { makeRun } from './fixtures.js';
+import { makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const agent = (stem: string): AgentSummary => ({ stem, id: `parley:${stem}`, name: stem, description: `d ${stem}`, tools: ['files'], hash: 'h' });
@@ -103,5 +103,50 @@ describe('agents-store', () => {
     bridge.setHandler('agents.runs', () => ({ runs: [] }));
     await useParleyAgentsStore.getState().loadRuns(bridge);
     expect(useParleyAgentsStore.getState().runsFailed).toBe(false);
+  });
+
+  it('loadSchedules кладёт расписания и расход; сбой оставляет прежние и ставит schedulesFailed, успех снимает', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('agents.schedules', () => ({ schedules: [makeSchedule('s1')], budget: { spentMinutes: 42, limitMinutes: 180 } }));
+    await useParleyAgentsStore.getState().loadSchedules(bridge);
+    expect(useParleyAgentsStore.getState().schedules.map(row => row.id)).toEqual(['s1']);
+    expect(useParleyAgentsStore.getState().budget).toEqual({ spentMinutes: 42, limitMinutes: 180 });
+    bridge.setHandler('agents.schedules', () => { throw Object.assign(new Error('x'), { code: 'internal' }); });
+    await useParleyAgentsStore.getState().loadSchedules(bridge);
+    expect(useParleyAgentsStore.getState().schedulesFailed).toBe(true);
+    expect(useParleyAgentsStore.getState().schedules.map(row => row.id)).toEqual(['s1']);
+    bridge.setHandler('agents.schedules', () => ({ schedules: [], budget: { spentMinutes: 0, limitMinutes: 180 } }));
+    await useParleyAgentsStore.getState().loadSchedules(bridge);
+    expect(useParleyAgentsStore.getState().schedulesFailed).toBe(false);
+    expect(useParleyAgentsStore.getState().schedules).toEqual([]);
+  });
+
+  it('поздний ответ agents.schedules не затирает новый; сброс и clearSchedules очищают и отбрасывают ответ в пути', async () => {
+    const bridge = createFakeBridge();
+    type Answer = { schedules: ReturnType<typeof makeSchedule>[]; budget: { spentMinutes: number; limitMinutes: number } };
+    const first = deferred<Answer>();
+    const second = deferred<Answer>();
+    const answers = [first, second];
+    bridge.setHandler('agents.schedules', () => answers.shift()!.promise);
+    const slow = useParleyAgentsStore.getState().loadSchedules(bridge);
+    const fast = useParleyAgentsStore.getState().loadSchedules(bridge);
+    second.resolve({ schedules: [makeSchedule('new')], budget: { spentMinutes: 1, limitMinutes: 180 } });
+    await fast;
+    first.resolve({ schedules: [makeSchedule('old')], budget: { spentMinutes: 2, limitMinutes: 180 } });
+    await slow;
+    expect(useParleyAgentsStore.getState().schedules.map(row => row.id)).toEqual(['new']);
+    expect(useParleyAgentsStore.getState().budget?.spentMinutes).toBe(1);
+
+    const pending = deferred<Answer>();
+    bridge.setHandler('agents.schedules', () => pending.promise);
+    const loading = useParleyAgentsStore.getState().loadSchedules(bridge);
+    useParleyAgentsStore.getState().clearSchedules();
+    pending.resolve({ schedules: [makeSchedule('late')], budget: { spentMinutes: 3, limitMinutes: 180 } });
+    await loading;
+    expect(useParleyAgentsStore.getState().schedules).toEqual([]);
+    expect(useParleyAgentsStore.getState().budget).toBeNull();
+    useParleyAgentsStore.setState({ schedules: [makeSchedule('x')] });
+    resetParleyAgents();
+    expect(useParleyAgentsStore.getState().schedules).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import type { AgentRunDetail, AgentRunView } from '@parley/protocol';
+import type { AgentRunDetail, AgentRunView, ScheduleView } from '@parley/protocol';
 
 /** Запись запуска для тестов вкладки. */
 export const makeRun = (id: string, patch: Partial<AgentRunView> = {}): AgentRunView => ({
@@ -8,3 +8,13 @@ export const makeRun = (id: string, patch: Partial<AgentRunView> = {}): AgentRun
 });
 
 export const makeDetail = (id: string, patch: Partial<AgentRunDetail> = {}): AgentRunDetail => ({ ...makeRun(id), toolRefs: [], ...patch });
+
+/** Расписание для тестов вкладки: активное, ждёт срока через 12 минут от `NOW`. */
+export const SCHEDULE_NOW = Date.parse('2026-12-07T12:00:00.000Z');
+export const makeSchedule = (id: string, patch: Partial<ScheduleView> = {}): ScheduleView => ({
+  id, agent: 'a', agentHash: 'h', projectPath: '/tmp/proj', task: 'Look around', provider: 'claude', model: null,
+  everyMinutes: 30, maxMinutes: 10, state: 'active', pauseReason: null,
+  nextDueAt: '2026-12-07T12:12:00.000Z', expiresAt: '2026-12-14T12:00:00.000Z', failures: 0,
+  createdAt: '2026-12-07T10:00:00.000Z', updatedAt: '2026-12-07T10:00:00.000Z',
+  agentName: 'Night Watch', running: false, lastRun: null, ...patch,
+});

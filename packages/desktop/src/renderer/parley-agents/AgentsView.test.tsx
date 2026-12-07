@@ -5,7 +5,7 @@ import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentsView } from './AgentsView.js';
 import { useHostStore } from '../store/host.js';
-import { makeDetail, makeRun } from './fixtures.js';
+import { makeDetail, makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const agent = (stem: string, tools: string[] = []): AgentSummary => ({ stem, id: `parley:${stem}`, name: `Name ${stem}`, description: `Desc ${stem}`, tools, hash: 'h' });
@@ -170,4 +170,56 @@ it('запуски: список под агентами, строка откр�
   await screen.findByText('Found nothing odd');
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.runs.details.back }));
   expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
+});
+
+const SCHEDULE_METHODS = ['agents.list', 'agents.runNow', 'agents.runs', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule'];
+
+it('хост с agents.schedules: блок «On schedule» стоит над списком агентов', () => {
+  connectRuns(SCHEDULE_METHODS);
+  ready({ agents: [agent('a')], schedules: [makeSchedule('s1')], budget: { spentMinutes: 42, limitMinutes: 180 } });
+  const { container } = render(<AgentsView bridge={createFakeBridge()} />);
+  const block = container.querySelector('[data-schedules]') as HTMLElement;
+  const agentRow = container.querySelector('[data-agent="a"]') as HTMLElement;
+  expect(block).not.toBeNull();
+  expect(block.compareDocumentPosition(agentRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText(S.parleyAgents.schedules.budget(42, 180))).toBeTruthy();
+});
+
+it('хост без agents.schedules: блока нет, даже если расписания лежат в сторе', () => {
+  connectRuns(['agents.list', 'agents.runs']);
+  ready({ agents: [agent('a')], schedules: [makeSchedule('s1')] });
+  const { container } = render(<AgentsView bridge={createFakeBridge()} />);
+  expect(container.querySelector('[data-schedules]')).toBeNull();
+  expect(screen.queryByText(S.parleyAgents.schedules.title)).toBeNull();
+});
+
+it('New schedule открывает форму расписания, Back возвращает к списку; Edit открывает форму правки', async () => {
+  connectRuns(SCHEDULE_METHODS);
+  ready({ agents: [agent('a')], schedules: [makeSchedule('s1')] });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.schedules.newSchedule }));
+  expect(screen.getByRole('heading', { name: S.parleyAgents.schedules.form.titleNew })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.schedules.form.back }));
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.schedules.edit}: Night Watch` }));
+  expect(screen.getByRole('heading', { name: S.parleyAgents.schedules.form.titleEdit })).toBeTruthy();
+});
+
+it('Refresh перечитывает и расписания, когда у хоста есть agents.schedules', async () => {
+  connectRuns(SCHEDULE_METHODS);
+  ready({});
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  bridge.setHandler('agents.runs', () => ({ runs: [] }));
+  bridge.setHandler('agents.schedules', () => ({ schedules: [makeSchedule('s9')], budget: { spentMinutes: 0, limitMinutes: 180 } }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
+  await waitFor(() => expect(document.querySelector('[data-schedule="s9"]')).not.toBeNull());
+});
+
+it('прокручиваемая область вкладки затухает у нижнего края', () => {
+  ready({});
+  const { container } = render(<AgentsView bridge={createFakeBridge()} />);
+  expect(container.querySelector('.overflow-y-auto')?.className).toContain('mask-image');
 });

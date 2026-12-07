@@ -1,4 +1,4 @@
-/** Вид вкладки «Agents»: шапка с Refresh и «New agent», список агентов с «Run now», запуски и файлы, которые не удалось прочитать. */
+/** Вид вкладки «Agents»: шапка с Refresh и «New agent», блок «On schedule», список агентов с «Run now», запуски и файлы, которые не удалось прочитать. */
 import { useState } from 'react';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
@@ -9,6 +9,8 @@ import { useParleyAgentsStore } from './agents-store.js';
 import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
 import { RunsList } from './RunsList.js';
+import { ScheduleForm } from './ScheduleForm.js';
+import { ScheduleList } from './ScheduleList.js';
 
 const BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent';
 
@@ -24,14 +26,23 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const invalid = useParleyAgentsStore(s => s.invalid);
   const runs = useParleyAgentsStore(s => s.runs);
   const runsFailed = useParleyAgentsStore(s => s.runsFailed);
+  const schedules = useParleyAgentsStore(s => s.schedules);
+  const budget = useParleyAgentsStore(s => s.budget);
+  const schedulesFailed = useParleyAgentsStore(s => s.schedulesFailed);
   const load = useParleyAgentsStore(s => s.load);
   const loadRuns = useParleyAgentsStore(s => s.loadRuns);
+  const loadSchedules = useParleyAgentsStore(s => s.loadSchedules);
   const hostStatus = useHostStore(s => s.status);
   const methods = hostMethods(hostStatus);
   const canRun = methods.has('agents.runNow');
   const showRuns = methods.has('agents.runs');
+  /** Блок расписаний есть, только если хост умеет `agents.schedules`; каждая кнопка — только если есть её метод. */
+  const showSchedules = methods.has('agents.schedules');
+  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun };
   /** Открытая форма: `'new'` — новый агент, строка — имя файла правимого; `null` — виден список. */
   const [form, setForm] = useState<'new' | string | null>(null);
+  /** Открытая форма расписания: `'new'` — новое, строка — id правимого; `null` — не открыта. */
+  const [scheduleForm, setScheduleForm] = useState<'new' | string | null>(null);
   /** Имя файла агента, для которого открыт «Run now»; `null` — не открыт. */
   const [runNow, setRunNow] = useState<string | null>(null);
   /** Запуск, открытый в подробностях. */
@@ -41,6 +52,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
   if (form !== null) return <AgentForm bridge={bridge} stem={form === 'new' ? null : form} onClose={() => setForm(null)} />;
+  if (scheduleForm !== null) return <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} onClose={() => setScheduleForm(null)} />;
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />;
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
@@ -50,7 +62,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
-        <button type="button" className={BUTTON} onClick={() => { void load(bridge); if (showRuns) void loadRuns(bridge); }}>{S.parleyAgents.refresh}</button>
+        <button type="button" className={BUTTON} onClick={() => { void load(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); }}>{S.parleyAgents.refresh}</button>
         <button type="button" className={BUTTON} onClick={() => setForm('new')}>{S.parleyAgents.newAgent}</button>
       </div>
       {dir !== null && <p className="truncate text-xs text-muted-foreground" title={dir}>{S.parleyAgents.folder(dir)}</p>}
@@ -62,7 +74,9 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
           <p className="text-muted-foreground">{S.parleyAgents.emptyHint}</p>
         </div>
       )}
-      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]">
+        {showSchedules && <ScheduleList bridge={bridge} schedules={schedules} budget={budget} readFailed={schedulesFailed} can={scheduleCan}
+          onNew={() => setScheduleForm('new')} onEdit={setScheduleForm} />}
         {agents.length > 0 && (
           <ul className="flex flex-col gap-2">
             {agents.map(agent => (
