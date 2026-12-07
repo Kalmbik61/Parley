@@ -7,7 +7,7 @@
  * Порядок проверок вызова — договор, раньше исполнения идут только отказы: 1) токена нет или он ничей — 401;
  * 2) `list` — 200 со списком из записи допуска; 3) инструмента нет в допуске — 403; 4) итог уже записан — 409;
  * 5) вызовов `RUN_TOOL_CALLS_MAX` и это не `finish` — 429; 6) тело больше 1 МиБ — 413, не объект JSON — 400;
- * 7) `finish` обрабатывает сам маршрут; 8) остальное уходит исполнителю, исход пишет `recordTool`.
+ * 7) `finish` обрабатывает сам маршрут; 8) остальное: `reserve` резервирует вызов (при отказе — тот же 429) и уходит исполнителю, исход пишет `recordTool`.
  * Отказы доступа и формата идут без тела и закрывают соединение, как у приёмника помощника; 409 и 429 несут текст
  * для модели. Список инструментов берётся только из записи допуска на хосте, не из запроса.
  *
@@ -104,7 +104,7 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
       reply(res, 409, { error: 'The run has already finished.' });
       return;
     }
-    // 5. Предел вызовов; `finish` разрешён и после него.
+    // 5. Ранний отказ по пределу вызовов, без чтения тела; `finish` разрешён и после него. Окончательный счёт — `reserve` в п. 8.
     if (!isFinish && tokens.peek(caller.runId).calls >= RUN_TOOL_CALLS_MAX) {
       log.warn('вызов инструмента запуска агента отклонён', { status: 429, reason: 'calls', runId: caller.runId });
       reply(res, 429, { error: 'Tool call limit reached. Call finish now.' });
@@ -164,7 +164,14 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
         reply(res, 200, { text: 'Recorded. End your turn now.' });
         return;
       }
-      // 8. Остальное — исполнителю; исход пишет хост, а не модель.
+      // 8. Остальное — исполнителю. Вызов резервируется синхронно, прямо перед исполнением: параллельные вызовы на
+      // границе предела не проходят вместе. Отказ по телу вызов не тратит, потому что тело уже разобрано выше.
+      if (!tokens.reserve(caller.runId)) {
+        log.warn('вызов инструмента запуска агента отклонён', { status: 429, reason: 'calls', runId: caller.runId });
+        reply(res, 429, { error: 'Tool call limit reached. Call finish now.' });
+        return;
+      }
+      // Исход пишет хост, а не модель.
       void options
         .tool(name, args, caller)
         .catch((): RunToolReply => ({ status: 500, body: { error: 'The tool failed.' } }))

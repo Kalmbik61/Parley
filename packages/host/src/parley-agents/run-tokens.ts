@@ -37,7 +37,7 @@ export interface RunToolRef {
 }
 
 export interface RunRecord {
-  /** Сколько вызовов инструментов, кроме `finish`, исполнено. */
+  /** Сколько вызовов инструментов, кроме `finish`, зарезервировано (`reserve`): число растёт до исполнения, а не после ответа. */
   calls: number;
   toolRefs: RunToolRef[];
   finish: RunFinish | null;
@@ -50,7 +50,13 @@ export interface RunTokens {
   admissionOf(token: string): RunAdmission | null;
   /** Токен перестаёт действовать; записи о запуске остаются до `take`. */
   revoke(runId: string): void;
-  /** Записывает вызов; после отзыва токена не меняет ничего. */
+  /**
+   * Резервирует один вызов инструмента (не `finish`) до исполнения: `true` — запуск жив, итог не записан и вызовов меньше
+   * `RUN_TOOL_CALLS_MAX`, счётчик вырос на один; иначе `false`, и записи не изменены. Синхронна: параллельные вызовы
+   * не могут пройти предел вместе.
+   */
+  reserve(runId: string): boolean;
+  /** Дописывает ссылку на вызов (счётчик ведёт `reserve`); после отзыва токена не меняет ничего. */
   recordTool(runId: string, tool: string, ok: boolean): void;
   /** Записывает итог; `false` — итог уже записан (или токен отозван), записи не изменены. */
   recordFinish(runId: string, finish: RunFinish): boolean;
@@ -98,10 +104,16 @@ export function createRunTokens(now: () => number = Date.now): RunTokens {
     revoke(runId) {
       byRun.delete(runId);
     },
+    reserve(runId) {
+      if (!byRun.has(runId)) return false;
+      const record = recordOf(runId);
+      if (record.finish !== null || record.calls >= RUN_TOOL_CALLS_MAX) return false;
+      record.calls += 1;
+      return true;
+    },
     recordTool(runId, tool, ok) {
       if (!byRun.has(runId)) return; // отозванный токен ничего не пишет
       const record = recordOf(runId);
-      record.calls += 1;
       record.toolRefs.push({ tool, ok, at: now() });
     },
     recordFinish(runId, finish) {

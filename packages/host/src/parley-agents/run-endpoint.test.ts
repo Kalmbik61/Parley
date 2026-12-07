@@ -145,7 +145,8 @@ describe('приёмник инструментов запуска агента 
   it('5. после RUN_TOOL_CALLS_MAX вызовов — 429 с текстом и без исполнения; finish разрешён', async () => {
     const { tokens, tool, post } = await boot();
     const token = tokens.issue(admission('run-a'));
-    for (let i = 0; i < RUN_TOOL_CALLS_MAX; i += 1) tokens.recordTool('run-a', 'read_file', true);
+    // Счёт ведёт reserve (до исполнения), поэтому предел набирается им, а не recordTool.
+    for (let i = 0; i < RUN_TOOL_CALLS_MAX; i += 1) tokens.reserve('run-a');
     const over = await post('read_file', token);
     expect(over.status).toBe(429);
     expect(await over.json()).toEqual({ error: 'Tool call limit reached. Call finish now.' });
@@ -153,6 +154,23 @@ describe('приёмник инструментов запуска агента 
     const finish = await post('finish', token, finishBody);
     expect(finish.status).toBe(200);
     expect(await finish.json()).toEqual({ text: 'Recorded. End your turn now.' });
+    expect(tokens.peek('run-a').calls).toBe(RUN_TOOL_CALLS_MAX);
+  });
+
+  it('5. параллельные вызовы на границе предела: исполняется ровно один, остальные получают 429', async () => {
+    let release: (reply: RunToolReply) => void = () => undefined;
+    const gate = new Promise<RunToolReply>((resolve) => { release = resolve; });
+    const tool = vi.fn((): Promise<RunToolReply> => gate);
+    const { tokens, log, post } = await boot(tool);
+    const token = tokens.issue(admission('run-a'));
+    for (let i = 0; i < RUN_TOOL_CALLS_MAX - 1; i += 1) tokens.reserve('run-a');
+    const responses = Array.from({ length: 5 }, () => post('read_file', token));
+    // Пока исполнитель держит единственный вызов, четыре отказа уже в журнале: счёт растёт до исполнения, а не после ответа.
+    await vi.waitFor(() => expect(log.warn.mock.calls.filter(([, data]) => (data as { status: number }).status === 429)).toHaveLength(4));
+    release({ status: 200, body: { text: 'ok' } });
+    const statuses = (await Promise.all(responses)).map((response) => response.status).sort();
+    expect(statuses).toEqual([200, 429, 429, 429, 429]);
+    expect(tool).toHaveBeenCalledTimes(1);
     expect(tokens.peek('run-a').calls).toBe(RUN_TOOL_CALLS_MAX);
   });
 
@@ -170,6 +188,17 @@ describe('приёмник инструментов запуска агента 
     }
     expect(tool).not.toHaveBeenCalled();
     expect(tokens.peek('run-a').calls).toBe(0);
+  });
+
+  it('отказанное тело (400) вызов не тратит: счётчик не меняется, следующий верный вызов — первый', async () => {
+    const { tokens, tool, post } = await boot();
+    const token = tokens.issue(admission('run-a'));
+    expect((await post('read_file', token, '[1]')).status).toBe(400);
+    expect((await post('read_file', token, 'not json')).status).toBe(400);
+    expect(tokens.peek('run-a').calls).toBe(0);
+    expect(tool).not.toHaveBeenCalled();
+    expect((await post('read_file', token, '{"path":"a"}')).status).toBe(200);
+    expect(tokens.peek('run-a').calls).toBe(1);
   });
 
   it('пустое тело — пустые аргументы', async () => {
@@ -218,7 +247,8 @@ describe('приёмник инструментов запуска агента 
     tokens.revoke('run-a');
     release({ status: 200, body: { text: 'late' } });
     expect((await pending).status).toBe(200);
-    expect(tokens.peek('run-a')).toEqual({ calls: 0, toolRefs: [], finish: null });
+    // Вызов зарезервирован до отзыва (calls 1); исход после отзыва не пишется.
+    expect(tokens.peek('run-a')).toEqual({ calls: 1, toolRefs: [], finish: null });
   });
 
   it('журнал: одна строка на вызов — запуск, инструмент и статус; токена и аргументов нет', async () => {
