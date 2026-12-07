@@ -310,6 +310,17 @@ export { leadRecipeBlock, recipeLeadBlock, recipeLeadsPending, reconcileRecipeLe
 export { BUILTIN_RECIPES } from './recipes/builtin.js';
 export { listRecipeCatalog, expandRecipe, recipeCatalogView, snapshotRecipe } from './recipes/catalog.js';
 export { parseProjectRecipe, projectRecipeId } from './recipes/parse.js';
+export {
+  AGENT_DOCUMENT_MAX_BYTES,
+  AGENT_FILE_STEM,
+  AGENT_INSTRUCTIONS_MAX_BYTES,
+  AGENT_TOOL_GROUPS,
+  AGENTS_MAX,
+  agentFileText,
+  parseAgentFile,
+} from './parley-agents/file.js';
+export type { AgentFileCode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
+export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
 export type {
   ExpandedRecipeAgent,
   ParsedRecipe,

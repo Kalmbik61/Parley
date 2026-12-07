@@ -1,0 +1,79 @@
+import { expect, it } from 'vitest';
+import {
+  AGENT_DOCUMENT_MAX_BYTES, AGENT_INSTRUCTIONS_MAX_BYTES, agentFileText, parseAgentFile,
+  type AgentFileCode,
+} from './file.js';
+
+const doc = (header: string, body = 'Do the work.\n') => `---\n${header}\n---\n${body}`;
+const base = 'name: Watcher\ndescription: Watches things\ntools: [files, git]';
+const code = (file: string, text: string): AgentFileCode | 'valid' => {
+  const parsed = parseAgentFile(file, text);
+  return parsed.status === 'valid' ? 'valid' : parsed.code;
+};
+
+it('верный файл читается: поля, id, хеш и тело как есть', () => {
+  const parsed = parseAgentFile('watcher.md', doc(base, 'Line one.\r\nLine two.\n'));
+  expect(parsed.status).toBe('valid');
+  if (parsed.status !== 'valid') return;
+  expect(parsed.agent).toMatchObject({ stem: 'watcher', id: 'parley:watcher', name: 'Watcher', description: 'Watches things', tools: ['files', 'git'], instructions: 'Line one.\r\nLine two.\n' });
+  expect(parsed.agent.hash).toMatch(/^[0-9a-f]{64}$/);
+});
+
+it('отсутствующий tools — пустой список', () => {
+  const parsed = parseAgentFile('a.md', doc('name: A\ndescription: B'));
+  expect(parsed.status === 'valid' && parsed.agent.tools).toEqual([]);
+});
+
+it('ошибки схемы заголовка дают invalid-schema', () => {
+  const bad = [
+    `${base}\nextra: 1`,
+    'name: ""\ndescription: B',
+    `name: ${'x'.repeat(81)}\ndescription: B`,
+    `name: A\ndescription: ${'y'.repeat(301)}`,
+    'name: A\ndescription: B\ntools: [files, shell]',
+    'name: A\ndescription: B\ntools: files',
+    'name: A\ndescription: B\ntools: [git, git]',
+    'name: "A\\nB"\ndescription: B',
+    'name: "A\\u0007B"\ndescription: B',
+    'name: A',
+  ];
+  for (const header of bad) expect(code('a.md', doc(header)), header).toBe('invalid-schema');
+});
+
+it('граничные длины имени и описания допустимы', () => {
+  expect(code('a.md', doc(`name: ${'x'.repeat(80)}\ndescription: ${'y'.repeat(300)}`))).toBe('valid');
+});
+
+it('нет заголовка — missing-frontmatter; плохой YAML — invalid-yaml', () => {
+  expect(code('a.md', 'Just text')).toBe('missing-frontmatter');
+  expect(code('a.md', doc('name: [unclosed\ndescription: B'))).toBe('invalid-yaml');
+  expect(code('a.md', '---\nname: A\ndescription: B\n')).toBe('invalid-yaml');
+});
+
+it('пустое тело и тело больше предела — invalid-schema', () => {
+  expect(code('a.md', doc(base, ''))).toBe('invalid-schema');
+  expect(code('a.md', doc(base, '  \n\n'))).toBe('invalid-schema');
+  expect(code('a.md', doc(base, 'x'.repeat(AGENT_INSTRUCTIONS_MAX_BYTES)))).toBe('valid');
+  expect(code('a.md', doc(base, 'x'.repeat(AGENT_INSTRUCTIONS_MAX_BYTES + 1)))).toBe('invalid-schema');
+});
+
+it('имя файла не по образцу — invalid-id', () => {
+  for (const file of ['a.txt', '.md', '-a.md', 'a b.md', '../x.md', 'a/b.md', `${'a'.repeat(65)}.md`]) {
+    const parsed = parseAgentFile(file, doc(base));
+    expect(parsed, file).toMatchObject({ status: 'invalid', stem: null, code: 'invalid-id' });
+  }
+  expect(code(`${'a'.repeat(64)}.md`, doc(base))).toBe('valid');
+});
+
+it('документ больше предела — file-too-large; одиночный суррогат — invalid-utf8', () => {
+  expect(code('a.md', doc(base, 'x'.repeat(AGENT_DOCUMENT_MAX_BYTES)))).toBe('file-too-large');
+  expect(code('a.md', doc(base, 'bad \ud800 text'))).toBe('invalid-utf8');
+});
+
+it('круг: agentFileText → parseAgentFile возвращает те же поля и переводы строк', () => {
+  const input = { name: 'Имя: "в кавычках"', description: 'Line\u2028sep and # hash', tools: ['git' as const, 'files' as const], instructions: 'First\n\nSecond\nthird without end' };
+  const parsed = parseAgentFile('round.md', agentFileText(input));
+  expect(parsed.status).toBe('valid');
+  if (parsed.status !== 'valid') return;
+  expect({ name: parsed.agent.name, description: parsed.agent.description, tools: parsed.agent.tools, instructions: parsed.agent.instructions }).toEqual(input);
+});
