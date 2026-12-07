@@ -1,13 +1,78 @@
-/** Вид вкладки «Agents»: пока заголовок и пустое место (список и форма — следующие задачи). */
+/** Вид вкладки «Agents»: шапка с Refresh и «New agent», список агентов и файлы, которые не удалось прочитать. */
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { useParleyAgentsStore } from './agents-store.js';
 
-export function AgentsView(props: { bridge: ParleyBridge }): JSX.Element {
-  // Мост нужен списку и форме следующих задач; пока вид его не читает.
-  void props.bridge;
+const BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent';
+
+export interface AgentsViewProps {
+  bridge: ParleyBridge;
+  /** «New agent»: форму открывает следующая задача; без обработчика кнопка ничего не делает. */
+  onNewAgent?: () => void;
+}
+
+export function AgentsView({ bridge, onNewAgent }: AgentsViewProps): JSX.Element {
+  const supported = useParleyAgentsStore(s => s.supported);
+  const status = useParleyAgentsStore(s => s.status);
+  const dir = useParleyAgentsStore(s => s.dir);
+  const agents = useParleyAgentsStore(s => s.agents);
+  const invalid = useParleyAgentsStore(s => s.invalid);
+  const load = useParleyAgentsStore(s => s.load);
+
+  if (!supported) {
+    return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
+  }
+  const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
+  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0;
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
-      <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
+        <button type="button" className={BUTTON} onClick={() => { void load(bridge); }}>{S.parleyAgents.refresh}</button>
+        <button type="button" className={BUTTON} onClick={onNewAgent}>{S.parleyAgents.newAgent}</button>
+      </div>
+      {dir !== null && <p className="truncate text-xs text-muted-foreground" title={dir}>{S.parleyAgents.folder(dir)}</p>}
+      {status === 'loading' && <p className="text-sm text-muted-foreground">{S.parleyAgents.loading}</p>}
+      {status === 'error' && <p role="alert" className="text-sm text-destructive">{S.parleyAgents.error}</p>}
+      {empty && (
+        <div className="flex flex-col gap-1 text-sm">
+          <p>{S.parleyAgents.empty}</p>
+          <p className="text-muted-foreground">{S.parleyAgents.emptyHint}</p>
+        </div>
+      )}
+      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+        {agents.length > 0 && (
+          <ul className="flex flex-col gap-2">
+            {agents.map(agent => (
+              <li key={agent.id} className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-2.5 text-sm" data-agent={agent.stem}>
+                <span className="truncate font-medium" title={agent.name}>{agent.name}</span>
+                <span className="truncate text-muted-foreground" title={agent.description}>{agent.description}</span>
+                <span className="flex min-w-0 flex-wrap gap-1 text-xs text-muted-foreground">
+                  {agent.tools.length === 0
+                    ? <span>{S.parleyAgents.noTools}</span>
+                    : agent.tools.map(tool => (
+                      <span key={tool} className="rounded-md bg-muted px-1.5 py-0.5">{S.parleyAgents.tools[tool] ?? tool}</span>
+                    ))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {invalid.length > 0 && (
+          <section aria-label={S.parleyAgents.invalidTitle} className="flex flex-col gap-1">
+            <h3 className="px-1 text-sm font-medium">{S.parleyAgents.invalidTitle}</h3>
+            <ul className="flex flex-col gap-1">
+              {invalid.map((row, index) => (
+                <li key={`${row.file}:${index}`} className="truncate rounded-lg bg-card px-2.5 py-1.5 text-xs text-muted-foreground"
+                  data-invalid={row.code} title={row.file === '' ? reason(row.code) : S.parleyAgents.invalidFile(row.file, reason(row.code))}>
+                  {row.file === '' ? reason(row.code) : S.parleyAgents.invalidFile(row.file, reason(row.code))}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
     </div>
   );
 }

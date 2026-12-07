@@ -73,6 +73,7 @@ import { NewSessionOrRoomDialog } from '../components/dialogs/NewSessionOrRoomDi
 import { visibleWorkOrder } from '../sidebar/sort.js';
 import { SidebarSectionsWriter, useSidebarSectionsStore } from '../sidebar/use-sidebar-sections.js';
 import { BoardSync } from '../board/BoardSync.js';
+import { AgentsSync } from '../parley-agents/AgentsSync.js';
 import { putCardDraft } from '../board/board-drafts.js';
 import { scheduleSend } from '../board/board-send.js';
 import { boardProjects, findBacklogCard } from '../board/board-model.js';
@@ -874,6 +875,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
           вся оболочка (раунд исправлений 1 куска 3.3). */}
       <SidebarSectionsWriter />
       <BoardSync bridge={bridge} />
+      <AgentsSync bridge={bridge} />
       <LayoutPersistence bridge={bridge} />
       {shell}
       {/* Над <webview> указатель до DOM окна не доходит, и зоны броска над группой со страницей молчали
