@@ -12,6 +12,7 @@ import { RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { AgentRun, AgentRuns } from '../parley-agents/runs.js';
 import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules.js';
+import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
@@ -280,6 +281,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
     const fresh = store.get(id);
     if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    // Строка с интервалом или пределом запуска, негодными правилам, читается хранилищем как пауза, сколько ни пиши `active`: отказ вместо немого «успеха».
+    // Ни записи, ни `rearm`, ни события; починить строку может только правка (`saveSchedule` с `id`), которая числа проверяет.
+    if (!hasUsableNumbers(fresh.everyMinutes, fresh.maxMinutes)) throw new HostError('bad_request', hostText('scheduleUnusableValues'));
     const at = now();
     store.update(id, {
       state: 'active', pauseReason: null, failures: 0, agentHash: agent.hash, nextDueAt: nextDue(at, fresh.everyMinutes),

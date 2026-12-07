@@ -10,7 +10,7 @@ import { removeHome, tempHome } from '../../test/helpers.js';
 import type { RequestInfo } from '../context.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
-import { AGENT_RUNS_CONCURRENT, createAgentRuns, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
+import { AGENT_RUNS_CONCURRENT, createAgentRuns, RUN_MINUTES_MAX, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { RunInput } from '../parley-agents/runs.js';
 import { nextDue, PAUSE_REASONS, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
@@ -796,6 +796,35 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expectUntouched();
 
     await expect(t.run('agents.setSchedule', { id: 'ghost', state: 'active' })).rejects.toMatchObject({ code: 'not_found', message: 'The schedule does not exist' });
+  });
+
+  it('возобновление расписания с негодными числами в строке отказывает, ничего не пишет и не будит планировщик; правка (saveSchedule с id) чинит строку', async () => {
+    const t = setup();
+    await seed();
+    const { id } = await t.run('agents.saveSchedule', sched({ everyMinutes: 30 }));
+    const column = { every: 'every_minutes', max: 'max_minutes' } as const;
+    // Числа вне границ хранилища (`hasUsableNumbers`): интервал за пределами SCHEDULE_EVERY_MIN…MAX, предел запуска вне 1…RUN_MINUTES_MAX, дробные и нечисловые значения.
+    const bad: Array<[keyof typeof column, number | string]> = [
+      ['every', SCHEDULE_EVERY_MIN - 1], ['every', SCHEDULE_EVERY_MAX + 1], ['every', 20.5], ['every', 'soon'],
+      ['max', 0], ['max', RUN_MINUTES_MAX + 1], ['max', 1.5], ['max', 'long'],
+    ];
+    for (const [field, value] of bad) {
+      t.store.update(id, { state: 'paused', pauseReason: 'failures', failures: 3 });
+      t.db.prepare(`UPDATE agent_schedules SET ${column[field]} = ? WHERE id = ?`).run(value, id);
+      const before = t.store.get(id);
+      expect(before?.state, `${field}=${String(value)} читается как пауза`).toBe('paused');
+      t.rearm.mockClear();
+      broadcast.mockClear();
+      await expect(t.run('agents.setSchedule', { id, state: 'active' }), `${field}=${String(value)}`).rejects.toMatchObject({
+        code: 'bad_request', message: 'This schedule has values Parley cannot use. Edit and save it.',
+      });
+      expect(t.store.get(id), `${field}=${String(value)} строка не тронута`).toEqual(before);
+      expect(t.rearm).not.toHaveBeenCalled();
+      expect(changedBroadcasts()).toEqual([]);
+      // Правка с тем же id пишет проверенные числа и возвращает расписание в работу.
+      await t.run('agents.saveSchedule', sched({ id, everyMinutes: 30 }));
+      expect(t.store.get(id), `${field}=${String(value)} правка чинит`).toMatchObject({ state: 'active', everyMinutes: 30, maxMinutes: RUN_MINUTES_DEFAULT, pauseReason: null });
+    }
   });
 
   it('schedules: имя агента из файла (null без файла), признак «идёт», последний запуск без toolRefs, потраченное и обещанное порознь', async () => {

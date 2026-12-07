@@ -72,10 +72,14 @@ const isPauseReason = (value: string): value is PauseReason => (PAUSE_REASONS as
 
 const isWithin = (value: unknown, min: number, max: number): boolean => Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 
+/** Числа расписания, с которыми правила справятся; строка с другими читается как `paused` (см. шапку), а возобновление такой строки отказывает. */
+export const hasUsableNumbers = (everyMinutes: unknown, maxMinutes: unknown): boolean =>
+  isWithin(everyMinutes, SCHEDULE_EVERY_MIN, SCHEDULE_EVERY_MAX) && isWithin(maxMinutes, 1, RUN_MINUTES_MAX);
+
 function fromRaw(row: Raw): AgentSchedule {
   const knownState = isState(row.state);
   const knownReason = row.pause_reason === null || isPauseReason(row.pause_reason);
-  const usableNumbers = isWithin(row.every_minutes, SCHEDULE_EVERY_MIN, SCHEDULE_EVERY_MAX) && isWithin(row.max_minutes, 1, RUN_MINUTES_MAX);
+  const usableNumbers = hasUsableNumbers(row.every_minutes, row.max_minutes);
   return {
     id: row.id,
     agent: row.agent,
