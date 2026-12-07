@@ -523,26 +523,44 @@ describe('исполнитель запуска: уборка при любом 
     await expectClean(s);
   });
 
-  it('исключение на шаге подготовки (launchEnv, binary, запись файла): start, токен отозван, папка удалена', async () => {
-    const cases: Array<Partial<RunExecutorDeps>> = [
-      { launchEnv: async () => { throw new Error('keychain is locked'); } },
-      { binary: async () => { throw new Error('claude is not installed'); } },
-    ];
-    for (const deps of cases) {
-      const s = setup({ deps });
-      const result = await s.execute(request()).done;
-      expect(stateOf(result)).toBe('failed:start');
-      expect(s.run).not.toHaveBeenCalled();
-      expect(s.issued).toHaveLength(1);
-      await expectClean(s);
-    }
-    // запись mcp.json невозможна: на месте папки запуска лежит файл
-    await writeFile(path.join(home, 'agents', 'runs'), 'not a folder');
-    const blocked = setup();
-    const result = await blocked.execute(request()).done;
+  // Каждый случай — отдельный тест со своим чистым домом (`beforeEach`): сбойный запуск оставляет `agents/runs` пустой папкой.
+  it('launchEnv бросает исключение: start, процесс не запущен, токен отозван, папка запуска удалена', async () => {
+    const s = setup({ deps: { launchEnv: async () => { throw new Error('keychain is locked'); } } });
+    const result = await s.execute(request()).done;
     expect(stateOf(result)).toBe('failed:start');
-    expect(blocked.run).not.toHaveBeenCalled();
-    for (const token of blocked.issued) expect(blocked.tokens.admissionOf(token)).toBeNull();
+    expect(result.end.summary).toContain('keychain is locked');
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.issued).toHaveLength(1);
+    await expectClean(s);
+  });
+
+  it('binary бросает исключение: start, процесс не запущен, токен отозван, папка запуска удалена', async () => {
+    const s = setup({ deps: { binary: async () => { throw new Error('claude is not installed'); } } });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:start');
+    expect(result.end.summary).toContain('claude is not installed');
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.issued).toHaveLength(1);
+    await expectClean(s);
+  });
+
+  it('папку запуска создать нельзя (на месте agents/runs лежит файл): start, токен выдан и отозван, процесса нет, следов нет', async () => {
+    // Бросает `mkdir(<дом>/agents/runs, { recursive: true })` в `privateDir`: путь занят обычным файлом (EEXIST).
+    // Это уже после `tokens.issue`, внутри `try`, поэтому `catch` даёт `start`, а `finally` отзывает токен.
+    const blocker = path.join(home, 'agents', 'runs');
+    await writeFile(blocker, 'not a folder');
+    const s = setup();
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:start');
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.started).not.toHaveBeenCalled();
+    expect(s.issued).toHaveLength(1);
+    expect(s.tokens.admissionOf(s.issued[0]!)).toBeNull();
+    expect(s.tokens.peek('run-1')).toEqual({ calls: 0, toolRefs: [], finish: null });
+    expect(JSON.stringify(result)).not.toContain(s.issued[0]!);
+    // от запуска не осталось ничего: блокирующий файл цел, рабочую папку и папку запуска никто не создал
+    expect(statSync(blocker).isFile()).toBe(true);
+    expect((await readdir(path.join(home, 'agents'))).sort()).toEqual(['reviewer.md', 'runs']);
   });
 
   it('run бросает исключение: токен отозван, папка удалена', async () => {
