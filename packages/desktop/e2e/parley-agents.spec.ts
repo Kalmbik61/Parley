@@ -153,7 +153,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await window.locator('[data-agent="doc-writer"]').getByRole('button', { name: 'Edit: Doc writer' }).click();
     await expect(window.locator('[data-agent-form="edit"]')).toBeVisible();
     await window.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(window.getByText('Delete the agent “Doc writer”?')).toBeVisible();
+    await expect(window.getByText('Delete the agent “Doc writer” (doc-writer.md)?')).toBeVisible();
     await snapBoth(electronApp, window, 'delete-confirm');
     await window.getByRole('button', { name: 'Delete agent', exact: true }).click();
     await expect.poll(() => exists(created), { timeout: 20_000 }).toBe(false);
