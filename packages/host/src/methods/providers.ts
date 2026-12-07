@@ -6,6 +6,7 @@ import {
   loadProviders,
   providerCompatibilityError,
   providerReadiness,
+  providerReadinessError,
   qwenAuthHints,
   readSecret,
   SecretFormatError,
@@ -35,6 +36,7 @@ import type { CliUpdates } from '../providers/updates.js';
 import { UPDATE_COMMANDS, type UpdateCommand } from '../providers/updates.js';
 import type { CliUpdateRunner } from '../providers/update-run.js';
 import type { CliInstaller } from '../providers/install-run.js';
+import { agentRunReason } from '../parley-agents/run-ready.js';
 
 /**
  * Состояние входа аккаунтов подписки для `providers.list` (спека подписок 5.5): его даёт служба входа, пока её нет —
@@ -76,15 +78,6 @@ function customInfo(entry: ProviderEntry, signedIn: boolean | null, auth: Accoun
   };
 }
 
-/** Ответ `agentRunReady` для строки списка: `agentRuns` и, при отказе, его причина (`agentRunsReason`). */
-async function agentRunVerdict(
-  agentRunReady: (entry: ProviderEntry) => Promise<string | null>,
-  entry: ProviderEntry,
-): Promise<{ agentRuns: true } | { agentRuns: false; agentRunsReason: string }> {
-  const reason = await agentRunReady(entry).catch(() => hostText('agentRunCheckFailed').english);
-  return reason === null ? { agentRuns: true } : { agentRuns: false, agentRunsReason: reason };
-}
-
 /**
  * `available` — провайдер готов к запуску: команда видна в PATH (или через `PARLEY_*_BIN`-оверрайд
  * (прежний `HARNAS_*_BIN` тоже)), а для GLM подходят версия CLI и сохранённый ключ. `models`,
@@ -124,7 +117,6 @@ export function createProvidersList(
   kimiAuth?: Pick<KimiAuth, 'current' | 'refreshIfStale'>,
   kimiCatalog?: Pick<import('../providers/kimi-catalog.js').KimiCatalog, 'refreshIfStale'>,
   installer?: Pick<CliInstaller, 'current'>,
-  agentRunReady?: (entry: ProviderEntry) => Promise<string | null>,
 ): Handler<'providers.list'> {
   return async () => {
     catalog?.refreshIfStale();
@@ -172,7 +164,12 @@ export function createProvidersList(
                 ? undefined
                 : await glmCheck.current(key);
         const custom = customInfo(entry, signedIn, auth);
+        // Причина обычной готовности тем же текстом, что у `sessionReady` в host.ts; решение о запуске агента — во втором проходе, с версией строки.
+        const agentRunNotReady = readiness.needs !== null || readiness.error !== null
+          ? providerReadinessError(entry, readiness) ?? `${entry.label} is not ready`
+          : null;
         return {
+          agentRunNotReady,
           id: entry.id,
           label: entry.label,
           available: readiness.needs === null && readiness.error === null,
@@ -182,9 +179,6 @@ export function createProvidersList(
           models: selectableModels(entry),
           effort: supportsEffort(entry),
           argsOverridden: entry.argsOverridden === true,
-          // Тот же вопрос, что задаёт `agents.runNow`, один вызов: флаг истинен ровно тогда, когда запуск был бы разрешён, а при отказе
-          // рядом лежит предложение `agentRunReady`. Сбой самой проверки — «нельзя» с постоянным предложением.
-          ...(agentRunReady === undefined ? {} : await agentRunVerdict(agentRunReady, entry)),
           ...(check === undefined ? {} : { check }),
           ...(custom === undefined ? {} : { custom }),
           ...(supportsNativeSignIn(entry) && auth !== undefined ? { nativeSignIn: { signingIn: auth.signingIn(entry.id) } } : {}),
@@ -206,7 +200,7 @@ export function createProvidersList(
     // пришедшее пока список собирался, окно получило раньше ответа, и ответ не должен вернуть ему
     // старое значение.
     const snapshot = await Promise.all(
-      providers.map(async ({ grokVersion, ...item }) => {
+      providers.map(async ({ grokVersion, agentRunNotReady, ...item }) => {
         const entry = registry[item.id]!;
         const command = entry.family === 'grok' && providerCompatibilityError(entry) !== null ? '' : entry.runner.command;
         // GLM's fresh probe refreshes the shared command before either family's row reads it.
@@ -215,9 +209,14 @@ export function createProvidersList(
         const update = updates === undefined ? undefined : await updates.current(command, version);
         // `cli` — состояние для строки «всегда видно» (спека Qwen, §4.4); тоже только из кэша.
         const cli = (await updates?.status?.(command, version)) ?? undefined;
+        // Флаг решает `agentRunReason` по готовности и версии, что у списка уже есть: ничего нового не ждёт. Список читает кэш входа,
+        // а `agents.runNow` спрашивает вход заново, поэтому флаг может на миг отставать — окончательный ответ даёт `runNow`.
+        const reason = agentRunReason(entry, agentRunNotReady, version);
         return {
           ...item,
           version,
+          agentRuns: reason === null,
+          ...(reason === null ? {} : { agentRunsReason: reason }),
           limits: limits?.get(item.id) ?? null,
           ...(update === undefined ? {} : { update }),
           ...(cli === undefined ? {} : { cli }),

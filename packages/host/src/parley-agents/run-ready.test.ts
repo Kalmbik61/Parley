@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AGENT_RUN_MIN_VERSIONS, PROVIDERS } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
-import { agentRunBlockText, createAgentRunReady } from './run-ready.js';
+import { agentRunBlockText, agentRunReason, createAgentRunReady } from './run-ready.js';
 
 const claude: ProviderEntry = PROVIDERS.claude;
 const codex: ProviderEntry = PROVIDERS.codex;
@@ -74,5 +74,38 @@ describe('agentRunReady', () => {
     const { check, probe } = setup({ probed: null });
     expect(await check(claude)).toBe(agentRunBlockText(claude, 'version-unknown'));
     expect(probe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('agentRunReason (чистое решение по трём входам)', () => {
+  it('разрешено: готов и версия не ниже минимума', () => {
+    expect(agentRunReason(claude, null, MIN)).toBeNull();
+    expect(agentRunReason(claude, null, '9.9.9')).toBeNull();
+  });
+
+  it('unsupported и custom-command — свои тексты, что бы ни пришло в готовности и версии', () => {
+    for (const [entry, block] of [[codex, 'unsupported'], [custom, 'custom-command']] as const) {
+      for (const [notReady, version] of [[null, MIN], ['Add a key first', MIN], ['Add a key first', null], [null, null]] as const) {
+        expect(agentRunReason(entry, notReady, version), `${entry.id} ${String(notReady)} ${String(version)}`).toBe(agentRunBlockText(entry, block));
+      }
+    }
+  });
+
+  it('готовность как есть, раньше версии: старая и неизвестная версия её не перекрывают', () => {
+    for (const version of [MIN, '2.0.0', null]) expect(agentRunReason(claude, 'Add a key first', version)).toBe('Add a key first');
+  });
+
+  it('версия: неизвестная и старая — свои тексты', () => {
+    expect(agentRunReason(claude, null, null)).toBe(agentRunBlockText(claude, 'version-unknown'));
+    expect(agentRunReason(claude, null, '2.0.0')).toBe(agentRunBlockText(claude, 'version-old'));
+  });
+
+  it('createAgentRunReady отвечает тем же, что и чистая функция, на тех же входах', async () => {
+    for (const entry of [claude, codex, custom]) {
+      for (const [ready, cached] of [[null, MIN], [null, '2.0.0'], [null, null], ['Add a key first', MIN]] as const) {
+        const { check } = setup({ ready, cached });
+        expect(await check(entry), `${entry.id} ${String(ready)} ${String(cached)}`).toBe(agentRunReason(entry, ready, cached));
+      }
+    }
   });
 });
