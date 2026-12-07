@@ -1,0 +1,581 @@
+import { readFileSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AGENT_RUN_ENV_DROP,
+  AGENT_RUN_MCP_NAME,
+  PROVIDERS,
+  agentFileText,
+  agentRunCommand,
+  agentRunPrompt,
+  readParleyAgent,
+  runToolNames,
+  type ProviderEntry,
+} from '@parley/core';
+import type { TurnEnd, TurnHandle, TurnSpec } from '../assistant/turn.js';
+import { RUN_MINUTES_DEFAULT, RUN_WATCH_MS, createRunExecutor, type RunExecutorDeps, type RunRequest, type RunResult } from './run-executor.js';
+import { createRunTokens, type RunFinish, type RunTokens } from './run-tokens.js';
+
+const entry = PROVIDERS.claude as unknown as ProviderEntry;
+const AGENT = { name: 'Reviewer', description: 'Reads the repo', tools: ['files', 'git'] as ('files' | 'git')[], instructions: 'Look at recent commits and report.' };
+const INIT = { type: 'system', subtype: 'init', session_id: 'sid-1', tools: ['mcp__parley-agent__finish'], mcp_servers: [{ name: 'parley-agent', status: 'connected' }] };
+const DELTA = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
+const RESULT_OK = { type: 'result', subtype: 'success', is_error: false, result: 'x', total_cost_usd: 0.5, usage: { input_tokens: 10, output_tokens: 20 } };
+const MAX_TURNS = { type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['max turns'] };
+const FOREIGN = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }] } };
+
+let home = '';
+beforeEach(async () => {
+  home = await mkdtemp(path.join(tmpdir(), 'parley-run-'));
+  await mkdir(path.join(home, 'agents'), { recursive: true });
+  await writeFile(path.join(home, 'agents', 'reviewer.md'), agentFileText(AGENT));
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await rm(home, { recursive: true, force: true });
+});
+
+const request = (extra: Partial<RunRequest> = {}): RunRequest => ({
+  runId: 'run-1', agent: 'reviewer', expectedHash: null, projectPath: '/work/app', task: 'Check the last commits', provider: 'claude', model: null, maxMinutes: 10, ...extra,
+});
+/** Агент так, как его прочитал бы исполнитель: ожидания выводятся из каталога, а не из текста теста. */
+async function storedAgent() {
+  const parsed = await readParleyAgent('reviewer', home);
+  if (parsed?.status !== 'valid') throw new Error('the test agent must be valid');
+  return parsed.agent;
+}
+const runDir = (runId = 'run-1'): string => path.join(home, 'agents', 'runs', runId);
+const tokenOf = (spec: TurnSpec): string => {
+  const at = spec.args.indexOf('--mcp-config');
+  const config = JSON.parse(readFileSync(spec.args[at + 1] as string, 'utf8')) as { mcpServers: Record<string, { env: Record<string, string> }> };
+  return config.mcpServers[AGENT_RUN_MCP_NAME]!.env.PARLEY_AGENT_RUN_TOKEN as string;
+};
+
+interface Ctx {
+  spec: TurnSpec;
+  token: string;
+  tokens: RunTokens;
+  onEvent: (event: never) => void;
+  /** Строки сырого потока: через `spec.parse`, события — в `onEvent`, как делает runTurn. */
+  feed(...lines: unknown[]): void;
+  resolve(end: TurnEnd): void;
+}
+interface Options {
+  /** Концовка по умолчанию; `null` — запуск висит, пока его не отменят или не завершат вручную. */
+  end?: TurnEnd | null;
+  during?(ctx: Ctx): void;
+  deps?: Partial<RunExecutorDeps>;
+  provider?: ProviderEntry;
+  /** Ручка без поля pid (подставные ручки ассистента его не задают). */
+  noPid?: boolean;
+}
+
+function setup(options: Options = {}) {
+  const real = createRunTokens(() => 7);
+  const issued: string[] = [];
+  const tokens: RunTokens = { ...real, issue: (admission) => { const token = real.issue(admission); issued.push(token); return token; } };
+  const specs: TurnSpec[] = [];
+  const logs: string[] = [];
+  const started = vi.fn();
+  let resolveDone: (end: TurnEnd) => void = () => {};
+  const done = new Promise<TurnEnd>((resolve) => { resolveDone = resolve; });
+  const cancel = vi.fn(() => resolveDone({ ok: false, kind: 'cancelled', message: 'cancelled' }));
+  const run = vi.fn((spec: TurnSpec, onEvent: (event: never) => void): TurnHandle => {
+    specs.push(spec);
+    const ctx: Ctx = {
+      spec, token: tokenOf(spec), tokens, onEvent,
+      feed: (...lines) => {
+        for (const line of lines) for (const event of spec.parse(typeof line === 'string' ? line : JSON.stringify(line))) onEvent(event as never);
+      },
+      resolve: (end) => resolveDone(end),
+    };
+    options.during?.(ctx);
+    const end = options.end === undefined ? ({ ok: true } as TurnEnd) : options.end;
+    if (end !== null) resolveDone(end);
+    return { cancel, done, ...(options.noPid === true ? {} : { pid: 4242 }) };
+  });
+  const execute = createRunExecutor({
+    home,
+    providers: async () => ({ claude: options.provider ?? entry }),
+    ready: async () => null,
+    launchEnv: async () => ({ PATH: '/usr/bin' }),
+    binary: async (command) => `/bin/${command}`,
+    tokens,
+    endpointUrl: () => 'http://127.0.0.1:9/agent-run',
+    started,
+    run: run as unknown as NonNullable<RunExecutorDeps['run']>,
+    now: () => 1000,
+    log: (line) => logs.push(line),
+    ...(options.deps ?? {}),
+  });
+  return { execute, run, specs, cancel, tokens, issued, started, logs, resolve: (end: TurnEnd) => resolveDone(end) };
+}
+
+const finishWith = (outcome: RunFinish['outcome'] = 'done', summary = 'All good.') => (ctx: Ctx) => {
+  ctx.tokens.recordTool('run-1', 'read_file', true);
+  ctx.tokens.recordFinish('run-1', { outcome, summary });
+};
+const stateOf = (result: RunResult): string => (result.end.state === 'failed' ? `failed:${result.end.reason}` : result.end.state);
+/** После любого конца запуска: токен отозван, записи забраны, папки запуска нет. */
+async function expectClean(s: ReturnType<typeof setup>, runId = 'run-1'): Promise<void> {
+  for (const token of s.issued) expect(s.tokens.admissionOf(token)).toBeNull();
+  expect(s.tokens.peek(runId)).toEqual({ calls: 0, toolRefs: [], finish: null });
+  expect(await readdir(path.join(home, 'agents')).then((names) => names.includes('runs') ? readdir(path.join(home, 'agents', 'runs')) : [])).toEqual([]);
+}
+
+describe('исполнитель запуска: шаги 1–2 не запускают процесс', () => {
+  it('агента нет — agent-missing', async () => {
+    const s = setup();
+    const result = await s.execute(request({ agent: 'nobody' })).done;
+    expect(stateOf(result)).toBe('failed:agent-missing');
+    expect(result.agentHash).toBeNull();
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.issued).toEqual([]);
+  });
+
+  it('агент неверный — agent-invalid', async () => {
+    await writeFile(path.join(home, 'agents', 'broken.md'), 'no frontmatter here');
+    const s = setup();
+    const result = await s.execute(request({ agent: 'broken' })).done;
+    expect(stateOf(result)).toBe('failed:agent-invalid');
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.issued).toEqual([]);
+  });
+
+  it('хеш не совпал — agent-changed; хеш null («Run now») не сверяется', async () => {
+    const s = setup();
+    const changed = await s.execute(request({ expectedHash: 'deadbeef' })).done;
+    expect(stateOf(changed)).toBe('failed:agent-changed');
+    expect(changed.agentHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(s.run).not.toHaveBeenCalled();
+    const match = await s.execute(request({ expectedHash: changed.agentHash })).done;
+    expect(stateOf(match)).not.toBe('failed:agent-changed');
+    const manual = await s.execute(request({ runId: 'run-2', expectedHash: null })).done;
+    expect(stateOf(manual)).not.toBe('failed:agent-changed');
+  });
+
+  it('провайдера нет, команда чужая, семейство не допущено, ready отказал — provider-not-ready', async () => {
+    const custom = { ...entry, runner: { ...entry.runner, command: 'evil-claude' } } as ProviderEntry;
+    const cases: Array<[Options, string]> = [
+      [{ deps: { providers: async () => ({}) } }, 'Unknown provider'],
+      [{ provider: custom }, "can't run agents"],
+      [{ provider: PROVIDERS.codex as unknown as ProviderEntry }, "can't run agents"],
+      [{ deps: { ready: async () => 'Claude CLI 2.0.0 is older than 2.1.337' } }, 'older than 2.1.337'],
+    ];
+    for (const [options, text] of cases) {
+      const s = setup(options);
+      const result = await s.execute(request()).done;
+      expect(stateOf(result)).toBe('failed:provider-not-ready');
+      expect(result.end.summary).toContain(text);
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.issued).toEqual([]);
+    }
+  });
+
+  it('адреса маршрута нет — start; значение с дефисом и неверный id — start', async () => {
+    for (const [options, req] of [
+      [{ deps: { endpointUrl: () => null } }, request()],
+      [{}, request({ model: '--evil' })],
+      [{}, request({ runId: '../escape' })],
+    ] as Array<[Options, RunRequest]>) {
+      const s = setup(options);
+      const result = await s.execute(req).done;
+      expect(stateOf(result)).toBe('failed:start');
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.issued).toEqual([]);
+    }
+  });
+});
+
+describe('исполнитель запуска: допуск, папки, аргументы, окружение', () => {
+  it('допуск — имена инструментов групп агента и finish; токен из mcp.json действует во время запуска', async () => {
+    let seen: unknown = null;
+    const s = setup({ during: (ctx) => { seen = ctx.tokens.admissionOf(ctx.token); }, end: { ok: true } });
+    await s.execute(request()).done;
+    expect(seen).toEqual({ runId: 'run-1', agent: 'reviewer', projectPath: '/work/app', tools: runToolNames((await storedAgent()).tools) });
+    expect((seen as { tools: string[] }).tools).toContain('finish');
+    expect(Object.isFrozen(seen)).toBe(true);
+  });
+
+  it('mcp.json 0600 в папке 0700, рабочая папка 0700; после конца папки запуска нет', async () => {
+    const modes: Record<string, number> = {};
+    const s = setup({
+      during: (ctx) => {
+        const at = ctx.spec.args.indexOf('--mcp-config');
+        const file = ctx.spec.args[at + 1] as string;
+        expect(file).toBe(path.join(runDir(), 'mcp.json'));
+        modes.file = statSync(file).mode & 0o777;
+        modes.dir = statSync(runDir()).mode & 0o777;
+        modes.work = statSync(ctx.spec.cwd).mode & 0o777;
+      },
+    });
+    const result = await s.execute(request()).done;
+    expect(modes).toEqual({ file: 0o600, dir: 0o700, work: 0o700 });
+    expect(await readdir(path.join(home, 'agents', 'runs'))).toEqual([]);
+    expect(s.specs[0]!.cwd).toBe(path.join(home, 'agents', 'workdir'));
+    expect(stateOf(result)).toBe('failed:no-result');
+  });
+
+  it('условие 1 и 5: аргументы — ровно agentRunCommand; {prompt} — «Task: » и текст, ведущий дефис задания не флаг', async () => {
+    const task = '--do-things';
+    const agent = await storedAgent();
+    const s = setup();
+    await s.execute(request({ task, model: 'haiku' })).done;
+    const expected = agentRunCommand(entry, {
+      prompt: `Task: ${task}`,
+      model: 'haiku',
+      mcpConfig: path.join(runDir(), 'mcp.json'),
+      systemPrompt: agentRunPrompt({ name: agent.name, instructions: agent.instructions, task, project: '/work/app', tools: runToolNames(agent.tools) }),
+    })!;
+    expect(s.specs[0]!.args).toEqual(expected.args);
+    expect(s.specs[0]!.command).toBe(`/bin/${expected.command}`);
+    expect(s.specs[0]!.args[s.specs[0]!.args.indexOf('-p') + 1]).toBe(`Task: ${task}`);
+    // без модели флаг `--model` уходит вместе со значением
+    const bare = setup();
+    await bare.execute(request()).done;
+    expect(bare.specs[0]!.args).not.toContain('--model');
+  });
+
+  it('условие 2: переменные сессии не доходят до процесса ни из launchEnv, ни из окружения хоста', async () => {
+    vi.stubEnv('CLAUDE_CODE_ENTRYPOINT', 'cli');
+    const dirty = { PATH: '/usr/bin', KEEP_ME: '1', CLAUDECODE: '1', CLAUDE_CODE_SSE_PORT: '5', CLAUDE_EFFORT: 'high', CLAUDE_PID: '9', PARLEY_HOME: '/h', PARLEY_SESSION_ID: 's-1' };
+    const s = setup({ deps: { launchEnv: async () => dirty } });
+    await s.execute(request()).done;
+    const env = s.specs[0]!.env;
+    expect(Object.keys(env).filter((name) => AGENT_RUN_ENV_DROP.test(name))).toEqual([]);
+    expect(env).toEqual({ PATH: '/usr/bin', KEEP_ME: '1' });
+  });
+
+  it('условие 3: у рабочей папки и у предков нет .git — иначе start без запуска процесса', async () => {
+    await writeFile(path.join(await realpath(home), '.git'), 'gitdir: elsewhere');
+    const above = setup();
+    const result = await above.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:start');
+    expect(result.end.summary).toContain('git repository');
+    expect(above.run).not.toHaveBeenCalled();
+    await expectClean(above);
+    await rm(path.join(home, '.git'));
+    await mkdir(path.join(home, 'agents', 'workdir', '.git'), { recursive: true });
+    const inside = setup();
+    expect(stateOf(await inside.execute(request()).done)).toBe('failed:start');
+    expect(inside.run).not.toHaveBeenCalled();
+    await rm(path.join(home, 'agents', 'workdir', '.git'), { recursive: true });
+    const clean = setup();
+    expect(stateOf(await clean.execute(request()).done)).toBe('failed:no-result');
+    expect(clean.run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('исполнитель запуска: поток и сторож', () => {
+  it('условие 4: событие модели раньше стартового — отмена с tool-escape', async () => {
+    const s = setup({ end: null, during: (ctx) => ctx.feed(DELTA('hello'), INIT) });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:tool-escape');
+    expect(s.cancel).toHaveBeenCalled();
+    await expectClean(s);
+  });
+
+  it('условие 4: стартовое событие без списка tools стартом не считается', async () => {
+    const bare = { type: INIT.type, subtype: INIT.subtype, session_id: INIT.session_id, mcp_servers: INIT.mcp_servers };
+    const s = setup({ end: null, during: (ctx) => ctx.feed(bare, DELTA('hello')) });
+    expect(stateOf(await s.execute(request()).done)).toBe('failed:tool-escape');
+  });
+
+  it('стартовое событие вперёд — запуск идёт; строки до него без событий модели допустимы', async () => {
+    const s = setup({
+      during: (ctx) => {
+        ctx.feed({ type: 'system', subtype: 'hook_started' }, INIT, DELTA('thinking'), RESULT_OK);
+        finishWith('done', 'Reviewed.')(ctx);
+      },
+    });
+    const result = await s.execute(request()).done;
+    expect(result.end).toEqual({ state: 'done', summary: 'Reviewed.' });
+    expect(s.cancel).not.toHaveBeenCalled();
+  });
+
+  it('чужой инструмент в потоке отменяет запуск сразу: tool-escape, дальнейший поток не читается', async () => {
+    const texts: string[] = [];
+    const s = setup({
+      end: null,
+      during: (ctx) => {
+        ctx.feed(INIT, FOREIGN);
+        // после тревоги строки разбор не проходят
+        const after = ctx.spec.parse(JSON.stringify(DELTA('late')));
+        texts.push(...after.map((event) => event.type));
+      },
+    });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:tool-escape');
+    expect(result.end.summary).toContain('Bash');
+    expect(s.cancel).toHaveBeenCalled();
+    expect(texts).toEqual([]);
+    await expectClean(s);
+  });
+
+  it('чужой сервер MCP в стартовом событии — tool-escape', async () => {
+    const s = setup({ end: null, during: (ctx) => ctx.feed({ ...INIT, mcp_servers: [{ name: 'parley-agent' }, { name: 'stranger' }] }) });
+    expect(stateOf(await s.execute(request()).done)).toBe('failed:tool-escape');
+  });
+
+  it('тревога сильнее записанного finish: запуск не доказан, итог не «done»', async () => {
+    const s = setup({ end: null, during: (ctx) => { ctx.feed(INIT); finishWith()(ctx); ctx.feed(FOREIGN); } });
+    expect(stateOf(await s.execute(request()).done)).toBe('failed:tool-escape');
+  });
+
+  it('предел ходов CLI без finish — turn-limit; записанный finish важнее', async () => {
+    const limited = setup({ end: { ok: false, kind: 'other', message: 'max turns' }, during: (ctx) => ctx.feed(INIT, MAX_TURNS) });
+    expect(stateOf(await limited.execute(request()).done)).toBe('failed:turn-limit');
+    const finished = setup({ end: { ok: false, kind: 'other', message: 'max turns' }, during: (ctx) => { ctx.feed(INIT, MAX_TURNS); finishWith('nothing', 'Nothing to do.')(ctx); } });
+    expect((await finished.execute(request()).done).end).toEqual({ state: 'nothing', summary: 'Nothing to do.' });
+  });
+
+  it('id сессии провайдера, расход, вызовы и pid сохранены; started получил pid', async () => {
+    const s = setup({
+      during: (ctx) => {
+        ctx.feed(INIT, DELTA('ok'), RESULT_OK);
+        ctx.tokens.recordTool('run-1', 'read_file', true);
+        ctx.tokens.recordTool('run-1', 'git_log', false);
+        ctx.tokens.recordFinish('run-1', { outcome: 'done', summary: 'Done.' });
+      },
+    });
+    const result = await s.execute(request()).done;
+    expect(result).toEqual({
+      end: { state: 'done', summary: 'Done.' },
+      agentHash: result.agentHash,
+      calls: 2,
+      toolRefs: [{ tool: 'read_file', ok: true, at: 7 }, { tool: 'git_log', ok: false, at: 7 }],
+      usage: { inputTokens: 10, outputTokens: 20, costUsd: 0.5 },
+      providerSessionId: 'sid-1',
+    });
+    expect(s.started).toHaveBeenCalledWith('run-1', 4242);
+  });
+
+  it('pid не задан у ручки — started получает null', async () => {
+    const s = setup({ noPid: true });
+    await s.execute(request()).done;
+    expect(s.started).toHaveBeenCalledWith('run-1', null);
+  });
+});
+
+describe('исполнитель запуска: итоги', () => {
+  it('finish во время запуска даёт исход из записи хоста: done, nothing, needs_human', async () => {
+    for (const outcome of ['done', 'nothing', 'needs_human'] as const) {
+      const s = setup({ during: finishWith(outcome, `Result ${outcome}.`) });
+      expect((await s.execute(request()).done).end).toEqual({ state: outcome, summary: `Result ${outcome}.` });
+      await expectClean(s);
+    }
+  });
+
+  it('finish, записанный до сбоя процесса, важнее сбоя: код выхода, limit, предел времени, отмена', async () => {
+    for (const end of [
+      { ok: false, kind: 'other', message: 'exit 1' },
+      { ok: false, kind: 'limit', message: 'limit' },
+      { ok: false, kind: 'timeout', message: 'slow' },
+      { ok: false, kind: 'cancelled', message: 'cancelled' },
+    ] as TurnEnd[]) {
+      const s = setup({ end, during: finishWith('done', 'Finished first.') });
+      expect((await s.execute(request()).done).end).toEqual({ state: 'done', summary: 'Finished first.' });
+    }
+  });
+
+  it('текст модели не итог: процесс кончился без finish — no-result с хвостом текста до 500 знаков', async () => {
+    const long = `${'a'.repeat(900)}THE END`;
+    const s = setup({ during: (ctx) => ctx.feed(INIT, DELTA(long), RESULT_OK) });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:no-result');
+    expect(result.end.summary).toContain('THE END');
+    expect(result.end.summary.length).toBeLessThan(700);
+    expect(result.end.summary).not.toContain('a'.repeat(600));
+    const crashed = setup({ end: { ok: false, kind: 'other', message: 'the CLI exited with code 1' }, during: (ctx) => ctx.feed(INIT, DELTA('partial')) });
+    const crash = await crashed.execute(request()).done;
+    expect(stateOf(crash)).toBe('failed:no-result');
+    expect(crash.end.summary).toContain('partial');
+  });
+
+  it('ошибка в потоке CLI без finish — other с текстом ошибки', async () => {
+    const s = setup({
+      end: { ok: false, kind: 'other', message: 'bad' },
+      during: (ctx) => ctx.feed(INIT, { type: 'result', subtype: 'success', is_error: true, result: 'Invalid model' }),
+    });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:other');
+    expect(result.end.summary).toContain('Invalid model');
+  });
+
+  it('сбой с лимитом — limit; сбой старта — start; собственный таймер хода — timeout', async () => {
+    const cases: Array<[TurnEnd, string]> = [
+      [{ ok: false, kind: 'limit', message: 'You hit your limit' }, 'failed:limit'],
+      [{ ok: false, kind: 'start', message: 'spawn ENOENT' }, 'failed:start'],
+      [{ ok: false, kind: 'timeout', message: 'no answer in 600 s' }, 'failed:timeout'],
+    ];
+    for (const [end, state] of cases) {
+      const s = setup({ end });
+      expect(stateOf(await s.execute(request()).done)).toBe(state);
+      await expectClean(s);
+    }
+  });
+
+  it('отмена снаружи — interrupted; токен отозван сразу, поздний finish не записывается', async () => {
+    const s = setup({ end: null });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    const token = s.issued[0]!;
+    handle.cancel();
+    expect(s.tokens.admissionOf(token)).toBeNull();
+    expect(s.tokens.recordFinish('run-1', { outcome: 'done', summary: 'late' })).toBe(false);
+    const result = await handle.done;
+    expect(result.end.state).toBe('interrupted');
+    expect(s.cancel).toHaveBeenCalled();
+    await expectClean(s);
+  });
+
+  it('отмена до старта процесса — interrupted, процесс не запускается, токен не остаётся', async () => {
+    let release: (value: NodeJS.ProcessEnv) => void = () => {};
+    const gate = new Promise<NodeJS.ProcessEnv>((resolve) => { release = resolve; });
+    const s = setup({ deps: { launchEnv: () => gate } });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(s.issued).toHaveLength(1));
+    handle.cancel();
+    release({});
+    expect((await handle.done).end.state).toBe('interrupted');
+    expect(s.run).not.toHaveBeenCalled();
+    await expectClean(s);
+  });
+});
+
+describe('исполнитель запуска: настенные часы и таймеры', () => {
+  it('предел минут по часам: таймер почти не шёл, а часы ушли вперёд — запуск отменяется как timeout', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000_000;
+    const s = setup({ end: null, deps: { now: () => clock } });
+    const handle = s.execute(request({ maxMinutes: 5 }));
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    // Ноутбук проспал 6 минут: сработал один шаг проверки, а таймер хода не дожил.
+    clock += 6 * 60_000;
+    await vi.advanceTimersByTimeAsync(RUN_WATCH_MS);
+    const result = await handle.done;
+    expect(stateOf(result)).toBe('failed:timeout');
+    expect(result.end.summary).toContain('5 minutes');
+    expect(s.cancel).toHaveBeenCalled();
+    expect(s.specs[0]!.timeoutMs).toBe(5 * 60_000);
+  });
+
+  it('пока часы в пределе, проверка ничего не отменяет; maxMinutes не число — по умолчанию', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000_000;
+    const s = setup({ end: null, deps: { now: () => clock } });
+    const handle = s.execute(request({ maxMinutes: Number.NaN }));
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    expect(s.specs[0]!.timeoutMs).toBe(RUN_MINUTES_DEFAULT * 60_000);
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(RUN_WATCH_MS * 2);
+    expect(s.cancel).not.toHaveBeenCalled();
+    s.resolve({ ok: true });
+    await handle.done;
+  });
+
+  it('таймер проверки: unref(), снимается в finally при любом конце', async () => {
+    const spy = vi.spyOn(globalThis, 'setInterval');
+    const s = setup({ end: null });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(spy.mock.calls.some((call) => call[1] === RUN_WATCH_MS)).toBe(true));
+    const timer = spy.mock.results[spy.mock.calls.findIndex((call) => call[1] === RUN_WATCH_MS)]!.value as NodeJS.Timeout;
+    expect(timer.hasRef()).toBe(false);
+    s.resolve({ ok: true });
+    await handle.done;
+  });
+
+  it('таймеры сняты после успеха, сбоя и исключения', async () => {
+    vi.useFakeTimers();
+    for (const options of [{ during: finishWith() }, { end: { ok: false, kind: 'other', message: 'x' } as TurnEnd }]) {
+      const s = setup(options);
+      await s.execute(request()).done;
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+});
+
+describe('исполнитель запуска: уборка при любом выходе', () => {
+  it('успех: токен отозван, записи забраны, папки запуска нет, токена нет в итоге, аргументах и журнале', async () => {
+    const s = setup({ during: finishWith('done', 'Fine.') });
+    const result = await s.execute(request()).done;
+    expect(result.end.state).toBe('done');
+    await expectClean(s);
+    const secret = s.issued[0]!;
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(s.specs[0]!.args.join(' ')).not.toContain(secret);
+    expect(s.logs.join('\n')).not.toContain(secret);
+  });
+
+  it('сбой: то же, и токен вырезается из текста, если CLI повторил его в ошибке', async () => {
+    const s = setup({
+      end: { ok: false, kind: 'other', message: 'x' },
+      during: (ctx) => ctx.feed(INIT, { type: 'result', subtype: 'success', is_error: true, result: `auth failed for ${ctx.token}` }),
+    });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:other');
+    expect(JSON.stringify(result)).not.toContain(s.issued[0]!);
+    expect(result.end.summary).toContain('[redacted]');
+    await expectClean(s);
+  });
+
+  it('исключение на шаге подготовки (launchEnv, binary, запись файла): start, токен отозван, папка удалена', async () => {
+    const cases: Array<Partial<RunExecutorDeps>> = [
+      { launchEnv: async () => { throw new Error('keychain is locked'); } },
+      { binary: async () => { throw new Error('claude is not installed'); } },
+    ];
+    for (const deps of cases) {
+      const s = setup({ deps });
+      const result = await s.execute(request()).done;
+      expect(stateOf(result)).toBe('failed:start');
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.issued).toHaveLength(1);
+      await expectClean(s);
+    }
+    // запись mcp.json невозможна: на месте папки запуска лежит файл
+    await writeFile(path.join(home, 'agents', 'runs'), 'not a folder');
+    const blocked = setup();
+    const result = await blocked.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:start');
+    expect(blocked.run).not.toHaveBeenCalled();
+    for (const token of blocked.issued) expect(blocked.tokens.admissionOf(token)).toBeNull();
+  });
+
+  it('run бросает исключение: токен отозван, папка удалена', async () => {
+    const s = setup({ deps: { run: () => { throw new Error('spawn exploded'); } } });
+    const result = await s.execute(request()).done;
+    expect(stateOf(result)).toBe('failed:start');
+    await expectClean(s);
+  });
+
+  it('started бросает — запуск не падает, процесс жив', async () => {
+    const s = setup({ deps: { started: () => { throw new Error('db is locked'); } }, during: finishWith() });
+    expect((await s.execute(request()).done).end.state).toBe('done');
+    expect(s.logs.join('\n')).toContain('could not record the process id');
+  });
+
+  it('отмена: токен отозван и папка удалена', async () => {
+    const s = setup({ end: null });
+    const handle = s.execute(request());
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    handle.cancel();
+    await handle.done;
+    await expectClean(s);
+  });
+
+  it('предел времени: токен отозван и папка удалена', async () => {
+    vi.useFakeTimers();
+    let clock = 0;
+    const s = setup({ end: null, deps: { now: () => clock } });
+    const handle = s.execute(request({ maxMinutes: 1 }));
+    await vi.waitFor(() => expect(s.run).toHaveBeenCalled());
+    clock += 2 * 60_000;
+    await vi.advanceTimersByTimeAsync(RUN_WATCH_MS);
+    expect(stateOf(await handle.done)).toBe('failed:timeout');
+    await expectClean(s);
+  });
+});
