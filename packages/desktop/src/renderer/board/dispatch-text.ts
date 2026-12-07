@@ -58,7 +58,7 @@ function returnCause(code: string): string {
 }
 
 /** Чего ждёт живая сессия записи `running`: спрашивает человека или запуск ждёт согласия (решает окно по живому состоянию). */
-export type RunWait = 'asks' | 'consent' | 'plan' | null;
+export type RunWait = 'asks' | 'consent' | 'plan' | 'decision' | null;
 
 /** Номер попытки для строки: у записи без начатых попыток («Not started») суффикса нет. */
 const attempt = (row: DispatchView): string => (row.attempts > 0 ? ` · ${S.board.dispatch.attemptOf(row.attempts, ATTEMPTS_MAX)}` : '');
@@ -73,6 +73,7 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (wait === 'asks') return S.board.dispatch.waitsFor(S.board.dispatch.asksYou);
       if (wait === 'consent') return S.board.dispatch.waitsFor(S.board.dispatch.needsConsent);
       if (wait === 'plan') return S.board.dispatch.waitsFor(S.board.dispatch.roomPlan);
+      if (wait === 'decision') return S.board.dispatch.waitsFor(S.board.dispatch.roomDecision);
       return session?.lifecycle === 'pending' ? S.board.dispatch.queued : S.board.dispatch.fromBoard(row.attempts, ATTEMPTS_MAX);
     }
     case 'needs-you':

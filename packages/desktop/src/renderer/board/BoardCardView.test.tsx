@@ -339,11 +339,13 @@ describe('BoardCardView · диспетчер', () => {
   });
 
   it('запуск рецепта: комната ждёт плана — «Waits for you: the room plan»; план принят — снова From the board; в архиве — Failed', () => {
-    const room = { ...makeRoom('r-01', 'Plan'), proposal: { id: 'p-01', from: 's-01', text: 'plan', rev: 0, at: '2026-12-08T10:00:00.000Z' } };
+    const room = { ...makeRoom('r-01', 'Plan'), proposal: { id: 'p-01', from: 's-01', text: 'plan', rev: 0, at: '2026-12-08T10:00:00.000Z', plan: {} as never } };
     useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [room] })] });
     put([record({ state: 'running', attempts: 1, runRef: 'w-01/r-01', target: { kind: 'recipe', recipeId: 'builtin:plan-build' } })]);
     render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/r-01' })} target={live} onOpen={vi.fn()} /></ul>);
     expect(screen.getByText('Waits for you: the room plan')).toBeTruthy();
+    act(() => { useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [{ ...room, proposal: { ...room.proposal, plan: undefined } }] })] }); });
+    expect(screen.getByText("Waits for you: the room's decision")).toBeTruthy();
     act(() => { useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [{ ...room, proposal: null }] })] }); });
     expect(screen.getByText('From the board · attempt 1 of 3')).toBeTruthy();
     cleanup();

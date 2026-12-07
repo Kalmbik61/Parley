@@ -39,6 +39,7 @@ describe('dispatchLine', () => {
     expect(dispatchLine(running, NOW, null, 'asks')).toBe('Waits for you: the session asks you something');
     expect(dispatchLine(running, NOW, null, 'consent')).toBe('Waits for you: the launch needs your consent');
     expect(dispatchLine(running, NOW, null, 'plan')).toBe('Waits for you: the room plan');
+    expect(dispatchLine(running, NOW, null, 'decision')).toBe("Waits for you: the room's decision");
     expect(dispatchLine(row({ state: 'needs-you', reason: 'room-no-lead' }), NOW, null)).toBe('Waits for you: the room has no live lead');
     expect(dispatchLine(row({ state: 'needs-you', reason: 'plan-cancelled' }), NOW, null)).toBe('Waits for you: the room plan was cancelled');
     expect(dispatchLine(running, NOW, map, 'asks')).toBe('Waits for you: the session asks you something');

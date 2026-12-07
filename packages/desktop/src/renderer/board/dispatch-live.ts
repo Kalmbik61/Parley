@@ -11,10 +11,12 @@ export function runWait(row: DispatchView | null, entries: readonly WindowWorkEn
   if (row === null || row.state !== 'running' || row.runRef === null) return null;
   const [workId, sessionId] = row.runRef.split('/');
   const entry = entries.find(item => item.projectPath === row.workProjectPath && item.map.work.id === workId);
-  // Запуск рецепта: ждёт ли комната решения человека (план ведущего) — аренда не тикает, карточка говорит об этом.
+  // Запуск рецепта: ждёт ли комната решения человека — аренда не тикает, карточка говорит об этом.
   if (sessionId !== undefined && sessionId.startsWith('r-')) {
     const room = entry?.map.rooms.find(item => item.id === sessionId);
-    return room !== undefined && roomAwaitsDecision(room) ? 'plan' : null;
+    if (room === undefined || !roomAwaitsDecision(room)) return null;
+    // Слот решения несёт план ведущего — «план комнаты»; решение Free без плана и сдача — просто «решение комнаты».
+    return room.proposal?.plan !== undefined ? 'plan' : 'decision';
   }
   const session = entry?.map.sessions.find(item => item.id === sessionId);
   if (entry === undefined || session === undefined || workId === undefined) return null;
