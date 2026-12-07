@@ -25,7 +25,11 @@ import { useSecondTick } from './dispatch-tick.js';
 import { ATTEMPTS_MAX, cardDispatch, dispatchLine, waitLine } from './dispatch-text.js';
 import { DelegateDialog } from './DelegateDialog.js';
 import { SendToMenu } from './SendToMenu.js';
-import type { TargetInfo } from './target-info.js';
+import type { ActivityByRef, TargetInfo } from './target-info.js';
+import type { ConsentCard } from '@parley/protocol';
+
+const NO_ACTIVITY: ActivityByRef = {};
+const NO_CONSENTS: readonly ConsentCard[] = [];
 
 export interface BoardCardViewProps { bridge: BoardBridge; card: BoardCard; target: TargetInfo | null; onOpen(card: BoardCard): void }
 
@@ -44,8 +48,10 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
   // Отсчёт идёт раз в секунду только у карточки с ждущей записью.
   const now = useSecondTick(alive?.state === 'waiting');
   const dispatchMap = alive === null ? null : (entries.find(entry => entry.map.work.id === alive.workId && entry.projectPath === alive.workProjectPath)?.map ?? null);
-  const activity = useActivityStore(s => s.byRef);
-  const consents = useConsentsStore(s => s.cards);
+  // Живое состояние нужно только карточке с `running`-записью; остальным селектор отдаёт стабильную пустоту и перерисовки нет.
+  const needsLive = alive?.state === 'running';
+  const activity = useActivityStore(s => (needsLive ? s.byRef : NO_ACTIVITY));
+  const consents = useConsentsStore(s => (needsLive ? s.cards : NO_CONSENTS));
   const aliveLine = alive === null ? '' : dispatchLine(alive, now, dispatchMap, runWait(alive, entries, activity, consents));
   const returnFailed = last !== null && last.reason === 'return-failed' && state === 'in-progress' ? last : null;
   const taken = resolveTaken(item.taken, project, entries);

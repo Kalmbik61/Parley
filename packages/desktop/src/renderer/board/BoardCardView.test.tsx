@@ -1,4 +1,5 @@
 import { DndContext, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
+import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BacklogSnapshot } from '@parley/protocol';
@@ -299,6 +300,16 @@ describe('BoardCardView · диспетчер', () => {
     useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Codex', { provider: 'codex', lifecycle: 'pending' })] })] });
     act(() => { useConsentsStore.setState({ cards: [{ id: 'c1', kind: 'folder-trust', state: 'pending', projectPath: '/p', folder: '/p', requestedBy: { source: 'launch' } } as never] }); });
     expect(screen.getByText('Waits for you: the launch needs your consent')).toBeTruthy();
+    act(() => { useConsentsStore.setState({ cards: [] }); useActivityStore.setState({ byRef: {} }); });
+  });
+
+  it('карточка без записи не перерисовывается от активности и согласий', () => {
+    let commits = 0;
+    render(<ul><Profiler id="card" onRender={() => { commits += 1; }}><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></Profiler></ul>);
+    const before = commits;
+    act(() => { useActivityStore.setState({ byRef: activityMap([makeActivity({ projectPath: '/p', workId: 'w-01', sessionId: 's-01' }, 'working')]) }); });
+    act(() => { useConsentsStore.setState({ cards: [{ id: 'c2', kind: 'folder-trust', state: 'pending', projectPath: '/p', folder: '/p', requestedBy: { source: 'launch' } } as never] }); });
+    expect(commits).toBe(before);
     act(() => { useConsentsStore.setState({ cards: [] }); useActivityStore.setState({ byRef: {} }); });
   });
 });
