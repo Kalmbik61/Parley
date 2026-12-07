@@ -10,7 +10,7 @@
 import { useCallback, useId, useRef, type ComponentPropsWithoutRef } from 'react';
 import type { KimiPermissionMode } from '@parley/core';
 import { roleDisplay } from '@parley/core/builtin-display';
-import { roleModel as roleModelOf } from '@parley/core/role-choice';
+import { roleIsPortable, roleModel as roleModelOf } from '@parley/core/role-choice';
 import { KIMI_LAUNCH_MODES_FEATURE } from '@parley/protocol';
 import { GitBranch, Plus, X } from 'lucide-react';
 import { appI18n } from '../../../shared/app-locale.js';
@@ -155,7 +155,7 @@ export function AgentRowsEditor({
                 <Select value={row.role ?? 'none'} disabled={rowLocked || env.roles.length === 0} onValueChange={value => {
                   const selectedRole = env.roles.find(item => item.id === value);
                   const patch = { role: value === 'none' ? null : value, roleMissing: null,
-                    ...(selectedRole && (selectedRole.source !== 'builtin' || !row.providerTouched) ? { provider: selectedRole.provider } : {}) };
+                    ...(selectedRole && (!roleIsPortable(selectedRole.source) || !row.providerTouched) ? { provider: selectedRole.provider } : {}) };
                   onUpdate(row.key, { ...patch, ...(providerIdOf(env, { ...row, ...patch }) === chosenId ? {} : { kimiPermissionMode: undefined }) });
                 }}>
                   <SelectTrigger aria-label={text.roleField} className="min-w-[132px] max-w-[180px]"><SelectValue /></SelectTrigger>
@@ -203,8 +203,8 @@ export function AgentRowsEditor({
                             role="radio"
                             aria-checked={on}
                             tabIndex={on ? 0 : -1}
-                            title={role !== undefined && role.source !== 'builtin' ? S.roles.providerLocked : readOnlyOnGrok ? S.chat.grok.readOnlyRole : readOnlyOnQwen ? S.roles.readOnlyUnavailableOnQwen : providerName(provider.id, provider.label)}
-                            disabled={rowLocked || (role !== undefined && role.source !== 'builtin') || readOnlyOnQwen || readOnlyOnGrok}
+                            title={role !== undefined && !roleIsPortable(role.source) ? S.roles.providerLocked : readOnlyOnGrok ? S.chat.grok.readOnlyRole : readOnlyOnQwen ? S.roles.readOnlyUnavailableOnQwen : providerName(provider.id, provider.label)}
+                            disabled={rowLocked || (role !== undefined && !roleIsPortable(role.source)) || readOnlyOnQwen || readOnlyOnGrok}
                             onClick={() => {
                               if (provider.available && !on) {
                                 onUpdate(row.key, { provider: provider.id, providerTouched: true, model: null, modelTouched: false, effort: null, effortTouched: false, kimiPermissionMode: undefined });
