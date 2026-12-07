@@ -235,6 +235,19 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.runs.get(edge.runId)?.task).toBe('x'.repeat(AGENT_RUN_TASK_MAX));
   });
 
+  it('задание со знаком NUL — bad_request, в очередь ничего не попадает; без NUL внутри текста запуск принят', async () => {
+    const t = setup();
+    await seed();
+    expect(agentRunTaskHasNul('a\0b')).toBe(true);
+    expect(agentRunTaskHasNul('a b')).toBe(false);
+    for (const task of ['a\0b', '\0', `${'x'.repeat(10)}\0`]) {
+      await expect(t.run('agents.runNow', now({ task }))).rejects.toMatchObject({ code: 'bad_request', message: 'The task must not contain a NUL character' });
+    }
+    expect(t.runs.list({})).toEqual([]);
+    expect(t.execute).not.toHaveBeenCalled();
+    await expect(t.run('agents.runNow', now())).resolves.toHaveProperty('runId');
+  });
+
   it('runNow возвращает id записи в очереди: ручной запуск, хеш не сверяется, предел минут по умолчанию', async () => {
     const t = setup();
     await seed();

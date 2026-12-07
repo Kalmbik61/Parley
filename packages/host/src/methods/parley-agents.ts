@@ -24,6 +24,8 @@ const summary = (agent: ParleyAgent): AgentSummary => ({
 
 /** Длина задания «Run now» после обрезки пробелов: 1–2000 знаков. */
 export const AGENT_RUN_TASK_MAX = 2000;
+/** Знак NUL в задании: процесс с ним в аргументе не стартует. Тем же правилом задание проверят методы расписаний. */
+export const agentRunTaskHasNul = (task: string): boolean => task.includes('\0');
 
 /** Что методам запусков нужно от хоста; без этого методы запусков не регистрируются. */
 export interface AgentRunMethodDeps {
@@ -130,6 +132,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (notReady !== null) throw new HostError('bad_request', notReady);
     const task = params.task.trim();
     if (task.length < 1 || task.length > AGENT_RUN_TASK_MAX) throw new HostError('bad_request', hostText('agentRunTaskLength', { max: AGENT_RUN_TASK_MAX }));
+    if (agentRunTaskHasNul(task)) throw new HostError('bad_request', hostText('agentRunTaskNul'));
     // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
     if (runs.aliveManual(params.stem)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
     const run = runs.submit({
