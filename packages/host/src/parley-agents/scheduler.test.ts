@@ -457,6 +457,68 @@ describe('планировщик агентов: конец запуска', () 
       t.scheduler.stop();
     });
 
+    /** Четыре расписания со сроком сразу: a идёт, b, c (то же семейство) и d (другое) ждут в очереди; следом ручной запуск того же провайдера. */
+    async function queuedScenario(t: Setup) {
+      t.families.set('glm', 'claude');
+      t.families.set('codex', 'codex');
+      t.add({ id: 'a', provider: 'claude', nextDueAt: iso(T0 - 4 * MINUTE) });
+      t.add({ id: 'b', provider: 'glm', nextDueAt: iso(T0 - 3 * MINUTE) });
+      t.add({ id: 'c', provider: 'claude', nextDueAt: iso(T0 - 2 * MINUTE) });
+      t.add({ id: 'd', provider: 'codex', nextDueAt: iso(T0 - MINUTE) });
+      t.scheduler.start();
+      await t.scheduler.tick();
+      const manual = t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 'by hand', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+      expect(['a', 'b', 'c', 'd'].map((id) => runsOf(t, id)[0]?.state)).toEqual(['running', 'queued', 'queued', 'queued']);
+      expect(manual.state).toBe('queued');
+      return { manual };
+    }
+
+    it('запуски того же семейства, ждавшие в очереди, отменяются и не стартуют; уведомление одно, счётчики сбоев и причины паузы не меняются', async () => {
+      const t = setup();
+      await queuedScenario(t);
+      t.fakes[0]!.end(failedWith('tool-escape'));
+      await flush();
+      for (const id of ['a', 'b', 'c']) expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'tool-escape', failures: 0 });
+      for (const id of ['b', 'c']) expect(runsOf(t, id)).toEqual([expect.objectContaining({ state: 'interrupted', reason: 'cancelled', startedAt: null })]);
+      // исполнитель звался для a и для d (другое семейство), но не для b и c
+      expect(t.execute).toHaveBeenCalledTimes(2);
+      expect(t.fakes[1]!.request.runId).toBe(runsOf(t, 'd')[0]!.id);
+      expect(t.notify).toHaveBeenCalledOnce();
+      expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'tool-escape', 'Build watcher');
+      t.scheduler.stop();
+    });
+
+    it('расписание другого семейства и ручной запуск того же провайдера не отменяются', async () => {
+      const t = setup();
+      const { manual } = await queuedScenario(t);
+      t.fakes[0]!.end(failedWith('tool-escape'));
+      await flush();
+      expect(t.store.get('d')).toMatchObject({ state: 'active', pauseReason: null });
+      expect(runsOf(t, 'd')[0]?.state).toBe('running'); // очередь дошла до неё и запустила
+      expect(t.runs.get(manual.id)?.state).toBe('queued'); // ручной ждёт своей очереди, никто его не отменял
+      t.scheduler.stop();
+    });
+
+    it('запуск расписания того же семейства, который очередь успела начать, пока семейство определялось, тоже отменяется', async () => {
+      const t = setup();
+      t.families.set('glm', 'claude');
+      t.add({ id: 'a', provider: 'claude', nextDueAt: iso(T0 - 2 * MINUTE) });
+      t.add({ id: 'b', provider: 'glm', nextDueAt: iso(T0 - MINUTE) });
+      t.fail.family = true; // тик не узнал семейства: кэша нет, тревоге придётся ждать family()
+      t.scheduler.start();
+      await t.scheduler.tick();
+      t.fail.family = false;
+      expect(['a', 'b'].map((id) => runsOf(t, id)[0]?.state)).toEqual(['running', 'queued']);
+      t.fakes[0]!.end(failedWith('tool-escape'));
+      await flush();
+      expect(t.execute).toHaveBeenCalledTimes(2); // b успела начаться, пока тревога ждала семейство
+      expect(runsOf(t, 'b')[0]).toMatchObject({ state: 'interrupted', reason: 'cancelled' });
+      expect(runsOf(t, 'b')[0]?.startedAt).not.toBeNull();
+      expect(t.store.get('b')).toMatchObject({ state: 'paused', pauseReason: 'tool-escape', failures: 0 });
+      expect(t.notify).toHaveBeenCalledOnce();
+      t.scheduler.stop();
+    });
+
     it('семейство неизвестно: на паузу встаёт только само расписание', async () => {
       const t = setup();
       threeSchedules(t);

@@ -93,6 +93,11 @@ export interface AgentRuns {
   skip(input: RunInput, reason: string): AgentRun;
   /** `true` — запись ждала или шла и отмена принята; идущая завершится через `RunHandle.cancel`. */
   cancel(id: string): boolean;
+  /**
+   * Отменяет несколько записей и разбирает очередь один раз после всех: `cancel` по одной запускал бы следующую ждущую запись между
+   * отменами, и она могла бы быть той, которую тоже нужно отменить. Возвращает число принятых отмен.
+   */
+  cancelMany(ids: readonly string[]): number;
   get(id: string): AgentRun | null;
   /** Новые первыми; без `scheduleId` — все запуски. */
   list(filter: { scheduleId?: string; limit?: number }): AgentRun[];
@@ -460,6 +465,20 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     }
   }
 
+  /**
+   * Отмена без разбора очереди. `running` — запись идёт, итог придёт от исполнителя (записанный `finish` важнее отмены; без ручки отмена
+   * ждёт её); `queued` — ждавшая запись закрыта как `interrupted`; `null` — такой записи нет или она уже кончилась.
+   */
+  function cancelQuiet(id: string): 'running' | 'queued' | null {
+    const entry = live.get(id);
+    if (entry !== undefined) {
+      entry.cancelled = true;
+      entry.handle?.cancel();
+      return 'running';
+    }
+    return settle(id, 'queued', { state: 'interrupted', reason: 'cancelled', summary: 'The run was cancelled before it started.' }) === null ? null : 'queued';
+  }
+
   /** Процесс-сирота записи `running`: сигнал только живому процессу, чья строка команды называет папку запуска этой записи. */
   async function terminate(row: Raw): Promise<void> {
     const pid = row.pid;
@@ -527,16 +546,22 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
       return run;
     },
     cancel(id) {
-      const entry = live.get(id);
-      if (entry !== undefined) {
-        // Идущая: итог придёт от исполнителя (записанный `finish` важнее отмены). Без ручки отмена ждёт её.
-        entry.cancelled = true;
-        entry.handle?.cancel();
-        return true;
+      const kind = cancelQuiet(id);
+      if (kind === 'queued') pump();
+      return kind !== null;
+    },
+    cancelMany(ids) {
+      let cancelled = 0;
+      let queued = false;
+      for (const id of ids) {
+        const kind = cancelQuiet(id);
+        if (kind === null) continue;
+        cancelled += 1;
+        if (kind === 'queued') queued = true;
       }
-      if (settle(id, 'queued', { state: 'interrupted', reason: 'cancelled', summary: 'The run was cancelled before it started.' }) === null) return false;
-      pump();
-      return true;
+      // Очередь разбирается один раз после всех отмен: иначе отмена первой ждущей записи запустила бы следующую, тоже отменяемую.
+      if (queued) pump();
+      return cancelled;
     },
     get,
     list(filter) {

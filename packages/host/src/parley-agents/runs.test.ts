@@ -285,6 +285,33 @@ describe('очередь запусков агентов', () => {
     expect(runs.aliveManual('other')).toBe(false);
   });
 
+  it('cancelMany: отмена из слушателя конца запуска не запускает отменяемые записи, очередь идёт дальше к остальным; идущая считается, неизвестная нет', async () => {
+    const { runs, fakes, execute } = setup();
+    const a = runs.submit(input({ task: 'a' }));
+    const b = runs.submit(input({ task: 'b' }));
+    const c = runs.submit(input({ task: 'c' }));
+    const d = runs.submit(input({ task: 'd' }));
+    let cancelled = -1;
+    runs.onChanged((run) => {
+      if (run.id === a.id && run.state === 'done') cancelled = runs.cancelMany([b.id, c.id, 'run-unknown']);
+    });
+    fakes[0]!.end(done());
+    await settled();
+    expect(cancelled).toBe(2);
+    // по одной `cancel` отмена b запустила бы c, пока слушатель ещё не дошёл до неё; здесь исполнитель звался только для a и d
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(fakes[1]!.request.runId).toBe(d.id);
+    expect([b.id, c.id].map((id) => [runs.get(id)?.state, runs.get(id)?.reason, runs.get(id)?.startedAt])).toEqual([
+      ['interrupted', 'cancelled', null],
+      ['interrupted', 'cancelled', null],
+    ]);
+    expect(runs.get(d.id)?.state).toBe('running');
+    expect(runs.cancelMany([d.id])).toBe(1); // идущая: итог придёт от исполнителя
+    await settled();
+    expect(runs.get(d.id)).toMatchObject({ state: 'interrupted', reason: 'cancelled' });
+    expect(runs.cancelMany([d.id, 'run-unknown'])).toBe(0);
+  });
+
   it('queuedMinutes: пустая очередь — ноль; ждущие любого триггера складываются; идущий, завершённый и пропуск не входят', async () => {
     const { runs, fakes } = setup();
     expect(runs.queuedMinutes()).toBe(0);
