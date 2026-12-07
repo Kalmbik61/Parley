@@ -132,6 +132,7 @@ import { addRoomMember, createHumanRoom, resolveRoomProposal, sendHumanLetter } 
 import { ASSISTANT_PATH, createAssistantEndpoint } from './assistant/assistant-endpoint.js';
 import { createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunTokens } from './parley-agents/run-tokens.js';
+import { createRunTools } from './parley-agents/run-tools.js';
 import { createJobTokens } from './assistant/job-tokens.js';
 import { createAssistantService, type AssistantService } from './assistant/assistant-service.js';
 import { createReminderStore } from './assistant/reminders.js';
@@ -593,12 +594,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   let serviceMessages: ServiceMessages | undefined;
   // Токены job помощника (план голоса, T1): у каждого job свой токен MCP, токен разговора ему не отдаётся.
   const assistantJobTokens = createJobTokens();
-  // Токены и маршрут инструментов автономных запусков агентов (план агентов, 2.3); исполнитель инструментов — задача 2.4.
+  // Токены и маршрут инструментов автономных запусков агентов (план агентов, 2.3); файловые инструменты и git — `run-tools.ts` (задача 2.4).
   const agentRunTokens = createRunTokens();
   const agentRunEndpoint = createRunEndpoint({
     log,
     tokens: agentRunTokens,
-    tool: () => Promise.resolve({ status: 503, body: { error: 'the agent run tools are not ready' } }),
+    tool: createRunTools(),
   });
   const assistantEndpoint = createAssistantEndpoint({
     log,
