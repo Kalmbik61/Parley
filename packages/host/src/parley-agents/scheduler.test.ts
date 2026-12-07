@@ -382,15 +382,23 @@ describe('планировщик агентов: конец запуска', () 
     t.scheduler.stop();
   });
 
-  it('запись запуска без расписания (ручной запуск) слушатель не трогает', async () => {
+  it('ручной запуск, закончившийся не тревогой потока (failed, done, needs_human), расписаниям ничего не меняет: ни записи, ни changed, ни уведомления', async () => {
     const t = setup();
     t.add({ nextDueAt: iso(T0 + HOUR) });
     t.scheduler.start();
     const calls = t.changed.mock.calls.length;
-    t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 't', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+    const manual = (): void => {
+      t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 't', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+    };
+    manual();
     await endRun(t, 0, failedWith('start'));
-    expect(t.store.get('sch-1')?.failures).toBe(0);
+    manual();
+    await endRun(t, 1, doneRun());
+    manual();
+    await endRun(t, 2, ended({ state: 'needs_human', summary: 'look' }));
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'active', pauseReason: null, failures: 0 });
     expect(t.changed.mock.calls.length).toBe(calls);
+    expect(t.notify).not.toHaveBeenCalled();
     t.scheduler.stop();
   });
 
@@ -518,6 +526,75 @@ describe('планировщик агентов: конец запуска', () 
       expect(runsOf(t, 'b')[0]?.startedAt).not.toBeNull();
       expect(t.store.get('b')).toMatchObject({ state: 'paused', pauseReason: 'tool-escape', failures: 0 });
       expect(t.notify).toHaveBeenCalledOnce();
+      t.scheduler.stop();
+    });
+
+    /** Ручной запуск идёт, за ним в очереди ждут запуски расписаний: a и b одного семейства, c другого. */
+    async function manualScenario(t: Setup) {
+      t.families.set('glm', 'claude');
+      t.families.set('codex', 'codex');
+      const manualRun = (): void => {
+        t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 'by hand', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+      };
+      const scheduled = (id: string, provider: string): void => {
+        t.runs.submit({ scheduleId: id, agent: 'watcher', expectedHash: 'hash-1', projectPath: '/work/project', task: 'Check the build', provider, model: null, trigger: 'schedule', maxMinutes: 10 });
+      };
+      t.add({ id: 'a', provider: 'claude', nextDueAt: iso(T0 + HOUR) });
+      t.add({ id: 'b', provider: 'glm', nextDueAt: iso(T0 + HOUR) });
+      t.add({ id: 'c', provider: 'codex', nextDueAt: iso(T0 + HOUR) });
+      t.scheduler.start();
+      manualRun();
+      scheduled('a', 'claude');
+      scheduled('b', 'glm');
+      scheduled('c', 'codex');
+      manualRun();
+      expect(['a', 'b', 'c'].map((id) => runsOf(t, id)[0]?.state)).toEqual(['queued', 'queued', 'queued']);
+      return { second: t.runs.list({ limit: 10 }).find((entry) => entry.trigger === 'manual' && entry.state === 'queued') };
+    }
+
+    it('тревога ручного запуска ставит на паузу расписания его семейства и отменяет их ждущие запуски; другое семейство и другой ручной запуск идут; уведомление ровно одно, за первое расписание', async () => {
+      const t = setup();
+      const { second } = await manualScenario(t);
+      t.fakes[0]!.end(failedWith('tool-escape'));
+      await flush();
+      for (const id of ['a', 'b']) expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'tool-escape', failures: 0 });
+      expect(t.store.get('c')).toMatchObject({ state: 'active', pauseReason: null });
+      // семейства провайдеров тику не встречались (кэша нет), поэтому очередь могла успеть начать a, пока тревога ждала family(): её отменяют так же
+      for (const id of ['a', 'b']) expect(runsOf(t, id)).toEqual([expect.objectContaining({ state: 'interrupted', reason: 'cancelled' })]);
+      // второй ручной запуск не отменяется: его начал человек (очередь дошла до запуска расписания c, он ждёт своей очереди)
+      expect(second).toBeDefined();
+      expect(t.runs.get(second!.id)?.state).toBe('queued');
+      expect(runsOf(t, 'c')[0]?.state).toBe('running');
+      expect(t.notify).toHaveBeenCalledOnce();
+      expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ id: 'a', state: 'paused', pauseReason: 'tool-escape' }), 'tool-escape', 'Build watcher');
+      t.scheduler.stop();
+    });
+
+    it('тревога ручного запуска при отсутствии активных расписаний семейства ничего не пишет и не шлёт', async () => {
+      const t = setup();
+      t.families.set('codex', 'codex');
+      t.add({ id: 'c', provider: 'codex', nextDueAt: iso(T0 + HOUR) });
+      t.add({ id: 'p', provider: 'claude', state: 'paused', pauseReason: 'human', nextDueAt: iso(T0 + HOUR) });
+      t.scheduler.start();
+      t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 'by hand', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+      const before = t.store.list();
+      const calls = t.changed.mock.calls.length;
+      await endRun(t, 0, failedWith('tool-escape'));
+      expect(t.store.list()).toEqual(before);
+      expect(t.changed.mock.calls.length).toBe(calls);
+      expect(t.notify).not.toHaveBeenCalled();
+      t.scheduler.stop();
+    });
+
+    it('тревога ручного запуска, когда семейство его провайдера неизвестно, не ставит на паузу никого', async () => {
+      const t = setup();
+      t.families.delete('claude');
+      t.add({ id: 'q', provider: 'claude', nextDueAt: iso(T0 + HOUR) });
+      t.scheduler.start();
+      t.runs.submit({ scheduleId: null, agent: 'watcher', expectedHash: null, projectPath: '/p', task: 'by hand', provider: 'claude', model: null, trigger: 'manual', maxMinutes: 5 });
+      await endRun(t, 0, failedWith('tool-escape'));
+      expect(t.store.get('q')).toMatchObject({ state: 'active', pauseReason: null });
+      expect(t.notify).not.toHaveBeenCalled();
       t.scheduler.stop();
     });
 
@@ -657,6 +734,21 @@ describe('планировщик агентов: исключения внутр
     await running;
     expect(t.submitted).toEqual([]);
     expect(t.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('планировщик агентов: снимок расписания после alive()', () => {
+  it('alive(), который ставит расписание на паузу побочным эффектом (тревога семейства), не даёт запуска по старому снимку active', async () => {
+    const t = setup();
+    t.add();
+    vi.spyOn(t.runs, 'alive').mockImplementation((scheduleId) => {
+      t.store.update(scheduleId, { state: 'paused', pauseReason: 'tool-escape' });
+      return false;
+    });
+    await t.scheduler.tick();
+    expect(t.submitted).toEqual([]);
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'tool-escape' });
+    expect(t.runs.list({})).toEqual([]);
   });
 });
 

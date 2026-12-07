@@ -187,6 +187,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (stopped) return;
       await lookupFamily(listed.provider);
       if (stopped) return;
+      // Всё, что может записать конец запуска и выпустить событие, читается ДО последнего чтения расписания: `alive()` дописывает
+      // несохранённые концы, и слушатель может поставить это расписание на паузу (тревога `tool-escape`). Решение принимается по снимку
+      // после них, а не по `active`, который был до.
+      const alive = runs.alive(listed.id);
       const schedule = store.get(id);
       if (schedule === null) return; // удалили, пока читали файл агента
       const agentHash = parsed !== null && parsed.status === 'valid' ? parsed.agent.hash : null;
@@ -196,7 +200,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         schedule,
         now: at,
         agentHash,
-        alive: runs.alive(schedule.id),
+        alive,
         // Начатое за окно плюс то, что уже стоит в очереди: иначе много расписаний со сроком в одном тике прошли бы предел все разом.
         spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.queuedMinutes(),
         limits: deps.limits.get(schedule.provider),
@@ -296,48 +300,70 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   /**
-   * Тревога `tool-escape`: остальные активные расписания того же семейства CLI встают на паузу без уведомления, а живые запуски
-   * всех этих расписаний (и самого расписания с тревогой) отменяются: на этом CLI только что исполнился чужой код, и ничего его
-   * семейства само стартовать не должно. Пауза и сбор запусков — в одном синхронном куске, без ожидания между ними; отмена — одним
-   * вызовом в конце. Если семейства всех расписаний уже известны (кэш тика), весь разбор идёт без единого ожидания и очередь не успевает
-   * запустить следующую запись; иначе (провайдера не было в тике, `family()` сбоил) идущие к тому времени запуски тоже отменяются.
+   * Тревога `tool-escape`: активные расписания того же семейства CLI, что у `provider`, встают на паузу без уведомления (кроме
+   * `origin`, которое уже обработал вызывающий), а живые запуски всех этих расписаний (и самого `origin`, если оно есть) отменяются: на
+   * этом CLI только что исполнился чужой код, и ничего его семейства само стартовать не должно. Пауза и сбор запусков — в одном
+   * синхронном куске, без ожидания между ними; отмена — одним вызовом в конце. Если семейства всех расписаний уже известны (кэш тика),
+   * весь разбор идёт без единого ожидания и очередь не успевает запустить следующую запись; иначе (провайдера не было в тике, `family()`
+   * сбоил) идущие к тому времени запуски тоже отменяются. Возвращает поставленные на паузу расписания в порядке списка хранилища.
    */
-  async function pauseFamily(origin: AgentSchedule): Promise<void> {
-    const doomed = aliveRunIds(origin.id);
+  async function pauseFamily(provider: string, origin: AgentSchedule | null): Promise<AgentSchedule[]> {
+    const doomed = origin === null ? [] : aliveRunIds(origin.id);
+    const paused: AgentSchedule[] = [];
     try {
       let family: string | null;
-      if (familyCache.has(origin.provider)) family = familyCache.get(origin.provider) ?? null;
+      if (familyCache.has(provider)) family = familyCache.get(provider) ?? null;
       else {
-        family = (await lookupFamily(origin.provider)) ?? null;
-        if (stopped) return;
+        family = (await lookupFamily(provider)) ?? null;
+        if (stopped) return paused;
       }
-      if (family === null) return; // семейство неизвестно: пауза только у самого расписания
-      let wrote = false;
+      if (family === null) return paused; // семейство неизвестно: пауза только у самого расписания
       for (const other of store.list()) {
-        if (stopped) return;
-        if (other.id === origin.id || other.state !== 'active') continue;
+        if (stopped) return paused;
+        if ((origin !== null && other.id === origin.id) || other.state !== 'active') continue;
         let otherFamily: string | null;
         if (familyCache.has(other.provider)) otherFamily = familyCache.get(other.provider) ?? null;
         else {
           otherFamily = (await lookupFamily(other.provider)) ?? null;
-          if (stopped) return;
+          if (stopped) return paused;
         }
         if (otherFamily !== family) continue;
         // Перечитываем: пока ждали семейство, расписание могли поставить на паузу или удалить.
         const fresh = store.get(other.id);
         if (fresh === null || fresh.state !== 'active') continue;
         store.update(fresh.id, { state: 'paused', pauseReason: 'tool-escape' });
+        paused.push({ ...fresh, state: 'paused', pauseReason: 'tool-escape' });
         doomed.push(...aliveRunIds(fresh.id));
-        wrote = true;
       }
-      if (wrote) safeChanged();
+      if (paused.length > 0) safeChanged();
     } finally {
       cancelRuns(doomed);
     }
+    return paused;
+  }
+
+  /**
+   * Тревога `tool-escape` у ручного запуска («Run now»): расписаний у него нет, но CLI тот же. Без этого следующий запуск по расписанию,
+   * без человека, исполнил бы тот же хук и только тогда поставил семейство на паузу. Ставятся на паузу активные расписания семейства
+   * `provider` запуска, их живые запуски отменяются; уведомление одно — за первое из них (порядок списка хранилища). Активных расписаний
+   * семейства нет — ничего не пишется и не шлётся. Другие ручные запуски в очереди не отменяются никогда.
+   */
+  async function onManualEscape(run: AgentRun): Promise<void> {
+    const paused = await pauseFamily(run.provider, null);
+    const first = paused[0];
+    if (first === undefined || stopped) return;
+    const name = await agentNameOf(first);
+    if (stopped) return;
+    safeNotify(first, 'tool-escape', name);
   }
 
   async function onRunEnd(run: AgentRun): Promise<void> {
-    if (stopped || run.scheduleId === null || run.state === 'queued' || run.state === 'running') return;
+    if (stopped || run.state === 'queued' || run.state === 'running') return;
+    if (run.scheduleId === null) {
+      // Ручной запуск расписанию ничего не меняет, кроме одного исхода: тревога потока ставит на паузу семейство.
+      if (run.state === 'failed' && run.reason === 'tool-escape') await onManualEscape(run);
+      return;
+    }
     const schedule = store.get(run.scheduleId);
     if (schedule === null) return; // расписание удалено: запись запуска осталась, расписанию нечего менять
     const outcome = afterRun(schedule, run);
@@ -355,7 +381,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     store.update(schedule.id, patch);
     safeChanged();
     if (pause === null) return;
-    if (escape) await pauseFamily(schedule);
+    if (escape) await pauseFamily(schedule.provider, schedule);
     if (stopped) return;
     const name = await agentNameOf(schedule);
     if (stopped) return;
