@@ -18,6 +18,7 @@ export const tabId: {
   terminal(sessionId: string): string;
   mail(): 'mail';
   board(): 'board';
+  agents(): 'agents';
   room(roomId: string): string;
   diff(sessionId: string, commit: string | null): string;
   file(root: FileRootSpec, path: string): string;
@@ -26,6 +27,7 @@ export const tabId: {
   terminal: (sessionId) => `terminal:${sessionId}`,
   mail: () => 'mail',
   board: () => 'board',
+  agents: () => 'agents',
   room: (roomId) => `room:${roomId}`,
   diff: (sessionId, commit) => (commit === null ? `diff:${sessionId}` : `diff:${sessionId}:${commit}`),
   file: (root, path) =>

@@ -202,6 +202,7 @@ const en = {
      */
     fileWithRoot: (name: string, root: string): string => `${name} · ${root}`,
     board: 'Board',
+    agents: 'Agents',
   },
 
   /**
@@ -618,6 +619,7 @@ const ru = {
     closeOthers: 'Закрыть остальные', closeToRight: 'Закрыть справа', unsaved: 'Несохранённые изменения',
     fileWithRoot: (name, root) => `${name} · ${root}`,
     board: "Доска",
+    agents: "Агенты",
   },
   browser: {
     newTab: 'Новая вкладка', address: 'Адрес', notAnAddress: 'Введите адрес. Поиск здесь недоступен.',

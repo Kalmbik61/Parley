@@ -25,7 +25,7 @@
  */
 
 import { toast } from 'sonner';
-import { GitCompare, Globe, Hash, Kanban, Mail as MailIcon, X } from 'lucide-react';
+import { Bot, GitCompare, Globe, Hash, Kanban, Mail as MailIcon, X } from 'lucide-react';
 import type { SessionLifecycle } from '@parley/core';
 import type { DotState } from '@parley/core/session-state';
 import type { GroupNode, TabSpec } from '../../shared/layout-types.js';
@@ -76,6 +76,8 @@ function TabIcon({ tab, meta, dot }: Pick<TabProps, 'tab' | 'meta' | 'dot'>): JS
       return <MailIcon className={ICON} aria-hidden="true" />;
     case 'board':
       return <Kanban className={ICON} aria-hidden="true" />;
+    case 'agents':
+      return <Bot className={ICON} aria-hidden="true" />;
     case 'room':
       return <Hash className={ICON} aria-hidden="true" />;
     case 'diff':

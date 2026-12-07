@@ -698,6 +698,11 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
     if (projectPath !== undefined) useBoardStore.getState().setFilter({ kind: 'project', path: projectPath });
     openTabInWork(key, { kind: 'board', id: tabId.board() });
   };
+  const handleOpenAgents = (): void => {
+    const key = useLayoutStore.getState().activeWorkKey;
+    if (key === null) return;
+    openTabInWork(key, { kind: 'agents', id: tabId.agents() });
+  };
   const handleOpenRoom = (key: string, roomId: string): void => openTabInWork(key, { kind: 'room', id: tabId.room(roomId), roomId });
 
   const shell = (
@@ -723,6 +728,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
                     onOpenMail={handleOpenMail}
                     onOpenRoom={handleOpenRoom}
                     onOpenBoard={handleOpenBoard}
+                    onOpenAgents={handleOpenAgents}
                   />
                 </ErrorBoundary>
               </div>

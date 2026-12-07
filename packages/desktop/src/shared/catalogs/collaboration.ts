@@ -253,6 +253,9 @@ const en = {
     /** Название работы, созданной вместе с быстрой сессией (`UNTITLED_WORK` core) — `lib/participant.ts`. */
     untitledWorkspace: 'Untitled workspace',
   },
+  parleyAgents: {
+    title: 'Agents',
+  },
   board: {
     title: 'Board',
     filter: 'Project filter',
@@ -522,6 +525,9 @@ const ru = {
     human: 'Вы', viaAssistant: (name) => `${name} (через помощника)`,
     viaTelegram: (name) => `${name} (через Telegram)`, system: 'Parley', deletedSuffix: '(удалено)',
     newSession: 'Новая сессия', untitledWorkspace: 'Работа без названия',
+  },
+  parleyAgents: {
+    title: 'Агенты',
   },
   board: {
     title: "Доска",

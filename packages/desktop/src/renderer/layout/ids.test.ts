@@ -42,6 +42,10 @@ describe('tabId', () => {
     expect(tabId.file({ kind: 'external' }, '/tmp/a.md')).toBe('file:x:/tmp/a.md');
   });
 
+  it('agents — один id на работу', () => {
+    expect(tabId.agents()).toBe('agents');
+  });
+
   it('browser с подставным random детерминирован и не пересекается с другим random', () => {
     expect(tabId.browser(stubRandom())).toBe('browser:012345');
     // другая последовательность — другой id, но тот же формат.

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { Message, Room, WindowWorkEntry, WorkSession } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { FileRootSpec, TabSpec } from '../../shared/layout-types.js';
+import { S } from '../../shared/strings.js';
 import { bufferKey } from '../files/buffer.js';
 import { makeCompactMail, withCompactMail } from '../test-utils/compact-mail-fixtures.js';
 import { makeLetter, makeRoom } from '../test-utils/work-fixtures.js';
@@ -89,6 +90,13 @@ describe('tabMeta — тест 6', () => {
     const meta = tabMeta({ kind: 'mail', id: 'mail' }, e);
     expect(meta.title).toBe('Mail');
     expect(meta.icon).toBe('mail');
+  });
+
+  it('agents: заголовок из каталога строк, значок agents', () => {
+    const meta = tabMeta({ kind: 'agents', id: 'agents' }, e);
+    expect(meta.title).toBe(S.tabs.agents);
+    expect(meta.icon).toBe('agents');
+    expect(meta.session).toBeNull();
   });
 
   it('room: название комнаты, значок room', () => {

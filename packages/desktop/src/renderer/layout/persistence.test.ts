@@ -110,6 +110,10 @@ describe('isTabAlive', () => {
     expect(isTabAlive(entry, { kind: 'browser', id: 'b', url: 'https://x' })).toBe(true);
   });
 
+  it('agents — всегда жива', () => {
+    expect(isTabAlive(entry, { kind: 'agents', id: 'agents' })).toBe(true);
+  });
+
   it('file в корне проекта — всегда жив', () => {
     expect(isTabAlive(entry, { kind: 'file', id: 'f', root: { kind: 'project' }, path: 'a.ts' })).toBe(true);
   });
