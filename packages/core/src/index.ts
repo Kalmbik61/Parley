@@ -1112,3 +1112,13 @@ export type {
   SseTransport,
   StdioTransport,
 } from './mcp-registry/types.js';
+
+export {
+  ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BRIEF_MAX, BOARD_LEASE_IDLE_MS, BOARD_OVERDUE_MAX_MS, BOARD_REPORT_GRACE_MS,
+  BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS, BOARD_START_SPACING_MS,
+  BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
+  aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
+} from './work/board-dispatch.js';
+export type {
+  CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, RunObservation, RunVerdict, StartGate,
+} from './work/board-dispatch.js';
