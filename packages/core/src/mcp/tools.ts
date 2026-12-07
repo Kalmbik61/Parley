@@ -28,6 +28,8 @@ import {
   selectableModels,
   supportsEffort,
 } from '../providers.js';
+import { agentRecipeView } from '../recipes/agent-view.js';
+import { listRecipeCatalog } from '../recipes/catalog.js';
 import { roleSummaries, sessionRoleCatalog } from '../work/agents.js';
 import { inboxFenced } from '../work/auto-sleep.js';
 import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, discussionMemberRole, memberRole } from '../work/brief.js';
@@ -583,7 +585,7 @@ export const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'list_roles', annotations: READS, description: 'List roles (ids for create_session), without prompts or paths.', inputSchema: { type: 'object', properties: {} },
+    name: 'list_roles', annotations: READS, description: 'List roles (ids for create_session), without prompts or paths; with recipes, recipes for start_recipe.', inputSchema: { type: 'object', properties: { recipes: { type: 'string', maxLength: 200, description: 'Search words; "" lists all.' } }, additionalProperties: false },
   },
   {
     name: 'wait_for',
@@ -2005,7 +2007,13 @@ async function dispatch(
     const map = await readMap(context.projectPath, context.workId);
     const caller = map.sessions.find(item => item.id === context.sessionId);
     const cwd = caller?.worktree?.path ?? context.projectPath;
-    return roleSummaries(await (context.roleCatalog ? context.roleCatalog(cwd) : sessionRoleCatalog(cwd, { codex: true })));
+    const roles = await (context.roleCatalog ? context.roleCatalog(cwd) : sessionRoleCatalog(cwd, { codex: true }));
+    if (Object.keys(args).some(key => key !== 'recipes')) throw new Error('list_roles accepts only recipes');
+    if (args.recipes !== undefined) {
+      if (typeof args.recipes !== 'string' || args.recipes.length > 200) throw new Error('recipes must be a string of at most 200 characters');
+      return agentRecipeView(await listRecipeCatalog({ projectPath: context.projectPath, roles }), args.recipes);
+    }
+    return roleSummaries(roles);
   }
   // Гид не про конкретную сессию: он доступен и без `PARLEY_SESSION_ID`.
   if (name === 'read_guide') return readGuide(context, args);

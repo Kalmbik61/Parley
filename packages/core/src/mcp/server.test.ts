@@ -3448,6 +3448,18 @@ describe('source-qualified session roles', () => {
     expect(result).toHaveProperty('roles');
     expect(JSON.stringify(result)).not.toContain('/sensitive'); expect(JSON.stringify(result)).not.toContain('prompt');
   });
+  it('без параметра отвечает ролями, с recipes — только рецептами, лишний аргумент отклоняет', async () => {
+    const client = await connect('s-01');
+    const plain = await callOk(client, 'list_roles');
+    expect(await callOk(client, 'list_roles', {})).toEqual(plain);
+    const found = await callOk(client, 'list_roles', { recipes: 'pipeline' });
+    expect(found).not.toHaveProperty('roles');
+    const recipes = found.recipes as Array<{ id: string; startable: boolean }>;
+    expect(recipes.filter(row => row.id.startsWith('builtin:'))).toHaveLength(3);
+    for (const row of recipes) expect(typeof row.startable).toBe('boolean');
+    const refused = await call(client, 'list_roles', { foo: 1 });
+    expect(refused.isError).toBe(true); expect(refused.text).toContain('list_roles accepts only recipes');
+  });
 });
 
 
