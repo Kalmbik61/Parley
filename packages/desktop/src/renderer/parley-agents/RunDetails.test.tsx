@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
 import { useProvidersStore } from '../store/providers.js';
@@ -95,7 +95,9 @@ it('длительность законченного запуска: секун
 
 it('запуск без старта: длительность — тире', async () => {
   setup(makeDetail('r1', { state: 'interrupted', reason: 'cancelled', startedAt: null }));
-  await screen.findByText(D.notStarted);
+  // Тире есть и в значке состояния «прервано» (`AgentStateDot`, как у закрытой сессии): ищем его в поле «Duration».
+  const field = (await screen.findByText(D.duration)).parentElement as HTMLElement;
+  expect(within(field).getByText(D.notStarted)).toBeTruthy();
 });
 
 it('провайдер: известный показан названием, неизвестный — id; модель рядом', async () => {
