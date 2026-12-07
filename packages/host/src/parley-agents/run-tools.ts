@@ -271,6 +271,32 @@ async function assertNoLinks(root: string, relative: string): Promise<void> {
   }
 }
 
+/**
+ * То же правило, что у `assertNoLinks`, но ответом «да/нет» и для чужих путей (из вывода git): проходит ли путь через
+ * символическую ссылку в любом сегменте. Нечитаемый сегмент тоже считается ссылкой: лучше потерять строку, чем отдать чужую.
+ * `cache` — состояние уже виденных папок на один вызов: ключ — путь к сегменту, значение — «ссылка или ошибка» (`true`),
+ * «обычный» (`false`) либо «нет на диске» (`null`, дальше проверять нечего).
+ */
+async function passesThroughLink(root: string, relative: string, cache: Map<string, boolean | null>): Promise<boolean> {
+  let current = root;
+  for (const segment of relative.split('/')) {
+    current = path.join(current, segment);
+    let state = cache.get(current);
+    if (state === undefined) {
+      try {
+        state = (await lstat(current)).isSymbolicLink();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        state = code === 'ENOENT' || code === 'ENOTDIR' ? null : true;
+      }
+      cache.set(current, state);
+    }
+    if (state === null) return false;
+    if (state) return true;
+  }
+  return false;
+}
+
 /** Что дописывается после `--`: сначала запреты, потом сам путь (порядок важен, см. шапку). */
 const pathspecs = (relative: string): string[] => [...RUN_DENY_PATHSPECS, relative === '' ? '.' : `:(literal)${relative}`];
 
@@ -378,7 +404,14 @@ export function createRunTools(deps: Partial<RunToolsDeps> = {}): (name: string,
     );
     if (result.code === 1 || (result.code === 0 && result.stdout === '')) return ok('No matches.');
     if (result.code !== 0) return fail(400, 'The search failed; check the pattern.');
-    const hits = parseGrep(result.stdout, result.truncated).filter((hit) => !isDeniedPath(hit.file));
+    // `git grep` читает рабочее дерево: если отслеживаемая папка заменена ссылкой наружу, строки чужого файла приходят под
+    // отслеживаемым именем. Такие совпадения отбрасываются до запретов и до подсчёта; папки проверяются один раз на вызов.
+    const linkCache = new Map<string, boolean | null>();
+    const parsed = parseGrep(result.stdout, result.truncated);
+    const files = [...new Set(parsed.map((hit) => hit.file))];
+    const linked = new Set<string>();
+    for (const file of files) if (await passesThroughLink(root, file, linkCache)) linked.add(file);
+    const hits = parsed.filter((hit) => !linked.has(hit.file) && !isDeniedPath(hit.file));
     if (hits.length === 0) return ok('No matches.');
     const shown = hits.slice(0, limit).map((hit) => `${hit.file}:${hit.line}:${hit.text.length > HIT_TEXT_MAX_CHARS ? `${hit.text.slice(0, HIT_TEXT_MAX_CHARS)}...` : hit.text}`);
     const rest = hits.length - shown.length;

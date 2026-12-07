@@ -328,6 +328,63 @@ describe('list_files и search_files', () => {
   });
 });
 
+describe('отслеживаемая папка, заменённая на диске ссылкой наружу', () => {
+  const OUTSIDE_MARKER = 'OUTSIDE_MARKER';
+  const SHARED_WORD = 'shared-word';
+
+  /** Индекс знает `config/app.yml`, а на диске `config` — ссылка на чужую папку с таким же `app.yml` и меткой; рядом обычный файл. */
+  async function makeLinkedRepo(): Promise<string> {
+    const root = await mkdtemp(path.join(tmpdir(), 'run-tools-'));
+    dirs.push(root);
+    git(root, 'init', '-q');
+    git(root, 'config', 'user.name', 'Test Author');
+    git(root, 'config', 'user.email', 'author@example.test');
+    git(root, 'config', 'commit.gpgsign', 'false');
+    await put(root, 'config/app.yml', `${SHARED_WORD} inside\n`);
+    await put(root, 'src/app.ts', `${SHARED_WORD} normal\n`);
+    commitPaths(root, 'first commit', '.');
+    const outside = await mkdtemp(path.join(tmpdir(), 'run-tools-outside-'));
+    dirs.push(outside);
+    await put(outside, 'app.yml', `${SHARED_WORD} ${OUTSIDE_MARKER}\n`);
+    await rm(path.join(root, 'config'), { recursive: true });
+    await symlink(outside, path.join(root, 'config'));
+    return root;
+  }
+
+  it('поиск без пути не отдаёт чужую метку и не называет файл за ссылкой; обычный файл рядом находится', async () => {
+    const root = await makeLinkedRepo();
+    // Условие теста: сам git по этой структуре чужую строку отдаёт, иначе проверка ничего не доказывает.
+    expect(git(root, 'grep', '-n', '-e', OUTSIDE_MARKER)).toContain(OUTSIDE_MARKER);
+    const found = await call(root, 'search_files', { pattern: SHARED_WORD });
+    expect(found).toEqual({ status: 200, text: `src/app.ts:1:${SHARED_WORD} normal` });
+    expect(found.text).not.toContain(OUTSIDE_MARKER);
+    expect(found.text).not.toContain('config/');
+    expect(await call(root, 'search_files', { pattern: OUTSIDE_MARKER })).toEqual({ status: 200, text: 'No matches.' });
+  });
+
+  it('счёт «ещё N» считает только оставшиеся совпадения: отброшенные за ссылкой не входят', async () => {
+    const root = await makeLinkedRepo();
+    const result = await call(root, 'search_files', { pattern: SHARED_WORD, limit: 1 });
+    expect(result).toEqual({ status: 200, text: `src/app.ts:1:${SHARED_WORD} normal` });
+  });
+
+  it('остальные четыре инструмента на том же дереве не отдают чужую метку', async () => {
+    const root = await makeLinkedRepo();
+    const read = await call(root, 'read_file', { path: 'config/app.yml' });
+    expect(read).toEqual({ status: 400, text: 'The path goes through a symbolic link.' });
+    const replies = [
+      await call(root, 'list_files'),
+      await call(root, 'git_log'),
+      await call(root, 'git_show', { commit: git(root, 'rev-parse', 'HEAD').trim() }),
+      await call(root, 'list_files', { dir: 'config' }),
+      await call(root, 'git_log', { path: 'config/app.yml' }),
+    ];
+    for (const reply of replies) expect(reply.text).not.toContain(OUTSIDE_MARKER);
+    expect(replies[3]?.status).toBe(400);
+    expect(replies[4]?.status).toBe(400);
+  });
+});
+
 describe('папки с запрещённым именем', () => {
   it('файл внутри такой папки не читается, не виден в списке, поиске, истории и показе коммита', async () => {
     const root = await makeRepo();
