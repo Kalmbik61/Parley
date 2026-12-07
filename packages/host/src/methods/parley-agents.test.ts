@@ -665,6 +665,8 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     let before = t.store.get(id);
     t.rearm.mockClear();
     broadcast.mockClear();
+    // Готовность спрашивало уже сохранение: считаем вызовы только возобновления.
+    t.ready.mockClear();
 
     // Работу проекта убрали из Parley.
     t.store.update(id, { projectPath: '/gone' });
