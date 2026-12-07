@@ -291,3 +291,13 @@ it('«Run now» в пути не выключает Pause, Delete и Cancel run,
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   await act(async () => { release(); await Promise.resolve(); });
 });
+
+it('блок «On schedule»: заголовок без линии слева, бюджет и строки на линии', () => {
+  setup([makeSchedule('s1')]);
+  const section = document.querySelector('[data-schedules]')!;
+  const heading = within(section as HTMLElement).getByRole('heading', { name: L.title });
+  expect(heading.closest('[class*="border-l"]')).toBeNull();
+  const body = section.querySelector('[data-schedule-budget]')!.parentElement!;
+  expect(['border-l', 'border-border', 'pl-2'].every(c => body.classList.contains(c))).toBe(true);
+  expect(body.querySelector('[data-schedule]')).not.toBeNull();
+});

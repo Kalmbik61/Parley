@@ -9,6 +9,7 @@ import { AgentStateDot } from '../components/AgentStateDot.js';
 import { useNow } from '../lib/use-now.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
+import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
 import { runDot, runStateText } from './run-text.js';
 
 export interface RunsListProps {
@@ -24,10 +25,11 @@ export function RunsList({ runs, agentName, onOpen, readFailed = false }: RunsLi
   const R = S.parleyAgents.runs;
   const now = useNow(60_000);
   return (
-    <section aria-label={R.title} className="flex min-w-0 flex-col gap-1">
-      <h3 className="px-1 text-sm font-medium">{R.title}</h3>
-      {readFailed && <p role="alert" className="px-1 text-xs text-destructive">{R.readFailed}</p>}
-      {runs.length === 0 ? <p className="px-1 text-sm text-muted-foreground">{R.empty}</p> : (
+    <section aria-label={R.title} className={BLOCK}>
+      <h3 className={BLOCK_HEADING}>{R.title}</h3>
+      <div className={BLOCK_BODY}>
+      {readFailed && <p role="alert" className="text-xs text-destructive">{R.readFailed}</p>}
+      {runs.length === 0 ? <p className="text-sm text-muted-foreground">{R.empty}</p> : (
         <ul className="flex flex-col gap-1">
           {runs.map((run) => {
             const name = agentName(run.agent);
@@ -52,6 +54,7 @@ export function RunsList({ runs, agentName, onOpen, readFailed = false }: RunsLi
           })}
         </ul>
       )}
+      </div>
     </section>
   );
 }

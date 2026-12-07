@@ -5,6 +5,7 @@ import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
 import { hostMethods } from '../lib/capabilities.js';
+import { BLOCK, BLOCK_BODY, BLOCK_HEADING, BLOCKS_GAP } from './block-style.js';
 import { AgentForm } from './AgentForm.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { RunDetails } from './RunDetails.js';
@@ -87,11 +88,14 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
           <p className="text-muted-foreground">{S.parleyAgents.emptyHint}</p>
         </div>
       )}
-      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]">
+      <div className={`scrollbar-sleek flex min-h-0 flex-1 flex-col ${BLOCKS_GAP} overflow-y-auto pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]`}>
         {showSchedules && <ScheduleList bridge={bridge} schedules={schedules} budget={budget} readFailed={schedulesFailed} can={scheduleCan}
           onNew={() => setScheduleForm('new')} onEdit={setScheduleForm} />}
         {agents.length > 0 && (
-          <ul className="flex flex-col gap-2">
+          <section aria-label={S.parleyAgents.listTitle} className={BLOCK}>
+            <h3 className={BLOCK_HEADING}>{S.parleyAgents.listTitle}</h3>
+            <div className={BLOCK_BODY}>
+            <ul className="flex flex-col gap-2">
             {agents.map(agent => (
               <li key={agent.id} className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-2.5 text-sm" data-agent={agent.stem}>
                 <span className="flex min-w-0 items-center gap-2">
@@ -109,13 +113,15 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
                 </span>
               </li>
             ))}
-          </ul>
+            </ul>
+            </div>
+          </section>
         )}
         {showRuns && <RunsList runs={runs} agentName={(stem) => agents.find(a => a.stem === stem)?.name ?? stem} onOpen={setOpenRun} readFailed={runsFailed} />}
         {invalid.length > 0 && (
-          <section aria-label={S.parleyAgents.invalidTitle} className="flex flex-col gap-1">
-            <h3 className="px-1 text-sm font-medium">{S.parleyAgents.invalidTitle}</h3>
-            <ul className="flex flex-col gap-1">
+          <section aria-label={S.parleyAgents.invalidTitle} className={BLOCK}>
+            <h3 className={BLOCK_HEADING}>{S.parleyAgents.invalidTitle}</h3>
+            <ul className={BLOCK_BODY}>
               {invalid.map((row, index) => (
                 <li key={`${row.file}:${index}`} className="truncate rounded-lg bg-card px-2.5 py-1.5 text-xs text-muted-foreground"
                   data-invalid={row.code} title={row.file === '' ? reason(row.code) : S.parleyAgents.invalidFile(row.file, reason(row.code))}>

@@ -15,6 +15,7 @@ import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
 import { hostSentence, runStateText } from './run-text.js';
 import { everyText, isWaiting, scheduleStateText } from './schedule-text.js';
 
@@ -142,18 +143,20 @@ export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew
   const L = S.parleyAgents.schedules;
   const now = useNow(60_000);
   return (
-    <section aria-label={L.title} className="flex min-w-0 flex-col gap-1" data-schedules>
-      <div className="flex min-w-0 items-center gap-2 px-1">
-        <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{L.title}</h3>
+    <section aria-label={L.title} className={BLOCK} data-schedules>
+      <div className="flex min-w-0 items-center gap-2">
+        <h3 className={`${BLOCK_HEADING} flex-1 truncate`}>{L.title}</h3>
         {can.save && <button type="button" className={BUTTON} onClick={onNew}>{L.newSchedule}</button>}
       </div>
-      {budget !== null && <p className="px-1 text-xs text-muted-foreground" data-schedule-budget>{L.budget(Math.round(budget.spentMinutes), budget.limitMinutes, Math.ceil(budget.reservedMinutes))}</p>}
-      {readFailed && <p role="alert" className="px-1 text-xs text-destructive">{L.readFailed}</p>}
-      {schedules.length === 0 ? <p className="px-1 text-sm text-muted-foreground">{L.empty}</p> : (
+      <div className={BLOCK_BODY}>
+      {budget !== null && <p className="text-xs text-muted-foreground" data-schedule-budget>{L.budget(Math.round(budget.spentMinutes), budget.limitMinutes, Math.ceil(budget.reservedMinutes))}</p>}
+      {readFailed && <p role="alert" className="text-xs text-destructive">{L.readFailed}</p>}
+      {schedules.length === 0 ? <p className="text-sm text-muted-foreground">{L.empty}</p> : (
         <ul className="flex flex-col gap-2">
           {schedules.map(schedule => <ScheduleRow key={schedule.id} bridge={bridge} schedule={schedule} now={now} can={can} onEdit={onEdit} />)}
         </ul>
       )}
+      </div>
     </section>
   );
 }

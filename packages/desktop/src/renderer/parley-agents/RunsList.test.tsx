@@ -69,3 +69,13 @@ it('без сбоя строки нет', () => {
   render(<RunsList runs={[]} agentName={names} onOpen={() => {}} />);
   expect(screen.queryByText(R.readFailed)).toBeNull();
 });
+
+it('блок «Runs»: заголовок без линии слева, содержимое на линии', () => {
+  render(<RunsList runs={[makeRun('r1')]} agentName={names} onOpen={() => {}} />);
+  const section = screen.getByRole('region', { name: S.parleyAgents.runs.title });
+  const heading = within(section).getByRole('heading', { name: S.parleyAgents.runs.title });
+  expect(heading.className).not.toContain('border-l');
+  const body = section.querySelector('ul')!.parentElement!;
+  expect(['border-l', 'border-border', 'pl-2'].every(c => body.classList.contains(c))).toBe(true);
+  expect(body.contains(heading)).toBe(false);
+});

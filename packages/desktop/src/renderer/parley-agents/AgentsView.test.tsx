@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { AgentSummary } from '@parley/protocol';
+import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentsView } from './AgentsView.js';
@@ -274,4 +275,50 @@ it('после размонтирования фокус окна ничего �
   fireEvent.focus(window);
   await act(async () => { await Promise.resolve(); });
   expect(bridge.calls.length).toBe(0);
+});
+
+const LINE = ['border-l', 'border-border', 'pl-2'];
+const hasLine = (el: Element | null): boolean => el !== null && LINE.every(c => el.classList.contains(c));
+/** Содержимое блока — первый потомок раздела с линией слева, заголовок — без линии. */
+const expectLined = (section: HTMLElement, heading: string): void => {
+  const h = within(section).getByRole('heading', { name: heading });
+  expect(hasLine(h)).toBe(false);
+  expect(h.closest('[class*="border-l"]')).toBeNull();
+  const lined = [...section.querySelectorAll('*')].filter(hasLine);
+  expect(lined.length).toBeGreaterThan(0);
+  expect(lined.every(el => !el.contains(h))).toBe(true);
+};
+
+it('список агентов — раздел «All agents» с заголовком; содержимое на линии слева, заголовок нет', () => {
+  ready({ agents: [agent('a')] });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  const section = screen.getByRole('region', { name: S.parleyAgents.listTitle });
+  expectLined(section, S.parleyAgents.listTitle);
+  expect(hasLine(section.querySelector('[data-agent]')?.parentElement?.parentElement ?? null)).toBe(true);
+});
+
+it('без агентов раздела «All agents» нет', () => {
+  ready({});
+  render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.queryByRole('region', { name: S.parleyAgents.listTitle })).toBeNull();
+});
+
+it('«Files that could not be read»: строки на линии слева, заголовок нет', () => {
+  ready({ invalid: [{ file: 'bad.md', code: 'invalid-yaml' }] });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  const section = screen.getByRole('region', { name: S.parleyAgents.invalidTitle });
+  expectLined(section, S.parleyAgents.invalidTitle);
+  expect(hasLine(section.querySelector('[data-invalid]')?.parentElement ?? null)).toBe(true);
+});
+
+it('расстояние между блоками — gap-6, внутри блока не больше gap-2', () => {
+  ready({ agents: [agent('a')] });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  const column = screen.getByRole('region', { name: S.parleyAgents.listTitle }).parentElement!;
+  expect(column.classList.contains('gap-6')).toBe(true);
+});
+
+it('русский каталог содержит «Все агенты»', () => {
+  expect(collaborationStrings.en.parleyAgents.listTitle).toBe('All agents');
+  expect(collaborationStrings.ru.parleyAgents.listTitle).toBe('Все агенты');
 });

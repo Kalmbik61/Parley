@@ -266,6 +266,7 @@ const en = {
     noTools: 'No tools',
     tools: { files: 'Files', git: 'Git history' } as Record<string, string>,
     invalidTitle: 'Files that could not be read',
+    listTitle: 'All agents',
     invalidFile: (file: string, reason: string) => `${file} — ${reason}`,
     reasons: {
       'invalid-id': 'the file name is not a valid agent name',
@@ -750,6 +751,7 @@ const ru = {
     noTools: 'Без инструментов',
     tools: { files: 'Файлы', git: 'История git' } as Record<string, string>,
     invalidTitle: 'Файлы, которые не удалось прочитать',
+    listTitle: 'Все агенты',
     invalidFile: (file: string, reason: string) => `${file} — ${reason}`,
     reasons: {
       'invalid-id': 'имя файла не подходит для агента',
