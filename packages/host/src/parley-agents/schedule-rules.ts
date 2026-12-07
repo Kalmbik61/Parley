@@ -1,0 +1,190 @@
+/**
+ * Правила расписаний автономных запусков агентов (план агентов, задача 4.1): когда расписание запускается, пропускается
+ * или встаёт на паузу и что делает с ним конец запуска. Чистые функции своих аргументов: ни часов, ни случайности, ни чтения
+ * чего-либо, ни таймеров. Время приходит числом (`now`, мс), расход и давление памяти — готовыми значениями. Планировщик
+ * (задача 4.3) собирает входные данные, зовёт правила и сам применяет решение; хранилище лежит в `schedules.ts`.
+ */
+
+import type { MemoryPressure, ProviderLimits } from '@parley/core';
+import type { RunFailure } from './run-executor.js';
+import type { RunState } from './runs.js';
+
+export const SCHEDULE_EVERY_MIN = 15;
+/** 7 дней в минутах. */
+export const SCHEDULE_EVERY_MAX = 10_080;
+export const SCHEDULES_MAX = 20;
+export const SCHEDULE_EXPIRY_DAYS = 7;
+export const SCHEDULE_FAILURES_MAX = 3;
+/** Минут автономных запусков на машину за последние 24 часа (решение П12). Окно расхода — `RUN_SPENT_WINDOW_MS` из `runs.ts`. */
+export const RUN_MINUTES_PER_DAY = 180;
+/** Окно лимита подписки, занятое на столько процентов или больше, даёт пропуск. */
+export const LIMIT_NEAR_PERCENT = 90;
+/** Данные лимитов старше этого числа миллисекунд (по `ProviderLimits.at`) в расчёт не идут: слепой пропуск хуже запуска. */
+export const LIMITS_FRESH_MS = 30 * 60_000;
+
+const MINUTE_MS = 60_000;
+
+/** Допустимые состояния расписания; массив нужен хранилищу, чтобы отличить значение из базы от мусора. */
+export const SCHEDULE_STATES = ['active', 'paused'] as const;
+export type ScheduleState = (typeof SCHEDULE_STATES)[number];
+
+export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape'] as const;
+export type PauseReason = (typeof PAUSE_REASONS)[number];
+
+export const SKIP_REASONS = ['previous-run-alive', 'memory', 'daily-budget', 'limit-near'] as const;
+export type SkipReason = (typeof SKIP_REASONS)[number];
+
+export interface AgentSchedule {
+  id: string;
+  /** Имя файла агента (stem). */
+  agent: string;
+  /** Хеш файла агента на момент сохранения или возобновления: другой хеш — пауза `agent-changed`. */
+  agentHash: string;
+  projectPath: string;
+  task: string;
+  provider: string;
+  model: string | null;
+  everyMinutes: number;
+  maxMinutes: number;
+  state: ScheduleState;
+  pauseReason: PauseReason | null;
+  /** ISO 8601. */
+  nextDueAt: string;
+  /** ISO 8601. */
+  expiresAt: string;
+  failures: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TickDecision =
+  | { kind: 'wait' }
+  | { kind: 'pause'; reason: PauseReason }
+  | { kind: 'skip'; reason: SkipReason }
+  | { kind: 'run' };
+
+export interface TickInput {
+  schedule: AgentSchedule;
+  /** Настенные часы, мс. */
+  now: number;
+  /** Хеш файла агента сейчас; `null` — файла нет или он неверный. */
+  agentHash: string | null;
+  /** У расписания есть запуск `queued` или `running`. */
+  alive: boolean;
+  /** `runs.spentMinutes(now - RUN_SPENT_WINDOW_MS)`. */
+  spentMinutes: number;
+  /** Лимиты провайдера расписания (`LimitsService.get`); `null` — данных нет. */
+  limits: ProviderLimits | null;
+  pressure: MemoryPressure;
+}
+
+/**
+ * Решение на тике, строго по порядку плана: сработавший пункт останавливает разбор.
+ * Граничные случаи: `now` ровно в `nextDueAt` — срок настал; `now` ровно в `expiresAt` — расписание истекло; `spentMinutes`
+ * ровно `RUN_MINUTES_PER_DAY` и окно лимита ровно `LIMIT_NEAR_PERCENT` дают пропуск; данные лимитов ровно `LIMITS_FRESH_MS`
+ * давности ещё свежие. Срок или дата данных, которые не читаются как время, считаются так, чтобы не запускать вслепую:
+ * срок запуска не настал, расписание истекло, данные лимитов устарели.
+ */
+export function tickDecision(input: TickInput): TickDecision {
+  const { schedule, now } = input;
+  // 1. не активно или срок не настал; сравнение с отрицанием, чтобы нечитаемая дата тоже давала `wait`
+  if (schedule.state !== 'active' || !(Date.parse(schedule.nextDueAt) <= now)) return { kind: 'wait' };
+  // 2. срок действия вышел (отрицание: нечитаемая дата — тоже «вышел»); раньше пропусков, поэтому истёкшее расписание с живым запуском встаёт на паузу
+  if (!(now < Date.parse(schedule.expiresAt))) return { kind: 'pause', reason: 'expired' };
+  // 3. файл агента пропал или изменился
+  if (input.agentHash === null || input.agentHash === '') return { kind: 'pause', reason: 'agent-missing' };
+  if (input.agentHash !== schedule.agentHash) return { kind: 'pause', reason: 'agent-changed' };
+  // 4. прошлый запуск ещё жив
+  if (input.alive) return { kind: 'skip', reason: 'previous-run-alive' };
+  // 5. память машины под давлением
+  if (input.pressure === 'critical') return { kind: 'skip', reason: 'memory' };
+  // 6. суточный предел минут
+  if (input.spentMinutes >= RUN_MINUTES_PER_DAY) return { kind: 'skip', reason: 'daily-budget' };
+  // 7. лимит подписки близок; устаревшие данные пропуска не дают
+  if (limitsNear(input.limits, now)) return { kind: 'skip', reason: 'limit-near' };
+  // 8.
+  return { kind: 'run' };
+}
+
+/** Данные свежие (`at` не старше `LIMITS_FRESH_MS`) и любое из окон занято на `LIMIT_NEAR_PERCENT` или больше. */
+function limitsNear(limits: ProviderLimits | null, now: number): boolean {
+  if (limits === null) return false;
+  const at = Date.parse(limits.at);
+  if (!(now - at <= LIMITS_FRESH_MS)) return false;
+  return [limits.fiveHour, limits.week].some((window) => window !== null && window.usedPercent >= LIMIT_NEAR_PERCENT);
+}
+
+/**
+ * Следующий срок: `now + интервал`. Пропущенные периоды (сон машины, долгая очередь) сливаются в один запуск, потому что срок
+ * считается от текущего момента, а не от прошлого срока.
+ */
+export function nextDue(now: number, everyMinutes: number): string {
+  return new Date(now + everyMinutes * MINUTE_MS).toISOString();
+}
+
+/** Что конец запуска делает с расписанием: новый счётчик сбоев подряд и пауза (или `null`). */
+export interface AfterRun {
+  failures: number;
+  pause: PauseReason | null;
+}
+
+/**
+ * Что делает с расписанием причина сбоя. `Record` по `RunFailure` вместо `switch` с запасной веткой: код причины, добавленный в
+ * `RunFailure` позже, перестанет собираться, а не молча сочтётся сбоем или пустым местом.
+ * - `count` — сбой, счётчик растёт, на `SCHEDULE_FAILURES_MAX` пауза `failures`;
+ * - `keep` — счётчик не меняется (лимит подписки не вина расписания);
+ * - `tool-escape` — пауза `tool-escape` (все расписания того же семейства CLI ставит на паузу планировщик, 4.3).
+ */
+const FAILURE_EFFECT: Record<RunFailure, 'count' | 'keep' | 'tool-escape'> = {
+  'agent-missing': 'count',
+  'agent-invalid': 'count',
+  'agent-changed': 'count',
+  'provider-not-ready': 'count',
+  start: 'count',
+  limit: 'keep',
+  timeout: 'count',
+  'turn-limit': 'count',
+  'tool-escape': 'tool-escape',
+  'unknown-event': 'count',
+  'no-result': 'count',
+  other: 'count',
+};
+
+/**
+ * Что конец запуска делает с расписанием. Состояния:
+ * - `done`, `nothing` — счётчик в ноль;
+ * - `needs_human` — пауза `needs-human`, счётчик как был;
+ * - `failed` — по `FAILURE_EFFECT`; причина, которой нет в `RunFailure` (старая строка базы, `null`), считается обычным сбоем;
+ * - `interrupted`, `skipped` — ничего не меняется (отмена и пропуск не вина расписания);
+ * - `queued`, `running` — запуск не кончился, ничего не меняется.
+ * Сумма на `SCHEDULE_FAILURES_MAX` даёт паузу `failures`; сам счётчик при этом хранит достигнутое число.
+ */
+export function afterRun(schedule: AgentSchedule, run: { state: RunState; reason: string | null }): AfterRun {
+  const keep: AfterRun = { failures: schedule.failures, pause: null };
+  const { state } = run;
+  switch (state) {
+    case 'done':
+    case 'nothing':
+      return { failures: 0, pause: null };
+    case 'needs_human':
+      return { failures: schedule.failures, pause: 'needs-human' };
+    case 'failed': {
+      const effect = Object.hasOwn(FAILURE_EFFECT, run.reason ?? '') ? FAILURE_EFFECT[run.reason as RunFailure] : 'count';
+      if (effect === 'keep') return keep;
+      if (effect === 'tool-escape') return { failures: schedule.failures, pause: 'tool-escape' };
+      const failures = schedule.failures + 1;
+      return { failures, pause: failures >= SCHEDULE_FAILURES_MAX ? 'failures' : null };
+    }
+    case 'interrupted':
+    case 'skipped':
+    case 'queued':
+    case 'running':
+      return keep;
+    default: {
+      // Новое состояние в `RunState` перестанет собираться здесь; значение мусора из базы ничего не меняет.
+      const unreachable: never = state;
+      void unreachable;
+      return keep;
+    }
+  }
+}
