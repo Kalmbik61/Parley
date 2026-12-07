@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunToolReply } from './run-endpoint.js';
 import {
   RUN_DENY_PATHSPECS,
@@ -562,9 +562,53 @@ describe('проект и окружение', () => {
   it('предел времени git даёт ошибку, а не зависание; процесс группы убит', async () => {
     if (process.platform === 'win32') return;
     const root = await makeRepo();
+    const pidFile = path.join(await mkdtemp(path.join(tmpdir(), 'run-tools-pid-')), 'pids.txt');
+    dirs.push(path.dirname(pidFile));
+    // Псевдоним запускает оболочку: она пишет свой pid, потом порождает `sleep` и пишет его pid. Живы оба, пока группу не убили.
+    const alias = `!echo $$ > ${pidFile}; sleep 30 & echo $! >> ${pidFile}; wait`;
     const started = Date.now();
-    await expect(runGit(root, ['-c', 'alias.hang=!sleep 30', 'hang'], { timeoutMs: 200, maxBytes: 1024 })).rejects.toThrow('git-timeout');
+    await expect(runGit(root, ['-c', `alias.hang=${alias}`, 'hang'], { timeoutMs: 1000, maxBytes: 1024 })).rejects.toThrow('git-timeout');
     expect(Date.now() - started).toBeLessThan(5000);
+    const pids = (await readFile(pidFile, 'utf8')).split('\n').filter((line) => line !== '').map(Number);
+    expect(pids).toHaveLength(2);
+    const gone = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+    };
+    await vi.waitFor(() => expect(pids.map(gone)).toEqual([true, true]), { timeout: 5000, interval: 25 });
+  });
+
+  it('настройка самого репозитория не запускает программу проверки подписи у log и show', async () => {
+    if (process.platform === 'win32') return;
+    const root = await makeRepo();
+    const marker = path.join(root, '..', `signature-marker-${path.basename(root)}`);
+    dirs.push(marker);
+    const program = path.join(root, '..', `signature-program-${path.basename(root)}.sh`);
+    dirs.push(program);
+    await writeFile(program, `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`);
+    await chmod(program, 0o755);
+    git(root, 'config', 'log.showSignature', 'true');
+    git(root, 'config', 'gpg.program', program);
+    // Коммит с заголовком подписи без настоящего gpg: объект собирается вручную поверх дерева последнего коммита.
+    const tree = git(root, 'rev-parse', 'HEAD^{tree}').trim();
+    const body = `tree ${tree}\nauthor Test Author <author@example.test> 1700000000 +0000\ncommitter Test Author <author@example.test> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abcd\n -----END PGP SIGNATURE-----\n\nsigned commit\n`;
+    const object = path.join(root, '..', `signed-commit-${path.basename(root)}.txt`);
+    dirs.push(object);
+    await writeFile(object, body);
+    const signed = git(root, 'hash-object', '-t', 'commit', '-w', object).trim();
+    git(root, 'update-ref', 'HEAD', signed);
+    // Условие теста: без нового ключа обычный `git log` программу запускает, иначе проверка ничего не доказывает.
+    git(root, 'log', '-1');
+    expect(await readFile(marker, 'utf8')).toContain('ran');
+    await rm(marker, { force: true });
+
+    expect((await call(root, 'git_log')).text).toContain('signed commit');
+    expect((await call(root, 'git_show', { commit: signed })).text).toContain('signed commit');
+    expect(await readFile(marker, 'utf8').catch(() => null)).toBeNull();
   });
 
   it('предел вывода обрывает команду и помечает ответ', async () => {
