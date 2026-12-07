@@ -12,7 +12,7 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * В доме лежат верный и неверный файл агента. Сценарий: пункт «Agents» слева открывает вкладку, виден агент и строка
  * неверного файла с причиной; через форму создан второй агент, его файл появился в доме; агент правится (файл меняется)
  * и удаляется после подтверждения (файла нет). Снимки — в `test-results/parley-agents/` (не коммитятся), по две темы.
- * Шаг про диалог новой сессии принадлежит блоку 1Б и живёт в его ветке.
+ * Шаг 3а — блок 1Б: оба агента видны среди ролей диалога «New session or room», снимок `dialog-roles`.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -138,6 +138,19 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const writer = window.locator('[data-agent="doc-writer"]');
     await expect(writer).toBeVisible({ timeout: 20_000 });
     await expect(window.locator('[data-agent]')).toHaveCount(2);
+
+    // ── 3а. Оба агента — в списке ролей диалога новой сессии (блок 1Б); ничего не создаётся ──────────────────
+    await workCard.getByRole('button', { name: 'New session or room' }).click();
+    const sessionDialog = window.getByRole('dialog', { name: 'New session' });
+    await expect(sessionDialog).toBeVisible();
+    await sessionDialog.locator('[data-agent-row]').first().getByRole('combobox', { name: 'Role' }).click();
+    await expect(window.getByRole('option', { name: 'Code reviewer · Parley' })).toBeVisible({ timeout: 20_000 });
+    await expect(window.getByRole('option', { name: 'Doc writer · Parley' })).toBeVisible();
+    await snapBoth(electronApp, window, 'dialog-roles');
+    await window.keyboard.press('Escape');
+    await expect(window.getByRole('option')).toHaveCount(0);
+    await window.keyboard.press('Escape');
+    await expect(window.getByRole('dialog')).toHaveCount(0);
 
     // ── 4. Правка: файл меняется, имя файла остаётся ──────────────────────────────────────────────────────────
     await writer.getByRole('button', { name: 'Edit: Doc writer' }).click();
