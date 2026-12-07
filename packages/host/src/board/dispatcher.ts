@@ -18,7 +18,7 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
-  BOARD_ATTEMPTS_MAX, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS, BOARD_TICK_MS,
+  BOARD_ATTEMPTS_MAX, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS, BOARD_TICK_MS,
   BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, recordTag, runVerdict,
   ResourceDeniedError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
   startText,
@@ -243,7 +243,17 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         { state: 'starting' },
       );
       if (wrote === null) {
-        write(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null }, returnTries: 1 }, { state: 'cancelled' });
+        wrote = write(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null }, returnTries: 1 }, { state: 'cancelled' });
+      }
+      if (wrote === null) {
+        // S3: человек успел и отменить, и нажать «Start again» (запись снова `waiting`) — карточку всё равно надо вернуть:
+        // `returning` от нынешнего состояния, `returnTo` из него же; счётчики новой жизни записи не трогаются.
+        const current = store.get(row.id);
+        if (current !== null && current.state !== 'returning' && current.state !== 'starting') {
+          const back = current.state === 'waiting' || current.state === 'failed' ? current.state : 'cancelled';
+          write(row.id, { state: 'returning', returnTo: { state: back, reason: current.reason }, returnTries: 1 }, { state: current.state });
+        }
+        return;
       }
     }
     if (wrote !== null && out.notice !== undefined) deps.notify({ cardId: row.cardId, text: out.notice });
@@ -390,6 +400,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     if (!fits) {
       // C1: тот же круг «создать, получить отказ, закрыть», что и отказ при подъёме, — тот же предел BOARD_RETRIES_MAX.
       await settle(withRef, session, true, budgetOutcome(withRef));
+      return;
+    }
+
+    // S4: отмена между взятием и подъёмом — процесс не поднимаем, чтобы тут же его закрыть.
+    if (store.get(withRef.id)?.state !== 'starting') {
+      await settle(withRef, session, true, { state: 'cancelled', reason: null });
       return;
     }
 
@@ -764,7 +780,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       } else if (tries + 1 >= BOARD_READ_FAILURES_MAX) {
         // Работа так и не читается: запуск не продолжить; карточка (если взята им) — назад, попытка возвращается.
         orphans.delete(id);
-        await settle(row, null, row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
+        // S2: сессия этого запуска закрывается вместе с возвратом, иначе следующий старт завёл бы вторую.
+        await settle(row, runRefOf(row), row.runRef !== null, { state: 'waiting', reason: null, patch: { attempts: Math.max(0, row.attempts - 1) } });
       } else {
         orphans.set(id, tries + 1);
       }
@@ -899,7 +916,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     },
     clear(rowId) {
       const row = store.get(rowId);
-      if (row === null || (row.state !== 'failed' && row.state !== 'expired')) return null;
+      // S5: и `cancelled` с причиной (окно предлагает Clear и для неё) — без причины.
+      const clearable = row !== null && (row.state === 'failed' || row.state === 'expired' || (row.state === 'cancelled' && row.reason !== null));
+      if (row === null || !clearable) return null;
       return write(rowId, { state: 'cancelled', reason: null, detail: '' }, { state: row.state });
     },
     cardChanged(cardProjectPath, cardId) {
@@ -931,6 +950,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       // `returning` доводит тик; первый тик после recover() не стартует ничего.
       holdStarts = true;
       store.markTick(iso(at));
+      // S7: завершённые записи сверх BOARD_FINISHED_PER_CARD на карточку и строки starts старше суток.
+      try {
+        store.prune(BOARD_FINISHED_PER_CARD);
+      } catch (error) {
+        log(`board dispatcher: could not prune old records: ${message(error)}`);
+      }
     },
     sign(ref, at) {
       const key = refKey(ref);

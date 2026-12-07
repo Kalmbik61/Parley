@@ -19,8 +19,17 @@ export function wireSigns(deps: {
   now?(): number;
 }): () => void {
   const now = deps.now ?? Date.now;
-  return deps.activity.onChange((ref) => {
-    if (deps.watched().some((watched) => sameRef(watched, ref))) deps.dispatcher.sign(ref, now());
+  // S6: признак — смена того, что делает САМА сессия. `markSeen` (человек открыл терминал) пишет время взгляда, и
+  // пересчёт переводит `unseen` в `idle`: для аренды это одно состояние «ход окончен», и взгляд её не продлевает.
+  // Прочие пересчёты (метрики, субагенты) без смены `activity` — тоже не признак.
+  const last = new Map<string, string>();
+  return deps.activity.onChange((ref, value) => {
+    if (!deps.watched().some((watched) => sameRef(watched, ref))) return;
+    const key = `${ref.workId}/${ref.sessionId}`;
+    const state = value.activity.activity === 'unseen' ? 'idle' : value.activity.activity;
+    const before = last.get(key);
+    last.set(key, state);
+    if (before === undefined ? state !== 'idle' : before !== state) deps.dispatcher.sign(ref, now());
   });
 }
 

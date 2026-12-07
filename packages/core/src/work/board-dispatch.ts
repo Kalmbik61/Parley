@@ -16,6 +16,7 @@ export const BOARD_WAKE_DELAY_MS = 60_000;
 export const BOARD_REPORT_GRACE_MS = 10 * 60_000;
 export const BOARD_OVERDUE_MAX_MS = 30 * 60_000;
 export const BOARD_BRIEF_MAX = 4096;
+export const BOARD_FINISHED_PER_CARD = 20; // завершённых записей на карточку: столько показывает окно и столько оставляет prune
 export const BOARD_READ_FAILURES_MAX = 3; // подряд неудачных чтений карты или доски одной работы → needs-you: silent
 
 const BRIEF_CUT = 3900;

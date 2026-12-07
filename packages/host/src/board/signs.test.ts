@@ -22,6 +22,23 @@ describe('wireSigns', () => {
     stop();
     expect(listener).toBeNull();
   });
+  it('S6: взгляд человека (unseen → idle) и пересчёт без смены активности — не признак; смена активности — признак', () => {
+    let listener: ((ref: SessionRef, value: SessionLive) => void) | null = null;
+    const activity = { onChange: (fn: (ref: SessionRef, value: SessionLive) => void) => { listener = fn; return () => undefined; } };
+    const watched: SessionRef = { projectPath: '/p', workId: 'w-1', sessionId: 's-9' };
+    const sign = vi.fn();
+    wireSigns({ activity, dispatcher: { sign }, watched: () => [watched], now: () => 1 });
+    const live = (state: string) => ({ activity: { activity: state }, metrics: null }) as unknown as SessionLive;
+    listener!(watched, live('working'));
+    listener!(watched, live('working')); // метрики, субагенты
+    expect(sign).toHaveBeenCalledTimes(1);
+    listener!(watched, live('unseen')); // ход окончен — это сделала сессия
+    expect(sign).toHaveBeenCalledTimes(2);
+    listener!(watched, live('idle')); // markSeen: человек посмотрел
+    expect(sign).toHaveBeenCalledTimes(2);
+    listener!(watched, live('blocked'));
+    expect(sign).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('lastLetterFrom', () => {

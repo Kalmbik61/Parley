@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_ATTEMPTS_MAX, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
+  BOARD_ATTEMPTS_MAX, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
   BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
   DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, addSession, aliveRunsList, openMemoryDb, transitionSession,
 } from '@parley/core';
@@ -58,6 +58,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     take: async (): Promise<void> => undefined,
     move: async (): Promise<void> => undefined,
     readFails: 0,
+    onReadMap: (): void => undefined,
   };
   const created: CreateSessionInput[] = [];
   const closed: SessionRef[] = [];
@@ -119,6 +120,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     returnCard,
     heldOf: (ref) => held.has(ref.sessionId),
     readMap: async () => {
+      hooks.onReadMap();
       if (hooks.readFails > 0) {
         hooks.readFails -= 1;
         throw new Error('database is locked');
@@ -1124,5 +1126,89 @@ describe('board dispatcher: S1 — one live session per card', () => {
     await t.dispatcher.tick();
     expect(t.sessions.create).toHaveBeenCalledTimes(1);
     expect(t.row(first.id)).toMatchObject({ state: 'waiting', reason: 'previous-run-open' });
+  });
+});
+
+describe('board dispatcher: S2–S7', () => {
+  it('S2: starting прошлого экземпляра, чью работу так и не прочитать, — сессия закрыта, карточка возвращена, waiting', async () => {
+    const t = setup();
+    const row = await t.delegate();
+    const session = addSession(t.work, { provider: 'claude', label: 'x', task: `board record ${row.id}-1` });
+    const runRef = `${WORK}/${session.id}`;
+    t.store.update(row.id, { state: 'starting', attempts: 1, label: `b-012 · Executor · ${row.id}-1`, runRef });
+    t.card().taken = runRef;
+    t.card().state = 'in-progress';
+    t.hooks.readFails = 100;
+    await t.dispatcher.recover();
+    for (let i = 0; i < BOARD_READ_FAILURES_MAX; i += 1) {
+      t.advance(BOARD_TICK_MS);
+      await t.dispatcher.tick();
+    }
+    expect(t.closed.map((ref) => ref.sessionId)).toEqual([session.id]);
+    expect(t.card().taken).toBeUndefined();
+    expect(t.row(row.id)).toMatchObject({ state: 'waiting', attempts: 0 });
+  });
+
+  it('S3: Cancel и Start again во время подъёма, возврат не удался — returning с returnTo waiting, карточка не брошена', async () => {
+    const t = setup();
+    const gate = deferred<LaunchOutcome>();
+    t.hooks.launch = () => gate.promise;
+    t.hooks.move = async () => { throw new Error('disk'); };
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    const ticking = t.dispatcher.tick();
+    await vi.waitFor(() => expect(t.sessions.launch).toHaveBeenCalled());
+    t.dispatcher.cancel(row.id);
+    expect(t.dispatcher.retry(row.id)?.state).toBe('waiting');
+    gate.resolve('started');
+    await ticking;
+    expect(t.row(row.id)).toMatchObject({ state: 'returning', returnTo: { state: 'waiting', reason: null }, returnTries: 1 });
+    t.hooks.move = async () => undefined;
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.card().taken).toBeUndefined();
+    expect(t.row(row.id).state).toBe('waiting');
+  });
+
+  it('S4: Cancel после чтения бюджета и до подъёма — launch не зван, карточка возвращена, сессия закрыта', async () => {
+    const t = setup();
+    const row = await t.delegate();
+    let reads = 0;
+    t.hooks.onReadMap = () => {
+      reads += 1;
+      if (reads === 2) t.dispatcher.cancel(row.id); // второе чтение карты в тике — проверка бюджета перед подъёмом
+    };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.launch).not.toHaveBeenCalled();
+    expect(t.card().taken).toBeUndefined();
+    expect(t.closed.map((ref) => ref.sessionId)).toEqual(['s-900']);
+    expect(t.row(row.id).state).toBe('cancelled');
+  });
+
+  it('S5: Clear принимает cancelled с причиной и снимает её', async () => {
+    const t = setup();
+    const row = await t.delegate();
+    t.card().taken = `${WORK}/s-3`;
+    t.card().state = 'in-progress';
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'cancelled', reason: 'card-gone' });
+    expect(t.dispatcher.clear(row.id)).toMatchObject({ state: 'cancelled', reason: null, detail: '' });
+    expect(t.dispatcher.clear(row.id)).toBeNull();
+  });
+
+  it(`S7: recover() оставляет на карточку ${BOARD_FINISHED_PER_CARD} завершённых записей`, async () => {
+    const t = setup();
+    const base = { ...(await t.delegate()) } as Partial<DispatchRow>;
+    delete base.id; delete base.createdAt; delete base.updatedAt;
+    for (let i = 0; i < BOARD_FINISHED_PER_CARD + 5; i += 1) {
+      t.store.insert({ ...(base as Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt'>), state: 'done' });
+    }
+    const count = () => (t.db.prepare("SELECT COUNT(*) AS n FROM board_dispatch WHERE state = 'done'").get() as { n: number }).n;
+    expect(count()).toBe(BOARD_FINISHED_PER_CARD + 5);
+    await t.dispatcher.recover();
+    expect(count()).toBeLessThanOrEqual(BOARD_FINISHED_PER_CARD + 1); // запись с наибольшим номером prune не трогает
+    expect(t.store.listByState(['waiting'])).toHaveLength(1);
   });
 });

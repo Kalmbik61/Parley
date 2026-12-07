@@ -9,7 +9,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
-import { ALIVE_STATES, SCHEMA_BOARD_DISPATCH } from '@parley/core';
+import { ALIVE_STATES, BOARD_FINISHED_PER_CARD, SCHEMA_BOARD_DISPATCH } from '@parley/core';
 import type { DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger } from '@parley/core';
 
 export interface DispatchStore {
@@ -65,7 +65,6 @@ interface Raw {
 }
 
 const STATES: readonly string[] = [...ALIVE_STATES, 'done', 'failed', 'cancelled', 'expired'];
-const LIST_FINISHED_PER_CARD = 20;
 const DAY_MS = 24 * 60 * 60_000;
 
 /** Поле строки → колонка (без `id`; `target` и `returnTo` пишутся как JSON). */
@@ -209,7 +208,7 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
         if (ALIVE_STATES.has(r.state)) return true;
         const n = (finishedSeen.get(r.cardId) ?? 0) + 1;
         finishedSeen.set(r.cardId, n);
-        return n <= LIST_FINISHED_PER_CARD;
+        return n <= BOARD_FINISHED_PER_CARD;
       });
     },
     listByState(states) {
