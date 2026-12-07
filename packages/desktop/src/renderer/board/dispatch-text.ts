@@ -37,7 +37,7 @@ export function countdown(startAt: string, now: Date): string {
 function reasonText(row: DispatchView): string {
   const reason: DispatchReason | null = row.reason;
   if (reason === null) return row.detail;
-  if (reason === 'limit-alive') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
+  if (reason === 'limit-alive' || reason === 'previous-run-open') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
   if (reason === 'reported-failed') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
   return S.board.dispatch.reason[reason];
 }

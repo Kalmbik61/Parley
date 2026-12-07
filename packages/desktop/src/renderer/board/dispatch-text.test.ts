@@ -72,12 +72,14 @@ describe('dispatchLine', () => {
     expect(waitLine(row({ reason: 'limit-hour' }))).toBe('Waits: 6 starts from the board in the last hour');
     expect(waitLine(row({ reason: 'limit-alive', detail: 'b-004, b-007 (waits for you)' }))).toBe('Waits: 3 board runs are already working: b-004, b-007 (waits for you)');
     expect(waitLine(row({ reason: 'spacing' }))).toBe('Waits: another card is starting');
+    expect(waitLine(row({ reason: 'previous-run-open', detail: 'b-012 · Executor · bd7-1' }))).toBe('Waits: the previous session is still open: b-012 · Executor · bd7-1');
+    expect(waitLine(row({ reason: 'previous-run-open' }))).toBe('Waits: the previous session is still open');
     expect(waitLine(row())).toBe('');
   });
   it('каждая причина ядра есть в каталогах en и ru', () => {
     const reasons: DispatchReason[] = ['limit-hour', 'limit-alive', 'limit-work', 'spacing', 'start-failed', 'provider-unavailable', 'role-missing', 'recipe-gone',
       'taken-elsewhere', 'card-gone', 'work-unavailable', 'session-closed', 'room-archived', 'reported-failed', 'cannot-wake', 'silent', 'room-no-lead',
-      'plan-cancelled', 'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed'];
+      'plan-cancelled', 'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed', 'previous-run-open'];
     for (const locale of ['en', 'ru'] as const) {
       const block = collaborationStrings[locale].board.dispatch.reason as Record<string, string>;
       expect(Object.keys(block).sort()).toEqual([...reasons].sort());
