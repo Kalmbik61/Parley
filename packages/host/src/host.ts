@@ -3,6 +3,8 @@ import { hostLocaleReader } from './locale.js';
 import { AGENT_PROVIDERS_PATH, createProvidersEndpoint, providerRowsOf } from './agent/providers-endpoint.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './agent/session-endpoint.js';
 import { AGENT_SWITCH_PATH, createSwitchEndpoint } from './agent/switch-endpoint.js';
+import { AGENT_RECIPES_PATH, createRecipeEndpoint } from './agent/recipe-endpoint.js';
+import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
@@ -673,6 +675,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Каталог ролей хоста один на окно (`roles.list`, `recipes.list`) и агентов (`list_roles`): без общего кэша каждый
   // `list_roles` агента заново читал бы конфигурацию Codex (`codex app-server`, до 8 с) — так хост уже подвисал.
   const roleCatalog = createCachedCatalog();
+  const recipeEndpoint = createRecipeEndpoint({
+    authenticate: (req) => browserEndpoint.authenticate(req),
+    starter: createRecipeStarter({
+      createSession: (input) => sessionsService.create(input),
+      roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
+      providers: listProviderRows,
+      now: Date.now,
+    }),
+  });
   // Инструменты агента исполняются здесь, в процессе хоста (спека хранилища 6.3, 6.9): карту работы открывает только хост.
   // Строки провайдеров для `get_map {field: "providers"}` — те же, что у `/agent/providers`: ходить к себе по HTTP
   // незачем; `wait_for` будит изменение работ службы, а не `fs.watch`; `list_roles` берёт общий кэш каталога. Токен
@@ -786,7 +797,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     onHook: dispatchHook,
     guarded: { [PACKET_PATH]: (request) => packetEndpoint.handle(request) },
     getRoutes: { [MCP_OAUTH_CALLBACK_PATH]: (req, res) => mcpOAuth.handleCallback(req, res) },
-    routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_SWITCH_PATH]: (req, res) => switchEndpoint.handle(req, res), [AGENT_SWARMS_PATH]: (req, res) => swarmEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes(), ...agentRunEndpoint.routes() },
+    routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_SWITCH_PATH]: (req, res) => switchEndpoint.handle(req, res), [AGENT_SWARMS_PATH]: (req, res) => swarmEndpoint.handle(req, res), [AGENT_RECIPES_PATH]: (req, res) => recipeEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes(), ...agentRunEndpoint.routes() },
   });
 
   // Версии CLI пробуются один раз на старте, пока остальное поднимается; `providers.list` их ждёт, а

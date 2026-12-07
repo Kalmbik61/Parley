@@ -106,6 +106,15 @@ describe('хост: маршрут /agent/tools смонтирован (спек
       expect(providers.providers.map((provider) => provider.id)).toContain('claude');
       expect(providers).not.toHaveProperty('note');
 
+      // `/agent/recipes` смонтирован: лишний ключ отвечает отказом маршрута, а не 404 приёмника хуков.
+      const recipes = await fetch(new URL('/agent/recipes', agentUrl), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${agentToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipe: 'builtin:plan-build', goal: 'x', key: 'k' }),
+      });
+      expect(recipes.status).toBe(200);
+      expect(await recipes.json()).toEqual({ ok: false, error: { code: 'bad_request', message: 'Unknown start_recipe argument.' } });
+
       // Сессия остановлена — токен снят, маршрут отвечает 401.
       client.send({ id: 902, method: 'sessions.stop', params: { ref } });
       await responseTo(client, 902);
