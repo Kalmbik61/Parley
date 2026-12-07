@@ -319,6 +319,8 @@ export { BUILTIN_RECIPES } from './recipes/builtin.js';
 export { listRecipeCatalog, expandRecipe, recipeCatalogView, snapshotRecipe } from './recipes/catalog.js';
 export { parseProjectRecipe, projectRecipeId } from './recipes/parse.js';
 export { recipeLaunchRows, launchModel, launchEffort } from './recipes/launch-rows.js';
+export { agentRecipeView, RECIPE_SEARCH_ALIASES } from './recipes/agent-view.js';
+export type { AgentRecipeRow } from './recipes/agent-view.js';
 export {
   RECIPE_REFUSED_BUILTIN_ROLES,
   RECIPE_STARTABLE_MODES,
