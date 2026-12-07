@@ -344,6 +344,10 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
           result = existingResult(current, other, key, recipe.id);
           return;
         }
+        // Человек закрыл вызывающего (или убрал работу в архив), пока шёл запуск: запуск остановлен, комнаты нет, ведущий
+        // планировать не начнёт. Созданные сессии остаются под вызывающим, ответ — `partial` с причиной отказа.
+        const callerGone = checkRecipeCaller(current, callerId);
+        if (callerGone !== null) throw refusal(callerGone.code, callerGone.message);
         // Сессию могли закрыть или включить в комнату, пока создавались следующие: её строку создаст повтор.
         const alive = sessionsByStartKey(current, key);
         const lost = rows.findIndex((_, index) => alive.get(index) !== sessionIds.get(index));

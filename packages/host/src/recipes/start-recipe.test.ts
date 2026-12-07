@@ -334,6 +334,28 @@ describe('запуск рецепта с хоста (спека запуска �
     });
   });
 
+  it('вызывающего закрыли до записи комнаты — partial с его отказом, комнаты нет, созданные сессии названы', async () => {
+    let n = 0;
+    const closing = starter({
+      wrap: async (next, real) => {
+        n += 1;
+        const created = await real(next);
+        // Последняя строка создана — человек закрыл вызывающего, пока запуск не дошёл до комнаты.
+        if (n === 4) await service.close({ projectPath: project, workId, sessionId: caller }, 'human');
+        return created;
+      },
+    });
+    const refused = await refusedWith(closing.start(input()));
+    expect(refused.code).toBe('partial');
+    expect(refused.message).toContain('the room was not created: caller-unavailable: this session is no longer available.');
+    const created = refused.data['sessionIds'] as string[];
+    expect(created).toHaveLength(4);
+    expect(created).toEqual(calls.map((_, index) => stored().sessions.find((session) => session.recipeStart?.row === index)?.id));
+    const map = stored();
+    expect(map.rooms).toHaveLength(0);
+    expect(map.messages.filter((message) => message.from === caller)).toHaveLength(0);
+  });
+
   it('комната ключа в архиве — новый вызов собирает новую комнату из новых сессий', async () => {
     const shared = starter();
     const first = await shared.start(input());
