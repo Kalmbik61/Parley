@@ -23,7 +23,9 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const agents = useParleyAgentsStore(s => s.agents);
   const invalid = useParleyAgentsStore(s => s.invalid);
   const runs = useParleyAgentsStore(s => s.runs);
+  const runsFailed = useParleyAgentsStore(s => s.runsFailed);
   const load = useParleyAgentsStore(s => s.load);
+  const loadRuns = useParleyAgentsStore(s => s.loadRuns);
   const hostStatus = useHostStore(s => s.status);
   const methods = hostMethods(hostStatus);
   const canRun = methods.has('agents.runNow');
@@ -48,7 +50,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
-        <button type="button" className={BUTTON} onClick={() => { void load(bridge); }}>{S.parleyAgents.refresh}</button>
+        <button type="button" className={BUTTON} onClick={() => { void load(bridge); if (showRuns) void loadRuns(bridge); }}>{S.parleyAgents.refresh}</button>
         <button type="button" className={BUTTON} onClick={() => setForm('new')}>{S.parleyAgents.newAgent}</button>
       </div>
       {dir !== null && <p className="truncate text-xs text-muted-foreground" title={dir}>{S.parleyAgents.folder(dir)}</p>}
@@ -82,7 +84,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
             ))}
           </ul>
         )}
-        {showRuns && <RunsList runs={runs} agentName={(stem) => agents.find(a => a.stem === stem)?.name ?? stem} onOpen={setOpenRun} />}
+        {showRuns && <RunsList runs={runs} agentName={(stem) => agents.find(a => a.stem === stem)?.name ?? stem} onOpen={setOpenRun} readFailed={runsFailed} />}
         {invalid.length > 0 && (
           <section aria-label={S.parleyAgents.invalidTitle} className="flex flex-col gap-1">
             <h3 className="px-1 text-sm font-medium">{S.parleyAgents.invalidTitle}</h3>

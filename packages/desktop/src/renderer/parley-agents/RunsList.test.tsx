@@ -58,3 +58,14 @@ it('клик по строке открывает подробности это�
   fireEvent.click(screen.getAllByRole('button')[1]!);
   expect(onOpen).toHaveBeenCalledWith('r2');
 });
+
+it('чтение запусков не удалось: одна строка, список остаётся', () => {
+  render(<RunsList runs={[makeRun('r1')]} agentName={names} onOpen={() => {}} readFailed />);
+  expect(screen.getByRole('alert').textContent).toBe(R.readFailed);
+  expect(screen.getByRole('button', { name: new RegExp(`^${R.open}`) })).toBeTruthy();
+});
+
+it('без сбоя строки нет', () => {
+  render(<RunsList runs={[]} agentName={names} onOpen={() => {}} />);
+  expect(screen.queryByText(R.readFailed)).toBeNull();
+});

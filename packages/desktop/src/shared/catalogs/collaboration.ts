@@ -282,6 +282,7 @@ const en = {
     runs: {
       title: 'Runs',
       empty: 'No runs yet. Use “Run now” on an agent to start one.',
+      readFailed: 'Could not read the runs.',
       runNow: 'Run now',
       open: 'Details',
       /** Слово состояния запуска (`AgentRunState`). */
@@ -306,6 +307,8 @@ const en = {
         provider: 'Provider',
         providerLoading: 'Loading providers…',
         providerUnavailable: 'Not available for agents.',
+        providersFailed: 'Could not read the providers.',
+        noProviderCanRun: 'No provider can run agents now. Open the list to see why.',
         model: 'Model',
         modelDefault: 'Default',
         task: 'Task',
@@ -681,6 +684,7 @@ const ru = {
     runs: {
       title: 'Запуски',
       empty: 'Запусков пока нет. Нажмите «Запустить» у агента.',
+      readFailed: 'Не удалось прочитать запуски.',
       runNow: 'Запустить',
       open: 'Подробности',
       states: {
@@ -703,6 +707,8 @@ const ru = {
         provider: 'Провайдер',
         providerLoading: 'Загружаю провайдеров…',
         providerUnavailable: 'Для агентов недоступен.',
+        providersFailed: 'Не удалось прочитать список провайдеров.',
+        noProviderCanRun: 'Сейчас ни один провайдер не может запускать агентов. Откройте список, чтобы узнать причину.',
         model: 'Модель',
         modelDefault: 'По умолчанию',
         task: 'Задача',

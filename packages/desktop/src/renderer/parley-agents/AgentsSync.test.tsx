@@ -107,4 +107,18 @@ describe('AgentsSync', () => {
     act(() => connect(['agents.list']));
     await waitFor(() => expect(useParleyAgentsStore.getState().runs).toEqual([]));
   });
+
+  it('запуски очищены из-за потери метода: ответ, уже бывший в пути, их не возвращает', async () => {
+    connect(['agents.list', 'agents.runs']);
+    const bridge = fixture();
+    let release!: () => void;
+    const gate = new Promise<void>(done => { release = done; });
+    bridge.setHandler('agents.runs', async () => { await gate; return { runs: [makeRun('r1')] }; });
+    render(<AgentsSync bridge={bridge} />);
+    await waitFor(() => expect(runsCalls(bridge)).toBe(1));
+    act(() => connect(['agents.list']));
+    release();
+    await act(async () => { await gate; await Promise.resolve(); });
+    expect(useParleyAgentsStore.getState().runs).toEqual([]);
+  });
 });

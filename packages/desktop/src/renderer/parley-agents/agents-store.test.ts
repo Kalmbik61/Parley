@@ -90,4 +90,18 @@ describe('agents-store', () => {
     resetParleyAgents();
     expect(useParleyAgentsStore.getState().runs).toEqual([]);
   });
+
+  it('чтение запусков: сбой ставит runsFailed, успех снимает, список при сбое остаётся', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('agents.runs', () => ({ runs: [makeRun('r1')] }));
+    await useParleyAgentsStore.getState().loadRuns(bridge);
+    expect(useParleyAgentsStore.getState().runsFailed).toBe(false);
+    bridge.setHandler('agents.runs', () => { throw Object.assign(new Error('x'), { code: 'internal' }); });
+    await useParleyAgentsStore.getState().loadRuns(bridge);
+    expect(useParleyAgentsStore.getState().runsFailed).toBe(true);
+    expect(useParleyAgentsStore.getState().runs.map(run => run.id)).toEqual(['r1']);
+    bridge.setHandler('agents.runs', () => ({ runs: [] }));
+    await useParleyAgentsStore.getState().loadRuns(bridge);
+    expect(useParleyAgentsStore.getState().runsFailed).toBe(false);
+  });
 });

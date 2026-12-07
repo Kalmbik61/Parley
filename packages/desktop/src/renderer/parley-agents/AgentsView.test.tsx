@@ -94,6 +94,32 @@ it('Refresh перечитывает список', async () => {
   expect(bridge.calls.filter(call => call.method === 'agents.list').length).toBe(1);
 });
 
+it('Refresh перечитывает и запуски, когда у хоста есть agents.runs; без метода — нет', async () => {
+  connectRuns(['agents.list', 'agents.runs']);
+  ready({});
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  bridge.setHandler('agents.runs', () => ({ runs: [] }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
+  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.runs').length).toBe(1));
+  cleanup();
+  connectRuns(['agents.list']);
+  const old = createFakeBridge();
+  old.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  render(<AgentsView bridge={old} />);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
+  await waitFor(() => expect(old.calls.filter(call => call.method === 'agents.list').length).toBe(1));
+  expect(old.calls.some(call => call.method === 'agents.runs')).toBe(false);
+});
+
+it('чтение запусков не удалось: в разделе запусков строка из каталога', () => {
+  connectRuns(['agents.list', 'agents.runs']);
+  ready({ runsFailed: true });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.getByText(S.parleyAgents.runs.readFailed)).toBeTruthy();
+});
+
 it('длинное имя обрезается: у строки truncate и полный текст в title', () => {
   const long = 'N'.repeat(200);
   ready({ agents: [{ ...agent('a'), name: long }] });

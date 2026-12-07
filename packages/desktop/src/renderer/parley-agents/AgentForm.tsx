@@ -36,6 +36,13 @@ function problemText(problem: AgentProblem): string {
   }
 }
 
+/** Сообщение хоста написано для человека и показывается как есть; чужая ошибка (код `failed`) — только общая фраза по коду. */
+function failureText(err: unknown, action: string): string {
+  const info = decodeIpcError(err);
+  const message = info.code === 'failed' ? '' : info.message.trim();
+  return message === '' ? errorText(info.code, action) : message;
+}
+
 export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Element {
   const F = S.parleyAgents.form;
   const editing = stem !== null;
@@ -70,7 +77,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
       }).catch((err: unknown) => {
         if (current !== generation.current) return;
         console.warn('[parley] agents.get', err);
-        setError(errorText(decodeIpcError(err).code, S.errors.actions.loadAgent));
+        setError(failureText(err, S.errors.actions.loadAgent));
       });
     }
     return () => { ++generation.current; };
@@ -96,7 +103,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
     } catch (err: unknown) {
       if (current !== generation.current) return;
       console.warn('[parley] agents.save', err);
-      setError(errorText(decodeIpcError(err).code, S.errors.actions.saveAgent));
+      setError(failureText(err, S.errors.actions.saveAgent));
     } finally {
       if (current === generation.current) setBusy(false);
     }
@@ -114,7 +121,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
     } catch (err: unknown) {
       if (current !== generation.current) return;
       console.warn('[parley] agents.delete', err);
-      setError(errorText(decodeIpcError(err).code, S.errors.actions.deleteAgent));
+      setError(failureText(err, S.errors.actions.deleteAgent));
       setConfirmDelete(false);
     } finally {
       if (current === generation.current) setBusy(false);
