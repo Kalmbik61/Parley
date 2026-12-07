@@ -10,6 +10,11 @@ All notable changes to Parley are documented in this file.
 
 - **MCP server registry.** Parley sessions can discover and call registered MCP tools, read resources, and fetch prompts. Tool policies support allow lists and per-call approval. Servers can request human input and, with a supported Claude-like provider, request a text reply without access to the session context.
 - **Provider MCP config migration.** Host methods can copy a server into Parley, move it out of the provider config after making a backup, or restore the provider config from that backup. The Parley skill and `read_guide` topic `mcp` explain how the registry works.
+- **Your own agents.** The new Agents tab in the left sidebar lists the agents saved as files in your Parley folder and any file that could not be read, with the reason. Create an agent in a form with a name, description, tools and instructions, then edit it, replace a file with the same name, or delete it after a confirmation.
+
+### Changed
+
+- **The right-sidebar Agents tab is now called Subagents.** It still shows the subagents of the open session; the name Agents now belongs to your own agents in the left sidebar.
 
 ### Fixed
 
