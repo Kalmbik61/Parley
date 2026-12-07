@@ -285,6 +285,23 @@ describe('очередь запусков агентов', () => {
     expect(runs.aliveManual('other')).toBe(false);
   });
 
+  it('queuedMinutes: пустая очередь — ноль; ждущие любого триггера складываются; идущий, завершённый и пропуск не входят', async () => {
+    const { runs, fakes } = setup();
+    expect(runs.queuedMinutes()).toBe(0);
+    runs.submit(input({ maxMinutes: 30 })); // идёт: сразу стартует, не ждёт
+    expect(runs.queuedMinutes()).toBe(0);
+    runs.submit(input({ maxMinutes: 7 })); // ручной, ждёт
+    runs.submit(input({ scheduleId: 's1', trigger: 'schedule', expectedHash: 'hash-1', maxMinutes: 5 })); // по расписанию, ждёт
+    runs.skip(input({ maxMinutes: 40 }), 'previous-run-alive'); // пропуск не ждёт
+    expect(runs.queuedMinutes()).toBe(7 + 5);
+    fakes[0]!.end(done()); // первый кончился, второй стал идущим: из ждущих выходит
+    await settled();
+    expect(runs.queuedMinutes()).toBe(5);
+    fakes[1]!.end(done());
+    await settled();
+    expect(runs.queuedMinutes()).toBe(0);
+  });
+
   it('spentMinutes: завершённые, идущий до now, начатые раньше окна не входят, длительность не больше maxMinutes', async () => {
     const { runs, fakes, clock } = setup();
     runs.submit(input()); // A: T0 … T0+4

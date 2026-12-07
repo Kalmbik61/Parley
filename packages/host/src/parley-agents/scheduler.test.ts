@@ -231,6 +231,33 @@ describe('планировщик агентов: тик', () => {
     expect(runsOf(t).map((run) => [run.state, run.reason])).toEqual([['skipped', 'daily-budget']]);
   });
 
+  it('суточный предел считает и очередь: расписания одного тика уходят в очередь, пока начатое и ждущее не дойдут до предела, остальные — пропуск daily-budget', async () => {
+    const t = setup();
+    const maxMinutes = 10;
+    // Расход за сутки на один запуск меньше предела: нарезан записями не длиннее часа, чтобы не упереться в maxMinutes записи.
+    let left = RUN_MINUTES_PER_DAY - maxMinutes;
+    for (let i = 0; left > 0; i += 1) {
+      const minutes = Math.min(left, 60);
+      const started = T0 - 10 * HOUR + i * HOUR;
+      t.db
+        .prepare(
+          `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, project_path, task, provider, model, "trigger", state, max_minutes, created_at, started_at, ended_at) VALUES (?, NULL, 'other', '', '/p', 't', 'claude', NULL, 'manual', 'done', 60, ?, ?, ?)`,
+        )
+        .run(`seed-${i}`, iso(started), iso(started), iso(started + minutes * MINUTE));
+      left -= minutes;
+    }
+    expect(t.real.spentMinutes(T0 - RUN_SPENT_WINDOW_MS)).toBe(RUN_MINUTES_PER_DAY - maxMinutes);
+    for (let i = 0; i < 5; i += 1) t.add({ id: `s${i}`, maxMinutes, nextDueAt: iso(T0 - (5 - i) * MINUTE) });
+    await t.scheduler.tick();
+    // Первый запуск встаёт сразу (идущий в расход ещё не вошёл), второй ждёт и приносит maxMinutes: предел достигнут, остальные пропущены.
+    const waiting = Math.ceil((RUN_MINUTES_PER_DAY - (RUN_MINUTES_PER_DAY - maxMinutes)) / maxMinutes);
+    expect(t.submitted).toEqual(['s0', 's1']);
+    expect(t.submitted).toHaveLength(1 + waiting);
+    expect(t.runs.queuedMinutes()).toBe(waiting * maxMinutes);
+    for (const id of ['s2', 's3', 's4']) expect(runsOf(t, id).map((run) => [run.state, run.reason])).toEqual([['skipped', 'daily-budget']]);
+    expect(t.execute).toHaveBeenCalledOnce();
+  });
+
   it('серия одинаковых пропусков пишется один раз, срок при этом переносится каждый раз; другая причина пишется снова', async () => {
     const t = setup();
     t.add({ everyMinutes: 15 });

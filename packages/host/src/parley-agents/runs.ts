@@ -105,6 +105,12 @@ export interface AgentRuns {
    * не больше её `maxMinutes`; начатые раньше окна не входят целиком.
    */
   spentMinutes(sinceMs: number): number;
+  /**
+   * Сумма `max_minutes` записей в состоянии `queued` (любой триггер): время, которое уже стоит в очереди, но в `spentMinutes` ещё не
+   * входит, потому что запуск не начат. Планировщик прибавляет её к расходу, иначе много расписаний со сроком в одном тике прошли бы
+   * суточный предел все разом.
+   */
+  queuedMinutes(): number;
   onChanged(listener: (run: AgentRun) => void): () => void;
   /** Старт хоста. Зовётся один раз, до первых запусков. */
   recover(): Promise<void>;
@@ -567,6 +573,10 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
         total += Math.min(Math.max(0, to - from) / 60_000, Number(row.max_minutes));
       }
       return total;
+    },
+    queuedMinutes() {
+      const row = db.prepare(`SELECT COALESCE(SUM(max_minutes), 0) AS total FROM agent_runs WHERE state = 'queued'`).get() as unknown as { total: number };
+      return Number(row.total);
     },
     onChanged(listener) {
       listeners.add(listener);
