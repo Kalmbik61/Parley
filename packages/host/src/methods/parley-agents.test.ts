@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentFileText, AGENT_FILE_STEM } from '@parley/core';
@@ -21,7 +21,7 @@ beforeEach(async () => {
 afterEach(async () => { await removeHome(home); });
 
 const request = (): RequestInfo => ({ client: {} as RequestInfo['client'], host: { broadcast } as unknown as RequestInfo['host'] });
-function call<M extends 'agents.list' | 'agents.get' | 'agents.save' | 'agents.delete'>(method: M, params: Params<M>): Promise<Result<M>> {
+async function call<M extends 'agents.list' | 'agents.get' | 'agents.save' | 'agents.delete'>(method: M, params: Params<M>): Promise<Result<M>> {
   // Параметры проходят ту же схему, что и на проводе: ошибка параметров бросается до обработчика.
   const parsed = METHODS[method].parse(params) as Params<M>;
   return (handlers[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
@@ -111,6 +111,17 @@ describe('agents.* хоста', () => {
     expect(names).toEqual(['a1.md', 'a2.md']);
     // Третий save на занятое имя без replace уступил первому.
     expect(await readFile(path.join(dir(), 'a1.md'), 'utf8')).toContain('name: "Reviewer"');
+  });
+
+  it('папка agents — ссылка: save отказывает, цель пуста и режим цели не тронут', async () => {
+    const target = path.join(home, 'elsewhere');
+    await mkdir(target, { mode: 0o755 });
+    await chmod(target, 0o755);
+    await symlink(target, dir());
+    await expect(call('agents.save', save())).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await readdir(target)).toEqual([]);
+    expect((await stat(target)).mode & 0o777).toBe(0o755);
+    expect(broadcast).not.toHaveBeenCalled();
   });
 
   it('delete не трогает папку с именем файла агента', async () => {

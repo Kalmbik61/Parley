@@ -46,6 +46,8 @@ export function createParleyAgentsHandlers(home: string): Record<string, AnyHand
       const temporary = path.join(dir, `.${params.stem}.${randomUUID()}.tmp`);
       try {
         await mkdir(dir, { recursive: true, mode: 0o700 });
+        // Ссылка вместо папки: каталог агентов её не читает, а chmod и запись ушли бы в цель ссылки.
+        if (!(await lstat(dir)).isDirectory()) throw new HostError('bad_request', hostText('agentsDirNotDirectory'));
         await chmod(dir, 0o700);
         await writeFile(temporary, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         if (params.replace) await rename(temporary, file);
