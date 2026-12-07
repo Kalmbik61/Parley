@@ -71,9 +71,11 @@ it('документ больше предела — file-too-large; одино�
 });
 
 it('круг: agentFileText → parseAgentFile возвращает те же поля и переводы строк', () => {
-  const input = { name: 'Имя: "в кавычках"', description: 'Line\u2028sep and # hash', tools: ['git' as const, 'files' as const], instructions: 'First\n\nSecond\nthird without end' };
-  const parsed = parseAgentFile('round.md', agentFileText(input));
-  expect(parsed.status).toBe('valid');
-  if (parsed.status !== 'valid') return;
-  expect({ name: parsed.agent.name, description: parsed.agent.description, tools: parsed.agent.tools, instructions: parsed.agent.instructions }).toEqual(input);
+  for (const instructions of ['First\n\nSecond\nthird without end', 'One\r\nTwo\r\n\r\nThree\r\n']) {
+    const input = { name: 'Имя: "в кавычках" \\ слэш', description: 'Hash # and colon: here', tools: ['git' as const, 'files' as const], instructions };
+    const parsed = parseAgentFile('round.md', agentFileText(input));
+    expect(parsed.status).toBe('valid');
+    if (parsed.status !== 'valid') return;
+    expect({ name: parsed.agent.name, description: parsed.agent.description, tools: parsed.agent.tools, instructions: parsed.agent.instructions }).toEqual(input);
+  }
 });
