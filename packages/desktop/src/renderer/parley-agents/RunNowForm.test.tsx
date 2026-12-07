@@ -86,6 +86,29 @@ it('без выбора модели поле model не уходит; у про
   expect(runNowCalls(bridge)[0]!.params).not.toHaveProperty('model');
 });
 
+it('у провайдера со списком моделей «Default» выбран сначала, рядом ровно его модели; с «Default» поле model не уходит, и после смены модели и возврата тоже', async () => {
+  const { bridge } = setup();
+  const model = await screen.findByRole('combobox', { name: F.model });
+  expect(model.textContent).toContain(F.modelDefault);
+  fireEvent.keyDown(model, { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual([F.modelDefault, 'Opus', 'Sonnet']);
+  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  task('First');
+  fireEvent.click(start());
+  await waitFor(() => expect(runNowCalls(bridge)).toHaveLength(1));
+  expect(runNowCalls(bridge)[0]!.params).not.toHaveProperty('model');
+
+  // После принятого запуска форма закрывается, поэтому вторая проверка идёт на свежей форме: модель и обратно «Default».
+  cleanup();
+  const again = setup();
+  await chooseOption(await screen.findByRole('combobox', { name: F.model }), 'Opus');
+  await chooseOption(screen.getByRole('combobox', { name: F.model }), F.modelDefault);
+  task('Second');
+  fireEvent.click(start());
+  await waitFor(() => expect(runNowCalls(again.bridge)).toHaveLength(1));
+  expect(runNowCalls(again.bridge)[0]!.params).not.toHaveProperty('model');
+});
+
 it('пустая или из пробелов задача не даёт запустить', async () => {
   const { bridge } = setup();
   await screen.findByRole('combobox', { name: F.provider });
