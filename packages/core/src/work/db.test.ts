@@ -11,6 +11,7 @@ import {
   BUSY_TIMEOUT_MS,
   MIGRATIONS,
   WORK_DB_FILE,
+  SCHEMA_BOARD_DISPATCH,
   WORK_DB_SCHEMA_VERSION,
   closeWorkDb,
   runMigrations,
@@ -69,16 +70,16 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 17', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 18', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(17);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(18);
     expect(existsSync(home)).toBe(false);
 
     workDb();
 
     expect(existsSync(path.join(home, 'parley.db'))).toBe(true);
     expect(pragma('journal_mode')).toBe('wal');
-    expect(pragma('user_version')).toBe(17);
+    expect(pragma('user_version')).toBe(18);
   });
 
   it('шаг 4 создаёт таблицы Assistant Core: idempotency_key уникален, состояния ограничены', () => {
@@ -156,7 +157,7 @@ describe('workDb', () => {
     closeWorkDb();
 
     expect(indexColumns('messages_sender')).toEqual(['project_path', 'work_id', 'room_id', 'sender', 'seq']);
-    expect(pragma('user_version')).toBe(17);
+    expect(pragma('user_version')).toBe(18);
     expect(workDb().prepare('SELECT id, sender FROM messages').all()).toEqual([{ id: 'm-01', sender: 'human' }]);
     expect(workDb().prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
   });
@@ -190,7 +191,7 @@ describe('workDb', () => {
   it('база версии 1 (письма в entries) поднимается до 2 при открытии: письмо в таблице с кандидатом, строки message ушли, версия работы прежняя', () => {
     writeV1(goodLetter);
 
-    expect(pragma('user_version')).toBe(17);
+    expect(pragma('user_version')).toBe(18);
 
     const db = workDb();
     expect(db.prepare('SELECT seq, id, sender, recipients, body FROM messages').all()).toEqual([
@@ -217,7 +218,7 @@ describe('workDb', () => {
     check.prepare(`UPDATE entries SET json = ?`).run(goodLetter);
     check.close();
 
-    expect(pragma('user_version')).toBe(17);
+    expect(pragma('user_version')).toBe(18);
   });
 
   it('отдаёт один и тот же дескриптор, пока PARLEY_HOME не меняется', () => {
@@ -229,7 +230,7 @@ describe('workDb', () => {
     insertEntry('w-0001', 'a');
     closeWorkDb();
 
-    expect(pragma('user_version')).toBe(17);
+    expect(pragma('user_version')).toBe(18);
     const works = workDb().prepare('SELECT id FROM works').all();
     expect(works).toEqual([{ id: 'w-0001' }]);
     expect(countEntries()).toBe(1);
@@ -550,6 +551,61 @@ describe('реестр миграций', () => {
     ).run();
     expect(db.prepare(`SELECT failures, pause_reason, model FROM agent_schedules WHERE id = 's1'`).get()).toEqual({ failures: 0, pause_reason: null, model: null });
     expect(() => db.prepare(`INSERT INTO agent_schedules (id) VALUES ('s2')`).run()).toThrow(/NOT NULL/);
+  });
+
+  it('шаг 18 создаёт board_dispatch, board_dispatch_starts, board_dispatch_clock и их индексы', () => {
+    const db = workDb();
+    const names = db
+      .prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'board_dispatch%' ORDER BY name`)
+      .all()
+      .map((row) => String(row['name']));
+    expect(names).toEqual([
+      'board_dispatch',
+      'board_dispatch_card',
+      'board_dispatch_clock',
+      'board_dispatch_starts',
+      'board_dispatch_starts_work',
+      'board_dispatch_state',
+    ]);
+    const step = MIGRATIONS[17]!;
+    expect(step.version).toBe(18);
+    expect(() => step.up(db)).not.toThrow();
+  });
+
+  it('база версии 17 поднимается на один шаг: таблицы доски появляются пустыми, старые данные целы', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v17.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 17));
+      expect(version(db)).toBe(17);
+      expect(tables(db)).not.toContain('board_dispatch');
+      db.prepare(
+        `INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES ('/p', 'w-0001', 'Work', 'active', '2026-12-07T00:00:00.000Z', '{}', '{}')`,
+      ).run();
+      runMigrations(db);
+      expect(version(db)).toBe(18);
+      expect(tables(db)).toEqual(expect.arrayContaining(['board_dispatch', 'board_dispatch_starts', 'board_dispatch_clock']));
+      expect(db.prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM board_dispatch').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база с user_version 18, но без таблиц доски, получает их от SCHEMA_BOARD_DISPATCH (страховка хранилища)', () => {
+    mkdirSync(home, { recursive: true });
+    const db = open(path.join(home, 'v18-gap.db'));
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 17));
+      db.exec('PRAGMA user_version = 18');
+      runMigrations(db);
+      expect(tables(db)).not.toContain('board_dispatch');
+      db.exec(SCHEMA_BOARD_DISPATCH);
+      expect(tables(db)).toEqual(expect.arrayContaining(['board_dispatch', 'board_dispatch_starts', 'board_dispatch_clock']));
+      expect(() => db.exec(SCHEMA_BOARD_DISPATCH)).not.toThrow();
+    } finally {
+      db.close();
+    }
   });
 
   it('база версии 16 поднимается до последней: старые данные целы, таблицы запусков пусты', () => {

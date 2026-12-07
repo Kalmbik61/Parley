@@ -308,6 +308,22 @@ CREATE TABLE IF NOT EXISTS agent_schedules (
 );
 `;
 
+/** Записи диспетчера доски (план доски, задача 1.2): состояния — перечисления в коде хоста, не CHECK. Экспортируется: хранилище выполняет её же при открытии (страховка от пропущенного шага). */
+export const SCHEMA_BOARD_DISPATCH = `
+CREATE TABLE IF NOT EXISTS board_dispatch (
+  id TEXT PRIMARY KEY, card_project_path TEXT NOT NULL, work_project_path TEXT NOT NULL, card_id TEXT NOT NULL,
+  work_id TEXT NOT NULL, trigger TEXT NOT NULL, target_json TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
+  worktree INTEGER NOT NULL, prompt TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reason TEXT, detail TEXT NOT NULL DEFAULT '',
+  start_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retries INTEGER NOT NULL DEFAULT 0, label TEXT, run_ref TEXT,
+  return_to_json TEXT, return_tries INTEGER NOT NULL DEFAULT 0, seen_result TEXT, seen_summary_hash TEXT,
+  last_seen_at TEXT, ack_at TEXT, done_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS board_dispatch_card ON board_dispatch (card_project_path, card_id, created_at);
+CREATE INDEX IF NOT EXISTS board_dispatch_state ON board_dispatch (state, start_at);
+CREATE TABLE IF NOT EXISTS board_dispatch_starts (row_id TEXT NOT NULL, work_id TEXT NOT NULL, attempt INTEGER NOT NULL, at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS board_dispatch_starts_work ON board_dispatch_starts (work_id, at);
+CREATE TABLE IF NOT EXISTS board_dispatch_clock (id INTEGER PRIMARY KEY CHECK (id = 1), ticked_at TEXT NOT NULL);`;
+
 /** Шаг миграции: `up` выполняется внутри транзакции раннера, `user_version` ставит раннер. */
 export interface MigrationStep {
   version: number;
@@ -419,6 +435,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   },
   // 17: запуски и расписания агентов Parley (план агентов, задача 3.1): таблицы пока пусты, читает и пишет их хост позже.
   { version: 17, up: (db) => db.exec(SCHEMA_AGENT_RUNS) },
+  // 18: записи диспетчера доски (план доски, задача 1.2): таблицы пока пусты, читает и пишет их хост позже.
+  { version: 18, up: (db) => db.exec(SCHEMA_BOARD_DISPATCH) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
