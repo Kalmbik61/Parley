@@ -515,7 +515,11 @@ describe('роль Parley (агент из папки agents)', () => {
     expect(['builtin', 'parley', 'claude', 'codex'].map(source => roleIsPortable(source as 'builtin'))).toEqual([true, true, false, false]);
     const summary = { source: 'parley', provider: 'claude', model: null } as const;
     expect(roleProvider(summary, 'codex', 'glm')).toBe('codex');
-    expect(roleProvider(summary, null, 'glm')).toBe('claude');
+    // Номинальный провайдер роли подсказкой не служит: без выбора умолчание, как без роли (раньше было 'claude').
+    expect(roleProvider(summary, null, 'glm')).toBe('glm');
+    expect(roleProvider(summary, null, null)).toBeNull();
+    // Встроенная роль подсказывает свой провайдер, как раньше.
+    expect(roleProvider({ source: 'builtin', provider: 'claude' }, null, 'glm')).toBe('claude');
     for (const provider of ['claude', 'codex', 'qwen', 'kimi', null]) expect(roleModel(summary, provider)).toBeNull();
   });
 

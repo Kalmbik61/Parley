@@ -14,9 +14,11 @@ export function roleIsPortable(source: SessionRole['source']): boolean {
 
 /**
  * Провайдер строки агента. Роль из Claude Code или Codex навязывает свой провайдер; у встроенной роли выбранный
- * провайдер главнее своего, а своего нет — берётся умолчание.
+ * провайдер главнее своего, а своего нет — берётся умолчание. Роль Parley провайдера не подсказывает: без выбора
+ * берётся умолчание, как без роли.
  */
 export function roleProvider(role: Pick<RoleSummary, 'source' | 'provider'> | undefined, chosen: string | null, fallback: string | null): string | null {
+  if (role?.source === 'parley') return chosen ?? fallback;
   return role !== undefined && !roleIsPortable(role.source) ? role.provider : chosen ?? role?.provider ?? fallback;
 }
 

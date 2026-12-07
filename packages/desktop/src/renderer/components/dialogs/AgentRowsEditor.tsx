@@ -155,7 +155,7 @@ export function AgentRowsEditor({
                 <Select value={row.role ?? 'none'} disabled={rowLocked || env.roles.length === 0} onValueChange={value => {
                   const selectedRole = env.roles.find(item => item.id === value);
                   const patch = { role: value === 'none' ? null : value, roleMissing: null,
-                    ...(selectedRole && (!roleIsPortable(selectedRole.source) || !row.providerTouched) ? { provider: selectedRole.provider } : {}) };
+                    ...(selectedRole && (!roleIsPortable(selectedRole.source) || (selectedRole.source !== 'parley' && !row.providerTouched)) ? { provider: selectedRole.provider } : {}) };
                   onUpdate(row.key, { ...patch, ...(providerIdOf(env, { ...row, ...patch }) === chosenId ? {} : { kimiPermissionMode: undefined }) });
                 }}>
                   <SelectTrigger aria-label={text.roleField} className="min-w-[132px] max-w-[180px]"><SelectValue /></SelectTrigger>

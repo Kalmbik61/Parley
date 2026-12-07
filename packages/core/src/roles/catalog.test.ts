@@ -278,6 +278,14 @@ describe('роль Parley в каталоге', () => {
     expect(resolved.warnings).toEqual([]);
   });
 
+  it('без выбранного провайдера роль Parley даёт умолчание, а не номинальный claude; выбранный главнее', () => {
+    const defaults = { provider: 'codex', model: null, effort: null };
+    expect(resolveRoleChoice(catalog, { roleId: 'parley:watcher', providerDefaults: defaults }).provider).toBe('codex');
+    expect(resolveRoleChoice(catalog, { roleId: 'parley:watcher', provider: 'qwen', providerDefaults: defaults }).provider).toBe('qwen');
+    // Встроенная роль подсказывает свой провайдер, как раньше.
+    expect(resolveRoleChoice(buildRoleCatalog(), { roleId: 'builtin:reviewer', providerDefaults: { ...defaults, provider: 'qwen' } }).provider).toBe('codex');
+  });
+
   it('модель и усилие роль не задаёт, нативного агента нет, текст роли строится как у встроенной', () => {
     const resolved = resolveRoleChoice(catalog, { roleId: 'parley:watcher', provider: 'codex' });
     expect(resolved).toMatchObject({ model: null, effort: null, nativeAgent: null, readOnly: false, sandboxMode: 'workspace-write' });
