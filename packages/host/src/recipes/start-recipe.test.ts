@@ -292,6 +292,48 @@ describe('запуск рецепта с хоста (спека запуска �
     expect(others(stored())).toHaveLength(4);
   });
 
+  describe('сессия строки потеряна до записи комнаты — partial без комнаты, повтор создаёт строку заново', () => {
+    const loseFirstRow = async (lose: (sessionId: string) => Promise<void>) => {
+      let first = '';
+      let n = 0;
+      const losing = starter({
+        wrap: async (next, real) => {
+          n += 1;
+          const created = await real(next);
+          if (n === 1) first = created.sessionId;
+          // Вторая строка создана — первую закрыли или забрали в другую комнату, пока создавались следующие.
+          if (n === 2) await lose(first);
+          return created;
+        },
+      });
+      const refused = await refusedWith(losing.start(input()));
+      expect(refused.code).toBe('partial');
+      expect(refused.message).toContain(`the room was not created: session ${first} of row 1 was closed or joined another room`);
+      expect(refused.data['sessionIds']).not.toContain(first);
+      expect(refused.data['sessionIds']).toHaveLength(3);
+      expect(stored().rooms.filter((room) => room.start !== undefined)).toHaveLength(0);
+
+      calls = [];
+      const retried = await starter().start(input());
+      expect(calls.map((call) => call.recipeStart?.row)).toEqual([0]);
+      expect(retried.sessionIds[0]).not.toBe(first);
+      expect(retried.sessionIds.slice(1)).toEqual(refused.data['sessionIds']);
+      expect(stored().rooms.find((room) => room.id === retried.roomId)?.members).not.toContain(first);
+    };
+
+    it('закрыта', async () => {
+      await loseFirstRow((sessionId) => service.close({ projectPath: project, workId, sessionId }, 'human'));
+    });
+
+    it('вошла в другую комнату', async () => {
+      await loseFirstRow(async (sessionId) => {
+        await updateMap(project, workId, (map) => {
+          addRoom(map, { title: 'Elsewhere', creator: 'human', ownerId: null, members: [sessionId], lead: sessionId });
+        });
+      });
+    });
+  });
+
   it('комната ключа в архиве — новый вызов собирает новую комнату из новых сессий', async () => {
     const shared = starter();
     const first = await shared.start(input());
