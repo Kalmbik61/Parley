@@ -205,6 +205,26 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.runs.list({})).toEqual([]);
   });
 
+  it('модель: чужая отказывает у двери — до agentRunReady, записи нет; из списка провайдера и без модели — в очереди', async () => {
+    const t = setup();
+    await seed();
+    await seed('other');
+    // Слово не из списка провайдера: ответ называет модель и провайдера.
+    await expect(t.run('agents.runNow', now({ model: 'gpt-5' }))).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/^model gpt-5 is not in the list of provider claude; allowed: .*sonnet/) });
+    // Значение, которое CLI прочёл бы как флаг, и два слова: отказ той же функции, что у `sessions.create`.
+    await expect(t.run('agents.runNow', now({ model: '--help' }))).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('"--help"') });
+    await expect(t.run('agents.runNow', now({ model: 'sonnet extra' }))).rejects.toMatchObject({ code: 'bad_request' });
+    expect(t.ready).not.toHaveBeenCalled();
+    expect(t.runs.list({})).toEqual([]);
+    expect(t.execute).not.toHaveBeenCalled();
+    // Модель из списка `providers.list` (то же `selectableModels`): в записи именно она.
+    const listed = await t.run('agents.runNow', now({ model: 'opus' }));
+    expect(t.runs.get(listed.runId)?.model).toBe('opus');
+    // Без модели — по умолчанию провайдера: `null`.
+    const bare = await t.run('agents.runNow', now({ stem: 'other' }));
+    expect(t.runs.get(bare.runId)?.model).toBeNull();
+  });
+
   it('задание: 1–2000 знаков после обрезки, граница в обе стороны; пробелы по краям не пишутся', async () => {
     const t = setup();
     await seed();

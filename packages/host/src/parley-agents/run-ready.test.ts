@@ -16,11 +16,22 @@ function setup(over: { ready?: string | null; cached?: string | null; probed?: s
 }
 
 describe('agentRunReady', () => {
-  it('сначала обычная готовность: её причина возвращается как есть, версию не спрашивают', async () => {
+  it('поддерживаемый провайдер не готов: причина обычной готовности как есть, ни кэш версии, ни проба не спрашиваются', async () => {
     const { check, version, probe } = setup({ ready: 'Add a key first', cached: MIN });
     expect(await check(claude)).toBe('Add a key first');
     expect(version).not.toHaveBeenCalled();
     expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('unsupported и custom-command отвечают сразу: готовность и проба не зовутся, кэш пуст или нет', async () => {
+    for (const [entry, block] of [[codex, 'unsupported'], [custom, 'custom-command']] as const) {
+      for (const cached of [null, MIN]) {
+        const { check, ready, probe } = setup({ cached, ready: 'Add a key first' });
+        expect(await check(entry), `${entry.id} ${String(cached)}`).toBe(agentRunBlockText(entry, block));
+        expect(ready).not.toHaveBeenCalled();
+        expect(probe).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it('версия не ниже минимума из core — запуск разрешён', async () => {

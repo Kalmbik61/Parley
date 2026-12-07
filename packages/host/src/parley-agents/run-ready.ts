@@ -2,8 +2,10 @@
  * Готовность провайдера к автономному запуску агента (план агентов, задача 3.4). Одна функция решает и допуск запуска
  * (`RunExecutorDeps.ready`, `agents.runNow`), и флаг `agentRuns` в `providers.list`: окно и исполнитель не могут разойтись.
  *
- * Порядок: обычная готовность провайдера (ключ, вход, CLI на месте), потом `agentRunBlock` из core. Неизвестная версия —
- * отказ; пока кэш версий пуст, версию один раз спрашивают у пробы, как это делает `providers.list`.
+ * Порядок от дешёвого к дорогому (`providers.list` спрашивает у каждого провайдера при каждом вызове):
+ * 1) `unsupported` и `custom-command` из `agentRunBlock` — от версии не зависят, отвечают сразу: ни готовности, ни пробы;
+ * 2) обычная готовность провайдера (ключ, вход, CLI на месте), её причина как есть;
+ * 3) версия: из кэша, а пока кэш пуст — одна проба, как у `providers.list`; неизвестная или старая версия — отказ.
  * Тексты отказов — для человека: каждый говорит, что сделать.
  */
 
@@ -36,6 +38,9 @@ export function agentRunBlockText(entry: ProviderEntry, block: AgentRunBlock): s
 /** Причина отказа или `null`: запуск разрешён. */
 export function createAgentRunReady(deps: AgentRunReadyDeps): (entry: ProviderEntry) => Promise<string | null> {
   return async (entry) => {
+    // `agentRunBlock` проверяет семейство и команду раньше версии: с `null` эти два отказа не зависят от кэша.
+    const fixed = agentRunBlock(entry, null);
+    if (fixed === 'unsupported' || fixed === 'custom-command') return agentRunBlockText(entry, fixed);
     const notReady = await deps.ready(entry);
     if (notReady !== null) return notReady;
     const command = entry.runner.command;

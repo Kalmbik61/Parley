@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { agentFileText, agentsDir, listParleyAgents, parseAgentFile, readParleyAgent } from '@parley/core';
+import { agentFileText, agentsDir, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent } from '@parley/core';
 import type { ParleyAgent, ProviderEntry } from '@parley/core';
 import type { AgentDetail, AgentRunDetail, AgentRunView, AgentSummary } from '@parley/protocol';
 import type { AnyHandler, Handler } from '../context.js';
@@ -123,6 +123,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const registry = await runMethods.providers();
     const entry = Object.hasOwn(registry, params.provider) ? registry[params.provider] : undefined;
     if (entry === undefined) throw new HostError('bad_request', hostText('agentRunProviderUnknown', { provider: params.provider }));
+    // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
+    const modelError = params.model === undefined ? null : modelChoiceError(entry, params.model);
+    if (modelError !== null) throw new HostError('bad_request', modelError);
     const notReady = await runMethods.ready(entry);
     if (notReady !== null) throw new HostError('bad_request', notReady);
     const task = params.task.trim();
