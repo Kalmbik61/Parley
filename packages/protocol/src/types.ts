@@ -306,6 +306,8 @@ export type NoticeKind =
   // Расписание агента приостановлено (спека агентов, этап 4): `text` — «Schedule for "<имя агента>" is paused: <причина>.»,
   // `ref` — null. Окно показывает текст хоста как есть.
   | 'agent-schedule-paused'
+  // The board dispatcher could not start a delegated card: `text` is the dispatcher's sentence, `ref` is null.
+  | 'board-start-failed'
   // Яд unload_tools Kimi Code 2.8.1 (аудит 2026-11-26): история починена при остановленном процессе, сессия
   // возобновляется; `text` называет удалённые объявления и резервную копию wire.
   | 'kimi-unload-repaired'

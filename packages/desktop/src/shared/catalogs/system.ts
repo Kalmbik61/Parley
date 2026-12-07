@@ -285,6 +285,7 @@ export const russianNoticeDetails: Readonly<Record<NoticeKind, string>> = {
   'startup-wait': 'ожидание при запуске. Возможно, в терминале Codex нужно войти или разрешить доступ к папке',
   'limit-return-blocked': 'лимит сброшен, но сессия не возобновилась. Проверьте терминал',
   'agent-schedule-paused': 'расписание агента приостановлено',
+  'board-start-failed': 'доска не смогла запустить карточку',
   'codex-call-wait': 'операция инструмента Codex ещё не завершена',
   'skill-foreign': 'навык агента не установлен. Путь уже занят файлом, который создал не Parley',
   'parley-md-created': 'Parley добавил PARLEY.md с правилами команды для агентов',

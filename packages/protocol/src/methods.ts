@@ -54,6 +54,8 @@ import type { HistoryMethodResults } from './history.js';
 import { contextPageMethodSchemas } from './context-pages.js';
 import type { ContextPageMethodResults } from './context-pages.js';
 import { backlogMethodSchemas } from './backlog.js';
+import { boardDispatchMethodSchemas } from './board-dispatch.js';
+import type { BoardDispatchMethodResults } from './board-dispatch.js';
 import type { BacklogMethodResults } from './backlog.js';
 import { worksSyncRequest } from './works-sync.js';
 import type { WorksSyncResult } from './works-sync.js';
@@ -124,6 +126,7 @@ export const METHODS = {
   ...capabilityPluginMethodSchemas,
   ...capabilitySkillMethodSchemas,
   ...backlogMethodSchemas,
+  ...boardDispatchMethodSchemas,
   ...planMethodSchemas,
   ...journalMethodSchemas,
   ...memoryMethodSchemas,
@@ -454,7 +457,7 @@ export const NOTIFICATIONS = {
   'activity.seen': z.object({ ref: sessionRef }),
 } as const;
 
-export interface Results extends KimiMethodResults, GrokMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, ParleyAgentsMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
+export interface Results extends KimiMethodResults, GrokMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, ParleyAgentsMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, BoardDispatchMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
   /** `methods` — все методы и уведомления хоста; нет поля — хост до этапа 3 (спека 3.2). */
   /** `features` — что хост умеет сверх протокола 1 (например, компактные снимки): нет поля — хост до P35. */
   hello: { hostVersion: string; protocol: number; pid: number; methods?: string[]; features?: string[] };
