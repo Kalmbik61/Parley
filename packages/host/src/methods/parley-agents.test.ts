@@ -852,6 +852,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(schedules.map((entry) => entry.id)).toEqual([first, second, third]);
     expect(schedules.map((entry) => entry.agentName)).toEqual(['Reviewer', null, null]);
     expect(schedules.map((entry) => entry.running)).toEqual([true, true, false]);
+    expect(schedules.map((entry) => entry.aliveRunId)).toEqual([running.id, queued.id, null]);
     expect(schedules[2]?.lastRun).toBeNull();
     expect(schedules[0]?.lastRun).not.toHaveProperty('toolRefs');
     expect(schedules[0]?.lastRun).toMatchObject({ id: running.id, state: 'running', scheduleId: first });
@@ -868,6 +869,14 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const again = await t.run('agents.schedules', {});
     expect(again.schedules[2]?.lastRun).toMatchObject({ state: 'skipped', reason: 'daily-budget' });
     expect(again.schedules[2]?.running).toBe(false);
+    expect(again.schedules[2]?.aliveRunId).toBeNull();
+
+    // Живой запуск не обязательно последняя запись: за ждущим лёг пропуск, `aliveRunId` всё равно называет ждущий.
+    t.runs.skip({ scheduleId: second, agent: 'other', expectedHash: 'hash', projectPath: PROJECT, task: 'Second', provider: 'claude', model: null, trigger: 'schedule', maxMinutes: 10 }, 'previous-run-alive');
+    const behind = (await t.run('agents.schedules', {})).schedules[1];
+    expect(behind?.lastRun).toMatchObject({ state: 'skipped', reason: 'previous-run-alive' });
+    expect(behind?.running).toBe(true);
+    expect(behind?.aliveRunId).toBe(queued.id);
   });
 
   it('schedules без расписаний: пустой список и расход ноль', async () => {

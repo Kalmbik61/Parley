@@ -226,7 +226,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const at = now();
     const views = store.list().map((schedule): ScheduleView => {
       const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
-      return { ...schedule, agentName: names.get(schedule.agent) ?? null, running: runs.alive(schedule.id), lastRun: last === undefined ? null : runView(last) };
+      // Живой запуск — не обязательно последняя запись: за ним могла лечь строка `skipped` (`previous-run-alive`). `alive` сначала дописывает ненаписанные концы.
+      const aliveRunId = runs.alive(schedule.id) ? (runs.list({ scheduleId: schedule.id, limit: 200 }).find((run) => run.state === 'queued' || run.state === 'running')?.id ?? null) : null;
+      return { ...schedule, agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null, aliveRunId, lastRun: last === undefined ? null : runView(last) };
     });
     // Потраченное и обещанное отдельно: их сумму видит планировщик, а потраченное само не падает, когда ждущий запуск кончается рано.
     return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS), reservedMinutes: runs.reservedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };

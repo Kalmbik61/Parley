@@ -59,8 +59,8 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const waiting = isWaiting(schedule);
   const paused = schedule.state === 'paused';
   const last = schedule.lastRun;
-  /** Живой запуск расписания, который можно отменить с этой строки. */
-  const cancellableRunId = schedule.running && last !== null ? last.id : null;
+  /** Живой запуск расписания, который можно отменить с этой строки: его называет хост, последняя запись может быть пропуском. */
+  const cancellableRunId = schedule.aliveRunId;
 
   /**
    * Один запрос на строку за раз, «Run now» — со своим флагом; ответ после ухода строки ничего не трогает; отказ показан
@@ -81,7 +81,11 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
       if (action === 'delete') setConfirmDelete(false);
     } catch (err: unknown) {
       console.warn(`[parley] schedule ${action}`, err);
-      if (alive.current) { setError(hostSentence(err, L.failed[action])); setConfirmDelete(false); }
+      if (alive.current) {
+        setError(hostSentence(err, L.failed[action])); setConfirmDelete(false);
+        // Отказ при отмене: запуск мог кончиться сам, строка устарела — список читается заново.
+        if (action === 'cancelRun') void useParleyAgentsStore.getState().loadSchedules(bridge);
+      }
     } finally {
       flag.current = false;
       if (alive.current) setFlag(false);
@@ -94,7 +98,10 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   }));
   const setState = (next: 'active' | 'paused'): Promise<void> =>
     act(next === 'paused' ? 'pause' : 'resume', () => bridge.call('agents.setSchedule', { id: schedule.id, state: next }));
-  const cancelRun = (runId: string): Promise<void> => act('cancelRun', () => bridge.call('agents.cancelRun', { runId }));
+  const cancelRun = (runId: string): Promise<void> => act('cancelRun', async () => {
+    const { ok } = await bridge.call('agents.cancelRun', { runId });
+    if (!ok) throw new Error('agents.cancelRun: the run was not cancelled');
+  });
   const remove = (): Promise<void> => act('delete', () => bridge.call('agents.deleteSchedule', { id: schedule.id }));
 
   return (

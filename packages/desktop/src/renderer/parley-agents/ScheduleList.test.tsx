@@ -222,14 +222,19 @@ it('ответ запроса после ухода строки ничего н
 });
 
 const alive = (patch: Partial<ScheduleView> = {}): ScheduleView =>
-  makeSchedule('s1', { running: true, lastRun: makeRun('r1', { scheduleId: 's1', state: 'running', startedAt: '2026-12-07T11:58:00.000Z' }), ...patch });
+  makeSchedule('s1', { running: true, aliveRunId: 'r1', lastRun: makeRun('r1', { scheduleId: 's1', state: 'running', startedAt: '2026-12-07T11:58:00.000Z' }), ...patch });
 
-it('«Cancel run» есть только у строки с живым запуском, известным последним запуском и методом хоста', () => {
+it('«Cancel run» есть только у строки с живым запуском, названным хостом, и методом хоста', () => {
   setup([makeSchedule('s1')]);
   expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
   cleanup();
-  setup([alive({ lastRun: null })]);
+  // Без `aliveRunId` кнопки нет, даже если последняя запись есть.
+  setup([alive({ aliveRunId: null })]);
   expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
+  cleanup();
+  // Живой запуск без последней записи — кнопка есть: окно не смотрит на `lastRun`.
+  setup([alive({ lastRun: null })]);
+  expect(button(L.cancelRun)).toBeTruthy();
   cleanup();
   setup([alive()], { can: { ...CAN, cancel: false } });
   expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
@@ -238,12 +243,28 @@ it('«Cancel run» есть только у строки с живым запу�
   expect(button(L.cancelRun)).toBeTruthy();
 });
 
-it('«Cancel run» зовёт agents.cancelRun с id последнего запуска, без вопроса, и перечитывает список', async () => {
+it('«Cancel run» зовёт agents.cancelRun с id живого запуска, без вопроса, и перечитывает список', async () => {
   const { bridge } = setup([alive()]);
   fireEvent.click(button(L.cancelRun));
   await waitFor(() => expect(calls(bridge, 'agents.cancelRun')).toHaveLength(1));
   expect(calls(bridge, 'agents.cancelRun')[0]!.params).toEqual({ runId: 'r1' });
   expect(document.querySelector('[data-schedule-confirm]')).toBeNull();
+  await waitFor(() => expect(calls(bridge, 'agents.schedules')).toHaveLength(1));
+});
+
+it('«Cancel run» шлёт aliveRunId, а не id последней записи, когда последняя — пропуск', async () => {
+  const skipped = makeRun('r2', { scheduleId: 's1', state: 'skipped', reason: 'previous-run-alive' });
+  const { bridge } = setup([alive({ aliveRunId: 'r-queued', lastRun: skipped })]);
+  fireEvent.click(button(L.cancelRun));
+  await waitFor(() => expect(calls(bridge, 'agents.cancelRun')).toHaveLength(1));
+  expect(calls(bridge, 'agents.cancelRun')[0]!.params).toEqual({ runId: 'r-queued' });
+});
+
+it('«Cancel run»: ответ { ok: false } показывает фразу каталога и перечитывает список', async () => {
+  const { bridge } = setup([alive()]);
+  bridge.setHandler('agents.cancelRun', () => ({ ok: false }));
+  fireEvent.click(button(L.cancelRun));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(L.failed.cancelRun));
   await waitFor(() => expect(calls(bridge, 'agents.schedules')).toHaveLength(1));
 });
 

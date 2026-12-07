@@ -16,5 +16,5 @@ export const makeSchedule = (id: string, patch: Partial<ScheduleView> = {}): Sch
   everyMinutes: 30, maxMinutes: 10, state: 'active', pauseReason: null,
   nextDueAt: '2026-12-07T12:12:00.000Z', expiresAt: '2026-12-14T12:00:00.000Z', failures: 0,
   createdAt: '2026-12-07T10:00:00.000Z', updatedAt: '2026-12-07T10:00:00.000Z',
-  agentName: 'Night Watch', running: false, lastRun: null, ...patch,
+  agentName: 'Night Watch', running: false, aliveRunId: null, lastRun: null, ...patch,
 });
