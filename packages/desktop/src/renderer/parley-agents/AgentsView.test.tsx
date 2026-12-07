@@ -4,6 +4,8 @@ import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentsView } from './AgentsView.js';
+import { useHostStore } from '../store/host.js';
+import { makeDetail, makeRun } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const agent = (stem: string, tools: string[] = []): AgentSummary => ({ stem, id: `parley:${stem}`, name: `Name ${stem}`, description: `Desc ${stem}`, tools, hash: 'h' });
@@ -11,7 +13,7 @@ const ready = (patch: Partial<ReturnType<typeof useParleyAgentsStore.getState>>)
   useParleyAgentsStore.setState({ supported: true, status: 'ready', dir: '/home/agents', agents: [], invalid: [], ...patch });
 };
 
-beforeEach(() => { resetParleyAgents(); useParleyAgentsStore.setState({ supported: false }); });
+beforeEach(() => { resetParleyAgents(); useParleyAgentsStore.setState({ supported: false }); useHostStore.setState({ status: { state: 'connecting' } }); });
 afterEach(cleanup);
 
 it('хост без agents.list: вместо списка сообщение о новом хосте', () => {
@@ -101,4 +103,40 @@ it('событие store после монтирования обновляет 
   render(<AgentsView bridge={createFakeBridge()} />);
   act(() => ready({ agents: [agent('late')] }));
   expect(screen.getByText('Name late')).toBeTruthy();
+});
+
+const connectRuns = (methods: string[]): void => { useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods } }); };
+
+it('хост с agents.runNow: у агента кнопка Run now открывает форму запуска, Back возвращает к списку', async () => {
+  connectRuns(['agents.list', 'agents.runNow', 'agents.runs']);
+  ready({ agents: [agent('a')] });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.runs.runNow}: Name a` }));
+  expect(screen.getByRole('heading', { name: S.parleyAgents.runs.form.title('Name a') })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.runs.form.back }));
+  expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
+});
+
+it('хост без agents.runNow: кнопки Run now нет, блока запусков нет', () => {
+  connectRuns(['agents.list']);
+  ready({ agents: [agent('a')], runs: [makeRun('r1')] });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.queryByRole('button', { name: `${S.parleyAgents.runs.runNow}: Name a` })).toBeNull();
+  expect(screen.queryByRole('region', { name: S.parleyAgents.runs.title })).toBeNull();
+});
+
+it('запуски: список под агентами, строка открывает подробности, Back возвращает; запуск из стора появляется без перезагрузки', async () => {
+  connectRuns(['agents.list', 'agents.runNow', 'agents.runs']);
+  ready({ agents: [agent('a')] });
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.run', ({ runId }) => ({ run: makeDetail(runId, { state: 'done', summary: 'Found nothing odd' }) }));
+  render(<AgentsView bridge={bridge} />);
+  expect(screen.getByText(S.parleyAgents.runs.empty)).toBeTruthy();
+  act(() => ready({ runs: [makeRun('r1', { state: 'running' })] }));
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${S.parleyAgents.runs.open}`) }));
+  await screen.findByText('Found nothing odd');
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.runs.details.back }));
+  expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
 });

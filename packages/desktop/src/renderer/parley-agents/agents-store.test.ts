@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AgentSummary } from '@parley/protocol';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { makeRun } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const agent = (stem: string): AgentSummary => ({ stem, id: `parley:${stem}`, name: stem, description: `d ${stem}`, tools: ['files'], hash: 'h' });
@@ -61,5 +62,32 @@ describe('agents-store', () => {
     const state = useParleyAgentsStore.getState();
     expect(state.status).toBe('idle');
     expect(state.agents).toEqual([]);
+  });
+
+  it('loadRuns кладёт запуски; отказ хоста оставляет прежние', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('agents.runs', () => ({ runs: [makeRun('r1'), makeRun('r2')] }));
+    await useParleyAgentsStore.getState().loadRuns(bridge);
+    expect(useParleyAgentsStore.getState().runs.map(run => run.id)).toEqual(['r1', 'r2']);
+    bridge.setHandler('agents.runs', () => { throw new Error('boom'); });
+    await useParleyAgentsStore.getState().loadRuns(bridge);
+    expect(useParleyAgentsStore.getState().runs.map(run => run.id)).toEqual(['r1', 'r2']);
+  });
+
+  it('поздний ответ agents.runs не затирает новый, а сброс очищает запуски', async () => {
+    const bridge = createFakeBridge();
+    const first = deferred<{ runs: ReturnType<typeof makeRun>[] }>();
+    const second = deferred<{ runs: ReturnType<typeof makeRun>[] }>();
+    const answers = [first, second];
+    bridge.setHandler('agents.runs', () => answers.shift()!.promise);
+    const slow = useParleyAgentsStore.getState().loadRuns(bridge);
+    const fast = useParleyAgentsStore.getState().loadRuns(bridge);
+    second.resolve({ runs: [makeRun('new')] });
+    await fast;
+    first.resolve({ runs: [makeRun('old')] });
+    await slow;
+    expect(useParleyAgentsStore.getState().runs.map(run => run.id)).toEqual(['new']);
+    resetParleyAgents();
+    expect(useParleyAgentsStore.getState().runs).toEqual([]);
   });
 });

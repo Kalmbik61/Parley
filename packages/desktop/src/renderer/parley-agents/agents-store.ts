@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import type { UseBoundStore, StoreApi } from 'zustand';
-import type { AgentSummary } from '@parley/protocol';
+import type { AgentRunView, AgentSummary } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 
 export type AgentsBridge = Pick<ParleyBridge, 'call' | 'on'>;
@@ -16,11 +16,15 @@ export interface ParleyAgentsState {
   dir: string | null;
   agents: AgentSummary[];
   invalid: Array<{ file: string; code: string }>;
+  /** Запуски, новые первыми — как их отдаёт `agents.runs`. */
+  runs: AgentRunView[];
   load(bridge: AgentsBridge): Promise<void>;
+  loadRuns(bridge: AgentsBridge): Promise<void>;
 }
 
 /** Номер последнего запроса: ответ с другим номером запоздал и отбрасывается. */
 let lastRequest = 0;
+let lastRunsRequest = 0;
 
 export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = create<ParleyAgentsState>((set, get) => ({
   supported: false,
@@ -28,6 +32,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   dir: null,
   agents: [],
   invalid: [],
+  runs: [],
   load: async (bridge) => {
     const id = ++lastRequest;
     // Прежний список остаётся на экране, пока читается новый: «loading» только у первого чтения.
@@ -41,10 +46,21 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
       set({ status: 'error' });
     }
   },
+  loadRuns: async (bridge) => {
+    const id = ++lastRunsRequest;
+    try {
+      const result = await bridge.call('agents.runs', {});
+      if (id !== lastRunsRequest) return;
+      set({ runs: result.runs });
+    } catch {
+      // Прежний список остаётся: следующее событие или переподключение перечитает его.
+    }
+  },
 }));
 
 /** Сброс к пустому состоянию; запросы в полёте после него отбрасываются. */
 export function resetParleyAgents(): void {
   lastRequest += 1;
-  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [] });
+  lastRunsRequest += 1;
+  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], runs: [] });
 }

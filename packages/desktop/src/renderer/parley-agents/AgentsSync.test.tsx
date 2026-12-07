@@ -4,6 +4,7 @@ import { useHostStore } from '../store/host.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import type { FakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentsSync } from './AgentsSync.js';
+import { makeRun } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const connect = (methods: string[], connections = 1): void => {
@@ -38,7 +39,7 @@ describe('AgentsSync', () => {
     expect(listCalls(bridge)).toBe(0);
   });
 
-  it('agents.changed с what agents перечитывает, с runs и schedules — нет', async () => {
+  it('agents.changed с what agents перечитывает список, с runs и schedules — нет', async () => {
     connect(['agents.list']);
     const bridge = fixture();
     render(<AgentsSync bridge={bridge} />);
@@ -67,5 +68,43 @@ describe('AgentsSync', () => {
     act(() => connect(['rooms.send']));
     await waitFor(() => expect(useParleyAgentsStore.getState().agents).toEqual([]));
     expect(useParleyAgentsStore.getState().supported).toBe(false);
+  });
+
+  const runsCalls = (bridge: FakeBridge): number => bridge.calls.filter(call => call.method === 'agents.runs').length;
+  function runsFixture(): FakeBridge {
+    const bridge = fixture();
+    bridge.setHandler('agents.runs', () => ({ runs: [makeRun('r1')] }));
+    return bridge;
+  }
+
+  it('хост с agents.runs: запуски читаются при подключении, по agents.changed с runs и при переподключении; с agents и schedules — нет', async () => {
+    connect(['agents.list', 'agents.runs'], 1);
+    const bridge = runsFixture();
+    render(<AgentsSync bridge={bridge} />);
+    await waitFor(() => expect(useParleyAgentsStore.getState().runs.map(run => run.id)).toEqual(['r1']));
+    expect(runsCalls(bridge)).toBe(1);
+    act(() => { bridge.emit('agents.changed', { what: 'agents' }); bridge.emit('agents.changed', { what: 'schedules' }); });
+    expect(runsCalls(bridge)).toBe(1);
+    act(() => { bridge.emit('agents.changed', { what: 'runs' }); });
+    await waitFor(() => expect(runsCalls(bridge)).toBe(2));
+    act(() => connect(['agents.list', 'agents.runs'], 2));
+    await waitFor(() => expect(runsCalls(bridge)).toBe(3));
+  });
+
+  it('хост без agents.runs: ни одного вызова запусков, событие runs их не читает', async () => {
+    connect(['agents.list']);
+    const bridge = runsFixture();
+    render(<AgentsSync bridge={bridge} />);
+    await waitFor(() => expect(listCalls(bridge)).toBe(1));
+    act(() => { bridge.emit('agents.changed', { what: 'runs' }); });
+    expect(runsCalls(bridge)).toBe(0);
+  });
+
+  it('хост потерял agents.runs: запуски очищаются', async () => {
+    connect(['agents.list', 'agents.runs']);
+    render(<AgentsSync bridge={runsFixture()} />);
+    await waitFor(() => expect(useParleyAgentsStore.getState().runs.length).toBe(1));
+    act(() => connect(['agents.list']));
+    await waitFor(() => expect(useParleyAgentsStore.getState().runs).toEqual([]));
   });
 });

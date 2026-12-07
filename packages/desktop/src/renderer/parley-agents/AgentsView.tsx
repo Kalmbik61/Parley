@@ -1,9 +1,14 @@
-/** Вид вкладки «Agents»: шапка с Refresh и «New agent», список агентов и файлы, которые не удалось прочитать. */
+/** Вид вкладки «Agents»: шапка с Refresh и «New agent», список агентов с «Run now», запуски и файлы, которые не удалось прочитать. */
 import { useState } from 'react';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { useHostStore } from '../store/host.js';
+import { hostMethods } from '../lib/capabilities.js';
 import { AgentForm } from './AgentForm.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { RunDetails } from './RunDetails.js';
+import { RunNowForm } from './RunNowForm.js';
+import { RunsList } from './RunsList.js';
 
 const BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm hover:bg-accent';
 
@@ -17,14 +22,25 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const dir = useParleyAgentsStore(s => s.dir);
   const agents = useParleyAgentsStore(s => s.agents);
   const invalid = useParleyAgentsStore(s => s.invalid);
+  const runs = useParleyAgentsStore(s => s.runs);
   const load = useParleyAgentsStore(s => s.load);
+  const hostStatus = useHostStore(s => s.status);
+  const methods = hostMethods(hostStatus);
+  const canRun = methods.has('agents.runNow');
+  const showRuns = methods.has('agents.runs');
   /** Открытая форма: `'new'` — новый агент, строка — имя файла правимого; `null` — виден список. */
   const [form, setForm] = useState<'new' | string | null>(null);
+  /** Имя файла агента, для которого открыт «Run now»; `null` — не открыт. */
+  const [runNow, setRunNow] = useState<string | null>(null);
+  /** Запуск, открытый в подробностях. */
+  const [openRun, setOpenRun] = useState<string | null>(null);
 
   if (!supported) {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
   if (form !== null) return <AgentForm bridge={bridge} stem={form === 'new' ? null : form} onClose={() => setForm(null)} />;
+  if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
+  if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />;
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
   const empty = status === 'ready' && agents.length === 0 && invalid.length === 0;
 
@@ -51,6 +67,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
               <li key={agent.id} className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-2.5 text-sm" data-agent={agent.stem}>
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 flex-1 truncate font-medium" title={agent.name}>{agent.name}</span>
+                  {canRun && <button type="button" className={BUTTON} aria-label={`${S.parleyAgents.runs.runNow}: ${agent.name}`} onClick={() => setRunNow(agent.stem)}>{S.parleyAgents.runs.runNow}</button>}
                   <button type="button" className={BUTTON} aria-label={`${S.parleyAgents.edit}: ${agent.name}`} onClick={() => setForm(agent.stem)}>{S.parleyAgents.edit}</button>
                 </span>
                 <span className="truncate text-muted-foreground" title={agent.description}>{agent.description}</span>
@@ -65,6 +82,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
             ))}
           </ul>
         )}
+        {showRuns && <RunsList runs={runs} agentName={(stem) => agents.find(a => a.stem === stem)?.name ?? stem} onOpen={setOpenRun} />}
         {invalid.length > 0 && (
           <section aria-label={S.parleyAgents.invalidTitle} className="flex flex-col gap-1">
             <h3 className="px-1 text-sm font-medium">{S.parleyAgents.invalidTitle}</h3>
