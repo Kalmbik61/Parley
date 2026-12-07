@@ -155,6 +155,35 @@ async function makeRepo(marker = 'main'): Promise<string> {
   return root;
 }
 
+/**
+ * Пути, которые ответ `git_show` называет сам: строки `diff --git a/… b/…`, `--- a/…`, `+++ b/…` и строки сводки
+ * `путь | N`. Сравнивать подстроки нельзя: имя `secret` — часть читаемого `secretary.md`.
+ */
+function namedPaths(text: string): string[] {
+  const found = new Set<string>();
+  for (const line of text.split('\n')) {
+    const diff = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+    if (diff !== null) {
+      found.add(diff[1] ?? '');
+      found.add(diff[2] ?? '');
+      continue;
+    }
+    const side = /^(?:---|\+\+\+) [ab]\/(.+)$/.exec(line);
+    if (side !== null) {
+      found.add(side[1] ?? '');
+      continue;
+    }
+    const stat = /^ (\S.*?) +\| +\d+/.exec(line);
+    if (stat !== null) found.add(stat[1] ?? '');
+  }
+  return [...found];
+}
+
+/** Названные в ответе пути, которые под запретом: по списку тестов целиком или по разбору имени. Пустой список — утечки нет. */
+function deniedPathsNamed(text: string): string[] {
+  return namedPaths(text).filter((named) => DENIED_TRACKED.includes(named) || isDeniedPath(named));
+}
+
 const admission = (projectPath: string): RunAdmission => ({ runId: 'run-1', agent: 'reviewer', projectPath, tools: [] });
 const replyText = (reply: RunToolReply): string => ('text' in reply.body ? reply.body.text : reply.body.error);
 
@@ -506,11 +535,13 @@ describe('git_log и git_show', () => {
       expect(result.text).toContain('+line 11');
       expect(result.text).not.toContain('CHANGED_MARKER');
       expect(result.text).not.toContain(DENIED_MARKER);
-      for (const name of DENIED_TRACKED) expect(result.text, name).not.toContain(name);
+      expect(namedPaths(result.text)).toContain('src/app.ts');
+      expect(deniedPathsNamed(result.text)).toEqual([]);
     }
     const first = await call(root, 'git_show', { commit: git(root, 'rev-parse', 'HEAD~1').trim() });
     expect(first.text).not.toContain(DENIED_MARKER);
-    for (const name of DENIED_TRACKED) expect(first.text, name).not.toContain(name);
+    expect(namedPaths(first.text).length).toBeGreaterThan(0);
+    expect(deniedPathsNamed(first.text)).toEqual([]);
   });
 
   it('git_show с путём: запрещённый путь даёт пустой ответ без содержимого, обычный — изменения только этого файла', async () => {
@@ -761,6 +792,16 @@ describe('аргументы git и тексты ответов', () => {
       expect(reply.text).not.toMatch(/never|dangerous|yolo|full-auto|danger-full|hooks/);
       expect(reply.text).not.toMatch(/[^\x20-\x7e]/);
     }
+  });
+});
+
+describe('сравнение путей в ответах', () => {
+  it('deniedPathsNamed ловит настоящую утечку и не путает читаемое имя с запретным по подстроке', () => {
+    const leak = `diff --git a/config/${SECRET_SINGULAR} b/config/${SECRET_SINGULAR}\n--- a/config/${SECRET_SINGULAR}\n+++ b/config/${SECRET_SINGULAR}\n config/${SECRET_SINGULAR} | 1 +\n`;
+    expect(deniedPathsNamed(leak)).toEqual([`config/${SECRET_SINGULAR}`]);
+    const readable = `diff --git a/docs/${SECRET_SINGULAR}ary.md b/docs/${SECRET_SINGULAR}ary.md\n+++ b/docs/${SECRET_SINGULAR}ary.md\n docs/${SECRET_SINGULAR}ary.md | 1 +\n`;
+    expect(namedPaths(readable)).toEqual([`docs/${SECRET_SINGULAR}ary.md`]);
+    expect(deniedPathsNamed(readable)).toEqual([]);
   });
 });
 
