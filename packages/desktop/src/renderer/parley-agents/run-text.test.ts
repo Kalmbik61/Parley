@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRunState } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
-import { runCancellable, runDot, runReasonText, runStateText } from './run-text.js';
+import { formatDuration } from '../lib/metrics-line.js';
+import { runCancellable, runDot, runDurationText, runReasonText, runStateText } from './run-text.js';
 
 const R = S.parleyAgents.runs;
 const STATES: AgentRunState[] = ['queued', 'running', 'done', 'nothing', 'needs_human', 'failed', 'interrupted', 'skipped'];
@@ -40,5 +41,25 @@ describe('run-text', () => {
 
   it('отменить можно только ждущий и идущий', () => {
     expect(STATES.filter(runCancellable)).toEqual(['queued', 'running']);
+  });
+
+  it('длительность: до минуты — секунды, с минуты — общий формат', () => {
+    const start = '2026-12-07T10:00:00.000Z';
+    const at = (seconds: number): string => new Date(Date.parse(start) + seconds * 1000).toISOString();
+    const text = (seconds: number): string => runDurationText({ startedAt: start, endedAt: at(seconds) }, 0);
+    expect(text(0)).toBe(R.details.seconds(0));
+    expect(text(5)).toBe(R.details.seconds(5));
+    expect(text(59)).toBe(R.details.seconds(59));
+    expect(text(60)).toBe(formatDuration(60_000));
+    expect(text(150)).toBe(formatDuration(150_000));
+    expect(text(59.9)).toBe(R.details.seconds(59));
+  });
+
+  it('идущий запуск считается от старта до «сейчас»; не начатый — тире', () => {
+    const start = Date.parse('2026-12-07T10:00:00.000Z');
+    expect(runDurationText({ startedAt: new Date(start).toISOString(), endedAt: null }, start + 12_000)).toBe(R.details.seconds(12));
+    expect(runDurationText({ startedAt: new Date(start).toISOString(), endedAt: null }, start - 5_000)).toBe(R.details.seconds(0));
+    expect(runDurationText({ startedAt: null, endedAt: null }, start)).toBe(R.details.notStarted);
+    expect(runDurationText({ startedAt: null, endedAt: '2026-12-07T10:00:00.000Z' }, start)).toBe(R.details.notStarted);
   });
 });

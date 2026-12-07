@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
+import { useProvidersStore } from '../store/providers.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 import { makeDetail, makeRun } from './fixtures.js';
@@ -8,7 +9,7 @@ import { RunDetails } from './RunDetails.js';
 import { runStateText } from './run-text.js';
 
 const D = S.parleyAgents.runs.details;
-beforeEach(() => { resetParleyAgents(); });
+beforeEach(() => { resetParleyAgents(); useProvidersStore.setState({ providers: [] }); });
 afterEach(cleanup);
 
 function setup(detail: ReturnType<typeof makeDetail> | null) {
@@ -85,4 +86,23 @@ it('запуска нет — сообщение и Back; Back закрывае�
   await screen.findByText(D.gone);
   fireEvent.click(screen.getByRole('button', { name: D.back }));
   expect(onClose).toHaveBeenCalled();
+});
+
+it('длительность законченного запуска: секунды до минуты, дальше общий формат', async () => {
+  setup(makeDetail('r1', { state: 'done', startedAt: '2026-12-07T10:00:00.000Z', endedAt: '2026-12-07T10:00:12.000Z' }));
+  await screen.findByText(D.seconds(12));
+});
+
+it('запуск без старта: длительность — тире', async () => {
+  setup(makeDetail('r1', { state: 'interrupted', reason: 'cancelled', startedAt: null }));
+  await screen.findByText(D.notStarted);
+});
+
+it('провайдер: известный показан названием, неизвестный — id; модель рядом', async () => {
+  useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude Code' } as never] });
+  setup(makeDetail('r1', { provider: 'claude', model: 'opus' }));
+  await screen.findByText('Claude Code · opus');
+  cleanup();
+  setup(makeDetail('r1', { provider: 'mystery', model: null }));
+  await screen.findByText('mystery');
 });

@@ -2,6 +2,8 @@
 import type { AgentRunState, AgentRunView } from '@parley/protocol';
 import type { DotState } from '@parley/core/session-state';
 import { S } from '../../shared/strings.js';
+import { isoMs } from '../lib/iso-time.js';
+import { formatDuration } from '../lib/metrics-line.js';
 
 /** Причина словами; код, которого нет в каталоге, показывается как есть. */
 export function runReasonText(reason: string): string {
@@ -31,3 +33,17 @@ export function runDot(state: AgentRunState): DotState {
 
 /** Запуск ещё можно отменить. */
 export const runCancellable = (state: AgentRunState): boolean => state === 'queued' || state === 'running';
+
+/**
+ * Длительность запуска для подробностей: до минуты — секунды (запуск обычно идёт 10–120 с), с минуты — как у общего
+ * `formatDuration` (его не меняем: он нужен другим экранам). Идущий запуск считается от старта до `nowMs`;
+ * тире — только если запуск не начинался (в очереди, отменён в очереди, пропущен).
+ */
+export function runDurationText(run: Pick<AgentRunView, 'startedAt' | 'endedAt'>, nowMs: number): string {
+  const D = S.parleyAgents.runs.details;
+  const started = run.startedAt === null ? null : isoMs(run.startedAt);
+  if (started === null) return D.notStarted;
+  const ended = run.endedAt === null ? null : isoMs(run.endedAt);
+  const ms = Math.max(0, (ended ?? nowMs) - started);
+  return ms < 60_000 ? D.seconds(Math.floor(ms / 1000)) : formatDuration(ms);
+}

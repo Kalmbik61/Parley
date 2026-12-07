@@ -8,14 +8,14 @@ import type { AgentRunDetail } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { AgentStateDot } from '../components/AgentStateDot.js';
-import { isoMs } from '../lib/iso-time.js';
-import { formatDuration, formatTokens } from '../lib/metrics-line.js';
+import { formatTokens } from '../lib/metrics-line.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { useNow } from '../lib/use-now.js';
+import { useProvidersStore } from '../store/providers.js';
 import { Button } from '../ui/button.js';
 import { useParleyAgentsStore } from './agents-store.js';
-import { runCancellable, runDot, runReasonText, runStateText } from './run-text.js';
+import { runCancellable, runDot, runDurationText, runReasonText, runStateText } from './run-text.js';
 
 export interface RunDetailsProps {
   bridge: ParleyBridge;
@@ -28,6 +28,7 @@ export function RunDetails({ bridge, runId, onClose }: RunDetailsProps): JSX.Ele
   const row = useParleyAgentsStore(s => s.runs.find(run => run.id === runId));
   const agents = useParleyAgentsStore(s => s.agents);
   const agentName = (stem: string): string => agents.find(a => a.stem === stem)?.name ?? stem;
+  const providers = useProvidersStore(s => s.providers);
   const [run, setRun] = useState<AgentRunDetail | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -72,9 +73,8 @@ export function RunDetails({ bridge, runId, onClose }: RunDetailsProps): JSX.Ele
     }
   };
 
-  const started = run.startedAt === null ? null : isoMs(run.startedAt);
-  const ended = run.endedAt === null ? null : isoMs(run.endedAt);
-  const duration = started === null ? null : Math.max(0, (ended ?? now.getTime()) - started);
+  // Название провайдера — из того же списка, что у формы; нет в списке — id.
+  const providerLabel = providers.find(p => p.id === run.provider)?.label ?? run.provider;
   const usage = run.usage;
   const field = (label: string, value: string, extra?: string): JSX.Element => (
     <div className="flex min-w-0 flex-col gap-0.5">
@@ -95,9 +95,9 @@ export function RunDetails({ bridge, runId, onClose }: RunDetailsProps): JSX.Ele
         {field(D.summary, run.summary === '' ? D.noSummary : run.summary, run.summary === '' ? 'text-muted-foreground' : 'whitespace-pre-wrap break-words')}
         {field(D.task, run.task, 'whitespace-pre-wrap break-words')}
         {field(D.project, projectName(run.projectPath) + ` — ${run.projectPath}`)}
-        {field(D.provider, run.model === null ? run.provider : `${run.provider} · ${run.model}`)}
+        {field(D.provider, run.model === null ? providerLabel : `${providerLabel} · ${run.model}`)}
         {field(D.created, relativeTime(run.createdAt, now))}
-        {duration !== null && field(D.duration, formatDuration(duration))}
+        {field(D.duration, runDurationText(run, now.getTime()))}
         {usage !== null && (usage.inputTokens !== null || usage.outputTokens !== null)
           && field(D.tokens, D.tokensValue(usage.inputTokens === null ? '?' : formatTokens(usage.inputTokens), usage.outputTokens === null ? '?' : formatTokens(usage.outputTokens)))}
         {usage !== null && usage.costUsd !== null && field(D.cost, D.costValue(usage.costUsd))}
