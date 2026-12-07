@@ -112,6 +112,9 @@ type Stop =
 /** Ошибка подготовки с текстом для человека: итог `start`. */
 class StartError extends Error {}
 
+/** Подготовка прервана остановкой (отмена или предел минут): не сбой, итог берётся из причины остановки. */
+class Halted extends Error {}
+
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 /** Каталог или один из его предков содержит `.git` (или проверить не удалось): запуск в репозитории не доказан. */
@@ -143,6 +146,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
     let handle: TurnHandle | null = null;
     let token = '';
     let agentHash: string | null = null;
+    // Сигнал остановки для гонки подготовки: любой await подготовки соревнуется с ним (см. `guard`).
+    let signalStop: () => void = () => {};
+    const stopped = new Promise<void>((resolve) => { signalStop = resolve; });
 
     // Токен нигде не печатается; на случай, если CLI повторит его в stderr, из текстов он вырезается.
     const scrub = (text: string): string => (token === '' ? text : text.split(token).join('[redacted]'));
@@ -152,57 +158,38 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
       // Канал инструментов закрывается сразу: поздний `finish` процесса уже ничего не запишет.
       deps.tokens.revoke(request.runId);
       handle?.cancel();
+      signalStop();
     };
 
     /** Чтение через функцию: TS не сужает `stop` после проверок, хотя его пишут замыкания. */
     const stopNow = (): Stop | null => stop;
+    /** Остановка пришла (отмена или предел минут): подготовка прекращается, итог берётся из причины. */
+    const halt = (): void => {
+      if (stopNow() !== null) throw new Halted();
+    };
+    /**
+     * Один await подготовки: ждёт ответ зависимости, но не дольше остановки. Поздний ответ зависшей зависимости
+     * ничего не меняет: после гонки причина остановки проверяется, и при ней результат отбрасывается.
+     */
+    const guard = async <T>(work: Promise<T>): Promise<T> => {
+      await Promise.race([work, stopped]);
+      halt();
+      return work;
+    };
     const empty = { calls: 0, toolRefs: [] as RunRecord['toolRefs'], usage: null, providerSessionId: null };
     const failed = (reason: RunFailure, summary: string, extra: Partial<RunResult> = {}): RunResult => {
       deps.log?.(`Agent run ${request.runId} failed: ${reason}`);
       return { end: { state: 'failed', reason, summary: scrub(clip(summary, 2000)) }, agentHash, ...empty, ...extra };
     };
+    const interrupted = (): RunResult => ({ end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...empty });
 
     const execute = async (): Promise<RunResult> => {
-      // 1. Агент.
-      const parsed = await readParleyAgent(request.agent, deps.home);
-      if (parsed === null) return failed('agent-missing', `The agent file "${request.agent}" does not exist.`);
-      if (parsed.status === 'invalid') return failed('agent-invalid', `The agent file "${request.agent}" is not valid (${parsed.code}).`);
-      const agent = parsed.agent;
-      agentHash = agent.hash;
-      if (request.expectedHash !== null && agent.hash !== request.expectedHash) {
-        return failed('agent-changed', `The agent "${request.agent}" was edited after the schedule was saved.`);
-      }
-      if (stopNow() !== null) return interrupted();
-
-      // 2. Провайдер и команда. Команду собирает только `agentRunCommand`: путь конфига известен заранее, токен в аргументы не входит.
-      if (!RUN_ID.test(request.runId)) return failed('start', 'The run id is not valid.');
-      const entry = (await deps.providers())[request.provider];
-      if (entry === undefined) return failed('provider-not-ready', `Unknown provider ${request.provider}.`);
-      const tools = runToolNames(agent.tools);
+      // Предел минут считается с первой строки запуска по тем же настенным часам, что и сторож процесса.
+      const limitMs = (Number.isFinite(request.maxMinutes) && request.maxMinutes > 0 ? request.maxMinutes : RUN_MINUTES_DEFAULT) * 60_000;
+      const limitText = `The run exceeded ${Math.round(limitMs / 60_000)} minutes and was stopped.`;
+      const startedAt = now();
       const runDir = path.join(deps.home, 'agents', 'runs', request.runId);
       const mcpFile = path.join(runDir, 'mcp.json');
-      const systemPrompt = agentRunPrompt({
-        name: agent.name, instructions: agent.instructions, task: request.task, project: request.projectPath, tools,
-      });
-      let command: ReturnType<typeof agentRunCommand>;
-      try {
-        command = agentRunCommand(entry, {
-          prompt: `${TASK_PREFIX}${request.task}`,
-          ...(request.model === null ? {} : { model: request.model }),
-          mcpConfig: mcpFile,
-          systemPrompt,
-        });
-      } catch (error) {
-        return failed('start', (error as Error).message);
-      }
-      if (command === null) return failed('provider-not-ready', `${entry.label} can't run agents without a person.`);
-      const problem = await deps.ready(entry);
-      if (problem !== null) return failed('provider-not-ready', problem);
-      const url = deps.endpointUrl();
-      if (url === null) return failed('start', 'Parley is still starting — try again.');
-      if (stopNow() !== null) return interrupted();
-
-      // 3. Токен с допуском; дальше всё внутри try, чей finally его отзывает.
       const seen = {
         text: '',
         providerSessionId: null as string | null,
@@ -211,29 +198,75 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         sawStart: false,
         error: null as string | null,
       };
-      let watch: ReturnType<typeof setInterval> | null = null;
+      // Предел минут: у `runTurn` свой таймер, и отдельно настенные часы (спящий ноутбук не продлевает запуск).
+      const watch = setInterval(() => {
+        if (stop === null && now() - startedAt >= limitMs) setStop({ kind: 'timeout' });
+      }, RUN_WATCH_MS);
+      watch.unref();
+      // Папку запуска убирает только тот, кто её создал (id запуска сначала проверен).
+      let owned = false;
       try {
-        token = deps.tokens.issue({ runId: request.runId, agent: request.agent, projectPath: request.projectPath, tools });
+        // 1. Агент.
+        const parsed = await guard(readParleyAgent(request.agent, deps.home));
+        if (parsed === null) return failed('agent-missing', `The agent file "${request.agent}" does not exist.`);
+        if (parsed.status === 'invalid') return failed('agent-invalid', `The agent file "${request.agent}" is not valid (${parsed.code}).`);
+        const agent = parsed.agent;
+        agentHash = agent.hash;
+        if (request.expectedHash !== null && agent.hash !== request.expectedHash) {
+          return failed('agent-changed', `The agent "${request.agent}" was edited after the schedule was saved.`);
+        }
+        halt();
 
-        // 4. Папка запуска: 0700, внутри конфиг MCP с токеном 0600. Промпт идёт в аргумент, файла для него нет.
-        await privateDir(path.join(deps.home, 'agents', 'runs'));
-        await privateDir(runDir);
-        await writeFile(mcpFile, agentRunMcpJson({ url, token }), { mode: 0o600 });
-        await chmod(mcpFile, 0o600);
+        // 2. Провайдер и команда. Команду собирает только `agentRunCommand`: путь конфига известен заранее, токен в аргументы не входит.
+        if (!RUN_ID.test(request.runId)) return failed('start', 'The run id is not valid.');
+        const entry = (await guard(deps.providers()))[request.provider];
+        if (entry === undefined) return failed('provider-not-ready', `Unknown provider ${request.provider}.`);
+        const tools = runToolNames(agent.tools);
+        const systemPrompt = agentRunPrompt({
+          name: agent.name, instructions: agent.instructions, task: request.task, project: request.projectPath, tools,
+        });
+        let command: ReturnType<typeof agentRunCommand>;
+        try {
+          command = agentRunCommand(entry, {
+            prompt: `${TASK_PREFIX}${request.task}`,
+            ...(request.model === null ? {} : { model: request.model }),
+            mcpConfig: mcpFile,
+            systemPrompt,
+          });
+        } catch (error) {
+          return failed('start', (error as Error).message);
+        }
+        if (command === null) return failed('provider-not-ready', `${entry.label} can't run agents without a person.`);
+        const problem = await guard(deps.ready(entry));
+        if (problem !== null) return failed('provider-not-ready', problem);
+        const url = deps.endpointUrl();
+        if (url === null) return failed('start', 'Parley is still starting — try again.');
+        halt();
 
-        // 5. Нейтральная постоянная рабочая папка вне репозиториев git.
+        // 3. Всё, что может ждать внешний мир, — до токена: папки, рабочая папка с проверкой репозитория, бинарь, окружение.
+        owned = true;
+        await guard(privateDir(path.join(deps.home, 'agents', 'runs')));
+        await guard(privateDir(runDir));
+        // Нейтральная постоянная рабочая папка вне репозиториев git.
         const workdir = path.join(deps.home, 'agents', 'workdir');
-        await privateDir(workdir);
-        const repository = await repositoryAbove(workdir);
+        await guard(privateDir(workdir));
+        const repository = await guard(repositoryAbove(workdir));
         if (repository !== null) {
           throw new StartError(`The agent working folder sits inside a git repository (${repository}); an unattended run needs a folder outside any repository.`);
         }
-        const binary = await deps.binary(command.command);
+        const binary = await guard(deps.binary(command.command));
         // `agentRunEnv` — последним: переменные сессии не проходят ни из окружения хоста, ни из ответа `launchEnv`.
-        const env = agentRunEnv(await deps.launchEnv(entry));
-        if (stopNow() !== null) return interrupted();
+        const env = agentRunEnv(await guard(deps.launchEnv(entry)));
+        halt();
 
-        // 6. Разбор потока: сырая строка сначала идёт сторожу, потом обычному разборщику семейства.
+        // 4. Токен с допуском выдаётся как можно позже: сразу перед записью конфига MCP (0600) в папку запуска (0700) и стартом процесса.
+        // Промпт идёт в аргумент, файла для него нет.
+        token = deps.tokens.issue({ runId: request.runId, agent: request.agent, projectPath: request.projectPath, tools });
+        halt();
+        await guard(writeFile(mcpFile, agentRunMcpJson({ url, token }), { mode: 0o600 }));
+        await guard(chmod(mcpFile, 0o600));
+
+        // 5. Разбор потока: сырая строка сначала идёт сторожу, потом обычному разборщику семейства.
         const parse = (line: string): AssistantStreamEvent[] => {
           if (stop !== null) return [];
           const alarm = streamAlarm(FAMILY, line);
@@ -260,14 +293,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
           else if (event.type === 'error' && seen.error === null) seen.error = event.message;
         };
 
-        // 8. Предел минут: у `runTurn` свой таймер, и отдельно настенные часы (спящий ноутбук не продлевает запуск).
-        const limitMs = (Number.isFinite(request.maxMinutes) && request.maxMinutes > 0 ? request.maxMinutes : RUN_MINUTES_DEFAULT) * 60_000;
-        const startedAt = now();
+        // 6. Старт. Остановка, пришедшая после последнего await, процесс не стартует.
+        halt();
         handle = run({ command: binary, args: command.args, env, cwd: workdir, parse, timeoutMs: limitMs }, onEvent);
-        watch = setInterval(() => {
-          if (stop === null && now() - startedAt >= limitMs) setStop({ kind: 'timeout' });
-        }, RUN_WATCH_MS);
-        watch.unref();
         // Тревога, пришедшая, пока `run` ещё не вернул ручку, или отмена в этот момент.
         if (stopNow() !== null) handle.cancel();
         // 7. pid — очереди, которая убьёт сироту после перезапуска хоста.
@@ -283,39 +311,43 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         const record = deps.tokens.peek(request.runId);
         const extra = { calls: record.calls, toolRefs: record.toolRefs, usage: seen.usage, providerSessionId: seen.providerSessionId };
         const tail = clip(seen.text.slice(-TAIL_KEEP), TAIL_KEEP);
-        const stopped = stopNow();
+        const stoppedBy = stopNow();
 
         // 10. Итог. Тревога сторожа сильнее всего: чужой инструмент — запуск не доказан, что бы ни записал `finish`.
-        if (stopped !== null && (stopped.kind === 'tool-escape' || stopped.kind === 'unknown-event')) {
-          const what = stopped.kind === 'tool-escape' ? 'A tool outside the agent channel was seen' : 'An unknown stream event was seen';
-          return failed(stopped.kind, `${what} (${clip(stopped.detail, 80)}); the run was stopped.`, extra);
+        if (stoppedBy !== null && (stoppedBy.kind === 'tool-escape' || stoppedBy.kind === 'unknown-event')) {
+          const what = stoppedBy.kind === 'tool-escape' ? 'A tool outside the agent channel was seen' : 'An unknown stream event was seen';
+          return failed(stoppedBy.kind, `${what} (${clip(stoppedBy.detail, 80)}); the run was stopped.`, extra);
         }
         // Записанный хостом `finish` важнее любого позднего сбоя процесса: отмены, предела, кода выхода.
         if (record.finish !== null) return { end: { state: record.finish.outcome, summary: scrub(record.finish.summary) }, agentHash, ...extra };
-        if (stopped?.kind === 'cancelled') return { end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...extra };
-        if (stopped?.kind === 'timeout') return failed('timeout', `The run exceeded ${Math.round(limitMs / 60_000)} minutes and was stopped.`, extra);
+        if (stoppedBy?.kind === 'cancelled') return { end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...extra };
+        if (stoppedBy?.kind === 'timeout') return failed('timeout', limitText, extra);
         if (seen.turnLimit) return failed('turn-limit', 'The run reached its turn limit without calling finish.', extra);
         if (end.ok) return failed('no-result', `The agent ended without calling finish.${tail === '' ? '' : ` Its last words: ${tail}`}`, extra);
         if (end.kind === 'cancelled') return { end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...extra };
-        if (end.kind === 'timeout') return failed('timeout', `The run exceeded ${Math.round(limitMs / 60_000)} minutes and was stopped.`, extra);
+        if (end.kind === 'timeout') return failed('timeout', limitText, extra);
         if (end.kind === 'limit') return failed('limit', `The provider's usage limit was reached: ${clip(end.message, MESSAGE_KEEP)}`, extra);
         if (end.kind === 'start') return failed('start', `The CLI did not start: ${clip(end.message, MESSAGE_KEEP)}`, extra);
         if (seen.error !== null) return failed('other', `The CLI reported an error: ${clip(seen.error, MESSAGE_KEEP)}`, extra);
         return failed('no-result', `The agent ended without calling finish.${tail === '' ? '' : ` Its last words: ${tail}`}`, extra);
       } catch (error) {
         handle?.cancel();
+        if (error instanceof Halted) {
+          // Остановка во время подготовки: причина та же, что у остановки после старта.
+          return stopNow()?.kind === 'timeout' ? failed('timeout', limitText) : interrupted();
+        }
         const message = error instanceof StartError ? error.message : (error as Error).message;
         return failed(handle === null ? 'start' : 'other', message);
       } finally {
         // 9. Что бы ни случилось: токен отозван, записи забраны, папка запуска удалена.
-        if (watch !== null) clearInterval(watch);
-        deps.tokens.revoke(request.runId);
-        deps.tokens.take(request.runId);
-        await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
+        clearInterval(watch);
+        if (owned) {
+          deps.tokens.revoke(request.runId);
+          deps.tokens.take(request.runId);
+          await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
+        }
       }
     };
-
-    const interrupted = (): RunResult => ({ end: { state: 'interrupted', summary: 'The run was cancelled.' }, agentHash, ...empty });
 
     const done = execute().catch((error: unknown): RunResult => failed('start', (error as Error).message));
     return { cancel: () => setStop({ kind: 'cancelled' }), done };

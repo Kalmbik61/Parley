@@ -459,16 +459,20 @@ describe('исполнитель запуска: итоги', () => {
     await expectClean(s);
   });
 
-  it('отмена до старта процесса — interrupted, процесс не запускается, токен не остаётся', async () => {
+  it('отмена до старта процесса — interrupted, процесс не запускается, токен не выдавался', async () => {
+    // Порядок подготовки: бинарь и окружение — до токена, поэтому на зависшем `launchEnv` токена ещё нет.
     let release: (value: NodeJS.ProcessEnv) => void = () => {};
     const gate = new Promise<NodeJS.ProcessEnv>((resolve) => { release = resolve; });
-    const s = setup({ deps: { launchEnv: () => gate } });
+    const entered = vi.fn();
+    const s = setup({ deps: { launchEnv: () => { entered(); return gate; } } });
     const handle = s.execute(request());
-    await vi.waitFor(() => expect(s.issued).toHaveLength(1));
+    await vi.waitFor(() => expect(entered).toHaveBeenCalled());
+    expect(s.issued).toEqual([]);
     handle.cancel();
     release({});
     expect((await handle.done).end.state).toBe('interrupted');
     expect(s.run).not.toHaveBeenCalled();
+    expect(s.issued).toEqual([]);
     await expectClean(s);
   });
 });
@@ -550,29 +554,30 @@ describe('исполнитель запуска: уборка при любом 
   });
 
   // Каждый случай — отдельный тест со своим чистым домом (`beforeEach`): сбойный запуск оставляет `agents/runs` пустой папкой.
-  it('launchEnv бросает исключение: start, процесс не запущен, токен отозван, папка запуска удалена', async () => {
+  it('launchEnv бросает исключение: start, процесс не запущен, токена не было, папка запуска удалена', async () => {
     const s = setup({ deps: { launchEnv: async () => { throw new Error('keychain is locked'); } } });
     const result = await s.execute(request()).done;
     expect(stateOf(result)).toBe('failed:start');
     expect(result.end.summary).toContain('keychain is locked');
     expect(s.run).not.toHaveBeenCalled();
-    expect(s.issued).toHaveLength(1);
+    // окружение строится до токена: токен на этом сбое не выдавался
+    expect(s.issued).toEqual([]);
     await expectClean(s);
   });
 
-  it('binary бросает исключение: start, процесс не запущен, токен отозван, папка запуска удалена', async () => {
+  it('binary бросает исключение: start, процесс не запущен, токена не было, папка запуска удалена', async () => {
     const s = setup({ deps: { binary: async () => { throw new Error('claude is not installed'); } } });
     const result = await s.execute(request()).done;
     expect(stateOf(result)).toBe('failed:start');
     expect(result.end.summary).toContain('claude is not installed');
     expect(s.run).not.toHaveBeenCalled();
-    expect(s.issued).toHaveLength(1);
+    expect(s.issued).toEqual([]);
     await expectClean(s);
   });
 
-  it('папку запуска создать нельзя (на месте agents/runs лежит файл): start, токен выдан и отозван, процесса нет, следов нет', async () => {
+  it('папку запуска создать нельзя (на месте agents/runs лежит файл): start, токена не было, процесса нет, следов нет', async () => {
     // Бросает `mkdir(<дом>/agents/runs, { recursive: true })` в `privateDir`: путь занят обычным файлом (EEXIST).
-    // Это уже после `tokens.issue`, внутри `try`, поэтому `catch` даёт `start`, а `finally` отзывает токен.
+    // Папки создаются до токена, поэтому токен на этом сбое не выдавался; рабочую папку после сбоя никто не создаёт.
     const blocker = path.join(home, 'agents', 'runs');
     await writeFile(blocker, 'not a folder');
     const s = setup();
@@ -580,10 +585,8 @@ describe('исполнитель запуска: уборка при любом 
     expect(stateOf(result)).toBe('failed:start');
     expect(s.run).not.toHaveBeenCalled();
     expect(s.started).not.toHaveBeenCalled();
-    expect(s.issued).toHaveLength(1);
-    expect(s.tokens.admissionOf(s.issued[0]!)).toBeNull();
+    expect(s.issued).toEqual([]);
     expect(s.tokens.peek('run-1')).toEqual({ calls: 0, toolRefs: [], finish: null });
-    expect(JSON.stringify(result)).not.toContain(s.issued[0]!);
     // от запуска не осталось ничего: блокирующий файл цел, рабочую папку и папку запуска никто не создал
     expect(statSync(blocker).isFile()).toBe(true);
     expect((await readdir(path.join(home, 'agents'))).sort()).toEqual(['reviewer.md', 'runs']);
@@ -621,5 +624,101 @@ describe('исполнитель запуска: уборка при любом 
     await vi.advanceTimersByTimeAsync(RUN_WATCH_MS);
     expect(stateOf(await handle.done)).toBe('failed:timeout');
     await expectClean(s);
+  });
+});
+
+type Hung = 'providers' | 'ready' | 'binary' | 'launchEnv';
+const HUNG: Hung[] = ['providers', 'ready', 'binary', 'launchEnv'];
+/** Зависимость, которая ждёт ворота (пока их не откроют — «навсегда»); `entered` — её позвали. */
+function hanging(which: Hung) {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const entered = vi.fn();
+  const deps: Record<Hung, Partial<RunExecutorDeps>> = {
+    providers: { providers: async () => { entered(); await gate; return { claude: entry }; } },
+    ready: { ready: async () => { entered(); await gate; return null; } },
+    binary: { binary: async (command) => { entered(); await gate; return `/bin/${command}`; } },
+    launchEnv: { launchEnv: async () => { entered(); await gate; return { PATH: '/usr/bin' }; } },
+  };
+  return { deps: deps[which], entered, release };
+}
+/** Дать отработать всем уже готовым продолжениям (при настоящих таймерах). */
+const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+describe('исполнитель запуска: подготовка не висит вечно', () => {
+  for (const which of HUNG) {
+    it(`${which} не отвечает: отмена завершает запуск как interrupted, процесса и токена нет; поздний ответ ничего не меняет`, async () => {
+      const hung = hanging(which);
+      const s = setup({ deps: hung.deps });
+      const handle = s.execute(request());
+      await vi.waitFor(() => expect(hung.entered).toHaveBeenCalled());
+      handle.cancel();
+      const result = await handle.done;
+      expect(result.end).toEqual({ state: 'interrupted', summary: 'The run was cancelled.' });
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.started).not.toHaveBeenCalled();
+      expect(s.issued).toEqual([]);
+      await expectClean(s);
+      // зависший ответ приходит позже: процесс не стартует, токен не выдаётся, следов нет
+      hung.release();
+      await flush();
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.issued).toEqual([]);
+      await expectClean(s);
+    });
+
+    it(`${which} не отвечает: часы за пределом минут — timeout, процесса и токена нет; поздний ответ ничего не меняет`, async () => {
+      vi.useFakeTimers();
+      let clock = 1_000_000;
+      const hung = hanging(which);
+      const s = setup({ deps: { ...hung.deps, now: () => clock } });
+      const handle = s.execute(request({ maxMinutes: 5 }));
+      await vi.waitFor(() => expect(hung.entered).toHaveBeenCalled());
+      clock += 6 * 60_000;
+      await vi.advanceTimersByTimeAsync(RUN_WATCH_MS);
+      const result = await handle.done;
+      expect(stateOf(result)).toBe('failed:timeout');
+      expect(result.end.summary).toContain('5 minutes');
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.issued).toEqual([]);
+      await expectClean(s);
+      hung.release();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(s.run).not.toHaveBeenCalled();
+      expect(s.issued).toEqual([]);
+      await expectClean(s);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  }
+
+  it('токен выдаётся после binary, launchEnv и проверки репозитория, перед записью конфига', async () => {
+    const issuedAt: Record<string, number> = {};
+    const s: ReturnType<typeof setup> = setup({
+      deps: {
+        binary: async (command) => { issuedAt.binary = s.issued.length; return `/bin/${command}`; },
+        launchEnv: async () => { issuedAt.launchEnv = s.issued.length; return { PATH: '/usr/bin' }; },
+      },
+      during: () => { issuedAt.spawn = s.issued.length; },
+    });
+    await s.execute(request()).done;
+    expect(issuedAt).toEqual({ binary: 0, launchEnv: 0, spawn: 1 });
+  });
+
+  it('отмена сразу после выдачи токена: токен отзван, конфиг не пишется, процесса нет, папка убрана', async () => {
+    // Токен уже выдан, процесса ещё нет: отмена приходит синхронно из `issue`.
+    let cancel: () => void = () => {};
+    const real = createRunTokens(() => 7);
+    const issued: string[] = [];
+    const tokens: RunTokens = { ...real, issue: (admission) => { const token = real.issue(admission); issued.push(token); cancel(); return token; } };
+    const s = setup({ deps: { tokens } });
+    const handle = s.execute(request());
+    cancel = handle.cancel;
+    const result = await handle.done;
+    expect(result.end.state).toBe('interrupted');
+    expect(s.run).not.toHaveBeenCalled();
+    expect(issued).toHaveLength(1);
+    expect(real.admissionOf(issued[0]!)).toBeNull();
+    expect(real.peek('run-1')).toEqual({ calls: 0, toolRefs: [], finish: null });
+    expect(await readdir(path.join(home, 'agents', 'runs'))).toEqual([]);
   });
 });
