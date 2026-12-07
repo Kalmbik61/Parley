@@ -819,12 +819,15 @@ export type AgentRunFamily = (typeof AGENT_RUN_FAMILIES)[number];
 export const AGENT_RUN_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.337' };
 
 /**
- * Список аргументов запуска агента для Claude — доказанный пробой этапа 0 (ключ `claude` файла
- * `test/fixtures/agent-run/argv.json`): аргументы помощника, но с MCP агента, без сохранения сессии и с пределом ходов.
- * Порядок и состав не менять: тест сверяет список с фикстурой.
+ * Список аргументов запуска агента для Claude, записанный целиком: его доказала проба этапа 0 (ключ `claude` файла
+ * `test/fixtures/agent-run/argv.json`, аудит docs/audits/2026-12-07/agent-run-confinement.md). Он не зависит от
+ * шаблона помощника. Любая правка требует нового прогона пробы и новой фикстуры, а не правки фикстуры под код.
  */
 const CLAUDE_AGENT_RUN_ARGS: readonly string[] = [
-  ...CLAUDE_ASSISTANT_ARGS.map((item) => (item === 'mcp__parley-assistant__*' ? 'mcp__parley-agent__*' : item)),
+  '-p', '{prompt}', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+  '--model', '{model}', '--mcp-config', '{mcpConfig}', '--strict-mcp-config', '--system-prompt', '{systemPrompt}',
+  '--allowedTools', 'mcp__parley-agent__*', '--tools', '', '--setting-sources', '', '--disable-slash-commands',
+  '--settings', '{"autoMemoryEnabled":false}',
   '--no-session-persistence', '--max-turns', '100',
 ];
 

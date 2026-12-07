@@ -2066,6 +2066,12 @@ describe('запуск агента без человека: шаблоны и �
     expect(command).toEqual({ command: 'claude', args: fixtureClaude() });
   });
 
+  it('список запуска агента — отдельная константа: чужого MCP нет, свои флаги есть', () => {
+    const args = agentRunCommand(PROVIDERS.claude, literal)!.args;
+    for (const item of ['mcp__parley-agent__*', '--no-session-persistence', '--max-turns', '100']) expect(args).toContain(item);
+    expect(args).not.toContain('mcp__parley-assistant__*');
+  });
+
   it('модель подставляется, а без модели выпадает вместе с флагом', () => {
     const withModel = agentRunCommand(PROVIDERS.claude, { ...literal, model: 'haiku' })!.args;
     expect(withModel[withModel.indexOf('--model') + 1]).toBe('haiku');
