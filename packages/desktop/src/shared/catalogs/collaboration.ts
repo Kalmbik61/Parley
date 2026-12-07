@@ -286,14 +286,14 @@ const en = {
       open: 'Details',
       /** Слово состояния запуска (`AgentRunState`). */
       states: {
-        queued: 'queued', running: 'running', done: 'done', nothing: 'nothing to report', needs_human: 'needs you',
+        queued: 'queued', running: 'running', done: 'done', nothing: 'nothing to report', needs_human: 'needs your attention',
         failed: 'failed', interrupted: 'interrupted', skipped: 'skipped',
       } as Record<string, string>,
       /** Причина по коду: сбои исполнителя, отмена, перезапуск хоста и пропуски планировщика. Неизвестный код показывается как есть. */
       reasons: {
         'agent-missing': 'agent file missing', 'agent-invalid': 'agent file not valid', 'agent-changed': 'agent edited after it was scheduled',
         'provider-not-ready': 'provider not ready', start: 'could not start', limit: 'usage limit reached', timeout: 'time limit reached',
-        'turn-limit': 'turn limit reached', 'tool-escape': 'tried a tool it was not given', 'unknown-event': 'unexpected output from the CLI',
+        'turn-limit': 'turn limit reached', 'tool-escape': 'something outside the agent\'s tools ran', 'unknown-event': 'unexpected output from the CLI',
         'no-result': 'no result', other: 'error',
         cancelled: 'cancelled', 'host-restart': 'Parley restarted',
         'previous-run-alive': 'previous run still going', memory: 'low memory', 'daily-budget': 'daily time limit reached',
@@ -684,13 +684,13 @@ const ru = {
       runNow: 'Запустить',
       open: 'Подробности',
       states: {
-        queued: 'в очереди', running: 'идёт', done: 'готово', nothing: 'сообщить нечего', needs_human: 'нужен ответ',
+        queued: 'в очереди', running: 'идёт', done: 'готово', nothing: 'сообщить нечего', needs_human: 'нужно ваше внимание',
         failed: 'сбой', interrupted: 'прервано', skipped: 'пропущено',
       } as Record<string, string>,
       reasons: {
         'agent-missing': 'файл агента не найден', 'agent-invalid': 'файл агента неверный', 'agent-changed': 'агента изменили после создания расписания',
         'provider-not-ready': 'провайдер не готов', start: 'не удалось начать', limit: 'исчерпан лимит', timeout: 'вышло время',
-        'turn-limit': 'исчерпан предел ходов', 'tool-escape': 'попытка взять не выданный инструмент', 'unknown-event': 'неожиданный вывод CLI',
+        'turn-limit': 'исчерпан предел ходов', 'tool-escape': 'сработало что-то вне инструментов агента', 'unknown-event': 'неожиданный вывод CLI',
         'no-result': 'нет результата', other: 'ошибка',
         cancelled: 'отменено', 'host-restart': 'Parley перезапустился',
         'previous-run-alive': 'прошлый запуск ещё идёт', memory: 'мало памяти', 'daily-budget': 'исчерпан суточный предел времени',
