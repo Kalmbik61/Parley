@@ -404,6 +404,33 @@ describe('запуск рецепта с хоста (спека запуска �
     expect(calls).toHaveLength(0);
   });
 
+  it('две комнаты и частичный запуск за час — повтор той же цели достраивает комнату; четвёртый отдельный запуск — recipe-limit', async () => {
+    const debug = (goal: string): StartRecipeInput => input({ recipeId: 'builtin:debug', goal });
+    await starter().start(debug('First bug'));
+    await starter().start(debug('Second bug'));
+    let n = 0;
+    const failing = starter({
+      wrap: async (next, real) => {
+        n += 1;
+        if (n === 2) throw new Error('provider vanished');
+        return real(next);
+      },
+    });
+    const partial = await refusedWith(failing.start(debug('Third bug')));
+    expect(partial.code).toBe('partial');
+
+    const retried = await starter().start(debug('Third bug'));
+    expect(retried.existing).toBe(false);
+    expect(retried.sessionIds[0]).toBe((partial.data['sessionIds'] as string[])[0]);
+    expect(retried.sessionIds).toHaveLength(2);
+    calls = [];
+
+    const refused = await refusedWith(starter().start(debug('Fourth bug')));
+    expect(refused.code).toBe('recipe-limit');
+    expect(calls).toHaveLength(0);
+    expect(stored().rooms.filter((room) => room.start !== undefined)).toHaveLength(3);
+  });
+
   it('модель вне списка провайдера уходит без модели, а не падает bad_request', async () => {
     await writeRecipe('models', projectRecipe('verified', '  - role: builtin:planner\n    lead: true\n    provider: claude\n    model: retired-model\n  - role: builtin:critic\n    provider: claude\n    model: sonnet\n'));
     const withModels: ProviderRow = { ...CLAUDE, models: [{ id: 'sonnet', label: 'Sonnet' }] as ProviderRow['models'] };

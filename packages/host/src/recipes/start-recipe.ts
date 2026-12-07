@@ -244,8 +244,9 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
     if (ready !== null) return existingResult(map, ready, key, input.recipeId);
     const callerRefusal = checkRecipeCaller(map, callerId);
     if (callerRefusal !== null) throw refusal(callerRefusal.code, callerRefusal.message);
+    // Повтор незаконченного запуска не отказывается из-за своего же места: его упавшая попытка уже посчитана.
     const others = new Set([...inFlight.keys()].filter((other) => other !== key));
-    const rate = checkRecipeStartRate(map, others, now);
+    const rate = checkRecipeStartRate(map, others, now, key);
     if (rate !== null) throw refusal(rate.code, rate.message);
     const caller = map.sessions.find((session) => session.id === callerId)!;
 
