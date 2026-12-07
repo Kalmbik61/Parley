@@ -234,7 +234,7 @@ describe('методы на старте хоста ждут первого чт
     expect(progress).toHaveBeenCalledWith(ref, request.client);
   });
 
-  it('перечень: plans.*, rooms.resolveProposal/setMode, works.list, sessions.*, pty.*, feed.* и activity.seen', () => {
+  it('перечень: plans.*, rooms.resolveProposal/setMode, works.list, agents.runNow, sessions.*, pty.*, feed.* и activity.seen', () => {
     expect([...WORKS_GATED_METHODS].sort()).toEqual(
       [
         'rooms.resolveProposal',
@@ -247,6 +247,8 @@ describe('методы на старте хоста ждут первого чт
         'works.list',
         'works.sync',
         'works.mailState',
+        // Запуск агента сверяет проект со снимком работ.
+        'agents.runNow',
         'capacity.get',
         'decisions.list',
         'sessions.create',
