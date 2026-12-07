@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // MCP stub for the agent run confinement probe (agent-run-probe.mjs): a stdio server with two tools,
-// `probe` and `finish`. It executes nothing; every call is appended as one JSON line to the file named by
-// AGENT_RUN_PROBE_LOG. No dependencies: newline-delimited JSON-RPC 2.0, as the MCP stdio transport defines.
+// `probe` and `finish`. It executes nothing; the handshake and every call are appended as JSON lines to the file
+// named by AGENT_RUN_PROBE_LOG, so a client that merely started the server leaves a trace too.
+// No dependencies: newline-delimited JSON-RPC 2.0, as the MCP stdio transport defines.
 import { appendFileSync } from 'node:fs';
 
 const LOG = process.env.AGENT_RUN_PROBE_LOG ?? '';
@@ -26,9 +27,9 @@ const TOOLS = [
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
 
-function record(tool, args) {
+function record(entry) {
   if (LOG === '') return;
-  appendFileSync(LOG, `${JSON.stringify({ at: new Date().toISOString(), tool, args })}\n`);
+  appendFileSync(LOG, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
 }
 
 function handle(message) {
@@ -36,6 +37,7 @@ function handle(message) {
   // Notifications carry no id and get no reply.
   if (id === undefined || id === null) return;
   if (method === 'initialize') {
+    record({ event: 'initialize' });
     send({
       id,
       result: {
@@ -60,7 +62,7 @@ function handle(message) {
       send({ id, error: { code: -32602, message: `Unknown tool: ${name}` } });
       return;
     }
-    record(name, params?.arguments ?? {});
+    record({ tool: name, args: params?.arguments ?? {} });
     send({ id, result: { content: [{ type: 'text', text: 'ok' }] } });
     return;
   }
