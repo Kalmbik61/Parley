@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addRoom, addSession, runVerdict, transitionSession } from '@parley/core';
-import type { BoardItem, DispatchRow, WorkMap } from '@parley/core';
+import type { BoardItem, DispatchRow, Proposal, RoomPlan, WorkMap } from '@parley/core';
 import type { SessionLive } from '../activity/activity-service.js';
 import { observeRun, runRoomId, summaryHash } from './observe.js';
 
@@ -135,22 +135,40 @@ describe('observeRun: комната запуска', () => {
     expect(runVerdict(row, seen, NOW).kind).toBe('keep');
   });
 
+  const SILENT = 10 * 3_600_000;
+  const silent = (row: DispatchRow): DispatchRow => ({ ...row, lastSeenAt: iso(NOW - SILENT), updatedAt: iso(NOW - SILENT) });
+  const planOf = (roomId: string, status: RoomPlan['status']): RoomPlan => ({
+    id: 'pl-01', roomId, mode: 'verified', status, rev: 1, goal: '', items: [], backlog: [],
+    acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null,
+  });
+  const proposalOf = (extra: Partial<Proposal>): Proposal => ({ id: 'p-01', from: 's-01', text: 't', rev: 0, at: iso(NOW), ...extra });
+
   it('план предложен — аренда не тикает, даже при долгой тишине', () => {
     const { map, room, cards, row } = roomFixture();
-    map.rooms.find((candidate) => candidate.id === room.id)!.proposal = {
-      kind: 'decision', id: 'p-01', from: 's-01', text: 't', rev: 0, at: iso(NOW),
-      plan: { id: 'pl-01', roomId: room.id, mode: 'verified', status: 'proposed', rev: 1, goal: '', items: [], backlog: [], acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null },
-    } as never;
-    const old = { ...row, lastSeenAt: iso(NOW - 10 * 3_600_000), updatedAt: iso(NOW - 10 * 3_600_000) };
+    map.rooms.find((candidate) => candidate.id === room.id)!.proposal = proposalOf({ kind: 'decision', plan: planOf(room.id, 'proposed') });
+    const old = silent(row);
     const seen = observeRun(old, { cards, map, ...base });
     expect(seen.room?.plan).toBe('proposed');
     expect(seen.session?.waitsForHuman).toBe(true);
     expect(runVerdict(old, seen, NOW)).toEqual({ kind: 'keep', seenAt: NOW });
   });
 
+  it('любое ожидающее предложение — ожидание человека: решение без плана и предложение сдачи', () => {
+    const { map, room, cards, row } = roomFixture();
+    const stored = map.rooms.find((candidate) => candidate.id === room.id)!;
+    const old = silent(row);
+    expect(runVerdict(old, observeRun(old, { cards, map, ...base }), NOW)).toEqual({ kind: 'needs-you', reason: 'silent', detail: '' });
+    for (const proposal of [proposalOf({ kind: 'decision' }), proposalOf({ kind: 'completion', planId: 'pl-01', planRev: 1 })]) {
+      stored.proposal = proposal;
+      const seen = observeRun(old, { cards, map, ...base });
+      expect(seen.room?.plan).toBe('none');
+      expect(runVerdict(old, seen, NOW)).toEqual({ kind: 'keep', seenAt: NOW });
+    }
+  });
+
   it('план отменён — needs-you plan-cancelled', () => {
     const { map, room, cards, row } = roomFixture();
-    map.plans = [{ id: 'pl-01', roomId: room.id, mode: 'verified', status: 'cancelled', rev: 1, goal: '', items: [], backlog: [], acceptedAt: null, completedAt: null, cancelledAt: iso(NOW), completionSummary: null }];
+    map.plans = [planOf(room.id, 'cancelled')];
     const seen = observeRun(row, { cards, map, ...base });
     expect(seen.room?.plan).toBe('cancelled');
     expect(runVerdict(row, seen, NOW)).toEqual({ kind: 'needs-you', reason: 'plan-cancelled', detail: '' });

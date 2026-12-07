@@ -39,7 +39,7 @@ function observeRoom(
   const plan: NonNullable<RunObservation['room']>['plan'] = planStored?.status ?? 'none';
   let session: RunObservation['session'] = null;
   let reportChanged = false;
-  const waits = input.held === true || input.anyMemberHeld === true || plan === 'proposed'
+  const waits = input.held === true || input.anyMemberHeld === true || plan === 'proposed' || room.proposal != null
     || [input.activity, ...(input.memberActivities ?? [])].some((live) => live?.activity.activity === 'blocked');
   if (leadId !== null) {
     const found = input.map.sessions.find((candidate) => candidate.id === leadId)!;
