@@ -15,7 +15,7 @@ export interface DispatchState {
   refresh(bridge: BoardBridge, projectPath: string): Promise<void>;
 }
 
-/** Номер последнего запроса по проекту: запоздавший ответ отбрасывается. */
+/** Строки лежат под путём, которым окно СПРОСИЛО (путь сайдбара), а не под `cardProjectPath` записи. Номер последнего запроса по проекту: запоздавший ответ отбрасывается. */
 const requests = new Map<string, number>();
 
 export const useDispatchStore: UseBoundStore<StoreApi<DispatchState>> = create<DispatchState>((set, get) => ({
@@ -45,12 +45,15 @@ export function dropDispatchRows(projectPath: string): void {
 
 type RowMethod = Extract<BoardDispatchMethodName, 'board.dispatch.cancel' | 'board.dispatch.startNow' | 'board.dispatch.retry' | 'board.dispatch.keepWaiting' | 'board.dispatch.clear'>;
 
-/** Кнопка карточки: метод по номеру записи; отказ — тост и перечитывание проекта. */
-export async function dispatchAction(bridge: BoardBridge, method: RowMethod, row: DispatchView): Promise<void> {
+/**
+ * Кнопка карточки: метод по номеру записи; отказ — тост. Перечитывается проект карточки по пути САЙДБАРА (`projectPath`):
+ * `row.cardProjectPath` — написание хоста (корень основной копии), оно может отличаться от пути окна.
+ */
+export async function dispatchAction(bridge: BoardBridge, method: RowMethod, row: DispatchView, projectPath: string): Promise<void> {
   try {
     await bridge.call(method, { rowId: row.id });
   } catch {
     toast(S.board.changed);
   }
-  void useDispatchStore.getState().refresh(bridge, row.cardProjectPath);
+  void useDispatchStore.getState().refresh(bridge, projectPath);
 }

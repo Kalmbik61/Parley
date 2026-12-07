@@ -71,11 +71,11 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
     setBusy(true);
     try {
       const { id } = await ensureId(bridge, card);
-      const row = await bridge.call('board.dispatch.delegate', {
+      await bridge.call('board.dispatch.delegate', {
         projectPath: card.project.projectPath, workProjectPath: entry.projectPath, cardId: id, workId: entry.map.work.id,
         target: { kind: 'role', role: roleId }, provider, model: null, worktree: worktreeAvailable && worktree,
       });
-      void useDispatchStore.getState().refresh(bridge, row.cardProjectPath);
+      void useDispatchStore.getState().refresh(bridge, card.project.projectPath);
       onClose();
     } catch (error) {
       if (decodeIpcError(error).code === 'conflict') {

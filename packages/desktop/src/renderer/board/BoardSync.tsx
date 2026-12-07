@@ -44,8 +44,10 @@ export function BoardSync({ bridge }: { bridge: BoardBridge }): null {
     const watched = new Set(pathsKey === '' ? [] : pathsKey.split('\n'));
     for (const path of useDispatchStore.getState().rows.keys()) if (!watched.has(path)) dropDispatchRows(path);
     for (const path of watched) void useDispatchStore.getState().refresh(bridge, path);
-    return bridge.on('board.dispatch.changed', event => {
-      if (watched.has(event.projectPath)) void useDispatchStore.getState().refresh(bridge, event.projectPath);
+    // Событие несёт путь в написании хоста (корень основной копии), окно следит по путям сайдбара: любое событие
+    // перечитывает все наблюдаемые проекты (их немного, по одному `list`).
+    return bridge.on('board.dispatch.changed', () => {
+      for (const path of watched) void useDispatchStore.getState().refresh(bridge, path);
     });
   }, [bridge, dispatchSupported, pathsKey, connections]);
 
