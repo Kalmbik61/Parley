@@ -11,7 +11,7 @@ import { Input } from '../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { hostSentence } from './run-text.js';
-import { RunTargetFields, TaskField, useRunTarget } from './RunTargetFields.js';
+import { FIT_LIST, RunTargetFields, TaskField, useRunTarget } from './RunTargetFields.js';
 import { runsPerDay, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_TASK_MAX } from './schedule-text.js';
 
 export interface ScheduleFormProps {
@@ -91,7 +91,7 @@ export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.El
           {agents.length === 0 ? <p className="text-muted-foreground">{F.noAgents}</p> : (
             <Select value={effectiveAgent ?? ''} disabled={busy} onValueChange={setAgent}>
               <SelectTrigger aria-label={F.agent} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <SelectContent className={FIT_LIST} collisionPadding={8}>
                 {agents.map(row => <SelectItem key={row.stem} value={row.stem}>{row.name}</SelectItem>)}
               </SelectContent>
             </Select>
@@ -106,7 +106,7 @@ export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.El
               onChange={(event) => setEvery({ ...every, value: event.target.value })} />
             <Select value={every.unit} disabled={busy} onValueChange={(unit) => setEvery({ ...every, unit: unit as Unit })}>
               <SelectTrigger aria-label={F.unit} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <SelectContent className={FIT_LIST} collisionPadding={8}>
                 {UNITS.map(unit => <SelectItem key={unit} value={unit}>{F.units[unit]}</SelectItem>)}
               </SelectContent>
             </Select>
@@ -114,13 +114,11 @@ export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.El
           {entered && Number.isInteger(minutes) && minutes > 0 && <p className="text-xs text-muted-foreground" data-schedule-per-day>{F.perDay(runsPerDay(minutes))}</p>}
           {problem !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-problem>{problem}</p>}
         </div>
-        <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
-          <p>{F.whileOpen}</p>
-          <p>{F.expires(SCHEDULE_EXPIRY_DAYS)}</p>
-          {editing && <p>{F.editResets}</p>}
-        </div>
       </div>
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
+        <p className="text-xs text-muted-foreground" data-schedule-notes>
+          {F.whileOpen} {F.expires(SCHEDULE_EXPIRY_DAYS)}{editing && ` ${F.editResets}`}
+        </p>
         {error !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-error>{error}</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={!canSave} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>

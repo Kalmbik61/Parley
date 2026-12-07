@@ -90,7 +90,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
         <span className="min-w-0 flex-1 truncate font-medium" title={name} data-schedule-agent>{name}</span>
         <span className="shrink-0 text-xs text-muted-foreground" data-schedule-every>{everyText(schedule.everyMinutes)}</span>
       </span>
-      <span className={`block truncate text-xs ${waiting ? '' : 'text-muted-foreground'}`} title={state} data-schedule-status>{state}</span>
+      <span className={`block break-words text-xs ${waiting ? '' : 'text-muted-foreground'}`} title={state} data-schedule-status>{state}</span>
       <span className="block truncate text-xs text-muted-foreground" title={`${schedule.projectPath} · ${schedule.task}`} data-schedule-task>
         {projectName(schedule.projectPath)} · {schedule.task.replace(/\s+/g, ' ')}
       </span>

@@ -57,11 +57,14 @@ it('поля: агент, проект, провайдер, модель, зад
   for (const name of [L.agent, R.project, R.provider, R.model, L.unit]) expect(screen.getByRole('combobox', { name }), name).toBeTruthy();
   expect(screen.getByLabelText(R.task)).toBeTruthy();
   expect(screen.getByLabelText(L.every)).toBeTruthy();
-  expect(screen.getByText(L.whileOpen)).toBeTruthy();
-  expect(screen.getByText(L.expires(7))).toBeTruthy();
-  expect(screen.getByText(L.expires(7)).textContent).toBe('Stops after 7 days. Resume extends it.');
-  expect(screen.getByText('Runs while Parley is open.')).toBeTruthy();
-  expect(screen.queryByText(L.editResets)).toBeNull();
+  // Заметки — одна приглушённая строка в нижней, неподвижной части формы (над «Save»), не в прокручиваемой области.
+  const notes = document.querySelector('[data-schedule-notes]') as HTMLElement;
+  expect(notes.textContent).toBe('Runs while Parley is open. Stops after 7 days. Resume extends it.');
+  expect(notes.className).toContain('text-muted-foreground');
+  const save = screen.getByRole('button', { name: L.save });
+  expect(notes.parentElement).toBe(save.parentElement?.parentElement);
+  expect(notes.closest('.overflow-y-auto')).toBeNull();
+  expect(notes.textContent).not.toContain(L.editResets);
 });
 
 it('подпись под интервалом: около N запусков в сутки; меняется с числом и единицей', async () => {
@@ -171,7 +174,7 @@ it('правка: поля заполнены расписанием, интер
   expect((screen.getByLabelText(L.every) as HTMLInputElement).value).toBe('2');
   expect(screen.getByRole('combobox', { name: L.unit }).textContent).toContain(L.units.hours);
   expect(screen.getByRole('combobox', { name: L.agent }).textContent).toContain('Day Watch');
-  expect(screen.getByText(L.editResets)).toBeTruthy();
+  expect(document.querySelector('[data-schedule-notes]')?.textContent).toContain(L.editResets);
   fireEvent.click(save());
   await waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(saveCalls(bridge)[0]!.params).toEqual({

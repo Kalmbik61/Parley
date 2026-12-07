@@ -57,6 +57,9 @@ it('строка: агент, проект и задача одной строк
   expect(within(row).getByText('Night Watch')).toBeTruthy();
   expect(row.querySelector('[data-schedule-every]')?.textContent).toBe(everyText(30));
   expect(row.querySelector('[data-schedule-status]')?.textContent).toBe(scheduleStateText(schedule, SCHEDULE_NOW));
+  const status = row.querySelector('[data-schedule-status]') as HTMLElement;
+  expect(status.className).toContain('break-words');
+  expect(status.className).not.toContain('truncate');
   const task = row.querySelector('[data-schedule-task]') as HTMLElement;
   expect(task.textContent).toBe('proj · Line one Line two');
   expect(task.className).toContain('truncate');
