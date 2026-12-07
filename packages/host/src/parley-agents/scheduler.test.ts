@@ -233,11 +233,12 @@ describe('планировщик агентов: тик', () => {
     expect(runsOf(t).map((run) => [run.state, run.reason])).toEqual([['skipped', 'daily-budget']]);
   });
 
-  it('суточный предел считает и очередь: расписания одного тика уходят в очередь, пока начатое и ждущее не дойдут до предела, остальные — пропуск daily-budget', async () => {
+  it('суточный предел считает и обещанное: идущий запуск по своему пределу, ждущие целиком; расписания одного тика уходят в очередь, пока начатое и обещанное не дойдут до предела, остальные — пропуск daily-budget', async () => {
     const t = setup();
     const maxMinutes = 10;
-    // Расход за сутки на один запуск меньше предела: нарезан записями не длиннее часа, чтобы не упереться в maxMinutes записи.
-    let left = RUN_MINUTES_PER_DAY - maxMinutes;
+    // Расход за сутки на два запуска меньше предела: нарезан записями не длиннее часа, чтобы не упереться в maxMinutes записи.
+    const seeded = RUN_MINUTES_PER_DAY - 2 * maxMinutes;
+    let left = seeded;
     for (let i = 0; left > 0; i += 1) {
       const minutes = Math.min(left, 60);
       const started = T0 - 10 * HOUR + i * HOUR;
@@ -248,16 +249,42 @@ describe('планировщик агентов: тик', () => {
         .run(`seed-${i}`, iso(started), iso(started), iso(started + minutes * MINUTE));
       left -= minutes;
     }
-    expect(t.real.spentMinutes(T0 - RUN_SPENT_WINDOW_MS)).toBe(RUN_MINUTES_PER_DAY - maxMinutes);
+    expect(t.real.spentMinutes(T0 - RUN_SPENT_WINDOW_MS)).toBe(seeded);
     for (let i = 0; i < 5; i += 1) t.add({ id: `s${i}`, maxMinutes, nextDueAt: iso(T0 - (5 - i) * MINUTE) });
     await t.scheduler.tick();
-    // Первый запуск встаёт сразу (идущий в расход ещё не вошёл), второй ждёт и приносит maxMinutes: предел достигнут, остальные пропущены.
-    const waiting = Math.ceil((RUN_MINUTES_PER_DAY - (RUN_MINUTES_PER_DAY - maxMinutes)) / maxMinutes);
+    // Первый запуск встаёт сразу и обещает весь предел (идущий в расход ещё не вошёл), второй ждёт и обещает свой: предел достигнут, остальные пропущены.
+    const promised = Math.ceil((RUN_MINUTES_PER_DAY - seeded) / maxMinutes);
     expect(t.submitted).toEqual(['s0', 's1']);
-    expect(t.submitted).toHaveLength(1 + waiting);
-    expect(t.runs.queuedMinutes()).toBe(waiting * maxMinutes);
+    expect(t.submitted).toHaveLength(promised);
+    expect(t.runs.reservedMinutes()).toBe(promised * maxMinutes);
     for (const id of ['s2', 's3', 's4']) expect(runsOf(t, id).map((run) => [run.state, run.reason])).toEqual([['skipped', 'daily-budget']]);
     expect(t.execute).toHaveBeenCalledOnce();
+  });
+
+  it('идущий запуск считается по пределу целиком: 178 минут расхода и идущий минуту из десяти не пускают ещё один запуск, перебор не больше одного', async () => {
+    const t = setup();
+    const maxMinutes = 10;
+    // 178 минут за сутки, как в сценарии ревью: записями по часу и остаток.
+    let left = RUN_MINUTES_PER_DAY - 2;
+    for (let i = 0; left > 0; i += 1) {
+      const minutes = Math.min(left, 60);
+      const started = T0 - 12 * HOUR + i * HOUR;
+      t.db
+        .prepare(
+          `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, project_path, task, provider, model, "trigger", state, max_minutes, created_at, started_at, ended_at) VALUES (?, NULL, 'other', '', '/p', 't', 'claude', NULL, 'manual', 'done', 60, ?, ?, ?)`,
+        )
+        .run(`seed-${i}`, iso(started), iso(started), iso(started + minutes * MINUTE));
+      left -= minutes;
+    }
+    t.add({ id: 'first', maxMinutes, nextDueAt: iso(T0 - MINUTE) });
+    await t.scheduler.tick(); // 178 < 180: первый запуск идёт
+    expect(t.submitted).toEqual(['first']);
+    t.clock.at = T0 + MINUTE; // идёт минуту из десяти: spentMinutes = 179, но 9 минут уже обещаны
+    t.add({ id: 'second', maxMinutes, nextDueAt: iso(T0 + MINUTE - 1) });
+    expect(t.real.spentMinutes(t.clock.at - RUN_SPENT_WINDOW_MS)).toBe(RUN_MINUTES_PER_DAY - 2 + 1);
+    await t.scheduler.tick();
+    expect(t.submitted).toEqual(['first']);
+    expect(runsOf(t, 'second').map((run) => [run.state, run.reason])).toEqual([['skipped', 'daily-budget']]);
   });
 
   it('серия одинаковых пропусков пишется один раз, срок при этом переносится каждый раз; другая причина пишется снова', async () => {

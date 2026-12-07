@@ -721,7 +721,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     await expect(t.run('agents.setSchedule', { id: 'ghost', state: 'active' })).rejects.toMatchObject({ code: 'not_found', message: 'The schedule does not exist' });
   });
 
-  it('schedules: имя агента из файла (null без файла), признак «идёт», последний запуск без toolRefs, расход как у планировщика', async () => {
+  it('schedules: имя агента из файла (null без файла), признак «идёт», последний запуск без toolRefs, потраченное и обещанное порознь', async () => {
     const t = setup();
     await seed();
     await seed('other', agentFileText({ name: 'Other agent', description: 'Other', tools: [], instructions: 'Do it.\n' }));
@@ -752,9 +752,10 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(schedules[1]?.lastRun).toMatchObject({ id: queued.id, state: 'queued' });
     // Расписание отдаётся целиком, как оно в хранилище.
     expect(schedules[0]).toMatchObject(t.store.get(first) ?? {});
-    // Идущий считается до сейчас (5 минут), ждущий — своим пределом (7); запуск прошлых суток не входит.
-    expect(budget).toEqual({ spentMinutes: 5 + 7, limitMinutes: RUN_MINUTES_PER_DAY });
-    expect(budget.spentMinutes).toBe(t.runs.spentMinutes(t.clock.at - RUN_SPENT_WINDOW_MS) + t.runs.queuedMinutes());
+    // Потрачено: идущий до сейчас (5 минут), запуск прошлых суток не входит. Обещано: остаток идущего (30 − 5) и ждущий целиком (7).
+    expect(budget).toEqual({ spentMinutes: 5, reservedMinutes: 25 + 7, limitMinutes: RUN_MINUTES_PER_DAY });
+    expect(budget.spentMinutes).toBe(t.runs.spentMinutes(t.clock.at - RUN_SPENT_WINDOW_MS));
+    expect(budget.reservedMinutes).toBe(t.runs.reservedMinutes());
 
     // Пропуск — тоже последняя запись расписания.
     t.runs.skip({ scheduleId: third, agent: 'other', expectedHash: 'hash', projectPath: PROJECT, task: 'Third', provider: 'claude', model: null, trigger: 'schedule', maxMinutes: 10 }, 'daily-budget');
@@ -765,7 +766,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
 
   it('schedules без расписаний: пустой список и расход ноль', async () => {
     const t = setup();
-    expect(await t.run('agents.schedules', {})).toEqual({ schedules: [], budget: { spentMinutes: 0, limitMinutes: RUN_MINUTES_PER_DAY } });
+    expect(await t.run('agents.schedules', {})).toEqual({ schedules: [], budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: RUN_MINUTES_PER_DAY } });
   });
 
   it('уведомление: Schedule for "<имя>" is paused: <причина>. — для каждой причины своё предложение, tool-escape не обвиняет агента', () => {

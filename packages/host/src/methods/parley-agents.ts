@@ -33,7 +33,7 @@ export const agentRunTaskHasNul = (task: string): boolean => task.includes('\0')
 
 /** Что методам запусков нужно от хоста; без этого методы запусков не регистрируются. */
 export interface AgentRunMethodDeps {
-  runs: Pick<AgentRuns, 'submit' | 'get' | 'list' | 'cancel' | 'aliveManual' | 'alive' | 'spentMinutes' | 'queuedMinutes' | 'cancelMany'>;
+  runs: Pick<AgentRuns, 'submit' | 'get' | 'list' | 'cancel' | 'aliveManual' | 'alive' | 'spentMinutes' | 'reservedMinutes' | 'cancelMany'>;
   providers(): Promise<Record<string, ProviderEntry>>;
   /** `agentRunReady`: причина отказа или `null`. */
   ready(entry: ProviderEntry): Promise<string | null>;
@@ -227,8 +227,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
       return { ...schedule, agentName: names.get(schedule.agent) ?? null, running: runs.alive(schedule.id), lastRun: last === undefined ? null : runView(last) };
     });
-    // То же число, что видит планировщик: начатое за окно плюс то, что уже стоит в очереди.
-    return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.queuedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };
+    // Потраченное и обещанное отдельно: их сумму видит планировщик, а потраченное само не падает, когда ждущий запуск кончается рано.
+    return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS), reservedMinutes: runs.reservedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };
   };
 
   // Задание расписания идёт теми же проверками и в том же порядке, что `agents.runNow`; затем границы интервала, расписание для правки и предел числа.

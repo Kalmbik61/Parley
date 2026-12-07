@@ -111,11 +111,12 @@ export interface AgentRuns {
    */
   spentMinutes(sinceMs: number): number;
   /**
-   * Сумма `max_minutes` записей в состоянии `queued` (любой триггер): время, которое уже стоит в очереди, но в `spentMinutes` ещё не
-   * входит, потому что запуск не начат. Планировщик прибавляет её к расходу, иначе много расписаний со сроком в одном тике прошли бы
-   * суточный предел все разом.
+   * Время, которое уже обещано запускам и ещё не вошло в `spentMinutes`: у каждой записи `queued` — её `max_minutes` целиком (любой
+   * триггер), у каждой `running` — `max_minutes` минус то, что `spentMinutes` считает по ней сейчас (не меньше нуля; запись, давно
+   * перешагнувшая предел, даёт ноль). Завершённые и пропущенные записи не дают ничего. Планировщик прибавляет её к расходу: идущий запуск
+   * тогда считается по своему пределу целиком, а не по прошедшим минутам, и перебор суточного предела не больше одного запуска.
    */
-  queuedMinutes(): number;
+  reservedMinutes(): number;
   onChanged(listener: (run: AgentRun) => void): () => void;
   /** Старт хоста. Зовётся один раз, до первых запусков. */
   recover(): Promise<void>;
@@ -599,9 +600,26 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
       }
       return total;
     },
-    queuedMinutes() {
-      const row = db.prepare(`SELECT COALESCE(SUM(max_minutes), 0) AS total FROM agent_runs WHERE state = 'queued'`).get() as unknown as { total: number };
-      return Number(row.total);
+    reservedMinutes() {
+      const stamp = now();
+      const rows = db.prepare(`SELECT state, started_at, max_minutes FROM agent_runs WHERE state IN ('queued', 'running')`).all() as unknown as Array<{
+        state: RunState;
+        started_at: string | null;
+        max_minutes: number;
+      }>;
+      let total = 0;
+      for (const row of rows) {
+        const max = Number(row.max_minutes);
+        if (row.state === 'queued') {
+          total += max;
+          continue;
+        }
+        // Идущий: столько, сколько `spentMinutes` уже считает по нему (до сейчас, не больше предела), вычитается из предела.
+        const from = row.started_at === null ? Number.NaN : Date.parse(row.started_at);
+        const spent = Number.isFinite(from) ? Math.min(Math.max(0, stamp - from) / 60_000, max) : 0;
+        total += Math.max(0, max - spent);
+      }
+      return total;
     },
     onChanged(listener) {
       listeners.add(listener);

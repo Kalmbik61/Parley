@@ -312,21 +312,34 @@ describe('очередь запусков агентов', () => {
     expect(runs.cancelMany([d.id, 'run-unknown'])).toBe(0);
   });
 
-  it('queuedMinutes: пустая очередь — ноль; ждущие любого триггера складываются; идущий, завершённый и пропуск не входят', async () => {
-    const { runs, fakes } = setup();
-    expect(runs.queuedMinutes()).toBe(0);
-    runs.submit(input({ maxMinutes: 30 })); // идёт: сразу стартует, не ждёт
-    expect(runs.queuedMinutes()).toBe(0);
+  it('reservedMinutes: ждущие целиком, идущий по остатку предела, идущий за пределом — ноль; завершённые и пропуски ничего не дают; сумма с spentMinutes не падает от раннего конца', async () => {
+    const { runs, fakes, clock } = setup();
+    expect(runs.reservedMinutes()).toBe(0);
+    runs.submit(input({ maxMinutes: 30 })); // идёт: сразу стартует, в T0
+    expect(runs.reservedMinutes()).toBe(30); // прошло ноль минут — обещан весь предел
     runs.submit(input({ maxMinutes: 7 })); // ручной, ждёт
     runs.submit(input({ scheduleId: 's1', trigger: 'schedule', expectedHash: 'hash-1', maxMinutes: 5 })); // по расписанию, ждёт
-    runs.skip(input({ maxMinutes: 40 }), 'previous-run-alive'); // пропуск не ждёт
-    expect(runs.queuedMinutes()).toBe(7 + 5);
-    fakes[0]!.end(done()); // первый кончился, второй стал идущим: из ждущих выходит
+    runs.skip(input({ maxMinutes: 40 }), 'previous-run-alive'); // пропуск ничего не обещает
+    expect(runs.reservedMinutes()).toBe(30 + 7 + 5);
+    // идущий минуту из тридцати: тратит 1, остаток 29; ждущие целиком
+    clock.at = T0 + MINUTE;
+    expect(runs.spentMinutes(0)).toBe(1);
+    expect(runs.reservedMinutes()).toBe(29 + 7 + 5);
+    expect(runs.spentMinutes(0) + runs.reservedMinutes()).toBe(30 + 7 + 5);
+    // идущий дошёл до своего предела и перешагнул его (исполнитель ещё не закончил): ноль, а не отрицательное
+    clock.at = T0 + 45 * MINUTE;
+    expect(runs.reservedMinutes()).toBe(7 + 5);
+    // он кончился, второй стал идущим: его предел обещан целиком, у ждущего третьего тоже
+    fakes[0]!.end(done());
     await settled();
-    expect(runs.queuedMinutes()).toBe(5);
+    expect(runs.reservedMinutes()).toBe(7 + 5);
+    clock.at = T0 + 47 * MINUTE;
+    expect(runs.reservedMinutes()).toBe(5 + 5); // второй идёт 2 из 7
     fakes[1]!.end(done());
     await settled();
-    expect(runs.queuedMinutes()).toBe(0);
+    fakes[2]!.end(done());
+    await settled();
+    expect(runs.reservedMinutes()).toBe(0);
   });
 
   it('spentMinutes: завершённые, идущий до now, начатые раньше окна не входят, длительность не больше maxMinutes', async () => {

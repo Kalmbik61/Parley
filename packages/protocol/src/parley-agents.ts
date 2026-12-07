@@ -123,8 +123,11 @@ export interface ParleyAgentsMethodResults {
   'agents.runs': { runs: AgentRunView[] };
   'agents.run': { run: AgentRunDetail | null };
   'agents.cancelRun': { ok: boolean };
-  /** `budget.spentMinutes` — то же число, что видит планировщик: начатое за 24 часа плюс то, что стоит в очереди. */
-  'agents.schedules': { schedules: ScheduleView[]; budget: { spentMinutes: number; limitMinutes: number } };
+  /**
+   * Бюджет автономных запусков на машину. `spentMinutes` — только потраченное за последние 24 часа; `reservedMinutes` — уже обещанное
+   * (ждущие запуски целиком, идущие по остатку своего предела). Планировщик сверяет с `limitMinutes` их сумму.
+   */
+  'agents.schedules': { schedules: ScheduleView[]; budget: { spentMinutes: number; reservedMinutes: number; limitMinutes: number } };
   'agents.saveSchedule': { id: string };
   'agents.setSchedule': { ok: true };
   'agents.deleteSchedule': { ok: true };

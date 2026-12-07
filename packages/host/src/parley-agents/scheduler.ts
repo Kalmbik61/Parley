@@ -201,8 +201,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         now: at,
         agentHash,
         alive,
-        // Начатое за окно плюс то, что уже стоит в очереди: иначе много расписаний со сроком в одном тике прошли бы предел все разом.
-        spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.queuedMinutes(),
+        // Начатое за окно плюс обещанное: ждущие запуски целиком и идущие по остатку предела. Иначе много расписаний со сроком в одном
+        // тике прошли бы предел все разом, а запуск, идущий минуту из десяти, считался бы за минуту.
+        spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.reservedMinutes(),
         limits: deps.limits.get(schedule.provider),
         pressure: deps.pressure.current().level,
       });
