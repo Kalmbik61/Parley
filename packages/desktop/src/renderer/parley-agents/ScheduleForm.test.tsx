@@ -27,7 +27,7 @@ function setup(id: string | null = null, providers: Row[] = PROVIDERS) {
   const bridge = createFakeBridge();
   bridge.setHandler('providers.list', () => ({ providers }));
   bridge.setHandler('agents.saveSchedule', () => ({ id: 's-new' }));
-  bridge.setHandler('agents.schedules', () => ({ schedules: [], budget: { spentMinutes: 0, limitMinutes: 180 } }));
+  bridge.setHandler('agents.schedules', () => ({ schedules: [], budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } }));
   const onClose = vi.fn();
   const view = render(<ScheduleForm bridge={bridge} id={id} onClose={onClose} />);
   return { bridge, onClose, ...view };

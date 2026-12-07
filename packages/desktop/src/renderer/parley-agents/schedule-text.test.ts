@@ -33,7 +33,11 @@ describe('schedule-text', () => {
   it('активное расписание: «next run in» строится из formatDuration; идущее — «running»; срок настал — «due»', () => {
     const schedule = makeSchedule('s1');
     expect(scheduleStateText(schedule, SCHEDULE_NOW)).toBe(T().next(formatDuration(12 * 60_000)));
-    expect(scheduleStateText({ ...schedule, running: true }, SCHEDULE_NOW)).toBe(T().running);
+    const runWith = (state: 'queued' | 'running') => makeRun('r1', { scheduleId: 's1', state });
+    expect(scheduleStateText({ ...schedule, running: true, lastRun: runWith('running') }, SCHEDULE_NOW)).toBe(T().running);
+    expect(scheduleStateText({ ...schedule, running: true, lastRun: runWith('queued') }, SCHEDULE_NOW)).toBe(T().waiting);
+    expect(scheduleStateText({ ...schedule, running: true, lastRun: null }, SCHEDULE_NOW)).toBe(T().waiting);
+    expect(T().waiting).not.toBe(T().running);
     expect(scheduleStateText(schedule, Date.parse(schedule.nextDueAt))).toBe(T().due);
     expect(scheduleStateText(schedule, Date.parse(schedule.nextDueAt) + 1000)).toBe(T().due);
   });

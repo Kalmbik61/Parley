@@ -350,7 +350,8 @@ const en = {
     /** Блок «On schedule»: расписания автономных запусков. Причины паузы — полные тексты состояния; причины пропуска — `runs.reasons`. */
     schedules: {
       title: 'On schedule',
-      budget: (spent: number, limit: number) => `Unattended time, last 24 hours: ${spent} of ${limit} min`,
+      budget: (spent: number, limit: number, reserved = 0) =>
+        `Unattended time, last 24 hours: ${spent} of ${limit} min${reserved > 0 ? ` · ${reserved} min reserved for runs waiting or under way` : ''}`,
       newSchedule: 'New schedule',
       empty: 'No schedules yet. A schedule runs an agent on its own while Parley is open.',
       readFailed: 'Could not read the schedules.',
@@ -361,6 +362,7 @@ const en = {
       },
       state: {
         running: 'running',
+        waiting: 'waiting in the queue',
         next: (duration: string) => `next run in ${duration}`,
         due: 'next run is due',
         /** Пауза без причины. */
@@ -821,7 +823,8 @@ const ru = {
     },
     schedules: {
       title: 'По расписанию',
-      budget: (spent: number, limit: number) => `Время без присмотра за последние 24 часа: ${spent} из ${limit} мин`,
+      budget: (spent: number, limit: number, reserved = 0) =>
+        `Время без присмотра за последние 24 часа: ${spent} из ${limit} мин${reserved > 0 ? ` · ${reserved} мин в запасе для ждущих и идущих запусков` : ''}`,
       newSchedule: 'Новое расписание',
       empty: 'Расписаний пока нет. Расписание запускает агента само, пока открыт Parley.',
       readFailed: 'Не удалось прочитать расписания.',
@@ -832,6 +835,7 @@ const ru = {
       },
       state: {
         running: 'идёт',
+        waiting: 'ждёт в очереди',
         next: (duration: string) => `следующий запуск через ${duration}`,
         due: 'пора запускать',
         paused: 'на паузе',

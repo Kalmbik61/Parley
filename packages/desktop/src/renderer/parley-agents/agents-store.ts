@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import type { UseBoundStore, StoreApi } from 'zustand';
-import type { AgentRunView, AgentSummary, ScheduleView } from '@parley/protocol';
+import type { AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 
 export type AgentsBridge = Pick<ParleyBridge, 'call' | 'on'>;
@@ -22,7 +22,7 @@ export interface ParleyAgentsState {
   runsFailed: boolean;
   /** Расписания в порядке хоста и расход автономного времени за сутки; `budget` — `null`, пока ответа не было. */
   schedules: ScheduleView[];
-  budget: { spentMinutes: number; limitMinutes: number } | null;
+  budget: ParleyAgentsMethodResults['agents.schedules']['budget'] | null;
   /** Последнее чтение расписаний не удалось: список может быть устаревшим. */
   schedulesFailed: boolean;
   load(bridge: AgentsBridge): Promise<void>;

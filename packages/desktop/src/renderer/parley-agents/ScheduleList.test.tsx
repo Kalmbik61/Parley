@@ -11,7 +11,7 @@ import { everyText, scheduleStateText } from './schedule-text.js';
 
 const L = S.parleyAgents.schedules;
 const CAN: ScheduleCapabilities = { save: true, set: true, remove: true, run: true };
-const BUDGET = { spentMinutes: 42, limitMinutes: 180 };
+const BUDGET = { spentMinutes: 42, reservedMinutes: 0, limitMinutes: 180 };
 
 function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; readFailed?: boolean; budget?: typeof BUDGET | null } = {}) {
   const bridge = createFakeBridge();
@@ -39,6 +39,14 @@ it('в заголовке блока — строка расхода из отв
   cleanup();
   setup([makeSchedule('s1')], { budget: null });
   expect(document.querySelector('[data-schedule-budget]')).toBeNull();
+});
+
+it('расход показан целыми минутами, резерв — вверх и в той же строке; без резерва строка прежняя', () => {
+  setup([makeSchedule('s1')], { budget: { spentMinutes: 0.16921666666666668, reservedMinutes: 9.2, limitMinutes: 180 } });
+  expect(document.querySelector('[data-schedule-budget]')?.textContent).toBe('Unattended time, last 24 hours: 0 of 180 min · 10 min reserved for runs waiting or under way');
+  cleanup();
+  setup([makeSchedule('s1')], { budget: { spentMinutes: 41.6, reservedMinutes: 0, limitMinutes: 180 } });
+  expect(document.querySelector('[data-schedule-budget]')?.textContent).toBe('Unattended time, last 24 hours: 42 of 180 min');
 });
 
 it('строка: агент, проект и задача одной строкой, интервал, состояние и последний итог', () => {

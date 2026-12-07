@@ -125,7 +125,7 @@ describe('AgentsSync', () => {
   const schedCalls = (bridge: FakeBridge): number => bridge.calls.filter(call => call.method === 'agents.schedules').length;
   function schedFixture(): FakeBridge {
     const bridge = runsFixture();
-    bridge.setHandler('agents.schedules', () => ({ schedules: [makeSchedule('s1')], budget: { spentMinutes: 5, limitMinutes: 180 } }));
+    bridge.setHandler('agents.schedules', () => ({ schedules: [makeSchedule('s1')], budget: { spentMinutes: 5, reservedMinutes: 0, limitMinutes: 180 } }));
     return bridge;
   }
   const SCHED = ['agents.list', 'agents.runs', 'agents.schedules'];
@@ -135,7 +135,7 @@ describe('AgentsSync', () => {
     const bridge = schedFixture();
     render(<AgentsSync bridge={bridge} />);
     await waitFor(() => expect(useParleyAgentsStore.getState().schedules.map(row => row.id)).toEqual(['s1']));
-    expect(useParleyAgentsStore.getState().budget).toEqual({ spentMinutes: 5, limitMinutes: 180 });
+    expect(useParleyAgentsStore.getState().budget).toEqual({ spentMinutes: 5, reservedMinutes: 0, limitMinutes: 180 });
     expect(schedCalls(bridge)).toBe(1);
     act(() => { bridge.emit('agents.changed', { what: 'agents' }); });
     expect(schedCalls(bridge)).toBe(1);
@@ -163,7 +163,7 @@ describe('AgentsSync', () => {
     bridge.setHandler('agents.runs', () => ({ runs: [] }));
     let release!: () => void;
     const gate = new Promise<void>(done => { release = done; });
-    bridge.setHandler('agents.schedules', async () => { await gate; return { schedules: [makeSchedule('s1')], budget: { spentMinutes: 1, limitMinutes: 180 } }; });
+    bridge.setHandler('agents.schedules', async () => { await gate; return { schedules: [makeSchedule('s1')], budget: { spentMinutes: 1, reservedMinutes: 0, limitMinutes: 180 } }; });
     render(<AgentsSync bridge={bridge} />);
     await waitFor(() => expect(schedCalls(bridge)).toBe(1));
     act(() => connect(['agents.list', 'agents.runs']));

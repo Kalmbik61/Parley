@@ -5,7 +5,7 @@
  * Время — раз в минуту (`useNow`), опроса нет.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { ScheduleView } from '@parley/protocol';
+import type { ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useNow } from '../lib/use-now.js';
@@ -22,7 +22,7 @@ export interface ScheduleCapabilities { save: boolean; set: boolean; remove: boo
 export interface ScheduleListProps {
   bridge: ParleyBridge;
   schedules: readonly ScheduleView[];
-  budget: { spentMinutes: number; limitMinutes: number } | null;
+  budget: ParleyAgentsMethodResults['agents.schedules']['budget'] | null;
   /** Последнее чтение расписаний не удалось. */
   readFailed: boolean;
   can: ScheduleCapabilities;
@@ -132,7 +132,7 @@ export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{L.title}</h3>
         {can.save && <button type="button" className={BUTTON} onClick={onNew}>{L.newSchedule}</button>}
       </div>
-      {budget !== null && <p className="px-1 text-xs text-muted-foreground" data-schedule-budget>{L.budget(budget.spentMinutes, budget.limitMinutes)}</p>}
+      {budget !== null && <p className="px-1 text-xs text-muted-foreground" data-schedule-budget>{L.budget(Math.round(budget.spentMinutes), budget.limitMinutes, Math.ceil(budget.reservedMinutes))}</p>}
       {readFailed && <p role="alert" className="px-1 text-xs text-destructive">{L.readFailed}</p>}
       {schedules.length === 0 ? <p className="px-1 text-sm text-muted-foreground">{L.empty}</p> : (
         <ul className="flex flex-col gap-2">

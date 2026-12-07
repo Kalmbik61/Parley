@@ -176,7 +176,7 @@ const SCHEDULE_METHODS = ['agents.list', 'agents.runNow', 'agents.runs', 'agents
 
 it('хост с agents.schedules: блок «On schedule» стоит над списком агентов', () => {
   connectRuns(SCHEDULE_METHODS);
-  ready({ agents: [agent('a')], schedules: [makeSchedule('s1')], budget: { spentMinutes: 42, limitMinutes: 180 } });
+  ready({ agents: [agent('a')], schedules: [makeSchedule('s1')], budget: { spentMinutes: 42, reservedMinutes: 0, limitMinutes: 180 } });
   const { container } = render(<AgentsView bridge={createFakeBridge()} />);
   const block = container.querySelector('[data-schedules]') as HTMLElement;
   const agentRow = container.querySelector('[data-agent="a"]') as HTMLElement;
@@ -212,7 +212,7 @@ it('Refresh перечитывает и расписания, когда у хо
   const bridge = createFakeBridge();
   bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
   bridge.setHandler('agents.runs', () => ({ runs: [] }));
-  bridge.setHandler('agents.schedules', () => ({ schedules: [makeSchedule('s9')], budget: { spentMinutes: 0, limitMinutes: 180 } }));
+  bridge.setHandler('agents.schedules', () => ({ schedules: [makeSchedule('s9')], budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } }));
   render(<AgentsView bridge={bridge} />);
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
   await waitFor(() => expect(document.querySelector('[data-schedule="s9"]')).not.toBeNull());

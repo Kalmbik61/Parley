@@ -58,7 +58,7 @@ export function scheduleStateText(schedule: ScheduleView, now: number): string {
   }
   const expires = isoMs(schedule.expiresAt);
   if (expires !== null && now >= expires) return T.pause['expired'] ?? '';
-  if (schedule.running) return T.running;
+  if (schedule.running) return schedule.lastRun?.state === 'running' ? T.running : T.waiting;
   const due = isoMs(schedule.nextDueAt);
   if (due === null) return T.due;
   return due <= now ? T.due : T.next(formatDuration(due - now));
