@@ -302,7 +302,7 @@ test.describe('вид Chat у Codex на журнале (план 2026-10-07, Ta
     await expect(running).toContainText('1 agent running');
     await running.click();
 
-    await expect(window.getByRole('tab', { name: 'Agents' })).toHaveAttribute(
+    await expect(window.getByRole('tab', { name: 'Subagents' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
@@ -642,7 +642,7 @@ test.describe('вид Chat у Codex на журнале (план 2026-10-07, Ta
         await expect(window.getByTestId('chat-agent')).toBeVisible();
         await shot(window, `agents-no-room-800x500-left-${closeLeft ? 'closed' : 'open'}`);
       } else {
-        await expect(window.getByRole('tab', { name: 'Agents' })).toHaveAttribute(
+        await expect(window.getByRole('tab', { name: 'Subagents' })).toHaveAttribute(
           'aria-selected',
           'true',
         );
