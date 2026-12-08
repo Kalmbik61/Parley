@@ -22,6 +22,15 @@ describe('mcp.probe: параметры', () => {
     expect(parsed.success).toBe(true);
   });
 
+  it('политика-список принимает others, но не другие значения', () => {
+    const base = { id: 'x', title: 'T', transport: { kind: 'stdio', command: 'node', args: [], env: {} } };
+    const policy = (value: unknown) => mcpRecordDraftSchema.safeParse({ ...base, policy: value }).success;
+    expect(policy({ allow: ['a'] })).toBe(true);
+    expect(policy({ allow: ['a'], others: 'ask' })).toBe(true);
+    expect(policy({ allow: ['a'], others: 'deny' })).toBe(true);
+    expect(policy({ allow: ['a'], others: 'x' })).toBe(false);
+  });
+
   it('отвергает чужие поля записи и транспорта, длинный id и секрет без id', () => {
     const base = { id: 'x', title: 'T', transport: { kind: 'stdio', command: 'node', args: [], env: {} } };
     expect(mcpProbeRequest.safeParse({ record: { ...base, extra: 1 } }).success).toBe(false);
