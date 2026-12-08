@@ -83,3 +83,12 @@ it('hash меняется при изменении байта', async () => {
 it('readParleyAgent: имя не по образцу не доходит до диска', async () => {
   expect(await readParleyAgent('../x', home)).toMatchObject({ status: 'invalid', stem: null, code: 'invalid-id' });
 });
+
+it('proposals.json рядом с файлами агентов не агент и не нечитаемый файл', async () => {
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'ok.md'), text());
+  await writeFile(path.join(dir, 'proposals.json'), '{"version":1,"counter":0,"proposals":[]}');
+  const result = await listParleyAgents(home);
+  expect(result.agents.map(a => a.id)).toEqual(['parley:ok']);
+  expect(result.invalid).toEqual([]);
+});

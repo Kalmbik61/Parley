@@ -350,6 +350,8 @@ export {
 } from './parley-agents/file.js';
 export type { AgentFileCode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
+export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, takeAgentProposal } from './parley-agents/proposals.js';
+export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
 export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';
 export { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer } from './parley-agents/run-server.js';
 export type { AgentRunServerOptions } from './parley-agents/run-server.js';
