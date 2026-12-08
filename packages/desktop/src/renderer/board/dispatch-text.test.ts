@@ -26,6 +26,10 @@ describe('dispatchLine', () => {
   it('отсчёт 1:58 при сроке через 118 с', () => {
     expect(countdown('2026-12-08T10:01:58Z', NOW)).toBe('1:58');
     expect(dispatchLine(row(), NOW, null)).toBe('Starts in 1:58 · Executor · Claude');
+    // Ждёт с причиной и срок впереди — «Next try in»; срок прошёл — как раньше «Starts in 0:00».
+    const future = new Date(NOW.getTime() + 599_000).toISOString();
+    expect(dispatchLine(row({ reason: 'limit-work', startAt: future }), NOW, null)).toBe('Next try in 9:59 · Executor · Claude');
+    expect(dispatchLine(row({ reason: 'limit-work', startAt: new Date(NOW.getTime() - 5_000).toISOString() }), NOW, null)).toBe('Starts in 0:00 · Executor · Claude');
   });
   it('срок прошёл — 0:00', () => {
     expect(countdown('2026-12-08T09:00:00Z', NOW)).toBe('0:00');

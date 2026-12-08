@@ -66,7 +66,11 @@ const attempt = (row: DispatchView): string => (row.attempts > 0 ? ` · ${S.boar
 /** Строка карточки под её колонкой; пустая — нечего сказать. `map` нужна, чтобы узнать, что сессия ещё ждёт слота машины. */
 export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | null, wait: RunWait = null): string {
   switch (row.state) {
-    case 'waiting': return S.board.dispatch.startsIn(countdown(row.startAt, now), roleName(row), providerName(row.provider));
+    case 'waiting': {
+      // Запись ждёт с причиной, а срок впереди: хост уже не стартует, а пробует снова — «Next try in», не «Starts in».
+      const retry = row.reason !== null && Date.parse(row.startAt) > now.getTime();
+      return (retry ? S.board.dispatch.nextTry : S.board.dispatch.startsIn)(countdown(row.startAt, now), roleName(row), providerName(row.provider));
+    }
     case 'starting': return S.board.dispatch.starting;
     case 'running': {
       const session = row.runRef === null || map === null ? undefined : map.sessions.find(item => item.id === row.runRef!.slice(row.runRef!.lastIndexOf('/') + 1));

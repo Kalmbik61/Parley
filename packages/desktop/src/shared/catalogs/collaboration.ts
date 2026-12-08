@@ -531,6 +531,7 @@ const en = {
     cantMove: 'The card could not be moved. It may be part of a plan or changed meanwhile.',
     dispatch: {
       startsIn: (time: string, role: string, provider: string): string => `Starts in ${time} · ${role} · ${provider}`,
+      nextTry: (time: string, role: string, provider: string): string => `Next try in ${time} · ${role} · ${provider}`,
       starting: 'Starting…',
       startNow: 'Start now',
       cancel: 'Cancel',
@@ -1086,6 +1087,7 @@ const ru = {
     cantMove: "Не удалось переместить карточку. Возможно, она входит в план или успела измениться.",
     dispatch: {
       startsIn: (time: string, role: string, provider: string): string => `Старт через ${time} · ${role} · ${provider}`,
+      nextTry: (time: string, role: string, provider: string): string => `Следующая попытка через ${time} · ${role} · ${provider}`,
       starting: "Запускается…",
       startNow: "Начать сейчас",
       cancel: "Отмена",
