@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOARD_ATTEMPTS_MAX, createWork, openMemoryDb, readBoardItems } from '@parley/core';
 import { dispatchView } from '@parley/protocol';
+import type { BoardDispatchMethodName, BoardDispatchMethodResults } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
 import { createDispatchStore } from '../board/dispatch-store.js';
 import { remoteMayReceive } from '../client.js';
@@ -50,10 +51,13 @@ function build(cardChangedThrows = false) {
     ...dispatcher,
     cardChanged: (p, id) => { if (cardChangedThrows) throw new Error('boom'); base(p, id); },
   };
-  const methods = createBoardDispatchHandlers({ dispatcher, get: (id) => store.get(id) }) as Record<string, (params: unknown) => Promise<any>>;
+  const methods = createBoardDispatchHandlers({ dispatcher, get: (id) => store.get(id) }) as DispatchHandlers;
   const backlog = createBacklogHandlers(undefined, guarded);
   return { store, dispatcher, methods, backlog, changed };
 }
+
+/** Handlers of the method table, each with its real result type; `[]` access stays `| undefined` for the tests' `!`. */
+type DispatchHandlers = { [K in BoardDispatchMethodName]: (params: unknown) => Promise<BoardDispatchMethodResults[K]> } & Record<string, ((params: unknown) => Promise<never>) | undefined>;
 
 async function setup(env = build()) {
   const work = await createWork(project, { title: 'Work' });
@@ -80,7 +84,7 @@ describe('board.dispatch methods', () => {
   it('list skips a record that does not fit the schema and keeps the rest', async () => {
     const env = await setup();
     const lines: string[] = [];
-    const methods = createBoardDispatchHandlers({ dispatcher: env.dispatcher, get: (id) => env.store.get(id), log: (l) => lines.push(l) }) as Record<string, (params: unknown) => Promise<any>>;
+    const methods = createBoardDispatchHandlers({ dispatcher: env.dispatcher, get: (id) => env.store.get(id), log: (l) => lines.push(l) }) as DispatchHandlers;
     const good = await methods['board.dispatch.delegate']!(env.params);
     const bad = env.store.insert({ ...env.store.get(good.id)!, id: undefined, cardId: 'card-x', state: 'cancelled' } as never);
     const listed = await methods['board.dispatch.list']!({ projectPath: project });
