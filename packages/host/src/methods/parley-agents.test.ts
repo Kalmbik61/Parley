@@ -931,6 +931,15 @@ describe('agents.proposals, agents.acceptProposal, agents.dismissProposal', () =
     expect(broadcast).toHaveBeenCalledWith('agents.changed', { what: 'agents' });
   });
 
+  it('событие accept приходит, когда предложения в списке уже нет', async () => {
+    const id = await propose();
+    const seen: number[] = [];
+    broadcast.mockImplementation(() => { void listAgentProposals(home).then((rows) => seen.push(rows.length)); });
+    await call('agents.acceptProposal', { id });
+    await vi.waitFor(() => expect(seen).toEqual([0]));
+    expect(broadcast).toHaveBeenCalledTimes(1);
+  });
+
   it('accept с edit пишет правленые поля, в том числе другое имя файла', async () => {
     const id = await propose();
     expect(await call('agents.acceptProposal', { id, edit: { stem: 'better', name: 'Better', tools: ['files', 'git'] } })).toEqual({ status: 'saved', id: 'parley:better' });

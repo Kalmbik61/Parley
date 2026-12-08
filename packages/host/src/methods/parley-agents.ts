@@ -101,8 +101,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { agent: detail };
   };
 
-  /** Тело `agents.save` и `agents.acceptProposal`: проверка, запись через временный файл, событие. Вызывать внутри `serialized`. */
-  async function writeAgent(params: Params<'agents.save'>, request: RequestInfo): Promise<Result<'agents.save'>> {
+  /** Тело `agents.save` и `agents.acceptProposal`: проверка и запись через временный файл; событие шлёт вызывающий. Вызывать внутри `serialized`. */
+  async function writeAgent(params: Params<'agents.save'>): Promise<Result<'agents.save'>> {
     const file = path.join(dir, `${params.stem}.md`);
     const text = agentFileText({ name: params.name, description: params.description, tools: params.tools, instructions: params.instructions });
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
@@ -130,11 +130,15 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     } finally {
       await rm(temporary, { force: true });
     }
-    request.host.broadcast('agents.changed', { what: 'agents' });
     return { status: 'saved' as const, id: parsed.agent.id };
   }
 
-  const save: Handler<'agents.save'> = (params, request) => serialized(() => writeAgent(params, request));
+  const save: Handler<'agents.save'> = (params, request) =>
+    serialized(async () => {
+      const result = await writeAgent(params);
+      if (result.status === 'saved') request.host.broadcast('agents.changed', { what: 'agents' });
+      return result;
+    });
 
   const proposals: Handler<'agents.proposals'> = async () => ({
     proposals: (await listAgentProposals(home)).map((row): AgentProposalView => ({
@@ -151,9 +155,13 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       const result = await writeAgent({
         stem: edit?.stem ?? proposal.stem, name: edit?.name ?? proposal.name, description: edit?.description ?? proposal.description,
         tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions, replace: false,
-      }, request);
+      });
       // Файл записан, а снять предложение не вышло: агент есть, предложение остаётся, следующий accept ответит `exists`; файл не откатывается.
-      if (result.status === 'saved') await takeAgentProposal(id, home);
+      if (result.status === 'saved') {
+        await takeAgentProposal(id, home);
+        // Событие после снятия: окно, что перечитывает по нему, уже не увидит принятое предложение.
+        request.host.broadcast('agents.changed', { what: 'agents' });
+      }
       return result;
     });
 
