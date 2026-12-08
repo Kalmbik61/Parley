@@ -7,7 +7,7 @@
 - **Ревизия 1:** по критику s-871 и решениям ведущего (`.omc/reviews/2026-12-07-sg56-revision-1.md`): B1, I1–I11, M1–M10 приняты; часть sg-98 для доски (поле `launchBy: 'board'`, ветка `board` функции запуска рецепта) перешла в этот план.
 - **Ревизия 2:** по второму проходу критика (`.omc/reviews/2026-12-07-sg56-revision-2.md`): порядок «сначала sg-98, доска поверх неё для всех этапов»; N2 (отказ бюджета при подъёме — повтор с пределом), N3 (уборка сессий рецепта), M1–M7.
 - **Связанная работа:** sg-98, `docs/specs/2026-12-07-session-start-recipe-design.md` (раздел 3 — контракт), `docs/plans/2026-12-07-session-start-recipe-plan.md`.
-- **Код:** ссылки — по `.worktrees/parley-agents-verify`, `9cce890cb`, пути от `packages/`; база работы — вершина `feat/session-start-recipe` (sg-98; сама она от `c1032556c`: плюс источник роли `parley`, `sessions-service.ts` не менялся). Номера строк — подсказка, код ищется по именам.
+- **Код:** ссылки — по `.worktrees/parley-agents-verify`, `760d4dfc3`, пути от `packages/`; база работы — вершина `feat/session-start-recipe` (sg-98; сама она от `be35db986`: плюс источник роли `parley`, `sessions-service.ts` не менялся). Номера строк — подсказка, код ищется по именам.
 
 ## Решения, принятые при планировании
 
@@ -32,7 +32,7 @@
 
 **Ветки.** `feat/board-dispatcher` от вершины `feat/session-start-recipe` (sg-98) — для всех этапов; раньше sg-98 работа не начинается. Задача — отдельный worktree от вершины ветки, слияние — ведущий.
 
-**План и спека** — `docs/plans/2026-12-07-board-dispatcher-plan.md`, `docs/specs/2026-12-07-board-dispatcher-design.md`. Пока шла работа, оба документа лежали в основном checkout вне git; исполнитель их не меняет. С 2026-12-08 вся работа трёх планов (агенты Parley, запуск рецепта сессией, диспетчер доски) лежит в одной ветке `feat/parley-agents-and-board-dispatcher` поверх `origin/master` `7353e4677`.
+**План и спека** — `docs/plans/2026-12-07-board-dispatcher-plan.md`, `docs/specs/2026-12-07-board-dispatcher-design.md`. Пока шла работа, оба документа лежали в основном checkout вне git; исполнитель их не меняет. С 2026-12-08 вся работа трёх планов (агенты Parley, запуск рецепта сессией, диспетчер доски) лежит в одной ветке `feat/parley-agents-and-board-dispatcher` поверх `origin/master` (влит дважды: `7353e4677`, затем `e469f927a`).
 
 **Номер миграции.** Перед задачей 1.2 исполнитель находит последний шаг: `rg -n "version: \d+" packages/core/src/work/db.ts` на вершине своей ветки и `git log --all --oneline -S "user_version" -- packages/core/src/work/db.ts | head`; берёт следующий свободный в своей ветке и пишет в отчёт найденные чужие номера. Ведущий сверяет номер при каждом перебазировании и при встрече с master.
 
@@ -285,7 +285,7 @@ export async function takeCard(input: { projectPath: string; id: string; version
 **Files:**
 - Create: `packages/host/src/board/dispatcher.ts`, `packages/host/src/board/dispatcher.test.ts`, `packages/host/src/board/budget.ts`, `budget.test.ts`
 
-**Interfaces — Consumes:** 1.1, 1.3, 1.4, 1.5; `SessionsService.create`, `launch`, `close` (`host/src/sessions/sessions-service.ts:311-329`); `readBoardItems`, `boardMove` (`core/src/work/board.ts:22-27`, `:68-107`); `readMap`; `resourceStatus`, `teamStartFits`, `recentCreations`, `limitsFromConfig` (`core/src/work/resource-policy.ts:219`, `:562`, `:630`); `roleFromId` (`core/src/work/agents.ts:37-43` на `c1032556c`).
+**Interfaces — Consumes:** 1.1, 1.3, 1.4, 1.5; `SessionsService.create`, `launch`, `close` (`host/src/sessions/sessions-service.ts:311-329`); `readBoardItems`, `boardMove` (`core/src/work/board.ts:22-27`, `:68-107`); `readMap`; `resourceStatus`, `teamStartFits`, `recentCreations`, `limitsFromConfig` (`core/src/work/resource-policy.ts:219`, `:562`, `:630`); `roleFromId` (`core/src/work/agents.ts:37-43` на `be35db986`).
 
 **Interfaces — Produces:**
 ```ts
@@ -520,7 +520,7 @@ export function dispatchHistory(rows: readonly DispatchView[], now: Date): strin
 
 Правила (спека диспетчера, «Интерфейс с sg-98»):
 - `starter.kind === 'board'`: без проверок роли, глубины, роя и режима; `key` обязателен и по форме `board:<cardId>:<id записи>-<попытка>` (`board:b-012:bd7-1`).
-- Бюджет писем (`messages`, `fanout`) ветка `board` не проверяет: приглашения и цель идут от `human`, а такие письма бюджет писем не считает и не блокирует (`core/src/work/resource-policy.ts:493-497` на `c1032556c`). Если эти коды всё же пришли, диспетчер читает их как `limit-work` (таблица кодов спеки).
+- Бюджет писем (`messages`, `fanout`) ветка `board` не проверяет: приглашения и цель идут от `human`, а такие письма бюджет писем не считает и не блокирует (`core/src/work/resource-policy.ts:493-497` на `be35db986`). Если эти коды всё же пришли, диспетчер читает их как `limit-work` (таблица кодов спеки).
 - До первой сессии: работа в архиве — `workspace-archived`; `teamStartFits(resourceStatus(map, limits, now), N, limits.roomConcurrent)` и `recentCreations(map, 'session', now) + N <= limits.workNewSessions` (`core/src/work/resource-policy.ts:219`, `:562`, `:630`), иначе `ResourceDeniedError` соответствующего кода. `N` — строки без живой сессии с этим ключом.
 - Сессии — `launchBy: 'board'`, `origin: 'board'`, `recipeStart: { key, row }`, без `requestedBy`; комната — `creator: 'human'`, `ownerId: null`; строка ленты `Started from board card <cardId> with recipe <name>`; цель — письмом ведущему от `human`.
 - `free` и `discussion` рецепты для доски разрешены (для сессии их запрещает sg-98).
@@ -686,12 +686,12 @@ export function reviewTask(card: CardText, prompt: string, handedIn: { label: st
 ## Not verified
 
 - Раздел 3 и п. 5.1 sg-98 сверены с её ревизией (файл от 2026-12-07 23:17): распределение работ, `launchBy`, `origin: 'board'`, ключ `board:<cardId>:<dispatchRowId>-<attempt>` совпадают с этим планом. Код sg-98 ещё не написан; задача 1.5 проверяет поле первым шагом.
-- Что `create` хранит задачу в строке сессии без изменений (`sessions-service.ts:2111` на `c1032556c` её передаёт; нормализация не прослежена): на этом держится поиск записи в `recover`.
+- Что `create` хранит задачу в строке сессии без изменений (`sessions-service.ts:2111` на `be35db986` её передаёт; нормализация не прослежена): на этом держится поиск записи в `recover`.
 - Не меняется ли активность простаивающей сессии сама по себе: если меняется, аренда не истечёт.
 - Номер миграции нужно сверить заново при встрече ветки с master: невлитые ветки телефона (`parley/w-0054/s-485…s-615`) и агентов добавляют свои шаги; страховка `CREATE TABLE IF NOT EXISTS` от этого не освобождает.
 - Как хост выбирает модель и усилие по роли без них: прослежено только, что `create` берёт переданное (`sessions-service.ts:2066-2071`).
 - Как `sessions.close` закрывает `pending`-сессию без процесса — без писем ли; на этом держатся шаги 3–7 задачи 1.6.
 - Что в базе писем есть дешёвый запрос «последнее письмо от сессии» для признаков жизни: образец вызова (`tools.ts:1107`) фильтрует по `from`, индекс отправителя есть (`db.ts:525-527`), но время запроса на большой работе не мерилось.
-- В e2e нет способа сдать настоящий `report` с `backlog`: сценарии пишут итог и Review через `@parley/core`. Сквозного теста доски проекта на `9cce890cb` нет: задача 1.11 первая.
-- Может ли помощник острова в автономном режиме звать `backlog.move`: на `9cce890cb` нет.
+- В e2e нет способа сдать настоящий `report` с `backlog`: сценарии пишут итог и Review через `@parley/core`. Сквозного теста доски проекта на `760d4dfc3` нет: задача 1.11 первая.
+- Может ли помощник острова в автономном режиме звать `backlog.move`: на `760d4dfc3` нет.
 - Числа пределов не замерены; живых прогонов на настоящем CLI не было.

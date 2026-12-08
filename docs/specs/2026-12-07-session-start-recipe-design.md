@@ -2,7 +2,7 @@
 
 - **Дата:** 2026-12-07, редакция 3 (после двух проходов независимого критика s-870 и решений ведущего: `.omc/reviews/2026-12-07-sg98-revision-1.md` и письмо m-11533).
 - **Запрос:** предложение бэклога `sg-98` (человек: «да — делаем»); связано с `sg-56` (диспетчер доски).
-- **Код, по которому написана спека:** `.worktrees/parley-agents-verify`, `9cce890cb`; база работы — `c1032556c` (`.worktrees/parley-agents-4`: добавлен источник ролей `parley`). Номера строк — по `9cce890cb`; где файл на `c1032556c` отличается, это сказано.
+- **Код, по которому написана спека:** `.worktrees/parley-agents-verify`, `760d4dfc3`; база работы — `be35db986` (`.worktrees/parley-agents-4`: добавлен источник ролей `parley`). Номера строк — по `760d4dfc3`; где файл на `be35db986` отличается, это сказано.
 - **План:** `docs/plans/2026-12-07-session-start-recipe-plan.md`.
 
 ## 1. Проблема
@@ -197,7 +197,7 @@ export const START_RECIPE_TOOL: Tool = {
 
 Хост берёт вызывающего из токена канала (как `/agent/swarms`, `swarm-endpoint.ts:29`); всё остальное — из карты. Текст роли и аргументы модели на решение не влияют.
 
-**Происхождение.** Новое необязательное поле сессии `origin`, записывается один раз при создании и больше не меняется. Его пишет `SessionsService.create` на каждом пути, который действует не от человека; нет поля — сессию завёл человек. Все вызовы `SessionsService.create` на `c1032556c`:
+**Происхождение.** Новое необязательное поле сессии `origin`, записывается один раз при создании и больше не меняется. Его пишет `SessionsService.create` на каждом пути, который действует не от человека; нет поля — сессию завёл человек. Все вызовы `SessionsService.create` на `be35db986`:
 
 | Вызов | Где | От чьего имени | `origin` |
 |---|---|---|---|
@@ -213,9 +213,9 @@ export const START_RECIPE_TOOL: Tool = {
 
 Мимо `SessionsService.create` сессию заводит только CLI `parley-core` в терминале человека (`packages/core/src/cli.ts:162`): поля нет, это человек.
 
-Правило вывода в `create`: `origin = input.origin ?? (input.swarm ? 'swarm' : input.requestedBy === ENGINE ? 'engine' : input.requestedBy !== undefined ? 'agent' : нет)`. Поле пишется на всех трёх ветках `create` (`sessions-service.ts:2084-2099` на `c1032556c`): запись `pending` с задачей (`createPendingSession`, `core/work/launch.ts:1012`), и пустая задача или `workId === null` — `createNewSession` (`launch.ts:931`) и затем `applyChoice` (`sessions-service.ts:1955`). Пустую задачу даёт, например, ассистент (`assistant/run-plan.ts:243`). Сессию на всех ветках строит `addSession` по белому списку полей (`core/work/map.ts:134-177`, тип `NewSession` — `:108`), поэтому оба поля (`origin`, `recipeStart`) добавляются и туда. `input.origin` принимают только внутренние обвязки хоста; маршруты агента его не пропускают (их списки ключей не меняются).
+Правило вывода в `create`: `origin = input.origin ?? (input.swarm ? 'swarm' : input.requestedBy === ENGINE ? 'engine' : input.requestedBy !== undefined ? 'agent' : нет)`. Поле пишется на всех трёх ветках `create` (`sessions-service.ts:2084-2099` на `be35db986`): запись `pending` с задачей (`createPendingSession`, `core/work/launch.ts:1012`), и пустая задача или `workId === null` — `createNewSession` (`launch.ts:931`) и затем `applyChoice` (`sessions-service.ts:1955`). Пустую задачу даёт, например, ассистент (`assistant/run-plan.ts:243`). Сессию на всех ветках строит `addSession` по белому списку полей (`core/work/map.ts:134-177`, тип `NewSession` — `:108`), поэтому оба поля (`origin`, `recipeStart`) добавляются и туда. `input.origin` принимают только внутренние обвязки хоста; маршруты агента его не пропускают (их списки ключей не меняются).
 
-Разбор карты: `origin` — строка или нет поля; не строка → отказ читать карту (`invalid session origin`), как у роли (`packages/core/src/work/map.ts:820-822` на `c1032556c`). Незнакомая строка (например `'board'` для этой сборки до плана доски) сохраняется как есть и значит «не человек». Старая сборка без этого поля по коду ключ сессии не удаляет (`migrateSession`, `map.ts:805-840` на `c1032556c`, без белого списка; строки сессий хранятся JSON целиком), но и не пишет его новым сессиям и `start_recipe` не знает.
+Разбор карты: `origin` — строка или нет поля; не строка → отказ читать карту (`invalid session origin`), как у роли (`packages/core/src/work/map.ts:820-822` на `be35db986`). Незнакомая строка (например `'board'` для этой сборки до плана доски) сохраняется как есть и значит «не человек». Старая сборка без этого поля по коду ключ сессии не удаляет (`migrateSession`, `map.ts:805-840` на `be35db986`, без белого списка; строки сессий хранятся JSON целиком), но и не пишет его новым сессиям и `start_recipe` не знает.
 
 **Отказы по происхождению** — в таком порядке, по одной причине и одному тексту:
 1. `caller-unavailable`: `caller-unavailable: this session is no longer available.`
@@ -226,7 +226,7 @@ export const START_RECIPE_TOOL: Tool = {
 6. `swarm` (участник роя без `origin` — до поля): `swarm: swarm members cannot start recipes.`
 7. `recipe-room` (участник комнаты с `recipe !== null`, в том числе созданной человеком из диалога): `recipe-room: <id> is a member of recipe room <r-NN>; a recipe room cannot start another recipe. Ask the human.`
 
-**Роль** — после происхождения. Допущены: без роли; роль, которую сделал сам человек (источник `parley`, `claude` или `codex`; `parley` есть на `c1032556c`, `packages/core/src/work/types.ts:15`); встроенные `builtin:feature-lead`, `builtin:planner`, `builtin:architect` (`packages/core/src/roles/builtin.ts:20`, `:40`, `:55`). Отказ — встроенные executor, verifier, researcher, reviewer, critic, debugger, даже если сессию завёл человек: `role: start_recipe is not for the built-in <name> role; ask the human or a session that leads or plans.`
+**Роль** — после происхождения. Допущены: без роли; роль, которую сделал сам человек (источник `parley`, `claude` или `codex`; `parley` есть на `be35db986`, `packages/core/src/work/types.ts:15`); встроенные `builtin:feature-lead`, `builtin:planner`, `builtin:architect` (`packages/core/src/roles/builtin.ts:20`, `:40`, `:55`). Отказ — встроенные executor, verifier, researcher, reviewer, critic, debugger, даже если сессию завёл человек: `role: start_recipe is not for the built-in <name> role; ask the human or a session that leads or plans.`
 
 **Что эта версия теряет.** Сессия, созданная агентом, не запускает рецепт никогда, даже с ролью ведущего (например feature-lead, созданный главной сессией человека). Механизм «глубины» по цепочке `createdBy` не нужен: ни одна сессия, созданная агентом, рецептом, роем, движком, ассистентом или доской, рецепт не запускает. Вопрос 1 в разделе 11.
 
@@ -238,7 +238,7 @@ export const START_RECIPE_TOOL: Tool = {
 
 `mode: recipe <id> runs in <mode> mode, where work starts without a plan the human accepts; ask the human to start it from the New session or room dialog.`
 
-`builtin:review` — режим `free` (`packages/core/src/recipes/builtin.ts:24`), поэтому в этой версии сессия его не запускает. Рецепт проекта может задать любой из пяти режимов (`packages/core/src/recipes/parse.ts:33`, на `c1032556c` — `:35`); правило смотрит режим снимка в момент вызова. Доска запускает любой режим (Delegate — Go человека).
+`builtin:review` — режим `free` (`packages/core/src/recipes/builtin.ts:24`), поэтому в этой версии сессия его не запускает. Рецепт проекта может задать любой из пяти режимов (`packages/core/src/recipes/parse.ts:33`, на `be35db986` — `:35`); правило смотрит режим снимка в момент вызова. Доска запускает любой режим (Delegate — Go человека).
 
 ### 5.3. Число запусков: 3 на работу за скользящий час
 
@@ -328,7 +328,7 @@ export const START_RECIPE_TOOL: Tool = {
 
 ## 8. Цена в контексте
 
-Замер 2026-12-07 на `9cce890cb` (tsx по исходникам, байты UTF-8), тексты редакций 2 и 3:
+Замер 2026-12-07 на `760d4dfc3` (tsx по исходникам, байты UTF-8), тексты редакций 2 и 3:
 
 | Что | Сейчас | Потолок | Прибавка |
 |---|---|---|---|
@@ -367,4 +367,4 @@ export const START_RECIPE_TOOL: Tool = {
 1. **Кто может вызывать.** Рекомендация: только сессия, которую завели вы (без роли, со своей ролью или со встроенной ведущей), — строгое правило 5.1. Другой вариант: пускать и сессии, созданные агентом, со встроенной ведущей ролью. Для этого право нужно наследовать при создании (поле «создан допущенной сессией»), с отдельными тестами; цепочка «ведущий создаёт ведущего, тот запускает рецепт» станет возможной до лимита 3 в час.
 2. **Рецепты в режиме free.** Рекомендация: оставить отказ. Другой вариант: разрешить рецепты в режиме free, у которых каждая строка — роль только для чтения (это `builtin:review`). Цена: ещё одно правило и тест; такая комната начинает читать код и тратить токены без вашего Go, но ничего не меняет.
 3. **Лимит 3 в час — постоянный.** Рекомендация: постоянный в первой версии. Другой вариант — настройка: новый ключ `ResourceLimits`, строка в разделе Limits настроек, строки в двух каталогах и тест границ.
-4. **Ветка.** Рекомендация: `feat/session-start-recipe` от вершины `feat/parley-agents-4-schedules` на момент начала (сейчас `c1032556c`), как вы просили. Довод против: этапы «Агентов» ещё не слиты, и PR ветки понесёт их diff; если они к началу будут в master, ветка берётся от `origin/master`, и в плане меняется только строка базы. Диспетчер доски (`sg-56`) начинает все свои этапы от вершины этой ветки (решено, раздел 3).
+4. **Ветка.** Рекомендация: `feat/session-start-recipe` от вершины `feat/parley-agents-4-schedules` на момент начала (сейчас `be35db986`), как вы просили. Довод против: этапы «Агентов» ещё не слиты, и PR ветки понесёт их diff; если они к началу будут в master, ветка берётся от `origin/master`, и в плане меняется только строка базы. Диспетчер доски (`sg-56`) начинает все свои этапы от вершины этой ветки (решено, раздел 3).

@@ -4,7 +4,7 @@
 - **Architecture:** чистые правила и общие куски в core (`recipes/launch-rows.ts`, `recipes/start-rules.ts`, `recipes/agent-view.ts`, `work/recipe-room.ts`); происхождение сессии `origin` пишет `SessionsService.create`; функция хоста `createRecipeStarter` (`host/src/recipes/start-recipe.ts`); маршрут агента `POST /agent/recipes`; инструмент канала агента `start_recipe`, скрытый от шести запрещённых ролей; поиск — параметр `recipes` у `list_roles`; в окне — строка «Started by» в чипе рецепта.
 - **Tech Stack:** TypeScript, Node (хост), Electron + React (окно), vitest, Playwright.
 - **Spec:** `docs/specs/2026-12-07-session-start-recipe-design.md` (редакция 3).
-- **База:** новая ветка `feat/session-start-recipe` от вершины `feat/parley-agents-4-schedules` на момент начала работы (сейчас `c1032556c`: добавлен источник ролей `parley`); так просил человек. Номера строк — по `9cce890cb`; где на `c1032556c` иначе, сказано. Код ищется по именам, строки только подсказка. Если этапы 0–4 «Агентов» к началу уже в master, вопрос базы — к человеку (спека, вопрос 4); исполнитель базу сам не меняет. Порядок решён: `sg-98` реализуется первым, диспетчер доски (`sg-56`) начинает все свои этапы от вершины `feat/session-start-recipe`.
+- **База:** новая ветка `feat/session-start-recipe` от вершины `feat/parley-agents-4-schedules` на момент начала работы (сейчас `be35db986`: добавлен источник ролей `parley`); так просил человек. Номера строк — по `760d4dfc3`; где на `be35db986` иначе, сказано. Код ищется по именам, строки только подсказка. Если этапы 0–4 «Агентов» к началу уже в master, вопрос базы — к человеку (спека, вопрос 4); исполнитель базу сам не меняет. Порядок решён: `sg-98` реализуется первым, диспетчер доски (`sg-56`) начинает все свои этапы от вершины `feat/session-start-recipe`.
 
 ## Решения, принятые при планировании
 
@@ -26,7 +26,7 @@
 
 **Рабочее дерево.** Ветка `feat/session-start-recipe` создаётся от `feat/parley-agents-4-schedules` в отдельном worktree. Основной checkout стоит на чужой ветке с незакоммиченной работой: брать базу от него и трогать его нельзя. Исполнитель работает только в своём worktree, не трогает другие checkout, запущенный Parley, `/Applications/Parley.app` и `~/.parley`. `git stash` запрещён.
 
-**Где лежат план и спека.** `docs/plans/2026-12-07-session-start-recipe-plan.md` и `docs/specs/2026-12-07-session-start-recipe-design.md`. Пока шла работа, оба документа лежали в основном checkout вне git: исполнители читали их оттуда и ничего там не меняли. С 2026-12-08 вся работа трёх планов (агенты Parley, запуск рецепта сессией, диспетчер доски) лежит в одной ветке `feat/parley-agents-and-board-dispatcher` поверх `origin/master` `7353e4677`.
+**Где лежат план и спека.** `docs/plans/2026-12-07-session-start-recipe-plan.md` и `docs/specs/2026-12-07-session-start-recipe-design.md`. Пока шла работа, оба документа лежали в основном checkout вне git: исполнители читали их оттуда и ничего там не меняли. С 2026-12-08 вся работа трёх планов (агенты Parley, запуск рецепта сессией, диспетчер доски) лежит в одной ветке `feat/parley-agents-and-board-dispatcher` поверх `origin/master` (влит дважды: `7353e4677`, затем `e469f927a`).
 
 **Кто что делает.** Задачи исполняют младшие модели (роль executor), по одной задаче на сессию, кроме задач с пометкой «только старшая модель». Исполнитель пишет код и тесты, гоняет проверки ниже; тесты и e2e запускает проверяющий (роль verifier) на ветке задачи. Вердикт по ветке выносит старшая модель.
 
@@ -39,7 +39,7 @@
 4. Старые тесты закрепляют точные тексты, счётчики и списки (имена инструментов канала, `sessionMcpExtraToolNames`, ответ `list_roles`, переменные окружения сервера MCP в `mcp-config.ts:198`). Перед изменением найти их (`rg` по `*.test.ts*` во всех пакетах) и поправить с однострочной причиной в отчёте. Тест не удаляется и не ослабляется молча.
 5. Новое необязательное поле сессии или комнаты при отсутствии остаётся отсутствующим: иначе ломаются `toEqual` на целых объектах.
 6. Ожидания в тестах выводятся из кода функции, а не из слов плана. Вместо фиксированного сна ждать условие.
-7. Тесты ролей и строк включают источник `parley` (есть на `c1032556c`, `packages/core/src/work/types.ts:15`).
+7. Тесты ролей и строк включают источник `parley` (есть на `be35db986`, `packages/core/src/work/types.ts:15`).
 
 **Проверки (из корня worktree, результат коротко в отчёт).**
 - по изменённым пакетам в порядке зависимостей: `pnpm --filter @parley/protocol exec tsc -p tsconfig.json --noEmit && pnpm --filter @parley/protocol build`; то же для `@parley/core`;
@@ -194,7 +194,7 @@ export function addRoomStartMessage(map: WorkMap, letters: LetterTx, roomId: str
 ### Task 2.1. Поля `origin` и `recipeStart` сессии, `start` комнаты (core)
 
 **Files:**
-- Modify: `packages/core/src/work/types.ts` (`WorkSession`, `:248-…`; `Room`, `:647-693`), `packages/core/src/work/map.ts` (`NewSession`, `:108`; `addSession` — строит сессию по белому списку полей, `:134-177`; `migrateSession`, на `c1032556c` `:805-840`; `migrateRoom`, `:735-760`), `packages/core/src/work/launch.ts` (`createPendingSession`, `:1012` — передаёт поля в `addSession`), `packages/core/src/work/map.test.ts`, `packages/core/src/work/launch.test.ts`
+- Modify: `packages/core/src/work/types.ts` (`WorkSession`, `:248-…`; `Room`, `:647-693`), `packages/core/src/work/map.ts` (`NewSession`, `:108`; `addSession` — строит сессию по белому списку полей, `:134-177`; `migrateSession`, на `be35db986` `:805-840`; `migrateRoom`, `:735-760`), `packages/core/src/work/launch.ts` (`createPendingSession`, `:1012` — передаёт поля в `addSession`), `packages/core/src/work/map.test.ts`, `packages/core/src/work/launch.test.ts`
 
 **Interfaces — Produces:**
 ```ts
@@ -205,7 +205,7 @@ recipeStart?: { key: string; row: number; at: string };
 start?: { by: string; key: string };
 ```
 Правила:
-- `origin`: нет поля — допустимо; строка — сохраняется как есть, в том числе незнакомая; не строка — `throw new Error('invalid session origin')` (как роль, `map.ts:820-822` на `c1032556c`).
+- `origin`: нет поля — допустимо; строка — сохраняется как есть, в том числе незнакомая; не строка — `throw new Error('invalid session origin')` (как роль, `map.ts:820-822` на `be35db986`).
 - `recipeStart`: непустой `key`, целый `row >= 0`, `at` — ISO-время; иначе `throw new Error('invalid session recipe start')`.
 - `start`: непустые строки `by` и `key`; иначе `throw new Error('invalid room start')`.
 - Отсутствие — допустимо, поле не дописывается (сторож 5). `removeSession` (`map.ts:198-206`) `start.by` не трогает.
@@ -224,7 +224,7 @@ start?: { by: string; key: string };
 Причина: граница прав — по этому полю хост решает, кто может порождать команды агентов (П11).
 
 **Files:**
-- Modify: `packages/host/src/sessions/sessions-service.ts` (`CreateSessionInput`, `:183-221`; ветки `create`: `workId === null` и пустая задача — `createNewSession` и `applyChoice`, `:2084-2099` на `c1032556c`, `applyChoice` — `:1955`; запись с задачей — `createPendingSession`, `:2108-2120`), `packages/host/src/host.ts` (обвязка ассистента, `:1172-1183` на `c1032556c`), `packages/host/src/sessions/sessions-service.test.ts`
+- Modify: `packages/host/src/sessions/sessions-service.ts` (`CreateSessionInput`, `:183-221`; ветки `create`: `workId === null` и пустая задача — `createNewSession` и `applyChoice`, `:2084-2099` на `be35db986`, `applyChoice` — `:1955`; запись с задачей — `createPendingSession`, `:2108-2120`), `packages/host/src/host.ts` (обвязка ассистента, `:1172-1183` на `be35db986`), `packages/host/src/sessions/sessions-service.test.ts`
 
 **Interfaces — Produces:** `CreateSessionInput.origin?: string`; `CreateSessionInput.recipeStart?: { key: string; row: number; at: string }`; запись обоих в сессию.
 
@@ -335,7 +335,7 @@ export function agentRecipeView(catalog: RecipeCatalog, query: string):
 
 **Interfaces — Produces:** `createRecipeStarter`, `RecipeStarter`, `RecipeStarterDeps`, `RecipeStarterKind`, `StartRecipeInput`, `StartRecipeResult` — как в спеке, раздел 3, для вида `session`. Вид `board`, поля `key` и `brief` в типах объявлены; вызов с `kind: 'board'` в этой ветке отвечает `bad_request: board starts are not available in this build.` (ветку строит план доски). Ошибки — `HostError` с `data.code` из таблицы спеки.
 
-**Consumes:** `listRecipeCatalog` (`packages/core/src/recipes/catalog.ts:69`), `snapshotRecipe` (`catalog.ts:30`), `recipeLaunchRows` (1.1), правила 2.3, `addRecipeRoom`, `addRoomStartMessage` (1.2), `CreateSessionInput.recipeStart` (2.2), `teamStartFits`, `resourceStatus`, `recentCreations`, `roomOfSession`, `limitsFromConfig`, `ResourceDeniedError`, `deniedForAgent` (`packages/core/src/work/resource-policy.ts`), `assertRate`, `assertMessageBudget` (как `createRoom`, `packages/core/src/mcp/tools.ts:1687-1690`), `isGitRepo` (`packages/core/src/work/worktree.ts:73`), `roleFromId` (`packages/core/src/work/agents.ts:34`, на `c1032556c` `:37`), `loadConfig`, `updateMap`, `readMap`.
+**Consumes:** `listRecipeCatalog` (`packages/core/src/recipes/catalog.ts:69`), `snapshotRecipe` (`catalog.ts:30`), `recipeLaunchRows` (1.1), правила 2.3, `addRecipeRoom`, `addRoomStartMessage` (1.2), `CreateSessionInput.recipeStart` (2.2), `teamStartFits`, `resourceStatus`, `recentCreations`, `roomOfSession`, `limitsFromConfig`, `ResourceDeniedError`, `deniedForAgent` (`packages/core/src/work/resource-policy.ts`), `assertRate`, `assertMessageBudget` (как `createRoom`, `packages/core/src/mcp/tools.ts:1687-1690`), `isGitRepo` (`packages/core/src/work/worktree.ts:73`), `roleFromId` (`packages/core/src/work/agents.ts:34`, на `be35db986` `:37`), `loadConfig`, `updateMap`, `readMap`.
 
 Порядок (спека 5–6):
 1. Разбор входа: `goal` 1..4096, `title` до 120. Ошибка — `bad_request`.
@@ -525,12 +525,12 @@ CHANGELOG, `### Added`:
 - Есть ли у Codex, Kimi, Qwen, OpenCode и Grok родная функция со словами «recipe» или «pipeline»: проверен только `--help` установленных версий (codex-cli 0.174.0, Claude Code 2.1.337, kimi 2.8.1, qwen 0.27.2, opencode 2.4.3, grok 1.0.97). Совпадений с «recipe» и «pipeline» нет. Со словом «workflow» совпадений два: Claude Code перечисляет «workflows» среди настроек, которые выключает `--safe-mode`; у Qwen Code есть флаг `--workflow-mode` («persistent Workflow guidance mode»). Плагины, навыки и подкоманды CLI не просматривались; документация CLI в сети не читалась.
 - Как настоящая модель отвечает на «use the Parley workflow» с новой строкой слоя, не проверено: это ручная проверка задачи 6.1.
 - Сколько сессий встроенные рецепты создают против предела машины: по коду plan-build — 4, debug — 2, review — 2 (сессия его не запускает). `get_capacity` 2026-12-07: машина 11/18 живых, «canStart: 7»; работа 5/64 живых, новых за сутки 53/300 — пороги в настройках человека выше значений по умолчанию в коде; сами настройки не читал.
-- Прирост размера посчитан на текстах спеки (tsx по исходникам `9cce890cb`): 544 и 1064 байта у `start_recipe`, +67 и +158 у `list_roles`, +144 у слоя. Токены не измерены; токены в спеке — оценка 4 байта на токен.
+- Прирост размера посчитан на текстах спеки (tsx по исходникам `760d4dfc3`): 544 и 1064 байта у `start_recipe`, +67 и +158 у `list_roles`, +144 у слоя. Токены не измерены; токены в спеке — оценка 4 байта на токен.
 - Что старая сборка сохраняет поле сессии `origin` при перезаписи карты, выведено из кода (`migrateSession` без белого списка), тестом на старой сборке не проверено.
-- Таблица вызовов `SessionsService.create` (спека 5.1) собрана поиском по `packages/host/src` на `c1032556c`; вызовы из пакетов `mobile`, `remote`, `relay` идут через методы хоста (`sessions.create`, `swarms.create`) и отдельно не просматривались.
+- Таблица вызовов `SessionsService.create` (спека 5.1) собрана поиском по `packages/host/src` на `be35db986`; вызовы из пакетов `mobile`, `remote`, `relay` идут через методы хоста (`sessions.create`, `swarms.create`) и отдельно не просматривались.
 - Не проверено, как ведёт себя модель-ведущий, получившая задачу «жди писем» до появления комнаты: в живом CLI сценарий не запускался.
 - Блокировка на ключ работает в одном процессе хоста; два хоста над одной базой не рассматривались.
-- Ссылки, которые критик в первом проходе назвал смещёнными, на `9cce890cb` верны (второй проход критика это подтвердил); в редакции 2 исправлены `setLeadKey` (`:344`) и режим `builtin:review` (`recipes/builtin.ts:24`).
+- Ссылки, которые критик в первом проходе назвал смещёнными, на `760d4dfc3` верны (второй проход критика это подтвердил); в редакции 2 исправлены `setLeadKey` (`:344`) и режим `builtin:review` (`recipes/builtin.ts:24`).
 - Может ли агент из своего shell завести сессию через CLI `parley-core` (`packages/core/src/cli.ts:162`, без `origin`) и получить для неё канал хоста, не проверялось; спека называет это границей правила (раздел 10).
 - Экономия от скрытия по происхождению (1065 байт на сессию) посчитана по размеру инструмента; доля таких сессий в реальной работе не замерена.
 - Редакцию 3 независимый критик не читал.

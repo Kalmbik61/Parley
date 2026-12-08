@@ -4,7 +4,7 @@
 - Статус: черновик, ждёт приёмки человеком
 - Запрос: предложение бэклога `sg-56` («Board dispatcher: a card handed to agents starts work on its own»); решение человека от 2026-12-07 — «Беклог да — делаем их тоже».
 - Источники: отчёт сессии s-450 и отчёт роя s-451 (sw-10) о github.com/croffasia/itsaplan. Тот проект под AGPL-3.0, Parley — MIT: отсюда взяты только идеи, ни кода, ни текстов.
-- Код: ссылки `файл:строка` — по рабочей копии `.worktrees/parley-agents-verify`, `9cce890cb`, пути от `packages/`. Порядок работ решён ведущим: сначала sg-98, диспетчер — поверх неё, все этапы. База работы — вершина `feat/session-start-recipe` (сама она от `c1032556c`, `.worktrees/parley-agents-4`: та же ветка агентов плюс источник роли `parley`; `sessions-service.ts` между `9cce890cb` и `c1032556c` не менялся). Поле сессии `origin` и его разбор на базе есть (sg-98, задача 2.2 её плана).
+- Код: ссылки `файл:строка` — по рабочей копии `.worktrees/parley-agents-verify`, `760d4dfc3`, пути от `packages/`. Порядок работ решён ведущим: сначала sg-98, диспетчер — поверх неё, все этапы. База работы — вершина `feat/session-start-recipe` (сама она от `be35db986`, `.worktrees/parley-agents-4`: та же ветка агентов плюс источник роли `parley`; `sessions-service.ts` между `760d4dfc3` и `be35db986` не менялся). Поле сессии `origin` и его разбор на базе есть (sg-98, задача 2.2 её плана).
 - Связанная спека: `docs/specs/2026-12-07-session-start-recipe-design.md` (sg-98), раздел 3 — контракт функции запуска рецепта.
 - План: `docs/plans/2026-12-07-board-dispatcher-plan.md`
 
@@ -110,10 +110,10 @@ Delegate без записи запуска оставлял бы карточк
 
 - Id записи — одна форма везде: `bd<n>` (`bd7`); в метке и ключе к нему через дефис добавляется попытка (`bd7-1`).
 - Метка: `b-012 · Executor · bd7-1` — номер карточки, имя роли, id записи и номер попытки.
-- Задача: строка `Started from the board by the person's Delegate (attempt 1 of 3, board record bd7-1).`, пустая строка, `boardCardMessage` (`core/src/work/board-card.ts:11-16`). Задача хранится в строке сессии карты (`WorkSession.task`, `core/src/work/types.ts:262` на `c1032556c`) и окном не правится, а метку человек может переименовать. Поэтому восстановление ищет сессию по `board record bd7-1` в задаче; метка — только для глаз.
+- Задача: строка `Started from the board by the person's Delegate (attempt 1 of 3, board record bd7-1).`, пустая строка, `boardCardMessage` (`core/src/work/board-card.ts:11-16`). Задача хранится в строке сессии карты (`WorkSession.task`, `core/src/work/types.ts:262` на `be35db986`) и окном не правится, а метку человек может переименовать. Поэтому восстановление ищет сессию по `board record bd7-1` в задаче; метка — только для глаз.
 - Создание — с полем `CreateSessionInput.launchBy: 'board'` (контракт sg-98, раздел 3; поле вводит план диспетчера, задача 1.5): класс запуска `agent`, пороги и резерв как у сессии агента с актором `board`, без проверок вызывающего и роя, без `createdBy`; маршруты агента поле не принимают; вместе с `requestedBy` — `bad_request`. Для одиночной сессии добавляется `deferLaunch`.
 - Отметка `origin: 'board'` — всегда (Р8). `taken` карточки — как сегодня, `w-0054/s-900`.
-- Роль — строка вида `источник:имя`, разбирается `roleFromId` (`core/src/work/agents.ts:37-43` на `c1032556c`; источники `builtin`, `claude`, `codex`, `parley`). `lean` — по настройке `leanAgents`, как в диалоге (`launch-agents.ts:102`).
+- Роль — строка вида `источник:имя`, разбирается `roleFromId` (`core/src/work/agents.ts:37-43` на `be35db986`; источники `builtin`, `claude`, `codex`, `parley`). `lean` — по настройке `leanAgents`, как в диалоге (`launch-agents.ts:102`).
 
 ### Р12. Главное правило возврата
 
@@ -276,7 +276,7 @@ returning ─5 неудачных возвратов─▶ failed (return-failed
   - `goal` — заголовок карточки;
   - `brief` — `boardCardMessage`; длиннее 4096 знаков — первые 3900 и строка `The card continues on the board: read it with backlog_list.` (детали карточки до 65 536 знаков, `core/src/work/backlog.ts:44`);
   - `key` — `board:<cardId>:<id записи>-<попытка>`, например `board:b-012:bd7-1`.
-- Ветка `board` функции (план диспетчера, задача 2.1): без проверок роли, глубины, роя и бюджета писем (письма от `human` бюджет писем не считает и не блокирует, `core/src/work/resource-policy.ts:493-497` на `c1032556c`); до первой сессии — проверка, что вся команда помещается в бюджет работы (`teamStartFits(resourceStatus(map, limits, now), N, limits.roomConcurrent)` и `recentCreations(map, 'session', now) + N <= workNewSessions`), иначе отказ кодом `ResourceDeniedCode`; работа в архиве — `workspace-archived` до первой сессии; сессии — с `launchBy: 'board'` и `origin: 'board'`; комната — `creator: 'human'`, `ownerId: null`.
+- Ветка `board` функции (план диспетчера, задача 2.1): без проверок роли, глубины, роя и бюджета писем (письма от `human` бюджет писем не считает и не блокирует, `core/src/work/resource-policy.ts:493-497` на `be35db986`); до первой сессии — проверка, что вся команда помещается в бюджет работы (`teamStartFits(resourceStatus(map, limits, now), N, limits.roomConcurrent)` и `recentCreations(map, 'session', now) + N <= workNewSessions`), иначе отказ кодом `ResourceDeniedCode`; работа в архиве — `workspace-archived` до первой сессии; сессии — с `launchBy: 'board'` и `origin: 'board'`; комната — `creator: 'human'`, `ownerId: null`.
 - Ответ: `runRef = <workId>/<roomId>`; `queued` и `held` по сессиям — строки `Queued: …`, `Waits for you: folder trust`; `existing: true` — продолжение той же попытки.
 - Коды ошибок:
 
@@ -341,11 +341,11 @@ returning ─5 неудачных возвратов─▶ failed (return-failed
 
 - Раздел 3 и п. 5.1 sg-98 сверены с её ревизией (файл от 2026-12-07 23:17): ветка `board`, `launchBy`, `origin: 'board'` (передаётся внутренней обвязкой хоста как `input.origin`), форма ключа и код `mode` совпадают с этой спекой. Код sg-98 ещё не написан.
 - Номер миграции нужно сверить заново, когда ветка встретится с master: невлитые ветки телефона и агентов добавляют свои шаги.
-- Что `SessionsService.create` хранит задачу в карте без изменений: прослежено только, что она уходит в строку сессии (`sessions-service.ts:2111` на `c1032556c`); на этом держится поиск записи при восстановлении.
+- Что `SessionsService.create` хранит задачу в карте без изменений: прослежено только, что она уходит в строку сессии (`sessions-service.ts:2111` на `be35db986`); на этом держится поиск записи при восстановлении.
 - Не меняется ли активность у простаивающей сессии сама по себе: если меняется, аренда не истечёт.
 - Цена чтения последнего письма от сессии на каждом тике в большой работе.
 - Как хост выбирает модель и усилие по роли, если их не передать: прослежено только, что `create` берёт переданное (`sessions-service.ts:2066-2071`).
 - Как `sessions.close` закрывает `pending`-сессию без процесса — без писем ли.
 - Отличить закрытие сессии человеком от закрытия ею самой по карте нельзя (`types.ts:63-71`); диспетчер этого не различает.
-- Может ли помощник острова в автономном режиме звать `backlog.move`: на `9cce890cb` нет; если появится, «ход человека» в этапе 3 включит и его.
+- Может ли помощник острова в автономном режиме звать `backlog.move`: на `760d4dfc3` нет; если появится, «ход человека» в этапе 3 включит и его.
 - Числа пределов не замерены; живых прогонов нет.
