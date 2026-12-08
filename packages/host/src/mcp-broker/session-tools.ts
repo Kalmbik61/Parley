@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, newTool, readMap, readRegistry, resolveValues, updateRegistry, workPaths, type FeedMcpOutcome, type FeedTool, type FeedToolStatus, type McpContext, type McpServerRecord, type WorkEntry } from '@parley/core';
 import { refKey, type McpCallCard, type SessionRef } from '@parley/protocol';
@@ -66,8 +67,15 @@ function visible(record: McpServerRecord, projectDir: string): boolean {
     record.projects.some(project => isAbsolute(project) && resolve(project) === projectDir));
 }
 
-function inAllowList(record: McpServerRecord, tool: string): boolean {
-  return typeof record.policy !== 'object' || record.policy.allow.includes(tool);
+/** Инструмент виден и доступен к вызову: политика не список, он в списке или остальные идут через карточку. */
+function toolAllowed(record: McpServerRecord, tool: string): boolean {
+  return typeof record.policy !== 'object' || record.policy.allow.includes(tool) || record.policy.others === 'ask';
+}
+
+/** Перед вызовом нужна карточка: политика `'ask'` или список с `others: 'ask'` для инструмента не из списка. */
+function needsCard(record: McpServerRecord, tool: string): boolean {
+  return record.policy === 'ask' ||
+    (typeof record.policy === 'object' && record.policy.others === 'ask' && !record.policy.allow.includes(tool));
 }
 
 function unavailable(server: string): Error {
@@ -87,7 +95,7 @@ async function catalogOf(
   try {
     const [toolList, resourceList, promptList] = await pool.withConnection(record, ctx, connection =>
       Promise.all([connection.listTools(), connection.listResources(), connection.listPrompts()]));
-    const tools = toolList.filter(tool => inAllowList(record, tool.name) &&
+    const tools = toolList.filter(tool => toolAllowed(record, tool.name) &&
       (serverMatches || matches(tool.name, tool.description)));
     const resources = resourceList.filter(resource => serverMatches || matches(resource.name, resource.uri, resource.description));
     const prompts = promptList.filter(prompt => serverMatches || matches(prompt.name, prompt.description));
@@ -150,12 +158,14 @@ export interface SessionMcpBrokerOptions {
   onWorksChange?: WorksService['onChange'];
   /** Строка вызова в ленте сессии (T6.3). */
   onCall?: (ref: SessionRef, item: FeedTool) => void;
+  /** OAuth-провайдер хоста для записей с `auth: 'oauth'` (тот же, что у «Проверить» в настройках). */
+  authProvider?: (record: McpServerRecord) => OAuthClientProvider;
   now?: () => number;
 }
 
 export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOptions = {}) {
-  const { requestMcpCall, requestMcpElicitation, openElicitationUrl, onWorksChange, onCall, now = Date.now } = options;
-  const pool = new McpPool({ resolveValues, log });
+  const { requestMcpCall, requestMcpElicitation, openElicitationUrl, onWorksChange, onCall, authProvider, now = Date.now } = options;
+  const pool = new McpPool({ resolveValues, log, ...(authProvider === undefined ? {} : { authProvider }) });
   onWorksChange?.((next, previous) => {
     const keyOf = ({ projectPath, map }: WorkEntry) => `${projectPath}\u0000${map.work.id}`;
     const previousMaps = new Map(previous.entries.map(entry => [keyOf(entry), entry.map]));
@@ -231,7 +241,7 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
           ...(signal === undefined ? {} : { signal }),
         };
         if (request.op === 'call') {
-          if (!inAllowList(record, request.tool)) {
+          if (!toolAllowed(record, request.tool)) {
             throw new Error(`Tool "${request.tool}" is not allowed by the policy of MCP server "${record.id}".`);
           }
           const call = async (target: McpServerRecord, timeoutMs?: number): Promise<CallToolResult> => {
@@ -245,7 +255,7 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
             });
             return { ...result, ...(truncated ? { truncated, artifacts } : {}) };
           };
-          if (record.policy !== 'ask') return call(record);
+          if (!needsCard(record, request.tool)) return call(record);
           if (requestMcpCall === undefined) throw new Error('MCP call consent is not available.');
           const { tool } = request;
           const timeoutMs = Math.max(1, Math.round(record.timeoutSec * 1000));
@@ -260,9 +270,9 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
               await updateRegistry(records => {
                 callSignal.throwIfAborted();
                 const current = currentServer(records, record, projectDir);
-                if (current.policy !== 'allow') {
-                  const tools = current.policy === 'ask' ? [] : current.policy.allow;
-                  if (!tools.includes(tool)) current.policy = { allow: [...tools, tool] };
+                if (current.policy === 'ask') current.policy = { allow: [tool], others: 'ask' };
+                else if (current.policy !== 'allow' && !current.policy.allow.includes(tool)) {
+                  current.policy = { ...current.policy, allow: [...current.policy.allow, tool] };
                 }
                 return records;
               });
@@ -319,6 +329,10 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
     },
     closeSession(ref: SessionRef): Promise<void> {
       return pool.closeSession(refKey(ref));
+    },
+    /** Запись сервера изменилась или вход выполнен: снять `failing` и закрыть его живые соединения. */
+    resetServer(serverId: string): Promise<void> {
+      return pool.resetStatus(serverId);
     },
   };
 }

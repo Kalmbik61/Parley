@@ -78,7 +78,11 @@ function failure(
   if (error instanceof McpConnectionError && error.code === 'auth-required')
     return { status: 'auth-required' };
   const fallback = `MCP server "${record.id}" failed to connect`;
-  const message = clip(error instanceof Error && error.message !== '' ? error.message : fallback);
+  const raw = error instanceof Error && error.message !== '' ? error.message : fallback;
+  // Ошибка самого подключения уже вычищена; сбой после него (списки каталогов) — ещё нет.
+  const message = clip(
+    error instanceof McpConnectionError || connection === undefined ? raw : connection.scrub(raw) || fallback,
+  );
   const stderrTail =
     error instanceof McpConnectionError
       ? error.stderrTail

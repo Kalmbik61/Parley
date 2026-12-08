@@ -41,6 +41,11 @@ export interface McpMethodDeps {
    */
   authProvider?: (record: McpServerRecord) => OAuthClientProvider;
   startLogin?: McpOAuthService['startLogin'];
+  /**
+   * Запись реестра изменилась или успешно проверена: хост сбрасывает у брокера сессий статус `failing` и
+   * закрывает живые соединения сервера. Не вызывается при неуспешном сохранении или проверке.
+   */
+  onServerChanged?: (id: string) => void | Promise<void>;
 }
 
 export interface McpHandlers {
@@ -95,6 +100,15 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
     ...(deps.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: deps.probeTimeoutMs }),
   });
 
+  // Сбой сброса не должен ломать уже выполненную мутацию реестра.
+  const serverChanged = async (id: string): Promise<void> => {
+    try {
+      await deps.onServerChanged?.(id);
+    } catch {
+      // Соединения закроет простой пула.
+    }
+  };
+
   const checks = new Map<string, McpCheck>();
   async function mutate<T>(id: string, operation: () => Promise<T>): Promise<T> {
     const release = reserveMcpMutationId(id);
@@ -129,6 +143,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
       return mutate(params.id, async () => {
         const result = safeCheck(await checkRecord(await registeredRecord(params.id)));
         checks.set(params.id, result.status === 'failed' ? { status: 'failed' } : result);
+        if (result.status !== 'failed') await serverChanged(params.id);
         return result;
       });
     },
@@ -234,6 +249,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
         }
       }
       checks.set(id, probe);
+      await serverChanged(id);
       return { id, ...probe };
     }),
 
@@ -241,6 +257,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
       await registeredRecord(id);
       await removeRecord(id);
       checks.delete(id);
+      await serverChanged(id);
       return { ok: true as const };
     }),
 
@@ -249,6 +266,7 @@ export function createMcpHandlers(deps: McpMethodDeps = {}): McpHandlers {
         if (!records.some((record) => record.id === id)) throw new HostError('not_found', 'MCP server is not in the registry.');
         return records.map((record) => record.id === id ? { ...record, enabled } : record);
       });
+      await serverChanged(id);
       return { ok: true as const };
     }),
 

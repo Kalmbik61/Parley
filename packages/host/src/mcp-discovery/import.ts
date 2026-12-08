@@ -36,6 +36,8 @@ import {
   type McpValueMap,
 } from '@parley/core';
 import type { McpImportResult, McpProbeResult } from '@parley/protocol';
+import { secretValues } from '../capabilities/redact.js';
+import { scrubErrorText } from '../mcp-broker/connection.js';
 import { probeRecord } from '../mcp-broker/probe.js';
 import { readEntryValues as readClaudeEntry } from './claude.js';
 import { readEntryValues as readCodexEntry } from './codex.js';
@@ -360,7 +362,11 @@ export async function importServer(options: ImportServerOptions): Promise<McpImp
     // §4.7: отказ проверки — запись не сохраняется, её секреты удалены.
     if (probe.status === 'failed') {
       await removeRecordSecrets(id);
-      throw new McpImportError('bad_request', probe.message, { stderrTail: probe.stderrTail });
+      // Сервер мог повторить в stderr или теле ответа значения, которые импорт раскрыл из конфига.
+      const secrets = secretValues(transport);
+      throw new McpImportError('bad_request', scrubErrorText(probe.message, secrets) ?? 'MCP connection check failed.', {
+        stderrTail: scrubErrorText(probe.stderrTail, secrets) ?? '',
+      });
     }
     await saveRecord(record);
     if (probe.status === 'auth-required') return { id, status: 'auth-required' };

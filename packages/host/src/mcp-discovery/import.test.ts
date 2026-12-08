@@ -251,6 +251,28 @@ describe('mcp.import: отказы по §4.6 и §4.7', () => {
     expect(await readMcpSecret('mcp:broken:TOKEN')).toBeNull();
   });
 
+  it('проверка не прошла: значение секрета из stderr не попадает ни в сообщение, ни в data ошибки', async () => {
+    const leaky = fileURLToPath(new URL('../../test/fixtures/mcp/leaky-stdio-server.mjs', import.meta.url));
+    const file = await writeCodexConfig(
+      [
+        '[mcp_servers.leaky]',
+        'command = "node"',
+        `args = ["${leaky}", "LEAK_SECRET", "early"]`,
+        `env = { LEAK_SECRET = "${SECRET}" }`,
+        '',
+      ].join('\n'),
+    );
+
+    const error = await importServer({ source: codexSource(file, 'leaky'), userHome: home, env: hostEnv }).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(McpImportError);
+    const failure = error as McpImportError;
+    // Хвост stderr по-прежнему доходит до окна — без значения.
+    expect(failure.data?.stderrTail).toContain('startup failed');
+    expect(failure.message).toContain('startup failed');
+    expect(JSON.stringify({ message: failure.message, data: failure.data })).not.toContain(SECRET);
+  });
+
   it('значение длиннее потолка секретов — отказ по имени ключа, секретов не остаётся', async () => {
     const file = await writeCodexConfig(
       [

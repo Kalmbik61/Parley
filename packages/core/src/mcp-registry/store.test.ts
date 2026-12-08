@@ -130,4 +130,23 @@ describe('повреждённый файл', () => {
     await writeFile(registryPath(), file, 'utf8');
     await expect(readRegistry()).rejects.toThrow(/duplicate/i);
   });
+
+  it('policy.others: "ask" читается, список без поля остаётся списком', async () => {
+    await mkdir(path.dirname(registryPath()), { recursive: true });
+    const withOthers = record('one', { policy: { allow: ['a'], others: 'ask' } });
+    const plain = record('two', { policy: { allow: ['b'] } });
+    await writeFile(registryPath(), JSON.stringify({ version: 1, servers: [withOthers, plain] }), 'utf8');
+    const read = await readRegistry();
+    expect(read.map(({ policy }) => policy)).toEqual([{ allow: ['a'], others: 'ask' }, { allow: ['b'] }]);
+  });
+
+  it('policy.others неверного значения — ошибка с путём', async () => {
+    await mkdir(path.dirname(registryPath()), { recursive: true });
+    const bad = record('one', { policy: { allow: ['a'], others: 'x' as 'ask' } });
+    await writeFile(registryPath(), JSON.stringify({ version: 1, servers: [bad] }), 'utf8');
+    const error = await readRegistry().catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(McpRegistryError);
+    expect(String((error as Error).message)).toContain(registryPath());
+    expect(String((error as Error).message)).toContain('policy.others');
+  });
 });

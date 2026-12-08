@@ -4,7 +4,7 @@ import http from 'node:http';
 import { URL, URLSearchParams } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 export const OAUTH_FIXTURE_SECRETS = {
   clientSecret: 'fixture-client-secret-value',
@@ -61,6 +61,11 @@ function mcpServer(seen) {
         },
       ],
     };
+  });
+  server.setRequestHandler(CallToolRequestSchema, (request) => {
+    seen.mcpMethods.push('tools/call');
+    if (request.params.name !== 'oauth-ping') throw new Error('unknown tool');
+    return { content: [{ type: 'text', text: 'oauth-pong' }] };
   });
   return server;
 }
