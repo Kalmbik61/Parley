@@ -19,7 +19,7 @@
  */
 
 import path from 'node:path';
-import { McpRegistryError, readRegistry, registryPath } from '@parley/core';
+import { fingerprint, McpRegistryError, readRegistry, registryPath } from '@parley/core';
 import type { DiscoveredServer, McpServerRecord } from '@parley/core';
 import type { McpDiscoveryRow } from '@parley/protocol';
 import { claudePluginServers, readClaude } from './claude.js';
@@ -66,6 +66,17 @@ export function originKey(server: { provider: string; file: string; name: string
   return [server.provider, path.resolve(server.file), server.name].join('\u0000');
 }
 
+/** Отпечаток stdio-записи с абсолютной командой, где команда заменена на базовое имя; иначе `undefined`. */
+function baseNameFingerprint(record: McpServerRecord): string | undefined {
+  const transport = record.transport;
+  if (transport.kind !== 'stdio') return undefined;
+  const command = transport.command;
+  if (!command.includes('/') && !command.includes(path.sep)) return undefined;
+  const base = path.basename(command);
+  if (base === '' || base === '.' || base === '..') return undefined;
+  return fingerprint({ ...transport, command: base });
+}
+
 /** Два индекса реестра: по отпечатку и по origin. Первая встреча имени держит id — дубликаты не перебивают. */
 export function registryIndexes(records: readonly McpServerRecord[]): {
   byFingerprint: Map<string, string>;
@@ -75,6 +86,10 @@ export function registryIndexes(records: readonly McpServerRecord[]): {
   const byOrigin = new Map<string, string>();
   for (const record of records) {
     if (!byFingerprint.has(record.fingerprint)) byFingerprint.set(record.fingerprint, record.id);
+    // Импорт делает команду абсолютной (`/opt/homebrew/bin/npx`), а провайдер хранит её как имя из PATH (`npx`):
+    // запись находят и по отпечатку с базовым именем команды. Сам `fingerprint()` не меняется.
+    const alias = baseNameFingerprint(record);
+    if (alias !== undefined && !byFingerprint.has(alias)) byFingerprint.set(alias, record.id);
     const origin = record.origin;
     if (origin !== undefined && !byOrigin.has(originKey(origin))) byOrigin.set(originKey(origin), record.id);
   }

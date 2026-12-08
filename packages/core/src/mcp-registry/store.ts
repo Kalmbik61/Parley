@@ -201,9 +201,11 @@ const ONE_OF =
 
 function parsePolicy(value: unknown, file: string): McpPolicy {
   if (value === 'ask' || value === 'allow') return value;
-  if (isRecord(value) && Array.isArray(value.allow) && value.allow.every(isString))
-    return { allow: [...value.allow] };
-  throw corrupt(file, 'policy: expected "ask", "allow" or { allow: string[] }');
+  if (isRecord(value) && Array.isArray(value.allow) && value.allow.every(isString)) {
+    if (value.others === undefined) return { allow: [...value.allow] };
+    return { allow: [...value.allow], others: ONE_OF(['deny', 'ask'] as const, value.others, file, 'policy.others') };
+  }
+  throw corrupt(file, 'policy: expected "ask", "allow" or { allow: string[], others?: "deny" | "ask" }');
 }
 
 /** Одна запись реестра целиком; отказ — ошибка с путём файла. */

@@ -396,6 +396,22 @@ describe('MCP реестр в инструментах сессии', () => {
     }
   });
 
+  it('mcpServerChanged снимает failing у сервера: следующий вызов подключается заново', async () => {
+    const { endpoint, ref, url, token } = await boot();
+    const runner = createRemoteToolRunner({ url, token }, {});
+    const call = (tool: string, args: Record<string, unknown> = {}) =>
+      runner.call('mcp_call', { server: 'fixture', tool, arguments: args }, undefined);
+    await updateRegistry(() => [serverRecord()]);
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) expect(await call('boom', { code: 3 })).toMatchObject({ isError: true });
+      expect(await call('big_text', { bytes: 2 })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('failing') }] });
+      await endpoint.mcpServerChanged('fixture');
+      expect((await call('big_text', { bytes: 2 })).content).toEqual([{ type: 'text', text: 'xx' }]);
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
   it('применяет актуальный список разрешённых инструментов, сохраняя доступ к ресурсам и промптам', async () => {
     const { endpoint, ref, url, token } = await boot();
     const runner = createRemoteToolRunner({ url, token }, {});
@@ -644,13 +660,29 @@ describe('MCP реестр в инструментах сессии', () => {
       await expect.poll(() => consents.list(), POLL).toHaveLength(1);
       const decision = METHODS['consents.decide'].parse({ id: consents.list()[0]!.id, decision: 'always-allow' });
       expect(await decide(decision, phone)).toEqual({ applied: true, state: 'allowed' });
-      expect((await readRegistry())[0]?.policy).toEqual({ allow: ['big_text'] });
+      expect((await readRegistry())[0]?.policy).toEqual({ allow: ['big_text'], others: 'ask' });
       expect(textOf(await always)).toBe('xx');
       broadcast.mockClear();
       expect(textOf(await post(askCall()))).toBe('xx');
-      expect((await post(askCall('blob'))).result).toMatchObject({ isError: true });
       expect(consents.list()).toEqual([]);
       expect(broadcast).not.toHaveBeenCalled();
+
+      // Остальные инструменты не закрыты: они видны в каталоге, а вызов даёт карточку, а не отказ.
+      const catalog = await post({ ...askCall(), name: 'mcp_find', args: { server: 'fixture' } });
+      expect(JSON.parse(textOf(catalog)).servers[0].tools.map((tool: { name: string }) => tool.name)).toContain('blob');
+      const other = post(askCall('blob'));
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      expect(consents.list()[0]).toMatchObject({ kind: 'mcp-call', tool: 'blob' });
+      expect(await consents.decide(consents.list()[0]!.id, 'deny')).toEqual({ applied: true, state: 'denied' });
+      expect((await other).result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/denied/i) }] });
+      expect((await readRegistry())[0]?.policy).toEqual({ allow: ['big_text'], others: 'ask' });
+
+      // «Разрешать» для второго инструмента дописывает его в список, others остаётся.
+      const second = post(askCall('blob', { bytes: 3 }));
+      await expect.poll(() => consents.list(), POLL).toHaveLength(1);
+      await consents.decide(consents.list()[0]!.id, 'always-allow');
+      await second;
+      expect((await readRegistry())[0]?.policy).toEqual({ allow: ['big_text', 'blob'], others: 'ask' });
     } finally {
       consents.stop();
       endpoint.forget(ref);

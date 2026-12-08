@@ -74,7 +74,10 @@ export const mcpRecordDraftSchema = z.strictObject({
   enabled: z.boolean().optional(),
   projects: z.array(bounded(1, 4096)).max(256).optional(),
   policy: z
-    .union([z.enum(['ask', 'allow']), z.strictObject({ allow: z.array(bounded(1, 256)).max(512) })])
+    .union([
+      z.enum(['ask', 'allow']),
+      z.strictObject({ allow: z.array(bounded(1, 256)).max(512), others: z.enum(['deny', 'ask']).optional() }),
+    ])
     .optional(),
   sampling: z.enum(['off', 'ask', 'allow']).optional(),
   timeoutSec: z.number().int().min(1).max(MCP_TIMEOUT_MAX_SEC).optional(),

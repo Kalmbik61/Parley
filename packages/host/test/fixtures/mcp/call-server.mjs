@@ -29,6 +29,9 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 
+// Тест процессов: путь файла, куда сервер пишет свой pid, чтобы проверить, что хост его закрыл.
+if (process.env.FIXTURE_PID_FILE) writeFileSync(process.env.FIXTURE_PID_FILE, String(process.pid));
+
 /** Запросы `tools/call`, для которых клиент присылал отмену: requestId -> путь файла-маркера. */
 const cancelMarkers = new Map();
 

@@ -49,8 +49,10 @@ export type McpScope = 'session' | 'project' | 'shared';
 /**
  * Правило для инструментов сервера: `'ask'` — карточка на каждый первый вызов (по умолчанию),
  * `'allow'` — без спрашивания, `{ allow: [...] }` — список разрешённых имён инструментов (§4.3).
+ * У списка `others` задаёт судьбу прочих инструментов: `'deny'` (по умолчанию, если поля нет) — отклонять и
+ * прятать, `'ask'` — спрашивать карточкой, как при `'ask'`.
  */
-export type McpPolicy = 'ask' | 'allow' | { allow: string[] };
+export type McpPolicy = 'ask' | 'allow' | { allow: string[]; others?: 'deny' | 'ask' | undefined };
 
 /** Обработка обратных запросов `sampling`: отключить, спрашивать карточкой, исполнять молча (§4.3). */
 export type McpSampling = 'off' | 'ask' | 'allow';

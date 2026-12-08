@@ -731,6 +731,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     contextFor: toolContextFor,
     log,
     onWorksChange: (listener) => worksService.onChange(listener),
+    // OAuth-сервис создаётся ниже: провайдер берётся лениво, на первом подключении сервера.
+    authProvider: (record) => mcpOAuth.authProvider(record),
     onMcpCall: (ref, item) => feedService.mcpCall(ref, item),
     // Qwen readiness needs the agent's Parley MCP client connected (spec 2026-11-11, 3.4 amendment).
     generationOf: (ref) => activityService.processGeneration(ref),
@@ -806,6 +808,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const mcpOAuth = createMcpOAuthService({
     log,
     origin: () => hookServer.origin(),
+    onSignedIn: (serverId) => toolsEndpoint.mcpServerChanged(serverId),
   });
   const hookServer = createHookServer({
     log,
@@ -1591,6 +1594,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       ready: agentRunReady,
       schedules: { store: agentSchedules, rearm: () => agentScheduler?.rearm() },
     },
+    onMcpServerChanged: (id) => toolsEndpoint.mcpServerChanged(id),
     voice: {
       service: voiceSessions,
       usage: () => dailyBudget(workDb(), voiceDailyMinutes, new Date()),
