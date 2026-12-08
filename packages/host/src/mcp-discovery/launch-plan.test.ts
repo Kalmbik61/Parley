@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fingerprint, PROVIDERS, updateRegistry, type McpServerRecord } from '@parley/core';
+import { fingerprint, PROVIDERS, updateRegistry, writeMcpSecret, type McpServerRecord } from '@parley/core';
 import { discoverAll } from './index.js';
 import { planProviderMcp, readProviderMcpPlan } from './launch-plan.js';
 
@@ -54,7 +54,9 @@ describe('план запуска MCP (T6.2)', () => {
     expect(planProviderMcp('claude', registry, candidates(provider, file))).toEqual({
       kind: 'claude', servers: { other: remaining },
     });
-    expect(planProviderMcp('claude', registry, [])).toEqual({ kind: 'claude', servers: {} });
+    // Без дубликата плана нет: strict-режим не включается.
+    expect(planProviderMcp('claude', registry, [])).toBeUndefined();
+    expect(planProviderMcp('claude', registry, candidates(provider, file).slice(2))).toBeUndefined();
     expect(planProviderMcp('claude', [], candidates(provider, file))).toBeUndefined();
   });
 
@@ -134,5 +136,96 @@ describe('план запуска MCP (T6.2)', () => {
     expect(await readProviderMcpPlan(PROVIDERS.claude, options)).toBeUndefined();
     await updateRegistry(() => [record()]);
     expect(await readProviderMcpPlan(PROVIDERS.claude, options)).toEqual({ kind: 'claude', servers: { other: remaining } });
+  });
+
+  describe('рабочие записи (Ф2)', () => {
+    const fileFor = (provider: string): string => provider === 'claude' ? path.join(home, '.claude.json') : path.join(project, `${provider}.cfg`);
+
+    async function seed(provider: string): Promise<void> {
+      const duplicate = { command: 'demo' };
+      const other = { command: 'unrelated' };
+      if (provider === 'claude') await fixture(path.join(home, '.claude.json'), { mcpServers: { duplicate, other } });
+      else if (provider === 'codex') await fixture(path.join(project, '.codex', 'config.toml'),
+        '[mcp_servers.duplicate]\ncommand = "demo"\n[mcp_servers.other]\ncommand = "unrelated"\n');
+      else if (provider === 'qwen') await fixture(path.join(project, '.qwen', 'settings.json'), { mcpServers: { duplicate, other } });
+      else await fixture(path.join(project, 'opencode.json'), { mcp: {
+        duplicate: { type: 'local', command: ['demo'] }, other: { type: 'local', command: ['unrelated'] },
+      } });
+    }
+    const env = () => ({ QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(home, 'system.json') });
+    const plan = (provider: 'claude' | 'codex' | 'qwen' | 'opencode', projectRoot = project) =>
+      readProviderMcpPlan(PROVIDERS[provider], { userHome: home, project, projectRoot, env: env() });
+
+    it.each(['claude', 'codex', 'qwen', 'opencode'] as const)('%s: выключенная запись дубликат не отключает', async (provider) => {
+      await seed(provider);
+      await updateRegistry(() => [{ ...record(), enabled: false }]);
+      expect(await plan(provider)).toBeUndefined();
+      await updateRegistry(() => [record()]);
+      expect(await plan(provider)).toBeDefined();
+    });
+
+    it.each(['claude', 'codex'] as const)('%s: запись с projects работает только в своём проекте', async (provider) => {
+      await seed(provider);
+      await updateRegistry(() => [{ ...record(), projects: ['/other'] }]);
+      expect(await plan(provider, project)).toBeUndefined();
+      expect(await plan(provider, '/other')).toBeDefined();
+    });
+
+    it('projectRoot отделён от папки запуска (worktree)', async () => {
+      await seed('codex');
+      await updateRegistry(() => [{ ...record(), projects: [project] }]);
+      const worktree = path.join(home, 'worktree');
+      await fixture(path.join(worktree, '.codex', 'config.toml'), '[mcp_servers.duplicate]\ncommand = "demo"\n');
+      expect(await readProviderMcpPlan(PROVIDERS.codex, { userHome: home, project: worktree, projectRoot: project, env: env() }))
+        .toEqual({ kind: 'codex', disabled: ['duplicate'] });
+    });
+
+    it('OAuth-запись отключает дубликат только после входа', async () => {
+      await seed('codex');
+      await updateRegistry(() => [{ ...record(), auth: 'oauth' as const }]);
+      expect(await plan('codex')).toBeUndefined();
+      await writeMcpSecret('mcp-oauth:demo', JSON.stringify({ tokens: { access_token: 'x' } }));
+      expect(await plan('codex')).toEqual({ kind: 'codex', disabled: ['duplicate'] });
+    });
+
+    it('Claude: рабочая запись без дубликата — плана нет', async () => {
+      await fixture(path.join(home, '.claude.json'), { mcpServers: { other: remaining } });
+      await updateRegistry(() => [record()]);
+      expect(await plan('claude')).toBeUndefined();
+    });
+
+    it('Claude: с дубликатом остаются прочие серверы, `parley` не попадает', async () => {
+      await fixture(path.join(home, '.claude.json'), { mcpServers: { duplicate: { command: 'demo' }, other: remaining, parley: { command: 'p' } } });
+      await fixture(path.join(project, '.mcp.json'), { mcpServers: { shared: { command: 'unrelated' } } });
+      await updateRegistry(() => [record()]);
+      const approved = [{ name: 'shared', file: path.join(project, '.mcp.json'), config: { command: 'unrelated' } }];
+      expect(await readProviderMcpPlan(PROVIDERS.claude, { userHome: home, project, projectRoot: project, approvedProject: approved }))
+        .toEqual({ kind: 'claude', servers: { other: remaining, shared: { command: 'unrelated' } } });
+    });
+
+    it('Claude: битый .claude.json — плана нет и есть предупреждение; отсутствующий файл — как раньше', async () => {
+      await updateRegistry(() => [record()]);
+      await fixture(path.join(home, '.claude.json'), '{ not json');
+      const warn = vi.fn();
+      expect(await readProviderMcpPlan(PROVIDERS.claude, { userHome: home, project, projectRoot: project, warn })).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      await rm(path.join(home, '.claude.json'));
+      const quiet = vi.fn();
+      expect(await readProviderMcpPlan(PROVIDERS.claude, { userHome: home, project, projectRoot: project, warn: quiet })).toBeUndefined();
+      expect(quiet).not.toHaveBeenCalled();
+    });
+
+    it('абсолютная команда записи совпадает с именем из PATH у провайдера', async () => {
+      const transport = { kind: 'stdio' as const, command: '/opt/homebrew/bin/npx', args: ['-y', 'x'], env: {} };
+      const abs: McpServerRecord = { ...record(), transport, fingerprint: fingerprint(transport, { userHome: home }) };
+      const bare = fingerprint({ ...transport, command: 'npx' }, { userHome: home });
+      expect(planProviderMcp('codex', [abs], [{ provider: 'codex', file: fileFor('codex'), name: 'npx-x', fingerprint: bare }]))
+        .toEqual({ kind: 'codex', disabled: ['npx-x'] });
+      expect(planProviderMcp('claude', [abs], [{ provider: 'claude', file: fileFor('claude'), name: 'npx-x', fingerprint: bare, config: { command: 'npx' } }]))
+        .toEqual({ kind: 'claude', servers: {} });
+      await fixture(path.join(home, '.claude.json'), { mcpServers: { 'npx-x': { command: 'npx', args: ['-y', 'x'] } } });
+      const { rows } = await discoverAll({ userHome: home, project, registry: [abs] });
+      expect(rows.find((row) => row.title === 'npx-x')?.inRegistry).toEqual({ id: 'demo' });
+    });
   });
 });
