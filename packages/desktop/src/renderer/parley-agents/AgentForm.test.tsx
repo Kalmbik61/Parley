@@ -231,3 +231,16 @@ it('предложение: Back закрывает форму и не зовё�
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(bridge.calls).toHaveLength(0);
 });
+
+it('заголовок: у предложения свой, у нового агента и правки — прежние', async () => {
+  const { unmount } = render(<AgentForm bridge={createFakeBridge()} stem={null} proposal={proposal} onClose={() => {}} />);
+  expect(screen.getByRole('heading', { name: F.titleProposal })).toBeTruthy();
+  unmount();
+  const second = render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.getByRole('heading', { name: F.titleNew })).toBeTruthy();
+  second.unmount();
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  render(<AgentForm bridge={bridge} stem="old" onClose={() => {}} />);
+  expect(screen.getByRole('heading', { name: F.titleEdit })).toBeTruthy();
+});

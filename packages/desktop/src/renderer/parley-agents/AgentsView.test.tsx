@@ -355,3 +355,14 @@ it('предложения: блок над «On schedule»; Refresh читае�
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.back }));
   expect(screen.getByRole('article', { name: 'Proposal p1' })).toBeTruthy();
 });
+
+it('пустое состояние не показывается при предложениях; без них — как раньше', () => {
+  ready({ proposals: [makeProposal('p1')] });
+  const { unmount } = render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.getByRole('heading', { name: S.parleyAgents.proposals.title })).toBeTruthy();
+  expect(screen.queryByText(S.parleyAgents.empty)).toBeNull();
+  unmount();
+  ready({ proposals: [] });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.getByText(S.parleyAgents.empty)).toBeTruthy();
+});

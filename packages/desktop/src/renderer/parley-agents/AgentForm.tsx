@@ -150,7 +150,7 @@ export function AgentForm({ bridge, stem, proposal, onClose }: AgentFormProps): 
     patch({ tools: on ? [...draft.tools.filter((t) => t !== tool), tool] : draft.tools.filter((t) => t !== tool) });
   const renameFile = (): void => { setExists(false); fileInput.current?.focus(); fileInput.current?.select(); };
 
-  const heading = <h2 className="shrink-0 font-heading text-lg">{editing ? F.titleEdit : F.titleNew}</h2>;
+  const heading = <h2 className="shrink-0 font-heading text-lg">{editing ? F.titleEdit : proposal !== undefined ? F.titleProposal : F.titleNew}</h2>;
   if (editing && !loaded) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">

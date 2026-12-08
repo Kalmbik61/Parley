@@ -445,6 +445,7 @@ const en = {
     form: {
       titleNew: 'New agent',
       titleEdit: 'Edit agent',
+      titleProposal: 'Proposed agent',
       name: 'Name',
       file: 'File name',
       description: 'Description',
@@ -1014,6 +1015,7 @@ const ru = {
     form: {
       titleNew: 'Новый агент',
       titleEdit: 'Изменение агента',
+      titleProposal: 'Предложенный агент',
       name: 'Имя',
       file: 'Имя файла',
       description: 'Описание',

@@ -77,7 +77,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />;
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
-  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0;
+  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0 && proposals.length === 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
