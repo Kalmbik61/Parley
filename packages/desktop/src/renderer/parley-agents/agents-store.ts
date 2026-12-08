@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import type { UseBoundStore, StoreApi } from 'zustand';
-import type { AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
+import type { AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 
 export type AgentsBridge = Pick<ParleyBridge, 'call' | 'on'>;
@@ -25,7 +25,13 @@ export interface ParleyAgentsState {
   budget: ParleyAgentsMethodResults['agents.schedules']['budget'] | null;
   /** Последнее чтение расписаний не удалось: список может быть устаревшим. */
   schedulesFailed: boolean;
+  /** Предложения агентов, как их отдаёт `agents.proposals`; пусты, пока ответа не было или у хоста нет метода. */
+  proposals: AgentProposalView[];
   load(bridge: AgentsBridge): Promise<void>;
+  /** Чтение предложений: отказ — пустой список без ошибки на экране (хост старше окна). */
+  loadProposals(bridge: AgentsBridge): Promise<void>;
+  /** Предложение принято или отклонено: карточка уходит сразу, не дожидаясь перечтения. */
+  removeProposal(id: string): void;
   loadSchedules(bridge: AgentsBridge): Promise<void>;
   /** Расписаний больше нет (у хоста нет метода): список пуст, ответ уже в пути отбрасывается. */
   clearSchedules(): void;
@@ -38,6 +44,7 @@ export interface ParleyAgentsState {
 let lastRequest = 0;
 let lastRunsRequest = 0;
 let lastSchedulesRequest = 0;
+let lastProposalsRequest = 0;
 
 export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = create<ParleyAgentsState>((set, get) => ({
   supported: false,
@@ -50,6 +57,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   schedules: [],
   budget: null,
   schedulesFailed: false,
+  proposals: [],
   load: async (bridge) => {
     const id = ++lastRequest;
     // Прежний список остаётся на экране, пока читается новый: «loading» только у первого чтения.
@@ -62,6 +70,22 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
       if (id !== lastRequest) return;
       set({ status: 'error' });
     }
+  },
+  loadProposals: async (bridge) => {
+    const id = ++lastProposalsRequest;
+    try {
+      const result = await bridge.call('agents.proposals', {});
+      if (id !== lastProposalsRequest) return;
+      set({ proposals: result.proposals });
+    } catch {
+      if (id !== lastProposalsRequest) return;
+      set({ proposals: [] });
+    }
+  },
+  removeProposal: (id) => {
+    // Ответ чтения, уже летящий в пути, мог ещё содержать эту карточку: отбрасываем его.
+    lastProposalsRequest += 1;
+    set({ proposals: get().proposals.filter(row => row.id !== id) });
   },
   loadRuns: async (bridge) => {
     const id = ++lastRunsRequest;
@@ -102,5 +126,6 @@ export function resetParleyAgents(): void {
   lastRequest += 1;
   lastRunsRequest += 1;
   lastSchedulesRequest += 1;
-  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], runs: [], runsFailed: false, schedules: [], budget: null, schedulesFailed: false });
+  lastProposalsRequest += 1;
+  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], proposals: [], runs: [], runsFailed: false, schedules: [], budget: null, schedulesFailed: false });
 }

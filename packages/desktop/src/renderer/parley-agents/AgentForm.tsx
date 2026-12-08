@@ -2,9 +2,11 @@
  * Форма агента Parley: создание и правка файла `<дом>/agents/<имя>.md`. Имя файла выводится из имени, пока человек
  * его не правил (как в `RecipeSavePanel`); занятое имя хост не перезаписывает — форма предлагает Rename или Replace.
  * При правке агент грузится через `agents.get`, имя файла не меняется. Удаление — после подтверждения.
- * Поле инструкций прокручивается, кнопки внизу остаются на виду: форма помещается в окно 800×500.
+ * С `proposal` форма открыта над предложением агента: поля взяты из него, сохранение шлёт `agents.acceptProposal` с правкой
+ * и не заменяет чужой файл. Поле инструкций прокручивается, кнопки внизу остаются на виду: форма помещается в окно 800×500.
  */
 import { useEffect, useId, useRef, useState } from 'react';
+import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
@@ -19,6 +21,8 @@ export interface AgentFormProps {
   bridge: ParleyBridge;
   /** Имя файла правимого агента; `null` — новый агент. */
   stem: string | null;
+  /** Предложение агента, которое человек правит перед добавлением; тогда `stem` — `null`. */
+  proposal?: AgentProposalView;
   /** Форма закрыта: «Back», успешное сохранение или удаление. */
   onClose: () => void;
 }
@@ -43,7 +47,7 @@ function failureText(err: unknown, action: string): string {
   return message === '' ? errorText(info.code, action) : message;
 }
 
-export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Element {
+export function AgentForm({ bridge, stem, proposal, onClose }: AgentFormProps): JSX.Element {
   const F = S.parleyAgents.form;
   const editing = stem !== null;
   const [draft, setDraft] = useState<AgentDraft>(EMPTY);
@@ -64,7 +68,9 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
 
   useEffect(() => {
     const current = ++generation.current;
-    setDraft(EMPTY); setLoaded(stem === null); setGone(false); setFileTouched(false);
+    // Имя файла предложения человек не выводил из имени: считаем его уже правленным.
+    setDraft(proposal === undefined ? EMPTY : { stem: proposal.stem, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions });
+    setLoaded(stem === null); setGone(false); setFileTouched(proposal !== undefined);
     setBusy(false); setError(null); setExists(false); setConfirmDelete(false); setSavedName('');
     if (stem !== null) {
       void bridge.call('agents.get', { stem }).then((result) => {
@@ -81,7 +87,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
       });
     }
     return () => { ++generation.current; };
-  }, [bridge, stem]);
+  }, [bridge, stem, proposal?.id]);
 
   const patch = (next: Partial<AgentDraft>): void => { setDraft((current) => ({ ...current, ...next })); setExists(false); };
   const problem = draftProblem(draft);
@@ -92,6 +98,18 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
     const current = generation.current;
     setBusy(true); setError(null);
     try {
+      if (proposal !== undefined) {
+        const answer = await bridge.call('agents.acceptProposal', {
+          id: proposal.id,
+          edit: { stem: draft.stem, name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools as Array<'files' | 'git'>, instructions: draft.instructions },
+        });
+        if (current !== generation.current) return;
+        if (answer.status === 'exists') { setExists(true); return; }
+        useParleyAgentsStore.getState().removeProposal(proposal.id);
+        void useParleyAgentsStore.getState().load(bridge);
+        onClose();
+        return;
+      }
       const result = await bridge.call('agents.save', {
         stem: draft.stem, name: draft.name.trim(), description: draft.description.trim(),
         tools: draft.tools as Array<'files' | 'git'>, instructions: draft.instructions, replace: editing || replace,
@@ -102,7 +120,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
       onClose();
     } catch (err: unknown) {
       if (current !== generation.current) return;
-      console.warn('[parley] agents.save', err);
+      console.warn(proposal === undefined ? '[parley] agents.save' : '[parley] agents.acceptProposal', err);
       setError(failureText(err, S.errors.actions.saveAgent));
     } finally {
       if (current === generation.current) setBusy(false);
@@ -187,7 +205,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-0.5 text-xs">
           {error !== null ? <p role="alert" className="break-words text-destructive">{error}</p> : null}
-          {exists ? <p role="alert" data-agent-exists className="break-words text-destructive">{F.exists(draft.stem)}</p> : null}
+          {exists ? <p role="alert" data-agent-exists className="break-words text-destructive">{proposal === undefined ? F.exists(draft.stem) : F.existsProposal(draft.stem)}</p> : null}
           {problem !== null && (draft.name !== '' || draft.description !== '' || draft.instructions !== '')
             ? <p className="break-words text-muted-foreground">{problemText(problem)}</p> : null}
         </div>
@@ -204,7 +222,7 @@ export function AgentForm({ bridge, stem, onClose }: AgentFormProps): JSX.Elemen
             {exists ? (
               <>
                 <Button type="button" size="sm" variant="outline" disabled={busy} onClick={renameFile}>{F.rename}</Button>
-                <Button type="button" size="sm" disabled={busy} onClick={() => void save(true)}>{F.replace}</Button>
+                {proposal === undefined ? <Button type="button" size="sm" disabled={busy} onClick={() => void save(true)}>{F.replace}</Button> : null}
               </>
             ) : (
               <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save(false)}>{busy ? F.saving : F.save}</Button>

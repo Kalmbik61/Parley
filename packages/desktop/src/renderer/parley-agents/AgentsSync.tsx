@@ -16,6 +16,7 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
   const supported = methods.has('agents.list');
   const runsSupported = supported && methods.has('agents.runs');
   const schedulesSupported = supported && methods.has('agents.schedules');
+  const proposalsSupported = supported && methods.has('agents.proposals');
 
   useEffect(() => {
     useParleyAgentsStore.setState({ supported });
@@ -35,14 +36,23 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
     void useParleyAgentsStore.getState().loadSchedules(bridge);
   }, [bridge, schedulesSupported, connections]);
 
+  // Предложения читаются там же, где список агентов: при подключении и по `agents.changed` с `agents`; таймера нет.
+  useEffect(() => {
+    if (!proposalsSupported) { useParleyAgentsStore.setState({ proposals: [] }); return; }
+    void useParleyAgentsStore.getState().loadProposals(bridge);
+  }, [bridge, proposalsSupported, connections]);
+
   useEffect(() => {
     if (!supported) return;
     return bridge.on('agents.changed', event => {
-      if (event.what === 'agents') void useParleyAgentsStore.getState().load(bridge);
+      if (event.what === 'agents') {
+        void useParleyAgentsStore.getState().load(bridge);
+        if (proposalsSupported) void useParleyAgentsStore.getState().loadProposals(bridge);
+      }
       if (event.what === 'runs' && runsSupported) void useParleyAgentsStore.getState().loadRuns(bridge);
       if ((event.what === 'schedules' || event.what === 'runs') && schedulesSupported) void useParleyAgentsStore.getState().loadSchedules(bridge);
     });
-  }, [bridge, supported, runsSupported, schedulesSupported]);
+  }, [bridge, supported, runsSupported, schedulesSupported, proposalsSupported]);
 
   return null;
 }
