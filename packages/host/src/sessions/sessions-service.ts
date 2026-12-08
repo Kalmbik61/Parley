@@ -1496,7 +1496,8 @@ export function createSessionsService(
         if (found.enabled.length > 0 || disabled.length > 0) projectMcp = { enabled: found.enabled, disabled };
       }
       const providerMcp = await timer.step('registryMcp', () => readProviderMcpPlan(entry, {
-        userHome: homedir(), project: launchCwd,
+        userHome: homedir(), project: launchCwd, projectRoot: ref.projectPath,
+        warn: (message) => host.log.warn(message, { ref }),
         ...(approvedProject === undefined ? {} : { approvedProject }),
       }).catch(() => {
         host.log.warn('MCP registry launch plan unavailable; leaving provider MCP unchanged', { ref });
