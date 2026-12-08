@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { agentFileText, agentsDir, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent } from '@parley/core';
+import { agentFileText, agentsDir, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal } from '@parley/core';
 import type { ParleyAgent, ProviderEntry } from '@parley/core';
-import type { AgentDetail, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, SchedulePauseReason, ScheduleView } from '@parley/protocol';
+import type { AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
 import type { AnyHandler, Handler, RequestInfo } from '../context.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
@@ -101,37 +101,66 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { agent: detail };
   };
 
-  const save: Handler<'agents.save'> = (params, request) =>
-    serialized(async () => {
-      const file = path.join(dir, `${params.stem}.md`);
-      const text = agentFileText({ name: params.name, description: params.description, tools: params.tools, instructions: params.instructions });
-      // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
-      const parsed = parseAgentFile(`${params.stem}.md`, text);
-      if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
-      const temporary = path.join(dir, `.${params.stem}.${randomUUID()}.tmp`);
-      try {
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        // Ссылка вместо папки: каталог агентов её не читает, а chmod и запись ушли бы в цель ссылки.
-        if (!(await lstat(dir)).isDirectory()) throw new HostError('bad_request', hostText('agentsDirNotDirectory'));
-        await chmod(dir, 0o700);
-        await writeFile(temporary, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-        if (params.replace) await rename(temporary, file);
-        else {
-          // Жёсткая ссылка не затирает чужой файл: занятое имя даёт EEXIST, и файл остаётся нетронутым.
-          try { await link(temporary, file); }
-          catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { status: 'exists' as const };
-            throw error;
-          }
+  /** Тело `agents.save` и `agents.acceptProposal`: проверка, запись через временный файл, событие. Вызывать внутри `serialized`. */
+  async function writeAgent(params: Params<'agents.save'>, request: RequestInfo): Promise<Result<'agents.save'>> {
+    const file = path.join(dir, `${params.stem}.md`);
+    const text = agentFileText({ name: params.name, description: params.description, tools: params.tools, instructions: params.instructions });
+    // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
+    const parsed = parseAgentFile(`${params.stem}.md`, text);
+    if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
+    const temporary = path.join(dir, `.${params.stem}.${randomUUID()}.tmp`);
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      // Ссылка вместо папки: каталог агентов её не читает, а chmod и запись ушли бы в цель ссылки.
+      if (!(await lstat(dir)).isDirectory()) throw new HostError('bad_request', hostText('agentsDirNotDirectory'));
+      await chmod(dir, 0o700);
+      await writeFile(temporary, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      if (params.replace) await rename(temporary, file);
+      else {
+        // Жёсткая ссылка не затирает чужой файл: занятое имя даёт EEXIST, и файл остаётся нетронутым.
+        try { await link(temporary, file); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { status: 'exists' as const };
+          throw error;
         }
-      } catch (error) {
-        if (error instanceof HostError) throw error;
-        throw new HostError('internal', hostText('agentSaveFailed'));
-      } finally {
-        await rm(temporary, { force: true });
       }
-      request.host.broadcast('agents.changed', { what: 'agents' });
-      return { status: 'saved' as const, id: parsed.agent.id };
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      throw new HostError('internal', hostText('agentSaveFailed'));
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    request.host.broadcast('agents.changed', { what: 'agents' });
+    return { status: 'saved' as const, id: parsed.agent.id };
+  }
+
+  const save: Handler<'agents.save'> = (params, request) => serialized(() => writeAgent(params, request));
+
+  const proposals: Handler<'agents.proposals'> = async () => ({
+    proposals: (await listAgentProposals(home)).map((row): AgentProposalView => ({
+      id: row.id, stem: row.stem, name: row.name, description: row.description, tools: [...row.tools], instructions: row.instructions,
+      why: row.why, by: row.by === null ? null : { workId: row.by.workId, sessionId: row.by.sessionId }, createdAt: row.createdAt,
+    })),
+  });
+
+  const acceptProposal: Handler<'agents.acceptProposal'> = ({ id, edit }, request) =>
+    serialized(async () => {
+      const proposal = (await listAgentProposals(home)).find((row) => row.id === id);
+      if (proposal === undefined) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
+      // Поля правки заменяют поля предложения по одному; итог проверяет тот же путь, что и `agents.save`.
+      const result = await writeAgent({
+        stem: edit?.stem ?? proposal.stem, name: edit?.name ?? proposal.name, description: edit?.description ?? proposal.description,
+        tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions, replace: false,
+      }, request);
+      // Файл записан, а снять предложение не вышло: агент есть, предложение остаётся, следующий accept ответит `exists`; файл не откатывается.
+      if (result.status === 'saved') await takeAgentProposal(id, home);
+      return result;
+    });
+
+  const dismissProposal: Handler<'agents.dismissProposal'> = ({ id }) =>
+    serialized(async () => {
+      if ((await takeAgentProposal(id, home)) === null) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
+      return { ok: true as const };
     });
 
   const remove: Handler<'agents.delete'> = ({ stem }, request) =>
@@ -151,7 +180,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       return { ok: true as const };
     });
 
-  const handlers: Record<string, AnyHandler> = { 'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler };
+  const handlers: Record<string, AnyHandler> = { 'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler,
+    'agents.proposals': proposals as AnyHandler, 'agents.acceptProposal': acceptProposal as AnyHandler, 'agents.dismissProposal': dismissProposal as AnyHandler,
+  };
   if (runMethods === undefined) return handlers;
   const methodDeps: AgentRunMethodDeps = runMethods;
   const { runs } = methodDeps;

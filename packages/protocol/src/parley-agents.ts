@@ -19,6 +19,19 @@ export const parleyAgentsMethodSchemas = {
     replace: z.boolean(),
   }),
   'agents.delete': z.object({ stem }),
+  'agents.proposals': z.object({}),
+  // Пределы полей правки — те же, что у `agents.save`.
+  'agents.acceptProposal': z.object({
+    id: z.string().min(1),
+    edit: z.object({
+      stem: stem.optional(),
+      name: z.string().min(1).max(80).optional(),
+      description: z.string().min(1).max(300).optional(),
+      tools: z.array(z.enum(['files', 'git'])).max(2).optional(),
+      instructions: z.string().min(1).max(32768).optional(),
+    }).optional(),
+  }),
+  'agents.dismissProposal': z.object({ id: z.string().min(1) }),
   // Длину задания (1–2000 после обрезки пробелов) проверяет обработчик своей ошибкой: схема её не дублирует.
   'agents.runNow': z.object({ stem, projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional() }),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
@@ -52,6 +65,19 @@ export interface AgentSummary {
 
 export interface AgentDetail extends AgentSummary {
   instructions: string;
+}
+
+/** Предложение агента, которое показывает окно: поля сохранённого предложения без поисков по сессиям. */
+export interface AgentProposalView {
+  id: string;
+  stem: string;
+  name: string;
+  description: string;
+  tools: string[];
+  instructions: string;
+  why: string;
+  by: { workId: string; sessionId: string } | null;
+  createdAt: string;
 }
 
 export type AgentRunState = 'queued' | 'running' | 'done' | 'nothing' | 'needs_human' | 'failed' | 'interrupted' | 'skipped';
@@ -121,6 +147,9 @@ export interface ParleyAgentsMethodResults {
   'agents.get': { agent: AgentDetail | null };
   'agents.save': { status: 'saved'; id: string } | { status: 'exists' };
   'agents.delete': { ok: true };
+  'agents.proposals': { proposals: AgentProposalView[] };
+  'agents.acceptProposal': { status: 'saved'; id: string } | { status: 'exists' };
+  'agents.dismissProposal': { ok: true };
   'agents.runNow': { runId: string };
   'agents.runs': { runs: AgentRunView[] };
   'agents.run': { run: AgentRunDetail | null };
