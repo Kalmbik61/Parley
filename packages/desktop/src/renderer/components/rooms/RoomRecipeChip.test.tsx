@@ -136,6 +136,11 @@ describe('RoomPanel start wiring', () => {
     panel(recipe, { start: { by: 'human', key: 'k' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); });
     expect(screen.getByText('Started from a board card')).toBeTruthy();
+    cleanup();
+    // Диспетчер доски пишет `start.by: 'board'`, а не id сессии.
+    panel(recipe, { start: { by: 'board', key: 'k' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); });
+    expect(screen.getByText('Started from a board card')).toBeTruthy();
   });
 });
 

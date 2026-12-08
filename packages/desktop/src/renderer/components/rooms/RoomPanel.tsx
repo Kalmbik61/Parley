@@ -477,7 +477,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
 
   const roomStart = roomRecord?.start;
   const startedBy = roomStart === undefined ? undefined
-    : roomStart.by === 'human' ? ('board' as const)
+    : roomStart.by === 'human' || roomStart.by === 'board' ? ('board' as const)
     : { sessionId: roomStart.by, label: labelOf(roomStart.by) };
 
   // Упомянуть можно живую сессию комнаты: закрытая письма не получит.
