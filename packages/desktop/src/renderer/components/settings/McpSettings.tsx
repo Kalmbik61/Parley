@@ -107,7 +107,9 @@ function RecordForm({ record, busy, error, onCancel, onSave }: {
   const initial = record?.transport;
   const [kind, setKind] = useState<McpRecordDraft['transport']['kind']>(initial?.kind ?? 'stdio');
   const [scope, setScope] = useState<NonNullable<McpRecordDraft['scope']>>(record?.scope ?? 'session');
-  const [policy, setPolicy] = useState<'ask' | 'allow' | 'list'>(typeof record?.policy === 'object' ? 'list' : record?.policy ?? 'ask');
+  const [policy, setPolicy] = useState<'ask' | 'allow' | 'list' | 'list-ask'>(
+    typeof record?.policy === 'object' ? (record.policy.others === 'ask' ? 'list-ask' : 'list') : record?.policy ?? 'ask',
+  );
   const [rowError, setRowError] = useState(false);
   const [env, setEnv] = useState(() => Object.keys(initial?.kind === 'stdio' ? initial.env : {}).map((key, index) => ({ index, key })));
   const [headers, setHeaders] = useState(() => Object.keys(initial !== undefined && initial.kind !== 'stdio' ? initial.headers : {}).map((key, index) => ({ index, key })));
@@ -136,7 +138,8 @@ function RecordForm({ record, busy, error, onCancel, onSave }: {
     void onSave({
       id: field(data, 'id').trim(), title: field(data, 'title').trim(), transport,
       auth: envMode ? 'none' : field(data, 'auth') as McpRecordDraft['auth'],
-      scope, projects: lines(field(data, 'projects')), policy: policy === 'list' ? { allow: lines(field(data, 'allowed')) } : policy,
+      scope, projects: lines(field(data, 'projects')), policy: policy === 'list' ? { allow: lines(field(data, 'allowed')) }
+        : policy === 'list-ask' ? { allow: lines(field(data, 'allowed')), others: 'ask' } : policy,
       sampling: field(data, 'sampling') as McpRecordDraft['sampling'], timeoutSec: Number(field(data, 'timeout')),
     });
   };
@@ -204,9 +207,10 @@ function RecordForm({ record, busy, error, onCancel, onSave }: {
             <option value="ask">{text.ask}</option>
             <option value="allow">{text.allow}</option>
             <option value="list">{text.allowList}</option>
+            <option value="list-ask">{text.allowListAsk}</option>
           </select>
         </Field>
-        {policy === 'list' ? (
+        {policy === 'list' || policy === 'list-ask' ? (
           <Field label={text.allowedTools}>
             <textarea className={textareaClass} name="allowed" defaultValue={typeof record?.policy === 'object' ? record.policy.allow.join('\n') : ''} />
           </Field>

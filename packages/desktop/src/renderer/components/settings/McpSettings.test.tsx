@@ -129,6 +129,42 @@ describe('запись MCP', () => {
     expect(document.body.textContent).not.toContain('fixture-written-secret');
   });
 
+  it('вариант «спрашивать, кроме перечисленных» сохраняет { allow, others: "ask" } и показывается при открытии записи', async () => {
+    const { bridge, renderSettings } = setup([], [entry]);
+    bridge.setHandler('mcp.save', () => checked);
+    renderSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.queryByLabelText('Allowed tools, one per line')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Tool policy'), { target: { value: 'list-ask' } });
+    fireEvent.change(screen.getByLabelText('Allowed tools, one per line'), { target: { value: 'a\nb' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save server' }));
+    await waitFor(() => expect(bridge.calls).toContainEqual({
+      method: 'mcp.save',
+      params: { create: false, record: expect.objectContaining({ id: 'fixture', policy: { allow: ['a', 'b'], others: 'ask' } }) },
+    }));
+  });
+
+  it('открывает запись с others: "ask" в варианте «спрашивать, кроме перечисленных» и сохраняет список как есть', async () => {
+    const { bridge, renderSettings } = setup([], [{ ...entry, policy: { allow: ['a'], others: 'ask' } }]);
+    bridge.setHandler('mcp.save', () => checked);
+    renderSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect((screen.getByLabelText('Tool policy') as HTMLSelectElement).value).toBe('list-ask');
+    expect((screen.getByLabelText('Allowed tools, one per line') as HTMLTextAreaElement).value).toBe('a');
+    fireEvent.click(screen.getByRole('button', { name: 'Save server' }));
+    await waitFor(() => expect(bridge.calls).toContainEqual({
+      method: 'mcp.save',
+      params: { create: false, record: expect.objectContaining({ policy: { allow: ['a'], others: 'ask' } }) },
+    }));
+  });
+
+  it('открывает список без others как «разрешать по списку»', async () => {
+    const { renderSettings } = setup([], [{ ...entry, policy: { allow: ['a'] } }]);
+    renderSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect((screen.getByLabelText('Tool policy') as HTMLSelectElement).value).toBe('list');
+  });
+
   it('не заполняет сохранённый секрет и отправляет пустую строку для сохранения прежнего', async () => {
     const { bridge, renderSettings } = setup([], [entry]);
     bridge.setHandler('mcp.save', () => checked);
