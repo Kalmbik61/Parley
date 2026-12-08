@@ -4,7 +4,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOARD_ATTEMPTS_MAX, createWork, openMemoryDb, readBoardItems } from '@parley/core';
 import { dispatchView } from '@parley/protocol';
+import { isRemoteForbidden } from '@parley/protocol/remote';
 import { createDispatchStore } from '../board/dispatch-store.js';
+import { remoteMayReceive } from '../client.js';
 import { createBoardDispatcher } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import { createBacklogHandlers } from './backlog.js';
@@ -137,5 +139,10 @@ describe('board.dispatch methods', () => {
     const { backlog, params } = await setup(build(true));
     const snapshot = await backlog['backlog.move']({ projectPath: project, id: params.cardId, to: 'done', version: (await backlog['backlog.get']({ projectPath: project })).version });
     expect(snapshot.items.find((item) => item.id === params.cardId)?.state).toBe('done');
+  });
+
+  it('the phone gets neither the methods nor the change event', () => {
+    for (const name of ['board.dispatch.list', 'board.dispatch.delegate', 'board.dispatch.cancel', 'board.dispatch.startNow', 'board.dispatch.retry', 'board.dispatch.keepWaiting', 'board.dispatch.clear']) expect(isRemoteForbidden(name), name).toBe(true);
+    expect(remoteMayReceive({ event: 'board.dispatch.changed', data: { projectPath: project } })).toBe(false);
   });
 });

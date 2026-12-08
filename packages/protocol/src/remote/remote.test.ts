@@ -62,6 +62,15 @@ describe('allowlist', () => {
     expect(isRemoteForbidden('pty.input')).toBe(true);
   });
 
+  it('board.dispatch.* and board.dispatch.changed are forbidden for the phone and exist in the root protocol', () => {
+    for (const name of ['board.dispatch.list', 'board.dispatch.delegate', 'board.dispatch.cancel', 'board.dispatch.startNow', 'board.dispatch.retry', 'board.dispatch.keepWaiting', 'board.dispatch.clear']) {
+      expect(isRemoteForbidden(name), name).toBe(true);
+      expect(METHODS as Record<string, unknown>, name).toHaveProperty([name]);
+    }
+    expect(isRemoteForbidden('board.dispatch.changed')).toBe(true);
+    expect(REMOTE_EVENTS as readonly string[]).not.toContain('board.dispatch.changed');
+  });
+
   it('voiceProvider.* is forbidden for the phone and exists in the root protocol', () => {
     for (const name of ['voiceProvider.get', 'voiceProvider.setKey', 'voiceProvider.clearKey', 'voiceProvider.check']) {
       expect(isRemoteForbidden(name), name).toBe(true);

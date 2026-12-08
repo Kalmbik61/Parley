@@ -174,6 +174,8 @@ export const REMOTE_FORBIDDEN: readonly string[] = [
   'capabilities.*',
   'memory.*',
   'backlog.*',
+  // Диспетчер доски: телефон доску не читает, а Delegate запускает сессии на Маке (спека диспетчера доски).
+  'board.dispatch.*',
   'plans.*',
   'assistant.*',
   // Мост делегаций и телеметрия Live острова (T2, T6): только локальные методы хоста, телефону их не дают.
