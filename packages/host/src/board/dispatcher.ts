@@ -18,7 +18,7 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
-  BOARD_ATTEMPTS_MAX, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
+  BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, isRoomArchived, liveLead,
   recipeBrief, recipeKey, recordTag, runVerdict,
   ResourceDeniedError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
@@ -48,8 +48,11 @@ export interface BoardDispatcher {
   cancel(rowId: string): DispatchRow | null;
   /** waiting: startAt = now. */
   startNow(rowId: string): DispatchRow | null;
-  /** failed / expired / cancelled → waiting, startAt = now + BOARD_START_DELAY_MS. */
-  retry(rowId: string): DispatchRow | null;
+  /**
+   * failed / expired / cancelled → waiting, startAt = now + BOARD_START_DELAY_MS. У рецепта с отметкой уборки сначала
+   * дочищается прошлая попытка; не вышло — `HostError('conflict')`, запись не меняется (S3).
+   */
+  retry(rowId: string): Promise<DispatchRow | null>;
   /** needs-you → running, ackAt = now. */
   keepWaiting(rowId: string): DispatchRow | null;
   /** failed / expired → cancelled. */
@@ -263,9 +266,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function settle(row: DispatchRow, release: Release, taken: boolean, input: Outcome): Promise<void> {
     const returned = taken ? await returnCard(row) : true;
     let out = input;
+    let clean = true;
     if (typeof release === 'function') {
       // Рецепт: `retries > 0` у итоговой записи — «после попытки могло остаться созданное» (`sweepLeftovers` дочистит).
-      const clean = await release();
+      clean = await release();
       out = { ...input, patch: { ...input.patch, retries: clean ? 0 : Math.max(1, input.patch?.retries ?? row.retries) } };
     } else if (release !== null) {
       await closeQuiet(release);
@@ -293,9 +297,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           const back = current.state === 'waiting' || current.state === 'failed' ? current.state : 'cancelled';
           write(row.id, { state: 'returning', returnTo: { state: back, reason: current.reason }, returnTries: 1 }, { state: current.state });
         }
+        if (!clean) markLeftovers(row.id);
         return;
       }
     }
+    // S2: итог проиграл действию человека (Cancel), а убрать не вышло — отметка всё равно нужна.
+    if (wrote === null && !clean) markLeftovers(row.id);
     if (wrote !== null && out.notice !== undefined) deps.notify({ cardId: row.cardId, text: out.notice });
   }
 
@@ -524,14 +531,20 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
     if (RECIPE_BUDGET_CODES.has(code)) {
       // Ни одной сессии не создано: попытка не тратится; повтор той же попытки (`retries > 0`) держит свой номер сам.
-      return { state: 'waiting', reason: 'limit-work', patch: row.retries === 0 ? { attempts: row.attempts - 1 } : {} };
+      // S1: следующий вызов `start` — не раньше BOARD_BUDGET_RECHECK_MS: за BOARD_WAIT_MAX_MS их не больше 144 на запись.
+      const startAt = iso(now() + BOARD_BUDGET_RECHECK_MS);
+      return { state: 'waiting', reason: 'limit-work', patch: row.retries === 0 ? { attempts: row.attempts - 1, startAt } : { startAt } };
     }
     if (code === 'workspace-archived') return { state: 'cancelled', reason: 'work-unavailable' };
     if (code === 'provider') return recipeRetry(row, 'provider-unavailable');
     if (code === 'starting' || code === 'partial') return recipeRetry(row, 'start-failed');
+    // S6: текст `recipe-not-ready` написан для агента — человеку своя фраза, `detail` пуст.
+    if (code === 'recipe-not-ready') {
+      return { state: 'failed', reason: 'role-missing', notice: hostText('boardRecipeRoleMissing', { card: row.cardId, recipe: recipeId }) };
+    }
+    // Прочие коды неожиданны: первая строка — единственное, что о них известно.
     const cause = firstLine(message(error)) || 'the start failed';
-    const reason: DispatchReason = code === 'recipe-not-ready' ? 'role-missing' : 'start-failed';
-    return { state: 'failed', reason, detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })) };
+    return { state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })) };
   }
 
   /** Итог, который завершает запись, убирает созданное; ожидание повтора — нет (повтор продолжит тем же ключом). */
@@ -629,7 +642,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const failures = (sweepFailures.get(row.id) ?? 0) + 1;
       if (failures >= BOARD_RETRIES_MAX) {
         sweepFailures.delete(row.id);
-        store.update(row.id, { retries: 0 }, { state: row.state });
+        if (store.update(row.id, { retries: 0 }, { state: row.state }) !== null) {
+          // S5: сдались — человеку один раз, в этот момент.
+          deps.notify({ cardId: row.cardId, text: hostText('boardCleanupGaveUp', { card: row.cardId, label: row.label ?? row.id }) });
+        }
         log(`board dispatcher: gave up cleaning up after ${row.id} after ${failures} tries`);
       } else {
         sweepFailures.set(row.id, failures);
@@ -1035,7 +1051,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const key = recipeKey(row.cardId, row.id, row.attempts);
     const rooms = map.rooms.filter((room) => room.start?.key === key);
     if (rooms.length > 0 && rooms.every((room) => isRoomArchived(room))) {
-      await settle(row, null, row.runRef !== null, { state: 'cancelled', reason: null });
+      // S4: старт не дошёл до `running` — сессии ключа (архив их не закрывает) остались от доски и закрываются.
+      await settle(row, () => cleanupKey(row), row.runRef !== null, { state: 'cancelled', reason: null });
       return true;
     }
     const card = cards.find((item) => item.id === row.cardId);
@@ -1187,16 +1204,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (row !== null && !ticking) arm(0);
       return row;
     },
-    retry(rowId) {
+    async retry(rowId) {
       const row = store.get(rowId);
       if (row === null || (row.state !== 'failed' && row.state !== 'expired' && row.state !== 'cancelled')) return null;
       if (row.attempts >= BOARD_ATTEMPTS_MAX) return null;
       if (store.aliveFor(row.cardProjectPath, row.cardId, row.trigger) !== null) return null;
-      // Отметка уборки прошлой попытки рецепта снимается ниже (`retries: 0`) — дочищаем её ключ сейчас, один раз.
-      if (row.target.kind === 'recipe' && row.retries > 0) {
-        void cleanupKey(row).then((clean) => {
-          if (!clean) log(`board dispatcher: could not clean up the previous attempt of ${row.id}`);
-        });
+      // S3: отметка уборки прошлой попытки рецепта снимается ниже (`retries: 0`) — сначала её ключ дочищается; не вышло —
+      // отметка остаётся (дочистит тик), человеку — «ещё закрываем».
+      if (row.target.kind === 'recipe' && row.retries > 0 && !(await cleanupKey(row))) {
+        throw new HostError('conflict', hostText('boardStillClosing'));
       }
       // «Start again» — новый отсчёт ожидания (BOARD_WAIT_MAX_MS считается от createdAt) и новая попытка (retries = 0).
       const at = now();

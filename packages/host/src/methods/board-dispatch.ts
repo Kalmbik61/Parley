@@ -73,7 +73,7 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
   };
 
   const retry: Handler<'board.dispatch.retry'> = async ({ rowId }) => {
-    const row = dispatcher.retry(rowId);
+    const row = await dispatcher.retry(rowId);
     if (row === null) {
       const before = deps.get(rowId);
       if (before !== null && before.attempts >= BOARD_ATTEMPTS_MAX && ['failed', 'expired', 'cancelled'].includes(before.state)) {

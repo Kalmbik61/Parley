@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BOARD_ATTEMPTS_MAX, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
+  BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
   BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
   DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
   transitionSession,
@@ -512,10 +512,10 @@ describe('board dispatcher: limits', () => {
       t.advance(BOARD_START_DELAY_MS);
       await t.dispatcher.tick();
       expect(t.row(row.id)).toMatchObject({ state: 'failed', attempts: attempt });
-      t.dispatcher.retry(row.id);
+      await t.dispatcher.retry(row.id);
     }
     expect(t.row(row.id).state).toBe('failed');
-    expect(t.dispatcher.retry(row.id)).toBeNull();
+    expect(await t.dispatcher.retry(row.id)).toBeNull();
     expect(t.sessions.create).toHaveBeenCalledTimes(BOARD_ATTEMPTS_MAX);
   });
 
@@ -524,7 +524,7 @@ describe('board dispatcher: limits', () => {
     const row = await t.delegate();
     t.dispatcher.cancel(row.id);
     t.advance(5_000);
-    expect(t.dispatcher.retry(row.id)).toMatchObject({ state: 'waiting', retries: 0, startAt: new Date(t.now() + BOARD_START_DELAY_MS).toISOString() });
+    expect(await t.dispatcher.retry(row.id)).toMatchObject({ state: 'waiting', retries: 0, startAt: new Date(t.now() + BOARD_START_DELAY_MS).toISOString() });
   });
 
   it('битая строка (SQL-состояние waiting, битая цель) не стартует и гасится в cancelled: start-failed', async () => {
@@ -644,7 +644,7 @@ describe('board dispatcher: corrections C1–C8', () => {
     expect(t.row(row.id).doneAt).toBeNull();
     t.advance(1_000);
     expect(t.dispatcher.cancel(row.id)?.doneAt).toBe(new Date(t.now()).toISOString());
-    expect(t.dispatcher.retry(row.id)?.doneAt).toBeNull();
+    expect((await t.dispatcher.retry(row.id))?.doneAt).toBeNull();
     t.card().taken = `${WORK}/s-3`;
     t.card().state = 'in-progress';
     t.advance(BOARD_START_DELAY_MS);
@@ -1172,7 +1172,7 @@ describe('board dispatcher: S1 — one live session per card', () => {
     delete t.card().taken;
     t.card().state = 'backlog';
     await t.dispatcher.tick();
-    expect(t.dispatcher.retry(first.id)?.state).toBe('waiting');
+    expect((await t.dispatcher.retry(first.id))?.state).toBe('waiting');
     t.advance(BOARD_START_DELAY_MS);
     await t.dispatcher.tick();
     expect(t.sessions.create).toHaveBeenCalledTimes(1);
@@ -1210,7 +1210,7 @@ describe('board dispatcher: S2–S7', () => {
     const ticking = t.dispatcher.tick();
     await vi.waitFor(() => expect(t.sessions.launch).toHaveBeenCalled());
     t.dispatcher.cancel(row.id);
-    expect(t.dispatcher.retry(row.id)?.state).toBe('waiting');
+    expect((await t.dispatcher.retry(row.id))?.state).toBe('waiting');
     gate.resolve('started');
     await ticking;
     expect(t.row(row.id)).toMatchObject({ state: 'returning', returnTo: { state: 'waiting', reason: null }, returnTries: 1 });
@@ -1490,5 +1490,126 @@ describe('board dispatcher: старт по рецепту (задача 2.3)', 
     expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'room-archived' });
     expect(t.card().taken).toBeUndefined();
     expect(t.notices.at(-1)!.text).toContain('the room was archived');
+  });
+});
+
+describe('board dispatcher: правки ревью этапа 2 (S1–S6)', () => {
+  const KEY = (id: string, attempt = 1) => `board:b-012:${id}-${attempt}`;
+  const refused = (code: string, text = `${code}: refused`) => new HostError('bad_request', text, { code });
+  const keySessions = (t: ReturnType<typeof setup>, key: string) => t.work.sessions.filter((one) => one.recipeStart?.key === key);
+  const partial = (t: ReturnType<typeof setup>) => async (input: StartRecipeInput) => {
+    t.teamFor(input.key!, 2);
+    throw new HostError('internal', 'partial: created two', { code: 'partial' });
+  };
+
+  it('S1: отказ бюджета у стартера — следующий тик start не зовёт; после паузы — зовёт; Start now — сразу', async () => {
+    const t = setup();
+    t.recipeHooks.start = async () => { throw refused('recipe-limit'); };
+    const row = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.startRecipe).toHaveBeenCalledTimes(1);
+    expect(t.row(row.id)).toMatchObject({ state: 'waiting', reason: 'limit-work', startAt: new Date(t.now() + BOARD_BUDGET_RECHECK_MS).toISOString() });
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(t.startRecipe).toHaveBeenCalledTimes(1);
+    t.advance(BOARD_BUDGET_RECHECK_MS);
+    await t.dispatcher.tick();
+    expect(t.startRecipe).toHaveBeenCalledTimes(2);
+    t.dispatcher.startNow(row.id);
+    await t.dispatcher.tick();
+    expect(t.startRecipe).toHaveBeenCalledTimes(3);
+    expect(t.row(row.id).reason).toBe('limit-work');
+  });
+
+  it('S1: за 24 часа отказов бюджета — не больше 144 вызовов start, запись expired: waited-too-long', async () => {
+    const t = setup();
+    t.recipeHooks.start = async () => { throw refused('new-sessions'); };
+    const row = await t.delegateRecipe();
+    for (let at = 0; at <= BOARD_WAIT_MAX_MS + BOARD_TICK_MS; at += BOARD_TICK_MS) {
+      t.advance(BOARD_TICK_MS);
+      await t.dispatcher.tick();
+    }
+    expect(t.startRecipe.mock.calls.length).toBeLessThanOrEqual(BOARD_WAIT_MAX_MS / BOARD_BUDGET_RECHECK_MS);
+    expect(t.startRecipe.mock.calls.length).toBeGreaterThan(100);
+    expect(t.row(row.id)).toMatchObject({ state: 'expired', reason: 'waited-too-long' });
+  });
+
+  it('S2: Cancel перед running и сбой уборки — отметка есть, тик дочищает', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    t.hooks.take = async () => { t.dispatcher.cancel(row.id); };
+    let fails = 1;
+    t.recipeHooks.archive = async () => { if (fails-- > 0) throw new Error('disk'); };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'cancelled', retries: 1 });
+    expect(t.card().taken).toBeUndefined();
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(isRoomArchived(t.work.rooms[0]!)).toBe(true);
+    expect(t.row(row.id).retries).toBe(0);
+  });
+
+  it('S3: Start again при отметке — сначала уборка прошлой попытки; не вышло — conflict, запись не меняется', async () => {
+    const t = setup();
+    t.recipeHooks.start = partial(t);
+    const row = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'waiting', retries: 1 });
+    t.dispatcher.cancel(row.id);
+    const failClose = t.sessions.close.getMockImplementation()!;
+    t.sessions.close.mockImplementationOnce(async () => { throw new Error('busy'); });
+    await expect(t.dispatcher.retry(row.id)).rejects.toMatchObject({
+      code: 'conflict', message: 'Parley is still closing the sessions of the previous attempt. Try again in a minute.',
+    });
+    expect(t.row(row.id)).toMatchObject({ state: 'cancelled', retries: 1 });
+    t.sessions.close.mockImplementation(failClose);
+    expect((await t.dispatcher.retry(row.id))?.state).toBe('waiting');
+    expect(keySessions(t, KEY(row.id)).every((one) => one.lifecycle === 'closed')).toBe(true);
+  });
+
+  it('S4: recover, комната ключа в архиве — сессии ключа закрыты, cancelled, start не зван', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    const members = t.teamFor(KEY(row.id), 2);
+    const room = addRoom(t.work, { title: 'r', creator: 'human', ownerId: null, members, lead: members[0]! });
+    room.start = { by: 'board', key: KEY(row.id) };
+    room.archivedAt = new Date(T0).toISOString();
+    t.store.update(row.id, { state: 'starting', attempts: 1, runRef: null });
+    await t.dispatcher.recover();
+    expect(t.startRecipe).not.toHaveBeenCalled();
+    expect(keySessions(t, KEY(row.id)).every((one) => one.lifecycle === 'closed')).toBe(true);
+    expect(t.row(row.id).state).toBe('cancelled');
+  });
+
+  it('S5: уборка сдаётся после BOARD_RETRIES_MAX — одно уведомление человеку', async () => {
+    const t = setup();
+    const row = await t.delegateRecipe();
+    t.hooks.take = async () => { throw new SharedStateError('backlog-conflict'); };
+    t.recipeHooks.archive = async () => { throw new Error('disk'); };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    const before = t.notices.length;
+    for (let i = 0; i < BOARD_RETRIES_MAX + 2; i += 1) {
+      t.advance(BOARD_TICK_MS);
+      await t.dispatcher.tick();
+    }
+    const label = t.row(row.id).label!;
+    expect(t.notices.slice(before)).toEqual([{
+      cardId: 'b-012', text: `Card b-012: Parley could not close the sessions it started for ${label}. Close them in the sidebar.`, ru: expect.any(String),
+    }]);
+    expect(t.row(row.id).retries).toBe(0);
+  });
+
+  it('S6: recipe-not-ready — failed: role-missing без текста для агента, своё уведомление', async () => {
+    const t = setup();
+    t.recipeHooks.start = async () => { throw refused('recipe-not-ready', 'recipe-not-ready: row 2 (builtin:critic) is missing; fix the recipe or ask the human.'); };
+    const row = await t.delegateRecipe();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'role-missing', detail: '' });
+    expect(t.notices.map((n) => n.text)).toEqual(['Card b-012: a role of the recipe builtin:plan-build is not available']);
   });
 });

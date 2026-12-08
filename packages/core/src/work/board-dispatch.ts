@@ -10,6 +10,8 @@ export const BOARD_ATTEMPTS_MAX = 3;
 export const BOARD_RETRIES_MAX = 5; // сбои старта и отказы бюджета при подъёме в одной попытке
 export const BOARD_RETURN_TRIES_MAX = 5; // попыток вернуть карточку
 export const BOARD_START_SPACING_MS = 30_000;
+/** Пауза после отказа бюджета у запуска рецепта: запись ждёт до BOARD_WAIT_MAX_MS, но зовёт `start` не чаще. */
+export const BOARD_BUDGET_RECHECK_MS = 10 * 60_000;
 export const BOARD_LEASE_IDLE_MS = 2 * 60 * 60_000;
 export const BOARD_TICK_MS = 60_000;
 export const BOARD_WAKE_DELAY_MS = 60_000;
