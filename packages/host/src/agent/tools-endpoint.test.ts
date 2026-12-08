@@ -396,6 +396,22 @@ describe('MCP реестр в инструментах сессии', () => {
     }
   });
 
+  it('mcpServerChanged снимает failing у сервера: следующий вызов подключается заново', async () => {
+    const { endpoint, ref, url, token } = await boot();
+    const runner = createRemoteToolRunner({ url, token }, {});
+    const call = (tool: string, args: Record<string, unknown> = {}) =>
+      runner.call('mcp_call', { server: 'fixture', tool, arguments: args }, undefined);
+    await updateRegistry(() => [serverRecord()]);
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) expect(await call('boom', { code: 3 })).toMatchObject({ isError: true });
+      expect(await call('big_text', { bytes: 2 })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('failing') }] });
+      await endpoint.mcpServerChanged('fixture');
+      expect((await call('big_text', { bytes: 2 })).content).toEqual([{ type: 'text', text: 'xx' }]);
+    } finally {
+      endpoint.forget(ref);
+    }
+  });
+
   it('применяет актуальный список разрешённых инструментов, сохраняя доступ к ресурсам и промптам', async () => {
     const { endpoint, ref, url, token } = await boot();
     const runner = createRemoteToolRunner({ url, token }, {});

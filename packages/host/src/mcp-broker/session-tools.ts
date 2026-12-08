@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, newTool, readMap, readRegistry, resolveValues, updateRegistry, workPaths, type FeedMcpOutcome, type FeedTool, type FeedToolStatus, type McpContext, type McpServerRecord, type WorkEntry } from '@parley/core';
 import { refKey, type McpCallCard, type SessionRef } from '@parley/protocol';
@@ -150,12 +151,14 @@ export interface SessionMcpBrokerOptions {
   onWorksChange?: WorksService['onChange'];
   /** Строка вызова в ленте сессии (T6.3). */
   onCall?: (ref: SessionRef, item: FeedTool) => void;
+  /** OAuth-провайдер хоста для записей с `auth: 'oauth'` (тот же, что у «Проверить» в настройках). */
+  authProvider?: (record: McpServerRecord) => OAuthClientProvider;
   now?: () => number;
 }
 
 export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOptions = {}) {
-  const { requestMcpCall, requestMcpElicitation, openElicitationUrl, onWorksChange, onCall, now = Date.now } = options;
-  const pool = new McpPool({ resolveValues, log });
+  const { requestMcpCall, requestMcpElicitation, openElicitationUrl, onWorksChange, onCall, authProvider, now = Date.now } = options;
+  const pool = new McpPool({ resolveValues, log, ...(authProvider === undefined ? {} : { authProvider }) });
   onWorksChange?.((next, previous) => {
     const keyOf = ({ projectPath, map }: WorkEntry) => `${projectPath}\u0000${map.work.id}`;
     const previousMaps = new Map(previous.entries.map(entry => [keyOf(entry), entry.map]));
@@ -319,6 +322,10 @@ export function createSessionMcpBroker(log: Log, options: SessionMcpBrokerOption
     },
     closeSession(ref: SessionRef): Promise<void> {
       return pool.closeSession(refKey(ref));
+    },
+    /** Запись сервера изменилась или вход выполнен: снять `failing` и закрыть его живые соединения. */
+    resetServer(serverId: string): Promise<void> {
+      return pool.resetStatus(serverId);
     },
   };
 }

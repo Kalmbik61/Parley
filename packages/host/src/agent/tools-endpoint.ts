@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import {
   AGENT_TOOLS_REQUEST_BYTES,
   createToolRunner,
   type FeedTool,
   type McpContext,
+  type McpServerRecord,
   type RemoteToolRequest,
   type RemoteToolResponse,
   type ToolLaunch,
@@ -148,6 +150,8 @@ export function createToolsEndpoint(options: {
   /** Обновления worktree для живых подключений к серверам MCP. */
   onWorksChange?: WorksService['onChange'];
   now?: () => number;
+  /** OAuth-провайдер хоста для серверов реестра с `auth: 'oauth'`. */
+  authProvider?: (record: McpServerRecord) => OAuthClientProvider;
   requestMcpCall?: ConsentsService['requestMcpCall'];
   requestMcpElicitation?: ConsentsService['requestMcpElicitation'];
   openElicitationUrl?: (url: string, signal: AbortSignal) => Promise<void>;
@@ -167,6 +171,8 @@ export function createToolsEndpoint(options: {
   forget(ref: SessionRef): void;
   /** Последний снимок запуска, который процесс MCP этой сессии прислал по своему токену; `undefined` — ещё не обращался или токен снят. */
   launchOf(ref: SessionRef): ToolLaunch | undefined;
+  /** Сервер реестра изменился (сохранён, включён/выключен, удалён, проверен, вход выполнен): снять `failing` и закрыть его соединения. */
+  mcpServerChanged(serverId: string): Promise<void>;
 } {
   const { log } = options;
   const now = options.now ?? Date.now;
@@ -176,6 +182,7 @@ export function createToolsEndpoint(options: {
     ...(options.requestMcpCall === undefined ? {} : { requestMcpCall: options.requestMcpCall }),
     ...(options.onWorksChange === undefined ? {} : { onWorksChange: options.onWorksChange }),
     ...(options.onMcpCall === undefined ? {} : { onCall: options.onMcpCall }),
+    ...(options.authProvider === undefined ? {} : { authProvider: options.authProvider }),
     now,
   });
   const sessions = new Map<string, SessionTools>();
@@ -345,6 +352,9 @@ export function createToolsEndpoint(options: {
     launchOf(ref) {
       const known = sessions.get(refKey(ref));
       return known === undefined ? undefined : { ...known.launch };
+    },
+    mcpServerChanged(serverId) {
+      return mcpBroker.resetServer(serverId);
     },
   };
 }

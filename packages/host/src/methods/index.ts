@@ -107,6 +107,8 @@ import { worksCreate, createWorksDelete, worksList, worksMailState, worksSync, w
 
 export interface MethodDeps {
   mcpOAuth?: McpOAuthService;
+  /** Запись реестра MCP изменилась (`mcp.save`/`setEnabled`/`remove`, успешная проверка): сброс состояния сервера в сессиях. */
+  onMcpServerChanged?: (id: string) => void | Promise<void>;
   works: WorksService;
   activity: ActivityService;
   pty: PtyManager;
@@ -296,8 +298,11 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   const changes = createChangesHandlers(deps);
   const capabilities = createCapabilitiesHandlers();
   // Реестр MCP (`mcp.*`): дом провайдеров — тот же, что у `capabilities.get`, окружение — процесса хоста.
-  const mcp = createMcpHandlers(deps.mcpOAuth === undefined ? {} : {
-    authProvider: deps.mcpOAuth.authProvider, startLogin: deps.mcpOAuth.startLogin,
+  const mcp = createMcpHandlers({
+    ...(deps.mcpOAuth === undefined ? {} : {
+      authProvider: deps.mcpOAuth.authProvider, startLogin: deps.mcpOAuth.startLogin,
+    }),
+    ...(deps.onMcpServerChanged === undefined ? {} : { onServerChanged: deps.onMcpServerChanged }),
   });
   // Один кэш на `roles.list` и `recipes.list`: оба просят один и тот же каталог по одному `cwd`. Хост делит его и с
   // инструментами агентов, поэтому берёт готовый из `deps`.
