@@ -79,6 +79,19 @@ export interface McpConnectionValues {
   canElicit?: () => boolean;
 }
 
+/** Значения короче этого в тексте ошибок не вычищаем: `1` или `-y` превратили бы в `[redacted]` каждое вхождение. */
+const MIN_ERROR_SECRET_LENGTH = 6;
+
+/**
+ * Вычистка текста ошибки от значений секретов записи. Длинные значения заменяются первыми: если одно
+ * значение — подстрока другого, от длинного не остаётся видимых кусков. Короткие значения пропускаются.
+ * `null` — текст нельзя отдать (переполнение списка секретов) или он пуст.
+ */
+export function scrubErrorText(text: string, secrets: readonly string[]): string | null {
+  const usable = secrets.filter((secret) => secret.length >= MIN_ERROR_SECRET_LENGTH);
+  return safeText(text, usable.sort((a, b) => b.length - a.length));
+}
+
 /** Ошибка подключения: сообщение уже включает хвост stderr, если процесс что-то писал в него. */
 export class McpConnectionError extends Error {
   /** Хвост последних 2 КБ stderr процесса (пусто для HTTP/SSE и для молча умершего процесса). */
@@ -290,7 +303,7 @@ export class McpConnection {
    * без разбора (переполнение списка секретов) текст не отдаётся вовсе.
    */
   scrub(text: string): string {
-    return safeText(text, this.secrets) ?? '';
+    return scrubErrorText(text, this.secrets) ?? '';
   }
 
   /**

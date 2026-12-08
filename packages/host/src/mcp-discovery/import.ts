@@ -36,7 +36,8 @@ import {
   type McpValueMap,
 } from '@parley/core';
 import type { McpImportResult, McpProbeResult } from '@parley/protocol';
-import { safeText, secretValues } from '../capabilities/redact.js';
+import { secretValues } from '../capabilities/redact.js';
+import { scrubErrorText } from '../mcp-broker/connection.js';
 import { probeRecord } from '../mcp-broker/probe.js';
 import { readEntryValues as readClaudeEntry } from './claude.js';
 import { readEntryValues as readCodexEntry } from './codex.js';
@@ -363,8 +364,8 @@ export async function importServer(options: ImportServerOptions): Promise<McpImp
       await removeRecordSecrets(id);
       // Сервер мог повторить в stderr или теле ответа значения, которые импорт раскрыл из конфига.
       const secrets = secretValues(transport);
-      throw new McpImportError('bad_request', safeText(probe.message, secrets) ?? 'MCP connection check failed.', {
-        stderrTail: safeText(probe.stderrTail, secrets) ?? '',
+      throw new McpImportError('bad_request', scrubErrorText(probe.message, secrets) ?? 'MCP connection check failed.', {
+        stderrTail: scrubErrorText(probe.stderrTail, secrets) ?? '',
       });
     }
     await saveRecord(record);

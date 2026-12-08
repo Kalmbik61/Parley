@@ -13,7 +13,7 @@ const [name = 'LEAK_SECRET', mode = 'early'] = process.argv.slice(2);
 const secret = process.env[name] ?? '';
 
 if (mode === 'early') {
-  process.stderr.write(`startup failed, token=${secret}\n`, () => process.exit(1));
+  process.stderr.write(`line 1\nstartup failed, token=${secret}\n`, () => process.exit(1));
 } else {
   const server = new Server(
     { name: 'parley-fixture-leaky', version: '1.0.0' },

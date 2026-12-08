@@ -13,6 +13,7 @@ import type { McpServerRecord } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { createLog } from '../log.js';
 import { startLeakyHttpFixture } from '../../test/fixtures/mcp/leaky-http-server.mjs';
+import { scrubErrorText } from './connection.js';
 import { createSessionMcpBroker } from './session-tools.js';
 
 const LEAKY_STDIO = fileURLToPath(new URL('../../test/fixtures/mcp/leaky-stdio-server.mjs', import.meta.url));
@@ -48,8 +49,8 @@ function record(transport: McpServerRecord['transport']): McpServerRecord {
   };
 }
 
-function leakyStdio(mode: 'early' | 'late'): McpServerRecord {
-  return record({ kind: 'stdio', command: process.execPath, args: [LEAKY_STDIO, 'LEAK_SECRET', mode], env: { LEAK_SECRET: SECRET } });
+function leakyStdio(mode: 'early' | 'late', env: Record<string, string> = {}): McpServerRecord {
+  return record({ kind: 'stdio', command: process.execPath, args: [LEAKY_STDIO, 'LEAK_SECRET', mode], env: { LEAK_SECRET: SECRET, ...env } });
 }
 
 const call = { op: 'call' as const, server: 'leaky', tool: 'leak', arguments: {}, maxBytes: 65_536 };
@@ -95,5 +96,27 @@ describe('секреты записи не попадают в текст оши
     const text = await failureOf(broker()({ ...call, tool: 'ping' }));
     expect(text).toContain('upstream failure');
     expect(text).not.toContain(SECRET);
+  });
+
+  it('короткое значение env (DEBUG=1) не портит текст ошибки, длинный секрет по-прежнему вычищен', async () => {
+    await updateRegistry(() => [leakyStdio('early', { DEBUG: '1' })]);
+    const text = await failureOf(broker()(call));
+    expect(text).toContain('line 1');
+    expect(text).toContain('startup failed');
+    expect(text).not.toContain(SECRET);
+  });
+});
+
+describe('scrubErrorText', () => {
+  it('секрет — подстрока другого секрета: от длинного не остаётся видимых кусков', () => {
+    const long = 'token-abcdef-0123456789';
+    const short = 'abcdef-0123';
+    // Короткий идёт первым в списке: без сортировки от длинного остался бы `token-[redacted]456789`.
+    const text = scrubErrorText(`bad ${long} and ${short}`, [short, long]);
+    expect(text).toBe('bad [redacted] and [redacted]');
+  });
+
+  it('значения короче шести символов не вычищаются', () => {
+    expect(scrubErrorText('line 1 -y ok', ['1', '-y', 'ok'])).toBe('line 1 -y ok');
   });
 });
