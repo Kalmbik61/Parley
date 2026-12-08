@@ -228,11 +228,14 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(cardTwo).toContainText('dep-checker.md');
     await expect(cardTwo).toContainText('Looks for outdated dependencies.');
     await expect(cardTwo).toContainText('Why: Outdated packages pile up unnoticed.');
+    // Снимок `proposal`: инструкции закрыты, первая карточка целиком.
+    await cardOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'proposal');
+    // Снимок `proposal-open`: инструкции раскрыты, кнопки карточки подводятся в кадр, если помещаются.
     await cardOne.locator('summary').click();
     await expect(cardOne.locator('pre')).toContainText('Group them by area.');
-    // Клик по «Instructions» прокручивает панель: заголовок блока подводится обратно в кадр.
-    await block.getByRole('heading', { name: 'Proposed by agents' }).scrollIntoViewIfNeeded();
-    await snapBoth(electronApp, window, 'proposal');
+    await cardOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'proposal-open');
 
     // ── 2. «Add» на первой карточке ───────────────────────────────────────────────────────────────────────────
     await cardOne.getByRole('button', { name: 'Add: Release notes', exact: true }).click();
@@ -250,6 +253,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await window.locator('[data-proposal]').filter({ hasText: 'Dependency checker' }).getByRole('button', { name: 'Edit & add: Dependency checker', exact: true }).click();
     const form = window.locator('[data-agent-form]');
     await expect(form).toBeVisible();
+    await expect(window.getByRole('heading', { name: 'Proposed agent', exact: true })).toBeVisible();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Dependency checker');
     await expect(form.getByLabel('File name', { exact: true })).toHaveValue('dep-checker');
     await expect(form.getByLabel('Description', { exact: true })).toHaveValue('Looks for outdated dependencies.');
