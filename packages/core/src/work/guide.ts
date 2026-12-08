@@ -308,11 +308,13 @@ those project paths.
 - \`mcp_get_prompt(server, name, arguments?)\` fetches a named prompt with optional string-valued arguments.
 
 Tool calls follow the server's policy. \`allow\` runs tools without a card. An allow list
-(\`{allow: [...]}\`) hides and rejects tools not named in it. \`ask\` shows a consent card with the
-session, server, tool, a preview of argument names (not values), and any read-only or destructive
-hints from the server. The human can choose **Allow once**, **Always allow this tool**, or **Deny**.
-Always allowing a tool adds it to the allow list, so unlisted tools are then blocked. This tool
-policy does not gate resource reads or prompt retrieval.
+(\`{allow: [...]}\`) hides and rejects tools not named in it. With \`others: 'ask'\`
+(\`{allow: [...], others: 'ask'}\`) the listed tools run without a card and the rest show one. \`ask\`
+shows a consent card with the session, server, tool, a preview of argument names (not values), and any
+read-only or destructive hints from the server. The human can choose **Allow once**,
+**Always allow this tool**, or **Deny**. Always allowing a tool on an \`ask\` server stores
+\`{allow: [tool], others: 'ask'}\`, or adds the tool to such a list: that tool then runs without a card
+and the other tools still ask. This tool policy does not gate resource reads or prompt retrieval.
 
 The connection scope determines both reuse and the roots reported to the server.
 \`session\` gives each session its own connection and exposes its working folder (its worktree,
