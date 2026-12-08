@@ -51,6 +51,8 @@ export interface McpOAuthService {
 export interface McpOAuthOptions {
   origin(): string | null;
   log: Log;
+  /** Токены записаны после callback: хост сбрасывает состояние сервера в соединениях сессий. */
+  onSignedIn?(serverId: string): void | Promise<void>;
 }
 
 /** Ошибка без сообщения SDK: ответ сервера авторизации может содержать переданные ему секреты. */
@@ -392,6 +394,11 @@ export function createMcpOAuthService(options: McpOAuthOptions): McpOAuthService
       }
       await login.transport.finishAuth(code);
       options.log.info('MCP OAuth sign-in completed', { serverId: login.serverId });
+      try {
+        await options.onSignedIn?.(login.serverId);
+      } catch {
+        options.log.warn('MCP OAuth sign-in listener failed', { serverId: login.serverId });
+      }
       html(res, 200, 'Signed in. You can close this page and return to Parley.');
     } catch {
       options.log.warn('MCP OAuth callback failed', { serverId: login.serverId });

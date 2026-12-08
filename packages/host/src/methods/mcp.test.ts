@@ -156,4 +156,42 @@ describe('реестр MCP в настройках', () => {
     expect(startLogin).toHaveBeenCalledWith(old);
     await expect(methods.mcpSignIn({ id: 'unknown' }, request)).rejects.toMatchObject({ code: 'not_found' });
   });
+
+  it('сообщает об изменении сервера после успешных save/setEnabled/probe/remove и молчит при неудаче', async () => {
+    const onServerChanged = vi.fn();
+    const methods = createMcpHandlers({ userHome: () => home, onServerChanged });
+    const bad = record('fixture-bad');
+    bad.transport.args = [path.join(home, 'missing.mjs')];
+    await expect(methods.mcpSave({ record: bad, create: true }, request)).rejects.toMatchObject({ code: 'bad_request' });
+    expect(onServerChanged).not.toHaveBeenCalled();
+
+    await methods.mcpSave({ record: record('fixture-secret'), create: true }, request);
+    expect(onServerChanged).toHaveBeenCalledTimes(1);
+    expect(onServerChanged).toHaveBeenLastCalledWith('manual');
+    await methods.mcpProbe({ id: 'manual' }, request);
+    expect(onServerChanged).toHaveBeenCalledTimes(2);
+    await methods.mcpProbe({ record: record('fixture-draft') }, request);
+    expect(onServerChanged).toHaveBeenCalledTimes(2);
+    await methods.mcpSetEnabled({ id: 'manual', enabled: false }, request);
+    expect(onServerChanged).toHaveBeenCalledTimes(3);
+    await expect(methods.mcpSetEnabled({ id: 'unknown', enabled: false }, request)).rejects.toMatchObject({ code: 'not_found' });
+    expect(onServerChanged).toHaveBeenCalledTimes(3);
+    await methods.mcpRemove({ id: 'manual' }, request);
+    expect(onServerChanged).toHaveBeenCalledTimes(4);
+    expect(onServerChanged.mock.calls.map(([id]) => id)).toEqual(['manual', 'manual', 'manual', 'manual']);
+    await expect(methods.mcpRemove({ id: 'manual' }, request)).rejects.toMatchObject({ code: 'not_found' });
+    expect(onServerChanged).toHaveBeenCalledTimes(4);
+  });
+
+  it('неуспешная проверка существующей записи не сообщает об изменении', async () => {
+    const onServerChanged = vi.fn();
+    const methods = createMcpHandlers({ userHome: () => home, onServerChanged });
+    await methods.mcpSave({ record: record('fixture-secret'), create: true }, request);
+    onServerChanged.mockClear();
+    const [saved] = await readRegistry();
+    const broken = { kind: 'stdio' as const, command: process.execPath, args: [path.join(home, 'missing.mjs')], env: {} };
+    await updateRegistry(() => [{ ...saved!, transport: broken }]);
+    await expect(methods.mcpProbe({ id: 'manual' }, request)).resolves.toMatchObject({ status: 'failed' });
+    expect(onServerChanged).not.toHaveBeenCalled();
+  });
 });

@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { McpServerRecord } from '@parley/core';
 import type { Log } from '../log.js';
 import { McpConnection } from './connection.js';
@@ -59,6 +60,8 @@ export type McpValuesResolver = (record: McpServerRecord) => Promise<Record<stri
 
 export interface McpPoolOptions {
   resolveValues: McpValuesResolver;
+  /** OAuth-провайдер для записей с `auth: 'oauth'` и транспортом HTTP/SSE; без него такой сервер отвечает `auth-required`. */
+  authProvider?: (record: McpServerRecord) => OAuthClientProvider;
   /** Журнал хоста для уведомлений внешних серверов. */
   log?: Log;
   /** Простой до закрытия соединения, мс (по умолчанию 10 мин). */
@@ -188,6 +191,7 @@ export class McpPool {
   private readonly failingReasons = new Map<string, string>();
   private readonly statusListeners: Array<(event: McpPoolStatusEvent) => void> = [];
   private readonly resolveValues: McpValuesResolver;
+  private readonly authProvider: ((record: McpServerRecord) => OAuthClientProvider) | undefined;
   private readonly log: Log | undefined;
   private readonly idleTimeoutMs: number;
   private readonly crashLimit: number;
@@ -196,6 +200,7 @@ export class McpPool {
 
   constructor(options: McpPoolOptions) {
     this.resolveValues = options.resolveValues;
+    this.authProvider = options.authProvider;
     this.log = options.log;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.crashLimit = options.crashLimit ?? DEFAULT_CRASH_LIMIT;
@@ -423,7 +428,11 @@ export class McpPool {
         record.transport.kind === 'stdio'
           ? // §4.3: cwd stdio — папка сессии из контекста, env записи поверх минимального окружения.
             { env: values, cwd: ctx.cwd }
-          : { headers: values };
+          : {
+              headers: values,
+              ...(record.auth === 'oauth' && this.authProvider !== undefined
+                ? { authProvider: this.authProvider(record) } : {}),
+            };
       initialRootPaths = entry.rootPaths;
       connection = await McpConnection.connect(record, {
         ...connValues,
