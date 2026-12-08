@@ -1278,7 +1278,7 @@ export function createSessionsService(
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
         if (!trusted && feed.consents !== undefined) {
           const by = options.by ?? 'human';
-          // Кто просил: подъём и ручной resume — `resume`, человек — `launch`, агент (`create_session`, автозапуск) —
+          // Кто просил: подъём и ручной resume — `resume`, человек и доска — `launch`, агент (`create_session`, автозапуск) —
           // `agent`; сессия просившего — родитель записи или тот, чей id пришёл как `by` (`create_session` ставит его).
           const requester = session.parent ?? (map.sessions.some((candidate) => candidate.id === by) ? by : undefined);
           feed.consents.request(
@@ -1286,7 +1286,8 @@ export function createSessionsService(
               projectPath: ref.projectPath,
               folder: await trustKey(ref.projectPath),
               requestedBy: {
-                source: mode === 'resume' ? 'resume' : by === 'human' ? 'launch' : 'agent',
+                // Запуск доски — это Delegate человека, не просьба агента: `launch`, без сессии просившего.
+                source: mode === 'resume' ? 'resume' : by === 'human' || by === 'board' ? 'launch' : 'agent',
                 ...(requester === undefined ? {} : { sessionId: requester }),
                 workId: ref.workId,
                 label: session.label,
@@ -1316,7 +1317,8 @@ export function createSessionsService(
               repo: found.repo,
               servers: found.undecided,
               requestedBy: {
-                source: mode === 'resume' ? 'resume' : by === 'human' ? 'launch' : 'agent',
+                // Запуск доски — это Delegate человека, не просьба агента: `launch`, без сессии просившего.
+                source: mode === 'resume' ? 'resume' : by === 'human' || by === 'board' ? 'launch' : 'agent',
                 ...(requester === undefined ? {} : { sessionId: requester }),
                 workId: ref.workId,
                 label: session.label,
