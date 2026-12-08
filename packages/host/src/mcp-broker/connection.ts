@@ -79,6 +79,19 @@ export interface McpConnectionValues {
   canElicit?: () => boolean;
 }
 
+/** Значения короче этого в тексте ошибок не вычищаем: `1` или `-y` превратили бы в `[redacted]` каждое вхождение. */
+const MIN_ERROR_SECRET_LENGTH = 6;
+
+/**
+ * Вычистка текста ошибки от значений секретов записи. Длинные значения заменяются первыми: если одно
+ * значение — подстрока другого, от длинного не остаётся видимых кусков. Короткие значения пропускаются.
+ * `null` — текст нельзя отдать (переполнение списка секретов) или он пуст.
+ */
+export function scrubErrorText(text: string, secrets: readonly string[]): string | null {
+  const usable = secrets.filter((secret) => secret.length >= MIN_ERROR_SECRET_LENGTH);
+  return safeText(text, usable.sort((a, b) => b.length - a.length));
+}
+
 /** Ошибка подключения: сообщение уже включает хвост stderr, если процесс что-то писал в него. */
 export class McpConnectionError extends Error {
   /** Хвост последних 2 КБ stderr процесса (пусто для HTTP/SSE и для молча умершего процесса). */
@@ -264,7 +277,7 @@ export class McpConnection {
     client: Client,
     transport: Transport,
     stderr: StderrTail,
-    private readonly progressSecrets: readonly string[],
+    private readonly secrets: readonly string[],
     canElicit: () => boolean,
     log?: Log,
   ) {
@@ -281,7 +294,16 @@ export class McpConnection {
   /** В тексте прогресса сервер может повторить переданные ему значения. */
   progressMessage(message: string, argumentSecrets: readonly string[]): string | null {
     if (this.elicitations.hasPrivateInput) return null;
-    return safeText(message, [...this.progressSecrets, ...argumentSecrets].sort((a, b) => b.length - a.length));
+    return safeText(message, [...this.secrets, ...argumentSecrets].sort((a, b) => b.length - a.length));
+  }
+
+  /**
+   * Текст сервера (stderr, тело ответа, сообщение SDK) может повторить значения записи: env, заголовки,
+   * аргументы, URL. Перед тем как он уйдёт в ошибку и дойдёт до агента, их вычищает `safeText`;
+   * без разбора (переполнение списка секретов) текст не отдаётся вовсе.
+   */
+  scrub(text: string): string {
+    return scrubErrorText(text, this.secrets) ?? '';
   }
 
   /**
@@ -303,8 +325,9 @@ export class McpConnection {
       const uris = new Set(values.rootPaths?.().map((path) => pathToFileURL(path).href));
       return { roots: Array.from(uris, (uri) => ({ uri })) };
     });
-    const progressSecrets = secretValues({ ...record.transport, env: values.env, headers: values.headers });
-    const connection = new McpConnection(record.id, client, transport, stderr, progressSecrets, values.canElicit ?? (() => false), log);
+    // Список строится до попытки подключения: он нужен и прогрессу, и тексту ошибки подключения.
+    const secrets = secretValues({ ...record.transport, env: values.env, headers: values.headers });
+    const connection = new McpConnection(record.id, client, transport, stderr, secrets, values.canElicit ?? (() => false), log);
     if (record.sampling !== 'off') {
       client.setRequestHandler(CreateMessageRequestSchema, ({ params }, { signal }) => connection.sampling.handle(params, signal));
     }
@@ -327,14 +350,17 @@ export class McpConnection {
           : cause instanceof Error && cause.message !== ''
             ? cause.message
             : String(cause);
-      const tail = stderr.value;
+      // И сообщение SDK (для HTTP в нём тело ответа), и хвост stderr могут повторять секреты записи.
+      const safeReason = connection.scrub(reason) || 'connection failed';
+      const tail = connection.scrub(stderr.value);
       const message =
         tail === ''
-          ? `MCP server "${record.id}" failed to connect: ${reason}`
-          : `MCP server "${record.id}" failed to connect: ${reason}\nserver stderr (last ${STDERR_TAIL_BYTES} bytes):\n${tail}`;
+          ? `MCP server "${record.id}" failed to connect: ${safeReason}`
+          : `MCP server "${record.id}" failed to connect: ${safeReason}\nserver stderr (last ${STDERR_TAIL_BYTES} bytes):\n${tail}`;
       throw new McpConnectionError(
         message,
-        record.auth === 'oauth' ? { stderrTail: tail } : { cause, stderrTail: tail },
+        // `cause` не передаём: в нём то же сообщение SDK без вычистки.
+        { stderrTail: tail },
       );
     }
     return connection;
@@ -342,7 +368,7 @@ export class McpConnection {
 
   /** Хвост последних 2 КБ stderr процесса — пустая строка для HTTP/SSE (§4.3, ошибки падения пула). */
   stderrTail(): string {
-    return this.elicitations.hasPrivateInput ? '' : this.stderr.value;
+    return this.elicitations.hasPrivateInput ? '' : this.scrub(this.stderr.value);
   }
 
   async listTools(): Promise<Tool[]> {
