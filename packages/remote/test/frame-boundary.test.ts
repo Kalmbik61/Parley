@@ -81,7 +81,9 @@ describe('белый список против запретного списка
     'feed.history', 'feed.historyPage',
     // Реестр MCP (план 2026-12-04, задача T3.7): `mcp.discover` читает конфиги провайдеров на Маке,
     // а окна реестра на телефоне ещё нет — метод не открыт ни на одном этапе и явно не запрещён.
-    'mcp.discover',
+    // Остальные методы реестра — по той же причине; решение по каждому методу — в бэклоге b-083.
+    'mcp.discover', 'mcp.import', 'mcp.list', 'mcp.move', 'mcp.probe', 'mcp.remove', 'mcp.return', 'mcp.save',
+    'mcp.setEnabled', 'mcp.signIn',
   ];
   /** Рукопожатие: хост принимает `hello` у любого клиента, это не метод белого списка. */
   const HANDSHAKE = new Set(['hello']);
