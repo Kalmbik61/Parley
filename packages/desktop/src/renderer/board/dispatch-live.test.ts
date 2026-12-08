@@ -1,7 +1,7 @@
 import type { DispatchView } from '@parley/protocol';
 import type { Proposal, RoomPlan } from '@parley/core';
 import { describe, expect, it } from 'vitest';
-import { makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { runWait } from './dispatch-live.js';
 
 const row = (patch: Partial<DispatchView> = {}): DispatchView => ({
@@ -29,5 +29,25 @@ describe('runWait · комната запуска рецепта', () => {
     expect(runWait(row(), entries(null), {}, [])).toBeNull();
     expect(runWait(row({ runRef: 'w-01/r-99' }), entries(proposal()), {}, [])).toBeNull();
     expect(runWait(row({ state: 'needs-you' }), entries(proposal()), {}, [])).toBeNull();
+  });
+});
+
+describe('runWait · участники комнаты', () => {
+  const members = (value: Proposal | null = null) =>
+    [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead'), makeSession('s-02', 'Worker')], rooms: [{ ...makeRoom('r-01', 'Room'), members: ['s-01', 's-02'], proposal: value }] })];
+  const blocked = (id: string) => activityMap([makeActivity({ projectPath: '/p', workId: 'w-01', sessionId: id }, 'blocked')]);
+
+  it('участник, не ведущий, задал вопрос — asks', () => {
+    expect(runWait(row(), members(), blocked('s-02'), [])).toBe('asks');
+  });
+  it('участник держится согласием — consent', () => {
+    const card = { id: 'c1', kind: 'project-mcp', state: 'pending', requestedBy: { source: 'agent', sessionId: 's-02', workId: 'w-01' } } as never;
+    expect(runWait(row(), members(), {}, [card])).toBe('consent');
+  });
+  it('никто не ждёт — null', () => {
+    expect(runWait(row(), members(), {}, [])).toBeNull();
+  });
+  it('предложение комнаты важнее ждущего участника', () => {
+    expect(runWait(row(), members(proposal({ plan: {} as RoomPlan })), blocked('s-02'), [])).toBe('plan');
   });
 });

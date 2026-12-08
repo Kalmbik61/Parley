@@ -11,15 +11,25 @@ export function runWait(row: DispatchView | null, entries: readonly WindowWorkEn
   if (row === null || row.state !== 'running' || row.runRef === null) return null;
   const [workId, sessionId] = row.runRef.split('/');
   const entry = entries.find(item => item.projectPath === row.workProjectPath && item.map.work.id === workId);
-  // Запуск рецепта: ждёт ли комната решения человека — аренда не тикает, карточка говорит об этом.
+  // Запуск рецепта: сначала решение комнаты (план / решение), затем любой её участник, ждущий человека (хост останавливает аренду и по ним).
   if (sessionId !== undefined && sessionId.startsWith('r-')) {
     const room = entry?.map.rooms.find(item => item.id === sessionId);
-    if (room === undefined || !roomAwaitsDecision(room)) return null;
+    if (entry === undefined || room === undefined || workId === undefined) return null;
     // Слот решения несёт план ведущего — «план комнаты»; решение Free без плана и сдача — просто «решение комнаты».
-    return room.proposal?.plan !== undefined ? 'plan' : 'decision';
+    if (roomAwaitsDecision(room)) return room.proposal?.plan !== undefined ? 'plan' : 'decision';
+    for (const member of room.members) {
+      const wait = sessionWait(entry, workId, member, activity, consents);
+      if (wait !== null) return wait;
+    }
+    return null;
   }
-  const session = entry?.map.sessions.find(item => item.id === sessionId);
-  if (entry === undefined || session === undefined || workId === undefined) return null;
+  if (entry === undefined || workId === undefined || sessionId === undefined) return null;
+  return sessionWait(entry, workId, sessionId, activity, consents);
+}
+
+function sessionWait(entry: WindowWorkEntry, workId: string, sessionId: string, activity: ActivityByRef, consents: readonly ConsentCard[]): RunWait {
+  const session = entry.map.sessions.find(item => item.id === sessionId);
+  if (session === undefined) return null;
   const live = activityFor(activity, { projectPath: entry.projectPath, workId, sessionId: session.id })?.activity ?? null;
   if (sessionAttention(session, live) === 'needs-you') return 'asks';
   const held = trustCardFor(consents, entry.projectPath, session.lifecycle, session.provider) !== undefined
