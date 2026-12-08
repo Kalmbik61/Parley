@@ -667,6 +667,8 @@ function parseTabSpec(value: unknown): TabSpec | null {
       return id === 'mail' ? { kind: 'mail', id: 'mail' } : null;
     case 'board':
       return id === 'board' ? { kind: 'board', id: 'board' } : null;
+    case 'agents':
+      return id === 'agents' ? { kind: 'agents', id: 'agents' } : null;
     case 'room':
       if (typeof value.roomId !== 'string') return null;
       // Нет поля или незнакомое значение — Feed: раскладка остаётся валидной.

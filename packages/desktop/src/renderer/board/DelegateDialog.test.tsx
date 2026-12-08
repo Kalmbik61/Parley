@@ -1,0 +1,212 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BacklogSnapshot } from '@parley/protocol';
+import { S } from '../../shared/strings.js';
+import { useWorksStore } from '../store/works.js';
+import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { BoardCardView } from './BoardCardView.js';
+import { DelegateDialog, providersFor } from './DelegateDialog.js';
+import type { BacklogRow, BoardCard, BoardProject } from './board-model.js';
+import { useDispatchStore } from './dispatch-store.js';
+
+const order: string[] = [];
+const actions = vi.hoisted(() => ({ ensureId: vi.fn(), moveCard: vi.fn(), returnCard: vi.fn() }));
+vi.mock('./board-actions.js', () => actions);
+vi.mock('sonner', () => ({ toast: vi.fn() }));
+
+const role = (id: string, name: string, source: string, provider = 'claude'): unknown => ({ id, name, description: '', source, provider, model: null, effort: null, readOnly: false });
+const recipes = (list: Array<[string, string, string[]]>): unknown => ({
+  partial: false, diagnostics: [],
+  entries: list.map(([id, name, statuses]) => ({
+    status: 'valid',
+    recipe: { id, source: 'builtin', name, description: '', mode: 'free', playbook: '', agents: [] },
+    agents: statuses.map((status, index) => ({ choice: { role: index === 0 ? 'builtin:planner' : 'builtin:executor', worktree: false, lead: index === 0 }, status, resolved: null })),
+  })),
+});
+const bridge = { call: vi.fn(), on: vi.fn() };
+const answers: Record<string, unknown> = {};
+const card = (inbox = false, projectPath = '/p', patch: Partial<BacklogRow> = {}): BoardCard => {
+  const item: BacklogRow = { id: 'b-001', title: 'Task', details: '', checked: false, section: null, ...patch };
+  const snapshot = { projectPath, sharedProjectPath: projectPath, version: 'v1', items: [item] } as unknown as BacklogSnapshot;
+  const project: BoardProject = { key: projectPath, projectPath, paths: [projectPath], title: 'p', inbox, snapshot, live: true };
+  return { project, item, state: 'backlog', index: 0 };
+};
+
+beforeEach(() => {
+  order.length = 0;
+  useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'S')] })] });
+  useDispatchStore.setState({ supported: true, rows: new Map() });
+  Object.assign(answers, {
+    'providers.list': { providers: [{ id: 'claude', label: 'Claude', available: true }, { id: 'codex', label: 'Codex', available: true }, { id: 'qwen', label: 'Qwen', available: false }] },
+    'roles.list': { roles: [role('builtin:executor', 'Executor', 'builtin'), role('parley:my-role', 'My role', 'parley'), role('codex:fixer', 'Fixer', 'codex', 'codex')], diagnostics: [], partial: false },
+    'worktrees.available': { available: true },
+    'recipes.list': recipes([['builtin:review', 'Review', ['ready', 'ready']], ['builtin:plan-build', 'Plan, build, review', ['ready', 'role-missing']]]),
+  });
+  actions.ensureId.mockReset();
+  actions.ensureId.mockImplementation(async () => { order.push('ensureId'); return { id: 'b-001', version: 'v1' }; });
+  bridge.call.mockReset();
+  bridge.call.mockImplementation(async (method: string, params: unknown) => {
+    if (method === 'board.dispatch.delegate') { order.push('delegate'); return { id: 'bd1', cardProjectPath: '/p' }; }
+    if (method === 'board.dispatch.list') return [];
+    void params;
+    return answers[method];
+  });
+});
+afterEach(cleanup);
+
+const open = async (value: BoardCard = card(), onClose = vi.fn()): Promise<ReturnType<typeof vi.fn>> => {
+  await act(async () => { render(<DelegateDialog bridge={bridge} card={value} open onClose={onClose} />); });
+  return onClose;
+};
+const go = async (): Promise<void> => { await act(async () => { fireEvent.click(document.querySelector('[data-card-action="delegate-go"]')!); }); };
+const delegateCall = (): unknown[] | undefined => bridge.call.mock.calls.find(call => call[0] === 'board.dispatch.delegate');
+
+describe('DelegateDialog', () => {
+  it('«Delegate» зовёт ensureId, затем delegate с путём карточки и путём работы; модели нет', async () => {
+    const onClose = await open();
+    expect(screen.getByText(S.board.dispatch.delegateNote)).toBeTruthy();
+    await go();
+    expect(order).toEqual(['ensureId', 'delegate']);
+    expect(delegateCall()?.[1]).toEqual({ projectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-01',
+      target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('работа под путём worktree — путь работы её, путь карточки — основной', async () => {
+    useWorksStore.setState({ entries: [makeWork('w-02', { projectPath: '/p/wt', sessions: [makeSession('s-01', 'S')] })] });
+    const value = card();
+    value.project.paths = ['/p', '/p/wt'];
+    await open(value);
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ projectPath: '/p', workProjectPath: '/p/wt', workId: 'w-02' });
+  });
+
+  it('роль parley:<имя> уходит как есть; Own worktree уходит включённым', async () => {
+    await open();
+    fireEvent.change(document.querySelector('[data-delegate-field="role"]')!, { target: { value: 'parley:my-role' } });
+    fireEvent.click(document.querySelector('[data-delegate-field="worktree"]')!);
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'parley:my-role' }, worktree: true });
+  });
+
+  it('не git-проект — флажка worktree нет', async () => {
+    answers['worktrees.available'] = { available: false };
+    await open();
+    expect(document.querySelector('[data-delegate-field="worktree"]')).toBeNull();
+  });
+
+  it('роль Codex предлагает только свой провайдер; недоступные провайдеры не предлагаются', async () => {
+    await open();
+    const options = (): string[] => [...document.querySelectorAll('[data-delegate-field="provider"] option')].map(el => el.textContent ?? '');
+    expect(options()).toEqual(['Claude', 'Codex']);
+    fireEvent.change(document.querySelector('[data-delegate-field="role"]')!, { target: { value: 'codex:fixer' } });
+    expect(options()).toEqual(['Codex']);
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ provider: 'codex', target: { role: 'codex:fixer' } });
+  });
+
+  it('нет провайдера — подсказка и кнопка выключена', async () => {
+    answers['providers.list'] = { providers: [{ id: 'claude', label: 'Claude', available: false }] };
+    await open();
+    expect(screen.getByText(S.board.dispatch.noProvider)).toBeTruthy();
+    expect(document.querySelector('[data-card-action="delegate-go"]')!.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('конфликт — тост и перечитывание, окно остаётся', async () => {
+    const { toast } = await import('sonner');
+    bridge.call.mockImplementation(async (method: string) => {
+      if (method === 'board.dispatch.delegate') throw Object.assign(new Error('x'), { code: 'conflict' });
+      return answers[method];
+    });
+    const onClose = await open();
+    await go();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalled();
+  });
+
+  it('providersFor: переносимая роль — любой доступный', () => {
+    expect(providersFor({ source: 'builtin', provider: 'claude' }, [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }])).toHaveLength(2);
+  });
+});
+
+describe('DelegateDialog · рецепт', () => {
+  const pick = async (id: string): Promise<void> => {
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="recipe"]')!); });
+    fireEvent.change(document.querySelector('[data-delegate-field="recipe"]')!, { target: { value: id } });
+  };
+
+  it('рецепт уходит как { kind: recipe, recipeId } с обоими путями; строка про free и discussion видна', async () => {
+    const onClose = await open();
+    await pick('builtin:review');
+    expect(screen.getByText('The board can start any recipe, including free and discussion rooms: your Delegate is the Go.')).toBeTruthy();
+    expect(document.querySelectorAll('[data-delegate-recipe-agents] li')).toHaveLength(2);
+    await go();
+    expect(order).toEqual(['ensureId', 'delegate']);
+    expect(delegateCall()?.[1]).toEqual({ projectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-01',
+      target: { kind: 'recipe', recipeId: 'builtin:review' }, provider: 'claude', model: null, worktree: false });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('рецепт с неготовой ролью недоступен: подсказка с ролью, кнопка выключена', async () => {
+    await open();
+    await pick('builtin:plan-build');
+    expect(document.querySelector('[data-agent-status="role-missing"]')!.textContent).toContain('Role not found: builtin:executor');
+    expect(screen.getByText(S.board.dispatch.recipeUnavailable)).toBeTruthy();
+    expect(document.querySelector('[data-card-action="delegate-go"]')!.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('в режиме рецепта чекбокса Own worktree нет и уходит worktree: false; в режиме роли он возвращается со своим значением', async () => {
+    await open();
+    fireEvent.click(document.querySelector('[data-delegate-field="worktree"]')!);
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="recipe"]')!); });
+    expect(document.querySelector('[data-delegate-field="worktree"]')).toBeNull();
+    fireEvent.change(document.querySelector('[data-delegate-field="recipe"]')!, { target: { value: 'builtin:review' } });
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'recipe', recipeId: 'builtin:review' }, worktree: false });
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="role"]')!); });
+    expect(document.querySelector('[data-delegate-field="worktree"]')?.getAttribute('data-state')).toBe('checked');
+  });
+
+  it('рецепт не выбран — кнопка выключена; без recipes.list переключателя нет, форма как для роли', async () => {
+    await open();
+    await act(async () => { fireEvent.click(document.querySelector('[data-delegate-mode="recipe"]')!); });
+    expect(document.querySelector('[data-card-action="delegate-go"]')!.hasAttribute('disabled')).toBe(true);
+    cleanup();
+    answers['recipes.list'] = undefined;
+    await open();
+    expect(document.querySelector('[data-delegate-mode]')).toBeNull();
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'builtin:executor' } });
+  });
+});
+
+describe('кнопка «Delegate…» на карточке', () => {
+  const view = (value: BoardCard): void => { render(<ul><BoardCardView bridge={bridge} card={value} target={null} onOpen={vi.fn()} /></ul>); };
+  it('без флага её нет; с флагом — рядом с «Send to…»', () => {
+    useDispatchStore.setState({ supported: false });
+    view(card());
+    expect(document.querySelector('[data-card-action="delegate"]')).toBeNull();
+    cleanup();
+    useDispatchStore.setState({ supported: true });
+    view(card());
+    expect(document.querySelector('[data-card-action="delegate"]')).not.toBeNull();
+    expect(document.querySelector('[data-card-action="send-to"]')).not.toBeNull();
+  });
+  it('«Входящие» — выключена с подсказкой', () => {
+    view(card(true));
+    const button = document.querySelector('[data-card-action="delegate"]')!;
+    expect(button.hasAttribute('disabled')).toBe(true);
+    expect(button.getAttribute('title')).toBe(S.board.dispatch.delegateInbox);
+  });
+  it('у карточки с живой записью кнопки нет', () => {
+    useDispatchStore.setState({ rows: new Map([['/p', [{ id: 'bd1', cardId: 'b-001', state: 'waiting', cardProjectPath: '/p', workProjectPath: '/p', workId: 'w-01', trigger: 'delegate',
+      target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', startAt: new Date(Date.now() + 60_000).toISOString(), createdAt: '', updatedAt: '', attempts: 0, reason: null, detail: '', label: null, runRef: null } as never]]]) });
+    view(card());
+    expect(document.querySelector('[data-card-action="delegate"]')).toBeNull();
+  });
+  it('нажатие открывает форму', async () => {
+    view(card());
+    await act(async () => { fireEvent.click(document.querySelector('[data-card-action="delegate"]')!); });
+    expect(screen.getByText(S.board.dispatch.delegateTitle)).toBeTruthy();
+  });
+});

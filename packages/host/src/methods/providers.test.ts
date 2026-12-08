@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PROVIDERS, addSession, createWork, selectableModels, updateMap, workPaths } from '@parley/core';
+import { AGENT_RUN_MIN_VERSIONS, PROVIDERS, addSession, agentRunBlock, createWork, loadProviders, providerReadinessError, selectableModels, updateMap, workPaths } from '@parley/core';
 import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import type { RequestInfo } from '../context.js';
@@ -11,6 +11,7 @@ import type { HostOptions, RunningHost } from '../host.js';
 import { hostPaths } from '../paths.js';
 import { VERSION_NULL_TTL_MS } from '../providers/versions.js';
 import type { ProviderVersions } from '../providers/versions.js';
+import { agentRunBlockText } from '../parley-agents/run-ready.js';
 import { createProvidersList } from './providers.js';
 
 let hosts: RunningHost[] = [];
@@ -529,6 +530,86 @@ describe('providers.list: каталог Codex от CLI и argsOverridden (сп�
     await handler({}, {} as RequestInfo);
 
     expect(refreshIfStale).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('providers.list: agentRuns — автономный запуск разрешён (план агентов, 3.4)', () => {
+  const MIN = AGENT_RUN_MIN_VERSIONS['claude'] as string;
+  // Версия выше минимума CLI для окна, но ниже минимума для запуска агента: «старый CLI» не перекрывается готовностью.
+  const OLD = '2.1.300';
+  const cli = (version: string | null): ProviderVersions => ({ ready: Promise.resolve(), get: (command) => (command === 'claude' ? version : null), fresh: async (command) => (command === 'claude' ? version : null) });
+  /** Команда claude найдена в PATH: готовность не зависит от машины, где идёт тест. */
+  const withBinary = async (extra: Parameters<typeof boot>[0] = {}) => {
+    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN');
+    await boot(extra);
+  };
+  const rows = async (versions: ProviderVersions, auth?: Parameters<typeof createProvidersList>[5]) => {
+    const { providers } = await createProvidersList(versions, undefined, undefined, undefined, undefined, auth)({}, {} as RequestInfo);
+    return providers;
+  };
+  const rowOf = (providers: Awaited<ReturnType<typeof rows>>, id: string) => providers.find((row) => row.id === id);
+
+  it('поддерживаемый готовый провайдер с нужной версией — true и без причины; поле есть у каждой строки', async () => {
+    await withBinary();
+    const providers = await rows(cli(MIN));
+    expect(providers.every((row) => typeof row.agentRuns === 'boolean')).toBe(true);
+    expect(rowOf(providers, 'claude')).toMatchObject({ agentRuns: true });
+    expect(rowOf(providers, 'claude')).not.toHaveProperty('agentRunsReason');
+    // Причина есть ровно у тех строк, где флаг ложен.
+    for (const row of providers) expect('agentRunsReason' in row, row.id).toBe(row.agentRuns === false);
+  });
+
+  it('unsupported и custom-command: false с их текстами, даже когда провайдер не готов', async () => {
+    // Запись claude с чужой командой, которой нет в PATH: не готов, и всё же отвечает «custom-command».
+    await withBinary({ providersJson: { claude: { command: 'my-claude-that-is-not-installed' } } });
+    const providers = await rows(cli(MIN));
+    const registry = await loadProviders();
+    for (const id of ['codex', 'qwen', 'grok']) {
+      expect(rowOf(providers, id), id).toMatchObject({ agentRuns: false, agentRunsReason: agentRunBlockText(registry[id]!, 'unsupported') });
+    }
+    expect(agentRunBlock(registry['claude']!, null)).toBe('custom-command');
+    expect(rowOf(providers, 'claude')).toMatchObject({ available: false, agentRuns: false, agentRunsReason: agentRunBlockText(registry['claude']!, 'custom-command') });
+  });
+
+  it('поддерживаемый, но не готовый: false и причина готовности как есть, раньше версии', async () => {
+    await withBinary();
+    // GLM без ключа: команда та же, что у claude, версия нужная — не готов только ключ.
+    const providers = await rows(cli(MIN));
+    const registry = await loadProviders();
+    const glm = rowOf(providers, 'glm');
+    expect(glm).toMatchObject({ available: false, needs: 'key', agentRuns: false });
+    expect(glm?.agentRunsReason).toBe(providerReadinessError(registry['glm']!, { needs: 'key', error: null, version: MIN }));
+    // Не готов и версия старая: называется готовность, а не версия.
+    const oldAndNotReady = rowOf(await rows(cli(OLD)), 'glm');
+    expect(oldAndNotReady?.agentRunsReason).toBe(glm?.agentRunsReason);
+  });
+
+  it('неизвестная и старая версия: false с их текстами, когда провайдер готов', async () => {
+    await withBinary();
+    const registry = await loadProviders();
+    const old = rowOf(await rows(cli(OLD)), 'claude');
+    expect(old).toMatchObject({ available: true, agentRuns: false, agentRunsReason: agentRunBlockText(registry['claude']!, 'version-old') });
+    const unknown = rowOf(await rows(cli(null)), 'claude');
+    expect(unknown?.agentRuns).toBe(false);
+    expect(unknown?.agentRunsReason).toBeDefined();
+    expect([agentRunBlockText(registry['claude']!, 'version-unknown'), providerReadinessError(registry['claude']!, { needs: 'cli', error: null, version: null })]).toContain(unknown?.agentRunsReason);
+  });
+
+  it('список отвечает, пока проверка входа ещё идёт: читает кэш и ничего не ждёт', async () => {
+    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN');
+    const record = { kind: 'claude-account', id: 'custom-claude-2', label: 'Claude Code 2', link: false };
+    await boot({ prepare: (home) => writeFile(path.join(home, 'custom-providers.json'), JSON.stringify({ version: 1, providers: [record] }), 'utf8') });
+    // Служба входа без кэша: `status` — «не проверяли», а проверка, которую запустил бы `refresh`, не отвечает никогда.
+    const refresh = vi.fn(() => new Promise<void>(() => {}));
+    const auth = { status: () => null, signingIn: () => true, refresh };
+    const providers = await rows(cli('2.1.306'), auth);
+    const registry = await loadProviders();
+    const row = rowOf(providers, 'custom-claude-2');
+    expect(row).toMatchObject({ needs: 'sign-in', agentRuns: false });
+    expect(row?.agentRunsReason).toBe(providerReadinessError(registry['custom-claude-2']!, { needs: 'sign-in', error: null, version: '2.1.306' }));
+    expect(refresh).not.toHaveBeenCalled();
   });
 });
 

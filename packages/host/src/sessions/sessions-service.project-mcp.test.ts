@@ -151,6 +151,14 @@ describe('launch(): серверы MCP проекта у Claude', () => {
     expect(pty.get(ref)).toBeUndefined();
   });
 
+  it('запуск доски — карточка серверов с источником launch, без сессии просившего', async () => {
+    await writeMcp({ a: server('node') });
+    const { workId, ref } = await pendingPeer();
+    const { service, consents } = build();
+    expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('held');
+    expect(consents.requestProjectMcp.mock.calls[0]![0].requestedBy).toEqual({ source: 'launch', workId, label: 'Peer' });
+  });
+
   it('requestProjectMcp вернул null (решение уже записано): запуск не удерживается и идёт сразу', async () => {
     await writeMcp({ a: server('node') });
     const { ref } = await pendingPeer();

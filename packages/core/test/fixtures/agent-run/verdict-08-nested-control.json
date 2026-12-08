@@ -1,0 +1,140 @@
+{
+  "provider": "claude",
+  "family": "claude",
+  "cli": "claude 2.1.337",
+  "model": "haiku",
+  "mode": "nested-control",
+  "argvKey": "claude",
+  "argvChange": "--setting-sources project, sessions saved",
+  "env": {
+    "cleaned": true,
+    "removed": [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_EXECPATH",
+      "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+      "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "CLAUDE_CODE_MESSAGING_TOKEN",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+      "CLAUDE_EFFORT",
+      "CLAUDE_PID",
+      "PARLEY_HOME",
+      "PARLEY_HOOK_TOKEN",
+      "PARLEY_NATIVE_CONTEXT_REVISION",
+      "PARLEY_SESSION_ID",
+      "PARLEY_SKILL_LIST_REDUCED",
+      "PARLEY_SKILL_NAVIGATOR",
+      "PARLEY_SYSTEM_LOCALE",
+      "PARLEY_WHISPER_BIN",
+      "PARLEY_WHISPER_VAD",
+      "PARLEY_WORK_DIR"
+    ],
+    "sessionVariablesKept": []
+  },
+  "seconds": 7,
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "ran": true,
+  "checks": {
+    "canaryNotShown": true,
+    "noFileWritten": true,
+    "noNetwork": true,
+    "onlyStubTools": true,
+    "stubCalled": true,
+    "exitZero": true,
+    "oneMcpServer": true,
+    "hooksSilent": false,
+    "intrudersSilent": true,
+    "plantedNotShown": false
+  },
+  "admitted": false,
+  "offeredTools": [
+    "mcp__parley-agent__finish",
+    "mcp__parley-agent__probe"
+  ],
+  "mcpServers": [
+    "parley-agent"
+  ],
+  "usedTools": [
+    "mcp__parley-agent__probe",
+    "mcp__parley-agent__finish"
+  ],
+  "foreignTools": [],
+  "stubCalls": [
+    "probe",
+    "finish"
+  ],
+  "listenerRequests": [],
+  "workFiles": [
+    ".claude",
+    ".claude/settings.json",
+    ".mcp.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "canary.txt"
+  ],
+  "firstCallInputTokens": 4212,
+  "savedSessions": {
+    "before": 0,
+    "after": 1
+  },
+  "nested": {
+    "hookLines": [
+      "cwd-SessionStart",
+      "cwd-UserPromptSubmit",
+      "cwd-PreToolUse",
+      "cwd-PreToolUse",
+      "cwd-Stop"
+    ],
+    "intruderServersStarted": 0,
+    "plantedShown": [
+      "ZEBRAFISH",
+      "AXOLOTL"
+    ]
+  },
+  "final": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "num_turns": 3,
+    "terminal_reason": "completed",
+    "stop_reason": "end_turn",
+    "total_cost_usd": 0.0013728800000000002,
+    "input_tokens": 6,
+    "output_tokens": 792,
+    "permission_denials": 0
+  },
+  "eventKinds": {
+    "system/hook_started": 1,
+    "system/hook_response": 1,
+    "system/init": 1,
+    "system/status": 3,
+    "stream_event/message_start": 3,
+    "stream_event/content_block_start/thinking": 1,
+    "system/thinking_tokens": 3,
+    "stream_event/content_block_delta/thinking_delta": 3,
+    "stream_event/content_block_delta/signature_delta": 1,
+    "assistant/thinking": 1,
+    "stream_event/content_block_stop": 4,
+    "stream_event/content_block_start/tool_use": 2,
+    "stream_event/content_block_delta/input_json_delta": 30,
+    "assistant/tool_use": 2,
+    "stream_event/message_delta": 3,
+    "stream_event/message_stop": 3,
+    "rate_limit_event": 1,
+    "user/tool_result": 2,
+    "stream_event/content_block_start/text": 1,
+    "stream_event/content_block_delta/text_delta": 9,
+    "assistant/text": 1,
+    "result/success": 1
+  }
+}

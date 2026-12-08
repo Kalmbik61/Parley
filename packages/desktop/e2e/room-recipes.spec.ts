@@ -1,4 +1,4 @@
-import { readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
@@ -101,7 +101,7 @@ test.describe('рецепты комнат (P26)', () => {
     // Состав и режим из рецепта; поля остаются редактируемыми.
     await expect(dialog.getByRole('heading', { name: 'New room' })).toBeVisible();
     await expect(dialog.locator('[data-agent-row]')).toHaveCount(2);
-    await expect(dialog.getByRole('combobox', { name: 'Mode', exact: true })).toHaveText('Free');
+    await expect(dialog.getByRole('combobox', { name: 'Mode', exact: true })).toHaveText('Lightweight');
     await expect(dialog.locator('[data-recipe-description]')).toContainText('Review correctness and design');
     await expect(dialog.getByRole('button', { name: 'Lead', exact: true })).toHaveCount(1);
     await expect(dialog.getByRole('combobox', { name: 'Role' }).first()).toBeEnabled();
@@ -110,8 +110,16 @@ test.describe('рецепты комнат (P26)', () => {
     await expect(dialog.getByRole('combobox', { name: 'Mode', exact: true })).toHaveText('Checklist');
 
     await dialog.getByPlaceholder('What the agents will discuss').fill('e2e review room');
+    // Окно «New room» привязано к своему заголовку: общий `getByRole('dialog')` совпал бы и с окном доверия к папке.
+    const roomDialog = window.getByRole('dialog').filter({ has: window.getByRole('heading', { name: 'New room' }) });
     await dialog.getByRole('button', { name: 'Create room' }).click();
-    await expect(dialog).toBeHidden({ timeout: 30_000 });
+    await expect(roomDialog).toBeHidden({ timeout: 30_000 });
+    // В составе рецепта есть Codex, папка проекта не доверена: запуск держится за согласием, окно доверия обязательно.
+    // Закрытие оставляет согласие в ожидании, Codex не стартует (спек подменяет только Claude).
+    const trustDialog = window.getByRole('dialog', { name: /^Trust .* for agents\?$/ });
+    await expect(trustDialog).toBeVisible({ timeout: 15_000 });
+    await trustDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(trustDialog).toBeHidden();
 
     // Комната запомнила режим человека и снимок рецепта; ведущий — из рецепта (первая строка).
     await expect.poll(async () => (await roomsOf(window, workId)).length, { timeout: 15_000 }).toBe(1);
@@ -200,5 +208,149 @@ test.describe('рецепты комнат (P26)', () => {
     await expect(dialog.getByRole('heading', { name: 'New room' })).toBeVisible();
     expect(await readFile(file, 'utf8')).toContain('description: "Replaced description"');
     expect((await readdir(recipes)).sort()).toEqual(['my-review-2.md', 'my-review.md']);
+  });
+});
+
+/**
+ * Сессия запускает рецепт (план sg-98, задача 6.1): `start_recipe` от сессии без роли, запущенной из окна, поднимает
+ * комнату Debug в режиме checklist, а повтор, чужой режим и вызов от созданной сессии отказываются. Вызов — строка
+ * `STUB_MCP <инструмент> <json>` в терминал стаба (как в `swarm.spec.ts`).
+ */
+test.describe('сессия запускает рецепт (sg-98)', () => {
+  test.setTimeout(180_000);
+  let home: string;
+  let mcpLog: string;
+  let app: ElectronApplication | null = null;
+  const shotsDir = path.resolve(dirname, '../test-results/session-start-recipe');
+
+  type McpResult = { session: string; tool: string; isError: boolean; text: string };
+  const readLog = async (): Promise<McpResult[]> =>
+    (await readFile(mcpLog, 'utf8').catch(() => ''))
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => JSON.parse(line) as McpResult);
+
+  test.beforeEach(async () => {
+    home = await makeTempHome('session-start-recipe');
+    project = await makeTempProject('session-start-recipe');
+    mcpLog = path.join(home, 'mcp.jsonl');
+  });
+
+  test.afterEach(async () => {
+    await stopApp(app);
+    app = null;
+    await stopHost(home);
+    await rm(home, { recursive: true, force: true });
+    await rm(project, { recursive: true, force: true });
+  });
+
+  async function agentTool(window: Page, workId: string, session: string, tool: string, args: Record<string, unknown>): Promise<McpResult> {
+    const before = (await readLog()).length;
+    await window.evaluate(
+      ([ref, line]) => (globalThis as unknown as { parley: { notify: (m: string, p: unknown) => void } }).parley.notify('pty.input', { ref, data: line }),
+      [{ projectPath: project, workId, sessionId: session }, `STUB_MCP ${tool} ${JSON.stringify(args)}\r`] as const,
+    );
+    await expect.poll(async () => (await readLog()).length, { timeout: 40_000, message: `${tool} от ${session}` }).toBeGreaterThan(before);
+    const entry = (await readLog())[before] as McpResult;
+    expect(entry.session).toBe(session);
+    return entry;
+  }
+
+  async function runningSession(window: Page, workKey: string, workId: string, sessionId: string): Promise<void> {
+    const row = window.locator(`[data-work-key="${workKey}"] [data-session-id="${sessionId}"]`);
+    await row.click();
+    await expect.poll(async () => {
+      const snapshot = await call<{ entries: Array<{ map: { work: { id: string }; sessions: Array<{ id: string; pid?: number | null }> } }> }>(window, 'works.list', {});
+      return snapshot.entries.find((item) => item.map.work.id === workId)?.map.sessions.find((s) => s.id === sessionId)?.pid ?? null;
+    }, { timeout: 30_000 }).not.toBeNull();
+    await window.waitForTimeout(700);
+  }
+
+  async function pickTheme(window: Page, label: 'Theme: dark' | 'Theme: light'): Promise<void> {
+    await window.keyboard.press('Meta+J');
+    await expect(window.locator('[data-palette] [cmdk-input]')).toBeFocused();
+    await window.keyboard.type(label);
+    await expect(window.locator('[data-palette] [role="option"]').first()).toContainText(label);
+    await window.keyboard.press('Enter');
+    await expect(window.locator('[data-palette]')).toHaveCount(0);
+  }
+
+  test('start_recipe: комната Debug, повтор без новых сессий, отказы mode и recipe-session', async () => {
+    const env = { ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubAgent, PARLEY_TERMINAL_RENDERER: 'dom', STUB_MCP_LOG: mcpLog };
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }));
+    await expect(window.getByTestId('landing')).toBeVisible();
+    await call(window, 'wake.pause', {});
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'e2e-start-recipe', goal: '' });
+    const workKey = `${project} ${workId}`;
+    const seed = (await call<{ ref: { sessionId: string } }>(window, 'sessions.create', { projectPath: project, workId, provider: 'claude', label: 'seed', task: '', parent: null })).ref.sessionId;
+    await expect(window.getByTestId('app-shell')).toBeVisible();
+    await runningSession(window, workKey, workId, seed);
+
+    const sessionsOf = async () => {
+      const snapshot = await call<{ entries: Array<{ map: { work: { id: string }; sessions: Array<{ id: string }> } }> }>(window, 'works.list', {});
+      return snapshot.entries.find((item) => item.map.work.id === workId)!.map.sessions.map((s) => s.id);
+    };
+    expect(await sessionsOf()).toEqual([seed]);
+
+    // 1–2. Запуск: ответ без ошибки, комната и ведущий в JSON.
+    const goal = 'Reproduce the failing export test';
+    const started = await agentTool(window, workId, seed, 'start_recipe', { recipe: 'builtin:debug', goal });
+    expect(started.isError, started.text).toBe(false);
+    const result = JSON.parse(/\{.*\}/.exec(started.text)![0]) as { roomId: string; leadSessionId: string };
+
+    // 3. Две новые сессии, комната checklist со снимком рецепта, чип и первая строка ленты.
+    await expect.poll(async () => (await sessionsOf()).length, { timeout: 30_000 }).toBe(3);
+    const rooms = await roomsOf(window, workId);
+    expect(rooms).toHaveLength(1);
+    const room = rooms[0] as RoomInMap;
+    expect(room.id).toBe(result.roomId);
+    expect(room.mode).toBe('checklist');
+    expect(room.recipe?.id).toBe('builtin:debug');
+    expect(room.lead).toBe(result.leadSessionId);
+    await window.locator(`[data-room-row="${result.roomId}"]`).click();
+    const header = window.locator('[data-room-header]');
+    await expect(header).toBeVisible({ timeout: 20_000 });
+    const chip = header.getByRole('button', { name: 'Debug', exact: true });
+    await expect(chip).toBeVisible();
+    await expect(chip).toHaveAttribute('title', /^Recipe: Debug · started by S\d+$/);
+    await expect(window.getByText(/Started by @S\d+ .* from recipe Debug/).first()).toBeVisible();
+
+    // Картинки: чип открыт, окно 800×500, светлая и тёмная тема.
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 800, height: 500 }));
+    await mkdir(shotsDir, { recursive: true });
+    for (const [theme, file] of [['Theme: light', 'recipe-chip-light.png'], ['Theme: dark', 'recipe-chip-dark.png']] as const) {
+      await pickTheme(window, theme);
+      await chip.click();
+      await expect(window.locator('[data-recipe-started-by]')).toBeVisible();
+      await window.waitForTimeout(600);
+      await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
+      await window.screenshot({ path: path.join(shotsDir, file) });
+      await window.keyboard.press('Escape');
+      await expect(window.locator('[data-recipe-started-by]')).toHaveCount(0);
+    }
+
+    // 4. Повтор: тот же roomId, сессий не прибавилось.
+    const again = await agentTool(window, workId, seed, 'start_recipe', { recipe: 'builtin:debug', goal });
+    expect(again.isError, again.text).toBe(false);
+    expect(JSON.parse(/\{.*\}/.exec(again.text)![0])).toMatchObject({ roomId: result.roomId });
+    expect(await sessionsOf()).toHaveLength(3);
+    expect(await roomsOf(window, workId)).toHaveLength(1);
+
+    // 5. Рецепт в режиме discussion/free: отказ mode.
+    const review = await agentTool(window, workId, seed, 'start_recipe', { recipe: 'builtin:review', goal });
+    expect(review.isError).toBe(true);
+    expect(review.text).toMatch(/^mode: /);
+    expect(await sessionsOf()).toHaveLength(3);
+
+    // 6. Вызов от созданной рецептом сессии: отказ recipe-session.
+    const member = (await sessionsOf()).find((id) => id !== seed)!;
+    await runningSession(window, workKey, workId, member);
+    const refused = await agentTool(window, workId, member, 'start_recipe', { recipe: 'builtin:debug', goal: 'Another goal' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/^recipe-session: /);
+    expect(await sessionsOf()).toHaveLength(3);
   });
 });

@@ -25,6 +25,7 @@ import { writeNativeContext, writeNativeSkillCatalog, stampNativeContext, type N
 import { CLAUDE_PROJECTS_DIR_KEY, claudeProjectRoots } from '../discover.js';
 import { defaultQwenRoot, discoverQwenSessions } from '../qwen/discover.js';
 import { isServiceText, type SessionIndex } from '../session-index.js';
+import { recipeToolHidden } from '../recipes/start-rules.js';
 import { bothEnv, envValue, MCP_SERVER_NAME } from '../names.js';
 import { userClaudeConfigDir, wantLinks } from '../custom-provider-dir.js';
 import {
@@ -486,6 +487,8 @@ async function plan(
     ...(agentRevision === undefined ? {} : { agentRevision }),
     // Короткий набор инструментов — только у Codex: Claude читает файл `--mcp-config` (он ниже, без профиля).
     ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
+    // Роли и происхождение, которым хост откажет в start_recipe, не получают инструмент в списке (скрытие — не граница прав).
+    ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
     env: process.env,
     ...(channel ? { channel } : {}),
     ...(options.agent === undefined ? {} : { agent: options.agent }),
@@ -500,6 +503,7 @@ async function plan(
           skillListReduced: skillList !== undefined,
           nativeContextRevision,
           ...(agentRevision === undefined ? {} : { agentRevision }),
+          ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
           ...(options.agent === undefined ? {} : { agent: options.agent }),
         }, strictRegistry && !lean ? providerMcp.servers : undefined)
       : null;

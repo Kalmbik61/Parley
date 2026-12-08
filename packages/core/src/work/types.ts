@@ -12,7 +12,7 @@ import type { WorkSwarm } from './swarms.js';
 export type { SessionStatus, SessionLifecycle, SessionResult } from './session-state.js';
 
 /** Статус работы. `archived` в списке не показывается (дизайн TUI, раздел 8). */
-export interface SessionRole { source: 'builtin' | 'claude' | 'codex'; name: string }
+export interface SessionRole { source: 'builtin' | 'claude' | 'codex' | 'parley'; name: string }
 
 export type WorkStatus = 'active' | 'done' | 'archived';
 
@@ -268,6 +268,10 @@ export interface WorkSession {
    * `null` — сессию завели человек, окно, CLI или движок.
    */
   createdBy?: string | null;
+  /** Каким путём заведена сессия: 'agent' | 'swarm' | 'engine' | 'assistant' | значения новых путей; незнакомое значение сохраняется как есть. */
+  origin?: string;
+  /** Сессия создана запуском рецепта комнаты: `key` — ключ этого запуска, `row` — строка рецепта, для которой её создали, `at` — когда. По нему считается часовой лимит, и по нему продолжается незавершённый запуск. */
+  recipeStart?: { key: string; row: number; at: string };
   /** Сессии, чьи резюме и артефакты попали в бриф. */
   contextFrom: string[];
   lifecycle: SessionLifecycle;
@@ -690,6 +694,8 @@ export interface Room {
   memberLog?: RoomMembership[];
   /** Номер новейшего письма комнаты при входе участника; рассылки с номером не больше него ему не адресованы (`recipientsOf`). */
   joinedSeq?: Record<string, number>;
+  /** Кто запустил комнату рецептом: id сессии и ключ рецепта. Удаление сессии `by` поле не трогает. */
+  start?: { by: string; key: string };
 }
 
 /** Через кого человек отправил письмо (спека 2026-10-14, 7.4); нет поля — сам, в окне. */

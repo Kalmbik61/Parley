@@ -7,13 +7,13 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { KimiPermissionMode } from '@parley/core';
+import { launchEffort, launchModel } from '@parley/core/launch-rows';
 import { roleProvider } from '@parley/core/role-choice';
 import type { Result, RoleSummary } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { errorText, S } from '../../../shared/strings.js';
 import { defaultProvider } from '../../lib/default-provider.js';
-import { effortChoices } from '../../lib/effort-choices.js';
 import { useHostStore } from '../../store/host.js';
 import { useUiStore } from '../../store/ui.js';
 
@@ -61,9 +61,7 @@ export const blankRow = (key: number, provider: string | null = null): AgentRow 
  * диалогом (`providers.changed`): исчезнувшая модель не показывается выбранной и не уходит в `sessions.create`.
  */
 export function chosenModel(row: Pick<AgentRow, 'model'>, info: ProviderOption | undefined): string | null {
-  // Qwen Code has no model catalog: a typed model id goes as typed (spec 2026-11-11, 3.6); the host checks its syntax.
-  if (info?.family === 'qwen' && (info.models ?? []).length === 0) return row.model;
-  return row.model !== null && (info?.models ?? []).some((option) => option.id === row.model) ? row.model : null;
+  return launchModel(row.model, info);
 }
 
 /**
@@ -71,8 +69,7 @@ export function chosenModel(row: Pick<AgentRow, 'model'>, info: ProviderOption |
  * при смене модели и отправку: снимок провайдеров мог смениться под строкой (`providers.changed`).
  */
 export function chosenEffort(row: Pick<AgentRow, 'model' | 'effort'>, info: ProviderOption | undefined): string | null {
-  if (row.effort === null) return null;
-  return effortChoices(info, chosenModel(row, info))?.some((level) => level.id === row.effort) === true ? row.effort : null;
+  return launchEffort(row.model, row.effort, info);
 }
 
 /** Что нужно знать о строке, чтобы найти её роль и провайдера: роли проекта, снимок провайдеров и агент по умолчанию. */
@@ -94,8 +91,8 @@ export function infoOf(env: AgentEnv, row: AgentRow): ProviderOption | undefined
 }
 
 /** Источник роли строки: из каталога ролей, а пока он не ответил — из самого id (`claude:name`). */
-export function roleSource(env: AgentEnv, row: AgentRow): 'builtin' | 'claude' | 'codex' {
-  return roleOf(env, row)?.source ?? ((row.role ?? '').slice(0, (row.role ?? '').indexOf(':')) as 'builtin' | 'claude' | 'codex');
+export function roleSource(env: AgentEnv, row: AgentRow): 'builtin' | 'claude' | 'codex' | 'parley' {
+  return roleOf(env, row)?.source ?? ((row.role ?? '').slice(0, (row.role ?? '').indexOf(':')) as 'builtin' | 'claude' | 'codex' | 'parley');
 }
 
 /** Свой worktree строки или общий флажок диалога. */

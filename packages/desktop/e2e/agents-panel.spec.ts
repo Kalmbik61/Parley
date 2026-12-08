@@ -293,13 +293,13 @@ test.describe('панель Agents правого сайдбара (план 202
     });
   }
 
-  test('тулбар открывает панель Agents, экран агента показывает задание, шаги и итог, «All agents» возвращает список', async () => {
+  test('тулбар открывает панель Agents, экран агента показывает задание, шаги и итог, «All subagents» возвращает список', async () => {
     const { window, hooks, errors } = await open(1400, 900);
     await launchAgent(hooks);
     const chat = window.getByTestId('chat-view');
     await chat.getByTestId('chat-agents-running').click();
 
-    const tab = window.getByRole('tab', { name: 'Agents' });
+    const tab = window.getByRole('tab', { name: 'Subagents' });
     await expect(tab).toHaveAttribute('aria-selected', 'true');
     const panel = window.getByTestId('agents-panel');
     const row = panel.getByTestId('agents-row-running');
@@ -325,7 +325,7 @@ test.describe('панель Agents правого сайдбара (план 202
     await expect(detail).toContainText('Done: 3 places');
     await expect(detail).toBeVisible();
 
-    await detail.getByRole('button', { name: 'All agents' }).click();
+    await detail.getByRole('button', { name: 'All subagents' }).click();
     await expect(window.getByTestId('agent-detail')).toHaveCount(0);
     await window.getByRole('button', { name: 'Finished (1)' }).click();
     await expect(window.getByTestId('agents-row-finished')).toHaveCount(1);
@@ -341,7 +341,7 @@ test.describe('панель Agents правого сайдбара (план 202
     await expect(badge).toHaveText('1 agent', { timeout: 20_000 });
     await badge.click();
     await window.getByTestId('agents-popover').getByTestId('agents-popover-row').click();
-    await expect(window.getByRole('tab', { name: 'Agents' })).toHaveAttribute(
+    await expect(window.getByRole('tab', { name: 'Subagents' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
@@ -366,7 +366,7 @@ test.describe('панель Agents правого сайдбара (план 202
         expect(errors).toEqual([]);
         return;
       }
-      await expect(window.getByRole('tab', { name: 'Agents' })).toHaveAttribute(
+      await expect(window.getByRole('tab', { name: 'Subagents' })).toHaveAttribute(
         'aria-selected',
         'true',
       );

@@ -137,10 +137,18 @@ test.describe('свои провайдеры на изолированном Cla
     await expect(segment(window, 'claude')).toContainText('2.1.304');
     return { app, window };
   }
-  async function openAdd(window: Page): Promise<Locator> {
-    await window.getByRole('button', { name: 'Add provider', exact: true }).click();
+  /** Settings → Providers, как сейчас идёт человек: кнопки «+» в строке статуса больше нет. */
+  async function openProviders(window: Page): Promise<Locator> {
     const dialog = settingsDialog(window);
+    // Окно настроек может быть уже открыто: Meta+, его закрыл бы.
+    if (!(await dialog.isVisible())) await window.keyboard.press('Meta+,');
     await expect(dialog).toBeVisible();
+    await dialog.getByRole('tab', { name: 'Providers', exact: true }).click();
+    return dialog;
+  }
+  async function openAdd(window: Page): Promise<Locator> {
+    const dialog = await openProviders(window);
+    await dialog.locator('[data-provider-pill="new"]').click();
     await expect(dialog.locator('[data-custom-provider-step="vendor"]')).toBeVisible();
     return dialog;
   }
@@ -190,7 +198,7 @@ test.describe('свои провайдеры на изолированном Cla
   test('«+» - Kimi - ключ - Save: сегмент и пилюля; на диске ключа нет в описании, он в secrets.json, ссылки в папке провайдера', async () => {
     test.setTimeout(90_000);
     const { window } = await open();
-    await expect(window.locator('[data-provider-segment]')).toHaveCount(3);
+    await expect(segment(window, 'custom-kimi')).toHaveCount(0);
     const dialog = await openAdd(window);
     // Плитки вендоров: пять пресетов и «Own address».
     for (const id of ['kimi', 'minimax', 'qwen', 'deepseek', 'openrouter', 'own']) await expect(dialog.locator(`[data-vendor-tile="${id}"]`)).toBeVisible();
@@ -343,6 +351,7 @@ test.describe('свои провайдеры на изолированном Cla
 
     // Повторное создание: папка прежнего осталась, поэтому id новый (custom-kimi-2); Delete с удалением его папки.
     await window.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     const again = await createKimi(window, 'Kimi', 'custom-kimi-2');
     const folderAgain = providerDir('custom-kimi-2');
     expect((await stored()).map((item) => item.id)).toEqual(['custom-kimi-2']);

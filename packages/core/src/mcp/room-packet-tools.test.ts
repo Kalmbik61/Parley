@@ -149,7 +149,7 @@ describe('get_map {field: "packet"}', () => {
     }
     const withChannel = packetTools((await getMap('s-01', { field: 'packet' }, { agent: AGENT })).text);
     const without = packetTools((await getMap('s-01', { field: 'packet' })).text);
-    for (const name of ['create_session', 'request_agent_switch', 'create_swarm', 'swarm_add', 'browser_open']) {
+    for (const name of ['create_session', 'request_agent_switch', 'create_swarm', 'swarm_add', 'start_recipe', 'browser_open']) {
       expect(withChannel).toContain(name);
       expect(without).not.toContain(name);
     }

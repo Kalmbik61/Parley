@@ -112,6 +112,9 @@ export interface NewSession {
   parent?: string | null;
   /** Сессия-создатель (`create_session` агента); без поля — записи как до этого куска. */
   createdBy?: string;
+  /** Путь создания сессии; без поля ключа в записи нет. */
+  origin?: string;
+  recipeStart?: { key: string; row: number; at: string };
   contextFrom?: string[];
   /** Роль Claude Code, которой запустится сессия; без неё — обычная сессия. */
   agent?: string | null;
@@ -168,6 +171,8 @@ export function addSession(
     worktree: null,
     ...(init.workspace === undefined ? {} : { workspace: init.workspace }),
     ...(init.createdBy === undefined ? {} : { createdBy: init.createdBy }),
+    ...(init.origin === undefined ? {} : { origin: init.origin }),
+    ...(init.recipeStart === undefined ? {} : { recipeStart: init.recipeStart }),
     ...(init.model === undefined ? {} : { model: init.model }),
     ...(init.effort === undefined ? {} : { effort: init.effort }),
     ...(init.kimiPermissionMode === undefined ? {} : { kimiPermissionMode: init.kimiPermissionMode }),
@@ -755,6 +760,9 @@ function migrateRoom(room: unknown, sessions: WorkSession[]): void {
   if (room['memberLog'] !== undefined && !isMemberLog(room['memberLog'])) delete room['memberLog'];
   // Пороги входа (`joinedSeq`): битое поле убирается, комната читается как без порогов.
   if (room['joinedSeq'] !== undefined && !isJoinedSeq(room['joinedSeq'])) delete room['joinedSeq'];
+  const start = room['start'];
+  // Запуск рецепта (`start`) — учёт, а не поле прав: битое поле убирается, как `memberLog`.
+  if (start !== undefined && !(isRecord(start) && nonEmptyString(start['by']) && nonEmptyString(start['key']))) delete room['start'];
 }
 
 /**
@@ -818,9 +826,16 @@ function migrateSession(session: Record<string, unknown>): void {
       ? { source: 'claude', name: session['agent'] } : null;
   }
   const role = session['role'];
-  if (role !== null && (!isRecord(role) || !['builtin', 'claude', 'codex'].includes(String(role['source'])) ||
+  if (role !== null && (!isRecord(role) || !['builtin', 'claude', 'codex', 'parley'].includes(String(role['source'])) ||
     typeof role['name'] !== 'string' || role['name'] === '')) throw new Error('invalid session role');
   delete session['agent'];
+  // `origin` и `recipeStart` решают, кто вправе запускать рецепты: битое поле не убирается, а отказывает.
+  if (session['origin'] !== undefined && typeof session['origin'] !== 'string') throw new Error('invalid session origin');
+  const recipeStart = session['recipeStart'];
+  if (recipeStart !== undefined && !(isRecord(recipeStart) && nonEmptyString(recipeStart['key']) &&
+    Number.isInteger(recipeStart['row']) && (recipeStart['row'] as number) >= 0 && isIsoTime(recipeStart['at']))) {
+    throw new Error('invalid session recipe start');
+  }
   // Создатель только для сайдбара: битое значение читается как «нет создателя», карта из-за него не ломается.
   if (session['createdBy'] !== undefined && session['createdBy'] !== null && typeof session['createdBy'] !== 'string') delete session['createdBy'];
   // Worktree появился в куске 4.1: до него все сессии работали прямо в проекте.
@@ -886,7 +901,7 @@ function normalizeBinding(entry: unknown): Record<string, unknown> | null {
   for (const key of ['model', 'effort', 'providerSessionId', 'startedAt']) if (!nullableString(entry[key])) entry[key] = null;
   if (entry['usage'] !== undefined && !isRecord(entry['usage'])) delete entry['usage'];
   const role = entry['role'];
-  if (role !== undefined && role !== null && !(isRecord(role) && ['builtin', 'claude', 'codex'].includes(String(role['source'])) &&
+  if (role !== undefined && role !== null && !(isRecord(role) && ['builtin', 'claude', 'codex', 'parley'].includes(String(role['source'])) &&
     typeof role['name'] === 'string' && role['name'] !== '')) delete entry['role'];
   if (entry['costUsd'] !== undefined && entry['costUsd'] !== null && !(typeof entry['costUsd'] === 'number' && Number.isFinite(entry['costUsd']) && entry['costUsd'] >= 0)) delete entry['costUsd'];
   return entry;

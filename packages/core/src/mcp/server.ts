@@ -5,6 +5,7 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadConfig } from '../config.js';
 import { envValue } from '../names.js';
+import { agentRunServerFromEnv, mcpModeFromEnv } from '../parley-agents/run-server.js';
 import { createAssistantServer } from './assistant.js';
 import { contextFromEnv } from './context.js';
 import { createKimiNativeMcp, KIMI_MCP_SERVER_FLAG } from './kimi-native.js';
@@ -14,10 +15,17 @@ import { createParleyServer, createToolRunner } from './tools.js';
 async function main(): Promise<number> {
   let server;
   try {
+    // Порядок веток: запуск, помощник, сессия. Переменные запуска записаны в конфиг этого сервера для этого запуска,
+    // поэтому они важнее унаследованных от хоста (в том числе под старым префиксом HARNAS_).
+    const mode = process.argv[2] === KIMI_MCP_SERVER_FLAG ? 'kimi' : mcpModeFromEnv(process.env);
+    const runServer = mode === 'run' ? agentRunServerFromEnv(process.env) : undefined;
     const assistantUrl = envValue(process.env, 'ASSISTANT_URL');
-    if (process.argv[2] === KIMI_MCP_SERVER_FLAG) {
+    if (mode === 'kimi') {
       server = createKimiNativeMcp(process.env);
-    } else if (assistantUrl !== undefined) {
+    } else if (runServer !== undefined) {
+      // Режим автономного запуска агента (план агентов, 2.1): шесть инструментов запуска, всё исполняет хост.
+      server = runServer;
+    } else if (mode === 'assistant' && assistantUrl !== undefined) {
       // Режим помощника (спека 2026-10-14, 7.1): своя пара инструментов, карта работ не нужна.
       server = createAssistantServer({ url: assistantUrl, token: envValue(process.env, 'ASSISTANT_TOKEN') ?? '', ...(envValue(process.env, 'ASSISTANT_MODE') === 'auto' ? { mode: 'auto' as const } : {}) });
     } else {

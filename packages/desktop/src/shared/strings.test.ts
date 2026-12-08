@@ -49,6 +49,8 @@ const NOTICE_KINDS: NoticeKind[] = [
   'limit-return-blocked',
   'deps-clone-unavailable',
   'deps-clone-mismatch',
+  'agent-schedule-paused',
+  'board-start-failed',
 ];
 
 /** `notice.text` — заведомо чужой для окна маркер (раунд исправлений 1 куска E.1) — чтобы поймать случайную подстановку. */
@@ -424,6 +426,20 @@ describe('noticeText', () => {
     expect(noticeText(hostNotice('startup-wait', ref), 'S03 codex')).toBe(
       'S03 codex: waiting at startup — Codex may need sign-in or folder trust in its terminal.',
     );
+  });
+
+  it('agent-schedule-paused shows the host text as is (no session label), the short phrase when it is empty', () => {
+    const text = 'Schedule for "Nightly" is paused: its limit was reached.';
+    expect(noticeText({ ...hostNotice('agent-schedule-paused'), text })).toBe(text);
+    expect(noticeText({ ...hostNotice('agent-schedule-paused'), text }, 'S02')).toBe(text);
+    expect(noticeText({ ...hostNotice('agent-schedule-paused'), text: '  ' })).toBe('An agent schedule is paused.');
+  });
+
+  it('board-start-failed shows the host text as is (no session label), the short phrase when it is empty', () => {
+    const text = 'Card b-004 could not start: the role is missing.';
+    expect(noticeText({ ...hostNotice('board-start-failed'), text })).toBe(text);
+    expect(noticeText({ ...hostNotice('board-start-failed'), text }, 'S02')).toBe(text);
+    expect(noticeText({ ...hostNotice('board-start-failed'), text: '  ' })).toBe('The board could not start a card.');
   });
 
   it('role-missing shows the host text (the role change of a switch), the generic phrase when it is empty or not English', () => {

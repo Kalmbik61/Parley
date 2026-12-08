@@ -185,6 +185,19 @@ describe('launch(): согласие на папку у Codex', () => {
     expect(consents.request.mock.calls.at(-1)?.[1]).toEqual({ ref, mode: 'resume', by: 'wake' });
   });
 
+  it('запуск доски (Delegate человека) — launch без сессии просившего; агент — по-прежнему agent', async () => {
+    const { workId, caller, ref } = await pendingPeer();
+    const consents = fakeConsents();
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity(), { consents });
+    const requestedBy = (): unknown => consents.request.mock.calls.at(-1)?.[0].requestedBy;
+
+    expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('held');
+    expect(requestedBy()).toEqual({ source: 'launch', workId, label: 'Peer' });
+
+    await service.launch(ref, 'launch', { by: caller });
+    expect(requestedBy()).toEqual({ source: 'agent', sessionId: caller, workId, label: 'Peer' });
+  });
+
   it('удержанный запуск не создаёт worktree: запись плана есть, каталога нет', async () => {
     await runGit('git', ['init', '-b', 'main', project]);
     await runGit('git', ['-C', project, 'config', 'user.email', 'тест@parley']);

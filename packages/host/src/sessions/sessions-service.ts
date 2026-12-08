@@ -148,7 +148,7 @@ import {
   type UsageSummary,
 } from '@parley/core';
 import { HOST_ERROR_REASONS, refKey } from '@parley/protocol';
-import type { KimiControl, Result, SessionRef } from '@parley/protocol';
+import type { KimiControl, Params, Result, SessionRef } from '@parley/protocol';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
 import type { ConsentsService } from '../consents/consents-service.js';
 import type { ApprovedProjectMcpServer, ProjectMcp } from '../consents/project-mcp.js';
@@ -188,8 +188,17 @@ export interface CreateSessionInput {
   parent: string | null;
   /** Authenticated caller requesting an ordinary workspace peer. */
   requestedBy?: string;
-  /** Только для движка: create_session канала агента этот флаг не передаёт. */
+  /**
+   * Только для движка и доски (`launchBy: 'board'`): create_session канала агента этот флаг не передаёт. Резерв запуска при
+   * создании не берётся — его берёт последующий `launch()`.
+   */
   deferLaunch?: boolean;
+  /**
+   * Сессию заводит диспетчер доски (спека запуска рецепта, раздел 3; спека диспетчера, Р11): класс запуска `agent`, пороги
+   * и резерв как у сессии агента с актором `board`, без проверок вызывающего и роя, без `createdBy`, всегда
+   * `origin: 'board'`. Вместе с `requestedBy` — отказ. Маршруты агента и метод окна поле не передают.
+   */
+  launchBy?: 'board';
   /**
    * Сессия создаётся участником роя (спека роя v1, 4): королева нового роя или трутень/проверяющий в рой королевы-
    * вызывающего. Только путь роя (`/agent/swarms`, `swarms.create`) ставит поле, `/agent/sessions` его не принимает.
@@ -216,6 +225,34 @@ export interface CreateSessionInput {
    * При создании участников комнаты окно передаёт значение настройки `leanAgents`; королева роя всегда облегчённая (b-013).
    */
   lean?: boolean;
+  /**
+   * Откуда сессия (спека запуска рецепта, 5.1): только внутренние обвязки хоста (ассистент, запуск рецепта). Маршруты
+   * агента и метод окна поле не передают. Без него `create` выводит его сам: рой → `swarm`, движок → `engine`,
+   * сессия-вызывающий → `agent`; человек — без поля.
+   */
+  origin?: string;
+  /** Сессия создаётся запуском рецепта (спека запуска рецепта, 5.3, 5.6): переносится в запись как есть. */
+  recipeStart?: { key: string; row: number; at: string };
+}
+
+/**
+ * Обвязка ассистента острова (карточки действий, Telegram): его вход → вход `create`. Сессия ассистента — не человека
+ * (спека запуска рецепта, 5.1), поэтому несёт `origin: 'assistant'` на любой ветке `create`, в том числе с пустой задачей.
+ * `exactOptionalPropertyTypes`: zod даёт `role?: … | undefined`, а `CreateSessionInput` явного `undefined` ключом не
+ * принимает — как в `sessionsCreate` (methods/sessions.ts). Отсутствующая `model` остаётся без ключа, явный `null` доходит.
+ */
+export function assistantSessionInput(input: Omit<Params<'sessions.create'>, 'kimiPermissionMode'>): CreateSessionInput {
+  const { worktree, model, effort, role, agent, lean, ...rest } = input;
+  return {
+    ...rest,
+    origin: 'assistant',
+    ...(role === undefined ? {} : { role }),
+    ...(agent === undefined ? {} : { agent }),
+    ...(worktree === undefined ? {} : { worktree }),
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+    ...(lean === undefined ? {} : { lean }),
+  };
 }
 
 export type LaunchMode = 'launch' | 'resume' | 'new';
@@ -1241,7 +1278,7 @@ export function createSessionsService(
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
         if (!trusted && feed.consents !== undefined) {
           const by = options.by ?? 'human';
-          // Кто просил: подъём и ручной resume — `resume`, человек — `launch`, агент (`create_session`, автозапуск) —
+          // Кто просил: подъём и ручной resume — `resume`, человек и доска — `launch`, агент (`create_session`, автозапуск) —
           // `agent`; сессия просившего — родитель записи или тот, чей id пришёл как `by` (`create_session` ставит его).
           const requester = session.parent ?? (map.sessions.some((candidate) => candidate.id === by) ? by : undefined);
           feed.consents.request(
@@ -1249,7 +1286,8 @@ export function createSessionsService(
               projectPath: ref.projectPath,
               folder: await trustKey(ref.projectPath),
               requestedBy: {
-                source: mode === 'resume' ? 'resume' : by === 'human' ? 'launch' : 'agent',
+                // Запуск доски — это Delegate человека, не просьба агента: `launch`, без сессии просившего.
+                source: mode === 'resume' ? 'resume' : by === 'human' || by === 'board' ? 'launch' : 'agent',
                 ...(requester === undefined ? {} : { sessionId: requester }),
                 workId: ref.workId,
                 label: session.label,
@@ -1279,7 +1317,8 @@ export function createSessionsService(
               repo: found.repo,
               servers: found.undecided,
               requestedBy: {
-                source: mode === 'resume' ? 'resume' : by === 'human' ? 'launch' : 'agent',
+                // Запуск доски — это Delegate человека, не просьба агента: `launch`, без сессии просившего.
+                source: mode === 'resume' ? 'resume' : by === 'human' || by === 'board' ? 'launch' : 'agent',
                 ...(requester === undefined ? {} : { sessionId: requester }),
                 workId: ref.workId,
                 label: session.label,
@@ -1961,11 +2000,15 @@ export function createSessionsService(
     choice: LaunchChoice,
     lean: boolean | undefined,
     kimiPermissionMode: KimiPermissionMode | undefined,
+    source: Pick<WorkSession, 'origin' | 'recipeStart'>,
   ): Promise<void> {
     const trimmed = label.trim();
     await updateMap(ref.projectPath, ref.workId, (map) => {
       const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
       if (session === undefined) return;
+      // Происхождение ложится в ту же запись, что выбор, до запуска процесса: сессии с процессом без поля не бывает.
+      if (source.origin !== undefined) session.origin = source.origin;
+      if (source.recipeStart !== undefined) session.recipeStart = source.recipeStart;
       if (trimmed !== '') session.label = trimmed;
       session.provider = provider;
       session.role = role;
@@ -2031,10 +2074,19 @@ export function createSessionsService(
     const { projectPath, provider, label, task, parent, worktree, lean, kimiPermissionMode } = input;
     let { workId } = input;
     if (input.workspace !== undefined && (input.requestedBy !== ENGINE || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
-    if (input.deferLaunch && input.requestedBy !== ENGINE) throw new HostError('bad_request', hostText('engineDeferLaunch'));
-    if (input.requestedBy !== undefined && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
+    const board = input.launchBy !== undefined;
+    if (board && (input.launchBy !== 'board' || input.requestedBy !== undefined || input.swarm !== undefined)) throw new HostError('bad_request', hostText('boardLaunchNoRequester'));
+    if (input.deferLaunch && input.requestedBy !== ENGINE && !board) throw new HostError('bad_request', hostText('engineDeferLaunch'));
+    if ((input.requestedBy !== undefined || board) && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
     if (input.swarm !== undefined && (input.requestedBy === ENGINE || workId === null || !task.trim() || input.swarm.kind === 'add' && input.requestedBy === undefined)) throw new HostError('bad_request', hostText('swarmSessionNeedsCaller'));
-    const agentConfig = input.requestedBy === undefined && input.swarm === undefined ? undefined : (await loadConfig()).config;
+    const agentConfig = input.requestedBy === undefined && input.swarm === undefined && !board ? undefined : (await loadConfig()).config;
+    // Происхождение (спека запуска рецепта, 5.1): по нему хост решает, кто может запускать рецепты. Пишется на всех трёх
+    // ветках ниже; нет поля — сессию завёл человек.
+    const origin = board ? 'board' : input.origin ?? (input.swarm !== undefined ? 'swarm' : input.requestedBy === ENGINE ? 'engine' : input.requestedBy !== undefined ? 'agent' : undefined);
+    const source: Pick<WorkSession, 'origin' | 'recipeStart'> = {
+      ...(origin === undefined ? {} : { origin }),
+      ...(input.recipeStart === undefined ? {} : { recipeStart: input.recipeStart }),
+    };
     if (parent !== null) throw new HostError('bad_request', hostText('childSessionsUnsupported'));
     // Secret-dependent GLM must refuse before every create branch. Other providers keep their
     // existing create/launch failure behavior; all launches still use the shared preflight below.
@@ -2066,7 +2118,7 @@ export function createSessionsService(
     const resolved = await timer.step('model', () => resolveModelChoice(provider, input.model ?? undefined, input.effort ?? undefined));
     // `exactOptionalPropertyTypes`: явный `undefined` ключом в `LaunchChoice` не проходит.
     const choice: LaunchChoice = {
-      ...(input.requestedBy === undefined ? {} : { by: input.requestedBy }),
+      ...(board ? { by: 'board' } : input.requestedBy === undefined ? {} : { by: input.requestedBy }),
       ...(input.model === null ? { model: null } : resolved.model === undefined ? {} : { model: resolved.model }),
       ...(input.effort === null ? { effort: null } : resolved.effort === undefined ? {} : { effort: resolved.effort }),
     };
@@ -2086,7 +2138,7 @@ export function createSessionsService(
       const created = await timer.step('record', () => createNewSession(projectPath, null, trial, trialProtocol));
       const ref = { projectPath, workId: created.workId, sessionId: created.session.id };
       logged.sessionId = ref.sessionId;
-      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode));
+      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode, source));
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, false));
       return timer.step('launch', () => createInteractive(ref, 'new', choice));
     }
@@ -2095,7 +2147,7 @@ export function createSessionsService(
       const created = await timer.step('record', () => createNewSession(projectPath, workId, trial, trialProtocol));
       const ref = { projectPath, workId, sessionId: created.session.id };
       logged.sessionId = ref.sessionId;
-      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode));
+      await timer.step('choice', () => applyChoice(ref, label, provider, role, choice, lean, kimiPermissionMode, source));
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, false));
       return timer.step('launch', () => createInteractive(ref, 'new', choice));
     }
@@ -2120,6 +2172,7 @@ export function createSessionsService(
         ...(lean === undefined ? {} : { lean }),
         ...(kimiPermissionMode === undefined ? {} : { kimiPermissionMode }),
         ...(trial === undefined ? {} : { trial }),
+        ...source,
       }, agentConfig === undefined ? undefined : (map, sessionId) => {
         const limits = limitsFromConfig(agentConfig);
         if (input.swarm !== undefined) {
@@ -2136,12 +2189,14 @@ export function createSessionsService(
           }
           return;
         }
-        const caller = map.sessions.find(s => s.id === input.requestedBy);
-        if (input.requestedBy !== ENGINE && (!caller || caller.lifecycle === 'closed')) throw new HostError('bad_request', hostText('callerUnavailable'));
+        // Доска (Р11) вызывающего не имеет: проверок вызывающего и роя нет, комнаты нет, актор резерва — `board`.
+        const actor = board ? 'board' : input.requestedBy!;
+        const caller = board ? undefined : map.sessions.find(s => s.id === input.requestedBy);
+        if (!board && input.requestedBy !== ENGINE && (!caller || caller.lifecycle === 'closed')) throw new HostError('bad_request', hostText('callerUnavailable'));
         if (map.work.status === 'archived') throw new HostError('bad_request', hostText('workspaceArchived'));
         // Участник роя сессий не создаёт (спека роя, 4): проверка на хосте по карте, текст роли её не заменяет.
-        if (input.requestedBy !== ENGINE && swarmOfSession(map, caller!.id) !== null) throw swarmMemberRefusal(caller!.id, 'create sessions');
-        const room = input.requestedBy === ENGINE
+        if (!board && input.requestedBy !== ENGINE && swarmOfSession(map, caller!.id) !== null) throw swarmMemberRefusal(caller!.id, 'create sessions');
+        const room = board ? null : input.requestedBy === ENGINE
           ? map.plans?.find(plan => plan.mode === 'autonomous' && plan.autonomous?.ops.some(op => op.kind === 'create-session' && label === `${plan.id}/${op.attemptId}/${op.payload.role}/${op.key}`))?.roomId ?? null
           : roomOfSession(map, caller!.id);
         // Пороги считают создания за последние сутки (журнал `recent`); пожизненные `spawned` и `spawnedByRoom` — только история.
@@ -2151,7 +2206,7 @@ export function createSessionsService(
         if (used >= limits.workNewSessions) throw new ResourceDeniedError('new-sessions', 'work', used, limits.workNewSessions);
         if (room !== null && roomUsed >= limits.roomNewSessions) throw new ResourceDeniedError('new-sessions', 'room', roomUsed, limits.roomNewSessions);
         if (!awaitsConsent && !input.deferLaunch) {
-          const attempt = reserveAttempt(map, { kind: 'launch', actor: input.requestedBy!, session: sessionId, owner: generation, limits });
+          const attempt = reserveAttempt(map, { kind: 'launch', actor, session: sessionId, owner: generation, limits });
           admitted = { ref: { projectPath, workId, sessionId }, attemptId: attempt.id };
         } else {
           // Резерв слота возьмёт `launch()` после решения человека; счётчики созданных сессий растут уже сейчас.

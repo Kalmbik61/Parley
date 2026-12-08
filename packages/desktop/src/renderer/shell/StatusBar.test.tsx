@@ -55,6 +55,7 @@ function renderBar(status: HostStatus, onRestartHost = vi.fn()) {
     <BoundStatusBar
       status={status}
       noticeLine=""
+      noticeAt={null}
       wakePaused={false}
       onToggleWake={() => {}}
       onRestartHost={onRestartHost}
@@ -156,6 +157,7 @@ describe('StatusBar: внимание (тест 9 куска 4.2)', () => {
       <BoundStatusBar
         status={connected}
         noticeLine=""
+      noticeAt={null}
         wakePaused={false}
         onToggleWake={() => {}}
         onRestartHost={() => {}}
@@ -207,6 +209,7 @@ function renderPlain(props: Partial<StatusBarProps> = {}) {
     <BoundStatusBar
       status={{ state: 'connected', hostVersion: '1.0.0', methods: [...REQUIRED_METHODS] }}
       noticeLine=""
+      noticeAt={null}
       wakePaused={false}
       onToggleWake={() => {}}
       onRestartHost={() => {}}
@@ -388,15 +391,98 @@ describe('StatusBar — провайдеры слева (Organic, 1.1)', () => {
     expect(bar.className).toMatch(/\bpb-0\.5\b/);
   });
 
-  it('длинное уведомление хоста обрезается многоточием и не выталкивает провайдеров и будильник', () => {
+  it('длинное уведомление хоста обрезается многоточием: свежее — с минимальной шириной, потом заполнитель; будильник не выталкивается', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T10:00:00Z'));
     useProvidersStore.setState({ providers: [provider({ id: 'claude', label: 'Claude', version: '2.1.276' })] });
     const long = 'очень длинное уведомление '.repeat(20);
-    renderPlain({ noticeLine: long });
-    expect(screen.getByText(long.trim()).className).toContain('truncate');
-    expect(screen.getByText(long.trim()).className).toContain('min-w-0');
-    // Уведомление — заполнитель между провайдерами и правыми сегментами: берёт только то, что осталось.
-    expect(screen.getByText(long.trim()).className).toContain('flex-1');
+    renderPlain({ noticeLine: long, noticeAt: new Date().toISOString() });
+    const notice = screen.getByText(long.trim());
+    expect(notice.className).toContain('truncate');
+    // Первую минуту — минимальная ширина, провайдеры уступают; потом — заполнитель, берёт только то, что осталось.
+    expect(notice.className).toContain('min-w-[16rem]');
+    expect(notice.className).not.toContain('min-w-0');
+    expect(notice.className).toContain('flex-1');
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(notice.className).toContain('min-w-0');
+    expect(notice.className).not.toContain('min-w-[16rem]');
+    expect(notice.className).toContain('flex-1');
     expect(screen.getByRole('button', { name: 'Auto-wake on' }).className).toContain('shrink-0');
+  });
+
+  describe('свежесть уведомления хоста (b-084)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-07T10:00:00Z'));
+    });
+
+    it('уведомление со временем «сейчас» — минимальная ширина без min-w-0 и title с целой фразой', () => {
+      renderPlain({ noticeLine: 'Что-то случилось', noticeAt: new Date().toISOString() });
+      const notice = screen.getByText('Что-то случилось');
+      expect(notice.className).toContain('min-w-[16rem]');
+      expect(notice.className).not.toContain('min-w-0');
+      expect(notice.getAttribute('title')).toBe('Что-то случилось');
+    });
+
+    it('через минуту снова min-w-0, текст на месте', () => {
+      renderPlain({ noticeLine: 'Что-то случилось', noticeAt: new Date().toISOString() });
+      act(() => { vi.advanceTimersByTime(59_999); });
+      expect(screen.getByText('Что-то случилось').className).toContain('min-w-[16rem]');
+      act(() => { vi.advanceTimersByTime(1); });
+      const notice = screen.getByText('Что-то случилось');
+      expect(notice.className).toContain('min-w-0');
+      expect(notice.className).not.toContain('min-w-[16rem]');
+    });
+
+    it('уведомление двухминутной давности не свежее с первого рендера', () => {
+      renderPlain({ noticeLine: 'Старое', noticeAt: new Date(Date.now() - 120_000).toISOString() });
+      expect(screen.getByText('Старое').className).toContain('min-w-0');
+      expect(screen.getByText('Старое').className).not.toContain('min-w-[16rem]');
+    });
+
+    it('время в будущем — свежее минуту от сейчас, не дольше', () => {
+      renderPlain({ noticeLine: 'Из будущего', noticeAt: new Date(Date.now() + 3_600_000).toISOString() });
+      expect(screen.getByText('Из будущего').className).toContain('min-w-[16rem]');
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(screen.getByText('Из будущего').className).toContain('min-w-0');
+    });
+
+    it('новое уведомление после устаревшего снова свежее', () => {
+      const { rerender } = renderPlain({ noticeLine: 'Первое', noticeAt: new Date().toISOString() });
+      act(() => { vi.advanceTimersByTime(90_000); });
+      expect(screen.getByText('Первое').className).toContain('min-w-0');
+      rerender(
+        <BoundStatusBar
+          status={{ state: 'connected', hostVersion: '1.0.0', methods: [...REQUIRED_METHODS] }}
+          noticeLine="Второе"
+          noticeAt={new Date().toISOString()}
+          wakePaused={false}
+          onToggleWake={() => {}}
+          onRestartHost={() => {}}
+          attention={{ needsYou: 0, unseen: 0 }}
+          onNextAttention={() => {}}
+        />,
+      );
+      expect(screen.getByText('Второе').className).toContain('min-w-[16rem]');
+    });
+
+    it('пустая строка — min-w-0 и без title', () => {
+      const { container } = renderPlain({ noticeLine: '', noticeAt: new Date().toISOString() });
+      const bar = container.firstElementChild as HTMLElement;
+      const span = bar.querySelector(':scope > span.truncate') as HTMLElement;
+      expect(span.className).toContain('min-w-0');
+      expect(span.className).not.toContain('min-w-[16rem]');
+      expect(span.hasAttribute('title')).toBe(false);
+    });
+
+    it('noticeAt null или не разбирается при непустой строке — не свежее', () => {
+      renderPlain({ noticeLine: 'Без времени', noticeAt: null });
+      expect(screen.getByText('Без времени').className).toContain('min-w-0');
+      cleanup();
+      renderPlain({ noticeLine: 'Кривое время', noticeAt: 'не время' });
+      expect(screen.getByText('Кривое время').className).toContain('min-w-0');
+      expect(screen.getByText('Кривое время').className).not.toContain('min-w-[16rem]');
+    });
   });
 
   it('кнопки справа — пилюли с основным цветом на hover (наследство куска 1)', () => {

@@ -839,6 +839,14 @@ describe('parseWorkLayout', () => {
     expect(parseWorkLayout(raw)).toBeNull();
   });
 
+  it('вкладка agents переживает parseWorkLayout, а agents с чужим id даёт null', () => {
+    const layout = openTab(emptyLayout(), { kind: 'agents', id: 'agents' }, 'active');
+    expect(parseWorkLayout(JSON.parse(JSON.stringify(layout)))).toEqual(layout);
+    const raw = JSON.parse(JSON.stringify(layout)) as { root: { tabs: unknown[] } };
+    raw.root.tabs[0] = { kind: 'agents', id: 'other' };
+    expect(parseWorkLayout(raw)).toBeNull();
+  });
+
   it('отвергает сплит с одним ребёнком', () => {
     const layout = validLayout();
     const raw = JSON.parse(JSON.stringify(layout)) as { root: { children?: unknown[] } };

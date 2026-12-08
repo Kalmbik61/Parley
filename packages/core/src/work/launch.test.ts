@@ -34,6 +34,8 @@ import { applyAgentSwitch } from './agent-switch.js';
 import { BROWSER_PRIORITY_RULE } from './guidance.js';
 import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from '../custom-providers.js';
 import { PROVIDERS } from '../providers.js';
+import { agentFileText } from '../parley-agents/file.js';
+import { agentsDir } from '../parley-agents/catalog.js';
 import { setResult } from './map.js';
 import { defaultSessionName } from './names.js';
 import { submitPlanItem } from './plans.js';
@@ -688,6 +690,20 @@ describe('план запуска', () => {
     });
     const without = await planLaunch(project, workId, await sessionOf(workId, plain));
     expect(without.args).not.toContain('--agent');
+  });
+
+  it('createPendingSession пишет origin и recipeStart в карту; без них ключей нет', async () => {
+    const created = await createWork(project, { title: 'Авторизация', goal: '' });
+    const workId = created.work.id;
+    const recipeStart = { key: 'k', row: 2, at: '2026-12-07T10:00:00.000Z' };
+    const withOrigin = await createPendingSession(project, workId, { provider: 'claude', label: 'a', task: 't', origin: 'agent', recipeStart });
+    const plain = await createPendingSession(project, workId, { provider: 'claude', label: 'b', task: 't' });
+    const first = await sessionOf(workId, withOrigin);
+    expect(first.origin).toBe('agent');
+    expect(first.recipeStart).toEqual(recipeStart);
+    const second = await sessionOf(workId, plain);
+    expect(Object.hasOwn(second, 'origin')).toBe(false);
+    expect(Object.hasOwn(second, 'recipeStart')).toBe(false);
   });
 
   it('неизвестный провайдер — ошибка, а не запуск наугад', async () => {
@@ -2019,6 +2035,48 @@ describe('current role delivery on every session mode', () => {
       }
     }
     expect(Object.hasOwn((await sessionOf(created.work.id, sessionId)), 'model')).toBe(false);
+  });
+  /** Агент Parley в папке `agents` дома этого теста (`PARLEY_HOME` — `home`). */
+  async function parleyAgent(stem: string): Promise<void> {
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), `${stem}.md`), agentFileText({ name: 'Watcher', description: 'Watches', tools: [], instructions: 'Watch the build and report.\n' }));
+  }
+  it.each(['claude', 'codex'])('роль Parley: текст агента доходит при запуске, новой сессии и resume, «только чтения» нет (%s)', async provider => {
+    await parleyAgent('watcher');
+    const created = await createWork(project, { title: 'Roles', goal: '' });
+    const sessionId = await createPendingSession(project, created.work.id, { provider, label: '', task: '', role: { source: 'parley', name: 'watcher' } });
+    const session = await sessionOf(created.work.id, sessionId);
+    session.providerSessionId = provider === 'claude' ? 'c0ffee00-1111-2222-3333-444455556666' : 'native-id';
+    if (provider === 'claude') await claudeTranscript(session.providerSessionId);
+    for (const planner of [planNew, planLaunch, planResume]) {
+      const plan = await planner(project, created.work.id, session);
+      if (provider === 'claude') {
+        const layer = plan.args[plan.args.indexOf('--append-system-prompt') + 1];
+        expect(layer).toContain('Your role in this workspace: Watcher (parley:watcher).');
+        expect(layer).toContain('Watch the build and report.');
+        expect(plan.args).not.toContain('--disallowedTools');
+        expect(plan.args).not.toContain('--agent');
+        expect(plan.args).not.toContain('--model');
+      } else {
+        const layer = plan.args.find(arg => arg.startsWith('developer_instructions='));
+        expect(layer).toContain('parley:watcher');
+        expect(layer).toContain('Watch the build and report.');
+        expect(plan.args).toContain('sandbox_mode="workspace-write"');
+      }
+    }
+    // Модель и усилие роль не задаёт и в карту их не пишет.
+    expect(Object.hasOwn((await sessionOf(created.work.id, sessionId)), 'model')).toBe(false);
+  });
+  it('Kimi: роль Parley отказывает той же ошибкой, что и встроенная роль', async () => {
+    await parleyAgent('watcher');
+    const created = await createWork(project, { title: 'Roles', goal: '' });
+    const refusal = async (role: { source: 'builtin' | 'parley'; name: string }): Promise<string> => {
+      const id = await createPendingSession(project, created.work.id, { provider: 'kimi', label: '', task: '', role });
+      try { await planLaunch(project, created.work.id, await sessionOf(created.work.id, id)); return 'accepted'; } catch (error) { return (error as Error).message; }
+    };
+    const builtin = await refusal({ source: 'builtin', name: 'executor' });
+    expect(builtin).toContain('role-');
+    expect(await refusal({ source: 'parley', name: 'watcher' })).toBe(builtin);
   });
   it('GLM: «только чтение» встроенной роли и текст роли доходят при запуске и при resume', async () => {
     const created = await createWork(project, { title: 'Roles', goal: '' });
@@ -3400,6 +3458,39 @@ describe('Codex: политика одобрений, доверие к папк
     expect(layer).toContain('tools.mcp__parley__report(');
     expect(layer).not.toContain('Memory: remember');
     expect(layer).toContain('then end the turn; without it the result goes nowhere.');
+  });
+
+  it.each(planners)('start_recipe скрыт (%s): Codex с запрещённой ролью — обе переменные в -c', async (_name, planner) => {
+    const { workId, session } = await codexWith('executor');
+    const server = parseTomlAssignment((await planner(project, workId, session)).args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
+    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
+    expect(server.env.PARLEY_RECIPE_TOOL).toBe('off');
+    expect(server.env.HARNAS_RECIPE_TOOL).toBe('off');
+    const allowed = await codexWith('planner');
+    const open = parseTomlAssignment((await planner(project, allowed.workId, allowed.session)).args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
+    expect(open.env).not.toHaveProperty('PARLEY_RECIPE_TOOL');
+  });
+
+  it('start_recipe скрыт: файл --mcp-config Claude несёт RECIPE_TOOL=off по роли, origin и recipeStart; без запрета — нет', async () => {
+    const variants: Array<[string, Record<string, unknown>, boolean]> = [
+      ['executor', { role: { source: 'builtin', name: 'executor' } }, true],
+      ['origin', { origin: 'agent' }, true],
+      ['recipeStart', { recipeStart: { recipeId: 'builtin:plan-build', roomId: 'r-1', startedAt: '2026-12-07T00:00:00.000Z' } }, true],
+      ['без роли', {}, false],
+      ['planner', { role: { source: 'builtin', name: 'planner' } }, false],
+      ['parley:watcher', { role: { source: 'parley', name: 'watcher' } }, false],
+    ];
+    for (const [name, patch, hidden] of variants) {
+      const { workId, sessionId } = await pending('claude');
+      const session = { ...(await sessionOf(workId, sessionId)), ...patch } as Awaited<ReturnType<typeof sessionOf>>;
+      const plan = await planLaunch(project, workId, session, hookOptions);
+      const file = plan.args[plan.args.indexOf('--mcp-config') + 1] as string;
+      const env = JSON.parse(await readFile(file, 'utf8')).mcpServers.parley.env as Record<string, string>;
+      if (hidden) {
+        expect(env.PARLEY_RECIPE_TOOL, name).toBe('off');
+        expect(env.HARNAS_RECIPE_TOOL, name).toBe('off');
+      } else expect(env, name).not.toHaveProperty('PARLEY_RECIPE_TOOL');
+    }
   });
 
   it('пользовательский шаблон Codex без {trust} или без {approvals}: одна диагностика provider-override-gap, свои флаги остаются; с обоими — нет', async () => {

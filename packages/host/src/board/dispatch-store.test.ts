@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import { openMemoryDb } from '@parley/core';
+import type { DispatchRow } from '@parley/core';
+import { createDispatchStore } from './dispatch-store.js';
+
+type New = Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt'>;
+const base = (over: Partial<New> = {}): New => ({
+  cardProjectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-1', trigger: 'delegate',
+  target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false, prompt: '',
+  state: 'waiting', reason: null, detail: '', startAt: '2026-12-08T10:00:00.000Z', attempts: 0, retries: 0, returnTo: null,
+  returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: null,
+  ...over,
+});
+const clock = () => Date.parse('2026-12-08T12:00:00.000Z');
+
+describe('dispatch store', () => {
+  it('opens a db with a high user_version but no tables, and writes', () => {
+    const db = openMemoryDb();
+    db.exec('DROP TABLE board_dispatch; DROP TABLE board_dispatch_starts; DROP TABLE board_dispatch_clock; PRAGMA user_version = 99');
+    const store = createDispatchStore(db, clock);
+    const row = store.insert(base());
+    expect(row.id).toBe('bd1');
+    expect(store.get('bd1')?.cardId).toBe('b-001');
+  });
+
+  it('never reuses an id after prune', () => {
+    const store = createDispatchStore(openMemoryDb(), clock);
+    store.insert(base({ state: 'done' }));
+    const second = store.insert(base({ state: 'done' }));
+    store.prune(0);
+    expect(store.get(second.id)).not.toBeNull();
+    expect(store.insert(base()).id).toBe('bd3');
+  });
+
+  it('conditional update with a foreign state returns null and writes nothing', () => {
+    const store = createDispatchStore(openMemoryDb(), clock);
+    const row = store.insert(base());
+    expect(store.update(row.id, { state: 'running' }, { state: 'starting' })).toBeNull();
+    expect(store.get(row.id)?.state).toBe('waiting');
+    expect(store.update(row.id, { state: 'starting', returnTo: { state: 'waiting', reason: null } }, { state: 'waiting' })?.state).toBe('starting');
+    expect(store.get(row.id)?.returnTo).toEqual({ state: 'waiting', reason: null });
+  });
+
+  it('startsSince counts attempts, not rows', () => {
+    const store = createDispatchStore(openMemoryDb(), clock);
+    const row = store.insert(base());
+    for (const n of [1, 2, 3]) store.noteStart(row.id, 'w-1', n, `2026-12-08T11:0${n}:00.000Z`);
+    store.noteStart(row.id, 'w-2', 1, '2026-12-08T11:30:00.000Z');
+    expect(store.startsSince('w-1', '2026-12-08T11:00:00.000Z')).toBe(3);
+    expect(store.startsSince('w-1', '2026-12-08T11:02:00.000Z')).toBe(2);
+    expect(store.lastStartAt()).toBe('2026-12-08T11:30:00.000Z');
+  });
+
+  it('aliveRuns and waiting are per work', () => {
+    const store = createDispatchStore(openMemoryDb(), clock);
+    store.insert(base({ cardId: 'a', state: 'running' }));
+    store.insert(base({ cardId: 'b', state: 'needs-you' }));
+    store.insert(base({ cardId: 'c', state: 'waiting' }));
+    store.insert(base({ cardId: 'd', state: 'done' }));
+    store.insert(base({ cardId: 'e', workId: 'w-2', state: 'starting' }));
+    expect(store.aliveRuns('w-1')).toEqual([{ cardId: 'a', needsYou: false }, { cardId: 'b', needsYou: true }]);
+    expect(store.aliveRuns('w-2')).toEqual([{ cardId: 'e', needsYou: false }]);
+    expect(store.waiting('w-1')).toBe(1);
+    expect(store.waiting('w-2')).toBe(0);
+  });
+
+  it('reads a broken row as cancelled: start-failed', () => {
+    const db = openMemoryDb();
+    const store = createDispatchStore(db, clock);
+    const a = store.insert(base());
+    const b = store.insert(base({ cardId: 'b-002' }));
+    db.prepare("UPDATE board_dispatch SET target_json = '{oops' WHERE id = ?").run(a.id);
+    db.prepare("UPDATE board_dispatch SET state = 'weird' WHERE id = ?").run(b.id);
+    for (const id of [a.id, b.id]) expect(store.get(id)).toMatchObject({ state: 'cancelled', reason: 'start-failed' });
+  });
+
+  it('prune keeps alive rows and the newest finished per card', () => {
+    const db = openMemoryDb();
+    const store = createDispatchStore(db, clock);
+    const alive = store.insert(base({ state: 'running' }));
+    for (let i = 0; i < 4; i += 1) store.insert(base({ state: 'failed', cardId: 'x' }));
+    store.noteStart(alive.id, 'w-1', 1, '2026-12-06T00:00:00.000Z');
+    store.noteStart(alive.id, 'w-1', 2, '2026-12-08T11:00:00.000Z');
+    store.prune(2);
+    expect(store.get(alive.id)).not.toBeNull();
+    expect(store.listByState(['failed']).map((r) => r.id)).toEqual(['bd4', 'bd5']);
+    expect(store.startsSince('w-1', '2026-01-01T00:00:00.000Z')).toBe(1);
+  });
+
+  it('aliveFor, tick clock and listProject', () => {
+    const store = createDispatchStore(openMemoryDb(), clock);
+    expect(store.tickedAt()).toBeNull();
+    store.markTick('2026-12-08T11:59:00.000Z');
+    store.markTick('2026-12-08T12:00:00.000Z');
+    expect(store.tickedAt()).toBe('2026-12-08T12:00:00.000Z');
+    store.insert(base({ state: 'done' }));
+    const live = store.insert(base({ state: 'running' }));
+    expect(store.aliveFor('/p', 'b-001', 'delegate')?.id).toBe(live.id);
+    expect(store.aliveFor('/p', 'b-001', 'rule:review')).toBeNull();
+    expect(store.listProject('/p')).toHaveLength(2);
+  });
+});

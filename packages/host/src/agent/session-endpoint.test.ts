@@ -66,4 +66,18 @@ describe('agent session endpoint', () => {
     expect((await post({ ...args, task: 'x'.repeat(70000) })).status).toBe(413);
     expect(create).not.toHaveBeenCalled();
   });
+  it('происхождение и отметку запуска рецепта агент не передаёт: отказ до create (спека запуска рецепта, 5.1)', async () => {
+    const { post, create } = await setup();
+    for (const extra of [{ origin: 'agent' }, { recipeStart: { key: 'k', row: 0, at: '2026-12-07T00:00:00.000Z' } }]) {
+      expect(JSON.parse((await post({ ...args, ...extra })).body)).toEqual({ ok: false, error: { code: 'bad_request', message: 'Unknown session argument.' } });
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
+  it("launchBy и deferLaunch агент не передаёт: отказ до create (спека диспетчера доски, Р11)", async () => {
+    const { post, create } = await setup();
+    for (const extra of [{ launchBy: 'board' }, { deferLaunch: true }, { launchBy: 'board', deferLaunch: true }]) {
+      expect(JSON.parse((await post({ ...args, ...extra })).body)).toEqual({ ok: false, error: { code: 'bad_request', message: 'Unknown session argument.' } });
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
 });

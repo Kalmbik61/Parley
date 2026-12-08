@@ -1,0 +1,291 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Result } from '@parley/protocol';
+import { DEFAULT_UI } from '../../shared/ui-types.js';
+import { S } from '../../shared/strings.js';
+import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { chooseOption, installRadixSelectPolyfills } from '../test-utils/radix-select.js';
+import { makeWork } from '../test-utils/work-fixtures.js';
+import { useUiStore } from '../store/ui.js';
+import { useWorksStore } from '../store/works.js';
+import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+import { makeSchedule } from './fixtures.js';
+import { ScheduleForm } from './ScheduleForm.js';
+import { runsPerDay } from './schedule-text.js';
+
+installRadixSelectPolyfills();
+const L = S.parleyAgents.schedules.form;
+const R = S.parleyAgents.runs.form;
+type Row = Result<'providers.list'>['providers'][number];
+const row = (patch: Record<string, unknown>): Row => ({ available: true, ...patch }) as unknown as Row;
+const PROVIDERS: Row[] = [
+  row({ id: 'claude', label: 'Claude', agentRuns: true, models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }] }),
+  row({ id: 'codex', label: 'Codex', agentRuns: false, agentRunsReason: 'Update Codex to 0.99 or newer.' }),
+];
+
+function setup(id: string | null = null, providers: Row[] = PROVIDERS) {
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers }));
+  bridge.setHandler('agents.saveSchedule', () => ({ id: 's-new' }));
+  bridge.setHandler('agents.schedules', () => ({ schedules: [], budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } }));
+  const onClose = vi.fn();
+  const view = render(<ScheduleForm bridge={bridge} id={id} onClose={onClose} />);
+  return { bridge, onClose, ...view };
+}
+const task = (value: string): void => { fireEvent.change(screen.getByLabelText(R.task), { target: { value } }); };
+const every = (value: string): void => { fireEvent.change(screen.getByLabelText(L.every), { target: { value } }); };
+const save = (): HTMLButtonElement => screen.getByRole('button', { name: L.save }) as HTMLButtonElement;
+const saveCalls = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter(call => call.method === 'agents.saveSchedule');
+const ready = async (): Promise<void> => { await screen.findByRole('combobox', { name: R.provider }); };
+
+beforeEach(() => {
+  resetParleyAgents();
+  useParleyAgentsStore.setState({
+    agents: [
+      { stem: 'a', id: 'parley:a', name: 'Night Watch', description: 'd', tools: [], hash: 'h' },
+      { stem: 'b', id: 'parley:b', name: 'Day Watch', description: 'd', tools: [], hash: 'h' },
+    ],
+  });
+  useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' }), makeWork('w-2', { projectPath: '/tmp/proj-b' })] });
+  useUiStore.setState({ ui: DEFAULT_UI, uiLoaded: true });
+});
+afterEach(cleanup);
+
+it('поля: агент, проект, провайдер, модель, задача, интервал с единицей; строки о том, что расписание идёт, пока открыт Parley, и о сроке', async () => {
+  setup();
+  await ready();
+  for (const name of [L.agent, R.project, R.provider, R.model, L.unit]) expect(screen.getByRole('combobox', { name }), name).toBeTruthy();
+  expect(screen.getByLabelText(R.task)).toBeTruthy();
+  expect(screen.getByLabelText(L.every)).toBeTruthy();
+  // Заметки — одна приглушённая строка в нижней, неподвижной части формы (над «Save»), не в прокручиваемой области.
+  const notes = document.querySelector('[data-schedule-notes]') as HTMLElement;
+  expect(notes.textContent).toBe('Runs while Parley is open. Stops after 7 days. Resume extends it.');
+  expect(notes.className).toContain('text-muted-foreground');
+  const save = screen.getByRole('button', { name: L.save });
+  expect(notes.parentElement).toBe(save.parentElement?.parentElement);
+  expect(notes.closest('.overflow-y-auto')).toBeNull();
+  expect(notes.textContent).not.toContain(L.editResets);
+});
+
+it('подпись под интервалом: около N запусков в сутки; меняется с числом и единицей', async () => {
+  setup();
+  await ready();
+  every('60');
+  expect(screen.getByText(L.perDay(runsPerDay(60)))).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(L.every), { target: { value: '15' } });
+  expect(screen.getByText(L.perDay(96))).toBeTruthy();
+  await chooseOption(screen.getByRole('combobox', { name: L.unit }), L.units.hours);
+  expect(screen.getByText(L.perDay(runsPerDay(15 * 60)))).toBeTruthy();
+});
+
+it('строка о предельном времени в сутки: с расходом из стора — общий предел, без расхода — прежняя', async () => {
+  useParleyAgentsStore.setState({ budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } });
+  setup();
+  await ready();
+  every('15');
+  const line = document.querySelector('[data-schedule-per-day]') as HTMLElement;
+  expect(line.textContent).toBe('about 96 runs a day; all schedules share 180 minutes a day');
+  expect(line.textContent).toBe(L.perDay(96, 180));
+  cleanup();
+  useParleyAgentsStore.setState({ budget: null });
+  setup();
+  await ready();
+  every('15');
+  expect(document.querySelector('[data-schedule-per-day]')?.textContent).toBe('about 96 runs a day');
+});
+
+it('в нижней неподвижной части одна строка над кнопками: причина (alert), а пока причины нет — заметки', async () => {
+  setup();
+  await ready();
+  task('Look');
+  every('10');
+  const problem = document.querySelector('[data-schedule-problem]') as HTMLElement;
+  expect(problem.textContent).toBe(L.problems.tooShort(15));
+  expect(problem.getAttribute('role')).toBe('alert');
+  expect(problem.closest('.overflow-y-auto')).toBeNull();
+  expect(problem.parentElement).toBe(save().parentElement?.parentElement);
+  expect(document.querySelector('[data-schedule-notes]')).toBeNull();
+  // Строка про запуски в сутки остаётся под полем, в прокручиваемой части.
+  expect(document.querySelector('[data-schedule-per-day]')?.closest('.overflow-y-auto')).not.toBeNull();
+  every('15');
+  expect(document.querySelector('[data-schedule-problem]')).toBeNull();
+  expect(document.querySelector('[data-schedule-notes]')).not.toBeNull();
+});
+
+it('интервал меньше 15 минут не даёт сохранить, объяснение под полем; 15 — даёт', async () => {
+  const { bridge } = setup();
+  await ready();
+  task('Look');
+  every('14');
+  expect(save().disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toBe(L.problems.tooShort(15));
+  fireEvent.click(save());
+  expect(saveCalls(bridge)).toHaveLength(0);
+  every('15');
+  expect(save().disabled).toBe(false);
+});
+
+it('единицы пересчитываются в минуты: 1 час — 60, 7 дней — предел, 8 дней — отказ', async () => {
+  const { bridge } = setup();
+  await ready();
+  task('Look');
+  await chooseOption(screen.getByRole('combobox', { name: L.unit }), L.units.days);
+  every('8');
+  expect(save().disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toBe(L.problems.tooLong(7));
+  every('7');
+  expect(save().disabled).toBe(false);
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)).toHaveLength(1));
+  expect((saveCalls(bridge)[0]!.params as { everyMinutes: number }).everyMinutes).toBe(10_080);
+});
+
+it('дробное число минут и пустой интервал не дают сохранить', async () => {
+  setup();
+  await ready();
+  task('Look');
+  every('20.5');
+  expect(save().disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toBe(L.problems.whole);
+  every('');
+  expect(save().disabled).toBe(true);
+});
+
+it('пустая задача и задача длиннее 2000 знаков не дают сохранить', async () => {
+  setup();
+  await ready();
+  every('30');
+  expect(save().disabled).toBe(true);
+  task('   ');
+  expect(save().disabled).toBe(true);
+  task('x'.repeat(2001));
+  expect(save().disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toBe(L.problems.taskTooLong(2000));
+  task('x'.repeat(2000));
+  expect(save().disabled).toBe(false);
+});
+
+it('провайдеры без agentRuns выключены, под ними слова хоста', async () => {
+  setup();
+  const trigger = await screen.findByRole('combobox', { name: R.provider });
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  const codex = await screen.findByRole('option', { name: /Codex/ });
+  expect(codex.getAttribute('aria-disabled')).toBe('true');
+  expect(within(codex).getByText('Update Codex to 0.99 or newer.')).toBeTruthy();
+});
+
+it('сохранение нового: saveSchedule с id null, агентом, проектом, задачей, провайдером, моделью и интервалом; список перечитан, форма закрыта', async () => {
+  const { bridge, onClose } = setup();
+  await ready();
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Day Watch');
+  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'Sonnet');
+  task('Look');
+  every('2');
+  await chooseOption(screen.getByRole('combobox', { name: L.unit }), L.units.hours);
+  fireEvent.click(save());
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(saveCalls(bridge)[0]!.params).toEqual({
+    id: null, agent: 'b', projectPath: '/tmp/proj-a', task: 'Look', provider: 'claude', model: 'sonnet', everyMinutes: 120,
+  });
+  expect(bridge.calls.some(call => call.method === 'agents.schedules')).toBe(true);
+});
+
+it('«Default» у модели: model уходит null', async () => {
+  const { bridge } = setup();
+  await ready();
+  task('Look');
+  every('30');
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)).toHaveLength(1));
+  expect((saveCalls(bridge)[0]!.params as { model: unknown }).model).toBeNull();
+});
+
+it('правка: поля заполнены расписанием, интервал — в крупной единице; сохранение шлёт его id; есть строка про перезапуск отсчёта', async () => {
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', { agent: 'b', task: 'Old task', everyMinutes: 120, model: 'opus', projectPath: '/tmp/proj-b' })] });
+  const { bridge, onClose } = setup('s1');
+  await ready();
+  expect((screen.getByLabelText(R.task) as HTMLTextAreaElement).value).toBe('Old task');
+  expect((screen.getByLabelText(L.every) as HTMLInputElement).value).toBe('2');
+  expect(screen.getByRole('combobox', { name: L.unit }).textContent).toContain(L.units.hours);
+  expect(screen.getByRole('combobox', { name: L.agent }).textContent).toContain('Day Watch');
+  expect(document.querySelector('[data-schedule-notes]')?.textContent).toContain(L.editResets);
+  fireEvent.click(save());
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(saveCalls(bridge)[0]!.params).toEqual({
+    id: 's1', agent: 'b', projectPath: '/tmp/proj-b', task: 'Old task', provider: 'claude', model: 'opus', everyMinutes: 120,
+  });
+});
+
+it('проект правимого расписания остаётся в списке, даже если окну он больше не известен', async () => {
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', { projectPath: '/tmp/forgotten' })] });
+  setup('s1');
+  await ready();
+  fireEvent.keyDown(screen.getByRole('combobox', { name: R.project }), { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toContain('forgotten');
+});
+
+it('отказ хоста показан его словами, форма остаётся и снова доступна', async () => {
+  const { bridge, onClose } = setup();
+  bridge.setHandler('agents.saveSchedule', () => { throw { code: 'conflict', message: 'You can have at most 20 schedules.' }; });
+  await ready();
+  task('Look');
+  every('30');
+  fireEvent.click(save());
+  expect((await screen.findByText('You can have at most 20 schedules.')).getAttribute('role')).toBe('alert');
+  expect(onClose).not.toHaveBeenCalled();
+  expect(save().disabled).toBe(false);
+});
+
+it('чужая ошибка без метки хоста — общая фраза каталога', async () => {
+  const { bridge } = setup();
+  bridge.setHandler('agents.saveSchedule', () => { throw new Error("Error invoking remote method 'x'"); });
+  await ready();
+  task('Look');
+  every('30');
+  fireEvent.click(save());
+  expect((await screen.findByText(L.failed))).toBeTruthy();
+});
+
+it('два быстрых клика дают один запрос', async () => {
+  const { bridge } = setup();
+  await ready();
+  task('Look');
+  every('30');
+  const button = save();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(saveCalls(bridge)).toHaveLength(1));
+  await act(async () => { await Promise.resolve(); });
+  expect(saveCalls(bridge)).toHaveLength(1);
+});
+
+it('расписание удалили, пока форма открыта: об этом сказано, сохранить нельзя, набранное не потеряно', async () => {
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1')] });
+  const { bridge } = setup('s1');
+  await ready();
+  task('My new text');
+  act(() => { useParleyAgentsStore.setState({ schedules: [] }); });
+  expect(screen.getByText(L.gone)).toBeTruthy();
+  expect(save().disabled).toBe(true);
+  expect((screen.getByLabelText(R.task) as HTMLTextAreaElement).value).toBe('My new text');
+  expect(saveCalls(bridge)).toHaveLength(0);
+});
+
+it('нет агентов: сообщение и сохранение выключено; Back закрывает без вызовов', async () => {
+  useParleyAgentsStore.setState({ agents: [] });
+  const { bridge, onClose } = setup();
+  await ready();
+  expect(screen.getByText(L.noAgents)).toBeTruthy();
+  task('Look');
+  every('30');
+  expect(save().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: L.back }));
+  expect(onClose).toHaveBeenCalled();
+  expect(saveCalls(bridge)).toHaveLength(0);
+});
+
+it('область прокрутки затухает у нижнего края, как подробности запуска', async () => {
+  const { container } = setup();
+  await ready();
+  expect(container.querySelector('.overflow-y-auto')?.className).toContain('mask-image');
+});

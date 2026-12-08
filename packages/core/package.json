@@ -25,6 +25,7 @@
     "./plan-state": "./dist/work/plan-state.js",
     "./board-card": "./dist/work/board-card.js",
     "./role-choice": "./dist/work/role-choice.js",
+    "./launch-rows": "./dist/recipes/launch-rows.js",
     "./stuck": "./dist/work/stuck.js",
     "./session-names": "./dist/work/names.js",
     "./resource-policy": "./dist/work/resource-policy.js",

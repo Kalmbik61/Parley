@@ -1,7 +1,9 @@
 import type { AssistantCardChanged, AssistantJobChanged, AssistantState } from './assistant.js';
 import type { TelegramStatus } from './telegram.js';
+import type { ParleyAgentsEvents } from './parley-agents.js';
 import type { ConsentCard } from './consents.js';
 import type { BacklogChanged } from './backlog.js';
+import type { BoardDispatchEvents } from './board-dispatch.js';
 import type { BrowserAgentOpEvent } from './browser-agent.js';
 import type { CapabilitySnapshot } from './capability-snapshot.js';
 import type { FeedItem, SessionActivity } from '@parley/core';
@@ -30,6 +32,7 @@ export type TerminalStatus =
 /** Однонаправленные события хоста → клиенту, без ответа. */
 export interface Events {
   'backlog.changed': BacklogChanged;
+  'board.dispatch.changed': BoardDispatchEvents['board.dispatch.changed'];
   'capabilities.changed': { projectPath: string; snapshot: CapabilitySnapshot };
   'works.changed': WorksSnapshot;
   /**
@@ -107,6 +110,8 @@ export interface Events {
   /** Телефону: голосовая сессия закрыта (любая причина). */
   'voice.session.closed': VoiceEvents['voice.session.closed'];
   'telegram.changed': TelegramStatus;
+  /** Изменились файлы агентов Parley, их запуски или расписания: окно перечитывает нужный список. */
+  'agents.changed': ParleyAgentsEvents['agents.changed'];
   'kimi.control': { ref: SessionRef; control: KimiControl };
   'kimi.requests': { ref: SessionRef; requests: KimiRequest[] };
   'grok.stateChanged': GrokStateChanged;

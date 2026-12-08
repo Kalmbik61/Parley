@@ -1216,6 +1216,43 @@ describe('source-qualified role choices and explicit defaults', () => {
     expect(sent).toMatchObject({ provider: 'codex', role: { source: 'codex', name: 'Planner' } });
     expect(Object.hasOwn(sent, 'effort')).toBe(false); expect(Object.hasOwn(sent, 'model')).toBe(false);
   });
+  it('роль Parley в списке с подписью «Parley»; выбор не блокирует провайдера и не меняет выбранного; уходит source parley', async () => {
+    const parley = { id: 'parley:watcher', name: 'Watcher', source: 'parley' as const, provider: 'claude', description: 'Agent', model: null, effort: null, readOnly: false };
+    bridge.setHandler('roles.list', async () => ({ roles: [...roles, parley], diagnostics: [], partial: false }));
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Codex'));
+    await chooseOption(roleControl(), 'Watcher · Parley');
+    const providers = within(rows()[0]!).getByRole('radiogroup', { name: 'Agent 1' });
+    expect(within(providers).getAllByRole('radio').some(item => (item as HTMLButtonElement).disabled)).toBe(false);
+    expect(providerRadio(0, 'Codex').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(providerRadio(0, 'GLM'));
+    expect(providerRadio(0, 'GLM').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'glm', role: { source: 'parley', name: 'watcher' } });
+  });
+  it('роль Parley не подсказывает провайдера: до касания пилюль остаётся умолчание, а не номинальный провайдер роли', async () => {
+    // Номинальный провайдер роли — codex, умолчание диалога — claude: подсказка сменила бы строку на Codex.
+    const parley = { id: 'parley:watcher', name: 'Watcher', source: 'parley' as const, provider: 'codex', description: 'Agent', model: null, effort: null, readOnly: false };
+    bridge.setHandler('roles.list', async () => ({ roles: [...roles, parley], diagnostics: [], partial: false }));
+    await renderDialog();
+    const before = providerRadio(0, 'Claude').getAttribute('aria-checked');
+    expect(before).toBe('true');
+    await chooseOption(roleControl(), 'Watcher · Parley');
+    expect(providerRadio(0, 'Claude').getAttribute('aria-checked')).toBe('true');
+    expect(providerRadio(0, 'Codex').getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'claude', role: { source: 'parley', name: 'watcher' } });
+  });
+  it('встроенная роль до касания пилюль по-прежнему подсказывает свой провайдер', async () => {
+    const reviewer = { id: 'builtin:reviewer', name: 'Reviewer', source: 'builtin' as const, provider: 'codex', description: 'Review', model: null, effort: null, readOnly: false, models: { claude: null, codex: null } };
+    bridge.setHandler('roles.list', async () => ({ roles: [reviewer], diagnostics: [], partial: false }));
+    await renderDialog();
+    expect(providerRadio(0, 'Claude').getAttribute('aria-checked')).toBe('true');
+    await chooseOption(roleControl(), 'Reviewer · Builtin');
+    expect(providerRadio(0, 'Codex').getAttribute('aria-checked')).toBe('true');
+  });
   it('explicit Model Default clears a role default with null while untouched effort remains absent', async () => {
     bridge.setHandler('roles.list', async () => ({ roles, diagnostics: [], partial: false }));
     await renderDialog();
@@ -1406,6 +1443,86 @@ describe('рецепты комнат (P26, спека рецептов 6.1, 6.2
       { projectPath: PROJECT, workId: 'w-01', title: 'Room 1', members: ['s-01', 's-02', 's-03', 's-04'], lead: 's-01', quiet: true, mode: 'verified',
         recipe: { id: 'builtin:plan-build', name: 'Plan & build', playbook: 'Edited playbook\n' } },
     ]);
+  });
+
+  // Эталон строк рецепта (sg-98, 1.3): снят с диалога до перехода на строки core; литералы после правки не меняются.
+  describe('эталон: строки выбранного рецепта при снимке «claude доступен, codex нет»', () => {
+    const DEBUG = recipeEntry('builtin:debug', 'Debug', 'checklist', [
+      agentView({ role: 'builtin:executor', worktree: true, lead: false }),
+      agentView({ role: 'builtin:critic', worktree: false, lead: true }, 'codex'),
+    ]);
+    const PINNED = recipeEntry('project:pinned-ref', 'Pinned ref', 'free', [
+      agentView({ role: 'builtin:planner', worktree: false, lead: false, provider: 'claude', model: 'opus', effort: 'high' }),
+      agentView({ role: 'builtin:architect', worktree: true, lead: false }),
+    ]);
+    const unavailableCodex = PROVIDERS.map((provider) => (provider.id === 'codex' ? { ...provider, available: false } : provider));
+    const snapshot = async (name: string) => {
+      bridge.setHandler('providers.list', async () => ({ providers: unavailableCodex }));
+      stubRecipes([PLAN_BUILD, REVIEW, DEBUG, PINNED]);
+      const { onOpenChange } = await renderDialog();
+      await pick(name);
+      const shown = rows().map((row, index) => ({
+        role: roleOfRow(index),
+        claude: isChecked(providerRadio(index, 'Claude')),
+        model: within(row).queryByRole('combobox', { name: 'Model' })?.textContent ?? null,
+        effort: within(row).queryByRole('combobox', { name: 'Effort' })?.textContent ?? null,
+        worktree: worktreeButton(index).getAttribute('aria-pressed'),
+      }));
+      const lead = stars();
+      // Строка с недоступным codex не запускается: запуск смотрим только у рецепта, где все строки запускаемы.
+      if (name !== 'Pinned ref') return { shown, lead, mode: modeSelect().textContent };
+      fireEvent.click(button('Create room'));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      const started = callsOf('sessions.create').map((call) => ({
+        provider: call.provider, worktree: call.worktree,
+        model: 'model' in call ? call.model : '(absent)', effort: 'effort' in call ? call.effort : '(absent)',
+      }));
+      return { shown, lead, started, mode: (callsOf('rooms.create')[0] as { mode?: string }).mode ?? 'free', leadSession: callsOf('rooms.create')[0]!.lead };
+    };
+    // Недоступный codex: строка остаётся на провайдере роли (ни одна кнопка Claude не нажата) и не запускается.
+    it('Plan & build', async () => {
+      expect(await snapshot('Plan & build')).toEqual({
+        shown: [
+          { role: 'planner · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'false' },
+          { role: 'critic · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+          { role: 'executor · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'true' },
+          { role: 'reviewer · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+        ],
+        lead: ['true', 'false', 'false', 'false'], mode: 'Verified',
+      });
+    });
+    it('Review', async () => {
+      expect(await snapshot('Review')).toEqual({
+        shown: [
+          { role: 'reviewer · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+          { role: 'architect · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'false' },
+        ],
+        lead: ['true', 'false'], mode: 'Lightweight',
+      });
+    });
+    it('Debug', async () => {
+      expect(await snapshot('Debug')).toEqual({
+        shown: [
+          { role: 'executor · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'true' },
+          { role: 'critic · Builtin', claude: false, model: 'Default', effort: 'Default', worktree: 'false' },
+        ],
+        lead: ['false', 'true'], mode: 'Checklist',
+      });
+    });
+    it('Pinned ref: явные провайдер, модель и усилие уходят в запуск, незаданные — нет', async () => {
+      expect(await snapshot('Pinned ref')).toEqual({
+        shown: [
+          { role: 'planner · Builtin', claude: true, model: 'Opus', effort: 'High', worktree: 'false' },
+          { role: 'architect · Builtin', claude: true, model: 'Default', effort: 'Default', worktree: 'true' },
+        ],
+        lead: ['true', 'false'],
+        started: [
+          { provider: 'claude', worktree: false, model: 'opus', effort: 'high' },
+          { provider: 'claude', worktree: true, model: '(absent)', effort: '(absent)' },
+        ],
+        mode: 'free', leadSession: 's-01',
+      });
+    });
   });
 
   it('режим Discussion выбирается в диалоге и уходит в rooms.create явно', async () => {
@@ -2645,6 +2762,23 @@ it('starts Grok Build from the regular dialog and disables unsupported read-only
   expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'grok' });
 });
 
+it('на Grok Build роль Parley не выключена, а пилюля Grok после её выбора остаётся доступной', async () => {
+  bridge.setHandler('providers.list', async () => ({ providers: [...PROVIDERS,
+    { id: 'grok', label: 'Grok Build', family: 'grok', available: true, version: '1.0.92' }] }));
+  bridge.setHandler('roles.list', async () => ({ roles: [
+    { id: 'parley:watcher', name: 'Watcher', source: 'parley', provider: 'claude', description: '',
+      model: null, effort: null, readOnly: false },
+  ], diagnostics: [], partial: false }));
+  await renderDialog();
+  fireEvent.click(providerRadio(0, 'Grok Build'));
+  fireEvent.keyDown(within(rows()[0]!).getByRole('combobox', { name: 'Role' }), { key: 'ArrowDown' });
+  const option = (await screen.findByText(/Watcher/)).closest('[role=option]');
+  expect(option?.getAttribute('aria-disabled')).not.toBe('true');
+  fireEvent.click(option!);
+  expect((providerRadio(0, 'Grok Build') as HTMLButtonElement).disabled).toBe(false);
+  expect(providerRadio(0, 'Grok Build').getAttribute('aria-checked')).toBe('true');
+});
+
 describe('Kimi Code in the dialog', () => {
   const nativeKimi = {
     id: 'kimi', label: 'Kimi Code', available: true, version: '2.7.3', effort: true,
@@ -2781,6 +2915,18 @@ describe('Qwen Code in the dialog', () => {
     expect(planner.getAttribute('aria-disabled')).toBe('true');
     expect(planner.getAttribute('title')).toBe(S.roles.readOnlyUnavailableOnQwen);
     expect(screen.getByRole('option', { name: /Executor/ }).getAttribute('aria-disabled')).not.toBe('true');
+  });
+
+  it('роль Parley на Qwen Code не выключена, а её выбор не гасит пилюлю Qwen Code', async () => {
+    const parley = { id: 'parley:watcher', name: 'Watcher', source: 'parley' as const, provider: 'claude', description: 'Agent', model: null, effort: null, readOnly: false };
+    bridge.setHandler('roles.list', async () => ({ roles: [...roles, parley], diagnostics: [], partial: false }));
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Qwen Code'));
+    fireEvent.keyDown(roleControl(), { key: 'ArrowDown' });
+    expect((await screen.findByRole('option', { name: /Watcher/ })).getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.click(screen.getByRole('option', { name: /Watcher/ }));
+    expect((providerRadio(0, 'Qwen Code') as HTMLButtonElement).disabled).toBe(false);
+    expect(providerRadio(0, 'Qwen Code').getAttribute('aria-checked')).toBe('true');
   });
 
   it('a read-only role chosen first turns the Qwen Code pill off with the reason', async () => {

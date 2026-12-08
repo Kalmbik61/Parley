@@ -40,13 +40,13 @@ describe('PlanChip and shared PlanHover', () => {
     );
     expect(screen.queryByText(/seven/)).toBeNull();
   });
-  it('both chip click and Open in Agents open the plan', async () => {
+  it('both chip click and Open in Subagents open the plan', async () => {
     const onOpen = vi.fn();
     render(<PlanChip plan={plan()} onOpen={onOpen} />);
     const chip = screen.getByRole('button', { name: '1/3' });
     fireEvent.click(chip);
     await hover(chip);
-    fireEvent.click(screen.getByRole('button', { name: 'Open in Agents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Subagents' }));
     expect(onOpen).toHaveBeenCalledTimes(2);
   });
   it('the plan line trigger opens the same hover details', async () => {
@@ -57,7 +57,7 @@ describe('PlanChip and shared PlanHover', () => {
     );
     await hover(screen.getByRole('button', { name: '▸ Current step' }));
     expect(screen.getByText('Done step')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open in Agents' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open in Subagents' })).toBeTruthy();
   });
   it('shows omitted steps in a scrollable list', async () => {
     render(<PlanChip plan={{ ...plan(), omitted: 10 }} onOpen={vi.fn()} />);
@@ -73,7 +73,7 @@ describe('PlanChip and shared PlanHover', () => {
     const text = await screen.findByText(explanation);
     const body = screen.getByTestId('plan-hover-body');
     const popup = screen.getByTestId('plan-hover');
-    const action = screen.getByRole('button', { name: 'Open in Agents' });
+    const action = screen.getByRole('button', { name: 'Open in Subagents' });
     expect(body.contains(text)).toBe(true);
     expect(body.contains(screen.getByTestId('plan-hover-list'))).toBe(true);
     expect(body.className).toContain('min-h-0');

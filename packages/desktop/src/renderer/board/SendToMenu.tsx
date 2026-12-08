@@ -3,12 +3,11 @@ import { useMemo } from 'react';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { S } from '../../shared/strings.js';
-import { workKey } from '../../shared/work-keys.js';
 import { useLayoutStore } from '../layout/store.js';
 import { folderName } from '../sidebar/sort.js';
 import { useWorksStore } from '../store/works.js';
 import { cardKey } from './board-model.js';
-import { liveTargets, openCardInDialog, scheduleSend } from './board-send.js';
+import { dialogWorkOf, liveTargets, openCardInDialog, scheduleSend } from './board-send.js';
 import type { SendTarget } from './board-send.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
@@ -22,16 +21,7 @@ export function SendToMenu({ bridge, card }: SendToMenuProps): JSX.Element {
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   const sending = useBoardStore(s => s.sending.has(cardKey(card)));
   const targets = useMemo(() => liveTargets(project, entries), [project, entries]);
-  // Работа нового сеанса: первая активная работа проекта в порядке его путей; у «Входящих» — работа активной вкладки.
-  const dialogWork = useMemo(() => {
-    if (project.inbox) return entries.find(entry => entry.map.work.status === 'active' && workKey(entry.projectPath, entry.map.work.id) === activeKey) ?? null;
-    // `paths` отсортирован по алфавиту, и worktree может стоять в нём раньше основной копии, поэтому основной путь идёт первым явно.
-    for (const path of [project.projectPath, ...project.paths]) {
-      const entry = entries.find(row => row.projectPath === path && row.map.work.status === 'active');
-      if (entry) return entry;
-    }
-    return null;
-  }, [project, entries, activeKey]);
+  const dialogWork = useMemo(() => dialogWorkOf(project, entries, activeKey), [project, entries, activeKey]);
   // Цели «Входящих» группируются по проекту; у остальных проектов группа одна и заголовок не нужен.
   const groups = useMemo(() => {
     const byProject = new Map<string, SendTarget[]>();

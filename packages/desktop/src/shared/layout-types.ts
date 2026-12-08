@@ -56,6 +56,7 @@ export type TabSpec =
   | { kind: 'terminal'; id: string; sessionId: string; view?: TerminalView }
   | { kind: 'mail'; id: 'mail' }
   | { kind: 'board'; id: 'board' }
+  | { kind: 'agents'; id: 'agents' }
   | { kind: 'room'; id: string; roomId: string; view?: 'board' }
   // commit: null — все изменения ветки, иначе один коммит.
   | { kind: 'diff'; id: string; sessionId: string; commit: string | null }

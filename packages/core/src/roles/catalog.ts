@@ -1,6 +1,7 @@
 import { BUILTIN_ROLES, modelForTier } from './builtin.js';
 import { compareRoleText, discoverClaudeRoles, type ClaudeRoleOptions } from './claude.js';
 import { discoverCodexRoles, type CodexRoleOptions } from './codex.js';
+import { roleIsPortable } from '../work/role-choice.js';
 import type { RoleCatalog, RoleDefinition, RoleDiagnostic, SandboxMode } from './types.js';
 
 /** Catalog snapshots contain definitions, never saved session choices. */
@@ -104,11 +105,13 @@ export function resolveRoleChoice(
     // An unreadable/unsupported later file could change this role's winning config or permissions.
     throw new RoleChoiceError('role-context-unverified');
   }
+  // Номинальный провайдер роли Parley подсказкой не служит: без выбора берётся умолчание, как без роли.
+  const roleHint = role?.source === 'parley' ? undefined : role?.provider;
   const provider =
-    choice.provider ?? role?.provider ?? choice.providerDefaults?.provider ?? 'claude';
+    choice.provider ?? roleHint ?? choice.providerDefaults?.provider ?? 'claude';
   if (
     role &&
-    role.source !== 'builtin' &&
+    !roleIsPortable(role.source) &&
     role.provider !== provider &&
     !(role.source === 'claude' && choice.claudeCode === true)
   )
@@ -150,7 +153,8 @@ export function resolveRoleChoice(
   // тред может сохранить иным (спека 2026-10-21, 5.1). Другим провайдерам песочница не задаётся.
   if (provider === 'codex' && sandboxMode === null) sandboxMode = 'workspace-write';
   if (readOnly && provider === 'codex') sandboxMode = 'read-only';
-  const prompt = role?.source === 'builtin' || role?.source === 'codex' ? role.prompt : '';
+  const prompt =
+    role?.source === 'builtin' || role?.source === 'codex' || role?.source === 'parley' ? role.prompt : '';
   const roleText =
     role && prompt ? `Your role in this workspace: ${role.name} (${role.id}).\n${prompt}` : '';
   return { role, provider, model, effort, roleText, nativeAgent, readOnly, sandboxMode, warnings };

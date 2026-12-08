@@ -39,4 +39,12 @@ describe('runTurn', () => {
     const handle = runTurn({ ...spec({}), command: '/nonexistent/claude' }, () => {});
     await expect(handle.done).resolves.toMatchObject({ ok: false, kind: 'start' });
   });
+  it('pid — число у запущенного процесса и null, если процесс не стартовал', async () => {
+    const running = runTurn(spec({ STUB_LINES: JSON.stringify([INIT, RESULT]) }), () => {});
+    expect(typeof running.pid).toBe('number');
+    await running.done;
+    const missing = runTurn({ ...spec({}), command: '/nonexistent/claude' }, () => {});
+    expect(missing.pid).toBeNull();
+    await missing.done;
+  });
 });

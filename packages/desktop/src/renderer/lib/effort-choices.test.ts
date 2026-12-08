@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { EffortOption, ModelOption } from '@parley/protocol';
+import { launchEffort, launchModel, type LaunchProviderInfo } from '@parley/core/launch-rows';
 import { effortChoices, LEGACY_EFFORTS } from './effort-choices.js';
 
 const FIVE: EffortOption[] = [
@@ -62,4 +63,27 @@ describe('effortChoices', () => {
       { id: 'high', label: 'High' },
     ]);
   });
+});
+
+describe('parity with launchEffort of core', () => {
+  const rows: Array<[string, LaunchProviderInfo]> = [
+    ['models with efforts', { id: 'p', available: true, effort: true, models: [SOL, LUNA, HAIKU] }],
+    ['model without the efforts field', { id: 'p', available: true, effort: true, models: [{ id: 'm1', label: 'M1' }, OPUS] }],
+    ['efforts: null', { id: 'p', available: true, effort: true, models: [HAIKU] }],
+    ['efforts: []', { id: 'p', available: true, effort: true, models: [{ id: 'm2', label: 'M2', efforts: [] }, OPUS] }],
+    ['effort without a model list', { id: 'p', available: true, effort: true }],
+    ['effort: false', { id: 'p', available: true, effort: false, models: [OPUS] }],
+    ['qwen without a list', { id: 'p', available: true, effort: true, family: 'qwen' }],
+  ];
+  for (const [name, info] of rows) {
+    it(name, () => {
+      const models: Array<string | null> = [...(info.models ?? []).map((model) => model.id), null, 'not-in-the-list'];
+      for (const model of models) {
+        for (const id of ['low', 'medium', 'high', 'xhigh', 'max']) {
+          const shown = effortChoices(info as never, launchModel(model, info))?.some((level) => level.id === id) === true;
+          expect(launchEffort(model, id, info) === id, `${model} ${id}`).toBe(shown);
+        }
+      }
+    });
+  }
 });

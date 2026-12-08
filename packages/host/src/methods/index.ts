@@ -52,6 +52,8 @@ import type { VoiceTelemetry } from '../voice/telemetry.js';
 import { createVoiceHandlers, type VoiceDeps } from './voice.js';
 import { createAuthHandlers } from './auth.js';
 import { createBacklogHandlers } from './backlog.js';
+import { createBoardDispatchHandlers } from './board-dispatch.js';
+import type { BoardDispatchMethodDeps } from './board-dispatch.js';
 import { createCapacityHandlers } from './capacity.js';
 import { createConsentHandlers } from './consents.js';
 import { contextLetter, contextMessages, contextText } from './context-pages.js';
@@ -70,6 +72,8 @@ import { createProcessesHandlers } from './processes.js';
 import { createPtyHandlers } from './pty.js';
 import type { ProcessMonitor } from '../pty/process-monitor.js';
 import { createCustomProviderHandlers } from './custom-providers.js';
+import { createParleyAgentsHandlers } from './parley-agents.js';
+import type { AgentRunMethodDeps } from './parley-agents.js';
 import {
   createProvidersCheck,
   createProvidersClearKey,
@@ -107,6 +111,8 @@ import { worksCreate, createWorksDelete, worksList, worksMailState, worksSync, w
 
 export interface MethodDeps {
   mcpOAuth?: McpOAuthService;
+  /** Очередь автономных запусков агентов Parley и готовность провайдеров к ним (задача 3.4); без неё методы запусков не регистрируются. */
+  agentRuns?: Omit<AgentRunMethodDeps, 'projectKnown'>;
   /** Запись реестра MCP изменилась (`mcp.save`/`setEnabled`/`remove`, успешная проверка): сброс состояния сервера в сессиях. */
   onMcpServerChanged?: (id: string) => void | Promise<void>;
   works: WorksService;
@@ -135,6 +141,8 @@ export interface MethodDeps {
   roleCatalog?: ReturnType<typeof createCachedCatalog>;
   /** Live project backlog subscriptions; manual methods also work without this service. */
   backlog?: BacklogService;
+  /** Диспетчер доски (`board.dispatch.*`, окно); без него методов нет, а методы бэклога карточку не сообщают. */
+  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged'> };
   /** One host authority for durable plan delivery and export retries. */
   planEffects?: PlanEffectsService;
   autonomousEngine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>;
@@ -226,6 +234,11 @@ export const WORKS_GATED_METHODS = [
   'works.list',
   'works.sync',
   'works.mailState',
+  'agents.runNow',
+  // Расписание сверяет проект со снимком работ (сохранение); планировщик стартует после чтения работ, и правки расписаний ждут их же.
+  'agents.saveSchedule',
+  'agents.setSchedule',
+  'agents.deleteSchedule',
   'capacity.get',
   'decisions.list',
   'sessions.create',
@@ -311,7 +324,8 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   const compaction = deps.compaction === undefined ? null : createCompactionMethods(deps.compaction);
 
   const methods: Partial<Record<MethodName, AnyHandler>> = {
-    ...createBacklogHandlers(deps.backlog),
+    ...createBacklogHandlers(deps.backlog, deps.boardDispatch?.dispatcher),
+    ...(deps.boardDispatch === undefined ? {} : createBoardDispatchHandlers(deps.boardDispatch)),
     ...createJournalHandlers(deps.works),
     ...createMemoryHandlers(),
     ...createHistoryHandlers(),
@@ -323,7 +337,14 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     ...createVoiceTelemetryHandlers(deps.voiceTelemetry),
     ...(deps.telegram === undefined ? {} : createTelegramHandlers(deps.telegram)),
     ...createVoiceProviderHandlers(),
-    // Очередь запусков — из снимка работ: метод в `WORKS_GATED_METHODS`.
+    ...createParleyAgentsHandlers(
+      parleyHome(),
+      deps.agentRuns === undefined
+        ? undefined
+        // Проект известен, если он есть в снимке работ хоста: тот же признак, что `projectKnown` проверок телефона (host.ts).
+        : { ...deps.agentRuns, projectKnown: (projectPath) => deps.works.snapshot().entries.some((entry) => entry.projectPath === projectPath) },
+    ),
+    // Очередь запусков и расписания — из снимка работ: `agents.runNow` и три метода правки расписаний в `WORKS_GATED_METHODS`; `agents.schedules` только читает.
     ...(deps.capacityFeed === undefined ? {} : { 'capacity.get': createCapacityHandlers({ capacityFeed: deps.capacityFeed }).capacityGet as AnyHandler }),
     // Снимка работ не читают: не в `WORKS_GATED_METHODS`, окно спрашивает согласие ещё до создания работы.
     ...(deps.consents === undefined ? {} : createConsentHandlers({ consents: deps.consents, home: parleyHome() })),

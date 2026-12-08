@@ -38,6 +38,7 @@ export function isTabAlive(entry: WindowWorkEntry, tab: TabSpec): boolean {
       return entry.map.rooms.some((room) => room.id === tab.roomId);
     case 'mail':
     case 'board':
+    case 'agents':
     case 'browser':
       return true;
     case 'file': {

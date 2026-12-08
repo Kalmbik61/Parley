@@ -1,11 +1,16 @@
 import { DndContext, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
+import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { useBoardStore } from './board-store.js';
-import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { useActivityStore } from '../store/activity.js';
+import { useConsentsStore } from '../store/consents.js';
+import { useDispatchStore } from './dispatch-store.js';
+import type { DispatchView } from '@parley/protocol';
+import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { BoardCardView } from './BoardCardView.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
 import type { BacklogState } from '@parley/protocol';
@@ -33,6 +38,9 @@ beforeEach(() => {
   actions.moveCard.mockClear();
   actions.returnCard.mockClear();
   useBoardStore.setState({ sending: new Map() });
+  useDispatchStore.setState({ supported: false, rows: new Map() });
+  bridge.call.mockReset();
+  bridge.call.mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -186,5 +194,163 @@ describe('BoardCardView — перетаскивание', () => {
     render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={withPlan} onOpen={vi.fn()} /></ul>);
     expect(document.querySelector('[data-board-plan]')?.textContent).toBe('0/1 verified');
     expect(screen.queryByRole('group', { name: S.roomBoard.working })).toBeNull();
+  });
+});
+
+describe('BoardCardView · диспетчер', () => {
+  const record = (patch: Partial<DispatchView> = {}): DispatchView => ({
+    id: 'bd7', cardProjectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-01', trigger: 'delegate',
+    target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false, prompt: '',
+    state: 'waiting', reason: null, detail: '', startAt: new Date(Date.now() + 118_000).toISOString(), attempts: 0, label: null, runRef: null,
+    lastSeenAt: null, doneAt: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...patch,
+  });
+  const put = (rows: DispatchView[], supported = true): void => { useDispatchStore.setState({ supported, rows: new Map([['/p', rows]]) }); };
+
+  it('без флага записи не видны, карточка как сегодня', () => {
+    put([record()], false);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['send-to']);
+    expect(document.querySelector('[data-board-dispatch]')).toBeNull();
+  });
+
+  it('waiting — Start now и Cancel зовут свои методы, «Send to…» нет', () => {
+    put([record()]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['dispatch-start-now', 'dispatch-cancel']);
+    expect(screen.getByText(/^Starts in 1:\d\d · Executor · Claude$/)).toBeTruthy();
+    fireEvent.click(screen.getByText(S.board.dispatch.startNow));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.startNow', { rowId: 'bd7' });
+    fireEvent.click(screen.getByText(S.board.dispatch.cancel));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.cancel', { rowId: 'bd7' });
+  });
+
+  it('starting — строка без кнопок', () => {
+    put([record({ state: 'starting' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual([]);
+    expect(screen.getByText('Starting…')).toBeTruthy();
+  });
+
+  it('needs-you — Keep waiting и Back to backlog', () => {
+    put([record({ state: 'needs-you', reason: 'silent', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['dispatch-keep-waiting', 'back-visible']);
+    expect(screen.getByText(S.board.dispatch.noActivity)).toBeTruthy();
+    fireEvent.click(screen.getByText(S.board.dispatch.keepWaiting));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.keepWaiting', { rowId: 'bd7' });
+    fireEvent.click(screen.getByText(S.board.backToBacklog));
+    expect(actions.moveCard).toHaveBeenCalledWith(bridge, expect.anything(), 'backlog');
+  });
+
+  it('failed — Start again и Clear; три попытки — Start again выключена с подсказкой', () => {
+    put([record({ state: 'failed', reason: 'session-closed', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['dispatch-start-again', 'dispatch-clear', 'send-to', 'delegate']);
+    fireEvent.click(screen.getByText(S.board.dispatch.startAgain));
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.retry', { rowId: 'bd7' });
+    cleanup();
+    put([record({ state: 'failed', reason: 'session-closed', attempts: 3 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const again = screen.getByText(S.board.dispatch.startAgain).closest('button')!;
+    expect(again.hasAttribute('disabled')).toBe(true);
+    expect(again.getAttribute('title')).toBe(S.board.dispatch.attemptsUsed(3));
+  });
+
+  it('return-failed на In progress — строка и Back to backlog', () => {
+    put([record({ state: 'failed', reason: 'return-failed', detail: 'the session was closed' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(/move it back by hand\.$/)).toBeTruthy();
+    expect(names()).toEqual(['back-visible']);
+  });
+
+  it('отсчёт тикает раз в секунду только у ждущей записи', () => {
+    vi.useFakeTimers();
+    try {
+      const spy = vi.spyOn(globalThis, 'setInterval');
+      put([record({ state: 'running', attempts: 1 })]);
+      render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+      expect(spy.mock.calls.filter(call => call[1] === 1000)).toHaveLength(0);
+      cleanup();
+      put([record({ startAt: new Date(Date.now() + 118_000).toISOString() })]);
+      render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+      expect(screen.getByText(/^Starts in 1:5[5-9]|^Starts in 1:58/)).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(screen.getByText(/^Starts in 1:5[0-9]/)).toBeTruthy();
+      expect(spy.mock.calls.filter(call => call[1] === 1000).length).toBeGreaterThan(0);
+    } finally { vi.restoreAllMocks(); vi.useRealTimers(); }
+  });
+
+  it('длинная роль усекается с title', () => {
+    put([record({ target: { kind: 'role', role: 'parley:' + 'x'.repeat(80) } })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const line = document.querySelector('[data-board-dispatch] span')!;
+    expect(line.className).toContain('truncate');
+    expect(line.getAttribute('title')).toContain('X' + 'x'.repeat(79));
+  });
+
+  it('running: сессия спрашивает человека или запуск ждёт согласия — «Waits for you», иначе From the board', () => {
+    put([record({ state: 'running', attempts: 1, runRef: 'w-01/s-01' })]);
+    const view = <ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>;
+    render(view);
+    expect(screen.getByText('From the board · attempt 1 of 3')).toBeTruthy();
+    act(() => { useActivityStore.setState({ byRef: activityMap([makeActivity({ projectPath: '/p', workId: 'w-01', sessionId: 's-01' }, 'blocked')]) }); });
+    expect(screen.getByText('Waits for you: the session asks you something')).toBeTruthy();
+    act(() => { useActivityStore.setState({ byRef: {} }); });
+    expect(screen.getByText('From the board · attempt 1 of 3')).toBeTruthy();
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Codex', { provider: 'codex', lifecycle: 'pending' })] })] });
+    act(() => { useConsentsStore.setState({ cards: [{ id: 'c1', kind: 'folder-trust', state: 'pending', projectPath: '/p', folder: '/p', requestedBy: { source: 'launch' } } as never] }); });
+    expect(screen.getByText('Waits for you: the launch needs your consent')).toBeTruthy();
+    act(() => { useConsentsStore.setState({ cards: [] }); useActivityStore.setState({ byRef: {} }); });
+  });
+
+  it('карточка без записи не перерисовывается от активности и согласий', () => {
+    let commits = 0;
+    render(<ul><Profiler id="card" onRender={() => { commits += 1; }}><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></Profiler></ul>);
+    const before = commits;
+    act(() => { useActivityStore.setState({ byRef: activityMap([makeActivity({ projectPath: '/p', workId: 'w-01', sessionId: 's-01' }, 'working')]) }); });
+    act(() => { useConsentsStore.setState({ cards: [{ id: 'c2', kind: 'folder-trust', state: 'pending', projectPath: '/p', folder: '/p', requestedBy: { source: 'launch' } } as never] }); });
+    expect(commits).toBe(before);
+    act(() => { useConsentsStore.setState({ cards: [] }); useActivityStore.setState({ byRef: {} }); });
+  });
+
+  it('строки причин переносятся до трёх строк, отсчёт остаётся в одной; карточка без записи как раньше', () => {
+    put([record({ state: 'failed', reason: 'session-closed', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const ended = document.querySelector('[data-board-dispatch="failed"]')!;
+    expect(ended.className).toContain('line-clamp-3');
+    expect(ended.className).toContain('[overflow-wrap:anywhere]');
+    expect(ended.className).not.toContain('truncate');
+    expect(ended.getAttribute('title')).toContain('the session was closed');
+    cleanup();
+    put([record({ state: 'needs-you', reason: 'reported-failed', detail: 'tests do not build', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="needs-you"] span')!.className).toContain('line-clamp-3');
+    cleanup();
+    put([record({ reason: 'limit-work' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const spans = [...document.querySelectorAll('[data-board-dispatch="waiting"] span')];
+    expect(spans[0]!.className).toContain('truncate');
+    expect(spans[1]!.className).toContain('line-clamp-3');
+    cleanup();
+    put([]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch]')).toBeNull();
+    expect(names()).toEqual(['send-to', 'delegate']);
+  });
+
+  it('запуск рецепта: комната ждёт плана — «Waits for you: the room plan»; план принят — снова From the board; в архиве — Failed', () => {
+    const room = { ...makeRoom('r-01', 'Plan'), proposal: { id: 'p-01', from: 's-01', text: 'plan', rev: 0, at: '2026-12-08T10:00:00.000Z', plan: {} as never } };
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [room] })] });
+    put([record({ state: 'running', attempts: 1, runRef: 'w-01/r-01', target: { kind: 'recipe', recipeId: 'builtin:plan-build' } })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/r-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText('Waits for you: the room plan')).toBeTruthy();
+    act(() => { useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [{ ...room, proposal: { ...room.proposal, plan: undefined } }] })] }); });
+    expect(screen.getByText("Waits for you: the room's decision")).toBeTruthy();
+    act(() => { useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Lead')], rooms: [{ ...room, proposal: null }] })] }); });
+    expect(screen.getByText('From the board · attempt 1 of 3')).toBeTruthy();
+    cleanup();
+    put([record({ state: 'failed', reason: 'room-archived', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText('Failed: the room was archived')).toBeTruthy();
   });
 });

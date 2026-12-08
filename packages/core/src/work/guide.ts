@@ -360,6 +360,8 @@ delivered to the owner; the lead's \`report(done/failed)\` is, as a letter. Lead
 The human may change ownership. Only the live room lead invites existing sessions through
 \`add_to_room(room, session)\` (topic \`lead\`). Use \`create_session\` for a new peer in this workspace; it does not join a room automatically.
 
+start_recipe starts a recipe in checklist, verified or autonomous mode as a room you own: the host creates its sessions, makes the recipe's lead the room lead and sends it your goal. The lead proposes a room plan; the human accepts it before work starts. Recipes in free or discussion mode are started by the human from the window. Only a session the human started may call it, and not with the built-in executor, verifier, researcher, reviewer, critic or debugger role; a session created by another session, a recipe, a swarm, the engine or the assistant may not, nor a member of a recipe room. Limits: 3 recipe starts per workspace per hour and the usual session and launch limits. Calling it again with the same recipe and goal returns the same room or continues an unfinished start.
+
 Archive your own finished room with \`archive_room(room)\`: both its immutable \`creator\` and
 current \`ownerId\` must be you. Membership and lead rights are not required. An active or
 completing plan and any pending proposal are refused without a write; completed and cancelled

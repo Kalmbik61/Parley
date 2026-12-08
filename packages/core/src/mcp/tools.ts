@@ -28,6 +28,8 @@ import {
   selectableModels,
   supportsEffort,
 } from '../providers.js';
+import { agentRecipeView } from '../recipes/agent-view.js';
+import { listRecipeCatalog } from '../recipes/catalog.js';
 import { roleSummaries, sessionRoleCatalog } from '../work/agents.js';
 import { inboxFenced } from '../work/auto-sleep.js';
 import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, discussionMemberRole, memberRole } from '../work/brief.js';
@@ -85,6 +87,7 @@ import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tool
 import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
 import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
+import { RECIPE_START_UNAVAILABLE, START_RECIPE_TOOL, startRecipe } from './recipe-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
 import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
 import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
@@ -583,7 +586,7 @@ export const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'list_roles', annotations: READS, description: 'List roles (ids for create_session), without prompts or paths.', inputSchema: { type: 'object', properties: {} },
+    name: 'list_roles', annotations: READS, description: 'List roles (ids for create_session), without prompts or paths; with recipes, recipes for start_recipe.', inputSchema: { type: 'object', properties: { recipes: { type: 'string', maxLength: 200, description: 'Search words; "" lists all.' } }, additionalProperties: false },
   },
   {
     name: 'wait_for',
@@ -861,20 +864,23 @@ function packetTarget(map: WorkMap, sessionId: string, roomId: string | undefine
  * Инструменты, которые сервер добавляет к каталогу `ToolRunner.list` при канале агента: браузер окна и создание сессий.
  * Один источник для `ListTools` и для имён в пакете состояния, чтобы пакет не разошёлся со списком сервера.
  */
-function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean): Tool[] {
-  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL] : [])];
+function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, recipeHidden = false): Tool[] {
+  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
 }
 
-/** Extras appended by createParleyServer after its authenticated remote runner's list. */
-export function sessionMcpExtraToolNames(): string[] {
-  return agentChannelTools(BROWSER_TOOLS, true).map(tool => tool.name);
+/**
+ * Extras appended by createParleyServer after its authenticated remote runner's list.
+ * `recipeHidden` — как `recipeTool: 'off'` у сервера сессии: без `start_recipe`, иначе список Kimi не совпадёт с объявленным.
+ */
+export function sessionMcpExtraToolNames({ recipeHidden = false }: { recipeHidden?: boolean } = {}): string[] {
+  return agentChannelTools(BROWSER_TOOLS, true, recipeHidden).map(tool => tool.name);
 }
 
 /** Имена инструментов, которые сервер объявляет этой сессии: каталог, профиль, навигатор навыков и канал агента — как у `ListTools`. */
 function declaredToolNames(context: McpContext): string[] {
   const names = TOOLS.filter((tool) => toolDeclaredInProfile(context, tool)).map((tool) => tool.name);
   if (context.skillNavigator === true) names.push(FIND_SKILL.name);
-  const channel = context.agent === undefined && context.hasAgentChannel !== true ? [] : agentChannelTools(BROWSER_TOOLS, context.sessionId !== null);
+  const channel = context.agent === undefined && context.hasAgentChannel !== true ? [] : agentChannelTools(BROWSER_TOOLS, context.sessionId !== null, context.recipeTool === 'off');
   return [...names, ...channel.map((tool) => tool.name)];
 }
 
@@ -2005,7 +2011,13 @@ async function dispatch(
     const map = await readMap(context.projectPath, context.workId);
     const caller = map.sessions.find(item => item.id === context.sessionId);
     const cwd = caller?.worktree?.path ?? context.projectPath;
-    return roleSummaries(await (context.roleCatalog ? context.roleCatalog(cwd) : sessionRoleCatalog(cwd, { codex: true })));
+    const roles = await (context.roleCatalog ? context.roleCatalog(cwd) : sessionRoleCatalog(cwd, { codex: true }));
+    if (Object.keys(args).some(key => key !== 'recipes')) throw new Error('list_roles accepts only recipes');
+    if (args.recipes !== undefined) {
+      if (typeof args.recipes !== 'string' || args.recipes.length > 200) throw new Error('recipes must be a string of at most 200 characters');
+      return agentRecipeView(await listRecipeCatalog({ projectPath: context.projectPath, roles }), args.recipes);
+    }
+    return roleSummaries(roles);
   }
   // Гид не про конкретную сессию: он доступен и без `PARLEY_SESSION_ID`.
   if (name === 'read_guide') return readGuide(context, args);
@@ -2441,7 +2453,7 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
   const browser = context.agent === undefined ? null : createBrowserTools(context.agent, { clientName: () => server.getClientVersion()?.name });
   const sessionAgent = sessionId === null ? undefined : context.agent;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...await tools.list(), ...agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined)],
+    tools: [...await tools.list(), ...agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off')],
   }));
   server.setRequestHandler(
     CallToolRequestSchema,
@@ -2465,6 +2477,11 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
         return sessionAgent === undefined
           ? { content: [{ type: 'text', text: SWARM_UNAVAILABLE }], isError: true }
           : (request.params.name === 'create_swarm' ? createSwarm : swarmAdd)(sessionAgent, args, extra.signal);
+      }
+      if (request.params.name === 'start_recipe') {
+        return sessionAgent === undefined
+          ? { content: [{ type: 'text', text: RECIPE_START_UNAVAILABLE }], isError: true }
+          : startRecipe(sessionAgent, args, extra.signal);
       }
       return tools.call(request.params.name, args, request.params._meta, extra.signal);
     },

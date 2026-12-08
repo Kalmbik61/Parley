@@ -4,7 +4,7 @@
  * (`ready`) приходит снаружи. Правило провайдера и модели роли — то же, что в окне (`roleProvider`, `roleModel`).
  */
 
-import { ASSISTANT_PROVIDER_ORDER, providerLabel, roleModel, roleProvider, type ProviderEntry, type RoleSummary } from '@parley/core';
+import { ASSISTANT_PROVIDER_ORDER, providerLabel, roleIsPortable, roleModel, roleProvider, type ProviderEntry, type RoleSummary } from '@parley/core';
 import { projectLabel, projectName, targetsOf, type OverviewSource } from './overview.js';
 
 /**
@@ -72,7 +72,7 @@ export interface ChooseProviderInput {
 const NO_PROVIDER_READY = 'No provider is ready to start an agent — open Settings.';
 
 /**
- * Провайдер и модель нового агента (спека 6.2). Не встроенная роль навязывает свой провайдер; иначе названный;
+ * Провайдер и модель нового агента (спека 6.2). Роль, привязанная к провайдеру (не встроенная и не Parley), навязывает свой провайдер; иначе названный;
  * иначе провайдер встроенной роли; иначе умолчание окна, а без него — первый готовый в порядке помощника.
  */
 export async function chooseProvider(input: ChooseProviderInput): Promise<{ choice: NewAgentChoice } | { error: string }> {
@@ -86,7 +86,7 @@ export async function chooseProvider(input: ChooseProviderInput): Promise<{ choi
     named = entries.find((entry) => entry.id.toLowerCase() === wanted || entry.label.toLowerCase() === wanted) ?? null;
     if (named === null) return { error: `No provider "${input.provider}". Providers: ${providers}.` };
   }
-  if (role !== null && role.source !== 'builtin' && named !== null && named.id !== role.provider) {
+  if (role !== null && !roleIsPortable(role.source) && named !== null && named.id !== role.provider) {
     const own = Object.hasOwn(registry, role.provider) ? registry[role.provider] : undefined;
     return { error: `Role ${role.name} runs on ${own === undefined ? role.provider : providerLabel(own)}; leave the provider out or pick another role.` };
   }

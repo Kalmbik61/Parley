@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { TOOLS } from './tools.js';
 import { CREATE_SESSION_TOOL } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL } from './swarm-tools.js';
+import { START_RECIPE_TOOL } from './recipe-tools.js';
 
 /**
  * Описания инструментов уходят модели на каждом ходу каждого агента, поэтому их размер держит тест (план
@@ -19,9 +20,11 @@ import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL } from './swarm-tools.js';
  * Ещё подняты ровно на поле `coverage` в схеме `report` (спека «видимые дыры», 3.4): строка description — 96 байт, JSON
  * свойства с ключом и запятой — 171; запас прежний. Нужно оно, чтобы участник роя называл покрытие среза, а хост — дыры.
  * Четыре инструмента реестра MCP (T2.5) добавляют ровно 211 байт описаний и 1309 байт схем с запятыми.
+ * Ещё подняты ровно на параметр `recipes` у `list_roles` (спека «рецепт по просьбе сессии», 4.2): описания — 67 байт
+ * (40 в фразе инструмента и 27 в свойстве), JSON схем — 158 (118 схема свойства и запрет лишних ключей, 40 фраза); запас прежний.
  */
-const DESCRIPTIONS_MAX_BYTES = 5600 + 232 + 357 + 147 + 96 + 211;
-const SCHEMAS_MAX_BYTES = 21000 + 386 + 1421 + 539 + 171 + 1309;
+const DESCRIPTIONS_MAX_BYTES = 5600 + 232 + 357 + 147 + 96 + 211 + 67;
+const SCHEMAS_MAX_BYTES = 21000 + 386 + 1421 + 539 + 171 + 1309 + 158;
 
 /** Сумма байт всех строк `description` на любой глубине схемы (описания свойств включены). */
 function descriptionBytes(node: unknown): number {
@@ -72,5 +75,22 @@ describe('размер описаний инструментов роя', () => 
 
   it(`JSON схем create_swarm и swarm_add целиком — не больше ${SWARM_SCHEMAS_MAX_BYTES} байт`, () => {
     expect(Buffer.byteLength(JSON.stringify(SWARM_TOOLS))).toBeLessThanOrEqual(SWARM_SCHEMAS_MAX_BYTES);
+  });
+});
+
+/**
+ * `start_recipe` (спека «рецепт по просьбе сессии», 4.1) уходит модели вместе с `create_session`, но его потолок отдельный:
+ * общие потолки выше держат прежний набор. Замер: строки description — 544 байта, JSON инструмента — 1064 (1065 с запятой).
+ */
+const RECIPE_DESCRIPTIONS_MAX_BYTES = 544;
+const RECIPE_SCHEMAS_MAX_BYTES = 1064;
+
+describe('размер описаний инструмента start_recipe', () => {
+  it(`строки description start_recipe — не больше ${RECIPE_DESCRIPTIONS_MAX_BYTES} байт`, () => {
+    expect(descriptionBytes(START_RECIPE_TOOL)).toBeLessThanOrEqual(RECIPE_DESCRIPTIONS_MAX_BYTES);
+  });
+
+  it(`JSON start_recipe целиком — не больше ${RECIPE_SCHEMAS_MAX_BYTES} байт`, () => {
+    expect(Buffer.byteLength(JSON.stringify(START_RECIPE_TOOL))).toBeLessThanOrEqual(RECIPE_SCHEMAS_MAX_BYTES);
   });
 });

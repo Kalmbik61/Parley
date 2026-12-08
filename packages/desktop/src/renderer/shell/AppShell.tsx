@@ -73,6 +73,7 @@ import { NewSessionOrRoomDialog } from '../components/dialogs/NewSessionOrRoomDi
 import { visibleWorkOrder } from '../sidebar/sort.js';
 import { SidebarSectionsWriter, useSidebarSectionsStore } from '../sidebar/use-sidebar-sections.js';
 import { BoardSync } from '../board/BoardSync.js';
+import { AgentsSync } from '../parley-agents/AgentsSync.js';
 import { putCardDraft } from '../board/board-drafts.js';
 import { scheduleSend } from '../board/board-send.js';
 import { boardProjects, findBacklogCard } from '../board/board-model.js';
@@ -698,6 +699,11 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
     if (projectPath !== undefined) useBoardStore.getState().setFilter({ kind: 'project', path: projectPath });
     openTabInWork(key, { kind: 'board', id: tabId.board() });
   };
+  const handleOpenAgents = (): void => {
+    const key = useLayoutStore.getState().activeWorkKey;
+    if (key === null) return;
+    openTabInWork(key, { kind: 'agents', id: tabId.agents() });
+  };
   const handleOpenRoom = (key: string, roomId: string): void => openTabInWork(key, { kind: 'room', id: tabId.room(roomId), roomId });
 
   const shell = (
@@ -723,6 +729,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
                     onOpenMail={handleOpenMail}
                     onOpenRoom={handleOpenRoom}
                     onOpenBoard={handleOpenBoard}
+                    onOpenAgents={handleOpenAgents}
                   />
                 </ErrorBoundary>
               </div>
@@ -776,6 +783,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
       <StatusBar
         status={status}
         noticeLine={noticeLine}
+        noticeAt={lastNotice?.at ?? null}
         wakePaused={wakePaused}
         onToggleWake={() => {
           // Отказ — тостом, как у действия палитры wake.toggle, а не необработанным отказом промиса.
@@ -868,6 +876,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
           вся оболочка (раунд исправлений 1 куска 3.3). */}
       <SidebarSectionsWriter />
       <BoardSync bridge={bridge} />
+      <AgentsSync bridge={bridge} />
       <LayoutPersistence bridge={bridge} />
       {shell}
       {/* Над <webview> указатель до DOM окна не доходит, и зоны броска над группой со страницей молчали

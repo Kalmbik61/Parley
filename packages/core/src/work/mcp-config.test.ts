@@ -473,6 +473,20 @@ describe('профиль инструментов в окружении серв
     expect(codexMcpOverride(params)).not.toContain('TOOL_PROFILE');
   });
 
+  it('RECIPE_TOOL=off под обоими префиксами в Claude и Codex; без поля переменной нет', () => {
+    const snapshot = { ...params, recipeTool: 'off' as const };
+    const json = JSON.parse(mcpConfigJson(snapshot)).mcpServers[MCP_SERVER_NAME].env as Record<string, string>;
+    expect(json.PARLEY_RECIPE_TOOL).toBe('off');
+    expect(json.HARNAS_RECIPE_TOOL).toBe('off');
+    const table = parseTomlAssignment(codexMcpOverride(snapshot)).value as { env: Record<string, string> };
+    expect(table.env.PARLEY_RECIPE_TOOL).toBe('off');
+    expect(table.env.HARNAS_RECIPE_TOOL).toBe('off');
+    expect(mcpConfig(params).mcpServers[MCP_SERVER_NAME]!.env).not.toHaveProperty('PARLEY_RECIPE_TOOL');
+    expect(codexMcpOverride(params)).not.toContain('RECIPE_TOOL');
+    const inherited = parseTomlAssignment(codexMcpOverride({ ...params, env: { PARLEY_RECIPE_TOOL: 'off' } })).value as { env: Record<string, string> };
+    expect(inherited.env).not.toHaveProperty('PARLEY_RECIPE_TOOL');
+  });
+
   it('унаследованный от хоста TOOL_PROFILE не перекрывает профиль запуска и не протекает без него', () => {
     const inherited = { PARLEY_TOOL_PROFILE: 'short', HARNAS_TOOL_PROFILE: 'short' };
     expect(codexMcpOverride({ ...params, env: inherited })).not.toContain('TOOL_PROFILE');

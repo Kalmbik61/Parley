@@ -81,6 +81,7 @@
 import { recipeDisplay } from '@parley/core/builtin-display';
 import { appI18n } from '../../../shared/app-locale.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { recipeLaunchRows } from '@parley/core/launch-rows';
 import type { RecipeAgent, RecipeCatalogView, RecipeEntryView, WindowWorkEntry } from '@parley/core';
 import {
   RESOURCE_LIMIT_KEYS,
@@ -322,26 +323,21 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
    * заменяется агентом по умолчанию (спека рецептов, 8). Рецепт — это комната: «Put them in a room» включается.
    */
   const applyRecipe = (entry: Extract<RecipeEntryView, { status: 'valid' }>): void => {
-    const available = (id: string | null): boolean => id === null || providers === null || providers.find((provider) => provider.id === id)?.available === true;
-    const rowsOfRecipe = entry.agents.map((agent, index): AgentRow => {
-      const choice = agent.choice;
-      const resolvedProvider = agent.resolved?.provider ?? null;
-      const missing = agent.status === 'role-missing';
-      return {
-        key: index + 1,
-        role: missing ? null : choice.role,
-        roleMissing: missing ? choice.role : null,
-        worktree: choice.worktree,
-        provider: choice.provider ?? (available(resolvedProvider) ? resolvedProvider : null),
-        providerTouched: choice.provider !== undefined,
-        model: choice.model ?? null,
-        modelTouched: choice.model !== undefined,
-        effort: choice.effort ?? null,
-        effortTouched: choice.effort !== undefined,
-      };
-    });
+    const launchRows = recipeLaunchRows(entry, { providers, fallbackProvider: null });
+    const rowsOfRecipe = launchRows.map((row, index): AgentRow => ({
+      key: index + 1,
+      role: row.role,
+      roleMissing: row.roleMissing,
+      worktree: row.worktree,
+      provider: row.provider,
+      providerTouched: row.providerTouched,
+      model: row.model,
+      modelTouched: row.modelTouched,
+      effort: row.effort,
+      effortTouched: row.effortTouched,
+    }));
     replaceAgents(rowsOfRecipe);
-    setLeadKey(entry.agents.findIndex((agent) => agent.choice.lead) + 1 || 1);
+    setLeadKey(launchRows.findIndex((row) => row.lead) + 1 || 1);
     setInRoom(true);
     setMode(entry.recipe.mode);
     setResults({});

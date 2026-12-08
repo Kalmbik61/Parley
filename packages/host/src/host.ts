@@ -3,6 +3,8 @@ import { hostLocaleReader } from './locale.js';
 import { AGENT_PROVIDERS_PATH, createProvidersEndpoint, providerRowsOf } from './agent/providers-endpoint.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './agent/session-endpoint.js';
 import { AGENT_SWITCH_PATH, createSwitchEndpoint } from './agent/switch-endpoint.js';
+import { AGENT_RECIPES_PATH, createRecipeEndpoint } from './agent/recipe-endpoint.js';
+import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
@@ -31,10 +33,15 @@ import {
   isTrusted,
   isRoomArchived,
   isStaleHostLock,
+  limitsFromConfig,
+  listRecipeCatalog,
   loadConfig,
+  markBoardReview,
   loadProviders,
   PARLEY,
+  providerFamily,
   providerLabel,
+  readParleyAgent,
   updateMap,
   defaultQwenRoot,
   userClaudeConfigDir,
@@ -46,7 +53,9 @@ import {
   providerReadiness,
   sessionMcpExtraToolNames,
   providerReadinessError,
+  recipeToolHidden,
   readHostLock,
+  readBoardItems,
   readMap,
   readSecret,
   rewriteArtifactRefs,
@@ -128,8 +137,24 @@ import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-e
 import { swarmMemberOf } from './swarms/spawn.js';
 import { createSwarmsService } from './swarms/swarms-service.js';
 import { createHistoryService } from './rooms/history-service.js';
-import { addRoomMember, createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
+import { addRoomMember, archiveHumanRoom, createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
 import { ASSISTANT_PATH, createAssistantEndpoint } from './assistant/assistant-endpoint.js';
+import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
+import { createRunExecutor } from './parley-agents/run-executor.js';
+import { createRunPidRouter } from './parley-agents/run-pids.js';
+import { createAgentRunReady } from './parley-agents/run-ready.js';
+import { createAgentRuns } from './parley-agents/runs.js';
+import type { AgentRuns } from './parley-agents/runs.js';
+import { scheduleNotice } from './methods/parley-agents.js';
+import { createBoardDispatcher } from './board/dispatcher.js';
+import { createDispatchStore } from './board/dispatch-store.js';
+import { lastLetterFrom, wireSigns } from './board/signs.js';
+import { returnTakenCard, takeCard } from './backlog/take-card.js';
+import { createScheduler } from './parley-agents/scheduler.js';
+import type { Scheduler } from './parley-agents/scheduler.js';
+import { createScheduleStore } from './parley-agents/schedules.js';
+import { createRunTokens } from './parley-agents/run-tokens.js';
+import { createRunTools } from './parley-agents/run-tools.js';
 import { createJobTokens } from './assistant/job-tokens.js';
 import { createAssistantService, type AssistantService } from './assistant/assistant-service.js';
 import { createReminderStore } from './assistant/reminders.js';
@@ -158,7 +183,7 @@ import { createSilentEndings } from './endings/silent-endings.js';
 import { createGrokJournalSessions } from './grok/journal-session.js';
 import { createGrokSessions } from './grok/sessions.js';
 import { grokSessionState } from './methods/grok.js';
-import { createSessionsService } from './sessions/sessions-service.js';
+import { assistantSessionInput, createSessionsService } from './sessions/sessions-service.js';
 import { createOpencodeSupervisor } from './opencode/server.js';
 import { createOpencodeBridge } from './opencode/events.js';
 import { providerLaunchEnv } from './sessions/provider-env.js';
@@ -591,6 +616,19 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   let serviceMessages: ServiceMessages | undefined;
   // Токены job помощника (план голоса, T1): у каждого job свой токен MCP, токен разговора ему не отдаётся.
   const assistantJobTokens = createJobTokens();
+  // Токены и маршрут инструментов автономных запусков агентов (план агентов, 2.3); файловые инструменты и git — `run-tools.ts` (задача 2.4).
+  const agentRunTokens = createRunTokens();
+  // Очередь запусков строится позже (нужны база, готовность провайдеров и сервер хуков); остановка встаёт в очередь хуков раньше закрытия сервера.
+  // eslint-disable-next-line prefer-const -- поздняя привязка: хук остановки читает её раньше присваивания
+  let agentRuns: AgentRuns | undefined;
+  // Планировщик расписаний строится сразу за очередью; его остановка встаёт в очередь хуков раньше остановки очереди запусков.
+  // eslint-disable-next-line prefer-const -- поздняя привязка: хук остановки читает её раньше присваивания
+  let agentScheduler: Scheduler | undefined;
+  const agentRunEndpoint = createRunEndpoint({
+    log,
+    tokens: agentRunTokens,
+    tool: createRunTools(),
+  });
   const assistantEndpoint = createAssistantEndpoint({
     log,
     jobTokens: assistantJobTokens,
@@ -646,6 +684,17 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Каталог ролей хоста один на окно (`roles.list`, `recipes.list`) и агентов (`list_roles`): без общего кэша каждый
   // `list_roles` агента заново читал бы конфигурацию Codex (`codex app-server`, до 8 с) — так хост уже подвисал.
   const roleCatalog = createCachedCatalog();
+  // Один стартер рецептов на маршрут агента и диспетчер доски (план доски, 2.3): общий замок на ключ запуска.
+  const recipeStarter = createRecipeStarter({
+    createSession: (input) => sessionsService.create(input),
+    roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
+    providers: listProviderRows,
+    now: Date.now,
+  });
+  const recipeEndpoint = createRecipeEndpoint({
+    authenticate: (req) => browserEndpoint.authenticate(req),
+    starter: recipeStarter,
+  });
   // Инструменты агента исполняются здесь, в процессе хоста (спека хранилища 6.3, 6.9): карту работы открывает только хост.
   // Строки провайдеров для `get_map {field: "providers"}` — те же, что у `/agent/providers`: ходить к себе по HTTP
   // незачем; `wait_for` будит изменение работ службы, а не `fs.watch`; `list_roles` берёт общий кэш каталога. Токен
@@ -690,7 +739,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     onList: (ref, generation, names) => {
       activityService.mcpListed(ref, generation);
       if (generation === null || generation !== activityService.processGeneration(ref)) return;
-      if (kimiNative.has(ref)) kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames()]);
+      if (kimiNative.has(ref)) {
+        // Сервер сессии со скрытым start_recipe его не объявляет: ожидаемый список Kimi должен совпасть точно.
+        const session = worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find((item) => item.id === ref.sessionId);
+        kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames({ recipeHidden: session !== undefined && recipeToolHidden(session) })]);
+      }
       grokJournal.listed(ref, names);
     },
   });
@@ -762,7 +815,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     onHook: dispatchHook,
     guarded: { [PACKET_PATH]: (request) => packetEndpoint.handle(request) },
     getRoutes: { [MCP_OAUTH_CALLBACK_PATH]: (req, res) => mcpOAuth.handleCallback(req, res) },
-    routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_SWITCH_PATH]: (req, res) => switchEndpoint.handle(req, res), [AGENT_SWARMS_PATH]: (req, res) => swarmEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes() },
+    routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_SWITCH_PATH]: (req, res) => switchEndpoint.handle(req, res), [AGENT_SWARMS_PATH]: (req, res) => swarmEndpoint.handle(req, res), [AGENT_RECIPES_PATH]: (req, res) => recipeEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes(), ...agentRunEndpoint.routes() },
   });
 
   // Версии CLI пробуются один раз на старте, пока остальное поднимается; `providers.list` их ждёт, а
@@ -1008,6 +1061,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(() => swarmsService.stop());
   // После остановки сессий: их `SessionEnd` ещё доходят до ленты и получают ответ. Потом всем
   // висящим хукам — `{}`, и приёмник закрывается.
+  // Идущий запуск агента отменяется, пока сервер хуков и его маршрут запуска ещё открыты.
+  // Раньше очереди запусков: остановленная очередь отменила бы запуски, и планировщик, ещё живой, решил бы, что расписаниям пора на паузу или в новый тик.
+  handle.context.onShutdown(async () => agentScheduler?.stop());
+  handle.context.onShutdown(async () => agentRuns?.stop());
   handle.context.onShutdown(async () => {
     // Висящим операциям агента — `window_not_connected`, а не обрыв соединения.
     browserEndpoint.close();
@@ -1108,6 +1165,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       : null;
   };
   const assistantLaunchEnv = async (entry: ProviderEntry): Promise<NodeJS.ProcessEnv> => providerLaunchEnv(entry, process.env, {}, await secretOf(entry));
+  // Автономный запуск агента (план агентов, 3.4): обычная готовность, затем `agentRunBlock`. Одна функция — и допуск запуска, и флаг `agentRuns`.
+  const agentRunReady = createAgentRunReady({
+    ready: sessionReady,
+    version: (command) => providerVersions.get(command),
+    probe: (command) => providerVersions.fresh(command),
+  });
   const assistantCards = createCardStore(sideDb);
   const reminders = createReminderStore({ home: parleyHome(), log: (line) => log.info(line) });
   assistantService = createAssistantService({
@@ -1133,20 +1196,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     endpoint: { origin: () => hookServer.origin(), setToken: (run) => assistantEndpoint.setToken(run) },
     // Шаги плана карточки `actions` (спека 2026-10-28, 6.1): те же функции хоста, что зовёт окно.
     createWork: async (input) => (await createWork(input.projectPath, { title: input.title, goal: input.goal })).work.id,
-    // `exactOptionalPropertyTypes`: zod даёт `role?: … | undefined`, а `CreateSessionInput` явного `undefined` ключом не принимает —
-    // как в `sessionsCreate` (methods/sessions.ts). Отсутствующая `model` остаётся без ключа, явный `null` доходит.
-    createSession: (input) => {
-      const { worktree, model, effort, role, agent, lean, ...rest } = input;
-      return sessionsService.create({
-        ...rest,
-        ...(role === undefined ? {} : { role }),
-        ...(agent === undefined ? {} : { agent }),
-        ...(worktree === undefined ? {} : { worktree }),
-        ...(model === undefined ? {} : { model }),
-        ...(effort === undefined ? {} : { effort }),
-        ...(lean === undefined ? {} : { lean }),
-      });
-    },
+    // Вход ассистента → вход `create` с `origin: 'assistant'` (спека запуска рецепта, 5.1).
+    createSession: (input) => sessionsService.create(assistantSessionInput(input)),
     resume: (ref, prompt) => sessionsService.launch(ref, 'resume', { by: 'human', ...(prompt === null ? {} : { prompt }) }),
     interrupt: (ref) => feedService.interrupt(ref),
     stopSession: (ref) => sessionsService.stop(ref, 'human'),
@@ -1222,6 +1273,93 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     // Событие слежения, вернувшееся после лимита, прошло политику очереди: Request снятых неактуальны (спека автономии §6.3).
     onServiceDrop: (drops) => serviceMessages?.dropped(drops),
     log: (line) => log.info(line),
+  });
+  // Запуски агентов Parley (план агентов, 3.4). Дом один: от него исполнитель читает файлы агентов, а очередь узнаёт сироту по
+  // папке запуска. Токены — те же, что у маршрута запуска; `launchEnv` и `binary` — те же функции, что у заданий помощника.
+  const agentRunsHome = parleyHome();
+  const agentRunPids = createRunPidRouter();
+  agentRuns = createAgentRuns({
+    db: sideDb,
+    home: agentRunsHome,
+    execute: agentRunPids.execute(
+      createRunExecutor({
+        home: agentRunsHome,
+        providers: () => loadProviders(),
+        ready: agentRunReady,
+        // Та же проба, что у `binary` ниже: `fresh` ищет бинарь через `findRunnerBinary(command, process.env)` и спрашивает у него версию.
+        version: (command) => providerVersions.fresh(command),
+        launchEnv: assistantLaunchEnv,
+        binary: (command) => findRunnerBinary(command, process.env),
+        tokens: agentRunTokens,
+        // Адрес маршрута запуска на сервере хуков; пока сервер не поднят — `null`, а не угаданный адрес.
+        endpointUrl: () => {
+          const origin = hookServer.origin();
+          return origin === null ? null : `${origin}${AGENT_RUN_PATH}`;
+        },
+        started: agentRunPids.started,
+        log: (line) => log.warn(line),
+      }),
+    ),
+    log: (line) => log.info(line),
+  });
+  // Каждая смена состояния запуска — окну: оно перечитывает список запусков.
+  agentRuns.onChanged(() => handle.context.broadcast('agents.changed', { what: 'runs' }));
+  // Один раз при старте, до первого запуска и после открытия базы: записи прошлого хоста закрываются. Сбой не останавливает хост.
+  await agentRuns.recover().catch((error: unknown) => {
+    log.warn('agent runs: recovery after the restart failed', { error: String(error) });
+  });
+  // Расписания агентов (план агентов, 4.4): планировщик строится после очереди, но стартует только после чтения работ (ниже, рядом с напоминаниями).
+  const agentSchedules = createScheduleStore(sideDb);
+  agentScheduler = createScheduler({
+    store: agentSchedules,
+    runs: agentRuns,
+    readAgent: (stem) => readParleyAgent(stem, agentRunsHome),
+    // Семейство CLI провайдера из реестра: аккаунты и свои endpoint делят один бинарь, тревога `tool-escape` касается их всех.
+    family: async (provider) => {
+      const registry = await loadProviders();
+      return Object.hasOwn(registry, provider) ? providerFamily(registry[provider] as ProviderEntry) : null;
+    },
+    limits: limitsService,
+    pressure: pressureSensor,
+    notify: (_schedule, reason, agentName) => handle.context.broadcast('host.notice', scheduleNotice(agentName, reason)),
+    changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
+    log: (line) => log.info(line),
+  });
+  // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
+  const dispatchStore = createDispatchStore(sideDb);
+  const boardDispatcher = createBoardDispatcher({
+    store: dispatchStore,
+    sessions: sessionsService,
+    take: takeCard,
+    readCards: async (projectPath) => (await readBoardItems(projectPath)).items,
+    returnCard: (projectPath, id, runRef) => returnTakenCard({ projectPath, id, taken: runRef }),
+    readMap: (projectPath, workId) => readMap(projectPath, workId),
+    markReview: (projectPath, ids, takenBy) => markBoardReview(projectPath, ids, takenBy),
+    limits: async () => limitsFromConfig((await loadConfig()).config),
+    leanAgents: async () => (await loadConfig()).config.leanAgents,
+    roleTitle: async (projectPath, role) =>
+      roleSummaries(await roleCatalog(projectPath, { codex: true })).roles.find((candidate) => candidate.id === role)?.name ?? null,
+    startRecipe: (input) => recipeStarter.start(input),
+    recipeName: async (projectPath, recipeId) => {
+      const catalog = await listRecipeCatalog({ projectPath, roles: await roleCatalog(projectPath, { codex: true }) });
+      const entry = catalog.entries.find((candidate) => candidate.status === 'valid' && candidate.recipe.id === recipeId);
+      return entry !== undefined && entry.status === 'valid' ? entry.recipe.name : null;
+    },
+    archiveRoom: (projectPath, workId, roomId) => archiveHumanRoom({ projectPath, workId, roomId, stopSessions: false }, sessionsService),
+    activityOf: (ref) => activityService.get(ref),
+    lastLetterFrom,
+    heldOf: (ref) => consentsService.heldFor(ref),
+    notify: ({ text }) =>
+      handle.context.broadcast('host.notice', {
+        kind: 'board-start-failed', ref: null, text: text.in(handle.context.locale?.()), at: new Date().toISOString(),
+      }),
+    log: (line) => log.info(line),
+  });
+  boardDispatcher.onChanged((projectPath) => handle.context.broadcast('board.dispatch.changed', { projectPath }));
+  let unwireBoardSigns: (() => void) | undefined;
+  handle.context.onShutdown(async () => {
+    unwireBoardSigns?.();
+    boardDispatcher.stop();
   });
   // Request голосовых поручений: durable в той же базе, связан с job по ключу; закрытие голоса job не отменяет.
   const assistantRequests = createRequests({ db: sideDb, jobs: assistantJobs });
@@ -1450,6 +1588,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
     mcpOAuth,
+    agentRuns: {
+      runs: agentRuns,
+      providers: () => loadProviders(),
+      ready: agentRunReady,
+      schedules: { store: agentSchedules, rearm: () => agentScheduler?.rearm() },
+    },
     onMcpServerChanged: (id) => toolsEndpoint.mcpServerChanged(id),
     voice: {
       service: voiceSessions,
@@ -1457,6 +1601,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     roleCatalog,
     backlog: backlogService,
+    boardDispatch: { dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId), log: (line) => log.info(line) },
     planEffects,
     autonomousEngine,
     history,
@@ -1699,12 +1844,33 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     // После сбора прерванных, а не сразу после чтения: sessions.interrupted тоже ждёт этих ворот
     // (раунд lane-r4, п. 4) — иначе окно на старте получало пустой список и баннера не было.
     markWorksReady();
+    // Расписания агентов — после очереди (`recover()` выше уже закрыл записи прошлого хоста) и после удачного чтения работ: раньше первый
+    // запуск не нашёл бы проект. Хост, не прочитавший свои работы, запусков без человека не начинает (ветка ниже).
+    // Сбой старта хост не останавливает: расписания не пойдут, остальное работает.
+    try {
+      agentScheduler.start();
+    } catch (error) {
+      log.warn('agent scheduler: start failed', { error: String(error) });
+    }
+    // Диспетчер доски: догонка простоя и разбор `starting` прошлого хоста, потом тик и признаки жизни. Сбой хост не останавливает.
+    try {
+      await boardDispatcher.recover();
+    } catch (error) {
+      log.warn('board dispatcher: recovery failed', { error: String(error) });
+    }
+    try {
+      boardDispatcher.start();
+      unwireBoardSigns = wireSigns({ activity: activityService, dispatcher: boardDispatcher, watched: () => boardDispatcher.watched() });
+    } catch (error) {
+      log.warn('board dispatcher: start failed', { error: String(error) });
+    }
   } else {
     // Первое чтение отказало (битый works-index.json — спека 10, «Карта повреждена»): сбой не
     // фатален — хост остаётся, отказывается от снимка и показывает ошибку, а не падает в цикл
     // перезапусков окна. Снимок замораживается пустым (наблюдатели закрыты): ответ методов снимка
     // один и тот же до перезапуска хоста, окно не получит works.changed, противоречащий отказу.
     log.error('первое чтение работ не удалось', { error: worksFailure });
+    log.warn('расписания агентов не запущены: работы не прочитаны');
     await worksService.stop();
     failWorksReady(
       new HostError('internal', hostText('workspacesReadFailed', { worksFailure }), {

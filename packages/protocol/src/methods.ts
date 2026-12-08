@@ -38,9 +38,11 @@ import { kimiConfigValue, kimiPermissionMode, type KimiMethodResults } from './k
 import { grokChoiceId, grokGeneration, grokModeId, grokOwner, type GrokMethodResults } from './grok.js';
 import type { AssistantMethodResults } from './assistant.js';
 import { telegramMethodSchemas } from './telegram.js';
+import { parleyAgentsMethodSchemas } from './parley-agents.js';
 import { voiceProviderMethodSchemas } from './voice-provider.js';
 import type { VoiceProviderMethodResults } from './voice-provider.js';
 import type { TelegramMethodResults } from './telegram.js';
+import type { ParleyAgentsMethodResults } from './parley-agents.js';
 import { consentMethodSchemas, roleChangeAck } from './consents.js';
 import type { ConsentMethodResults, RoleChange } from './consents.js';
 import { journalMethodSchemas } from './journal.js';
@@ -52,6 +54,8 @@ import type { HistoryMethodResults } from './history.js';
 import { contextPageMethodSchemas } from './context-pages.js';
 import type { ContextPageMethodResults } from './context-pages.js';
 import { backlogMethodSchemas } from './backlog.js';
+import { boardDispatchMethodSchemas } from './board-dispatch.js';
+import type { BoardDispatchMethodResults } from './board-dispatch.js';
 import type { BacklogMethodResults } from './backlog.js';
 import { worksSyncRequest } from './works-sync.js';
 import type { WorksSyncResult } from './works-sync.js';
@@ -115,12 +119,14 @@ export const METHODS = {
   ...voiceMethodSchemas,
   ...cardsMethodSchemas,
   ...telegramMethodSchemas,
+  ...parleyAgentsMethodSchemas,
   ...voiceProviderMethodSchemas,
   ...consentMethodSchemas,
   ...customProviderMethodSchemas,
   ...capabilityPluginMethodSchemas,
   ...capabilitySkillMethodSchemas,
   ...backlogMethodSchemas,
+  ...boardDispatchMethodSchemas,
   ...planMethodSchemas,
   ...journalMethodSchemas,
   ...memoryMethodSchemas,
@@ -174,7 +180,7 @@ export const METHODS = {
     label: z.string(),
     task: z.string(),
     parent: z.null(),
-    role: z.object({ source: z.enum(['builtin', 'claude', 'codex']), name: z.string().min(1).max(4096) }).nullable().optional(),
+    role: z.object({ source: z.enum(['builtin', 'claude', 'codex', 'parley']), name: z.string().min(1).max(4096) }).nullable().optional(),
     agent: z.string().min(1).max(4096).optional(),
     worktree: z.boolean().optional(),
     // Модель и усилие из диалога запуска (дизайн комнат, 3.2). Провайдер без флага их отбрасывает
@@ -212,7 +218,7 @@ export const METHODS = {
     tag: z.string().min(1).max(24).regex(/^[^\r\n]*$/),
     objective: z.string().max(4096),
     provider: z.string(),
-    role: z.object({ source: z.enum(['builtin', 'claude', 'codex']), name: z.string().min(1).max(4096) }).nullable().optional(),
+    role: z.object({ source: z.enum(['builtin', 'claude', 'codex', 'parley']), name: z.string().min(1).max(4096) }).nullable().optional(),
     model: z.string().max(200).regex(/^(?:[^\s-]\S*)?$/).nullable().optional(),
     effort: z.string().regex(EFFORT_TOKEN_RE).nullable().optional(),
   }),
@@ -451,7 +457,7 @@ export const NOTIFICATIONS = {
   'activity.seen': z.object({ ref: sessionRef }),
 } as const;
 
-export interface Results extends KimiMethodResults, GrokMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
+export interface Results extends KimiMethodResults, GrokMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, ParleyAgentsMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, BoardDispatchMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
   /** `methods` — все методы и уведомления хоста; нет поля — хост до этапа 3 (спека 3.2). */
   /** `features` — что хост умеет сверх протокола 1 (например, компактные снимки): нет поля — хост до P35. */
   hello: { hostVersion: string; protocol: number; pid: number; methods?: string[]; features?: string[] };
@@ -541,6 +547,14 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
        * почему. Поля нет — замены нет или хост до нормалайзера.
        */
       argsOverridden?: boolean;
+      /**
+       * Автономный запуск агента Parley разрешён. Список отвечает по тому, что уже знает (кэш состояния входа и версия CLI),
+       * ничего не ждёт, поэтому флаг может на миг отставать; окончательный ответ даёт `agents.runNow`. Поля нет — хост до
+       * запусков агентов; окно читает «нельзя».
+       */
+      agentRuns?: boolean;
+      /** Почему `agentRuns` ложно: предложение для человека, что сделать. Есть ровно тогда, когда `agentRuns` равно `false`. */
+      agentRunsReason?: string;
       /** Версия CLI из пробы на старте хоста; `null` — не узнали. */
       version?: string | null;
       /**

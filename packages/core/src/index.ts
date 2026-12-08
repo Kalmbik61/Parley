@@ -120,6 +120,12 @@ export {
   PROVIDERS,
   agentEnv,
   assistantCommand,
+  AGENT_RUN_ENV_DROP,
+  AGENT_RUN_FAMILIES,
+  AGENT_RUN_MIN_VERSIONS,
+  agentRunBlock,
+  agentRunCommand,
+  agentRunEnv,
   codexModelsFile,
   qwenModelsFile,
   kimiModelsFile,
@@ -198,6 +204,8 @@ export type {
   ProviderReadinessOptions,
   ProviderFamily,
   ProviderInfo,
+  AgentRunBlock,
+  AgentRunFamily,
   ProviderOverride,
   RunnerConfig,
   RunnerSubstitutions,
@@ -280,6 +288,7 @@ export {
   addRoom,
   addRoomArchivedLetters,
   addRoomOriginMessage,
+  addRoomStartMessage,
   addSystemMessage,
   archiveRoom,
   archiveAgentRoom,
@@ -306,10 +315,48 @@ export {
   canReadRoom,
 } from './work/rooms.js';
 export type { LeadChange, NewRoom } from './work/rooms.js';
+export { addRecipeRoom } from './work/recipe-room.js';
+export type { RecipeRoomInit } from './work/recipe-room.js';
 export { leadRecipeBlock, recipeLeadBlock, recipeLeadsPending, reconcileRecipeLeads } from './work/recipe-lead.js';
 export { BUILTIN_RECIPES } from './recipes/builtin.js';
 export { listRecipeCatalog, expandRecipe, recipeCatalogView, snapshotRecipe } from './recipes/catalog.js';
 export { parseProjectRecipe, projectRecipeId } from './recipes/parse.js';
+export { recipeLaunchRows, launchModel, launchEffort } from './recipes/launch-rows.js';
+export { agentRecipeView, RECIPE_SEARCH_ALIASES } from './recipes/agent-view.js';
+export type { AgentRecipeRow } from './recipes/agent-view.js';
+export {
+  RECIPE_REFUSED_BUILTIN_ROLES,
+  RECIPE_STARTABLE_MODES,
+  RECIPE_STARTS_PER_HOUR,
+  checkRecipeCaller,
+  checkRecipeMode,
+  checkRecipeStartRate,
+  recipeStartKey,
+  recipeToolHidden,
+  roleMayStartRecipe,
+  roomByStartKey,
+  sessionsByStartKey,
+} from './recipes/start-rules.js';
+export type { RecipeStartRefusal } from './recipes/start-rules.js';
+export type { LaunchProviderInfo, RecipeLaunchRow } from './recipes/launch-rows.js';
+export {
+  AGENT_DOCUMENT_MAX_BYTES,
+  AGENT_FILE_STEM,
+  AGENT_INSTRUCTIONS_MAX_BYTES,
+  AGENT_TOOL_GROUPS,
+  AGENTS_MAX,
+  agentFileText,
+  parseAgentFile,
+} from './parley-agents/file.js';
+export type { AgentFileCode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
+export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
+export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';
+export { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer } from './parley-agents/run-server.js';
+export type { AgentRunServerOptions } from './parley-agents/run-server.js';
+export { agentRunMcpJson, agentRunPrompt } from './parley-agents/run-launch.js';
+export type { AgentRunMcpParams, AgentRunPromptInput } from './parley-agents/run-launch.js';
+export { runUsage, streamAlarm, streamStart, turnLimitHit } from './parley-agents/stream-guard.js';
+export type { RunUsage, StreamAlarm } from './parley-agents/stream-guard.js';
 export type {
   ExpandedRecipeAgent,
   ParsedRecipe,
@@ -407,7 +454,7 @@ export { ensureStateDir, isDirectorySync, stateDir } from './work/state-dir.js';
 export { isStaleHostLock, parseHostLock, readHostLock, socketIsAlive } from './host-lock.js';
 export type { HostLock } from './host-lock.js';
 export { MIGRATION_RECORD, migrateHome, migrateProjects, rewriteArtifactRefs } from './migrate.js';
-export { closeWorkDb, openMemoryDb, workDb } from './work/db.js';
+export { SCHEMA_BOARD_DISPATCH, closeWorkDb, openMemoryDb, workDb } from './work/db.js';
 export { migrateMapsToDb } from './work/migrate-to-db.js';
 export type { MapMigrationResult } from './work/migrate-to-db.js';
 export type {
@@ -797,7 +844,7 @@ export type { RoleChoice, RequiredRolePermissions, ResolvedRoleChoice } from './
 export type { RoleCatalog, RoleDefinition, RoleDiagnostic } from './roles/types.js';
 export { readCodexRoleContext, projectCodexRoleContext, readCodexNativeContext } from './roles/context.js';
 export type { CodexRoleContext, CodexContextOptions, CodexNativeContext } from './roles/context.js';
-export { sessionRole, roleId, roleFromId, sessionRoleCatalog, prepareSessionRole, roleForProvider, roleChangeOnSwitch, assertRoleDelivery, roleSummaries, roleProvider, roleModel } from './work/agents.js';
+export { sessionRole, roleId, roleFromId, sessionRoleCatalog, prepareSessionRole, roleForProvider, roleChangeOnSwitch, assertRoleDelivery, roleSummaries, roleProvider, roleModel, roleIsPortable } from './work/agents.js';
 export type { SessionRoleCatalogOptions, RoleChange, RoleSummary, RoleList } from './work/agents.js';
 export { isKimiPermissionMode } from './work/types.js';
 export type { KimiPermissionMode, SessionRole } from './work/types.js';
@@ -1065,3 +1112,13 @@ export type {
   SseTransport,
   StdioTransport,
 } from './mcp-registry/types.js';
+
+export {
+  ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BRIEF_MAX, BOARD_LEASE_IDLE_MS, BOARD_OVERDUE_MAX_MS, BOARD_REPORT_GRACE_MS,
+  BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS, BOARD_START_SPACING_MS,
+  BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
+  aliveRunsList, aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
+} from './work/board-dispatch.js';
+export type {
+  CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, RunObservation, RunVerdict, StartGate,
+} from './work/board-dispatch.js';

@@ -99,6 +99,15 @@ describe('agent swarm endpoint', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it("create и add: launchBy и deferLaunch — лишние аргументы (спека диспетчера доски, Р11)", async () => {
+    const { post, create: spawn } = await setup();
+    for (const extra of [{ launchBy: 'board' }, { deferLaunch: true }]) {
+      expect(JSON.parse((await post({ ...create, ...extra })).body)).toEqual({ ok: false, error: { code: 'bad_request', message: 'Unknown swarm argument.' } });
+      expect(JSON.parse((await post({ ...add, ...extra })).body)).toMatchObject({ ok: false, error: { code: 'bad_request' } });
+    }
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('create: slice — лишний аргумент', async () => {
     const { post, create: spawn } = await setup();
     expect(JSON.parse((await post({ ...create, slice: 'host' })).body)).toEqual({ ok: false, error: { code: 'bad_request', message: 'Unknown swarm argument.' } });

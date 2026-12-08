@@ -39,6 +39,7 @@ import type { SidebarSection } from './sort.js';
 import { selectionClear, selectionCounts, selectionOrder, selectionSyncOrder, useMultiSelectionStore } from './selection.js';
 import { useSidebarKeys } from './use-sidebar-keys.js';
 import { useSidebarAttention, useSidebarSections } from './use-sidebar-sections.js';
+import { AgentsNavItem } from './AgentsNavItem.js';
 import { BoardNavItem } from './BoardNavItem.js';
 import { showArchivedRooms, showClosedSessions, WorkCard, useExpandedArchived, useExpandedClosed } from './WorkCard.js';
 
@@ -55,6 +56,8 @@ export interface WorkSidebarProps {
   onOpenRoom(workKey: string, roomId: string): void;
   /** Пункт Board: без пути — вся доска, с путём — доска с фильтром проекта (меню секции). */
   onOpenBoard?(projectPath?: string): void;
+  /** Пункт Agents: вкладка своих агентов Parley. */
+  onOpenAgents?(): void;
 }
 
 /** С какого числа карточек список виртуализируется (спека 6.1). */
@@ -132,7 +135,7 @@ interface CardHandlers {
   onOpenRoom(roomId: string): void;
 }
 
-export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail, onOpenRoom, onOpenBoard }: WorkSidebarProps): JSX.Element {
+export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail, onOpenRoom, onOpenBoard, onOpenAgents }: WorkSidebarProps): JSX.Element {
   const sections = useSidebarSections();
   const attention = useSidebarAttention();
   const entries = useWorksStore((state) => state.entries);
@@ -282,6 +285,7 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
           <kbd className={SHORTCUT}>⌘N</kbd>
         </button>
         <BoardNavItem onOpen={() => onOpenBoard?.()} className={NAV_ROW} />
+        <AgentsNavItem onOpen={() => onOpenAgents?.()} className={NAV_ROW} />
       </div>
       {/* Панель множественного выбора (план 2026-11-30, §2.2): при непустом наборе над списком —
           состав, массовые Sleep/Close сессий (T8, `BatchActions`) и Clear; Archive комнат — T9. */}

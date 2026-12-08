@@ -10,6 +10,8 @@ import { deleteCard, editCard, moveCardToProject } from './board-actions.js';
 import { cardKey } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardProjects, useBoardStore } from './board-store.js';
+import { useDispatchStore } from './dispatch-store.js';
+import { dispatchHistory } from './dispatch-text.js';
 import type { BoardBridge } from './board-store.js';
 import type { TargetInfo } from './target-info.js';
 
@@ -19,6 +21,8 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
   const now = new Date();
   const projects = useBoardProjects();
   const inboxPath = useBoardStore(state => state.inboxPath);
+  const dispatchSupported = useDispatchStore(state => state.supported);
+  const dispatchRows = useDispatchStore(state => (card === null ? undefined : state.rows.get(card.project.projectPath)));
   const [editing, setEditing] = useState<{ title: string; details: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const reset = (): void => { setEditing(null); setConfirmDelete(false); };
@@ -37,6 +41,9 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
     if (item.sent !== undefined && sentLabel !== undefined) history.push(S.board.sentTo(sentLabel, relativeTimeAgo(item.sent, now)));
     if (item.review !== undefined) history.push(S.board.reviewAt(relativeTimeAgo(item.review, now)));
     if (item.done !== undefined) history.push(S.board.doneOn(item.done));
+    if (dispatchSupported && dispatchRows !== undefined && item.id !== undefined && item.id !== null) {
+      history.push(...dispatchHistory(dispatchRows.filter(row => row.cardId === item.id), now));
+    }
   }
   return (
     <Dialog open={card !== null} onOpenChange={open => { if (!open) close(); }}>

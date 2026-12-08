@@ -34,6 +34,7 @@ import { encodeIpcError } from '../../shared/ipc-error.js';
 import { AppShell } from './AppShell.js';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
 import { useHostStore } from '../store/host.js';
+import { S } from '../../shared/strings.js';
 import { usePaletteStore } from '../palette/store.js';
 import { useBrowserStore } from '../browser/store.js';
 import { forgetFocusedPanelPage } from '../browser/panel/actions.js';
@@ -649,6 +650,32 @@ describe('AppShell — выбор сессии «Изменений» (кусо�
     act(() => useReviewStore.getState().selectChangesSession(keyOf('w-02'), 's-02'));
     act(() => useLayoutStore.getState().setActiveWork(keyOf('w-01')));
     expect(useReviewStore.getState().changesSession).toEqual({ [keyOf('w-02')]: 's-02' });
+  });
+});
+
+describe('AppShell — вход Agents сайдбара', () => {
+  afterEach(() => useHostStore.setState({ status: { state: 'connecting' } }));
+  const tabsOf = (key: string): string[] => {
+    const layout = useLayoutStore.getState().layouts[key];
+    return layout === undefined ? [] : groups(layout).flatMap((group) => group.tabs.map((tab) => tab.id));
+  };
+
+  it('пункт Agents открывает вкладку agents в активной работе', async () => {
+    await renderShell(fourWorks().slice(0, 2));
+    act(() => useHostStore.setState({ status: { ...STATUS, methods: [...STATUS.methods, 'agents.list'] } }));
+    act(() => useLayoutStore.getState().setActiveWork(keyOf('w-02')));
+    await waitFor(() => expect(useLayoutStore.getState().hydrated[keyOf('w-02')]).toBe(true));
+
+    fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.title }));
+
+    expect(tabsOf(keyOf('w-02'))).toEqual([tabId.agents()]);
+    expect(tabsOf(keyOf('w-01'))).toEqual([]);
+  });
+
+  it('хост без agents.list — строки нет', async () => {
+    await renderShell(fourWorks().slice(0, 1));
+    act(() => useHostStore.setState({ status: STATUS }));
+    expect(screen.queryByRole('button', { name: S.parleyAgents.title })).toBeNull();
   });
 });
 

@@ -1,0 +1,226 @@
+// Чистые правила диспетчера доски: числа, тексты, решения. Ввода-вывода нет, время приходит аргументом.
+import { boardCardMessage } from './board-card.js';
+
+export const BOARD_START_DELAY_MS = 120_000;
+export const BOARD_STARTS_PER_HOUR = 6; // начатых попыток на работу за скользящий час
+export const BOARD_RUNS_ALIVE_MAX = 3;
+export const BOARD_WAITING_MAX = 20;
+export const BOARD_WAIT_MAX_MS = 24 * 60 * 60_000;
+export const BOARD_ATTEMPTS_MAX = 3;
+export const BOARD_RETRIES_MAX = 5; // сбои старта и отказы бюджета при подъёме в одной попытке
+export const BOARD_RETURN_TRIES_MAX = 5; // попыток вернуть карточку
+export const BOARD_START_SPACING_MS = 30_000;
+/** Пауза после отказа бюджета у запуска рецепта: запись ждёт до BOARD_WAIT_MAX_MS, но зовёт `start` не чаще. */
+export const BOARD_BUDGET_RECHECK_MS = 10 * 60_000;
+export const BOARD_LEASE_IDLE_MS = 2 * 60 * 60_000;
+export const BOARD_TICK_MS = 60_000;
+export const BOARD_WAKE_DELAY_MS = 60_000;
+export const BOARD_REPORT_GRACE_MS = 10 * 60_000;
+export const BOARD_OVERDUE_MAX_MS = 30 * 60_000;
+export const BOARD_BRIEF_MAX = 4096;
+export const BOARD_FINISHED_PER_CARD = 20; // завершённых записей на карточку: столько показывает окно и столько оставляет prune
+export const BOARD_READ_FAILURES_MAX = 3; // подряд неудачных чтений карты или доски одной работы → needs-you: silent
+
+const BRIEF_CUT = 3900;
+const BRIEF_TAIL = 'The card continues on the board: read it with backlog_list.';
+const DETAIL_MAX = 200;
+
+export type DispatchState =
+  | 'waiting' | 'starting' | 'running' | 'needs-you' | 'returning' | 'done' | 'failed' | 'cancelled' | 'expired';
+export type DispatchTrigger = 'delegate' | 'rule:in-progress' | 'rule:review';
+export type DispatchTarget = { kind: 'role'; role: string } | { kind: 'recipe'; recipeId: string };
+export type DispatchReason =
+  | 'limit-hour' | 'limit-alive' | 'limit-work' | 'spacing'
+  | 'start-failed' | 'provider-unavailable' | 'role-missing' | 'recipe-gone' | 'taken-elsewhere' | 'card-gone' | 'work-unavailable'
+  | 'session-closed' | 'room-archived'
+  | 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled'
+  | 'done-without-card' | 'overdue' | 'waited-too-long' | 'attempts-used' | 'retries-used' | 'return-failed'
+  | 'previous-run-open';
+
+export interface DispatchRow {
+  id: string; // bd<n>, например bd7
+  cardProjectPath: string; // канонический путь проекта карточки
+  workProjectPath: string; // путь проекта работы (может быть worktree)
+  cardId: string;
+  workId: string;
+  trigger: DispatchTrigger;
+  target: DispatchTarget; // role — 'builtin:executor', 'parley:<имя>'
+  provider: string;
+  model: string | null;
+  worktree: boolean;
+  prompt: string; // текст правила колонки; у Delegate пустой
+  state: DispatchState;
+  reason: DispatchReason | null;
+  detail: string; // первая строка отчёта и т. п., до 200 знаков
+  startAt: string;
+  attempts: number; // начатых попыток этого Delegate
+  retries: number; // повторов внутри текущей попытки
+  returnTo: { state: 'waiting' | 'cancelled' | 'failed'; reason: DispatchReason | null } | null; // только у returning
+  returnTries: number; // попыток вернуть карточку
+  seenResult: string | null;
+  seenSummaryHash: string | null; // последнее увиденное в строке сессии
+  label: string | null; // метка сессии текущей попытки
+  runRef: string | null; // w-0054/s-900 или w-0054/r-31
+  lastSeenAt: string | null;
+  ackAt: string | null;
+  doneAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CardText = Parameters<typeof boardCardMessage>[0];
+
+export const ALIVE_STATES: ReadonlySet<DispatchState> = new Set<DispatchState>([
+  'waiting', 'starting', 'running', 'needs-you', 'returning',
+]);
+
+export function recordTag(rowId: string, attempt: number): string {
+  return `board record ${rowId}-${attempt}`;
+}
+
+/** Только список карточек, держащих места: его пишет хост в `detail`, фразу вокруг собирает окно. */
+export function aliveRunsList(cards: readonly { cardId: string; needsYou: boolean }[]): string {
+  return cards.map((c) => (c.needsYou ? `${c.cardId} (waits for you)` : c.cardId)).join(', ');
+}
+
+export function aliveRunsText(cards: readonly { cardId: string; needsYou: boolean }[]): string {
+  return `Waits: ${cards.length} board runs are already working: ${aliveRunsList(cards)}`;
+}
+
+export function sessionLabel(cardId: string, roleTitle: string, rowId: string, attempt: number): string {
+  return `${cardId} · ${roleTitle} · ${rowId}-${attempt}`;
+}
+
+// rowId — третьим аргументом: метка записи в первой строке нужна восстановлению (план её в сигнатуре не назвал).
+export function startText(card: CardText, attempt: number, rowId: string): string {
+  const first = `Started from the board by the person's Delegate (attempt ${attempt} of ${BOARD_ATTEMPTS_MAX}, ${recordTag(rowId, attempt)}).`;
+  return `${first}\n\n${boardCardMessage(card)}`;
+}
+
+export function recipeBrief(card: CardText): string {
+  const message = boardCardMessage(card);
+  if (message.length <= BOARD_BRIEF_MAX) return message;
+  return `${message.slice(0, BRIEF_CUT)}\n\n${BRIEF_TAIL}`;
+}
+
+export function recipeKey(cardId: string, rowId: string, attempt: number): string {
+  return `board:${cardId}:${rowId}-${attempt}`;
+}
+
+export interface StartGate {
+  now: number;
+  startsLastHour: number;
+  aliveRuns: number;
+  lastStartAt: number | null;
+  budgetFits: boolean;
+}
+
+export function startDecision(row: DispatchRow, gate: StartGate): { start: true } | { start: false; reason: DispatchReason } {
+  if (row.attempts >= BOARD_ATTEMPTS_MAX) return { start: false, reason: 'attempts-used' };
+  if (gate.startsLastHour >= BOARD_STARTS_PER_HOUR) return { start: false, reason: 'limit-hour' };
+  if (gate.aliveRuns >= BOARD_RUNS_ALIVE_MAX) return { start: false, reason: 'limit-alive' };
+  if (gate.lastStartAt !== null && gate.now - gate.lastStartAt < BOARD_START_SPACING_MS) {
+    return { start: false, reason: 'spacing' };
+  }
+  if (!gate.budgetFits) return { start: false, reason: 'limit-work' };
+  return { start: true };
+}
+
+export interface RunObservation {
+  card: 'backlog' | 'in-progress' | 'review' | 'done' | 'missing';
+  takenByRun: boolean;
+  session: {
+    lifecycle: 'pending' | 'active' | 'sleeping' | 'closed';
+    result: 'done' | 'failed' | null;
+    resultAt: string | null;
+    summaryFirstLine: string;
+    wakeBlockedSince: string | null;
+    waitsForHuman: boolean;
+  } | null;
+  room: {
+    archived: boolean;
+    liveLead: boolean;
+    plan: 'none' | 'proposed' | 'active' | 'completing' | 'completed' | 'cancelled';
+  } | null;
+  lastSignAt: number | null; // активность или письмо; смена итога и отчёта — ниже
+  reportChanged: boolean; // result или хэш summary отличаются от seenResult / seenSummaryHash записи
+}
+
+export type RunVerdict =
+  | { kind: 'keep'; seenAt: number | null }
+  | { kind: 'done' }
+  | { kind: 'review-without-card' }
+  | { kind: 'dead'; reason: 'session-closed' | 'room-archived'; returnCard: boolean }
+  | {
+      kind: 'needs-you';
+      reason: 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled';
+      detail: string;
+    }
+  | { kind: 'cancelled' };
+
+function ms(iso: string | null): number | null {
+  if (iso === null) return null;
+  const value = Date.parse(iso);
+  return Number.isNaN(value) ? null : value;
+}
+
+export function runVerdict(row: DispatchRow, seen: RunObservation, now: number): RunVerdict {
+  const { session, room } = seen;
+  // 1. Карточку увели: не трогать.
+  if ((row.trigger === 'delegate' || row.trigger === 'rule:in-progress') && !seen.takenByRun) {
+    return { kind: 'cancelled' };
+  }
+  // 2. Сдано.
+  if (seen.card === 'done') return { kind: 'done' };
+  if (row.trigger === 'rule:review' ? session?.result === 'done' : seen.card === 'review') return { kind: 'done' };
+  // 3. Смерть: только закрытая сессия или комната в архиве.
+  const returnCard = row.trigger !== 'rule:review';
+  if (session?.lifecycle === 'closed') return { kind: 'dead', reason: 'session-closed', returnCard };
+  if (room?.archived === true) return { kind: 'dead', reason: 'room-archived', returnCard };
+  // 4. Сдал без карточки.
+  if (session?.result === 'done' && seen.card === 'in-progress') {
+    const at = ms(session.resultAt);
+    if (at !== null && now - at >= BOARD_REPORT_GRACE_MS) return { kind: 'review-without-card' };
+  }
+  // 5. Ждёт человека, но карточку не двигает.
+  const ackAt = ms(row.ackAt);
+  const needsYou = (
+    reason: 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled',
+    detail = '',
+  ): RunVerdict =>
+    row.state === 'needs-you' && row.reason === reason
+      ? { kind: 'keep', seenAt: null }
+      : { kind: 'needs-you', reason, detail };
+  if (session?.result === 'failed') {
+    const at = ms(session.resultAt);
+    if (at !== null && (ackAt === null || at > ackAt)) {
+      const first = (session.summaryFirstLine.split('\n')[0] ?? '').slice(0, DETAIL_MAX);
+      return needsYou('reported-failed', first);
+    }
+  }
+  if (session !== null) {
+    const blocked = ms(session.wakeBlockedSince);
+    if (blocked !== null && (ackAt === null || blocked > ackAt)) return needsYou('cannot-wake');
+  }
+  if (room !== null && !room.liveLead) return needsYou('room-no-lead');
+  if (room?.plan === 'cancelled') return needsYou('plan-cancelled');
+  // 6. Ожидание человека не тикает аренду.
+  if (session?.waitsForHuman === true) return { kind: 'keep', seenAt: now };
+  // 7. Новый отчёт — признак жизни; иначе тишина.
+  if (seen.reportChanged) return { kind: 'keep', seenAt: now };
+  const signs = [ms(row.lastSeenAt), ackAt, seen.lastSignAt].filter((v): v is number => v !== null);
+  const lastLife = signs.length > 0 ? Math.max(...signs) : (ms(row.updatedAt) ?? now);
+  if (now - lastLife > BOARD_LEASE_IDLE_MS) return needsYou('silent');
+  // 8.
+  return { kind: 'keep', seenAt: null };
+}
+
+export function catchUp(row: DispatchRow, gap: { from: number; to: number }, index: number): Partial<DispatchRow> | null {
+  if (row.state === 'running' || row.state === 'needs-you') return { lastSeenAt: new Date(gap.to).toISOString() };
+  if (row.state !== 'waiting') return null; // starting, returning — решает хост
+  const startAt = ms(row.startAt);
+  if (startAt === null || startAt < gap.from) return null; // ждала предела до разрыва
+  if (startAt > gap.to) return null;
+  if (gap.to - gap.from > BOARD_OVERDUE_MAX_MS) return { state: 'expired', reason: 'overdue' };
+  return { startAt: new Date(gap.to + BOARD_START_DELAY_MS + index * BOARD_START_SPACING_MS).toISOString() };
+}

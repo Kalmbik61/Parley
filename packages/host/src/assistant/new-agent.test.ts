@@ -95,8 +95,13 @@ const base = {
 };
 const builtinReviewer = role('Reviewer', 'builtin', { models: { claude: 'opus', codex: 'gpt-5-codex' } });
 const codexTriager = role('Triager', 'codex', { provider: 'codex', model: 'gpt-5-codex' });
+const parleyWatcher = role('Watcher', 'parley');
 
 describe('chooseProvider', () => {
+  it('роль Parley не навязывает провайдера: названный принят, без названного — умолчание окна', async () => {
+    expect(await chooseProvider({ ...base, role: parleyWatcher, provider: 'codex' })).toMatchObject({ choice: { provider: { id: 'codex' } } });
+    expect(await chooseProvider({ ...base, role: parleyWatcher, fallback: 'codex' })).toMatchObject({ choice: { provider: { id: 'codex' } } });
+  });
   it('названный провайдер — по id и по подписи, без учёта регистра', async () => {
     expect(await chooseProvider({ ...base, provider: 'CODEX' })).toMatchObject({ choice: { provider: { id: 'codex' } } });
     expect(await chooseProvider({ ...base, provider: 'claude (work)' })).toMatchObject({ choice: { provider: { id: 'custom-claude-2' } } });

@@ -23,6 +23,8 @@ export interface TurnSpec {
 export interface TurnHandle {
   cancel(): void;
   readonly done: Promise<TurnEnd>;
+  /** pid процесса CLI; `null` — процесс не стартовал. Необязательное: подставные объекты в тестах ассистента его не задают. */
+  readonly pid?: number | null;
 }
 
 export const KILL_GRACE_MS = 2000;
@@ -57,7 +59,7 @@ export function runTurn(spec: TurnSpec, onEvent: (event: AssistantStreamEvent) =
     child = spawn(spec.command, [...spec.args], { cwd: spec.cwd, env: spec.env, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
     finish({ ok: false, kind: 'start', message: (error as Error).message });
-    return { cancel: () => {}, done };
+    return { cancel: () => {}, done, pid: null };
   }
 
   const feed = (line: string): void => {
@@ -91,5 +93,12 @@ export function runTurn(spec: TurnSpec, onEvent: (event: AssistantStreamEvent) =
     finish({ ok: false, kind: classifyAssistantError(message), message });
   });
 
-  return { cancel: () => finish({ ok: false, kind: 'cancelled', message: 'cancelled' }), done };
+  return {
+    cancel: () => finish({ ok: false, kind: 'cancelled', message: 'cancelled' }),
+    done,
+    // Без процесса (бинаря нет) у ChildProcess pid не задан: отдаём null.
+    get pid(): number | null {
+      return child?.pid ?? null;
+    },
+  };
 }

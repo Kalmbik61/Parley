@@ -25,6 +25,11 @@ import { seedTrust } from './trust-seed.js';
  *
  * Чего здесь нет и быть не может: выбор скилла моделью, экономия токенов, разметка человека, настоящий `codex skills/list`
  * и хуки настоящего Claude Code. Это живые проверки (`docs/research/2026-10-03-parley-integration-spike.md`).
+ *
+ * Запуск из сессии Parley: оболочка сессии несёт переменные `PARLEY_*`, `HARNAS_*`, `CLAUDE_*` и `SLASH_*`, и они просачиваются в
+ * запуски заглушек. Перед прогоном их надо снять (`unset $(env | grep -E '^(PARLEY_|HARNAS_|CLAUDE_|SLASH_)' | cut -d= -f1)`):
+ * `PARLEY_SKILL_NAVIGATOR`, `PARLEY_SKILL_LIST_REDUCED` (и его прежнее имя `HARNAS_SKILL_LIST_REDUCED`) и
+ * `SLASH_COMMAND_TOOL_CHAR_BUDGET` сами по себе красят в красный ещё два теста.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -214,7 +219,7 @@ test.describe('сквозная проверка апгрейда Parley, офл
     task?: string;
     worktree?: boolean;
     agent?: string;
-    role?: { source: 'builtin' | 'claude' | 'codex'; name: string };
+    role?: { source: 'builtin' | 'claude' | 'codex' | 'parley'; name: string };
     projectPath?: string;
   }
 
@@ -751,7 +756,7 @@ test.describe('сквозная проверка апгрейда Parley, офл
     expect(active.items[0]?.log.at(-1)?.note).toBe('Assignment changed; previous evidence invalidated.');
     expect(await agentCalls(verifier, workId, 'plan_verify', { planId: 'pl-01', rev: 0, item: 1, verdict: 'verified', note: 'Looks fine' })).toMatchObject({
       isError: true,
-      text: 'Plan revision or item changed; refresh get_map.',
+      text: 'Plan revision or item changed; call plan_tasks (checklist and verified plans) or get_map for the current revision.',
     });
     expect(await agentCalls(exec, workId, 'plan_submit', { planId: 'pl-01', rev: 0, item: 1, evidence: { text: 'Stale', artifacts: [] } })).toMatchObject({ isError: true });
 
@@ -816,7 +821,7 @@ test.describe('сквозная проверка апгрейда Parley, офл
     expect(layerOf(launch)).toContain(SESSION_LAYER_HEAD);
     await expect
       .poll(async () => (await notices()).find((notice) => notice.kind === 'memory-unreadable')?.text ?? '')
-      .toBe('Parley could not read project memory; resolve memory.md conflicts or access errors before the next launch.');
+      .toBe('Parley could not read project memory (memory-merge-conflict); resolve memory.md conflicts or access errors before the next launch.');
     expect(await readFile(path.join(project, '.parley', 'memory.md'), 'utf8')).toBe(conflicted);
 
     // Место под файл настроек сессии занято каталогом: отказ с безопасным кодом без путей, запись сессии и первый запуск целы.

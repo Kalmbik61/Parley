@@ -1,0 +1,48 @@
+import { useEffect } from 'react';
+import { useHostStore } from '../store/host.js';
+import { hostMethods } from '../lib/capabilities.js';
+import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+import type { AgentsBridge } from './agents-store.js';
+
+/**
+ * Держит список агентов свежим: читает при появлении `agents.list` у хоста и при каждом переподключении,
+ * перечитывает по `agents.changed` с `what: 'agents'`; запуски — по `what: 'runs'`; расписания — по `what: 'schedules'` и по `what: 'runs'` (последний запуск и признак «идёт» живут в строке расписания). Старый хост без метода — ни одного вызова.
+ * Метод `agents.list` в общий список обязательных не входит: у старого хоста вкладка просто пуста.
+ */
+export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
+  const status = useHostStore(s => s.status);
+  const connections = useHostStore(s => s.connections);
+  const methods = hostMethods(status);
+  const supported = methods.has('agents.list');
+  const runsSupported = supported && methods.has('agents.runs');
+  const schedulesSupported = supported && methods.has('agents.schedules');
+
+  useEffect(() => {
+    useParleyAgentsStore.setState({ supported });
+    if (!supported) { resetParleyAgents(); return; }
+    void useParleyAgentsStore.getState().load(bridge);
+  }, [bridge, supported, connections]);
+
+  // Запуски читаются при подключении и по `agents.changed` с `runs`; таймеров опроса нет. Хост без `agents.runs` — ни одного вызова.
+  useEffect(() => {
+    if (!runsSupported) { useParleyAgentsStore.getState().clearRuns(); return; }
+    void useParleyAgentsStore.getState().loadRuns(bridge);
+  }, [bridge, runsSupported, connections]);
+
+  // Расписания — так же: при подключении и по событию, без опроса; хост без `agents.schedules` — ни одного вызова.
+  useEffect(() => {
+    if (!schedulesSupported) { useParleyAgentsStore.getState().clearSchedules(); return; }
+    void useParleyAgentsStore.getState().loadSchedules(bridge);
+  }, [bridge, schedulesSupported, connections]);
+
+  useEffect(() => {
+    if (!supported) return;
+    return bridge.on('agents.changed', event => {
+      if (event.what === 'agents') void useParleyAgentsStore.getState().load(bridge);
+      if (event.what === 'runs' && runsSupported) void useParleyAgentsStore.getState().loadRuns(bridge);
+      if ((event.what === 'schedules' || event.what === 'runs') && schedulesSupported) void useParleyAgentsStore.getState().loadSchedules(bridge);
+    });
+  }, [bridge, supported, runsSupported, schedulesSupported]);
+
+  return null;
+}
