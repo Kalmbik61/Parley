@@ -571,7 +571,7 @@ describe('строка статуса не пишет в каталоги аге
 });
 
 describe('скилл агентов не пишет в каталоги агента (юридическая рамка, кусок 10)', () => {
-  // Скиллы `parley`, `minimal-development`, `parley-browser` и `research-swarm` кладутся в проект и в worktree сессий, а `~/.claude`, `~/.codex`, `~/.agents` и
+  // Скиллы `parley`, `minimal-development`, `parley-browser`, `research-swarm` и `parley-agent-builder` кладутся в проект и в worktree сессий, а `~/.claude`, `~/.codex`, `~/.agents` и
   // `~/.claude.json` не трогаются ни при каких условиях: ни установкой, ни учётом, ни строками exclude.
   it('домашняя папка после установки в проект и в worktree не изменилась ни на байт', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'frame-skill-'));
@@ -598,17 +598,19 @@ describe('скилл агентов не пишет в каталоги аген
       await installAgentSkill({ projectPath: path.join(home, '.claude') });
 
       expect(await snapshot(home)).toEqual(before);
-      // А в проекте и в worktree скиллы легли (parley, внутренний minimal-development, P39, parley-browser, этап D браузера, и research-swarm, рой v1):
+      // А в проекте и в worktree скиллы легли (parley, внутренний minimal-development, P39, parley-browser, этап D браузера, research-swarm, рой v1, и parley-agent-builder, агенты Parley):
       // проверка не прошла бы на пустом месте.
       expect(await readdir(path.join(project, '.agents', 'skills'))).toEqual([
         'minimal-development',
         'parley',
+        'parley-agent-builder',
         'parley-browser',
         'research-swarm',
       ]);
       expect(await readdir(path.join(worktree, '.claude', 'skills'))).toEqual([
         'minimal-development',
         'parley',
+        'parley-agent-builder',
         'parley-browser',
         'research-swarm',
       ]);

@@ -51,6 +51,7 @@ This is a stub. The full guide lives in Parley itself and matches the version of
 - To use registered MCP tools, discover the server and its tool input schema with \`mcp_find\`, then invoke the tool with \`mcp_call\`. See \`read_guide\` topic \`mcp\` for consent and access rules.
 - For the built-in browser (open, read and drive pages your human sees) load the parley-browser skill.
 - For a research swarm (create_swarm, or you are a queen) load the research-swarm skill.
+- For your own Parley agents (a reusable agent the human runs or schedules) load the parley-agent-builder skill.
 - There is no \`parley\` server — the skill is not for you: do nothing with it and do not invent tools.
 
 ## How to load the guide
