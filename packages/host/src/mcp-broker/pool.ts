@@ -522,6 +522,7 @@ export class McpPool {
       return;
     }
     entry.state = 'gone';
+    // Хвост уже вычищен соединением от значений секретов записи (`McpConnection.scrub`).
     const tail = entry.connection?.stderrTail() ?? '';
     const message = `server ${entry.serverId} exited (${exitLabel(entry, record)})${tail === '' ? '' : `: ${tail}`}`;
     entry.error = new McpPoolError('crashed', entry.serverId, message, {

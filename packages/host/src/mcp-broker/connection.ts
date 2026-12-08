@@ -264,7 +264,7 @@ export class McpConnection {
     client: Client,
     transport: Transport,
     stderr: StderrTail,
-    private readonly progressSecrets: readonly string[],
+    private readonly secrets: readonly string[],
     canElicit: () => boolean,
     log?: Log,
   ) {
@@ -281,7 +281,16 @@ export class McpConnection {
   /** В тексте прогресса сервер может повторить переданные ему значения. */
   progressMessage(message: string, argumentSecrets: readonly string[]): string | null {
     if (this.elicitations.hasPrivateInput) return null;
-    return safeText(message, [...this.progressSecrets, ...argumentSecrets].sort((a, b) => b.length - a.length));
+    return safeText(message, [...this.secrets, ...argumentSecrets].sort((a, b) => b.length - a.length));
+  }
+
+  /**
+   * Текст сервера (stderr, тело ответа, сообщение SDK) может повторить значения записи: env, заголовки,
+   * аргументы, URL. Перед тем как он уйдёт в ошибку и дойдёт до агента, их вычищает `safeText`;
+   * без разбора (переполнение списка секретов) текст не отдаётся вовсе.
+   */
+  scrub(text: string): string {
+    return safeText(text, this.secrets) ?? '';
   }
 
   /**
@@ -303,8 +312,9 @@ export class McpConnection {
       const uris = new Set(values.rootPaths?.().map((path) => pathToFileURL(path).href));
       return { roots: Array.from(uris, (uri) => ({ uri })) };
     });
-    const progressSecrets = secretValues({ ...record.transport, env: values.env, headers: values.headers });
-    const connection = new McpConnection(record.id, client, transport, stderr, progressSecrets, values.canElicit ?? (() => false), log);
+    // Список строится до попытки подключения: он нужен и прогрессу, и тексту ошибки подключения.
+    const secrets = secretValues({ ...record.transport, env: values.env, headers: values.headers });
+    const connection = new McpConnection(record.id, client, transport, stderr, secrets, values.canElicit ?? (() => false), log);
     if (record.sampling !== 'off') {
       client.setRequestHandler(CreateMessageRequestSchema, ({ params }, { signal }) => connection.sampling.handle(params, signal));
     }
@@ -327,14 +337,17 @@ export class McpConnection {
           : cause instanceof Error && cause.message !== ''
             ? cause.message
             : String(cause);
-      const tail = stderr.value;
+      // И сообщение SDK (для HTTP в нём тело ответа), и хвост stderr могут повторять секреты записи.
+      const safeReason = connection.scrub(reason) || 'connection failed';
+      const tail = connection.scrub(stderr.value);
       const message =
         tail === ''
-          ? `MCP server "${record.id}" failed to connect: ${reason}`
-          : `MCP server "${record.id}" failed to connect: ${reason}\nserver stderr (last ${STDERR_TAIL_BYTES} bytes):\n${tail}`;
+          ? `MCP server "${record.id}" failed to connect: ${safeReason}`
+          : `MCP server "${record.id}" failed to connect: ${safeReason}\nserver stderr (last ${STDERR_TAIL_BYTES} bytes):\n${tail}`;
       throw new McpConnectionError(
         message,
-        record.auth === 'oauth' ? { stderrTail: tail } : { cause, stderrTail: tail },
+        // `cause` не передаём: в нём то же сообщение SDK без вычистки.
+        { stderrTail: tail },
       );
     }
     return connection;
@@ -342,7 +355,7 @@ export class McpConnection {
 
   /** Хвост последних 2 КБ stderr процесса — пустая строка для HTTP/SSE (§4.3, ошибки падения пула). */
   stderrTail(): string {
-    return this.elicitations.hasPrivateInput ? '' : this.stderr.value;
+    return this.elicitations.hasPrivateInput ? '' : this.scrub(this.stderr.value);
   }
 
   async listTools(): Promise<Tool[]> {
