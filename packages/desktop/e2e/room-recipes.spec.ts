@@ -101,7 +101,7 @@ test.describe('рецепты комнат (P26)', () => {
     // Состав и режим из рецепта; поля остаются редактируемыми.
     await expect(dialog.getByRole('heading', { name: 'New room' })).toBeVisible();
     await expect(dialog.locator('[data-agent-row]')).toHaveCount(2);
-    await expect(dialog.getByRole('combobox', { name: 'Mode', exact: true })).toHaveText('Free');
+    await expect(dialog.getByRole('combobox', { name: 'Mode', exact: true })).toHaveText('Lightweight');
     await expect(dialog.locator('[data-recipe-description]')).toContainText('Review correctness and design');
     await expect(dialog.getByRole('button', { name: 'Lead', exact: true })).toHaveCount(1);
     await expect(dialog.getByRole('combobox', { name: 'Role' }).first()).toBeEnabled();
