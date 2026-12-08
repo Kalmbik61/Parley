@@ -75,7 +75,7 @@ Call \`propose_agent\` with:
 
 The answers:
 - "proposed: ap-NN; it waits for the human in the Agents tab": done, now it is the human's turn;
-- "already proposed": the same proposal is waiting;
+- "already proposed: ap-NN": a proposal with this \`stem\` is already waiting, whoever made it; if yours is a different agent, pick another \`stem\`;
 - the file name is taken: an agent with this \`stem\` exists; pick another stem;
 - the list of proposals is full: the human has to review it first;
 - "invalid": the text names the field to fix.
