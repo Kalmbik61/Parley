@@ -323,3 +323,16 @@ it('русский каталог содержит «Все агенты»', () 
   expect(collaborationStrings.en.parleyAgents.listTitle).toBe('All agents');
   expect(collaborationStrings.ru.parleyAgents.listTitle).toBe('Все агенты');
 });
+
+it('строка агента: один блок со значками Run now и Edit; без agents.runNow — только Edit', () => {
+  ready({ agents: [agent('a')] });
+  connectRuns(['agents.list', 'agents.runNow', 'agents.runs']);
+  render(<AgentsView bridge={createFakeBridge()} />);
+  const names = (): string[] => Array.from(document.querySelectorAll('[data-agent="a"] [data-row-actions] button')).map(b => b.getAttribute('aria-label') ?? '');
+  expect(names()).toEqual(['Run now: Name a', 'Edit: Name a']);
+  expect(document.querySelector('[data-agent="a"] [data-row-actions] button')?.getAttribute('title')).toBe('Run now');
+  cleanup();
+  connectRuns(['agents.list']);
+  render(<AgentsView bridge={createFakeBridge()} />);
+  expect(names()).toEqual(['Edit: Name a']);
+});

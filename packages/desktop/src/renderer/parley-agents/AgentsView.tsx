@@ -1,6 +1,6 @@
 /** Вид вкладки «Agents»: шапка с «New agent» и значком Refresh справа, блок «On schedule», список агентов с «Run now», запуски и файлы, которые не удалось прочитать. */
 import { useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Pencil, Play, RefreshCw } from 'lucide-react';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
@@ -8,6 +8,7 @@ import { hostMethods } from '../lib/capabilities.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING, BLOCKS_GAP } from './block-style.js';
 import { AgentForm } from './AgentForm.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { RowActions } from './RowActions.js';
 import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
 import { RunsList } from './RunsList.js';
@@ -100,8 +101,10 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
               <li key={agent.id} className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-2.5 text-sm" data-agent={agent.stem}>
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 flex-1 truncate font-medium" title={agent.name}>{agent.name}</span>
-                  {canRun && <button type="button" className={BUTTON} aria-label={`${S.parleyAgents.runs.runNow}: ${agent.name}`} onClick={() => setRunNow(agent.stem)}>{S.parleyAgents.runs.runNow}</button>}
-                  <button type="button" className={BUTTON} aria-label={`${S.parleyAgents.edit}: ${agent.name}`} onClick={() => setForm(agent.stem)}>{S.parleyAgents.edit}</button>
+                  <RowActions actions={[
+                    ...(canRun ? [{ key: 'run', icon: Play, title: S.parleyAgents.runs.runNow, label: `${S.parleyAgents.runs.runNow}: ${agent.name}`, onClick: () => setRunNow(agent.stem) }] : []),
+                    { key: 'edit', icon: Pencil, title: S.parleyAgents.edit, label: `${S.parleyAgents.edit}: ${agent.name}`, onClick: () => setForm(agent.stem) },
+                  ]} />
                 </span>
                 <span className="truncate text-muted-foreground" title={agent.description}>{agent.description}</span>
                 <span className="flex min-w-0 flex-wrap gap-1 text-xs text-muted-foreground">

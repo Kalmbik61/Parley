@@ -7,6 +7,7 @@
  * Время — раз в минуту (`useNow`), опроса нет.
  */
 import { useEffect, useRef, useState } from 'react';
+import { Pause, Pencil, Play, Square, StepForward, Trash2 } from 'lucide-react';
 import type { ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
@@ -16,6 +17,7 @@ import { relativeTime } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
+import { RowActions } from './RowActions.js';
 import { hostSentence, runStateText } from './run-text.js';
 import { everyText, isWaiting, scheduleStateText } from './schedule-text.js';
 
@@ -132,14 +134,16 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
           </div>
         </div>
       ) : (
-        <span className="flex min-w-0 flex-wrap items-center gap-1">
-          {can.run && <button type="button" className={BUTTON} disabled={runBusy} aria-label={`${L.runNow}: ${name}`} onClick={() => void runNow()}>{L.runNow}</button>}
-          {can.set && (paused
-            ? <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.resume}: ${name}`} onClick={() => void setState('active')}>{L.resume}</button>
-            : <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.pause}: ${name}`} onClick={() => void setState('paused')}>{L.pause}</button>)}
-          {can.cancel && cancellableRunId !== null && <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.cancelRun}: ${name}`} data-schedule-cancel-run onClick={() => void cancelRun(cancellableRunId)}>{L.cancelRun}</button>}
-          {can.save && <button type="button" className={BUTTON} disabled={busy} aria-label={`${L.edit}: ${name}`} onClick={() => onEdit(schedule.id)}>{L.edit}</button>}
-          {can.remove && <button type="button" className={`${BUTTON} ml-auto`} disabled={busy} aria-label={`${L.delete}: ${name}`} onClick={() => setConfirmDelete(true)}>{L.delete}</button>}
+        <span className="flex min-w-0 items-center">
+          <RowActions actions={[
+            ...(can.run ? [{ key: 'run', icon: Play, title: L.runNow, label: `${L.runNow}: ${name}`, disabled: runBusy, onClick: () => void runNow() }] : []),
+            ...(can.set ? [paused
+              ? { key: 'resume', icon: StepForward, title: L.resume, label: `${L.resume}: ${name}`, disabled: busy, onClick: () => void setState('active') }
+              : { key: 'pause', icon: Pause, title: L.pause, label: `${L.pause}: ${name}`, disabled: busy, onClick: () => void setState('paused') }] : []),
+            ...(can.cancel && cancellableRunId !== null ? [{ key: 'cancel', icon: Square, title: L.cancelRun, label: `${L.cancelRun}: ${name}`, disabled: busy, dataAttr: 'data-schedule-cancel-run', onClick: () => void cancelRun(cancellableRunId) }] : []),
+            ...(can.save ? [{ key: 'edit', icon: Pencil, title: L.edit, label: `${L.edit}: ${name}`, disabled: busy, onClick: () => onEdit(schedule.id) }] : []),
+            ...(can.remove ? [{ key: 'delete', icon: Trash2, title: L.delete, label: `${L.delete}: ${name}`, disabled: busy, destructive: true, onClick: () => setConfirmDelete(true) }] : []),
+          ]} />
         </span>
       )}
     </li>

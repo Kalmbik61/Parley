@@ -323,3 +323,31 @@ it('блок «On schedule»: заголовок без линии слева, �
   expect(BLOCK_BODY.split(' ').every(c => body.classList.contains(c))).toBe(true);
   expect(body.querySelector('[data-schedule]')).not.toBeNull();
 });
+
+const segments = (): string[] => Array.from(document.querySelectorAll('[data-schedule="s1"] [data-row-actions] button')).map(b => b.getAttribute('aria-label') ?? '');
+
+it('блок действий: активное — Run now, Pause, Edit, Delete; у каждого сегмента title и нет видимого текста', () => {
+  setup([makeSchedule('s1')]);
+  expect(segments()).toEqual(['Run now', 'Pause', 'Edit', 'Delete'].map(w => `${w}: Night Watch`));
+  expect(document.querySelectorAll('[data-schedule="s1"] [data-row-actions]').length).toBe(1);
+  document.querySelectorAll('[data-schedule="s1"] [data-row-actions] button').forEach(b => {
+    expect(b.getAttribute('title')).toBe((b.getAttribute('aria-label') ?? '').split(':')[0]);
+    expect(b.textContent).toBe('');
+  });
+});
+
+it('блок действий: у приостановленного Resume вместо Pause; с живым запуском Cancel run между Pause и Edit', () => {
+  setup([makeSchedule('s1', { state: 'paused', pauseReason: 'user' })]);
+  expect(segments()).toEqual(['Run now', 'Resume', 'Edit', 'Delete'].map(w => `${w}: Night Watch`));
+  cleanup();
+  setup([makeSchedule('s1', { running: true, aliveRunId: 'r9' })]);
+  expect(segments()).toEqual(['Run now', 'Pause', 'Cancel run', 'Edit', 'Delete'].map(w => `${w}: Night Watch`));
+});
+
+it('блок действий: сегмент без возможности отсутствует; без всех — блока нет', () => {
+  setup([makeSchedule('s1')], { can: { ...CAN, remove: false, run: false } });
+  expect(segments()).toEqual(['Pause: Night Watch', 'Edit: Night Watch']);
+  cleanup();
+  setup([makeSchedule('s1')], { can: { save: false, set: false, remove: false, run: false, cancel: false } });
+  expect(document.querySelector('[data-row-actions]')).toBeNull();
+});
