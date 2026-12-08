@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Added
+
+- **Agents can propose an agent for you.** Any session can propose an agent of yours with the new propose_agent tool — ask it for one in your own words. The proposal waits in the Agents tab, where you read its instructions and choose Add, Edit & add or Dismiss; nothing is created without you. The built-in parley-agent-builder skill tells sessions how to write a narrow agent.
+
 ## 0.43.0
 
 ### Added

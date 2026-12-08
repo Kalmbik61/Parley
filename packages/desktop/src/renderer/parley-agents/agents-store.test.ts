@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AgentSummary } from '@parley/protocol';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
-import { makeRun, makeSchedule } from './fixtures.js';
+import { makeProposal, makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const agent = (stem: string): AgentSummary => ({ stem, id: `parley:${stem}`, name: stem, description: `d ${stem}`, tools: ['files'], hash: 'h' });
@@ -148,5 +148,35 @@ describe('agents-store', () => {
     useParleyAgentsStore.setState({ schedules: [makeSchedule('x')] });
     resetParleyAgents();
     expect(useParleyAgentsStore.getState().schedules).toEqual([]);
+  });
+});
+
+describe('agents-store: предложения', () => {
+  it('loadProposals кладёт список', async () => {
+    const bridge = createFakeBridge();
+    bridge.setHandler('agents.proposals', () => ({ proposals: [makeProposal('p1')] }));
+    await useParleyAgentsStore.getState().loadProposals(bridge);
+    expect(useParleyAgentsStore.getState().proposals.map(row => row.id)).toEqual(['p1']);
+  });
+
+  it('отказ хоста даёт пустой список и не трогает status', async () => {
+    const bridge = createFakeBridge();
+    useParleyAgentsStore.setState({ status: 'ready', proposals: [makeProposal('p1')] });
+    bridge.setHandler('agents.proposals', () => { throw new Error('no method'); });
+    await useParleyAgentsStore.getState().loadProposals(bridge);
+    expect(useParleyAgentsStore.getState().proposals).toEqual([]);
+    expect(useParleyAgentsStore.getState().status).toBe('ready');
+  });
+
+  it('поздний ответ не затирает более новый', async () => {
+    const bridge = createFakeBridge();
+    const first = deferred<{ proposals: ReturnType<typeof makeProposal>[] }>();
+    bridge.setHandler('agents.proposals', () => first.promise);
+    const slow = useParleyAgentsStore.getState().loadProposals(bridge);
+    bridge.setHandler('agents.proposals', () => ({ proposals: [makeProposal('new')] }));
+    await useParleyAgentsStore.getState().loadProposals(bridge);
+    first.resolve({ proposals: [makeProposal('old')] });
+    await slow;
+    expect(useParleyAgentsStore.getState().proposals.map(row => row.id)).toEqual(['new']);
   });
 });

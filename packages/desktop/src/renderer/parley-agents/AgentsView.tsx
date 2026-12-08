@@ -1,6 +1,7 @@
 /** Вид вкладки «Agents»: шапка с «New agent» и значком Refresh справа, блок «On schedule», список агентов с «Run now», запуски и файлы, которые не удалось прочитать. */
 import { useEffect, useState } from 'react';
 import { Pencil, Play, RefreshCw } from 'lucide-react';
+import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
@@ -8,6 +9,7 @@ import { hostMethods } from '../lib/capabilities.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING, BLOCKS_GAP } from './block-style.js';
 import { AgentForm } from './AgentForm.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { ProposalStrip } from './ProposalStrip.js';
 import { RowActions } from './RowActions.js';
 import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
@@ -33,17 +35,22 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const schedules = useParleyAgentsStore(s => s.schedules);
   const budget = useParleyAgentsStore(s => s.budget);
   const schedulesFailed = useParleyAgentsStore(s => s.schedulesFailed);
+  const proposals = useParleyAgentsStore(s => s.proposals);
   const load = useParleyAgentsStore(s => s.load);
+  const loadProposals = useParleyAgentsStore(s => s.loadProposals);
   const loadRuns = useParleyAgentsStore(s => s.loadRuns);
   const loadSchedules = useParleyAgentsStore(s => s.loadSchedules);
   const hostStatus = useHostStore(s => s.status);
   const methods = hostMethods(hostStatus);
   const canRun = methods.has('agents.runNow');
   const showRuns = methods.has('agents.runs');
+  const showProposals = methods.has('agents.proposals');
   /** Блок расписаний есть, только если хост умеет `agents.schedules`; каждая кнопка — только если есть её метод. */
   const showSchedules = methods.has('agents.schedules');
   const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun, cancel: methods.has('agents.cancelRun') };
   /** Открытая форма: `'new'` — новый агент, строка — имя файла правимого; `null` — виден список. */
+  /** Предложение, открытое в форме «Edit & add»; `null` — не открыто. */
+  const [proposalForm, setProposalForm] = useState<AgentProposalView | null>(null);
   const [form, setForm] = useState<'new' | string | null>(null);
   /** Открытая форма расписания: `'new'` — новое, строка — id правимого; `null` — не открыта. */
   const [scheduleForm, setScheduleForm] = useState<'new' | string | null>(null);
@@ -52,8 +59,8 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   /** Запуск, открытый в подробностях. */
   const [openRun, setOpenRun] = useState<string | null>(null);
 
-  const listOnScreen = supported && form === null && scheduleForm === null && runNow === null && openRun === null;
-  const refresh = (): void => { void load(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
+  const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null;
+  const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
   /** Пока на экране список, возврат в окно перечитывает то же, что Refresh; формы не трогаем. */
   useEffect(() => {
     if (!listOnScreen) return;
@@ -65,11 +72,12 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
   if (form !== null) return <AgentForm bridge={bridge} stem={form === 'new' ? null : form} onClose={() => setForm(null)} />;
+  if (proposalForm !== null) return <AgentForm bridge={bridge} stem={null} proposal={proposalForm} onClose={() => setProposalForm(null)} />;
   if (scheduleForm !== null) return <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} onClose={() => setScheduleForm(null)} />;
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />;
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
-  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0;
+  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0 && proposals.length === 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
@@ -90,6 +98,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
         </div>
       )}
       <div className={`scrollbar-sleek flex min-h-0 flex-1 flex-col ${BLOCKS_GAP} overflow-y-auto pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]`}>
+        <ProposalStrip bridge={bridge} proposals={proposals} onEdit={setProposalForm} />
         {showSchedules && <ScheduleList bridge={bridge} schedules={schedules} budget={budget} readFailed={schedulesFailed} can={scheduleCan}
           onNew={() => setScheduleForm('new')} onEdit={setScheduleForm} />}
         {agents.length > 0 && (

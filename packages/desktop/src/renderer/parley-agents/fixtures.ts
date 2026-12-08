@@ -1,4 +1,4 @@
-import type { AgentRunDetail, AgentRunView, ScheduleView } from '@parley/protocol';
+import type { AgentProposalView, AgentRunDetail, AgentRunView, ScheduleView } from '@parley/protocol';
 
 /** Запись запуска для тестов вкладки. */
 export const makeRun = (id: string, patch: Partial<AgentRunView> = {}): AgentRunView => ({
@@ -17,4 +17,10 @@ export const makeSchedule = (id: string, patch: Partial<ScheduleView> = {}): Sch
   nextDueAt: '2026-12-07T12:12:00.000Z', expiresAt: '2026-12-14T12:00:00.000Z', failures: 0,
   createdAt: '2026-12-07T10:00:00.000Z', updatedAt: '2026-12-07T10:00:00.000Z',
   agentName: 'Night Watch', running: false, aliveRunId: null, lastRun: null, ...patch,
+});
+
+/** Предложение агента для тестов вкладки. */
+export const makeProposal = (id: string, patch: Partial<AgentProposalView> = {}): AgentProposalView => ({
+  id, stem: `stem-${id}`, name: `Proposal ${id}`, description: `Does ${id}`, tools: ['files'], instructions: `Line one of ${id}\nLine two`,
+  why: `Because ${id}`, by: { workId: 'w-1', sessionId: 's-7' }, createdAt: '2026-12-08T10:00:00.000Z', ...patch,
 });

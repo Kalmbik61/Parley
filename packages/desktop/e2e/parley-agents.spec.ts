@@ -1,6 +1,7 @@
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { proposeAgent } from '@parley/core';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
@@ -183,5 +184,91 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     expect(await exists(path.join(agentsDir, 'reviewer.md'))).toBe(true);
     expect(await exists(path.join(agentsDir, 'broken.md'))).toBe(true);
 
+  });
+
+  test('предложения агентов: Add, Edit & add, картинки в обеих темах', async () => {
+    test.setTimeout(180_000);
+    const agentsDir = path.join(home, 'agents');
+    // Предложения кладутся в дом через `proposeAgent` до старта окна (`by: null` — не из сессии).
+    const first = await proposeAgent({
+      stem: 'release-notes', name: 'Release notes', description: 'Drafts release notes from the merged pull requests of the week, in plain words for people who use the product.',
+      tools: ['files', 'git'], instructions: 'List the merged pull requests.\nGroup them by area.\nWrite one plain sentence for each.',
+      why: 'The release notes are written by hand every week and the same steps repeat each time.', by: null,
+    }, home);
+    const second = await proposeAgent({
+      stem: 'dep-checker', name: 'Dependency checker', description: 'Looks for outdated dependencies.',
+      tools: [], instructions: 'Read the lock file and list the outdated packages.', why: 'Outdated packages pile up unnoticed.', by: null,
+    }, home);
+    expect(first.status).toBe('pending');
+    expect(second.status).toBe('pending');
+
+    const env = { ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubAgent, PARLEY_TERMINAL_RENDERER: 'dom' };
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'e2e-parley-proposals', goal: '' });
+    await call(window, 'sessions.create', { projectPath: project, workId, provider: 'claude', label: 'host', task: '', parent: null });
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    await workCard.click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+    await expect(window.locator('[role="tab"][data-tab-id="agents"]')).toHaveAttribute('data-active', 'true');
+
+    // ── 1. Блок и две карточки ────────────────────────────────────────────────────────────────────────────────
+    const block = window.getByRole('region', { name: 'Proposed by agents' });
+    await expect(block).toBeVisible({ timeout: 20_000 });
+    const cardOne = block.locator('[data-proposal]').filter({ hasText: 'Release notes' });
+    const cardTwo = block.locator('[data-proposal]').filter({ hasText: 'Dependency checker' });
+    await expect(block.locator('[data-proposal]')).toHaveCount(2);
+    await expect(cardOne).toContainText('release-notes.md');
+    await expect(cardOne).toContainText('Drafts release notes from the merged pull requests');
+    await expect(cardOne).toContainText('Why: The release notes are written by hand');
+    await expect(cardTwo).toContainText('dep-checker.md');
+    await expect(cardTwo).toContainText('Looks for outdated dependencies.');
+    await expect(cardTwo).toContainText('Why: Outdated packages pile up unnoticed.');
+    // Снимок `proposal`: инструкции закрыты, первая карточка целиком.
+    await cardOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'proposal');
+    // Снимок `proposal-open`: инструкции раскрыты, кнопки карточки подводятся в кадр, если помещаются.
+    await cardOne.locator('summary').click();
+    await expect(cardOne.locator('pre')).toContainText('Group them by area.');
+    await cardOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'proposal-open');
+
+    // ── 2. «Add» на первой карточке ───────────────────────────────────────────────────────────────────────────
+    await cardOne.getByRole('button', { name: 'Add: Release notes', exact: true }).click();
+    await expect(window.locator('[data-proposal]').filter({ hasText: 'Release notes' })).toHaveCount(0, { timeout: 20_000 });
+    await expect(window.locator('[data-agent="release-notes"]')).toBeVisible({ timeout: 20_000 });
+    const added = path.join(agentsDir, 'release-notes.md');
+    await expect.poll(() => exists(added), { timeout: 20_000 }).toBe(true);
+    const addedText = await readFile(added, 'utf8');
+    expect(addedText).toContain('name: "Release notes"');
+    expect(addedText).toContain('List the merged pull requests.\nGroup them by area.\nWrite one plain sentence for each.');
+    const afterAdd = await call<{ proposals: { stem: string }[] }>(window, 'agents.proposals', {});
+    expect(afterAdd.proposals.map(row => row.stem)).toEqual(['dep-checker']);
+
+    // ── 3. «Edit & add» на второй: форма с полями предложения, правка имени файла и описания ─────────────────
+    await window.locator('[data-proposal]').filter({ hasText: 'Dependency checker' }).getByRole('button', { name: 'Edit & add: Dependency checker', exact: true }).click();
+    const form = window.locator('[data-agent-form]');
+    await expect(form).toBeVisible();
+    await expect(window.getByRole('heading', { name: 'Proposed agent', exact: true })).toBeVisible();
+    await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Dependency checker');
+    await expect(form.getByLabel('File name', { exact: true })).toHaveValue('dep-checker');
+    await expect(form.getByLabel('Description', { exact: true })).toHaveValue('Looks for outdated dependencies.');
+    await expect(form.getByLabel('Instructions', { exact: true })).toHaveValue('Read the lock file and list the outdated packages.');
+    await snapBoth(electronApp, window, 'proposal-form');
+    await form.getByLabel('File name', { exact: true }).fill('deps');
+    await form.getByLabel('Description', { exact: true }).fill('Lists outdated packages from the lock file.');
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(form).toHaveCount(0, { timeout: 20_000 });
+    await expect(window.locator('[data-agent="deps"]')).toBeVisible({ timeout: 20_000 });
+    await expect(window.locator('[data-agent="deps"]')).toContainText('Lists outdated packages from the lock file.');
+    await expect.poll(() => exists(path.join(agentsDir, 'deps.md')), { timeout: 20_000 }).toBe(true);
+    expect(await exists(path.join(agentsDir, 'dep-checker.md'))).toBe(false);
+    await expect(window.getByRole('region', { name: 'Proposed by agents' })).toHaveCount(0);
+    const afterEdit = await call<{ proposals: unknown[] }>(window, 'agents.proposals', {});
+    expect(afterEdit.proposals).toEqual([]);
   });
 });

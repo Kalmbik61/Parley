@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { errorText, S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentForm } from './AgentForm.js';
-import { resetParleyAgents } from './agents-store.js';
+import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const F = S.parleyAgents.form;
 beforeEach(() => { resetParleyAgents(); });
@@ -176,4 +176,71 @@ it('Back закрывает форму без вызова хоста', () => {
   fireEvent.click(screen.getByRole('button', { name: F.back }));
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(bridge.calls.length).toBe(0);
+});
+
+const proposal = { id: 'p1', stem: 'night-owl', name: 'Night Owl', description: 'Reads logs', tools: ['git'], instructions: 'Watch.\n', why: 'w', by: null, createdAt: '2026-12-08T10:00:00.000Z' };
+const accepts = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.acceptProposal');
+
+it('предложение: форма открыта с его полями, имя файла не выводится из имени, Delete нет', () => {
+  render(<AgentForm bridge={createFakeBridge()} stem={null} proposal={proposal} onClose={() => {}} />);
+  expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Night Owl');
+  expect((screen.getByLabelText(F.file) as HTMLInputElement).value).toBe('night-owl');
+  expect((screen.getByLabelText(F.file) as HTMLInputElement).disabled).toBe(false);
+  expect((screen.getByLabelText(F.description) as HTMLInputElement).value).toBe('Reads logs');
+  expect((screen.getByLabelText(F.instructions) as HTMLTextAreaElement).value).toBe('Watch.\n');
+  expect(screen.getByLabelText(F.git).getAttribute('data-state')).toBe('checked');
+  type(F.name, 'Other');
+  expect((screen.getByLabelText(F.file) as HTMLInputElement).value).toBe('night-owl');
+  expect(screen.queryByRole('button', { name: F.deleteAgent })).toBeNull();
+});
+
+it('предложение: сохранение шлёт acceptProposal с правкой и не зовёт agents.save; предложение уходит из стора', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.acceptProposal', ({ id }) => ({ status: 'saved', id }));
+  bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
+  useParleyAgentsStore.setState({ proposals: [proposal] });
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} proposal={proposal} onClose={onClose} />);
+  type(F.name, 'Edited');
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(accepts(bridge)[0]!.params).toEqual({
+    id: 'p1', edit: { stem: 'night-owl', name: 'Edited', description: 'Reads logs', tools: ['git'], instructions: 'Watch.\n' },
+  });
+  expect(saves(bridge)).toHaveLength(0);
+  expect(useParleyAgentsStore.getState().proposals).toEqual([]);
+});
+
+it('предложение: exists — сообщение без Replace, форма остаётся', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.acceptProposal', () => ({ status: 'exists' }));
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} proposal={proposal} onClose={onClose} />);
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  await screen.findByText(F.existsProposal('night-owl'));
+  expect(screen.getByRole('button', { name: F.rename })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: F.replace })).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('предложение: Back закрывает форму и не зовёт хост', () => {
+  const bridge = createFakeBridge();
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} proposal={proposal} onClose={onClose} />);
+  fireEvent.click(screen.getByRole('button', { name: F.back }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(bridge.calls).toHaveLength(0);
+});
+
+it('заголовок: у предложения свой, у нового агента и правки — прежние', async () => {
+  const { unmount } = render(<AgentForm bridge={createFakeBridge()} stem={null} proposal={proposal} onClose={() => {}} />);
+  expect(screen.getByRole('heading', { name: F.titleProposal })).toBeTruthy();
+  unmount();
+  const second = render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.getByRole('heading', { name: F.titleNew })).toBeTruthy();
+  second.unmount();
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  render(<AgentForm bridge={bridge} stem="old" onClose={() => {}} />);
+  expect(screen.getByRole('heading', { name: F.titleEdit })).toBeTruthy();
 });

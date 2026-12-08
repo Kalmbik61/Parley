@@ -7,7 +7,7 @@ import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentsView } from './AgentsView.js';
 import { BLOCK_BODY } from './block-style.js';
 import { useHostStore } from '../store/host.js';
-import { makeDetail, makeRun, makeSchedule } from './fixtures.js';
+import { makeDetail, makeProposal, makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const agent = (stem: string, tools: string[] = []): AgentSummary => ({ stem, id: `parley:${stem}`, name: `Name ${stem}`, description: `Desc ${stem}`, tools, hash: 'h' });
@@ -335,4 +335,34 @@ it('строка агента: один блок со значками Run now �
   connectRuns(['agents.list']);
   render(<AgentsView bridge={createFakeBridge()} />);
   expect(names()).toEqual(['Edit: Name a']);
+});
+
+it('предложения: блок над «On schedule»; Refresh читает и их; «Edit & add» открывает форму с полями', async () => {
+  connectRuns(['agents.list', 'agents.schedules', 'agents.proposals']);
+  ready({ proposals: [makeProposal('p1')] });
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  bridge.setHandler('agents.schedules', () => ({ schedules: [], budget: { usedMinutes: 0, limitMinutes: 60 } }));
+  bridge.setHandler('agents.proposals', () => ({ proposals: [makeProposal('p1')] }));
+  render(<AgentsView bridge={bridge} />);
+  const block = screen.getByRole('heading', { name: S.parleyAgents.proposals.title });
+  const schedule = screen.getByRole('region', { name: S.parleyAgents.schedules.title });
+  expect(block.compareDocumentPosition(schedule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
+  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.proposals').length).toBe(1));
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.proposals.editAdd}: Proposal p1` }));
+  expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Proposal p1');
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.back }));
+  expect(screen.getByRole('article', { name: 'Proposal p1' })).toBeTruthy();
+});
+
+it('пустое состояние не показывается при предложениях; без них — как раньше', () => {
+  ready({ proposals: [makeProposal('p1')] });
+  const { unmount } = render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.getByRole('heading', { name: S.parleyAgents.proposals.title })).toBeTruthy();
+  expect(screen.queryByText(S.parleyAgents.empty)).toBeNull();
+  unmount();
+  ready({ proposals: [] });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.getByText(S.parleyAgents.empty)).toBeTruthy();
 });

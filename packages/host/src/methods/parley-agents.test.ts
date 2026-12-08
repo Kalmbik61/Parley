@@ -1,7 +1,7 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentFileText, AGENT_FILE_STEM, openMemoryDb, PROVIDERS, readParleyAgent } from '@parley/core';
+import { agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { METHODS, parleyAgentsMethodSchemas } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
@@ -28,7 +28,7 @@ beforeEach(async () => {
 afterEach(async () => { await removeHome(home); });
 
 const request = (): RequestInfo => ({ client: {} as RequestInfo['client'], host: { broadcast } as unknown as RequestInfo['host'] });
-async function call<M extends 'agents.list' | 'agents.get' | 'agents.save' | 'agents.delete'>(method: M, params: Params<M>): Promise<Result<M>> {
+async function call<M extends 'agents.list' | 'agents.get' | 'agents.save' | 'agents.delete' | 'agents.proposals' | 'agents.acceptProposal' | 'agents.dismissProposal'>(method: M, params: Params<M>): Promise<Result<M>> {
   // Параметры проходят ту же схему, что и на проводе: ошибка параметров бросается до обработчика.
   const parsed = METHODS[method].parse(params) as Params<M>;
   return (handlers[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
@@ -142,7 +142,7 @@ describe('agents.* хоста', () => {
     for (const value of ['a', 'A_b-1', 'x'.repeat(64), 'x'.repeat(65), '', '-a', '_a', 'a.b', 'a/b', 'а']) {
       expect(accepts(value), value).toBe(AGENT_FILE_STEM.test(value));
     }
-    for (const name of ['agents.list', 'agents.get', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule']) expect(isRemoteForbidden(name), name).toBe(true);
+    for (const name of ['agents.list', 'agents.get', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
   });
 });
 
@@ -903,5 +903,76 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(escape).toBe('Schedule for "Build watcher" is paused: something outside the agent\'s tools ran during a run, so schedules on the same CLI are paused.');
     expect(escape).not.toMatch(/agent (ran|tried|broke|escaped|used|violated)/i);
     expect(scheduleNotice('Build watcher', 'failures', at)).toEqual({ kind: 'agent-schedule-paused', ref: null, text: scheduleNoticeText('Build watcher', 'failures'), at: at.toISOString() });
+  });
+});
+
+describe('agents.proposals, agents.acceptProposal, agents.dismissProposal', () => {
+  const propose = async (stem = 'helper'): Promise<string> => {
+    const result = await proposeAgent({ stem, name: 'Helper', description: 'Helps', tools: ['files'], instructions: 'Help.\n', why: 'Seen often', by: { workId: 'w-1', sessionId: 's-1' } }, home);
+    if (result.status !== 'pending') throw new Error(result.status);
+    return result.id;
+  };
+
+  it('proposals отдаёт то, что записал proposeAgent', async () => {
+    expect(await call('agents.proposals', {})).toEqual({ proposals: [] });
+    const id = await propose();
+    const { proposals } = await call('agents.proposals', {});
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({ id, stem: 'helper', name: 'Helper', description: 'Helps', tools: ['files'], instructions: 'Help.\n', why: 'Seen often', by: { workId: 'w-1', sessionId: 's-1' } });
+    expect(typeof proposals[0]?.createdAt).toBe('string');
+  });
+
+  it('accept создаёт файл, снимает предложение и шлёт agents.changed один раз', async () => {
+    const id = await propose();
+    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'saved', id: 'parley:helper' });
+    expect(await readFile(path.join(dir(), 'helper.md'), 'utf8')).toBe(agentFileText({ name: 'Helper', description: 'Helps', tools: ['files'], instructions: 'Help.\n' }));
+    expect(await listAgentProposals(home)).toEqual([]);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledWith('agents.changed', { what: 'agents' });
+  });
+
+  it('событие accept приходит, когда предложения в списке уже нет', async () => {
+    const id = await propose();
+    const seen: number[] = [];
+    broadcast.mockImplementation(() => { void listAgentProposals(home).then((rows) => seen.push(rows.length)); });
+    await call('agents.acceptProposal', { id });
+    await vi.waitFor(() => expect(seen).toEqual([0]));
+    expect(broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('accept с edit пишет правленые поля, в том числе другое имя файла', async () => {
+    const id = await propose();
+    expect(await call('agents.acceptProposal', { id, edit: { stem: 'better', name: 'Better', tools: ['files', 'git'] } })).toEqual({ status: 'saved', id: 'parley:better' });
+    expect(await readFile(path.join(dir(), 'better.md'), 'utf8')).toBe(agentFileText({ name: 'Better', description: 'Helps', tools: ['files', 'git'], instructions: 'Help.\n' }));
+    expect((await readdir(dir())).sort()).toEqual(['better.md', 'proposals.json']);
+    expect(await listAgentProposals(home)).toEqual([]);
+  });
+
+  it('занятое имя даёт exists, предложение остаётся', async () => {
+    const id = await propose();
+    await call('agents.save', save({ stem: 'helper' }));
+    broadcast.mockClear();
+    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'exists' });
+    expect(await listAgentProposals(home)).toHaveLength(1);
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('негодная правка — bad_request, ничего не записано и не снято', async () => {
+    const id = await propose();
+    await expect(call('agents.acceptProposal', { id, edit: { name: 'bad\nname' } })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(call('agents.acceptProposal', { id, edit: { name: '' } })).rejects.toThrow();
+    await expect(call('agents.acceptProposal', { id, edit: { stem: '../x' } })).rejects.toThrow();
+    expect(await readdir(dir())).toEqual(['proposals.json']);
+    expect(await listAgentProposals(home)).toHaveLength(1);
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('dismiss снимает предложение без события; неизвестный номер — not_found у обоих методов', async () => {
+    const id = await propose();
+    expect(await call('agents.dismissProposal', { id })).toEqual({ ok: true });
+    expect(await listAgentProposals(home)).toEqual([]);
+    expect(broadcast).not.toHaveBeenCalled();
+    await expect(call('agents.dismissProposal', { id })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(call('agents.acceptProposal', { id: 'ap-99' })).rejects.toMatchObject({ code: 'not_found' });
   });
 });

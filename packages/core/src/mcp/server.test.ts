@@ -48,6 +48,8 @@ import {
 } from './tools.js';
 import { storeLetterReads, writeLetters, type NewLetter } from '../work/letter-store.js';
 import { workDb } from '../work/db.js';
+import { AGENT_PROPOSALS_MAX, listAgentProposals } from '../parley-agents/proposals.js';
+import { agentFileText } from '../parley-agents/file.js';
 
 /** Подмена `finishSession`: перед сменой `result` тест видит, что уже записано в карту (порядок записей `report done`). */
 const beforeFinish = vi.hoisted(() => ({ hook: null as null | (() => Promise<void>) }));
@@ -257,6 +259,7 @@ describe('список инструментов', () => {
       'plan_tasks',
       'plan_update',
       'plan_verify',
+      'propose_agent',
       'propose_completion',
       'propose_decision',
       'publish_agent_plan',
@@ -281,6 +284,39 @@ describe('список инструментов', () => {
     expect(tools.some(tool => tool.name === 'spawn_session')).toBe(false);
   });
 
+  it('propose_agent: автор берётся из сессии контекста, неверные поля ничего не пишут, исходы дают свои строки', async () => {
+    const client = await connect('s-01');
+    const good = { stem: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.', tools: ['files'], instructions: 'Read the diff.\n', why: 'Reused often' };
+    const first = await callOk(client, 'propose_agent', good);
+    expect(first.message).toBe('proposed: ap-01; it waits for the human in the Agents tab');
+    const stored = await listAgentProposals(home);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ id: 'ap-01', stem: 'reviewer', tools: ['files'], by: { workId, sessionId: 's-01' } });
+    expect((await callOk(client, 'propose_agent', good)).message).toBe('already proposed: ap-01');
+    await mkdir(path.join(home, 'agents'), { recursive: true });
+    await writeFile(path.join(home, 'agents', 'taken.md'), agentFileText({ name: 'T', description: 'D', tools: [], instructions: 'x\n' }));
+    expect((await callOk(client, 'propose_agent', { ...good, stem: 'taken' })).message)
+      .toBe('An agent with this file name already exists: choose another file name.');
+    for (let index = 0; index < 19; index += 1) await callOk(client, 'propose_agent', { ...good, stem: `agent${index}` });
+    expect((await callOk(client, 'propose_agent', { ...good, stem: 'over' })).message)
+      .toBe('The list of agent proposals is full: the human has to review it first.');
+    expect(await listAgentProposals(home)).toHaveLength(AGENT_PROPOSALS_MAX);
+  });
+  it('propose_agent: плохие поля — ошибка и пустое хранилище; без сессии и с неизвестной сессией — отказ', async () => {
+    const client = await connect('s-01');
+    const good = { stem: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.', instructions: 'Read the diff.\n', why: 'Reused often' };
+    for (const patch of [{ stem: 'bad stem' }, { name: 'n'.repeat(81) }, { tools: ['network'] }, { extra: 1 }, { why: '' }, { instructions: '  ' }]) {
+      const response = await call(client, 'propose_agent', { ...good, ...patch });
+      expect(response.isError, JSON.stringify(patch)).toBe(true);
+    }
+    expect((await call(await connect(null), 'propose_agent', good)).isError).toBe(true);
+    expect((await call(await connect('s-99'), 'propose_agent', good)).isError).toBe(true);
+    expect(await listAgentProposals(home)).toEqual([]);
+  });
+  it('propose_agent: профиль short (Codex) тоже объявляет инструмент', async () => {
+    const context = { projectPath: project, workId, sessionId: 's-01', toolProfile: 'short' } as McpContext;
+    expect((await createToolRunner(context).list()).map(tool => tool.name)).toContain('propose_agent');
+  });
   it('propose_decision: room и text обязательны, описание — про ведущего, ожидание человека и повтор', async () => {
     const client = await connect('s-01');
     const { tools } = await client.listTools();
