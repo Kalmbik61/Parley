@@ -115,6 +115,38 @@ describe('ProjectGroup', () => {
     // С куска 3.4 у каждого заголовка секции — только меню «⋯» (спека 6.1).
     expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([S.sidebar.sectionMenu]);
   });
+
+  it('карточки стоят на рейке цвета проекта под кругом; у свёрнутой группы и заголовка виртуального списка рейки нет', () => {
+    const { rerender } = render(
+      <ProjectGroup section={project} onToggleCollapsed={() => {}} onNewWork={() => {}}>
+        <div data-card />
+      </ProjectGroup>,
+    );
+    const rail = document.querySelector<HTMLElement>('[data-group-rail]');
+    expect(rail?.querySelector('[data-card]')).not.toBeNull();
+    expect(rail?.className).toMatch(/\bborder-l-2\b/);
+    expect(rail?.style.borderColor).toContain(projectColor('/Users/me/VoiceStudio'));
+
+    rerender(<ProjectGroup section={{ ...project, collapsed: true }} onToggleCollapsed={() => {}} onNewWork={() => {}} />);
+    expect(document.querySelector('[data-group-rail]')).toBeNull();
+    rerender(<ProjectGroup section={project} onToggleCollapsed={() => {}} onNewWork={() => {}} headerOnly />);
+    expect(document.querySelector('[data-group-rail]')).toBeNull();
+  });
+
+  it('у «Закреплённых» рейка цвета линий дерева', () => {
+    render(
+      <ProjectGroup
+        section={{ ...project, kind: 'pinned', key: 'pinned', title: S.sidebar.pinned, projectPath: null }}
+        onToggleCollapsed={() => {}}
+        onNewWork={() => {}}
+      >
+        <div data-card />
+      </ProjectGroup>,
+    );
+    const rail = document.querySelector<HTMLElement>('[data-group-rail]');
+    expect(rail?.className).toMatch(/\bborder-work-sidebar-tree-line\b/);
+    expect(rail?.style.borderColor).toBe('');
+  });
 });
 
 // Спека архива комнат и проектов, 6.1: ссылка «N archived» внизу группы — архивные работы проекта спрятаны под ней.
@@ -132,7 +164,8 @@ describe('ProjectGroup — ссылка «N archived» (спека архива,
     );
     const group = document.querySelector<HTMLElement>('[data-section]') as HTMLElement;
     expect(link()?.textContent).toBe('5 archived');
-    expect(group.lastElementChild).toBe(link());
+    // Ссылка — последней на рейке группы, под карточками.
+    expect(group.querySelector('[data-group-rail]')?.lastElementChild).toBe(link());
     // Число в шапке — по показанным работам секции.
     expect(header().textContent).toContain('3');
     expect(header().textContent).not.toContain('5');
