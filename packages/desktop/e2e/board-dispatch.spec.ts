@@ -249,4 +249,78 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     const list = await call<{ entries: Array<{ map: { work: { id: string }; sessions: unknown[] } }> }>(second.window, 'works.list', {});
     expect(list.entries.find((item) => item.map.work.id === workId)!.map.sessions).toHaveLength(0);
   });
+
+  test('Delegate на рецепт builtin:debug → комната, строка ленты, решение ведущего, архив комнаты → Failed', async () => {
+    // Запуск окна и подготовка до 60 с, один настоящий тик до 90 с (после архива), остальные ожидания по 20–30 с и снимки.
+    test.setTimeout(420_000);
+    const { electronApp, window } = await launch();
+    const { workId } = await seed(window);
+    const card = await openBoard(window, workId);
+
+    // 1. Delegate… → Recipe → builtin:debug; состав, строка про free и discussion, чекбокса worktree нет.
+    await card.locator('[data-card-action="delegate"]').click();
+    const form = window.getByRole('dialog');
+    await expect(form.locator('[data-delegate-field="role"]')).toHaveValue('builtin:executor', { timeout: 20_000 });
+    await form.locator('[data-delegate-mode="recipe"]').click();
+    await expect(form.locator('[data-delegate-field="worktree"]')).toHaveCount(0);
+    await form.locator('[data-delegate-field="recipe"]').selectOption('builtin:debug');
+    const recipeName = (await form.locator('[data-delegate-field="recipe"] option:checked').textContent()) ?? '';
+    expect(recipeName).not.toBe('');
+    await expect(form.locator('[data-delegate-recipe-agents] li').first()).toBeVisible();
+    await expect(form.locator('[data-agent-status]:not([data-agent-status="ready"])')).toHaveCount(0);
+    await expect(form.getByText('The board can start any recipe, including free and discussion rooms: your Delegate is the Go.')).toBeVisible();
+    await expect(form.locator('[data-card-action="delegate-go"]')).toBeEnabled();
+    await snapBoth(electronApp, window, 'recipe-form');
+    await form.locator('[data-card-action="delegate-go"]').click();
+    await expect(form).toHaveCount(0, { timeout: 20_000 });
+    await expect(card.locator('[data-board-dispatch]')).toContainText(new RegExp(`^Starts in [12]:\\d\\d · ${recipeName} · Claude$`), { timeout: 20_000 });
+
+    // 2. Start now: карточка в In progress, цель — комната, `From the board · attempt 1 of 3`.
+    await card.locator('[data-card-action="dispatch-start-now"]').click();
+    const running = window.locator('section[aria-label="In progress"] [data-board-card]');
+    await expect(running.locator('[data-board-dispatch="running"]')).toHaveText('From the board · attempt 1 of 3', { timeout: TICK_WAIT_MS });
+    const stored = readStoredMapE2E(home, project, workId);
+    expect(stored.rooms).toHaveLength(1);
+    const room = stored.rooms[0]!;
+    expect(room.title).toMatch(/^b-\d+ · .+ · bd\d+-1$/);
+    expect(room.start?.by).toBe('board');
+    await expect(running).toContainText(room.title);
+    await expect(window.getByText(room.title).first()).toBeVisible();
+    expect(stored.sessions.length).toBeGreaterThan(1);
+    expect(stored.sessions.every((item) => item.origin === 'board')).toBe(true);
+    // Тест не запускает настоящих CLI: все сессии комнаты на заглушке (provider claude + PARLEY_CLAUDE_BIN), диалогов согласия нет.
+    expect(stored.sessions.every((item) => item.provider === 'claude')).toBe(true);
+    await expect(window.getByRole('dialog')).toHaveCount(0);
+
+    // Комната: первая строка ленты и чип «Started from a board card».
+    await window.getByText(room.title).first().click();
+    await expect(window.getByText(/^Started from board card b-\d+ with recipe /)).toBeVisible({ timeout: 20_000 });
+    await expect(window.getByRole('button', { name: recipeName, exact: true })).toHaveAttribute('title', `Recipe: ${recipeName} · started from a board card`);
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Board', exact: true }).click();
+    const runningCard = window.locator('section[aria-label="In progress"] [data-board-card]');
+    await expect(runningCard).toBeVisible();
+    await runningCard.scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'recipe-running');
+
+    // 3. Решение ведущего без плана через ядро (черновик плана для checklist — не в несколько строк, шаг про «the room plan» пропущен): карточка говорит об этом сразу, тика не ждёт.
+    const withDecision = readStoredMapE2E(home, project, workId);
+    const target = withDecision.rooms.find((item) => item.id === room.id)!;
+    target.proposal = { id: 'p-01', kind: 'decision', from: target.lead ?? withDecision.sessions[0]!.id, text: 'Ship it?', rev: 0, at: new Date().toISOString() };
+    replaceStoredMapE2E(home, project, workId, withoutLettersE2E(withDecision));
+    await expect(runningCard.locator('[data-board-dispatch="running"]')).toHaveText("Waits for you: the room's decision", { timeout: 20_000 });
+
+    // 4. Комната в архив действием окна (`rooms.archive`, сессии остаются): за тик карточка в Backlog с `Failed: the room was archived`.
+    await call(window, 'rooms.archive', { projectPath: project, workId, roomId: room.id, stopSessions: false });
+    const backlog = window.locator('section[aria-label="Backlog"] [data-board-card]');
+    await expect(backlog.locator('[data-board-dispatch="failed"]')).toHaveText('Failed: the room was archived', { timeout: TICK_WAIT_MS });
+    await expect(backlog.locator('[data-card-action="dispatch-start-again"]')).toBeEnabled();
+    await expect(backlog.locator('[data-card-action="dispatch-clear"]')).toBeVisible();
+    await window.locator('section[aria-label="Backlog"]').scrollIntoViewIfNeeded();
+    await backlog.scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'recipe-failed');
+    const after = readStoredMapE2E(home, project, workId);
+    const leftActive = after.sessions.filter((item) => item.lifecycle === 'active' || item.lifecycle === 'pending').map((item) => `${item.id}:${item.lifecycle}`);
+    // Архив с `stopSessions: false` по замыслу оставляет сессии живыми; тест лишь фиксирует, что видит, и не требует закрытия.
+    console.log(`board-dispatch recipe: sessions left after the archive: ${leftActive.join(', ') || 'none'}`);
+  });
 });
