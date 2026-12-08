@@ -206,10 +206,18 @@ test.describe('аккаунты Claude Code на изолированном Clau
     await expect(segment(window, 'claude')).toContainText('2.1.304');
     return { app, window };
   }
-  async function openAdd(window: Page): Promise<Locator> {
-    await window.getByRole('button', { name: 'Add provider', exact: true }).click();
+  /** Settings → Providers, как сейчас идёт человек: кнопки «+» в строке статуса больше нет. */
+  async function openProviders(window: Page): Promise<Locator> {
     const dialog = settingsDialog(window);
+    // Окно настроек может быть уже открыто: Meta+, его закрыл бы.
+    if (!(await dialog.isVisible())) await window.keyboard.press('Meta+,');
     await expect(dialog).toBeVisible();
+    await dialog.getByRole('tab', { name: 'Providers', exact: true }).click();
+    return dialog;
+  }
+  async function openAdd(window: Page): Promise<Locator> {
+    const dialog = await openProviders(window);
+    await dialog.locator('[data-provider-pill="new"]').click();
     await expect(dialog.locator('[data-custom-provider-step="vendor"]')).toBeVisible();
     return dialog;
   }
@@ -485,7 +493,7 @@ test.describe('аккаунты Claude Code на изолированном Clau
 
     // Delete без предварительного Sign out (решение 12): вход снимает само удаление. Папка остаётся, поэтому исчезнувший
     // stub-auth.json - заслуга `claude auth logout`, а не удаления папки.
-    await window.getByRole('button', { name: 'Add provider', exact: true }).click();
+    await openProviders(window);
     await dialog.locator(`[data-provider-pill="${id}"]`).click();
     await signIn(dialog, id);
     expect(await exists(path.join(folder, 'stub-auth.json'))).toBe(true);
@@ -595,7 +603,7 @@ test.describe('аккаунты Claude Code на изолированном Clau
       await window.screenshot({ path: path.join(shots, `claude-account-status-bar-${theme}-800x500.png`), animations: 'disabled' });
 
       // Подтверждение удаления с папкой; следующая тема начинает с чистого списка.
-      await window.getByRole('button', { name: 'Add provider', exact: true }).click();
+      await openProviders(window);
       await dialog.locator(`[data-provider-pill="${id}"]`).click();
       await form.getByRole('button', { name: 'Delete', exact: true }).click();
       const confirm = dialog.getByRole('group', { name: 'Delete', exact: true });
