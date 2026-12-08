@@ -110,8 +110,16 @@ test.describe('рецепты комнат (P26)', () => {
     await expect(dialog.getByRole('combobox', { name: 'Mode', exact: true })).toHaveText('Checklist');
 
     await dialog.getByPlaceholder('What the agents will discuss').fill('e2e review room');
+    // Окно «New room» привязано к своему заголовку: общий `getByRole('dialog')` совпал бы и с окном доверия к папке.
+    const roomDialog = window.getByRole('dialog').filter({ has: window.getByRole('heading', { name: 'New room' }) });
     await dialog.getByRole('button', { name: 'Create room' }).click();
-    await expect(dialog).toBeHidden({ timeout: 30_000 });
+    await expect(roomDialog).toBeHidden({ timeout: 30_000 });
+    // В составе рецепта есть Codex, папка проекта не доверена: запуск держится за согласием, окно доверия обязательно.
+    // Закрытие оставляет согласие в ожидании, Codex не стартует (спек подменяет только Claude).
+    const trustDialog = window.getByRole('dialog', { name: /^Trust .* for agents\?$/ });
+    await expect(trustDialog).toBeVisible({ timeout: 15_000 });
+    await trustDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(trustDialog).toBeHidden();
 
     // Комната запомнила режим человека и снимок рецепта; ведущий — из рецепта (первая строка).
     await expect.poll(async () => (await roomsOf(window, workId)).length, { timeout: 15_000 }).toBe(1);
