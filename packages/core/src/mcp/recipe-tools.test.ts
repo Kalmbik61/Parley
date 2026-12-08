@@ -83,6 +83,24 @@ describe('start_recipe MCP', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it('sessionMcpExtraToolNames({ recipeHidden }) — те же добавки, что объявляет сервер с recipeTool=off, без start_recipe', async () => {
+    const url = await startEndpoint();
+    const server = createParleyServer({
+      projectPath: '/fixture', workId: 'w-01', workDir: '/fixture/.parley/works/w-01', sessionId: 's-01', channel: false,
+      agent: { url, token: TOKEN }, recipeTool: 'off',
+    });
+    const client = new Client({ name: 'test', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    opened.push({ client, server });
+    const listed = (await client.listTools()).tools.map(tool => tool.name);
+    const hidden = sessionMcpExtraToolNames({ recipeHidden: true });
+    expect(hidden).not.toContain('start_recipe');
+    expect(listed).toEqual(expect.arrayContaining(hidden));
+    expect(sessionMcpExtraToolNames().filter(name => !hidden.includes(name))).toEqual(['start_recipe']);
+  });
+
   it('успех: JSON и фраза про письмо ведущего, одна фраза без existing, queued и held', async () => {
     const client = await connect(await startEndpoint());
     const result = await call(client, ARGS);

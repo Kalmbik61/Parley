@@ -868,9 +868,12 @@ function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, reci
   return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
 }
 
-/** Extras appended by createParleyServer after its authenticated remote runner's list. */
-export function sessionMcpExtraToolNames(): string[] {
-  return agentChannelTools(BROWSER_TOOLS, true).map(tool => tool.name);
+/**
+ * Extras appended by createParleyServer after its authenticated remote runner's list.
+ * `recipeHidden` — как `recipeTool: 'off'` у сервера сессии: без `start_recipe`, иначе список Kimi не совпадёт с объявленным.
+ */
+export function sessionMcpExtraToolNames({ recipeHidden = false }: { recipeHidden?: boolean } = {}): string[] {
+  return agentChannelTools(BROWSER_TOOLS, true, recipeHidden).map(tool => tool.name);
 }
 
 /** Имена инструментов, которые сервер объявляет этой сессии: каталог, профиль, навигатор навыков и канал агента — как у `ListTools`. */

@@ -53,6 +53,7 @@ import {
   providerReadiness,
   sessionMcpExtraToolNames,
   providerReadinessError,
+  recipeToolHidden,
   readHostLock,
   readBoardItems,
   readMap,
@@ -736,7 +737,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     onList: (ref, generation, names) => {
       activityService.mcpListed(ref, generation);
       if (generation === null || generation !== activityService.processGeneration(ref)) return;
-      if (kimiNative.has(ref)) kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames()]);
+      if (kimiNative.has(ref)) {
+        // Сервер сессии со скрытым start_recipe его не объявляет: ожидаемый список Kimi должен совпасть точно.
+        const session = worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find((item) => item.id === ref.sessionId);
+        kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames({ recipeHidden: session !== undefined && recipeToolHidden(session) })]);
+      }
       grokJournal.listed(ref, names);
     },
   });
