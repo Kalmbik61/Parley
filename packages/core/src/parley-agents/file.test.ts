@@ -154,6 +154,14 @@ it('reads без цвета и провайдера сериализуется �
   expect(parsed.agent.provider).toBeUndefined();
 });
 
+it('agentFileText(parsed.agent) для v1 возвращает исходный текст байт в байт', () => {
+  const v1 = '---\nname: "Watcher"\ndescription: "Watches"\ntools: ["files"]\n---\nDo it.\n';
+  const parsed = parseAgentFile('watcher.md', v1);
+  expect(parsed.status).toBe('valid');
+  if (parsed.status !== 'valid') return;
+  expect(agentFileText(parsed.agent)).toBe(v1);
+});
+
 it('цвет, совпадающий с детерминированным по stem, не добавляет ключ', () => {
   const stem = 'explicit-default';
   const defaultColor = agentColor(stem);
