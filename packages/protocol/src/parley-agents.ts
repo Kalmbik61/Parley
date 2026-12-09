@@ -18,6 +18,15 @@ const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
 export const parleyAgentsMethodSchemas = {
   'agents.list': z.object({}),
   'agents.get': z.object({ stem }),
+  'agents.create': z.object({
+    name: z.string().min(1).max(80),
+    description: z.string().min(1).max(300).optional(),
+    mode,
+    color,
+    provider,
+    tools: z.array(z.enum(['files', 'git'])).max(2),
+    instructions: z.string().min(1).max(32768),
+  }),
   'agents.save': z.object({
     stem,
     name: z.string().min(1).max(80),
@@ -165,6 +174,7 @@ export interface ScheduleView {
 export interface ParleyAgentsMethodResults {
   'agents.list': { dir: string; agents: AgentSummary[]; invalid: Array<{ file: string; code: string }> };
   'agents.get': { agent: AgentDetail | null };
+  'agents.create': { stem: string };
   'agents.save': { status: 'saved'; id: string } | { status: 'exists' };
   'agents.delete': { ok: true };
   'agents.proposals': { proposals: AgentProposalView[] };

@@ -29,7 +29,7 @@ beforeEach(async () => {
 afterEach(async () => { await removeHome(home); });
 
 const request = (): RequestInfo => ({ client: {} as RequestInfo['client'], host: { broadcast } as unknown as RequestInfo['host'] });
-async function call<M extends 'agents.list' | 'agents.get' | 'agents.save' | 'agents.delete' | 'agents.proposals' | 'agents.acceptProposal' | 'agents.dismissProposal'>(method: M, params: Params<M>): Promise<Result<M>> {
+async function call<M extends 'agents.list' | 'agents.get' | 'agents.create' | 'agents.save' | 'agents.delete' | 'agents.proposals' | 'agents.acceptProposal' | 'agents.dismissProposal'>(method: M, params: Params<M>): Promise<Result<M>> {
   // Параметры проходят ту же схему, что и на проводе: ошибка параметров бросается до обработчика.
   const parsed = METHODS[method].parse(params) as Params<M>;
   return (handlers[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
@@ -178,12 +178,78 @@ describe('agents.* хоста', () => {
     expect((await stat(path.join(dir(), 'folder.md'))).isDirectory()).toBe(true);
   });
 
+  const create = (over: Partial<Params<'agents.create'>> = {}): Params<'agents.create'> => ({
+    name: 'Commit watcher', description: 'Watches commits', tools: ['files'], instructions: 'Watch commits.\n', ...over,
+  });
+
+  it('create выводит stem из имени, пишет файл и шлёт agents.changed', async () => {
+    expect(await call('agents.create', create())).toEqual({ stem: 'commit-watcher' });
+    expect(await readFile(path.join(dir(), 'commit-watcher.md'), 'utf8')).toBe(agentFileText({
+      stem: 'commit-watcher', name: 'Commit watcher', description: 'Watches commits', tools: ['files'], instructions: 'Watch commits.\n',
+    }));
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledWith('agents.changed', { what: 'agents' });
+  });
+
+  it('create с кириллическим именем транслитерирует stem', async () => {
+    expect(await call('agents.create', create({ name: 'Ревьюер кода' }))).toEqual({ stem: 'revyuer-koda' });
+    expect(await readdir(dir())).toEqual(['revyuer-koda.md']);
+  });
+
+  it('create без description берёт первую строку инструкций, обрезанную до 300', async () => {
+    const instructions = 'First meaningful line.\nSecond line.\n';
+    expect(await call('agents.create', create({ description: undefined, instructions }))).toEqual({ stem: 'commit-watcher' });
+    const got = await call('agents.get', { stem: 'commit-watcher' });
+    expect(got.agent?.description).toBe('First meaningful line.');
+  });
+
+  it('create сохраняет mode, color и provider', async () => {
+    const explicitColor = AGENT_COLORS.find((c) => c !== agentColor('commit-watcher')) as AgentColor;
+    await call('agents.create', create({ mode: 'session', color: explicitColor, provider: 'qwen' }));
+    const got = await call('agents.get', { stem: 'commit-watcher' });
+    expect(got.agent).toMatchObject({ mode: 'session', color: explicitColor, provider: 'qwen' });
+    const content = await readFile(path.join(dir(), 'commit-watcher.md'), 'utf8');
+    expect(content).toContain('mode: session');
+    expect(content).toContain(`color: ${explicitColor}`);
+    expect(content).toContain('provider: "qwen"');
+  });
+
+  it('create при занятом имени берёт следующий свободный суффикс', async () => {
+    await call('agents.save', save({ stem: 'commit-watcher' }));
+    broadcast.mockClear();
+    expect(await call('agents.create', create())).toEqual({ stem: 'commit-watcher-2' });
+    expect(await readdir(dir())).toEqual(['commit-watcher-2.md', 'commit-watcher.md']);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('create при исчерпании имён бросает conflict, не пишет файл', async () => {
+    for (let i = 1; i <= 99; i += 1) {
+      await call('agents.save', save({ stem: `commit-watcher${i === 1 ? '' : `-${i}`}`, name: `Watcher ${i}` }));
+    }
+    broadcast.mockClear();
+    await expect(call('agents.create', create())).rejects.toMatchObject({ code: 'conflict' });
+    expect((await readdir(dir())).length).toBe(99);
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('save переименовывает агента, не меняя stem', async () => {
+    await call('agents.create', create({ name: 'Commit watcher' }));
+    broadcast.mockClear();
+    expect(await call('agents.save', {
+      stem: 'commit-watcher', name: 'Commit Watcher Renamed', description: 'Still watches', tools: ['files'],
+      instructions: 'Watch commits.\n', mode: undefined, color: undefined, provider: undefined, replace: true,
+    })).toEqual({ status: 'saved', id: 'parley:commit-watcher' });
+    const got = await call('agents.get', { stem: 'commit-watcher' });
+    expect(got.agent?.name).toBe('Commit Watcher Renamed');
+    expect(got.agent?.stem).toBe('commit-watcher');
+  });
+
   it('образец имени в протоколе совпадает с образцом core; телефону agents.* закрыт', () => {
     const accepts = (value: string) => parleyAgentsMethodSchemas['agents.get'].safeParse({ stem: value }).success;
     for (const value of ['a', 'A_b-1', 'x'.repeat(64), 'x'.repeat(65), '', '-a', '_a', 'a.b', 'a/b', 'а']) {
       expect(accepts(value), value).toBe(AGENT_FILE_STEM.test(value));
     }
-    for (const name of ['agents.list', 'agents.get', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
+    for (const name of ['agents.list', 'agents.get', 'agents.create', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
   });
 });
 
@@ -1011,13 +1077,15 @@ describe('agents.proposals, agents.acceptProposal, agents.dismissProposal', () =
     expect(got.agent).not.toHaveProperty('provider');
   });
 
-  it('занятое имя даёт exists, предложение остаётся', async () => {
+  it('занятое имя принимается под следующим свободным суффиксом, предложение снято и событие приходит', async () => {
     const id = await propose();
     await call('agents.save', save({ stem: 'helper' }));
     broadcast.mockClear();
-    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'exists' });
-    expect(await listAgentProposals(home)).toHaveLength(1);
-    expect(broadcast).not.toHaveBeenCalled();
+    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'saved', id: 'parley:helper-2' });
+    expect(await readFile(path.join(dir(), 'helper-2.md'), 'utf8')).toBe(agentFileText({ name: 'Helper', description: 'Helps', tools: ['files'], instructions: 'Help.\n' }));
+    expect(await listAgentProposals(home)).toEqual([]);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledWith('agents.changed', { what: 'agents' });
   });
 
   it('негодная правка — bad_request, ничего не записано и не снято', async () => {

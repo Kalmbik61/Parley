@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { agentFileText, agentsDir, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal } from '@parley/core';
+import {
+  AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
+  listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal,
+} from '@parley/core';
 import type { ParleyAgent, ProviderEntry } from '@parley/core';
 import type { AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
 import type { AnyHandler, Handler, RequestInfo } from '../context.js';
@@ -90,6 +93,31 @@ const runDetail = (run: AgentRun): AgentRunDetail => ({ ...runView(run), toolRef
 export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMethodDeps): Record<string, AnyHandler> {
   const dir = agentsDir(home);
 
+  const takenStems = async (): Promise<Set<string>> => {
+    const found = await listParleyAgents(home);
+    const taken = new Set<string>();
+    for (const agent of found.agents) taken.add(agent.stem);
+    for (const { file } of found.invalid) {
+      const stem = file.endsWith('.md') ? file.slice(0, -3) : null;
+      if (stem !== null && AGENT_FILE_STEM.test(stem)) taken.add(stem);
+    }
+    return taken;
+  };
+
+  const descriptionFromInstructions = (instructions: string): string => {
+    const line = instructions.split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0);
+    const base = line ?? 'No description';
+    return base.length > AGENT_DESCRIPTION_MAX ? base.slice(0, AGENT_DESCRIPTION_MAX) : base;
+  };
+
+  const nextFreeStem = (name: string, taken: Set<string>): string => {
+    try { return agentStemFromName(name, taken); }
+    catch (error) {
+      if (error instanceof agentStemExhausted) throw new HostError('conflict', hostText('agentStemExhausted', { name }));
+      throw error;
+    }
+  };
+
   const list: Handler<'agents.list'> = async () => {
     const found = await listParleyAgents(home);
     return { dir, agents: found.agents.map(summary), invalid: found.invalid.map(({ file, code }) => ({ file, code })) };
@@ -101,6 +129,25 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const detail: AgentDetail = { ...summary(parsed.agent), instructions: parsed.agent.instructions };
     return { agent: detail };
   };
+
+  const create: Handler<'agents.create'> = (params, request) =>
+    serialized(async () => {
+      const taken = await takenStems();
+      const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const stem = nextFreeStem(params.name, taken);
+        const result = await writeAgent({
+          stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
+          mode: params.mode, color: params.color, provider: params.provider, replace: false,
+        });
+        if (result.status === 'saved') {
+          request.host.broadcast('agents.changed', { what: 'agents' });
+          return { stem };
+        }
+        taken.add(stem);
+      }
+      throw new HostError('conflict', hostText('agentCreateConflict'));
+    });
 
   /** Тело `agents.save` и `agents.acceptProposal`: проверка и запись через временный файл; событие шлёт вызывающий. Вызывать внутри `serialized`. */
   async function writeAgent(params: Params<'agents.save'>): Promise<Result<'agents.save'>> {
@@ -155,19 +202,26 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     serialized(async () => {
       const proposal = (await listAgentProposals(home)).find((row) => row.id === id);
       if (proposal === undefined) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
-      // Поля правки заменяют поля предложения по одному; итог проверяет тот же путь, что и `agents.save`.
-      const result = await writeAgent({
-        stem: edit?.stem ?? proposal.stem, name: edit?.name ?? proposal.name, description: edit?.description ?? proposal.description,
-        tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
-        mode: edit?.mode, color: edit?.color, provider: edit?.provider, replace: false,
-      });
-      // Файл записан, а снять предложение не вышло: агент есть, предложение остаётся, следующий accept ответит `exists`; файл не откатывается.
-      if (result.status === 'saved') {
-        await takeAgentProposal(id, home);
-        // Событие после снятия: окно, что перечитывает по нему, уже не увидит принятое предложение.
-        request.host.broadcast('agents.changed', { what: 'agents' });
+      const name = edit?.name ?? proposal.name;
+      const taken = await takenStems();
+      let stem = edit?.stem ?? proposal.stem;
+      if (taken.has(stem)) stem = nextFreeStem(name, taken);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const result = await writeAgent({
+          stem, name, description: edit?.description ?? proposal.description,
+          tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
+          mode: edit?.mode, color: edit?.color, provider: edit?.provider, replace: false,
+        });
+        if (result.status === 'saved') {
+          await takeAgentProposal(id, home);
+          // Событие после снятия: окно, что перечитывает по нему, уже не увидит принятое предложение.
+          request.host.broadcast('agents.changed', { what: 'agents' });
+          return { status: 'saved' as const, id: result.id };
+        }
+        taken.add(stem);
+        stem = nextFreeStem(name, taken);
       }
-      return result;
+      throw new HostError('conflict', hostText('agentCreateConflict'));
     });
 
   const dismissProposal: Handler<'agents.dismissProposal'> = ({ id }) =>
@@ -193,7 +247,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       return { ok: true as const };
     });
 
-  const handlers: Record<string, AnyHandler> = { 'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler,
+  const handlers: Record<string, AnyHandler> = {
+    'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.create': create as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler,
     'agents.proposals': proposals as AnyHandler, 'agents.acceptProposal': acceptProposal as AnyHandler, 'agents.dismissProposal': dismissProposal as AnyHandler,
   };
   if (runMethods === undefined) return handlers;

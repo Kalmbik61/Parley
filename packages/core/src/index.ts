@@ -341,6 +341,7 @@ export type { RecipeStartRefusal } from './recipes/start-rules.js';
 export type { LaunchProviderInfo, RecipeLaunchRow } from './recipes/launch-rows.js';
 export {
   AGENT_COLORS,
+  AGENT_DESCRIPTION_MAX,
   AGENT_DOCUMENT_MAX_BYTES,
   AGENT_FILE_STEM,
   AGENT_INSTRUCTIONS_MAX_BYTES,
@@ -356,6 +357,8 @@ export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGro
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
 export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
+export { agentStemExhausted, agentStemFromName } from './parley-agents/stem.js';
+export type { AgentStemExhaustedError } from './parley-agents/stem.js';
 export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';
 export { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer } from './parley-agents/run-server.js';
 export type { AgentRunServerOptions } from './parley-agents/run-server.js';
