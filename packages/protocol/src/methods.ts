@@ -271,7 +271,7 @@ export const METHODS = {
     roomId: z.string().nullable(),
     to: z.array(z.string()),
     text: z.string().min(1),
-    kind: z.enum(['note', 'question', 'decision', 'callback']),
+    kind: z.enum(['note', 'question', 'decision']),
     // Момент нажатия Send в окне (мс эпохи, одни часы с хостом): из него хост считает ожидание в очереди окна
     // (журнал задержек, `queueMs`). Старый хост поле отбросит, старое окно его не шлёт.
     requestedAt: z.number().optional(),
