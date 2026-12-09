@@ -264,6 +264,7 @@ explicitly to the owner with the room parameter. Ordinary member traffic is not 
 delivered to the owner. Leads report milestones, blockers and decisions requiring coordination.
 The human may change ownership. Only the live room lead invites existing sessions through
 \`add_to_room(room, session)\` (topic \`lead\`). Use \`create_session\` for a new peer in this workspace; it does not join a room automatically.
+The live lead can return a member with \`return_from_room(room, session)\`, a member can return itself, and another agent cannot return someone else.
 
 Archive your own finished room with \`archive_room(room)\`: both its immutable \`creator\` and
 current \`ownerId\` must be you. Membership and lead rights are not required. An active or
@@ -362,7 +363,7 @@ leaves the workspace's other rooms (one room per session), and a line
 \`@s04 joined the room\` appears in the feed. The new participant does not get a message about
 being added: write to it in the room yourself, saying what you expect. A non-lead, a closed
 room, a foreign or closed session, and an existing participant are an error; the map does
-not change.
+not change. The live lead can return a member with \`return_from_room(room, session)\`, a member can return itself, and another agent cannot return someone else.
 
 \`propose_decision\` from a non-lead or in a closed room (it has no live participants)
 returns an error.`,

@@ -229,6 +229,7 @@ export type { NewMessage, NewSession, TransitionOptions } from './work/map.js';
 export {
   addMember,
   addMemberByLead,
+  returnMember,
   addRoom,
   addRoomArchivedLetters,
   addRoomOriginMessage,
