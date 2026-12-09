@@ -2,7 +2,7 @@
  * Compile-time check that `@parley/core/parley-agent-templates` resolves from the desktop
  * package without Node-only dependencies. The import is type-only and the file emits nothing.
  */
-import { PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
+import type { PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
 
 type TemplateMode = (typeof PARLEY_AGENT_TEMPLATES)[number]['mode'];
 type TemplateColor = (typeof PARLEY_AGENT_TEMPLATES)[number]['color'];
