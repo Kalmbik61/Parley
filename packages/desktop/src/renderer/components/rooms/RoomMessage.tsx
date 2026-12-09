@@ -42,6 +42,7 @@ import { isoMs } from '../../lib/iso-time.js';
 import { relativeTime } from '../../lib/relative-time.js';
 import { Badge } from '../../ui/badge.js';
 import type { MessageModel, ReplyModel } from './feed-model.js';
+import { HUMAN_MENTION_CHIP_CLASS } from './mention.js';
 import { planLetterMarkdown } from './plan-letter.js';
 import { RoomMarkdown } from './RoomMarkdown.js';
 import { SenderAvatar } from './SenderAvatar.js';
@@ -170,7 +171,13 @@ export function RoomMessage({
             </span>
           ) : null}
           {message.to === null ? null : <span className="min-w-0 break-words">→ {message.to}</span>}
-          <Badge variant={TAG_VARIANT[message.kind]}>{S.mail.kindTag[message.kind]}</Badge>
+          {message.kind === 'callback' ? (
+            <span data-kind="callback" className={HUMAN_MENTION_CHIP_CLASS}>
+              {S.rooms.callbackForYou}
+            </span>
+          ) : (
+            <Badge variant={TAG_VARIANT[message.kind]}>{S.mail.kindTag[message.kind]}</Badge>
+          )}
           <span>{relativeTime(message.at, now)}</span>
           {message.unread ? (
             <span

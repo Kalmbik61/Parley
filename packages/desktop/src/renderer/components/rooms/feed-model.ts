@@ -151,6 +151,11 @@ export interface MessageModel {
    */
   mentionsYou: boolean;
   /**
+   * Ответ ведущего человеку (`kind: callback`) — рисуется отдельным блоком «For you» в ленте. Только для агентов:
+   * человек и система этим видом не пишут.
+   */
+  isCallback: boolean;
+  /**
    * Доставка не закрытым адресатам-агентам (человек и система сообщение не «забирают»; закрытая и удалённая сессия уже не
    * заберёт), в порядке адресатов (`recipientsOf`). `picked` — те, кто подхватил сообщение (`readBy`, `at` — время
    * отметки); `waiting` — кто ещё нет, `reason` — `metrics.mailWaiting` его сессии: `null`, пока хост причину не
@@ -419,6 +424,7 @@ export function buildRoomModel(input: RoomModelInput): RoomModel | null {
         unread: message.from !== SYSTEM && isHumanUnread(message),
         needsRead: isHumanUnread(message),
         mentionsYou: isHumanMention(message),
+        isCallback: kind === 'agent' && message.kind === 'callback',
         delivery: deliveryOf(message),
         reply: replyOf(message.replyTo),
       };
