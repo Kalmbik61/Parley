@@ -48,7 +48,7 @@ export function agentStemFromName(name: string, taken: Set<string>): string {
   for (let n = SUFFIX_MIN; n <= SUFFIX_MAX; n += 1) {
     const suffix = `-${n}`;
     const maxBase = STEM_MAX - suffix.length;
-    const candidateBase = base.slice(0, maxBase).replace(/-+$/g, '') || 'agent';
+    const candidateBase = base.slice(0, maxBase).replace(/-+$/g, '');
     const candidate = candidateBase + suffix;
     if (!taken.has(candidate)) return candidate;
   }

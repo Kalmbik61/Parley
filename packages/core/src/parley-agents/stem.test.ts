@@ -72,4 +72,13 @@ describe('agentStemFromName', () => {
     expect(agentStemFromName('-'.repeat(100), new Set())).toBe('agent');
     expect(agentStemFromName('-'.repeat(100), new Set(['agent']))).toBe('agent-2');
   });
+
+  it('suffix candidate trims trailing dash after base truncation', () => {
+    const name = 'a-b-c-'.repeat(30);
+    const base = agentStemFromName(name, new Set());
+    const stem = agentStemFromName(name, new Set([base]));
+    expect(stem.endsWith('-')).toBe(false);
+    expect(stem).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+    expect(stem).toMatch(/-[2-9][0-9]?$/);
+  });
 });
