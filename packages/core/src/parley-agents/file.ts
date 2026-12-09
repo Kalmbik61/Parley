@@ -33,6 +33,7 @@ export interface ParleyAgent {
   hash: string;
 }
 export interface AgentFileInput {
+  stem?: string | undefined;
   name: string;
   description: string;
   tools: AgentToolGroup[];
@@ -120,7 +121,10 @@ export function agentFileText(input: AgentFileInput): string {
   const lines = ['---', `name: ${quoted(input.name)}`, `description: ${quoted(input.description)}`,
     `tools: [${input.tools.map(quoted).join(', ')}]`];
   if (input.mode !== undefined && input.mode !== 'reads') lines.push(`mode: ${input.mode}`);
-  if (input.color !== undefined) lines.push(`color: ${input.color}`);
+  // Цвет пишется только если он явно отличается от детерминированного цвета по `stem`.
+  if (input.color !== undefined && (input.stem === undefined || input.color !== agentColor(input.stem))) {
+    lines.push(`color: ${input.color}`);
+  }
   if (input.provider !== undefined) lines.push(`provider: ${quoted(input.provider)}`);
   lines.push('---');
   return `${lines.join('\n')}\n${input.instructions}`;

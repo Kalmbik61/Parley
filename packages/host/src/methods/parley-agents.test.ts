@@ -1,7 +1,8 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import { AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import type { AgentColor } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { METHODS, parleyAgentsMethodSchemas } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
@@ -114,18 +115,30 @@ describe('agents.* хоста', () => {
   });
 
   it('save с mode, color и provider записывает их; list и get возвращают', async () => {
+    const stem = 'session-agent';
+    const explicitColor = AGENT_COLORS.find((c) => c !== agentColor(stem)) as AgentColor;
     await call('agents.save', save({
-      stem: 'session-agent', name: 'Session agent', mode: 'session', color: 'slate', provider: 'qwen',
+      stem, name: 'Session agent', mode: 'session', color: explicitColor, provider: 'qwen',
     }));
-    const file = path.join(dir(), 'session-agent.md');
+    const file = path.join(dir(), `${stem}.md`);
     const content = await readFile(file, 'utf8');
     expect(content).toContain('mode: session');
-    expect(content).toContain('color: slate');
+    expect(content).toContain(`color: ${explicitColor}`);
     expect(content).toContain('provider: "qwen"');
-    const listed = (await call('agents.list', {})).agents.find((a) => a.stem === 'session-agent');
-    expect(listed).toMatchObject({ mode: 'session', color: 'slate', provider: 'qwen' });
-    const got = await call('agents.get', { stem: 'session-agent' });
-    expect(got.agent).toMatchObject({ mode: 'session', color: 'slate', provider: 'qwen' });
+    const listed = (await call('agents.list', {})).agents.find((a) => a.stem === stem);
+    expect(listed).toMatchObject({ mode: 'session', color: explicitColor, provider: 'qwen' });
+    const got = await call('agents.get', { stem });
+    expect(got.agent).toMatchObject({ mode: 'session', color: explicitColor, provider: 'qwen' });
+  });
+
+  it('save с цветом, равным детерминированному, не добавляет ключ color', async () => {
+    const stem = 'default-color';
+    const defaultColor = agentColor(stem);
+    await call('agents.save', save({ stem, name: 'Default color', color: defaultColor }));
+    const content = await readFile(path.join(dir(), `${stem}.md`), 'utf8');
+    expect(content).not.toContain('color:');
+    const got = await call('agents.get', { stem });
+    expect(got.agent?.color).toBe(defaultColor);
   });
 
   it('save без mode, color и provider даёт reads, детерминированный цвет и нет ключа provider', async () => {
