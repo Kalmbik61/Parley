@@ -60,4 +60,16 @@ describe('agentStemFromName', () => {
     const stem = agentStemFromName('Ревьюер кода!', new Set(['revyuer-koda']));
     expect(stem).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
   });
+
+  it('trailing dash is removed after truncation to 64', () => {
+    const stem = agentStemFromName('a-'.repeat(40), new Set());
+    expect(stem.length).toBeLessThanOrEqual(64);
+    expect(stem.endsWith('-')).toBe(false);
+    expect(stem).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+  });
+
+  it('name of only dashes becomes agent', () => {
+    expect(agentStemFromName('-'.repeat(100), new Set())).toBe('agent');
+    expect(agentStemFromName('-'.repeat(100), new Set(['agent']))).toBe('agent-2');
+  });
 });

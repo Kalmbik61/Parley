@@ -34,7 +34,10 @@ function normalizeBase(name: string): string {
   }
   result = result.replace(/-+/g, '-').replace(/^-|-$/g, '');
   if (result === '') return 'agent';
-  if (result.length > STEM_MAX) result = result.slice(0, STEM_MAX);
+  if (result.length > STEM_MAX) {
+    result = result.slice(0, STEM_MAX).replace(/-+$/g, '');
+    if (result === '') return 'agent';
+  }
   return result;
 }
 
@@ -45,7 +48,8 @@ export function agentStemFromName(name: string, taken: Set<string>): string {
   for (let n = SUFFIX_MIN; n <= SUFFIX_MAX; n += 1) {
     const suffix = `-${n}`;
     const maxBase = STEM_MAX - suffix.length;
-    const candidate = base.slice(0, maxBase) + suffix;
+    const candidateBase = base.slice(0, maxBase).replace(/-+$/g, '') || 'agent';
+    const candidate = candidateBase + suffix;
     if (!taken.has(candidate)) return candidate;
   }
   throw new AgentStemExhaustedError(base);
