@@ -172,11 +172,11 @@ describe('темы гида', () => {
     }
   });
 
-  it('тема lead: две фазы discussion — итог обычным kind: decision без propose_decision, исполнение после прямого поручения человека', () => {
+  it('тема lead: две фазы discussion — итог для человека kind: callback без propose_decision, исполнение после прямого поручения человека', () => {
     const text = (guideTopic('lead') ?? '').replace(/\s+/g, ' ');
     expect(text).toContain('Discussion mode (the room\'s `mode` in `get_map` is `discussion`) has no decision card: `propose_decision` is refused there.');
-    expect(text).toContain('post the outcome as a plain `kind: decision` message to the room: the conclusion, the disagreements and the intended split of work');
-    expect(text).toContain('an agent\'s `kind: decision` message is never the human\'s permission');
+    expect(text).toContain('bring the human the outcome as one `kind: callback` message, with no `@human` and no addressee: the conclusion, the disagreements and the intended split of work');
+    expect(text).toContain('a `kind: callback` message is never the human\'s permission');
     expect(text).toContain('Execution starts only after a later direct human instruction in the same room');
     expect(text).toContain('without waiting for another confirmation');
     expect(text).toContain('An acknowledgement without an instruction ("ok", "got it") does not start the work');
@@ -188,7 +188,7 @@ describe('темы гида', () => {
 
   it('тема member: в discussion итог ведущего — не разрешение, а поручение участнику лично не отменяет координацию ведущего', () => {
     const text = (guideTopic('member') ?? '').replace(/\s+/g, ' ');
-    expect(text).toContain('the discussion summary, not an order and not the human\'s permission');
+    expect(text).toContain('the lead\'s `kind: callback` message is the discussion summary for the human, not an order and not the human\'s permission');
     expect(text).toContain('Answer colleagues\' substantive questions and objections');
     expect(text).toContain('does not start the work without the lead\'s coordination');
   });

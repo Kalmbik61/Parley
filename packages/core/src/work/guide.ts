@@ -345,10 +345,10 @@ rooms use topic \`plans\`, in a discussion room see the discussion paragraph aft
 Discussion mode (the room's \`mode\` in \`get_map\` is \`discussion\`) has no decision card:
 \`propose_decision\` is refused there. The first human task starts a discussion — collect the
 positions as in step 1 (same single \`wait_for("inbox", 1500)\`; if it answers \`running\` while you
-already hold some positions, summarize from them), then post the outcome as a plain
-\`kind: decision\` message to the room: the conclusion, the disagreements and the intended split of
-work. Such a message is a summary, not a proposal, and an agent's \`kind: decision\` message is
-never the human's permission. Execution starts only after a later direct human instruction in the
+already hold some positions, summarize from them), then bring the human the outcome as one
+\`kind: callback\` message, with no \`@human\` and no addressee: the conclusion, the disagreements and
+the intended split of work. Such a message is a summary, not a proposal, and a \`kind: callback\`
+message is never the human's permission. Execution starts only after a later direct human instruction in the
 same room ("do it", "proceed", "implement the discussed option"): hand out the parts with mentions
 without any proposal, and if the summary is not posted yet, post it briefly first and hand out the
 parts right after, without waiting for another confirmation. An acknowledgement without an
@@ -395,7 +395,7 @@ The human set a task for everyone in the room. Such a message arrives from \`che
 - While a decision waits (the room's \`proposal\` in \`get_map\` is not \`null\`), a new human
   message to everyone is not a new task: do not write positions again.
 - In Discussion mode (the room's \`mode\` in \`get_map\` is \`discussion\`) the lead's
-  \`kind: decision\` message is the discussion summary, not an order and not the human's
+  \`kind: callback\` message is the discussion summary for the human, not an order and not the human's
   permission: keep waiting for your part. Answer colleagues' substantive questions and
   objections while the discussion runs. Work begins when the lead hands out the parts after the
   human's later direct instruction ("do it", "proceed"); even such an instruction addressed to

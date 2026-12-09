@@ -343,14 +343,14 @@ describe('бриф: роль в комнате', () => {
     expect(buildBrief(mapWithRoom(), 's-03')).toContain(role);
   });
 
-  it('ведущему discussion: обсуждение и итог сообщением kind: decision, без propose_decision; исполнение — после поручения человека', () => {
+  it('ведущему discussion: обсуждение и итог сообщением kind: callback, без propose_decision; исполнение — после поручения человека', () => {
     const map = mapWithRoom();
     map.rooms[0]!.mode = 'discussion';
     const brief = buildBrief(map, 's-02');
 
     expect(brief).toContain('## Role in the room');
     expect(brief).toContain('- r-01 "Бэкенд": you are the lead of a discussion room.');
-    expect(brief).toContain('`kind: decision`');
+    expect(brief).toContain('`kind: callback`');
     expect(brief).toContain('`propose_decision` is refused in this room');
     expect(brief).toContain('execution begins only after a later direct instruction from the human in this room');
     // Дисциплина ожидания прежняя: одно длинное ожидание, итог по собранным позициям.
@@ -360,13 +360,13 @@ describe('бриф: роль в комнате', () => {
     expect(brief).not.toContain('you are the lead.');
   });
 
-  it('участнику discussion: итог ведущего — не разрешение, часть приходит от ведущего после поручения человека', () => {
+  it('участнику discussion: итог ведущего — callback, а не разрешение, часть приходит от ведущего после поручения человека', () => {
     const map = mapWithRoom();
     map.rooms[0]!.mode = 'discussion';
     const brief = buildBrief(map, 's-03');
 
     expect(brief).toContain('- r-01 "Бэкенд": the lead is s-02 (бэкенд).');
-    expect(brief).toContain('the discussion summary, not an order and not the human\'s permission');
+    expect(brief).toContain('the lead\'s `kind: callback` message is the discussion summary for the human, not an order and not the human\'s permission');
     expect(brief).toContain('does not start the work without the lead\'s coordination');
     expect(brief).toContain('yours is `@s03`');
     expect(brief).not.toContain('do not start the work until the lead names your part');
