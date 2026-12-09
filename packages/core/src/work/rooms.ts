@@ -170,6 +170,11 @@ export function joinedLine(sessionId: string): string {
   return `${sessionMention(sessionId)} joined the room`;
 }
 
+/** Строка ленты о выходе сессии из комнаты. */
+export function leftLine(sessionId: string): string {
+  return `${sessionMention(sessionId)} left the room`;
+}
+
 /**
  * Человек вводит сессию в комнату (`rooms.addMember`): она уходит из прочих комнат работы
  * (`leaveOtherRooms`), встаёт последней в `members`, а в ленту ложится системная строка
@@ -211,6 +216,38 @@ export function addMember(
     room.memberLog.push({ session: sessionId, from: at, to: null });
   }
   return addSystemMessage(map, letters, roomId, joinedLine(sessionId), at);
+}
+
+/**
+ * Сессия выходит из комнаты: снимается запись только этой комнаты, вызывается `letters.left` для неё,
+ * открытый отрезок журнала участия закрывается, а в ленту ложится системная строка
+ * «@s04 left the room». Закрытая сессия может выйти. Чужие комнаты, пункты плана и жизненный цикл
+ * сессии не читаются и не меняются.
+ *
+ * Отказ, карта не меняется: комнаты нет, она в архиве, сессии нет в карте или она не участник.
+ * Повторный вызов для уже вышедшей сессии — отказ, а не идемпотентный успех.
+ */
+export function returnMember(
+  map: WorkMap,
+  letters: LetterTx,
+  roomId: string,
+  sessionId: string,
+  at = new Date().toISOString(),
+): Message {
+  const room = requireOpenRoom(map, roomId);
+  const session = map.sessions.find((candidate) => candidate.id === sessionId);
+  if (session === undefined) throw new RoomRuleError(`session ${sessionId} is not in the map`);
+  if (!isMember(room, sessionId)) {
+    throw new RoomRuleError(`session ${sessionId} is not a participant of room ${roomId}`);
+  }
+
+  letters.left(roomId, sessionId);
+  room.members = room.members.filter((id) => id !== sessionId);
+  if (room.lead === sessionId) room.lead = null;
+  for (const entry of room.memberLog ?? []) {
+    if (entry.session === sessionId && entry.to === null) entry.to = at;
+  }
+  return addSystemMessage(map, letters, roomId, leftLine(sessionId), at);
 }
 
 /**
