@@ -24,7 +24,7 @@ export const AGENT_STEM = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 /** Ключ строки с причиной в `S.parleyAgents.form.problems`. */
 export type AgentProblem =
   | 'nameRequired' | 'nameTooLong' | 'nameInvalid' | 'stemInvalid'
-  | 'descriptionRequired' | 'descriptionTooLong' | 'descriptionInvalid'
+  | 'descriptionTooLong' | 'descriptionInvalid'
   | 'instructionsRequired' | 'instructionsTooLong';
 
 /** Управляющие символы, разделители строк Unicode и знаки направления (U+202A–202E, U+2066–2069): как в core, имя и описание — одна строка. */
@@ -45,9 +45,8 @@ export function draftProblem(draft: AgentInitialDraft): AgentProblem | null {
   if (name === '') return 'nameRequired';
   if (name.length > AGENT_NAME_MAX) return 'nameTooLong';
   if (hasControl(name)) return 'nameInvalid';
-  if (!AGENT_STEM.test(draft.stem ?? '')) return 'stemInvalid';
+  if (draft.stem !== undefined && !AGENT_STEM.test(draft.stem)) return 'stemInvalid';
   const description = draft.description.trim();
-  if (description === '') return 'descriptionRequired';
   if (description.length > AGENT_DESCRIPTION_MAX) return 'descriptionTooLong';
   if (hasControl(description)) return 'descriptionInvalid';
   if (draft.instructions.trim() === '') return 'instructionsRequired';

@@ -68,6 +68,11 @@ it('пункт Edit в меню карточки открывает форму �
 
 it('Duplicate открывает форму нового агента с копией полей и создаёт его только по Save', async () => {
   ready({ agents: [agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] })] });
+  useProvidersStore.setState({
+    providers: [
+      { id: 'claude', label: 'Claude', available: true, version: null, limits: null, agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'unsupported' } } },
+    ],
+  });
   const bridge = createFakeBridge();
   bridge.setHandler('agents.get', () => ({ agent: { ...agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] }), instructions: 'Body' } }));
   bridge.setHandler('agents.create', ({ name }) => ({ stem: 'alpha-copy' }));

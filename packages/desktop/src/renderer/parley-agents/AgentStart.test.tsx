@@ -65,7 +65,7 @@ it('Blank agent отдаёт пустой черновик', () => {
   render(<AgentStart onBack={() => {}} onSelect={onSelect} />);
   fireEvent.click(screen.getByRole('button', { name: A.agentStart.blankAgent }));
   expect(onSelect).toHaveBeenCalledTimes(1);
-  expect(onSelect).toHaveBeenCalledWith({ stem: '', name: '', description: '', tools: [], instructions: '' });
+  expect(onSelect).toHaveBeenCalledWith({ name: '', description: '', tools: [], instructions: '' });
 });
 
 it('Back зовёт onBack', () => {

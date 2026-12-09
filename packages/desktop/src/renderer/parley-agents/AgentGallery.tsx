@@ -97,7 +97,6 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
       provider: detail.provider,
       tools: detail.tools,
       instructions: detail.instructions,
-      stem: '',
     };
     onDuplicate(draft);
   };

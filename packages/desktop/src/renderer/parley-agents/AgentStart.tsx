@@ -38,7 +38,7 @@ function templateDraft(template: (typeof PARLEY_AGENT_TEMPLATES)[number]): Agent
   };
 }
 
-const BLANK_DRAFT: AgentInitialDraft = { stem: '', name: '', description: '', tools: [], instructions: '' };
+const BLANK_DRAFT: AgentInitialDraft = { name: '', description: '', tools: [], instructions: '' };
 const ICON_BUTTON = 'shrink-0 rounded-full p-1 text-muted-foreground outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring';
 
 export function AgentStart({ onBack, onSelect }: AgentStartProps): JSX.Element {

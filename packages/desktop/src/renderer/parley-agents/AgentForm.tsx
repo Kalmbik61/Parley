@@ -1,20 +1,23 @@
 /**
- * Форма агента Parley: создание и правка файла `<дом>/agents/<имя>.md`. Имя файла выводится из имени, пока человек
- * его не правил (как в `RecipeSavePanel`); занятое имя хост не перезаписывает — форма предлагает Rename или Replace.
- * При правке агент грузится через `agents.get`, имя файла не меняется. Удаление — после подтверждения.
- * С `proposal` форма открыта над предложением агента: поля взяты из него, сохранение шлёт `agents.acceptProposal` с правкой
- * и не заменяет чужой файл. Поле инструкций прокручивается, кнопки внизу остаются на виду: форма помещается в окно 800×500.
+ * Форма агента Parley: создание и правка. Имя файла больше не редактируется в окне:
+ * новый агент сохраняется через `agents.create` (хост выбирает stem из имени),
+ * правка идёт с прежним stem, предложение — через `agents.acceptProposal`.
+ * Режим, цвет и провайдер выбираются в форме; инструкции считаются в байтах.
  */
 import { useEffect, useId, useRef, useState } from 'react';
-import type { AgentProposalView } from '@parley/protocol';
+import type { AgentColor, AgentMode, AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Input } from '../ui/input.js';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
-import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, agentStem, draftProblem, type AgentInitialDraft, type AgentProblem } from './agent-draft.js';
+import { defaultProvider } from '../lib/default-provider.js';
+import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
+import { useUiStore } from '../store/ui.js';
+import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, draftProblem, type AgentInitialDraft, type AgentProblem } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
 
 export interface AgentFormProps {
@@ -29,7 +32,10 @@ export interface AgentFormProps {
   onClose: () => void;
 }
 
-const EMPTY: AgentInitialDraft = { stem: '', name: '', description: '', tools: [], instructions: '' };
+const EMPTY: AgentInitialDraft = { name: '', description: '', tools: [], instructions: '' };
+const MODES: AgentMode[] = ['reads', 'session', 'own'];
+const COLORS: AgentColor[] = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'];
+const COLOR_INDEX: Record<AgentColor, number> = { clay: 0, olive: 1, slate: 2, plum: 3, ochre: 4, teal: 5 };
 const TOOL_IDS = ['files', 'git'] as const;
 
 function problemText(problem: AgentProblem): string {
@@ -49,43 +55,78 @@ function failureText(err: unknown, action: string): string {
   return message === '' ? errorText(info.code, action) : message;
 }
 
+/** Старый хост без `agentModes` разрешал только `reads` через `agentRuns`. */
+function modeOk(provider: ProviderInfo, mode: AgentMode): boolean {
+  if (provider.agentModes !== undefined) return provider.agentModes[mode].ok;
+  if (mode === 'reads') return provider.agentRuns === true;
+  return false;
+}
+
+function okProviders(providers: ProviderInfo[], mode: AgentMode): ProviderInfo[] {
+  return providers.filter((provider) => modeOk(provider, mode));
+}
+
+/** Провайдер для выбранного режима: сохранённый, если подходит; иначе умолчание окна; иначе первый подходящий. */
+function providerForMode(
+  providers: ProviderInfo[],
+  mode: AgentMode,
+  savedProvider: string | undefined,
+  lastProvider: string | null,
+): string | undefined {
+  const ok = okProviders(providers, mode);
+  if (savedProvider !== undefined && ok.some((provider) => provider.id === savedProvider)) return savedProvider;
+  const optionOk = ok.map((provider) => ({ id: provider.id, label: provider.label, available: provider.available }));
+  const windowDefault = defaultProvider(optionOk, lastProvider);
+  if (windowDefault !== null) return windowDefault;
+  return ok[0]?.id;
+}
+
 export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFormProps): JSX.Element {
   const F = S.parleyAgents.form;
   const editing = stem !== null;
-  const [draft, setDraft] = useState<AgentInitialDraft>(EMPTY);
+  const modesReady = useParleyAgentsStore((s) => s.modesReady);
+  const providers = useProvidersStore((s) => s.providers);
+  const providersLoaded = useProvidersStore((s) => s.loaded);
+  const lastProvider = useUiStore((s) => s.ui.lastProvider);
+  const dir = useParleyAgentsStore((s) => s.dir);
+
+  const normalize = (base: AgentInitialDraft): AgentInitialDraft => {
+    const mode = base.mode ?? modesReady[0] ?? 'reads';
+    const color = base.color ?? COLORS[0];
+    const provider = providerForMode(providers, mode, base.provider, lastProvider);
+    return { ...base, mode, color, provider };
+  };
+
+  const [draft, setDraft] = useState<AgentInitialDraft>(() => normalize(EMPTY));
   const [loaded, setLoaded] = useState(!editing);
   const [gone, setGone] = useState(false);
-  const [fileTouched, setFileTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [exists, setExists] = useState(false);
   /** Имя, под которым хост отдал агента при загрузке: подтверждение удаления называет сохранённый файл, а не черновик поля. */
   const [savedName, setSavedName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   /** Номер текущей формы: ответ, пришедший после закрытия или смены агента, ничего не трогает. */
   const generation = useRef(0);
-  const fileInput = useRef<HTMLInputElement>(null);
   const uid = useId();
   const fid = (name: string): string => `${uid}-${name}`;
 
   useEffect(() => {
     const current = ++generation.current;
-    // Имя файла предложения человек не выводил из имени: считаем его уже правленным.
     if (proposal !== undefined) {
-      setDraft({ stem: proposal.stem, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions });
+      setDraft(normalize({ ...EMPTY, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions, stem: proposal.stem }));
     } else if (stem === null && initial !== undefined) {
-      setDraft({ ...EMPTY, ...initial, stem: initial.stem || agentStem(initial.name) });
+      setDraft(normalize({ ...EMPTY, ...initial, stem: initial.stem ?? undefined }));
     } else {
-      setDraft(EMPTY);
+      setDraft(normalize({ ...EMPTY }));
     }
-    setLoaded(stem === null); setGone(false); setFileTouched(proposal !== undefined || (stem === null && initial !== undefined && initial.stem !== undefined && initial.stem !== ''));
-    setBusy(false); setError(null); setExists(false); setConfirmDelete(false); setSavedName('');
+    setLoaded(stem === null); setGone(false);
+    setBusy(false); setError(null); setConfirmDelete(false); setSavedName('');
     if (stem !== null) {
       void bridge.call('agents.get', { stem }).then((result) => {
         if (current !== generation.current) return;
         if (result.agent === null) { setGone(true); return; }
         const { agent } = result;
-        setDraft({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions, mode: agent.mode, color: agent.color, provider: agent.provider });
+        setDraft(normalize({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions, mode: agent.mode, color: agent.color, provider: agent.provider }));
         setSavedName(agent.name);
         setLoaded(true);
       }).catch((err: unknown) => {
@@ -97,22 +138,36 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
     return () => { ++generation.current; };
   }, [bridge, stem, proposal?.id, initial]);
 
-  const patch = (next: Partial<AgentInitialDraft>): void => { setDraft((current) => ({ ...current, ...next })); setExists(false); };
+  useEffect(() => {
+    setDraft((current) => {
+      if (current.mode === undefined) return current;
+      const nextProvider = providerForMode(providers, current.mode, current.provider, lastProvider);
+      if (nextProvider === current.provider) return current;
+      return { ...current, provider: nextProvider };
+    });
+  }, [providers, lastProvider]);
+
+  const patch = (next: Partial<AgentInitialDraft>): void => { setDraft((current) => ({ ...current, ...next })); };
+
+  const setMode = (mode: AgentMode): void => {
+    patch({ mode, provider: providerForMode(providers, mode, draft.provider, lastProvider) });
+  };
+
   const problem = draftProblem(draft);
-  const draftStem = draft.stem || agentStem(draft.name);
+  const saveStem = stem ?? proposal?.stem ?? undefined;
 
   const fields = {
     name: draft.name.trim(),
     description: draft.description.trim(),
     tools: draft.tools as Array<'files' | 'git'>,
     instructions: draft.instructions,
-    ...(draft.mode !== undefined && { mode: draft.mode }),
-    ...(draft.color !== undefined && { color: draft.color }),
-    ...(draft.provider !== undefined && { provider: draft.provider }),
+    mode: draft.mode!,
+    color: draft.color!,
+    ...(draft.provider !== undefined && draft.provider !== '' ? { provider: draft.provider } : {}),
   };
 
   /** Сохранение: новый агент — `agents.create`, правка — `agents.save`, предложение — `agents.acceptProposal`. */
-  const save = async (replace: boolean): Promise<void> => {
+  const save = async (): Promise<void> => {
     if (busy || problem !== null) return;
     const current = generation.current;
     setBusy(true); setError(null);
@@ -120,19 +175,19 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
       if (proposal !== undefined) {
         const answer = await bridge.call('agents.acceptProposal', {
           id: proposal.id,
-          edit: { stem: draftStem, ...fields },
+          edit: saveStem !== undefined ? { stem: saveStem, ...fields } : fields,
         });
         if (current !== generation.current) return;
-        if (answer.status === 'exists') { setExists(true); return; }
+        if (answer.status === 'exists') { setError(errorText('failed', S.errors.actions.saveAgent)); return; }
         useParleyAgentsStore.getState().removeProposal(proposal.id);
         void useParleyAgentsStore.getState().load(bridge);
         onClose();
         return;
       }
       if (editing) {
-        const result = await bridge.call('agents.save', { stem: draftStem, ...fields, replace: true });
+        const result = await bridge.call('agents.save', { stem: saveStem!, ...fields, replace: true });
         if (current !== generation.current) return;
-        if (result.status === 'exists') { setExists(true); return; }
+        if (result.status === 'exists') { setError(errorText('failed', S.errors.actions.saveAgent)); return; }
       } else {
         await bridge.call('agents.create', fields);
       }
@@ -168,7 +223,6 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
 
   const toggleTool = (tool: string, on: boolean): void =>
     patch({ tools: on ? [...draft.tools.filter((t) => t !== tool), tool] : draft.tools.filter((t) => t !== tool) });
-  const renameFile = (): void => { setExists(false); fileInput.current?.focus(); fileInput.current?.select(); };
 
   const heading = <h2 className="shrink-0 font-heading text-lg">{editing ? F.titleEdit : proposal !== undefined ? F.titleProposal : F.titleNew}</h2>;
   if (editing && !loaded) {
@@ -182,50 +236,125 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
   }
 
   const locked = busy;
+  const instructionsBytes = new TextEncoder().encode(draft.instructions).length;
+  const showModeCards = modesReady.length > 1;
+  const showReadsTools = draft.mode === 'reads';
+  const okForMode = okProviders(providers, draft.mode!);
+  const unreadyForMode = providers.filter((provider) => {
+    if (provider.agentModes === undefined) return false;
+    const modeState = provider.agentModes[draft.mode!];
+    return modeState.ok === false;
+  });
+  const advancedPath = editing && dir !== null && stem !== null ? `${dir}/${stem}.md` : null;
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)" data-agent-form={editing ? 'edit' : 'new'}>
       {heading}
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-sm">
-        <div className="grid grid-cols-2 gap-3">
-          <div className="flex min-w-0 flex-col gap-1">
-            <label htmlFor={fid('name')} className="text-xs text-muted-foreground">{F.name}</label>
-            <Input id={fid('name')} value={draft.name} disabled={locked}
-              onChange={(event) => {
-                const name = event.target.value;
-                // Имя файла следует за именем, пока его не правили руками; при правке агента оно не меняется.
-                patch(!editing && !fileTouched ? { name, stem: agentStem(name) } : { name });
-              }} />
-          </div>
-          <div className="flex min-w-0 flex-col gap-1">
-            <label htmlFor={fid('file')} className="text-xs text-muted-foreground">{F.file}</label>
-            <Input id={fid('file')} ref={fileInput} value={draft.stem} disabled={locked || editing} spellCheck={false}
-              onChange={(event) => { setFileTouched(true); patch({ stem: event.target.value }); }} />
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={fid('name')} className="text-xs text-muted-foreground">{F.name}</label>
+          <Input id={fid('name')} value={draft.name} disabled={locked} onChange={(event) => patch({ name: event.target.value })} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="text-xs text-muted-foreground">{F.color}</span>
+          <div className="flex min-w-0 flex-wrap gap-2" role="group" aria-label={F.color}>
+            {COLORS.map((color) => (
+              <button
+                key={color}
+                type="button"
+                aria-label={F.colors[color]}
+                aria-pressed={draft.color === color}
+                disabled={locked}
+                onClick={() => patch({ color })}
+                className={`h-7 w-7 rounded-full transition-all ${draft.color === color ? 'ring-2 ring-offset-2 ring-ring' : 'hover:scale-105'}`}
+                style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[color]})` }}
+              />
+            ))}
           </div>
         </div>
+        {showModeCards && (
+          <fieldset className="flex min-w-0 flex-col gap-1.5">
+            <legend className="text-xs text-muted-foreground">{F.mode}</legend>
+            <div className="grid grid-cols-1 min-[480px]:grid-cols-3 gap-2" role="group" aria-label={F.mode}>
+              {MODES.filter((mode) => modesReady.includes(mode)).map((mode) => {
+                const selected = draft.mode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={locked}
+                    onClick={() => setMode(mode)}
+                    className={`flex min-w-0 flex-col gap-0.5 rounded-xl border p-2.5 text-start transition-colors ${selected ? 'border-ring bg-accent' : 'border-border bg-card hover:bg-accent'}`}
+                  >
+                    <span className="text-sm font-medium">{S.parleyAgents.modes[mode]}</span>
+                    <span className="text-xs text-muted-foreground">{F.modeHint[mode]}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
         <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor={fid('description')} className="text-xs text-muted-foreground">{F.description}</label>
           <Input id={fid('description')} value={draft.description} disabled={locked} onChange={(event) => patch({ description: event.target.value })} />
         </div>
-        <fieldset className="flex min-w-0 flex-col gap-1.5">
-          <legend className="text-xs text-muted-foreground">{F.tools}</legend>
-          <p className="text-xs text-muted-foreground">{F.toolsHint}</p>
-          {TOOL_IDS.map((tool) => (
-            <label key={tool} className="flex items-start gap-2 text-xs">
-              <Checkbox aria-label={F[tool]} checked={draft.tools.includes(tool)} disabled={locked} onCheckedChange={(on) => toggleTool(tool, on === true)} />
-              <span className="flex min-w-0 flex-col"><span className="text-sm">{F[tool]}</span><span className="text-muted-foreground">{F[`${tool}Hint` as const]}</span></span>
-            </label>
-          ))}
-        </fieldset>
+        {showReadsTools && (
+          <fieldset className="flex min-w-0 flex-col gap-1.5">
+            <legend className="text-xs text-muted-foreground">{F.whatItMayRead}</legend>
+            <p className="text-xs text-muted-foreground">{F.whatItMayReadHint}</p>
+            {TOOL_IDS.map((tool) => (
+              <label key={tool} className="flex items-start gap-2 text-xs">
+                <Checkbox aria-label={F[tool]} checked={draft.tools.includes(tool)} disabled={locked} onCheckedChange={(on) => toggleTool(tool, on === true)} />
+                <span className="flex min-w-0 flex-col"><span className="text-sm">{F[tool]}</span><span className="text-muted-foreground">{F[`${tool}Hint` as const]}</span></span>
+              </label>
+            ))}
+          </fieldset>
+        )}
         <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor={fid('instructions')} className="text-xs text-muted-foreground">{F.instructions}</label>
-          <Textarea id={fid('instructions')} className="min-h-[140px]" value={draft.instructions} disabled={locked} spellCheck={false}
+          <Textarea id={fid('instructions')} className="min-h-[120px]" value={draft.instructions} disabled={locked} spellCheck={false}
             onChange={(event) => patch({ instructions: event.target.value })} />
+          <div className="flex min-w-0 flex-wrap justify-between gap-1 text-xs text-muted-foreground">
+            <span>{F.instructionsHint}</span>
+            <span className={instructionsBytes > AGENT_INSTRUCTIONS_MAX_BYTES ? 'text-destructive' : undefined}>{F.bytesCounter(instructionsBytes, AGENT_INSTRUCTIONS_MAX_BYTES)}</span>
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-xs text-muted-foreground">{F.runsOn}</span>
+          {!providersLoaded ? (
+            <p className="text-sm text-muted-foreground">{S.parleyAgents.runs.form.providerLoading}</p>
+          ) : okForMode.length > 0 ? (
+            <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => patch({ provider })} disabled={locked}>
+              <SelectTrigger aria-label={F.runsOn}>
+                <SelectValue placeholder={F.providerDefault} />
+              </SelectTrigger>
+              <SelectContent>
+                {okForMode.map((provider) => (
+                  <SelectItem key={provider.id} value={provider.id}>{provider.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <p>{F.noProvider}</p>
+              {unreadyForMode.map((provider) => {
+                const state = provider.agentModes![draft.mode!];
+                return state.ok === false ? <p key={provider.id}>{F.providerReason(provider.label, state.reason)}</p> : null;
+              })}
+            </div>
+          )}
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-xs text-muted-foreground">{F.advanced}</span>
+          <p className="text-xs text-muted-foreground">
+            {advancedPath !== null ? F.advancedStored(advancedPath) : F.advancedAfterSave}
+          </p>
         </div>
       </div>
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-0.5 text-xs">
           {error !== null ? <p role="alert" className="break-words text-destructive">{error}</p> : null}
-          {exists ? <p role="alert" data-agent-exists className="break-words text-destructive">{proposal === undefined ? F.exists(draftStem) : F.existsProposal(draftStem)}</p> : null}
           {problem !== null && (draft.name !== '' || draft.description !== '' || draft.instructions !== '')
             ? <p className="break-words text-muted-foreground">{problemText(problem)}</p> : null}
         </div>
@@ -239,16 +368,9 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            {exists ? (
-              <>
-                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={renameFile}>{F.rename}</Button>
-                {proposal === undefined ? <Button type="button" size="sm" disabled={busy} onClick={() => void save(true)}>{F.replace}</Button> : null}
-              </>
-            ) : (
-              <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save(false)}>{busy ? F.saving : F.save}</Button>
-            )}
+            <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>
             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>
-            {editing ? <Button type="button" size="sm" variant="outline" className="ml-auto" disabled={busy} onClick={() => setConfirmDelete(true)}>{F.deleteAgent}</Button> : null}
+            {editing ? <Button type="button" size="sm" variant="outline" className="ms-auto" disabled={busy} onClick={() => setConfirmDelete(true)}>{F.deleteAgent}</Button> : null}
           </div>
         )}
       </div>
