@@ -107,13 +107,14 @@ it('Edit & add отдаёт предложение виду', () => {
   expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }));
 });
 
-it('в виде блок стоит над списком агентов', () => {
+it('в виде блок стоит над галереей агентов', () => {
   useParleyAgentsStore.setState({
     proposals: [makeProposal('p1')],
-    agents: [{ stem: 'a', id: 'parley:a', name: 'Name a', description: 'd', tools: [], hash: 'h' }],
+    agents: [{ stem: 'a', id: 'parley:a', name: 'Name a', description: 'd', tools: [], mode: 'reads', color: 'clay', hash: 'h' }],
   });
   render(<AgentsView bridge={createFakeBridge()} />);
   const block = screen.getByRole('heading', { name: P.title });
-  const list = screen.getByRole('heading', { name: S.parleyAgents.listTitle });
-  expect(block.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const gallery = document.querySelector('[data-new-agent]');
+  expect(gallery).not.toBeNull();
+  expect(block.compareDocumentPosition(gallery!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

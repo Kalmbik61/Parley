@@ -20,6 +20,8 @@ export interface ScheduleFormProps {
   bridge: ParleyBridge;
   /** Правимое расписание; `null` — новое. */
   id: string | null;
+  /** Начальный агент для нового расписания (открыто из карточки). */
+  agent?: string | undefined;
   /** Форма закрыта: «Back» или принятое хостом сохранение. */
   onClose: () => void;
 }
@@ -35,7 +37,7 @@ function splitEvery(minutes: number): { value: string; unit: Unit } {
   return { value: String(minutes), unit: 'minutes' };
 }
 
-export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.Element {
+export function ScheduleForm({ bridge, id, agent: initialAgent, onClose }: ScheduleFormProps): JSX.Element {
   const F = S.parleyAgents.schedules.form;
   const uid = useId();
   const agents = useParleyAgentsStore(s => s.agents);
@@ -45,7 +47,7 @@ export function ScheduleForm({ bridge, id, onClose }: ScheduleFormProps): JSX.El
   // Начальные значения берутся один раз при открытии: поздняя перезагрузка списка не затирает то, что человек уже набрал.
   const initial = useRef(schedule).current;
   const target = useRunTarget(bridge, initial === undefined ? undefined : { project: initial.projectPath, provider: initial.provider, model: initial.model });
-  const [agent, setAgent] = useState<string | null>(initial?.agent ?? null);
+  const [agent, setAgent] = useState<string | null>(initial?.agent ?? initialAgent ?? null);
   const [task, setTask] = useState(initial?.task ?? '');
   const [every, setEvery] = useState(() => splitEvery(initial?.everyMinutes ?? 30));
   const [busy, setBusy] = useState(false);

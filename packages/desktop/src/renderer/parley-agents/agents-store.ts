@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import type { UseBoundStore, StoreApi } from 'zustand';
-import type { AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
+import type { AgentMode, AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 
 export type AgentsBridge = Pick<ParleyBridge, 'call' | 'on'>;
@@ -16,6 +16,8 @@ export interface ParleyAgentsState {
   dir: string | null;
   agents: AgentSummary[];
   invalid: Array<{ file: string; code: string }>;
+  /** Режимы, которые хост считает готовыми к созданию агента; старый хост не шлёт — fallback ['reads']. */
+  modesReady: AgentMode[];
   /** Запуски, новые первыми — как их отдаёт `agents.runs`. */
   runs: AgentRunView[];
   /** Последнее чтение запусков не удалось: список может быть устаревшим. */
@@ -52,6 +54,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   dir: null,
   agents: [],
   invalid: [],
+  modesReady: ['reads'],
   runs: [],
   runsFailed: false,
   schedules: [],
@@ -65,7 +68,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
     try {
       const result = await bridge.call('agents.list', {});
       if (id !== lastRequest) return;
-      set({ status: 'ready', dir: result.dir, agents: result.agents, invalid: result.invalid });
+      set({ status: 'ready', dir: result.dir, agents: result.agents, invalid: result.invalid, modesReady: result.modesReady ?? ['reads'] });
     } catch {
       if (id !== lastRequest) return;
       set({ status: 'error' });
@@ -127,5 +130,5 @@ export function resetParleyAgents(): void {
   lastRunsRequest += 1;
   lastSchedulesRequest += 1;
   lastProposalsRequest += 1;
-  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], proposals: [], runs: [], runsFailed: false, schedules: [], budget: null, schedulesFailed: false });
+  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], modesReady: ['reads'], proposals: [], runs: [], runsFailed: false, schedules: [], budget: null, schedulesFailed: false });
 }
