@@ -1,7 +1,10 @@
-import { Calendar, Pencil, Play } from 'lucide-react';
+import { Calendar, MoreVertical, Play } from 'lucide-react';
+import { useState } from 'react';
 import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { decodeIpcError } from '../../shared/ipc-error.js';
 import { Button } from '../ui/button.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { AgentAvatar } from './AgentAvatar.js';
 
 export interface AgentCardProps {
@@ -15,10 +18,49 @@ export interface AgentCardProps {
   onRun: () => void;
   onSchedule: () => void;
   onEdit: () => void;
+  onDuplicate: () => Promise<void>;
+  onDelete: () => Promise<void>;
 }
 
-export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSchedule, onRun, onSchedule, onEdit }: AgentCardProps): JSX.Element {
+function failureText(err: unknown, fallback: string): string {
+  const info = decodeIpcError(err);
+  const message = info.code === 'failed' ? '' : info.message.trim();
+  return message === '' ? fallback : message;
+}
+
+export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSchedule, onRun, onSchedule, onEdit, onDuplicate, onDelete }: AgentCardProps): JSX.Element {
   const modeLabel = S.parleyAgents.modes[agent.mode] ?? agent.mode;
+  const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const locked = busy || confirmDelete;
+
+  const duplicate = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try {
+      await onDuplicate();
+    } catch (err: unknown) {
+      console.warn('[parley] duplicate agent', err);
+      setError(failureText(err, S.parleyAgents.duplicateFailed));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try {
+      await onDelete();
+    } catch (err: unknown) {
+      console.warn('[parley] delete agent', err);
+      setError(failureText(err, S.parleyAgents.deleteFailed));
+      setBusy(false);
+      setConfirmDelete(false);
+    }
+  };
+
   return (
     <article
       className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3"
@@ -39,24 +81,50 @@ export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSched
         <Calendar aria-hidden size={12} />
         <span className="truncate">{scheduleText}</span>
       </div>
-      <div className="mt-auto flex min-w-0 flex-wrap items-center gap-2">
-        {canRun && (
-          <Button type="button" size="sm" aria-label={`${S.parleyAgents.card.run}: ${agent.name}`} onClick={onRun}>
-            <Play aria-hidden size={14} className="mr-1" />
-            {S.parleyAgents.card.run}
-          </Button>
-        )}
-        {canSchedule && (
-          <Button type="button" size="sm" variant="outline" aria-label={`${S.parleyAgents.card.schedule}: ${agent.name}`} onClick={onSchedule}>
-            <Calendar aria-hidden size={14} className="mr-1" />
-            {S.parleyAgents.card.schedule}
-          </Button>
-        )}
-        <span className="flex-1" />
-        <Button type="button" size="sm" variant="ghost" aria-label={`${S.parleyAgents.edit}: ${agent.name}`} onClick={onEdit}>
-          <Pencil aria-hidden size={14} />
-        </Button>
-      </div>
+      {error !== null && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
+      {confirmDelete ? (
+        <div className="space-y-2 rounded-xl border border-destructive/40 p-3" role="group" aria-label={`${S.parleyAgents.menu.delete}: ${agent.name}`} data-agent-confirm>
+          <p className="break-words text-xs">{S.parleyAgents.deleteConfirm(agent.name)}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>{S.common.cancel}</Button>
+            <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void remove()}>{S.parleyAgents.deleteConfirmButton}</Button>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-auto flex min-w-0 flex-wrap items-center gap-2">
+          {canRun && (
+            <Button type="button" size="sm" aria-label={`${S.parleyAgents.card.run}: ${agent.name}`} disabled={locked} onClick={onRun}>
+              <Play aria-hidden size={14} className="mr-1" />
+              {S.parleyAgents.card.run}
+            </Button>
+          )}
+          {canSchedule && (
+            <Button type="button" size="sm" variant="outline" aria-label={`${S.parleyAgents.card.schedule}: ${agent.name}`} disabled={locked} onClick={onSchedule}>
+              <Calendar aria-hidden size={14} className="mr-1" />
+              {S.parleyAgents.card.schedule}
+            </Button>
+          )}
+          <span className="flex-1" />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="sm" variant="ghost" aria-label={`${S.parleyAgents.edit}: ${agent.name}`} disabled={locked} data-agent-menu>
+                <MoreVertical aria-hidden size={16} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem aria-label={`${S.parleyAgents.menu.edit}: ${agent.name}`} onClick={onEdit}>
+                {S.parleyAgents.menu.edit}
+              </DropdownMenuItem>
+              <DropdownMenuItem aria-label={`${S.parleyAgents.menu.duplicate}: ${agent.name}`} onClick={() => void duplicate()}>
+                {S.parleyAgents.menu.duplicate}
+              </DropdownMenuItem>
+              <DropdownMenuItem aria-label={`${S.parleyAgents.menu.delete}: ${agent.name}`} onClick={() => setConfirmDelete(true)}>
+                {S.parleyAgents.menu.delete}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
     </article>
   );
 }

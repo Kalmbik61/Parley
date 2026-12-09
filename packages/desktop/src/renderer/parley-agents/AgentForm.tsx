@@ -6,7 +6,7 @@
  * и не заменяет чужой файл. Поле инструкций прокручивается, кнопки внизу остаются на виду: форма помещается в окно 800×500.
  */
 import { useEffect, useId, useRef, useState } from 'react';
-import type { AgentProposalView } from '@parley/protocol';
+import type { AgentColor, AgentMode, AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
@@ -17,17 +17,25 @@ import { Textarea } from '../ui/textarea.js';
 import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, agentStem, draftProblem, type AgentDraft, type AgentProblem } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
 
+export interface AgentInitialDraft extends AgentDraft {
+  mode?: AgentMode | undefined;
+  color?: AgentColor | undefined;
+  provider?: string | undefined;
+}
+
 export interface AgentFormProps {
   bridge: ParleyBridge;
   /** Имя файла правимого агента; `null` — новый агент. */
   stem: string | null;
   /** Предложение агента, которое человек правит перед добавлением; тогда `stem` — `null`. */
-  proposal?: AgentProposalView;
+  proposal?: AgentProposalView | undefined;
+  /** Начальное содержимое для нового агента: дубликат, пример или пустой черновик. */
+  initial?: AgentInitialDraft | undefined;
   /** Форма закрыта: «Back», успешное сохранение или удаление. */
   onClose: () => void;
 }
 
-const EMPTY: AgentDraft = { stem: '', name: '', description: '', tools: [], instructions: '' };
+const EMPTY: AgentInitialDraft = { stem: '', name: '', description: '', tools: [], instructions: '' };
 const TOOL_IDS = ['files', 'git'] as const;
 
 function problemText(problem: AgentProblem): string {
@@ -47,10 +55,10 @@ function failureText(err: unknown, action: string): string {
   return message === '' ? errorText(info.code, action) : message;
 }
 
-export function AgentForm({ bridge, stem, proposal, onClose }: AgentFormProps): JSX.Element {
+export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFormProps): JSX.Element {
   const F = S.parleyAgents.form;
   const editing = stem !== null;
-  const [draft, setDraft] = useState<AgentDraft>(EMPTY);
+  const [draft, setDraft] = useState<AgentInitialDraft>(EMPTY);
   const [loaded, setLoaded] = useState(!editing);
   const [gone, setGone] = useState(false);
   const [fileTouched, setFileTouched] = useState(false);
@@ -69,15 +77,21 @@ export function AgentForm({ bridge, stem, proposal, onClose }: AgentFormProps): 
   useEffect(() => {
     const current = ++generation.current;
     // Имя файла предложения человек не выводил из имени: считаем его уже правленным.
-    setDraft(proposal === undefined ? EMPTY : { stem: proposal.stem, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions });
-    setLoaded(stem === null); setGone(false); setFileTouched(proposal !== undefined);
+    if (proposal !== undefined) {
+      setDraft({ stem: proposal.stem, name: proposal.name, description: proposal.description, tools: proposal.tools, instructions: proposal.instructions });
+    } else if (stem === null && initial !== undefined) {
+      setDraft({ ...EMPTY, ...initial, stem: initial.stem || agentStem(initial.name) });
+    } else {
+      setDraft(EMPTY);
+    }
+    setLoaded(stem === null); setGone(false); setFileTouched(proposal !== undefined || (stem === null && initial !== undefined && initial.stem !== ''));
     setBusy(false); setError(null); setExists(false); setConfirmDelete(false); setSavedName('');
     if (stem !== null) {
       void bridge.call('agents.get', { stem }).then((result) => {
         if (current !== generation.current) return;
         if (result.agent === null) { setGone(true); return; }
         const { agent } = result;
-        setDraft({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions });
+        setDraft({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions, mode: agent.mode, color: agent.color, provider: agent.provider });
         setSavedName(agent.name);
         setLoaded(true);
       }).catch((err: unknown) => {
@@ -87,12 +101,22 @@ export function AgentForm({ bridge, stem, proposal, onClose }: AgentFormProps): 
       });
     }
     return () => { ++generation.current; };
-  }, [bridge, stem, proposal?.id]);
+  }, [bridge, stem, proposal?.id, initial]);
 
-  const patch = (next: Partial<AgentDraft>): void => { setDraft((current) => ({ ...current, ...next })); setExists(false); };
+  const patch = (next: Partial<AgentInitialDraft>): void => { setDraft((current) => ({ ...current, ...next })); setExists(false); };
   const problem = draftProblem(draft);
 
-  /** Сохранение при правке всегда перезаписывает файл; при создании — только после явного «Replace». */
+  const fields = {
+    name: draft.name.trim(),
+    description: draft.description.trim(),
+    tools: draft.tools as Array<'files' | 'git'>,
+    instructions: draft.instructions,
+    ...(draft.mode !== undefined && { mode: draft.mode }),
+    ...(draft.color !== undefined && { color: draft.color }),
+    ...(draft.provider !== undefined && { provider: draft.provider }),
+  };
+
+  /** Сохранение: новый агент — `agents.create`, правка — `agents.save`, предложение — `agents.acceptProposal`. */
   const save = async (replace: boolean): Promise<void> => {
     if (busy || problem !== null) return;
     const current = generation.current;
@@ -101,7 +125,7 @@ export function AgentForm({ bridge, stem, proposal, onClose }: AgentFormProps): 
       if (proposal !== undefined) {
         const answer = await bridge.call('agents.acceptProposal', {
           id: proposal.id,
-          edit: { stem: draft.stem, name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools as Array<'files' | 'git'>, instructions: draft.instructions },
+          edit: { stem: draft.stem, ...fields },
         });
         if (current !== generation.current) return;
         if (answer.status === 'exists') { setExists(true); return; }
@@ -110,17 +134,18 @@ export function AgentForm({ bridge, stem, proposal, onClose }: AgentFormProps): 
         onClose();
         return;
       }
-      const result = await bridge.call('agents.save', {
-        stem: draft.stem, name: draft.name.trim(), description: draft.description.trim(),
-        tools: draft.tools as Array<'files' | 'git'>, instructions: draft.instructions, replace: editing || replace,
-      });
-      if (current !== generation.current) return;
-      if (result.status === 'exists') { setExists(true); return; }
+      if (editing) {
+        const result = await bridge.call('agents.save', { stem: draft.stem, ...fields, replace: true });
+        if (current !== generation.current) return;
+        if (result.status === 'exists') { setExists(true); return; }
+      } else {
+        await bridge.call('agents.create', fields);
+      }
       void useParleyAgentsStore.getState().load(bridge);
       onClose();
     } catch (err: unknown) {
       if (current !== generation.current) return;
-      console.warn(proposal === undefined ? '[parley] agents.save' : '[parley] agents.acceptProposal', err);
+      console.warn(proposal === undefined ? (editing ? '[parley] agents.save' : '[parley] agents.create') : '[parley] agents.acceptProposal', err);
       setError(failureText(err, S.errors.actions.saveAgent));
     } finally {
       if (current === generation.current) setBusy(false);

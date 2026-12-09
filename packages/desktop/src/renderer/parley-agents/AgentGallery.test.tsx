@@ -1,0 +1,140 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AgentColor, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
+import { S } from '../../shared/strings.js';
+import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { AgentGallery } from './AgentGallery.js';
+import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+
+const agent = (stem: string, patch: Partial<AgentSummary> = {}): AgentSummary => ({
+  stem, id: `parley:${stem}`, name: `Name ${stem}`, description: `Desc ${stem}`, tools: [], hash: 'h',
+  mode: 'reads' as AgentMode, color: 'clay' as AgentColor, ...patch,
+});
+
+const schedule = (id: string, stem: string): ScheduleView => ({
+  id, agent: stem, agentHash: 'h', projectPath: '/tmp/proj', task: 'Look around', provider: 'claude', model: null,
+  everyMinutes: 30, maxMinutes: 10, state: 'active', pauseReason: null,
+  nextDueAt: '2026-12-07T12:12:00.000Z', expiresAt: '2026-12-14T12:00:00.000Z', failures: 0,
+  createdAt: '2026-12-07T10:00:00.000Z', updatedAt: '2026-12-07T10:00:00.000Z',
+  agentName: `Name ${stem}`, running: false, aliveRunId: null, lastRun: null,
+});
+
+const mount = (props: Partial<Parameters<typeof AgentGallery>[0]> = {}) => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  const onEdit = vi.fn();
+  const onRun = vi.fn();
+  const onSchedule = vi.fn();
+  const onNew = vi.fn();
+  const onDuplicate = vi.fn();
+  const view = render(
+    <AgentGallery
+      bridge={bridge}
+      agents={[agent('a'), agent('b'), agent('c')]}
+      schedules={[schedule('s1', 'a'), schedule('s2', 'a'), schedule('s3', 'b')]}
+      providers={[]}
+      canRun={false}
+      canSchedule={false}
+      onNew={onNew}
+      onRun={onRun}
+      onSchedule={onSchedule}
+      onEdit={onEdit}
+      onDuplicate={onDuplicate}
+      {...props}
+    />
+  );
+  return { bridge, onEdit, onRun, onSchedule, onNew, onDuplicate, ...view };
+};
+
+beforeEach(() => {
+  resetParleyAgents();
+  useParleyAgentsStore.setState({ supported: true, status: 'ready' });
+});
+afterEach(cleanup);
+
+it('All/Scheduled показывают правильные счётчики и фильтруют карточки', () => {
+  mount();
+  expect(screen.getByRole('button', { name: `${S.parleyAgents.filterAll} (3)` })).toBeTruthy();
+  expect(screen.getByRole('button', { name: `${S.parleyAgents.filterScheduled} (2)` })).toBeTruthy();
+  expect(document.querySelectorAll('[data-agent]')).toHaveLength(3);
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.filterScheduled} (2)` }));
+  expect(document.querySelectorAll('[data-agent]')).toHaveLength(2);
+  expect(document.querySelector('[data-agent="a"]')).not.toBeNull();
+  expect(document.querySelector('[data-agent="b"]')).not.toBeNull();
+  expect(document.querySelector('[data-agent="c"]')).toBeNull();
+});
+
+it('агент с несколькими расписаниями считается один раз в Scheduled', () => {
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.filterScheduled} (2)` }));
+  expect(document.querySelectorAll('[data-agent]')).toHaveLength(2);
+});
+
+it('поиск по имени и description независимо от регистра', () => {
+  mount({ agents: [agent('a', { name: 'Alpha' }), agent('b', { description: 'beta notes' }), agent('c')] });
+  const input = screen.getByRole('searchbox');
+  fireEvent.change(input, { target: { value: '  alpha  ' } });
+  expect(document.querySelectorAll('[data-agent]')).toHaveLength(1);
+  expect(document.querySelector('[data-agent="a"]')).not.toBeNull();
+  fireEvent.change(input, { target: { value: 'BETA' } });
+  expect(document.querySelectorAll('[data-agent]')).toHaveLength(1);
+  expect(document.querySelector('[data-agent="b"]')).not.toBeNull();
+  fireEvent.change(input, { target: { value: '   ' } });
+  expect(document.querySelectorAll('[data-agent]')).toHaveLength(3);
+});
+
+it('поиск внутри Scheduled сохраняет выбранный фильтр', () => {
+  mount({ agents: [agent('a', { name: 'Alpha' }), agent('b', { name: 'Beta' }), agent('c')] });
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.filterScheduled} (2)` }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'alpha' } });
+  expect(document.querySelectorAll('[data-agent]')).toHaveLength(1);
+  expect(document.querySelector('[data-agent="a"]')).not.toBeNull();
+});
+
+it('пустой результат поиска показывает понятное состояние', () => {
+  mount({ agents: [agent('a')] });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz' } });
+  expect(screen.getByText(S.parleyAgents.noResults)).toBeTruthy();
+  expect(document.querySelector('[data-agent]')).toBeNull();
+});
+
+it('Duplicate читает агента и отдаёт черновик копии без вызова host', async () => {
+  const { bridge, onDuplicate } = mount({ agents: [agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] })] });
+  bridge.setHandler('agents.get', () => ({ agent: { ...agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] }), instructions: 'Body' } }));
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Alpha` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.duplicate}: Alpha` }));
+  await waitFor(() => expect(onDuplicate).toHaveBeenCalled());
+  expect(onDuplicate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Alpha copy', description: 'Desc a', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'], instructions: 'Body' }));
+  expect(bridge.calls.some(call => call.method === 'agents.create')).toBe(false);
+  expect(bridge.calls.some(call => call.method === 'agents.save')).toBe(false);
+});
+
+it('Delete спрашивает подтверждение; Cancel не вызывает host; подтверждение зовёт agents.delete', async () => {
+  const { bridge } = mount({ agents: [agent('a')] });
+  bridge.setHandler('agents.delete', () => ({ ok: true }));
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.delete}: Name a` }));
+  const confirm = document.querySelector('[data-agent-confirm]') as HTMLElement;
+  expect(confirm).not.toBeNull();
+  expect(confirm.textContent).toContain(S.parleyAgents.deleteConfirm('Name a'));
+  expect(bridge.calls.some(call => call.method === 'agents.delete')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: S.common.cancel }));
+  expect(document.querySelector('[data-agent-confirm]')).toBeNull();
+  expect(bridge.calls.some(call => call.method === 'agents.delete')).toBe(false);
+
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.delete}: Name a` }));
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.deleteConfirmButton }));
+  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.delete').length).toBe(1));
+  expect(bridge.calls.find(call => call.method === 'agents.delete')!.params).toEqual({ stem: 'a' });
+});
+
+it('Duplicate не зовёт agents.save со старым stem', async () => {
+  const { bridge, onDuplicate } = mount({ agents: [agent('a')] });
+  bridge.setHandler('agents.get', () => ({ agent: { ...agent('a'), instructions: 'Body' } }));
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.duplicate}: Name a` }));
+  await waitFor(() => expect(onDuplicate).toHaveBeenCalled());
+  expect(bridge.calls.some(call => call.method === 'agents.create')).toBe(false);
+  expect(bridge.calls.some(call => call.method === 'agents.save')).toBe(false);
+});

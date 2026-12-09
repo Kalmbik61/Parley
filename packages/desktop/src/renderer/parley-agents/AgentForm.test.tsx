@@ -16,6 +16,7 @@ const fill = (): void => {
   type(F.instructions, 'Read the log.\n');
 };
 const saves = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.save');
+const creates = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.create');
 
 it('имя файла выводится из имени, пока его не правили руками', () => {
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
@@ -33,9 +34,9 @@ it('пока черновик неверен, Save выключена и наз�
   expect(screen.getByText(F.problems.descriptionRequired)).toBeTruthy();
 });
 
-it('создание: agents.save с replace=false, затем форма закрывается', async () => {
+it('создание: agents.create, затем форма закрывается', async () => {
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.save', ({ stem }) => ({ status: 'saved', id: `parley:${stem}` }));
+  bridge.setHandler('agents.create', ({ name }) => ({ stem: name.toLowerCase().replace(/\s+/g, '-') }));
   bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
@@ -45,39 +46,28 @@ it('создание: agents.save с replace=false, затем форма зак
   fireEvent.click(screen.getByLabelText(F.git));
   fireEvent.click(screen.getByRole('button', { name: F.save }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  expect(saves(bridge)[0]!.params).toEqual({
-    stem: 'night-watch', name: 'Night Watch', description: 'Looks at the repo at night', tools: ['files'], instructions: 'Read the log.\n', replace: false,
+  expect(creates(bridge)[0]!.params).toEqual({
+    name: 'Night Watch', description: 'Looks at the repo at night', tools: ['files'], instructions: 'Read the log.\n',
   });
 });
 
-it('ответ exists: Rename и Replace; Replace шлёт replace=true', async () => {
+it('ответ exists при правке: Rename и Replace; Replace шлёт replace=true', async () => {
   const bridge = createFakeBridge();
   let answer: 'exists' | 'saved' = 'exists';
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'Old desc', tools: ['git'], hash: 'h', instructions: 'Old body\n' } }));
   bridge.setHandler('agents.save', ({ stem }) => (answer === 'exists' ? { status: 'exists' } : { status: 'saved', id: `parley:${stem}` }));
   bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
   const onClose = vi.fn();
-  render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
-  fill();
+  render(<AgentForm bridge={bridge} stem="old-one" onClose={onClose} />);
+  await waitFor(() => expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Old'));
   fireEvent.click(screen.getByRole('button', { name: F.save }));
-  await screen.findByText(F.exists('night-watch'));
+  await screen.findByText(F.exists('old-one'));
   expect(screen.getByRole('button', { name: F.rename })).toBeTruthy();
   expect(onClose).not.toHaveBeenCalled();
   answer = 'saved';
   fireEvent.click(screen.getByRole('button', { name: F.replace }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  expect(saves(bridge).map((call) => (call.params as { replace: boolean }).replace)).toEqual([false, true]);
-});
-
-it('Rename возвращает к полю имени файла; правка имени файла снимает «exists»', async () => {
-  const bridge = createFakeBridge();
-  bridge.setHandler('agents.save', () => ({ status: 'exists' }));
-  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
-  fill();
-  fireEvent.click(screen.getByRole('button', { name: F.save }));
-  await screen.findByText(F.exists('night-watch'));
-  fireEvent.click(screen.getByRole('button', { name: F.rename }));
-  expect(document.activeElement).toBe(screen.getByLabelText(F.file));
-  expect(screen.queryByText(F.exists('night-watch'))).toBeNull();
+  expect(saves(bridge).map((call) => (call.params as { replace: boolean }).replace)).toEqual([true, true]);
 });
 
 it('правка: агент грузится через agents.get, имя файла не меняется, save идёт с replace=true', async () => {
@@ -136,10 +126,10 @@ it('подтверждение удаления называет сохранё�
   expect(screen.queryByText(/Doc writer/)).toBeNull();
 });
 
-it('ошибка хоста при сохранении: слова хоста; без слов — фраза по коду', async () => {
+it('ошибка хоста при создании: слова хоста; без слов — фраза по коду', async () => {
   const bridge = createFakeBridge();
   let message = 'The instructions are too long for this provider.';
-  bridge.setHandler('agents.save', () => { throw Object.assign(new Error(message), { code: 'bad_request' }); });
+  bridge.setHandler('agents.create', () => { throw Object.assign(new Error(message), { code: 'bad_request' }); });
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
   fill();

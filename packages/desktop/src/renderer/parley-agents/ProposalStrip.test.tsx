@@ -19,26 +19,20 @@ const mount = (proposals = [makeProposal('p1'), makeProposal('p2', { tools: [], 
 };
 const calls = (bridge: ReturnType<typeof createFakeBridge>, method: string) => bridge.calls.filter(call => call.method === method);
 
-it('карточка: имя, файл, описание, группы, причина, кто предложил; инструкции внутри закрытого details', () => {
+it('строка: имя, автор, Review, Dismiss; нет свёрнутых деталей', () => {
   mount();
-  const card = screen.getByRole('article', { name: 'Proposal p1' });
-  expect(within(card).getByText('Proposal p1')).toBeTruthy();
-  expect(within(card).getByText('stem-p1.md')).toBeTruthy();
-  expect(within(card).getByText('Does p1')).toBeTruthy();
-  expect(within(card).getByText(S.parleyAgents.tools.files!)).toBeTruthy();
-  expect(within(card).getByText(P.why('Because p1'))).toBeTruthy();
-  expect(within(card).getByText(P.proposedBy('s-7'))).toBeTruthy();
-  const details = card.querySelector('details')!;
-  expect(details.open).toBe(false);
-  expect(within(details).getByText(P.instructions)).toBeTruthy();
-  expect(details.textContent).toContain('Line one of p1');
+  const row = document.querySelector('[data-proposal="p1"]') as HTMLElement;
+  expect(within(row).getByText('Proposal p1')).toBeTruthy();
+  expect(within(row).getByText(P.proposedBy('s-7'))).toBeTruthy();
+  expect(within(row).getByRole('button', { name: `${P.review}: Proposal p1` })).toBeTruthy();
+  expect(within(row).getByRole('button', { name: `${P.dismiss}: Proposal p1` })).toBeTruthy();
+  expect(row.querySelector('details')).toBeNull();
 });
 
-it('без групп — «No tools», без автора — строки «proposed by» нет', () => {
+it('без автора — строки «proposed by» нет', () => {
   mount();
-  const card = screen.getByRole('article', { name: 'Proposal p2' });
-  expect(within(card).getByText(S.parleyAgents.noTools)).toBeTruthy();
-  expect(within(card).queryByText(P.proposedBy('s-7'))).toBeNull();
+  const row = document.querySelector('[data-proposal="p2"]') as HTMLElement;
+  expect(within(row).queryByText(P.proposedBy('s-7'))).toBeNull();
 });
 
 it('пустой список — ни блока, ни заголовка', () => {
@@ -47,25 +41,13 @@ it('пустой список — ни блока, ни заголовка', () 
   expect(screen.queryByText(P.title)).toBeNull();
 });
 
-it('Add вызывает agents.acceptProposal, карточка исчезает', async () => {
-  const { bridge } = mount();
-  bridge.setHandler('agents.acceptProposal', ({ id }) => ({ status: 'saved', id }));
-  fireEvent.click(screen.getByRole('button', { name: `${P.add}: Proposal p1` }));
-  await waitFor(() => expect(useParleyAgentsStore.getState().proposals.map(row => row.id)).toEqual(['p2']));
-  expect(calls(bridge, 'agents.acceptProposal')[0]!.params).toEqual({ id: 'p1' });
+it('Review отдаёт предложение виду', () => {
+  const { onEdit } = mount();
+  fireEvent.click(screen.getByRole('button', { name: `${P.review}: Proposal p1` }));
+  expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }));
 });
 
-it('ответ exists: карточка остаётся, строка с role=alert просит сменить имя файла', async () => {
-  const { bridge } = mount();
-  bridge.setHandler('agents.acceptProposal', () => ({ status: 'exists' }));
-  fireEvent.click(screen.getByRole('button', { name: `${P.add}: Proposal p1` }));
-  const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toBe(P.exists('stem-p1'));
-  expect(screen.getByRole('article', { name: 'Proposal p1' })).toBeTruthy();
-  expect(useParleyAgentsStore.getState().proposals).toHaveLength(2);
-});
-
-it('Dismiss вызывает agents.dismissProposal, карточка исчезает', async () => {
+it('Dismiss вызывает agents.dismissProposal, строка исчезает', async () => {
   const { bridge } = mount();
   bridge.setHandler('agents.dismissProposal', () => ({ ok: true }));
   fireEvent.click(screen.getByRole('button', { name: `${P.dismiss}: Proposal p2` }));
@@ -73,16 +55,7 @@ it('Dismiss вызывает agents.dismissProposal, карточка исчез
   expect(calls(bridge, 'agents.dismissProposal')[0]!.params).toEqual({ id: 'p2' });
 });
 
-it('брошенная ошибка: карточка остаётся, строка с role=alert и текстом ошибки', async () => {
-  const { bridge } = mount();
-  bridge.setHandler('agents.acceptProposal', () => { throw Object.assign(new Error('disk full'), { code: 'bad_request' }); });
-  fireEvent.click(screen.getByRole('button', { name: `${P.add}: Proposal p1` }));
-  const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toContain('disk full');
-  expect(useParleyAgentsStore.getState().proposals).toHaveLength(2);
-});
-
-it('ошибка Dismiss: карточка остаётся и показана строка с role=alert', async () => {
+it('ошибка Dismiss: строка остаётся и показана строка с role=alert', async () => {
   const { bridge } = mount();
   bridge.setHandler('agents.dismissProposal', () => { throw Object.assign(new Error('nope'), { code: 'bad_request' }); });
   fireEvent.click(screen.getByRole('button', { name: `${P.dismiss}: Proposal p1` }));
@@ -90,21 +63,16 @@ it('ошибка Dismiss: карточка остаётся и показана 
   expect(useParleyAgentsStore.getState().proposals).toHaveLength(2);
 });
 
-it('пока вызов карточки в пути, её кнопки выключены', async () => {
+it('пока вызов Dismiss в пути, кнопки строки выключены', async () => {
   const { bridge } = mount();
   let release!: () => void;
-  bridge.setHandler('agents.acceptProposal', () => new Promise(done => { release = () => done({ status: 'exists' }); }));
-  fireEvent.click(screen.getByRole('button', { name: `${P.add}: Proposal p1` }));
-  await waitFor(() => expect((screen.getByRole('button', { name: `${P.dismiss}: Proposal p1` }) as HTMLButtonElement).disabled).toBe(true));
-  expect((screen.getByRole('button', { name: `${P.dismiss}: Proposal p2` }) as HTMLButtonElement).disabled).toBe(false);
+  bridge.setHandler('agents.dismissProposal', () => new Promise(done => { release = () => done({ ok: true }); }));
+  fireEvent.click(screen.getByRole('button', { name: `${P.dismiss}: Proposal p1` }));
+  await waitFor(() => expect((screen.getByRole('button', { name: `${P.review}: Proposal p1` }) as HTMLButtonElement).disabled).toBe(true));
+  expect((screen.getByRole('button', { name: `${P.dismiss}: Proposal p1` }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: `${P.review}: Proposal p2` }) as HTMLButtonElement).disabled).toBe(false);
   release();
-  await screen.findByRole('alert');
-});
-
-it('Edit & add отдаёт предложение виду', () => {
-  const { onEdit } = mount();
-  fireEvent.click(screen.getByRole('button', { name: `${P.editAdd}: Proposal p1` }));
-  expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }));
+  await waitFor(() => expect(useParleyAgentsStore.getState().proposals.map(row => row.id)).toEqual(['p2']));
 });
 
 it('в виде блок стоит над галереей агентов', () => {

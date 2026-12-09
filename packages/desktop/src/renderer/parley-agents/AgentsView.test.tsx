@@ -54,16 +54,34 @@ it('пустое состояние: подсказка, плитка New agent 
   expect(screen.getByRole('heading', { name: S.parleyAgents.form.titleNew })).toBeTruthy();
 });
 
-it('кнопка Edit у карточки открывает форму правки этого агента', async () => {
+it('пункт Edit в меню карточки открывает форму правки этого агента', async () => {
   ready({ agents: [agent('a')] });
   const bridge = createFakeBridge();
   bridge.setHandler('agents.get', ({ stem }) => ({ agent: { ...agent(stem), instructions: 'Body' } }));
   render(<AgentsView bridge={bridge} />);
-  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }));
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.edit}: Name a` }));
   await waitFor(() => expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Name a'));
 });
 
-it('карточка агента: имя, описание, режим, провайдер, расписание, Run, Schedule, Edit; инструменты не показываются', () => {
+it('Duplicate открывает форму нового агента с копией полей и создаёт его только по Save', async () => {
+  ready({ agents: [agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] })] });
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', () => ({ agent: { ...agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] }), instructions: 'Body' } }));
+  bridge.setHandler('agents.create', ({ name }) => ({ stem: 'alpha-copy' }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Alpha` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.duplicate}: Alpha` }));
+  await waitFor(() => expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Alpha copy'));
+  expect(bridge.calls.some(call => call.method === 'agents.create')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.save }));
+  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.create').length).toBe(1));
+  const createCall = bridge.calls.find(call => call.method === 'agents.create')!;
+  expect(createCall.params).toMatchObject({ name: 'Alpha copy', description: 'Desc a', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'], instructions: 'Body' });
+  expect(createCall.params).not.toHaveProperty('stem');
+});
+
+it('карточка агента: имя, описание, режим, провайдер, расписание, Run, Schedule, меню; инструменты не показываются', () => {
   connectRuns(['agents.list', 'agents.runNow', 'agents.runs', 'agents.schedules', 'agents.saveSchedule']);
   useProvidersStore.setState({ providers: [provider('claude', 'Claude')] });
   ready({
@@ -401,7 +419,7 @@ it('после размонтирования фокус окна ничего �
   expect(bridge.calls.length).toBe(0);
 });
 
-it('предложения: блок над галереей; Refresh читает и их; «Edit & add» открывает форму с полями', async () => {
+it('предложения: блок над галереей; Refresh читает и их; Review открывает форму с полями', async () => {
   connectRuns(['agents.list', 'agents.schedules', 'agents.proposals']);
   ready({ proposals: [makeProposal('p1')] });
   const bridge = createFakeBridge();
@@ -415,10 +433,10 @@ it('предложения: блок над галереей; Refresh читае
   expect(proposalHeading.compareDocumentPosition(gallery!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.refresh }));
   await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.proposals').length).toBe(1));
-  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.proposals.editAdd}: Proposal p1` }));
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.proposals.review}: Proposal p1` }));
   expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Proposal p1');
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.back }));
-  expect(screen.getByRole('article', { name: 'Proposal p1' })).toBeTruthy();
+  expect(document.querySelector('[data-proposal="p1"]')).not.toBeNull();
 });
 
 it('пустое состояние не показывается при предложениях; без них — как раньше', () => {
