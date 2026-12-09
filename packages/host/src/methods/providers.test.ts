@@ -12,6 +12,7 @@ import { hostPaths } from '../paths.js';
 import { VERSION_NULL_TTL_MS } from '../providers/versions.js';
 import type { ProviderVersions } from '../providers/versions.js';
 import { agentRunBlockText } from '../parley-agents/run-ready.js';
+import { agentModesFor } from '../parley-agents/agent-modes.js';
 import { createProvidersList } from './providers.js';
 
 let hosts: RunningHost[] = [];
@@ -610,6 +611,61 @@ describe('providers.list: agentRuns — автономный запуск раз
     expect(row).toMatchObject({ needs: 'sign-in', agentRuns: false });
     expect(row?.agentRunsReason).toBe(providerReadinessError(registry['custom-claude-2']!, { needs: 'sign-in', error: null, version: '2.1.306' }));
     expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('providers.list: agentModes — готовность режимов агента (задача 6.3)', () => {
+  const MIN = AGENT_RUN_MIN_VERSIONS['claude'] as string;
+  const cli = (version: string | null): ProviderVersions => ({ ready: Promise.resolve(), get: (command) => (command === 'claude' ? version : null), fresh: async (command) => (command === 'claude' ? version : null) });
+
+  it('у каждой строки есть agentModes; reads совпадает с agentRuns', async () => {
+    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN');
+    await boot();
+    const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
+    for (const row of providers) {
+      expect(row.agentModes, row.id).toBeDefined();
+      expect(row.agentModes?.reads.ok, row.id).toBe(row.agentRuns);
+      if (row.agentRuns === false) {
+        expect(row.agentModes?.reads, row.id).toEqual({ ok: false as const, reason: row.agentRunsReason });
+      }
+      expect(row.agentModes?.own).toEqual({ ok: false, reason: expect.stringContaining('Works on its own') });
+    }
+  });
+
+  it('session: Claude готов, неподдерживаемые семейства и кастом без грамматики — нет; неготовый провайдер — нет', async () => {
+    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN');
+    await boot();
+    const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
+    const rowOf = (id: string) => providers.find((p) => p.id === id);
+    expect(rowOf('claude')?.agentModes?.session).toEqual({ ok: true });
+    for (const id of ['codex', 'qwen', 'grok', 'opencode', 'glm']) {
+      expect(rowOf(id)?.agentModes?.session.ok, id).toBe(false);
+      expect(rowOf(id)?.agentModes?.session).toHaveProperty('reason');
+    }
+  });
+
+  it('session отдаёт ok:false по обычной готовности, если провайдер не готов раньше роли', async () => {
+    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN');
+    await boot();
+    const { providers } = await createProvidersList(cli(null))({}, {} as RequestInfo);
+    const claude = providers.find((p) => p.id === 'claude');
+    expect(claude?.agentModes?.session.ok).toBe(false);
+    expect(claude?.agentModes?.session).toHaveProperty('reason');
+  });
+
+  it('agentModesFor не бросает RoleChoiceError: причина возвращается текстом', async () => {
+    const registry = await loadProviders();
+    const entry = registry['claude']!;
+    const result = await agentModesFor(entry, {
+      ready: async () => null,
+      version: () => MIN,
+    });
+    expect(result.reads).toEqual({ ok: true });
+    expect(result.session).toEqual({ ok: true });
+    expect(result.own.ok).toBe(false);
   });
 });
 

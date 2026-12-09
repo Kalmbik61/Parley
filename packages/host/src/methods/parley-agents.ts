@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
+  AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { ParleyAgent, ProviderEntry } from '@parley/core';
@@ -120,7 +120,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   const list: Handler<'agents.list'> = async () => {
     const found = await listParleyAgents(home);
-    return { dir, agents: found.agents.map(summary), invalid: found.invalid.map(({ file, code }) => ({ file, code })) };
+    return { dir, agents: found.agents.map(summary), invalid: found.invalid.map(({ file, code }) => ({ file, code })), modesReady: [...AGENT_MODES_READY] };
   };
 
   const get: Handler<'agents.get'> = async ({ stem }) => {
@@ -265,6 +265,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem: params.stem }));
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
+    if (!(AGENT_MODES_READY as readonly string[]).includes(parsed.agent.mode)) throw new HostError('bad_request', hostText('agentModeNotReady'));
     const entry = await providerEntry(params.provider);
     // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
     const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);

@@ -111,7 +111,13 @@ describe('agents.* хоста', () => {
   });
 
   it('list без папки — пусто', async () => {
-    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [] });
+    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [], modesReady: ['reads'] });
+  });
+
+  it('list возвращает modesReady из core', async () => {
+    await call('agents.save', save());
+    const listed = await call('agents.list', {});
+    expect(listed.modesReady).toEqual(['reads']);
   });
 
   it('save с mode, color и provider записывает их; list и get возвращают', async () => {
@@ -303,6 +309,17 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.ready).not.toHaveBeenCalled();
     await expect(t.run('agents.runNow', now({ task: '  ' }))).rejects.toMatchObject({ code: 'bad_request', message: 'The task must be 1 to 2000 characters' });
     expect(t.ready).toHaveBeenCalledTimes(1);
+    expect(t.runs.list({})).toEqual([]);
+    expect(t.execute).not.toHaveBeenCalled();
+  });
+
+  it('режим агента вне modesReady отклоняется до провайдера и без записи', async () => {
+    const t = setup();
+    for (const mode of ['session', 'own'] as const) {
+      await seed(`agent-${mode}`, agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode }));
+      await expect(t.run('agents.runNow', now({ stem: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: "This agent's mode comes with a later update" });
+    }
+    expect(t.providers).not.toHaveBeenCalled();
     expect(t.runs.list({})).toEqual([]);
     expect(t.execute).not.toHaveBeenCalled();
   });
@@ -521,6 +538,17 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(set.safeParse({ id: 'a', state: 'running' }).success).toBe(false);
     expect(set.safeParse({ id: '', state: 'paused' }).success).toBe(false);
     expect(parleyAgentsMethodSchemas['agents.deleteSchedule'].safeParse({ id: '' }).success).toBe(false);
+  });
+
+  it('saveSchedule отклоняет агента с режимом вне modesReady, как runNow', async () => {
+    const t = setup();
+    for (const mode of ['session', 'own'] as const) {
+      await seed(`agent-${mode}`, agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode }));
+      await expect(t.run('agents.saveSchedule', sched({ agent: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: "This agent's mode comes with a later update" });
+    }
+    expect(t.store.list()).toEqual([]);
+    expect(t.runs.list({})).toEqual([]);
+    expect(t.rearm).not.toHaveBeenCalled();
   });
 
   it('saveSchedule отказывает теми же проверками и в том же порядке, что agents.runNow; отказ ничего не меняет', async () => {

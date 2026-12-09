@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { METHODS } from './methods.js';
-import type { Params } from './methods.js';
+import type { Params, Result } from './methods.js';
 import type { AgentColor, AgentDetail, AgentMode, AgentSummary } from './parley-agents.js';
 
 const baseSave = {
@@ -69,5 +69,13 @@ describe('AgentSummary and AgentDetail expose mode, color and optional provider'
     expectTypeOf<AgentSummary>().toHaveProperty('color');
     expectTypeOf<AgentSummary>().toHaveProperty('provider');
     expectTypeOf<AgentDetail>().toHaveProperty('instructions');
+  });
+});
+
+describe('agents.list exposes modesReady', () => {
+  it('modesReady is an array of known agent modes', () => {
+    const result: Result<'agents.list'> = { dir: '/tmp/agents', agents: [], invalid: [], modesReady: ['reads'] };
+    expect(result.modesReady).toEqual(['reads']);
+    expectTypeOf<Result<'agents.list'>>().toHaveProperty('modesReady');
   });
 });

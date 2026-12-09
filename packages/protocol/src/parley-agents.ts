@@ -172,7 +172,7 @@ export interface ScheduleView {
 }
 
 export interface ParleyAgentsMethodResults {
-  'agents.list': { dir: string; agents: AgentSummary[]; invalid: Array<{ file: string; code: string }> };
+  'agents.list': { dir: string; agents: AgentSummary[]; invalid: Array<{ file: string; code: string }>; modesReady: AgentMode[] };
   'agents.get': { agent: AgentDetail | null };
   'agents.create': { stem: string };
   'agents.save': { status: 'saved'; id: string } | { status: 'exists' };
