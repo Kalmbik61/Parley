@@ -208,6 +208,7 @@ export {
   PageError,
   clampPageBytes,
   compactWorkMap,
+  humanCallbackCandidates,
   humanMentionCandidates,
   keepNewestWithin,
   listPage,

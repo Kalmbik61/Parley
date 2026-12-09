@@ -9,6 +9,8 @@
 
 import {
   HUMAN,
+  SYSTEM,
+  humanCallbackCandidates,
   humanMentionCandidates,
   keepNewestWithin,
   letterById,
@@ -261,6 +263,11 @@ export function buildMailEvent(batch: MailBatch): RoomsMailEvent {
       .map((message) => letterById(projectPath, workId, message.id))
       .filter((message): message is Message => message !== undefined && isHumanUnread(message))
       .sort((left, right) => seqOf(left.id, 'm-') - seqOf(right.id, 'm-'));
+    const freshCallbacks = journal.added
+      .filter((message) => message.kind === 'callback' && message.roomId !== null && message.from !== HUMAN && message.from !== SYSTEM && !deleted.has(message.id))
+      .map((message) => letterById(projectPath, workId, message.id))
+      .filter((message): message is Message => message !== undefined && isHumanUnread(message))
+      .sort((left, right) => seqOf(left.id, 'm-') - seqOf(right.id, 'm-'));
     return {
       projectPath,
       workId,
@@ -273,6 +280,7 @@ export function buildMailEvent(batch: MailBatch): RoomsMailEvent {
       // Потолок набора в байтах и порядок — общий помощник ядра, которым берёт кандидатов и снимок без писем. `fitMailEvent`
       // урезает набор дальше лишь тогда, когда каркас кадра оставил меньше потолка.
       mentionCandidates: humanMentionCandidates(fresh),
+      callbackCandidates: humanCallbackCandidates(freshCallbacks),
     };
   });
 }
@@ -311,7 +319,7 @@ const lettersBytes = (letters: readonly Message[]): number => (letters.length ==
  */
 export function fitMailEvent(event: RoomsMailEvent): RoomsMailEvent {
   const rooms: RoomsMailRoom[] = event.rooms.map((room) => ({ ...room, letters: [] }));
-  let size = frameBytes({ ...event, rooms, mentionCandidates: [] });
+  let size = frameBytes({ ...event, rooms, mentionCandidates: [], callbackCandidates: [] });
 
   if (size > MAIL_EVENT_MAX_BYTES) {
     // Порядок каждого прохода — по тому, что он может снять: первый берёт отметки других читателей, и комната, тяжёлая только
@@ -349,6 +357,8 @@ export function fitMailEvent(event: RoomsMailEvent): RoomsMailEvent {
   // Кандидаты: потолок общий, а остаток кадра может быть меньше; `[]` в каркасе уже посчитан, поэтому в счёт идут письма и запятые.
   const candidates = keepNewestWithin(event.mentionCandidates, Math.min(WINDOW_MENTION_MAX_BYTES, budget));
   budget -= jsonBytes(candidates) - jsonBytes([]);
+  const callbackCandidates = keepNewestWithin(event.callbackCandidates, Math.min(WINDOW_MENTION_MAX_BYTES, budget));
+  budget -= jsonBytes(callbackCandidates) - jsonBytes([]);
 
   // Письма человеку оплачены вперёд: комната, которой не хватило, оставит их, а комната, которой хватило, доплатит за остальное.
   const human = event.rooms.map((room) => room.letters.filter(isToHuman));
@@ -368,7 +378,7 @@ export function fitMailEvent(event: RoomsMailEvent): RoomsMailEvent {
     }
     return { ...room, letters: keepHuman ? (human[at] as Message[]) : [], reread: true as const };
   });
-  return { ...event, rooms: fitted, mentionCandidates: candidates };
+  return { ...event, rooms: fitted, mentionCandidates: candidates, callbackCandidates };
 }
 
 /**

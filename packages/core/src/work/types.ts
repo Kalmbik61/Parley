@@ -546,6 +546,13 @@ export interface MapCompactMail {
    * в этот набор. Точное правило «@вы» применяет окно.
    */
   mentionCandidates: Message[];
+  /**
+   * Непрочитанные человеком письма `kind: callback` в комнате, не от человека и не от системы: хвост непрочитанного
+   * (до `WINDOW_UNREAD_MAX`) через `humanCallbackCandidates`. Окно ЗАМЕНЯЕТ ими набор кандидатов работы; кандидатов
+   * события `rooms.mail` оно дописывает в этот набор. Старый хост поле не шлёт — окно читает отсутствие как пустой
+   * список.
+   */
+  callbackCandidates: Message[];
   cut: Array<{ path: string; bytes: number }>;
   omitted: Record<string, number>;
 }

@@ -422,6 +422,36 @@ describe('снимок без писем (compact версии 2, спека roo
       });
     });
 
+    describe('кандидаты в обратный вызов', () => {
+      const callback = (id: string, patch: Partial<Message> = {}): Message => unreadNote(id, { kind: 'callback', ...patch });
+      const ofSet = (value: WindowWorkEntry): string[] => meta(value).callbackCandidates.map((message) => message.id);
+
+      it('событие дописывает callback-кандидатов, снимок заменяет; уходят прочитанные, удалённые и снятые комнаты', () => {
+        const current = v2([], { callbackCandidates: [callback('m-03'), callback('m-04'), callback('m-06', { roomId: 'r-02' })] });
+        const next = withMail(
+          current,
+          makeMailEvent({
+            version: 6,
+            prevVersion: 5,
+            droppedRooms: ['r-02'],
+            rooms: [makeMailRoom('r-01', { prevTop: 9, top: 9, total: 9, reads: [{ id: 'm-03', reader: 'human', at: 't' }], deleted: ['m-04'] })],
+            callbackCandidates: [callback('m-07')],
+          }),
+          false,
+          () => false,
+        );
+        expect(ofSet(next)).toEqual(['m-07']);
+      });
+
+      it('старое событие без поля callbackCandidates читается как пустой список', () => {
+        const current = v2([], { callbackCandidates: [callback('m-03')] });
+        const event = makeMailEvent({ version: 6, prevVersion: 5, rooms: [], callbackCandidates: [] });
+        delete (event as Partial<RoomsMailEvent>).callbackCandidates;
+        const next = withMail(current, event as unknown as RoomsMailEvent, false, () => true);
+        expect(ofSet(next)).toEqual(['m-03']);
+      });
+    });
+
     it('droppedRooms: письма и числа комнаты уходят; устаревшее событие их не трогает', () => {
       const current = v2([unreadNote('m-09', { roomId: 'r-02' }), unreadNote('m-08')]);
       const dropped = withMail(current, makeMailEvent({ version: 6, prevVersion: 5, droppedRooms: ['r-02'] }), false, () => true);

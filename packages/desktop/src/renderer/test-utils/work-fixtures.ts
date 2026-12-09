@@ -135,6 +135,7 @@ export function makeMailEvent(patch: Partial<RoomsMailEvent> & Pick<RoomsMailEve
     droppedRooms: [],
     unread: { letters: 0, rooms: {} },
     mentionCandidates: [],
+    callbackCandidates: [],
     ...patch,
   };
 }

@@ -36,7 +36,7 @@ import { addMessage, addSession } from './map.js';
 import { addRoom } from './rooms.js';
 import { createWork, updateMap } from './store.js';
 import type { SessionNeed } from './stuck.js';
-import { HUMAN, type MapCompactMail, type Message, type WindowWorkMap, type WorkMap } from './types.js';
+import { HUMAN, SYSTEM, type MapCompactMail, type Message, type WindowWorkMap, type WorkMap } from './types.js';
 
 // Хранимая карта писем не содержит (спека хранилища 6.2): страницы и снимок берут читателя писем. Чистые тесты читают письма
 // самой карты с письмами; сборка из базы проверяется в `letter-store.test.ts` и хосте.
@@ -894,6 +894,7 @@ describe('снимок без писем (rooms.mail 6.8)', () => {
       },
       unread: { letters: 14, rooms: { '': 1, 'r-01': 7, 'r-02': 6 } },
       mentionCandidates: [],
+      callbackCandidates: [],
       cut: [],
       omitted: {},
     });
@@ -984,6 +985,20 @@ describe('снимок без писем (rooms.mail 6.8)', () => {
 
     expect(candidates).toHaveLength(WINDOW_UNREAD_MAX);
     expect(candidates.at(-1)?.id).toBe(`m-${WINDOW_UNREAD_MAX + 20}`);
+  });
+
+  it('кандидаты в обратный вызов — непрочитанные письма kind:callback в комнате, не от человека и не от системы', () => {
+    const map = base();
+    addMessage(map, { from: 's-02', to: [], roomId: 'r-01', kind: 'callback', text: 'callback' }); // m-01
+    addMessage(map, { from: SYSTEM, to: [], roomId: 'r-01', kind: 'callback', text: 'system callback' }); // m-02
+    addMessage(map, { from: HUMAN, to: ['s-01'], roomId: 'r-01', kind: 'callback', text: 'human callback' }); // m-03
+    addMessage(map, { from: 's-02', to: [], roomId: 'r-01', kind: 'note', text: 'note' }); // m-04
+    addMessage(map, { from: 's-02', to: [], roomId: 'r-01', kind: 'callback', text: 'read callback' }); // m-05
+    (map.messages[4] as Message).readBy[HUMAN] = '2026-10-05T00:00:00.000Z';
+
+    const snapshot = mailWorkMap(shellOf(map), arrayReader(map.messages), {});
+
+    expect(mailOf(snapshot).callbackCandidates.map((message) => message.id)).toEqual(['m-01']);
   });
 
   describe('над базой', () => {
