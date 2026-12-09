@@ -307,6 +307,13 @@ those project paths.
 - \`mcp_read_resource(server, uri)\` reads a resource by URI. It does not subscribe to updates.
 - \`mcp_get_prompt(server, name, arguments?)\` fetches a named prompt with optional string-valued arguments.
 
+Provider MCP servers stay in that provider's own config. Their schemas are not put in the prompt
+at the start of a session. Find a tool with the provider's tool search and call the exact name it
+returns. \`Tool loaded\` means the tool is connected. An error about arguments does not mean the
+server is disconnected. A server that is only in this registry, and absent from that search, is
+reached with \`mcp_find\` and then \`mcp_call\`. Copying a server into the registry does not remove
+the provider's copy.
+
 Tool calls follow the server's policy. \`allow\` runs tools without a card. An allow list
 (\`{allow: [...]}\`) hides and rejects tools not named in it. With \`others: 'ask'\`
 (\`{allow: [...], others: 'ask'}\`) the listed tools run without a card and the rest show one. \`ask\`

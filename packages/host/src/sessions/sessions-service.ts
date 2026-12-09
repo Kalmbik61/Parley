@@ -15,7 +15,6 @@
 import { hostText } from '../host-text.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import type { GrokJournalSessions } from '../grok/journal-session.js';
 import { grokProfilePath, prepareGrokTerminal, type NativeGrokTerminal } from '../grok/native-terminal.js';
@@ -151,7 +150,7 @@ import { HOST_ERROR_REASONS, refKey } from '@parley/protocol';
 import type { KimiControl, Params, Result, SessionRef } from '@parley/protocol';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
 import type { ConsentsService } from '../consents/consents-service.js';
-import type { ApprovedProjectMcpServer, ProjectMcp } from '../consents/project-mcp.js';
+import type { ProjectMcp } from '../consents/project-mcp.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import { serialized } from '../methods/custom-providers.js';
@@ -159,7 +158,6 @@ import type { HookServer } from '../hooks/hook-server.js';
 import type { OpencodeBridge } from '../opencode/events.js';
 import type { OpencodeSupervisor } from '../opencode/server.js';
 import { createOpencodeSession } from '../opencode/create-session.js';
-import { readProviderMcpPlan } from '../mcp-discovery/launch-plan.js';
 import { KIMI_BOOTSTRAP_INTERRUPTED, type KimiBootstrapOwner, type KimiNativeBinding, type KimiNativeSessions } from '../kimi/native-session.js';
 import { createKimiUnloadRecovery } from '../kimi/unload-recovery.js';
 import { prepareKimiRegistration } from '../kimi/registration.js';
@@ -1519,29 +1517,20 @@ export function createSessionsService(
       // всё остальное, чего человек не решал (файл в worktree отличается от проекта), — в `disabled`: ни один сервер без
       // решения не включается, а вопрос Claude из-за этого не возникает. Только Claude-семейство.
       let projectMcp: { enabled: string[]; disabled: string[] } | undefined;
-      let approvedProject: readonly ApprovedProjectMcpServer[] | undefined;
       const launchCwd = session.workspace?.path ?? session.worktree?.path ?? ref.projectPath;
       // `.mcp.json` decisions go into Claude's `--settings` file; Qwen Code reads project MCP servers itself (its own
       // one-time approval, Q4), and Codex has no such file.
       if (byFamily(entry, { claude: entry.runner.command === 'claude', codex: false, qwen: false, opencode: false, neutral: false }) && feed.projectMcp !== undefined) {
         const found = await timer.step('projectMcpFinal', () => feed.projectMcp!.inspect(launchCwd, {
-          configDir: claudeConfigDirFor(entry, process.env), includeApproved: true,
+          configDir: claudeConfigDirFor(entry, process.env),
         }));
-        approvedProject = found.approved;
         if (found.undecided.length > 0) {
           host.log.warn('project MCP: servers without a decision are disabled for this launch', { ref, servers: found.undecided.map((server) => server.name) });
         }
         const disabled = [...found.disabled, ...found.undecided.map((server) => server.name), ...found.unmanaged];
         if (found.enabled.length > 0 || disabled.length > 0) projectMcp = { enabled: found.enabled, disabled };
       }
-      const providerMcp = await timer.step('registryMcp', () => readProviderMcpPlan(entry, {
-        userHome: homedir(), project: launchCwd, projectRoot: ref.projectPath,
-        warn: (message) => host.log.warn(message, { ref }),
-        ...(approvedProject === undefined ? {} : { approvedProject }),
-      }).catch(() => {
-        host.log.warn('MCP registry launch plan unavailable; leaving provider MCP unchanged', { ref });
-        return undefined;
-      }));
+      // Реестр не отключает серверы провайдера: их находит поиск CLI, а не список схем на старте.
       const planFn = mode === 'resume' ? planResume : mode === 'new' ? planNew : planLaunch;
       // Политика одобрений и ключи доверия — только Codex. Ключи — realpath: cwd сессии (worktree) к этому месту уже
       // создан на диске, а до создания `/tmp` и `/private/tmp` дали бы разные ключи, и Codex показал бы экран доверия.
@@ -1562,7 +1551,6 @@ export function createSessionsService(
         ...(trust === undefined ? {} : { trust }),
         ...(codexApprovals === undefined ? {} : { codexWriteApprovals: codexApprovals }),
         ...(projectMcp === undefined ? {} : { projectMcp }),
-        ...(providerMcp === undefined ? {} : { providerMcp }),
         ...(roleCatalog === undefined ? {} : { roleCatalog }),
         ...(hookUrl === undefined ? {} : { hookUrl }),
         ...(codexHookCommand === undefined ? {} : { codexHookCommand }),

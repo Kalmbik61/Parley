@@ -122,7 +122,7 @@ const MEMORY_HINT = ' Memory: remember one lasting project fact or lesson (the h
  */
 export function stableGuidance({ skillNavigator = false, skillList, toolProfile }: Pick<GuidanceOptions, 'skillNavigator' | 'skillList' | 'toolProfile'> = {}): string {
   const lines = [
-    'You are inside Parley; coordinate through the tools of the parley MCP server.',
+    'You are inside Parley; coordinate through the tools of the parley MCP server. MCP schemas load by search, not at start: ToolSearch select:mcp__<server>__<tool> or your CLI search, then call that exact name. Tool loaded means connected. An argument error is not a missing server. No match: mcp_find, then mcp_call.',
     'get_map — call first: partial summaries; collections give totals/next. Continue field sessions|rooms|plans|deletedSessions|unreadRooms with cursor; detail {session}/{room}/{field:plan,id,rev}; long fields via field/cursor.',
     'report — done or failed hands in the result and notifies your room lead, room owner or task giver; the session stays reachable; progress — a summary.',
     'create_session — launch a new peer in the current workspace. No inherited room membership or ownership; leads invite existing sessions. Native provider subagents remain separate. Implementation: standard-tier models (Executor); strong ones plan, lead, review. A person\'s "Parley workflow", "pipeline" or "recipe" means start_recipe, not your CLI\'s Workflow tool or subagents (Parley does not show them); without start_recipe, ask the human.',

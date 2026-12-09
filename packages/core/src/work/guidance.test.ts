@@ -704,6 +704,17 @@ it('plan hints preserve the fourteen-line bound with either navigator snapshot',
   }
 });
 
+it('the first guidance line tells the model to search for an MCP tool before calling it', () => {
+  const stable = stableGuidance();
+  const first = stable.split('\n')[0];
+  expect(first).toContain('ToolSearch select:mcp__<server>__<tool>');
+  expect(first).toContain('Tool loaded means connected');
+  expect(first).toContain('An argument error is not a missing server');
+  expect(first).toContain('mcp_find, then mcp_call');
+  expect(stable.split('\n')).toHaveLength(13);
+  expect(guidanceBudgetProblems(systemGuidance(mapOf('All features', 'A task'), 's-03'), stable)).toEqual([]);
+});
+
 it('the read_guide line names plan_tasks and plan_progress without a new line or a budget overrun', () => {
   const clause = 'plan_tasks, plan_update/plan_progress/plan_submit/plan_verify: planId/rev; autonomous: engine and attempt_*; read_guide(topic: plans).';
   for (const skillNavigator of [false, true]) for (const skillList of [undefined, 'names', 'removed'] as const) {
@@ -860,8 +871,9 @@ describe('бюджет вставки в байтах (P34)', () => {
   });
 
   it('длинная цель у потолка остаётся текстом, вставка в бюджете', () => {
-    // 3750, а не 4000: стабильная часть варианта removed занимает ~4306 байт, строка сессии — ещё 83.
-    const goal = 'g'.repeat(3750);
+    // 3514, а не 4000: стабильная часть варианта removed — 4579 байт, строка сессии и перевод — ещё 84.
+    // 3514 оставляет 15 байт до потолка 8192. Цель короче лимита поля (4096) и остаётся текстом.
+    const goal = 'g'.repeat(3514);
     const text = systemGuidance(mapOf('Authorization', goal), 's-03', { skillNavigator: true, skillList: 'removed' });
     expect(text).toContain(`Workspace goal: ${goal}`);
     expect(guidanceBudgetProblems(text, stableGuidance({ skillNavigator: true, skillList: 'removed' }))).toEqual([]);
