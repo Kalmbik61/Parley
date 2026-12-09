@@ -342,17 +342,21 @@ describe('SessionRowMenu — Return from room (участник развёрну
     ]);
   });
 
-  it('у живого не ведущего участника, сессии вне комнаты и у хоста без rooms.returnMember — пункта нет', () => {
-    const cases: Array<[WorkSession, { id: string; lead: boolean } | undefined]> = [
-      [makeSession('s-02', 'build'), { id: 'r-01', lead: false }],
-      [makeSession('s-03', 'solo'), undefined],
-    ];
-    for (const [session, room] of cases) {
-      renderMenu(session, vi.fn(), room);
-      expect(screen.getByText('Open')).toBeTruthy();
-      expect(screen.queryByText('Return from room')).toBeNull();
-      cleanup();
-    }
+  it('у живого не ведущего участника — пункт; выбор зовёт rooms.returnMember', () => {
+    bridge.setHandler('rooms.returnMember', () => ({ messageId: 'm-02' }));
+    renderMenu(makeSession('s-02', 'build'), vi.fn(), { id: 'r-01', lead: false });
+    fireEvent.click(screen.getByText('Return from room'));
+    expect(bridge.calls).toEqual([
+      { method: 'rooms.returnMember', params: { projectPath: '/tmp/proj', workId: 'w-01', roomId: 'r-01', sessionId: 's-02' } },
+    ]);
+  });
+
+  it('у сессии вне комнаты и у хоста без rooms.returnMember — пункта нет', () => {
+    renderMenu(makeSession('s-03', 'solo'), vi.fn(), undefined);
+    expect(screen.getByText('Open')).toBeTruthy();
+    expect(screen.queryByText('Return from room')).toBeNull();
+
+    cleanup();
     hostWith([]);
     renderMenu(makeSession('s-01', 'plan'), vi.fn(), { id: 'r-01', lead: true });
     expect(screen.queryByText('Return from room')).toBeNull();

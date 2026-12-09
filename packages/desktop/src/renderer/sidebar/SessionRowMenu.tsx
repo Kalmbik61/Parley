@@ -10,7 +10,7 @@
  *
  * «Make lead» — у участника развёрнутой комнаты, не ведущего (`★`) и не закрытого, когда хост знает `rooms.setLead`:
  * сразу, без подтверждения, — смена ведущего обратима тем же пунктом у другого участника.
- * «Return from room» — у ведущего или закрытого участника развёрнутой открытой комнаты, когда хост знает `rooms.returnMember`:
+ * «Return from room» — у любого участника развёрнутой открытой комнаты, когда хост знает `rooms.returnMember`:
  * сразу, без подтверждения; успех обрабатывает снимок карты, ошибка — тостом.
  *
  * «Rename» — первым пунктом, когда хост знает `sessions.rename`: поле на месте ярлыка открывает строка (`SessionInlineRename`),
@@ -186,7 +186,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
           {room !== undefined && !room.lead && !closed && canSetLead ? (
             <ContextMenuItem onSelect={() => makeLead(room.id)}>{S.sidebar.sessionMenu.makeLead}</ContextMenuItem>
           ) : null}
-          {room !== undefined && canReturnMember && (room.lead || closed) ? (
+          {room !== undefined && canReturnMember ? (
             <ContextMenuItem data-session-action="return-from-room" onSelect={() => returnFromRoom(room.id)}>
               {S.sidebar.sessionMenu.returnFromRoom}
             </ContextMenuItem>
