@@ -324,25 +324,31 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
           <span className="text-xs text-muted-foreground">{F.runsOn}</span>
           {!providersLoaded ? (
             <p className="text-sm text-muted-foreground">{S.parleyAgents.runs.form.providerLoading}</p>
-          ) : okForMode.length > 0 ? (
-            <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => patch({ provider })} disabled={locked}>
-              <SelectTrigger aria-label={F.runsOn}>
-                <SelectValue placeholder={F.providerDefault} />
-              </SelectTrigger>
-              <SelectContent>
-                {okForMode.map((provider) => (
-                  <SelectItem key={provider.id} value={provider.id}>{provider.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
           ) : (
-            <div className="space-y-1 text-xs text-muted-foreground">
-              <p>{F.noProvider}</p>
-              {unreadyForMode.map((provider) => {
-                const state = provider.agentModes![draft.mode!];
-                return state.ok === false ? <p key={provider.id}>{F.providerReason(provider.label, state.reason)}</p> : null;
-              })}
-            </div>
+            <>
+              {okForMode.length > 0 ? (
+                <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => patch({ provider })} disabled={locked}>
+                  <SelectTrigger aria-label={F.runsOn}>
+                    <SelectValue placeholder={F.providerDefault} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {okForMode.map((provider) => (
+                      <SelectItem key={provider.id} value={provider.id}>{provider.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <p className="text-xs text-muted-foreground">{F.noProvider}</p>
+              )}
+              {unreadyForMode.length > 0 && (
+                <div className="space-y-1 text-xs text-muted-foreground">
+                  {unreadyForMode.map((provider) => {
+                    const state = provider.agentModes![draft.mode!];
+                    return state.ok === false ? <p key={provider.id}>{F.providerReason(provider.label, state.reason)}</p> : null;
+                  })}
+                </div>
+              )}
+            </>
           )}
         </div>
         <div className="flex min-w-0 flex-col gap-1">

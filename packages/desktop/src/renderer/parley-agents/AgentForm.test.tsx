@@ -114,6 +114,27 @@ it('провайдер по умолчанию: сохранённый прио�
   expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Kimi');
 });
 
+it('RTL: причина unready-провайдера видна под Select, когда есть ok-провайдеры', () => {
+  setupProviders([
+    provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: false, reason: 'not supported' }, own: { ok: false, reason: 'not supported' } } }),
+    provider('kimi', 'Kimi', { agentModes: { reads: { ok: false, reason: 'no agents' }, session: { ok: false, reason: 'no agents' }, own: { ok: false, reason: 'no agents' } } }),
+  ]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.getByLabelText(F.runsOn)).toBeTruthy();
+  expect(screen.queryByText(F.noProvider)).toBeNull();
+  expect(screen.getByText(F.providerReason('Kimi', 'no agents'))).toBeTruthy();
+});
+
+it('RTL: noProvider и причины видны, когда нет ok-провайдеров', () => {
+  setupProviders([
+    provider('kimi', 'Kimi', { agentModes: { reads: { ok: false, reason: 'no agents' }, session: { ok: false, reason: 'no agents' }, own: { ok: false, reason: 'no agents' } } }),
+  ]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.queryByLabelText(F.runsOn)).toBeNull();
+  expect(screen.getByText(F.noProvider)).toBeTruthy();
+  expect(screen.getByText(F.providerReason('Kimi', 'no agents'))).toBeTruthy();
+});
+
 it('пример из 6.7 заполняет все поля; Save не требует description', async () => {
   const bridge = createFakeBridge();
   bridge.setHandler('agents.create', () => ({ stem: 'commit-watcher' }));
