@@ -38,7 +38,7 @@ export const PARLEY_AGENT_TEMPLATES = [
     mode: 'reads',
     color: 'teal',
     tools: ['files', 'git'],
-    instructions: `Check the project's dependency manifest (package.json, requirements.txt, or equivalent) for outdated packages. For each outdated package, note the current version, the latest available version, and the source files that import or use it. A finding is a package that may need an upgrade. If all dependencies are up to date, say "No outdated dependencies found."`,
+    instructions: `Check the project's dependency manifest (package.json, requirements.txt, or equivalent) and lockfile. Compare declared version ranges with the versions pinned in the lockfile. Look for duplicate packages, conflicting version ranges, and source files that import each dependency. A finding is a mismatch, duplicate, conflict, or dependency used in code but missing from the manifest. Do not name a latest version unless you can read it from data already present in the project. If no issues are found, say "No dependency issues found."`,
   },
   {
     id: 'test-gap-finder',

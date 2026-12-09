@@ -55,3 +55,10 @@ it('bug fixer работает в собственной копии проект
   expect(fixer).toBeDefined();
   expect(fixer!.mode).toBe('own');
 });
+
+it('dependency checker не выдумывает версии из внешних источников', () => {
+  const checker = PARLEY_AGENT_TEMPLATES.find((template) => template.id === 'dependency-checker');
+  expect(checker).toBeDefined();
+  expect(checker!.instructions.toLowerCase()).not.toContain('latest available version');
+  expect(checker!.instructions.toLowerCase()).toContain('do not name');
+});
