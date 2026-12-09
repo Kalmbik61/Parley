@@ -101,6 +101,42 @@ it('провайдер агента: найден — label, не найден �
   expect(screen.getByText(S.parleyAgents.providerDefault)).toBeTruthy();
 });
 
+it('провайдер по умолчанию: label первого подходящего по режиму; явный провайдер не заменяется', () => {
+  ready({
+    agents: [
+      agent('a', { mode: 'session', provider: undefined }),
+      agent('b', { mode: 'reads', provider: undefined }),
+      agent('c', { mode: 'session', provider: 'claude' }),
+    ],
+  });
+  useProvidersStore.setState({
+    providers: [
+      { ...provider('kimi', 'Kimi'), agentModes: { reads: { ok: true }, session: { ok: false, reason: 'unsupported' }, own: { ok: false, reason: 'unsupported' } } },
+      { ...provider('claude', 'Claude'), agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'unsupported' } } },
+    ],
+  });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  const cardA = document.querySelector('[data-agent="a"]') as HTMLElement;
+  const cardB = document.querySelector('[data-agent="b"]') as HTMLElement;
+  const cardC = document.querySelector('[data-agent="c"]') as HTMLElement;
+  expect(cardA.textContent).toContain('Claude');
+  expect(cardB.textContent).toContain('Kimi');
+  expect(cardC.textContent).toContain('Claude');
+});
+
+it('старый хост без agentModes: пустой провайдер берёт label по agentRuns для reads', () => {
+  ready({ agents: [agent('a', { provider: undefined })] });
+  useProvidersStore.setState({
+    providers: [
+      { ...provider('claude', 'Claude'), agentRuns: false },
+      { ...provider('kimi', 'Kimi'), agentRuns: true },
+    ],
+  });
+  render(<AgentsView bridge={createFakeBridge()} />);
+  expect(screen.getByText('Kimi')).toBeTruthy();
+  expect(screen.queryByText('Claude')).toBeNull();
+});
+
 it('карточка без расписания показывает нейтральную строку', () => {
   ready({ agents: [agent('a')] });
   render(<AgentsView bridge={createFakeBridge()} />);

@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import type { AgentSummary, ScheduleView } from '@parley/protocol';
+import type { AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import type { ProviderInfo } from '../store/providers.js';
 import { AgentCard } from './AgentCard.js';
@@ -17,10 +17,24 @@ export interface AgentGalleryProps {
   onEdit: (stem: string) => void;
 }
 
+function modeOk(provider: ProviderInfo, mode: AgentMode): boolean {
+  if (provider.agentModes !== undefined) {
+    return provider.agentModes[mode].ok;
+  }
+  // Old host without agentModes: only reads was supported, indicated by agentRuns.
+  if (mode === 'reads') {
+    return provider.agentRuns === true;
+  }
+  return false;
+}
+
 function providerLabel(providers: ProviderInfo[], agent: AgentSummary): string {
-  if (agent.provider === undefined || agent.provider === '') return S.parleyAgents.providerDefault;
-  const found = providers.find((p) => p.id === agent.provider);
-  return found?.label ?? agent.provider;
+  if (agent.provider !== undefined && agent.provider !== '') {
+    const found = providers.find((p) => p.id === agent.provider);
+    return found?.label ?? agent.provider;
+  }
+  const defaultProvider = providers.find((p) => modeOk(p, agent.mode));
+  return defaultProvider?.label ?? S.parleyAgents.providerDefault;
 }
 
 function scheduleText(schedules: ScheduleView[], stem: string): string {
