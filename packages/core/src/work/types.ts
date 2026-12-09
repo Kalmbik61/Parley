@@ -181,11 +181,12 @@ export interface WorkSession {
 
 /**
  * Вид письма: `question` ждёт ответа, `decision` фиксирует договорённость,
- * `note` — всё остальное (спецификация 2026-09-08, 3.1). Вид нужен затем, что
- * отвечать стоит не на каждое письмо, а решения треда собираются сами.
+ * `callback` — обратный вызов ведущего в комнате обсуждения, `note` — всё остальное
+ * (спецификация 2026-09-08, 3.1). Вид нужен затем, что отвечать стоит не на каждое
+ * письмо, а решения треда собираются сами.
  */
-export type MessageKind = 'note' | 'question' | 'decision';
-export const MESSAGE_KINDS: readonly MessageKind[] = ['note', 'question', 'decision'];
+export type MessageKind = 'note' | 'question' | 'decision' | 'callback';
+export const MESSAGE_KINDS: readonly MessageKind[] = ['note', 'question', 'decision', 'callback'];
 
 /** Отправитель письма из окна: человек не сессия и id `s-NN` у него нет. */
 export const HUMAN = 'human';

@@ -1915,6 +1915,78 @@ describe('send_message и check_inbox в комнате', () => {
   });
 });
 
+describe('send_message: callback — lead broadcast in a discussion room', () => {
+  /** Комната discussion с ведущим s-01 и участниками s-02, s-03. */
+  async function discussionSetup(): Promise<{ lead: Client; member: Client; other: Client }> {
+    const lead = await connect('s-01');
+    await addHistoricalSession(lead, { provider: 'claude', label: 'участник', task: 'делать' }); // s-02
+    await addHistoricalSession(lead, { provider: 'claude', label: 'ревью', task: 'делать' }); // s-03
+    await updateMap(project, workId, (map) => {
+      addRoom(map, { title: 'обсуждение', creator: 's-01', members: ['s-01', 's-02', 's-03'], lead: 's-01', mode: 'discussion' });
+    });
+    const member = await connect('s-02');
+    const other = await connect('s-03');
+    return { lead, member, other };
+  }
+
+  it('ведущий отправляет callback без to; письмо доходит до участников', async () => {
+    const { lead, member, other } = await discussionSetup();
+    const sent = await callOk(lead, 'send_message', {
+      room: 'r-01',
+      text: 'callback всем',
+      kind: 'callback',
+    });
+    expect(sent).toHaveProperty('messageId');
+
+    const inboxMember = await callOk(member, 'check_inbox');
+    expect((inboxMember['messages'] as { text: string }[]).map((m) => m.text)).toEqual(['callback всем']);
+    expect((await callOk(other, 'check_inbox'))['messages']).toHaveLength(1);
+  });
+
+  it('callback без комнаты отказывает', async () => {
+    const lead = await connect('s-01');
+    const refused = await call(lead, 'send_message', { to: 's-02', text: 'callback?', kind: 'callback' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('room');
+  });
+
+  it('не ведущий не может отправить callback', async () => {
+    const { member } = await discussionSetup();
+    const refused = await call(member, 'send_message', { room: 'r-01', text: 'я веду', kind: 'callback' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('lead');
+  });
+
+  it('callback с адресатом отказывает', async () => {
+    const { lead } = await discussionSetup();
+    const refused = await call(lead, 'send_message', {
+      room: 'r-01',
+      to: 's-02',
+      text: 'callback адресно',
+      kind: 'callback',
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('empty to');
+  });
+
+  it('callback в свободной комнате отказывает', async () => {
+    const lead = await connect('s-01');
+    await addHistoricalSession(lead, { label: 'участник', task: 'x' });
+    await callOk(lead, 'create_room', { title: 'свободная', members: ['s-01', 's-02'], lead: 's-01' });
+    const refused = await call(lead, 'send_message', { room: 'r-01', text: 'callback?', kind: 'callback' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('discussion');
+  });
+
+  it('callback в архивную комнату отказывает', async () => {
+    const { lead } = await discussionSetup();
+    await updateMap(project, workId, (map, letters) => archiveRoom(map, letters, 'r-01'));
+    const refused = await call(lead, 'send_message', { room: 'r-01', text: 'поздно', kind: 'callback' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('archived');
+  });
+});
+
 describe('send_message: replyTo — ответ с цитатой (Parley 0.3.0)', () => {
   /**
    * Комната r-01 (создатель s-01, участники s-02 и s-03; приглашения забраны) и в ней вопрос человека m-03.

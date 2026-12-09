@@ -279,6 +279,27 @@ export function requireOpenRoom(map: WorkMap, roomId: string): Room {
 }
 
 /**
+ * Обратный вызов ведущего в комнате обсуждения: только живой ведущий открытой
+ * `discussion`-комнаты может отправить рассылку с пустым `to`. Любое другое
+ * правило — отказ `RoomRuleError`, карта не меняется.
+ */
+export function requireCallback(map: WorkMap, roomId: string, from: string, to: readonly string[]): void {
+  const room = requireOpenRoom(map, roomId);
+  if (isRoomClosed(map, room)) {
+    throw new RoomRuleError(`room ${roomId} is closed: it has no live participants`);
+  }
+  if (room.mode !== 'discussion') {
+    throw new RoomRuleError(`room ${roomId} is ${room.mode}: callback works only in discussion rooms`);
+  }
+  if (liveLead(map, room) !== from) {
+    throw new RoomRuleError(`session ${from} is not the live lead of room ${roomId}: only the live lead can send a callback`);
+  }
+  if (to.length > 0) {
+    throw new RoomRuleError('callback must be a room broadcast with an empty to');
+  }
+}
+
+/**
  * Края названия: пробелы и невидимые символы формата (ZWSP, ZWNJ, ZWJ, WJ, BOM) — то же правило, что у названия
  * работы (`renameWork` в `store.ts`) и у схемы `rooms.rename` протокола. Копия, а не импорт: `store.ts` тянет диск,
  * а этот модуль — чистые правила карты.
