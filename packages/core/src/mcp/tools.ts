@@ -72,7 +72,7 @@ import {
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
 import { CREATE_SESSION_TOOL, SESSION_CREATION_UNAVAILABLE, createSession } from './session-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
-import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
+import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireCallback, requireOpenRoom } from '../work/rooms.js';
 import { reportedStatus } from '../work/session-state.js';
 import { stuckHint, stuckWarning } from '../work/stuck.js';
 import { SharedStateError, inspectSharedIgnore, readMap, readWorksIndex, sharedProjectPaths, updateMap, workVersionKey } from '../work/store.js';
@@ -463,7 +463,7 @@ export const TOOLS: Tool[] = [
     name: 'send_message',
     annotations: WRITES,
     description:
-      "Send a message: direct to one addressee, or with room to some of the room's participants (no to = all of them). Answer only a question: a note and a decision need no answer. A stuck addressee still gets it; the answer carries a warning.",
+      "Send a message: direct to one addressee, or with room to some of the room's participants (no to = all of them). Answer only a question: a note, decision and callback need no answer. callback is a lead broadcast in a discussion room. A stuck addressee still gets it; the answer carries a warning.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -478,7 +478,7 @@ export const TOOLS: Tool[] = [
         kind: {
           type: 'string',
           enum: [...MESSAGE_KINDS],
-          description: 'question — answer expected; decision — we agreed; note — default.',
+          description: 'question — answer expected; decision — we agreed; callback — lead broadcast in a discussion room; note — default.',
         },
         room: { type: 'string' },
         replyTo: {
@@ -1053,6 +1053,9 @@ async function sendMessage(
       // Запись в комнату: архивная отказывает текстом `RoomRuleError`. Чтение (`requireRoom`) архивную комнату отдаёт.
       const room = requireOpenRoom(current, roomId);
       const lead = liveLead(current, room);
+      if (kind === 'callback') {
+        requireCallback(current, roomId, sessionId, to);
+      }
       if (room.ownerId === sessionId) assertDeliverable(current, sessionId);
       const ownerToLead = room.ownerId === sessionId && to.length === 1 && to[0] === lead;
       const leadToOwner = lead === sessionId && room.ownerId !== null && to.length === 1 && to[0] === room.ownerId;
@@ -1096,6 +1099,9 @@ async function sendMessage(
       // Цитата живёт в ленте комнаты: у прямого письма её нет, и молча отбросить `replyTo` значило бы
       // обмануть агента, ждущего цитаты.
       if (replyTo !== null) throw new Error('replyTo works only together with room');
+      if (kind === 'callback') {
+        throw new Error('callback requires a room');
+      }
       if (to.length !== 1) {
         throw new Error('without room, exactly one addressee in to is required');
       }

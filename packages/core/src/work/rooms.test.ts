@@ -26,6 +26,7 @@ import {
   renameRoom,
   renameSession,
   reopenRoom,
+  requireCallback,
   requireOpenRoom,
   roomLead,
   RoomRuleError,
@@ -1516,5 +1517,70 @@ describe('archiveAgentRoom', () => {
     expect(archiveAgentRoom(map, lt(map), 'r-01', 's-01', NOW).alreadyArchived).toBe(false);
     expect(map.plans![0]!.status).toBe(status);
     expect(map.rooms[0]?.archivedAt).toBe(NOW);
+  });
+});
+
+describe('requireCallback', () => {
+  /** Комната обсуждения с тремя живыми участниками; ведущий — s-01. */
+  function discussionMap(): WorkMap {
+    const map = emptyMap();
+    for (const label of ['ведущий', 'участник', 'ревью']) {
+      addSession(map, { provider: 'claude', label, task: 'x' });
+    }
+    addRoom(map, { title: 'обсуждение', creator: HUMAN, members: ['s-01', 's-02', 's-03'], lead: 's-01', mode: 'discussion' });
+    return map;
+  }
+
+  it('живой ведущий в discussion может отправить callback с пустым to', () => {
+    const map = discussionMap();
+    expect(() => requireCallback(map, 'r-01', 's-01', [])).not.toThrow();
+  });
+
+  it('не ведущий — отказ', () => {
+    const map = discussionMap();
+    expect(() => requireCallback(map, 'r-01', 's-02', [])).toThrow(RoomRuleError);
+    expect(() => requireCallback(map, 'r-01', 's-02', [])).toThrow('not the live lead');
+  });
+
+  it('не пустой to — отказ', () => {
+    const map = discussionMap();
+    expect(() => requireCallback(map, 'r-01', 's-01', ['s-02'])).toThrow(RoomRuleError);
+    expect(() => requireCallback(map, 'r-01', 's-01', ['s-02'])).toThrow('empty to');
+  });
+
+  it('комната не discussion — отказ', () => {
+    const map = discussionMap();
+    map.rooms[0]!.mode = 'free';
+    expect(() => requireCallback(map, 'r-01', 's-01', [])).toThrow(RoomRuleError);
+    expect(() => requireCallback(map, 'r-01', 's-01', [])).toThrow('discussion');
+  });
+
+  it('архивная комната — отказ', () => {
+    const map = discussionMap();
+    map.rooms[0]!.archivedAt = new Date().toISOString();
+    expect(() => requireCallback(map, 'r-01', 's-01', [])).toThrow(RoomRuleError);
+    expect(() => requireCallback(map, 'r-01', 's-01', [])).toThrow('archived');
+  });
+
+  it('комната без живых участников — отказ', () => {
+    const map = discussionMap();
+    transitionSession(map, 's-01', 'closed');
+    transitionSession(map, 's-02', 'closed');
+    transitionSession(map, 's-03', 'closed');
+    expect(() => requireCallback(map, 'r-01', 's-01', [])).toThrow(RoomRuleError);
+    expect(() => requireCallback(map, 'r-01', 's-01', [])).toThrow('closed');
+  });
+
+  it('отсутствующая комната — отказ', () => {
+    const map = discussionMap();
+    expect(() => requireCallback(map, 'r-99', 's-01', [])).toThrow(RoomRuleError);
+    expect(() => requireCallback(map, 'r-99', 's-01', [])).toThrow('not in the map');
+  });
+
+  it('при отказе карта не меняется', () => {
+    const map = discussionMap();
+    const before = JSON.stringify(map);
+    expect(() => requireCallback(map, 'r-01', 's-02', ['s-03'])).toThrow();
+    expect(JSON.stringify(map)).toBe(before);
   });
 });
