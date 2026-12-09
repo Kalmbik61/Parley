@@ -256,6 +256,13 @@ const en = {
   parleyAgents: {
     title: 'Agents',
     newAgent: 'New agent',
+    agentStart: {
+      subtitle: 'Start from words, from an example or from scratch. You can change everything later.',
+      templatesTitle: 'Start from an example',
+      blankAgent: 'Blank agent',
+      blankHint: 'Name and instructions only',
+      back: 'Back',
+    },
     refresh: 'Refresh',
     loading: 'Loading agents…',
     error: 'Could not read the agents. Use Refresh to try again.',
@@ -855,6 +862,13 @@ const ru = {
   parleyAgents: {
     title: 'Агенты',
     newAgent: 'Новый агент',
+    agentStart: {
+      subtitle: 'Начните со слов, с примера или с чистого листа. Всё можно изменить позже.',
+      templatesTitle: 'Начать с примера',
+      blankAgent: 'Пустой агент',
+      blankHint: 'Только имя и инструкции',
+      back: 'Назад',
+    },
     refresh: 'Обновить',
     loading: 'Загружаю агентов…',
     error: 'Не удалось прочитать агентов. Нажмите «Обновить».',

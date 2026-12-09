@@ -6,7 +6,7 @@ import { S } from '../../shared/strings.js';
 import type { ProviderInfo } from '../store/providers.js';
 import { Input } from '../ui/input.js';
 import { AgentCard } from './AgentCard.js';
-import type { AgentInitialDraft } from './AgentForm.js';
+import type { AgentInitialDraft } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { everyText } from './schedule-text.js';
 

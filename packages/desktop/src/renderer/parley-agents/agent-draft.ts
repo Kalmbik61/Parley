@@ -3,9 +3,18 @@
  * (подпуть core под файл агентов не выведен, а полный `@parley/core` в окно не тянут): совпадение с core
  * закреплено тестом `agent-draft.test.ts`, который кормит ядро граничными значениями.
  */
+import type { AgentColor, AgentMode } from '@parley/protocol';
 import { recipeFileStem } from '../../shared/recipe-save.js';
 
 export interface AgentDraft { stem: string; name: string; description: string; tools: string[]; instructions: string }
+
+/** Начальное содержимое для нового агента: дубликат, пример или пустой черновик. */
+export interface AgentInitialDraft extends Omit<AgentDraft, 'stem'> {
+  stem?: string | undefined;
+  mode?: AgentMode | undefined;
+  color?: AgentColor | undefined;
+  provider?: string | undefined;
+}
 
 export const AGENT_NAME_MAX = 80;
 export const AGENT_DESCRIPTION_MAX = 300;
@@ -31,12 +40,12 @@ export function agentStem(name: string): string {
 }
 
 /** Первая причина, по которой хост отвергнет черновик, или `null`. Имя и описание проверяются без крайних пробелов. */
-export function draftProblem(draft: AgentDraft): AgentProblem | null {
+export function draftProblem(draft: AgentInitialDraft): AgentProblem | null {
   const name = draft.name.trim();
   if (name === '') return 'nameRequired';
   if (name.length > AGENT_NAME_MAX) return 'nameTooLong';
   if (hasControl(name)) return 'nameInvalid';
-  if (!AGENT_STEM.test(draft.stem)) return 'stemInvalid';
+  if (!AGENT_STEM.test(draft.stem ?? '')) return 'stemInvalid';
   const description = draft.description.trim();
   if (description === '') return 'descriptionRequired';
   if (description.length > AGENT_DESCRIPTION_MAX) return 'descriptionTooLong';

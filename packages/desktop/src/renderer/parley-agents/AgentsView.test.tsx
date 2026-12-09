@@ -40,18 +40,20 @@ it('хост без agents.list: вместо списка сообщение о
   expect(screen.queryByRole('heading', { name: S.parleyAgents.title })).toBeNull();
 });
 
-it('пустое состояние: подсказка, плитка New agent и кнопка в шапке открывают форму', () => {
+it('пустое состояние: подсказка, плитка New agent и кнопка в шапке открывают экран выбора примера', () => {
   ready({});
   render(<AgentsView bridge={createFakeBridge()} />);
   expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
   expect(screen.getByText(S.parleyAgents.empty)).toBeTruthy();
   expect(screen.getByText(S.parleyAgents.emptyHint)).toBeTruthy();
   fireEvent.click(screen.getAllByRole('button', { name: S.parleyAgents.newAgent })[0]);
+  expect(document.querySelector('[data-agent-start]')).not.toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.agentStart.blankAgent }));
   expect(screen.getByRole('heading', { name: S.parleyAgents.form.titleNew })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.back }));
   expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
   fireEvent.click(document.querySelector('[data-new-agent]')!);
-  expect(screen.getByRole('heading', { name: S.parleyAgents.form.titleNew })).toBeTruthy();
+  expect(document.querySelector('[data-agent-start]')).not.toBeNull();
 });
 
 it('пункт Edit в меню карточки открывает форму правки этого агента', async () => {
@@ -397,12 +399,24 @@ it('возврат фокуса в окно перечитывает списо�
   await waitFor(() => expect(old.calls.map(call => call.method)).toEqual(['agents.list']));
 });
 
+it('выбор примера открывает форму с его полями; клик не пишет в хост', () => {
+  ready({ modesReady: ['reads', 'session', 'own'] });
+  const bridge = createFakeBridge();
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getAllByRole('button', { name: S.parleyAgents.newAgent })[0]);
+  fireEvent.click(screen.getByRole('button', { name: /Commit watcher/ }));
+  expect((screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value).toBe('Commit watcher');
+  expect((screen.getByLabelText(S.parleyAgents.form.description) as HTMLInputElement).value).toBe('Looks at new commits and flags risky ones.');
+  expect(bridge.calls.length).toBe(0);
+});
+
 it('при открытой форме фокус окна ничего не перечитывает', async () => {
   ready({});
   const bridge = createFakeBridge();
   bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
   render(<AgentsView bridge={bridge} />);
   fireEvent.click(screen.getAllByRole('button', { name: S.parleyAgents.newAgent })[0]);
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.agentStart.blankAgent }));
   fireEvent.focus(window);
   await act(async () => { await Promise.resolve(); });
   expect(bridge.calls.length).toBe(0);

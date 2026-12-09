@@ -10,8 +10,10 @@ import { useUiStore } from '../store/ui.js';
 import { hostMethods } from '../lib/capabilities.js';
 import type { AgentsSection } from '../../shared/ui-types.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING, BLOCKS_GAP } from './block-style.js';
-import { AgentForm, type AgentInitialDraft } from './AgentForm.js';
+import { AgentForm } from './AgentForm.js';
+import type { AgentInitialDraft } from './agent-draft.js';
 import { AgentGallery } from './AgentGallery.js';
+import { AgentStart } from './AgentStart.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { ProposalStrip } from './ProposalStrip.js';
 import { RunDetails } from './RunDetails.js';
@@ -66,12 +68,13 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const [proposalForm, setProposalForm] = useState<AgentProposalView | null>(null);
   type FormTarget = { stem: string | null; initial?: AgentInitialDraft | undefined };
   const [form, setForm] = useState<FormTarget | null>(null);
+  const [start, setStart] = useState(false);
   const [scheduleForm, setScheduleForm] = useState<'new' | string | null>(null);
   const [scheduleAgent, setScheduleAgent] = useState<string | null>(null);
   const [runNow, setRunNow] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
 
-  const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null;
+  const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null && !start;
   const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
   useEffect(() => {
     if (!listOnScreen) return;
@@ -83,6 +86,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
   if (form !== null) return <AgentForm bridge={bridge} stem={form.stem} initial={form.initial} onClose={() => setForm(null)} />;
+  if (start) return <AgentStart onBack={() => setStart(false)} onSelect={(initial) => { setForm({ stem: null, initial }); setStart(false); }} />;
   if (proposalForm !== null) return <AgentForm bridge={bridge} stem={null} proposal={proposalForm} onClose={() => setProposalForm(null)} />;
   if (scheduleForm !== null) return <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} onClose={() => { setScheduleForm(null); setScheduleAgent(null); }} />;
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
@@ -108,7 +112,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
             </button>
           ))}
         </span>
-        <button type="button" className={BUTTON} onClick={() => setForm({ stem: null })}>{S.parleyAgents.newAgent}</button>
+        <button type="button" className={BUTTON} onClick={() => setStart(true)}>{S.parleyAgents.newAgent}</button>
         <button type="button" className={ICON_BUTTON} aria-label={S.parleyAgents.refresh} title={S.parleyAgents.refresh} onClick={refresh}>
           <RefreshCw aria-hidden size={14} />
         </button>
@@ -132,7 +136,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
               providers={providers}
               canRun={canRun}
               canSchedule={showSchedules && scheduleCan.save}
-              onNew={() => setForm({ stem: null })}
+              onNew={() => setStart(true)}
               onRun={setRunNow}
               onSchedule={(stem) => { setScheduleAgent(stem); setScheduleForm('new'); }}
               onEdit={(stem) => setForm({ stem })}

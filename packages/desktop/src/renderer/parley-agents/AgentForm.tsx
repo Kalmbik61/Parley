@@ -6,7 +6,7 @@
  * и не заменяет чужой файл. Поле инструкций прокручивается, кнопки внизу остаются на виду: форма помещается в окно 800×500.
  */
 import { useEffect, useId, useRef, useState } from 'react';
-import type { AgentColor, AgentMode, AgentProposalView } from '@parley/protocol';
+import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
@@ -14,14 +14,8 @@ import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Input } from '../ui/input.js';
 import { Textarea } from '../ui/textarea.js';
-import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, agentStem, draftProblem, type AgentDraft, type AgentProblem } from './agent-draft.js';
+import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, agentStem, draftProblem, type AgentInitialDraft, type AgentProblem } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
-
-export interface AgentInitialDraft extends AgentDraft {
-  mode?: AgentMode | undefined;
-  color?: AgentColor | undefined;
-  provider?: string | undefined;
-}
 
 export interface AgentFormProps {
   bridge: ParleyBridge;
@@ -84,7 +78,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
     } else {
       setDraft(EMPTY);
     }
-    setLoaded(stem === null); setGone(false); setFileTouched(proposal !== undefined || (stem === null && initial !== undefined && initial.stem !== ''));
+    setLoaded(stem === null); setGone(false); setFileTouched(proposal !== undefined || (stem === null && initial !== undefined && initial.stem !== undefined && initial.stem !== ''));
     setBusy(false); setError(null); setExists(false); setConfirmDelete(false); setSavedName('');
     if (stem !== null) {
       void bridge.call('agents.get', { stem }).then((result) => {
@@ -105,6 +99,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
 
   const patch = (next: Partial<AgentInitialDraft>): void => { setDraft((current) => ({ ...current, ...next })); setExists(false); };
   const problem = draftProblem(draft);
+  const draftStem = draft.stem || agentStem(draft.name);
 
   const fields = {
     name: draft.name.trim(),
@@ -125,7 +120,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
       if (proposal !== undefined) {
         const answer = await bridge.call('agents.acceptProposal', {
           id: proposal.id,
-          edit: { stem: draft.stem, ...fields },
+          edit: { stem: draftStem, ...fields },
         });
         if (current !== generation.current) return;
         if (answer.status === 'exists') { setExists(true); return; }
@@ -135,7 +130,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
         return;
       }
       if (editing) {
-        const result = await bridge.call('agents.save', { stem: draft.stem, ...fields, replace: true });
+        const result = await bridge.call('agents.save', { stem: draftStem, ...fields, replace: true });
         if (current !== generation.current) return;
         if (result.status === 'exists') { setExists(true); return; }
       } else {
@@ -230,7 +225,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-0.5 text-xs">
           {error !== null ? <p role="alert" className="break-words text-destructive">{error}</p> : null}
-          {exists ? <p role="alert" data-agent-exists className="break-words text-destructive">{proposal === undefined ? F.exists(draft.stem) : F.existsProposal(draft.stem)}</p> : null}
+          {exists ? <p role="alert" data-agent-exists className="break-words text-destructive">{proposal === undefined ? F.exists(draftStem) : F.existsProposal(draftStem)}</p> : null}
           {problem !== null && (draft.name !== '' || draft.description !== '' || draft.instructions !== '')
             ? <p className="break-words text-muted-foreground">{problemText(problem)}</p> : null}
         </div>
