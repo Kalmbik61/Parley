@@ -1,0 +1,70 @@
+export type ParleyAgentTemplateMode = 'reads' | 'session' | 'own';
+export type ParleyAgentTemplateColor = 'clay' | 'olive' | 'slate' | 'plum' | 'ochre' | 'teal';
+export type ParleyAgentTemplateTool = 'files' | 'git';
+
+export interface ParleyAgentTemplate {
+  id: string;
+  name: string;
+  description: string;
+  mode: ParleyAgentTemplateMode;
+  color: ParleyAgentTemplateColor;
+  tools: readonly ParleyAgentTemplateTool[];
+  instructions: string;
+}
+
+export const PARLEY_AGENT_TEMPLATES = [
+  {
+    id: 'commit-watcher',
+    name: 'Commit watcher',
+    description: 'Looks at new commits and flags risky ones.',
+    mode: 'reads',
+    color: 'clay',
+    tools: ['files', 'git'],
+    instructions: `Look at the git commits since your last run. Read each commit message and the files it changed. Flag any commit that touches security, authentication, payments, or infrastructure. A finding is one commit with a short explanation of the risk. If nothing looks risky, say "No risky commits found."`,
+  },
+  {
+    id: 'docs-drift',
+    name: 'Docs drift',
+    description: 'Compares docs with code and lists what is out of date.',
+    mode: 'reads',
+    color: 'ochre',
+    tools: ['files', 'git'],
+    instructions: `Compare the project documentation (README, docs/, and inline guides) with the source code. Look for documented options, environment variables, CLI flags, or API endpoints that no longer exist in code, and for code behavior that is not mentioned in the docs. List each mismatch with the doc file and the code location. If docs and code agree, say "No drift found."`,
+  },
+  {
+    id: 'dependency-checker',
+    name: 'Dependency checker',
+    description: 'Finds outdated packages and what upgrading would touch.',
+    mode: 'reads',
+    color: 'teal',
+    tools: ['files', 'git'],
+    instructions: `Check the project's dependency manifest (package.json, requirements.txt, or equivalent) for outdated packages. For each outdated package, note the current version, the latest available version, and the source files that import or use it. A finding is a package that may need an upgrade. If all dependencies are up to date, say "No outdated dependencies found."`,
+  },
+  {
+    id: 'test-gap-finder',
+    name: 'Test gap finder',
+    description: 'Lists recent code that no test covers.',
+    mode: 'reads',
+    color: 'slate',
+    tools: ['files', 'git'],
+    instructions: `Look at source files changed in the last few commits and check whether they have corresponding tests. A finding is a source file or function changed recently with no test coverage. Mention the file and the missing test scenario. If all recent changes are covered, say "No test gaps found."`,
+  },
+  {
+    id: 'code-reviewer',
+    name: 'Code reviewer',
+    description: 'Reviews the change of a card and lists the risks.',
+    mode: 'session',
+    color: 'plum',
+    tools: ['files', 'git'],
+    instructions: `Review the change described in the task. Read the relevant files and diff. List risks, bugs, or missing tests. Do not edit files. Do not run commands that modify the project. If no issues are found, say "No issues found."`,
+  },
+  {
+    id: 'bug-fixer',
+    name: 'Bug fixer',
+    description: 'Fixes a failing test in its own copy, hands you a branch.',
+    mode: 'own',
+    color: 'olive',
+    tools: ['files', 'git'],
+    instructions: `You are given a failing test or a described bug. Reproduce it, then edit the minimal amount of code to make the test pass or fix the bug. Run the relevant tests to verify. Work in your own copy of the project. Report the files changed and the test results. Do not open pull requests.`,
+  },
+] as const satisfies readonly ParleyAgentTemplate[];
