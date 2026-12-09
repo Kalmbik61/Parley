@@ -10,6 +10,10 @@ All notable changes to Parley are documented in this file.
 
 - **Agents can propose an agent for you.** Any session can propose an agent of yours with the new propose_agent tool — ask it for one in your own words. The proposal waits in the Agents tab, where you read its instructions and choose Add, Edit & add or Dismiss; nothing is created without you. The built-in parley-agent-builder skill tells sessions how to write a narrow agent.
 
+### Fixed
+
+- **A server copied into the MCP registry stays available in the provider's tool search.** Parley no longer starts Claude with `--strict-mcp-config`, and no longer disables the same server in Codex, Qwen or OpenCode, when the registry has a matching entry. Tool schemas are still not loaded at the start of a session: the provider's tool search loads one tool, and a server that exists only in the registry is found with `mcp_find` and called with `mcp_call`.
+
 ## 0.43.0
 
 ### Added

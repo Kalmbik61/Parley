@@ -14,7 +14,10 @@ type ProviderServer = Pick<DiscoveredServer, 'provider' | 'file' | 'name' | 'fin
 };
 type LaunchKind = NonNullable<ProviderEntry['family']> | 'kimi';
 
-/** Сравнивает только действующую запись каждого имени: последний слой читателя имеет приоритет. */
+/**
+ * Сравнивает только действующую запись каждого имени: последний слой читателя имеет приоритет.
+ * Запуск сессии этот план не применяет: отключение копии провайдера убирало сервер из поиска инструментов.
+ */
 export function planProviderMcp(
   kind: LaunchKind,
   registry: readonly McpServerRecord[],

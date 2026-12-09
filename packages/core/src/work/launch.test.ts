@@ -10,7 +10,6 @@ import { parseTomlAssignment, type TomlValue } from '../../test/toml-mini.js';
 import type { SkillCatalog } from '../skills/catalog.js';
 import { claudeSkillRoute, codexSkillRoute } from './skill-reduction.js';
 import {
-  type LaunchOptions,
   applyAutoTitle,
   autoTitleOf,
   createNewSession,
@@ -2877,48 +2876,6 @@ describe('GLM launch plans', () => {
     expect(plan.args).not.toContain('--resume');
     expect(plan.args[plan.args.indexOf('--session-id') + 1]).toBe('glm-conversation');
     expect(plan.providerSessionId).toBe('glm-conversation');
-  });
-});
-
-describe('отключение дубликатов MCP из плана хоста (T6.2)', () => {
-  async function launchWith(provider: string, providerMcp: NonNullable<LaunchOptions['providerMcp']>) {
-    const { workId, sessionId } = await pending(provider);
-    return planNew(project, workId, await sessionOf(workId, sessionId), { providerMcp });
-  }
-
-  it('Codex: передаёт отключение только дубликата даже без {leanFlags}', async () => {
-    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
-      codex: { args: ['-c', '{mcpConfig}', '{trust}', '{approvals}', '{prompt}'] },
-    }));
-    const { args } = await launchWith('codex', { kind: 'codex', disabled: ['duplicate'] });
-    expect(args.filter((arg) => arg.endsWith('.enabled=false'))).toEqual(['mcp_servers.duplicate.enabled=false']);
-    expect(args[args.indexOf('mcp_servers.duplicate.enabled=false') - 1]).toBe('-c');
-  });
-
-  it('Qwen: добавляет только дубликат к системному списку исключений', async () => {
-    const file = path.join(home, 'qwen-system.json');
-    setEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', file);
-    await writeFile(file, JSON.stringify({ mcp: { excluded: ['admin'] }, mcpServers: { other: { command: 'other' } } }));
-    const { env } = await launchWith('qwen', { kind: 'qwen', disabled: ['duplicate', 'admin'] });
-    const settings = JSON.parse(await readFile(env.QWEN_CODE_SYSTEM_SETTINGS_PATH!, 'utf8'));
-    expect(settings.mcp.excluded).toEqual(['admin', 'duplicate']);
-    expect(settings.mcpServers).toMatchObject({ other: { command: 'other' }, parley: { command: expect.any(String) } });
-  });
-
-  it('OpenCode: кладёт в оверлей только дубликат и parley', async () => {
-    const plan = await launchWith('opencode', { kind: 'opencode', disabled: ['duplicate'] });
-    const { mcp } = JSON.parse(plan.opencodeServer!.env.OPENCODE_CONFIG_CONTENT!);
-    expect(mcp).toEqual({ duplicate: { enabled: false }, parley: expect.objectContaining({ type: 'local' }) });
-  });
-
-  it('Claude: передаёт strict при пустом списке оставшихся серверов даже без {leanFlags}', async () => {
-    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
-      claude: { args: ['--mcp-config', '{mcpConfig}', '{prompt}'] },
-    }));
-    const { args } = await launchWith('claude', { kind: 'claude', servers: {} });
-    expect(args.filter((arg) => arg === '--strict-mcp-config')).toHaveLength(1);
-    const config = JSON.parse(await readFile(args[args.indexOf('--mcp-config') + 1]!, 'utf8'));
-    expect(Object.keys(config.mcpServers)).toEqual(['parley']);
   });
 });
 
