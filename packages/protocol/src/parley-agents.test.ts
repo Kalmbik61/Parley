@@ -1,0 +1,73 @@
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { METHODS } from './methods.js';
+import type { Params } from './methods.js';
+import type { AgentColor, AgentDetail, AgentMode, AgentSummary } from './parley-agents.js';
+
+const baseSave = {
+  stem: 'reviewer',
+  name: 'Reviewer',
+  description: 'Reviews diffs',
+  tools: ['files'] as ['files'],
+  instructions: 'Read the diff.\n',
+  replace: false,
+};
+
+describe('agents.save schema accepts mode, color and provider', () => {
+  it('accepts valid modes and colors', () => {
+    const modes: AgentMode[] = ['reads', 'session', 'own'];
+    const colors: AgentColor[] = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'];
+    for (const mode of modes) {
+      expect(METHODS['agents.save'].safeParse({ ...baseSave, mode }).success).toBe(true);
+    }
+    for (const color of colors) {
+      expect(METHODS['agents.save'].safeParse({ ...baseSave, color }).success).toBe(true);
+    }
+  });
+
+  it('rejects unknown mode or color', () => {
+    expect(METHODS['agents.save'].safeParse({ ...baseSave, mode: 'auto' }).success).toBe(false);
+    expect(METHODS['agents.save'].safeParse({ ...baseSave, color: 'cyan' }).success).toBe(false);
+  });
+
+  it('provider is optional and bounded to 1–64 characters', () => {
+    expect(METHODS['agents.save'].safeParse({ ...baseSave, provider: 'qwen' }).success).toBe(true);
+    expect(METHODS['agents.save'].safeParse({ ...baseSave, provider: '' }).success).toBe(false);
+    expect(METHODS['agents.save'].safeParse({ ...baseSave, provider: 'x'.repeat(65) }).success).toBe(false);
+  });
+
+  it('mode, color and provider are optional for the old window', () => {
+    expect(METHODS['agents.save'].safeParse(baseSave).success).toBe(true);
+    expectTypeOf<Params<'agents.save'>>().toHaveProperty('mode');
+    expectTypeOf<Params<'agents.save'>>().toHaveProperty('color');
+    expectTypeOf<Params<'agents.save'>>().toHaveProperty('provider');
+  });
+});
+
+describe('agents.acceptProposal edit carries new keys', () => {
+  it('accepts mode, color and provider in edit', () => {
+    expect(METHODS['agents.acceptProposal'].safeParse({
+      id: 'ap-1', edit: { mode: 'session', color: 'slate', provider: 'claude' },
+    }).success).toBe(true);
+  });
+
+  it('rejects unknown values in edit', () => {
+    expect(METHODS['agents.acceptProposal'].safeParse({
+      id: 'ap-1', edit: { mode: 'auto' },
+    }).success).toBe(false);
+    expect(METHODS['agents.acceptProposal'].safeParse({
+      id: 'ap-1', edit: { color: 'cyan' },
+    }).success).toBe(false);
+    expect(METHODS['agents.acceptProposal'].safeParse({
+      id: 'ap-1', edit: { provider: 'x'.repeat(65) },
+    }).success).toBe(false);
+  });
+});
+
+describe('AgentSummary and AgentDetail expose mode, color and optional provider', () => {
+  it('types have the new fields', () => {
+    expectTypeOf<AgentSummary>().toHaveProperty('mode');
+    expectTypeOf<AgentSummary>().toHaveProperty('color');
+    expectTypeOf<AgentSummary>().toHaveProperty('provider');
+    expectTypeOf<AgentDetail>().toHaveProperty('instructions');
+  });
+});

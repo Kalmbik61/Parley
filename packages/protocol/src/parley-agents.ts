@@ -5,7 +5,15 @@
 
 import { z } from 'zod';
 
+// Копия пределов `core/src/parley-agents/file.ts`; совпадение сверяет тест хоста.
+const AGENT_MODES = ['reads', 'session', 'own'] as const;
+const AGENT_COLORS = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'] as const;
+const AGENT_PROVIDER_MAX = 64;
+
 const stem = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+const mode = z.enum(AGENT_MODES).optional();
+const color = z.enum(AGENT_COLORS).optional();
+const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
 
 export const parleyAgentsMethodSchemas = {
   'agents.list': z.object({}),
@@ -16,6 +24,9 @@ export const parleyAgentsMethodSchemas = {
     description: z.string().min(1).max(300),
     tools: z.array(z.enum(['files', 'git'])).max(2),
     instructions: z.string().min(1).max(32768),
+    mode,
+    color,
+    provider,
     replace: z.boolean(),
   }),
   'agents.delete': z.object({ stem }),
@@ -29,6 +40,9 @@ export const parleyAgentsMethodSchemas = {
       description: z.string().min(1).max(300).optional(),
       tools: z.array(z.enum(['files', 'git'])).max(2).optional(),
       instructions: z.string().min(1).max(32768).optional(),
+      mode,
+      color,
+      provider,
     }).optional(),
   }),
   'agents.dismissProposal': z.object({ id: z.string().min(1) }),
@@ -52,6 +66,9 @@ export const parleyAgentsMethodSchemas = {
   'agents.deleteSchedule': z.object({ id: z.string().min(1) }),
 } as const;
 
+export type AgentMode = (typeof AGENT_MODES)[number];
+export type AgentColor = (typeof AGENT_COLORS)[number];
+
 export interface AgentSummary {
   stem: string;
   /** `parley:${stem}` */
@@ -59,6 +76,9 @@ export interface AgentSummary {
   name: string;
   description: string;
   tools: string[];
+  mode: AgentMode;
+  color: AgentColor;
+  provider?: string;
   /** sha256 (hex) текста файла. */
   hash: string;
 }

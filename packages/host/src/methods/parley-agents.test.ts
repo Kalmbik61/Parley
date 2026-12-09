@@ -35,7 +35,8 @@ async function call<M extends 'agents.list' | 'agents.get' | 'agents.save' | 'ag
 }
 const dir = () => path.join(home, 'agents');
 const save = (over: Partial<Params<'agents.save'>> = {}): Params<'agents.save'> => ({
-  stem: 'reviewer', name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions: 'Read the diff.\n', replace: false, ...over,
+  stem: 'reviewer', name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions: 'Read the diff.\n',
+  mode: undefined, color: undefined, provider: undefined, replace: false, ...over,
 });
 
 describe('agents.* хоста', () => {
@@ -110,6 +111,33 @@ describe('agents.* хоста', () => {
 
   it('list без папки — пусто', async () => {
     expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [] });
+  });
+
+  it('save с mode, color и provider записывает их; list и get возвращают', async () => {
+    await call('agents.save', save({
+      stem: 'session-agent', name: 'Session agent', mode: 'session', color: 'slate', provider: 'qwen',
+    }));
+    const file = path.join(dir(), 'session-agent.md');
+    const content = await readFile(file, 'utf8');
+    expect(content).toContain('mode: session');
+    expect(content).toContain('color: slate');
+    expect(content).toContain('provider: "qwen"');
+    const listed = (await call('agents.list', {})).agents.find((a) => a.stem === 'session-agent');
+    expect(listed).toMatchObject({ mode: 'session', color: 'slate', provider: 'qwen' });
+    const got = await call('agents.get', { stem: 'session-agent' });
+    expect(got.agent).toMatchObject({ mode: 'session', color: 'slate', provider: 'qwen' });
+  });
+
+  it('save без mode, color и provider даёт reads, детерминированный цвет и нет ключа provider', async () => {
+    await call('agents.save', save({ stem: 'legacy', name: 'Legacy' }));
+    const content = await readFile(path.join(dir(), 'legacy.md'), 'utf8');
+    expect(content).not.toContain('mode:');
+    expect(content).not.toContain('color:');
+    expect(content).not.toContain('provider:');
+    const got = await call('agents.get', { stem: 'legacy' });
+    expect(got.agent).toMatchObject({ mode: 'reads' });
+    expect(got.agent?.color).toBeDefined();
+    expect(got.agent).not.toHaveProperty('provider');
   });
 
   it('два save подряд не теряют запись', async () => {
@@ -946,6 +974,28 @@ describe('agents.proposals, agents.acceptProposal, agents.dismissProposal', () =
     expect(await readFile(path.join(dir(), 'better.md'), 'utf8')).toBe(agentFileText({ name: 'Better', description: 'Helps', tools: ['files', 'git'], instructions: 'Help.\n' }));
     expect((await readdir(dir())).sort()).toEqual(['better.md', 'proposals.json']);
     expect(await listAgentProposals(home)).toEqual([]);
+  });
+
+  it('accept с edit сохраняет mode, color и provider', async () => {
+    const id = await propose();
+    expect(await call('agents.acceptProposal', {
+      id, edit: { mode: 'session', color: 'olive', provider: 'claude' },
+    })).toEqual({ status: 'saved', id: 'parley:helper' });
+    const got = await call('agents.get', { stem: 'helper' });
+    expect(got.agent).toMatchObject({ mode: 'session', color: 'olive', provider: 'claude' });
+    const content = await readFile(path.join(dir(), 'helper.md'), 'utf8');
+    expect(content).toContain('mode: session');
+    expect(content).toContain('color: olive');
+    expect(content).toContain('provider: "claude"');
+  });
+
+  it('accept без edit создаёт агента reads с автоматическим цветом', async () => {
+    const id = await propose('plain');
+    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'saved', id: 'parley:plain' });
+    const got = await call('agents.get', { stem: 'plain' });
+    expect(got.agent).toMatchObject({ mode: 'reads' });
+    expect(got.agent?.color).toBeDefined();
+    expect(got.agent).not.toHaveProperty('provider');
   });
 
   it('занятое имя даёт exists, предложение остаётся', async () => {

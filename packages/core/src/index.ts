@@ -340,15 +340,19 @@ export {
 export type { RecipeStartRefusal } from './recipes/start-rules.js';
 export type { LaunchProviderInfo, RecipeLaunchRow } from './recipes/launch-rows.js';
 export {
+  AGENT_COLORS,
   AGENT_DOCUMENT_MAX_BYTES,
   AGENT_FILE_STEM,
   AGENT_INSTRUCTIONS_MAX_BYTES,
+  AGENT_MODES,
+  AGENT_PROVIDER_MAX,
   AGENT_TOOL_GROUPS,
   AGENTS_MAX,
+  agentColor,
   agentFileText,
   parseAgentFile,
 } from './parley-agents/file.js';
-export type { AgentFileCode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
+export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
 export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';

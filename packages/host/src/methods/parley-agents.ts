@@ -24,7 +24,8 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 }
 
 const summary = (agent: ParleyAgent): AgentSummary => ({
-  stem: agent.stem, id: agent.id, name: agent.name, description: agent.description, tools: [...agent.tools], hash: agent.hash,
+  stem: agent.stem, id: agent.id, name: agent.name, description: agent.description, tools: [...agent.tools],
+  mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}), hash: agent.hash,
 });
 
 /** Длина задания «Run now» после обрезки пробелов: 1–2000 знаков. */
@@ -104,7 +105,10 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   /** Тело `agents.save` и `agents.acceptProposal`: проверка и запись через временный файл; событие шлёт вызывающий. Вызывать внутри `serialized`. */
   async function writeAgent(params: Params<'agents.save'>): Promise<Result<'agents.save'>> {
     const file = path.join(dir, `${params.stem}.md`);
-    const text = agentFileText({ name: params.name, description: params.description, tools: params.tools, instructions: params.instructions });
+    const text = agentFileText({
+      name: params.name, description: params.description, tools: params.tools, instructions: params.instructions,
+      mode: params.mode, color: params.color, provider: params.provider,
+    });
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
     const parsed = parseAgentFile(`${params.stem}.md`, text);
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
@@ -154,7 +158,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       // Поля правки заменяют поля предложения по одному; итог проверяет тот же путь, что и `agents.save`.
       const result = await writeAgent({
         stem: edit?.stem ?? proposal.stem, name: edit?.name ?? proposal.name, description: edit?.description ?? proposal.description,
-        tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions, replace: false,
+        tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
+        mode: edit?.mode, color: edit?.color, provider: edit?.provider, replace: false,
       });
       // Файл записан, а снять предложение не вышло: агент есть, предложение остаётся, следующий accept ответит `exists`; файл не откатывается.
       if (result.status === 'saved') {
