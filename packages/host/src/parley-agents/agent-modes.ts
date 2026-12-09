@@ -48,13 +48,8 @@ function roleChoiceErrorText(code: RoleChoiceError['code']): string {
   }
 }
 
-async function sessionModeStatus(
-  entry: ProviderEntry,
-  notReady: string | null,
-  version: string | null,
-): Promise<AgentModeStatus> {
-  const reason = agentRunReason(entry, notReady, version);
-  if (reason !== null) return { ok: false, reason };
+async function sessionModeStatus(entry: ProviderEntry, notReady: string | null): Promise<AgentModeStatus> {
+  if (notReady !== null) return { ok: false, reason: notReady };
   try {
     assertRoleDelivery(entry, parleyWritableRole(entry.id));
     return { ok: true };
@@ -69,7 +64,7 @@ export async function agentModesFor(entry: ProviderEntry, deps: AgentModeCheckDe
   const version = deps.version(entry.runner.command);
   const [readsReason, session] = await Promise.all([
     agentRunReason(entry, notReady, version),
-    sessionModeStatus(entry, notReady, version),
+    sessionModeStatus(entry, notReady),
   ]);
   return {
     reads: readsReason === null ? { ok: true } : { ok: false, reason: readsReason },

@@ -633,27 +633,45 @@ describe('providers.list: agentModes — готовность режимов а�
     }
   });
 
-  it('session: Claude готов, неподдерживаемые семейства и кастом без грамматики — нет; неготовый провайдер — нет', async () => {
+  it('session: в списке Claude готов; Kimi не поддерживает роль независимо от готовности', async () => {
     process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
     extraEnv.push('PARLEY_CLAUDE_BIN');
     await boot();
     const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
     const rowOf = (id: string) => providers.find((p) => p.id === id);
     expect(rowOf('claude')?.agentModes?.session).toEqual({ ok: true });
-    for (const id of ['codex', 'qwen', 'grok', 'opencode', 'glm']) {
-      expect(rowOf(id)?.agentModes?.session.ok, id).toBe(false);
-      expect(rowOf(id)?.agentModes?.session).toHaveProperty('reason');
-    }
+    expect(rowOf('kimi')?.agentModes?.session?.ok).toBe(false);
+    expect(rowOf('kimi')?.agentModes?.session).toHaveProperty('reason');
   });
 
-  it('session отдаёт ok:false по обычной готовности, если провайдер не готов раньше роли', async () => {
-    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
-    extraEnv.push('PARLEY_CLAUDE_BIN');
-    await boot();
-    const { providers } = await createProvidersList(cli(null))({}, {} as RequestInfo);
-    const claude = providers.find((p) => p.id === 'claude');
-    expect(claude?.agentModes?.session.ok).toBe(false);
-    expect(claude?.agentModes?.session).toHaveProperty('reason');
+  it('session: доставка роли разрешает Codex/Qwen/OpenCode/Grok/GLM при готовности; Kimi — нет', async () => {
+    const registry = await loadProviders();
+    for (const id of ['claude', 'glm'] as const) {
+      const entry = registry[id]!;
+      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN });
+      expect(result.reads, id).toEqual({ ok: true });
+      expect(result.session, id).toEqual({ ok: true });
+    }
+    for (const id of ['codex', 'qwen', 'grok', 'opencode'] as const) {
+      const entry = registry[id]!;
+      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN });
+      expect(result.session, id).toEqual({ ok: true });
+      expect(result.reads.ok, id).toBe(false); // reads остаётся unsupported
+    }
+    const kimi = registry['kimi']!;
+    const kimiResult = await agentModesFor(kimi, { ready: async () => null, version: () => MIN });
+    expect(kimiResult.session.ok).toBe(false);
+    expect(kimiResult.session).toHaveProperty('reason');
+  });
+
+  it('session отдаёт ok:false по обычной готовности, не доходя до роли', async () => {
+    const registry = await loadProviders();
+    const claude = registry['claude']!;
+    const result = await agentModesFor(claude, {
+      ready: async () => 'Provider is not signed in',
+      version: () => MIN,
+    });
+    expect(result.session).toEqual({ ok: false, reason: 'Provider is not signed in' });
   });
 
   it('agentModesFor не бросает RoleChoiceError: причина возвращается текстом', async () => {
