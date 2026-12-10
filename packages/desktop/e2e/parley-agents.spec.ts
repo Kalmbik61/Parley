@@ -137,20 +137,19 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(form).toBeVisible();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Commit watcher');
     await expect(form.getByLabel('File name', { exact: true })).toHaveCount(0);
-    await form.getByLabel('Name', { exact: true }).fill('Doc writer');
-    await form.getByLabel('Description (optional)').fill('Keeps the docs in step with the code.');
+    await form.getByLabel('Description (optional)').fill('Watches commits and warns about risky changes.');
     await form.getByRole('checkbox', { name: 'Files' }).click();
-    await form.getByLabel('Instructions', { exact: true }).fill('Compare the docs with the code and fix the drift.');
+    await form.getByLabel('Instructions', { exact: true }).fill('Read every commit and flag risky changes.');
     await snapBoth(electronApp, window, 'form-new');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
-    const created = path.join(agentsDir, 'doc-writer.md');
+    const created = path.join(agentsDir, 'commit-watcher.md');
     await expect.poll(() => exists(created), { timeout: 20_000 }).toBe(true);
     const createdText = await readFile(created, 'utf8');
-    expect(createdText).toContain('name: "Doc writer"');
+    expect(createdText).toContain('name: "Commit watcher"');
     expect(createdText).toContain('tools: ["git"]');
-    expect(createdText).toContain('Compare the docs with the code and fix the drift.');
-    const writer = window.locator('[data-agent="doc-writer"]');
-    await expect(writer).toBeVisible({ timeout: 20_000 });
+    expect(createdText).toContain('Read every commit and flag risky changes.');
+    const watcher = window.locator('[data-agent="commit-watcher"]');
+    await expect(watcher).toBeVisible({ timeout: 20_000 });
 
     // ── 3б. Пустой агент: имя «Ревьюер кода» порождает revyuer-koda.md ────────────────────────────────────────
     await window.locator('[data-new-agent]').click();
@@ -172,8 +171,8 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
 
     // ── 3в. Поиск и фильтр галереи ───────────────────────────────────────────────────────────────────────────
     const search = window.getByLabel('Search agents…');
-    await search.fill('Doc');
-    await expect(window.locator('[data-agent="doc-writer"]')).toBeVisible();
+    await search.fill('Commit');
+    await expect(window.locator('[data-agent="commit-watcher"]')).toBeVisible();
     await expect(window.locator('[data-agent="reviewer"]')).toHaveCount(0);
     await expect(window.locator('[data-agent="revyuer-koda"]')).toHaveCount(0);
     await search.fill('');
@@ -191,13 +190,13 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(sessionDialog).toBeVisible();
     await sessionDialog.locator('[data-agent-row]').first().getByRole('combobox', { name: 'Role' }).click();
     await expect(window.getByRole('option', { name: 'Code reviewer · Parley' })).toBeVisible({ timeout: 20_000 });
-    await expect(window.getByRole('option', { name: 'Doc writer · Parley' })).toBeVisible();
+    await expect(window.getByRole('option', { name: 'Commit watcher · Parley' })).toBeVisible();
     await expect(window.getByRole('option', { name: 'Ревьюер кода · Parley' })).toBeVisible();
     await window.getByRole('option', { name: 'Code reviewer · Parley' }).scrollIntoViewIfNeeded();
-    await window.getByRole('option', { name: 'Doc writer · Parley' }).scrollIntoViewIfNeeded();
+    await window.getByRole('option', { name: 'Commit watcher · Parley' }).scrollIntoViewIfNeeded();
     await window.getByRole('option', { name: 'Ревьюер кода · Parley' }).scrollIntoViewIfNeeded();
     await expect(window.getByRole('option', { name: 'Code reviewer · Parley' })).toBeInViewport({ ratio: 1 });
-    await expect(window.getByRole('option', { name: 'Doc writer · Parley' })).toBeInViewport({ ratio: 1 });
+    await expect(window.getByRole('option', { name: 'Commit watcher · Parley' })).toBeInViewport({ ratio: 1 });
     await expect(window.getByRole('option', { name: 'Ревьюер кода · Parley' })).toBeInViewport({ ratio: 1 });
     await snapBoth(electronApp, window, 'dialog-roles');
     await window.keyboard.press('Escape');
@@ -206,28 +205,28 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.getByRole('dialog')).toHaveCount(0);
 
     // ── 4. Правка: имя и описание меняются, основа имени файла — нет ──────────────────────────────────────────
-    await openAgentMenu(window, 'doc-writer', 'Edit: Doc writer');
+    await openAgentMenu(window, 'commit-watcher', 'Edit: Commit watcher');
     const edit = window.locator('[data-agent-form="edit"]');
     await expect(edit).toBeVisible();
     await expect(edit.getByLabel('File name', { exact: true })).toHaveCount(0);
-    await expect(edit.getByLabel('Description (optional)')).toHaveValue('Keeps the docs in step with the code.');
-    await edit.getByLabel('Name', { exact: true }).fill('Documentation writer');
-    await edit.getByLabel('Description (optional)').fill('Keeps the README and the guides current.');
+    await expect(edit.getByLabel('Description (optional)')).toHaveValue('Watches commits and warns about risky changes.');
+    await edit.getByLabel('Name', { exact: true }).fill('Commit watcher Pro');
+    await edit.getByLabel('Description (optional)').fill('Watches commits and flags risky changes before they land.');
     await edit.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect.poll(() => readFile(created, 'utf8'), { timeout: 20_000 }).toContain('name: "Documentation writer"');
-    await expect.poll(() => readFile(created, 'utf8'), { timeout: 20_000 }).toContain('description: "Keeps the README and the guides current."');
-    await expect(window.locator('[data-agent="doc-writer"]')).toContainText('Documentation writer');
-    await expect(window.locator('[data-agent="doc-writer"]')).toContainText('Keeps the README and the guides current.');
+    await expect.poll(() => readFile(created, 'utf8'), { timeout: 20_000 }).toContain('name: "Commit watcher Pro"');
+    await expect.poll(() => readFile(created, 'utf8'), { timeout: 20_000 }).toContain('description: "Watches commits and flags risky changes before they land."');
+    await expect(window.locator('[data-agent="commit-watcher"]')).toContainText('Commit watcher Pro');
+    await expect(window.locator('[data-agent="commit-watcher"]')).toContainText('Watches commits and flags risky changes before they land.');
 
     // ── 5. Удаление после подтверждения: файла нет, строки нет ───────────────────────────────────────────────
-    await openAgentMenu(window, 'doc-writer', 'Edit: Documentation writer');
+    await openAgentMenu(window, 'commit-watcher', 'Edit: Commit watcher Pro');
     await expect(window.locator('[data-agent-form="edit"]')).toBeVisible();
     await window.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(window.getByText('Delete the agent “Documentation writer” (doc-writer.md)? Its file is removed from the Parley folder.')).toBeVisible();
+    await expect(window.getByText('Delete the agent “Commit watcher Pro” (commit-watcher.md)? Its file is removed from the Parley folder.')).toBeVisible();
     await snapBoth(electronApp, window, 'delete-confirm');
     await window.getByRole('button', { name: 'Delete agent', exact: true }).click();
     await expect.poll(() => exists(created), { timeout: 20_000 }).toBe(false);
-    await expect(window.locator('[data-agent="doc-writer"]')).toHaveCount(0, { timeout: 20_000 });
+    await expect(window.locator('[data-agent="commit-watcher"]')).toHaveCount(0, { timeout: 20_000 });
     await expect(window.locator('[data-agent="reviewer"]')).toBeVisible();
     await expect(window.locator('[data-agent="revyuer-koda"]')).toBeVisible();
     // Чужие файлы не тронуты.
