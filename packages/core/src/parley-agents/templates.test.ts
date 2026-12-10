@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { agentFileText, parseAgentFile, type AgentToolGroup } from './file.js';
-import { PARLEY_AGENT_TEMPLATES } from './templates.js';
+import { PARLEY_AGENT_BUILDER_TASK, PARLEY_AGENT_TEMPLATES } from './templates.js';
 
 const CYRILLIC = /[Ѐ-ӿ]/;
 
@@ -68,4 +68,13 @@ it('dependency checker не требует версий из внешних ис
   expect(instructions).toContain('do not name');
   expect(instructions).not.toContain('latest available version');
   expect(instructions).not.toContain('find outdated');
+});
+
+it('задача builder на английском и описывает один проход', () => {
+  expect(PARLEY_AGENT_BUILDER_TASK.trim()).not.toBe('');
+  expect(CYRILLIC.test(PARLEY_AGENT_BUILDER_TASK)).toBe(false);
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('parley-agent-builder');
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('at most one question');
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('propose_agent exactly once');
+  expect(PARLEY_AGENT_BUILDER_TASK).toContain('report(done)');
 });

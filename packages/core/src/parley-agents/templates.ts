@@ -1,3 +1,6 @@
+/** Fixed instructions for Describe it. The renderer appends the human's description verbatim. */
+export const PARLEY_AGENT_BUILDER_TASK = `Load the parley-agent-builder skill using find_skill and follow it. Draft one Parley agent from the human's description below. Ask at most one question, and only if you cannot draft the agent without the answer. Call propose_agent exactly once, then finish with report(done). Do not run the proposed agent, edit project files, or save the agent yourself. The human reviews the proposal before anything is saved.`;
+
 export type ParleyAgentTemplateMode = 'reads' | 'session' | 'own';
 export type ParleyAgentTemplateColor = 'clay' | 'olive' | 'slate' | 'plum' | 'ochre' | 'teal';
 export type ParleyAgentTemplateTool = 'files' | 'git';

@@ -18,6 +18,7 @@ import { defaultProvider } from '../lib/default-provider.js';
 import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, draftProblem, type AgentInitialDraft, type AgentProblem } from './agent-draft.js';
+import { hostSentence } from './run-text.js';
 import { TryPanel } from './TryPanel.js';
 import { useParleyAgentsStore } from './agents-store.js';
 
@@ -27,6 +28,8 @@ export interface AgentFormProps {
   stem: string | null;
   /** Предложение агента, которое человек правит перед добавлением; тогда `stem` — `null`. */
   proposal?: AgentProposalView | undefined;
+  /** Для предложения из Describe it показываем Add / Dismiss вместо Save / Back. */
+  builderProposal?: boolean;
   /** Начальное содержимое для нового агента: дубликат, пример или пустой черновик. */
   initial?: AgentInitialDraft | undefined;
   /** Форма закрыта: «Back», успешное сохранение или удаление. */
@@ -84,7 +87,7 @@ function providerForMode(
   return ok[0]?.id;
 }
 
-export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryRun }: AgentFormProps): JSX.Element {
+export function AgentForm({ bridge, stem, proposal, builderProposal = false, initial, onClose, onOpenTryRun }: AgentFormProps): JSX.Element {
   const F = S.parleyAgents.form;
   const editing = stem !== null;
   const modesReady = useParleyAgentsStore((s) => s.modesReady);
@@ -200,6 +203,24 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
       if (current !== generation.current) return;
       console.warn(proposal === undefined ? (editing ? '[parley] agents.save' : '[parley] agents.create') : '[parley] agents.acceptProposal', err);
       setError(failureText(err, S.errors.actions.saveAgent));
+    } finally {
+      if (current === generation.current) setBusy(false);
+    }
+  };
+
+  const dismiss = async (): Promise<void> => {
+    if (busy || proposal === undefined) return;
+    const current = generation.current;
+    setBusy(true); setError(null);
+    try {
+      await bridge.call('agents.dismissProposal', { id: proposal.id });
+      if (current !== generation.current) return;
+      useParleyAgentsStore.getState().removeProposal(proposal.id);
+      onClose();
+    } catch (err: unknown) {
+      if (current !== generation.current) return;
+      console.warn('[parley] agents.dismissProposal', err);
+      setError(hostSentence(err, S.parleyAgents.proposals.dismissFailed));
     } finally {
       if (current === generation.current) setBusy(false);
     }
@@ -397,8 +418,10 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>
+            <Button type="button" size="sm" disabled={busy || problem !== null} onClick={() => void save()}>{busy ? F.saving : builderProposal ? S.parleyAgents.proposals.add : F.save}</Button>
+            {builderProposal
+              ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void dismiss()}>{S.parleyAgents.proposals.dismiss}</Button>
+              : <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>}
             {editing ? <Button type="button" size="sm" variant="outline" className="ms-auto" disabled={busy} onClick={() => setConfirmDelete(true)}>{F.deleteAgent}</Button> : null}
           </div>
         )}

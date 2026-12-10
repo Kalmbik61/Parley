@@ -16,16 +16,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Textarea } from '../ui/textarea.js';
 
 type ProviderRow = Result<'providers.list'>['providers'][number];
+type TargetKind = 'reads' | 'session' | 'builder';
 
 /** Значение пункта «по умолчанию»: у Radix пустой строки в пункте быть не может. */
 const DEFAULT_MODEL = '__default';
 
-function providerReady(row: ProviderRow, session: boolean): boolean {
-  return session ? row.agentModes?.session?.ok === true : row.agentRuns === true;
+function providerReady(row: ProviderRow, kind: TargetKind): boolean {
+  if (kind === 'builder') return row.available;
+  return kind === 'session' ? row.agentModes?.session?.ok === true : row.agentRuns === true;
 }
 
-function providerReason(row: ProviderRow, session: boolean): string | undefined {
-  if (!session) return row.agentRunsReason;
+function providerReason(row: ProviderRow, kind: TargetKind): string | undefined {
+  if (kind === 'builder') return S.parleyAgents.agentStart.providerUnavailable;
+  if (kind === 'reads') return row.agentRunsReason;
   const status = row.agentModes?.session;
   return status?.ok === false ? status.reason : undefined;
 }
@@ -48,7 +51,7 @@ export interface RunTarget {
   projects: string[];
   providers: ProviderRow[] | null;
   providersFailed: boolean;
-  session: boolean;
+  kind: TargetKind;
   setProject(value: string): void;
   setProvider(value: string): void;
   setModel(value: string | null): void;
@@ -58,8 +61,8 @@ export interface RunTarget {
  * Состояние выбора цели. Первый выбор — подсказка, не решение: единственный проект и первый доступный провайдер подставляются,
  * пока человек не выбрал. Проект правимого расписания остаётся в списке, даже если окну он больше не известен.
  */
-export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, session?: { preferredProvider?: string | undefined }): RunTarget {
-  const isSession = session !== undefined;
+export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: 'builder' }): RunTarget {
+  const kind = options === undefined ? 'reads' : (options.kind ?? 'session');
   const entries = useWorksStore(s => s.entries);
   const hidden = useUiStore(s => s.ui.hiddenProjects);
   const initialProject = initial?.project;
@@ -85,13 +88,13 @@ export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, s
     return () => { alive = false; };
   }, [bridge]);
 
-  const usable = (providers ?? []).filter(row => providerReady(row, isSession));
-  const defaultProvider = usable.find(row => row.id === session?.preferredProvider) ?? usable[0];
+  const usable = (providers ?? []).filter(row => providerReady(row, kind));
+  const defaultProvider = usable.find(row => row.id === options?.preferredProvider) ?? usable[0];
   return {
     project: project ?? projects[0] ?? null,
     provider: provider ?? defaultProvider?.id ?? null,
     model,
-    projects, providers, providersFailed, session: isSession,
+    projects, providers, providersFailed, kind,
     setProject,
     setProvider: (value) => { setProviderState(value); setModel(null); },
     setModel,
@@ -108,9 +111,10 @@ export interface RunTargetFieldsProps {
 export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProps): JSX.Element {
   const F = S.parleyAgents.runs.form;
   const uid = useId();
-  const { projects, providers, providersFailed, session } = target;
-  const hasProvider = (providers ?? []).some(row => providerReady(row, session));
-  const models = session ? [] : (providers ?? []).find(row => row.id === target.provider)?.models ?? [];
+  const { projects, providers, providersFailed, kind } = target;
+  const hasProvider = (providers ?? []).some(row => providerReady(row, kind));
+  const models = kind === 'reads' ? (providers ?? []).find(row => row.id === target.provider)?.models ?? [] : [];
+  const noProvider = kind === 'builder' ? S.parleyAgents.agentStart.noProvider : F.noProviderCanRun;
   return (
     <>
       <div className="flex min-w-0 flex-col gap-1">
@@ -133,8 +137,8 @@ export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProp
             <SelectTrigger aria-label={F.provider} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
             <SelectContent className={FIT_LIST} collisionPadding={8}>
               {providers.map(row => {
-                const ok = providerReady(row, session);
-                const why = ok ? null : (providerReason(row, session) ?? F.providerUnavailable);
+                const ok = providerReady(row, kind);
+                const why = ok ? null : (providerReason(row, kind) ?? F.providerUnavailable);
                 return (
                   <SelectItem key={row.id} value={row.id} disabled={!ok} data-provider={row.id}>
                     <span className="flex min-w-0 flex-col">
@@ -148,7 +152,7 @@ export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProp
           </Select>
         )}
         {providersFailed && <p role="alert" className="text-xs text-destructive">{F.providersFailed}</p>}
-        {providers !== null && !providersFailed && !hasProvider && <p className="text-xs text-muted-foreground">{F.noProviderCanRun}</p>}
+        {providers !== null && !providersFailed && !hasProvider && <p className="text-xs text-muted-foreground">{noProvider}</p>}
       </div>
       {models.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1">

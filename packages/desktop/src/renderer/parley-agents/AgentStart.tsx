@@ -1,11 +1,22 @@
-/** Экран начала создания агента: выбор примера или пустого черновика. */
-import { ArrowLeft } from 'lucide-react';
-import { PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
+/** Экран начала создания агента: описание, пример или пустой черновик. */
+import { useId, useState } from 'react';
+import { ArrowLeft, Sparkles } from 'lucide-react';
+import { toast } from 'sonner';
+import { PARLEY_AGENT_BUILDER_TASK, PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
+import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
+import { Button } from '../ui/button.js';
+import { Textarea } from '../ui/textarea.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { RunTargetFields, useRunTarget } from './RunTargetFields.js';
+import { useRunWorkspace } from './RunWorkspaceField.js';
+import { hostSentence } from './run-text.js';
 
 export interface AgentStartProps {
+  /** Без методов создания сессии и чтения предложений показываем только остальные пути. */
+  builderBridge?: ParleyBridge | undefined;
   onBack: () => void;
   onSelect: (initial: AgentInitialDraft) => void;
 }
@@ -41,7 +52,7 @@ function templateDraft(template: (typeof PARLEY_AGENT_TEMPLATES)[number]): Agent
 const BLANK_DRAFT: AgentInitialDraft = { name: '', description: '', tools: [], instructions: '' };
 const ICON_BUTTON = 'shrink-0 rounded-full p-1 text-muted-foreground outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring';
 
-export function AgentStart({ onBack, onSelect }: AgentStartProps): JSX.Element {
+export function AgentStart({ builderBridge, onBack, onSelect }: AgentStartProps): JSX.Element {
   const modesReady = useParleyAgentsStore((s) => s.modesReady);
   const templates = PARLEY_AGENT_TEMPLATES.filter((template) => modesReady.includes(template.mode));
   const A = S.parleyAgents;
@@ -63,6 +74,7 @@ export function AgentStart({ onBack, onSelect }: AgentStartProps): JSX.Element {
         <span className="min-w-0 text-sm text-muted-foreground">{A.agentStart.subtitle}</span>
       </div>
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+        {builderBridge !== undefined && <DescribeAgent bridge={builderBridge} />}
         <section className="flex min-w-0 flex-col gap-1.5">
           <h3 className="font-heading text-base">{A.agentStart.templatesTitle}</h3>
           <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
@@ -106,5 +118,78 @@ export function AgentStart({ onBack, onSelect }: AgentStartProps): JSX.Element {
         </div>
       </div>
     </div>
+  );
+}
+
+const DESCRIPTION_LIMIT = 2000;
+
+function DescribeAgent({ bridge }: { bridge: ParleyBridge }): JSX.Element {
+  const A = S.parleyAgents.agentStart;
+  const descriptionId = useId();
+  const [description, setDescription] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const builder = useParleyAgentsStore(s => s.builder);
+  const target = useRunTarget(bridge, undefined, { kind: 'builder' });
+  const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending);
+  const busy = creating || pending || builder?.status === 'waiting';
+  const words = description.trim();
+
+  const start = async (): Promise<void> => {
+    if (busy || workspace === null || target.provider === null || words === '' || description.length > DESCRIPTION_LIMIT) return;
+    setPending(true); setError(null);
+    try {
+      const { ref } = await bridge.call('sessions.create', {
+        projectPath: workspace.projectPath,
+        workId: workspace.id,
+        provider: target.provider,
+        label: 'Agent builder',
+        task: `${PARLEY_AGENT_BUILDER_TASK}
+
+Human's description:
+${words}`,
+        parent: null,
+      });
+      useParleyAgentsStore.getState().watchBuilder(bridge, ref);
+    } catch (err: unknown) {
+      setError(hostSentence(err, A.startFailed));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const openSession = (): void => {
+    if (builder !== null && !applyFocusTarget({ kind: 'session', ref: builder.ref }, buildFocusTargetDeps())) {
+      toast(S.notifications.targetGone);
+    }
+  };
+
+  return (
+    <section className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3">
+      <h3 className="flex items-center gap-1.5 font-heading text-base"><Sparkles aria-hidden size={16} />{A.describe}</h3>
+      <p className="text-sm text-muted-foreground">{A.describeHint}</p>
+      {builder?.status !== 'waiting' && (
+        <>
+          <label className="sr-only" htmlFor={descriptionId}>{A.description}</label>
+          <Textarea id={descriptionId} className="min-h-[150px]" value={description} maxLength={DESCRIPTION_LIMIT}
+            disabled={busy} onChange={event => setDescription(event.target.value)} />
+          <div className="grid grid-cols-1 gap-2 min-[600px]:grid-cols-3">
+            <RunTargetFields target={target} workspace={workspaceField} busy={busy} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" disabled={busy || words === '' || description.length > DESCRIPTION_LIMIT || workspace === null || target.provider === null}
+              onClick={() => void start()}>{pending ? A.starting : A.write}</Button>
+            <span className="text-xs text-muted-foreground">{A.writeHint}</span>
+          </div>
+        </>
+      )}
+      {error !== null && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
+      {builder !== null && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="text-sm">{builder.status === 'missing' ? A.missing : A.waiting}</p>
+          <Button type="button" size="sm" variant="outline" onClick={openSession}>{A.openSession}</Button>
+        </div>
+      )}
+    </section>
   );
 }

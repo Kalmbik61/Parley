@@ -1,13 +1,15 @@
 /** Вид вкладки «Agents»: шапка с переключателем разделов и кнопкой «New agent», галерея агентов, запуски и расписания. */
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { AgentProposalView } from '@parley/protocol';
+import { toast } from 'sonner';
+import type { AgentProposalView, SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { hostMethods } from '../lib/capabilities.js';
+import { ConfirmDialog } from '../components/dialogs/ConfirmDialog.js';
 import type { AgentsSection } from '../../shared/ui-types.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING, BLOCKS_GAP } from './block-style.js';
 import { AgentForm } from './AgentForm.js';
@@ -18,6 +20,7 @@ import { useParleyAgentsStore } from './agents-store.js';
 import { ProposalStrip } from './ProposalStrip.js';
 import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
+import { hostSentence } from './run-text.js';
 import { RunsList } from './RunsList.js';
 import { ScheduleForm } from './ScheduleForm.js';
 import { ScheduleList } from './ScheduleList.js';
@@ -42,6 +45,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const budget = useParleyAgentsStore(s => s.budget);
   const schedulesFailed = useParleyAgentsStore(s => s.schedulesFailed);
   const proposals = useParleyAgentsStore(s => s.proposals);
+  const builder = useParleyAgentsStore(s => s.builder);
   const load = useParleyAgentsStore(s => s.load);
   const loadProposals = useParleyAgentsStore(s => s.loadProposals);
   const loadRuns = useParleyAgentsStore(s => s.loadRuns);
@@ -52,6 +56,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const canRun = methods.has('agents.runNow');
   const showRuns = methods.has('agents.runs');
   const showProposals = methods.has('agents.proposals');
+  const canBuild = showProposals && methods.has('sessions.create');
   const showSchedules = methods.has('agents.schedules');
   const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun, cancel: methods.has('agents.cancelRun') };
 
@@ -66,6 +71,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const setSection = (next: AgentsSection): void => { patchUi({ agentsSection: next }); };
 
   const [proposalForm, setProposalForm] = useState<AgentProposalView | null>(null);
+  const [closeBuilder, setCloseBuilder] = useState<SessionRef | null>(null);
   type FormTarget = { stem: string | null; initial?: AgentInitialDraft | undefined };
   const [form, setForm] = useState<FormTarget | null>(null);
   const [start, setStart] = useState(false);
@@ -74,7 +80,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const [runNow, setRunNow] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
 
-  const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null && !start;
+  const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null && !start && builder === null;
   const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
   useEffect(() => {
     if (!listOnScreen) return;
@@ -85,8 +91,8 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   if (!supported) {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
-  if (start) return <AgentStart onBack={() => setStart(false)} onSelect={(initial) => { setForm({ stem: null, initial }); setStart(false); }} />;
-  if (form !== null || proposalForm !== null) {
+  const builderProposal = form === null && proposalForm === null && builder?.status === 'found' ? builder : null;
+  if (form !== null || proposalForm !== null || builderProposal !== null) {
     const onOpenTryRun = canRun && showRuns && methods.has('agents.run')
       ? (runId: string): void => { setSection('runs'); setOpenRun(runId); }
       : undefined;
@@ -94,8 +100,16 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     return (
       <>
         <div className={openRun === null ? 'h-full min-h-0' : 'hidden'} hidden={openRun !== null}>
-          <AgentForm bridge={bridge} stem={form?.stem ?? null} initial={form?.initial} proposal={proposalForm ?? undefined}
-            onClose={() => { setForm(null); setProposalForm(null); }} onOpenTryRun={onOpenTryRun} />
+          <AgentForm bridge={bridge} stem={form?.stem ?? null} initial={form?.initial} proposal={builderProposal?.proposal ?? proposalForm ?? undefined}
+            builderProposal={builderProposal !== null} onOpenTryRun={onOpenTryRun}
+            onClose={() => {
+              setForm(null); setProposalForm(null);
+              if (builderProposal !== null) {
+                useParleyAgentsStore.getState().clearBuilder();
+                setStart(false);
+                setCloseBuilder(builderProposal.ref);
+              }
+            }} />
         </div>
         {openRun !== null && <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />}
       </>
@@ -104,12 +118,28 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   if (scheduleForm !== null) return <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} onClose={() => { setScheduleForm(null); setScheduleAgent(null); }} />;
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />;
+  if (start || builder !== null) {
+    const leaveStart = (): void => {
+      useParleyAgentsStore.getState().clearBuilder();
+      setStart(false);
+    };
+    return <AgentStart builderBridge={canBuild || builder !== null ? bridge : undefined}
+      onBack={leaveStart} onSelect={(initial) => { setForm({ stem: null, initial }); leaveStart(); }} />;
+  }
 
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
+  const A = S.parleyAgents.agentStart;
   const empty = status === 'ready' && agents.length === 0 && invalid.length === 0 && proposals.length === 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
+      {closeBuilder !== null && (
+        <ConfirmDialog open title={A.closePrompt} confirmLabel={A.closeSession}
+          onOpenChange={open => { if (!open) setCloseBuilder(null); }}
+          onConfirm={() => {
+            void bridge.call('sessions.close', { ref: closeBuilder }).catch((err: unknown) => toast(hostSentence(err, A.closeFailed)));
+          }} />
+      )}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="shrink-0 font-heading text-lg">{S.parleyAgents.title}</h2>
         <span className="inline-flex shrink-0 items-center rounded-lg bg-muted p-0.5">
