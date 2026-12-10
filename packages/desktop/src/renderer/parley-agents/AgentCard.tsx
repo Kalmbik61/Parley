@@ -91,23 +91,23 @@ export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSched
           </div>
         </div>
       ) : (
-        <div className="mt-auto flex min-w-0 flex-wrap items-center gap-2">
+        <div className="mt-auto flex min-w-0 flex-nowrap items-center gap-1">
           {canRun && (
-            <Button type="button" size="sm" aria-label={`${S.parleyAgents.card.run}: ${agent.name}`} disabled={locked} onClick={onRun}>
-              <Play aria-hidden size={14} className="mr-1" />
+            <Button type="button" size="sm" className="gap-1 px-2" aria-label={`${S.parleyAgents.card.run}: ${agent.name}`} disabled={locked} onClick={onRun}>
+              <Play aria-hidden size={14} />
               {S.parleyAgents.card.run}
             </Button>
           )}
           {canSchedule && (
-            <Button type="button" size="sm" variant="outline" aria-label={`${S.parleyAgents.card.schedule}: ${agent.name}`} disabled={locked} onClick={onSchedule}>
-              <Calendar aria-hidden size={14} className="mr-1" />
+            <Button type="button" size="sm" variant="outline" className="gap-1 px-2" aria-label={`${S.parleyAgents.card.schedule}: ${agent.name}`} disabled={locked} onClick={onSchedule}>
+              <Calendar aria-hidden size={14} />
               {S.parleyAgents.card.schedule}
             </Button>
           )}
           <span className="flex-1" />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" size="sm" variant="ghost" aria-label={`${S.parleyAgents.edit}: ${agent.name}`} disabled={locked} data-agent-menu>
+              <Button type="button" size="sm" variant="ghost" className="px-2" aria-label={`${S.parleyAgents.edit}: ${agent.name}`} disabled={locked} data-agent-menu>
                 <MoreVertical aria-hidden size={16} />
               </Button>
             </DropdownMenuTrigger>

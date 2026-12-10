@@ -47,7 +47,7 @@ export function AgentStart({ onBack, onSelect }: AgentStartProps): JSX.Element {
   const A = S.parleyAgents;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)" data-agent-start>
+    <div className="flex h-full min-h-0 flex-col gap-2 p-2" data-agent-start>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <button
           type="button"
@@ -62,29 +62,29 @@ export function AgentStart({ onBack, onSelect }: AgentStartProps): JSX.Element {
         <h2 className="shrink-0 font-heading text-lg">{A.newAgent}</h2>
         <span className="min-w-0 text-sm text-muted-foreground">{A.agentStart.subtitle}</span>
       </div>
-      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-        <section className="flex min-w-0 flex-col gap-2">
+      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+        <section className="flex min-w-0 flex-col gap-1.5">
           <h3 className="font-heading text-base">{A.agentStart.templatesTitle}</h3>
-          <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
             {templates.map((template) => (
               <button
                 key={template.id}
                 type="button"
-                className="flex items-start gap-3 rounded-2xl border border-border bg-card p-3 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex items-start gap-2 rounded-2xl border border-border bg-card p-2 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => onSelect(templateDraft(template))}
                 data-template={template.id}
               >
                 <span
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-semibold text-white"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold text-white"
                   style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[template.color]})` }}
                   aria-hidden
                   data-template-avatar
                 >
                   {initials(template.name)}
                 </span>
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="font-medium">{template.name}</span>
-                  <span className="text-sm text-muted-foreground">{template.description}</span>
+                  <span className="line-clamp-2 text-xs text-muted-foreground">{template.description}</span>
                   <span className="self-start rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
                     {A.modes[template.mode]}
                   </span>
@@ -93,10 +93,10 @@ export function AgentStart({ onBack, onSelect }: AgentStartProps): JSX.Element {
             ))}
           </div>
         </section>
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button
             type="button"
-            className="shrink-0 rounded-full border border-border px-4 py-1.5 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+            className="shrink-0 rounded-full border border-border px-3 py-1 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => onSelect(BLANK_DRAFT)}
             data-blank-agent
           >

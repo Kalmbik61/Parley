@@ -8,7 +8,7 @@ All notable changes to Parley are documented in this file.
 
 ### Added
 
-- **The Agents tab is a gallery of cards.** Agents show as cards you can filter (All, On schedule) and search. Creating an agent starts from a screen with ready-made examples you can use as a base or skip for a blank agent. The form asks for a name, description, instructions and what the agent may read, and under Advanced a mode, a colour and a provider; the file name comes from the agent's name, so "Ревьюер кода" is saved as revyuer-koda.md.
+- **The Agents tab is a gallery of cards.** Agents show as cards you can filter (All, On schedule) and search. Creating an agent starts from a screen with ready-made examples you can use as a base or skip for a blank agent. The form asks for a name, description, instructions, a mode, a colour and a provider, and what the agent may read; under Advanced it shows the stored file path; the file name comes from the agent's name, so "Ревьюер кода" is saved as revyuer-koda.md.
 - **Agents can propose an agent for you.** Any session can propose an agent of yours with the new propose_agent tool — ask it for one in your own words. The proposal waits in the Agents tab, where you read its instructions and choose Add, Edit & add or Dismiss; nothing is created without you. The built-in parley-agent-builder skill tells sessions how to write a narrow agent.
 
 ## 0.43.0

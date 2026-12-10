@@ -141,6 +141,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.locator('[data-template]')).toHaveCount(4);
     await expect(window.locator('[data-template="code-reviewer"]')).toHaveCount(0);
     await expect(window.locator('[data-template="bug-fixer"]')).toHaveCount(0);
+    await expect(window.locator('[data-blank-agent]')).toBeInViewport({ ratio: 1 });
     await snapAudit(electronApp, window, 'start');
 
     // ── 3а. Создание по шаблону Commit watcher: файл появляется в доме ────────────────────────────────────────
