@@ -1,15 +1,18 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_ATTEMPTS_MAX, createWork, openMemoryDb, readBoardItems } from '@parley/core';
-import { dispatchView } from '@parley/protocol';
-import type { BoardDispatchMethodName, BoardDispatchMethodResults } from '@parley/protocol';
+import { BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, createWork, openMemoryDb, readBoardItems, updateBacklogItem } from '@parley/core';
+import { METHODS, dispatchView } from '@parley/protocol';
+import type { BoardDispatchMethodName, BoardDispatchMethodResults, Params, Result } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
 import { createDispatchStore } from '../board/dispatch-store.js';
 import { remoteMayReceive } from '../client.js';
 import { createBoardDispatcher } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
+import { createParleyAgentsHandlers } from './parley-agents.js';
+import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
+import { createAgentRuns } from '../parley-agents/runs.js';
 import { createBacklogHandlers } from './backlog.js';
 import { createBoardDispatchHandlers } from './board-dispatch.js';
 
@@ -148,5 +151,87 @@ describe('board.dispatch methods', () => {
   it('the phone gets neither the methods nor the change event', () => {
     for (const name of ['board.dispatch.list', 'board.dispatch.delegate', 'board.dispatch.cancel', 'board.dispatch.startNow', 'board.dispatch.retry', 'board.dispatch.keepWaiting', 'board.dispatch.clear']) expect(isRemoteForbidden(name), name).toBe(true);
     expect(remoteMayReceive({ event: 'board.dispatch.changed', data: { projectPath: project } })).toBe(false);
+  });
+});
+
+describe('agents.runNow session cards', () => {
+  async function sessionRun() {
+    const board = build();
+    const home = process.env['PARLEY_HOME']!;
+    const work = await createWork(project, { title: 'Work' });
+    await mkdir(agentsDir(home), { recursive: true });
+    await writeFile(path.join(agentsDir(home), 'reviewer.md'), agentFileText({
+      name: 'Reviewer', description: 'Reviews', instructions: 'Review changes.', tools: [], mode: 'session',
+    }));
+    const readiness = vi.fn(async (): Promise<AgentModeStatus> => ({ ok: true }));
+    const ready = vi.fn(async () => 'Reads unavailable');
+    const handlers = createParleyAgentsHandlers(home, {
+      runs: createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() }),
+      providers: async () => ({ claude: PROVIDERS.claude }), ready, projectKnown: p => p === project,
+      session: { readiness, dispatcher: board.dispatcher },
+    });
+    const params: Params<'agents.runNow'> = {
+      stem: 'reviewer', workId: work.work.id, projectPath: project, provider: 'claude', model: 'sonnet',
+      accept: ['run', 'card'], task: 'x'.repeat(125) + '\nReview the change.',
+    };
+    const run = (over: Partial<typeof params> = {}) => {
+      const input = METHODS['agents.runNow'].parse({ ...params, ...over });
+      return (handlers['agents.runNow'] as unknown as (p: typeof params) => Promise<Result<'agents.runNow'>>)(input);
+    };
+    const snapshot = () => board.backlog['backlog.get']({ projectPath: project });
+    return { ...board, params, ready, readiness, run, snapshot };
+  }
+
+  it('creates the first New task file and only one dispatch for simultaneous requests', async () => {
+    const t = await sessionRun();
+    const before = await t.snapshot();
+    expect(before.file.exists).toBe(false);
+    const outcomes = await Promise.allSettled([t.run(), t.run()]);
+    const [success] = outcomes.filter(row => row.status === 'fulfilled');
+    const [conflict] = outcomes.filter(row => row.status === 'rejected');
+    const card = success?.value;
+    if (card?.kind !== 'card') throw new Error('Expected a card');
+    expect(conflict?.reason).toMatchObject({ code: 'conflict', message: expect.stringContaining(card.cardId) });
+    expect(t.store.get(card.dispatchId)).toMatchObject({
+      cardId: card.cardId, trigger: 'run', state: 'waiting', target: { kind: 'role', role: 'parley:reviewer' },
+      worktree: false, provider: 'claude', model: 'sonnet', workId: t.params.workId,
+    });
+    const after = await t.snapshot();
+    expect(after.file).toMatchObject({ relativePath: before.file.relativePath, exists: true });
+    expect(after.items).toMatchObject([{ id: card.cardId, title: 'x'.repeat(120), details: t.params.task, state: 'backlog' }]);
+    expect(t.ready).not.toHaveBeenCalled();
+    expect(t.store.listProject(project)).toHaveLength(1);
+    t.dispatcher.cancel(card.dispatchId);
+    const next = await t.run();
+    if (next.kind !== 'card') throw new Error('Expected a new card');
+    await expect(t.dispatcher.retry(card.dispatchId)).rejects.toThrow(next.cardId);
+  });
+
+  it('checks the reply capability, session readiness, active workspace and queue before creating a file', async () => {
+    const t = await sessionRun();
+    for (const accept of [undefined, ['run'] as const, ['card'] as const]) {
+      await expect(t.run({ accept: accept && [...accept] })).rejects.toThrow('Update Parley to run this agent');
+    }
+    expect(t.readiness).not.toHaveBeenCalled();
+    t.readiness.mockResolvedValueOnce({ ok: false, reason: 'Provider cannot launch this role' });
+    await expect(t.run()).rejects.toThrow('Provider cannot launch this role');
+    await expect(t.run({ workId: undefined })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(t.run({ workId: 'w-99999' })).rejects.toMatchObject({ code: 'not_found' });
+    vi.spyOn(t.store, 'waiting').mockReturnValue(BOARD_WAITING_MAX);
+    await expect(t.run()).rejects.toMatchObject({ code: 'conflict' });
+    expect((await t.snapshot()).file.exists).toBe(false);
+    expect(t.store.listProject(project)).toEqual([]);
+  });
+
+  it.each([false, true])('rolls back a refused Delegate unless the card was edited (edited=%s)', async edited => {
+    const t = await sessionRun();
+    vi.spyOn(t.dispatcher, 'delegate').mockImplementationOnce(async input => {
+      if (edited) await updateBacklogItem(project, input.cardId, { title: 'Human edit' });
+      throw new Error('Delegate refused');
+    });
+    await expect(t.run()).rejects.toThrow('Delegate refused');
+    const { items } = await t.snapshot();
+    expect(items.map(item => item.title)).toEqual(edited ? ['Human edit'] : []);
+    expect(t.store.listProject(project)).toEqual([]);
   });
 });

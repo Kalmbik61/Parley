@@ -20,7 +20,7 @@ function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; r
   bridge.setHandler('agents.runs', () => ({ runs: [] }));
   bridge.setHandler('agents.setSchedule', () => ({ ok: true }));
   bridge.setHandler('agents.deleteSchedule', () => ({ ok: true }));
-  bridge.setHandler('agents.runNow', () => ({ runId: 'run-1' }));
+  bridge.setHandler('agents.runNow', () => ({ kind: 'run', runId: 'run-1' }));
   bridge.setHandler('agents.cancelRun', () => ({ ok: true }));
   const onNew = vi.fn();
   const onEdit = vi.fn();
@@ -300,7 +300,7 @@ it('«Delete» при живом запуске добавляет к вопро
 it('«Run now» в пути не выключает Pause, Delete и Cancel run, а себя — выключает; второй «Run now» не уходит', async () => {
   let release!: () => void;
   const { bridge } = setup([alive()]);
-  bridge.setHandler('agents.runNow', () => new Promise<{ runId: string }>(done => { release = () => done({ runId: 'run-2' }); }));
+  bridge.setHandler('agents.runNow', () => new Promise<{ kind: 'run'; runId: string }>(done => { release = () => done({ kind: 'run', runId: 'run-2' }); }));
   fireEvent.click(button(L.runNow));
   await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
   expect((button(L.runNow) as HTMLButtonElement).disabled).toBe(true);

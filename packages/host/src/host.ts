@@ -142,6 +142,7 @@ import { ASSISTANT_PATH, createAssistantEndpoint } from './assistant/assistant-e
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
+import { agentModesFor } from './parley-agents/agent-modes.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
 import { createAgentRuns } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
@@ -1592,6 +1593,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       runs: agentRuns,
       providers: () => loadProviders(),
       ready: agentRunReady,
+      session: {
+        dispatcher: boardDispatcher,
+        readiness: async entry => (await agentModesFor(entry, {
+          ready: sessionReady, version: command => providerVersions.get(command),
+        })).session,
+      },
       schedules: { store: agentSchedules, rearm: () => agentScheduler?.rearm() },
     },
     onMcpServerChanged: (id) => toolsEndpoint.mcpServerChanged(id),

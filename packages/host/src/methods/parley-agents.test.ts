@@ -280,7 +280,12 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
       const parsed = METHODS[method].parse(params) as Params<M>;
       return (methods[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
     };
-    return { runs, execute, fakes, ready, providers, projectKnown, run };
+    const runReads = async (params: Params<'agents.runNow'>) => {
+      const reply = await run('agents.runNow', params);
+      if (reply.kind !== 'run') throw new Error('Expected a reads run');
+      return reply;
+    };
+    return { runs, execute, fakes, ready, providers, projectKnown, run, runReads };
   }
   const result = (end: RunResult['end'], extra: Partial<RunResult> = {}): RunResult =>
     ({ end, agentHash: 'hash', calls: 0, toolRefs: [], usage: null, providerSessionId: null, ...extra });
@@ -317,7 +322,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     const t = setup();
     for (const mode of ['session', 'own'] as const) {
       await seed(`agent-${mode}`, agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode }));
-      await expect(t.run('agents.runNow', now({ stem: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: "This agent's mode comes with a later update" });
+      await expect(t.run('agents.runNow', now({ stem: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: mode === 'session' ? 'Update Parley to run this agent' : "This agent's mode comes with a later update" });
     }
     expect(t.providers).not.toHaveBeenCalled();
     expect(t.runs.list({})).toEqual([]);
@@ -345,10 +350,10 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.runs.list({})).toEqual([]);
     expect(t.execute).not.toHaveBeenCalled();
     // Модель из списка `providers.list` (то же `selectableModels`): в записи именно она.
-    const listed = await t.run('agents.runNow', now({ model: 'opus' }));
+    const listed = await t.runReads(now({ model: 'opus' }));
     expect(t.runs.get(listed.runId)?.model).toBe('opus');
     // Без модели — по умолчанию провайдера: `null`.
-    const bare = await t.run('agents.runNow', now({ stem: 'other' }));
+    const bare = await t.runReads(now({ stem: 'other' }));
     expect(t.runs.get(bare.runId)?.model).toBeNull();
   });
 
@@ -358,7 +363,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     await expect(t.run('agents.runNow', now({ task: '' }))).rejects.toMatchObject({ code: 'bad_request' });
     await expect(t.run('agents.runNow', now({ task: 'x'.repeat(AGENT_RUN_TASK_MAX + 1) }))).rejects.toMatchObject({ code: 'bad_request' });
     expect(t.runs.list({})).toEqual([]);
-    const edge = await t.run('agents.runNow', now({ task: ` ${'x'.repeat(AGENT_RUN_TASK_MAX)} ` }));
+    const edge = await t.runReads(now({ task: ` ${'x'.repeat(AGENT_RUN_TASK_MAX)} ` }));
     expect(t.runs.get(edge.runId)?.task).toBe('x'.repeat(AGENT_RUN_TASK_MAX));
   });
 
@@ -379,7 +384,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     const t = setup();
     await seed();
     const submit = vi.spyOn(t.runs, 'submit');
-    const { runId } = await t.run('agents.runNow', now({ task: '  Check the diff  ', model: 'sonnet' }));
+    const { runId } = await t.runReads(now({ task: '  Check the diff  ', model: 'sonnet' }));
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledWith({
       scheduleId: null, agent: 'reviewer', expectedHash: null, projectPath: PROJECT, task: 'Check the diff',
@@ -391,7 +396,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.fakes[0]?.request).toMatchObject({ runId, expectedHash: null, maxMinutes: RUN_MINUTES_DEFAULT });
     // Без модели в записи `null`.
     await seed('other');
-    const second = await t.run('agents.runNow', now({ stem: 'other' }));
+    const second = await t.runReads(now({ stem: 'other' }));
     expect(t.runs.get(second.runId)?.model).toBeNull();
   });
 
@@ -399,23 +404,23 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     const t = setup();
     await seed();
     await seed('other');
-    const first = await t.run('agents.runNow', now());
+    const first = await t.runReads(now());
     await expect(t.run('agents.runNow', now())).rejects.toMatchObject({ code: 'conflict', message: 'This agent already has a manual run that is queued or going' });
     // Другой агент не мешает: его запись ждёт в очереди.
-    const queued = await t.run('agents.runNow', now({ stem: 'other' }));
+    const queued = await t.runReads(now({ stem: 'other' }));
     expect(t.runs.get(queued.runId)?.state).toBe('queued');
     await expect(t.run('agents.runNow', now({ stem: 'other' }))).rejects.toMatchObject({ code: 'conflict' });
     expect(t.runs.list({})).toHaveLength(2);
     t.fakes[0]?.end(result({ state: 'done', summary: 'ok' }));
     await vi.waitFor(() => expect(t.runs.get(first.runId)?.state).toBe('done'));
-    const again = await t.run('agents.runNow', now());
+    const again = await t.runReads(now());
     expect(again.runId).not.toBe(first.runId);
   });
 
   it('runs не отдаёт toolRefs и лишних полей; run отдаёт toolRefs; обе — только то, что есть в записи', async () => {
     const t = setup();
     await seed();
-    const { runId } = await t.run('agents.runNow', now());
+    const { runId } = await t.runReads(now());
     t.fakes[0]?.end(result({ state: 'done', summary: 'All good' }, {
       calls: 2, toolRefs: [{ tool: 'read_file', ok: true, at: 5 }, { tool: 'finish', ok: true, at: 9 }],
       usage: { inputTokens: 10, outputTokens: 20, costUsd: 0.5 },
@@ -448,7 +453,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
   it('cancelRun отдаёт то, что вернула очередь: идущий — true и interrupted, чужой id и уже конченный — false', async () => {
     const t = setup();
     await seed();
-    const { runId } = await t.run('agents.runNow', now());
+    const { runId } = await t.runReads(now());
     expect(await t.run('agents.cancelRun', { runId })).toEqual({ ok: true });
     await vi.waitFor(() => expect(t.runs.get(runId)?.state).toBe('interrupted'));
     expect(await t.run('agents.cancelRun', { runId })).toEqual({ ok: false });

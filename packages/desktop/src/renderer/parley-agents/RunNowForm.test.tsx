@@ -24,7 +24,7 @@ const PROVIDERS: Row[] = [
 function setup(providers: Row[] = PROVIDERS) {
   const bridge = createFakeBridge();
   bridge.setHandler('providers.list', () => ({ providers }));
-  bridge.setHandler('agents.runNow', () => ({ runId: 'run-1' }));
+  bridge.setHandler('agents.runNow', () => ({ kind: 'run', runId: 'run-1' }));
   bridge.setHandler('agents.runs', () => ({ runs: [] }));
   const onClose = vi.fn();
   render(<RunNowForm bridge={bridge} stem="a" onClose={onClose} />);

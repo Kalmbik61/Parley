@@ -3,11 +3,15 @@ import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:f
 import path from 'node:path';
 import {
   AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
+  SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
   listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { ParleyAgent, ProviderEntry } from '@parley/core';
 import type { AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
 import type { AnyHandler, Handler, RequestInfo } from '../context.js';
+import { knownMap } from '../backlog/take-card.js';
+import type { BoardDispatcher } from '../board/dispatcher.js';
+import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
@@ -42,6 +46,10 @@ export interface AgentRunMethodDeps {
   providers(): Promise<Record<string, ProviderEntry>>;
   /** `agentRunReady`: причина отказа или `null`. */
   ready(entry: ProviderEntry): Promise<string | null>;
+  session?: {
+    dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'delegate'>;
+    readiness(entry: ProviderEntry): Promise<AgentModeStatus>;
+  };
   /** Проект есть в снимке работ хоста (тот же признак, что у проверок телефона). */
   projectKnown(projectPath: string): boolean;
   /** Хранилище расписаний и планировщик (задача 4.4); без них методы расписаний не регистрируются. */
@@ -260,18 +268,28 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
    * свойство реестра), модель, готовность, длина задания, NUL. Тем же порядком и теми же функциями идёт `agents.saveSchedule`: расписание
    * не принимает то, что «Run now» отказал бы. Процесс здесь не стартует и ничего не пишется.
    */
-  async function checkRunTarget(params: { stem: string; projectPath: string; provider: string; model?: string | null | undefined; task: string }): Promise<{ agent: ParleyAgent; task: string }> {
+  async function checkRunTarget(params: { stem: string; projectPath: string; provider: string; model?: string | null | undefined; task: string }, acceptedReplies?: readonly string[]): Promise<{ agent: ParleyAgent; task: string }> {
     const parsed = await readParleyAgent(params.stem, home);
     if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem: params.stem }));
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
-    if (!(AGENT_MODES_READY as readonly string[]).includes(parsed.agent.mode)) throw new HostError('bad_request', hostText('agentModeNotReady'));
+    const sessionRun = parsed.agent.mode === 'session' && acceptedReplies !== undefined;
+    if (sessionRun && !(acceptedReplies.includes('run') && acceptedReplies.includes('card'))) {
+      throw new HostError('bad_request', 'Update Parley to run this agent');
+    }
+    if (!sessionRun && !(AGENT_MODES_READY as readonly string[]).includes(parsed.agent.mode)) throw new HostError('bad_request', hostText('agentModeNotReady'));
     const entry = await providerEntry(params.provider);
     // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
     const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);
     if (modelError !== null) throw new HostError('bad_request', modelError);
-    const notReady = await methodDeps.ready(entry);
-    if (notReady !== null) throw new HostError('bad_request', notReady);
+    if (sessionRun) {
+      if (!methodDeps.session) throw new HostError('bad_request', hostText('agentModeNotReady'));
+      const status = await methodDeps.session.readiness(entry);
+      if (!status.ok) throw new HostError('bad_request', status.reason);
+    } else {
+      const notReady = await methodDeps.ready(entry);
+      if (notReady !== null) throw new HostError('bad_request', notReady);
+    }
     const task = params.task.trim();
     if (task.length < 1 || task.length > AGENT_RUN_TASK_MAX) throw new HostError('bad_request', hostText('agentRunTaskLength', { max: AGENT_RUN_TASK_MAX }));
     if (agentRunTaskHasNul(task)) throw new HostError('bad_request', hostText('agentRunTaskNul'));
@@ -286,14 +304,43 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   }
 
   const runNow: Handler<'agents.runNow'> = async (params) => {
-    const { task } = await checkRunTarget(params);
+    const { agent, task } = await checkRunTarget(params, params.accept ?? []);
+    if (agent.mode === 'session') {
+      const { workId, projectPath } = params;
+      if (!workId) throw new HostError('bad_request', hostText('activeTargetWorkspace'));
+      if (!path.isAbsolute(projectPath) || projectPath.includes('\0')) throw new HostError('bad_request', hostText('absoluteProjectPath'));
+      const { dispatcher } = methodDeps.session!;
+      return serialized(async () => {
+        const work = await knownMap(projectPath, workId).catch(() => null);
+        if (work?.map.work.status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
+        const cardProjectPath = (await sharedProjectPaths(projectPath)).context.projectPath;
+        dispatcher.checkAgentRun(workId, agent.id);
+        const worktree = await isGitRepo(projectPath);
+        const card = await addBacklogItem(projectPath, { title: task.split(/[\r\n]/, 1)[0]!.slice(0, 120), details: task });
+        try {
+          const row = await dispatcher.delegate({
+            cardProjectPath, workProjectPath: projectPath, workId, cardId: card.id, start: 'now', trigger: 'run',
+            target: { kind: 'role', role: agent.id }, provider: params.provider, model: params.model ?? null, worktree,
+          });
+          return { kind: 'card' as const, cardId: card.id, dispatchId: row.id };
+        } catch (error) {
+          if (card.appendedVersion !== undefined) {
+            try { await removeBacklogItem(projectPath, card.id, { expectedVersion: card.appendedVersion }); }
+            catch (rollbackError) {
+              if (!(rollbackError instanceof SharedStateError && rollbackError.code === 'backlog-conflict')) throw rollbackError;
+            }
+          }
+          throw error;
+        }
+      });
+    }
     // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
     if (runs.aliveManual(params.stem)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
     const run = runs.submit({
       scheduleId: null, agent: params.stem, expectedHash: null, projectPath: params.projectPath, task,
       provider: params.provider, model: params.model ?? null, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
     });
-    return { runId: run.id };
+    return { kind: 'run', runId: run.id };
   };
   const listRuns: Handler<'agents.runs'> = async (params) => ({
     runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) }).map(runView),

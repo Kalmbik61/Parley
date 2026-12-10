@@ -18,7 +18,7 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
-  BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
+  ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, isRoomArchived, liveLead,
   recipeBrief, recipeKey, recordTag, runVerdict,
   ResourceDeniedError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
@@ -40,6 +40,7 @@ import { observeRun, runRoomId, runSessionId, summaryHash } from './observe.js';
 import type { SessionLive } from '../activity/activity-service.js';
 
 export interface BoardDispatcher {
+  checkAgentRun(workId: string, role: string): void;
   delegate(input: {
     cardProjectPath: string; workProjectPath: string; cardId: string; workId: string; target: DispatchTarget;
     provider: string; model: string | null; worktree: boolean; trigger?: DispatchTrigger; prompt?: string;
@@ -1161,7 +1162,21 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  function checkWaiting(workId: string): void {
+    if (store.waiting(workId) >= BOARD_WAITING_MAX) {
+      throw new HostError('conflict', hostText('boardTooManyWaiting', { max: BOARD_WAITING_MAX }));
+    }
+  }
+
+  function checkAgentRun(workId: string, role: string): void {
+    const live = store.listByState([...ALIVE_STATES]).find(row =>
+      row.trigger === 'run' && row.target.kind === 'role' && row.target.role === role);
+    if (live) throw new HostError('conflict', `This agent already has a run on card ${live.cardId}`);
+    checkWaiting(workId);
+  }
+
   return {
+    checkAgentRun,
     async delegate(input) {
       const trigger = input.trigger ?? 'delegate';
       const target = input.target;
@@ -1182,9 +1197,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (card === undefined || card.id === null) throw new HostError('not_found', hostText('boardCardGone'));
       if (card.state !== 'backlog' || card.taken !== undefined) throw new HostError('conflict', hostText('boardCardNotFree'));
       if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', hostText('boardCardBusy'));
-      if (store.waiting(input.workId) >= BOARD_WAITING_MAX) {
-        throw new HostError('conflict', hostText('boardTooManyWaiting', { max: BOARD_WAITING_MAX }));
-      }
+      if (trigger === 'run' && target.kind === 'role') checkAgentRun(input.workId, target.role);
+      else checkWaiting(input.workId);
       const row = store.insert({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
         // Решение 14: у рецепта рабочие копии решают его строки — «Own worktree» записи не действует.
@@ -1219,6 +1233,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         throw new HostError('conflict', hostText('boardStillClosing'));
       }
       // «Start again» — новый отсчёт ожидания (BOARD_WAIT_MAX_MS считается от createdAt) и новая попытка (retries = 0).
+      if (row.trigger === 'run' && row.target.kind === 'role') checkAgentRun(row.workId, row.target.role);
       const at = now();
       return write(rowId, {
         state: 'waiting', reason: null, detail: '', retries: 0, returnTo: null, returnTries: 0,

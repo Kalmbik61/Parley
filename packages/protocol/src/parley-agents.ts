@@ -56,7 +56,11 @@ export const parleyAgentsMethodSchemas = {
   }),
   'agents.dismissProposal': z.object({ id: z.string().min(1) }),
   // Длину задания (1–2000 после обрезки пробелов) проверяет обработчик своей ошибкой: схема её не дублирует.
-  'agents.runNow': z.object({ stem, projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional() }),
+  'agents.runNow': z.object({
+    stem, projectPath: z.string().min(1), workId: z.string().regex(/^w-\d+$/).max(128).optional(),
+    task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional(),
+    accept: z.array(z.enum(['run', 'card'])).optional(),
+  }),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
   'agents.run': z.object({ runId: z.string().min(1) }),
   'agents.cancelRun': z.object({ runId: z.string().min(1) }),
@@ -180,7 +184,7 @@ export interface ParleyAgentsMethodResults {
   'agents.proposals': { proposals: AgentProposalView[] };
   'agents.acceptProposal': { status: 'saved'; id: string } | { status: 'exists' };
   'agents.dismissProposal': { ok: true };
-  'agents.runNow': { runId: string };
+  'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
   'agents.runs': { runs: AgentRunView[] };
   'agents.run': { run: AgentRunDetail | null };
   'agents.cancelRun': { ok: boolean };

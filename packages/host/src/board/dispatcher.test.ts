@@ -172,7 +172,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
       return map();
     },
     limits: async () => limits,
-    roleTitle: async (_path, role) => (role === 'builtin:executor' ? 'Executor' : null),
+    roleTitle: async (_path, role) => (role === 'builtin:executor' ? 'Executor' : role === 'parley:reviewer' ? 'Reviewer' : null),
     startRecipe,
     recipeName: async (_path, recipeId) => (recipeId === 'builtin:plan-build' ? 'Plan and build' : recipeId === 'project:long' ? 'L'.repeat(200) : null),
     archiveRoom,
@@ -232,10 +232,11 @@ describe('board dispatcher: delegate and start', () => {
 
   it('Run с start: now готов к ближайшему тику без отсчёта', async () => {
     const t = setup();
-    const row = await t.delegate({ trigger: 'run', start: 'now' });
+    const row = await t.delegate({ trigger: 'run', start: 'now', target: { kind: 'role', role: 'parley:reviewer' } });
     expect(row).toMatchObject({ trigger: 'run', scheduleId: null, startAt: new Date(T0).toISOString() });
     await t.dispatcher.tick();
     expect(t.row(row.id).state).toBe('running');
+    expect(t.created[0]).toMatchObject({ role: { source: 'parley', name: 'reviewer' }, worktree: false });
     expect(t.created[0]!.task).toContain('Started from the Agents tab');
   });
 
