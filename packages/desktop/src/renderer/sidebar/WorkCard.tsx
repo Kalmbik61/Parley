@@ -221,6 +221,7 @@ export const WorkCard = memo(function WorkCard({
       plan={(map.plans ?? []).find(plan => plan.roomId === row.room.id && (plan.status === 'active' || plan.status === 'completing')) ?? null}
       unread={attention.roomsUnread[row.room.id] ?? 0}
       mentioned={(attention.roomMentions[row.room.id] ?? 0) > 0}
+      callback={(attention.roomCallbacks[row.room.id] ?? 0) > 0}
       activity={activity}
       now={now}
       active={active}

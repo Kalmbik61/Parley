@@ -7,8 +7,10 @@ import {
   ATTENTION_RANK,
   attentionOf,
   forYouTarget,
+  humanUnreadCallbacks,
   humanUnreadLetters,
   humanUnreadMentions,
+  isHumanCallback,
   isHumanMention,
   isHumanUnread,
   mailWaitText,
@@ -719,5 +721,98 @@ describe('sessionNeed и sessionAttention окна', () => {
     expect(sessionAttention(session('s-01', 'sleeping'), withNeed)).toBe('idle');
     expect(sessionNeed(session('s-01'), withNeed)).toBe(need);
     expect(sessionNeed(session('s-01', 'sleeping'), withNeed)).toBeNull();
+  });
+});
+
+// Ответ ведущего в комнате (`kind: callback`) — отдельный сигнал для строки комнаты и уведомления.
+describe('isHumanCallback и humanUnreadCallbacks', () => {
+  const callback = (id: string, patch: Partial<Message> = {}): Message =>
+    letter({ id, from: 's-02', to: [], roomId: 'r-01', kind: 'callback', text: 'Summary', ...patch });
+
+  it('callback от сессии, непрочитанный — ответ человеку; от человека, системы или прочитанный — нет', () => {
+    expect(isHumanCallback(callback('m1'))).toBe(true);
+    expect(isHumanCallback(callback('m2', { from: 'human' }))).toBe(false);
+    expect(isHumanCallback(callback('m3', { from: 'system' }))).toBe(false);
+    expect(isHumanCallback(callback('m4', { readBy: { human: '2026-09-27T11:00:00.000Z' } }))).toBe(false);
+  });
+
+  it('humanUnreadCallbacks: только непрочитанные callback в комнатах; note и @human не мешают', () => {
+    const e = entry([], [
+      callback('m1'),
+      callback('m2', { from: 'human' }),
+      callback('m3', { readBy: { human: '2026-09-27T11:00:00.000Z' } }),
+      letter({ id: 'm4', from: 's-02', to: [], roomId: 'r-01', text: '@human', kind: 'note' }),
+      callback('m5', { roomId: 'r-02' }),
+    ]);
+    expect(humanUnreadCallbacks(e.map).map((m) => m.id)).toEqual(['m1', 'm5']);
+  });
+});
+
+describe('workAttention — ответ ведущего (`callback`)', () => {
+  const callback = (id: string, patch: Partial<Message> = {}): Message =>
+    letter({ id, from: 's-02', to: [], roomId: 'r-01', kind: 'callback', text: 'Summary', ...patch });
+  const room = (id: string, patch: Partial<Room> = {}): Room => ({
+    id,
+    title: id,
+    creator: 'human',
+    members: ['s-01', 's-02'],
+    createdAt: '2026-09-27T09:00:00.000Z',
+    ...patch,
+  });
+
+  it('непрочитанный callback: roomCallbacks[комната] = 1, но humanUnread и forYouTarget не меняются', () => {
+    const e = entry([], [callback('m1')]);
+    const a = workAttention(e, {});
+    expect(a.roomCallbacks).toEqual({ 'r-01': 1 });
+    expect(a.humanUnread).toBe(0);
+    expect(a.roomMentions).toEqual({});
+    expect(forYouTarget(e.map)).toBeNull();
+  });
+
+  it('callback считается в roomsUnread как обычное непрочитанное, но не в roomMentions', () => {
+    const e = entry([], [callback('m1')]);
+    const a = workAttention(e, {});
+    expect(a.roomsUnread).toEqual({ 'r-01': 1 });
+    expect(a.roomMentions).toEqual({});
+  });
+
+  it('прочитанный, от человека и системы — не roomCallbacks', () => {
+    const e = entry([], [
+      callback('m1', { readBy: { human: '2026-09-27T11:00:00.000Z' } }),
+      callback('m2', { from: 'human' }),
+      callback('m3', { from: 'system' }),
+    ]);
+    expect(workAttention(e, {}).roomCallbacks).toEqual({});
+  });
+
+  it('несколько callback в одной комнате считаются поштучно', () => {
+    const e = entry([], [callback('m1'), callback('m2')]);
+    expect(workAttention(e, {}).roomCallbacks).toEqual({ 'r-01': 2 });
+  });
+
+  it('архивная комната с callback не попадает в roomCallbacks', () => {
+    const archived: Room = { ...room('r-01'), archivedAt: '2026-10-08T12:00:00.000Z' };
+    const e = { ...entry([], [callback('m1')]), map: { ...entry([], [callback('m1')]).map, rooms: [archived] } };
+    expect(workAttention(e, {}).roomCallbacks).toEqual({});
+  });
+});
+
+describe('sameWorkAttention и attentionOf — roomCallbacks', () => {
+  const base = workAttention(
+    entry([], [letter({ id: 'm1', from: 's-02', to: [], roomId: 'r-01', kind: 'callback', text: 'Summary' })]),
+    {},
+  );
+
+  it('различает roomCallbacks: число и состав комнат', () => {
+    expect(base.roomCallbacks).toEqual({ 'r-01': 1 });
+    expect(sameWorkAttention(base, { ...base, roomCallbacks: { 'r-01': 1 } })).toBe(true);
+    expect(sameWorkAttention(base, { ...base, roomCallbacks: { 'r-01': 2 } })).toBe(false);
+    expect(sameWorkAttention(base, { ...base, roomCallbacks: {} })).toBe(false);
+    expect(sameWorkAttention(base, { ...base, roomCallbacks: { 'r-02': 1 } })).toBe(false);
+  });
+
+  it('работе без расчёта attentionOf отдаёт пустые roomCallbacks', () => {
+    const fallback = attentionOf({}, entry([]));
+    expect(fallback.roomCallbacks).toEqual({});
   });
 });

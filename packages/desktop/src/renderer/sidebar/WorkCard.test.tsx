@@ -62,6 +62,7 @@ function attention(patch: Partial<WorkAttention> = {}): WorkAttention {
     humanUnread: 0,
     roomsUnread: {},
     roomMentions: {},
+    roomCallbacks: {},
     lastEventAt: '2026-09-27T09:57:00.000Z',
     ...patch,
   };

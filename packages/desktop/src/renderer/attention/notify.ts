@@ -47,8 +47,10 @@ import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
 import {
+  humanUnreadCallbacks,
   humanUnreadLetters,
   humanUnreadMentions,
+  isHumanCallback,
   isHumanMention,
   isHumanUnread,
   roomAwaitsDecision,
@@ -165,6 +167,8 @@ interface FreshMail {
   letters: Message[];
   /** Упоминания человека по комнатам. */
   mentioned: Array<{ room: Room; letters: Message[] }>;
+  /** Ответы ведущего (`callback`) по комнатам. */
+  callbacks: Array<{ room: Room; letters: Message[] }>;
 }
 
 /** Письма, которые окно держит в карте работы (события, страницы починки и открытия комнаты), по комнатам. */
@@ -187,6 +191,7 @@ function heldBatches(entry: WindowWorkEntry): MailBatch[] {
 function freshMail(tops: Map<string, number>, key: string, entry: WindowWorkEntry, batches: readonly MailBatch[]): FreshMail {
   const letters: Message[] = [];
   const mentioned: Array<{ room: Room; letters: Message[] }> = [];
+  const callbacks: Array<{ room: Room; letters: Message[] }> = [];
   for (const batch of batches) {
     const slot = mailSlot(key, batch.roomId);
     const seen = tops.get(slot) ?? 0;
@@ -205,8 +210,10 @@ function freshMail(tops: Map<string, number>, key: string, entry: WindowWorkEntr
     if (room === undefined || isRoomArchived(room)) continue;
     const mentions = unread.filter(isHumanMention);
     if (mentions.length > 0) mentioned.push({ room, letters: mentions });
+    const cb = unread.filter(isHumanCallback);
+    if (cb.length > 0) callbacks.push({ room, letters: cb });
   }
-  return { letters, mentioned };
+  return { letters, mentioned, callbacks };
 }
 
 /**
@@ -218,7 +225,10 @@ function withCandidates(event: RoomsMailEvent): readonly MailBatch[] {
   return event.rooms.map((room) => {
     if (room.reread !== true) return room;
     const held = new Set(room.letters.map((message) => message.id));
-    const extra = event.mentionCandidates.filter((message) => message.roomId === room.roomId && !held.has(message.id));
+    const extra = [
+      ...event.mentionCandidates.filter((message) => message.roomId === room.roomId && !held.has(message.id)),
+      ...event.callbackCandidates.filter((message) => message.roomId === room.roomId && !held.has(message.id)),
+    ];
     return extra.length === 0 ? room : { ...room, letters: [...room.letters, ...extra] };
   });
 }
@@ -519,8 +529,29 @@ export function createAttentionNotifier(deps: NotifyDeps): {
     );
   };
 
+  /**
+   * Ответ ведущего в комнате (`callback`): одно уведомление на комнату (тег `callback:<workKey>:<roomId>`), текст —
+   * выдержка из самого позднего нового ответа. Подписи — по карте работы, как у упоминаний.
+   */
+  const notifyCallback = (entry: WindowWorkEntry, room: Room, letter: Message): void => {
+    const { projectPath, map } = entry;
+    const labelOf = (sessionId: string): string | null => {
+      const found = map.sessions.find((candidate) => candidate.id === sessionId);
+      return found === undefined ? null : sessionRowLabel(sessionId, found.label);
+    };
+    send(
+      {
+        title: S.notifications.callbackTitle(sessionTag(letter.from), room.title === '' ? S.rooms.fallbackTitle : room.title),
+        body: replyExcerpt(letter.text, labelOf),
+        tag: `callback:${workKey(projectPath, map.work.id)}:${room.id}`,
+        target: { kind: 'room', projectPath, workId: map.work.id, roomId: room.id },
+      },
+      'action',
+    );
+  };
+
   /** Пачка — одно уведомление на работу и по одному на комнату: текст — самого позднего письма (как у снимка версии 1). */
-  const announce = (entry: WindowWorkEntry, { letters, mentioned }: FreshMail): void => {
+  const announce = (entry: WindowWorkEntry, { letters, mentioned, callbacks }: FreshMail): void => {
     const newest = (list: readonly Message[]): Message | undefined =>
       list.reduce<Message | undefined>((top, message) => (top === undefined || messageSeq(message) > messageSeq(top) ? message : top), undefined);
     const latest = newest(letters);
@@ -528,6 +559,10 @@ export function createAttentionNotifier(deps: NotifyDeps): {
     for (const { room, letters: list } of mentioned) {
       const last = newest(list);
       if (last !== undefined) notifyMention(entry, room, last);
+    }
+    for (const { room, letters: list } of callbacks) {
+      const last = newest(list);
+      if (last !== undefined) notifyCallback(entry, room, last);
     }
   };
 
@@ -620,6 +655,16 @@ export function createAttentionNotifier(deps: NotifyDeps): {
         for (const room of entry.map.rooms) {
           const latest = fresh.findLast((message) => message.roomId === room.id);
           if (latest !== undefined) notifyMention(entry, room, latest);
+        }
+      }
+      // Ответы ведущего (`callback`): одно уведомление на комнату, настройка та же, что у писем человеку.
+      for (const entry of entries) {
+        if (entry.map.compact?.version === 2) continue;
+        const key = workKey(entry.projectPath, entry.map.work.id);
+        const fresh = humanUnreadCallbacks(entry.map).filter((message) => !known.has(`${key}\u0000${message.id}`));
+        for (const room of entry.map.rooms) {
+          const latest = fresh.findLast((message) => message.roomId === room.id);
+          if (latest !== undefined) notifyCallback(entry, room, latest);
         }
       }
       for (const { entry, fresh } of held) announce(entry, fresh);

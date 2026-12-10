@@ -576,6 +576,8 @@ export const S = {
     roomNew: (n: number): string => `${n} new`,
     /** Слово строки комнаты, где человека назвали (`@human`): `@you · {n} new`, `n` — все непрочитанные сообщения комнаты. */
     roomMentioned: (n: number): string => `@you · ${n} new`,
+    /** Тултип и `aria-label` значка ответа ведущего (`callback`) у строки комнаты. */
+    callbackAnswer: 'Answer for you',
     /** Тултип значка провайдера свёрнутой комнаты: `2 Claude Code agents`; имя провайдера — `providerName`. */
     roomAgents: (n: number, provider: string): string => `${n} ${provider} ${n === 1 ? 'agent' : 'agents'}`,
     /** Тултип `★` у ведущего в строке участника развёрнутой комнаты. */
@@ -2181,6 +2183,8 @@ export const S = {
       `${workspace} · ${kind === 'question' ? 'question' : kind === 'decision' ? 'decision' : 'message'} from ${from}`,
     /** Агент назвал человека в комнате (`@human`): «S02 mentioned you in Mobile APP». `from` — короткий ярлык, комната — данные. */
     mentionTitle: (from: string, room: string): string => `${from} mentioned you in ${room}`,
+    /** Ведущий ответил человеку в комнате (`callback`): «S02 answered you in Mobile APP». `from` — короткий ярлык, комната — данные. */
+    callbackTitle: (from: string, room: string): string => `${from} answered you in ${room}`,
     /** Тост: клик по уведомлению, чью работу или сессию успели удалить (спека 7.5). */
     targetGone: 'Workspace or session no longer exists',
     /**

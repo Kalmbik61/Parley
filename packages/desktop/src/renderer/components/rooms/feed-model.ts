@@ -32,6 +32,7 @@ import { sessionDotStateWithNeed, stateWord, type DotState } from '@parley/core/
 import { refKey, type LiveTask, type MailWait } from '@parley/protocol';
 import { S, providerName } from '../../../shared/strings.js';
 import {
+  isHumanCallback,
   isHumanMention,
   isHumanUnread,
   sessionAttention,
@@ -150,6 +151,12 @@ export interface MessageModel {
    * такому сообщению (`RoomPanel.tsx`).
    */
   mentionsYou: boolean;
+  /**
+   * Ответ ведущего в комнате (`kind: callback`), адресованный человеку — отдельный сигнал для строки комнаты и
+   * открытия ленты. Открытие комнаты ведёт к самому раннему непрочитанному такому сообщению, а если его нет — к
+   * упоминанию (`RoomPanel.tsx`).
+   */
+  callback: boolean;
   /**
    * Доставка не закрытым адресатам-агентам (человек и система сообщение не «забирают»; закрытая и удалённая сессия уже не
    * заберёт), в порядке адресатов (`recipientsOf`). `picked` — те, кто подхватил сообщение (`readBy`, `at` — время
@@ -419,6 +426,7 @@ export function buildRoomModel(input: RoomModelInput): RoomModel | null {
         unread: message.from !== SYSTEM && isHumanUnread(message),
         needsRead: isHumanUnread(message),
         mentionsYou: isHumanMention(message),
+        callback: isHumanCallback(message),
         delivery: deliveryOf(message),
         reply: replyOf(message.replyTo),
       };
