@@ -1129,6 +1129,8 @@ export const S = {
     mailWaitUnknown: 'waiting',
     /** Подпись точки «непрочитано» у сообщения. */
     newMessage: 'New',
+    /** Метка блока ответа ведущего (`kind: callback`) в ленте комнаты. */
+    callbackForYou: 'For you',
     /** Чип `@human` в тексте сообщения (Parley 0.3.0): так агент обращается к человеку; `title` — вторая строка. */
     humanMention: '@you',
     humanMentionTitle: 'Mentions you',
