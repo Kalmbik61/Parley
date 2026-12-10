@@ -454,6 +454,24 @@ export const MIGRATIONS: readonly MigrationStep[] = [
       if (!has) db.exec('ALTER TABLE agent_runs ADD COLUMN draft_text TEXT');
     },
   },
+  // 21: живые шаги и заметки запуска (Agents v2, задача 9.1).
+  {
+    version: 21,
+    up: (db) => db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_run_steps (
+        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('tool', 'note')),
+        tool TEXT,
+        ok INTEGER,
+        input TEXT,
+        output TEXT,
+        started_at INTEGER NOT NULL,
+        duration_ms INTEGER,
+        PRIMARY KEY (run_id, seq)
+      );
+    `),
+  },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

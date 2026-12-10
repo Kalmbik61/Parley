@@ -17,6 +17,7 @@ import {
   runMigrations,
   workDb,
 } from './db.js';
+import { createRunStepsStore } from '../parley-agents/run-steps.js';
 
 let root = '';
 let home = '';
@@ -70,9 +71,9 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 20', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 21', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(20);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(21);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -643,7 +644,7 @@ describe('реестр миграций', () => {
       runMigrations(db, MIGRATIONS.slice(0, 19));
       db.exec(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
         VALUES ('r1', 'reviewer', '', '/p', 'task', 'claude', 'manual', 'done', 10, '2026-12-08T00:00:00Z')`);
-      runMigrations(db);
+      runMigrations(db, MIGRATIONS.slice(0, 20));
       expect(version(db)).toBe(20);
       expect(db.prepare('SELECT agent, draft_text FROM agent_runs WHERE id = ?').get('r1'))
         .toEqual({ agent: 'reviewer', draft_text: null });
@@ -651,6 +652,95 @@ describe('реестр миграций', () => {
     } finally {
       db.close();
     }
+  });
+
+  describe('журнал шагов запуска', () => {
+    const insertRun = (db: ReturnType<typeof workDb>, id: string): void => {
+      db.prepare(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+        VALUES (?, 'reviewer', '', '/p', 'task', 'claude', 'manual', 'running', 10, '2026-12-08T00:00:00Z')`).run(id);
+    };
+
+    it('обрезает вход, выход и заметку по байтам UTF-8, не разрывая символ', () => {
+      const db = workDb();
+      insertRun(db, 'r1');
+      let now = 1000;
+      const steps = createRunStepsStore(db, () => now);
+      const input = 'a'.repeat(1014);
+      const output = 'b'.repeat(2045);
+      const note = 'c'.repeat(1020);
+      const seq = steps.beginTool('r1', 'read_file', { path: input + '🙂' });
+      expect(steps.listSteps('r1')).toEqual([{
+        seq: 1, kind: 'tool', tool: 'read_file', ok: null, input: '{"path":"' + input,
+        output: null, startedAt: 1000, durationMs: null,
+      }]);
+      now = 1035;
+      steps.endTool('r1', seq, false, output + '🙂');
+      steps.addNote('r1', note + '🙂x');
+      const [tool, storedNote] = steps.listSteps('r1');
+      expect(tool).toMatchObject({ seq: 1, ok: false, output, durationMs: 35 });
+      expect(storedNote).toMatchObject({ seq: 2, kind: 'note', output: note + '🙂' });
+      expect(Buffer.byteLength(storedNote!.output!, 'utf8')).toBe(1024);
+    });
+
+    it('выдаёт общий seq двум писателям и читает только шаги после курсора', () => {
+      const db = workDb();
+      insertRun(db, 'r1');
+      insertRun(db, 'r2');
+      const secondDb = open(path.join(home, WORK_DB_FILE));
+      try {
+        const first = createRunStepsStore(db);
+        const second = createRunStepsStore(secondDb);
+        expect(first.beginTool('r1', 'read_file', { path: 'one' })).toBe(1);
+        expect(second.addNote('r1', 'two')).toBe(2);
+        expect(first.beginTool('r1', 'list_files')).toBe(3);
+        expect(second.beginTool('r2', 'read_file')).toBe(1);
+        second.endTool('r1', 3, true, 'done');
+        expect(first.listSteps('r1').map((step) => step.seq)).toEqual([1, 2, 3]);
+        expect(second.listSteps('r1', 2)).toEqual([
+          expect.objectContaining({ seq: 3, tool: 'list_files', input: null, ok: true, output: 'done' }),
+        ]);
+        expect(first.listSteps('r1', 3)).toEqual([]);
+        expect(first.listSteps('r2').map((step) => step.seq)).toEqual([1]);
+      } finally {
+        secondDb.close();
+      }
+    });
+
+    it('ограничивает только заметки и не пропускает номер при отказе', () => {
+      const db = workDb();
+      insertRun(db, 'r1');
+      insertRun(db, 'r2');
+      const steps = createRunStepsStore(db);
+      for (let i = 1; i <= 50; i++) expect(steps.addNote('r1', String(i))).toBe(i);
+      expect(steps.addNote('r1', 'лишняя')).toBeNull();
+      expect(steps.beginTool('r1', 'list_files')).toBe(51);
+      expect(steps.listSteps('r1').filter((step) => step.kind === 'note')).toHaveLength(50);
+      expect(steps.addNote('r2', 'другой запуск')).toBe(1);
+    });
+
+    it('шаг 21 сохраняет запуски версии 20 и удаляет только шаги удалённого запуска', () => {
+      const db = open(':memory:');
+      try {
+        db.exec('PRAGMA foreign_keys = ON');
+        runMigrations(db, MIGRATIONS.slice(0, 20));
+        insertRun(db, 'r1');
+        insertRun(db, 'r2');
+        expect(tables(db)).not.toContain('agent_run_steps');
+        runMigrations(db);
+        expect(version(db)).toBe(21);
+        const steps = createRunStepsStore(db);
+        steps.beginTool('r1', 'read_file');
+        steps.addNote('r1', 'note');
+        steps.addNote('r2', 'keep');
+        expect(steps.listSteps('r1')).toHaveLength(2);
+        db.prepare('DELETE FROM agent_runs WHERE id = ?').run('r1');
+        expect(steps.listSteps('r1')).toEqual([]);
+        expect(steps.listSteps('r2')).toEqual([expect.objectContaining({ output: 'keep' })]);
+        expect(() => steps.addNote('r1', 'orphan')).toThrow(/FOREIGN KEY/);
+      } finally {
+        db.close();
+      }
+    });
   });
 
   it('база версии 16 поднимается до последней: старые данные целы, таблицы запусков пусты', () => {
