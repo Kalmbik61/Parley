@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BacklogSnapshot } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -41,7 +41,7 @@ function startDictation(): void {
 const taskField = (): HTMLTextAreaElement => screen.getByRole('textbox', { name: S.board.taskField }) as HTMLTextAreaElement;
 
 beforeEach(() => {
-  useBoardStore.setState({ supported: true, slots: new Map(), inboxPath: null, filter: { kind: 'all' } });
+  useBoardStore.setState({ supported: true, slots: new Map(), inboxPath: null, filter: { kind: 'all' }, cardToOpen: null });
   useWorksStore.setState({ entries: [] });
   useActivityStore.setState({ byRef: {} });
   focus.applyFocusTarget.mockClear();
@@ -130,6 +130,17 @@ describe('BoardView', () => {
     render(<BoardView bridge={bridge} />);
     expect(screen.getByText(S.board.liveUnavailable)).toBeTruthy();
     expect(screen.getByText(S.board.refresh)).toBeTruthy();
+  });
+
+  it('ссылка на карточку ждёт снимок нужного проекта и открывает карточку один раз', async () => {
+    fill([['/p', slot(snap('/p', []))], ['/other', slot(snap('/other', [{ id: 'b-031', title: 'Wrong project' }]))]]);
+    useBoardStore.setState({ filter: { kind: 'project', path: '/p' }, cardToOpen: { projectPath: '/p', id: 'b-031' } });
+    render(<BoardView bridge={bridge} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => useBoardStore.getState().apply(snap('/p', [{ id: 'b-031', title: 'Scheduled task', details: 'Created from a timer' }])));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Created from a timer')).toBeTruthy();
+    expect(useBoardStore.getState().cardToOpen).toBeNull();
   });
 
   it('открытая карточка показывает историю', () => {

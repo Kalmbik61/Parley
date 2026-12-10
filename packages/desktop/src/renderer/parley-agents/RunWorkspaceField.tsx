@@ -14,7 +14,7 @@ import { FIT_LIST } from './RunTargetFields.js';
 export interface WorkspaceChoice { projectPath: string; id: string; title: string }
 
 /** Выбор активной работы проекта по тому же правилу, что у Delegate. */
-export function useRunWorkspace(bridge: ParleyBridge, project: string | null, disabled: boolean): {
+export function useRunWorkspace(bridge: ParleyBridge, project: string | null, disabled: boolean, initial?: WorkspaceChoice): {
   workspace: WorkspaceChoice | null; workspaceField: JSX.Element | null; creating: boolean;
 } {
   const F = S.parleyAgents.runs.form;
@@ -22,7 +22,7 @@ export function useRunWorkspace(bridge: ParleyBridge, project: string | null, di
   const entries = useWorksStore(s => s.entries);
   const boardProjects = useBoardProjects();
   const activeKey = useLayoutStore(s => s.activeWorkKey);
-  const [selectedWorkspace, setSelectedWorkspace] = useState<string | null>(null);
+  const [selectedWorkspace, setSelectedWorkspace] = useState<string | null>(() => initial === undefined ? null : workKey(initial.projectPath, initial.id));
   const [createdWorkspace, setCreatedWorkspace] = useState<WorkspaceChoice | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +31,11 @@ export function useRunWorkspace(bridge: ParleyBridge, project: string | null, di
     entry.projectPath === project || boardProject?.paths.includes(entry.projectPath)
   )) : [];
   const choices = activeWorks.map(entry => ({ projectPath: entry.projectPath, id: entry.map.work.id, title: entry.map.work.title }));
+  // Сохранённый выбор не заменяем молча, даже если его рабочее пространство архивировали или ещё не загрузили.
+  if (initial !== undefined && initial.projectPath === project && !choices.some(choice => choice.id === initial.id)) {
+    const saved = entries.find(entry => entry.projectPath === project && entry.map.work.id === initial.id);
+    choices.push({ ...initial, title: saved?.map.work.title ?? initial.title });
+  }
   const defaultEntry = boardProject === undefined ? activeWorks[0] : dialogWorkOf(boardProject, activeWorks, activeKey);
   // works.create возвращает id раньше снимка работ; до снимка не теряем сделанный выбор.
   if (createdWorkspace !== null && createdWorkspace.projectPath === project

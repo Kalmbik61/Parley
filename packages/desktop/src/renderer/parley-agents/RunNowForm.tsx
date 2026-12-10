@@ -6,24 +6,12 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
-import { workKey } from '../../shared/work-keys.js';
-import { useBoardStore } from '../board/board-store.js';
-import { tabId } from '../layout/ids.js';
-import { useLayoutStore } from '../layout/store.js';
-import { openTab } from '../layout/tree.js';
 import { Button } from '../ui/button.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { hostSentence } from './run-text.js';
 import { RunTargetFields, TaskField, useRunTarget } from './RunTargetFields.js';
-import { useRunWorkspace, type WorkspaceChoice } from './RunWorkspaceField.js';
-
-function openBoard(work: WorkspaceChoice): void {
-  const key = workKey(work.projectPath, work.id);
-  useBoardStore.getState().setFilter({ kind: 'project', path: work.projectPath });
-  const layout = useLayoutStore.getState();
-  layout.setActiveWork(key);
-  layout.apply(key, current => openTab(current, { kind: 'board', id: tabId.board() }));
-}
+import { useRunWorkspace } from './RunWorkspaceField.js';
+import { openBoard } from './open-board.js';
 
 export interface RunNowFormProps {
   bridge: ParleyBridge;

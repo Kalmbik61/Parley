@@ -1,5 +1,5 @@
 /** Вид доски: шапка с фильтром и Refresh, четыре колонки, пустая доска и открытая карточка. */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { S } from '../../shared/strings.js';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { folderName } from '../sidebar/sort.js';
@@ -25,6 +25,7 @@ const filterValue = (filter: BoardFilter, keys: ReadonlyMap<string, string>): st
 
 export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
   const supported = useBoardStore(state => state.supported);
+  const cardToOpen = useBoardStore(state => state.cardToOpen);
   const filter = useBoardStore(state => state.filter);
   const setFilter = useBoardStore(state => state.setFilter);
   const refresh = useBoardStore(state => state.refresh);
@@ -40,6 +41,16 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
   const today = now.toISOString().slice(0, 10);
   const columns = useMemo(() => boardColumns(projects, filter, today), [projects, filter, today]);
 
+  const all = [...columns.backlog, ...columns.inProgress, ...columns.review, ...columns.done, ...columns.olderDone];
+  const linkedCard = cardToOpen === null ? undefined : all.find(card => card.item.id === cardToOpen.id
+    && !card.project.inbox && (card.project.projectPath === cardToOpen.projectPath || card.project.paths.includes(cardToOpen.projectPath)));
+  const linkedKey = linkedCard ? cardKey(linkedCard) : null;
+  useEffect(() => {
+    if (linkedKey === null || useBoardStore.getState().cardToOpen !== cardToOpen) return;
+    setOpenKey(linkedKey);
+    useBoardStore.setState({ cardToOpen: null });
+  }, [cardToOpen, linkedKey]);
+
   if (!supported) {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.board.unavailable}</div>;
   }
@@ -54,7 +65,6 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
   const single = filter.kind === 'project' ? (filtered[0] ?? null) : null;
   const stale = projects.filter(project => !project.live);
   const missingPath = filter.kind === 'project' && !keys.has(filter.path) ? filter.path : null;
-  const all = [...columns.backlog, ...columns.inProgress, ...columns.review, ...columns.done, ...columns.olderDone];
   const empty = all.length === 0;
   const doneCards = showOlder ? [...columns.done, ...columns.olderDone] : columns.done;
   const opened = openKey === null ? null : (all.find(card => cardKey(card) === openKey) ?? null);

@@ -1,40 +1,41 @@
-/**
- * Форма расписания: агент, проект, провайдер, модель, задание и интервал (число и единица). Поля цели общие с «Run now»
- * (`RunTargetFields`). Окно проверяет только то, что хост отвергнет заведомо (границы интервала, длина задания), и показывает
- * отказ хоста его словами. Расписание, удалённое при открытой форме, названо в форме, а сохранение выключено. Строка о том, почему
- * сохранить нельзя, стоит в нижней неподвижной части рядом с «Save»: в окне 800×500 поле интервала лежит у нижнего края
- * прокручиваемой части, и подпись под ним ушла бы за край.
- */
 import { useId, useRef, useState } from 'react';
+import type { ScheduleExpiryDays, ScheduleKind, ScheduleWhen } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
+import { Dialog, DialogContent, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { Input } from '../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { hostSentence } from './run-text.js';
 import { FIT_LIST, RunTargetFields, TaskField, useRunTarget } from './RunTargetFields.js';
-import { runsPerDay, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_TASK_MAX } from './schedule-text.js';
+import { useRunWorkspace } from './RunWorkspaceField.js';
+import {
+  localScheduleTime, nextRuns, runsPerDay, scheduleColumnText, SCHEDULE_DAYS, SCHEDULE_EVERY_MAX,
+  SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_TASK_MAX, WORKDAYS,
+} from './schedule-text.js';
 
 export interface ScheduleFormProps {
   bridge: ParleyBridge;
-  /** Правимое расписание; `null` — новое. */
   id: string | null;
-  /** Начальный агент для нового расписания (открыто из карточки). */
   agent?: string | undefined;
-  /** Форма закрыта: «Back» или принятое хостом сохранение. */
   onClose: () => void;
 }
 
 type Unit = 'minutes' | 'hours' | 'days';
-const UNIT_MINUTES: Record<Unit, number> = { minutes: 1, hours: 60, days: 1440 };
-const UNITS: Unit[] = ['minutes', 'hours', 'days'];
+const UNIT_MINUTES = { minutes: 1, hours: 60, days: 1440 } satisfies Record<Unit, number>;
+const UNITS = ['minutes', 'hours', 'days'] as const;
+const CALENDAR = { daily: SCHEDULE_DAYS, weekdays: WORKDAYS, mondays: [1] } as const;
+const PRESETS = ['hourly', 'daily', 'weekdays', 'mondays', 'halfHour', 'other'] as const;
+const COLUMNS = ['in-progress', 'review'] as const;
+type Preset = typeof PRESETS[number];
 
-/** Интервал для показа в форме: крупнейшая единица, в которую минуты укладываются нацело. */
-function splitEvery(minutes: number): { value: string; unit: Unit } {
-  if (minutes % 1440 === 0) return { value: String(minutes / 1440), unit: 'days' };
-  if (minutes % 60 === 0) return { value: String(minutes / 60), unit: 'hours' };
-  return { value: String(minutes), unit: 'minutes' };
+function initialPreset(when: ScheduleWhen | undefined): Preset {
+  if (when === undefined) return 'daily';
+  if ('every' in when) return when.every === 30 ? 'halfHour' : when.every === 60 ? 'hourly' : 'other';
+  if (when.days.length === 1 && when.days.includes(1)) return 'mondays';
+  if (when.days.length === 5 && WORKDAYS.every(day => when.days.includes(day))) return 'weekdays';
+  return 'daily';
 }
 
 export function ScheduleForm({ bridge, id, agent: initialAgent, onClose }: ScheduleFormProps): JSX.Element {
@@ -42,38 +43,64 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, onClose }: Sched
   const uid = useId();
   const agents = useParleyAgentsStore(s => s.agents);
   const budget = useParleyAgentsStore(s => s.budget);
-  const schedule = useParleyAgentsStore(s => (id === null ? undefined : s.schedules.find(row => row.id === id)));
-  const editing = id !== null;
-  // Начальные значения берутся один раз при открытии: поздняя перезагрузка списка не затирает то, что человек уже набрал.
+  const schedule = useParleyAgentsStore(s => id === null ? undefined : s.schedules.find(row => row.id === id));
   const initial = useRef(schedule).current;
-  const target = useRunTarget(bridge, initial === undefined ? undefined : { project: initial.projectPath, provider: initial.provider, model: initial.model });
-  const [agent, setAgent] = useState<string | null>(initial?.agent ?? initialAgent ?? null);
+  const initialWhen = initial?.when ?? (initial?.kind === 'timer' ? { every: initial.everyMinutes } : undefined);
+  const [agent, setAgent] = useState(initial?.agent ?? initialAgent ?? '');
+  const selectedAgent = agent === '' ? agents[0] : agents.find(row => row.stem === agent);
+  const mode = selectedAgent?.mode ?? 'reads';
+  const card = mode !== 'reads';
+  const [kindChoice, setKind] = useState<ScheduleKind>(initial?.kind ?? 'timer');
+  // The column RPC currently accepts session agents only.
+  const kind = mode === 'session' ? kindChoice : 'timer';
+  const [name, setName] = useState(initial?.name ?? '');
   const [task, setTask] = useState(initial?.task ?? '');
-  const [every, setEvery] = useState(() => splitEvery(initial?.everyMinutes ?? 30));
-  const [busy, setBusy] = useState(false);
+  const [column, setColumn] = useState<typeof COLUMNS[number]>(initial?.columnKey === 'in-progress' ? 'in-progress' : 'review');
+  const [preset, setPreset] = useState(() => initialPreset(initialWhen));
+  const [at, setAt] = useState(initialWhen && 'at' in initialWhen ? initialWhen.at : '09:00');
+  const [days, setDays] = useState<readonly number[]>(initialWhen && 'days' in initialWhen ? initialWhen.days : SCHEDULE_DAYS);
+  const initialMinutes = initialWhen && 'every' in initialWhen ? initialWhen.every : card ? 1440 : 30;
+  const [unit, setUnit] = useState<Unit>(() => initialMinutes % 1440 === 0 ? 'days' : initialMinutes % 60 === 0 ? 'hours' : 'minutes');
+  const [every, setEvery] = useState(() => String(initialMinutes / UNIT_MINUTES[unit]));
+  const [expiresDays, setExpiresDays] = useState<ScheduleExpiryDays>(initial?.expiresDays ?? SCHEDULE_EXPIRY_DAYS);
+  const [startWithoutMe, setStartWithoutMe] = useState(initial?.startWithoutMe ?? false);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef(false);
-  const gone = editing && schedule === undefined;
+  const gone = id !== null && schedule === undefined;
 
-  const effectiveAgent = agent ?? agents[0]?.stem ?? null;
-  const minutes = Number(every.value) * UNIT_MINUTES[every.unit];
-  const entered = every.value.trim() !== '' && Number.isFinite(minutes);
-  const trimmed = task.trim();
-  const problem = !entered ? null
+  const target = useRunTarget(bridge, initial === undefined ? undefined : {
+    project: initial.projectPath, provider: initial.provider, model: initial.model,
+  }, { kind: mode, preferredProvider: selectedAgent?.provider });
+  const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending,
+    initial?.workId == null ? undefined : { id: initial.workId, projectPath: initial.projectPath, title: initial.workId });
+  const busy = pending || creating;
+  const calendar = preset === 'daily' || preset === 'weekdays' || preset === 'mondays';
+  const minutes = preset === 'hourly' ? 60 : preset === 'halfHour' ? 30 : Number(every) * UNIT_MINUTES[unit];
+  const missingEvery = preset === 'other' && every.trim() === '';
+  const intervalProblem = kind !== 'timer' || calendar || missingEvery ? null
     : !Number.isInteger(minutes) ? F.problems.whole
       : minutes < SCHEDULE_EVERY_MIN ? F.problems.tooShort(SCHEDULE_EVERY_MIN)
         : minutes > SCHEDULE_EVERY_MAX ? F.problems.tooLong(SCHEDULE_EVERY_MAX / 1440)
-          : trimmed.length > SCHEDULE_TASK_MAX ? F.problems.taskTooLong(SCHEDULE_TASK_MAX) : null;
-  const canSave = !busy && !gone && effectiveAgent !== null && target.project !== null && target.provider !== null
-    && trimmed !== '' && entered && problem === null;
+          : card && minutes < 1440 ? F.sessionTiming : null;
+  const when: ScheduleWhen | null = kind === 'column' ? null : calendar
+    ? (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at) && days.length > 0 ? { at, days: [...days].sort((a, b) => a - b) } : null)
+    : (intervalProblem === null && !missingEvery ? { every: minutes } : null);
+  const trimmed = task.trim();
+  const problem = intervalProblem ?? (trimmed.length > SCHEDULE_TASK_MAX ? F.problems.taskTooLong(SCHEDULE_TASK_MAX) : null);
+  const canSave = !busy && !gone && selectedAgent !== undefined && target.project !== null && target.providerReady
+    && (!card || workspace !== null) && trimmed !== '' && problem === null
+    && (kind === 'column' || (when !== null && (!card || startWithoutMe)));
 
   const save = async (): Promise<void> => {
-    if (!canSave || inflight.current || effectiveAgent === null || target.project === null || target.provider === null) return;
+    if (!canSave || inflight.current || selectedAgent === undefined || target.project === null || target.provider === null) return;
     inflight.current = true;
-    setBusy(true); setError(null);
+    setPending(true); setError(null);
     try {
       await bridge.call('agents.saveSchedule', {
-        id, agent: effectiveAgent, projectPath: target.project, task, provider: target.provider, model: target.model, everyMinutes: minutes,
+        id, agent: selectedAgent.stem, name: name.trim() || null, kind, when, columnKey: kind === 'column' ? column : null,
+        projectPath: workspace?.projectPath ?? target.project, workId: workspace?.id ?? null,
+        task, provider: target.provider, model: target.model, expiresDays, startWithoutMe: kind === 'timer' && card && startWithoutMe,
       });
       void useParleyAgentsStore.getState().loadSchedules(bridge);
       onClose();
@@ -82,57 +109,117 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, onClose }: Sched
       setError(hostSentence(err, F.failed));
     } finally {
       inflight.current = false;
-      setBusy(false);
+      setPending(false);
     }
   };
+  const pill = (label: string, pressed: boolean, onClick: () => void, disabled = false): JSX.Element => (
+    <Button key={label} type="button" size="sm" variant={pressed ? 'default' : 'outline'} aria-pressed={pressed}
+      disabled={busy || disabled} onClick={onClick}>{label}</Button>
+  );
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)" data-schedule-form={editing ? 'edit' : 'new'}>
-      <h2 className="shrink-0 font-heading text-lg">{editing ? F.titleEdit : F.titleNew}</h2>
-      <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-6 text-sm [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]">
-        {gone && <p role="alert" className="text-destructive" data-schedule-gone>{F.gone}</p>}
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">{F.agent}</span>
-          {agents.length === 0 ? <p className="text-muted-foreground">{F.noAgents}</p> : (
-            <Select value={effectiveAgent ?? ''} disabled={busy} onValueChange={setAgent}>
-              <SelectTrigger aria-label={F.agent} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-              <SelectContent className={FIT_LIST} collisionPadding={8}>
-                {agents.map(row => <SelectItem key={row.stem} value={row.stem}>{row.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
-        <RunTargetFields target={target} busy={busy} />
-        <TaskField value={task} disabled={busy} onChange={setTask} />
-        <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor={`${uid}-every`} className="text-xs text-muted-foreground">{F.every}</label>
-          <div className="grid grid-cols-2 gap-2">
-            <Input id={`${uid}-every`} type="number" min={1} step={1} inputMode="numeric" value={every.value} disabled={busy}
-              onChange={(event) => setEvery({ ...every, value: event.target.value })} />
-            <Select value={every.unit} disabled={busy} onValueChange={(unit) => setEvery({ ...every, unit: unit as Unit })}>
-              <SelectTrigger aria-label={F.unit} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-              <SelectContent className={FIT_LIST} collisionPadding={8}>
-                {UNITS.map(unit => <SelectItem key={unit} value={unit}>{F.units[unit]}</SelectItem>)}
-              </SelectContent>
-            </Select>
+    <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <DialogContent aria-describedby={undefined} className="w-[calc(100%-2rem)] max-w-[640px]" data-schedule-form={id === null ? 'new' : 'edit'}>
+        <DialogTitle>{id === null ? F.titleNew : F.titleEdit}</DialogTitle>
+        <div className="scrollbar-sleek grid min-h-0 grid-cols-1 overflow-y-auto gap-3 text-sm sm:grid-cols-2">
+          {gone && <p role="alert" className="text-destructive sm:col-span-2" data-schedule-gone>{F.gone}</p>}
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{F.agent}</span>
+            {agents.length === 0 ? <p>{F.noAgents}</p> : (
+              <Select value={selectedAgent?.stem ?? ''} disabled={busy} onValueChange={value => { setAgent(value); setKind('timer'); setStartWithoutMe(false); }}>
+                <SelectTrigger aria-label={F.agent}><SelectValue /></SelectTrigger>
+                <SelectContent className={FIT_LIST} collisionPadding={8}>
+                  {agents.map(row => <SelectItem key={row.stem} value={row.stem}>{row.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
           </div>
-          {entered && Number.isInteger(minutes) && minutes > 0 && <p className="text-xs text-muted-foreground" data-schedule-per-day>{F.perDay(runsPerDay(minutes), budget?.limitMinutes)}</p>}
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            {F.name}<Input value={name} maxLength={80} disabled={busy} onChange={event => setName(event.target.value)} />
+          </label>
+          <fieldset className="flex flex-wrap gap-2 sm:col-span-2">
+            <legend className="mb-1 text-xs text-muted-foreground">{F.starts}</legend>
+            {pill(F.timer, kind === 'timer', () => setKind('timer'))}
+            {mode === 'session' && pill(F.column, kind === 'column', () => setKind('column'))}
+          </fieldset>
+          {kind === 'timer' ? (
+            <>
+              <fieldset className="flex flex-wrap gap-2 sm:col-span-2">
+                <legend className="mb-1 text-xs text-muted-foreground">{F.when}</legend>
+                {PRESETS.map(key => pill(F.presets[key], key === preset, () => {
+                  setPreset(key);
+                  if (key === 'daily' || key === 'weekdays' || key === 'mondays') setDays(CALENDAR[key]);
+                }, card && (key === 'hourly' || key === 'halfHour')))}
+              </fieldset>
+              {calendar && <>
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  {F.at}<Input type="time" value={at} disabled={busy} onChange={event => setAt(event.target.value)} />
+                </label>
+                <fieldset className="flex flex-wrap gap-2">
+                  <legend className="mb-1 text-xs text-muted-foreground">{F.days}</legend>
+                  {SCHEDULE_DAYS.map(day => (
+                    <label key={day} className="inline-flex items-center gap-1 text-xs">
+                      <input type="checkbox" checked={days.includes(day)} disabled={busy} onChange={event =>
+                        setDays(event.target.checked ? [...days, day] : days.filter(value => value !== day))} />
+                      {F.weekdays[day - 1]}
+                    </label>
+                  ))}
+                </fieldset>
+              </>}
+              {preset === 'other' && <>
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  {F.every}<Input type="number" value={every} disabled={busy} onChange={event => setEvery(event.target.value)} />
+                </label>
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs text-muted-foreground">{F.unit}</span>
+                  <Select value={unit} disabled={busy} onValueChange={value => setUnit(value as Unit)}>
+                    <SelectTrigger aria-label={F.unit}><SelectValue /></SelectTrigger>
+                    <SelectContent>{UNITS.map(value => <SelectItem key={value} value={value}>{F.units[value]}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              </>}
+              {when !== null && <p data-schedule-preview className="rounded-md bg-muted p-2 text-xs sm:col-span-2">
+                {F.nextRuns(nextRuns(when, Date.now()).map(localScheduleTime).join(' · '))}
+              </p>}
+              {!card && when !== null && 'every' in when && (
+                <p data-schedule-per-day className="text-xs text-muted-foreground sm:col-span-2">{F.perDay(runsPerDay(when.every), budget?.limitMinutes)}</p>
+              )}
+              {card && <label htmlFor={uid} className="flex items-center gap-2 sm:col-span-2">
+                <input id={uid} type="checkbox" checked={startWithoutMe} disabled={busy} onChange={event => setStartWithoutMe(event.target.checked)} />
+                {F.startWithoutMe}
+              </label>}
+            </>
+          ) : (
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <span className="text-xs text-muted-foreground">{F.columnKey}</span>
+              <Select value={column} disabled={busy} onValueChange={value => setColumn(value as typeof column)}>
+                <SelectTrigger aria-label={F.columnKey}><SelectValue /></SelectTrigger>
+                <SelectContent>{COLUMNS.map(key => <SelectItem key={key} value={key}>{scheduleColumnText(key)}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          )}
+          <RunTargetFields target={target} busy={busy} workspace={workspaceField} />
+          {kind === 'timer' && <fieldset className="flex flex-wrap gap-2">
+            <legend className="mb-1 text-xs text-muted-foreground">{F.stopsAfter}</legend>
+            {([7, 30] as const).map(value => pill(F.daysCount(value), expiresDays === value, () => setExpiresDays(value)))}
+          </fieldset>}
+          <div className="sm:col-span-2">
+            <TaskField value={task} disabled={busy} onChange={setTask} {...(kind === 'column' ? { label: F.rulePrompt, hint: F.columnHint } : {})} />
+          </div>
         </div>
-      </div>
-      <div className="flex min-w-0 shrink-0 flex-col gap-2">
-        {problem !== null
-          ? <p role="alert" className="break-words text-xs text-destructive" data-schedule-problem>{problem}</p>
-          : (
+        <DialogFooter className="sm:flex-col">
+          {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          {problem !== null ? <p role="alert" className="text-xs text-destructive" data-schedule-problem>{problem}</p> : (
             <p className="text-xs text-muted-foreground" data-schedule-notes>
-              {F.whileOpen} {F.expires(SCHEDULE_EXPIRY_DAYS)}{editing && ` ${F.editResets}`}
+              {[F.whileOpen, ...(kind === 'timer' ? [F.expires(expiresDays), ...(id !== null ? [F.editResets] : [])] : [])].join(' ')}
             </p>
           )}
-        {error !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-error>{error}</p>}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" disabled={!canSave} onClick={() => void save()}>{busy ? F.saving : F.save}</Button>
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>
-        </div>
-      </div>
-    </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" disabled={!canSave} onClick={() => void save()}>{pending ? F.saving : F.save}</Button>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>{F.back}</Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

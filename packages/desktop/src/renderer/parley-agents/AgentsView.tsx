@@ -60,7 +60,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const showProposals = methods.has('agents.proposals');
   const canBuild = showProposals && methods.has('sessions.create');
   const showSchedules = methods.has('agents.schedules');
-  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun, cancel: methods.has('agents.cancelRun') };
+  const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRun, cancel: methods.has('agents.cancelRun'), history: methods.has('agents.scheduleHistory') };
 
   const agentsSection = useUiStore(s => s.ui.agentsSection);
   const patchUi = useUiStore(s => s.patchUi);
@@ -118,7 +118,6 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
       </>
     );
   }
-  if (scheduleForm !== null) return <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} onClose={() => { setScheduleForm(null); setScheduleAgent(null); }} />;
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} stepsAvailable={stepsAvailable} onClose={() => setOpenRun(null)} />;
   if (start || builder !== null) {
@@ -136,6 +135,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
+      {scheduleForm !== null && <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} onClose={() => { setScheduleForm(null); setScheduleAgent(null); }} />}
       {closeBuilder !== null && (
         <ConfirmDialog open title={A.closePrompt} confirmLabel={A.closeSession}
           onOpenChange={open => { if (!open) setCloseBuilder(null); }}

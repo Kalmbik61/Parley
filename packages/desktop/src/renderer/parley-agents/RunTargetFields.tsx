@@ -1,12 +1,10 @@
 /**
  * Общие поля цели автономного запуска: проект, провайдер, модель и задача. Их делят «Run now» и форма расписания: что можно
- * выбрать, решает хост — провайдер без `agentRuns === true` выключен, под ним слова хоста (`agentRunsReason`); хост до запусков
- * агентов поля не отдаёт — тогда нейтральная подпись из каталога. Для Session готовность берётся из agentModes.
- * Модель и проект окно не проверяет: пустое поле — единственное
- * его условие, отказ хоста показан его же словами.
+ * выбрать, решает хост. Для расписаний готовность берётся из `agentModes`; старый «Run now» для Reads сохраняет совместимость
+ * через `agentRuns`. Недоступные провайдеры выключены, под ними причина хоста или нейтральная подпись из каталога.
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import type { Result } from '@parley/protocol';
+import type { AgentMode, Result } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { projectName } from '../lib/project-name.js';
@@ -16,20 +14,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Textarea } from '../ui/textarea.js';
 
 type ProviderRow = Result<'providers.list'>['providers'][number];
-type TargetKind = 'reads' | 'session' | 'builder';
+type TargetKind = AgentMode | 'legacy-reads' | 'builder';
 
 /** Значение пункта «по умолчанию»: у Radix пустой строки в пункте быть не может. */
 const DEFAULT_MODEL = '__default';
 
 function providerReady(row: ProviderRow, kind: TargetKind): boolean {
   if (kind === 'builder') return row.available;
-  return kind === 'session' ? row.agentModes?.session?.ok === true : row.agentRuns === true;
+  return kind === 'legacy-reads' ? row.agentRuns === true : row.agentModes?.[kind]?.ok === true;
 }
 
 function providerReason(row: ProviderRow, kind: TargetKind): string | undefined {
   if (kind === 'builder') return S.parleyAgents.agentStart.providerUnavailable;
-  if (kind === 'reads') return row.agentRunsReason;
-  const status = row.agentModes?.session;
+  if (kind === 'legacy-reads') return row.agentRunsReason;
+  const status = row.agentModes?.[kind];
   return status?.ok === false ? status.reason : undefined;
 }
 
@@ -51,6 +49,7 @@ export interface RunTarget {
   projects: string[];
   providers: ProviderRow[] | null;
   providersFailed: boolean;
+  providerReady: boolean;
   kind: TargetKind;
   setProject(value: string): void;
   setProvider(value: string): void;
@@ -61,8 +60,8 @@ export interface RunTarget {
  * Состояние выбора цели. Первый выбор — подсказка, не решение: единственный проект и первый доступный провайдер подставляются,
  * пока человек не выбрал. Проект правимого расписания остаётся в списке, даже если окну он больше не известен.
  */
-export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: 'builder' }): RunTarget {
-  const kind = options === undefined ? 'reads' : (options.kind ?? 'session');
+export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: AgentMode | 'builder' }): RunTarget {
+  const kind = options === undefined ? 'legacy-reads' : (options.kind ?? 'session');
   const entries = useWorksStore(s => s.entries);
   const hidden = useUiStore(s => s.ui.hiddenProjects);
   const initialProject = initial?.project;
@@ -90,14 +89,22 @@ export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, o
 
   const usable = (providers ?? []).filter(row => providerReady(row, kind));
   const defaultProvider = usable.find(row => row.id === options?.preferredProvider) ?? usable[0];
+  const selectedProvider = usable.find(row => row.id === provider);
+  // При смене режима расписания недопустимый провайдер и его модель не переходят в новый режим.
+  const schedulingTarget = options?.kind !== undefined && options.kind !== 'builder';
+  const effectiveProvider = schedulingTarget ? selectedProvider?.id ?? defaultProvider?.id ?? null : provider ?? defaultProvider?.id ?? null;
   return {
     project: project ?? projects[0] ?? null,
-    provider: provider ?? defaultProvider?.id ?? null,
-    model,
+    provider: effectiveProvider,
+    model: schedulingTarget && (effectiveProvider !== provider || kind !== 'reads') ? null : model,
+    providerReady: usable.some(row => row.id === effectiveProvider),
     projects, providers, providersFailed, kind,
     setProject,
     setProvider: (value) => { setProviderState(value); setModel(null); },
-    setModel,
+    setModel: (value) => {
+      if (schedulingTarget) setProviderState(effectiveProvider);
+      setModel(value);
+    },
   };
 }
 
@@ -113,7 +120,7 @@ export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProp
   const uid = useId();
   const { projects, providers, providersFailed, kind } = target;
   const hasProvider = (providers ?? []).some(row => providerReady(row, kind));
-  const models = kind === 'reads' ? (providers ?? []).find(row => row.id === target.provider)?.models ?? [] : [];
+  const models = kind === 'reads' || kind === 'legacy-reads' ? (providers ?? []).find(row => row.id === target.provider)?.models ?? [] : [];
   const noProvider = kind === 'builder' ? S.parleyAgents.agentStart.noProvider : F.noProviderCanRun;
   return (
     <>
@@ -175,15 +182,15 @@ export interface TaskFieldProps {
   disabled: boolean;
   onChange(value: string): void;
   hint?: string;
+  label?: string;
 }
 
 /** Поле задания и подсказка под ним. */
-export function TaskField({ value, disabled, onChange, hint = S.parleyAgents.runs.form.taskHint }: TaskFieldProps): JSX.Element {
-  const F = S.parleyAgents.runs.form;
+export function TaskField({ value, disabled, onChange, hint = S.parleyAgents.runs.form.taskHint, label = S.parleyAgents.runs.form.task }: TaskFieldProps): JSX.Element {
   const id = useId();
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <label htmlFor={id} className="text-xs text-muted-foreground">{F.task}</label>
+      <label htmlFor={id} className="text-xs text-muted-foreground">{label}</label>
       <Textarea id={id} className="min-h-[96px]" value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
       <p className="text-xs text-muted-foreground">{hint}</p>
     </div>

@@ -1,13 +1,6 @@
-/**
- * Блок «On schedule»: каждое расписание автономных запусков, что оно стоит и почему не идёт. Список берётся из стора, который
- * обновляет `AgentsSync` по `agents.changed`; здесь только вид и кнопки. Решает хост: окно ничего не скрывает из его ответа
- * и показывает отказ его словами. «Pause», «Resume» и «Cancel run» зовут хост сразу, без вопроса; «Delete» сначала спрашивает.
- * Хост отменяет при паузе и удалении только ждущий запуск, идущий дорабатывает: поэтому у строки с живым запуском есть
- * «Cancel run». «Run now» может ждать хоста до 30 секунд — пока он в пути, остальные кнопки строки живы.
- * Время — раз в минуту (`useNow`), опроса нет.
- */
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Pencil, Play, Square, StepForward, Trash2 } from 'lucide-react';
+import { Ellipsis } from 'lucide-react';
+import { toast } from 'sonner';
 import type { ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
@@ -15,14 +8,17 @@ import { useNow } from '../lib/use-now.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
+import { Switch } from '../ui/switch.js';
+import { openBoard } from './open-board.js';
+import { ScheduleHistory } from './ScheduleHistory.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
-import { RowActions } from './RowActions.js';
-import { hostSentence, runStateText } from './run-text.js';
-import { everyText, isWaiting, scheduleStateText } from './schedule-text.js';
+import { hostSentence } from './run-text.js';
+import { isWaiting, scheduleResultEntries, scheduleStateText, scheduleWhenText } from './schedule-text.js';
 
 /** Какие методы есть у хоста: кнопка без метода не показывается. */
-export interface ScheduleCapabilities { save: boolean; set: boolean; remove: boolean; run: boolean; cancel: boolean }
+export interface ScheduleCapabilities { save: boolean; set: boolean; remove: boolean; run: boolean; cancel: boolean; history: boolean }
 
 export interface ScheduleListProps {
   bridge: ParleyBridge;
@@ -56,11 +52,21 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  const name = schedule.agentName ?? schedule.agent;
+  const mode = useParleyAgentsStore(s => s.agents.find(row => row.stem === schedule.agent)?.mode);
+  const card = mode !== undefined ? mode !== 'reads' : schedule.startWithoutMe || schedule.lastDispatch !== undefined;
+  const agentName = schedule.agentName ?? schedule.agent;
+  const name = schedule.name || agentName;
+  const when = scheduleWhenText(schedule);
+  const [showHistory, setShowHistory] = useState(false);
+  const canRun = can.run && schedule.kind !== 'column' && (!card || schedule.workId != null);
   const state = scheduleStateText(schedule, now.getTime());
   const waiting = isWaiting(schedule);
   const paused = schedule.state === 'paused';
-  const last = schedule.lastRun;
+  const [last] = scheduleResultEntries({
+    runs: schedule.lastRun == null ? [] : [schedule.lastRun],
+    dispatches: schedule.lastDispatch === undefined ? [] : [schedule.lastDispatch],
+  });
+  const lastText = last === undefined ? L.noRuns : L.lastRun(last.state, relativeTime(last.at, now));
   /** Живой запуск расписания, который можно отменить с этой строки: его называет хост, последняя запись может быть пропуском. */
   const cancellableRunId = schedule.aliveRunId;
 
@@ -79,7 +85,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
       if (!alive.current) return;
       const store = useParleyAgentsStore.getState();
       void store.loadSchedules(bridge);
-      if (action === 'runNow') { void store.loadRuns(bridge); setStarted(true); }
+      if (action === 'runNow' && !card) { void store.loadRuns(bridge); setStarted(true); }
       if (action === 'delete') setConfirmDelete(false);
     } catch (err: unknown) {
       console.warn(`[parley] schedule ${action}`, err);
@@ -94,10 +100,19 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
     }
   };
 
-  const runNow = (): Promise<void> => act('runNow', () => bridge.call('agents.runNow', {
-    stem: schedule.agent, projectPath: schedule.projectPath, task: schedule.task, provider: schedule.provider,
-    ...(schedule.model === null ? {} : { model: schedule.model }),
-  }));
+  const runNow = (): Promise<void> => act('runNow', async () => {
+    const { agent, projectPath, task, provider, model, workId } = schedule;
+    const result = await bridge.call('agents.runNow', {
+      stem: agent, projectPath, task, provider,
+      ...(card && workId != null ? { workId, accept: ['run', 'card'] } : model == null ? {} : { model }),
+    });
+    if (result.kind === 'card' && workId != null) {
+      const F = S.parleyAgents.runs.form;
+      toast(F.cardCreated(result.cardId), {
+        action: { label: F.openBoard, onClick: () => openBoard({ projectPath, id: workId }, result.cardId) },
+      });
+    }
+  });
   const setState = (next: 'active' | 'paused'): Promise<void> =>
     act(next === 'paused' ? 'pause' : 'resume', () => bridge.call('agents.setSchedule', { id: schedule.id, state: next }));
   const cancelRun = (runId: string): Promise<void> => act('cancelRun', async () => {
@@ -107,46 +122,59 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const remove = (): Promise<void> => act('delete', () => bridge.call('agents.deleteSchedule', { id: schedule.id }));
 
   return (
-    <li className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-2.5 text-sm"
-      data-schedule={schedule.id} data-schedule-state={schedule.state} data-schedule-pause={schedule.pauseReason ?? ''}
-      data-schedule-running={schedule.running ? 'true' : 'false'}>
-      <span className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-medium" title={name} data-schedule-agent>{name}</span>
-        <span className="shrink-0 text-xs text-muted-foreground" data-schedule-every>{everyText(schedule.everyMinutes)}</span>
-      </span>
-      <span className={`block break-words text-xs ${waiting ? '' : 'text-muted-foreground'}`} title={state} data-schedule-status>{state}</span>
-      <span className="block truncate text-xs text-muted-foreground" title={`${schedule.projectPath} · ${schedule.task}`} data-schedule-task>
-        {projectName(schedule.projectPath)} · {schedule.task.replace(/\s+/g, ' ')}
-      </span>
-      <span className="block truncate text-xs text-muted-foreground" data-schedule-last
-        title={last === null ? L.noRuns : L.lastRun(runStateText(last), relativeTime(last.createdAt, now))}>
-        {last === null ? L.noRuns : L.lastRun(runStateText(last), relativeTime(last.createdAt, now))}
-      </span>
-      {error !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-error>{error}</p>}
-      {started && error === null && <p role="status" className="text-xs text-muted-foreground">{L.runStarted}</p>}
-      {confirmDelete ? (
-        <div className="space-y-2 rounded-xl border border-destructive/40 p-2" role="group" aria-label={`${L.delete}: ${name}`} data-schedule-confirm>
-          <p className="break-words text-xs">{L.deleteConfirm(name, schedule.projectPath, everyText(schedule.everyMinutes))}{schedule.running && ` ${L.deleteRunning}`}</p>
-          <div className="flex flex-wrap gap-2">
-            {/* Безопасная кнопка первая и в фокусе: Enter сразу после открытия вопроса ничего не удаляет. */}
-            <Button type="button" size="sm" variant="outline" autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>{L.cancel}</Button>
-            <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void remove()}>{L.deleteConfirmButton}</Button>
+    <>
+      <tr className="border-b border-border text-sm" data-schedule={schedule.id} data-schedule-state={schedule.state}
+        data-schedule-pause={schedule.pauseReason ?? ''} data-schedule-running={schedule.running ? 'true' : 'false'}>
+        <th scope="row" className="px-2 py-2 text-left font-medium">
+          <span className="block break-words" data-schedule-agent>{name}</span>
+          <span className="block break-words text-xs font-normal text-muted-foreground" title={schedule.task} data-schedule-task>
+            {schedule.name ? `${agentName} · ` : ''}{projectName(schedule.projectPath)}
+          </span>
+        </th>
+        <td className="px-2 py-2" data-schedule-every>{when}</td>
+        <td className={`px-2 py-2 text-xs ${waiting ? '' : 'text-muted-foreground'}`} data-schedule-status>{state}</td>
+        <td className="px-2 py-2 text-xs text-muted-foreground" data-schedule-last>{lastText}</td>
+        <td className="px-2 py-2">
+          <div className="flex items-center justify-end gap-1">
+            {can.set && <Switch checked={!paused} disabled={busy} aria-label={`${paused ? L.resume : L.pause}: ${name}`}
+              onCheckedChange={checked => void setState(checked ? 'active' : 'paused')} />}
+            {(canRun || can.save || can.history || can.remove || can.cancel && cancellableRunId !== null) && (
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" className={BUTTON} aria-label={`${L.menu}: ${name}`}><Ellipsis aria-hidden size={18} /></button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (confirmDelete || showHistory) event.preventDefault(); }}>
+                  {canRun &&
+                    <DropdownMenuItem disabled={runBusy} onSelect={() => void runNow()}>{L.runNow}</DropdownMenuItem>}
+                  {can.save && <DropdownMenuItem disabled={busy} onSelect={() => onEdit(schedule.id)}>{L.edit}</DropdownMenuItem>}
+                  {can.history && <DropdownMenuItem onSelect={() => setShowHistory(true)}>{L.history}</DropdownMenuItem>}
+                  {can.cancel && cancellableRunId !== null &&
+                    <DropdownMenuItem disabled={busy} onSelect={() => void cancelRun(cancellableRunId)}>{L.cancelRun}</DropdownMenuItem>}
+                  {can.remove && <DropdownMenuItem className="text-destructive" disabled={busy} onSelect={() => setConfirmDelete(true)}>{L.delete}</DropdownMenuItem>}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
-        </div>
-      ) : (
-        <span className="flex min-w-0 items-center">
-          <RowActions actions={[
-            ...(can.run ? [{ key: 'run', icon: Play, title: L.runNow, label: `${L.runNow}: ${name}`, disabled: runBusy, onClick: () => void runNow() }] : []),
-            ...(can.set ? [paused
-              ? { key: 'resume', icon: StepForward, title: L.resume, label: `${L.resume}: ${name}`, disabled: busy, onClick: () => void setState('active') }
-              : { key: 'pause', icon: Pause, title: L.pause, label: `${L.pause}: ${name}`, disabled: busy, onClick: () => void setState('paused') }] : []),
-            ...(can.cancel && cancellableRunId !== null ? [{ key: 'cancel', icon: Square, title: L.cancelRun, label: `${L.cancelRun}: ${name}`, disabled: busy, dataAttr: 'data-schedule-cancel-run', onClick: () => void cancelRun(cancellableRunId) }] : []),
-            ...(can.save ? [{ key: 'edit', icon: Pencil, title: L.edit, label: `${L.edit}: ${name}`, disabled: busy, onClick: () => onEdit(schedule.id) }] : []),
-            ...(can.remove ? [{ key: 'delete', icon: Trash2, title: L.delete, label: `${L.delete}: ${name}`, disabled: busy, destructive: true, onClick: () => setConfirmDelete(true) }] : []),
-          ]} />
-        </span>
+          {showHistory && <ScheduleHistory bridge={bridge} scheduleId={schedule.id} name={name} onClose={() => setShowHistory(false)} />}
+        </td>
+      </tr>
+      {(error !== null || started || confirmDelete) && (
+        <tr><td colSpan={5} className="px-2 py-2">
+          {error !== null && <p role="alert" className="break-words text-xs text-destructive" data-schedule-error>{error}</p>}
+          {started && error === null && <p role="status" className="text-xs text-muted-foreground">{L.runStarted}</p>}
+          {confirmDelete && (
+            <div className="space-y-2 rounded-xl border border-destructive/40 p-2" role="group" aria-label={`${L.delete}: ${name}`} data-schedule-confirm>
+              <p className="break-words text-xs">{L.deleteConfirm(name, schedule.projectPath, when)}</p>
+              {schedule.running && <p className="text-xs text-muted-foreground">{L.deleteRunning}</p>}
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setConfirmDelete(false)}>{L.cancel}</Button>
+                <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>{L.deleteConfirmButton}</Button>
+              </div>
+            </div>
+          )}
+        </td></tr>
       )}
-    </li>
+    </>
   );
 }
 
@@ -163,9 +191,19 @@ export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew
       {budget !== null && <p className="text-xs text-muted-foreground" data-schedule-budget>{L.budget(Math.round(budget.spentMinutes), budget.limitMinutes, Math.ceil(budget.reservedMinutes))}</p>}
       {readFailed && <p role="alert" className="text-xs text-destructive">{L.readFailed}</p>}
       {schedules.length === 0 ? <p className="text-sm text-muted-foreground">{L.empty}</p> : (
-        <ul className="flex flex-col gap-2">
-          {schedules.map(schedule => <ScheduleRow key={schedule.id} bridge={bridge} schedule={schedule} now={now} can={can} onEdit={onEdit} />)}
-        </ul>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[30rem] table-fixed text-left">
+            <thead className="border-b border-border text-xs text-muted-foreground">
+              <tr>
+                {L.headings.map(heading => <th scope="col" key={heading} className="px-2 py-2">{heading}</th>)}
+                <th scope="col" className="w-24"><span className="sr-only">{L.menu}</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {schedules.map(schedule => <ScheduleRow key={schedule.id} bridge={bridge} schedule={schedule} now={now} can={can} onEdit={onEdit} />)}
+            </tbody>
+          </table>
+        </div>
       )}
       </div>
     </section>

@@ -379,7 +379,8 @@ it('New schedule открывает форму расписания, Back воз
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.schedules.newSchedule }));
   expect(screen.getByRole('heading', { name: S.parleyAgents.schedules.form.titleNew })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.schedules.form.back }));
-  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.schedules.edit}: Night Watch` }));
+  fireEvent.keyDown(screen.getByRole('button', { name: `${S.parleyAgents.schedules.menu}: Night Watch` }), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: S.parleyAgents.schedules.edit }));
   expect(screen.getByRole('heading', { name: S.parleyAgents.schedules.form.titleEdit })).toBeTruthy();
 });
 

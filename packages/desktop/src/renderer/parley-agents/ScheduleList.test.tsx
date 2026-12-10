@@ -1,7 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ScheduleView } from '@parley/protocol';
+import { toast } from 'sonner';
+import type { DispatchView, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { workKey } from '../../shared/work-keys.js';
+import { useBoardStore } from '../board/board-store.js';
+import { tabId } from '../layout/ids.js';
+import { useLayoutStore } from '../layout/store.js';
+import { findTab } from '../layout/tree.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 import { BLOCK_BODY } from './block-style.js';
@@ -10,8 +16,10 @@ import { runStateText } from './run-text.js';
 import { ScheduleList, type ScheduleCapabilities } from './ScheduleList.js';
 import { everyText, scheduleStateText } from './schedule-text.js';
 
+vi.mock('sonner', () => ({ toast: vi.fn() }));
+
 const L = S.parleyAgents.schedules;
-const CAN: ScheduleCapabilities = { save: true, set: true, remove: true, run: true, cancel: true };
+const CAN: ScheduleCapabilities = { save: true, set: true, remove: true, run: true, cancel: true, history: true };
 const BUDGET = { spentMinutes: 42, reservedMinutes: 0, limitMinutes: 180 };
 
 function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; readFailed?: boolean; budget?: typeof BUDGET | null } = {}) {
@@ -29,9 +37,20 @@ function setup(schedules: ScheduleView[], patch: { can?: ScheduleCapabilities; r
   return { bridge, onNew, onEdit, ...view };
 }
 const calls = (bridge: ReturnType<typeof createFakeBridge>, method: string) => bridge.calls.filter(call => call.method === method);
-const button = (name: string) => screen.getByRole('button', { name: `${name}: Night Watch` });
+const toggle = (name: string) => screen.getByRole('switch', { name: `${name}: Night Watch` });
+const openMenu = (name = 'Night Watch') => {
+  fireEvent.keyDown(screen.getByRole('button', { name: `${L.menu}: ${name}` }), { key: 'ArrowDown' });
+  return within(screen.getByRole('menu'));
+};
+const selectAction = (name: string) => fireEvent.click(openMenu().getByRole('menuitem', { name }));
 
-beforeEach(() => { resetParleyAgents(); vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: SCHEDULE_NOW }); });
+beforeEach(() => {
+  resetParleyAgents();
+  vi.mocked(toast).mockClear();
+  useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {} });
+  useBoardStore.getState().setFilter({ kind: 'all' });
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: SCHEDULE_NOW });
+});
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it('в заголовке блока — строка расхода из ответа хоста; без расхода строки нет', () => {
@@ -51,7 +70,7 @@ it('расход показан целыми минутами, резерв — 
   expect(document.querySelector('[data-schedule-budget]')?.textContent).toBe('Unattended time, last 24 hours: 42 of 180 min');
 });
 
-it('строка: агент, проект и задача одной строкой, интервал, состояние и последний итог', () => {
+it('таблица: агент, проект, интервал, состояние и последний итог', () => {
   const last = makeRun('r1', { scheduleId: 's1', state: 'skipped', reason: 'daily-budget', createdAt: '2026-12-07T11:55:00.000Z' });
   const schedule = makeSchedule('s1', { task: 'Line one\nLine two', lastRun: last });
   setup([schedule]);
@@ -59,13 +78,7 @@ it('строка: агент, проект и задача одной строк
   expect(within(row).getByText('Night Watch')).toBeTruthy();
   expect(row.querySelector('[data-schedule-every]')?.textContent).toBe(everyText(30));
   expect(row.querySelector('[data-schedule-status]')?.textContent).toBe(scheduleStateText(schedule, SCHEDULE_NOW));
-  const status = row.querySelector('[data-schedule-status]') as HTMLElement;
-  expect(status.className).toContain('break-words');
-  expect(status.className).not.toContain('truncate');
-  const task = row.querySelector('[data-schedule-task]') as HTMLElement;
-  expect(task.textContent).toBe('proj · Line one Line two');
-  expect(task.className).toContain('truncate');
-  expect(task.getAttribute('title')).toBe('/tmp/proj · Line one\nLine two');
+  expect(within(row).getByText('proj').getAttribute('title')).toBe('Line one\nLine two');
   expect(row.querySelector('[data-schedule-last]')?.textContent).toBe(L.lastRun(runStateText(last), S.time.minutes(5)));
 });
 
@@ -82,7 +95,7 @@ it('пустой список — подсказка, кнопка New schedule 
 });
 
 it('кнопок без методов хоста нет', () => {
-  setup([makeSchedule('s1')], { can: { save: false, set: false, remove: false, run: false, cancel: false } });
+  setup([makeSchedule('s1')], { can: { save: false, set: false, remove: false, run: false, cancel: false, history: false } });
   expect(screen.queryAllByRole('button')).toEqual([]);
 });
 
@@ -91,13 +104,13 @@ it('пауза на ходу: слова причины, «Resume» вместо
   setup([paused]);
   expect(screen.getByText(scheduleStateText(paused, SCHEDULE_NOW))).toBeTruthy();
   expect(screen.queryByText(/next run in/)).toBeNull();
-  expect(screen.queryByRole('button', { name: `${L.pause}: Night Watch` })).toBeNull();
-  expect(button(L.resume)).toBeTruthy();
+  expect(screen.queryByRole('switch', { name: `${L.pause}: Night Watch` })).toBeNull();
+  expect(toggle(L.resume)).toBeTruthy();
 });
 
 it('Pause зовёт agents.setSchedule сразу, без вопроса, и перечитывает список', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
-  fireEvent.click(button(L.pause));
+  fireEvent.click(toggle(L.pause));
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   expect(calls(bridge, 'agents.setSchedule')[0]!.params).toEqual({ id: 's1', state: 'paused' });
   expect(document.querySelector('[data-schedule-confirm]')).toBeNull();
@@ -106,20 +119,20 @@ it('Pause зовёт agents.setSchedule сразу, без вопроса, и п
 
 it('Resume зовёт agents.setSchedule с active', async () => {
   const { bridge } = setup([makeSchedule('s1', { state: 'paused', pauseReason: 'failures' })]);
-  fireEvent.click(button(L.resume));
+  fireEvent.click(toggle(L.resume));
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   expect(calls(bridge, 'agents.setSchedule')[0]!.params).toEqual({ id: 's1', state: 'active' });
 });
 
 it('Edit отдаёт id расписания', () => {
   const { onEdit } = setup([makeSchedule('s1')]);
-  fireEvent.click(button(L.edit));
+  selectAction(L.edit);
   expect(onEdit).toHaveBeenCalledWith('s1');
 });
 
 it('Delete спрашивает: называет агента, проект и интервал, говорит про прошлые запуски; безопасная кнопка в фокусе; ничего не вызвано', () => {
   const { bridge } = setup([makeSchedule('s1')]);
-  fireEvent.click(button(L.delete));
+  selectAction(L.delete);
   const group = document.querySelector('[data-schedule-confirm]') as HTMLElement;
   expect(group.textContent).toContain(L.deleteConfirm('Night Watch', '/tmp/proj', everyText(30)));
   expect(group.textContent).toContain('Past runs stay in the list');
@@ -132,7 +145,7 @@ it('Delete спрашивает: называет агента, проект и 
 
 it('подтверждённое удаление зовёт agents.deleteSchedule', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
-  fireEvent.click(button(L.delete));
+  selectAction(L.delete);
   fireEvent.click(screen.getByRole('button', { name: L.deleteConfirmButton }));
   await waitFor(() => expect(calls(bridge, 'agents.deleteSchedule')).toHaveLength(1));
   expect(calls(bridge, 'agents.deleteSchedule')[0]!.params).toEqual({ id: 's1' });
@@ -140,7 +153,7 @@ it('подтверждённое удаление зовёт agents.deleteSchedu
 
 it('Run now на строке: агент, проект, задача, провайдер и модель расписания через agents.runNow', async () => {
   const { bridge } = setup([makeSchedule('s1', { model: 'sonnet' })]);
-  fireEvent.click(button(L.runNow));
+  selectAction(L.runNow);
   await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
   expect(calls(bridge, 'agents.runNow')[0]!.params).toEqual({ stem: 'a', projectPath: '/tmp/proj', task: 'Look around', provider: 'claude', model: 'sonnet' });
   expect(await screen.findByText(L.runStarted)).toBeTruthy();
@@ -149,7 +162,7 @@ it('Run now на строке: агент, проект, задача, пров�
 
 it('без модели у расписания поле model не уходит', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
-  fireEvent.click(button(L.runNow));
+  selectAction(L.runNow);
   await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
   expect(calls(bridge, 'agents.runNow')[0]!.params).not.toHaveProperty('model');
 });
@@ -161,29 +174,29 @@ it('отказ хоста при Run now, Pause, Resume и Delete — его с�
   bridge.setHandler('agents.runNow', host);
   bridge.setHandler('agents.setSchedule', host);
   bridge.setHandler('agents.deleteSchedule', host);
-  fireEvent.click(button(L.runNow));
+  selectAction(L.runNow);
   expect((await screen.findByRole('alert')).textContent).toBe(sentence);
-  fireEvent.click(button(L.pause));
+  fireEvent.click(toggle(L.pause));
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   expect((await screen.findByRole('alert')).textContent).toBe(sentence);
-  fireEvent.click(button(L.delete));
+  selectAction(L.delete);
   fireEvent.click(screen.getByRole('button', { name: L.deleteConfirmButton }));
   await waitFor(() => expect(calls(bridge, 'agents.deleteSchedule')).toHaveLength(1));
   expect((await screen.findByRole('alert')).textContent).toBe(sentence);
   // Строка осталась и снова доступна.
-  expect((button(L.pause) as HTMLButtonElement).disabled).toBe(false);
+  expect((toggle(L.pause) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it('чужая ошибка без метки хоста — фраза каталога для действия', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
   bridge.setHandler('agents.setSchedule', () => { throw new Error("Error invoking remote method 'x'"); });
-  fireEvent.click(button(L.pause));
+  fireEvent.click(toggle(L.pause));
   expect((await screen.findByRole('alert')).textContent).toBe(L.failed.pause);
 });
 
 it('два быстрых клика дают один запрос', async () => {
   const { bridge } = setup([makeSchedule('s1')]);
-  const pause = button(L.pause);
+  const pause = toggle(L.pause);
   fireEvent.click(pause);
   fireEvent.click(pause);
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
@@ -211,7 +224,7 @@ it('ответ запроса после ухода строки ничего н
   let release!: () => void;
   const { bridge, rerender } = setup([makeSchedule('s1')]);
   bridge.setHandler('agents.setSchedule', () => new Promise<{ ok: true }>(done => { release = () => done({ ok: true }); }));
-  fireEvent.click(button(L.pause));
+  fireEvent.click(toggle(L.pause));
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   rerender(<ScheduleList bridge={bridge} schedules={[]} budget={BUDGET} readFailed={false} can={CAN} onNew={() => {}} onEdit={() => {}} />);
   const loads = calls(bridge, 'agents.schedules').length;
@@ -226,26 +239,26 @@ const alive = (patch: Partial<ScheduleView> = {}): ScheduleView =>
 
 it('«Cancel run» есть только у строки с живым запуском, названным хостом, и методом хоста', () => {
   setup([makeSchedule('s1')]);
-  expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
+  expect(openMenu().queryByRole('menuitem', { name: L.cancelRun })).toBeNull();
   cleanup();
   // Без `aliveRunId` кнопки нет, даже если последняя запись есть.
   setup([alive({ aliveRunId: null })]);
-  expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
+  expect(openMenu().queryByRole('menuitem', { name: L.cancelRun })).toBeNull();
   cleanup();
   // Живой запуск без последней записи — кнопка есть: окно не смотрит на `lastRun`.
   setup([alive({ lastRun: null })]);
-  expect(button(L.cancelRun)).toBeTruthy();
+  expect(openMenu().getByRole('menuitem', { name: L.cancelRun })).toBeTruthy();
   cleanup();
   setup([alive()], { can: { ...CAN, cancel: false } });
-  expect(screen.queryByRole('button', { name: `${L.cancelRun}: Night Watch` })).toBeNull();
+  expect(openMenu().queryByRole('menuitem', { name: L.cancelRun })).toBeNull();
   cleanup();
   setup([alive()]);
-  expect(button(L.cancelRun)).toBeTruthy();
+  expect(openMenu().getByRole('menuitem', { name: L.cancelRun })).toBeTruthy();
 });
 
 it('«Cancel run» зовёт agents.cancelRun с id живого запуска, без вопроса, и перечитывает список', async () => {
   const { bridge } = setup([alive()]);
-  fireEvent.click(button(L.cancelRun));
+  selectAction(L.cancelRun);
   await waitFor(() => expect(calls(bridge, 'agents.cancelRun')).toHaveLength(1));
   expect(calls(bridge, 'agents.cancelRun')[0]!.params).toEqual({ runId: 'r1' });
   expect(document.querySelector('[data-schedule-confirm]')).toBeNull();
@@ -255,7 +268,7 @@ it('«Cancel run» зовёт agents.cancelRun с id живого запуска
 it('«Cancel run» шлёт aliveRunId, а не id последней записи, когда последняя — пропуск', async () => {
   const skipped = makeRun('r2', { scheduleId: 's1', state: 'skipped', reason: 'previous-run-alive' });
   const { bridge } = setup([alive({ aliveRunId: 'r-queued', lastRun: skipped })]);
-  fireEvent.click(button(L.cancelRun));
+  selectAction(L.cancelRun);
   await waitFor(() => expect(calls(bridge, 'agents.cancelRun')).toHaveLength(1));
   expect(calls(bridge, 'agents.cancelRun')[0]!.params).toEqual({ runId: 'r-queued' });
 });
@@ -263,7 +276,7 @@ it('«Cancel run» шлёт aliveRunId, а не id последней запис
 it('«Cancel run»: ответ { ok: false } показывает фразу каталога и перечитывает список', async () => {
   const { bridge } = setup([alive()]);
   bridge.setHandler('agents.cancelRun', () => ({ ok: false }));
-  fireEvent.click(button(L.cancelRun));
+  selectAction(L.cancelRun);
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(L.failed.cancelRun));
   await waitFor(() => expect(calls(bridge, 'agents.schedules')).toHaveLength(1));
 });
@@ -272,10 +285,10 @@ it('отказ хоста при «Cancel run» — его слова в стр�
   const sentence = 'This run already ended.';
   const { bridge } = setup([alive()]);
   bridge.setHandler('agents.cancelRun', () => { throw { code: 'conflict', message: sentence }; });
-  fireEvent.click(button(L.cancelRun));
+  selectAction(L.cancelRun);
   expect((await screen.findByRole('alert')).textContent).toBe(sentence);
   bridge.setHandler('agents.cancelRun', () => { throw new Error("Error invoking remote method 'x'"); });
-  fireEvent.click(button(L.cancelRun));
+  selectAction(L.cancelRun);
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(L.failed.cancelRun));
 });
 
@@ -283,17 +296,17 @@ it('пауза с идущим запуском говорит об этом в 
   const paused = alive({ state: 'paused', pauseReason: 'human' });
   setup([paused]);
   expect(document.querySelector('[data-schedule-status]')?.textContent).toBe('paused · a run is still going');
-  expect(button(L.resume)).toBeTruthy();
-  expect(button(L.cancelRun)).toBeTruthy();
+  expect(toggle(L.resume)).toBeTruthy();
+  expect(openMenu().getByRole('menuitem', { name: L.cancelRun })).toBeTruthy();
 });
 
 it('«Delete» при живом запуске добавляет к вопросу фразу про него; без запуска её нет', () => {
   setup([alive()]);
-  fireEvent.click(button(L.delete));
+  selectAction(L.delete);
   expect(document.querySelector('[data-schedule-confirm]')?.textContent).toContain(L.deleteRunning);
   cleanup();
   setup([makeSchedule('s1')]);
-  fireEvent.click(button(L.delete));
+  selectAction(L.delete);
   expect(document.querySelector('[data-schedule-confirm]')?.textContent).not.toContain(L.deleteRunning);
 });
 
@@ -301,15 +314,18 @@ it('«Run now» в пути не выключает Pause, Delete и Cancel run,
   let release!: () => void;
   const { bridge } = setup([alive()]);
   bridge.setHandler('agents.runNow', () => new Promise<{ kind: 'run'; runId: string }>(done => { release = () => done({ kind: 'run', runId: 'run-2' }); }));
-  fireEvent.click(button(L.runNow));
+  selectAction(L.runNow);
   await waitFor(() => expect(calls(bridge, 'agents.runNow')).toHaveLength(1));
-  expect((button(L.runNow) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(button(L.runNow));
+  const menu = openMenu();
+  const runNow = menu.getByRole('menuitem', { name: L.runNow });
+  expect(runNow.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(runNow);
   expect(calls(bridge, 'agents.runNow')).toHaveLength(1);
-  expect((button(L.pause) as HTMLButtonElement).disabled).toBe(false);
-  expect((button(L.delete) as HTMLButtonElement).disabled).toBe(false);
-  expect((button(L.cancelRun) as HTMLButtonElement).disabled).toBe(false);
-  fireEvent.click(button(L.pause));
+  expect(menu.getByRole('menuitem', { name: L.delete }).getAttribute('aria-disabled')).not.toBe('true');
+  expect(menu.getByRole('menuitem', { name: L.cancelRun }).getAttribute('aria-disabled')).not.toBe('true');
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  expect((toggle(L.pause) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(toggle(L.pause));
   await waitFor(() => expect(calls(bridge, 'agents.setSchedule')).toHaveLength(1));
   await act(async () => { release(); await Promise.resolve(); });
 });
@@ -324,30 +340,70 @@ it('блок «On schedule»: заголовок без линии слева, �
   expect(body.querySelector('[data-schedule]')).not.toBeNull();
 });
 
-const segments = (): string[] => Array.from(document.querySelectorAll('[data-schedule="s1"] [data-row-actions] button')).map(b => b.getAttribute('aria-label') ?? '');
-
-it('блок действий: активное — Run now, Pause, Edit, Delete; у каждого сегмента title и нет видимого текста', () => {
-  setup([makeSchedule('s1')]);
-  expect(segments()).toEqual(['Run now', 'Pause', 'Edit', 'Delete'].map(w => `${w}: Night Watch`));
-  expect(document.querySelectorAll('[data-schedule="s1"] [data-row-actions]').length).toBe(1);
-  document.querySelectorAll('[data-schedule="s1"] [data-row-actions] button').forEach(b => {
-    expect(b.getAttribute('title')).toBe((b.getAttribute('aria-label') ?? '').split(':')[0]);
-    expect(b.textContent).toBe('');
-  });
-});
-
-it('блок действий: у приостановленного Resume вместо Pause; с живым запуском Cancel run между Pause и Edit', () => {
-  setup([makeSchedule('s1', { state: 'paused', pauseReason: 'user' })]);
-  expect(segments()).toEqual(['Run now', 'Resume', 'Edit', 'Delete'].map(w => `${w}: Night Watch`));
-  cleanup();
-  setup([makeSchedule('s1', { running: true, aliveRunId: 'r9' })]);
-  expect(segments()).toEqual(['Run now', 'Pause', 'Cancel run', 'Edit', 'Delete'].map(w => `${w}: Night Watch`));
-});
-
-it('блок действий: сегмент без возможности отсутствует; без всех — блока нет', () => {
+it('таблица имеет заголовки, выключатель и меню действий по возможностям хоста', () => {
   setup([makeSchedule('s1')], { can: { ...CAN, remove: false, run: false } });
-  expect(segments()).toEqual(['Pause: Night Watch', 'Edit: Night Watch']);
-  cleanup();
-  setup([makeSchedule('s1')], { can: { save: false, set: false, remove: false, run: false, cancel: false } });
-  expect(document.querySelector('[data-row-actions]')).toBeNull();
+  const table = screen.getByRole('table');
+  expect(within(table).getAllByRole('columnheader').slice(0, 4).map(cell => cell.textContent)).toEqual(L.headings);
+  expect(toggle(L.pause).getAttribute('aria-checked')).toBe('true');
+  expect(openMenu().getAllByRole('menuitem').map(item => item.textContent)).toEqual([L.edit, L.history]);
+});
+
+it('Run now таймера Session передаёт workId и открывает созданную карточку через уведомление', async () => {
+  useParleyAgentsStore.setState({ agents: [
+    { stem: 'a', id: 'parley:a', name: 'Night Watch', description: 'd', tools: [], hash: 'h', mode: 'session', color: 'clay' },
+  ] });
+  const { bridge } = setup([makeSchedule('s1', { workId: 'w-2', startWithoutMe: true })]);
+  bridge.setHandler('agents.runNow', () => ({ kind: 'card', cardId: 'b-031', dispatchId: 'bd1' }));
+  selectAction(L.runNow);
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+  expect(calls(bridge, 'agents.runNow').map(call => call.params)).toEqual([{
+    stem: 'a', projectPath: '/tmp/proj', workId: 'w-2', task: 'Look around', provider: 'claude', accept: ['run', 'card'],
+  }]);
+  expect(calls(bridge, 'agents.runs')).toHaveLength(0);
+  const [message, options] = vi.mocked(toast).mock.calls[0]!;
+  const F = S.parleyAgents.runs.form;
+  expect(message).toBe(F.cardCreated('b-031'));
+  expect(options?.action).toMatchObject({ label: F.openBoard });
+  const key = workKey('/tmp/proj', 'w-2');
+  useLayoutStore.getState().hydrate(key, null);
+  (options?.action as { onClick: () => void }).onClick();
+  expect(useLayoutStore.getState().activeWorkKey).toBe(key);
+  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
+  expect(useBoardStore.getState().cardToOpen).toEqual({ projectPath: '/tmp/proj', id: 'b-031' });
+});
+
+const dispatch: DispatchView = {
+  id: 'bd1', cardProjectPath: '/tmp/proj', workProjectPath: '/tmp/proj', cardId: 'b-031', workId: 'w-2',
+  trigger: 'rule:review', target: { kind: 'role', role: 'parley:a' }, provider: 'claude', model: null, worktree: false,
+  prompt: 'Review this card', state: 'done', reason: null, detail: 'Reviewed', startAt: '2026-12-07T11:55:00Z',
+  attempts: 1, label: null, runRef: null, lastSeenAt: null, doneAt: '2026-12-07T11:56:00Z',
+  createdAt: '2026-12-07T11:55:00Z', updatedAt: '2026-12-07T11:56:00Z',
+};
+
+it('правило колонки показывает следующий триггер и последний итог диспетчера, без Run now', () => {
+  const { bridge } = setup([makeSchedule('s1', { name: 'Review rule', kind: 'column', when: null, columnKey: 'review', lastDispatch: dispatch })]);
+  expect(screen.getByText('Night Watch · proj')).toBeTruthy();
+  expect(screen.getByText(L.entersColumn(S.board.columns.review))).toBeTruthy();
+  expect(screen.getByText(L.nextCard)).toBeTruthy();
+  expect(screen.getByText(L.lastRun(L.dispatchStates.done, S.time.minutes(5)))).toBeTruthy();
+  const menu = openMenu('Review rule');
+  expect(menu.queryByRole('menuitem', { name: L.runNow })).toBeNull();
+  expect(menu.getByRole('menuitem', { name: L.history })).toBeTruthy();
+  expect(calls(bridge, 'agents.runNow')).toHaveLength(0);
+});
+
+it('History объединяет записи Reads и диспетчера от новых к старым', async () => {
+  const { bridge } = setup([makeSchedule('s1')]);
+  bridge.setHandler('agents.scheduleHistory', () => ({
+    runs: [makeRun('run-1', { summary: 'Read the files', createdAt: '2026-12-07T11:40:00Z' })], dispatches: [dispatch],
+  }));
+  selectAction(L.history);
+  const dialog = await screen.findByRole('dialog', { name: L.historyTitle('Night Watch') });
+  await within(dialog).findByText('Read the files');
+  const items = within(dialog).getAllByRole('listitem');
+  expect(items).toHaveLength(2);
+  expect(within(items[0]!).getByText(`${L.dispatchEntry} b-031 · ${L.dispatchStates.done}`)).toBeTruthy();
+  expect(within(items[0]!).getByText('Reviewed')).toBeTruthy();
+  expect(within(items[1]!).getByText('Read the files')).toBeTruthy();
+  expect(calls(bridge, 'agents.scheduleHistory').map(call => call.params)).toEqual([{ scheduleId: 's1' }]);
 });
