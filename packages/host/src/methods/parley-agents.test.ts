@@ -111,13 +111,13 @@ describe('agents.* хоста', () => {
   });
 
   it('list без папки — пусто', async () => {
-    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [], modesReady: ['reads'] });
+    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [], modesReady: ['reads', 'session'] });
   });
 
   it('list возвращает modesReady из core', async () => {
     await call('agents.save', save());
     const listed = await call('agents.list', {});
-    expect(listed.modesReady).toEqual(['reads']);
+    expect(listed.modesReady).toEqual(['reads', 'session']);
   });
 
   it('save с mode, color и provider записывает их; list и get возвращают', async () => {
@@ -318,7 +318,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.execute).not.toHaveBeenCalled();
   });
 
-  it('режим агента вне modesReady отклоняется до провайдера и без записи', async () => {
+  it('own и session без согласования формата отклоняются до провайдера и без записи', async () => {
     const t = setup();
     for (const mode of ['session', 'own'] as const) {
       await seed(`agent-${mode}`, agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode }));
@@ -547,10 +547,8 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
 
   it('saveSchedule отклоняет агента с режимом вне modesReady, как runNow', async () => {
     const t = setup();
-    for (const mode of ['session', 'own'] as const) {
-      await seed(`agent-${mode}`, agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode }));
-      await expect(t.run('agents.saveSchedule', sched({ agent: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: "This agent's mode comes with a later update" });
-    }
+    await seed('agent-own', agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode: 'own' }));
+    await expect(t.run('agents.saveSchedule', sched({ agent: 'agent-own' }))).rejects.toMatchObject({ code: 'bad_request', message: "This agent's mode comes with a later update" });
     expect(t.store.list()).toEqual([]);
     expect(t.runs.list({})).toEqual([]);
     expect(t.rearm).not.toHaveBeenCalled();

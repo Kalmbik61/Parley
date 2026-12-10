@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
+import { useUiStore } from '../store/ui.js';
 import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { AgentAvatar } from './AgentAvatar.js';
@@ -91,7 +92,7 @@ export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSched
           </div>
         </div>
       ) : (
-        <div className="mt-auto flex min-w-0 flex-nowrap items-center gap-1">
+        <div className="mt-auto flex min-w-0 flex-wrap items-center gap-1">
           {canRun && (agent.mode === 'reads' || agent.mode === 'session') && (
             <Button type="button" size="sm" className="gap-1 px-2" aria-label={`${S.parleyAgents.card.run}: ${agent.name}`} disabled={locked} onClick={onRun}>
               <Play aria-hidden size={14} />
@@ -102,6 +103,13 @@ export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSched
             <Button type="button" size="sm" variant="outline" className="gap-1 px-2" aria-label={`${S.parleyAgents.card.schedule}: ${agent.name}`} disabled={locked} onClick={onSchedule}>
               <Calendar aria-hidden size={14} />
               {S.parleyAgents.card.schedule}
+            </Button>
+          )}
+          {agent.mode === 'session' && (
+            <Button type="button" size="sm" variant="outline" className="px-2" disabled={locked} onClick={() => useUiStore.getState().openNewSessionDialog(undefined, {
+              preset: { role: agent.id, provider: agent.provider },
+            })}>
+              {S.parleyAgents.card.openAsSession}
             </Button>
           )}
           <span className="flex-1" />

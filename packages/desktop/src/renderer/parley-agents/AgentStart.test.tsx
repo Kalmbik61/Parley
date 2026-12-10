@@ -36,6 +36,13 @@ it('при modesReady=[reads] ровно четыре reads-примера; sess
   expect(document.querySelectorAll('[data-template]')).toHaveLength(4);
 });
 
+it('при готовом session показывает Code reviewer, но не Bug fixer', () => {
+  useParleyAgentsStore.setState({ modesReady: ['reads', 'session'] });
+  render(<AgentStart onBack={() => {}} onSelect={() => {}} />);
+  expect(screen.getByRole('button', { name: /Code reviewer/ })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Bug fixer/ })).toBeNull();
+});
+
 it('расширение modesReady показывает соответствующие примеры', () => {
   useParleyAgentsStore.setState({ modesReady: ['reads', 'session', 'own'] });
   render(<AgentStart onBack={() => {}} onSelect={() => {}} />);

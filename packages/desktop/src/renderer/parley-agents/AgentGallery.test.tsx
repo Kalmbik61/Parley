@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentColor, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { useUiStore } from '../store/ui.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentGallery } from './AgentGallery.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
@@ -50,7 +51,24 @@ beforeEach(() => {
   resetParleyAgents();
   useParleyAgentsStore.setState({ supported: true, status: 'ready' });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useUiStore.getState().closeNewSessionDialog();
+});
+
+it('Open as session передаёт роль и провайдера только с карточки session-агента', () => {
+  mount({ agents: [agent('reviewer', { mode: 'session', provider: 'codex' }), agent('reader'), agent('fixer', { mode: 'own' })] });
+  const buttons = screen.getAllByRole('button', { name: new RegExp(S.parleyAgents.card.openAsSession) });
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]?.closest('[data-agent]')?.getAttribute('data-agent')).toBe('reviewer');
+  fireEvent.click(buttons[0]!);
+  expect(useUiStore.getState().dialogs.newSession).toEqual({
+    open: true, work: null, room: false, preset: { role: 'parley:reviewer', provider: 'codex' },
+  });
+  useUiStore.getState().closeNewSessionDialog();
+  useUiStore.getState().openNewSessionDialog();
+  expect(useUiStore.getState().dialogs.newSession.preset).toBeUndefined();
+});
 
 it('All/Scheduled показывают правильные счётчики и фильтруют карточки', () => {
   mount();

@@ -273,6 +273,7 @@ const en = {
     card: {
       run: 'Run',
       schedule: 'Schedule',
+      openAsSession: 'Open as session',
       edit: 'Edit',
       noSchedule: 'Not scheduled',
       scheduleEvery: (every: string) => every,
@@ -911,6 +912,7 @@ const ru = {
     card: {
       run: 'Запустить',
       schedule: 'Расписание',
+      openAsSession: 'Открыть как сессию',
       edit: 'Изменить',
       noSchedule: 'Без расписания',
       scheduleEvery: (every: string) => every,
