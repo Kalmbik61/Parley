@@ -94,7 +94,7 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
+    <div className="relative flex h-full min-h-0 flex-col gap-3 overflow-hidden p-(--space-3)">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="shrink-0 font-heading text-lg">{S.board.title}</h2>
         <select

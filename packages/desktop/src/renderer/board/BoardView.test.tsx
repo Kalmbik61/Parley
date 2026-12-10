@@ -141,7 +141,7 @@ describe('BoardView', () => {
     fireEvent.click(screen.getByText('Open me'));
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText('Long details')).toBeTruthy();
-    expect(dialog.getByText(S.board.history)).toBeTruthy();
+    expect(dialog.getByText(S.board.activity)).toBeTruthy();
     expect(dialog.getByText(/^Created /)).toBeTruthy();
     expect(dialog.getByText(/^Sent to S01/)).toBeTruthy();
     expect(dialog.getByText(/^Reported done /)).toBeTruthy();
