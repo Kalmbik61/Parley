@@ -3,6 +3,7 @@ import { appendFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/pro
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeWorkDb, workDb } from '@parley/core';
+import type { BacklogSnapshot, DispatchView, ParleyAgentsMethodResults } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
@@ -29,7 +30,9 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubRun = path.resolve(dirname, 'stub-agent-run.mjs');
 const stubCodex = path.resolve(dirname, 'stub-codex-agent.mjs');
+const stubSession = path.resolve(dirname, 'stub-echo-agent.mjs');
 const shots = path.resolve(dirname, '../test-results/parley-agent-schedule');
+const auditShots = path.resolve(dirname, '../test-results/parley-agents-audit');
 
 const AGENT_NAME = 'Code reviewer';
 const REVIEWER = `---\nname: ${AGENT_NAME}\ndescription: Reads the project and reports what it is.\ntools: [files]\n---\nRead the README and report in one sentence what the project is.\n`;
@@ -62,11 +65,11 @@ async function setTheme(app: ElectronApplication, window: Page, theme: 'light' |
 }
 
 /** Снимок без всплывашек, в обеих темах: `<name>-light.png` и `<name>-dark.png`. */
-async function snapBoth(app: ElectronApplication, window: Page, name: string): Promise<void> {
+async function snapBoth(app: ElectronApplication, window: Page, name: string, directory = shots): Promise<void> {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(app, window, theme);
     await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
-    await window.screenshot({ path: path.join(shots, `${name}-${theme}.png`) });
+    await window.screenshot({ path: path.join(directory, `${name}-${theme}.png`) });
   }
   await setTheme(app, window, 'light');
 }
@@ -156,6 +159,169 @@ test.describe('Расписания агентов Parley в окне 800×500 (
   const runFolders = (): Promise<string[]> => readdir(runsDir()).catch(() => []);
   /** Сколько раз заглушка была запущена как агент (`--version` в журнал не пишется). */
   const stubStarts = async (): Promise<number> => (await readFile(stubLog, 'utf8')).split('\n').filter((line) => line !== '').length;
+
+  test('будни в 09:00, Run now в сохранённой работе, история таймера и правило Review без цепочки', async () => {
+    // Правило Review ждёт обычный двухминутный отсчёт и тик диспетчера. Часы хоста не меняются.
+    test.setTimeout(420_000);
+    const agent = 'Release reviewer';
+    const timerName = 'Weekday release check';
+    const ruleName = 'Release Review rule';
+    const task = 'Check the release notes';
+    const manualTitle = 'Verify the migration notes';
+    const savedTitle = 'Scheduled releases';
+    const argvLog = path.join(home, 'session-launches.jsonl');
+    const mcpLog = path.join(home, 'session-tools.jsonl');
+    await mkdir(auditShots, { recursive: true });
+    await writeFile(argvLog, '');
+    await writeFile(mcpLog, '');
+    await writeFile(path.join(home, 'agents', 'release-reviewer.md'),
+      `---\nname: ${agent}\nmode: session\nprovider: claude\ncolor: teal\n---\nReview the release notes.\n`);
+    const electronApp = await electron.launch({ args: [mainEntry], env: {
+      ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubSession, PARLEY_TERMINAL_RENDERER: 'dom',
+      STUB_ARGV_LOG: argvLog, STUB_MCP_LOG: mcpLog,
+    } });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+
+    const createWork = (title: string) => call<{ workId: string }>(window, 'works.create', { projectPath: project, title, goal: '' });
+    const saved = await createWork(savedTitle);
+    const other = await createWork('Current work');
+    const workCard = (id: string) => window.locator(`[data-work-key="${project} ${id}"]:not([role="tab"])`);
+    await expect(workCard(saved.workId)).toHaveCount(1, { timeout: 20_000 });
+    await workCard(other.workId).click();
+
+    const nav = window.locator('[data-sidebar-nav]');
+    const openSchedules = async (): Promise<void> => {
+      await nav.getByRole('button', { name: 'Agents', exact: true }).click();
+      await window.getByRole('button', { name: 'Schedules', exact: true }).click();
+    };
+    const form = window.getByRole('dialog', { name: 'New schedule' });
+    const select = async (field: string, option: string): Promise<void> => {
+      await form.getByRole('combobox', { name: field, exact: true }).click();
+      await window.getByRole('option', { name: option, exact: true }).click();
+    };
+    const schedules = window.locator('[data-schedules]');
+    const row = (name: string) => schedules.getByRole('row').filter({ has: window.getByText(name, { exact: true }) });
+    const menu = async (name: string, item: string): Promise<void> => {
+      await row(name).getByRole('button', { name: `Schedule actions: ${name}`, exact: true }).click();
+      await window.getByRole('menuitem', { name: item, exact: true }).click();
+    };
+    const dispatches = () => call<DispatchView[]>(window, 'board.dispatch.list', { projectPath: project });
+    const waitForDispatch = async (matches: (dispatch: DispatchView) => boolean, timeout = TICK_WAIT_MS): Promise<DispatchView> => {
+      let found: DispatchView | undefined;
+      await expect.poll(async () => {
+        found = (await dispatches()).find(matches);
+        return found?.id;
+      }, { timeout }).toBeTruthy();
+      if (found === undefined) throw new Error('No matching dispatch');
+      return found;
+    };
+    const logs = async <T,>(file: string): Promise<T[]> =>
+      (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as T);
+    const stubLaunched = (sessionId: string) => expect.poll(async () =>
+      (await logs<{ env: { PARLEY_SESSION_ID?: string; HARNAS_SESSION_ID?: string } }>(argvLog))
+        .some(({ env }) => (env.PARLEY_SESSION_ID ?? env.HARNAS_SESSION_ID) === sessionId), { timeout: 30_000 }).toBe(true);
+
+    await openSchedules();
+    await schedules.getByRole('button', { name: 'New schedule', exact: true }).click();
+    await select('Agent', agent);
+    await form.getByLabel('Name', { exact: true }).fill(timerName);
+    await form.getByRole('button', { name: 'Weekdays', exact: true }).click();
+    await expect(form.getByLabel('At', { exact: true })).toHaveValue('09:00');
+    const preview = form.locator('[data-schedule-preview]');
+    const weekdayAtNine = '(?:Mon|Tue|Wed|Thu|Fri),?\\s+0?9:00\\s+AM';
+    await expect(preview).toHaveText(new RegExp(`^Next: ${weekdayAtNine}( · ${weekdayAtNine}){2} · your local time$`));
+    await preview.scrollIntoViewIfNeeded();
+    await expect(preview).toBeInViewport({ ratio: 1 });
+    await snapBoth(electronApp, window, 'schedule-weekdays-form', auditShots);
+    await select('Workspace', savedTitle);
+    await expect(form.getByRole('combobox', { name: 'Provider', exact: true })).toContainText('Claude');
+    await form.getByLabel('Start without me').check();
+    await form.getByLabel('Task', { exact: true }).fill(task);
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(form).toHaveCount(0);
+    await expect(row(timerName).locator('[data-schedule-every]')).toHaveText('Weekdays at 09:00', { timeout: 20_000 });
+    const timerId = await row(timerName).getAttribute('data-schedule');
+    if (timerId === null) throw new Error('Saved timer has no id');
+    await menu(timerName, 'Run now');
+    await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 40_000 });
+    const run = await waitForDispatch(dispatch => dispatch.trigger === 'run' && dispatch.runRef !== null);
+    expect(run.workId).toBe(saved.workId);
+    expect(run.runRef).toMatch(new RegExp(`^${saved.workId}/s-\\d+$`));
+    const ref = { projectPath: project, workId: saved.workId, sessionId: run.runRef!.split('/')[1]! };
+    await stubLaunched(ref.sessionId);
+    const card = (column: string, id: string) => window.locator(`section[aria-label="${column}"] [data-board-card="${id}"]`);
+    await expect(card('In progress', run.cardId)).toContainText(task, { timeout: 20_000 });
+    await window.getByRole('dialog', { name: task }).press('Escape');
+
+    const review = window.getByRole('region', { name: 'Review', exact: true });
+    await review.getByRole('button', { name: 'Review column actions' }).click();
+    await window.getByRole('menuitem', { name: 'Column rule…' }).click();
+    await expect(form.getByRole('combobox', { name: 'Column', exact: true })).toHaveText('Review');
+    await select('Workspace', savedTitle);
+    await form.getByLabel('Name', { exact: true }).fill(ruleName);
+    await form.getByLabel('Rule prompt', { exact: true }).fill('Review the change and its report.');
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(form).toHaveCount(0);
+    const chip = review.getByRole('button', { name: `${agent} starts here`, exact: true });
+    await chip.scrollIntoViewIfNeeded();
+    await expect(chip).toBeInViewport({ ratio: 1 });
+
+    // Другая карточка того же стаба: явный ход человека должен запустить правило.
+    const added = await call<BacklogSnapshot>(window, 'backlog.add', { projectPath: project, title: manualTitle });
+    const manualId = added.items.find(item => item.title === manualTitle)?.id;
+    if (manualId == null) throw new Error('Manual card has no id');
+    await call(window, 'backlog.take', { projectPath: project, id: manualId, version: added.version, target: ref });
+    await card('In progress', manualId).getByRole('button', { name: 'Card actions' }).click();
+    await window.getByRole('menuitem', { name: 'Move to Review', exact: true }).click();
+    await expect(card('Review', manualId)).toBeVisible({ timeout: 20_000 });
+    const reviewed = await waitForDispatch(dispatch =>
+      dispatch.trigger === 'rule:review' && dispatch.cardId === manualId && dispatch.state === 'running', 210_000);
+    expect(reviewed.runRef).toMatch(new RegExp(`^${saved.workId}/s-\\d+$`));
+    const reviewerId = reviewed.runRef!.split('/')[1]!;
+    expect(reviewerId).not.toBe(ref.sessionId);
+    await stubLaunched(reviewerId);
+
+    // Отчёт идёт через реальный MCP сервера сессии, а не через ручной backlog.move.
+    const report = { status: 'done', summary: 'Checked the notes.', backlog: [run.cardId] };
+    await window.evaluate(([target, data]) => {
+      (globalThis as unknown as { parley: { notify: (method: string, params: unknown) => void } })
+        .parley.notify('pty.input', { ref: target, data });
+    }, [ref, `STUB_MCP report ${JSON.stringify(report)}\r`] as const);
+    await expect.poll(async () => (await logs<{ session: string; tool: string; isError: boolean; text: string }>(mcpLog))
+      .find(entry => entry.session === ref.sessionId && entry.tool === 'report'), { timeout: 30_000 })
+      .toMatchObject({ isError: false, text: expect.stringContaining(`"review":["${run.cardId}"]`) });
+    const start = card('Review', run.cardId).getByRole('button', { name: `Start ${agent}`, exact: true });
+    await expect(start).toBeEnabled({ timeout: 20_000 });
+    expect((await dispatches()).filter(dispatch => dispatch.trigger === 'rule:review').map(dispatch => dispatch.cardId))
+      .toEqual([manualId]);
+    await chip.scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'board-review-rule', auditShots);
+
+    await openSchedules();
+    await expect(row(ruleName).locator('[data-schedule-every]')).toHaveText('A card enters Review');
+    await snapBoth(electronApp, window, 'schedule-table', auditShots);
+    await menu(ruleName, 'History');
+    const ruleHistory = window.getByRole('dialog', { name: `History · ${ruleName}` });
+    await expect(ruleHistory.getByRole('listitem')).toHaveCount(1, { timeout: 20_000 });
+    await expect(ruleHistory.getByRole('listitem')).toContainText(`Card ${manualId} · Running`);
+    await ruleHistory.press('Escape');
+
+    // Run now — ручной запуск, не запись истории таймера. Подготавливаем срок записи и ждём
+    // настоящего тика, не подменяя часы и не дожидаясь следующего буднего утра.
+    writeDue(home, timerId, new Date(Date.now() - 60_000));
+    const scheduled = await waitForDispatch(dispatch => dispatch.trigger === 'schedule');
+    const history = await call<ParleyAgentsMethodResults['agents.scheduleHistory']>(window, 'agents.scheduleHistory', { scheduleId: timerId });
+    expect(history.dispatches).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: scheduled.id, cardId: scheduled.cardId, workId: saved.workId, trigger: 'schedule' }),
+    ]));
+    await menu(timerName, 'History');
+    await expect(window.getByRole('dialog', { name: `History · ${timerName}` }).getByRole('listitem')
+      .filter({ hasText: `Card ${scheduled.cardId} ·` }))
+      .toContainText(`Card ${scheduled.cardId} ·`, { timeout: 20_000 });
+  });
 
   test('расписание: форма, запуск по сроку сам, пауза «agent file changed», «Resume», «Pause», «Delete»', async () => {
     // Запуск окна и подготовка до 60 с, два настоящих тика по 90 с, заглушка около 5 с, остальное и снимки — запас.
