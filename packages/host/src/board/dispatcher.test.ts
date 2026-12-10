@@ -183,9 +183,9 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     notify: (notice: { cardId: string; text: HostText }) => notices.push({ cardId: notice.cardId, text: notice.text.english, ru: notice.text.in('ru') }),
     now: () => clock,
   });
-  const delegate = () => dispatcher.delegate({
+  const delegate = (options: Partial<Parameters<typeof dispatcher.delegate>[0]> = {}) => dispatcher.delegate({
     cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-012', workId: WORK,
-    target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false,
+    target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false, ...options,
   });
   const delegateRecipe = (recipeId = 'builtin:plan-build', worktree = false) => dispatcher.delegate({
     cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-012', workId: WORK,
@@ -228,6 +228,33 @@ describe('board dispatcher: delegate and start', () => {
     });
     expect(t.row(row.id)).toMatchObject({ state: 'running', attempts: 1, retries: 0, runRef: `${WORK}/s-900`, lastSeenAt: new Date(t.now()).toISOString() });
     expect(t.store.startsSince(WORK, new Date(T0).toISOString())).toBe(1);
+  });
+
+  it('Run с start: now готов к ближайшему тику без отсчёта', async () => {
+    const t = setup();
+    const row = await t.delegate({ trigger: 'run', start: 'now' });
+    expect(row).toMatchObject({ trigger: 'run', scheduleId: null, startAt: new Date(T0).toISOString() });
+    await t.dispatcher.tick();
+    expect(t.row(row.id).state).toBe('running');
+    expect(t.created[0]!.task).toContain('Started from the Agents tab');
+  });
+
+  it('Schedule сохраняет ссылку на расписание и пишет его имя при старте', async () => {
+    const t = setup();
+    // Имя расписания появится в схеме расписаний, а схема 0.43 его ещё не хранит.
+    t.db.exec('ALTER TABLE agent_schedules ADD COLUMN name TEXT');
+    t.db.exec(`INSERT INTO agent_schedules (
+      id, name, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state,
+      next_due_at, expires_at, created_at
+    ) VALUES ('sc-1', 'Daily review', 'review', 'hash', '/p', '', 'claude', 1440, 10, 'active',
+      '2026-12-08', '2026-12-09', '2026-12-08')`);
+    const row = await t.delegate({ trigger: 'schedule', scheduleId: 'sc-1', start: 'countdown' });
+    expect(t.row(row.id)).toMatchObject({
+      trigger: 'schedule', scheduleId: 'sc-1', startAt: new Date(T0 + BOARD_START_DELAY_MS).toISOString(),
+    });
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.created[0]!.task).toContain('Started by the schedule Daily review');
   });
 
   it('Start now снимает паузу', async () => {

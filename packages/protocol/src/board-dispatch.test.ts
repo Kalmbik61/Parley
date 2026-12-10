@@ -40,6 +40,9 @@ describe('board.dispatch schemas', () => {
 });
 
 describe('DispatchView', () => {
+  it.each(['delegate', 'run', 'schedule'])('accepts %s as a dispatch trigger', (trigger) => {
+    expect(dispatchView.parse({ ...view, trigger }).trigger).toBe(trigger);
+  });
   it('parses a record and refuses internal fields', () => {
     expect(dispatchView.safeParse(view).success).toBe(true);
     for (const key of ['retries', 'ackAt', 'returnTo', 'returnTries', 'seenResult', 'seenSummaryHash']) {

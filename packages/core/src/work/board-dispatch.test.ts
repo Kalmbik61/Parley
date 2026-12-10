@@ -70,6 +70,14 @@ describe('startDecision', () => {
 });
 
 describe('runVerdict', () => {
+  it.each(['delegate', 'run', 'schedule'] as const)('%s: карточка определяет отмену, сдачу и возврат', (trigger) => {
+    const r = row({ trigger });
+    expect(runVerdict(r, obs({ takenByRun: false }), NOW)).toEqual({ kind: 'cancelled' });
+    expect(runVerdict(r, obs({ card: 'review' }), NOW)).toEqual({ kind: 'done' });
+    expect(runVerdict(r, obs({}, { lifecycle: 'closed' }), NOW)).toEqual({
+      kind: 'dead', reason: 'session-closed', returnCard: true,
+    });
+  });
   it('1: карточку увели — cancelled, кроме rule:review', () => {
     expect(runVerdict(row(), obs({ takenByRun: false }), NOW)).toEqual({ kind: 'cancelled' });
     expect(runVerdict(row({ trigger: 'rule:in-progress' }), obs({ takenByRun: false }), NOW)).toEqual({ kind: 'cancelled' });
@@ -202,6 +210,12 @@ describe('тексты', () => {
     expect(blank).toBe('');
     expect(rest.join('\n')).toContain('Board card b-012 (my_harnas): Update zod');
     expect(startText(card, 2, 'bd7').split('\n')[0]).toContain('attempt 2 of 3, board record bd7-2).');
+  });
+  it('startText: источник запуска из Agents и расписания', () => {
+    expect(startText(card, 1, 'bd7', 'run').split('\n')[0])
+      .toBe('Started from the Agents tab (attempt 1 of 3, board record bd7-1).');
+    expect(startText(card, 1, 'bd7', 'schedule', 'Daily review').split('\n')[0])
+      .toBe('Started by the schedule Daily review (attempt 1 of 3, board record bd7-1).');
   });
   it('recipeBrief: короткий — как есть; длинный — 3900 знаков и хвост, не больше 4096', () => {
     expect(recipeBrief(card)).toContain('Update zod');

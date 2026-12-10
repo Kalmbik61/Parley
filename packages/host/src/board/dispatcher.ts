@@ -43,6 +43,7 @@ export interface BoardDispatcher {
   delegate(input: {
     cardProjectPath: string; workProjectPath: string; cardId: string; workId: string; target: DispatchTarget;
     provider: string; model: string | null; worktree: boolean; trigger?: DispatchTrigger; prompt?: string;
+    scheduleId?: string; start?: 'now' | 'countdown';
   }): Promise<DispatchRow>;
   /** waiting и starting → cancelled. */
   cancel(rowId: string): DispatchRow | null;
@@ -355,12 +356,14 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     let sessionId: string;
     try {
       const lean = await deps.leanAgents();
+      const scheduleName = row.trigger === 'schedule' && row.scheduleId != null
+        ? store.scheduleName(row.scheduleId) ?? row.scheduleId : undefined;
       const created = await sessions.create({
         projectPath: row.workProjectPath,
         workId: row.workId,
         provider: row.provider,
         label: row.label ?? '',
-        task: startText({ id: row.cardId, title: card.title, details: card.details, project: path.basename(row.cardProjectPath) }, attempt, row.id),
+        task: startText(cardText(row, card), attempt, row.id, row.trigger, scheduleName),
         parent: null,
         launchBy: 'board',
         deferLaunch: true,
@@ -1185,12 +1188,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       const row = store.insert({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
         // Решение 14: у рецепта рабочие копии решают его строки — «Own worktree» записи не действует.
-        trigger, target, provider: input.provider, model: input.model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt: input.prompt ?? '',
-        state: 'waiting', reason: null, detail: '', startAt: iso(now() + BOARD_START_DELAY_MS), attempts: 0, retries: 0,
+        trigger, scheduleId: input.scheduleId ?? null, target, provider: input.provider, model: input.model, worktree: target.kind === 'recipe' ? false : input.worktree, prompt: input.prompt ?? '',
+        state: 'waiting', reason: null, detail: '', startAt: iso(now() + (input.start === 'now' ? 0 : BOARD_START_DELAY_MS)), attempts: 0, retries: 0,
         returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null,
         lastSeenAt: null, ackAt: null, doneAt: null,
       });
       changed(row.cardProjectPath);
+      if (input.start === 'now' && !ticking) arm(0);
       return row;
     },
     cancel(rowId) {

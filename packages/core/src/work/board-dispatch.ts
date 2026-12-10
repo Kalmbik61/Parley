@@ -27,7 +27,7 @@ const DETAIL_MAX = 200;
 
 export type DispatchState =
   | 'waiting' | 'starting' | 'running' | 'needs-you' | 'returning' | 'done' | 'failed' | 'cancelled' | 'expired';
-export type DispatchTrigger = 'delegate' | 'rule:in-progress' | 'rule:review';
+export type DispatchTrigger = 'delegate' | 'run' | 'schedule' | 'rule:in-progress' | 'rule:review';
 export type DispatchTarget = { kind: 'role'; role: string } | { kind: 'recipe'; recipeId: string };
 export type DispatchReason =
   | 'limit-hour' | 'limit-alive' | 'limit-work' | 'spacing'
@@ -44,6 +44,7 @@ export interface DispatchRow {
   cardId: string;
   workId: string;
   trigger: DispatchTrigger;
+  scheduleId?: string | null; // хранилище возвращает null для записей без расписания
   target: DispatchTarget; // role — 'builtin:executor', 'parley:<имя>'
   provider: string;
   model: string | null;
@@ -92,8 +93,14 @@ export function sessionLabel(cardId: string, roleTitle: string, rowId: string, a
 }
 
 // rowId — третьим аргументом: метка записи в первой строке нужна восстановлению (план её в сигнатуре не назвал).
-export function startText(card: CardText, attempt: number, rowId: string): string {
-  const first = `Started from the board by the person's Delegate (attempt ${attempt} of ${BOARD_ATTEMPTS_MAX}, ${recordTag(rowId, attempt)}).`;
+export function startText(
+  card: CardText, attempt: number, rowId: string, trigger: DispatchTrigger = 'delegate', scheduleName?: string,
+): string {
+  const schedule = scheduleName?.replace(/[\r\n]+/g, ' ').trim();
+  const origin = trigger === 'run' ? 'Started from the Agents tab'
+    : trigger === 'schedule' ? `Started by the schedule${schedule ? ` ${schedule}` : ''}`
+    : "Started from the board by the person's Delegate";
+  const first = `${origin} (attempt ${attempt} of ${BOARD_ATTEMPTS_MAX}, ${recordTag(rowId, attempt)}).`;
   return `${first}\n\n${boardCardMessage(card)}`;
 }
 
@@ -167,7 +174,7 @@ function ms(iso: string | null): number | null {
 export function runVerdict(row: DispatchRow, seen: RunObservation, now: number): RunVerdict {
   const { session, room } = seen;
   // 1. Карточку увели: не трогать.
-  if ((row.trigger === 'delegate' || row.trigger === 'rule:in-progress') && !seen.takenByRun) {
+  if (row.trigger !== 'rule:review' && !seen.takenByRun) {
     return { kind: 'cancelled' };
   }
   // 2. Сдано.

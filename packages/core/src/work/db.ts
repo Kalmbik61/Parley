@@ -437,6 +437,15 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 17, up: (db) => db.exec(SCHEMA_AGENT_RUNS) },
   // 18: записи диспетчера доски (план доски, задача 1.2): таблицы пока пусты, читает и пишет их хост позже.
   { version: 18, up: (db) => db.exec(SCHEMA_BOARD_DISPATCH) },
+  // 19: связь запуска диспетчера с расписанием (Agents v2, задача 7.1).
+  {
+    version: 19,
+    up: (db) => {
+      db.exec(SCHEMA_BOARD_DISPATCH);
+      const has = db.prepare('PRAGMA table_info(board_dispatch)').all().some((column) => column['name'] === 'schedule_id');
+      if (!has) db.exec('ALTER TABLE board_dispatch ADD COLUMN schedule_id TEXT');
+    },
+  },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

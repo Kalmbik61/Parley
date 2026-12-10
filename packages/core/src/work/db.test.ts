@@ -70,16 +70,16 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 18', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 19', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(18);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(19);
     expect(existsSync(home)).toBe(false);
 
     workDb();
 
     expect(existsSync(path.join(home, 'parley.db'))).toBe(true);
     expect(pragma('journal_mode')).toBe('wal');
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
   });
 
   it('шаг 4 создаёт таблицы Assistant Core: idempotency_key уникален, состояния ограничены', () => {
@@ -157,7 +157,7 @@ describe('workDb', () => {
     closeWorkDb();
 
     expect(indexColumns('messages_sender')).toEqual(['project_path', 'work_id', 'room_id', 'sender', 'seq']);
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
     expect(workDb().prepare('SELECT id, sender FROM messages').all()).toEqual([{ id: 'm-01', sender: 'human' }]);
     expect(workDb().prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
   });
@@ -191,7 +191,7 @@ describe('workDb', () => {
   it('база версии 1 (письма в entries) поднимается до 2 при открытии: письмо в таблице с кандидатом, строки message ушли, версия работы прежняя', () => {
     writeV1(goodLetter);
 
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
 
     const db = workDb();
     expect(db.prepare('SELECT seq, id, sender, recipients, body FROM messages').all()).toEqual([
@@ -218,7 +218,7 @@ describe('workDb', () => {
     check.prepare(`UPDATE entries SET json = ?`).run(goodLetter);
     check.close();
 
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
   });
 
   it('отдаёт один и тот же дескриптор, пока PARLEY_HOME не меняется', () => {
@@ -230,7 +230,7 @@ describe('workDb', () => {
     insertEntry('w-0001', 'a');
     closeWorkDb();
 
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
     const works = workDb().prepare('SELECT id FROM works').all();
     expect(works).toEqual([{ id: 'w-0001' }]);
     expect(countEntries()).toBe(1);
@@ -582,7 +582,7 @@ describe('реестр миграций', () => {
       db.prepare(
         `INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES ('/p', 'w-0001', 'Work', 'active', '2026-12-07T00:00:00.000Z', '{}', '{}')`,
       ).run();
-      runMigrations(db);
+      runMigrations(db, MIGRATIONS.slice(0, 18));
       expect(version(db)).toBe(18);
       expect(tables(db)).toEqual(expect.arrayContaining(['board_dispatch', 'board_dispatch_starts', 'board_dispatch_clock']));
       expect(db.prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
@@ -598,11 +598,40 @@ describe('реестр миграций', () => {
     try {
       runMigrations(db, MIGRATIONS.slice(0, 17));
       db.exec('PRAGMA user_version = 18');
-      runMigrations(db);
+      runMigrations(db, MIGRATIONS.slice(0, 18));
       expect(tables(db)).not.toContain('board_dispatch');
       db.exec(SCHEMA_BOARD_DISPATCH);
       expect(tables(db)).toEqual(expect.arrayContaining(['board_dispatch', 'board_dispatch_starts', 'board_dispatch_clock']));
       expect(() => db.exec(SCHEMA_BOARD_DISPATCH)).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('шаг 19 добавляет nullable schedule_id на пустой базе', () => {
+    const db = workDb();
+    expect(db.prepare('PRAGMA table_info(board_dispatch)').all()).toContainEqual(
+      expect.objectContaining({ name: 'schedule_id', type: 'TEXT', notnull: 0 }),
+    );
+  });
+
+  it('база 0.43 (схема 18) сохраняет запись Delegate при добавлении schedule_id', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 18));
+      expect(version(db)).toBe(18);
+      expect(db.prepare('PRAGMA table_info(board_dispatch)').all().map((column) => column['name']))
+        .not.toContain('schedule_id');
+      db.exec(`INSERT INTO board_dispatch (
+        id, card_project_path, work_project_path, card_id, work_id, trigger, target_json, provider,
+        worktree, state, start_at, created_at, updated_at
+      ) VALUES ('bd1', '/p', '/p', 'b-001', 'w-0001', 'delegate', '{}', 'claude', 0, 'waiting',
+        '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')`);
+      runMigrations(db);
+      expect(version(db)).toBe(19);
+      expect(db.prepare('SELECT id, trigger, schedule_id FROM board_dispatch').get())
+        .toEqual({ id: 'bd1', trigger: 'delegate', schedule_id: null });
+      expect(() => MIGRATIONS[18]!.up(db)).not.toThrow();
     } finally {
       db.close();
     }

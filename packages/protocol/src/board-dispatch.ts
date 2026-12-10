@@ -22,7 +22,7 @@ export const dispatchReason = z.enum([
   'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed',
   'previous-run-open',
 ]);
-export const dispatchTrigger = z.enum(['delegate', 'rule:in-progress', 'rule:review']);
+export const dispatchTrigger = z.enum(['delegate', 'run', 'schedule', 'rule:in-progress', 'rule:review']);
 export const dispatchTarget = z.union([
   z.strictObject({ kind: z.literal('role'), role: z.string().min(1).max(512) }),
   z.strictObject({ kind: z.literal('recipe'), recipeId: z.string().min(1).max(512) }),
