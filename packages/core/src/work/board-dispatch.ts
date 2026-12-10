@@ -1,5 +1,5 @@
 // Чистые правила диспетчера доски: числа, тексты, решения. Ввода-вывода нет, время приходит аргументом.
-import { boardCardMessage } from './board-card.js';
+import { boardCardMessage, type BacklogState } from './board-card.js';
 
 export const BOARD_START_DELAY_MS = 120_000;
 export const BOARD_STARTS_PER_HOUR = 6; // начатых попыток на работу за скользящий час
@@ -20,6 +20,7 @@ export const BOARD_OVERDUE_MAX_MS = 30 * 60_000;
 export const BOARD_BRIEF_MAX = 4096;
 export const BOARD_FINISHED_PER_CARD = 20; // завершённых записей на карточку: столько показывает окно и столько оставляет prune
 export const BOARD_READ_FAILURES_MAX = 3; // подряд неудачных чтений карты или доски одной работы → needs-you: silent
+export const RULE_PROMPT_MAX = 4096;
 
 const BRIEF_CUT = 3900;
 const BRIEF_TAIL = 'The card continues on the board: read it with backlog_list.';
@@ -70,6 +71,29 @@ export interface DispatchRow {
 }
 
 export type CardText = Parameters<typeof boardCardMessage>[0];
+
+export type RuleColumn = 'in-progress' | 'review';
+export interface ColumnRule {
+  column: RuleColumn;
+  target: DispatchTarget;
+  provider: string;
+  prompt: string;
+  worktree: boolean;
+}
+
+export function ruleOnMove(
+  rule: ColumnRule | null,
+  move: { from: BacklogState; to: BacklogState; by: 'human' | 'agent' },
+): { start: true } | { start: false; offer: boolean } {
+  if (!rule || move.from === move.to || move.to !== rule.column) return { start: false, offer: false };
+  return move.by === 'human' ? { start: true } : { start: false, offer: true };
+}
+
+export function reviewTask(card: CardText, prompt: string, handedIn: { label: string; summary: string } | null): string {
+  const parts = prompt ? [prompt, boardCardMessage(card)] : [boardCardMessage(card)];
+  if (handedIn) parts.push(`Handed in by ${handedIn.label}: ${handedIn.summary.slice(0, 2000)}`);
+  return parts.join('\n\n').slice(0, 8000);
+}
 
 export const ALIVE_STATES: ReadonlySet<DispatchState> = new Set<DispatchState>([
   'waiting', 'starting', 'running', 'needs-you', 'returning',
