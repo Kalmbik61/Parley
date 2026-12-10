@@ -1,20 +1,37 @@
 /** Вид доски: шапка с фильтром и Refresh, четыре колонки, пустая доска и открытая карточка. */
 import { useEffect, useMemo, useState } from 'react';
+import type { ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import type { ParleyBridge } from '../../shared/bridge.js';
+import type { DragItem } from '../layout/dnd.js';
+import { useHostSupports } from '../lib/capabilities.js';
+import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
+import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
 import { folderName } from '../sidebar/sort.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
-import { boardColumns, cardKey, filterProjects, resolveTaken } from './board-model.js';
-import type { BoardCard, BoardFilter } from './board-model.js';
+import { boardColumns, boardProjects, cardKey, filterProjects, findBacklogCard, resolveTaken } from './board-model.js';
+import type { BoardCard, BoardFilter, BoardProject } from './board-model.js';
 import { useBoardProjects, useBoardStore } from './board-store.js';
+import { startColumnRule } from './board-actions.js';
 import { BoardCardView } from './BoardCardView.js';
 import { BoardColumn } from './BoardColumn.js';
 import { CardDialog } from './CardDialog.js';
+import { useDispatchStore } from './dispatch-store.js';
+import { cardDispatch } from './dispatch-text.js';
 import { NewTaskForm } from './NewTaskForm.js';
 import { ProjectMenu } from './ProjectMenu.js';
 import { SuggestedStrip } from './SuggestedStrip.js';
 import { targetInfo } from './target-info.js';
+
+type RuleColumn = 'in-progress' | 'review';
+
+function columnRule(schedules: readonly ScheduleView[], project: BoardProject, column: RuleColumn): ScheduleView | undefined {
+  if (project.inbox) return undefined;
+  const rules = schedules.filter(row => row.kind === 'column' && row.columnKey === column);
+  return rules.find(row => row.projectPath === project.projectPath)
+    ?? rules.find(row => row.projectPath === project.key || project.paths.includes(row.projectPath));
+}
 
 const filterValue = (filter: BoardFilter, keys: ReadonlyMap<string, string>): string => {
   if (filter.kind === 'inbox') return 'inbox';
@@ -30,6 +47,10 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
   const setFilter = useBoardStore(state => state.setFilter);
   const refresh = useBoardStore(state => state.refresh);
   const projects = useBoardProjects();
+  const rulesSupported = useHostSupports('board.dispatch.startRule');
+  const editRulesSupported = useHostSupports('agents.saveSchedule');
+  const schedules = useParleyAgentsStore(state => state.schedules);
+  const [ruleForm, setRuleForm] = useState<{ id: string | null; projectPath: string; column: RuleColumn } | null>(null);
   const entries = useWorksStore(state => state.entries);
   const activity = useActivityStore(state => state.byRef);
   const [showOlder, setShowOlder] = useState(false);
@@ -73,9 +94,35 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
     card.state === 'in-progress' || card.state === 'review' || opened === card
       ? targetInfo(resolveTaken(card.item.taken, card.project, entries), activity, now)
       : null;
-  const renderCard = (card: BoardCard): JSX.Element => (
-    <BoardCardView key={cardKey(card)} bridge={bridge} card={card} target={infoFor(card)} onOpen={next => setOpenKey(cardKey(next))} />
-  );
+  const ruleFor = (card: BoardCard): ScheduleView | undefined => {
+    if (!rulesSupported || (card.state !== 'backlog' && card.state !== 'review')) return undefined;
+    const rule = columnRule(schedules, card.project, card.state === 'backlog' ? 'in-progress' : 'review');
+    return rule?.state === 'active' ? rule : undefined;
+  };
+  const renderCard = (card: BoardCard): JSX.Element => {
+    const rule = ruleFor(card);
+    return <BoardCardView key={cardKey(card)} bridge={bridge} card={card} target={infoFor(card)} onOpen={next => setOpenKey(cardKey(next))}
+      rule={rule === undefined ? undefined : { agent: rule.agentName ?? rule.agent, projectPath: rule.projectPath }} />;
+  };
+  const ruleProjects = filtered.filter(project => !project.inbox);
+  const ruleControls = (column: RuleColumn) => rulesSupported && editRulesSupported ? ruleProjects.map(project => {
+    const rule = columnRule(schedules, project, column);
+    return {
+      key: project.key, project: project.title, agent: rule === undefined ? null : (rule.agentName ?? rule.agent),
+      open: () => setRuleForm({ id: rule?.id ?? null, projectPath: rule?.projectPath ?? project.projectPath, column }),
+    };
+  }) : [];
+  const inProgressDrop = {
+    projectPaths: rulesSupported ? ruleProjects.filter(project => columnRule(schedules, project, 'in-progress')?.state === 'active').map(project => project.projectPath) : [],
+    onCard: ({ projectPath, id, index, title }: Extract<DragItem, { kind: 'card' }>): void => {
+      const { slots, inboxPath, sending } = useBoardStore.getState();
+      const card = findBacklogCard(boardProjects(slots, inboxPath), projectPath, id, index, title);
+      if (card === null || sending.has(cardKey(card))) return;
+      const rule = columnRule(useParleyAgentsStore.getState().schedules, card.project, 'in-progress');
+      const rows = useDispatchStore.getState().rows.get(card.project.projectPath) ?? [];
+      if (rule?.state === 'active' && cardDispatch(rows, id).alive === null) void startColumnRule(bridge, card, rule.projectPath);
+    },
+  };
 
   const onFilter = (value: string): void => {
     if (value === 'all') setFilter({ kind: 'all' });
@@ -139,8 +186,12 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
       ) : null}
       <div className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto">
         <BoardColumn title={S.board.columns.backlog} count={columns.backlog.length} top={backlogTop}>{columns.backlog.map(renderCard)}</BoardColumn>
-        <BoardColumn title={S.board.columns.inProgress} count={columns.inProgress.length}>{columns.inProgress.map(renderCard)}</BoardColumn>
-        <BoardColumn title={S.board.columns.review} count={columns.review.length}>{columns.review.map(renderCard)}</BoardColumn>
+        <BoardColumn title={S.board.columns.inProgress} count={columns.inProgress.length} rules={ruleControls('in-progress')} drop={inProgressDrop}>
+          {columns.inProgress.map(renderCard)}
+        </BoardColumn>
+        <BoardColumn title={S.board.columns.review} count={columns.review.length} rules={ruleControls('review')}>
+          {columns.review.map(renderCard)}
+        </BoardColumn>
         <BoardColumn title={S.board.columns.done} count={columns.done.length}>
           {doneCards.map(renderCard)}
           {columns.olderDone.length > 0 && (
@@ -152,6 +203,7 @@ export function BoardView({ bridge }: { bridge: ParleyBridge }): JSX.Element {
           )}
         </BoardColumn>
       </div>
+      {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}
       <CardDialog bridge={bridge} card={opened} target={opened === null ? null : infoFor(opened)} onClose={() => setOpenKey(null)} />
     </div>
   );

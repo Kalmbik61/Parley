@@ -15,7 +15,7 @@ import { useConsentsStore } from '../store/consents.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { dndId, type DragSourceData } from '../layout/dnd.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
-import { moveCard, returnCard } from './board-actions.js';
+import { moveCard, returnCard, startColumnRule } from './board-actions.js';
 import { cardKey, resolveTaken } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
@@ -28,14 +28,20 @@ import { useDispatchProgress } from './use-dispatch-progress.js';
 import { DelegateDialog } from './DelegateDialog.js';
 import { SendToMenu } from './SendToMenu.js';
 import type { ActivityByRef, TargetInfo } from './target-info.js';
-import type { ConsentCard } from '@parley/protocol';
+import type { ConsentCard, DispatchView } from '@parley/protocol';
 
 const NO_ACTIVITY: ActivityByRef = {};
 const NO_CONSENTS: readonly ConsentCard[] = [];
 
-export interface BoardCardViewProps { bridge: BoardBridge; card: BoardCard; target: TargetInfo | null; onOpen(card: BoardCard): void }
+export interface BoardCardViewProps {
+  bridge: BoardBridge;
+  card: BoardCard;
+  target: TargetInfo | null;
+  onOpen(card: BoardCard): void;
+  rule?: { agent: string; projectPath: string } | undefined;
+}
 
-export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewProps): JSX.Element {
+export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardViewProps): JSX.Element {
   const { item, project, state } = card;
   const showTarget = state === 'in-progress' || state === 'review';
   const entries = useWorksStore(s => s.entries);
@@ -47,6 +53,12 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
   const dispatchSupported = useDispatchStore(s => s.supported);
   const dispatchRows = useDispatchStore(s => dispatchSupported ? s.rows.get(project.projectPath) : undefined);
   const { alive, last } = dispatchRows === undefined ? { alive: null, last: null } : cardDispatch(dispatchRows, item.id ?? null);
+  // Запись исполнения и запуски из прошлых визитов в Review не заменяют запуск правила текущего визита.
+  const reviewRun = state !== 'review' || item.id == null ? undefined : dispatchRows?.filter(row =>
+    row.trigger === 'rule:review' && row.cardId === item.id && (item.review === undefined || row.createdAt >= item.review),
+  ).reduce<DispatchView | undefined>((latest, row) =>
+    latest === undefined || row.createdAt >= latest.createdAt ? row : latest, undefined);
+  const reviewFailure = reviewRun?.state === 'failed' || reviewRun?.state === 'expired' ? reviewRun : null;
   const agentOutcome = alive === null && dispatchRows !== undefined ? cardAgentOutcome(dispatchRows, item.id ?? null) : null;
   const dispatch = alive ?? agentOutcome;
   const agent = dispatch?.agent;
@@ -81,6 +93,7 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
     setNodeRef(el);
   }, [setNodeRef]);
   const toBacklog = (): void => { void moveCard(bridge, card, 'backlog'); };
+  const startRule = (): void => { if (rule !== undefined) void startColumnRule(bridge, card, rule.projectPath); };
   return (
     <li ref={setCardNode} {...listeners} className="flex min-w-0 flex-col gap-1.5 rounded-lg bg-card p-2.5 text-sm" data-board-card={item.id ?? undefined}>
       <div className="flex min-w-0 items-start gap-1">
@@ -95,6 +108,9 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {state === 'backlog' && rule !== undefined && alive === null && sendingTo === undefined && (
+              <DropdownMenuItem data-card-action="start-rule" onSelect={startRule}>{S.board.ruleStart(rule.agent)}</DropdownMenuItem>
+            )}
             {state === 'backlog' && <DropdownMenuItem data-card-action="done" onSelect={() => { void moveCard(bridge, card, 'done'); }}>{S.board.markDone}</DropdownMenuItem>}
             {state === 'in-progress' && <DropdownMenuItem data-card-action="review" onSelect={() => { void moveCard(bridge, card, 'review'); }}>{S.board.moveToReview}</DropdownMenuItem>}
             {state !== 'backlog' && <DropdownMenuItem data-card-action="backlog" onSelect={toBacklog}>{S.board.backToBacklog}</DropdownMenuItem>}
@@ -147,7 +163,7 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
           </div>
         </div>
       )}
-      {dispatch !== null && line !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
+      {dispatch !== null && dispatch !== reviewFailure && line !== '' && (agent != null || state === 'backlog' || state === 'in-progress') && (
         <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground" data-board-dispatch={dispatch.state}>
           <span className={dispatch.state === 'waiting' ? 'min-w-0 truncate' : 'line-clamp-3 min-w-0 [overflow-wrap:anywhere]'} title={line}>{line}</span>
           {agent != null && dispatch.state === 'waiting' && (
@@ -200,6 +216,9 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
       )}
       {state === 'review' && !returning && (
         <div className="flex flex-wrap gap-1.5">
+          {rule !== undefined && reviewRun === undefined && (
+            <Button type="button" size="sm" variant="outline" data-card-action="start-rule" onClick={startRule}>{S.board.ruleStart(rule.agent)}</Button>
+          )}
           <Button type="button" size="sm" data-card-action="accept" onClick={() => { void moveCard(bridge, card, 'done'); }}>{S.board.accept}</Button>
           <Button type="button" size="sm" variant="outline" data-card-action="return" disabled={returnDisabled}
             {...(returnDisabled ? { title: S.board.targetGone } : null)} onClick={() => setReturning(true)}>{S.board.return}</Button>
@@ -216,6 +235,11 @@ export function BoardCardView({ bridge, card, target, onOpen }: BoardCardViewPro
         </div>
       )}
       {state === 'review' && item.review !== undefined && <div className="text-xs text-muted-foreground">{S.board.reported(relativeTimeAgo(item.review, now))}</div>}
+      {reviewFailure !== null && (
+        <div className="min-w-0 text-xs text-destructive [overflow-wrap:anywhere]" data-board-review-failed="">
+          {S.board.reviewRunFailed(reviewFailure.detail || (reviewFailure.reason === null ? S.board.failed : S.board.dispatch.reason[reviewFailure.reason]))}
+        </div>
+      )}
       {state === 'done' && item.done !== undefined && <div className="text-xs text-muted-foreground">{S.board.doneOn(item.done)}</div>}
     </li>
   );

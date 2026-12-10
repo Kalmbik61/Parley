@@ -52,14 +52,18 @@ async function applyCall<M extends 'backlog.move' | 'backlog.update' | 'backlog.
   useBoardStore.getState().apply(snapshot as BacklogSnapshot);
 }
 
+export async function startColumnRule(bridge: BoardBridge, card: BoardCard, projectPath = card.project.projectPath): Promise<void> {
+  await guard(bridge, card, async () => {
+    const { id } = await ensureId(bridge, card);
+    await bridge.call('board.dispatch.startRule', { projectPath, cardId: id });
+  });
+}
+
 export async function moveCard(bridge: BoardBridge, card: BoardCard, to: BacklogState): Promise<void> {
+  if (card.state === 'backlog' && to === 'in-progress') return startColumnRule(bridge, card);
   await guard(bridge, card, async () => {
     const { id, version } = await ensureId(bridge, card);
-    if (card.state === 'backlog' && to === 'in-progress') {
-      await bridge.call('board.dispatch.startRule', { projectPath: card.project.projectPath, cardId: id });
-    } else {
-      await applyCall(bridge, 'backlog.move', { projectPath: card.project.projectPath, id, version, to });
-    }
+    await applyCall(bridge, 'backlog.move', { projectPath: card.project.projectPath, id, version, to });
   });
 }
 

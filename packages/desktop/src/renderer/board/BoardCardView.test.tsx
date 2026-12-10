@@ -209,6 +209,25 @@ describe('BoardCardView · диспетчер', () => {
 
   const mira = { stem: 'mira', name: 'Mira North', color: 'teal', mode: 'session' } as const;
 
+  it('показывает ошибку текущего запуска правила под карточкой Review', () => {
+    const review = '2026-12-01T00:00:00.000Z';
+    put([record({ trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Provider unavailable', createdAt: review })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { review })} target={null} onOpen={vi.fn()} rule={{ agent: 'Reviewer', projectPath: '/p' }} /></ul>);
+    expect(screen.getByText('Review run failed: Provider unavailable')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start Reviewer' })).toBeNull();
+  });
+
+  it('не принимает запись исполнения или предыдущего визита в Review за текущий запуск проверки', () => {
+    const review = '2026-12-01T00:00:00.000Z';
+    put([
+      record({ trigger: 'rule:in-progress', state: 'done' }),
+      record({ id: 'bd8', trigger: 'rule:review', state: 'failed', createdAt: '2026-11-30T00:00:00.000Z' }),
+    ]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { review })} target={null} onOpen={vi.fn()} rule={{ agent: 'Reviewer', projectPath: '/p' }} /></ul>);
+    expect(screen.getByRole('button', { name: 'Start Reviewer' })).toBeTruthy();
+    expect(screen.queryByText(/^Review run failed:/)).toBeNull();
+  });
+
   it('показывает аватар, имя, провайдер, режим и полосу отсчёта', () => {
     vi.useFakeTimers();
     try {

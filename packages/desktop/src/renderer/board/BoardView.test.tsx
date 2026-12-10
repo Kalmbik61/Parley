@@ -1,8 +1,13 @@
+import { DndContext, PointerSensor, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from '@dnd-kit/core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BacklogSnapshot } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { layoutCollision } from '../layout/dnd.js';
+import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
+import { makeSchedule } from '../parley-agents/fixtures.js';
+import { useHostStore } from '../store/host.js';
 import { useActivityStore } from '../store/activity.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
@@ -12,6 +17,7 @@ import { useDictationStore } from '../voice/dictation-store.js';
 import type { BacklogRow } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardSlot } from './board-store.js';
+import { useDispatchStore } from './dispatch-store.js';
 import { BoardView } from './BoardView.js';
 
 const focus = vi.hoisted(() => ({ applyFocusTarget: vi.fn(() => true), buildFocusTargetDeps: vi.fn(() => ({})) }));
@@ -231,5 +237,133 @@ describe('BoardView', () => {
     await waitFor(() => expect(useDictationStore.getState().phase).toBe('recording'));
     expect(useDictationStore.getState().targetId).toBe('board:new-task');
     expect(taskField().value).toBe('Keep me');
+  });
+});
+
+describe('BoardView · правила колонок', () => {
+  const rule = (columnKey: 'in-progress' | 'review', agentName: string, projectPath = '/p') => makeSchedule(columnKey + projectPath, {
+    columnKey, kind: 'column', when: null, projectPath, workId: 'w-01', agentName, task: 'Handle this card',
+  });
+  const ipRule = rule('in-progress', 'Builder');
+  const reviewRule = rule('review', 'Reviewer');
+  const rect = { left: 24, top: 0, width: 80, height: 60, right: 104, bottom: 60 };
+  // jsdom не вычисляет геометрию: зарегистрированным целям подставляем прямоугольник колонки.
+  const collision: CollisionDetection = args => layoutCollision('work')({
+    ...args, droppableRects: new Map(args.droppableContainers.map(container => [container.id, rect])),
+  });
+
+  function DragBoard({ onEnd }: { onEnd: (event: DragEndEvent) => void }): JSX.Element {
+    const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+    return <DndContext sensors={sensors} collisionDetection={collision} onDragEnd={onEnd}><BoardView bridge={bridge} /></DndContext>;
+  }
+
+  async function dragCard(title = 'Item 1'): Promise<void> {
+    const source = within(column(S.board.columns.backlog)).getByText(title).closest('li')!;
+    fireEvent.pointerDown(source, { isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(document, { isPrimary: true, clientX: 30, clientY: 10 });
+    await act(async () => {});
+    fireEvent.pointerMove(document, { isPrimary: true, clientX: 32, clientY: 10 });
+    await act(async () => {});
+    fireEvent.pointerUp(document, { isPrimary: true, clientX: 32, clientY: 10 });
+    await act(async () => {});
+  }
+
+  beforeEach(() => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['agents.saveSchedule', 'board.dispatch.startRule'] } });
+    useDispatchStore.setState({ supported: true, rows: new Map() });
+    useParleyAgentsStore.setState({
+      schedules: [], agents: [{ stem: 'a', id: 'parley:a', name: 'Builder', description: '', hash: 'h', tools: [], color: 'clay', mode: 'session' }],
+    });
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p' })] });
+    call.mockImplementation(async (method: string) => {
+      if (method === 'providers.list') return { providers: [{ id: 'claude', label: 'Claude', available: true, agentModes: { session: { ok: true } } }] };
+      if (method === 'agents.schedules') return { schedules: [], budget: { spentMinutes: 0, reservedMinutes: 0, limitMinutes: 180 } };
+      return { row: null };
+    });
+    fill([['/p', slot(snap('/p', [{}, { taken: 'w-01/s-01', review: '2026-12-01T00:00:00.000Z' }]))]]);
+  });
+  afterEach(() => {
+    useHostStore.setState({ status: { state: 'connecting' } });
+    useDispatchStore.setState({ supported: false, rows: new Map() });
+    useParleyAgentsStore.setState({ agents: [], schedules: [] });
+    call.mockReset();
+  });
+
+  it('показывает чипы и меню только у In progress и Review, а чип открывает правку правила', async () => {
+    useParleyAgentsStore.setState({ schedules: [ipRule, reviewRule] });
+    render(<DragBoard onEnd={vi.fn()} />);
+    for (const key of ['backlog', 'inProgress', 'review', 'done'] as const) {
+      const region = within(column(S.board.columns[key]));
+      const agent = key === 'inProgress' ? 'Builder' : key === 'review' ? 'Reviewer' : null;
+      const menu = region.queryByRole('button', { name: /column actions/i });
+      if (agent === null) {
+        expect(region.queryByRole('button', { name: /starts here/ })).toBeNull();
+        expect(menu).toBeNull();
+      } else {
+        expect(region.getByRole('button', { name: `${agent} starts here` })).toBeTruthy();
+        fireEvent.keyDown(menu!, { key: 'Enter' });
+        expect(await screen.findByRole('menuitem', { name: 'Column rule…' })).toBeTruthy();
+        fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+      }
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Reviewer starts here' }));
+    expect(await screen.findByRole('dialog', { name: S.parleyAgents.schedules.form.titleEdit })).toBeTruthy();
+    expect((screen.getByLabelText(S.parleyAgents.schedules.form.rulePrompt) as HTMLTextAreaElement).value).toBe('Handle this card');
+  });
+
+  it('из меню открывает новую форму с проектом и выбранной колонкой', async () => {
+    render(<DragBoard onEnd={vi.fn()} />);
+    fireEvent.keyDown(within(column(S.board.columns.inProgress)).getByRole('button', { name: /column actions/i }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Column rule…' }));
+    const dialog = await screen.findByRole('dialog', { name: S.parleyAgents.schedules.form.titleNew });
+    expect(within(dialog).getByRole('combobox', { name: S.parleyAgents.schedules.form.columnKey }).textContent).toBe(S.board.columns.inProgress);
+    expect(within(dialog).getByText('/p')).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText(S.parleyAgents.schedules.form.rulePrompt), { target: { value: 'Build this card' } });
+    const save = within(dialog).getByRole<HTMLButtonElement>('button', { name: S.parleyAgents.schedules.form.save });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(call).toHaveBeenCalledWith('agents.saveSchedule', expect.objectContaining({
+      id: null, kind: 'column', columnKey: 'in-progress', projectPath: '/p', workId: 'w-01', agent: 'a', task: 'Build this card', when: null,
+    })));
+  });
+
+  it('бросок из Backlog делегирует через startRule и не двигает карточку', async () => {
+    useParleyAgentsStore.setState({ schedules: [ipRule] });
+    const ended = vi.fn();
+    render(<DragBoard onEnd={ended} />);
+    await dragCard();
+    expect(ended).toHaveBeenCalledOnce();
+    expect(ended.mock.calls[0]?.[0].over).not.toBeNull();
+    expect(call.mock.calls).toEqual([['board.dispatch.startRule', { projectPath: '/p', cardId: 'b-001' }]]);
+    expect(within(column(S.board.columns.backlog)).getByText('Item 1')).toBeTruthy();
+  });
+
+  it.each([
+    ['без правила', []],
+    ['с правилом другого проекта', [rule('in-progress', 'Other', '/other')]],
+    ['с правилом на паузе', [{ ...ipRule, state: 'paused' as const }]],
+  ] as const)('отклоняет бросок %s', async (_label, schedules) => {
+    useParleyAgentsStore.setState({ schedules: [...schedules] });
+    useBoardStore.setState(state => ({ slots: new Map([...state.slots, ['/other', slot(snap('/other', []))]]) }));
+    const ended = vi.fn();
+    render(<DragBoard onEnd={ended} />);
+    await dragCard();
+    expect(ended).toHaveBeenCalledOnce();
+    expect(ended.mock.calls[0]?.[0].over).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('Start в меню Backlog и на карточке Review использует startRule', async () => {
+    useParleyAgentsStore.setState({ schedules: [ipRule, reviewRule] });
+    render(<DragBoard onEnd={vi.fn()} />);
+    fireEvent.keyDown(within(column(S.board.columns.backlog)).getByRole('button', { name: S.board.cardMenu }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Start Builder' }));
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.click(within(column(S.board.columns.review)).getByRole('button', { name: 'Start Reviewer' }));
+    await waitFor(() => expect(call.mock.calls).toEqual([
+      ['board.dispatch.startRule', { projectPath: '/p', cardId: 'b-001' }],
+      ['board.dispatch.startRule', { projectPath: '/p', cardId: 'b-002' }],
+    ]));
   });
 });
