@@ -14,7 +14,7 @@ export function makeRoomNumbers(patch: Partial<RoomNumbers> = {}): RoomNumbers {
 
 /** `compact` версии 2; ключ `''` в `rooms` и `unread.rooms` — прямые письма. */
 export function makeCompactMail(patch: Partial<MapCompactMail> = {}): MapCompactMail {
-  return { version: 2, rooms: {}, unread: { letters: 0, rooms: {} }, mentionCandidates: [], cut: [], omitted: {}, ...patch };
+  return { version: 2, rooms: {}, unread: { letters: 0, rooms: {} }, mentionCandidates: [], callbackCandidates: [], cut: [], omitted: {}, ...patch };
 }
 
 /** Работа с компактной картой версии 2; письма карты (`messages`) — то, что окно держит само. */

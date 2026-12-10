@@ -86,7 +86,7 @@ import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOO
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
 import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
-import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
+import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireCallback, requireOpenRoom, returnMember } from '../work/rooms.js';
 import { agentStatus, asleepHint } from '../work/session-state.js';
 import { SWARM_COVERAGES, swarmOfSession } from '../work/swarms.js';
 import type { SwarmCoverage } from '../work/swarms.js';
@@ -549,7 +549,7 @@ export const TOOLS: Tool[] = [
     name: 'send_message',
     annotations: WRITES,
     description:
-      "Send a message: direct to one addressee, or with room to some of the room's participants (no to = all of them). Answer only a question: a note and a decision need no answer. A stuck addressee still gets it; the answer carries a warning.",
+      "Send a message: direct to one addressee, or with room to some of the room's participants (no to = all of them). Answer only a question: a note, decision and callback need no answer. callback is a lead broadcast in a discussion room. A stuck addressee still gets it; the answer carries a warning.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -564,7 +564,7 @@ export const TOOLS: Tool[] = [
         kind: {
           type: 'string',
           enum: [...MESSAGE_KINDS],
-          description: 'question — answer expected; decision — we agreed; note — default.',
+          description: 'question — answer expected; decision — we agreed; callback — lead broadcast in a discussion room; note — default.',
         },
         room: { type: 'string' },
         replyTo: {
@@ -616,6 +616,21 @@ export const TOOLS: Tool[] = [
         session: { type: 'string' },
       },
       required: ['room', 'session'],
+    },
+  },
+  {
+    name: 'return_from_room',
+    annotations: WRITES,
+    description:
+      'Return a session from the room: the live lead may return any member, and a member may return itself. A closed caller is refused; a closed member may be returned. The feed shows "@s04 left the room".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room: { type: 'string' },
+        session: { type: 'string' },
+      },
+      required: ['room', 'session'],
+      additionalProperties: false,
     },
   },
   {
@@ -1430,6 +1445,9 @@ async function sendMessage(
       // Запись в комнату: архивная отказывает текстом `RoomRuleError`. Чтение (`requireRoom`) архивную комнату отдаёт.
       const room = requireOpenRoom(current, roomId);
       const lead = liveLead(current, room);
+      if (kind === 'callback') {
+        requireCallback(current, roomId, sessionId, to);
+      }
       if (room.ownerId === sessionId) assertDeliverable(current, sessionId);
       const ownerToLead = room.ownerId === sessionId && to.length === 1 && to[0] === lead;
       const leadToOwner = lead === sessionId && room.ownerId !== null && to.length === 1 && to[0] === room.ownerId;
@@ -1473,6 +1491,9 @@ async function sendMessage(
       // Цитата живёт в ленте комнаты: у прямого письма её нет, и молча отбросить `replyTo` значило бы
       // обмануть агента, ждущего цитаты.
       if (replyTo !== null) throw new Error('replyTo works only together with room');
+      if (kind === 'callback') {
+        throw new Error('callback requires a room');
+      }
       if (to.length !== 1) {
         throw new Error('without room, exactly one addressee in to is required');
       }
@@ -1669,6 +1690,31 @@ async function addToRoom(
     assertNotSwarmMember(current, target);
     assertNotInHumanRoom(current, sessionId, target, roomId);
     messageId = addMemberByLead(current, letters, roomId, sessionId, target).id;
+  });
+  return { messageId };
+}
+
+async function returnFromRoom(
+  context: McpContext,
+  sessionId: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const roomId = stringArg(args, 'room');
+  const target = stringArg(args, 'session');
+
+  let messageId = '';
+  await updateMap(context.projectPath, context.workId, (current, letters) => {
+    const caller = requireSession(current, sessionId);
+    if (caller.lifecycle === 'closed') {
+      throw new Error(`session ${sessionId} is closed: it cannot return a member`);
+    }
+    const room = requireOpenRoom(current, roomId);
+    if (target !== sessionId && liveLead(current, room) !== sessionId) {
+      throw new Error(
+        `session ${sessionId} cannot return ${target} from room ${roomId}: only the live lead or the member itself can`,
+      );
+    }
+    messageId = returnMember(current, letters, roomId, target).id;
   });
   return { messageId };
 }
@@ -1965,6 +2011,7 @@ async function dispatch(
   if (name === 'check_inbox') return checkInbox(context, sessionId);
   if (name === 'create_room') return createRoom(context, sessionId, args);
   if (name === 'add_to_room') return addToRoom(context, sessionId, args);
+  if (name === 'return_from_room') return returnFromRoom(context, sessionId, args);
   if (name === 'archive_room') return archiveOwnedRoom(context, sessionId, args);
   if (name === 'read_room') return readRoom(context, sessionId, args);
   if (name === 'propose_decision') return proposeDecision(context, sessionId, args, signal);

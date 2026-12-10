@@ -208,6 +208,8 @@ const en = {
     roomDecision: 'decision',
     /** Слово строки комнаты, где человека назвали (`@human`): `@you · {n} new`, `n` — все непрочитанные сообщения комнаты. */
     roomMentioned: '@you',
+    /** Тултип и `aria-label` значка ответа ведущего (`callback`) у строки комнаты. */
+    callbackAnswer: 'Answer for you',
     /** Тултип значка провайдера свёрнутой комнаты: `2 Claude Code agents`; имя провайдера — `providerName`. */
     roomAgents: (n: number, provider: string): string => `${n} ${provider} ${n === 1 ? 'agent' : 'agents'}`,
     /** Тултип `★` у ведущего в строке участника развёрнутой комнаты. */
@@ -242,6 +244,8 @@ const en = {
       makeLead: 'Make lead',
       keepAwake: 'Keep awake',
       continueElsewhere: 'Continue on another provider…',
+      /** Участник развёрнутой открытой комнаты: `rooms.returnMember`. */
+      returnFromRoom: 'Return from room',
     },
     /** Меню строки комнаты по правой кнопке — `sidebar/RoomRowMenu.tsx`. */
     roomMenu: {
@@ -754,6 +758,7 @@ const ru = {
         'Некоторые комнаты могли попасть в архив, а их агенты остановиться до ошибки. Проверьте текущее состояние перед повторной попыткой.',
     },
     showAgents: 'Показать агентов', hideAgents: 'Скрыть агентов', roomDecision: 'решение', roomMentioned: "@вы",
+    callbackAnswer: 'Ответ для вас',
     roomAgents: (n, provider) => `${ruCount(n, ['агент', 'агента', 'агентов'])} · ${provider}`,
     lead: 'Ведущий',
     roomTooltip: (lead, members) =>
@@ -769,6 +774,7 @@ const ru = {
       deleteConfirmTitle: (label) => `Удалить «${label}»?`, makeLead: 'Назначить ведущим',
       keepAwake: "Не усыплять",
       continueElsewhere: "Продолжить у другого провайдера…",
+      returnFromRoom: 'Вернуть из комнаты',
     },
     roomMenu: {
       assignOwner: 'Назначить владельца', changeOwner: 'Сменить владельца',

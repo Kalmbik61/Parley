@@ -382,12 +382,13 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
       return;
     }
     if (openedRef.current === null) {
+      const callbackMessage = messages.find((message) => message.unread && message.callback);
       const mention = messages.find((message) => message.unread && message.mentionsYou);
-      openedRef.current = { key, mentionId: mention?.id ?? null };
+      openedRef.current = { key, targetId: callbackMessage?.id ?? mention?.id ?? null };
     }
-    const { key: openedKey, mentionId } = openedRef.current;
+    const { key: openedKey, targetId } = openedRef.current;
     if (openedKey === key) {
-      if (mentionId !== null && showMessage(mentionId, { smooth: false, focus: false })) {
+      if (targetId !== null && showMessage(targetId, { smooth: false, focus: false })) {
         // Прокрутка мгновенная, а событие `scroll` придёт позже: стоит ли лента у низа, запоминаем сразу — иначе
         // эффект живой строки ниже счёл бы, что она у низа, и прижал её обратно.
         onFeedScroll();

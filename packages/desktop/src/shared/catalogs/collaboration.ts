@@ -153,6 +153,8 @@ const en = {
     /** Чип `@human` в тексте сообщения (Parley 0.3.0): так агент обращается к человеку; `title` — вторая строка. */
     humanMention: '@you',
     humanMentionTitle: 'Mentions you',
+    /** Метка блока ответа ведущего (`kind: callback`) в ленте комнаты. */
+    callbackForYou: 'For you',
     /** Цитата ответа над текстом сообщения (Parley 0.3.0), когда сообщения, на которое ответили, нет в этой комнате. */
     replyMissing: 'Original message is not in this room',
     /** Кнопка `↓N` над низом ленты (Parley 0.3.0): столько пришло снизу, пока человек читал историю; клик — к низу. */
@@ -484,6 +486,7 @@ const ru = {
       "wake-blocked": "не удаётся разбудить — возобновите вручную",
     },
     mailWaitUnknown: 'ожидает', newMessage: 'Новое', humanMention: '@вы', humanMentionTitle: 'Упоминает вас',
+    callbackForYou: 'Для вас',
     replyMissing: 'В этой комнате нет исходного письма',
     newBelow: (n) => `Новые ниже: ${ruNumber(n)}`,
     earlier: (n) => `Показать более ранние письма (${ruNumber(n)})`,

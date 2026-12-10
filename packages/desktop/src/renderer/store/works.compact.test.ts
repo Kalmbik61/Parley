@@ -464,6 +464,23 @@ describe('useWorksStore: снимок без писем (спека rooms.mail 6
     dispose();
   });
 
+  it('callback-кандидаты события дописываются в compact снимок', async () => {
+    const { bridge, dispose } = await start(bare(9, [], 5));
+    const callback = makeLetter('m-11', { roomId: 'r-01', from: 's-02', kind: 'callback', text: 'cb', readBy: {} });
+    bridge.emit(
+      'rooms.mail',
+      makeMailEvent({
+        version: 6,
+        prevVersion: 5,
+        rooms: [makeMailRoom('r-01', { prevTop: 9, top: 11, total: 11, letters: [callback] })],
+        callbackCandidates: [callback],
+      }),
+    );
+    const numbers = (): ReturnType<typeof makeCompactMail> => useWorksStore.getState().entries[0]!.map.compact as ReturnType<typeof makeCompactMail>;
+    expect(numbers().callbackCandidates.map((message) => message.id)).toEqual(['m-11']);
+    dispose();
+  });
+
   describe('после переподключения', () => {
     const page = (messages: Message[]) => ({ messages, page: { total: 10, returned: messages.length, complete: true, next: null, bytes: 1, cut: 0 } });
     /** Работа, в которой окно ничего не держит: её после переподключения перечитывать нечем. */

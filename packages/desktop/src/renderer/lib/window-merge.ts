@@ -275,9 +275,9 @@ function decisionAfter(letters: readonly Message[], prev: 'accepted' | 'returned
  * не держит), `deleted`, письма комнат из `droppedRooms` и комнат, которых нет в карте; остаётся не больше
  * `MENTION_CANDIDATES_MAX` новейших. Точное правило «@вы» применяет окно позже (`derive.ts`).
  */
-function candidatesAfter(current: readonly Message[], event: RoomsMailEvent, known: ReadonlySet<string>): Message[] {
+function candidatesAfter(current: readonly Message[], eventCandidates: readonly Message[], event: RoomsMailEvent, known: ReadonlySet<string>): Message[] {
   const byId = new Map(current.map((message) => [message.id, message] as const));
-  for (const message of event.mentionCandidates) byId.set(message.id, message);
+  for (const message of eventCandidates) byId.set(message.id, message);
   for (const room of event.rooms) {
     for (const read of room.reads) if (read.reader === HUMAN) byId.delete(read.id);
     for (const id of room.deleted) byId.delete(id);
@@ -312,7 +312,8 @@ function withMailNumbers(compact: MapCompactMail, event: RoomsMailEvent, touched
     ...compact,
     rooms,
     unread: { letters: event.unread.letters, rooms: { ...event.unread.rooms } },
-    mentionCandidates: candidatesAfter(compact.mentionCandidates, event, known),
+    mentionCandidates: candidatesAfter(compact.mentionCandidates, event.mentionCandidates, event, known),
+    callbackCandidates: candidatesAfter(compact.callbackCandidates ?? [], event.callbackCandidates ?? [], event, known),
   };
 }
 

@@ -365,11 +365,12 @@ export interface WorkSession {
 
 /**
  * Вид письма: `question` ждёт ответа, `decision` фиксирует договорённость,
- * `note` — всё остальное (спецификация 2026-09-08, 3.1). Вид нужен затем, что
- * отвечать стоит не на каждое письмо, а решения треда собираются сами.
+ * `callback` — обратный вызов ведущего в комнате обсуждения, `note` — всё остальное
+ * (спецификация 2026-09-08, 3.1). Вид нужен затем, что отвечать стоит не на каждое
+ * письмо, а решения треда собираются сами.
  */
-export type MessageKind = 'note' | 'question' | 'decision';
-export const MESSAGE_KINDS: readonly MessageKind[] = ['note', 'question', 'decision'];
+export type MessageKind = 'note' | 'question' | 'decision' | 'callback';
+export const MESSAGE_KINDS: readonly MessageKind[] = ['note', 'question', 'decision', 'callback'];
 
 /** Отправитель письма из окна: человек не сессия и id `s-NN` у него нет. */
 export const HUMAN = 'human';
@@ -754,6 +755,13 @@ export interface MapCompactMail {
    * в этот набор. Точное правило «@вы» применяет окно.
    */
   mentionCandidates: Message[];
+  /**
+   * Непрочитанные человеком письма `kind: callback` в комнате, не от человека и не от системы: хвост непрочитанного
+   * (до `WINDOW_UNREAD_MAX`) через `humanCallbackCandidates`. Окно ЗАМЕНЯЕТ ими набор кандидатов работы; кандидатов
+   * события `rooms.mail` оно дописывает в этот набор. Старый хост поле не шлёт — окно читает отсутствие как пустой
+   * список.
+   */
+  callbackCandidates: Message[];
   cut: Array<{ path: string; bytes: number }>;
   omitted: Record<string, number>;
 }

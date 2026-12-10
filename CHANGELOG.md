@@ -4,6 +4,13 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Added
+
+- **A lead can answer you in a discussion.** In a discussion room the lead sends one `callback` message. While you have not opened it, the room row shows an "Answer for you" icon, and opening the room lands on that message.
+- **Return a session from a room.** "Return from room" on a participant, and the `return_from_room` tool, take a session out of that room. It can be added back the same way as before.
+
 ## 0.39.11
 
 ### Fixed

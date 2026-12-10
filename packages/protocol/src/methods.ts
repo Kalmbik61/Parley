@@ -300,6 +300,13 @@ export const METHODS = {
     roomId: z.string(),
     sessionId: z.string(),
   }),
+  // Возврат сессии из комнаты: ведущий может вернуть участника, сессия — саму себя.
+  'rooms.returnMember': z.object({
+    projectPath: z.string(),
+    workId: z.string(),
+    roomId: z.string(),
+    sessionId: z.string(),
+  }),
   // Управление комнатой из сайдбара. Название — по правилу `works.rename`: пустое после обрезки не проходит схему,
   // и прежнее остаётся. «Make lead»: участник, не закрытый и не ведущий уже, — правила сверяет хост (`bad_request`).
   // Удаление уносит комнату с лентой, а её сессии остаются обычными сессиями работы: удалить и их окно просит
@@ -635,6 +642,8 @@ export interface Results extends KimiMethodResults, AssistantMethodResults, Voic
   'rooms.create': { roomId: string };
   /** `messageId` — системная строка ленты «@s04 joined the room». */
   'rooms.addMember': { messageId: string };
+  /** `messageId` — системная строка ленты «@s04 left the room». */
+  'rooms.returnMember': { messageId: string };
   'rooms.rename': { ok: true };
   /** `messageId` — системная строка ленты «@s03 is now the lead». */
   'rooms.setLead': { messageId: string };

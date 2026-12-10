@@ -722,6 +722,18 @@ describe('wakesAtOnce — срочность письма для получат�
     expect(wakesAtOnce(broadcast({ kind: 'decision' }), 's-02')).toBe(true);
   });
 
+  it('callback без упоминания — не сразу', () => {
+    expect(wakesAtOnce(broadcast({ kind: 'callback' }), 's-02')).toBe(false);
+  });
+
+  it('callback с упоминанием получателя — сразу', () => {
+    expect(wakesAtOnce(broadcast({ kind: 'callback', text: '@s02 please review' }), 's-02')).toBe(true);
+  });
+
+  it('callback, адресованный получателю, — сразу', () => {
+    expect(wakesAtOnce(broadcast({ kind: 'callback', to: ['s-02'] }), 's-02')).toBe(true);
+  });
+
   it('заметка с упоминанием получателя — сразу', () => {
     expect(wakesAtOnce(broadcast({ text: '@s02 take the schema' }), 's-02')).toBe(true);
     expect(wakesAtOnce(broadcast({ text: 'thanks, @s02, done' }), 's-02')).toBe(true);

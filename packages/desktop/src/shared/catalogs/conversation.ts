@@ -477,6 +477,7 @@ const en = {
       setCloseFinished: 'change whether agents close finished sessions',
       cancelSwarm: 'cancel the swarm',
       markSwarmSeen: 'mark the swarm as seen',
+      returnFromRoom: 'return the session from the room',
     },
     /** Действие работы (⌘T, ⌘W, разделение…) без активной работы — тост (кусок 6.3). */
     noActiveWorkspace: 'No active workspace',
@@ -796,6 +797,7 @@ const ru = {
       setCloseFinished: "изменить настройку закрытия завершённых сессий агентами",
       cancelSwarm: "отменить рой",
       markSwarmSeen: "отметить рой просмотренным",
+      returnFromRoom: 'вернуть сессию из комнаты',
     },
     noActiveWorkspace: 'Нет активной работы', noRoomForRightSidebar: 'Недостаточно места для правой панели',
   },

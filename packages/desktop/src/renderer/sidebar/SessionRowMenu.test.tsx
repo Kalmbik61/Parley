@@ -329,6 +329,68 @@ describe('SessionRowMenu — Make lead (участник развёрнутой 
   });
 });
 
+describe('SessionRowMenu — Return from room (участник развёрнутой открытой комнаты)', () => {
+  const hostWith = (methods: string[]): void => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods } });
+  };
+
+  beforeEach(() => hostWith(['rooms.returnMember']));
+  afterEach(() => useHostStore.setState({ status: { state: 'connecting' } }));
+
+  it('у ведущего — пункт; выбор зовёт rooms.returnMember без подтверждения', () => {
+    bridge.setHandler('rooms.returnMember', () => ({ messageId: 'm-02' }));
+    renderMenu(makeSession('s-01', 'plan'), vi.fn(), { id: 'r-01', lead: true });
+    fireEvent.click(screen.getByText('Return from room'));
+    expect(bridge.calls).toEqual([
+      { method: 'rooms.returnMember', params: { projectPath: '/tmp/proj', workId: 'w-01', roomId: 'r-01', sessionId: 's-01' } },
+    ]);
+  });
+
+  it('у закрытого участника — пункт; выбор зовёт rooms.returnMember', () => {
+    bridge.setHandler('rooms.returnMember', () => ({ messageId: 'm-02' }));
+    renderMenu(makeSession('s-02', 'build', { lifecycle: 'closed' }), vi.fn(), { id: 'r-01', lead: false });
+    fireEvent.click(screen.getByText('Return from room'));
+    expect(bridge.calls).toEqual([
+      { method: 'rooms.returnMember', params: { projectPath: '/tmp/proj', workId: 'w-01', roomId: 'r-01', sessionId: 's-02' } },
+    ]);
+  });
+
+  it('у живого не ведущего участника — пункт; выбор зовёт rooms.returnMember', () => {
+    bridge.setHandler('rooms.returnMember', () => ({ messageId: 'm-02' }));
+    renderMenu(makeSession('s-02', 'build'), vi.fn(), { id: 'r-01', lead: false });
+    fireEvent.click(screen.getByText('Return from room'));
+    expect(bridge.calls).toEqual([
+      { method: 'rooms.returnMember', params: { projectPath: '/tmp/proj', workId: 'w-01', roomId: 'r-01', sessionId: 's-02' } },
+    ]);
+  });
+
+  it('у сессии вне комнаты и у хоста без rooms.returnMember — пункта нет', () => {
+    renderMenu(makeSession('s-03', 'solo'), vi.fn(), undefined);
+    expect(screen.getByText('Open')).toBeTruthy();
+    expect(screen.queryByText('Return from room')).toBeNull();
+
+    cleanup();
+    hostWith([]);
+    renderMenu(makeSession('s-01', 'plan'), vi.fn(), { id: 'r-01', lead: true });
+    expect(screen.queryByText('Return from room')).toBeNull();
+  });
+
+  it('отказ хоста — тост «Couldn\'t return the session from the room: …», строка остаётся на месте', async () => {
+    bridge.setHandler('rooms.returnMember', () => {
+      throw encodeIpcError({ code: 'bad_request', message: 'session s-01 is not a member' });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    renderMenu(makeSession('s-01', 'plan'), vi.fn(), { id: 'r-01', lead: true });
+    fireEvent.click(screen.getByText('Return from room'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toast).toHaveBeenCalledWith("Couldn't return the session from the room: invalid request.");
+    warn.mockRestore();
+  });
+});
+
 describe('SessionRowMenu — Resume', () => {
   it('отказ роли после замены агента — тост с текстом хоста (спека 2026-11-12, 2.6)', async () => {
     const message = 'Architect is a read-only role and does not run on Qwen Code. Continue @s02 on Codex again to keep the role; from there you can continue it on Qwen Code without the role.';

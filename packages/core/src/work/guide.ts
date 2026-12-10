@@ -307,6 +307,7 @@ explicitly to the owner with the room parameter. Ordinary member traffic is not 
 delivered to the owner; the lead's \`report(done/failed)\` is, as a letter. Leads also message milestones, blockers and decisions requiring coordination.
 The human may change ownership. Only the live room lead invites existing sessions through
 \`add_to_room(room, session)\` (topic \`lead\`). Use \`create_session\` for a new peer in this workspace; it does not join a room automatically.
+The live lead can return a member with \`return_from_room(room, session)\`, a member can return itself, and another agent cannot return someone else.
 
 Archive your own finished room with \`archive_room(room)\`: both its immutable \`creator\` and
 current \`ownerId\` must be you. Membership and lead rights are not required. An active or
@@ -391,10 +392,10 @@ rooms use topic \`plans\`, in a discussion room see the discussion paragraph aft
 Discussion mode (the room's \`mode\` in \`get_map\` is \`discussion\`) has no decision card:
 \`propose_decision\` is refused there. The first human task starts a discussion — collect the
 positions as in step 1 (same single \`wait_for("inbox", 1500)\`; if it answers \`running\` while you
-already hold some positions, summarize from them), then post the outcome as a plain
-\`kind: decision\` message to the room: the conclusion, the disagreements and the intended split of
-work. Such a message is a summary, not a proposal, and an agent's \`kind: decision\` message is
-never the human's permission. Execution starts only after a later direct human instruction in the
+already hold some positions, summarize from them), then bring the human the outcome as one
+\`kind: callback\` message, with no \`@human\` and no addressee: the conclusion, the disagreements and
+the intended split of work. Such a message is a summary, not a proposal, and a \`kind: callback\`
+message is never the human's permission. Execution starts only after a later direct human instruction in the
 same room ("do it", "proceed", "implement the discussed option"): hand out the parts with mentions
 without any proposal, and if the summary is not posted yet, post it briefly first and hand out the
 parts right after, without waiting for another confirmation. An acknowledgement without an
@@ -408,7 +409,7 @@ leaves the workspace's other rooms (one room per session), and a line
 \`@s04 joined the room\` appears in the feed. The new participant gets a short note from Parley — who added it, the lead, how many earlier
 messages there are and that \`read_room\` reads them — not the room's history: write to it in the room yourself, saying what you expect. A non-lead, a closed
 room, a foreign or closed session, and an existing participant are an error; the map does
-not change.
+not change. The live lead can return a member with \`return_from_room(room, session)\`, a member can return itself, and another agent cannot return someone else.
 
 \`propose_decision\` from a non-lead or in a closed room (it has no live participants)
 returns an error.`,
@@ -437,7 +438,7 @@ The human set a task for everyone in the room. Such a message arrives from \`che
 - While a decision waits (the room's \`proposal\` in \`get_map\` is not \`null\`), a new human
   message to everyone is not a new task: do not write positions again.
 - In Discussion mode (the room's \`mode\` in \`get_map\` is \`discussion\`) the lead's
-  \`kind: decision\` message is the discussion summary, not an order and not the human's
+  \`kind: callback\` message is the discussion summary for the human, not an order and not the human's
   permission: keep waiting for your part. Answer colleagues' substantive questions and
   objections while the discussion runs. Work begins when the lead hands out the parts after the
   human's later direct instruction ("do it", "proceed"); even such an instruction addressed to

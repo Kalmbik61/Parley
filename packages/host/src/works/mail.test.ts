@@ -34,7 +34,7 @@ const room = (roomId: string, patch: Partial<RoomsMailRoom> = {}): RoomsMailRoom
   ...patch,
 });
 
-const eventOf = (rooms: RoomsMailRoom[], mentionCandidates: Message[] = []): RoomsMailEvent => ({
+const eventOf = (rooms: RoomsMailRoom[], mentionCandidates: Message[] = [], callbackCandidates: Message[] = []): RoomsMailEvent => ({
   projectPath: '/p',
   workId: 'w-0001',
   version: 12,
@@ -44,6 +44,7 @@ const eventOf = (rooms: RoomsMailRoom[], mentionCandidates: Message[] = []): Roo
   droppedRooms: [],
   unread: { letters: 0, rooms: {} },
   mentionCandidates,
+  callbackCandidates,
 });
 
 describe('fitMailEvent: потолок кадра', () => {
@@ -72,6 +73,23 @@ describe('fitMailEvent: потолок кадра', () => {
     const ids = fitted.mentionCandidates.map((candidate) => candidate.id);
     expect(ids).toEqual([...ids].sort());
     expect(fitted.mentionCandidates.slice(0, -1).at(-1)?.id).toBe(candidates.at(-1)?.id);
+  });
+
+  it('кандидаты в обратный вызов имеют свой потолок и не отнимают место у писем комнаты', () => {
+    const callbacks = Array.from({ length: 70 }, (_, at) => ({ ...letter(at + 1, 4096), kind: 'callback' as const }));
+    const fresh = letter(100, 200);
+    const event = eventOf([room('r-01', { letters: [fresh] })], [], [...callbacks, fresh]);
+
+    const fitted = fitMailEvent(event);
+
+    expect(frame(fitted)).toBeLessThanOrEqual(MAIL_EVENT_MAX_BYTES);
+    expect(fitted.rooms[0]?.letters).toEqual([fresh]);
+    expect(fitted.callbackCandidates.length).toBeGreaterThan(0);
+    expect(fitted.callbackCandidates.length).toBeLessThan(callbacks.length);
+    expect(Buffer.byteLength(JSON.stringify(fitted.callbackCandidates))).toBeLessThanOrEqual(WINDOW_MENTION_MAX_BYTES + 2);
+    expect(fitted.callbackCandidates.at(-1)).toEqual(fresh);
+    const ids = fitted.callbackCandidates.map((candidate) => candidate.id);
+    expect(ids).toEqual([...ids].sort());
   });
 
   it('кандидаты, которые влезают, не трогаются; каркас, съевший почти кадр, урезает их до остатка: самые новые', () => {

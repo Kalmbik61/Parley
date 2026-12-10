@@ -4,7 +4,7 @@ import type { LetterQuery } from './letter-store.js';
 import { isRoomArchived } from './rooms.js';
 import { agentStatus } from './session-state.js';
 import type { SessionNeed } from './stuck.js';
-import { HUMAN, type Message, type MapCompact, type MapCompactMail, type RoomPlan, type WindowWorkMap, type WorkMap, type WorkSession } from './types.js';
+import { HUMAN, SYSTEM, type Message, type MapCompact, type MapCompactMail, type RoomPlan, type WindowWorkMap, type WorkMap, type WorkSession } from './types.js';
 
 /**
  * Компактная карта и страницы (P35, первая ступень A14). Карта остаётся хранилищем состояния, а письма читаются через
@@ -464,6 +464,20 @@ export function humanMentionCandidates(unread: readonly Message[], textMax: numb
   return keepNewestWithin(candidates, WINDOW_MENTION_MAX_BYTES);
 }
 
+/**
+ * Кандидаты в обратный вызов человеку из непрочитанных им писем: комнатные письма `kind: callback`, не от человека и не от
+ * системы, по возрастанию номера, не больше `WINDOW_UNREAD_MAX` последних и не больше `WINDOW_MENTION_MAX_BYTES`. Текст
+ * сокращён как у письма окна. Событие `rooms.mail` передаёт сюда новые непрочитанные письма своей пачки, а снимок без писем —
+ * непрочитанный хвост человека.
+ */
+export function humanCallbackCandidates(unread: readonly Message[], textMax: number = WINDOW_TEXT_MAX): Message[] {
+  const candidates = unread
+    .filter((message) => message.roomId !== null && message.kind === 'callback' && message.from !== SYSTEM && message.from !== HUMAN)
+    .slice(-WINDOW_UNREAD_MAX)
+    .map((message) => (viewBytes(message) > textMax ? shrinkText(message, textMax) : message));
+  return keepNewestWithin(candidates, WINDOW_MENTION_MAX_BYTES);
+}
+
 export interface WindowOptions {
   /** Бюджет писем окна в байтах JSON: письма сверх него не включаются, а считаются в `compact.messages`. */
   messageBytes: number;
@@ -743,7 +757,7 @@ export function cloneWindowValue<T>(value: T, work = new CooperativeWork()): Pro
 
 export interface CapturedWindowMail {
   textMax: number;
-  mail: Pick<MapCompactMail, 'rooms' | 'unread' | 'mentionCandidates'>;
+  mail: Pick<MapCompactMail, 'rooms' | 'unread' | 'mentionCandidates' | 'callbackCandidates'>;
 }
 
 /** Общие синхронные чтения для обычной и кооперативной проекции. */
@@ -765,9 +779,11 @@ function readWindowMail(map: WorkMap, letters: LetterReader, options: { textMax?
       decision: roomId === null ? null : lastHumanDecision(letters, roomId),
     };
   }
-  const mentionCandidates = humanMentionCandidates(letters.humanUnread(WINDOW_UNREAD_MAX), textMax);
+  const unreadLetters = letters.humanUnread(WINDOW_UNREAD_MAX);
+  const mentionCandidates = humanMentionCandidates(unreadLetters, textMax);
+  const callbackCandidates = humanCallbackCandidates(unreadLetters, textMax);
 
-  return { textMax, mail: { rooms, unread: { letters: unread.total, rooms: unread.byRoom }, mentionCandidates } };
+  return { textMax, mail: { rooms, unread: { letters: unread.total, rooms: unread.byRoom }, mentionCandidates, callbackCandidates } };
 }
 
 /** Вызывать внутри withLetterSnapshot: обычное отсоединённое значение, ни одного await/Promise в снимке БД. */
@@ -782,7 +798,7 @@ export function captureWindowMail(map: WorkMap, letters: LetterReader, options: 
  * Размер не зависит от числа писем: всё берётся запросами по индексам — `count`, одно новейшее письмо канала, `unreadCount`
  * и хвост непрочитанного, а не `channelStats` с группировкой по всей истории. `top` и `lastAt` даёт одно новейшее письмо
  * канала (`page` с `newestFirst`): так читаются и прямые письма, которых `roomLetterTops` не умеет. Кандидаты в упоминания —
- * `humanMentionCandidates` над хвостом непрочитанного человека.
+ * `humanMentionCandidates`, кандидаты ответа ведущего — `humanCallbackCandidates`, оба над хвостом непрочитанного человека.
  *
  * `options.textMax` — предел текстов, как у `compactWorkMap`: сокращает длинные поля карты и письма кандидатов.
  */

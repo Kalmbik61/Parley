@@ -204,6 +204,28 @@ describe('send_message и приглашения: допуск', () => {
     expect(map.messages.filter((message) => message.from.startsWith('s-'))).toHaveLength(3);
   });
 
+  it('return_from_room: пишет только системную строку, бюджет писем не расходует и исчерпанной квотой не блокируется', async () => {
+    await updateMap(project, workId, (map, letters) => {
+      addRoom(map, { title: 'r', creator: 's-01', members: ['s-01', 's-02'], lead: 's-01' });
+      for (let i = 0; i < 3; i += 1) letters.add({ roomId: null, kind: 'note', from: 's-02', to: ['s-01'], text: `шум ${i}` });
+    });
+    const lead = await connect('s-01', limits({ workMessages: 3, roomMessages: 3, fanout: 3 }), 1);
+    expect((await call(lead, 'send_message', { to: 's-02', text: 'ещё' })).isError).toBe(true);
+
+    const before = readStoredMap(project, workId).messages.length;
+    const returned = await call(lead, 'return_from_room', { room: 'r-01', session: 's-02' });
+    expect(returned.isError).toBe(false);
+
+    const map = readStoredMap(project, workId);
+    expect(map.messages).toHaveLength(before + 1);
+    const line = map.messages[map.messages.length - 1];
+    expect(line?.from).toBe('system');
+    expect(line?.to).toEqual([HUMAN]);
+    // Агентских писем не прибавилось: бюджет писем остался прежним.
+    expect(map.messages.filter((message) => message.from.startsWith('s-'))).toHaveLength(3);
+    expect(map.rooms[0]?.members).not.toContain('s-02');
+  });
+
   it('исчерпанная разговорная квота не блокирует управление: report, close_session, check_inbox, get_map, read_room, wait_for', async () => {
     await updateMap(project, workId, (map, letters) => {
       addRoom(map, { title: 'r', creator: 's-01', members: ['s-01', 's-02'] });

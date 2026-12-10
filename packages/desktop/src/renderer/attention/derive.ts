@@ -29,8 +29,9 @@ import { archivedRoomIds, isRoomArchived } from '../lib/room-archive.js';
 import { workKey } from '../lib/tree-order.js';
 import type { ActivityEntry } from '../store/activity.js';
 
-// Тот же литерал, что `HUMAN` в `core/work/types.ts`: из core рендерер берёт только типы.
+// Тот же литерал, что `HUMAN` и `SYSTEM` в `core/work/types.ts`: из core рендерер берёт только типы.
 const HUMAN = 'human';
+const SYSTEM = 'system';
 
 // Предикаты внимания живут в core (`work/attention.ts`): их считает и хост. Имена и сигнатуры окна прежние.
 export { ATTENTION_RANK, humanUnreadLetters, isHumanUnread, roomAwaitsDecision, sessionAttention, sessionNeed };
@@ -148,6 +149,14 @@ export function isHumanMention(message: Message): boolean {
 }
 
 /**
+ * Ответ ведущего в комнате (`kind: callback`), адресованный человеку: непрочитанное, не от человека и не от системы.
+ * В `free`, `checklist`, `verified`, `autonomous` вид не шлётся, но правило одно на все режимы.
+ */
+export function isHumanCallback(message: Message): boolean {
+  return message.kind === 'callback' && message.from !== HUMAN && message.from !== SYSTEM && isHumanUnread(message);
+}
+
+/**
  * Упоминания человека в комнатах с isHumanUnread, без архивных комнат (правило core, разбор Markdown окна). Снимок без
  * писем несёт не упоминания, а кандидатов — непрочитанные письма, прошедшие грубую проверку хоста (`mentionCandidates`):
  * точное правило «@вы» применяет здесь окно, чтобы значок, чип и уведомление совпадали (спека rooms.mail 6.3).
@@ -155,6 +164,16 @@ export function isHumanMention(message: Message): boolean {
 export function humanUnreadMentions(map: WindowWorkMap): Message[] {
   const meta = mailCompact(map);
   return coreHumanUnreadMentions(meta === null ? map : { messages: meta.mentionCandidates, rooms: map.rooms }, hasHumanMention);
+}
+
+/**
+ * Непрочитанные ответы ведущего (`callback`) в комнатах. Снимок без писем несёт кандидатов (`callbackCandidates`);
+ * точное правило «ответ человеку» применяет здесь окно, чтобы значок и уведомление совпадали.
+ */
+export function humanUnreadCallbacks(map: WindowWorkMap): Message[] {
+  const meta = mailCompact(map);
+  if (meta === null) return map.messages.filter(isHumanCallback);
+  return meta.callbackCandidates.filter(isHumanCallback);
 }
 
 /** Куда ведёт кнопка «для тебя» карточки: в почту — письма важнее — или в комнату самого позднего упоминания. */
@@ -181,13 +200,14 @@ export function roomUnreadForHuman(map: WindowWorkMap, roomId: string): number {
 
 export interface WorkAttention {
   level: Attention;
-  needsYou: number;                     // сессии в 'needs-you' и комнаты с ждущим решением (2.7)
+  needsYou: number;                      // сессии в 'needs-you' и комнаты с ждущим решением (2.7)
   unseen: number;
   // письма человеку без комнаты и упоминания `@human` в комнатах: одно сообщение считается один раз
   humanUnread: number;
-  roomsUnread: Record<string, number>;  // только комнаты с непрочитанным
-  roomMentions: Record<string, number>; // только комнаты с непрочитанным упоминанием человека
-  lastEventAt: string;                  // max(lastEventAt сессий, work.updatedAt, at последнего письма)
+  roomsUnread: Record<string, number>;   // только комнаты с непрочитанным
+  roomMentions: Record<string, number>;  // только комнаты с непрочитанным упоминанием человека
+  roomCallbacks: Record<string, number>; // только комнаты с непрочитанным ответом ведущего (`callback`)
+  lastEventAt: string;                   // max(lastEventAt сессий, work.updatedAt, at последнего письма)
 }
 
 /** Более позднее из двух времён; не-ISO время не обгоняет ничего. */
@@ -243,6 +263,9 @@ export function workAttention(entry: WindowWorkEntry, activity: Record<string, A
 
   // Письма идут без `roomId`, упоминания — с ним: множества не пересекаются, и одно сообщение считается один раз.
   const mentions = humanUnreadMentions(map);
+  // Ответ ведущего (`callback`) — отдельный сигнал: он не меняет `humanUnread`, счётчик Dock и `forYouTarget`, но
+  // горит своим значком у комнаты и уведомляет отдельным тегом.
+  const callbacks = humanUnreadCallbacks(map);
   // Прямых писем в компактной карте — точное число из `compact.unread`; упоминания считаются по письмам окна: все
   // непрочитанные в нём есть (до 200), а за ними счётчик комнаты и так точный. У снимка без писем прямые письма —
   // `unread.rooms['']` (`unread.letters` там — всё непрочитанное по работе, а сообщения комнат значок не считает, пока
@@ -257,6 +280,7 @@ export function workAttention(entry: WindowWorkEntry, activity: Record<string, A
 
   const roomsUnread: Record<string, number> = {};
   const roomMentions: Record<string, number> = {};
+  const roomCallbacks: Record<string, number> = {};
   for (const room of map.rooms) {
     // Архивная комната внимания не просит (спека архива комнат, 5.3): ни счётчика, ни `@you` в её строке.
     if (isRoomArchived(room)) continue;
@@ -264,9 +288,11 @@ export function workAttention(entry: WindowWorkEntry, activity: Record<string, A
     if (count > 0) roomsUnread[room.id] = count;
     const mentioned = mentions.filter((message) => message.roomId === room.id).length;
     if (mentioned > 0) roomMentions[room.id] = mentioned;
+    const callbackCount = callbacks.filter((message) => message.roomId === room.id).length;
+    if (callbackCount > 0) roomCallbacks[room.id] = callbackCount;
   }
 
-  return { level, needsYou, unseen, humanUnread, roomsUnread, roomMentions, lastEventAt };
+  return { level, needsYou, unseen, humanUnread, roomsUnread, roomMentions, roomCallbacks, lastEventAt };
 }
 
 /**
@@ -283,6 +309,7 @@ export function attentionOf(attention: Record<string, WorkAttention>, entry: Win
       humanUnread: 0,
       roomsUnread: {},
       roomMentions: {},
+      roomCallbacks: {},
       lastEventAt: entry.map.work.updatedAt,
     }
   );
@@ -306,6 +333,8 @@ export function sameWorkAttention(a: WorkAttention, b: WorkAttention): boolean {
     return false;
   }
   return (
-    sameRoomCounts(a.roomsUnread, b.roomsUnread) && sameRoomCounts(a.roomMentions, b.roomMentions)
+    sameRoomCounts(a.roomsUnread, b.roomsUnread) &&
+    sameRoomCounts(a.roomMentions, b.roomMentions) &&
+    sameRoomCounts(a.roomCallbacks, b.roomCallbacks)
   );
 }

@@ -304,6 +304,15 @@ describe('комнаты: ведущий и решение (дизайн ком�
     expectTypeOf<Result<'rooms.addMember'>>().toEqualTypeOf<{ messageId: string }>();
   });
 
+  it('rooms.returnMember: комната и сессия обязательны; ответ — id системной строки', () => {
+    expect(METHODS['rooms.returnMember'].safeParse({ ...room, sessionId: 's-04' }).success).toBe(true);
+    expect(METHODS['rooms.returnMember'].safeParse(room).success).toBe(false);
+    expect(
+      METHODS['rooms.returnMember'].safeParse({ projectPath: '/p', workId: 'w-0001', sessionId: 's-04' }).success,
+    ).toBe(false);
+    expectTypeOf<Result<'rooms.returnMember'>>().toEqualTypeOf<{ messageId: string }>();
+  });
+
   it('rooms.rename: название по правилу works.rename — края обрезаются, пустое и длиннее 120 кодовых точек не проходят', () => {
     const parse = (title: unknown) => METHODS['rooms.rename'].safeParse({ ...room, title });
     expect(parse('  Платежи\u200B ').data?.title).toBe('Платежи');

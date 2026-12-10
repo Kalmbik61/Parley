@@ -574,6 +574,20 @@ describe('RoomPanel — сообщения (1.3)', () => {
     sheetFill('decision', 'accent-2');
   });
 
+  it('ответ ведущего (kind: callback) — чип «For you» с data-kind="callback", а заметка — без него', () => {
+    const entry = entryOf({
+      messages: [
+        message('m-1', { from: 's-01', kind: 'callback', text: 'Callback text', at: '2026-09-27T09:00:00.000Z' }),
+        message('m-2', { from: 's-02', kind: 'note', text: 'Note text', at: '2026-09-27T09:01:00.000Z' }),
+      ],
+    });
+    renderPanel(entry);
+    const callbackChip = messageRow('m-1').querySelector('[data-kind="callback"]');
+    expect(callbackChip).not.toBeNull();
+    expect(callbackChip?.textContent).toBe('For you');
+    expect(messageRow('m-2').querySelector('[data-kind="callback"]')).toBeNull();
+  });
+
   it('порядок ленты — по времени сообщений', () => {
     const entry = entryOf({
       messages: [message('m-2', { at: '2026-09-27T09:05:00.000Z' }), message('m-1', { at: '2026-09-27T09:00:00.000Z' })],

@@ -56,7 +56,7 @@
 
 import { displayLocale } from '../../shared/app-locale.js';
 import { useState } from 'react';
-import { ChevronDown, Hash } from 'lucide-react';
+import { ChevronDown, Hash, MessageCircle } from 'lucide-react';
 import type { WorkSession } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -106,6 +106,8 @@ export interface RoomRowProps {
   plan?: RoomPlan | null;
   /** Среди них есть упоминание человека `@human` (`WorkAttention.roomMentions`). */
   mentioned: boolean;
+  /** Среди них есть ответ ведущего `kind: callback` (`WorkAttention.roomCallbacks`). */
+  callback: boolean;
   /** Срез активности работы (`WorkCard`): по `refKey` сессии. */
   activity: Record<string, ActivityEntry>;
   now: Date;
@@ -152,6 +154,7 @@ export function RoomRow({
   guides = NO_GUIDES,
   plan,
   mentioned,
+  callback,
   activity,
   now,
   active,
@@ -305,6 +308,14 @@ export function RoomRow({
           <span className={cn('min-w-0 flex-1 truncate', bold ? 'font-bold' : 'font-normal')}>{title}</span>
         )}
         {plan ? <span data-room-plan-progress="" className="shrink-0 text-[11px]" title={planProgress(plan)}>{planProgress(plan)}</span> : null}
+        {callback ? (
+          <MessageCircle
+            className="size-3 shrink-0 text-work-sidebar-muted-foreground"
+            data-callback=""
+            title={S.sidebar.callbackAnswer}
+            aria-label={S.sidebar.callbackAnswer}
+          />
+        ) : null}
         {word !== '' ? (
           <span className={cn('shrink-0 text-[11px]', needsYou ? 'text-accent-800' : 'text-neutral-800')}>{word}</span>
         ) : row.archived ? null : (

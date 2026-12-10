@@ -177,6 +177,11 @@ export function joinedLine(sessionId: string): string {
   return `${sessionMention(sessionId)} joined the room`;
 }
 
+/** Строка ленты о выходе сессии из комнаты. */
+export function leftLine(sessionId: string): string {
+  return `${sessionMention(sessionId)} left the room`;
+}
+
 /**
  * Порог входа (`Room.joinedSeq`): номер новейшего письма комнаты при входе участника. Рассылки с номером не больше него
  * участнику не адресованы (`recipientsOf`), поэтому новичок не получает всей прежней ленты. В комнате без писем порога нет.
@@ -243,6 +248,38 @@ export function addMember(
 }
 
 /**
+ * Сессия выходит из комнаты: снимается запись только этой комнаты, вызывается `letters.left` для неё,
+ * открытый отрезок журнала участия закрывается, а в ленту ложится системная строка
+ * «@s04 left the room». Закрытая сессия может выйти. Чужие комнаты, пункты плана и жизненный цикл
+ * сессии не читаются и не меняются.
+ *
+ * Отказ, карта не меняется: комнаты нет, она в архиве, сессии нет в карте или она не участник.
+ * Повторный вызов для уже вышедшей сессии — отказ, а не идемпотентный успех.
+ */
+export function returnMember(
+  map: WorkMap,
+  letters: LetterTx,
+  roomId: string,
+  sessionId: string,
+  at = new Date().toISOString(),
+): Message {
+  const room = requireOpenRoom(map, roomId);
+  const session = map.sessions.find((candidate) => candidate.id === sessionId);
+  if (session === undefined) throw new RoomRuleError(`session ${sessionId} is not in the map`);
+  if (!isMember(room, sessionId)) {
+    throw new RoomRuleError(`session ${sessionId} is not a participant of room ${roomId}`);
+  }
+
+  letters.left(roomId, sessionId);
+  room.members = room.members.filter((id) => id !== sessionId);
+  if (room.lead === sessionId) room.lead = null;
+  for (const entry of room.memberLog ?? []) {
+    if (entry.session === sessionId && entry.to === null) entry.to = at;
+  }
+  return addSystemMessage(map, letters, roomId, leftLine(sessionId), at);
+}
+
+/**
  * Ведущий вводит сессию в свою комнату (MCP `add_to_room`). Правила `addMember` те же — закрытая,
  * чужая (нет в карте этой работы) сессия, уже участник, одна комната на сессию, системная строка
  * «@s04 joined the room», — плюс два своих: комната живая и вводит тот, кто ведёт её сейчас
@@ -305,6 +342,27 @@ export function requireOpenRoom(map: WorkMap, roomId: string): Room {
   const room = findRoom(map, roomId);
   if (isRoomArchived(room)) throw new RoomRuleError(`room ${roomId} is archived: only the human can reopen it`);
   return room;
+}
+
+/**
+ * Обратный вызов ведущего в комнате обсуждения: только живой ведущий открытой
+ * `discussion`-комнаты может отправить рассылку с пустым `to`. Любое другое
+ * правило — отказ `RoomRuleError`, карта не меняется.
+ */
+export function requireCallback(map: WorkMap, roomId: string, from: string, to: readonly string[]): void {
+  const room = requireOpenRoom(map, roomId);
+  if (isRoomClosed(map, room)) {
+    throw new RoomRuleError(`room ${roomId} is closed: it has no live participants`);
+  }
+  if (room.mode !== 'discussion') {
+    throw new RoomRuleError(`room ${roomId} is ${room.mode}: callback works only in discussion rooms`);
+  }
+  if (liveLead(map, room) !== from) {
+    throw new RoomRuleError(`session ${from} is not the live lead of room ${roomId}: only the live lead can send a callback`);
+  }
+  if (to.length > 0) {
+    throw new RoomRuleError('callback must be a room broadcast with an empty to');
+  }
 }
 
 /**

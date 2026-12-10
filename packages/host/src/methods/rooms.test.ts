@@ -750,6 +750,56 @@ describe('rooms.addMember', () => {
   });
 });
 
+describe('rooms.returnMember', () => {
+  async function withRoom(): Promise<{
+    client: TestClient;
+    dir: string;
+    workId: string;
+    ids: string[];
+  }> {
+    const context = await setup();
+    const [a, b] = context.ids as [string, string];
+    await call(context.client, 'rooms.create', {
+      projectPath: context.dir,
+      workId: context.workId,
+      title: 'Возвраты',
+      members: [a, b],
+      lead: a,
+    });
+    return context;
+  }
+
+  it('сессия выходит из комнаты; ответ — id системной строки «@s02 left the room»', async () => {
+    const { client, dir, workId, ids } = await withRoom();
+    const [, b] = ids as [string, string];
+
+    const response = await call(client, 'rooms.returnMember', { projectPath: dir, workId, roomId: 'r-01', sessionId: b });
+
+    const map = readStoredMap(dir, workId);
+    expect(map.rooms[0]?.members).toEqual([ids[0]]);
+    const line = map.messages.find((message) => message.from === SYSTEM);
+    expect(response.result).toEqual({ messageId: line?.id });
+    expect(line).toMatchObject({ roomId: 'r-01', kind: 'note', text: '@s02 left the room' });
+  });
+
+  it('нет комнаты, сессии или сессия не участник — bad_request, карта не тронута', async () => {
+    const { client, dir, workId, ids, fourth } = await withRoom();
+    const [a] = ids as [string, string];
+    const before = JSON.stringify(readStoredMap(dir, workId));
+
+    const cases: Array<Record<string, string>> = [
+      { roomId: 'r-09', sessionId: a },
+      { roomId: 'r-01', sessionId: 's-99' },
+      { roomId: 'r-01', sessionId: fourth },
+    ];
+    for (const extra of cases) {
+      const response = await call(client, 'rooms.returnMember', { projectPath: dir, workId, ...extra });
+      expect(response.error?.code).toBe('bad_request');
+    }
+    expect(JSON.stringify(readStoredMap(dir, workId))).toBe(before);
+  });
+});
+
 describe('rooms.resolveProposal', () => {
   /** Комната r-01 {a, b, c} с ведущим a и решением p-01 в слоте. */
   async function withProposal(): Promise<{

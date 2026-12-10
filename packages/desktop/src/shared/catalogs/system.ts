@@ -117,6 +117,8 @@ const en = {
       `${workspace} · ${kind === 'question' ? 'question' : kind === 'decision' ? 'decision' : 'message'} from ${from}`,
     /** Агент назвал человека в комнате (`@human`): «S02 mentioned you in Mobile APP». `from` — короткий ярлык, комната — данные. */
     mentionTitle: (from: string, room: string): string => `${from} mentioned you in ${room}`,
+    /** Ведущий ответил человеку в комнате (`callback`): «S02 answered you in Mobile APP». */
+    callbackTitle: (from: string, room: string): string => `${from} answered you in ${room}`,
     /** Тост: клик по уведомлению, чью работу или сессию успели удалить (спека 7.5). */
     targetGone: 'Workspace or session no longer exists',
     /**
@@ -231,6 +233,7 @@ const ru = {
     mailTitle: (workspace, kind, from) =>
       `${workspace} · ${kind === 'question' ? 'вопрос' : kind === 'decision' ? 'решение' : 'письмо'} от «${from}»`,
     mentionTitle: (from, room) => `«${from}» упоминает вас в комнате «${room}»`,
+    callbackTitle: (from, room) => `«${from}» ответил вам в комнате «${room}»`,
     targetGone: 'Работа или сессия больше не существует', decisionTitle: 'Решение ждёт вас',
     decisionNew: (room, lead) => `${room} · Ведущий «${lead}» собрал мнения`,
     decisionRevised: (room, lead) => `${room} · Ведущий «${lead}» обновил решение`,

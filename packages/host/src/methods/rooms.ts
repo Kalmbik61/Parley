@@ -15,6 +15,7 @@ import {
   reopenHumanRoom,
   resolveRoomProposal,
   resumeAutonomousPlan,
+  returnRoomMember,
   sendHumanLetter,
   setHumanRoomLead,
   setHumanRoomOwner,
@@ -59,6 +60,10 @@ export const roomsSend: Handler<'rooms.send'> = async (params, { host }) => {
 
 export const roomsAddMember: Handler<'rooms.addMember'> = async (params) => ({
   messageId: await addRoomMember(params),
+});
+
+export const roomsReturnMember: Handler<'rooms.returnMember'> = async (params) => ({
+  messageId: await returnRoomMember(params),
 });
 
 export const roomsRename: Handler<'rooms.rename'> = async (params) => {
