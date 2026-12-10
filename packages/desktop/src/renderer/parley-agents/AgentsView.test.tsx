@@ -321,6 +321,27 @@ it('раздел Runs показывает список запусков; стр
   expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
 });
 
+it('при наличии agents.activity раздел Runs открывает объединённый список и детали reads', async () => {
+  const R = S.parleyAgents.runs;
+  connectRuns(['agents.list', 'agents.activity', 'agents.run', 'agents.runSteps']);
+  ready({ agents: [agent('a')] });
+  const bridge = createFakeBridge();
+  const run = makeDetail('r1', { state: 'done', summary: 'Result of the unified run' });
+  bridge.setHandler('agents.activity', () => ({
+    items: [{ kind: 'run', id: run.id, agent: run.agent, title: run.task, source: { kind: 'run' }, state: 'done', startedAt: run.createdAt }],
+    counters: { running: 0, waits: 0, failed: 0 },
+  }));
+  bridge.setHandler('agents.run', () => ({ run }));
+  bridge.setHandler('agents.runSteps', () => ({ steps: [] }));
+  render(<AgentsView bridge={bridge} />);
+
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.sections.runs }));
+  fireEvent.click(await screen.findByRole('button', { name: `${R.open}: ${run.task}, Name a, ${R.states.done}` }));
+  expect(await screen.findByText(run.summary)).toBeTruthy();
+  expect(bridge.calls).toContainEqual({ method: 'agents.activity', params: { limit: 200 } });
+  expect(bridge.calls.some(call => call.method === 'agents.runs')).toBe(false);
+});
+
 it('чтение запусков не удалось: в разделе запусков строка из каталога', () => {
   connectRuns(['agents.list', 'agents.runs']);
   ready({ runsFailed: true });
@@ -502,7 +523,7 @@ it('Try it запускает текущий черновик и показыв�
   useWorksStore.setState({
     entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' }), makeWork('w-2', { projectPath: '/tmp/proj-b' })],
   });
-  connectRuns(['agents.list', 'agents.runNow', 'agents.runs', 'agents.run']);
+  connectRuns(['agents.list', 'agents.runNow', 'agents.runs', 'agents.run', 'agents.runSteps']);
   useProvidersStore.setState({ providers: [{ ...provider('claude', 'Claude'), agentRuns: true }] });
   ready({});
   const other = makeRun('other-draft', { agent: '(draft)', summary: 'Older result' });
@@ -515,6 +536,9 @@ it('Try it запускает текущий черновик и показыв�
   bridge.setHandler('agents.runNow', () => ({ kind: 'run', runId: queued.id }));
   bridge.setHandler('agents.runs', () => ({ runs: [other, queued] }));
   bridge.setHandler('agents.run', ({ runId }) => ({ run: runId === done.id ? done : null }));
+  bridge.setHandler('agents.runSteps', () => ({ steps: [{
+    seq: 1, kind: 'tool', tool: 'git_log', ok: true, input: '{"limit":1}', output: 'first commit', startedAt: 0, durationMs: 50,
+  }] }));
   try {
     render(<AgentsView bridge={bridge} />);
     fireEvent.click(screen.getAllByRole('button', { name: S.parleyAgents.newAgent })[0]!);
@@ -544,7 +568,10 @@ it('Try it запускает текущий черновик и показыв�
     expect(panel.getByText(R.details.tools(1))).toBeTruthy();
     expect(panel.queryByText('git_log')).toBeNull();
     fireEvent.click(panel.getByRole('button', { name: T.steps }));
-    await screen.findByText('git_log');
+    expect((await screen.findByRole('tab', { name: R.details.tabs.steps })).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(await screen.findByRole('button', { name: /git_log/ }));
+    expect(screen.getByText('first commit')).toBeTruthy();
+    expect(bridge.calls).toContainEqual({ method: 'agents.runSteps', params: { runId: done.id } });
     expect(bridge.calls.filter(call => call.method === 'agents.run')).toEqual([
       { method: 'agents.run', params: { runId: done.id } },
     ]);

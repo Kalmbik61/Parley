@@ -21,7 +21,7 @@ import { ProposalStrip } from './ProposalStrip.js';
 import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
 import { hostSentence } from './run-text.js';
-import { RunsList } from './RunsList.js';
+import { ActivityRuns, RunsList } from './RunsList.js';
 import { ScheduleForm } from './ScheduleForm.js';
 import { ScheduleList } from './ScheduleList.js';
 
@@ -54,7 +54,9 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const hostStatus = useHostStore(s => s.status);
   const methods = hostMethods(hostStatus);
   const canRun = methods.has('agents.runNow');
-  const showRuns = methods.has('agents.runs');
+  const showActivity = methods.has('agents.activity');
+  const showRuns = showActivity || methods.has('agents.runs');
+  const stepsAvailable = methods.has('agents.runSteps');
   const showProposals = methods.has('agents.proposals');
   const canBuild = showProposals && methods.has('sessions.create');
   const showSchedules = methods.has('agents.schedules');
@@ -81,7 +83,8 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const [openRun, setOpenRun] = useState<string | null>(null);
 
   const listOnScreen = supported && form === null && proposalForm === null && scheduleForm === null && runNow === null && openRun === null && !start && builder === null;
-  const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
+  const [activityRefresh, setActivityRefresh] = useState(0);
+  const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (!showActivity && showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
   useEffect(() => {
     if (!listOnScreen) return;
     window.addEventListener('focus', refresh);
@@ -111,13 +114,13 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
               }
             }} />
         </div>
-        {openRun !== null && <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />}
+        {openRun !== null && <RunDetails bridge={bridge} runId={openRun} initialTab="steps" stepsAvailable={stepsAvailable} onClose={() => setOpenRun(null)} />}
       </>
     );
   }
   if (scheduleForm !== null) return <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} onClose={() => { setScheduleForm(null); setScheduleAgent(null); }} />;
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
-  if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />;
+  if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} stepsAvailable={stepsAvailable} onClose={() => setOpenRun(null)} />;
   if (start || builder !== null) {
     const leaveStart = (): void => {
       useParleyAgentsStore.getState().clearBuilder();
@@ -156,7 +159,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
           ))}
         </span>
         <button type="button" className={BUTTON} onClick={() => setStart(true)}>{S.parleyAgents.newAgent}</button>
-        <button type="button" className={ICON_BUTTON} aria-label={S.parleyAgents.refresh} title={S.parleyAgents.refresh} onClick={refresh}>
+        <button type="button" className={ICON_BUTTON} aria-label={S.parleyAgents.refresh} title={S.parleyAgents.refresh} onClick={() => { refresh(); setActivityRefresh(value => value + 1); }}>
           <RefreshCw aria-hidden size={14} />
         </button>
       </div>
@@ -200,7 +203,8 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
             )}
           </>
         )}
-        {section === 'runs' && showRuns && (
+        {section === 'runs' && showActivity && <ActivityRuns bridge={bridge} stepsAvailable={stepsAvailable} refreshToken={activityRefresh} />}
+        {section === 'runs' && showRuns && !showActivity && (
           <RunsList runs={runs} agentName={(stem) => agents.find(a => a.stem === stem)?.name ?? stem} onOpen={setOpenRun} readFailed={runsFailed} />
         )}
         {section === 'schedules' && showSchedules && (

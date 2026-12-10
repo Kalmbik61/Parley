@@ -1,9 +1,15 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { AgentActivityItem, DispatchView } from '@parley/protocol';
+import { displayLocale } from '../../shared/app-locale.js';
+import * as focusTarget from '../attention/focus-target.js';
+import { useBoardStore } from '../board/board-store.js';
+import { useDispatchStore } from '../board/dispatch-store.js';
+import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { S } from '../../shared/strings.js';
 import { BLOCK_BODY } from './block-style.js';
 import { makeRun } from './fixtures.js';
-import { RunsList } from './RunsList.js';
+import { ActivityRuns, RunsList } from './RunsList.js';
 import { runStateText } from './run-text.js';
 
 const R = S.parleyAgents.runs;
@@ -79,4 +85,106 @@ it('блок «Runs»: заголовок без линии слева, соде
   const body = section.querySelector('ul')!.parentElement!;
   expect(BLOCK_BODY.split(' ').every(c => body.classList.contains(c))).toBe(true);
   expect(body.contains(heading)).toBe(false);
+});
+
+it('показывает счётчики хоста, группирует по местным дням и запрашивает выбранное состояние', async () => {
+  const bridge = createFakeBridge();
+  const today = new Date();
+  const dayAgo = (days: number): Date => new Date(today.getFullYear(), today.getMonth(), today.getDate() - days, 12);
+  const entry = (id: string, state: AgentActivityItem['state'], startedAt: string): AgentActivityItem => ({
+    id, kind: 'run', agent: '(draft)', title: id, state, startedAt,
+    source: { kind: 'schedule', name: 'Morning check' },
+    ...(state === 'running' ? {} : { endedAt: new Date(Date.parse(startedAt) + 7000).toISOString() }),
+  });
+  const items = [
+    entry('Finished today', 'done', today.toISOString()),
+    entry('Still working', 'running', new Date(Date.now() - 5000).toISOString()),
+    entry('Failed yesterday', 'failed', dayAgo(1).toISOString()),
+    entry('Earlier result', 'nothing', dayAgo(4).toISOString()),
+  ];
+  bridge.setHandler('agents.activity', ({ state }) => ({
+    items: items.filter(item => state === undefined || item.state === state),
+    counters: { running: 7, waits: 1, failed: 2 },
+  }));
+  render(<ActivityRuns bridge={bridge} stepsAvailable />);
+  const A = R.activity;
+  await screen.findByRole('button', { name: `${A.filters.all} 4` });
+  expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual([
+    A.groups.now, A.groups.today, A.groups.yesterday, dayAgo(4).toLocaleDateString(displayLocale(), { dateStyle: 'medium' }),
+  ]);
+  expect(screen.getByRole('button', { name: `${A.filters.running} 7` })).toBeTruthy();
+  expect(screen.getByRole('button', { name: `${A.filters.waits} 1` })).toBeTruthy();
+  const finished = within(screen.getByRole('button', { name: /Finished today/ }));
+  expect(finished.getByText('(draft)')).toBeTruthy();
+  expect(finished.getByText('Morning check')).toBeTruthy();
+  expect(finished.getByText(R.details.seconds(7))).toBeTruthy();
+  expect(finished.getByTestId('agent-state-dot').getAttribute('data-state')).toBe('done');
+
+  const failed = screen.getByRole('button', { name: `${A.filters.failed} 2` });
+  fireEvent.click(failed);
+  expect(failed.getAttribute('aria-pressed')).toBe('true');
+  await screen.findByRole('button', { name: /Failed yesterday/ });
+  expect(screen.queryByRole('button', { name: /Still working/ })).toBeNull();
+  expect(bridge.calls).toContainEqual({ method: 'agents.activity', params: { limit: 200, state: 'failed' } });
+});
+
+it('запись карточки открывает карточку, историю и сессию, а не agents.run', async () => {
+  const bridge = createFakeBridge();
+  const ref = { projectPath: '/work', workId: 'w-1', sessionId: 's-2' };
+  const startedAt = '2026-12-07T10:00:00.000Z';
+  const endedAt = '2026-12-07T10:01:00.000Z';
+  const record: AgentActivityItem = {
+    kind: 'card', id: 'bd1', agent: 'reviewer', title: 'Review the change',
+    source: { kind: 'rule', name: 'Review' }, state: 'running',
+    startedAt, cardId: 'b-019', sessionRef: ref,
+  };
+  const dispatch: DispatchView = {
+    id: record.id, cardProjectPath: '/board', workProjectPath: ref.projectPath, workId: ref.workId,
+    cardId: 'b-019', trigger: 'rule:review', target: { kind: 'role', role: 'parley:reviewer' },
+    provider: 'claude', model: null, worktree: false, prompt: '', state: 'running', reason: null, detail: '',
+    startAt: startedAt, attempts: 1, label: 'Review session', runRef: 'w-1/s-2', lastSeenAt: null,
+    doneAt: null, createdAt: startedAt, updatedAt: startedAt,
+  };
+  const oldDispatch = useDispatchStore.getState().rows;
+  const oldSlots = useBoardStore.getState().slots;
+  const focus = vi.spyOn(focusTarget, 'applyFocusTarget').mockReturnValue(true);
+  useDispatchStore.setState({ rows: new Map([['/alias', [dispatch]]]) });
+  useBoardStore.setState({ slots: new Map([['/alias', {
+    live: true, snapshot: {
+      projectPath: '/alias', sharedProjectPath: '/board', version: '1',
+      file: { relativePath: '.parley/backlog.md', exists: true }, suggestions: [], rule: 'ask', diagnostics: [],
+      items: [{ id: 'b-019', title: record.title, details: 'Card description', checked: false, section: null }],
+    },
+  }]]) });
+  let item = record;
+  bridge.setHandler('agents.activity', () => ({
+    items: [item], counters: { running: Number(item.state === 'running'), waits: 0, failed: 0 },
+  }));
+
+  try {
+    render(<ActivityRuns bridge={bridge} stepsAvailable />);
+    fireEvent.click(await screen.findByRole('button', { name: /Review the change/ }));
+    const C = R.activity.card;
+    const details = within(screen.getByRole('article'));
+    expect(details.getByRole('heading', { name: record.title })).toBeTruthy();
+    expect(details.getByText(C.id('b-019'))).toBeTruthy();
+    expect(details.getByText('Card description')).toBeTruthy();
+    expect(details.getByRole('heading', { name: C.history })).toBeTruthy();
+    expect(details.getByText(/Review session/)).toBeTruthy();
+    expect(details.getByText(/Review · running/)).toBeTruthy();
+    fireEvent.click(details.getByRole('button', { name: C.openSession }));
+    expect(focus).toHaveBeenCalledWith({ kind: 'session', ref }, expect.anything());
+
+    item = { ...record, state: 'done', endedAt };
+    act(() => bridge.emit('board.dispatch.changed', { projectPath: '/board' }));
+    expect((await details.findByText(new RegExp(C.ended))).querySelector('time')?.dateTime).toBe(endedAt);
+    expect(bridge.calls.some(call => call.method === 'agents.run' || call.method === 'agents.runSteps')).toBe(false);
+    fireEvent.click(details.getByRole('button', { name: R.details.back }));
+    expect(screen.queryByRole('article')).toBeNull();
+  } finally {
+    cleanup();
+    focus.mockRestore();
+    useDispatchStore.setState({ rows: oldDispatch });
+    useBoardStore.setState({ slots: oldSlots });
+  }
 });

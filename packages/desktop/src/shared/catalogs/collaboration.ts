@@ -343,10 +343,22 @@ const en = {
       readFailed: 'Could not read the runs.',
       runNow: 'Run now',
       open: 'Details',
+      activity: {
+        filters: { all: 'All', running: 'Running', waits: 'Waits for you', failed: 'Failed' },
+        groups: { now: 'Now', today: 'Today', yesterday: 'Yesterday' },
+        sources: { run: 'Run', schedule: 'Schedule', card: 'Card', rule: 'Rule' },
+        noMatches: 'No runs match this filter.',
+        loading: 'Loading runs…',
+        card: {
+          id: (id: string) => `Card ${id}`, openSession: 'Open session', history: 'History',
+          started: 'Started', ended: 'Ended',
+        },
+      },
       /** Слово состояния запуска (`AgentRunState`). */
       states: {
         queued: 'queued', running: 'running', done: 'done', nothing: 'nothing to report', needs_human: 'needs your attention',
         failed: 'failed', interrupted: 'interrupted', skipped: 'skipped',
+        waits: 'waits for you', cancelled: 'cancelled',
       } as Record<string, string>,
       /** Причина по коду: сбои исполнителя, отмена, перезапуск хоста и пропуски планировщика. Неизвестный код показывается как есть. */
       reasons: {
@@ -385,9 +397,16 @@ const en = {
       details: {
         title: 'Run',
         back: 'Back',
-        cancel: 'Cancel run',
-        cancelling: 'Cancelling…',
-        cancelFailed: 'Could not cancel the run.',
+        stop: 'Stop',
+        stopping: 'Stopping…',
+        stopFailed: 'Could not stop the run.',
+        tabs: { result: 'Result', steps: 'Steps', task: 'Task' },
+        progress: (step: number, elapsed: number, limit: number) => `step ${step} of at most 200 · ${elapsed} of ${limit} min`,
+        journal: {
+          loading: 'Loading steps…', failed: 'Could not read the run steps.', empty: 'No steps yet.',
+          input: 'Input', output: 'Output', note: 'Note', live: 'Live', inProgress: 'In progress',
+          toolTime: (seconds: string) => `tools ${seconds} s`, errors: (n: number) => `Errors: ${n}`,
+        },
         loading: 'Loading the run…',
         gone: 'This run is no longer listed. Go back to the list.',
         error: 'Could not read the run.',
@@ -1003,9 +1022,21 @@ const ru = {
       readFailed: 'Не удалось прочитать запуски.',
       runNow: 'Запустить',
       open: 'Подробности',
+      activity: {
+        filters: { all: 'Все', running: 'Идут', waits: 'Ждут вас', failed: 'Сбои' },
+        groups: { now: 'Сейчас', today: 'Сегодня', yesterday: 'Вчера' },
+        sources: { run: 'Ручной запуск', schedule: 'Расписание', card: 'Карточка', rule: 'Правило' },
+        noMatches: 'Нет запусков с таким состоянием.',
+        loading: 'Загружаю запуски…',
+        card: {
+          id: (id: string) => `Карточка ${id}`, openSession: 'Открыть сессию', history: 'История',
+          started: 'Начало', ended: 'Окончание',
+        },
+      },
       states: {
         queued: 'в очереди', running: 'идёт', done: 'готово', nothing: 'сообщить нечего', needs_human: 'нужно ваше внимание',
         failed: 'сбой', interrupted: 'прервано', skipped: 'пропущено',
+        waits: 'ждёт вас', cancelled: 'отменён',
       } as Record<string, string>,
       reasons: {
         'agent-missing': 'файл агента не найден', 'agent-invalid': 'файл агента неверный', 'agent-changed': 'агента изменили после создания расписания',
@@ -1043,9 +1074,16 @@ const ru = {
       details: {
         title: 'Запуск',
         back: 'Назад',
-        cancel: 'Отменить запуск',
-        cancelling: 'Отменяю…',
-        cancelFailed: 'Не удалось отменить запуск.',
+        stop: 'Остановить',
+        stopping: 'Останавливаю…',
+        stopFailed: 'Не удалось остановить запуск.',
+        tabs: { result: 'Итог', steps: 'Шаги', task: 'Задача' },
+        progress: (step: number, elapsed: number, limit: number) => `шаг ${step} из не более 200 · ${elapsed} из ${limit} мин`,
+        journal: {
+          loading: 'Загружаю шаги…', failed: 'Не удалось прочитать шаги запуска.', empty: 'Шагов пока нет.',
+          input: 'Вход', output: 'Выход', note: 'Заметка', live: 'Вживую', inProgress: 'Выполняется',
+          toolTime: (seconds: string) => `инструменты ${seconds} с`, errors: (n: number) => `Сбои: ${n}`,
+        },
         loading: 'Загружаю запуск…',
         gone: 'Этого запуска больше нет в списке. Вернитесь назад.',
         error: 'Не удалось прочитать запуск.',
