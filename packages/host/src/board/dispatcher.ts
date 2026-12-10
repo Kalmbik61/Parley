@@ -44,7 +44,7 @@ export interface BoardDispatcher {
   delegate(input: {
     cardProjectPath: string; workProjectPath: string; cardId: string; workId: string; target: DispatchTarget;
     provider: string; model: string | null; worktree: boolean; trigger?: DispatchTrigger; prompt?: string;
-    scheduleId?: string; start?: 'now' | 'countdown';
+    scheduleId?: string; beforeInsert?(): void; start?: 'now' | 'countdown';
   }): Promise<DispatchRow>;
   /** waiting и starting → cancelled. */
   cancel(rowId: string): DispatchRow | null;
@@ -61,7 +61,7 @@ export interface BoardDispatcher {
   clear(rowId: string): DispatchRow | null;
   cardChanged(cardProjectPath: string, cardId: string): void;
   list(cardProjectPath: string): DispatchRow[];
-  onChanged(listener: (cardProjectPath: string) => void): () => void;
+  onChanged(listener: (cardProjectPath: string, row: DispatchRow) => void): () => void;
   tick(): Promise<void>;
   /** До первого тика (хост зовёт после чтения работ): догонка простоя и разбор `starting` прошлого экземпляра. */
   recover(): Promise<void>;
@@ -181,7 +181,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   const now = deps.now ?? Date.now;
   const tickMs = deps.tickMs ?? BOARD_TICK_MS;
   const log = deps.log ?? (() => undefined);
-  const listeners = new Set<(cardProjectPath: string) => void>();
+  const listeners = new Set<(cardProjectPath: string, row: DispatchRow) => void>();
   const iso = (ms: number = now()): string => new Date(ms).toISOString();
 
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -208,10 +208,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   /** Участники комнаты запуска по записи — с последнего тика, где карта прочиталась (`watched()` карту не читает). */
   const roomRefs = new Map<string, SessionRef[]>();
 
-  function changed(cardProjectPath: string): void {
+  function changed(row: DispatchRow): void {
     for (const listener of listeners) {
       try {
-        listener(cardProjectPath);
+        listener(row.cardProjectPath, row);
       } catch (error) {
         log(`board dispatcher: a change listener failed: ${message(error)}`);
       }
@@ -223,7 +223,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     // C7: каждое итоговое состояние ставит `doneAt` здесь, а не у каждого вызова.
     const full = patch.state !== undefined && TERMINAL.has(patch.state) && patch.doneAt === undefined ? { ...patch, doneAt: iso() } : patch;
     const row = store.update(id, full, expect);
-    if (row !== null) changed(row.cardProjectPath);
+    if (row !== null) changed(row);
     return row;
   }
 
@@ -1202,6 +1202,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', hostText('boardCardBusy'));
       if (trigger === 'run' && target.kind === 'role') checkAgentRun(input.workId, target.role);
       else checkWaiting(input.workId);
+      input.beforeInsert?.();
       const row = store.insert({
         cardProjectPath: input.cardProjectPath, workProjectPath: input.workProjectPath, cardId: input.cardId, workId: input.workId,
         // Решение 14: у рецепта рабочие копии решают его строки — «Own worktree» записи не действует.
@@ -1210,7 +1211,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         returnTo: null, returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null,
         lastSeenAt: null, ackAt: null, doneAt: null,
       });
-      changed(row.cardProjectPath);
+      changed(row);
       if (input.start === 'now' && !ticking) arm(0);
       return row;
     },

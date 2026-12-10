@@ -195,7 +195,7 @@ export interface AgentRunDetail extends AgentRunView {
 }
 
 /** Причина паузы расписания; копия `PAUSE_REASONS` хоста, совпадение сверяет тест хоста. */
-export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived';
+export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived' | 'dispatch-failed' | 'needs-you';
 
 /** Расписание автономных запусков агента и то, что окну нужно рядом с ним. */
 export interface ScheduleView {
@@ -225,12 +225,14 @@ export interface ScheduleView {
   updatedAt: string;
   /** Имя агента из его файла; `null` — файла нет или он неверен. */
   agentName: string | null;
-  /** У расписания есть запуск в очереди или на ходу; всегда равно `aliveRunId !== null`. */
+  /** У расписания есть живой запуск или карточка. */
   running: boolean;
   /** Id запуска расписания в очереди или на ходу — того, что можно отменить; `null` — живого запуска нет. Окно его не угадывает. */
   aliveRunId: string | null;
   /** Последняя запись запуска расписания (в том числе пропуск); `null` — запусков не было. */
   lastRun: AgentRunView | null;
+  lastDispatch?: DispatchView;
+  aliveDispatchId?: string;
 }
 
 export interface ParleyAgentsMethodResults {

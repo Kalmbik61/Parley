@@ -29,10 +29,10 @@ const MINUTE_MS = 60_000;
 export const SCHEDULE_STATES = ['active', 'paused'] as const;
 export type ScheduleState = (typeof SCHEDULE_STATES)[number];
 
-export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape', 'workspace-archived'] as const;
+export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape', 'workspace-archived', 'dispatch-failed', 'needs-you'] as const;
 export type PauseReason = (typeof PAUSE_REASONS)[number];
 
-export const SKIP_REASONS = ['previous-run-alive', 'memory', 'daily-budget', 'limit-near'] as const;
+export const SKIP_REASONS = ['previous-card-open', 'previous-run-alive', 'memory', 'daily-budget', 'limit-near'] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
 
 export interface AgentSchedule {
@@ -71,6 +71,10 @@ export type TickDecision =
   | { kind: 'skip'; reason: SkipReason }
   | { kind: 'run' };
 
+export function sessionTimingAllowed(when: ScheduleWhen | null, startWithoutMe: boolean): boolean {
+  return startWithoutMe && when !== null && (!('every' in when) || when.every >= 1440);
+}
+
 export interface TickInput {
   schedule: AgentSchedule;
   /** Настенные часы, мс. */
@@ -79,6 +83,7 @@ export interface TickInput {
   agentHash: string | null;
   /** У расписания есть запуск `queued` или `running`. */
   alive: boolean;
+  card?: { eligible: boolean; alive: boolean };
   /** `runs.spentMinutes(now - RUN_SPENT_WINDOW_MS)`. */
   spentMinutes: number;
   /** Лимиты провайдера расписания (`LimitsService.get`); `null` — данных нет. */
@@ -103,11 +108,13 @@ export function tickDecision(input: TickInput): TickDecision {
   if (input.agentHash === null || input.agentHash === '') return { kind: 'pause', reason: 'agent-missing' };
   if (input.agentHash !== schedule.agentHash) return { kind: 'pause', reason: 'agent-changed' };
   // 4. прошлый запуск ещё жив
+  if (input.card && !input.card.eligible) return { kind: 'pause', reason: 'dispatch-failed' };
+  if (input.card?.alive) return { kind: 'skip', reason: 'previous-card-open' };
   if (input.alive) return { kind: 'skip', reason: 'previous-run-alive' };
   // 5. память машины под давлением
   if (input.pressure === 'critical') return { kind: 'skip', reason: 'memory' };
   // 6. суточный предел минут
-  if (input.spentMinutes >= RUN_MINUTES_PER_DAY) return { kind: 'skip', reason: 'daily-budget' };
+  if (!input.card && input.spentMinutes >= RUN_MINUTES_PER_DAY) return { kind: 'skip', reason: 'daily-budget' };
   // 7. лимит подписки близок; устаревшие данные пропуска не дают
   if (limitsNear(input.limits, now)) return { kind: 'skip', reason: 'limit-near' };
   // 8.

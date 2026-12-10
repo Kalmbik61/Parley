@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AGENT_TOOLS_PATH,
+  ALIVE_STATES,
   ASSISTANT_MIN_VERSIONS,
   ASSISTANT_PROVIDER_ORDER,
   JOB_CANCEL_SAFE_TOOLS,
@@ -147,7 +148,7 @@ import { agentModesFor } from './parley-agents/agent-modes.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
 import { createAgentRuns, createRunJournal } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
-import { scheduleNotice } from './methods/parley-agents.js';
+import { dispatchAgentCard, scheduleNotice } from './methods/parley-agents.js';
 import { createBoardDispatcher } from './board/dispatcher.js';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { lastLetterFrom, wireSigns } from './board/signs.js';
@@ -1334,21 +1335,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   // Расписания агентов (план агентов, 4.4): планировщик строится после очереди, но стартует только после чтения работ (ниже, рядом с напоминаниями).
   const agentSchedules = createScheduleStore(sideDb);
-  agentScheduler = createScheduler({
-    store: agentSchedules,
-    runs: agentRuns,
-    readAgent: (stem) => readParleyAgent(stem, agentRunsHome),
-    // Семейство CLI провайдера из реестра: аккаунты и свои endpoint делят один бинарь, тревога `tool-escape` касается их всех.
-    family: async (provider) => {
-      const registry = await loadProviders();
-      return Object.hasOwn(registry, provider) ? providerFamily(registry[provider] as ProviderEntry) : null;
-    },
-    limits: limitsService,
-    pressure: pressureSensor,
-    notify: (_schedule, reason, agentName) => handle.context.broadcast('host.notice', scheduleNotice(agentName, reason)),
-    changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
-    log: (line) => log.info(line),
-  });
   // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
   const dispatchStore = createDispatchStore(sideDb);
   const boardDispatcher = createBoardDispatcher({
@@ -1379,7 +1365,38 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       }),
     log: (line) => log.info(line),
   });
-  boardDispatcher.onChanged((projectPath) => handle.context.broadcast('board.dispatch.changed', { projectPath }));
+  const sessionModeReady = async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') => (await agentModesFor(entry, {
+    ready: sessionReady, version: command => providerVersions.get(command),
+  }))[mode];
+  agentScheduler = createScheduler({
+    store: agentSchedules,
+    runs: agentRuns,
+    cards: {
+      ready: async (provider, mode) => {
+        const registry = await loadProviders();
+        return Object.hasOwn(registry, provider) && (await sessionModeReady(registry[provider]!, mode)).ok;
+      },
+      alive: id => dispatchStore.listByState([...ALIVE_STATES]).some(row => row.scheduleId === id),
+      start: (schedule, agentId, beforeInsert) => dispatchAgentCard(boardDispatcher, { ...schedule, agentId }, {
+        trigger: 'schedule', start: 'countdown', scheduleId: schedule.id, beforeInsert,
+      }),
+    },
+    readAgent: (stem) => readParleyAgent(stem, agentRunsHome),
+    // Семейство CLI провайдера из реестра: аккаунты и свои endpoint делят один бинарь, тревога `tool-escape` касается их всех.
+    family: async (provider) => {
+      const registry = await loadProviders();
+      return Object.hasOwn(registry, provider) ? providerFamily(registry[provider] as ProviderEntry) : null;
+    },
+    limits: limitsService,
+    pressure: pressureSensor,
+    notify: (_schedule, reason, agentName) => handle.context.broadcast('host.notice', scheduleNotice(agentName, reason)),
+    changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
+    log: (line) => log.info(line),
+  });
+  boardDispatcher.onChanged((projectPath, row) => {
+    agentScheduler?.dispatchChanged(row);
+    handle.context.broadcast('board.dispatch.changed', { projectPath });
+  });
   let unwireBoardSigns: (() => void) | undefined;
   handle.context.onShutdown(async () => {
     unwireBoardSigns?.();
@@ -1619,9 +1636,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       activity: { db: sideDb, dispatch: dispatchStore },
       session: {
         dispatcher: boardDispatcher,
-        readiness: async entry => (await agentModesFor(entry, {
-          ready: sessionReady, version: command => providerVersions.get(command),
-        })).session,
+        readiness: sessionModeReady,
       },
       schedules: { store: agentSchedules, rearm: () => agentScheduler?.rearm() },
     },

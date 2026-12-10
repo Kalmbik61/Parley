@@ -12,9 +12,11 @@
  * расписание получает не больше одного запуска за все пропущенные периоды. Образец таймера — `assistant/reminders.ts`.
  */
 
-import type { MemoryPressure, ParsedAgent } from '@parley/core';
+import { isDeepStrictEqual } from 'node:util';
+import { AGENT_MODES_READY } from '@parley/core';
+import type { DispatchRow, MemoryPressure, ParsedAgent } from '@parley/core';
 import type { LimitsService } from '../limits/limits-service.js';
-import { afterRun, nextDue, tickDecision, type AgentSchedule, type PauseReason } from './schedule-rules.js';
+import { afterRun, nextDue, sessionTimingAllowed, tickDecision, type AgentSchedule, type PauseReason, type SkipReason } from './schedule-rules.js';
 import type { ScheduleStore } from './schedules.js';
 import { RUN_SPENT_WINDOW_MS, type AgentRun, type AgentRuns, type RunInput } from './runs.js';
 
@@ -32,6 +34,7 @@ export interface Scheduler {
   stop(): void;
   /** Один обход сроков. Не бросает, не входит повторно. */
   tick(): Promise<void>;
+  dispatchChanged(row: Pick<DispatchRow, 'trigger' | 'scheduleId' | 'state'>): void;
   /** Расписания изменились: таймер пересчитывается, если срок стал ближе. */
   rearm(): void;
 }
@@ -39,6 +42,11 @@ export interface Scheduler {
 export interface SchedulerDeps {
   store: ScheduleStore;
   runs: AgentRuns;
+  cards: {
+    ready(provider: string, mode: 'session' | 'own'): Promise<boolean>;
+    alive(scheduleId: string): boolean;
+    start(schedule: AgentSchedule, agentId: string, beforeInsert: () => void): Promise<unknown>;
+  };
   readAgent(stem: string): Promise<ParsedAgent | null>;
   /** Семейство CLI провайдера; `null` — неизвестно. */
   family(provider: string): Promise<string | null>;
@@ -186,12 +194,35 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     return true;
   }
 
+  function pauseCard(schedule: AgentSchedule, reason: 'dispatch-failed' | 'needs-you'): void {
+    if (schedule.state !== 'active' || pauseArchived(schedule)) return;
+    const patch = { state: 'paused' as const, pauseReason: reason, failures: reason === 'dispatch-failed' ? 1 : schedule.failures };
+    store.update(schedule.id, patch);
+    safeChanged();
+    safeNotify({ ...schedule, ...patch }, reason, schedule.name ?? schedule.agent);
+  }
+
+  function dispatchChanged(row: Pick<DispatchRow, 'trigger' | 'scheduleId' | 'state'>): void {
+    if (stopped || row.trigger !== 'schedule' || !row.scheduleId) return;
+    const schedule = store.get(row.scheduleId);
+    if (!schedule) return;
+    if (schedule.state === 'active' && (row.state === 'failed' || row.state === 'needs-you')) {
+      pauseCard(schedule, row.state === 'failed' ? 'dispatch-failed' : 'needs-you');
+      return;
+    }
+    safeChanged();
+  }
+
+  function recordSkip(schedule: AgentSchedule, reason: SkipReason): void {
+    const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
+    if (last === undefined || last.state !== 'skipped' || last.reason !== reason) runs.skip(runInput(schedule), reason);
+  }
+
   async function step(id: string): Promise<void> {
     const listed = store.get(id);
     if (listed === null || listed.kind !== 'timer') return;
     let wrote = false;
     try {
-      // Ожидания тика — чтение файла агента и семейство провайдера; после них всё синхронно, поэтому снимок расписания не успевает устареть.
       const parsed = await deps.readAgent(listed.agent);
       if (stopped) return;
       await lookupFamily(listed.provider);
@@ -199,29 +230,32 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       // Всё, что может записать конец запуска и выпустить событие, читается ДО последнего чтения расписания: `alive()` дописывает
       // несохранённые концы, и слушатель может поставить это расписание на паузу (тревога `tool-escape`). Решение принимается по снимку
       // после них, а не по `active`, который был до.
-      const alive = runs.alive(listed.id);
+      const agent = parsed?.status === 'valid' ? parsed.agent : null;
+      const card = agent !== null && agent.mode !== 'reads';
+      const ready = agent !== null && agent.mode !== 'reads' && (AGENT_MODES_READY as readonly string[]).includes(agent.mode)
+        && await deps.cards.ready(listed.provider, agent.mode).catch(() => false);
+      if (stopped) return;
+      const alive = !card && runs.alive(listed.id);
       const schedule = store.get(id);
-      if (schedule === null || schedule.kind !== 'timer' || schedule.when === null || pauseArchived(schedule)) return;
-      const agentHash = parsed !== null && parsed.status === 'valid' ? parsed.agent.hash : null;
-      const agentName = parsed !== null && parsed.status === 'valid' ? parsed.agent.name : schedule.agent;
+      if (schedule === null || schedule.kind !== 'timer' || schedule.when === null || !isDeepStrictEqual(schedule, listed) || pauseArchived(schedule)) return;
+      const agentHash = agent?.hash ?? null;
+      const agentName = agent?.name ?? schedule.agent;
       const at = now();
       const decision = tickDecision({
         schedule,
         now: at,
         agentHash,
         alive,
+        ...(card && { card: {
+          eligible: ready && schedule.workId !== null && sessionTimingAllowed(schedule.when, schedule.startWithoutMe),
+          alive: deps.cards.alive(schedule.id),
+        } }),
         // Начатое за окно плюс обещанное: ждущие запуски целиком и идущие по остатку предела. Иначе много расписаний со сроком в одном
         // тике прошли бы предел все разом, а запуск, идущий минуту из десяти, считался бы за минуту.
-        spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.reservedMinutes(),
+        spentMinutes: card ? 0 : runs.spentMinutes(at - RUN_SPENT_WINDOW_MS) + runs.reservedMinutes(),
         limits: deps.limits.get(schedule.provider),
         pressure: deps.pressure.current().level,
       });
-      // Здесь старый запуск только для reads. Полные сессии пойдут через диспетчер в задаче 10.2.
-      if ((decision.kind === 'run' || decision.kind === 'skip') && parsed?.status === 'valid' && parsed.agent.mode !== 'reads') {
-        moveDue(schedule);
-        safeChanged();
-        return;
-      }
       switch (decision.kind) {
         case 'wait':
           return;
@@ -238,15 +272,35 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           store.update(schedule.id, { nextDueAt: nextDue(schedule.when, at) });
           wrote = true;
           // Серия одинаковых пропусков пишется один раз: иначе 96 пропусков в сутки вытеснят настоящие запуски из списка.
-          const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
-          if (last === undefined || last.state !== 'skipped' || last.reason !== decision.reason) runs.skip(runInput(schedule), decision.reason);
+          recordSkip(schedule, decision.reason);
           safeChanged();
           return;
         }
         case 'run': {
           store.update(schedule.id, { nextDueAt: nextDue(schedule.when, at) });
           wrote = true;
-          runs.submit(runInput(schedule));
+          if (card && agent) {
+            // Снимок после переноса срока: пауза, правка или удаление во время создания карточки отменяют запись диспетчера.
+            const claimed = store.get(id);
+            const current = () => !stopped && claimed !== null && isDeepStrictEqual(store.get(id), claimed);
+            let previousCardOpen = false;
+            try {
+              await deps.cards.start(schedule, agent.id, () => {
+                if (!current() || pauseArchived(schedule)) throw new Error('Schedule changed during dispatch');
+                previousCardOpen = deps.cards.alive(id);
+                if (previousCardOpen) throw new Error('Previous scheduled card is open');
+              });
+            } catch {
+              if (!current()) return;
+              if (previousCardOpen) recordSkip(schedule, 'previous-card-open');
+              else {
+                pauseCard(schedule, 'dispatch-failed');
+                return;
+              }
+            }
+          } else {
+            runs.submit(runInput(schedule));
+          }
           safeChanged();
           return;
         }
@@ -435,6 +489,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       unsubscribe = null;
     },
     tick,
+    dispatchChanged,
     rearm() {
       if (!started || stopped || ticking || afterSleep) return;
       const delay = nextDelay();

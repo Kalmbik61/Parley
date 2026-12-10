@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, createWork, openMemoryDb, readBoardItems, updateBacklogItem } from '@parley/core';
+import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, createWork, openMemoryDb, readBoardItems, updateBacklogItem } from '@parley/core';
 import { METHODS, dispatchView } from '@parley/protocol';
 import type { BoardDispatchMethodName, BoardDispatchMethodResults, Params, Result } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
@@ -10,7 +10,7 @@ import { createDispatchStore } from '../board/dispatch-store.js';
 import { remoteMayReceive } from '../client.js';
 import { createBoardDispatcher } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
-import { createParleyAgentsHandlers } from './parley-agents.js';
+import { createParleyAgentsHandlers, dispatchAgentCard } from './parley-agents.js';
 import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { createAgentRuns } from '../parley-agents/runs.js';
 import { createBacklogHandlers } from './backlog.js';
@@ -205,6 +205,18 @@ describe('agents.runNow session cards', () => {
     const next = await t.run();
     if (next.kind !== 'card') throw new Error('Expected a new card');
     await expect(t.dispatcher.retry(card.dispatchId)).rejects.toThrow(next.cardId);
+  });
+
+  it('creates a scheduled card in the saved workspace with the full countdown', async () => {
+    const t = await sessionRun();
+    const before = Date.now();
+    const card = await dispatchAgentCard(t.dispatcher, {
+      projectPath: project, workId: t.params.workId, agentId: 'parley:reviewer', task: 'Scheduled review', provider: 'claude',
+    }, { trigger: 'schedule', scheduleId: 'daily', start: 'countdown', beforeInsert: () => {} });
+    const row = t.store.get(card.dispatchId);
+    expect(row).toMatchObject({ trigger: 'schedule', scheduleId: 'daily', workId: t.params.workId, state: 'waiting', cardId: card.cardId });
+    expect(Date.parse(row!.startAt)).toBeGreaterThanOrEqual(before + BOARD_START_DELAY_MS);
+    expect((await t.snapshot()).items).toMatchObject([{ id: card.cardId, state: 'backlog', details: 'Scheduled review' }]);
   });
 
   it('checks the reply capability, session readiness, active workspace and queue before creating a file', async () => {

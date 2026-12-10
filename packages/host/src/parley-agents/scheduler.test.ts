@@ -124,7 +124,13 @@ function setup() {
   const notify = vi.fn();
   const changed = vi.fn();
 
+  const cards = {
+    ready: vi.fn(async (_provider: string) => true),
+    alive: vi.fn((_id: string) => false),
+    start: vi.fn(async (_schedule: AgentSchedule, _agentId: string, beforeInsert: () => void) => beforeInsert()),
+  };
   const scheduler = createScheduler({
+    cards,
     store: guardedStore,
     runs,
     readAgent,
@@ -139,7 +145,7 @@ function setup() {
   });
 
   return {
-    db, clock, rnd, store, runs, real, scheduler, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
+    db, clock, rnd, store, runs, real, scheduler, cards, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
     add: (patch: Partial<AgentSchedule> = {}): AgentSchedule => {
       const schedule = baseSchedule(patch);
       store.insert(schedule);
@@ -195,6 +201,72 @@ afterEach(() => {
   // `useRealTimers` до `restoreAllMocks` оставил бы его глобальным для следующих тестов.
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe('тик полной сессии', () => {
+  function session(mode: 'session' | 'own' = 'session') {
+    const t = setup();
+    const parsed = agentFile('watcher', 'hash-1');
+    if (parsed.status !== 'valid') throw new Error('Invalid fixture');
+    t.agents.set('watcher', { ...parsed, agent: { ...parsed.agent, mode } });
+    t.add({ workId: 'w-1', everyMinutes: 1440, startWithoutMe: true });
+    return t;
+  }
+
+  it('пропускает живую карточку, а без живой записи начинает новый отсчёт независимо от расхода минут', async () => {
+    const t = session();
+    vi.mocked(t.runs.spentMinutes).mockReturnValue(RUN_MINUTES_PER_DAY);
+    t.cards.alive.mockReturnValueOnce(true);
+    await t.scheduler.tick();
+    expect(runsOf(t)).toMatchObject([{ state: 'skipped', reason: 'previous-card-open' }]);
+    expect(t.cards.start).not.toHaveBeenCalled();
+    t.clock.at += 24 * HOUR;
+    await t.scheduler.tick();
+    expect(t.cards.start).toHaveBeenCalledWith(expect.objectContaining({ workId: 'w-1', id: 'sch-1' }), 'parley:watcher', expect.any(Function));
+    expect(t.runs.spentMinutes).not.toHaveBeenCalled();
+    expect(t.submitted).toEqual([]);
+  });
+
+  it('ставит расписание на паузу после первого отказа диспетчера', async () => {
+    const t = session();
+    t.cards.start.mockRejectedValueOnce(new Error('Refused'));
+    await t.scheduler.tick();
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'dispatch-failed', failures: 1 });
+  });
+
+  it.each(['failed', 'needs-you'] as const)('сразу применяет %s только к своему расписанию', state => {
+    const t = session();
+    t.add({ id: 'other' });
+    t.scheduler.dispatchChanged({ trigger: 'schedule', scheduleId: 'sch-1', state });
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: state === 'failed' ? 'dispatch-failed' : state });
+    expect(t.store.get('other')?.state).toBe('active');
+  });
+
+  it.each(['own', 'provider', 'hash', 'frequency', 'consent'] as const)('проверяет перед запуском: %s', async invalid => {
+    const t = session(invalid === 'own' ? 'own' : 'session');
+    if (invalid === 'provider') t.cards.ready.mockResolvedValue(false);
+    if (invalid === 'hash') t.store.update('sch-1', { agentHash: 'old' });
+    if (invalid === 'frequency') t.store.update('sch-1', { when: { every: 30 }, everyMinutes: 30 });
+    if (invalid === 'consent') t.store.update('sch-1', { startWithoutMe: false });
+    await t.scheduler.tick();
+    expect(t.store.get('sch-1')?.state).toBe('paused');
+    expect(t.cards.start).not.toHaveBeenCalled();
+    expect(t.submitted).toEqual([]);
+  });
+
+  it('пауза между созданием карточки и записью диспетчера отзывает запуск', async () => {
+    const t = session();
+    const inserted = vi.fn();
+    t.cards.start.mockImplementationOnce(async (_schedule, _agent, beforeInsert) => {
+      t.store.update('sch-1', { state: 'paused', pauseReason: 'human' });
+      beforeInsert();
+      inserted();
+    });
+    await t.scheduler.tick();
+    expect(t.cards.start).toHaveBeenCalledOnce();
+    expect(t.store.get('sch-1')?.pauseReason).toBe('human');
+    expect(inserted).not.toHaveBeenCalled();
+  });
 });
 
 describe('планировщик агентов: тик', () => {
