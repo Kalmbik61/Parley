@@ -13,7 +13,8 @@
 // файл (путь после `--mcp-config`) и стучится только на адрес хоста 127.0.0.1 из этого файла. Если запуск не похож на
 // запуск агента (чужие аргументы, остались переменные сессии), она отказывается и выходит с ненулевым кодом.
 
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 
 const VERSION = '2.1.337';
 const OWN = 'mcp__parley-agent__';
@@ -52,6 +53,15 @@ if (typeof url !== 'string' || typeof token !== 'string' || !/^http:\/\/127\.0\.
 }
 
 const noFinish = process.env.STUB_AGENT_RUN_FORM === 'no-finish';
+// Живая проверка управляет моментом второго вызова и не даёт стабу закончить до Stop.
+const stepsGate = process.env.STUB_AGENT_RUN_STEPS_GATE;
+async function waitForGate(file) {
+  const deadline = Date.now() + 90_000;
+  while (!existsSync(file)) {
+    if (Date.now() >= deadline) refuse(`timed out waiting for ${path.basename(file)}`, 6);
+    await sleep(50);
+  }
+}
 // Необязательный журнал запусков: тест расписаний считает по нему, сколько раз агент был запущен (`--version` сюда не пишется).
 // Имя без префиксов PARLEY_ и HARNAS_, как у `STUB_AGENT_RUN_FORM`; без переменной заглушка ведёт себя как прежде.
 if (process.env.STUB_AGENT_RUN_LOG) appendFileSync(process.env.STUB_AGENT_RUN_LOG, `${process.pid}\n`);
@@ -89,8 +99,18 @@ toolUse('toolu_stub_1', 'read_file', { path: 'README.md' });
 const read = await call('read_file', { path: 'README.md' });
 toolResult('toolu_stub_1', String(read.text ?? ''));
 
-// 3. Пауза: запуск виден в состоянии «идёт».
-await sleep(GOING_MS);
+// 3. Пауза: запуск виден в состоянии «идёт». В сценарии 9.6 второй вызов приходит уже при открытом журнале.
+if (stepsGate) {
+  await waitForGate(path.join(stepsGate, 'list-files'));
+  toolUse('toolu_stub_list', 'list_files', { dir: '.' });
+  const listed = await call('list_files', { dir: '.' });
+  toolResult('toolu_stub_list', String(listed.text ?? ''));
+  // Сценарий останавливает запуск из окна, не давая стабу вызвать finish.
+  await sleep(90_000);
+  refuse('the gated run was not stopped', 6);
+} else {
+  await sleep(GOING_MS);
+}
 
 if (noFinish) {
   // Вторая форма: модель кончила ход словами и не вызвала `finish`.
