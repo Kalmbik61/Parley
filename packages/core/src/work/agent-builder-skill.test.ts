@@ -56,6 +56,20 @@ describe('скилл parley-agent-builder: тело', () => {
     for (const property of Object.keys(tool?.inputSchema.properties ?? {})) expect(body, property).toContain(`\`${property}\``);
   });
 
+  it('предложение описывает работу, а режим, цвет и провайдер остаются за формой', () => {
+    expect(body).toContain('Each agent has a mode, which the human chooses in the form');
+    for (const mode of ['Reads and reports', 'Works in a session', 'Works on its own']) {
+      expect(body, mode).toContain(mode);
+    }
+    expect(body).toContain('The proposal describes the work the agent should do.');
+    expect(body).toContain('The form writes \`mode\`, \`color\` and \`provider\`. No other front matter keys are allowed.');
+  });
+
+  it('ограничение на изменение файлов относится только к Reads-and-reports', () => {
+    expect(body).toContain('A Reads-and-reports run does not change files or run commands');
+    expect(body).not.toContain('A run does not change files');
+  });
+
   it('группы инструментов — из AGENT_TOOL_GROUPS, ключи заголовка и пределы — из file.ts', () => {
     for (const group of AGENT_TOOL_GROUPS) expect(body, group).toContain(`\`${group}\``);
     for (const key of ['name', 'description', 'tools']) expect(body, key).toContain(`\`${key}\``);
