@@ -87,7 +87,7 @@ import { createProfiler } from './diagnostics/profiler.js';
 import { hostPaths, MAX_SOCKET_PATH_BYTES } from './paths.js';
 import type { HostPaths } from './paths.js';
 import { ASSISTANT_ACTIONS_FEATURE, HOST_ERROR_REASONS } from '@parley/protocol';
-import type { HostNotice, Result, SessionRef } from '@parley/protocol';
+import type { EventData, HostNotice, Result, SessionRef } from '@parley/protocol';
 import { projectPhoneJob } from '@parley/protocol/remote';
 import { createHostHandlers } from './methods/index.js';
 import { createCachedCatalog } from './methods/role-catalog-cache.js';
@@ -139,6 +139,7 @@ import { createSwarmsService } from './swarms/swarms-service.js';
 import { createHistoryService } from './rooms/history-service.js';
 import { addRoomMember, archiveHumanRoom, createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
 import { ASSISTANT_PATH, createAssistantEndpoint } from './assistant/assistant-endpoint.js';
+import { loadAgentCatalogCache } from './parley-agents/catalog-cache.js';
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
@@ -414,6 +415,20 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     registerShutdownHook: (hook) => shutdownHooks.push(hook),
     requestShutdown: (reason) => runShutdown(reason),
   });
+
+  const agentCatalog = await loadAgentCatalogCache(resolvedHome);
+  const broadcast = handle.context.broadcast;
+  handle.context.broadcast = (event, data, only, encoded) => {
+    if (event !== 'agents.changed' || (data as EventData<'agents.changed'>).what !== 'agents') {
+      broadcast(event, data, only, encoded);
+      return;
+    }
+    // Получив событие, окно уже может запросить обновлённый вид записей.
+    void agentCatalog.refresh().then(
+      () => broadcast(event, data, only, encoded),
+      (error: unknown) => log.warn('Could not refresh the agent catalog', { error: String(error) }),
+    );
+  };
 
   // Работы стартуют и останавливаются вместе с хостом: окно узнаёт о них
   // через `works.list`/`works.changed`, а на остановке хост снимает свою аренду.
@@ -1608,7 +1623,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
     roleCatalog,
     backlog: backlogService,
-    boardDispatch: { dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId), log: (line) => log.info(line) },
+    boardDispatch: {
+      dispatcher: boardDispatcher, get: (rowId) => dispatchStore.get(rowId), lookupAgent: agentCatalog.lookup,
+      log: (line) => log.info(line),
+    },
     planEffects,
     autonomousEngine,
     history,

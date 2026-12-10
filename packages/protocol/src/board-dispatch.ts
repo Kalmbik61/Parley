@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { DispatchReason, DispatchState, DispatchTarget, DispatchTrigger } from '@parley/core';
+import { parleyAgentsMethodSchemas } from './parley-agents.js';
 
 /** Local `hello` feature flag: the host exposes the board dispatcher. Never in the remote `hello`. */
 export const BOARD_DISPATCH_FEATURE = 'board-dispatch';
@@ -28,6 +29,14 @@ export const dispatchTarget = z.union([
   z.strictObject({ kind: z.literal('recipe'), recipeId: z.string().min(1).max(512) }),
 ]);
 
+const agentFields = parleyAgentsMethodSchemas['agents.save'].shape;
+const dispatchAgent = z.strictObject({
+  stem: agentFields.stem,
+  name: agentFields.name,
+  color: agentFields.color.unwrap(),
+  mode: agentFields.mode.unwrap(),
+});
+
 /** A dispatcher record as the window sees it: no internal counters (`retries`, `ackAt`, `returnTo`, `returnTries`, `seenResult`, `seenSummaryHash`). */
 export const dispatchView = z.strictObject({
   id: rowId, cardProjectPath: project, workProjectPath: project, cardId, workId,
@@ -35,6 +44,7 @@ export const dispatchView = z.strictObject({
   worktree: z.boolean(), prompt: text, state: dispatchState, reason: dispatchReason.nullable(), detail: text,
   startAt: iso, attempts: z.number().int().min(0), label: z.string().max(4096).nullable(), runRef: z.string().max(512).nullable(),
   lastSeenAt: iso.nullable(), doneAt: iso.nullable(), createdAt: iso, updatedAt: iso,
+  agent: dispatchAgent.nullable().optional(),
 });
 export type DispatchView = z.infer<typeof dispatchView>;
 

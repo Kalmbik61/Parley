@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { uptime } from 'node:os';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -9,7 +9,9 @@ import { connect } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../test/helpers.js';
-import { processStartedAt, readGlobalParleyMd } from '@parley/core';
+import { agentColor, agentFileText, agentsDir, processStartedAt, readGlobalParleyMd, workDb } from '@parley/core';
+import type { Params } from '@parley/protocol';
+import { createDispatchStore } from './board/dispatch-store.js';
 import { HostAlreadyRunning, SocketPathTooLong, startHost } from './host.js';
 import type { RunningHost } from './host.js';
 import { hostPaths } from './paths.js';
@@ -50,6 +52,76 @@ describe('startHost', () => {
       });
       expect((response.result as { features: string[] }).features.includes('grok-shared-terminal'))
         .toBe(process.platform !== 'win32');
+    } finally {
+      client.close();
+    }
+  });
+
+  it('loads dispatch agent metadata at startup and refreshes it before broadcasting catalog changes', async () => {
+    const home = await tempTrackedHome();
+    const projectPath = await realpath(home);
+    const dir = agentsDir(home);
+    const file = path.join(dir, 'reviewer.md');
+    const agent = { stem: 'reviewer', name: 'Reviewer', description: 'Reviews changes',
+      instructions: 'Review the changes.', tools: [], mode: 'session', color: agentColor('reviewer') === 'teal' ? 'plum' : 'teal' } satisfies Omit<Params<'agents.save'>, 'replace'>;
+    await mkdir(dir, { recursive: true });
+    await writeFile(file, agentFileText(agent));
+    await writeFile(path.join(dir, 'invalid.md'), 'not an agent document');
+
+    const running = await startHost({ home });
+    hosts.push(running);
+    const store = createDispatchStore(workDb());
+    const at = new Date().toISOString();
+    const rows = ['parley:reviewer', 'parley:missing', 'parley:invalid', 'builtin:executor'].map((role, index) =>
+      store.insert({
+        cardProjectPath: projectPath, workProjectPath: projectPath, cardId: `b-00${index + 1}`, workId: 'w-0001',
+        trigger: 'delegate', target: { kind: 'role', role }, provider: 'claude', model: null, worktree: false,
+        prompt: '', state: 'done', reason: null, detail: '', startAt: at, attempts: 0, retries: 0, returnTo: null,
+        returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: at,
+      }));
+    const client = connectRaw(running.paths.socket);
+    try {
+      await waitConnected(client.socket);
+      await hello(client, await readFile(running.paths.token, 'utf8'));
+      let id = 100;
+      const rpc = async (method: string, params: object, waitForChange = false) => {
+        const requestId = id++;
+        client.send({ id: requestId, method, params });
+        let response;
+        let changed = false;
+        while (response === undefined || (waitForChange && !changed)) {
+          const message = await client.next();
+          if (message.id === requestId) {
+            expect(message.error).toBeUndefined();
+            response = message;
+          }
+          if (message.event === 'agents.changed' && (message.data as { what: string }).what === 'agents') changed = true;
+        }
+        return response.result;
+      };
+      const list = async () => {
+        const result = (await rpc('board.dispatch.list', { projectPath })) as Array<{ id: string; agent?: unknown }>;
+        expect(result.map(({ id }) => id)).toEqual(expect.arrayContaining(rows.map(row => row.id)));
+        return rows.map(row => result.find(({ id }) => id === row.id)!);
+      };
+      const initial = await list();
+      const metadata = { stem: agent.stem, name: agent.name, mode: agent.mode, color: agent.color };
+      expect(initial[0]!.agent).toEqual(metadata);
+      expect(initial[1]!.agent).toBeNull();
+      expect(initial[2]!.agent).toBeNull();
+      expect(initial[3]).not.toHaveProperty('agent');
+
+      expect(await rpc('agents.save', { ...agent, name: 'New reviewer', replace: true }, true)).toMatchObject({ status: 'saved' });
+      expect((await list())[0]!.agent).toEqual({ ...metadata, name: 'New reviewer' });
+
+      await rename(file, path.join(dir, 'missing.md'));
+      expect((await list())[0]!.agent).toEqual({ ...metadata, name: 'New reviewer' });
+      running.context.broadcast('agents.changed', { what: 'agents' });
+      let event = await client.next();
+      while (event.event !== 'agents.changed' || (event.data as { what: string }).what !== 'agents') event = await client.next();
+      const renamed = await list();
+      expect(renamed[0]!.agent).toBeNull();
+      expect(renamed[1]!.agent).toEqual({ ...metadata, stem: 'missing', name: 'New reviewer' });
     } finally {
       client.close();
     }
