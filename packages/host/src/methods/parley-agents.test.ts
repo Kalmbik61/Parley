@@ -271,7 +271,8 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
       fakes.push({ request, end: (result) => resolve(result) });
       return { cancel: () => resolve(result({ state: 'interrupted', summary: 'The run was cancelled.' })), done };
     });
-    const runs = createAgentRuns({ db: openMemoryDb(), home, execute });
+    const clock = { at: Date.UTC(2026, 11, 10) };
+    const runs = createAgentRuns({ db: openMemoryDb(), home, execute, now: () => clock.at });
     const ready = vi.fn<(entry: ProviderEntry) => Promise<string | null>>(async () => over.ready ?? null);
     const providers = vi.fn(async () => ({ claude: PROVIDERS.claude }));
     const projectKnown = vi.fn((projectPath: string) => projectPath === PROJECT);
@@ -285,7 +286,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
       if (reply.kind !== 'run') throw new Error('Expected a reads run');
       return reply;
     };
-    return { runs, execute, fakes, ready, providers, projectKnown, run, runReads };
+    return { runs, execute, fakes, ready, providers, projectKnown, run, runReads, clock };
   }
   const result = (end: RunResult['end'], extra: Partial<RunResult> = {}): RunResult =>
     ({ end, agentHash: 'hash', calls: 0, toolRefs: [], usage: null, providerSessionId: null, ...extra });
@@ -293,8 +294,72 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     await mkdir(dir(), { recursive: true });
     await writeFile(path.join(dir(), `${stem}.md`), text, 'utf8');
   };
-  const now = (over: Partial<Params<'agents.runNow'>> = {}): Params<'agents.runNow'> =>
+  type SavedRunParams = Extract<Params<'agents.runNow'>, { stem: string }>;
+  const now = (over: Partial<SavedRunParams> = {}): SavedRunParams =>
     ({ stem: 'reviewer', projectPath: PROJECT, task: 'Check the diff', provider: 'claude', ...over });
+  const draftNow = (name = 'Reviewer') => ({
+    draft: { name, tools: ['files' as const], instructions: 'Only look at the README.' },
+    projectPath: PROJECT, task: 'Check the diff', provider: 'claude',
+  });
+
+  it('неверный черновик отклоняется до проверок цели и записи в очередь', async () => {
+    const t = setup();
+    const blank = draftNow('   ');
+    const duplicate = draftNow();
+    duplicate.draft.tools.push('files');
+    for (const params of [blank, duplicate]) {
+      await expect(t.run('agents.runNow', params)).rejects.toMatchObject({ code: 'bad_request' });
+    }
+    expect(t.projectKnown).not.toHaveBeenCalled();
+    expect(t.runs.list({})).toEqual([]);
+    expect(t.execute).not.toHaveBeenCalled();
+  });
+
+  it('черновик уходит исполнителю как текст из записи, не меняет каталог и отображается как (draft)', async () => {
+    const t = setup();
+    await seed();
+    const file = path.join(dir(), 'reviewer.md');
+    const original = await readFile(file, 'utf8');
+    const { runId } = await t.runReads(draftNow());
+    expect(t.runs.get(runId)).toMatchObject({ agent: '~draft', trigger: 'manual', scheduleId: null });
+    expect(t.fakes[0]?.request).toMatchObject({
+      agent: '~draft',
+      draftText: agentFileText({ ...draftNow().draft, description: 'Draft run' }),
+    });
+    expect(await readdir(dir())).toEqual(['reviewer.md']);
+    expect(await readFile(file, 'utf8')).toBe(original);
+    const { runs } = await t.run('agents.runs', {});
+    expect(runs).toEqual([expect.objectContaining({ id: runId, agent: '(draft)' })]);
+    expect(runs[0]).not.toHaveProperty('draftText');
+    const { run } = await t.run('agents.run', { runId });
+    expect(run?.agent).toBe('(draft)');
+    expect(run).not.toHaveProperty('draftText');
+  });
+
+  it('один черновик на все имена и проекты: в очереди и при исполнении, но после конца доступен снова', async () => {
+    const t = setup();
+    t.projectKnown.mockReturnValue(true);
+    await seed();
+    const manual = await t.runReads(now());
+    const first = await t.runReads(draftNow());
+    const other = { ...draftNow('Other'), projectPath: '/projects/beta' };
+    expect(t.runs.get(first.runId)?.state).toBe('queued');
+    await expect(t.run('agents.runNow', other)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(t.run('agents.runNow', now())).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.runs.list({})).toHaveLength(2);
+    expect(t.runs.reservedMinutes()).toBe(2 * RUN_MINUTES_DEFAULT);
+
+    t.fakes[0]!.end(result({ state: 'done', summary: 'manual' }));
+    await vi.waitFor(() => expect(t.runs.get(first.runId)?.state).toBe('running'));
+    expect(t.runs.get(manual.runId)?.state).toBe('done');
+    await expect(t.run('agents.runNow', other)).rejects.toMatchObject({ code: 'conflict' });
+
+    t.clock.at += 2 * 60_000;
+    t.fakes[1]!.end(result({ state: 'done', summary: 'draft' }));
+    await vi.waitFor(() => expect(t.runs.get(first.runId)?.state).toBe('done'));
+    expect(t.runs.spentMinutes(t.clock.at - RUN_SPENT_WINDOW_MS)).toBe(2);
+    expect((await t.runReads(other)).runId).not.toBe(first.runId);
+  });
 
   it('без зависимостей запусков методов запусков нет', () => {
     for (const name of ['agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun']) expect(handlers).not.toHaveProperty(name);
@@ -467,6 +532,9 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(schema.safeParse(now({ projectPath: '' })).success).toBe(false);
     expect(schema.safeParse(now({ provider: '' })).success).toBe(false);
     expect(schema.safeParse(now({ model: '' })).success).toBe(false);
+    expect(schema.safeParse(draftNow()).success).toBe(true);
+    expect(schema.safeParse({ ...draftNow(), stem: 'reviewer' }).success).toBe(false);
+    expect(schema.safeParse({ ...draftNow(), draft: { ...draftNow().draft, mode: 'session' } }).success).toBe(false);
     expect(parleyAgentsMethodSchemas['agents.run'].safeParse({ runId: '' }).success).toBe(false);
     expect(parleyAgentsMethodSchemas['agents.cancelRun'].safeParse({}).success).toBe(false);
   });

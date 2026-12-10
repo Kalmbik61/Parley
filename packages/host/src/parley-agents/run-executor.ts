@@ -22,6 +22,7 @@ import {
   agentRunEnv,
   agentRunMcpJson,
   agentRunPrompt,
+  parseAgentFile,
   parseClaudeLine,
   readParleyAgent,
   runToolNames,
@@ -53,6 +54,8 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const FAMILY: AgentRunFamily = 'claude';
 /** Постоянное начало задания: значение с ведущим дефисом `agentRunCommand` отвергает, а задание человека может так начинаться. */
 const TASK_PREFIX = 'Task: ';
+/** Имя только для парсера: ключ `~draft` не является допустимым stem файла. */
+export const DRAFT_AGENT_FILE = 'draft.md';
 
 export type RunFailure =
   | 'agent-missing' | 'agent-invalid' | 'agent-changed' | 'provider-not-ready'
@@ -61,6 +64,7 @@ export type RunFailure =
 export interface RunRequest {
   runId: string;
   agent: string;
+  draftText?: string;
   /** `null` — «Run now»: хеш не сверяется. */
   expectedHash: string | null;
   projectPath: string;
@@ -233,7 +237,9 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
       let owned = false;
       try {
         // 1. Агент.
-        const parsed = await guard(readParleyAgent(request.agent, deps.home));
+        const parsed = request.draftText === undefined
+          ? await guard(readParleyAgent(request.agent, deps.home))
+          : parseAgentFile(DRAFT_AGENT_FILE, request.draftText);
         if (parsed === null) return failed('agent-missing', `The agent file "${request.agent}" does not exist.`);
         if (parsed.status === 'invalid') return failed('agent-invalid', `The agent file "${request.agent}" is not valid (${parsed.code}).`);
         const agent = parsed.agent;

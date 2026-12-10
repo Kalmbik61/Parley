@@ -14,8 +14,8 @@ import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
-import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
-import { RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
+import { DRAFT_AGENT_FILE, RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
+import { DRAFT_AGENT, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { AgentRun, AgentRuns } from '../parley-agents/runs.js';
 import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules.js';
@@ -90,7 +90,8 @@ export const scheduleNotice = (agentName: string, reason: PauseReason, at: Date 
 
 /** Явный список полей: новое поле записи наружу само не уйдёт, а `toolRefs` в списке не бывает никогда. */
 const runView = (run: AgentRun): AgentRunView => ({
-  id: run.id, scheduleId: run.scheduleId, agent: run.agent, agentHash: run.agentHash, projectPath: run.projectPath, task: run.task,
+  id: run.id, scheduleId: run.scheduleId, agent: run.agent === DRAFT_AGENT ? '(draft)' : run.agent,
+  agentHash: run.agentHash, projectPath: run.projectPath, task: run.task,
   provider: run.provider, model: run.model, trigger: run.trigger, state: run.state, reason: run.reason, summary: run.summary,
   toolCalls: run.toolCalls, usage: run.usage === null ? null : { ...run.usage }, maxMinutes: run.maxMinutes,
   createdAt: run.createdAt, startedAt: run.startedAt, endedAt: run.endedAt,
@@ -268,9 +269,15 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
    * свойство реестра), модель, готовность, длина задания, NUL. Тем же порядком и теми же функциями идёт `agents.saveSchedule`: расписание
    * не принимает то, что «Run now» отказал бы. Процесс здесь не стартует и ничего не пишется.
    */
-  async function checkRunTarget(params: { stem: string; projectPath: string; provider: string; model?: string | null | undefined; task: string }, acceptedReplies?: readonly string[]): Promise<{ agent: ParleyAgent; task: string }> {
-    const parsed = await readParleyAgent(params.stem, home);
-    if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem: params.stem }));
+  async function checkRunTarget(
+    params: ({ stem: string } | { draftText: string }) & { projectPath: string; provider: string; model?: string | null | undefined; task: string },
+    acceptedReplies?: readonly string[],
+  ): Promise<{ agent: ParleyAgent; task: string }> {
+    const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
+    const parsed = 'draftText' in params
+      ? parseAgentFile(DRAFT_AGENT_FILE, params.draftText)
+      : await readParleyAgent(stem, home);
+    if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem }));
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
     const sessionRun = parsed.agent.mode === 'session' && acceptedReplies !== undefined;
@@ -303,7 +310,23 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return entry;
   }
 
+  function submitManual(agent: string, params: { projectPath: string; provider: string; model?: string | undefined }, task: string, draftText?: string): { kind: 'run'; runId: string } {
+    // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
+    if (runs.aliveManual(agent)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
+    const run = runs.submit({
+      scheduleId: null, agent, expectedHash: null, projectPath: params.projectPath, task,
+      provider: params.provider, model: params.model ?? null, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
+      ...(draftText === undefined ? {} : { draftText }),
+    });
+    return { kind: 'run', runId: run.id };
+  }
+
   const runNow: Handler<'agents.runNow'> = async (params) => {
+    if (params.draft !== undefined) {
+      const draftText = agentFileText({ ...params.draft, description: 'Draft run', mode: 'reads' });
+      const { task } = await checkRunTarget({ ...params, draftText });
+      return submitManual(DRAFT_AGENT, params, task, draftText);
+    }
     const { agent, task } = await checkRunTarget(params, params.accept ?? []);
     if (agent.mode === 'session') {
       const { workId, projectPath } = params;
@@ -334,13 +357,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         }
       });
     }
-    // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
-    if (runs.aliveManual(params.stem)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
-    const run = runs.submit({
-      scheduleId: null, agent: params.stem, expectedHash: null, projectPath: params.projectPath, task,
-      provider: params.provider, model: params.model ?? null, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
-    });
-    return { kind: 'run', runId: run.id };
+    return submitManual(params.stem, params, task);
   };
   const listRuns: Handler<'agents.runs'> = async (params) => ({
     runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) }).map(runView),

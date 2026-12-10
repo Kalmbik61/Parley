@@ -281,6 +281,28 @@ describe('исполнитель запуска: версию CLI держит �
 });
 
 describe('исполнитель запуска: допуск, папки, аргументы, окружение', () => {
+  it('использует имя, инструкции и инструменты из снимка черновика без файла агента', async () => {
+    await rm(path.join(home, 'agents', 'reviewer.md'));
+    const draft = { ...AGENT, name: 'Trial reviewer', instructions: 'Inspect only the README.', tools: [] };
+    const task = 'Check the docs';
+    let admission: unknown;
+    const s = setup({ during: (ctx) => {
+      admission = ctx.tokens.admissionOf(ctx.token);
+      ctx.tokens.recordFinish('run-1', { outcome: 'done', summary: 'Draft checked.' });
+    } });
+    const result = await s.execute(request({ agent: '~draft', draftText: agentFileText(draft), task })).done;
+    expect(result.end.state).toBe('done');
+    const tools = runToolNames(draft.tools);
+    const expected = agentRunCommand(entry, {
+      prompt: `Task: ${task}`,
+      mcpConfig: path.join(runDir(), 'mcp.json'),
+      systemPrompt: agentRunPrompt({ ...draft, task, project: '/work/app', tools }),
+    })!;
+    expect(s.specs[0]?.args).toEqual(expected.args);
+    expect(admission).toMatchObject({ agent: '~draft', tools });
+    expect((await readdir(path.join(home, 'agents'))).filter((file) => file.endsWith('.md'))).toEqual([]);
+  });
+
   it('допуск — имена инструментов групп агента и finish; токен из mcp.json действует во время запуска', async () => {
     let seen: unknown = null;
     const s = setup({ during: (ctx) => { seen = ctx.tokens.admissionOf(ctx.token); }, end: { ok: true } });

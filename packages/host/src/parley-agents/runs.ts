@@ -28,6 +28,8 @@ import type { RunHandle, RunRequest, RunResult } from './run-executor.js';
 import type { RunRecord } from './run-tokens.js';
 
 export const AGENT_RUNS_CONCURRENT = 1;
+/** Общий ключ пробных запусков, недопустимый как stem сохранённого агента. */
+export const DRAFT_AGENT = '~draft';
 /** Сколько последних завершённых записей хранится на расписание и отдельно для ручных запусков (запуски из окна предела — сверх счёта). */
 export const AGENT_RUNS_KEEP = 50;
 /**
@@ -75,6 +77,7 @@ export interface AgentRun {
 export interface RunInput {
   scheduleId: string | null;
   agent: string;
+  draftText?: string;
   /** Решает запуск: у ручного — всегда `null` («Run now»: хеш не сверяется), у расписания — непустой сохранённый хеш. Иначе `submit` и `skip` бросают. */
   expectedHash: string | null;
   projectPath: string;
@@ -140,6 +143,7 @@ interface Raw {
   schedule_id: string | null;
   agent: string;
   agent_hash: string;
+  draft_text: string | null;
   project_path: string;
   task: string;
   provider: string;
@@ -277,6 +281,11 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
 
   /** Вход запуска: проверку хеша решает триггер, а не сохранённая строка (пустой хеш у расписания её не отключает); предел минут — целое `1…RUN_MINUTES_MAX`. */
   function assertInput(input: RunInput): void {
+    if (input.agent === DRAFT_AGENT
+      ? !input.draftText || input.trigger !== 'manual' || input.scheduleId !== null
+      : input.draftText !== undefined) {
+      throw new Error('A draft snapshot is required for manual draft runs and forbidden for other runs.');
+    }
     if (input.trigger === 'manual') {
       if (input.expectedHash !== null) throw new Error('A manual agent run must not carry a hash to check.');
     } else if (typeof input.expectedHash !== 'string' || input.expectedHash === '') {
@@ -294,8 +303,8 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     const at = iso(stamp);
     const id = `run-${stamp.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     db.prepare(
-      `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, project_path, task, provider, model, "trigger", state, reason, max_minutes, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, input.scheduleId, input.agent, input.expectedHash ?? '', input.projectPath, input.task, input.provider, input.model, input.trigger, state, reason, input.maxMinutes, at, state === 'skipped' ? at : null);
+      `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, draft_text, project_path, task, provider, model, "trigger", state, reason, max_minutes, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, input.scheduleId, input.agent, input.expectedHash ?? '', input.draftText ?? null, input.projectPath, input.task, input.provider, input.model, input.trigger, state, reason, input.maxMinutes, at, state === 'skipped' ? at : null);
     return get(id) as AgentRun;
   }
 
@@ -414,6 +423,7 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
         {
           runId: id,
           agent: row.agent,
+          ...(row.draft_text === null ? {} : { draftText: row.draft_text }),
           expectedHash: row.trigger === 'manual' ? null : row.agent_hash,
           projectPath: row.project_path,
           task: row.task,

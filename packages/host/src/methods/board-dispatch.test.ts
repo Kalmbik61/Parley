@@ -176,7 +176,7 @@ describe('agents.runNow session cards', () => {
     };
     const run = (over: Partial<typeof params> = {}) => {
       const input = METHODS['agents.runNow'].parse({ ...params, ...over });
-      return (handlers['agents.runNow'] as unknown as (p: typeof params) => Promise<Result<'agents.runNow'>>)(input);
+      return (handlers['agents.runNow'] as unknown as (p: Params<'agents.runNow'>) => Promise<Result<'agents.runNow'>>)(input);
     };
     const snapshot = () => board.backlog['backlog.get']({ projectPath: project });
     return { ...board, params, ready, readiness, run, snapshot };

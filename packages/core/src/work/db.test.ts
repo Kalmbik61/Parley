@@ -70,9 +70,9 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 19', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 20', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(19);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(20);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -628,10 +628,26 @@ describe('реестр миграций', () => {
       ) VALUES ('bd1', '/p', '/p', 'b-001', 'w-0001', 'delegate', '{}', 'claude', 0, 'waiting',
         '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')`);
       runMigrations(db);
-      expect(version(db)).toBe(19);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
       expect(db.prepare('SELECT id, trigger, schedule_id FROM board_dispatch').get())
         .toEqual({ id: 'bd1', trigger: 'delegate', schedule_id: null });
       expect(() => MIGRATIONS[18]!.up(db)).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('шаг 20 сохраняет прежние запуски и добавляет nullable draft_text', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 19));
+      db.exec(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+        VALUES ('r1', 'reviewer', '', '/p', 'task', 'claude', 'manual', 'done', 10, '2026-12-08T00:00:00Z')`);
+      runMigrations(db);
+      expect(version(db)).toBe(20);
+      expect(db.prepare('SELECT agent, draft_text FROM agent_runs WHERE id = ?').get('r1'))
+        .toEqual({ agent: 'reviewer', draft_text: null });
+      expect(() => MIGRATIONS[19]!.up(db)).not.toThrow();
     } finally {
       db.close();
     }

@@ -446,6 +446,14 @@ export const MIGRATIONS: readonly MigrationStep[] = [
       if (!has) db.exec('ALTER TABLE board_dispatch ADD COLUMN schedule_id TEXT');
     },
   },
+  // 20: снимок пробного запуска агента без файла в каталоге (Agents v2, задача 8.1).
+  {
+    version: 20,
+    up: (db) => {
+      const has = db.prepare('PRAGMA table_info(agent_runs)').all().some((column) => column['name'] === 'draft_text');
+      if (!has) db.exec('ALTER TABLE agent_runs ADD COLUMN draft_text TEXT');
+    },
+  },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
