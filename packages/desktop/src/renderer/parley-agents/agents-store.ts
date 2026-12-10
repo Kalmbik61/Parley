@@ -28,6 +28,10 @@ export interface ParleyAgentsState {
   runs: AgentRunView[];
   /** Последнее чтение запусков не удалось: список может быть устаревшим. */
   runsFailed: boolean;
+  /** Общая выдача активности, новые первыми, и независимые от её лимита счётчики. */
+  activity: ParleyAgentsMethodResults['agents.activity'] | null;
+  loadActivity(bridge: AgentsBridge): Promise<void>;
+  clearActivity(): void;
   /** Расписания в порядке хоста и расход автономного времени за сутки; `budget` — `null`, пока ответа не было. */
   schedules: ScheduleView[];
   budget: ParleyAgentsMethodResults['agents.schedules']['budget'] | null;
@@ -55,6 +59,7 @@ export interface ParleyAgentsState {
 /** Номер последнего запроса: ответ с другим номером запоздал и отбрасывается. */
 let lastRequest = 0;
 let lastRunsRequest = 0;
+let lastActivityRequest = 0;
 let lastSchedulesRequest = 0;
 let lastProposalsRequest = 0;
 let builderWatch: AbortController | null = null;
@@ -68,6 +73,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   modesReady: ['reads'],
   runs: [],
   runsFailed: false,
+  activity: null,
   schedules: [],
   budget: null,
   schedulesFailed: false,
@@ -130,6 +136,19 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
       set({ runsFailed: true });
     }
   },
+  loadActivity: async (bridge) => {
+    const id = ++lastActivityRequest;
+    try {
+      const activity = await bridge.call('agents.activity', { limit: 200 });
+      if (id === lastActivityRequest) set({ activity });
+    } catch {
+      // Сохраняем последний ответ до следующего обновления.
+    }
+  },
+  clearActivity: () => {
+    lastActivityRequest += 1;
+    set({ activity: null });
+  },
   loadSchedules: async (bridge) => {
     const id = ++lastSchedulesRequest;
     try {
@@ -155,6 +174,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
 /** Сброс к пустому состоянию; запросы в полёте после него отбрасываются. */
 export function resetParleyAgents(): void {
   useParleyAgentsStore.getState().clearBuilder();
+  useParleyAgentsStore.getState().clearActivity();
   lastRequest += 1;
   lastRunsRequest += 1;
   lastSchedulesRequest += 1;

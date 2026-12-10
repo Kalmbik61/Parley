@@ -1,6 +1,6 @@
 import { Calendar, MoreVertical, Play } from 'lucide-react';
 import { useState } from 'react';
-import type { AgentSummary } from '@parley/protocol';
+import type { AgentActivityItem, AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { useUiStore } from '../store/ui.js';
@@ -14,6 +14,7 @@ export interface AgentCardProps {
   providerLabel: string;
   /** Текст расписания: интервал или neutral-строка. */
   scheduleText: string;
+  activityState: AgentActivityItem['state'] | undefined;
   canRun: boolean;
   canSchedule: boolean;
   onRun: () => void;
@@ -29,8 +30,12 @@ function failureText(err: unknown, fallback: string): string {
   return message === '' ? fallback : message;
 }
 
-export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSchedule, onRun, onSchedule, onEdit, onDuplicate, onDelete }: AgentCardProps): JSX.Element {
+export function AgentCard({ agent, providerLabel, scheduleText, activityState, canRun, canSchedule, onRun, onSchedule, onEdit, onDuplicate, onDelete }: AgentCardProps): JSX.Element {
   const modeLabel = S.parleyAgents.modes[agent.mode] ?? agent.mode;
+  const activityText = activityState === undefined ? null
+    : activityState === 'running' ? S.parleyAgents.filterWorking
+    : activityState === 'waits' ? S.parleyAgents.filterWaits
+    : S.parleyAgents.runs.states[activityState];
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +87,7 @@ export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSched
         <Calendar aria-hidden size={12} />
         <span className="truncate">{scheduleText}</span>
       </div>
+      {activityText != null && <p className="text-xs text-muted-foreground">{activityText}</p>}
       {error !== null && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
       {confirmDelete ? (
         <div className="space-y-2 rounded-xl border border-destructive/40 p-3" role="group" aria-label={`${S.parleyAgents.menu.delete}: ${agent.name}`} data-agent-confirm>

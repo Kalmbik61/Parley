@@ -159,7 +159,11 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
           ))}
         </span>
         <button type="button" className={BUTTON} onClick={() => setStart(true)}>{S.parleyAgents.newAgent}</button>
-        <button type="button" className={ICON_BUTTON} aria-label={S.parleyAgents.refresh} title={S.parleyAgents.refresh} onClick={() => { refresh(); setActivityRefresh(value => value + 1); }}>
+        <button type="button" className={ICON_BUTTON} aria-label={S.parleyAgents.refresh} title={S.parleyAgents.refresh} onClick={() => {
+          refresh();
+          if (showActivity) void useParleyAgentsStore.getState().loadActivity(bridge);
+          setActivityRefresh(value => value + 1);
+        }}>
           <RefreshCw aria-hidden size={14} />
         </button>
       </div>

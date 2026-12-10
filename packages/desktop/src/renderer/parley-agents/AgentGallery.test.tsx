@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AgentColor, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
+import type { AgentActivityItem, AgentColor, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { useHostStore } from '../store/host.js';
 import { useUiStore } from '../store/ui.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { AgentGallery } from './AgentGallery.js';
@@ -53,6 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  useHostStore.setState({ status: { state: 'connecting' } });
   useUiStore.getState().closeNewSessionDialog();
 });
 
@@ -155,4 +157,40 @@ it('Duplicate не зовёт agents.save со старым stem', async () => {
   await waitFor(() => expect(onDuplicate).toHaveBeenCalled());
   expect(bridge.calls.some(call => call.method === 'agents.create')).toBe(false);
   expect(bridge.calls.some(call => call.method === 'agents.save')).toBe(false);
+});
+
+it('показывает только последнюю активность каждого агента и фильтрует её вместе с поиском', () => {
+  const A = S.parleyAgents;
+  const activity = (stem: string, state: AgentActivityItem['state'], date: number): AgentActivityItem => ({
+    kind: state === 'waits' ? 'card' : 'run', id: `${stem}-${date}`, agent: stem, title: 'Task',
+    source: { kind: state === 'waits' ? 'card' : 'run' }, state, startedAt: new Date(date).toISOString(),
+  });
+  const connect = (methods: string[]) => useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods } });
+  connect(['agents.list', 'agents.activity']);
+  useParleyAgentsStore.setState({ activity: {
+    items: [activity('a', 'running', 4), activity('b', 'waits', 3), activity('c', 'done', 2), activity('c', 'running', 1)],
+    counters: { running: 2, waits: 1, failed: 0 },
+  } });
+  mount({ agents: [agent('a'), agent('b'), agent('c'), agent('d')] });
+  const card = (stem: string) => within(screen.getByRole('heading', { name: `Name ${stem}` }).closest('article')!);
+  expect(card('a').getByText(A.filterWorking)).toBeTruthy();
+  expect(card('b').getByText(A.filterWaits)).toBeTruthy();
+  expect(card('c').getByText(A.runs.states.done!)).toBeTruthy();
+  expect(card('d').queryByText(A.filterWorking)).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: `${A.filterWorking} (1)` }));
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+  expect(card('a').getByText(A.filterWorking)).toBeTruthy();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'name b' } });
+  expect(screen.queryByRole('article')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: `${A.filterWaits} (1)` }));
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+  expect(card('b').getByText(A.filterWaits)).toBeTruthy();
+
+  // Старый хост не показывает даже данные, оставшиеся в сторе, и выходит из скрытого фильтра.
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+  act(() => connect(['agents.list']));
+  expect(screen.queryByRole('button', { name: `${A.filterWaits} (1)` })).toBeNull();
+  expect(screen.getAllByRole('article')).toHaveLength(4);
+  expect(card('b').queryByText(A.filterWaits)).toBeNull();
 });

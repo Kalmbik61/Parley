@@ -1,8 +1,9 @@
 import { Plus, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
+import type { AgentActivityItem, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { useHostSupports } from '../lib/capabilities.js';
 import type { ProviderInfo } from '../store/providers.js';
 import { Input } from '../ui/input.js';
 import { AgentCard } from './AgentCard.js';
@@ -24,7 +25,7 @@ export interface AgentGalleryProps {
   onDuplicate: (draft: AgentInitialDraft) => void;
 }
 
-type Filter = 'all' | 'scheduled';
+type Filter = 'all' | 'scheduled' | 'running' | 'waits';
 
 const FILTER_BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-accent';
 const FILTER_ON = 'shrink-0 rounded-md bg-card px-2 py-1 text-sm font-medium shadow-sm';
@@ -56,7 +57,10 @@ function scheduleText(schedules: ScheduleView[], stem: string): string {
 }
 
 export function AgentGallery({ bridge, agents, schedules, providers, canRun, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
-  const [filter, setFilter] = useState<Filter>('all');
+  const [selectedFilter, setFilter] = useState<Filter>('all');
+  const activitySupported = useHostSupports('agents.activity');
+  const activity = useParleyAgentsStore(s => activitySupported ? s.activity : null);
+  const filter = !activitySupported && (selectedFilter === 'running' || selectedFilter === 'waits') ? 'all' : selectedFilter;
   const [query, setQuery] = useState('');
   const A = S.parleyAgents;
 
@@ -66,25 +70,28 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
     return set;
   }, [schedules]);
 
-  const trimmedQuery = query.trim();
-  const normalizedQuery = trimmedQuery.toLowerCase();
-
-  const filtered = useMemo(() => {
-    let list = agents;
-    if (filter === 'scheduled') {
-      list = list.filter((agent) => scheduledStems.has(agent.stem));
+  const latestStates = useMemo(() => {
+    const states = new Map<string, AgentActivityItem['state']>();
+    // Хост отдаёт активность от новой к старой: берём первую запись для каждого stem.
+    for (const item of activity?.items ?? []) {
+      if (!states.has(item.agent)) states.set(item.agent, item.state);
     }
-    if (normalizedQuery !== '') {
-      list = list.filter((agent) =>
-        agent.name.toLowerCase().includes(normalizedQuery) ||
-        agent.description.toLowerCase().includes(normalizedQuery)
-      );
-    }
-    return list;
-  }, [agents, filter, scheduledStems, normalizedQuery]);
+    return states;
+  }, [activity]);
 
-  const allCount = agents.length;
-  const scheduledCount = useMemo(() => agents.filter((agent) => scheduledStems.has(agent.stem)).length, [agents, scheduledStems]);
+  const groups = useMemo(() => ({
+    all: agents,
+    running: agents.filter(agent => latestStates.get(agent.stem) === 'running'),
+    waits: agents.filter(agent => latestStates.get(agent.stem) === 'waits'),
+    scheduled: agents.filter(agent => scheduledStems.has(agent.stem)),
+  }), [agents, latestStates, scheduledStems]);
+  const filters: Filter[] = activitySupported ? ['all', 'running', 'waits', 'scheduled'] : ['all', 'scheduled'];
+  const labels = { all: A.filterAll, running: A.filterWorking, waits: A.filterWaits, scheduled: A.filterScheduled };
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtered = normalizedQuery === '' ? groups[filter] : groups[filter].filter(agent =>
+    agent.name.toLowerCase().includes(normalizedQuery) ||
+    agent.description.toLowerCase().includes(normalizedQuery)
+  );
 
   const handleDuplicate = async (agent: AgentSummary): Promise<void> => {
     const { agent: detail } = await bridge.call('agents.get', { stem: agent.stem });
@@ -109,23 +116,18 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="inline-flex shrink-0 items-center rounded-lg bg-muted p-0.5" role="group" aria-label={A.listTitle}>
-          <button
-            type="button"
-            className={filter === 'all' ? FILTER_ON : FILTER_BUTTON}
-            aria-pressed={filter === 'all'}
-            onClick={() => setFilter('all')}
-          >
-            {A.filterAll} ({allCount})
-          </button>
-          <button
-            type="button"
-            className={filter === 'scheduled' ? FILTER_ON : FILTER_BUTTON}
-            aria-pressed={filter === 'scheduled'}
-            onClick={() => setFilter('scheduled')}
-          >
-            {A.filterScheduled} ({scheduledCount})
-          </button>
+        <span className="inline-flex max-w-full flex-wrap items-center rounded-lg bg-muted p-0.5" role="group" aria-label={A.listTitle}>
+          {filters.map(key => (
+            <button
+              key={key}
+              type="button"
+              className={filter === key ? FILTER_ON : FILTER_BUTTON}
+              aria-pressed={filter === key}
+              onClick={() => setFilter(key)}
+            >
+              {labels[key]} ({groups[key].length})
+            </button>
+          ))}
         </span>
         <span className="relative min-w-[12rem] flex-1">
           <Search aria-hidden size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground" />
@@ -149,6 +151,7 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
             agent={agent}
             providerLabel={providerLabel(providers, agent)}
             scheduleText={scheduleText(schedules, agent.stem)}
+            activityState={latestStates.get(agent.stem)}
             canRun={canRun}
             canSchedule={canSchedule}
             onRun={() => onRun(agent.stem)}

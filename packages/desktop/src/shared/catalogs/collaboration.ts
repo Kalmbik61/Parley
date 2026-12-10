@@ -314,6 +314,12 @@ const en = {
     edit: 'Edit',
     filterAll: 'All',
     filterScheduled: 'Scheduled',
+    filterWorking: 'Working',
+    filterWaits: 'Waits for you',
+    activityCounts: {
+      running: (count: number) => `Working: ${count}`,
+      waits: (count: number) => `Waits for you: ${count}`,
+    },
     searchPlaceholder: 'Search agents…',
     noResults: 'No agents match.',
     menu: {
@@ -993,6 +999,12 @@ const ru = {
     edit: 'Изменить',
     filterAll: 'Все',
     filterScheduled: 'С расписанием',
+    filterWorking: 'Работают',
+    filterWaits: 'Ждут вас',
+    activityCounts: {
+      running: (count: number) => `Работают: ${count}`,
+      waits: (count: number) => `Ждут вас: ${count}`,
+    },
     searchPlaceholder: 'Искать агентов…',
     noResults: 'Нет подходящих агентов.',
     menu: {

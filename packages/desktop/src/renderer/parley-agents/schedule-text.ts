@@ -4,7 +4,7 @@
  * заведомый отказ; решает хост, и его слова показываются как есть. Совпадение с хостом закреплено тестом `schedule-text.test.ts`
  * на тех же числах из плана этапа 4 (задачи 4.1 и 4.4).
  */
-import type { ScheduleView } from '@parley/protocol';
+import type { ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { isoMs } from '../lib/iso-time.js';
 import { formatDuration } from '../lib/metrics-line.js';
@@ -39,9 +39,17 @@ export function isWaiting(schedule: Pick<ScheduleView, 'state' | 'pauseReason'>)
   return schedule.state === 'paused' && schedule.pauseReason !== 'human';
 }
 
-/** Сколько расписаний ждут человека — число на строке слева. */
+/** Сколько расписаний ждут человека. */
 export function waitingCount(schedules: readonly ScheduleView[]): number {
   return schedules.filter(isWaiting).length;
+}
+
+/** Идущие записи считает хост; к его ожиданиям добавляем паузы расписаний. */
+export function agentNavCounts(
+  schedules: readonly ScheduleView[],
+  counters?: ParleyAgentsMethodResults['agents.activity']['counters'],
+): { running: number; waits: number } {
+  return { running: counters?.running ?? 0, waits: (counters?.waits ?? 0) + waitingCount(schedules) };
 }
 
 /**
