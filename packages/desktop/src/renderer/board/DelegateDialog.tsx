@@ -5,12 +5,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { RecipeCatalogView, RecipeEntryView, RoleSummary } from '@parley/core';
+import type { AgentSummary, Result } from '@parley/protocol';
 import { roleIsPortable } from '@parley/core/role-choice';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog.js';
+import { AgentAvatar } from '../parley-agents/AgentAvatar.js';
 import { useLayoutStore } from '../layout/store.js';
 import { useWorksStore } from '../store/works.js';
 import { ensureId } from './board-actions.js';
@@ -44,7 +46,9 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   const entry = useMemo(() => dialogWorkOf(card.project, entries, activeKey), [card.project, entries, activeKey]);
   const [roles, setRoles] = useState<RoleSummary[]>([]);
-  const [providers, setProviders] = useState<ProviderChoice[]>([]);
+  const [providers, setProviders] = useState<Result<'providers.list'>['providers']>([]);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [agentId, setAgentId] = useState('');
   const [mode, setMode] = useState<Mode>('role');
   const [catalog, setCatalog] = useState<RecipeCatalogView | null>(null);
   const [recipeId, setRecipeId] = useState('');
@@ -60,13 +64,17 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
     let stale = false;
     setWorktree(false); setWorktreeAvailable(false);
     void bridge.call('providers.list', {}).then(result => {
-      if (!stale) setProviders(result.providers.filter(provider => provider.available).map(provider => ({ id: provider.id, label: provider.label })));
+      if (!stale) setProviders(result.providers);
     }, () => { if (!stale) setProviders([]); });
+    void bridge.call('agents.list', {}).then(result => {
+      if (!stale) setAgents(result?.agents.filter(agent => agent.mode !== 'reads' && result.modesReady?.includes(agent.mode)) ?? []);
+    }, () => { if (!stale) setAgents([]); });
     if (workPath !== null) {
       void bridge.call('roles.list', { projectPath: workPath }).then(result => {
         if (stale) return;
-        setRoles(result.roles);
-        setRoleId(current => (result.roles.some(role => role.id === current) ? current : (result.roles.find(role => role.id === DEFAULT_ROLE) ?? result.roles[0])?.id ?? DEFAULT_ROLE));
+        const visibleRoles = result.roles.filter(role => !role.id.startsWith('parley:'));
+        setRoles(visibleRoles);
+        setRoleId(current => (visibleRoles.some(role => role.id === current) ? current : (visibleRoles.find(role => role.id === DEFAULT_ROLE) ?? visibleRoles[0])?.id ?? DEFAULT_ROLE));
       }, () => { if (!stale) setRoles([]); });
       void bridge.call('recipes.list', { projectPath: workPath }).then(result => { if (!stale) setCatalog(result ?? null); }, () => { if (!stale) setCatalog(null); });
       void bridge.call('worktrees.available', { projectPath: workPath }).then(result => { if (!stale) setWorktreeAvailable(result.available); }, () => {});
@@ -77,10 +85,13 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
   const recipes = useMemo(() => (catalog?.entries ?? []), [catalog]);
   const recipe = recipes.find((item): item is ValidRecipe => item.status === 'valid' && item.recipe.id === recipeId);
   const recipeBlocked = mode === 'recipe' && (recipe === undefined || notReady(recipe).length > 0);
+  const agent = mode === 'role' ? agents.find(item => item.id === agentId) : undefined;
   const role = mode === 'role' ? roles.find(item => item.id === roleId) : undefined;
-  const choices = useMemo(() => providersFor(role, providers), [role, providers]);
-  // Провайдер роли — по умолчанию; не подошёл или пропал — первый из подходящих.
-  const provider = choices.some(item => item.id === providerId) ? providerId : (choices.find(item => item.id === role?.provider)?.id ?? choices[0]?.id ?? '');
+  const choices = agent === undefined
+    ? providersFor(role, providers.filter(item => item.available))
+    : providers.filter(item => item.agentModes?.[agent.mode].ok === true);
+  // Провайдер агента или роли — по умолчанию; не подошёл или пропал — первый из подходящих.
+  const provider = choices.some(item => item.id === providerId) ? providerId : (choices.find(item => item.id === (agent === undefined ? role?.provider : agent.provider))?.id ?? choices[0]?.id ?? '');
   const noProvider = choices.length === 0;
   const blocked = entry === null || noProvider || busy || recipeBlocked;
 
@@ -91,7 +102,7 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
       const { id } = await ensureId(bridge, card);
       await bridge.call('board.dispatch.delegate', {
         projectPath: card.project.projectPath, workProjectPath: entry.projectPath, cardId: id, workId: entry.map.work.id,
-        target: mode === 'recipe' ? { kind: 'recipe', recipeId } : { kind: 'role', role: roleId }, provider, model: null, worktree: mode === 'role' && worktreeAvailable && worktree,
+        target: mode === 'recipe' ? { kind: 'recipe', recipeId } : { kind: 'role', role: agent?.id ?? roleId }, provider, model: null, worktree: mode === 'role' && worktreeAvailable && worktree,
       });
       void useDispatchStore.getState().refresh(bridge, card.project.projectPath);
       onClose();
@@ -106,7 +117,7 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
   const D = S.board.dispatch;
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
-      <DialogContent className="max-w-[360px]">
+      <DialogContent className="max-h-[90vh] max-w-[360px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="truncate" title={card.item.title}>{D.delegateTitle}</DialogTitle>
           <DialogDescription className="line-clamp-2 [overflow-wrap:anywhere]">{card.item.title}</DialogDescription>
@@ -149,13 +160,30 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
               <p className="m-0 text-xs text-muted-foreground" data-delegate-hint="recipe-note">{D.recipeNote}</p>
             </div>
           ) : (
-          <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.roleField}
-            <select value={roleId} data-delegate-field="role" className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"
-              onChange={event => setRoleId(event.target.value)}>
-              {roles.length === 0 && <option value={roleId}>{roleId}</option>}
-              {roles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </label>
+            <>
+              {agents.length > 0 && (
+                <div role="group" aria-label={D.yourAgents} className="flex min-w-0 flex-col gap-1">
+                  <span className="text-xs font-medium text-muted-foreground">{D.yourAgents}</span>
+                  {agents.map(item => (
+                    <Button key={item.id} type="button" size="sm" variant={agentId === item.id ? 'default' : 'outline'}
+                      aria-pressed={agentId === item.id} className="justify-start gap-2" onClick={() => { setAgentId(item.id); setProviderId(item.provider ?? ''); }}>
+                      <AgentAvatar agent={item} size="xs" />
+                      <span className="min-w-0 flex-1 truncate text-left">{item.name}</span>
+                      <span className="shrink-0 text-xs">{S.parleyAgents.modes[item.mode]}</span>
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.roleField}
+                <select value={agent === undefined ? roleId : ''} data-delegate-field="role" className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"
+                  onChange={event => { setAgentId(''); setRoleId(event.target.value); }}>
+                  {agent !== undefined && <option value="" disabled>{D.roleField}</option>}
+                  {roles.length === 0 && <option value={roleId}>{roleId}</option>}
+                  {roles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </label>
+              <p className="m-0 text-xs text-muted-foreground">{D.readsFromAgents}</p>
+            </>
           )}
           <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.providerField}
             <select value={provider} data-delegate-field="provider" disabled={noProvider} className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"
@@ -163,6 +191,14 @@ export function DelegateDialog({ bridge, card, open, onClose }: DelegateDialogPr
               {choices.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </label>
+          {agent !== undefined && providers.map(item => {
+            const state = item.agentModes?.[agent.mode];
+            return state?.ok === true ? null : (
+              <p key={item.id} className="m-0 text-xs text-muted-foreground">
+                {S.parleyAgents.form.providerReason(item.label, state?.reason ?? D.unknownAgentMode)}
+              </p>
+            );
+          })}
           <div className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.workField}
             <span className="truncate text-sm font-normal text-foreground" data-delegate-field="work" title={entry?.projectPath}>{entry === null ? S.backlog.noWorkspace : entry.map.work.title}</span>
           </div>
