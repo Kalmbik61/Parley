@@ -19,8 +19,9 @@ import { makeTempHome, makeTempProject } from './tmp.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
-const stubAgent = path.resolve(dirname, 'stub-echo-agent.mjs');
+const stubAgent = path.resolve(dirname, 'stub-claude-337.mjs');
 const shots = path.resolve(dirname, '../test-results/parley-agents');
+const auditShots = path.resolve(dirname, '../test-results/parley-agents-audit');
 let project = '';
 
 const VALID_FILE = `---\nname: Code reviewer\ndescription: Reads a diff and lists the risks.\ntools: [files, git]\n---\nReview the change and list the risks.\n`;
@@ -52,6 +53,16 @@ async function snapBoth(app: ElectronApplication, window: Page, name: string): P
   await setTheme(app, window, 'light');
 }
 
+/** Аудит-снимок в отдельной папке, которую beforeEach второго теста не чистит. */
+async function snapAudit(app: ElectronApplication, window: Page, name: string): Promise<void> {
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(app, window, theme);
+    await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
+    await window.screenshot({ path: path.join(auditShots, `${name}-${theme}.png`) });
+  }
+  await setTheme(app, window, 'light');
+}
+
 async function setWindow(app: ElectronApplication, width: number, height: number): Promise<void> {
   await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, ...size }), { width, height });
 }
@@ -77,6 +88,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     process.env.PARLEY_HOME = home;
     await rm(shots, { recursive: true, force: true });
     await mkdir(shots, { recursive: true });
+    await mkdir(auditShots, { recursive: true });
   });
 
   test.afterEach(async () => {
@@ -129,7 +141,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.locator('[data-template]')).toHaveCount(4);
     await expect(window.locator('[data-template="code-reviewer"]')).toHaveCount(0);
     await expect(window.locator('[data-template="bug-fixer"]')).toHaveCount(0);
-    await snapBoth(electronApp, window, 'agent-start');
+    await snapAudit(electronApp, window, 'start');
 
     // ── 3а. Создание по шаблону Commit watcher: файл появляется в доме ────────────────────────────────────────
     await window.locator('[data-template="commit-watcher"]').click();
@@ -140,7 +152,10 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await form.getByLabel('Description (optional)').fill('Watches commits and warns about risky changes.');
     await form.getByRole('checkbox', { name: 'Files' }).click();
     await form.getByLabel('Instructions', { exact: true }).fill('Read every commit and flag risky changes.');
-    await snapBoth(electronApp, window, 'form-new');
+    // Кадр формы — с начала: поля Name и Colour видимы.
+    await form.locator('.overflow-y-auto').evaluate((el) => { el.scrollTop = 0; });
+    await expect(form.getByLabel('Name', { exact: true })).toBeInViewport({ ratio: 1 });
+    await snapAudit(electronApp, window, 'form');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     const created = path.join(agentsDir, 'commit-watcher.md');
     await expect.poll(() => exists(created), { timeout: 20_000 }).toBe(true);
@@ -168,6 +183,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     expect(cyrillicText).toContain('name: "Ревьюер кода"');
     await expect(window.locator('[data-agent="revyuer-koda"]')).toBeVisible({ timeout: 20_000 });
     await expect(window.locator('[data-agent]')).toHaveCount(3);
+    await snapAudit(electronApp, window, 'gallery');
 
     // ── 3в. Поиск и фильтр галереи ───────────────────────────────────────────────────────────────────────────
     const search = window.getByLabel('Search agents…');
