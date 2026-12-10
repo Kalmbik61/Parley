@@ -26,6 +26,7 @@ let project = '';
 
 const VALID_FILE = `---\nname: Code reviewer\ndescription: Reads a diff and lists the risks.\ntools: [files, git]\n---\nReview the change and list the risks.\n`;
 const BROKEN_FILE = 'No header here, only text.\n';
+const SESSION_FILE = `---\nname: Release helper\ndescription: Prepares a release checklist.\nmode: session\nprovider: claude\ncolor: teal\n---\nInspect the project and prepare a checklist.\n`;
 
 async function call<T>(window: Page, method: string, params: unknown): Promise<T> {
   return window.evaluate(
@@ -250,6 +251,69 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     expect(await exists(path.join(agentsDir, 'reviewer.md'))).toBe(true);
     expect(await exists(path.join(agentsDir, 'broken.md'))).toBe(true);
     expect(await exists(path.join(agentsDir, 'revyuer-koda.md'))).toBe(true);
+  });
+
+  test('Session-агент: Run из Agents, отсчёт на другой карточке и панель доски', async () => {
+    test.setTimeout(180_000);
+    const agentsDir = path.join(home, 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    await writeFile(path.join(agentsDir, 'release-helper.md'), SESSION_FILE);
+
+    const env = {
+      ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubAgent, PARLEY_KIMI_BIN: '', PARLEY_TERMINAL_RENDERER: 'dom',
+    };
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+
+    const runTask = 'Prepare the release checklist';
+    const backlogTask = 'Review the upgrade notes';
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Release preparation', goal: '' });
+    await call(window, 'backlog.add', { projectPath: project, title: backlogTask });
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    await workCard.click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+
+    const agent = window.locator('[data-agent="release-helper"]');
+    await expect(agent.getByRole('button', { name: 'Open as session', exact: true })).toBeVisible({ timeout: 20_000 });
+    await agent.getByRole('button', { name: 'Run: Release helper', exact: true }).click();
+    const run = window.locator('[data-run-now-form="release-helper"]');
+    await expect(run.getByRole('combobox', { name: 'Provider' })).toContainText('Claude', { timeout: 20_000 });
+    await run.getByLabel('Task', { exact: true }).fill(runTask);
+    await run.getByRole('button', { name: 'Run now', exact: true }).click();
+    await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 20_000 });
+
+    const running = window.locator('section[aria-label="In progress"] [data-board-card]').filter({ hasText: runTask });
+    await expect(running.locator('[data-board-agent]')).toContainText('Release helper', { timeout: 30_000 });
+    await expect(running.locator('[data-board-agent]')).toContainText('Claude · Works in a session');
+    await expect(running.locator('[data-board-dispatch="running"]')).toBeVisible({ timeout: 30_000 });
+
+    const backlog = window.locator('section[aria-label="Backlog"] [data-board-card]').filter({ hasText: backlogTask });
+    await backlog.getByRole('button', { name: 'Assign an agent', exact: true }).click();
+    const delegate = window.getByRole('dialog', { name: 'Delegate the card' });
+    const choice = delegate.getByRole('group', { name: 'Your agents' }).getByRole('button', { name: /Release helper/ });
+    await choice.click({ timeout: 20_000 });
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+    await expect(delegate.locator('[data-delegate-field="provider"]')).toHaveValue('claude', { timeout: 20_000 });
+    await snapAudit(electronApp, window, 'session-agent-delegate');
+    await delegate.getByRole('button', { name: 'Delegate', exact: true }).click();
+    await expect(delegate).toHaveCount(0, { timeout: 20_000 });
+
+    const countdown = /^Starts in \d+:\d{2}$/;
+    await expect(backlog.locator('[data-board-dispatch="waiting"]')).toHaveText(countdown, { timeout: 20_000 });
+    await expect(backlog.locator('[data-board-agent]')).toContainText('Release helper');
+    await running.scrollIntoViewIfNeeded();
+    await snapAudit(electronApp, window, 'session-agent-board');
+
+    await backlog.getByRole('button', { name: backlogTask, exact: true }).click();
+    const panel = window.getByRole('dialog', { name: backlogTask });
+    await expect(panel.locator('[data-board-agent]')).toContainText('Release helper');
+    await expect(panel.locator('[data-board-dispatch="waiting"]')).toHaveText(countdown);
+    await expect(panel.getByRole('progressbar')).toBeVisible();
+    await snapAudit(electronApp, window, 'session-agent-card-panel');
   });
 
   test('предложения агентов: Dismiss и Review через форму', async () => {
