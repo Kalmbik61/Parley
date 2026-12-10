@@ -23,7 +23,10 @@
  * редьюсер не идёт — из него читаются только ретраи и прерывания, — поэтому картинок там не ищут.
  */
 
-import { lstat, open } from 'node:fs/promises';
+import { hostText } from '../host-text.js';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
@@ -31,45 +34,74 @@ import {
   applyHookEvent,
   applyCodexHookEvent,
   applyCodexRecords,
+  applyCodexTerminalPrompt,
+  applyOpencodeMessages,
+  applyQwenRecords,
+  feedFromOpencodeMessages,
+  feedFromQwenTranscript,
   claudeProjectRoots,
   closeFeedTurn,
   codexAgentMeta,
+  codexPromptKey,
   codexHooksWanted,
   emptyCodexAgentMeta,
   emptyCodexCursor,
   emptyFeedState,
+  finishTool,
+  newText,
+  newTool,
+  FEED_AGENT_TEXT_LIMIT,
   FEED_IMAGE_SWEEP_MS,
+  FEED_TEXT_LIMIT,
   feedFromCodexRollout,
   feedFromTranscript,
+  mailFromInline,
   forEachJsonlRecord,
   interruptedAt,
   isCodexThreadBinding,
+  kimiArchiveDirectory,
+  byFamily,
   isClaudeCode,
   loadConfig,
   parleyHome,
+  recogniseCodexPrompt,
+  recogniseCodexStartupPrompt,
   retryFromTranscript,
   settleCards,
   turnActive,
   withCodexAgentMeta,
 } from '@parley/core';
+import type { KimiHistoryProjection, KimiHistoryReplay, KimiOutput, KimiReplayChunk } from '../kimi/sessions.js';
+import { withoutKimiDateContext } from '../kimi/date-provenance.js';
+import { createKimiWire, KIMI_SESSION_ID, projectKimiWire, record as kimiRecord, type KimiWireEvent } from '../kimi/native-wire.js';
 import type {
   CodexAgentMeta,
   CodexCursor,
+  CodexPrompt,
+  OpencodeCursor,
+  QwenCursor,
+  FeedAgent,
   FeedCard,
   FeedCardState,
   FeedDecision,
   FeedItem,
+  FeedQuestionCard,
   FeedState,
   FeedUpdate,
   RawRecord,
   RolloutRecord,
   WorkSession,
 } from '@parley/core';
-import { FEED_SCHEMA_VERSION, FEED_PROGRESS_RETRY_AFTER_MAX_MS, refKey, sessionRef } from '@parley/protocol';
-import type { FeedDecisions, ProgressResult, Result, SessionRef } from '@parley/protocol';
+import { FEED_MAIL_FEATURE, FEED_SCHEMA_VERSION, FEED_PROGRESS_RETRY_AFTER_MAX_MS, FEED_RESYNC_FEATURE, feedItem, refKey, sessionRef } from '@parley/protocol';
+import type { FeedDecisions, KimiRequest, KimiResponse, ProgressResult, Result, SendResult, SessionRef } from '@parley/protocol';
 import { projectProgress } from './progress.js';
+import { submitCodexFollowUp } from './codex-follow-up.js';
+import { ANSWER_POLL_MS, ANSWER_STEP_MAX_MS, cleanAnswer, typeOwnAnswer } from './terminal-answer.js';
 import type { ActivityService } from '../activity/activity-service.js';
+import type { LogChange } from '../activity/log-index.js';
+import type { MailJournalEntry } from '@parley/core';
 import type { Client } from '../client.js';
+import { readMailJournal } from './mail-journal.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import { EMPTY_HOOK_RESPONSE, hookDecisionResponse } from '../hooks/decisions.js';
@@ -79,7 +111,12 @@ import type { PendingHooks } from '../hooks/pending.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { WorksService } from '../works/works-service.js';
 import { createRolloutTail } from './codex-source.js';
+import { confirmStartupChoice } from './folder-trust.js';
+import { answerQwenPrompt, recogniseQwenPrompt, type QwenPrompt, type QwenPromptKind } from './qwen-prompt.js';
+import { createQwenTail } from './qwen-source.js';
+import { fetchOpencodeMessages, readOpencodeCache, writeOpencodeCache, type OpencodeAddress } from './opencode-source.js';
 import { createFeedImageStore } from './image-store.js';
+import { kimiInteraction, type KimiInteraction } from './kimi-interactions.js';
 import { stashClaudeRecord, stashCodexRecord, stashHookBody } from './stash.js';
 
 /** Сколько элементов лента сессии держит (решение 2). */
@@ -93,6 +130,23 @@ export const FEED_BATCH_MS = 50;
  * больше пары элементов), а память не растёт с файлом — журналы долгих сессий весят десятки мегабайт.
  */
 export const SEED_RECORD_WINDOW = 10_000;
+/** Сколько посевов лент идёт разом: остальные ждут в очереди (передний — снимок для окна). */
+export const FEED_SEED_CONCURRENCY = 2;
+/** Лента без подписчиков, которой не пользовались столько, уходит из памяти (решение 5 плана 11). */
+export const FEED_IDLE_EVICT_MS = 10 * 60_000;
+/**
+ * Буфер записи окна с признаком `feed-resync` выше этого — хост снимает все его подписки на ленты и шлёт
+ * `feed.resync` на каждую. Вдвое ниже потолка соединения (`CLIENT_HARD_CAP_BYTES`, 64 МиБ), чтобы окно успело
+ * переподписаться до закрытия сокета.
+ */
+export const FEED_CLIENT_DROP_BYTES = 32 * 1024 * 1024;
+/** Как часто обход ищет простаивающие ленты. */
+const FEED_EVICT_SWEEP_MS = 60_000;
+/**
+ * Сколько байт хвоста журнала Claude читается при севе сначала; хвост удваивается, пока не накрыл файл, не набралось
+ * `SEED_RECORD_WINDOW` записей и лента после редьюсера не дошла до `maxItems` или `maxBytes`.
+ */
+export const SEED_TAIL_BYTES = 16 * 1024 * 1024;
 /** Сколько байт хвоста журнала читается в поисках записи о прерывании: несколько последних записей. */
 const INTERRUPT_TAIL_BYTES = 64 * 1024;
 
@@ -122,6 +176,19 @@ export const CODEX_HOOK_GRACE_MS = 15_000;
  */
 export const CODEX_HOLD_MS = 590_000;
 
+/**
+ * Вопрос Codex на экране терминала (план слоя 2, задача 3): сколько и как часто хост ищет вопрос на экране после того,
+ * как сессия стала ждать человека, как часто сверяет экран, пока карточка ждёт, и через сколько после решения
+ * проверяет, что вопрос ушёл с экрана.
+ */
+export const TERMINAL_PROMPT_FIND_MS = 2_000;
+export const TERMINAL_PROMPT_FIND_STEP_MS = 100;
+export const TERMINAL_PROMPT_WATCH_MS = 1_000;
+export const TERMINAL_PROMPT_CONFIRM_MS = 1_500;
+/** Отказ с текстом: сколько после клавиши `3` ждать, пока сессия перестанет ждать (ход прерван), и как часто это сверять. */
+export const TERMINAL_MESSAGE_WAIT_MS = 5_000;
+export const TERMINAL_MESSAGE_POLL_MS = 100;
+
 export interface FeedServiceDeps {
   host: Pick<HostContext, 'log'>;
   works: Pick<WorksService, 'entry' | 'onChange'>;
@@ -130,9 +197,17 @@ export interface FeedServiceDeps {
     'onChange' | 'logFile' | 'childLogFile' | 'questionHeld' | 'permissionAnswered' | 'onLogChange'
   >;
   pty: Pick<PtyManager, 'on' | 'get' | 'write' | 'screenText'>;
+  /**
+   * Тот же отправитель, что у метода `pty.send` (вставка Codex и отдельный Enter): отказ с текстом уходит им обычным
+   * сообщением человека. Нет — текст отказа не отправляется.
+   */
+  send?: (params: { ref: SessionRef; text: string; submit: boolean }) => Promise<SendResult>;
 }
 
 export interface FeedServiceOptions {
+  kimiRespond?: (ref: SessionRef, requestId: string, response: KimiResponse) => void;
+  kimiBlocksChat?: (ref: SessionRef) => boolean;
+  kimiNativeDecide?: (ref: SessionRef, requestId: string, decision: FeedDecision) => Promise<Result<'feed.decide'>>;
   maxItems?: number;
   maxBytes?: number;
   batchMs?: number;
@@ -150,23 +225,81 @@ export interface FeedServiceOptions {
   now?: () => number;
   /** Корни истории Claude Code, внутри которых читаются журналы; по умолчанию — `claudeProjectRoots()`. */
   roots?: () => readonly string[];
-  /** Чтение записей журнала; тесты подставляют счётчик. */
-  readRecords?: (file: string) => Promise<RawRecord[]>;
+  /** Чтение записей журнала (последних `maxBytes` байт); тесты подставляют счётчик. */
+  readRecords?: (file: string, maxBytes?: number) => Promise<RawRecord[]>;
+  /** OpenCode 2.x: where the session's server answers now (the supervisor's `get`); `undefined` — no server runs. */
+  opencodeServer?: (ref: SessionRef) => OpencodeAddress | undefined;
+  /** HTTP for the OpenCode message polls; tests substitute it. */
+  opencodeFetch?: typeof fetch;
+  /** Чтение журнала почты Parley при севе; тесты подставляют своё. */
+  readMailJournal?: (ref: SessionRef) => Promise<MailJournalEntry[]>;
+  /** Первый хвост журнала Claude при севе; по умолчанию `SEED_TAIL_BYTES`. */
+  seedTailBytes?: number;
   /** Каталог файлов картинок ленты; по умолчанию `<дом Parley>/feed-images`. */
   imagesDir?: string;
+  /** Сроки карточек по вопросу терминала Codex; по умолчанию `TERMINAL_PROMPT_*`, тесты ставят короткие. */
+  terminalPrompt?: { findMs?: number; findStepMs?: number; watchMs?: number; confirmMs?: number };
 }
 
 export type FeedSnapshot = Result<'feed.snapshot'>;
 
+const MAIL_ID_PREFIX = 'mail:';
+
+/** Элементы ленты для клиента: `mail` только с признаком `feed-mail` (спека почты 3.5). */
+function mailFor(client: Client | undefined, items: readonly FeedItem[]): FeedItem[] {
+  return client?.features.has(FEED_MAIL_FEATURE) === true ? [...items] : items.filter((item) => item.kind !== 'mail');
+}
+
+/** Дельта без `mail`: из `upsert` уходят элементы, из `removed` — id `mail:…`; `revision` и прочее то же, пустая пачка остаётся. */
+export function withoutMail<D extends { upsert: FeedItem[]; removed: string[] }>(data: D): D {
+  return { ...data, upsert: data.upsert.filter((item) => item.kind !== 'mail'), removed: data.removed.filter((id) => !id.startsWith(MAIL_ID_PREFIX)) };
+}
+
 export interface FeedService {
+  kimiHasHistory(ref: SessionRef): boolean;
+  kimiArchive(ref: SessionRef, archive: string): Promise<void>;
+  kimiRemoveArchive(ref: SessionRef, archive: string): Promise<void>;
+  kimiPruneArchives(ref: SessionRef, retain: readonly string[]): Promise<void>;
+  kimiSeedCheckpoint(ref: SessionRef, archive: string): Promise<void>;
+  kimiPrepareHistory(ref: SessionRef, archive: string, chunks: readonly KimiReplayChunk[], replay: KimiHistoryReplay): Promise<KimiHistoryProjection>;
+  kimiOutput(ref: SessionRef, event: KimiOutput): void;
+  kimiRequests(ref: SessionRef, requests: readonly KimiRequest[]): void;
+  kimiNativeEvent(ref: SessionRef, source: string, event: KimiWireEvent, historical?: boolean): void;
+  kimiNativeStartupFailed(ref: SessionRef, generation: string, message?: string): void;
+  kimiNativeReset(ref: SessionRef, sameId: boolean): void;
+  kimiNativeRequests(ref: SessionRef, requests: KimiRequest[], unresolved: boolean): void;
+  /**
+   * OpenCode: poll the session's messages now (called on its SSE events); joins the poll in flight. A session without a
+   * feed in memory, a server or a seeded feed does nothing.
+   */
+  opencodePoll(ref: SessionRef): Promise<void>;
+  /**
+   * OpenCode: the last poll before a planned server stop (the supervisor's `beforeStop`): reads the messages from `server`
+   * and stores them in the cache, with or without a feed in memory. Never throws.
+   */
+  opencodeLastPoll(ref: SessionRef, server: OpencodeAddress): Promise<void>;
+  /**
+   * Письма отданы хуку вместе с указателем (`inline-mail`): элемент `mail` встаёт в ленту после указателя-промпта.
+   * `text` — точный `additionalContext`, `at` — время ответа хоста (то же, что в журнале почты). Не письмо — ничего.
+   */
+  delivered(ref: SessionRef, text: string, at: string): void;
   /** Событие хука от приёмника: ответ — сразу или после решения человека. */
   onHook(request: HookRequest): void;
   /** Снимок ленты сессии или, с `agentId`, ленты субагента из его журнала. */
   /**
    * `scope: 'attention'` — в `items` только ждущие карточки и последний `text` после последнего `prompt`
    * (нет `prompt` — последний `text` вообще); с `agentId` игнорируется.
+   *
+   * `client` — кому снимок: элементы `mail` получает только клиент с `feed-mail` в `hello.features`. Без клиента (внутренние
+   * читатели: помощник, Telegram) `mail` не отдаётся, как и клиенту без признака.
    */
-  snapshot(ref: SessionRef, agentId?: string, scope?: 'attention'): Promise<FeedSnapshot>;
+  snapshot(ref: SessionRef, agentId?: string, scope?: 'attention', client?: Client): Promise<FeedSnapshot>;
+  /**
+   * Current pending cards after snapshot preparation; reads reducer state before batched flush. `[]` — the feed is not
+   * in memory (a card exists only with a held hook, and such a feed is never evicted); `undefined` — the feed is in
+   * memory but not ready to answer.
+   */
+  peekAttention(ref: SessionRef): readonly FeedCard[] | undefined;
   /** Ограниченная проекция существующей ленты, без подписки и дополнительного source polling. */
   progress(ref: SessionRef, client: Client): Promise<ProgressResult>;
   subscribe(ref: SessionRef, client: Client): void;
@@ -175,7 +308,7 @@ export interface FeedService {
   dropClient(client: Client): void;
   /** Сколько подписок на ленты держит хост: сумма размеров множеств подписчиков по всем сессиям. */
   subscriberCount(): number;
-  decide(ref: SessionRef, cardId: string, decision: FeedDecision): Result<'feed.decide'>;
+  decide(ref: SessionRef, cardId: string, decision: FeedDecision): Result<'feed.decide'> | Promise<Result<'feed.decide'>>;
   /**
    * Режим разрешений, который хост сверил по подвалу терминала (`sessions.setMode`): ставит его в
    * ленту и шлёт дельту подписчикам, не дожидаясь события хука с `permission_mode`.
@@ -204,7 +337,25 @@ interface CodexAgentTrack {
   done: boolean;
 }
 
+/** Qwen Code feed: the bound transcript read by its tail (spec 2026-11-11, 3.5). Hooks feed state only, never items. */
+interface QwenFeed {
+  tail: ReturnType<typeof createQwenTail>;
+  cursor: QwenCursor;
+  /** Tails are read one at a time: the position is the tail's own. */
+  queue: Promise<void>;
+}
+
+/** OpenCode 2.x feed: messages read from the session's own server, or from Parley's cache when no server runs (spec 2026-11-12, 4.11). */
+interface OpencodeFeed {
+  cursor: OpencodeCursor;
+  /** Fingerprint of the last applied answer: an equal one changes nothing. */
+  digest: string | null;
+  /** Polls run one at a time. */
+  queue: Promise<void>;
+}
+
 interface CodexFeed {
+  answeringFollowUp?: boolean;
   tail: ReturnType<typeof createRolloutTail>;
   cursor: CodexCursor;
   agents: Map<string, CodexAgentTrack>;
@@ -213,6 +364,8 @@ interface CodexFeed {
   /** Binding конкретного tail неизменен; другой thread/file требует настоящего пересоздания source. */
   progressBinding: { providerSessionId: string; file: string } | null;
   progressBindingValid: boolean;
+  /** Привязка, из которой посеяна лента: другая привязка сессии (тред или файл) требует пересева (b-005). */
+  seedBinding: { providerSessionId: string | null; file: string };
 }
 
 interface Batch {
@@ -258,6 +411,10 @@ interface ProgressClient {
 
 interface SessionFeed {
   ref: SessionRef;
+  /** Provider owning this source; process starts and same-provider resumes do not replace it. */
+  provider: string | undefined;
+  /** Native output may arrive before the works cache publishes a newly created session. */
+  awaitingRegistration: boolean;
   state: FeedState;
   revision: number;
   /** Байты JSON каждого элемента кольца и их сумма. */
@@ -272,6 +429,8 @@ interface SessionFeed {
   /** Сев из журнала уже был (удачный или нет) — второй раз не сеем. */
   seeded: boolean;
   seeding: Promise<void> | undefined;
+  /** Когда лентой пользовались в последний раз (`feedOf`, уход последнего подписчика); от него считается простой. */
+  usedAt: number;
   /** Provenance только для progress; существующая лента и подписчики не сбрасываются. */
   observedSource: SourceStamp | null;
   progressEpoch: ProgressEpoch | null;
@@ -280,12 +439,45 @@ interface SessionFeed {
   transcriptPath: string | null;
   /** Состояние ленты Codex: журнал сессии и журналы её агентов. */
   codex?: CodexFeed;
-  /** Опрос журналов Codex, пока есть подписчики. */
+  /** Qwen Code: state of the feed read from the bound transcript. */
+  qwen?: QwenFeed;
+  /** A native OSC wait belongs to this feed and process, including while the user is navigating between questions. */
+  qwenWait?: {
+    kind: QwenPromptKind;
+    refresh(): void;
+    pid: number;
+    watch: NodeJS.Timeout;
+    prompt: QwenPrompt | null;
+    rawRevision?: number;
+    answering: boolean;
+  };
+
+  /** OpenCode 2.x: state of the feed read from the session's server or cache. */
+  opencode?: OpencodeFeed;
+  /** Only the live ACP process may resolve these cards. */
+  kimiInteractions?: Map<string, KimiInteraction>;
+  kimiNative?: { id: string; seen: Set<string>; legacy?: { rows: { kind: 'prompt' | 'text'; text: string }[]; at: number; failed: boolean } };
+  /**
+   * Qwen Code: when its last turn ended (Stop hook or the journal going idle). The transcript has no end-of-turn record, so
+   * this closes the turn it leaves open; it survives reseeding and a reconnect.
+   */
+  qwenStoppedAt?: string | undefined;
+  /** Опрос журналов Codex и Qwen, пока есть подписчики. */
   codexPoll?: NodeJS.Timeout | undefined;
   /** Кто отвечает на одобрения Codex: `null` — пока неизвестно (у Claude всегда). */
   decisions: FeedDecisions | null;
+  /** `decisions` вернулся к `null` с прошлой дельты: дельта несёт `decisions: null` явно (без поля подписчик оставил бы прежнее). */
+  decisionsReset?: true;
   /** Таймер ожидания первого хука Codex после старта процесса. */
   codexGrace?: NodeJS.Timeout | undefined;
+}
+
+const isCodexFollowUp = (item: FeedItem): item is FeedQuestionCard =>
+  item.kind === 'question' && item.via === 'terminal' && item.toolName === 'request_user_input_async';
+
+function presentedDecisions(feed: SessionFeed): FeedDecisions | null {
+  return feed.decisions === 'terminal' && feed.state.items.some(item => isCodexFollowUp(item) && item.state === 'pending')
+    ? 'window' : feed.decisions;
 }
 
 const isCard = (item: FeedItem): item is FeedCard =>
@@ -331,19 +523,30 @@ function insideRoots(file: string, roots: readonly string[]): boolean {
   });
 }
 
-/** Последние `window` записей файла по порядку: кольцевой буфер, файл целиком в память не ложится. */
+/**
+ * Последние `window` записей файла по порядку: кольцевой буфер, файл целиком в память не ложится. С `maxBytes`
+ * меньше файла читаются только его последние байты (первая, неполная строка отбрасывается).
+ */
 export async function readRecordsTail(
   file: string,
   window: number = SEED_RECORD_WINDOW,
+  maxBytes: number = Number.POSITIVE_INFINITY,
 ): Promise<RawRecord[]> {
   const ring: RawRecord[] = [];
   let next = 0;
   let count = 0;
-  await forEachJsonlRecord(file, (record) => {
-    ring[next] = record;
-    next = (next + 1) % window;
-    count += 1;
-  });
+  const { size } = await stat(file);
+  const start = size > maxBytes ? size - maxBytes : 0;
+  await forEachJsonlRecord(
+    file,
+    (record) => {
+      ring[next] = record;
+      next = (next + 1) % window;
+      count += 1;
+    },
+    undefined,
+    { start },
+  );
   return count < window ? ring : [...ring.slice(next), ...ring.slice(0, next)];
 }
 
@@ -369,12 +572,14 @@ export function createFeedService(
   const maxBytes = options.maxBytes ?? FEED_MAX_BYTES;
   const batchMs = options.batchMs ?? FEED_BATCH_MS;
   const now = options.now ?? Date.now;
+  const opencodeFetch = options.opencodeFetch ?? fetch;
   const interruptGraceMs = options.interruptGraceMs ?? INTERRUPT_GRACE_MS;
   const codexHookGraceMs = options.codexHookGraceMs ?? CODEX_HOOK_GRACE_MS;
   const codexHooks =
     options.codexHooks ?? (async (): Promise<boolean> => codexHooksWanted((await loadConfig()).config));
   const roots = options.roots ?? (() => claudeProjectRoots());
-  const readRecords = options.readRecords ?? readRecordsTail;
+  const readRecords = options.readRecords ?? ((file: string, bytes?: number) => readRecordsTail(file, SEED_RECORD_WINDOW, bytes));
+  const seedTailBytes = options.seedTailBytes ?? SEED_TAIL_BYTES;
 
   const imageStore = createFeedImageStore({
     dir: options.imagesDir ?? path.join(parleyHome(), 'feed-images'),
@@ -393,7 +598,11 @@ export function createFeedService(
 
   const feeds = new Map<string, SessionFeed>();
   // Это lock underlying cold seed, не кэш ответа. Removal/timeout не освобождают незавершённый I/O.
-  const coldReads = new Map<string, Promise<void>>();
+  const coldReads = new Map<string, { provider: string; run: Promise<void> }>();
+  // Очередь посевов: не больше `FEED_SEED_CONCURRENCY` разом; впереди — посев для окна (`foreground`), затем по порядку.
+  type SeedWaiter = { key: string; foreground: boolean; start: () => void };
+  const seedWaiters: SeedWaiter[] = [];
+  let seedRunning = 0;
   const progressClients = new Map<Client, ProgressClient>();
   /** Граница запуска живёт до удаления сессии, даже если feed ещё нет или pending уже подтверждён. */
   const progressStarts = new Map<string, ProgressStart>();
@@ -405,6 +614,32 @@ export function createFeedService(
   const graceWaiting = new Map<string, SessionRef>();
   /** Таймеры присмотра за Esc из чата. */
   const interruptTimers = new Set<NodeJS.Timeout>();
+  const terminalFindMs = options.terminalPrompt?.findMs ?? TERMINAL_PROMPT_FIND_MS;
+  const terminalFindStepMs = options.terminalPrompt?.findStepMs ?? TERMINAL_PROMPT_FIND_STEP_MS;
+  const terminalWatchMs = options.terminalPrompt?.watchMs ?? TERMINAL_PROMPT_WATCH_MS;
+  const terminalConfirmMs = options.terminalPrompt?.confirmMs ?? TERMINAL_PROMPT_CONFIRM_MS;
+  /** Карточки по вопросу терминала: ключ сессии → запись о вопросе, пока карточка ждёт (хук Codex такой записи не имеет). */
+  interface TerminalPrompt {
+    cardId: string;
+    fingerprint: string;
+    pid: number | undefined;
+    answering?: boolean;
+    /** `feed.decisions` до карточки: вернуть при закрытии. */
+    decisionsBefore: FeedDecisions | null;
+    watch: NodeJS.Timeout;
+  }
+  const terminalPrompts = new Map<string, TerminalPrompt>();
+  /** Идущий поиск вопроса на экране (опрос раз в `terminalFindStepMs`) и проверка после решения. */
+  const terminalFinders = new Map<string, NodeJS.Timeout>();
+  const terminalConfirms = new Map<string, NodeJS.Timeout>();
+  /** На старте и во время хода Codex показывает разные формы вопросов. */
+  const terminalEligible = new Map<string, 'startup' | 'turn'>();
+  /** Сессии, в которые хост сейчас печатает свой ответ по шагам: поиск и новые карточки по экрану ждут. */
+  const terminalBusy = new Set<string>();
+  /** Идущая печать своего ответа по сессии: `cancel` снимает её ожидания и не даёт продолжиться после выхода процесса. */
+  const terminalTyping = new Map<string, { cancel(): void }>();
+  /** Ожидание конца ожидания сессии после отказа с текстом: затем текст уходит сообщением человека. */
+  const terminalMessages = new Map<string, NodeJS.Timeout>();
   let stopped = false;
 
   const rawPending: PendingHooks = createPendingHooks({
@@ -461,14 +696,25 @@ export function createFeedService(
 
   const at = (): string => new Date(now()).toISOString();
 
-  function feedOf(ref: SessionRef): SessionFeed {
+  function feedOf(ref: SessionRef, nativeProvider?: string): SessionFeed {
     const key = refKey(ref);
     let feed = feeds.get(key);
+    let provider: string | undefined;
+    try { provider = sessionOf(ref).provider; } catch { /* A late hook can outlive the session. */ }
+    const owner = provider ?? nativeProvider ?? feed?.provider;
+    const previous = feed !== undefined && feed.provider !== owner ? feed : undefined;
+    if (previous !== undefined) {
+      invalidateProgress(previous);
+      dropFeed(key);
+      feed = undefined;
+    }
     if (feed === undefined) {
       feed = {
         ref: { ...ref },
+        provider: owner,
+        awaitingRegistration: provider === undefined,
         state: emptyFeedState(),
-        revision: 0,
+        revision: previous?.revision ?? 0,
         sizes: new Map(),
         bytes: 0,
         batch: { upsert: new Map(), removed: new Set() },
@@ -477,14 +723,29 @@ export function createFeedService(
         live: false,
         seeded: false,
         seeding: undefined,
+        usedAt: now(),
         observedSource: sourceOf(ref),
         progressEpoch: null,
-        sourceGeneration: progressStarts.has(key) ? 1 : 0,
+        sourceGeneration: previous?.sourceGeneration ?? (progressStarts.has(key) ? 1 : 0),
         transcriptPath: null,
         decisions: null,
       };
       feeds.set(key, feed);
+      if (previous !== undefined) {
+        // Remove before seeding: clients upsert in place, then remove. One combined delta would delete colliding ids
+        // (or leave their previous positions), so the replacement transcript needs its own following revision.
+        for (const id of previous.batch.removed) feed.batch.removed.add(id);
+        for (const item of previous.state.items) feed.batch.removed.add(item.id);
+        feed.modeChanged = previous.state.permissionMode !== null;
+        flush(feed);
+      }
     }
+    if (provider !== undefined) feed.awaitingRegistration = false;
+    if (!stopped && (subscribers.get(key)?.size ?? 0) > 0 && provider !== undefined &&
+        byFamily(provider, { claude: false, codex: true, qwen: true, opencode: true, neutral: false })) startCodexPoll(feed);
+    feed.usedAt = now();
+    // Whichever caller first observes takeover must publish the new history, even ahead of works.onChange.
+    if (previous !== undefined) void seedAside(ref);
     return feed;
   }
 
@@ -514,6 +775,24 @@ export function createFeedService(
     feed.state = { ...feed.state, items: items.slice(drop) };
     // Ждущая карточка ушла из ленты — решить её окну уже нечем: хуку `{}`, диалог остаётся в терминале.
     if (evicted.length > 0) pending.settle(feed.ref, evicted);
+    for (const id of evicted) {
+      const interaction = feed.kimiInteractions?.get(id);
+      if (interaction === undefined) continue;
+      // Responding publishes a new pending set. Wait until this feed update has finished.
+      queueMicrotask(() => {
+        if (!feedCurrent(feed) || feed.kimiInteractions?.get(id) !== interaction) return;
+        const { request } = interaction;
+        const response: KimiResponse = request.kind === 'permission'
+          ? { kind: 'permission', optionId: null }
+          : { kind: 'elicitation', action: 'cancel' };
+        try {
+          options.kimiRespond?.(feed.ref, request.id, response);
+        } catch {
+          // A transport that has already gone away has nothing left to cancel.
+          feed.kimiInteractions.delete(id);
+        }
+      });
+    }
     pruneProgress(feed);
   }
 
@@ -567,6 +846,8 @@ export function createFeedService(
     if (upsert.size === 0 && removed.size === 0 && !feed.modeChanged) return;
     feed.batch = { upsert: new Map(), removed: new Set() };
     feed.modeChanged = false;
+    const decisionsReset = feed.decisionsReset === true;
+    delete feed.decisionsReset;
     feed.revision += 1;
     // Журнал задержек (спека диагностики, A4): запись нужна и без открытого Chat, поэтому до проверки подписчиков.
     // Эхо промпта человека — не ответ агента: пачка только из промптов метку не снимает.
@@ -582,20 +863,61 @@ export function createFeedService(
     }
     const clients = subscribers.get(key);
     if (clients === undefined || clients.size === 0) return;
+    const decisions = presentedDecisions(feed);
     const data = {
       ref: feed.ref,
       revision: feed.revision,
       upsert: Array.from(upsert.values()),
       removed: Array.from(removed),
       mode: feed.state.permissionMode,
-      ...(feed.decisions === null ? {} : { decisions: feed.decisions }),
+      ...(decisions === null ? (decisionsReset ? { decisions: null } : {}) : { decisions }),
     };
+    // Клиенту без `feed-mail` — то же событие без `mail` в `upsert` и `mail:` в `removed`; `revision` тот же, пустая пачка идёт.
+    const plain = withoutMail(data);
     for (const client of Array.from(clients)) {
-      // В отличие от `pty.output`, подписку по буферу не снимаем: он обычно полон собственным большим ответом
-      // окну (снимок ленты на мегабайты), а дельты мелкие и идут пачками раз в 50 мс. Окно об отписке не
-      // узнало бы и ждало дельт вечно; ушедшего клиента снимает `dropClient`.
-      client.send({ event: 'feed.changed', data });
+      client.send({ event: 'feed.changed', data: client.features.has(FEED_MAIL_FEATURE) ? data : plain });
+      // Подписку по буферу снимаем только у окна, которое умеет переподписаться: без `feed.resync` оно об отписке
+      // не узнало бы и ждало дельт вечно (буфер обычно полон собственным большим ответом, снимком ленты на
+      // мегабайты, а дельты мелкие и идут пачками раз в 50 мс), поэтому старому окну и мосту телефона остаётся
+      // только потолок соединения. 32 МиБ — вдвое ниже потолка: окно успевает переподписаться до закрытия сокета.
+      // Зациклиться нельзя: `feed.resync` стоит в конце очереди записи, окно прочтёт его, лишь вычитав весь
+      // накопленный буфер (подписку и снимок оно шлёт уже после этого), а ответ-снимок идёт в тот же буфер — следующая
+      // отписка возможна, лишь когда окно снова накопит больше 32 МиБ.
+      const queuedBytes = client.writableLength();
+      if (client.features.has(FEED_RESYNC_FEATURE) && queuedBytes > FEED_CLIENT_DROP_BYTES) {
+        const refs = removeSubscriptions(client);
+        for (const ref of refs) client.send({ event: 'feed.resync', data: { ref } });
+        log.info('лента: клиент отписан по буферу', {
+          op: 'feed.clientDropped',
+          client: client.name,
+          queuedBytes,
+          feeds: refs.length,
+        });
+      }
     }
+  }
+
+  /** Подписчик ленты ушёл последним: опрос Codex стоит, лента простаивает с этого момента и, возможно, уходит из памяти. */
+  function subscribersGone(key: string): void {
+    subscribers.delete(key);
+    const feed = feeds.get(key);
+    if (feed === undefined) return;
+    stopCodexPoll(feed);
+    feed.usedAt = now();
+    evictIfIdle(feed);
+  }
+
+  /** Снимает клиента со всех лент; возвращает ссылки на сессии, на которые он был подписан. */
+  function removeSubscriptions(client: Client): SessionRef[] {
+    const refs: SessionRef[] = [];
+    // Копия: `evictIfIdle` внутри `subscribersGone` может выгрузить ленту, но подписчиков других лент не трогает.
+    for (const [key, clients] of Array.from(subscribers)) {
+      if (!clients.delete(client)) continue;
+      const [projectPath = '', workId = '', sessionId = ''] = key.split('\u0000');
+      refs.push({ projectPath, workId, sessionId });
+      if (clients.size === 0) subscribersGone(key);
+    }
+    return refs;
   }
 
   /** Снимает ждущие карточки сессии без решения: в ленте — `outcome`, хукам — `{}`. */
@@ -647,9 +969,371 @@ export function createFeedService(
   function setDecisions(feed: SessionFeed, value: FeedDecisions): void {
     if (feed.decisions === value) return;
     feed.decisions = value;
+    delete feed.decisionsReset;
     // Дельта уходит и без элементов: окно должно узнать, кто отвечает на одобрения.
     feed.modeChanged = true;
     schedule(feed);
+  }
+
+  function restoreDecisions(feed: SessionFeed, before: FeedDecisions | null): void {
+    if (feed.decisions === before) return;
+    if (before !== null) {
+      setDecisions(feed, before);
+      return;
+    }
+    feed.decisions = null;
+    feed.decisionsReset = true;
+    feed.modeChanged = true;
+    schedule(feed);
+  }
+
+  function isCodexSession(ref: SessionRef): boolean {
+    try {
+      return byFamily(sessionOf(ref).provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false });
+    } catch {
+      return false;
+    }
+  }
+
+  /** Вопрос на экране сессии; `null` — экрана нет или вопрос не узнан. Строки экрана дальше этой функции не идут. */
+  function readTerminalPrompt(ref: SessionRef): CodexPrompt | null {
+    const lines = deps.pty.screenText(ref);
+    if (lines === undefined) return null;
+    return terminalEligible.get(refKey(ref)) === 'startup' ? recogniseCodexStartupPrompt(lines) : recogniseCodexPrompt(lines);
+  }
+
+  function clearTerminalTimer(timers: Map<string, NodeJS.Timeout>, key: string, kind: 'interval' | 'timeout'): void {
+    const timer = timers.get(key);
+    if (timer === undefined) return;
+    if (kind === 'interval') clearInterval(timer);
+    else clearTimeout(timer);
+    timers.delete(key);
+  }
+
+  /** Снимает запись о вопросе терминала; `outcome` — во что перевести ждущую карточку (`null` — карточку не трогать). */
+  function closeTerminalPrompt(ref: SessionRef, outcome: 'elsewhere' | 'stale' | null): void {
+    const key = refKey(ref);
+    const record = terminalPrompts.get(key);
+    if (record === undefined) return;
+    clearInterval(record.watch);
+    terminalPrompts.delete(key);
+    const feed = feeds.get(key);
+    if (feed === undefined) return;
+    restoreDecisions(feed, record.decisionsBefore);
+    if (outcome !== null) settle(ref, outcome, [record.cardId]);
+  }
+
+  /** Всё, что хост держит по вопросам терминала сессии: поиск, проверку после решения и запись (карточка не меняется). */
+  function dropTerminalState(key: string): void {
+    clearTerminalTimer(terminalFinders, key, 'interval');
+    clearTerminalTimer(terminalConfirms, key, 'timeout');
+    clearTerminalTimer(terminalMessages, key, 'interval');
+    terminalTyping.get(key)?.cancel();
+    terminalTyping.delete(key);
+    terminalBusy.delete(key);
+    const record = terminalPrompts.get(key);
+    if (record === undefined) return;
+    clearInterval(record.watch);
+    terminalPrompts.delete(key);
+    const feed = feeds.get(key);
+    if (feed !== undefined) restoreDecisions(feed, record.decisionsBefore);
+  }
+
+  /** Заводит карточку по узнанному вопросу и берёт её под присмотр: экран сверяется раз в `terminalWatchMs`. */
+  function openTerminalPrompt(feed: SessionFeed, prompt: CodexPrompt): void {
+    const key = refKey(feed.ref);
+    if (!terminalEligible.has(key) || terminalBusy.has(key) || terminalPrompts.has(key) || feed.state.items.some(item => isPendingCard(item) && !isCodexFollowUp(item))) return;
+    const pid = deps.pty.get(feed.ref)?.pid;
+    if (prompt.kind === 'startup-choice' && pid === undefined) return;
+    const update = applyCodexTerminalPrompt(feed.state, prompt, at(), prompt.kind === 'startup-choice' ? 'codex-startup:' + randomUUID() : undefined);
+    const card = update.changes.find((item): item is FeedCard => isPendingCard(item));
+    if (card === undefined) return;
+    const decisionsBefore = feed.decisions;
+    commit(feed, update);
+    setDecisions(feed, 'window');
+    const watch = setInterval(() => {
+      const record = terminalPrompts.get(key);
+      if (record === undefined) return;
+      // Карточку унёс сев ленты из журнала (он заменяет состояние): запись снята, вопрос на экране ищется заново.
+      const own = feed.state.items.find((item) => isCard(item) && item.cardId === record.cardId);
+      if (own === undefined || !isPendingCard(own)) {
+        closeTerminalPrompt(feed.ref, null);
+        findTerminalPrompt(feed.ref);
+        return;
+      }
+      const seen = readTerminalPrompt(feed.ref);
+      // Ответили в терминале, вопрос сменился или ушёл, сессия перестала ждать: карточка отвечена в другом месте.
+      if (!terminalEligible.has(key) || seen === null || seen.fingerprint !== record.fingerprint) {
+        closeTerminalPrompt(feed.ref, 'elsewhere');
+        if (terminalEligible.get(key) === 'startup') findTerminalPrompt(feed.ref);
+      }
+    }, terminalWatchMs);
+    watch.unref();
+    terminalPrompts.set(key, { cardId: card.cardId, fingerprint: prompt.fingerprint, pid, decisionsBefore, watch });
+  }
+
+  /**
+   * Сессия Codex ждёт одобрения или ответа: ищет вопрос на экране (каждые `terminalFindStepMs` до `terminalFindMs`) и,
+   * узнав, заводит карточку. Нет ждущей карточки в ленте, нет записи о вопросе и второго поиска — иначе ничего.
+   */
+  function findTerminalPrompt(ref: SessionRef): void {
+    const key = refKey(ref);
+    if (stopped || !terminalEligible.has(key) || terminalBusy.has(key) || terminalPrompts.has(key) || terminalFinders.has(key)) return;
+    const feed = feedOf(ref);
+    if (feed.state.items.some(item => isPendingCard(item) && !isCodexFollowUp(item))) return;
+    const startup = terminalEligible.get(key) === 'startup';
+    const startedAt = now();
+    const finish = (): void => clearTerminalTimer(terminalFinders, key, 'interval');
+    const step = (): void => {
+      // Сессия перестала ждать до того, как вопрос узнали: поиск снят, карточку по экрану не заводим.
+      if (stopped || !terminalEligible.has(key)) return finish();
+      const found = readTerminalPrompt(ref);
+      if (found !== null) {
+        finish();
+        openTerminalPrompt(feed, found);
+        return;
+      }
+      if (!startup && now() - startedAt >= terminalFindMs) finish();
+    };
+    // После входа или выбора папки Codex может показать вопрос про хуки без нового события активности.
+    const timer = setInterval(step, startup ? terminalWatchMs : terminalFindStepMs);
+    timer.unref();
+    terminalFinders.set(key, timer);
+    step();
+  }
+
+  /** После решения человека: через `terminalConfirmMs` вопрос должен уйти с экрана; не ушёл — запись в журнал, поиск заново. */
+  function confirmTerminalAnswer(ref: SessionRef, before: CodexPrompt): void {
+    const key = refKey(ref);
+    clearTerminalTimer(terminalConfirms, key, 'timeout');
+    const timer = setTimeout(() => {
+      terminalConfirms.delete(key);
+      if (stopped || !terminalEligible.has(key)) return;
+      const seen = readTerminalPrompt(ref);
+      // Строки экрана в журнал не идут: только вид вопроса и исход.
+      if (seen !== null && seen.fingerprint === before.fingerprint) {
+        log.info('вопрос терминала не снят ответом', { op: 'feed.terminalPrompt', outcome: 'not-applied', kind: before.kind, sessionId: ref.sessionId });
+      }
+      // Следующий вопрос из нескольких или тот же, если клавиша не сработала: карточка по новому поиску.
+      findTerminalPrompt(ref);
+    }, terminalConfirmMs);
+    timer.unref();
+    terminalConfirms.set(key, timer);
+  }
+
+  /** Свой ответ на вопрос: текст ответа, которого нет среди вариантов карточки; `null` — решение другого вида или пустое. */
+  function ownAnswerOf(prompt: CodexPrompt, decision: FeedDecision): string | null {
+    if (prompt.kind !== 'question' || decision.kind !== 'question') return null;
+    const entries = Object.entries(decision.answers);
+    const answer = decision.answers[prompt.question] ?? (entries.length === 1 ? entries[0]![1] : undefined);
+    return answer !== undefined && cleanAnswer(answer) !== '' ? answer : null;
+  }
+
+  /** Печатает свой ответ по шагам (`typeOwnAnswer`); исход не `done` — запись в журнал хоста без текста. */
+  function startOwnAnswer(ref: SessionRef, prompt: CodexPrompt & { kind: 'question' }, text: string): void {
+    const key = refKey(ref);
+    terminalBusy.add(key);
+    clearTerminalTimer(terminalFinders, key, 'interval');
+    // Ожидания шагов записаны: выход процесса, выгрузка ленты и `stop()` снимают их и печать не продолжается.
+    let cancelled = false;
+    const sleepers = new Set<() => void>();
+    const operation = {
+      cancel(): void {
+        cancelled = true;
+        for (const wake of Array.from(sleepers)) wake();
+      },
+    };
+    terminalTyping.set(key, operation);
+    const sleep = (ms: number): Promise<void> =>
+      new Promise((resolve) => {
+        const wake = (): void => {
+          clearTimeout(timer);
+          sleepers.delete(wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, ms);
+        timer.unref();
+        sleepers.add(wake);
+      });
+    typeOwnAnswer({ pty: deps.pty, sleep, cancelled: () => cancelled || stopped }, ref, prompt, text)
+      .then((outcome) => {
+        // Печать отменена (процесс вышел, лента выгружена, хост остановлен): ни записи в журнал, ни нового поиска.
+        if (cancelled) return;
+        if (outcome !== 'done') {
+          log.info('свой ответ на вопрос терминала не доведён', { op: 'feed.terminalPrompt', outcome: `own-answer-${outcome}`, sessionId: ref.sessionId });
+          return;
+        }
+        // Следующий вопрос из нескольких: проверка и новый поиск, как после ответа клавишей.
+        confirmTerminalAnswer(ref, prompt);
+      })
+      .catch((error: unknown) => {
+        log.warn('свой ответ на вопрос терминала: ошибка', { op: 'feed.terminalPrompt', sessionId: ref.sessionId, error: String(error) });
+      })
+      .finally(() => {
+        if (terminalTyping.get(key) !== operation) return;
+        terminalTyping.delete(key);
+        terminalBusy.delete(key);
+      });
+  }
+
+  /**
+   * Отказ с текстом: клавиша `3` прервала ход Codex; когда сессия перестала ждать (до `TERMINAL_MESSAGE_WAIT_MS`), текст
+   * уходит обычным сообщением человека тем же отправителем, что у `pty.send`. Не дождались — текст не печатается, в журнал
+   * идёт исход без текста.
+   */
+  function sendDenialMessage(ref: SessionRef, message: string): void {
+    const key = refKey(ref);
+    clearTerminalTimer(terminalMessages, key, 'interval');
+    const outcome = (name: string, extra: Record<string, unknown> = {}): void => {
+      log.info('отказ с текстом по вопросу терминала', { op: 'feed.terminalPrompt', outcome: name, sessionId: ref.sessionId, ...extra });
+    };
+    const send = deps.send;
+    if (send === undefined) {
+      outcome('denial-message-unavailable');
+      return;
+    }
+    const startedAt = now();
+    const timer = setInterval(() => {
+      if (stopped) return clearTerminalTimer(terminalMessages, key, 'interval');
+      // Готов, когда сессия вовсе перестала быть `blocked`: другая нужда при `blocked` (startup, лимит) — ещё не готов.
+      const ready = lastActivity.get(key) !== 'blocked';
+      if (!ready && now() - startedAt < TERMINAL_MESSAGE_WAIT_MS) return;
+      clearTerminalTimer(terminalMessages, key, 'interval');
+      if (!ready) return outcome('denial-message-timeout');
+      send({ ref, text: message, submit: true }).then(
+        (result) => outcome(result.submitted ? 'denial-message-sent' : 'denial-message-not-sent', result.submitted ? {} : { reason: result.reason }),
+        (error: unknown) => outcome('denial-message-failed', { error: String(error) }),
+      );
+    }, TERMINAL_MESSAGE_POLL_MS);
+    timer.unref();
+    terminalMessages.set(key, timer);
+  }
+
+  /** Цифра в стартовом меню может как переместить курсор, так и подтвердить выбор.
+   * Перемещаем курсор стрелками и сверяем выделение в том же процессе перед подтверждением. */
+  async function decideStartupPrompt(feed: SessionFeed, record: TerminalPrompt, prompt: CodexPrompt & { kind: 'startup-choice' }, decision: FeedDecision): Promise<Result<'feed.decide'>> {
+    if (record.answering || decision.kind !== 'question') return { applied: false, state: 'pending' };
+    const answer = decision.values?.answer ?? decision.answers[prompt.question];
+    const target = prompt.options.findIndex(option => option.label === answer);
+    if (target < 0) return { applied: false, state: 'pending' };
+    const key = refKey(feed.ref);
+    const selected = (): number | undefined => {
+      if (stopped || terminalPrompts.get(key) !== record || deps.pty.get(feed.ref)?.pid !== record.pid) return undefined;
+      const seen = readTerminalPrompt(feed.ref);
+      return seen?.fingerprint === record.fingerprint ? seen.selected : undefined;
+    };
+    const changed = (): Result<'feed.decide'> => {
+      if (terminalPrompts.get(key) === record) {
+        closeTerminalPrompt(feed.ref, 'elsewhere');
+        findTerminalPrompt(feed.ref);
+      }
+      return { applied: false, state: 'elsewhere' };
+    };
+    record.answering = true;
+    try {
+      const outcome = await confirmStartupChoice(target, prompt.options.length, selected, data => deps.pty.write(feed.ref, data));
+      if (outcome === 'changed') return changed();
+      if (outcome === 'timeout') return { applied: false, state: 'pending' };
+      const result = applyDecision(feed.state, record.cardId, {
+        kind: 'question', answers: { [prompt.question]: prompt.options[target]!.label },
+      }, at());
+      commit(feed, result);
+      closeTerminalPrompt(feed.ref, null);
+      confirmTerminalAnswer(feed.ref, prompt);
+      return { applied: true, state: 'answered' };
+    } catch (error) {
+      if (terminalPrompts.get(key) === record) closeTerminalPrompt(feed.ref, 'stale');
+      throw error;
+    } finally {
+      record.answering = false;
+    }
+  }
+
+  /** Решение по карточке терминала: клавиша уходит, только если экран прямо сейчас даёт тот же отпечаток. */
+  function decideTerminalPrompt(feed: SessionFeed, record: TerminalPrompt, decision: FeedDecision, current: FeedCardState): Result<'feed.decide'> | Promise<Result<'feed.decide'>> {
+    const seen = readTerminalPrompt(feed.ref);
+    if (seen === null || seen.fingerprint !== record.fingerprint) {
+      closeTerminalPrompt(feed.ref, 'elsewhere');
+      return { applied: false, state: 'elsewhere' };
+    }
+    if (seen.kind === 'startup-choice') return decideStartupPrompt(feed, record, seen, decision);
+    const keyToPress = codexPromptKey(seen, decision);
+    const own = keyToPress === null ? ownAnswerOf(seen, decision) : null;
+    // Ни клавиши, ни своего ответа: решение этим вопросом не выражается.
+    if (keyToPress === null && own === null) return { applied: false, state: current };
+    const result = applyDecision(feed.state, record.cardId, decision, at());
+    if (!result.applied) return { applied: false, state: current };
+    if (keyToPress === null) {
+      // Свой ответ: карточка закрывается, текст печатается по шагам со сверкой экрана; ответ окну не ждёт конца печати.
+      const next = result.changes.find((item): item is FeedCard => isCard(item) && item.cardId === record.cardId);
+      commit(feed, result);
+      closeTerminalPrompt(feed.ref, null);
+      if (seen.kind === 'question') startOwnAnswer(feed.ref, seen, own as string);
+      return { applied: true, state: next?.state ?? current };
+    }
+    // Между сверкой экрана и записью нет `await`: клавиша уходит в тот вопрос, который только что видели.
+    try {
+      deps.pty.write(feed.ref, keyToPress);
+    } catch {
+      closeTerminalPrompt(feed.ref, 'stale');
+      return { applied: false, state: 'stale' };
+    }
+    const next = result.changes.find((item): item is FeedCard => isCard(item) && item.cardId === record.cardId);
+    commit(feed, result);
+    closeTerminalPrompt(feed.ref, null);
+    confirmTerminalAnswer(feed.ref, seen);
+    // Отказ с текстом: `3` прервал ход, текст пойдёт сообщением, когда Codex будет готов.
+    if (decision.kind === 'permission' && decision.behavior === 'deny' && decision.message !== undefined && decision.message.trim() !== '') {
+      sendDenialMessage(feed.ref, decision.message.trim());
+    }
+    return { applied: true, state: next?.state ?? current };
+  }
+
+  async function decideCodexFollowUp(feed: SessionFeed, card: FeedQuestionCard, decision: FeedDecision): Promise<Result<'feed.decide'>> {
+    const codex = feed.codex;
+    const process = deps.pty.get(feed.ref);
+    const question = card.questions[0];
+    const answer = question && decision.kind === 'question' ? decision.answers[question.question] : undefined;
+    const awaiting = { applied: false, state: 'pending', awaitingConfirmation: true } as const;
+    if (card.codexAnswerPending) return awaiting;
+    if (!codex || codex.answeringFollowUp || !process || !question || !answer) return { applied: false, state: card.state };
+    const currentCard = () => feed.state.items.find((item): item is FeedQuestionCard => item.id === card.id && isCodexFollowUp(item));
+    const sameSession = () => {
+      const running = deps.pty.get(feed.ref);
+      return !stopped && feedCurrent(feed) && feed.codex === codex && running?.pid === process.pid &&
+        running.startedAt === process.startedAt && !codexRebound(feed, codex.seedBinding);
+    };
+    const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    codex.answeringFollowUp = true;
+    try {
+      // Terminal may have answered since the last feed poll.
+      await pollCodex(feed);
+      const sent = await submitCodexFollowUp({
+        read: () => sameSession() && currentCard()?.state === 'pending' ? deps.pty.screenText(feed.ref) : undefined,
+        write: key => deps.pty.write(feed.ref, key),
+        sleep,
+      }, question, answer, feed.state.items.filter(isCodexFollowUp).filter(item => item.state === 'pending').flatMap(item => item.questions));
+      // A repaint is not a receipt. Prevent a second write while the live transcript is still catching up.
+      const pendingCard = sent && sameSession() ? currentCard() : undefined;
+      if (pendingCard?.state === 'pending') {
+        const submitted: FeedQuestionCard = { ...pendingCard, codexAnswerPending: true };
+        commit(feed, {
+          state: { ...feed.state, items: feed.state.items.map(item => item.id === submitted.id ? submitted : item) },
+          changes: [submitted],
+        });
+        for (let elapsed = 0; elapsed <= ANSWER_STEP_MAX_MS && sameSession(); elapsed += ANSWER_POLL_MS) {
+          await pollCodex(feed);
+          if (currentCard()?.state !== 'pending') break;
+          if (elapsed < ANSWER_STEP_MAX_MS) await sleep(ANSWER_POLL_MS);
+        }
+      }
+      const result = sameSession() ? currentCard() : undefined;
+      // Beyond the short RPC wait, the regular feed poll keeps looking for the exact native reply.
+      if (result?.state === 'pending' && result.codexAnswerPending) return awaiting;
+      return { applied: sent && result?.state === 'answered' && result.answers?.[question.question] === answer, state: result?.state ?? 'stale' };
+    } finally {
+      delete codex.answeringFollowUp;
+    }
   }
 
   function clearCodexGrace(feed: SessionFeed): void {
@@ -665,6 +1349,8 @@ export function createFeedService(
     const { ref, body } = request;
     const feed = feedOf(ref);
     clearCodexGrace(feed);
+    // Карточка хука и карточка по экрану вместе не живут: ждущая карточка экрана уступает хуку.
+    if (body['hook_event_name'] === 'PermissionRequest') closeTerminalPrompt(ref, 'elsewhere');
     setDecisions(feed, 'window');
     const update = applyCodexHookEvent(feed.state, stashHookBody(body, saveImage), at());
     commit(feed, update);
@@ -705,8 +1391,23 @@ export function createFeedService(
     } catch {
       provider = undefined;
     }
-    if (provider === 'codex') {
+    const hookFamily = provider === undefined ? 'claude' : byFamily(provider, { claude: 'claude' as const, codex: 'codex' as const, qwen: null, opencode: null, neutral: null });
+    if (hookFamily === 'codex') {
       onCodexHook(request);
+      return;
+    }
+    // Qwen Code, null or unknown family: no Claude hook handling, and the hook is answered at once — Qwen waits for the
+    // HTTP answer (PermissionRequest and PreToolUse up to an hour) before it goes on. A Qwen hook creates no feed items
+    // and no permission cards (spec 2026-11-11, 3.5, Feed ownership); it only prompts the transcript to be read now.
+    if (hookFamily === null) {
+      request.respond(EMPTY_HOOK_RESPONSE);
+      if (provider !== undefined && byFamily(provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false })) {
+        if (body['hook_event_name'] === 'Stop' || body['hook_event_name'] === 'StopFailure') {
+          const stamp = textOf(body['timestamp']);
+          feedOf(ref).qwenStoppedAt = stamp !== null && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toISOString() : at();
+        }
+        void seedAside(ref);
+      }
       return;
     }
     const feed = feedOf(ref);
@@ -756,30 +1457,83 @@ export function createFeedService(
    * известен индексу (он строится после старта хоста, не дожидаясь окна) — сев не состоялся, и его
    * повторит следующий снимок или изменение журналов (`seedAside`).
    */
-  function seed(feed: SessionFeed, provider: string): Promise<void> {
+  function seed(feed: SessionFeed, provider: string, foreground = false): Promise<void> {
     if (stopped) return Promise.resolve();
+    if (provider === 'kimi') {
+      const { kimiTerminal, kimiChatCheckpoint, kimiNativeBinding, providerSessionId } = sessionOf(feed.ref);
+      if (kimiNativeBinding !== undefined && providerSessionId !== null && KIMI_SESSION_ID.test(providerSessionId)) {
+        feed.seeding ??= seedKimiNative(feed, providerSessionId, kimiNativeBinding).finally(() => { feed.seeding = undefined; });
+        return feed.seeding;
+      }
+      const archive = kimiTerminal?.archive ?? kimiChatCheckpoint?.archive;
+      return archive === undefined ? Promise.resolve() : seedKimiArchive(feed, archive, kimiTerminal === undefined);
+    }
     const key = refKey(feed.ref);
+    if (foreground) promoteSeed(key);
     const existing = coldReads.get(key);
-    if (existing !== undefined) return existing;
-    const run = provider === 'codex' ? seedCodex(feed) : seedClaude(feed, provider);
+    if (existing !== undefined) return existing.run.then(() => {
+      // The old source still owns the cold-read slot, but may no longer own this SessionRef.
+      if (existing.provider !== provider && feedCurrent(feed) && !feed.live && !feed.seeded) return seed(feed, provider, foreground);
+    });
+    const run = byFamily(provider, {
+      claude: () => seedClaude(feed, provider, foreground),
+      codex: () => seedCodex(feed, foreground),
+      qwen: () => seedQwen(feed, foreground),
+      opencode: () => seedOpencode(feed, foreground),
+      neutral: () => Promise.resolve(),
+    })();
     if (feed.seeding === undefined) return run;
     const held = run.finally(() => {
-      if (coldReads.get(key) === held) coldReads.delete(key);
+      if (coldReads.get(key)?.run === held) coldReads.delete(key);
     });
-    coldReads.set(key, held);
+    coldReads.set(key, { provider, run: held });
     return held;
   }
 
-  function seedClaude(feed: SessionFeed, provider: string): Promise<void> {
+  /**
+   * Место в очереди посевов; ответ — функция освобождения (можно звать повторно). Освободившееся место берёт первый
+   * ждущий с `foreground`, иначе первый по порядку; после `stop()` места не ждут.
+   */
+  function seedSlot(key: string, foreground: boolean): Promise<() => void> {
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      seedRunning -= 1;
+      while (seedRunning < FEED_SEED_CONCURRENCY && seedWaiters.length > 0) {
+        const index = seedWaiters.findIndex((waiter) => waiter.foreground);
+        seedWaiters.splice(index === -1 ? 0 : index, 1)[0]?.start();
+      }
+    };
+    return new Promise((resolve) => {
+      const start = (): void => {
+        seedRunning += 1;
+        resolve(release);
+      };
+      if (stopped || (seedRunning < FEED_SEED_CONCURRENCY && seedWaiters.length === 0)) start();
+      else seedWaiters.push({ key, foreground, start });
+    });
+  }
+
+  /** Снимок для окна поднимает уже ждущий в очереди посев той же ленты. */
+  function promoteSeed(key: string): void {
+    for (const waiter of seedWaiters) if (waiter.key === key) waiter.foreground = true;
+  }
+
+  function seedClaude(feed: SessionFeed, provider: string, foreground: boolean): Promise<void> {
     if (feed.seeding !== undefined) return feed.seeding;
     const file = isClaudeCode(provider) ? deps.activity.logFile(feed.ref) : null;
     if (file === null) return Promise.resolve();
     const proof = captureProgress(feed);
+    const key = refKey(feed.ref);
     feed.seeding = (async () => {
+      const release = await seedSlot(key, foreground);
       try {
-        const records = await readTranscript(file);
-        if (records === null || feed.live || !feedCurrent(feed)) return;
-        const seeded = closeBrokenTurn(feedFromTranscript(stashClaude(records), { limit: maxItems }));
+        if (feed.live || !feedCurrent(feed)) return;
+        const journal = await (options.readMailJournal ?? readMailJournal)(feed.ref);
+        const grown = await readFeedTail(file, 'root', journal);
+        if (grown === null || feed.live || !feedCurrent(feed)) return;
+        const seeded = closeBrokenTurn(grown);
         // Режим, который хост уже сверил по подвалу (`noteMode`), свежее записи журнала.
         const state = { ...seeded, permissionMode: feed.state.permissionMode ?? seeded.permissionMode };
         feed.state = state;
@@ -798,6 +1552,7 @@ export function createFeedService(
           error: String(error),
         });
       } finally {
+        release();
         feed.seeded = true;
         feed.seeding = undefined;
       }
@@ -806,27 +1561,48 @@ export function createFeedService(
   }
 
   /** Сев ленты Codex из журнала сессии; потом — журналы её агентов. Хвост остаётся для опроса. */
-  function seedCodex(feed: SessionFeed): Promise<void> {
+  function seedCodex(feed: SessionFeed, foreground = false): Promise<void> {
     if (feed.seeding !== undefined) return feed.seeding;
     const file = deps.activity.logFile(feed.ref);
     if (file === null) return Promise.resolve();
     const proof = captureProgress(feed);
     const binding = sessionOf(feed.ref).providerSessionId;
-    feed.seeding = (async () => {
+    const seedBinding = { providerSessionId: typeof binding === 'string' && binding.length > 0 ? binding : null, file };
+    // Привязка сменилась, пока журнал читался: прочитанное принадлежит прежнему журналу, сев повторяется.
+    let stale = false;
+    const run = (async () => {
+      const release = await seedSlot(refKey(feed.ref), foreground);
       try {
+        if (!feedCurrent(feed)) return;
         const tail = createRolloutTail(file);
         const records = await tail.read();
         if (!feedCurrent(feed)) return;
+        if (codexRebound(feed, seedBinding)) {
+          stale = true;
+          return;
+        }
         const seeded = feedFromCodexRollout(stashCodex(records), { limit: maxItems });
         // Ход, оборванный в журнале, закрывается только без живого процесса: у живого он ещё идёт
         // (рестарт хоста — процесс умер с ним).
-        const state =
-          deps.pty.get(feed.ref) === undefined ? closeBrokenTurn(seeded.state) : seeded.state;
+        let replayed = seeded.state;
+        if (deps.pty.get(feed.ref) === undefined) {
+          const followUps = replayed.items.filter(isCodexFollowUp).filter(card => card.state === 'pending');
+          if (followUps.length) replayed = settleCards(replayed, 'stale', at(), followUps.map(card => card.cardId)).state;
+          replayed = closeBrokenTurn(replayed);
+        }
+        // Журнал не содержит карточек по экрану: сохраняем их вместе с id, уже показанными в Chat.
+        const terminalCards = feed.state.items.filter((item) => isCard(item) && 'via' in item && item.via === 'terminal' && !isCodexFollowUp(item));
+        const state = terminalCards.length === 0 ? replayed : {
+          ...replayed,
+          items: [...replayed.items, ...terminalCards],
+          seq: Math.max(replayed.seq, feed.state.seq),
+        };
         feed.state = state;
         feed.codex = {
           tail, cursor: seeded.cursor, agents: new Map(), queue: Promise.resolve(),
           progressBinding: typeof binding === 'string' && binding.length > 0 ? { providerSessionId: binding, file } : null,
           progressBindingValid: typeof binding === 'string' && binding.length > 0,
+          seedBinding,
         };
         feed.sizes = new Map();
         feed.bytes = 0;
@@ -849,12 +1625,158 @@ export function createFeedService(
           error: String(error),
         });
       } finally {
+        release();
         feed.seeded = true;
         feed.seeding = undefined;
       }
       if (feedCurrent(feed)) await serialCodex(feed, () => syncCodexAgents(feed));
     })();
+    feed.seeding = run.then(() => (stale && feedCurrent(feed) ? seedCodex(feed, foreground) : undefined));
     return feed.seeding;
+  }
+
+  /**
+   * Qwen Code seed: the transcript the log index trusts for the session (its `sessionId` and `cwd` match the binding),
+   * parsed by the A4 parser. The tail stays for polling. A transcript the index does not know yet seeds nothing; the next
+   * poll or hook tries again. The Chat view of Qwen has no permission cards: the terminal answers approvals.
+   */
+  function seedQwen(feed: SessionFeed, foreground = false): Promise<void> {
+    if (feed.seeding !== undefined) return feed.seeding;
+    const file = deps.activity.logFile(feed.ref);
+    if (file === null) return Promise.resolve();
+    feed.seeding = (async () => {
+      const release = await seedSlot(refKey(feed.ref), foreground);
+      try {
+        if (!feedCurrent(feed)) return;
+        const tail = createQwenTail(file);
+        const records = await tail.read();
+        if (!feedCurrent(feed)) return;
+        const seeded = feedFromQwenTranscript(records, { limit: maxItems });
+        // A turn left open by the transcript is closed only without a live process (a host restart killed it with the host).
+        const state = deps.pty.get(feed.ref) === undefined ? closeBrokenTurn(seeded.state) : closedByQwenStop(feed, seeded.state);
+        // A transcript seed can finish after the native dialog has opened or been answered.
+        const cards = feed.state.items.filter(item => isCard(item) && item.id.startsWith('qwen-dialog:'));
+        feed.state = cards.length ? { ...state, items: [...state.items, ...cards].sort((a, b) => a.at.localeCompare(b.at)) } : state;
+        feed.qwen = { tail, cursor: seeded.cursor, queue: Promise.resolve() };
+        feed.sizes = new Map();
+        feed.bytes = 0;
+        for (const item of feed.state.items) {
+          const size = itemBytes(item);
+          feed.sizes.set(item.id, size);
+          feed.bytes += size;
+        }
+        trim(feed, false);
+        setDecisions(feed, cards.some(isPendingCard) ? 'window' : 'terminal');
+        if (seeded.cursor.skipped > 0) {
+          log.info('qwen feed: unknown transcript records skipped', { sessionId: feed.ref.sessionId, skipped: seeded.cursor.skipped });
+        }
+      } catch (error) {
+        log.warn('qwen feed: transcript not read', { sessionId: feed.ref.sessionId, error: String(error) });
+      } finally {
+        release();
+        feed.seeded = true;
+        feed.seeding = undefined;
+      }
+    })();
+    return feed.seeding;
+  }
+
+  /** The session is bound to another transcript than the one the feed was seeded from: seed again. */
+  async function reseedQwenIfRebound(feed: SessionFeed): Promise<void> {
+    const qwen = feed.qwen;
+    if (qwen === undefined || feed.seeding !== undefined) return;
+    const file = deps.activity.logFile(feed.ref);
+    if (file === null || file === qwen.tail.file) return;
+    feed.state = emptyFeedState();
+    feed.sizes = new Map();
+    feed.bytes = 0;
+    delete feed.qwen;
+    for (const clients of [subscribers.get(refKey(feed.ref))]) {
+      if (clients !== undefined && clients.size > 0) feed.modeChanged = true;
+    }
+    await seedQwen(feed);
+  }
+
+  /** The turn the transcript leaves open is closed by the recorded end of the turn, unless a newer prompt followed it. */
+  function closedByQwenStop(feed: SessionFeed, state: FeedState): FeedState {
+    const stoppedAt = feed.qwenStoppedAt;
+    if (stoppedAt === undefined || !turnActive(state.items)) return state;
+    const prompt = state.items.findLast((item) => item.kind === 'prompt');
+    if (prompt !== undefined && prompt.at > stoppedAt) return state;
+    return closeFeedTurn(state, stoppedAt).state;
+  }
+
+  function closeQwenTurn(feed: SessionFeed): void {
+    const closed = closedByQwenStop(feed, feed.state);
+    if (closed !== feed.state) commit(feed, closeFeedTurn(feed.state, feed.qwenStoppedAt ?? at()));
+  }
+
+  /** New transcript records of a Qwen session go into the feed. */
+  function pollQwen(feed: SessionFeed): Promise<void> {
+    const qwen = feed.qwen;
+    if (qwen === undefined) return Promise.resolve();
+    const run = qwen.queue.then(async () => {
+      if (!feedCurrent(feed) || feed.qwen !== qwen) return;
+      const records = await qwen.tail.read();
+      // The feed was seeded again from another transcript while the tail read: these records are foreign.
+      if (!feedCurrent(feed) || feed.qwen !== qwen) return;
+      if (records.length === 0) {
+        closeQwenTurn(feed);
+        return;
+      }
+      const { update, cursor } = applyQwenRecords(feed.state, records, qwen.cursor);
+      qwen.cursor = cursor;
+      commit(feed, update);
+      closeQwenTurn(feed);
+    });
+    qwen.queue = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * Сессия привязана к другому треду или журналу, чем тот, из которого посеяна лента. Догадка по папке и
+   * времени могла отдать чужой тред; доказательство MCP потом его исправило, а лента осталась на чужом журнале.
+   * Лента, посеянная из привязки, при снятой привязке (`null`) или неизвестном индексу журнале тоже
+   * перепосеяна: она пуста и ждёт нового журнала. Лента без привязки при неизвестном журнале остаётся как есть.
+   */
+  function codexRebound(feed: SessionFeed, seed: { providerSessionId: string | null; file: string }): boolean {
+    let session: WorkSession;
+    try { session = sessionOf(feed.ref); } catch { return false; }
+    const file = deps.activity.logFile(feed.ref);
+    const id = session.providerSessionId;
+    const bound = typeof id === 'string' && id.length > 0;
+    if (seed.providerSessionId !== null && (!bound || file === null)) return true;
+    if (file === null) return false;
+    return file !== seed.file || (bound && seed.providerSessionId !== null && id !== seed.providerSessionId);
+  }
+
+  /**
+   * Лента Codex посеяна из другого треда или журнала, чем сессия привязана сейчас: прежние элементы
+   * уходят подписчикам в `removed`, хвост создаётся заново и читает только новый журнал с начала.
+   */
+  async function reseedCodexIfRebound(feed: SessionFeed): Promise<void> {
+    const codex = feed.codex;
+    // Идущий сев сам проверит привязку, когда дочитает.
+    if (codex === undefined || feed.seeding !== undefined || !codexRebound(feed, codex.seedBinding)) return;
+    const before = feed.state;
+    invalidateProgress(feed);
+    const waiting = before.items.filter(isPendingCard).map((card) => card.cardId);
+    if (waiting.length > 0) pending.settle(feed.ref, waiting);
+    feed.batch.upsert.clear();
+    for (const item of before.items) feed.batch.removed.add(item.id);
+    feed.state = emptyFeedState();
+    delete feed.codex;
+    feed.sizes = new Map();
+    feed.bytes = 0;
+    feed.seeded = false;
+    await seedCodex(feed);
+    if (!feedCurrent(feed)) return;
+    for (const item of feed.state.items) {
+      feed.batch.upsert.set(item.id, item);
+      feed.batch.removed.delete(item.id);
+    }
+    if (feed.state.permissionMode !== before.permissionMode) feed.modeChanged = true;
+    flush(feed);
   }
 
   function serialCodex(feed: SessionFeed, task: () => Promise<void>): Promise<void> {
@@ -873,7 +1795,8 @@ export function createFeedService(
       if (codex === undefined || !feedCurrent(feed)) return;
       const proof = captureProgress(feed);
       const records = await codex.tail.read();
-      if (!feedCurrent(feed)) return;
+      // Лента пересеяна на другой журнал, пока хвост читал: его записи чужие.
+      if (!feedCurrent(feed) || feed.codex !== codex) return;
       if (records.length > 0) {
         const { update, cursor } = applyCodexRecords(feed.state, stashCodex(records), codex.cursor);
         codex.cursor = cursor;
@@ -902,7 +1825,7 @@ export function createFeedService(
         track.tail = createRolloutTail(file);
       }
       const records = await track.tail.read();
-      if (!feedCurrent(feed)) return;
+      if (!feedCurrent(feed) || feed.codex !== codex) return;
       if (records.length > 0) {
         const firstRead = track.meta.threadId === null;
         track.meta = codexAgentMeta(records, track.meta);
@@ -919,6 +1842,165 @@ export function createFeedService(
         commit(feed, update);
       }
       if (item.status !== 'running') track.done = true;
+    }
+  }
+
+  /** The OpenCode session id Parley gave the session (`ses_<uuid>`); `null` before the first launch. */
+  function opencodeSessionId(ref: SessionRef): string | null {
+    const id = sessionOf(ref).providerSessionId;
+    return typeof id === 'string' && id !== '' ? id : null;
+  }
+
+  /**
+   * OpenCode seed: a running server first (its messages are the truth and refresh the cache), else Parley's cache, which
+   * keeps the Chat of a closed session or of a restarted host. With neither the feed is empty and the next poll fills it.
+   */
+  function seedOpencode(feed: SessionFeed, foreground = false): Promise<void> {
+    if (feed.seeding !== undefined) return feed.seeding;
+    feed.seeding = (async () => {
+      const release = await seedSlot(refKey(feed.ref), foreground);
+      try {
+        if (!feedCurrent(feed)) return;
+        const id = opencodeSessionId(feed.ref);
+        const address = options.opencodeServer?.(feed.ref);
+        const live = address !== undefined && id !== null ? await fetchOpencodeMessages(address, id, opencodeFetch) : null;
+        const messages = live?.messages ?? (await readOpencodeCache(feed.ref)) ?? [];
+        if (!feedCurrent(feed)) return;
+        const seeded = feedFromOpencodeMessages(messages, { limit: maxItems });
+        // Without a server nothing of the last turn is running any more: an open turn is a broken one.
+        const state = live === null ? closeBrokenTurn(seeded.state) : seeded.state;
+        feed.state = state;
+        feed.opencode = { cursor: seeded.cursor, digest: live?.digest ?? null, queue: Promise.resolve() };
+        feed.sizes = new Map();
+        feed.bytes = 0;
+        for (const item of state.items) {
+          const size = itemBytes(item);
+          feed.sizes.set(item.id, size);
+          feed.bytes += size;
+        }
+        trim(feed, false);
+        setDecisions(feed, 'terminal');
+        if (live !== null) await writeOpencodeCache(feed.ref, live.messages, now()).catch(cacheFailed(feed.ref));
+        if (seeded.cursor.skipped > 0) log.info('opencode feed: unknown messages skipped', { sessionId: feed.ref.sessionId, skipped: seeded.cursor.skipped });
+      } catch (error) {
+        log.warn('opencode feed: messages not read', { sessionId: feed.ref.sessionId, error: String(error) });
+      } finally {
+        release();
+        feed.seeded = true;
+        feed.seeding = undefined;
+      }
+    })();
+    return feed.seeding;
+  }
+
+  const cacheFailed = (ref: SessionRef) => (error: unknown): void => {
+    log.warn('opencode feed: cache not written', { sessionId: ref.sessionId, error: String(error) });
+  };
+
+  /** New messages of an OpenCode session go into the feed and the cache. One poll at a time; a poll in flight is joined. */
+  function pollOpencode(feed: SessionFeed): Promise<void> {
+    const opencode = feed.opencode;
+    if (opencode === undefined) return Promise.resolve();
+    const run = opencode.queue.then(async () => {
+      if (!feedCurrent(feed) || feed.opencode !== opencode) return;
+      const address = options.opencodeServer?.(feed.ref);
+      const id = opencodeSessionId(feed.ref);
+      if (address === undefined || id === null) return;
+      const fetched = await fetchOpencodeMessages(address, id, opencodeFetch);
+      if (fetched === null || !feedCurrent(feed) || feed.opencode !== opencode || fetched.digest === opencode.digest) return;
+      opencode.digest = fetched.digest;
+      const { update, cursor } = applyOpencodeMessages(feed.state, fetched.messages, opencode.cursor);
+      opencode.cursor = cursor;
+      commit(feed, update);
+      await writeOpencodeCache(feed.ref, fetched.messages, now()).catch(cacheFailed(feed.ref));
+    });
+    opencode.queue = run.catch(() => {});
+    return run;
+  }
+
+  function endQwenWait(feed: SessionFeed, outcome: 'elsewhere' | 'stale'): void {
+    const wait = feed.qwenWait;
+    if (!wait) return;
+    clearInterval(wait.watch);
+    delete feed.qwenWait;
+    if (wait.prompt && feedCurrent(feed)) {
+      settle(feed.ref, outcome, [wait.prompt.card.id]);
+      setDecisions(feed, 'terminal');
+    }
+  }
+
+  const unsubscribeQwenStatus = deps.pty.on('program-status', (ref, status) => {
+    const kind = status.state === 'blocked' ? status.kind : null;
+    if (kind !== 'question' && kind !== 'permission') {
+      const feed = feeds.get(refKey(ref));
+      if (feed) endQwenWait(feed, 'elsewhere');
+      return;
+    }
+    const feed = feedOf(ref, 'qwen');
+    const pid = deps.pty.get(ref)?.pid;
+    if (pid === undefined || feed.provider === undefined || !byFamily(feed.provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false })) return;
+    if (feed.qwenWait?.pid === pid && feed.qwenWait.kind === kind) return;
+    endQwenWait(feed, 'elsewhere');
+    function refresh(): void {
+      const wait = feed.qwenWait;
+      if (!wait || wait.answering || !feedCurrent(feed) || deps.pty.get(ref)?.pid !== pid) return;
+      const parsed = recogniseQwenPrompt(deps.pty.screenText(ref) ?? [], wait.kind, '', at());
+      // When someone is typing a custom answer in the terminal, leave its editor in their hands.
+      const next = parsed?.card.kind === 'question' && !parsed.review && !parsed.folderTrust && parsed.rows.at(-1)?.selected ? null : parsed;
+      const revision = next?.folderTrust ? deps.pty.get(ref)?.rawInputRevision?.() : undefined;
+      if (next?.fingerprint === wait.prompt?.fingerprint && revision === wait.rawRevision) return;
+      if (revision === undefined) delete wait.rawRevision;
+      else wait.rawRevision = revision;
+      if (wait.prompt) settle(ref, 'elsewhere', [wait.prompt.card.id]);
+      wait.prompt = next;
+      if (!next) {
+        setDecisions(feed, 'terminal');
+        return;
+      }
+      // The next question may arrive under the same OSC wait. Its card gets its own decision identity.
+      const cardId = 'qwen-dialog:' + randomUUID();
+      next.card = { ...next.card, id: cardId, cardId };
+      commit(feed, { state: { ...feed.state, items: [...feed.state.items, next.card] }, changes: [next.card] });
+      setDecisions(feed, 'window');
+    }
+    const watch = setInterval(refresh, terminalWatchMs);
+    watch.unref();
+    feed.qwenWait = { kind, pid, watch, refresh, prompt: null, answering: false };
+    refresh();
+  });
+
+  // Batched PTY output follows the screen redraw; OSC status can arrive before its dialog.
+  // Keep the recovery poll for redraws without output and the process/lifecycle guards in refresh.
+  const unsubscribeQwenOutput = deps.pty.on('output', (ref) => {
+    feeds.get(refKey(ref))?.qwenWait?.refresh();
+  });
+
+  async function decideQwen(feed: SessionFeed, prompt: QwenPrompt, decision: FeedDecision): Promise<Result<'feed.decide'>> {
+    const wait = feed.qwenWait!;
+    if (wait.answering) return { applied: false, state: 'pending' };
+    const inputRevision = prompt.folderTrust ? wait.rawRevision : deps.pty.get(feed.ref)?.rawInputRevision?.();
+    const current = () => {
+      const pty = deps.pty.get(feed.ref);
+      return feedCurrent(feed) && feed.qwenWait === wait && wait.prompt === prompt &&
+        pty?.pid === wait.pid && pty.rawInputRevision?.() === inputRevision;
+    };
+    wait.answering = true;
+    try {
+      const applied = await answerQwenPrompt(prompt, decision, {
+        current,
+        screen: () => deps.pty.screenText(feed.ref),
+        write: keys => deps.pty.write(feed.ref, keys),
+      });
+      if (!applied || !current()) return { applied: false, state: 'pending' };
+      const reviewAnswer = decision.kind === 'question' ? decision.values?.answer : undefined;
+      const recorded = (prompt.review || prompt.folderTrust) && prompt.card.kind === 'question' && decision.kind === 'question' && typeof reviewAnswer === 'string'
+        ? { ...decision, answers: { [prompt.card.questions[0]!.question]: reviewAnswer } } : decision;
+      const result = applyDecision(feed.state, prompt.card.id, recorded, at());
+      commit(feed, result);
+      const next = result.changes.find(isCard);
+      return { applied: result.applied, state: next?.state ?? 'pending' };
+    } finally {
+      wait.answering = false;
     }
   }
 
@@ -954,15 +2036,42 @@ export function createFeedService(
    * Записи журнала; `null` — читать нельзя или нечего: путь не абсолютный или вне корней истории
    * Claude Code, файла нет или это не обычный файл (ссылка, FIFO). Проверки — до открытия файла.
    */
-  async function readTranscript(file: string): Promise<RawRecord[] | null> {
+  async function readTranscript(
+    file: string,
+    maxBytes?: number,
+  ): Promise<{ records: RawRecord[]; size: number } | null> {
     if (!path.isAbsolute(file) || !insideRoots(file, roots())) return null;
+    let size: number;
     try {
       const info = await lstat(file);
       if (!info.isFile()) return null;
+      size = info.size;
     } catch {
       return null;
     }
-    return readRecords(file);
+    return { records: await readRecords(file, maxBytes), size };
+  }
+
+  /**
+   * Лента из хвоста журнала Claude (сессии или субагента): сначала `seedTailBytes`, потом вдвое больше, пока не
+   * выполнено одно из трёх — хвост накрыл файл, набрано `SEED_RECORD_WINDOW` записей или лента после редьюсера
+   * дошла до `maxItems` либо `maxBytes`. В первых двух случаях результат равен чтению файла целиком, в третьем
+   * могут отличаться только самые старые элементы у края хвоста. `null` — читать нельзя (см. `readTranscript`).
+   */
+  async function readFeedTail(file: string, context: 'root' | 'child' = 'root', mailJournal?: readonly MailJournalEntry[]): Promise<FeedState | null> {
+    let bytes = seedTailBytes;
+    for (;;) {
+      const read = await readTranscript(file, bytes);
+      if (read === null) return null;
+      const state = feedFromTranscript(stashClaude(read.records), { limit: maxItems, context, ...(mailJournal === undefined ? {} : { mailJournal }) });
+      if (bytes >= read.size || read.records.length >= SEED_RECORD_WINDOW || state.items.length >= maxItems) return state;
+      let total = 0;
+      for (const item of state.items) {
+        total += itemBytes(item);
+        if (total >= maxBytes) return state;
+      }
+      bytes *= 2;
+    }
   }
 
   /**
@@ -1006,7 +2115,7 @@ export function createFeedService(
     const session = deps.works
       .entry(ref.projectPath, ref.workId)
       ?.map.sessions.find((candidate) => candidate.id === ref.sessionId);
-    if (session === undefined) throw new HostError('not_found', `no session ${ref.sessionId}`);
+    if (session === undefined) throw new HostError('not_found', hostText('noSession', { sessionId: ref.sessionId }));
     return session;
   }
 
@@ -1038,7 +2147,14 @@ export function createFeedService(
   }
 
   function feedCurrent(feed: SessionFeed): boolean {
-    return !stopped && feeds.get(refKey(feed.ref)) === feed;
+    if (stopped || feeds.get(refKey(feed.ref)) !== feed) return false;
+    try {
+      const current = sessionOf(feed.ref).provider;
+      feed.awaitingRegistration = false;
+      return current === feed.provider;
+    } catch {
+      return feed.awaitingRegistration;
+    }
   }
 
   function invalidateProgress(feed: SessionFeed): void {
@@ -1163,7 +2279,23 @@ export function createFeedService(
     if (provider === 'codex') {
       const known = feedOf(ref);
       if (known.codex !== undefined) {
+        await reseedCodexIfRebound(known);
         await pollCodex(known);
+        flush(known);
+        return;
+      }
+    } else if (provider !== undefined && byFamily(provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false })) {
+      const known = feedOf(ref);
+      if (known.qwen !== undefined) {
+        await reseedQwenIfRebound(known);
+        await pollQwen(known);
+        flush(known);
+        return;
+      }
+    } else if (provider !== undefined && byFamily(provider, { claude: false, codex: false, qwen: false, opencode: true, neutral: false })) {
+      const known = feedOf(ref);
+      if (known.opencode !== undefined) {
+        await pollOpencode(known);
         flush(known);
         return;
       }
@@ -1172,7 +2304,7 @@ export function createFeedService(
     if (feed.live || feed.seeded || feed.seeding !== undefined) return;
     const before = feed.state;
     await seed(feed, provider);
-    if (stopped || feed.live || feed.state === before) return;
+    if (!feedCurrent(feed) || feed.live || feed.state === before) return;
     const clients = subscribers.get(refKey(feed.ref));
     if (clients === undefined || clients.size === 0) return;
     for (const item of feed.state.items) feed.batch.upsert.set(item.id, item);
@@ -1218,9 +2350,12 @@ export function createFeedService(
 
   async function agentSnapshot(ref: SessionRef, agentId: string): Promise<FeedSnapshot> {
     const notFound = (): HostError =>
-      new HostError('not_found', `no transcript for agent ${agentId}`);
+      new HostError('not_found', hostText('noTranscript', { agentId }));
     if (!SAFE_AGENT_ID.test(agentId)) throw notFound();
-    if (sessionOf(ref).provider === 'codex') {
+    // Providers without a feed transcript reader must not fall through to the Claude layout.
+    const provider = sessionOf(ref).provider;
+    if (provider === 'kimi' || byFamily(provider, { claude: false, codex: false, qwen: true, opencode: true, neutral: false })) throw notFound();
+    if (provider === 'codex') {
       const file = deps.activity.childLogFile(ref, agentId);
       if (file === null) throw notFound();
       const records = await createRolloutTail(file).read();
@@ -1228,6 +2363,7 @@ export function createFeedService(
       const { state } = feedFromCodexRollout(stashCodex(records), {
         limit: maxItems,
         historyStart: meta.historyStart,
+        context: 'child',
       });
       return {
         items: tailByBytes(state.items, maxBytes),
@@ -1239,9 +2375,8 @@ export function createFeedService(
     const base = deps.activity.logFile(ref) ?? feeds.get(refKey(ref))?.transcriptPath ?? null;
     if (base === null) throw notFound();
     const file = path.join(base.replace(/\.jsonl$/, ''), 'subagents', `agent-${agentId}.jsonl`);
-    const records = await readTranscript(file);
-    if (records === null) throw notFound();
-    const state = feedFromTranscript(stashClaude(records), { limit: maxItems });
+    const state = await readFeedTail(file, 'child');
+    if (state === null) throw notFound();
     return {
       items: tailByBytes(state.items, maxBytes),
       revision: 0,
@@ -1255,13 +2390,41 @@ export function createFeedService(
     const activity = value.activity.activity;
     const previous = lastActivity.get(key);
     lastActivity.set(key, activity);
+    if (!stopped) {
+      const need = value.activity.need?.kind;
+      const waitingForPrompt = need === 'startup' || (activity === 'blocked' && (need === 'approval' || need === 'question'));
+      if (waitingForPrompt && isCodexSession(ref)) {
+        const scope = need === 'startup' ? 'startup' : 'turn';
+        if (terminalEligible.has(key) && terminalEligible.get(key) !== scope) {
+          clearTerminalTimer(terminalFinders, key, 'interval');
+          closeTerminalPrompt(ref, 'elsewhere');
+        }
+        terminalEligible.set(key, scope);
+        findTerminalPrompt(ref);
+      } else {
+        // Сессия перестала ждать (или ждёт не этого): идущий поиск снят, ждущая карточка — ответили в терминале.
+        terminalEligible.delete(key);
+        clearTerminalTimer(terminalFinders, key, 'interval');
+        if (terminalPrompts.has(key)) closeTerminalPrompt(ref, 'elsewhere');
+      }
+    }
     if (stopped || activity !== 'idle' || previous === 'idle') return;
     const feed = feeds.get(key);
     if (feed === undefined) return;
     // У Codex запрос одобрения идёт из ячейки code mode, а она живёт дольше хода и приглашения: снятая карточка
     // отдала бы хуку `{}`, Codex ушёл бы в окно TUI, и `exec` ждал бы там без срока (разбор 2026-10-16).
     try {
-      if (sessionOf(feed.ref).provider === 'codex') return;
+      const provider = sessionOf(feed.ref).provider;
+      // Kimi's ACP pending set is authoritative even if activity goes idle.
+      if (provider === 'codex' || provider === 'kimi') return;
+      // Qwen Code has no feed cards to settle (approvals are answered in the terminal). Its journal going idle ends the turn.
+      if (byFamily(provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false })) {
+        if (turnActive(feed.state.items)) {
+          feed.qwenStoppedAt = at();
+          void seedAside(feed.ref);
+        }
+        return;
+      }
     } catch {
       // Сессии уже нет в работах — поведение прежнее.
     }
@@ -1275,24 +2438,71 @@ export function createFeedService(
     if (ids.length > 0) settle(feed.ref, 'elsewhere', ids);
   });
 
+  /**
+   * Лента уходит из памяти: таймеры пачки и ожидания хука Codex, опрос Codex, эпоха прогресса. Работа, что уже
+   * держит объект ленты (круг `checkInterrupts`, опрос Codex, отложенный `flush`), в него не пишет:
+   * `commit` и `flush` сверяются с `feeds` (`feedCurrent`) и ничего не делают.
+   */
+  function dropFeed(key: string): void {
+    const feed = feeds.get(key);
+    if (feed === undefined) return;
+    if (feed.timer !== undefined) clearTimeout(feed.timer);
+    feed.timer = undefined;
+    clearCodexGrace(feed);
+    stopCodexPoll(feed);
+    if (feed.qwenWait) clearInterval(feed.qwenWait.watch);
+    dropTerminalState(key);
+    pending.settle(feed.ref);
+    feed.progressEpoch?.eligible.clear();
+    feed.progressEpoch = null;
+    feeds.delete(key);
+  }
+
+  /** Сессия закрыта или её работа в архиве (сессии, которой нет в работах, касается `forget`). */
+  function sessionRetired(ref: SessionRef): boolean {
+    const entry = deps.works.entry(ref.projectPath, ref.workId);
+    const session = entry?.map.sessions.find((candidate) => candidate.id === ref.sessionId);
+    return entry !== undefined && session !== undefined &&
+      (entry.map.work.status === 'archived' || session.lifecycle === 'closed');
+  }
+
+  /**
+   * Решение 5: лента уходит, если у неё нет подписчиков, удержанных хуков, живого процесса, идущего посева и
+   * холодного чтения, и при этом сессия закрыта или её работа в архиве, либо лентой не пользовались
+   * `FEED_IDLE_EVICT_MS`. Ленту работающей сессии (живой процесс) не трогаем никогда.
+   */
+  function evictable(feed: SessionFeed): 'closed' | 'idle' | null {
+    const key = refKey(feed.ref);
+    if ((subscribers.get(key)?.size ?? 0) > 0) return null;
+    if (feed.seeding !== undefined || coldReads.has(key)) return null;
+    if (deps.pty.get(feed.ref) !== undefined) return null;
+    if (pending.list(feed.ref).length > 0) return null;
+    if (sessionRetired(feed.ref)) return 'closed';
+    return now() - feed.usedAt >= FEED_IDLE_EVICT_MS ? 'idle' : null;
+  }
+
+  function evictIfIdle(feed: SessionFeed): void {
+    if (stopped || !feedCurrent(feed)) return;
+    const reason = evictable(feed);
+    if (reason === null) return;
+    dropFeed(refKey(feed.ref));
+    log.info('лента выгружена', { op: 'feed.evicted', sessionId: feed.ref.sessionId, reason });
+  }
+
+  const evictSweep = setInterval(() => {
+    for (const feed of Array.from(feeds.values())) evictIfIdle(feed);
+  }, FEED_EVICT_SWEEP_MS);
+  evictSweep.unref();
+
   /** Сессии больше нет в работах: её лента, подписчики и удержанные хуки никому не нужны. */
   function forget(key: string): void {
     progressStarts.delete(key);
-    const feed = feeds.get(key);
-    if (feed !== undefined) {
-      if (feed.timer !== undefined) clearTimeout(feed.timer);
-      feed.timer = undefined;
-      clearCodexGrace(feed);
-      stopCodexPoll(feed);
-      pending.settle(feed.ref);
-      feed.progressEpoch?.eligible.clear();
-      feed.progressEpoch = null;
-      feeds.delete(key);
-    }
+    dropFeed(key);
     lastActivity.delete(key);
     sentAt.delete(key);
     subscribers.delete(key);
     graceWaiting.delete(key);
+    terminalEligible.delete(key);
     clearProgress(key);
   }
 
@@ -1310,9 +2520,14 @@ export function createFeedService(
       if (!alive.has(key)) forget(key);
     }
     for (const start of progressStarts.values()) confirmStart(start.ref);
-    for (const feed of feeds.values()) {
+    for (const feed of Array.from(feeds.values())) evictIfIdle(feed);
+    for (const previous of Array.from(feeds.values())) {
+      const feed = previous.provider === sessionOf(previous.ref).provider ? previous : feedOf(previous.ref);
       const stamp = observeSource(feed);
-      if (feed.codex !== undefined) codexBindingCurrent(feed, stamp);
+      if (feed.codex !== undefined) {
+        codexBindingCurrent(feed, stamp);
+        void reseedCodexIfRebound(feed);
+      }
     }
     for (const [key, ref] of [...graceWaiting]) {
       if (!alive.has(key)) continue;
@@ -1327,6 +2542,7 @@ export function createFeedService(
     // Новый процесс не ответит на отправку старого: метка дала бы ложные минуты в `feed.firstDelta`.
     sentAt.delete(refKey(ref));
     const previous = feeds.get(refKey(ref));
+    if (previous) endQwenWait(previous, 'stale');
     let previousStartedAt = previous?.observedSource?.startedAtProcess ?? null;
     if (previousStartedAt === null) {
       try { previousStartedAt = sessionOf(ref).startedAtProcess ?? null; } catch { /* Карта ещё не прочитана. */ }
@@ -1362,23 +2578,29 @@ export function createFeedService(
   }
 
   const unsubscribeExit = deps.pty.on('exit', (ref) => {
+    const exiting = feeds.get(refKey(ref));
+    if (exiting) endQwenWait(exiting, 'stale');
     if (stopped) return;
     confirmStart(ref);
     // Ответа вышедшего процесса не будет: метка отправки не должна дожить до чужой пачки.
     sentAt.delete(refKey(ref));
     graceWaiting.delete(refKey(ref));
+    terminalEligible.delete(refKey(ref));
     const feed = feeds.get(refKey(ref));
     if (feed === undefined) {
       pending.settle(ref);
       return;
     }
     clearCodexGrace(feed);
+    dropTerminalState(refKey(ref));
     // Процесс вышел: висящим хукам `{}`, карточки — `stale` (терминал ответит уже новому процессу),
     // ход закрыт.
     const time = at();
     commit(feed, settleCards(feed.state, 'stale', time));
     pending.settle(feed.ref);
     commit(feed, closeFeedTurn(feed.state, time));
+    // Процесс ушёл: лента закрытой сессии больше никому не нужна.
+    evictIfIdle(feed);
   });
 
   /**
@@ -1387,20 +2609,22 @@ export function createFeedService(
    * журнала хост читает его хвост у лент с идущим ходом и, найдя запись новее начала хода, закрывает
    * ход чертой `interrupted`: идущие вызовы отклонены, ждущие карточки — `elsewhere`, их хукам `{}`.
    * Из того же хвоста читаются `system/api_error`: ретраи не присылают хуков, но должны появляться
-   * в живой ленте. Проверка одна за раз; пришедшее за время чтения изменение — ещё один круг.
+   * в живой ленте. Проверка одна за раз; пришедшее за время чтения изменение — ещё один круг. Изменение
+   * журнала будит только ленты задетых им сессий (`LogChange.affects`): ключи лент ждут в очереди.
    */
   let checkingInterrupts = false;
-  let recheckInterrupts = false;
+  const interruptQueue = new Set<string>();
   async function checkInterrupts(): Promise<void> {
-    if (checkingInterrupts) {
-      recheckInterrupts = true;
-      return;
-    }
+    // Идущий разбор доберёт и ключи, пришедшие за время чтения: очередь он разбирает, пока она не пуста.
+    if (checkingInterrupts) return;
     checkingInterrupts = true;
     try {
-      do {
-        recheckInterrupts = false;
-        for (const feed of Array.from(feeds.values())) {
+      while (interruptQueue.size > 0) {
+        const keys = Array.from(interruptQueue);
+        interruptQueue.clear();
+        for (const key of keys) {
+          const feed = feeds.get(key);
+          if (feed === undefined) continue;
           if (stopped) return;
           const started = feed.state.turnStartedAt;
           if (started === null) continue;
@@ -1432,24 +2656,611 @@ export function createFeedService(
           if (latest === undefined || latest <= started) continue;
           commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
         }
-      } while (recheckInterrupts);
+      }
     } finally {
       checkingInterrupts = false;
     }
   }
-  const unsubscribeLogs = deps.activity.onLogChange(() => {
+  /** Задело ли изменение журнала сессию ленты; сессии в работах нет — не задело. */
+  function touchedBy(change: LogChange, ref: SessionRef): boolean {
+    try {
+      return change.affects(sessionOf(ref));
+    } catch {
+      return false;
+    }
+  }
+  const unsubscribeLogs = deps.activity.onLogChange((change) => {
     if (stopped) return;
+    // Без аргумента (первый полный список) — все ленты; иначе только задетые.
+    const woken = Array.from(feeds.values()).filter((feed) => change === undefined || touchedBy(change, feed.ref));
+    for (const feed of woken) interruptQueue.add(refKey(feed.ref));
     void checkInterrupts();
     // Индекс узнал журнал позже снимка или запуска — ленты без сева сеются сейчас.
-    for (const feed of Array.from(feeds.values())) void seedAside(feed.ref);
+    for (const feed of woken) void seedAside(feed.ref);
   });
+
+  async function kimiArchiveFile(ref: SessionRef, archive: string, create = false): Promise<string | undefined> {
+    if (!/^[0-9a-f-]{36}$/i.test(archive)) return undefined;
+    const dir = await kimiArchiveDirectory(ref.projectPath, ref.workId, ref.sessionId, create);
+    return dir === undefined ? undefined : path.join(dir, `${archive}.json`);
+  }
+
+  async function readKimiArchiveItems(ref: SessionRef, archive: string): Promise<FeedItem[]> {
+    const file = await kimiArchiveFile(ref, archive);
+    if (file === undefined) throw new Error('Kimi archive directory is missing or unsafe');
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > maxBytes + 1024) throw new Error('Invalid Kimi archive file');
+      const saved: unknown = JSON.parse(await handle.readFile('utf8'));
+      if (!Array.isArray(saved) || saved.length > maxItems) throw new Error('Invalid Kimi archive');
+      return saved.map((item) => feedItem.parse(item));
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async function writeKimiArchiveItems(ref: SessionRef, archive: string, items: readonly FeedItem[]): Promise<void> {
+    const text = JSON.stringify(items);
+    if (items.length > maxItems || Buffer.byteLength(text) > maxBytes + 1024) throw oversizedKimiReplay();
+    const file = await kimiArchiveFile(ref, archive, true);
+    if (file === undefined) throw new HostError('conflict', 'Kimi Chat archive directory is missing or unsafe. The prior Chat is unchanged.');
+    // The map can select this immutable file only after the write and flush succeed.
+    await writeFile(file, text, { mode: 0o600, flag: 'wx', flush: true });
+  }
+
+  function seedKimiArchive(feed: SessionFeed, archive: string, mandatory: boolean): Promise<void> {
+    if (feed.live || feed.seeded) return Promise.resolve();
+    feed.seeding ??= readKimiArchive(feed, archive, mandatory).finally(() => { feed.seeding = undefined; });
+    return feed.seeding;
+  }
+
+  async function readKimiArchive(feed: SessionFeed, archive: string, mandatory: boolean): Promise<void> {
+    try {
+      const items = await readKimiArchiveItems(feed.ref, archive);
+      if (!feedCurrent(feed) || feed.live) return;
+      commit(feed, { state: { ...emptyFeedState(), items, seq: kimiArchiveSequence(items) }, changes: items });
+      feed.seeded = true;
+    } catch (error) {
+      log.warn('Kimi Chat archive could not be loaded', { ref: feed.ref, error: String(error) });
+      if (mandatory) throw new HostError('conflict', 'Kimi could not read the committed Chat checkpoint.');
+    }
+  }
+
+  function reduceKimi(state: FeedState, event: KimiOutput, time: string): FeedUpdate {
+    if (event.kind === 'end' && event.error === undefined) {
+      return closeFeedTurn(state, time, { interrupted: event.reason === 'cancelled' });
+    }
+    const body = event.kind === 'prompt' ? { hook_event_name: 'UserPromptSubmit', prompt: event.text }
+      : event.kind === 'text' ? { hook_event_name: 'MessageDisplay', message_id: event.messageId, delta: event.text }
+      : { hook_event_name: 'StopFailure', error: event.reason, last_assistant_message: event.error };
+    return applyHookEvent(state, body, time);
+  }
+
+  type NativeBinding = NonNullable<WorkSession['kimiNativeBinding']>;
+
+  async function seedKimiNative(feed: SessionFeed, id: string, binding: NativeBinding): Promise<void> {
+    if (feed.live || feed.seeded) return;
+    try {
+      if (binding.legacyArchive !== undefined && binding.legacyProviderId === id) await readKimiArchive(feed, binding.legacyArchive, false);
+      const wire = await createKimiWire({ ...binding, sessionId: id }, { snapshot: true });
+      for (;;) {
+        const result = await wire.read();
+        if (!feedCurrent(feed) || feed.live) return;
+        if (result.limitation !== undefined) nativeKimiEvent(feed, id, { kind: 'unsupported', at: now() }, true);
+        for (const row of result.rows) {
+          const event = projectKimiWire(row);
+          if (event !== undefined) nativeKimiEvent(feed, id, event, true);
+        }
+        if (!result.more) break;
+      }
+      if (!feed.live) commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
+    } catch {
+      nativeKimiEvent(feed, id, { kind: 'unsupported', at: now() }, true);
+    } finally {
+      feed.seeded = true;
+    }
+  }
+
+  function nativeKimiAgent(
+    feed: SessionFeed,
+    id: (suffix: string) => string,
+    event: Extract<KimiWireEvent, { kind: 'subagent' }>,
+    time: string,
+    put: (item: FeedAgent) => void,
+  ): void {
+    const itemId = id('subagent:' + event.id);
+    const item = feed.state.items.find(row => row.id === itemId);
+    const old = item?.kind === 'agent' ? item : undefined;
+    const elapsed = (since: string) => Date.parse(time) - Date.parse(since);
+    const base: FeedAgent = {
+      id: itemId, at: time, kind: 'agent', agentId: event.id, toolUseId: itemId,
+      agentType: null, description: null, model: null, prompt: null, background: false,
+      status: 'running', children: [], toolCount: 0,
+    };
+    const limit = (text: string | null): string | null => text?.slice(0, FEED_AGENT_TEXT_LIMIT) ?? null;
+
+    if (event.phase === 'spawned') {
+      // A resumed native agent emits a fresh spawn for the same ID. Only a
+      // newer spawn can reopen a finished row, and old replay cannot rewind it.
+      if (old?.endedAt !== undefined && elapsed(old.endedAt) <= 0) return;
+      if (old?.status === 'running' && old.agentType !== null) return;
+      put({
+        ...base,
+        toolUseId: event.toolUseId === null ? itemId : id(event.toolUseId),
+        agentType: limit(event.name),
+        description: limit(event.description),
+        model: limit(event.model),
+        background: event.background,
+        ...([event.name, event.description, event.model].some(text => (text?.length ?? 0) > FEED_AGENT_TEXT_LIMIT) ? { truncated: true } : {}),
+      });
+    } else if (event.phase === 'started') {
+      if (old === undefined) put(base);
+    } else {
+      if (old?.endedAt !== undefined || (old !== undefined && elapsed(old.at) < 0)) return;
+      const result = event.result;
+      put({
+        ...(old ?? base),
+        status: event.phase === 'completed' ? 'done' : 'failed',
+        endedAt: time,
+        ...(old === undefined ? {} : { durationMs: elapsed(old.at) }),
+        ...(result === undefined ? {} : { result: result.slice(0, FEED_AGENT_TEXT_LIMIT) }),
+        ...((result?.length ?? 0) > FEED_AGENT_TEXT_LIMIT ? { truncated: true } : {}),
+      });
+    }
+  }
+
+  function nativeKimiEvent(feed: SessionFeed, source: string, event: KimiWireEvent, historical: boolean): void {
+    // Live model steps drive host activity only, never Chat history or source reconciliation.
+    if (event.kind === 'working') return;
+    const time = event.at > 0 ? new Date(event.at).toISOString() : at();
+    let native = feed.kimiNative;
+    if (native?.id !== source) {
+      const legacy = native === undefined && feed.state.items.some(item => item.kind === 'prompt' || item.kind === 'text')
+        ? { rows: archiveKimiTurns(feed.state.items).flatMap(({ prompt, reply }) => [
+          ...(prompt === null ? [] : [{ kind: 'prompt' as const, text: prompt }]),
+          ...(reply === '' ? [] : [{ kind: 'text' as const, text: reply }]),
+        ]), at: 0, failed: false }
+        : undefined;
+      native = { id: source, seen: new Set(), ...(legacy === undefined ? {} : { legacy }) };
+      feed.kimiNative = native;
+    }
+    const id = (suffix: string) => `kimi-native:${source}:${suffix}`;
+    const marker = event.kind === 'unsupported' ? 'limitation' : event.kind === 'subagent'
+      ? `${event.kind}:${event.id}:${event.phase}:${event.at}`
+      : event.kind + ':' + ('id' in event ? event.id : event.at);
+    if (native.seen.has(marker)) return;
+    if (native.seen.size >= 32768) native.seen.delete(native.seen.values().next().value!);
+    native.seen.add(marker);
+
+    const put = (item: FeedItem, move = false): void => {
+      const items = feed.state.items;
+      const old = items.findIndex(candidate => candidate.id === item.id);
+      if (move) feed.batch.upsert.delete(item.id);
+      const next = old < 0 ? [...items, item] : move ? [...items.toSpliced(old, 1), item] : items.toSpliced(old, 1, item);
+      commit(feed, { state: { ...feed.state, items: next }, changes: [item] });
+    };
+    // Lifecycle does not depend on aligning old Chat text with the native wire.
+    if (event.kind === 'subagent') {
+      nativeKimiAgent(feed, id, event, time, put);
+      return;
+    }
+
+    // An old archive is kept intact. Suppress only a positively matched wire prefix.
+    // If it cannot be aligned, omit the ambiguous historical suffix and show the limitation.
+    const legacy = native.legacy;
+    if (legacy !== undefined) {
+      if (historical && (legacy.failed || legacy.rows.length > 0)) {
+        if (legacy.failed || (event.kind !== 'prompt' && event.kind !== 'text')) return;
+        const row = legacy.rows[0];
+        if (row?.kind === event.kind && (event.kind === 'prompt' ? row.text === event.text
+            : row.text.startsWith(event.text, legacy.at))) {
+          legacy.at += event.text.length;
+          if (legacy.at >= row.text.length) { legacy.rows.shift(); legacy.at = 0; }
+          return;
+        }
+        legacy.failed = true;
+        nativeKimiEvent(feed, source, { kind: 'unsupported', at: event.at }, false);
+        return;
+      }
+      if (!historical) {
+        delete native.legacy;
+        if (legacy.failed || legacy.rows.length > 0) nativeKimiEvent(feed, source, { kind: 'unsupported', at: event.at }, false);
+      }
+    }
+    if (event.kind === 'prompt' || event.kind === 'steer') {
+      const promptId = id('prompt:' + event.id);
+      const previous = feed.state.items.find(item => item.id === promptId);
+      const steered = previous?.kind === 'prompt' && previous.steered === true;
+      if (event.kind === 'steer') {
+        if (previous === undefined) put({ kind: 'prompt', id: promptId, at: time, text: event.text, images: 0, steered: true });
+        return;
+      }
+      // A matching append inside the active turn is only a second record for the
+      // same steer. If Kimi instead materializes it in a new turn, keep the id
+      // and move the one visible row to the actual turn boundary.
+      if (previous !== undefined && (!steered || feed.state.turnStartedAt !== null)) return;
+      const began = settleCards(feed.state, 'stale', time);
+      commit(feed, { ...began, state: { ...began.state, turnStartedAt: time } });
+      put({ kind: 'prompt', id: promptId, at: time, text: event.text, images: 0 }, steered);
+    } else if (event.kind === 'text') {
+      put(newText(id('text:' + event.id), time, id(event.id), event.text, false));
+    } else if (event.kind === 'tool') {
+      put(newTool(id(event.id), event.name, kimiRecord(event.input) ?? {}, time, null));
+    } else if (event.kind === 'result') {
+      const tool = feed.state.items.find(item => item.kind === 'tool' && item.toolUseId === id(event.id));
+      if (tool?.kind === 'tool') put(finishTool(tool, event.isError ? 'failed' : 'done', event.output, time));
+    } else if (event.kind === 'end') {
+      commit(feed, closeFeedTurn(feed.state, time, { interrupted: event.reason !== 'completed' }));
+    } else if (event.kind === 'resolved') {
+      const cardId = `kimi:${event.id}`;
+      const answer = kimiRecord(event.response);
+      const value = answer?.decision;
+      const answers = kimiRecord(answer?.answers);
+      if (typeof value === 'string' && /^(approved|rejected)/.test(value)) {
+        commit(feed, applyDecision(feed.state, cardId, { kind: 'permission', behavior: value.startsWith('approved') ? 'allow' : 'deny' }, time));
+      } else if (answers !== undefined && Object.values(answers).every(value => typeof value === 'string')) {
+        commit(feed, applyDecision(feed.state, cardId, { kind: 'question', answers: answers as Record<string, string> }, time));
+      } else commit(feed, settleCards(feed.state, 'elsewhere', time, [cardId]));
+    } else if (event.kind === 'compact-start' || event.kind === 'compact') {
+      put({ kind: 'notice', id: id(marker), at: time, notice: { type: 'compact', phase: event.kind === 'compact' ? 'post' : 'pre', trigger: null } });
+    } else if (event.kind === 'undo' || event.kind === 'clear' || event.kind === 'unsupported') {
+      const message = event.kind === 'unsupported' ? 'Kimi history could not be fully projected. Prior Chat is preserved. See Terminal for the native history.'
+        : `Kimi changed its context (${event.kind}). Prior Chat messages are kept as history.`;
+      put({ kind: 'error', id: id(marker), at: time, error: 'kimi-native-history', message });
+    }
+  }
+
+  type KimiTextTurn = { prompt: string | null; reply: string };
+  type ArchivedKimiTurn = KimiTextTurn & { replyTruncated: boolean; items: FeedItem[] };
+  const KIMI_AMBIGUOUS_REPLAY = 'kimi-replay-ambiguous';
+  const ambiguousKimiReplay = () => new HostError('conflict', 'Kimi history does not identify separate prompts. The prior Chat is unchanged.', { reason: KIMI_AMBIGUOUS_REPLAY });
+  const oversizedKimiReplay = () => new HostError('conflict', 'Kimi history exceeds the Chat handback limit. The prior Chat is unchanged.');
+
+  function archiveKimiTurns(items: readonly FeedItem[]): ArchivedKimiTurn[] {
+    const turns: ArchivedKimiTurn[] = [];
+    let turn: ArchivedKimiTurn | undefined;
+    for (const item of items) {
+      if (item.kind === 'mail') continue;
+      if (turn === undefined || item.kind === 'prompt') {
+        turn = { prompt: item.kind === 'prompt' ? item.text : null, reply: '', replyTruncated: false, items: [] };
+        turns.push(turn);
+      }
+      turn.items.push(item);
+      if (item.kind === 'text') {
+        turn.reply += item.text;
+        turn.replyTruncated ||= item.truncated === true;
+      }
+    }
+    return turns;
+  }
+
+  function matchesKimiReply(prior: ArchivedKimiTurn, reply: string): boolean {
+    // The archive holds the reducer's display projection, not the full provider reply.
+    return prior.reply === reply.slice(0, FEED_TEXT_LIMIT) && prior.replyTruncated === (reply.length > FEED_TEXT_LIMIT);
+  }
+
+  function legacyKimiPrompts(chunks: readonly KimiReplayChunk[], archive: readonly ArchivedKimiTurn[], offset: number): string[] {
+    if (chunks.length === 1) return [chunks[0]!.text];
+    const prompts: string[] = [];
+    let cursor = 0;
+    while (cursor < chunks.length) {
+      const previous = archive[offset + prompts.length];
+      if (previous?.prompt == null) throw ambiguousKimiReplay();
+      let text = '';
+      do {
+        text += chunks[cursor++]!.text;
+      } while (cursor < chunks.length && text !== previous.prompt && previous.prompt.startsWith(text));
+      // Only a known prompt with no reply can be followed by another prompt in this run.
+      if (text !== previous.prompt || (cursor < chunks.length && previous.reply !== '')) throw ambiguousKimiReplay();
+      prompts.push(text);
+    }
+    return prompts;
+  }
+
+  function kimiReplayPrompts(user: readonly KimiReplayChunk[], archive: readonly ArchivedKimiTurn[], offset: number, seenIds: Set<string>): (string | null)[] {
+    if (user.length === 0) return [null];
+    // ACP v1 makes messageId optional. Use archive boundaries only while the earlier turns still align.
+    if (!user.some((chunk) => chunk.messageId !== undefined)) return legacyKimiPrompts(user, archive, offset);
+    const prompts: string[] = [];
+    let priorId: string | undefined;
+    for (const { text, messageId } of user) {
+      if (messageId === undefined) throw ambiguousKimiReplay();
+      if (messageId === priorId) prompts[prompts.length - 1] += text;
+      else {
+        if (seenIds.has(messageId)) throw ambiguousKimiReplay();
+        seenIds.add(messageId);
+        prompts.push(text);
+        priorId = messageId;
+      }
+    }
+    return prompts;
+  }
+
+  function reconcileKimiTurns(chunks: readonly KimiReplayChunk[], archive: readonly ArchivedKimiTurn[]): {
+    retained: FeedItem[];
+    suffix: KimiTextTurn[];
+    matched: number;
+    failure: HostError | undefined;
+  } {
+    const retained: FeedItem[] = [];
+    const suffix: KimiTextTurn[] = [];
+    const seenIds = new Set<string>();
+    let matched = 0;
+    let cursor = 0;
+    let failure: HostError | undefined;
+    while (cursor < chunks.length) {
+      const start = cursor;
+      while (chunks[cursor]?.author === 'user') cursor++;
+      const user = chunks.slice(start, cursor);
+      let reply = '';
+      while (chunks[cursor]?.author === 'agent') reply += chunks[cursor++]!.text;
+      let prompts: (string | null)[];
+      try {
+        prompts = kimiReplayPrompts(user, archive, suffix.length === 0 ? matched : archive.length, seenIds);
+        if (prompts.some((prompt) => prompt !== null && prompt.length > 64 * 1024)) throw oversizedKimiReplay();
+      } catch (error) {
+        if (!(error instanceof HostError) || error.code !== 'conflict') throw error;
+        failure = error;
+        break;
+      }
+      for (const [index, prompt] of prompts.entries()) {
+        const turn = { prompt, reply: index === prompts.length - 1 ? reply : '' };
+        const prior = suffix.length === 0 ? archive[matched] : undefined;
+        if (prior !== undefined && prior.prompt === turn.prompt && matchesKimiReply(prior, turn.reply)) {
+          retained.push(...prior.items);
+          matched++;
+        } else suffix.push(turn);
+      }
+    }
+    return { retained, suffix, matched, failure };
+  }
+
+  function kimiArchiveSequence(items: readonly FeedItem[]): number {
+    return items.reduce((max, { id }) => {
+      const value = Number(/:#(\d+)$/.exec(id)?.[1]);
+      return Number.isSafeInteger(value) ? Math.max(max, value) : max;
+    }, 0);
+  }
 
   return {
     onHook,
+    kimiHasHistory(ref) {
+      return feeds.get(refKey(ref))?.state.items.some((item) => item.kind === 'prompt' || item.kind === 'text') ?? false;
+    },
+    kimiArchive(ref, archive) {
+      const items = feeds.get(refKey(ref))?.state.items ?? [];
+      return writeKimiArchiveItems(ref, archive, items);
+    },
+    async kimiRemoveArchive(ref, archive) {
+      const file = await kimiArchiveFile(ref, archive);
+      if (file !== undefined) await rm(file, { force: true });
+    },
+    async kimiPruneArchives(ref, retain) {
+      const directory = () => kimiArchiveDirectory(ref.projectPath, ref.workId, ref.sessionId);
+      const dir = await directory();
+      if (dir === undefined || retain.length === 0) return;
+      const keep = new Set(retain.map((id) => `${id}.json`));
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.isFile() && /^[0-9a-f-]{36}\.json$/i.test(entry.name) && !keep.has(entry.name)) {
+          if (await directory() !== dir) return;
+          await rm(path.join(dir, entry.name), { force: true });
+        }
+      }
+    },
+    kimiSeedCheckpoint(ref, archive) {
+      return seedKimiArchive(feedOf(ref, 'kimi'), archive, true);
+    },
+    async kimiPrepareHistory(ref, archive, chunks, replay) {
+      const feed = feedOf(ref, 'kimi');
+      const evidence = await readKimiArchiveItems(ref, archive).catch(() => {
+        throw new HostError('conflict', 'Kimi could not read the prior Chat archive. The prior Chat is unchanged.');
+      });
+      const preferLive = replay.kind === 'checkpoint';
+      const liveTurns = feed.state.items.filter((item) => item.kind !== 'mail');
+      const history = preferLive && feed.live && evidence.filter((item) => item.kind !== 'mail').every(({ id }, i) => liveTurns[i]?.id === id)
+        ? feed.state.items : evidence;
+      const archived = archiveKimiTurns(history);
+      let reconciled = reconcileKimiTurns(chunks, archived);
+      if (reconciled.failure?.data?.['reason'] === KIMI_AMBIGUOUS_REPLAY) {
+        const aligned = await withoutKimiDateContext(replay, chunks);
+        if (aligned !== chunks) reconciled = reconcileKimiTurns(aligned, archived);
+      }
+      if (!preferLive && reconciled.failure !== undefined) throw reconciled.failure;
+      // Only explicit handback may replace a divergent checkpoint. A routine resume
+      // cannot append safely unless the provider's replay confirms the whole prior prefix.
+      const keepPrior = preferLive && reconciled.matched !== archived.length;
+      const retained = keepPrior ? history.filter((item) => item.kind !== 'mail') : reconciled.retained;
+      let partial = replay.incomplete || reconciled.failure !== undefined || keepPrior;
+      let state = { ...emptyFeedState(), seq: Math.max(feed.state.seq, kimiArchiveSequence(evidence)) };
+      const time = at();
+      const newRows: FeedItem[] = [];
+      const mail = preferLive ? (feed.state.items.length === 0 ? evidence : feed.state.items).filter((item) => item.kind === 'mail') : [];
+      let remainingItems = maxItems - retained.length - mail.length;
+      let remainingBytes = maxBytes - [...retained, ...mail].reduce((sum, item) => sum + itemBytes(item), 0);
+      for (const turn of keepPrior ? [] : reconciled.suffix) {
+        let next = state;
+        if (turn.prompt !== null) next = reduceKimi(next, { kind: 'prompt', text: turn.prompt }, time).state;
+        if (turn.reply !== '') next = reduceKimi(next, { kind: 'text', messageId: randomUUID(), text: turn.reply }, time).state;
+        next = closeFeedTurn(next, time).state;
+        // ACP does not report timestamps or durations for the imported suffix.
+        const added = next.items.slice(state.items.length).map((item) => item.kind === 'turn' ? { ...item, durationMs: null } : item);
+        const bytes = added.reduce((sum, item) => sum + itemBytes(item), 0);
+        if (added.length > remainingItems || bytes > remainingBytes) {
+          if (!preferLive) throw oversizedKimiReplay();
+          partial = true;
+          break;
+        }
+        remainingItems -= added.length;
+        remainingBytes -= bytes;
+        newRows.push(...added);
+        state = next;
+      }
+      const current = () => feed.provider === 'kimi' && feedCurrent(feed);
+      function check(): void {
+        if (!current()) {
+          throw new HostError('conflict', 'The Kimi Chat source changed during handback');
+        }
+      }
+      function projectItems(before: readonly FeedItem[]): FeedItem[] {
+        const basis = before.length === 0 ? evidence : before;
+        const priorTurns = basis.filter((item) => item.kind !== 'mail');
+        const keptIds = new Set(retained.map(({ id }) => id));
+        return retained.every(({ id }, i) => priorTurns[i]?.id === id)
+          ? [...basis.filter((item) => item.kind === 'mail' || keptIds.has(item.id)), ...newRows]
+          : [...retained, ...basis.filter((item) => item.kind === 'mail'), ...newRows];
+      }
+      let staged: FeedItem[] | undefined;
+      async function writeCheckpoint(id: string): Promise<void> {
+        check();
+        const rows = projectItems(feed.state.items);
+        if (rows.length > maxItems || rows.reduce((sum, item) => sum + itemBytes(item), 0) > maxBytes) throw oversizedKimiReplay();
+        await writeKimiArchiveItems(ref, id, rows);
+        staged = rows;
+      }
+      function publish(): void {
+        if (!current()) return;
+        const before = feed.state.items;
+        const items = staged ?? projectItems(before);
+        let unchanged = 0;
+        while (unchanged < before.length && unchanged < items.length && before[unchanged] === items[unchanged]) unchanged++;
+        feed.live = true;
+        feed.seeded = true;
+        if (unchanged < before.length) {
+          // Clients upsert in place, then remove. Publish the changed suffix in two deltas so
+          // surviving rows that move keep their IDs and order. Pending changes still go first.
+          flush(feed);
+          for (const { id } of before.slice(unchanged)) {
+            feed.batch.removed.add(id);
+            feed.bytes -= feed.sizes.get(id) ?? 0;
+            feed.sizes.delete(id);
+          }
+          flush(feed);
+        }
+        commit(feed, {
+          state: { ...state, items, permissionMode: feed.state.permissionMode },
+          changes: items.slice(unchanged),
+        });
+        flush(feed);
+      }
+      return { partial, check, writeCheckpoint, publish };
+    },
+    kimiOutput(ref, event) {
+      if (stopped) return;
+      const feed = feedOf(ref, 'kimi');
+      if (feed.provider !== 'kimi') return;
+      feed.live = true;
+      commit(feed, reduceKimi(feed.state, event, at()));
+    },
+    kimiRequests(ref, requests) {
+      if (stopped || options.kimiRespond === undefined) return;
+      const feed = requests.length === 0 ? feeds.get(refKey(ref)) : feedOf(ref, 'kimi');
+      if (feed?.provider !== 'kimi' || !feedCurrent(feed)) return;
+      feed.live = true;
+      setDecisions(feed, 'window');
+      const live = (feed.kimiInteractions ??= new Map());
+      const ids = new Set(requests.map((request) => request.id));
+      const removed: string[] = [];
+      for (const [id, interaction] of live) {
+        if (ids.has(interaction.request.id)) continue;
+        live.delete(id);
+        removed.push(id);
+      }
+      const time = at();
+      const settled = settleCards(feed.state, 'stale', time, removed);
+      const added = requests.flatMap((request) => {
+        const id = `kimi:${request.id}`;
+        if (live.has(id)) return [];
+        const interaction = kimiInteraction(request, time);
+        if (interaction === undefined) return [];
+        live.set(id, interaction);
+        return [interaction.card];
+      });
+      if (added.length === 0 && settled.changes.length === 0) return;
+      commit(feed, {
+        state: { ...settled.state, items: [...settled.state.items, ...added] },
+        changes: [...settled.changes, ...added],
+      });
+    },
+    kimiNativeEvent(ref, source, event, historical = false) {
+      if (stopped || event.kind === 'working') return;
+      const feed = feedOf(ref, 'kimi');
+      if (feed.provider !== 'kimi') return;
+      feed.live = true;
+      nativeKimiEvent(feed, source, event, historical);
+    },
+    kimiNativeStartupFailed(ref, generation, message) {
+      if (stopped) return;
+      const feed = feedOf(ref, 'kimi');
+      const item: FeedItem = { kind: 'error', id: `kimi-startup:${generation}`, at: at(), error: 'kimi-native-startup',
+        message: message ?? 'Kimi could not confirm Always Ask. Startup input is blocked. Stop and resume this session to retry.' };
+      if (feed.provider !== 'kimi' || feed.state.items.some(row => row.id === item.id)) return;
+      commit(feed, { state: { ...feed.state, items: [...feed.state.items, item] }, changes: [item] });
+    },
+    kimiNativeReset(ref, sameId) {
+      const feed = feeds.get(refKey(ref));
+      if (feed === undefined || feed.provider !== 'kimi') return;
+      commit(feed, settleCards(feed.state, 'stale', at()));
+      if (!sameId) commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
+      setDecisions(feed, 'terminal');
+    },
+    kimiNativeRequests(ref, requests, unresolved) {
+      if (stopped) return;
+      const feed = unresolved || requests.length ? feedOf(ref, 'kimi') : feeds.get(refKey(ref));
+      if (feed?.provider !== 'kimi') return;
+      setDecisions(feed, requests.length > 0 ? 'window' : 'terminal');
+      const ids = new Set(requests.map(request => `kimi:${request.id}`));
+      // A native screen can change before the wire commits its resolution. Keep the card
+      // pending (Terminal-only while unrecognized) rather than losing the authoritative outcome.
+      const gone = feed.state.items.filter(item => isPendingCard(item) && item.id.startsWith('kimi:') && !ids.has(item.id) &&
+        (!unresolved || item.id.startsWith('kimi:folder-trust:'))).map(item => item.id);
+      const settled = settleCards(feed.state, 'stale', at(), gone);
+      const added = requests.flatMap(request => {
+        if (settled.state.items.some(item => item.id === `kimi:${request.id}`)) return [];
+        const interaction = kimiInteraction(request, at());
+        return interaction === undefined ? [] : [interaction.card];
+      });
+      if (added.length || settled.changes.length) commit(feed, {
+        state: { ...settled.state, items: [...settled.state.items, ...added] }, changes: [...settled.changes, ...added],
+      });
+    },
+    opencodePoll(ref) {
+      const feed = feeds.get(refKey(ref));
+      if (stopped || feed === undefined || feed.opencode === undefined) return Promise.resolve();
+      return pollOpencode(feed).then(() => flush(feed));
+    },
+    async opencodeLastPoll(ref, server) {
+      try {
+        const id = opencodeSessionId(ref);
+        if (id === null) return;
+        const feed = feeds.get(refKey(ref));
+        const fetched = await fetchOpencodeMessages(server, id, opencodeFetch);
+        if (fetched === null) return;
+        // A feed in memory takes the same answer; the cache is written either way (the Chat may be closed).
+        if (feed?.opencode !== undefined && feed.opencode.digest !== fetched.digest && feedCurrent(feed)) {
+          feed.opencode.digest = fetched.digest;
+          const { update, cursor } = applyOpencodeMessages(feed.state, fetched.messages, feed.opencode.cursor);
+          feed.opencode.cursor = cursor;
+          commit(feed, update);
+          flush(feed);
+        }
+        await writeOpencodeCache(ref, fetched.messages, now());
+      } catch (error) {
+        cacheFailed(ref)(error);
+      }
+    },
+    delivered(ref, text, at) {
+      if (stopped) return;
+      const mail = mailFromInline(text, at);
+      if (mail === null) return;
+      const feed = feedOf(ref);
+      if (feed.state.items.some((item) => item.id === mail.id)) return;
+      commit(feed, { state: { ...feed.state, items: [...feed.state.items, mail] }, changes: [mail] });
+    },
 
     async progress(ref, client) {
       const parsed = sessionRef.safeParse(ref);
-      if (!parsed.success) throw new HostError('bad_request', 'invalid session ref');
+      if (!parsed.success) throw new HostError('bad_request', hostText('invalidSessionRef'));
       const session = sessionOf(parsed.data);
       const key = refKey(parsed.data);
       if (stopped) return unavailableProgress(feeds.get(key));
@@ -1462,7 +3273,7 @@ export function createFeedService(
       quota.calls = quota.calls.filter((call) => call.at > time - 1000);
       if (quota.active !== null || quota.calls.length >= 4) {
         const wait = quota.active !== null ? FEED_PROGRESS_RETRY_AFTER_MAX_MS : (quota.calls[0]?.at ?? time) + 1000 - time;
-        throw new HostError('conflict', 'progress request rate limited', {
+        throw new HostError('conflict', hostText('progressRateLimit'), {
           reason: 'island-progress-rate-limit',
           retryAfterMs: Math.max(0, Math.min(FEED_PROGRESS_RETRY_AFTER_MAX_MS, Math.ceil(wait))),
         });
@@ -1495,7 +3306,7 @@ export function createFeedService(
       }
     },
 
-    async snapshot(ref, agentId, scope) {
+    snapshot: async function readSnapshot(ref, agentId, scope, client) {
       const startedAt = performance.now();
       const session = sessionOf(ref);
       if (agentId !== undefined) {
@@ -1515,28 +3326,39 @@ export function createFeedService(
       let seedMs: number | null = null;
       if (!feed.live && !feed.seeded) {
         const seedStartedAt = performance.now();
-        await seed(feed, session.provider);
+        await seed(feed, session.provider, scope === undefined);
         seedMs = Math.round(performance.now() - seedStartedAt);
+      } else if (feed.opencode !== undefined) {
+        // OpenCode has no hooks: a snapshot of a seeded feed first takes what the server has by now.
+        await pollOpencode(feed);
       }
+      // A provider takeover can replace the source while this snapshot is awaiting the previous cold read.
+      if (!stopped && !feedCurrent(feed)) return readSnapshot(ref, agentId, scope, client);
       // Накопленная пачка уходит до снимка: следующая дельта подписчику — ровно `revision + 1`.
       flush(feed);
+      const decisions = presentedDecisions(feed);
       const snapshot: FeedSnapshot = {
-        items: scope === 'attention' ? attentionItems(feed.state.items) : [...feed.state.items],
+        items: scope === 'attention' ? attentionItems(feed.state.items) : mailFor(client, feed.state.items),
         revision: feed.revision,
         schemaVersion: FEED_SCHEMA_VERSION,
         mode: feed.state.permissionMode,
-        ...(feed.decisions === null ? {} : { decisions: feed.decisions }),
+        ...(decisions === null ? {} : { decisions }),
       };
-      log.info('лента: снимок', {
-        sessionId: ref.sessionId,
-        workId: ref.workId,
-        items: snapshot.items.length,
-        bytes: feed.bytes,
-        scope: scope ?? null,
-        sentBytes: scope === 'attention' ? Buffer.byteLength(JSON.stringify(snapshot.items)) : feed.bytes,
-        seedMs,
-        totalMs: Math.round(performance.now() - startedAt),
-      });
+      // Лёгкий опрос острова (`scope: 'attention'`) раз в 15 с не пишется: строка нужна для разбора
+      // медленных снимков — с севом или от 250 мс она остаётся.
+      const totalMs = Math.round(performance.now() - startedAt);
+      if (scope !== 'attention' || seedMs !== null || totalMs >= 250) {
+        log.info('лента: снимок', {
+          sessionId: ref.sessionId,
+          workId: ref.workId,
+          items: snapshot.items.length,
+          bytes: feed.bytes,
+          scope: scope ?? null,
+          sentBytes: scope === 'attention' ? Buffer.byteLength(JSON.stringify(snapshot.items)) : feed.bytes,
+          seedMs,
+          totalMs,
+        });
+      }
       return snapshot;
     },
 
@@ -1549,31 +3371,31 @@ export function createFeedService(
         subscribers.set(key, clients);
       }
       clients.add(client);
-      if (!stopped && sessionOf(ref).provider === 'codex') startCodexPoll(feedOf(ref));
+      const subscribed = sessionOf(ref).provider;
+      if (!stopped && (subscribed === 'codex' || byFamily(subscribed, { claude: false, codex: false, qwen: true, opencode: true, neutral: false }))) startCodexPoll(feedOf(ref));
     },
 
     unsubscribe(ref, client) {
       const key = refKey(ref);
       const clients = subscribers.get(key);
       clients?.delete(client);
-      if (clients?.size === 0) {
-        subscribers.delete(key);
-        const feed = feeds.get(key);
-        if (feed !== undefined) stopCodexPoll(feed);
-      }
+      if (clients?.size === 0) subscribersGone(key);
     },
 
     dropClient(client) {
       progressClients.get(client)?.active?.cancel();
       progressClients.delete(client);
-      for (const [key, clients] of subscribers) {
-        clients.delete(client);
-        if (clients.size === 0) {
-          subscribers.delete(key);
-          const feed = feeds.get(key);
-          if (feed !== undefined) stopCodexPoll(feed);
-        }
-      }
+      removeSubscriptions(client);
+    },
+
+    peekAttention(ref) {
+      const feed = feeds.get(refKey(ref));
+      // Ленты нет в памяти — карточек нет: их держит только живой хук, а с ним лента не выгружается (`evictable`).
+      if (!feed) return [];
+      if (!feedCurrent(feed) || (!feed.live && !feed.seeded) || feed.seeding) return undefined;
+      const current = sourceOf(ref);
+      if (feed.observedSource === null ? current !== null : !sameSource(feed.observedSource, current)) return undefined;
+      return feed.state.items.filter(isPendingCard) as FeedCard[];
     },
 
     subscriberCount() {
@@ -1583,16 +3405,59 @@ export function createFeedService(
     },
 
     decide(ref, cardId, decision) {
+      if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Kimi Chat is read-only while Terminal has control');
       const feed = feeds.get(refKey(ref));
       const card = feed?.state.items.find((item) => isCard(item) && item.cardId === cardId);
       if (feed === undefined || card === undefined || !isCard(card)) {
-        throw new HostError('not_found', `no card ${cardId} in the session feed`);
+        throw new HostError('not_found', hostText('cardMissing', { cardId }));
       }
       const current: FeedCardState = card.state;
+      if (current !== 'pending') return { applied: false, state: current };
+      if (options.kimiNativeDecide !== undefined && feed.provider === 'kimi' && cardId.startsWith('kimi:')) {
+        const result = options.kimiNativeDecide(ref, cardId.slice(5), decision);
+        // A startup decision precedes the wire session, so no wire event can settle this card.
+        if (card.kind !== 'question' || !cardId.startsWith('kimi:folder-trust:') || decision.kind !== 'question') return result;
+        return result.then(outcome => {
+          const question = card.questions[0]!.question;
+          const answer = decision.values?.answer ?? decision.answers[question];
+          if (outcome.applied && typeof answer === 'string' && feedCurrent(feed)) {
+            const update = applyDecision(feed.state, cardId, { kind: 'question', answers: { [question]: answer } }, at());
+            if (update.applied) commit(feed, update);
+          }
+          return outcome;
+        });
+      }
+      if (isCodexFollowUp(card)) return decideCodexFollowUp(feed, card, decision);
+      const qwen = feed.qwenWait?.prompt;
+      if (qwen?.card.id === cardId) return decideQwen(feed, qwen, decision);
+      const interaction = feed.kimiInteractions?.get(cardId);
+      if (interaction !== undefined && options.kimiRespond !== undefined) {
+        const answer = interaction.answer(decision);
+        if (answer === undefined) return { applied: false, state: current };
+        const time = at();
+        // The transport publishes its new pending set synchronously while responding.
+        // Unlink this card first so that publication does not mark a valid answer stale.
+        feed.kimiInteractions?.delete(cardId);
+        try {
+          options.kimiRespond(feed.ref, interaction.request.id, answer.response);
+        } catch (error) {
+          commit(feed, settleCards(feed.state, 'stale', time, [cardId]));
+          throw error;
+        }
+        const result = applyDecision(feed.state, cardId, answer.decision, time);
+        commit(feed, result);
+        const next = result.changes.find((item): item is FeedCard => isCard(item) && item.cardId === cardId);
+        return { applied: result.applied, state: next?.state ?? current };
+      }
       // Решение без удержанного хука ушло бы в никуда: карточка в окне сказала бы «allowed», а CLI
       // ничего не получил. Такое решение не применяется (окно повторит, когда хук дойдёт).
       const held = pending.get(feed.ref, cardId);
-      if (held === undefined || current !== 'pending') return { applied: false, state: current };
+      if (held === undefined) {
+        // Карточка по вопросу терминала Codex: хука нет, клавишу вводит хост.
+        const record = terminalPrompts.get(refKey(feed.ref));
+        if (record !== undefined && record.cardId === cardId) return decideTerminalPrompt(feed, record, decision, current);
+        return { applied: false, state: current };
+      }
       const result = applyDecision(feed.state, cardId, decision, at());
       if (!result.applied) return { applied: false, state: current };
       const next =
@@ -1621,11 +3486,13 @@ export function createFeedService(
     },
 
     interrupt(ref) {
+      if (options.kimiBlocksChat?.(ref)) throw new HostError('conflict', 'Use the Kimi Terminal to interrupt the native process');
       const handle = deps.pty.get(ref);
-      if (handle === undefined) throw new HostError('not_found', 'session is not running');
+      if (handle === undefined) throw new HostError('not_found', hostText('sessionNotRunning'));
       deps.pty.write(ref, ESC);
       // У Codex приглашения `❯` и возвращённого в поле промпта нет: ход закроет запись `turn_aborted`.
-      if (sessionOf(ref).provider === 'codex') return;
+      // Qwen Code: no `❯` prompt check as Claude's; the next transcript record or hook settles the turn.
+      if (sessionOf(ref).provider === 'kimi' || sessionOf(ref).provider === 'codex' || byFamily(sessionOf(ref).provider, { claude: false, codex: false, qwen: true, opencode: true, neutral: false })) return;
       const feed = feeds.get(refKey(ref));
       // Хода в ленте нет — присматривать не за чем: Esc ушёл, остальное за CLI.
       if (stopped || feed === undefined || feed.state.turnStartedAt === null) return;
@@ -1648,13 +3515,21 @@ export function createFeedService(
       progressStarts.clear();
       for (const state of progressClients.values()) state.active?.cancel();
       progressClients.clear();
+      unsubscribeQwenStatus();
+      unsubscribeQwenOutput();
       unsubscribeActivity();
       unsubscribeStart();
       unsubscribeExit();
       unsubscribeWorks();
       unsubscribeLogs();
       clearInterval(imageSweep);
+      clearInterval(evictSweep);
+      // Ждущие посевы запускаются и сразу выходят (`stopped`): снимок, ждавший место, завершается пустой лентой.
+      for (const waiter of seedWaiters.splice(0)) waiter.start();
+      // До снятия таймеров лент: возврат `decisions` ставит пачку дельты.
+      for (const key of new Set([...terminalFinders.keys(), ...terminalConfirms.keys(), ...terminalPrompts.keys(), ...terminalMessages.keys(), ...terminalTyping.keys()])) dropTerminalState(key);
       for (const feed of feeds.values()) {
+        if (feed.qwenWait) clearInterval(feed.qwenWait.watch);
         if (feed.timer !== undefined) clearTimeout(feed.timer);
         feed.timer = undefined;
         clearCodexGrace(feed);

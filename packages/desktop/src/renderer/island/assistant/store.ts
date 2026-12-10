@@ -28,12 +28,11 @@ import { matchConfirm } from '@parley/core/assistant';
 import type { AssistantState } from '@parley/protocol';
 import { ttsAvailable, type IslandAssistantConfig, type IslandBridge, type IslandSpeechApi, type IslandSpeechConfig, type IslandTtsMessage, type TtsEngineState } from '../../../shared/island.js';
 import { S } from '../../../shared/strings.js';
-import { TTS_VOICES } from '../../../shared/tts-types.js';
 import type { Listening } from './listen.js';
 import type { Speaker } from './speaker.js';
 import { createSentenceFeed, type FeedSentence, type SentenceFeed } from './speech-queue.js';
 import { spokenPhrase } from './spoken.js';
-import type { VoiceAnalysis, VoiceFrame } from './voice-features.js';
+import type { VoiceAnalysis, VoiceFrame } from '@parley/core/swarm';
 
 /** `speaking` — говорит лицо, `settling` — «Done» 1 с после речи; обе фазы живут только в острове. */
 export type InputPhase = 'idle' | 'listening' | 'transcribing' | 'speaking' | 'settling';
@@ -147,8 +146,12 @@ export interface AssistantStoreState {
   submit(text: string): Promise<void>;
   unqueue(id: number): void;
   toggleListening(): void;
+  /** Live-голос идёт: речь помощника (TTS) глушится, пошаговая запись не стартует; после остановки всё возвращается. */
+  setLiveActive(active: boolean): void;
   decide(decision: 'send' | 'cancel'): Promise<void>;
   reset(): Promise<void>;
+  /** Остановить идущий план: хост доводит текущий шаг и не начинает следующие. */
+  stopPlan(proposalId: string): Promise<void>;
   /** Сообщение порта голоса: кусок, срыв по длине или состояние движка. */
   speechMessage(message: IslandTtsMessage): void;
   /** Пришли настройки речи: выключение глушит речь, включение греет движок. Первое значение — точка отсчёта. */
@@ -157,6 +160,11 @@ export interface AssistantStoreState {
   toggleSpeak(): void;
   /** Кадр голоса для лица; `null` — голос молчит. */
   voiceFrame(): VoiceFrame | null;
+  /**
+   * Второй путь служебного итога (Live не активен): остров открывается без захвата клавиатуры, текст озвучивается
+   * обычной озвучкой, если включено «Speak answers» и она свободна (идущий ответ помощника не обрывается).
+   */
+  deliverService(text: string): void;
 }
 
 /** Речь одного хода: предложения по `utteranceId` в порядке синтеза. */
@@ -201,15 +209,15 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
       if (TURN_PHASES.has(get().host.phase)) void deps?.call('assistant.cancel', {});
     };
     const speechSettings = (): IslandSpeechConfig | undefined => deps?.config().speech;
-    /** Голос может звучать на языке помощника: веса скачаны, движок не отказал (G3, Р8). */
+    /** Голос может звучать: движок не отказал (G3, Р8). */
     const voiceReady = (): boolean => {
       const settings = speechSettings();
       if (deps?.speech === undefined || settings === undefined) return false;
-      const language = deps.config().language;
-      const supported = TTS_VOICES.some((voice) => voice.id === settings.voice && voice.languages.includes(language));
-      return supported && (engine === null ? settings.available : ttsAvailable(engine));
+      return engine === null ? settings.available : ttsAvailable(engine);
     };
-    const canSpeak = (): boolean => speechSettings()?.enabled === true && voiceReady();
+    /** Live-голос (GPT-Live) ведёт разговор сам: пошаговый микрофон и TTS молчат, чтобы не было двух голосов. */
+    let liveActive = false;
+    const canSpeak = (): boolean => !liveActive && speechSettings()?.enabled === true && voiceReady();
     const clearTimer = (timer: ReturnType<typeof setTimeout> | null): null => {
       if (timer !== null) clearTimeout(timer);
       return null;
@@ -349,10 +357,9 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
         newTalk(turn);
         return;
       }
-      if (engine?.state === 'not-downloaded' && !hinted) {
+      if (engine?.state === 'no-key' && !hinted) {
         hinted = true;
-        const voice = TTS_VOICES.find((entry) => entry.id === settings.voice);
-        set({ notice: S.assistant.voiceMissing(voice?.name ?? settings.voice) });
+        set({ notice: S.assistant.voiceNoKey });
       }
     };
     /** Свободен помощник (нет хода, вопроса в пути и записи) — очередь уходит одним ходом, в пределах `ASK_MAX`. */
@@ -386,7 +393,7 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
       }));
     };
     const startListening = (mode: 'send' | 'draft'): void => {
-      if (deps === null) return;
+      if (deps === null || liveActive) return;
       // Ответ ещё не зазвучал, а человек уже говорит: голос помощника не должен попасть в запись.
       silence();
       const session = deps.listen({
@@ -479,7 +486,7 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
         set({ open: true, collapsed: false, byHover: false, notice: null });
         deps?.keyboard(true);
         // Прогрев при открытии режима (Р5): прячет повторную загрузку модели после выгрузки.
-        if (!state.open && canSpeak()) void deps?.speech?.api.warmup().catch(() => undefined);
+        if (!state.open && speechSettings()?.enabled === true) void deps?.speech?.api.warmup().catch(() => undefined);
         if (request.listen) {
           stopTurn();
           startListening('send');
@@ -516,7 +523,8 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
         set({ draft: '', notice: null });
         const { proposal } = get().host;
         const answer = proposal === null ? null : matchConfirm(text);
-        if (answer !== null) {
+        // Карточку `actions` подтверждает только кнопка: «да» текстом или голосом — обычный вопрос, отмена словом остаётся.
+        if (answer === 'cancel' || (answer === 'send' && proposal?.action !== 'actions')) {
           await get().decide(answer);
           return;
         }
@@ -525,6 +533,14 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
         pump();
       },
       unqueue: (id) => set((state) => ({ queue: state.queue.filter((item) => item.id !== id) })),
+      setLiveActive: (active) => {
+        if (liveActive === active) return;
+        liveActive = active;
+        if (active) {
+          silence();
+          if (get().input === 'listening') listening?.cancel();
+        }
+      },
       toggleListening: () => {
         if (get().input === 'listening') listening?.stop();
         // Диктовка только кладёт текст в поле — идущий ход она не перебивает (перебивает хоткей, `openMode`).
@@ -537,13 +553,16 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
         silence();
         set({ deciding: decision, cardError: null });
         try {
-          const result = await deps.call('assistant.decide', { proposalId: proposal.id, decision });
+          const result = await deps.call('assistant.decide', { proposalId: proposal.id, decision, ...(proposal.action === 'actions' ? { action: 'actions' as const } : {}) });
           set({ cardError: result.error });
         } catch (error) {
           set({ cardError: (error as Error).message });
         } finally {
           set({ deciding: null });
         }
+      },
+      stopPlan: async (proposalId) => {
+        await deps?.call('assistant.stopPlan', { proposalId }).catch(() => {});
       },
       reset: async () => {
         set({ queue: [], sending: null, history: [], cardError: null });
@@ -573,6 +592,13 @@ export function createAssistantStore(): UseBoundStore<StoreApi<AssistantStoreSta
         if (was === undefined || was === on) return;
         if (!on) hush();
         else if (voiceReady()) void deps?.speech?.api.warmup().catch(() => undefined);
+      },
+      deliverService: (text) => {
+        set({ open: true, collapsed: false, byHover: false });
+        if (deps?.speech === undefined || speechSettings()?.enabled !== true || !canSpeak() || talk !== null) return;
+        const current = newTalk(get().host.turn);
+        for (const sentence of current.feed.push(current.turn, text, true)) say(current, sentence);
+        end(current);
       },
       toggleSpeak: () => {
         const speech = deps?.speech;

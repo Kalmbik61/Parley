@@ -63,8 +63,10 @@ Keep completed steps until starting a new task. Use explanation for a blocker; d
 An empty steps list clears the personal plan.
 This works for every provider, including code mode, without a native planning tool or Chat view.
 It updates your card and the Agents panel, without sending messages or waking the feature lead.
-These personal steps do not authorize work, accept assignments or replace plan_update/plan_submit.
-Room leads consolidate milestone evidence for the owner. Notify only when a milestone is ready,
+These personal steps do not authorize work or accept assignments. publish_agent_plan is for your
+personal steps; it does not replace plan_progress, plan_update, plan_submit or plan_verify.
+A room lead's own \`report\` sends the finished result to the room owner by itself.
+Room leads consolidate milestone evidence for the owner. Beyond it, message the owner only when a milestone is ready,
 a blocker requires intervention, agreements change or another room depends on the result.
 Do not forward routine steps, individual tests, repeated status or acknowledgements.
 Urgent blockers and required decisions go immediately; do not delay them for a batch.
@@ -78,7 +80,7 @@ agents do not create or close autonomous workers/verifiers themselves.
 The lead decomposes the goal into items with criteria and check specifications, assigns
 ENGINE (engine) as every owner and verifier, and proposes the plan and budget through
 propose_decision(room, text, plan). plan.autonomous contains budget limits,
-checks (id, item, argv, cwd, env, input paths, timeoutMs), and coverage. Give every criterion
+checks (id, item, argv, cwd, env, input paths, timeoutMs; a check runs at most 30 minutes), and coverage. Give every criterion
 nonempty coverage with that item's check IDs and/or verifier. Retry with the same draft and decision text;
 core derives the idempotency key automatically. For an amendment,
 include the current plan id and rev (or top-level planId/rev); the host preserves execution
@@ -94,28 +96,45 @@ In checklist and verified, the live lead calls propose_decision(room, text, plan
 The plan contains mode, goal, numbered items (title, owner, scope, after), optional
 backlog IDs, and in verified mode criteria and an independent verifier. For an
 amendment include the exact current plan id and rev. Do not start before human acceptance.
+In an amendment the decision text lists the remaining work and what changes (new, changed,
+reassigned or dropped items); do not restate completed items. The plan field stays the full
+plan, but the human sees only unfinished items and those the amendment resets.
 The accepted plan in get_map is authoritative. Use its exact planId/rev for every action.
+In checklist and verified rooms plan_tasks lists your assignments in the order to act on them
+(verify, rework, continue, start) and what each one waits for: dependencies, a blocker, a
+submission or a verification. Reading a letter does not finish an assignment: after a restart,
+a resume or a long turn call plan_tasks, then act with plan_update, plan_progress, plan_submit
+or plan_verify. Open assignments also appear as a reminder line right after the guidance in the
+session layer.
+plan_progress(planId, rev, item, done, next, artifacts?, blocker?) saves your position on an item you
+own (after plan_update in_progress) or verify (after the owner submitted): the latest checkpoint
+per item and role, overwritten by the next one. Call it after you start, before ending a turn
+without plan_submit or plan_verify, and at a soft obstacle; not after every step. It does not
+change the status and does not verify anything or send messages. A verifier's checkpoint
+belongs to one submission; a new submission makes it stale.
 Owners call plan_update(planId, rev, item, status, note?) to start or block work;
 blocked requires a reason. Work only within the accepted scope. If a skill is useful,
 load it through your native CLI when available; role and human rules still apply.
 Submit truthful evidence with plan_submit(planId, rev, item, evidence: {text, artifacts}); artifacts are paths, never fabricated verification.
 Checklist submission completes an item. In verified mode the independent verifier
 calls plan_verify(planId, rev, item, verdict: verified|returned, note). The owner
-cannot verify their own work. Without a named verifier the live lead may verify if
-independent. A returned item is reworked and submitted again. Closed/deleted owners
-block unsatisfied work; the human or lead proposes an amendment to reassign it.
+cannot verify their own work. If the named verifier is closed or left the room, the live
+lead gets the verify letter and may verify if independent, or proposes an amendment with
+another verifier. A returned item is reworked and submitted again. A submitted item stays
+open for verification when its owner closes; other unfinished work of a closed or deleted
+owner is blocked, and the human or lead proposes an amendment to reassign it.
 Once verified work is complete, the live lead collects outstanding findings into
 backlog suggestions and calls propose_completion(planId, rev, summary). Equivalent:
 propose_decision(room, text: summary, kind: completion, planId, rev). Only the human
 accepts completion. A return keeps evidence/history and asks for a corrected summary.
-Parley sends durable assignments within the existing message and wake limits.
-The host drains rate-held queues and performs auto-wake. Without the host, MCP reserves
+Parley sends plan letters under their own limit of 120 per room per hour, apart from other
+Parley letters. The host drains held queues and performs auto-wake. Without the host, MCP reserves
 and flushes immediately; held assignments remain pending until a later plan mutation or
 host startup. Standalone CLI auto-wake is not provided by these tools. Snapshot
 exports and linked backlog closures are captured separately from the map transaction;
 a disk/conflict failure stays pending. Human Retry retries the original captured intent,
 never overwrites an edited/reopened backlog row or an immutable foreign snapshot.
-A revision conflict means refresh get_map and use the accepted current revision.`,
+On a revision conflict in checklist and verified, call plan_tasks and use the current revision; in autonomous, refresh with get_map.`,
   },
   {
     topic: 'overview',
@@ -131,7 +150,8 @@ to pass to neighbouring sessions and to the human gets there through the tools, 
 files dropped at random.
 
 New sessions have no Parley parent; older parent links remain historical. \`contextFrom\` is
-the list of sessions whose summaries and artifacts went into its brief.`,
+the list of sessions whose summaries and artifacts went into its brief. \`createdBy\` only shows
+which session called \`create_session\` (the window nests it there) and inherits nothing.`,
   },
   {
     topic: 'lifecycle',
@@ -142,15 +162,21 @@ the list of sessions whose summaries and artifacts went into its brief.`,
 A session has two independent axes. \`lifecycle\` says whether the process is alive:
 \`pending\` (the record exists, the process will start by itself — nobody needs to be
 called), \`active\` (the process is running), \`sleeping\` (no process, but the session is
-reachable, and a message will wake it), \`closed\` (closed explicitly, receives no more
-messages and is not started again). \`result\` is what your \`report\` handed in: \`done\` or
-\`failed\`; empty until the first \`report\`.
+reachable, and a message will wake it unless the \`send_message\` answer warns that it cannot), \`closed\`
+(closed explicitly, receives no more messages and is not started again). \`result\` is what your \`report\` handed in: \`done\` or
+\`failed\`; empty until the first \`report\`. A session Parley put to sleep is \`sleeping\` too: \`wait_for\` on it
+answers \`asleep\`, and mail wakes it. A session that waits for a free agent slot on this machine is \`queued\`: it
+starts by itself, and \`wait_for\` waits for it as for a running session.
 
 A result does not change the process: after \`report(done)\` the session stays \`active\` —
 the result is handed in, and you are still reachable and answer new messages. It does not
-close you: only \`close_session\` closes, and it should be called only after the human's
-explicit consent — for example, the words "wrap up". Exception: in stage 1 autonomous
-rooms, the engine creates and closes room sessions as part of the accepted plan.`,
+close you: only \`close_session\` closes, and for your own session it should be called only
+after the human's explicit consent — for example, the words "wrap up". Sessions you created with
+\`create_session\`, and the sessions they created in turn, you may close yourself once their work is
+accepted or no longer needed. Exception: in stage 1 autonomous
+rooms, the engine creates and closes room sessions as part of the accepted plan.
+
+If the human lets agents close finished sessions (\`get_map\` shows \`closeFinished: true\` in \`work\`), that is the human's explicit consent: do not wait for "wrap up". Nobody sends an acceptance, silence means accepted: call \`report(done)\` first and \`close_session\` on yourself as your last call, unless the room lead or the session that created you asked you to stay open. A lead or creator that will need a session after its report says so when it hands out the part. A room lead also closes the members of its room whose \`result\` is \`done\` and that are still open, and closes itself after the human accepts the room's completion and it has handed in its own report. Sessions the human started directly, without a room or a creator, still wait for "wrap up".`,
   },
   {
     topic: 'tools',
@@ -160,7 +186,10 @@ rooms, the engine creates and closes room sessions as part of the accepted plan.
 
 \`get_map\` — the compact map: sessions with their \`lifecycle\`/\`result\`, rooms, the current
 plan revisions, unread counts and message cursors. Call it first: session and room ids come
-from here. A long text is cut with its full size in \`cut\`; the rest comes in bounded pages, each
+from here. The overview has partial summary rows and a 48 KiB MCP-result ceiling.
+\`collections[field]\` gives total/returned/complete/next. Continue with \`{field: "sessions" | "rooms" | "plans" | "deletedSessions" | "unreadRooms", cursor: next}\`; responses contain \`items\` and \`page.next\`. Keep field/maxBytes unchanged; a stale cursor requires restarting without cursor.
+Narrow with session or room; \`{field: "plan", id: "pl-01", rev: 0}\` returns authorized full current plan JSON as text chunks. Concatenate the text chunks using next; the returned id/rev/status identify the revision.
+A long text is cut with its full size in \`cut\`; the rest comes in bounded pages, each
 with \`page.next\` to continue: \`get_map {field: "goal"}\`; \`{session: "s-02"}\` — that session in detail (its last 20 history entries and first
 20 artifacts); \`{session: "s-02", field: "task" |
 "summary" | "history" | "artifacts"}\`; \`{room: "r-01"}\` (the room in full, with its whole
@@ -176,15 +205,16 @@ only before creating a session.
 taken, done or all. Reads do not assign IDs or create files. Pending suggestions are included.
 \`backlog_suggest(kind, title, details?, why)\` — one finding outside your task: bug, debt or
 idea, with a reason. Check backlog_list first; do not expand your task. The project rule
-answers added: b-NNN, suggested: sg-NN, or already in backlog: an existing ID. These tools
-cannot edit, remove or close existing items. Before completion, collect worthwhile loose
+answers added: b-NNN, suggested: sg-NN, or already in backlog: an existing ID.
+\`backlog_take(id)\` — mark an item as yours when the human asks you to take it from the board.
+Otherwise these tools cannot edit, remove or close existing items. Before completion, collect worthwhile loose
 ends as suggestions. A project with its own TODOS.md specifies its policy in PARLEY.md.
 
 ${MEMORY_PARAGRAPH}
 
 \`report(status, summary, artifacts)\` — \`done\` or \`failed\`: the result is handed in, the
 session stays reachable. \`progress\` is a summary along the way; the result does not change.
-A repeated call overwrites the summary and the artifacts.
+A repeated call overwrites the summary and the artifacts. \`done\` and \`failed\` also mail one letter to your room lead (if you lead the room: its owner) and to your task giver — the session that created you and the last session that sent you a task; the answer lists them in \`notified\`. The same summary again within a minute sends nothing new. \`backlog\` lists the board cards (b-NNN) a done result finishes; they move to Review for the human.
 A summary is two or three sentences to the point: neighbouring sessions will read it in their
 brief and the human in the window. Artifacts are result files; the path is always relative
 to the project root; the contents are not copied into the map, only the path and the kind
@@ -197,6 +227,16 @@ It requires an active host agent channel (desktop sessions). Choose a provider i
 and launch limits apply. No room membership or ownership is inherited: the room lead may
 invite the new session with \`add_to_room\`. Native provider subagents remain available
 within the assigned task and permissions, separately from these Parley sessions.
+
+Pick the model by the work, not by habit. Built-in roles carry a tier: strong (Planner, Architect,
+Critic, Reviewer, Feature Lead, Debugger) prepares, leads and reviews; standard (Executor,
+Verifier) implements and checks; light (Researcher) reads. Implementation starts from a prepared
+plan: tasks with scope, files and acceptance criteria. It runs on the standard tier: pass
+\`role: "builtin:executor"\` or a standard model (Sonnet, gpt-6.1-sol), one task per session. A
+strong model writes code only when the human asks for it, a standard attempt failed twice on the
+same task, the plan marks the task strong-only (concurrency, recovery, security, the write
+boundary), or the Debugger repairs a failure it reproduced; name the reason in the room before the
+hand-off. A project's PARLEY.md may change this split.
 
 \`list_roles()\` lists builtin and native roles in your current working folder. It returns
 source-qualified ids, descriptions and defaults, without prompts or definition paths.
@@ -230,17 +270,20 @@ same model and effort.
 \`wait_for(target, timeoutSec)\` — wait for a session by its id or for an incoming message
 (\`target: "inbox"\`). \`wait_for("inbox")\` returns the mail itself, already marked read: do not
 call \`check_inbox\` after it (\`check_inbox\` is for when you are not waiting). Wait with one call
-\`wait_for("inbox", 1500)\`, with no text before or after it. On timeout you get
+\`wait_for("inbox", 1500)\`, with no text before or after it. Put it in the same message as the call it follows
+(for example \`send_message\`), not in a message of its own: a separate message costs a whole model response. On timeout you get
 \`{"state":"running"}\`: for \`"inbox"\` call it once more, then end the turn (without \`report\`: you are
 not done) — Parley wakes you with the pointer when mail arrives; for a session id keep calling
 while it is \`running\`.
 The answer \`state: deleted\` means the human deleted the session: there is
 nothing left to wait for, re-plan the work without it. The answer \`state: "stuck"\` means the
 session waits for the human (an approval, a question, a usage limit, a sign-in): do not call
-\`wait_for\` for it again, see topic \`stuck\`. An unknown id is an error right
+\`wait_for\` for it again, see topic \`stuck\`. The answer \`state: "asleep"\` means Parley put the
+session to sleep: mail wakes it, so write to it or wait for mail via \`"inbox"\`. An unknown id is an error right
 away — it is a typo. Giving a new job to a session that has already handed in its
 \`report\`? Do not wait for it with \`wait_for(target)\` — it returns the old result at once.
-Wait with \`wait_for("inbox", 1500)\`: it will wake on the session's reply message.
+Wait with \`wait_for("inbox", 1500)\`: it will wake on the session's reply message or report letter.
+In Codex code mode, one \`exec\` script that starts with \`// @exec: {"yield_time_ms": 1560000}\` holds the call and the wait; if \`exec\` still yields, call \`wait\` once with the same \`yield_time_ms\`, not short polls.
 
 \`send_message(to, text, kind, room, replyTo)\` and \`check_inbox()\` — correspondence inside the
 workspace. Without \`room\`, \`to\` is exactly one session; with \`room\` it is one id or a list, an empty or
@@ -257,11 +300,11 @@ A room is a standing circle of conversation for several sessions. Call
 members and an explicit lead included in that list. You become its owner; you join the
 working membership only if explicitly included. Members leave their previous working room.
 A session can own several rooms and work in at most one; moving the owner does not move or
-reassign owned rooms. \`ownerId\` and \`members\` in \`get_map\` show these separate relations.
+reassign owned rooms. \`ownerId\` in the overview and \`members\` in \`get_map {room}\` show these separate relations.
 Ownership does not grant operational lead rights. Outside membership, an owner can read the
 room and send addressed messages only to its live lead, never broadcasts. The lead can reply
 explicitly to the owner with the room parameter. Ordinary member traffic is not automatically
-delivered to the owner. Leads report milestones, blockers and decisions requiring coordination.
+delivered to the owner; the lead's \`report(done/failed)\` is, as a letter. Leads also message milestones, blockers and decisions requiring coordination.
 The human may change ownership. Only the live room lead invites existing sessions through
 \`add_to_room(room, session)\` (topic \`lead\`). Use \`create_session\` for a new peer in this workspace; it does not join a room automatically.
 The live lead can return a member with \`return_from_room(room, session)\`, a member can return itself, and another agent cannot return someone else.
@@ -281,8 +324,9 @@ When you answer a particular message in a room — above all a question from the
 \`replyTo\` with that message's id (the \`id\` field in what \`check_inbox\` and \`read_room\`
 return). The window draws a quote of it above your answer, so the human sees what you are
 answering. \`replyTo\` works only together with \`room\`, and the message must be from that
-same room: otherwise it is an error, and nothing is sent. The human is not a session: answer
-the human in the room without \`to\` and with \`replyTo\`; \`to: "human"\` is an error.
+same room: otherwise it is an error, and nothing is sent. The human is not a session: in a
+room, answer the human without \`to\` and with \`replyTo\` (\`to: "human"\` is an error there).
+Outside a room, answer a direct letter from the human with \`send_message(to: "human")\`.
 
 To address the human in a room, write \`@human\` in the text. The window highlights the
 mention and notifies the human, so write it only when you need the human's answer or
@@ -334,11 +378,13 @@ rooms use topic \`plans\`, in a discussion room see the discussion paragraph aft
    \`kind: decision\` message. \`Returned for rework: <note>\` (without a note —
    \`Returned for rework.\`) means returned for rework.
 5. In Free mode, accepted — hand out the parts: with one \`send_message\` with \`room\` and no \`to\`, each
-   part starts with a mention of the executor: \`@s02 — migrations, @s03 — tests\`. Do not post
-   "plan accepted, handing out" first: the hand-out message itself is the news. The
-   participants' reports will come to you in the room; wait for them with one
-   \`wait_for("inbox", 1500)\` too, and hand in the result of the whole work with your own
-   \`report\`.
+   part starts with a mention of the executor: \`@s02 — migrations, @s03 — tests\`. Before handing
+   out parts to run in parallel, call \`get_capacity\`: it tells how many sessions can start now and
+   which limit stops the rest. Do not post
+   "plan accepted, handing out" first: the hand-out message itself is the news. Implementation parts go to
+   standard-tier sessions (Executor); strong models keep the plan, the critique and the review, and take
+   code only for a named reason (topic \`tools\`, \`create_session\`).
+   Each participant's \`report(done/failed)\` reaches you as a letter; wait for the reports with one \`wait_for("inbox", 1500)\` too. If you will need a participant after its report, say so when you hand out its part. Hand in the result of the whole work with your own \`report\`: it reaches the room owner.
 6. Returned — redo it according to the note (clarify with the participants in the room if
    needed) and call \`propose_decision\` again; still do not start the work before the new
    acceptance.
@@ -360,8 +406,8 @@ the discussed scope is discussed first. Reports and your final \`report\` work a
 The lead can also bring one more session of this workspace into the room —
 \`add_to_room(room, session)\`: for example, an existing executor whose part needs to be discussed together with everyone. The session
 leaves the workspace's other rooms (one room per session), and a line
-\`@s04 joined the room\` appears in the feed. The new participant does not get a message about
-being added: write to it in the room yourself, saying what you expect. A non-lead, a closed
+\`@s04 joined the room\` appears in the feed. The new participant gets a short note from Parley — who added it, the lead, how many earlier
+messages there are and that \`read_room\` reads them — not the room's history: write to it in the room yourself, saying what you expect. A non-lead, a closed
 room, a foreign or closed session, and an existing participant are an error; the map does
 not change. The live lead can return a member with \`return_from_room(room, session)\`, a member can return itself, and another agent cannot return someone else.
 
@@ -370,7 +416,7 @@ returns an error.`,
   },
   {
     topic: 'member',
-    summary: 'room participant: speak up in one message, wait for your part, report to the lead',
+    summary: 'room participant: speak up in one message, wait for your part, hand it in with report',
     text: `### Room participant
 
 The human set a task for everyone in the room. Such a message arrives from \`check_inbox\` /
@@ -387,12 +433,8 @@ The human set a task for everyone in the room. Such a message arrives from \`che
   mentions — look for your \`@sNN\` (\`s-02\` → \`@s02\`), wait with one
   \`wait_for("inbox", 1500)\`. A \`kind: decision\` message with the accepted decision is the
   outcome of the agreement, not an order to take on everything: do what the lead named.
-- Do not acknowledge the lead's assignment of parts ("got it", "starting"): the next message
-  to the lead is the result. Silence means received.
-- Report to the lead in the room: \`send_message\` with \`room\` and \`to\` (the lead's id is
-  the room's \`lead\` field in \`get_map\`; \`null\` means the first of \`members\`, and a closed
-  lead is replaced by the first live participant) — what is done, where it lies, what did
-  not work out. Hand in your own \`report\` separately, as always.
+- Do not acknowledge the lead's assignment of parts ("got it", "starting"): silence means received.
+- When your part is done, call \`report\`: Parley mails the result to the room lead (and to the session that created you), and the answer names them in \`notified\`. Post in the room (\`send_message\` with \`room\` and \`to\` set to the lead: the room's \`lead\` field in \`get_map\`; \`null\` means the first of \`members\`, and a closed lead is replaced by the first live participant) only what the lead must read in full: a long explanation, a question, a problem. With \`closeFinished\`, close yourself after \`report(done)\` unless the lead asked you to stay open (topic \`lifecycle\`).
 - While a decision waits (the room's \`proposal\` in \`get_map\` is not \`null\`), a new human
   message to everyone is not a new task: do not write positions again.
 - In Discussion mode (the room's \`mode\` in \`get_map\` is \`discussion\`) the lead's
@@ -419,11 +461,14 @@ participant is not "silent". The reason comes in Parley's message and in \`stuck
   it again.
 - \`limit\`, \`sign-in\` — the participant hit its usage limit or is signed out. Do not hand its part to anyone on your
   own. If you lead the room, write one message to \`@human\`: who is out, why, until when, what waits on it, and the
-  options — wait for the reset (Parley brings the participant back by itself), give its part to another participant
-  (name who), or continue without it. Then wait for the answer and do only what does not depend on the participant.
-- If Parley's message names other accounts of the same CLI that are free in Parley right now, add one more option to
-  that message: start a replacement on the named account and hand it the stuck participant's part. Never start a
-  replacement on your own: ask \`@human\` first and wait for the answer. After a yes: \`create_session\` with that
+  options — wait for the reset (Parley brings the participant back by itself), ask the human to continue it on
+  another provider, give a part of its work to another participant (name who), or continue without it. Then wait for the answer and do only what does not depend on the participant.
+- The stuck participant itself is continued by the human with the button "Continue on another provider…": its
+  rooms, children and mail stay with it. Ask for it with the tool \`request_agent_switch\` (\`session\`, \`provider\`, \`model\`?, \`reason\`):
+  it puts a card in front of the human and nothing changes until they allow it. Never ask by a question to the human
+  in a message.
+- If Parley's message names other accounts of the same CLI that are free in Parley right now, you may also offer to
+  hand a part of the stuck participant's work to a new session there. Never start such a session on your own: ask \`@human\` first and wait for the answer. After a yes: \`create_session\` with that
   \`provider\` and a \`task\` that points at the stuck participant's fields in \`get_map\` (\`task\`, \`summary\`,
   \`history\`, \`artifacts\`), then \`add_to_room\` for the new session, and then tell the stuck participant in a message
   that its part was taken over: it reads it when it is back.
@@ -561,6 +606,10 @@ merges the branch into the base (Merge; only committed work can be merged) or th
 whole worktree away (Discard): the session is then stopped and closed, and the worktree
 folder and the branch are deleted.
 
+After the session is closed, or its room or workspace is archived, Parley removes a clean worktree folder by itself. A branch merged into the base is deleted too; an unmerged one stays, and a sleeping session that wakes up continues on it.
+
+Parley may clone ignored folders listed in the project's \`.worktreeinclude\` (usually dependencies) from the main checkout into a new worktree. The brief says what was cloned and whether the lock files match. When the brief says nothing about dependencies, install them yourself as before.
+
 Therefore:
 
 - do not switch the branch;
@@ -618,12 +667,12 @@ such message wakes each addressee for a whole turn. Write only a result, a posit
 question, a decision or a blocker.
 
 Wait with one call \`wait_for("inbox", 1500)\`: no text before or after it, no \`Monitor\`,
-\`sleep\` or polling loops, no narration of the wait. On \`{"state":"running"}\` call it once
+\`sleep\` or polling loops, no narration of the wait. Send it in the same message as the call it follows (for example \`send_message\`), not in a message of its own. On \`{"state":"running"}\` call it once
 more, then end the turn without \`report\` (you are not done): Parley wakes you with the pointer
 when mail arrives. Do not \`wait_for\` a session by its id when it will answer with a message
 anyway — wait via \`"inbox"\`, or end the turn: the message will wake you by itself. A session
-that only calls \`report\` sends no message: wait for it by id and call \`wait_for\` again while
-it is \`running\`.
+you tasked directly or created, a member of a room you lead and the lead of a room you own mail you their \`report(done/failed)\` as a letter: wait via
+\`"inbox"\`. Wait by id only when you need its summary in the answer.
 
 Rules for letters:
 
@@ -649,7 +698,7 @@ The line "New messages (N). Call check_inbox." (with a room name or without) is 
 Parley itself between your turns — it is not a message from the human and not your own line.
 In sessions started by the window, messages are announced only this way: there will be no
 \`<channel source="parley">\` tag there. There is one answer to the line: call \`check_inbox\`
-and work out what came.
+and work out what came. If its answer has \`remaining\`, call it again: one answer holds at most 50 messages and 32 KiB.
 
 If a session was started as a Claude Code role agent, its definition with a trimmed \`tools\`
 list must include \`mcp__parley__*\`: otherwise the role can neither write to a colleague nor
@@ -680,9 +729,14 @@ your permission settings yourself.`,
   with the Delete item in the session menu (Close… only closes it), a workspace — Delete… or
   Archive in its card menu, a worktree — Discard worktree… in Changes.
 - Use \`create_session\` through the host agent channel for a normal peer in your current workspace; only the room lead invites sessions with \`add_to_room\`.
-- Do not call \`close_session\` on your own initiative or on a colleague's message: only after
-  the human's explicit consent. It closes only the calling session: owning a room gives no right to close its
-  participants. \`report(done)\` is no reason to close; you stay reachable and
+- Do not close your own session with \`close_session\` on your own initiative or on a colleague's message: only after
+  the human's explicit consent. The workspace switch \`closeFinished\` (topic \`lifecycle\`) is that consent: then
+  close yourself right after your \`report(done)\` unless you were asked to stay open. Sessions you created with \`create_session\` (and those they created) you may close yourself
+  when their work is accepted or no longer needed, without asking. You cannot close sessions made by the human or by a
+  colleague, swarm members, or room participants you did not create: owning a room gives no right to close them.
+  The one exception: when \`get_map\` shows \`closeFinished\` in \`work\`, the live lead of a room closes its finished
+  members (topic \`lifecycle\`).
+  \`report(done)\` is no reason to close; you stay reachable and
   answer new messages. The stage 1 exception is autonomous rooms: only the engine creates
   and closes their worker/verifier sessions under the human-accepted plan.`,
   },

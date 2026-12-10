@@ -1,7 +1,8 @@
-import { readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { macScreens } from './mac-screens.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -377,6 +378,138 @@ test.describe('помощник на острове', () => {
     await expect(window.locator('[data-room-row]').filter({ hasText: 'Release' })).toHaveCount(1);
   });
 
+  /** Работа проекта теста в снимке хоста: обзор помощника строится из снимка, а проект для шагов плана стаб берёт из обзора. */
+  async function seedWork(window: Page): Promise<void> {
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: WORK_TITLE, goal: '' });
+    type WorksList = { entries: Array<{ map: { work: { id: string } } }> };
+    await expect
+      .poll(async () => (await call<WorksList>(window, 'works.list', {})).entries.some((entry) => entry.map.work.id === workId), {
+        message: 'работа в снимке работ хоста',
+        timeout: 30_000,
+      })
+      .toBe(true);
+  }
+
+  /**
+   * Приложение теста — активное. Приложение E2E запущено в фоне, и macOS отдаёт фокус другому приложению; остров, потерявший
+   * клавиатуру, убирает вид помощника, как по Esc.
+   */
+  async function takeFocus(): Promise<void> {
+    await app!.evaluate(({ app: electronApp }) => {
+      electronApp.focus({ steal: true });
+    });
+  }
+
+  /**
+   * Вид помощника на месте. Остров без клавиатуры убирает вид, а карточка плана ждёт в хосте: если фокус ушёл посреди
+   * проверок, вид открывается снова (палитрой, как у человека) и карточка встаёт на место.
+   */
+  async function revealAssistant(window: Page, island: Page): Promise<void> {
+    if ((await island.getByTestId('assistant-view').count()) === 0) await openAssistant(window);
+  }
+
+  test('карточка плана из шести шагов: всё в кадре 800×500, Enter не подтверждает, Cancel', async () => {
+    test.setTimeout(120_000);
+    const window = await launchWithAssistant();
+    await seedWork(window);
+    await takeFocus();
+    const island = await openAssistant(window);
+    await ask(island, 'plan six');
+
+    // Проверки повторяются целиком, если остров потерял клавиатуру посреди них: все они ничего не меняют.
+    await expect(async () => {
+      await revealAssistant(window, island);
+      await expect(island.getByTestId('assistant-step')).toHaveCount(6);
+      await expect(island.getByTestId('assistant-send')).toHaveText(/Do all \(6\)/);
+
+      // Кнопка и поле ввода в кадре острова, карточка прокручивается внутри него — тем же способом, что шаг 7 первого теста.
+      const frameHeight = await island.evaluate(() => globalThis.innerHeight);
+      const boxOf = async (testId: string): Promise<{ top: number; bottom: number }> => {
+        const box = (await island.getByTestId(testId).boundingBox())!;
+        return { top: box.y, bottom: box.y + box.height };
+      };
+      expect((await boxOf('island')).bottom).toBeLessThanOrEqual(frameHeight);
+      expect((await boxOf('assistant-input')).bottom).toBeLessThanOrEqual(frameHeight);
+      const scroll = island.getByTestId('assistant-scroll');
+      expect(await scroll.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+      // Длинные названия и тексты переносятся: по горизонтали прокрутки нет.
+      expect(await scroll.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      const send = await boxOf('assistant-send');
+      const area = await boxOf('assistant-scroll');
+      expect(send.bottom).toBeLessThanOrEqual(area.bottom);
+      expect(send.top).toBeGreaterThanOrEqual(area.top);
+
+      // Enter в пустом поле планом не подтверждает: карточка на месте, отчёта нет, работа плана не создана.
+      await island.waitForTimeout(600);
+      await island.getByTestId('assistant-input').press('Enter');
+      await island.waitForTimeout(600);
+      await expect(island.getByTestId('assistant-card')).toBeVisible();
+      await expect(island.getByTestId('assistant-report')).toHaveCount(0);
+      type WorksTitles = { entries: Array<{ map: { work: { title: string } } }> };
+      const titles = (await call<WorksTitles>(window, 'works.list', {})).entries.map((entry) => entry.map.work.title);
+      expect(titles.filter((title) => title.startsWith('A very long work title that checks'))).toEqual([]);
+
+      await island.screenshot({ path: test.info().outputPath('plan-six.png') });
+    }).toPass({ timeout: 60_000 });
+
+    await expect(async () => {
+      await revealAssistant(window, island);
+      await island.getByTestId('assistant-cancel').click({ timeout: 3000 });
+      await expect(island.getByText('Cancelled')).toBeVisible({ timeout: 3000 });
+    }).toPass({ timeout: 30_000 });
+  });
+
+  test('план из одного шага выполняется кликом', async () => {
+    test.setTimeout(120_000);
+    const window = await launchWithAssistant();
+    await seedWork(window);
+    await takeFocus();
+    const island = await openAssistant(window);
+    await ask(island, 'plan one');
+
+    // Карточка и клик — одним куском: остров, потерявший клавиатуру, убирает вид, и клик повторяется на возвращённой карточке.
+    await expect(async () => {
+      await revealAssistant(window, island);
+      await expect(island.getByTestId('assistant-step')).toHaveCount(1);
+      await expect(island.getByTestId('assistant-send')).toHaveText('Create');
+      // Кнопка взводится через 500 мс.
+      await island.waitForTimeout(600);
+      await island.getByTestId('assistant-send').click({ timeout: 3000 });
+    }).toPass({ timeout: 60_000 });
+    await expect(async () => {
+      await revealAssistant(window, island);
+      await expect(island.getByTestId('assistant-report')).toContainText('Done', { timeout: 3000 });
+    }).toPass({ timeout: 30_000 });
+
+    // Работа плана появилась в снимке хоста (он обновляется из файлов с задержкой).
+    type WorksTitles = { entries: Array<{ map: { work: { title: string } } }> };
+    await expect
+      .poll(async () => (await call<WorksTitles>(window, 'works.list', {})).entries.map((entry) => entry.map.work.title), {
+        message: 'работа плана в снимке работ хоста',
+        timeout: 30_000,
+      })
+      .toContain('E2E plan work');
+  });
+
+  test('A8: значок «Auto» на острове 800×500 — виден при включённом режиме, нет при выключенном', async () => {
+    test.setTimeout(120_000);
+    for (const on of [true, false]) {
+      const window = await launchWithAssistant(on ? { PARLEY_ASSISTANT_AUTONOMY: '1' } : {});
+      const island = await openAssistant(window);
+      await expect(island.getByTestId('assistant-status')).toBeVisible();
+      if (on) {
+        await expect(island.getByTestId('assistant-auto')).toHaveText('Auto');
+        await expect(island.getByTestId('assistant-auto')).toHaveAttribute('title', 'Autonomous mode: actions run without confirmation');
+      } else {
+        await expect(island.getByTestId('assistant-auto')).toHaveCount(0);
+      }
+      // Идущий план и компактный вид (Live) без ключа OpenAI и живого плана хоста в e2e не воспроизвести: их держат модульные тесты.
+      await stopApp(app);
+      app = null;
+      await stopHost(home);
+    }
+  });
+
   test('«check in 2 seconds» → ответ → Esc → остров сам раскрывается с ответом по напоминанию', async () => {
     test.setTimeout(120_000);
     const window = await launchWithAssistant();
@@ -532,19 +665,57 @@ test.describe('помощник на острове', () => {
     await expect(again.getByTestId('assistant-status')).not.toHaveText('Speaking');
   });
 
-  test('голос не скачан (G3): ответ текстом без лица и строка-подсказка один раз; Parley ничего не качает', async () => {
-    // Без `PARLEY_TTS=fake` — настоящая служба голоса: на Apple Silicon с пустым домом веса «не скачаны». На x64 голос
-    // недоступен вовсе (Р8), и подсказки о скачивании там нет.
-    test.skip(process.platform !== 'darwin' || process.arch !== 'arm64', 'нейроголос есть только на Apple Silicon');
+  test('речь в полосе: помощник свёрнут в пилюлю — в пилюле говорящее лицо, после речи снова сфера', async () => {
+    test.setTimeout(120_000);
+    // Остров — на дисплей без выреза, как в N2 `island.spec.ts`: в вырезе вместо пилюли была бы капсула.
+    const screens = macScreens();
+    const plain = screens.find((screen) => screen.top === 0);
+    test.skip(screens.length > 0 && plain === undefined, 'у всех дисплеев есть вырез — полосу без выреза проверить негде');
+    if (plain !== undefined) {
+      await mkdir(path.join(home, 'desktop'), { recursive: true });
+      await writeFile(path.join(home, 'desktop', 'ui.json'), JSON.stringify({ version: 1, island: { displayId: plain.id } }));
+    }
+    const window = await launchWithAssistant(SPEECH_ENV, { speak: true, language: 'en' });
+    await call(window, 'works.create', { projectPath: project, title: WORK_TITLE, goal: '' });
+    const island = await openAssistant(window);
+    await ask(island, 'speak long');
+    await expect(island.getByTestId('assistant-view').getByTestId('swarm')).toHaveAttribute('data-shape', 'face', { timeout: 30_000 });
+
+    // Клавиатура ушла с острова посреди речи (то же событие main): идущий ход сворачивается в пилюлю.
+    await app!.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .find((window) => window.webContents.getURL().endsWith('/island.html'))
+        ?.webContents.send('island:keyboard-blur'),
+    );
+    const pill = island.getByTestId('island-pill');
+    await expect(pill).toBeVisible();
+    await expect(island.getByTestId('island-capsule')).toHaveCount(0);
+    await expect(pill.getByTestId('assistant-mini')).toHaveText('Speaking·');
+    const face = pill.getByTestId('assistant-dot').getByTestId('swarm');
+    await expect(face).toHaveAttribute('data-shape', 'face');
+    expect(await face.boundingBox()).toMatchObject({ width: 28, height: 28 });
+    // Вокруг лица нет кольца: и при фокусе с клавиатуры у кнопки нет обводки.
+    const dot = await pill.getByTestId('assistant-dot').evaluate((element) => {
+      (element as HTMLElement).focus({ focusVisible: true } as FocusOptions);
+      return { focused: element.matches(':focus-visible'), outline: getComputedStyle(element).outlineStyle };
+    });
+    expect(dot).toEqual({ focused: true, outline: 'none' });
+    await pill.screenshot({ path: test.info().outputPath('speaking-pill.png'), animations: 'allow' });
+
+    // Речь кончилась — в пилюле снова мини-сфера.
+    await expect(face).not.toHaveAttribute('data-shape', 'face', { timeout: 60_000 });
+  });
+
+  test('no voice (S-del): the answer is text without the face and no hint about weights', async () => {
+    // Without PARLEY_TTS=fake the engine is OpenAI without a key: answers stay text and the notice says why.
     test.setTimeout(120_000);
     const window = await launchWithAssistant({ PARLEY_VOICE: 'fake' }, { speak: true, language: 'en' });
     const island = await openAssistant(window);
     await recordFace(island);
-    const hint = island.getByText('Voice "Serena" isn\'t downloaded — open Settings');
 
     await ask(island, 'moods how is it going?');
     await expect(island.getByTestId('assistant-answer')).toContainText('Did you expect that result?', { timeout: 30_000 });
-    await expect(hint).toBeVisible();
+    await expect(island.getByText('Add an OpenAI key in Settings → Assistant to hear answers')).toBeVisible();
     await island.waitForTimeout(1000);
     expect((await faceLog(island)).filter((entry) => entry.shape === 'face')).toEqual([]);
 
@@ -552,9 +723,8 @@ test.describe('помощник на острове', () => {
     await ask(island, 'voice check');
     await expect(island.getByTestId('assistant-answer')).toContainText('Voice note: none.', { timeout: 30_000 });
     await island.waitForTimeout(1000);
-    await expect(hint).toHaveCount(0);
     expect((await faceLog(island)).filter((entry) => entry.shape === 'face')).toEqual([]);
-    // Весов в доме теста нет: скачивание — только по кнопке в Settings.
+    // Весов нет: старый каталог убран при запуске, новых никто не качает.
     const weights = await readdir(path.join(home, 'desktop', 'voice', 'tts')).catch(() => [] as string[]);
     expect(weights.filter((name) => name.endsWith('.gguf'))).toEqual([]);
   });

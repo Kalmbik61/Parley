@@ -7,11 +7,12 @@ import type {
   Params,
   Result,
   SessionRef,
+  WorksSyncSurfaceBatch,
+  WorksSyncSurfaceStatus,
 } from '@parley/protocol';
 import type { BrowserApi } from './browser-types.js';
 import type { AssistantShortcutStatus, SessionVisibilityReport, TtsEngineState } from './island.js';
-import type { AssistantVoice, TtsModelId } from './tts-types.js';
-import type { DownloadProgress, DownloadResult, VoiceApi } from './voice-types.js';
+import type { VoiceApi } from './voice-types.js';
 import type {
   DiffFile,
   DirEntry,
@@ -31,10 +32,9 @@ import type { ActionId } from './keybindings.js';
 import type { WorkLayout } from './layout-types.js';
 import type { NotesFile } from './notes-types.js';
 import type { RecipeSaveRequest, RecipeSaveResult } from './recipe-save.js';
+import type { RemoteCallName, RemoteCalls, RemoteEvent } from './remote-types.js';
+import type { RelaySetupCallName, RelaySetupCalls, RelaySetupEvent } from './relay-setup-types.js';
 import type { Appearance, UiFile } from './ui-types.js';
-
-/** Прогресс скачивания весов нейроголоса (`app:assistant-voice-progress`). */
-export type AssistantVoiceProgress = Omit<DownloadProgress, 'id'> & { id: TtsModelId };
 
 /** Результат `app.saveDiagnostics`: путь готового архива и ответил ли хост на запрос снимка (спека диагностики 2026-10-16, A6). */
 export interface DiagnosticsSaveResult {
@@ -58,7 +58,7 @@ export type HostStatus =
  * Явный view:'terminal' меняет и сохранённый вид сессии; с cardId он несовместим.
  */
 export type FocusTarget =
-  | ({ kind: 'session'; ref: SessionRef } & ({ cardId?: string; view?: never } | { view: 'terminal'; cardId?: never }))
+  | ({ kind: 'session'; ref: SessionRef } & ({ cardId?: string; view?: never } | { view: 'terminal' | 'chat'; cardId?: never }))
   | { kind: 'mail'; projectPath: string; workId: string }
   | { kind: 'room'; projectPath: string; workId: string; roomId: string };
 
@@ -80,6 +80,74 @@ export interface UpdateInfo {
   url: string;
 }
 
+/** Почему проверка новой версии не ответила. */
+export type UpdateCheckFailure =
+  | 'network' // нет ответа, обрыв, таймаут, 5xx и прочие не-2xx, кроме ниже
+  | 'rate_limited' // 403 или 429: лимит GitHub для запросов без токена
+  | 'bad_response'; // ответ пришёл, но не годится: 404, больше предела, не JSON, не стабильный релиз
+
+/** Итог проверки — по кнопке «Check now» или по расписанию. */
+export type UpdateCheckResult =
+  | { kind: 'current'; latest: string; checkedAt: number } // последний релиз не новее запущенной версии
+  | { kind: 'available'; latest: string; checkedAt: number } // есть новее
+  | { kind: 'failed'; reason: UpdateCheckFailure; checkedAt: number }
+  | { kind: 'unavailable' }; // окно не собрано или PARLEY_UPDATE_CHECK=off
+
+/** Сведения для раздела Settings → About (`app:about-info`). */
+export interface AboutInfo {
+  /** `app.getVersion()` собранного окна; `null` — разработка (как `appVersion` в `ipc.ts`). */
+  version: string | null;
+  /** Сборка: короткий SHA (8 знаков), дата коммита `YYYY-MM-DD`, правки отслеживаемых файлов. Нет git — `null`. */
+  commit: string | null;
+  commitDate: string | null;
+  dirty: boolean;
+  arch: string; // process.arch
+  electron: string; // process.versions.electron
+  chrome: string; // process.versions.chrome
+  node: string; // process.versions.node
+  os: string; // `macOS ${process.getSystemVersion()}`
+  /** Путь `.app`; не из `.app` и не собранное окно — `null`. Домашний каталог заменён на `~`. */
+  appPath: string | null;
+  /** `parleyHome()`; домашний каталог заменён на `~`. */
+  dataDir: string;
+  /** Проверка возможна вообще: `updateCheckAllowed(env, app.isPackaged)`. */
+  updateChecks: boolean;
+  /** Последняя завершённая проверка, ручная или по расписанию; `null` — ещё не было. */
+  lastCheck: UpdateCheckResult | null;
+}
+
+/** Почему попытка самообновления отказала (спека self-update §5.1). */
+export type UpdateFailure =
+  | 'network' // нет ответа, не 2xx, обрыв, вышло время ожидания
+  | 'too_large' // файл больше предела
+  | 'checksum' // архива нет в SHA256SUMS.txt или хэш не совпал
+  | 'bad_archive' // не распаковался, нет Parley.app, чужая версия или идентификатор, не снялся карантин
+  | 'disk' // ошибка записи: каталог загрузки, каталог рядом с приложением, файл сценария
+  | 'cannot_replace'; // к моменту установки заменить себя уже нельзя
+
+/** Состояние самообновления; живёт в main, окно получает его событием (спека self-update §5.1). */
+export type UpdateState =
+  | { phase: 'idle' }
+  | { phase: 'available'; version: string; url: string; canInstall: boolean }
+  | { phase: 'downloading'; version: string; url: string; received: number; total: number | null }
+  | { phase: 'verifying'; version: string; url: string }
+  | { phase: 'ready'; version: string; url: string }
+  | { phase: 'failed'; version: string; url: string; reason: UpdateFailure };
+
+/** Код отказа в файле итога замены: пять от сценария и `helper` от main (спека self-update §5.5). */
+export type UpdateResultFailure =
+  | 'still_running'
+  | 'no_app'
+  | 'swap_failed'
+  | 'restore_failed'
+  | 'launch_failed'
+  | 'helper';
+
+/** Итог замены, прочитанный новым окном при старте. */
+export type UpdateResult =
+  | { kind: 'updated'; version: string }
+  | { kind: 'failed'; version: string; reason: UpdateResultFailure };
+
 /**
  * Ответ окна на `app:confirm-close` (кусок 7.3a): `close` — «Don't save» или «Save all», у
  * которого удались все записи; `cancel` — «Cancel» или ошибка записи, окно остаётся.
@@ -90,7 +158,16 @@ export type CloseAnswer = 'close' | 'cancel';
  * Единственный мост между рендерером и хостом. Рендерер не видит ни Node, ни
  * Electron напрямую — только это, отданное прелоадом через `contextBridge`.
  */
+/** Локальные bounded-пачки P1; подписка запрашивает coherent replay, не works.list. */
+export interface WorksSyncBridge {
+  subscribe(batch: (batch: WorksSyncSurfaceBatch) => void | Promise<void>, status: (status: WorksSyncSurfaceStatus) => void): () => void;
+  retry(): void;
+}
+
 export interface ParleyBridge {
+  worksSync: WorksSyncBridge;
+  /** Resolved interface language for this launch, available before the first render. */
+  locale(): import('@parley/core/i18n').AppLocale;
   call<M extends MethodName>(method: M, params: Params<M>): Promise<Result<M>>;
   notify<N extends NotificationName>(method: N, params: Params<N>): void;
   on<E extends EventName>(event: E, listener: (data: EventData<E>) => void): () => void;
@@ -122,6 +199,10 @@ export interface ParleyBridge {
      * перезапускают. `null` — окно не собрано (`pnpm dev`, E2E), и сверять нечего.
      */
     version(): Promise<string | null>;
+    /** Сведения о сборке и окружении для Settings → About (`app:about-info`). */
+    aboutInfo(): Promise<AboutInfo>;
+    /** «Check now»: проверка новой версии с итогом; ответ всегда приходит, исключений нет. */
+    checkForUpdates(): Promise<UpdateCheckResult>;
     restartHost(): Promise<void>;
     /** «Retry» экрана «No connection to host»: подключение заново, с короткой паузой (fix-final-b). */
     reconnect(): Promise<void>;
@@ -152,18 +233,9 @@ export interface ParleyBridge {
     assistantShortcutSuspend(on: boolean): void;
     islandShortcut(): Promise<AssistantShortcutStatus>;
     islandShortcutSuspend(on: boolean): void;
-    /** Каталог нейроголосов помощника (план 3b, B15) с отметкой «скачан». */
-    assistantVoices(): Promise<AssistantVoice[]>;
-    /** Качает веса голоса — только по кнопке (E5); прогресс — `onAssistantVoiceProgress`. */
-    assistantVoiceDownload(): Promise<DownloadResult>;
-    /** Отмена идущего скачивания весов (D5). */
-    assistantVoiceCancel(): Promise<void>;
-    /** Удаление весов (D5): дальше ответы текстом, само ничего не качается. */
-    assistantVoiceRemove(): Promise<void>;
-    /** Состояние движка: `warming` — «Preparing voice…» (Р7). */
+    /** Состояние движка: `no-key` — ключ OpenAI не сохранён. */
     assistantVoiceState(): Promise<TtsEngineState>;
     onAssistantVoiceState(listener: (state: TtsEngineState) => void): () => void;
-    onAssistantVoiceProgress(listener: (progress: AssistantVoiceProgress) => void): () => void;
     /**
      * Заметки к диффу сессии (кусок 8.4a, спека 11.4), `main/notes-store.ts`. Битый файл — пустые
      * заметки, а corruptedTo — имя, под которым его сохранили рядом: путь `notes/` лежит вне корней
@@ -228,6 +300,8 @@ export interface ParleyBridge {
      * 'clipboard'; null — картинки нет или в буфере есть текст.
      */
     saveDropImage(source: 'clipboard'): Promise<string | null>;
+    /** Копия внешнего изображения в drops/: доступна CLI независимо от прав на исходный каталог. */
+    importDropImage(absPath: string): Promise<string>;
     /**
      * Миниатюра картинки «Chat» для чипов поля ввода и ленты, для картинок из результатов инструментов и их просмотра
      * (`main/image-thumbnail.ts`): data-URL по длинной стороне не больше `maxPx`. `maxPx` — целое 64–2048, без него и вне
@@ -245,12 +319,34 @@ export interface ParleyBridge {
     /** Ответ на `app:confirm-close` (`app:close-answer`). */
     answerClose(answer: CloseAnswer): void;
     /**
-     * Новая версия на GitHub (V6 плана релиза 0.1.0). При подписке отдаёт слушателю уже найденное (`app:get-update`:
-     * main мог найти релиз, пока окно грузилось или показывало «Connecting…»), дальше — каждое событие
-     * `app:update-available` от проверки main; одна и та же версия может прийти не раз (проверка — раз в сутки).
-     * Проверка выключена переключателем или `PARLEY_UPDATE_CHECK=off` — не приходит ничего.
+     * Самообновление (спека self-update §5.1). Состояние живёт в main (`app:get-update-state`): окно получает его
+     * событием `app:update-state` и по запросу. Подписчик получает текущее состояние сразу, как прежде получал
+     * найденное, дальше — каждое изменение (`idle`, если проверка выключена или ничего не найдено). Ни один вызов
+     * ниже не принимает версию, адрес или путь: выбранный релиз держит main.
      */
-    onUpdateAvailable(listener: (info: UpdateInfo) => void): () => void;
+    getUpdateState(): Promise<UpdateState>;
+    onUpdateState(listener: (state: UpdateState) => void): () => void;
+    /** `available` (с `canInstall`) или `failed` → `downloading`; из прочих состояний — ничего. */
+    downloadUpdate(): Promise<void>;
+    /** `downloading` и `verifying` → `available` с последней найденной версией. */
+    cancelUpdateDownload(): Promise<void>;
+    /** `ready` → намерение замены и обычный выход («Restart now»); из прочих состояний — ничего. */
+    installUpdate(): Promise<void>;
+    /** Итог прошлой замены, прочитанный при старте: отдаётся один раз, дальше `null`. */
+    takeUpdateResult(): Promise<UpdateResult | null>;
+  };
+  /**
+   * Settings → Remote access (mobile spec 12): the local control socket of the bridge, through main. The window
+   * never goes through the relay. Refusals of the bridge keep their code (`decodeIpcError`: `stale_request`, …).
+   */
+  remote: {
+    call<N extends RemoteCallName>(name: N, params: RemoteCalls[N]['params']): Promise<RemoteCalls[N]['result']>;
+    on(listener: (event: RemoteEvent) => void): () => void;
+  };
+  /** The relay setup wizard over SSH (mobile spec 6.7). Credentials go to main and never come back. */
+  relaySetup: {
+    call<N extends RelaySetupCallName>(name: N, params: RelaySetupCalls[N]['params']): Promise<RelaySetupCalls[N]['result']>;
+    on(listener: (event: RelaySetupEvent) => void): () => void;
   };
   /**
    * Файловый API main (спека 10.7): `stat` и `locate` — с этапа 5, `list`, `readText`,
@@ -261,8 +357,12 @@ export interface ParleyBridge {
   files: {
     /** До 200 путей; `null` — пути нет или он вне корня. */
     stat(root: FileRoot, paths: string[]): Promise<Array<FileStat | null>>;
-    /** До 200 путей; корень ищется только среди корней работы workKey; `~` раскрывает main. */
-    locate(workKey: string, absPaths: string[]): Promise<Array<Located | null>>;
+    /**
+     * До 200 путей; корень ищется только среди корней работы workKey; `~` раскрывает main.
+     * `options.external` (2026-10-31): существующий путь вне корней отдаётся с корнем `external` и абсолютным
+     * `relPath` (только чтение); без флага — `null`, как раньше.
+     */
+    locate(workKey: string, absPaths: string[], options?: { external?: boolean }): Promise<Array<Located | null>>;
     /** dir относительный, '' — корень; без `.git` и каталога состояния (`.parley`, `.harnas`), только файлы, папки и симлинки. */
     list(root: FileRoot, dir: string): Promise<DirEntry[]>;
     /** Больше 20 МБ — `files:too-large`; не обычный файл — `bad_request`. */

@@ -127,6 +127,25 @@ afterEach(() => {
 });
 
 describe('PermissionCard', () => {
+  it('shows the requested action and sends the specific ACP option', async () => {
+    render(<Card item={permission({
+      permissionOptions: [
+        { optionId: 'session-only', name: 'Approve for this session', kind: 'allow_always' },
+        { optionId: 'revision', name: 'Revise', kind: 'reject_once' },
+      ],
+      permissionPreview: [
+        { type: 'text', text: 'Write the release notes to notes.md' },
+        { type: 'diff', path: 'notes.md', oldText: 'before', newText: 'after' },
+      ],
+    })} />);
+    expect(screen.getByText('Write the release notes to notes.md')).toBeTruthy();
+    expect(screen.getByTestId('card-after').textContent).toBe('after');
+    expect(screen.queryByTestId('card-deny-message')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve for this session' }));
+    await waitFor(() => expect(decideCalls()).toHaveLength(1));
+    expect(lastDecision()).toEqual({ kind: 'permission', behavior: 'allow', optionId: 'session-only' });
+  });
+
   it('ждёт — команда, описание и три действия; нажатие «Allow» шлёт allow', async () => {
     render(<Card item={permission()} />);
     const card = screen.getByTestId('chat-card');
@@ -286,6 +305,91 @@ describe('PermissionCard', () => {
 });
 
 describe('QuestionCard', () => {
+  it('can open the native hook inspector after explicitly requesting review in Chat', () => {
+    useLayoutStore.getState().hydrate(WORK, openTab(emptyLayout(), { kind: 'terminal', id: TAB, sessionId: 's-01', view: 'chat' }));
+    render(<Card item={question({ toolName: 'codex_startup', via: 'terminal', state: 'answered', answers: { Hooks: 'Review hooks' } })} />);
+    fireEvent.click(screen.getByRole('button', { name: S.chat.openTerminal }));
+    const tab = groups(useLayoutStore.getState().layouts[WORK]!).flatMap(group => group.tabs).find(entry => entry.id === TAB);
+    expect(tab).toMatchObject({ view: 'terminal' });
+    expect(decideCalls()).toHaveLength(0);
+  });
+
+  it('submits an async Codex option using the original card ID and full title', async () => {
+    const cardId = JSON.stringify(['request_user_input_async', 'call-color', 0]);
+    render(<Card item={question({ id: cardId, cardId, toolName: 'request_user_input_async', via: 'terminal',
+      questions: [question().questions[0]!] })} />);
+    fireEvent.click(option('Pear'));
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await waitFor(() => expect(decideCalls()).toHaveLength(1));
+    expect(decideCalls()[0]!.params).toEqual({ ref: REF, cardId,
+      decision: { kind: 'question', answers: { 'Which fruit?': 'Pear' } } });
+  });
+
+  it('shows confirmation pending from the host after remount and offers no second submission', () => {
+    const item = question({ toolName: 'request_user_input_async', via: 'terminal',
+      questions: [question().questions[0]!], codexAnswerPending: true });
+    const view = render(<Card item={item} />);
+    view.unmount();
+    render(<Card item={item} />);
+    expect(screen.getByRole('status').textContent).toBe('Waiting for Codex to confirm');
+    expect(screen.queryByTestId('card-submit')).toBeNull();
+    expect(decideCalls()).toHaveLength(0);
+  });
+
+  it('offers Terminal when the Codex answer could not be sent', async () => {
+    bridge.setHandler('feed.decide', () => ({ applied: false, state: 'pending' as const }));
+    useLayoutStore.getState().hydrate(WORK, openTab(emptyLayout(), { kind: 'terminal', id: TAB, sessionId: 's-01', view: 'chat' }));
+    render(<Card item={question({ toolName: 'request_user_input_async', via: 'terminal', questions: [question().questions[0]!] })} />);
+    fireEvent.click(option('Pear'));
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Answer not sent'));
+    fireEvent.click(screen.getByRole('button', { name: S.chat.openTerminal }));
+    const tab = groups(useLayoutStore.getState().layouts[WORK]!).flatMap(group => group.tabs).find(entry => entry.id === TAB);
+    expect(tab).toMatchObject({ view: 'terminal' });
+  });
+
+  it('shows direct input for a text-only async Codex question and sends the existing answers shape', async () => {
+    const cardId = JSON.stringify(['request_user_input_async', 'call-text', 1]);
+    const item = question({ id: cardId, cardId, toolName: 'request_user_input_async', via: 'terminal',
+      questions: [{ question: 'Give one example.', header: null, options: [], multiSelect: false }] });
+    const view = render(<Card item={item} />);
+    expect(screen.queryByTestId('card-other')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Give one example.' })).toBeTruthy();
+    expect((screen.getByTestId('card-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByTestId('card-other-text'), { target: { value: '   ' } });
+    expect((screen.getByTestId('card-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByTestId('card-other-text'), { target: { value: ' My example ' } });
+    view.unmount();
+    render(<Card item={item} />);
+    expect((screen.getByTestId('card-other-text') as HTMLInputElement).value).toBe(' My example ');
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await waitFor(() => expect(decideCalls()).toHaveLength(1));
+    expect(decideCalls()[0]!.params).toEqual({ ref: REF, cardId,
+      decision: { kind: 'question', answers: { 'Give one example.': 'My example' } } });
+  });
+
+  it('sends structured selections and text keyed by field ID', async () => {
+    render(<Card item={question({ questions: [
+      {
+        question: 'Channels?', header: null, multiSelect: true,
+        options: [{ label: 'Stable, stable', value: 'stable', description: null }, { label: 'Beta', value: 'beta', description: null }],
+        field: { id: 'channels', type: 'choice', required: true },
+      },
+      {
+        question: 'Note?', header: null, options: [], multiSelect: false,
+        field: { id: 'note', type: 'text', required: true },
+      },
+    ] })} />);
+    expect(screen.queryByTestId('card-other')).toBeNull();
+    fireEvent.click(option('Stable, stable'));
+    fireEvent.click(option('Beta'));
+    fireEvent.click(screen.getByTestId('card-next'));
+    fireEvent.change(screen.getByTestId('card-other-text'), { target: { value: 'Free text' } });
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await waitFor(() => expect(decideCalls()).toHaveLength(1));
+    expect(lastDecision()).toEqual({ kind: 'question', answers: {}, values: { channels: ['stable', 'beta'], note: 'Free text' } });
+  });
+
   it('uses the shared answer serializer for chat/island parity', () => {
     expect(chatAnswerOf).toBe(sharedAnswerOf);
   });
@@ -315,6 +419,17 @@ describe('QuestionCard', () => {
     fireEvent.click(screen.getByTestId('card-submit'));
     await waitFor(() => expect(decideCalls()).toHaveLength(1));
     expect(lastDecision()).toEqual({ kind: 'question', answers: { 'Which fruit?': 'Mango' } });
+  });
+
+  it('sends native Qwen multi-select choices and custom text without splitting commas', async () => {
+    render(<Card item={question({ id: 'qwen-dialog:test', via: 'terminal', questions: [question().questions[1]!] })} />);
+    fireEvent.click(option('Nuts'));
+    fireEvent.click(screen.getByTestId('card-other'));
+    fireEvent.change(screen.getByTestId('card-other-text'), { target: { value: 'Red, white' } });
+    fireEvent.click(screen.getByTestId('card-submit'));
+    await waitFor(() => expect(decideCalls()).toHaveLength(1));
+    expect(lastDecision()).toEqual({ kind: 'question', answers: { 'Which toppings?': 'Nuts, Red, white' },
+      values: { choices: ['Nuts'], other: 'Red, white' } });
   });
 
   it('multiSelect — «Other» добавляется к выбранным подписям', async () => {

@@ -19,8 +19,18 @@ export function createConsentHandlers(deps: { consents: ConsentsService; home: s
     'trust.revoke': Handler<'trust.revoke'>;
   } = {
     'consents.list': async () => ({ items: deps.consents.list() }),
-    // Окно и остров — один сокет хоста, оба пишут доверие от `window`; Telegram зовёт сервис напрямую с `telegram`.
-    'consents.decide': async (params) => deps.consents.decide(params.id, params.decision, 'window'),
+    // Окно и остров — один сокет хоста, оба пишут доверие от `window`; мост телефонов (роль `remote`) — от `phone`;
+    // Telegram зовёт сервис напрямую с `telegram`.
+    'consents.decide': async (params, request) => {
+      const by = request.client.role === 'remote' ? 'phone' : 'window';
+      // Смена роли, которую человек видел на карточке замены (спека 2026-11-12, 2.4), — шестым аргументом.
+      if (params.roleChange !== undefined) {
+        return deps.consents.decide(params.id, params.decision, by, params.enabled, params.revision, params.roleChange);
+      }
+      return params.enabled === undefined && params.revision === undefined
+        ? deps.consents.decide(params.id, params.decision, by)
+        : deps.consents.decide(params.id, params.decision, by, params.enabled, params.revision);
+    },
     'trust.list': async () => ({ folders: await listTrust(deps.home) }),
     // Realpath папки берёт сам `isTrusted`: путь через символическую ссылку — та же папка, что в `trust.json`.
     'trust.check': async (params) => ({ trusted: await isTrusted(params.folder, deps.home) }),

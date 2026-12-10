@@ -7,9 +7,10 @@
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { Result } from '@parley/protocol';
+import { KIMI_LAUNCH_MODES_FEATURE, type Result } from '@parley/protocol';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setAppLocale } from '../../../shared/app-locale.js';
 import { DEFAULT_RESOURCE_LIMITS } from '@parley/core/resource-policy';
 import { S } from '../../../shared/strings.js';
 import { DEFAULT_UI } from '../../../shared/ui-types.js';
@@ -96,6 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setAppLocale('en');
   vi.mocked(toast).mockClear();
 });
 
@@ -136,6 +138,49 @@ async function addAgent(times = 1): Promise<void> {
   for (let i = 0; i < times; i += 1) fireEvent.click(button(S.dialogs.newSession.addAgent));
   await act(async () => {});
 }
+
+describe('localized builtin options', () => {
+  const roleIds = ['feature-lead', 'planner', 'architect', 'critic', 'executor', 'reviewer', 'verifier', 'debugger', 'researcher'];
+  const englishRoles = ['Feature Lead', 'Planner', 'Architect', 'Critic', 'Executor', 'Reviewer', 'Verifier', 'Debugger', 'Researcher'];
+  const recipeIds = ['plan-build', 'review', 'debug'];
+  const englishRecipes = ['Plan & build', 'Review', 'Debug'];
+  const debugDescription = 'Reproduce a failure, isolate its cause and prove a minimal repair.';
+  it.each([
+    ['en', englishRoles, englishRecipes, debugDescription],
+    ['ru', ['Руководитель разработки', 'Планировщик', 'Архитектор', 'Критик', 'Исполнитель', 'Рецензент', 'Проверяющий', 'Специалист по отладке', 'Исследователь'],
+      ['Планирование и реализация', 'Рецензирование', 'Отладка'], 'Воспроизведите сбой, изолируйте его причину и проверьте минимальное исправление.'],
+  ] as const)('renders all nine roles and three recipes in %s', async (locale, roles, recipes, description) => {
+    setAppLocale(locale);
+    bridge.setHandler('roles.list', async () => ({
+      roles: roleIds.map((id, i) => ({ id: `builtin:${id}`, source: 'builtin', name: englishRoles[i]!, description: '', provider: 'codex', model: null, effort: null, readOnly: false })),
+      partial: false,
+      diagnostics: [],
+    }));
+    bridge.setHandler('recipes.list', async () => ({
+      entries: recipeIds.map((id, i) => ({
+        status: 'valid',
+        recipe: { id: `builtin:${id}`, source: 'builtin', name: englishRecipes[i]!, description: i === 2 ? debugDescription : '', mode: 'free', agents: [], playbook: 'Original playbook' },
+        agents: [],
+      })),
+      partial: false,
+      diagnostics: [],
+    }));
+    await renderDialog({ work: { projectPath: PROJECT, workId: 'w-01' }, room: true });
+    const rolePicker = screen.getAllByRole('combobox', { name: S.dialogs.newSession.roleField })[0]!;
+    await waitFor(() => expect(rolePicker.hasAttribute('data-disabled')).toBe(false));
+    fireEvent.keyDown(rolePicker, { key: 'ArrowDown' });
+    for (const name of roles) {
+      expect(await screen.findByRole('option', { name: (option) => option.includes(name) })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('option', { name: (option) => option.includes(roles[4]) }));
+
+    const recipePicker = screen.getByRole('combobox', { name: S.recipes.field });
+    fireEvent.keyDown(recipePicker, { key: 'ArrowDown' });
+    for (const name of recipes) expect(await screen.findByRole('option', { name })).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: recipes[2] }));
+    expect(await screen.findByText(description)).toBeTruthy();
+  });
+});
 
 describe('NewSessionOrRoomDialog — вид и состав (1.5)', () => {
   it('один агент: заголовок New session, подсказка, сводка, Start session; звезды ведущего нет', async () => {
@@ -1474,6 +1519,57 @@ describe('рецепты комнат (P26, спека рецептов 6.1, 6.2
     expect(callsOf('sessions.create').map((call) => call.worktree)).toEqual([false, false, false, false]);
   });
 
+  it('не git-проект: у выбранного Autonomous видна подсказка про Git; в git-проекте и при другом режиме её нет', async () => {
+    bridge.setHandler('worktrees.available', async () => ({ available: false, gitRoot: false }));
+    await renderDialog();
+    await pick('Plan & build');
+    expect(screen.queryByText(/^Autonomous mode needs a Git repository/)).toBeNull();
+    await chooseOption(modeSelect(), 'Autonomous');
+    expect(screen.getByText(/^Autonomous mode needs a Git repository at the project root\./)).toBeTruthy();
+    cleanup();
+    bridge.calls.length = 0;
+    bridge.setHandler('worktrees.available', async () => ({ available: true, gitRoot: true }));
+    await renderDialog();
+    await pick('Plan & build');
+    await chooseOption(modeSelect(), 'Autonomous');
+    await waitFor(() => expect(screen.queryByText(/^Autonomous mode needs a Git repository/)).toBeNull());
+  });
+
+  it('git-подкаталог (available, но не корень): у выбранного Autonomous видна подсказка', async () => {
+    bridge.setHandler('worktrees.available', async () => ({ available: true, gitRoot: false }));
+    await renderDialog();
+    await pick('Plan & build');
+    await chooseOption(modeSelect(), 'Autonomous');
+    expect(await screen.findByText(/^Autonomous mode needs a Git repository at the project root\./)).toBeTruthy();
+  });
+
+  it('ответ worktrees.available ещё не пришёл: у выбранного Autonomous подсказки нет', async () => {
+    bridge.setHandler('worktrees.available', () => new Promise<never>(() => {}));
+    await renderDialog();
+    await pick('Plan & build');
+    await chooseOption(modeSelect(), 'Autonomous');
+    await act(async () => {});
+    expect(screen.queryByText(/^Autonomous mode needs a Git repository/)).toBeNull();
+  });
+
+  it('worktrees.available упал: у выбранного Autonomous подсказки нет', async () => {
+    bridge.setHandler('worktrees.available', async () => { throw Object.assign(new Error('boom'), { code: 'internal' }); });
+    await renderDialog();
+    await pick('Plan & build');
+    await chooseOption(modeSelect(), 'Autonomous');
+    await act(async () => {});
+    expect(screen.queryByText(/^Autonomous mode needs a Git repository/)).toBeNull();
+  });
+
+  it('старый хост без gitRoot: у выбранного Autonomous подсказки нет', async () => {
+    bridge.setHandler('worktrees.available', async () => ({ available: false }));
+    await renderDialog();
+    await pick('Plan & build');
+    await chooseOption(modeSelect(), 'Autonomous');
+    await act(async () => {});
+    expect(screen.queryByText(/^Autonomous mode needs a Git repository/)).toBeNull();
+  });
+
   it('сбой строки: комнаты и рецепта нет, итог по строке; Retry создаёт только упавших и комнату с mode и снимком', async () => {
     let fail = true;
     bridge.setHandler('sessions.create', async (params) => {
@@ -1831,7 +1927,7 @@ describe('бюджет работы при старте (P37)', () => {
     await screen.findByRole('button', { name: 'Retry' });
     await act(async () => {});
     // Свободен один слот из трёх (занято два: прежняя и запущенная), и нужен один — упавшей строке.
-    expect(budgetLine()).toBe('2 of 3 sessions running · 40 starts left this hour');
+    expect(budgetLine()).toBe(`2 of 3 sessions running · ${DEFAULT_RESOURCE_LIMITS.workLaunches} starts left this hour`);
     expect(blocked()).toBeNull();
     expect(button('Retry').disabled).toBe(false);
   });
@@ -2242,14 +2338,63 @@ describe('NewSessionOrRoomDialog — Lean agent sessions (C2.2)', () => {
     expect('lean' in (callsOf('sessions.create')[0] as Record<string, unknown>)).toBe(false);
   });
 
-  it('одиночная сессия: чекбокс «Lean session» по умолчанию снят, без галочки поля lean нет — даже при включённой настройке', async () => {
+  it('одиночная сессия при leanAgents = true: галочка стоит, sessions.create получает lean: true', async () => {
     stubLean(true);
+    const { onOpenChange } = await renderDialog();
+    expect(isChecked(leanBox())).toBe(true);
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(leanOf()).toEqual([true]);
+  });
+
+  it('одиночная сессия при leanAgents = false: галочка снята, поле lean не уходит', async () => {
+    stubLean(false);
     const { onOpenChange } = await renderDialog();
     expect(isChecked(leanBox())).toBe(false);
     fireEvent.click(button('Start session'));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(callsOf('sessions.create')).toHaveLength(1);
     expect('lean' in (callsOf('sessions.create')[0] as Record<string, unknown>)).toBe(false);
+  });
+
+  it('человек снял галочку, а настройки пришли позже (новый мост) — она остаётся снятой', async () => {
+    stubLean(true);
+    const view = render(<NewSessionOrRoomDialog open bridge={bridge} work={null} room={false} onOpenChange={vi.fn()} />);
+    await act(async () => {});
+    expect(isChecked(leanBox())).toBe(true);
+    fireEvent.click(leanBox());
+    expect(isChecked(leanBox())).toBe(false);
+    // Новый мост: настройки спрашиваются заново в том же открытии, ответ приходит после правки человека.
+    const next = createFakeBridge();
+    next.setHandler('roles.list', async () => ({ roles: [], diagnostics: [], partial: false }));
+    next.setHandler('providers.list', async () => ({ providers: PROVIDERS }));
+    next.setHandler('worktrees.available', async () => ({ available: true }));
+    next.setHandler('settings.get', async () => ({ config: { leanAgents: true } as never, locked: {} }));
+    view.rerender(<NewSessionOrRoomDialog open bridge={next} work={null} room={false} onOpenChange={vi.fn()} />);
+    await act(async () => {});
+    expect(isChecked(leanBox())).toBe(false);
+  });
+
+  it('галочка стояла, а новый мост не отдал leanAgents: чекбокс скрыт, Start session уходит без lean', async () => {
+    stubLean(true);
+    const onOpenChange = vi.fn();
+    const view = render(<NewSessionOrRoomDialog open bridge={bridge} work={null} room={false} onOpenChange={onOpenChange} />);
+    await act(async () => {});
+    expect(isChecked(leanBox())).toBe(true);
+    const next = createFakeBridge();
+    next.setHandler('roles.list', async () => ({ roles: [], diagnostics: [], partial: false }));
+    next.setHandler('providers.list', async () => ({ providers: PROVIDERS }));
+    next.setHandler('worktrees.available', async () => ({ available: true }));
+    next.setHandler('sessions.create', async (params) => ({ ref: { projectPath: params.projectPath, workId: params.workId ?? '', sessionId: 's-01' } }));
+    next.setHandler('settings.get', async () => ({ config: {} as never, locked: {} }));
+    view.rerender(<NewSessionOrRoomDialog open bridge={next} work={null} room={false} onOpenChange={onOpenChange} />);
+    await act(async () => {});
+    expect(screen.queryByRole('checkbox', { name: 'Lean session' })).toBeNull();
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    const calls = next.calls.filter((call) => call.method === 'sessions.create');
+    expect(calls).toHaveLength(1);
+    expect('lean' in (calls[0]?.params as Record<string, unknown>)).toBe(false);
   });
 
   it('одиночная сессия с галочкой уходит с lean: true', async () => {
@@ -2273,18 +2418,18 @@ describe('NewSessionOrRoomDialog — Lean agent sessions (C2.2)', () => {
     expect(leanOf()).toEqual([false, false]);
   });
 
-  it('новое открытие начинается со снятой галочкой', async () => {
-    stubLean(false);
+  it('новое открытие начинается с галочки по настройке, а не с правки прошлого открытия', async () => {
+    stubLean(true);
     const view = render(
       <NewSessionOrRoomDialog open bridge={bridge} work={null} room={false} onOpenChange={vi.fn()} />,
     );
     await act(async () => {});
     fireEvent.click(leanBox());
-    expect(isChecked(leanBox())).toBe(true);
+    expect(isChecked(leanBox())).toBe(false);
     view.rerender(<NewSessionOrRoomDialog open={false} bridge={bridge} work={null} room={false} onOpenChange={vi.fn()} />);
     view.rerender(<NewSessionOrRoomDialog open bridge={bridge} work={null} room={false} onOpenChange={vi.fn()} />);
     await act(async () => {});
-    expect(isChecked(leanBox())).toBe(false);
+    expect(isChecked(leanBox())).toBe(true);
   });
 });
 
@@ -2442,5 +2587,201 @@ describe('NewSessionOrRoomDialog — «Put them in a room»', () => {
     fireEvent.click(button('Create room'));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(callsOf('rooms.create')).toHaveLength(1);
+  });
+});
+
+
+describe('OpenCode in the dialog (spec 2026-11-12, 4.8)', () => {
+  const OPENCODE = { id: 'opencode', label: 'OpenCode', available: true, family: 'opencode' as const, version: '2.2.7' };
+  const roles = [
+    { id: 'builtin:planner', name: 'Planner', source: 'builtin' as const, provider: 'claude', description: 'Plan', model: null, effort: null, readOnly: true, models: { claude: null, codex: null } },
+    { id: 'builtin:executor', name: 'Executor', source: 'builtin' as const, provider: 'claude', description: 'Do', model: null, effort: null, readOnly: false, models: { claude: null, codex: null } },
+  ];
+  const roleControl = () => within(rows()[0]!).getByRole('combobox', { name: 'Role' });
+  beforeEach(() => {
+    bridge.setHandler('providers.list', async () => ({ providers: [...PROVIDERS, OPENCODE] }));
+    bridge.setHandler('roles.list', async () => ({ roles, diagnostics: [], partial: false }));
+  });
+
+  it('read-only roles stay selectable on OpenCode, and the row says what read-only means there', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'OpenCode'));
+    fireEvent.keyDown(roleControl(), { key: 'ArrowDown' });
+    expect((await screen.findByRole('option', { name: /Planner/ })).getAttribute('aria-disabled')).not.toBe('true');
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await chooseOption(roleControl(), /Planner/);
+    expect((providerRadio(0, 'OpenCode') as HTMLButtonElement).disabled).toBe(false);
+    const note = rows()[0]!.querySelector('[data-role-note]');
+    expect(note?.textContent).toBe(S.roles.opencodeReadOnlyNote);
+    expect(S.roles.opencodeReadOnlyNote).toContain('Parley tools stay allowed');
+    expect(S.roles.opencodeReadOnlyNote).toContain('execute can read the network');
+  });
+
+  it('no note for a writable role, and none on another provider', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'OpenCode'));
+    await chooseOption(roleControl(), /Executor/);
+    expect(rows()[0]!.querySelector('[data-role-note]')).toBeNull();
+    fireEvent.click(providerRadio(0, 'Claude'));
+    await chooseOption(roleControl(), /Planner/);
+    expect(rows()[0]!.querySelector('[data-role-note]')).toBeNull();
+  });
+});
+
+describe('Kimi Code in the dialog', () => {
+  const nativeKimi = {
+    id: 'kimi', label: 'Kimi Code', available: true, version: '2.7.3', effort: true,
+    models: [
+      { id: 'alpha', label: 'Alpha', efforts: null },
+      { id: 'beta', label: 'Beta', efforts: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }, { id: 'max', label: 'Max' }] },
+    ],
+  };
+
+  function setLaunchSupport(supported: boolean) {
+    useHostStore.setState({ status: {
+      state: 'connected', hostVersion: '0.4.0', methods: [...REQUIRED_METHODS],
+      features: supported ? [KIMI_LAUNCH_MODES_FEATURE] : [],
+    } });
+  }
+
+  beforeEach(() => {
+    setLaunchSupport(true);
+    bridge.setHandler('providers.list', async () => ({ providers: [...PROVIDERS, nativeKimi] }));
+  });
+
+  const modeSelect = () => within(rows()[0]!).getByRole('combobox', { name: 'Kimi permission mode' });
+
+  it.each([
+    ['Always Ask', 'manual'], ['Automatic / Ask When Needed', 'yolo'], ['Full access / Never Ask', 'auto'],
+  ])('submits %s as %s', async (label, kimiPermissionMode) => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    await chooseOption(modeSelect(), label);
+    expect(screen.getByText(/new conversation in execution mode/i)).toBeDefined();
+    if (kimiPermissionMode === 'auto') expect(screen.getByText(/not change the sandbox or Parley authority/i)).toBeDefined();
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'kimi', kimiPermissionMode });
+  });
+
+  it('shows Use Kimi settings by default and sends no mode field', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    expect(modeSelect().textContent).toContain('Use Kimi settings');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).not.toHaveProperty('kimiPermissionMode');
+  });
+
+  it('does not offer the picker on an older host', async () => {
+    setLaunchSupport(false);
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    expect(within(rows()[0]!).queryByRole('combobox', { name: 'Kimi permission mode' })).toBeNull();
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).not.toHaveProperty('kimiPermissionMode');
+  });
+
+  it('blocks launch if the refreshed host no longer supports the selected mode', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    await chooseOption(modeSelect(), 'Full access / Never Ask');
+    act(() => setLaunchSupport(false));
+    fireEvent.click(button('Start session'));
+    expect(await screen.findByText(/no longer supports this Kimi launch choice/)).toBeDefined();
+    expect(callsOf('sessions.create')).toHaveLength(0);
+    await chooseOption(modeSelect(), 'Use Kimi settings');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).not.toHaveProperty('kimiPermissionMode');
+  });
+
+  it('clears a Kimi permission choice when switching to Codex', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    await chooseOption(modeSelect(), 'Always Ask');
+    fireEvent.click(providerRadio(0, 'Codex'));
+    expect(within(rows()[0]!).queryByRole('combobox', { name: 'Kimi permission mode' })).toBeNull();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    expect(modeSelect().textContent).toContain('Use Kimi settings');
+    fireEvent.click(providerRadio(0, 'Codex'));
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'codex' });
+    expect(callsOf('sessions.create')[0]).not.toHaveProperty('kimiPermissionMode');
+  });
+
+  it('submits catalog model and effort choices to ordinary session creation', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    await chooseOption(modelSelect(0), 'Beta');
+    await chooseOption(effortSelect(0), 'Max');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'kimi', model: 'beta', effort: 'max' });
+  });
+
+  it('omits untouched model and effort choices', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).not.toHaveProperty('model');
+    expect(callsOf('sessions.create')[0]).not.toHaveProperty('effort');
+  });
+
+  it('preserves explicit Default and hides effort for a model without levels', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Kimi Code'));
+    await chooseOption(modelSelect(0), 'Alpha');
+    expect(within(rows()[0]!).queryByLabelText('Effort')).toBeNull();
+    await chooseOption(modelSelect(0), 'Default');
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'kimi', model: null });
+    expect(callsOf('sessions.create')[0]).not.toHaveProperty('effort');
+  });
+});
+
+describe('Qwen Code in the dialog', () => {
+  const QWEN = { id: 'qwen', label: 'Qwen Code', available: true, family: 'qwen' as const, version: '0.27.2' };
+  const roles = [
+    { id: 'builtin:planner', name: 'Planner', source: 'builtin' as const, provider: 'claude', description: 'Plan', model: null, effort: null, readOnly: true, models: { claude: null, codex: null } },
+    { id: 'builtin:executor', name: 'Executor', source: 'builtin' as const, provider: 'claude', description: 'Do', model: null, effort: null, readOnly: false, models: { claude: null, codex: null } },
+  ];
+  const roleControl = () => within(rows()[0]!).getByRole('combobox', { name: 'Role' });
+  beforeEach(() => {
+    bridge.setHandler('providers.list', async () => ({ providers: [...PROVIDERS, QWEN] }));
+    bridge.setHandler('roles.list', async () => ({ roles, diagnostics: [], partial: false }));
+  });
+
+  it('lists Qwen Code; on it the read-only roles are disabled with the reason, the others stay', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Qwen Code'));
+    fireEvent.keyDown(roleControl(), { key: 'ArrowDown' });
+    const planner = await screen.findByRole('option', { name: /Planner/ });
+    expect(planner.getAttribute('aria-disabled')).toBe('true');
+    expect(planner.getAttribute('title')).toBe(S.roles.readOnlyUnavailableOnQwen);
+    expect(screen.getByRole('option', { name: /Executor/ }).getAttribute('aria-disabled')).not.toBe('true');
+  });
+
+  it('a read-only role chosen first turns the Qwen Code pill off with the reason', async () => {
+    await renderDialog();
+    await chooseOption(roleControl(), /Planner/);
+    const pill = providerRadio(0, 'Qwen Code') as HTMLButtonElement;
+    expect(pill.disabled).toBe(true);
+    expect(pill.title).toBe(S.roles.readOnlyUnavailableOnQwen);
+  });
+
+  it('there is no model catalog: a typed model id goes to sessions.create, empty is Default', async () => {
+    await renderDialog();
+    fireEvent.click(providerRadio(0, 'Qwen Code'));
+    const field = within(rows()[0]!).getByLabelText('Model') as HTMLInputElement;
+    expect(field.placeholder).toBe(S.dialogs.newSession.modelTyped);
+    fireEvent.change(field, { target: { value: ' qwen3-coder-plus ' } });
+    fireEvent.click(button('Start session'));
+    await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+    expect(callsOf('sessions.create')[0]).toMatchObject({ provider: 'qwen', model: 'qwen3-coder-plus' });
   });
 });

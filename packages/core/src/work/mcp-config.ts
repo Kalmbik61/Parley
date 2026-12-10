@@ -1,6 +1,7 @@
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'smol-toml';
 import { bothEnv, ENV_PREFIX, LEGACY_ENV_PREFIX, MCP_SERVER_NAME } from '../names.js';
 import type { McpConfigKind } from '../providers.js';
 import { ensureStateDir } from './state-dir.js';
@@ -11,6 +12,12 @@ export const MCP_SERVER_BIN = 'parley-mcp';
 
 /** Скрипт сервера по абсолютному пути — лежит рядом с этим модулем, в `mcp/`. */
 export const MCP_SERVER_ENTRY = fileURLToPath(new URL('../mcp/server.js', import.meta.url));
+
+/** Validate the complete Kimi config before appending a managed TOML block without rewriting the user's bytes. */
+export function validKimiConfigToml(text: string): boolean {
+  try { parse(text); return true; }
+  catch { return false; }
+}
 
 /**
  * Чем запускать сервер. Bin `parley-mcp` есть в PATH только под pnpm-скриптами,
@@ -54,6 +61,11 @@ export interface McpConfigParams {
   /** Родной список скиллов этого запуска сокращён: сервер объявляет это в описании `find_skill`. Только `true` попадает в окружение. */
   skillListReduced?: boolean;
   nativeContextRevision?: string;
+  /**
+   * Ревизия агента сессии (`WorkSession.agentRevision`, спека передачи сессии 6.1): есть только у переведённой на другого
+   * агента. По ней сервер узнаёт, что его процесс остался от прежнего агента, и отказывает в записи.
+   */
+  agentRevision?: string;
   /** Профиль инструментов этого запуска: `PARLEY_TOOL_PROFILE` (и прежняя `HARNAS_TOOL_PROFILE`) в окружении сервера. */
   toolProfile?: ToolProfile;
   /**
@@ -107,6 +119,7 @@ export function mcpConfig({
   skillNavigator,
   skillListReduced,
   nativeContextRevision,
+  agentRevision,
   toolProfile,
   agent,
 }: McpConfigParams): McpConfigFile {
@@ -123,6 +136,7 @@ export function mcpConfig({
             ...(skillNavigator === undefined ? {} : { SKILL_NAVIGATOR: skillNavigator ? '1' : '0' }),
             ...(skillListReduced === true ? { SKILL_LIST_REDUCED: '1' } : {}),
             ...(nativeContextRevision === undefined ? {} : { NATIVE_CONTEXT_REVISION: nativeContextRevision }),
+            ...(agentRevision === undefined ? {} : { AGENT_REVISION: agentRevision }),
             ...(toolProfile === undefined ? {} : { TOOL_PROFILE: toolProfile }),
           }),
           ...agentEnv(agent),
@@ -162,6 +176,13 @@ export const tomlString = (value: string): string =>
 export const CODEX_MCP_STARTUP_TIMEOUT_SEC = 30;
 export const CODEX_MCP_TOOL_TIMEOUT_SEC = 30 * 60 + 60;
 
+/**
+ * Через сколько миллисекунд Claude Code переводит долгий вызов MCP в фон (по умолчанию 120 с): `wait_for`
+ * тогда возвращается с «still running», и агент тратит ход на повторный вызов. Порог — дольше самого долгого
+ * `wait_for` (`MAX_TIMEOUT_SEC`) и ещё минута сверху, как и `CODEX_MCP_TOOL_TIMEOUT_SEC` у Codex. Тест сверяет число с `MAX_TIMEOUT_SEC`.
+ */
+export const CLAUDE_MCP_AUTO_BACKGROUND_MS = (30 * 60 + 60) * 1000;
+
 /** Переменные, которые сервер получает из окружения запускающего: только наше пространство имён, оба префикса. */
 const OWN_VARIABLE = new RegExp(`^(?:${ENV_PREFIX}|${LEGACY_ENV_PREFIX})[A-Z0-9_]+$`);
 /**
@@ -169,7 +190,7 @@ const OWN_VARIABLE = new RegExp(`^(?:${ENV_PREFIX}|${LEGACY_ENV_PREFIX})[A-Z0-9_
  * агента — тоже только свой: хост, поднятый из сессии агента, унаследовал бы её адрес и токен.
  */
 const SESSION_VARIABLES = new Set([
-  ...Object.keys(bothEnv({ WORK_DIR: '', SESSION_ID: '', CHANNEL: '', SKILL_NAVIGATOR: '', SKILL_LIST_REDUCED: '', NATIVE_CONTEXT_REVISION: '', TOOL_PROFILE: '' })),
+  ...Object.keys(bothEnv({ WORK_DIR: '', SESSION_ID: '', CHANNEL: '', SKILL_NAVIGATOR: '', SKILL_LIST_REDUCED: '', NATIVE_CONTEXT_REVISION: '', AGENT_REVISION: '', TOOL_PROFILE: '' })),
   ...Object.keys(bothEnv({ AGENT_URL: '', AGENT_TOKEN: '' })),
 ]);
 
@@ -181,9 +202,10 @@ function codexServerEnv({
   skillNavigator,
   skillListReduced,
   nativeContextRevision,
+  agentRevision,
   toolProfile,
   agent,
-}: Pick<McpConfigParams, 'workDir' | 'sessionId' | 'env' | 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'toolProfile' | 'agent'>): Array<[string, string]> {
+}: Pick<McpConfigParams, 'workDir' | 'sessionId' | 'env' | 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'toolProfile' | 'agent'>): Array<[string, string]> {
   const inherited = Object.entries(env ?? {})
     .filter(
       (entry): entry is [string, string] =>
@@ -197,6 +219,7 @@ function codexServerEnv({
     ...(skillNavigator === undefined ? {} : { SKILL_NAVIGATOR: skillNavigator ? '1' : '0' }),
     ...(skillListReduced === true ? { SKILL_LIST_REDUCED: '1' } : {}),
     ...(nativeContextRevision === undefined ? {} : { NATIVE_CONTEXT_REVISION: nativeContextRevision }),
+    ...(agentRevision === undefined ? {} : { AGENT_REVISION: agentRevision }),
     ...(toolProfile === undefined ? {} : { TOOL_PROFILE: toolProfile }),
   })), ...Object.entries(agentEnv(agent)), ...inherited];
 }
@@ -247,7 +270,7 @@ export async function writeMcpConfig(
   sessionId: string,
   command?: string,
   channel = false,
-  snapshot: Pick<McpConfigParams, 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agent'> = {},
+  snapshot: Pick<McpConfigParams, 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'agent'> = {},
 ): Promise<string> {
   const paths = workPaths(projectPath, workId);
   const file = path.join(paths.mcp, `${sessionId}.json`);

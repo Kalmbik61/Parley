@@ -7,6 +7,7 @@
  * решает таблица подписок здесь (план, кусок 1.6, ревью п.3).
  */
 
+import { hostText } from '../host-text.js';
 import { refKey } from '@parley/protocol';
 import type { SendResult, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
@@ -30,12 +31,14 @@ export interface PtyMethodDeps {
   log?: Log;   // журнал хоста: отброшенный медленный клиент потока (`pty.clientDropped`)
   feed?: Pick<FeedService, 'markSent'>;   // pty.send: метка отправки для журнала задержек (`feed.firstDelta`)
   send?: (params: { ref: SessionRef; text: string; submit: boolean }) => Promise<SendResult>;   // общий отправитель хоста; без него — свой
+  kimiAllowRaw?: (ref: SessionRef, data: string) => boolean;
 }
 
 export interface PtyHandlers {
   ptyAttach: Handler<'pty.attach'>;
   ptyDetach: Handler<'pty.detach'>;
   ptySend: Handler<'pty.send'>;
+  ptyScreenText: Handler<'pty.screenText'>;
   ptyInput: NotificationHandler<'pty.input'>;
   ptyResize: NotificationHandler<'pty.resize'>;
   activitySeen: NotificationHandler<'activity.seen'>;
@@ -127,7 +130,7 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
     ptyAttach: async (params, request) => {
       const handle = deps.pty.get(params.ref);
       if (handle === undefined) {
-        throw new HostError('not_found', `no live PTY for session ${params.ref.sessionId}`);
+        throw new HostError('not_found', hostText('noLivePty', { sessionId: params.ref.sessionId }));
       }
 
       const key = refKey(params.ref);
@@ -140,7 +143,8 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
 
       // «Просмотрено» здесь не ставим (спека 3.2): подключённая, но невидимая вкладка
       // и окно не в фокусе не должны гасить «не просмотрено». Его ставит activity.seen.
-      return deps.pty.snapshot(params.ref);
+      const snapshot = deps.pty.snapshot(params.ref);
+      return handle.generation === undefined ? snapshot : { ...snapshot, generation: handle.generation };
     },
 
     ptyDetach: async (params, request) => {
@@ -152,6 +156,12 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
       return { ok: true };
     },
 
+    // Текст экрана — данные терминала: ни в журнал, ни в ошибки он не идёт.
+    // Без `rows` — весь видимый экран: вопрос на пустом экране стоит вверху, нижних строк не хватило бы.
+    ptyScreenText: async (params) => ({
+      lines: (params.rows === undefined ? deps.pty.screenText(params.ref) : deps.pty.screenText(params.ref, params.rows)) ?? [],
+    }),
+
     // Отвечает после ожидания своего Enter (около enterDelayMs), исход — в SendResult.
     ptySend: async (params, { host }) => {
       const result = await send(params, host.log);
@@ -161,11 +171,16 @@ export function createPtyHandlers(deps: PtyMethodDeps): PtyHandlers {
     },
 
     ptyInput: (params) => {
+      const handle = deps.pty.get(params.ref);
+      if (handle === undefined || handle.generation !== params.generation ||
+          (handle.provider === 'kimi' && (sessions?.exclusive.held(params.ref) === true || deps.kimiAllowRaw?.(params.ref, params.data) === false))) return;
       deps.pty.input(params.ref, params.data);
       deps.activity.markSeen(params.ref);
     },
 
     ptyResize: (params) => {
+      const handle = deps.pty.get(params.ref);
+      if (handle === undefined || handle.generation !== params.generation) return;
       deps.pty.resize(params.ref, params.cols, params.rows);
     },
 

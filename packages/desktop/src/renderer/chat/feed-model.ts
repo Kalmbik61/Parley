@@ -3,7 +3,8 @@
  * назвать вызов инструмента одной строкой. Ни React, ни моста — только элементы ленты.
  */
 
-import type { FeedAgent, FeedItem } from '@parley/core';
+import type { FeedAgent, FeedItem, WorkSession } from '@parley/core';
+import { S } from '../../shared/strings.js';
 
 /**
  * Идёт ли ход — правило общее с хостом (сев закрывает ход, оборванный в журнале), поэтому живёт в core
@@ -16,6 +17,11 @@ export { turnActive } from '@parley/core/feed-turn';
 /** Карточки субагентов, что ещё работают, — «N agents running» в тулбаре; порядок ленты. */
 export function runningAgents(items: readonly FeedItem[]): FeedAgent[] {
   return items.filter((item): item is FeedAgent => item.kind === 'agent' && item.status === 'running');
+}
+
+// Native Kimi prompts come from the wire's committed user-context messages.
+export function isNativeKimiPrompt(id: string): boolean {
+  return id.startsWith('kimi-native:');
 }
 
 /** В ленте есть карточка, ждущая решения человека (состояние `pending`). */
@@ -75,8 +81,61 @@ export function imagesExtraPx(item: FeedItem): number {
   return Math.ceil(count / THUMBS_PER_LINE) * THUMB_LINE_PX;
 }
 
+/** Оценка высоты доставки писем сверх обычной строки, px: на письмо — шапка и до шести строк, на остаток — строка. */
+const MAIL_LETTER_PX = 72;
+const MAIL_REMAINING_PX = 20;
+
+export function mailExtraPx(item: FeedItem): number {
+  if (item.kind !== 'mail') return 0;
+  return Math.max(0, item.letters.length - 1) * MAIL_LETTER_PX + (item.remaining === undefined ? 0 : MAIL_REMAINING_PX);
+}
+
 /** Первая непустая строка текста — сводка плана в карточке. */
 export function firstLine(text: string): string | null {
   const line = text.split('\n').find((candidate) => candidate.trim() !== '');
   return line === undefined ? null : line.trim();
+}
+
+/** Разделитель ленты в момент замены агента сессии (спека 2026-10-30, 5.7). */
+export interface SwitchDivider {
+  id: string;
+  /** Момент замены — `endedAt` записи `previousAgents`. */
+  at: string;
+  text: string;
+}
+
+function clock(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * По разделителю на запись `previousAgents`. Новый провайдер записи i — провайдер записи i+1, у последней — текущий
+ * провайдер сессии; `label` даёт подпись провайдера по id.
+ */
+export function switchDividers(
+  session: Pick<WorkSession, 'provider' | 'model' | 'previousAgents'>,
+  label: (providerId: string) => string,
+): SwitchDivider[] {
+  const previous = session.previousAgents ?? [];
+  return previous.map((binding, index) => {
+    const next = previous[index + 1];
+    const to = next === undefined ? { provider: session.provider, model: session.model ?? null } : next;
+    const reason =
+      binding.reason === 'limit'
+        ? S.chat.switchDivider.limit
+        : binding.reason === 'sign-in'
+          ? S.chat.switchDivider.signIn
+          : binding.reason === 'provider-missing'
+            ? S.chat.switchDivider.providerMissing
+            : binding.reason === 'model'
+              ? S.chat.switchDivider.model
+              : S.chat.switchDivider.manual(binding.requestedBy === 'human' ? S.chat.switchDivider.you : `@${binding.requestedBy.replace('-', '')}`);
+    return {
+      id: `switch:${index}:${binding.endedAt}`,
+      at: binding.endedAt,
+      text: S.chat.switchDivider.text(label(to.provider), to.model, clock(binding.endedAt), label(binding.provider), reason),
+    };
+  });
 }

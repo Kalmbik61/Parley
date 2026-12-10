@@ -28,9 +28,9 @@
 
 import type { Message, MessageKind, MessageVia, SessionLifecycle, SessionNeed, WindowWorkEntry, WindowWorkMap, RoomMode, RoomPlan } from '@parley/core';
 import { planSummary, type AgentPlan } from '@parley/core/agent-plan';
-import { sessionDotStateWithNeed, stateWord, type DotState } from '@parley/core/session-state';
+import { sessionDotStateWithNeed, type DotState } from '@parley/core/session-state';
 import { refKey, type LiveTask, type MailWait } from '@parley/protocol';
-import { S, providerName } from '../../../shared/strings.js';
+import { S, providerName, sessionStateText } from '../../../shared/strings.js';
 import {
   isHumanCallback,
   isHumanMention,
@@ -39,6 +39,7 @@ import {
   sessionNeed,
   type Attention,
 } from '../../attention/derive.js';
+import { liveContext } from '../../lib/context-format.js';
 import { DECISIONS_SHOWN, recipientsOf } from '../../lib/mail-view.js';
 import { sessionLabelText, sessionRowLabel, sessionTag, workTitleText } from '../../lib/participant.js';
 import { modelName } from '../../lib/participant-tag.js';
@@ -57,7 +58,6 @@ export type SenderKind = 'human' | 'system' | 'agent';
 export interface ParticipantModel {
   id: string;
   role?: import('@parley/core').SessionRole | null;
-  roleRevision?: string;
   /** Рабочий каталог сессии (worktree или проект): ключ общего стора ролей. */
   cwd?: string;
   sessionRef?: import('@parley/protocol').SessionRef;
@@ -129,6 +129,8 @@ export interface MessageModel {
   sender: { kind: SenderKind; provider: string | null };
   /** Подпись отправителя: `You`, `System`, `S02 бэкенд`. */
   from: string;
+  /** Id отправителя (`s-07`, `human`, …): адресат Reply. */
+  fromId: string;
   /** Письмо человека через помощника (спека 2026-10-14, 7.4): подпись «You (via assistant)» и знак помощника. */
   via: MessageVia | null;
   /** Отправитель — ведущий (`★`). */
@@ -315,13 +317,9 @@ export function buildRoomModel(input: RoomModelInput): RoomModel | null {
       : summary?.next
         ? { kind: 'next', text: S.rooms.planNext(summary.next.subject) }
         : null;
-    const active = session.lifecycle === 'active';
-    const context = active ? liveEntry?.metrics?.context : null;
-    const compaction = active ? liveEntry?.metrics?.compaction : null;
     participants.push({
       id,
       role: session.role ?? null,
-      roleRevision: `${session.pid}:${session.startedAtProcess}:${session.lifecycle}:${session.worktree?.path}`,
       cwd: session.worktree?.path ?? entry.projectPath,
       sessionRef: { projectPath: entry.projectPath, workId: map.work.id, sessionId: id },
       label: sessionRowLabel(id, session.label),
@@ -331,7 +329,7 @@ export function buildRoomModel(input: RoomModelInput): RoomModel | null {
       model: model !== null && model.toLowerCase() !== providerDisplay.toLowerCase() ? model : null,
       state,
       lifecycle: session.lifecycle,
-      word: stateWord(state, session.lifecycle),
+      word: sessionStateText(state, session.lifecycle),
       need,
       attention: sessionAttention(session, live),
       task: session.task,
@@ -342,8 +340,7 @@ export function buildRoomModel(input: RoomModelInput): RoomModel | null {
       agents,
       lead: id === lead,
       closed: session.lifecycle === 'closed',
-      ...(context === undefined ? {} : { context }),
-      ...(compaction === undefined ? {} : { compaction }),
+      ...liveContext(session, liveEntry),
     });
   }
 
@@ -415,6 +412,7 @@ export function buildRoomModel(input: RoomModelInput): RoomModel | null {
       return {
         id: message.id,
         sender: { kind, provider: kind === 'agent' ? providerOf(map, message.from) : null },
+        fromId: message.from,
         from: message.from === HUMAN && message.via === 'assistant' ? S.participants.viaAssistant(S.participants.human) : message.from === HUMAN && message.via === 'telegram' ? S.participants.viaTelegram(S.participants.human) : labelOf(map, message.from),
         via: message.via ?? null,
         lead: message.from === lead,

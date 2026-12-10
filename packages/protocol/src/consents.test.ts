@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { ConsentCard, TrustRecord } from './consents.js';
+import type { AgentSwitchCard, ConsentCard, FolderTrustCard, TrustRecord } from './consents.js';
 import { consentMethodSchemas } from './consents.js';
 import type { EventData } from './events.js';
 import { METHODS } from './methods.js';
@@ -17,6 +17,14 @@ describe('согласия и доверие к папке: методы окн�
     expect(schema.safeParse({ id: 'c-01', decision: 'deny' }).success).toBe(true);
     expect(schema.safeParse({ id: 'c-01', decision: 'maybe' }).success).toBe(false);
     expect(schema.safeParse({ id: '', decision: 'allow' }).success).toBe(false);
+  });
+
+  it('consents.decide: roleChange is optional, old payloads parse, bad shape is refused', () => {
+    const schema = METHODS['consents.decide'];
+    expect(schema.safeParse({ id: 'c-01', decision: 'allow', roleChange: { from: 'builtin:architect', to: null } }).success).toBe(true);
+    expect(schema.safeParse({ id: 'c-01', decision: 'allow', roleChange: { from: 'a', to: 'b' } }).success).toBe(true);
+    expect(schema.safeParse({ id: 'c-01', decision: 'allow', roleChange: { from: '', to: null } }).success).toBe(false);
+    expect(schema.safeParse({ id: 'c-01', decision: 'allow', roleChange: { from: 'a' } }).success).toBe(false);
   });
 
   it('trust.grant требует папку и источник из закрытого списка; trust.revoke — папку', () => {
@@ -40,5 +48,12 @@ describe('согласия и доверие к папке: методы окн�
     expectTypeOf<Result<'trust.grant'>>().toEqualTypeOf<{ folder: TrustRecord }>();
     expectTypeOf<Result<'trust.revoke'>>().toEqualTypeOf<{ removed: boolean }>();
     expectTypeOf<EventData<'consents.changed'>>().toEqualTypeOf<{ upsert: ConsentCard[]; removed: string[] }>();
+  });
+
+  it('ConsentCard — объединение по kind: folder-trust и agent-switch', () => {
+    expectTypeOf<ConsentCard>().toEqualTypeOf<FolderTrustCard | AgentSwitchCard>();
+    expectTypeOf<AgentSwitchCard['kind']>().toEqualTypeOf<'agent-switch'>();
+    expectTypeOf<AgentSwitchCard['requestedBy']>().toEqualTypeOf<{ sessionId: string; label: string }>();
+    expectTypeOf<AgentSwitchCard['model']>().toEqualTypeOf<string | null>();
   });
 });

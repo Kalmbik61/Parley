@@ -390,7 +390,7 @@ describe('autonomous room cycle with stub agents and real Git', () => {
     await f.mirror();
   });
 
-  it.each(['attemptsPerItem', 'no_progress'] as const)('halts on %s without another worker, and keeps limits across restart', async reason => {
+  it.each(['attemptsPerItem', 'no_progress'] as const)('halts on %s without another worker, and keeps limits across restart; Resume after no_progress retries the blocked item', async reason => {
     const f = await fixture({ count: 1, attempts: reason === 'attemptsPerItem' ? 1 : 5 }); await f.go();
     await f.submit();
     if (reason === 'no_progress') { await f.flush(); await f.submit(1); }
@@ -400,10 +400,22 @@ describe('autonomous room cycle with stub agents and real Git', () => {
     if (reason === 'no_progress') expect(a.attempts[0]!.failureSignature).toBe(a.attempts[1]!.failureSignature);
     const count = a.attempts.length;
     await f.flush(); await expectReadOnlyRecovery(f); await f.resume(); await f.flush();
-    expect((await f.state()).budget.limits).toEqual(limit); expect((await f.state()).budget.spent).toEqual(spent);
-    expect((await f.state()).attempts).toHaveLength(count);
-    expect((await f.read()).sessions.filter(row => row.id !== 's-01').every(row => row.lifecycle === 'closed')).toBe(true);
-    expect((await f.state()).integration.verifiedHead).toBe(f.baseSha);
+    const after = await f.state();
+    expect(after.budget.limits).toEqual(limit);
+    if (reason === 'attemptsPerItem') {
+      expect(after.budget.spent).toEqual(spent);
+      expect(after.attempts).toHaveLength(count);
+      expect((await f.read()).sessions.filter(row => row.id !== 's-01').every(row => row.lifecycle === 'closed')).toBe(true);
+    } else {
+      // Resume после no_progress возвращает заблокированный пункт в работу и повторяет его: начинается ещё одна попытка.
+      expect(after.halted).toBeNull();
+      expect(after.attempts).toHaveLength(count + 1);
+      expect(after.attempts.at(-1)!.status).toBe('running');
+      expect(after.budget.spent).toEqual({ ...spent, attempts: spent.attempts + 1, repairWaves: spent.repairWaves + 1, sessions: spent.sessions + 1, launches: spent.launches + 1 });
+      const worker = after.attempts.at(-1)!.worker!;
+      expect((await f.read()).sessions.filter(row => row.id !== 's-01').every(row => row.id === worker ? row.lifecycle === 'active' : row.lifecycle === 'closed')).toBe(true);
+    }
+    expect(after.integration.verifiedHead).toBe(f.baseSha);
     expect(await f.bare('rev-parse', `refs/heads/${a.integration.branch}`)).toBe(f.baseSha);
   });
 
@@ -422,6 +434,25 @@ describe('autonomous room cycle with stub agents and real Git', () => {
     expect((await f.state()).budget.limits).toEqual(budget.limits);
     expect((await f.state()).budget.spent).toEqual(budget.spent);
     expect(await f.bare('rev-parse', `refs/heads/${(await f.state()).integration.branch}`)).toBe(f.baseSha);
+  });
+
+  it('halts once with a visible detail when the project is no longer a git repository', async () => {
+    const f = await fixture({ count: 1 });
+    expect(await f.post(keyed({ action: 'propose-plan', roomId: 'r-01', text: 'Go: implement the frozen specifications', plan: f.draft, requestKey: '' }))).toMatchObject({ ok: true });
+    await fs.rm(path.join(f.projectPath, '.git'), { recursive: true, force: true });
+    await f.accept();
+    await f.flush();
+    const halted = (await f.state()).halted;
+    expect(halted?.reason).toBe('human');
+    for (const part of ['needs a git repository at the project root', f.projectPath, 'front/ and back/']) expect(halted?.detail).toContain(part);
+    expect(await fs.stat(attemptsEngineGitPath(f.projectPath, f.workId)).catch(() => null)).toBeNull();
+    expect(f.gitCalls.filter(args => args.includes('fetch'))).toEqual([]);
+    // The halted plan is skipped by later cycles, so the poll does not retry the failing git call.
+    const calls = f.gitCalls.length;
+    await f.flush(); await f.flush();
+    expect(f.gitCalls).toHaveLength(calls);
+    expect((await f.state()).halted?.reason).toBe('human');
+    expect((await f.state()).halted?.detail).toContain(halted!.detail);
   });
 
   it('deduplicates simultaneous submissions by submissionKey with one receipt and one capture', async () => {

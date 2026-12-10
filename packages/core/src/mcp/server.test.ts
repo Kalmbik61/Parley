@@ -20,13 +20,15 @@ import {
 import { activityOf } from '../work/activity.js';
 import { openEvents } from '../work/events.js';
 import { planLaunch } from '../work/launch.js';
-import { PROPOSAL_TEXT_MAX, resolveProposal } from '../work/proposals.js';
+import { reservePlanEffects } from '../work/plan-effects.js';
+import { PROPOSAL_TEXT_MAX, resolveProposal, setProposal } from '../work/proposals.js';
 import { addRoom, archiveRoom } from '../work/rooms.js';
 import type { SessionNeed } from '../work/stuck.js';
 import { createWork, readMap, readStoredMap, replaceStoredMap, updateMap, workPaths, workVersion } from '../work/store.js';
 import { decisionsOf, participantLabel, threadOf } from '../work/thread.js';
-import { HUMAN, type WindowWorkMap, type WorkMap } from '../work/types.js';
+import { HUMAN, type PlanDraft, type RoomPlan, type WindowWorkMap, type WorkMap } from '../work/types.js';
 import { addBacklogItem, readBacklog } from '../work/backlog.js';
+import { boardTake, readBoardItems } from '../work/board.js';
 import { listBacklogSuggestions } from '../work/backlog-suggestions.js';
 import { acceptMemorySuggestion, listMemorySuggestions, listUndoableMemory } from '../work/memory-suggestions.js';
 import { undoProjectMemory } from '../work/project-memory.js';
@@ -46,6 +48,19 @@ import {
 } from './tools.js';
 import { storeLetterReads, writeLetters, type NewLetter } from '../work/letter-store.js';
 import { workDb } from '../work/db.js';
+
+/** Подмена `finishSession`: перед сменой `result` тест видит, что уже записано в карту (порядок записей `report done`). */
+const beforeFinish = vi.hoisted(() => ({ hook: null as null | (() => Promise<void>) }));
+vi.mock('../work/metrics.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../work/metrics.js')>();
+  return {
+    ...original,
+    finishSession: async (...args: Parameters<typeof original.finishSession>) => {
+      await beforeFinish.hook?.();
+      return original.finishSession(...args);
+    },
+  };
+});
 
 let home = '';
 let project = '';
@@ -179,10 +194,9 @@ afterEach(async () => {
 
 describe('contextFromEnv', () => {
   it('раскладывает PARLEY_WORK_DIR на проект и работу', () => {
-    process.env.PARLEY_WORK_DIR = workPaths(project, workId).dir;
-    process.env.PARLEY_SESSION_ID = 's-01';
+    const env = { PARLEY_WORK_DIR: workPaths(project, workId).dir, PARLEY_SESSION_ID: 's-01' };
 
-    expect(contextFromEnv()).toEqual({
+    expect(contextFromEnv(env)).toEqual({
       projectPath: project,
       workId,
       workDir: workPaths(project, workId).dir,
@@ -202,11 +216,9 @@ describe('contextFromEnv', () => {
   });
 
   it('без PARLEY_SESSION_ID сессии нет, а без PARLEY_WORK_DIR — ошибка', () => {
-    process.env.PARLEY_WORK_DIR = workPaths(project, workId).dir;
-    expect(contextFromEnv().sessionId).toBeNull();
+    expect(contextFromEnv({ PARLEY_WORK_DIR: workPaths(project, workId).dir }).sessionId).toBeNull();
 
-    delete process.env.PARLEY_WORK_DIR;
-    expect(() => contextFromEnv()).toThrow(/PARLEY_WORK_DIR/);
+    expect(() => contextFromEnv({})).toThrow(/PARLEY_WORK_DIR/);
   });
 
   it('отвергает каталог не из раскладки работы', () => {
@@ -228,13 +240,17 @@ describe('список инструментов', () => {
       'attempt_verify',
       'backlog_list',
       'backlog_suggest',
+      'backlog_take',
       'check_inbox',
       'close_session',
       'create_room',
+      'get_capacity',
       'get_map',
       'list_roles',
       'memory_read',
+      'plan_progress',
       'plan_submit',
+      'plan_tasks',
       'plan_update',
       'plan_verify',
       'propose_completion',
@@ -307,11 +323,11 @@ describe('список инструментов', () => {
 
     expect(add?.inputSchema.required).toEqual(['room', 'session']);
     expect(Object.keys(add?.inputSchema.properties ?? {}).sort()).toEqual(['room', 'session']);
-    // Тон соседних описаний: только ведущий, одна комната на сессию, системная строка, письма нет.
+    // Тон соседних описаний: только ведущий, одна комната на сессию, системная строка, новичку — короткая записка, а не история.
     expect(add?.description).toMatch(/Lead only/);
     expect(add?.description).toMatch(/One room per session/);
     expect(add?.description).toContain('@s04 joined the room');
-    expect(add?.description).toMatch(/gets no message/);
+    expect(add?.description).toMatch(/gets a note, not the history/);
   });
 
   it('return_from_room: room и session обязательны, описание — про ведущего, самовозврат и закрытого адресата', async () => {
@@ -416,7 +432,7 @@ describe('список инструментов', () => {
     const closeSession = tools.find((tool) => tool.name === 'close_session');
 
     expect(report?.description).toMatch(/stays reachable/);
-    expect(closeSession?.description).toMatch(/only after the human's explicit consent/);
+    expect(closeSession?.description).toMatch(/after the human's explicit consent/);
   });
 
   it('wait_for предупреждает: сдавшей report сессии — ждать через inbox, не по id', async () => {
@@ -501,6 +517,53 @@ describe('read_guide', () => {
 });
 
 describe('get_map', () => {
+  it('измеряет весь MCP-ответ, страницы списков и прямую сессию вне обзора', async () => {
+    await updateMap(project, workId, (map) => {
+      for (let i = 0; i < 118; i += 1) addSession(map, { provider: 'codex', label: '\u0000"\\😀'.repeat(1000), task: 'задача'.repeat(1000) });
+    });
+    const client = await connect('s-01');
+    const result = await client.callTool({ name: 'get_map', arguments: {} });
+    expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThanOrEqual(49152);
+    const overview = JSON.parse((result.content as { text: string }[])[0]!.text);
+    expect(overview.map.collections.sessions.total).toBe(119);
+    expect(overview.map.collections.sessions.complete).toBe(false);
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await callOk(client, 'get_map', { field: 'sessions', maxBytes: 2048, ...(cursor === null ? {} : { cursor }) });
+      seen.push(...(page['items'] as { id: string }[]).map((row) => row.id));
+      cursor = (page['page'] as { next: string | null }).next;
+    } while (cursor !== null);
+    expect(new Set(seen).size).toBe(119);
+    expect(seen).toHaveLength(119);
+    const detail = await callOk(client, 'get_map', { session: 's-119' });
+    expect(detail['session']).toMatchObject({ id: 's-119' });
+    expect((await callOk(client, 'get_map', { session: 's-119', field: 'task' }))['text']).toContain('задача');
+  });
+
+  it('полный план читается по точной ревизии кусками; чужая комната скрыта', async () => {
+    await updateMap(project, workId, (map) => {
+      const room = addRoom(map, { title: 'План', creator: HUMAN, members: ['s-01'] });
+      map.plans = [{ id: 'pl-01', rev: 3, roomId: room.id, mode: 'checklist', status: 'active', goal: 'ц'.repeat(10000), backlog: [],
+        acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null,
+        items: [{ id: 1, title: 'проверка', owner: 's-01', scope: 'область', after: [], criteria: ['к'.repeat(10000)], verifier: null, status: 'waiting', evidence: { text: 'доказательство'.repeat(1000), artifacts: ['proof.txt'] }, note: null, log: [] }] }];
+    });
+    const client = await connect('s-01');
+    let text = '';
+    let cursor: string | null = null;
+    do {
+      const page = await callOk(client, 'get_map', { field: 'plan', id: 'pl-01', rev: 3, maxBytes: 2048, ...(cursor === null ? {} : { cursor }) });
+      expect(page).toMatchObject({ id: 'pl-01', rev: 3, status: 'active' });
+      text += page['text'];
+      cursor = page['next'] as string | null;
+    } while (cursor !== null);
+    expect(JSON.parse(text)).toEqual((await readMap(project, workId)).plans![0]);
+    expect(JSON.parse(text).items[0].criteria[0]).toHaveLength(10000);
+    expect((await call(client, 'get_map', { field: 'plan', id: 'pl-01', rev: 2 })).text).toContain('unknown-target');
+    const outsider = await connect(null);
+    expect((await call(outsider, 'get_map', { field: 'plan', id: 'pl-01', rev: 3 })).text).toContain('not available');
+  });
+
   it('без аргументов — карта и своя сессия, без providers и без note', async () => {
     const client = await connect('s-01');
     const result = await callOk(client, 'get_map');
@@ -1066,9 +1129,150 @@ describe('report', () => {
   });
 });
 
+describe('report: покрытие участника роя (спека «видимые дыры», 3.4)', () => {
+  /** s-01 — королева, s-02 и s-03 — трутни; s-04 — сессия вне роя. Участники пришли после `beforeEach`, где есть s-01. */
+  async function seedSwarm(): Promise<void> {
+    await updateMap(project, workId, (map) => {
+      for (const label of ['трутень', 'трутень 2', 'вне роя']) addSession(map, { provider: 'claude', label, task: 'x', createdBy: 's-01' });
+      const at = new Date().toISOString();
+      map.swarms = [{
+        id: 'sw-01', tag: 'T', creator: { kind: 'human' }, objective: 'o', queen: 's-01',
+        members: [
+          { sessionId: 's-01', role: 'queen', n: 1, addedAt: at, handedAt: null, slice: null, coverage: null },
+          { sessionId: 's-02', role: 'drone', n: 1, addedAt: at, handedAt: null, slice: 'host', coverage: null },
+          { sessionId: 's-03', role: 'verifier', n: 1, addedAt: at, handedAt: null, slice: null, coverage: null },
+        ],
+        status: 'running', createdAt: at, endedAt: null, expiredAt: null, result: null, failure: null, seenAt: null, announced: 0,
+      }];
+    });
+  }
+  const memberOf = async (id: string) => (await readMapFile()).swarms!.flatMap((swarm) => swarm.members).find((m) => m.sessionId === id)!;
+
+  it('трутень: done с coverage partial пишет partial; без поля остаётся null', async () => {
+    await seedSwarm();
+    await callOk(await connect('s-02'), 'report', { status: 'done', summary: 'часть', coverage: 'partial' });
+    expect((await memberOf('s-02')).coverage).toBe('partial');
+    await callOk(await connect('s-03'), 'report', { status: 'done', summary: 'всё' });
+    expect((await memberOf('s-03')).coverage).toBeNull();
+  });
+
+  it('повторный done без поля прежнее покрытие не стирает, с полем заменяет', async () => {
+    await seedSwarm();
+    const client = await connect('s-02');
+    await callOk(client, 'report', { status: 'done', summary: 'один', coverage: 'partial' });
+    await callOk(client, 'report', { status: 'done', summary: 'два' });
+    expect((await memberOf('s-02')).coverage).toBe('partial');
+    await callOk(client, 'report', { status: 'done', summary: 'три', coverage: 'covered' });
+    expect((await memberOf('s-02')).coverage).toBe('covered');
+  });
+
+  it('королева, сессия вне роя, progress и failed запись участника не меняют', async () => {
+    await seedSwarm();
+    await callOk(await connect('s-01'), 'report', { status: 'done', summary: 'итог', coverage: 'partial' });
+    expect((await memberOf('s-01')).coverage).toBeNull();
+    const outside = await connect('s-04');
+    await callOk(outside, 'report', { status: 'done', summary: 'вне', coverage: 'partial' });
+    expect(session(await readMapFile(), 's-04').result).toBe('done');
+    await callOk(await connect('s-02'), 'report', { status: 'progress', summary: 'идёт', coverage: 'partial' });
+    expect((await memberOf('s-02')).coverage).toBeNull();
+    await callOk(await connect('s-03'), 'report', { status: 'failed', summary: 'сорвалось', coverage: 'partial' });
+    expect((await memberOf('s-03')).coverage).toBeNull();
+    const map = await readMapFile();
+    for (const id of ['s-01', 's-02', 's-03']) expect(await memberOf(id)).toMatchObject({ coverage: null, handedAt: null });
+    expect(map.swarms![0]!.members.find((m) => m.sessionId === 's-02')!.slice).toBe('host');
+  });
+
+  it('значение вне перечисления — ошибка до записи: ни summary, ни coverage не тронуты', async () => {
+    await seedSwarm();
+    const client = await connect('s-02');
+    await callOk(client, 'report', { status: 'progress', summary: 'до' });
+    const bad = await call(client, 'report', { status: 'done', summary: 'после', coverage: 'full' });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toMatch(/coverage.*covered \| partial/);
+    expect(session(await readMapFile(), 's-02')).toMatchObject({ summary: 'до', result: null });
+    expect((await memberOf('s-02')).coverage).toBeNull();
+  });
+
+  it('закрытая сессия: отказ, summary и coverage не тронуты', async () => {
+    await seedSwarm();
+    const client = await connect('s-02');
+    await callOk(client, 'report', { status: 'done', summary: 'первое', coverage: 'covered' });
+    await updateMap(project, workId, (map) => { session(map, 's-02').lifecycle = 'closed'; });
+    const refused = await call(client, 'report', { status: 'done', summary: 'второе', coverage: 'partial' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('is closed');
+    expect(session(await readMapFile(), 's-02').summary).toBe('первое');
+    expect((await memberOf('s-02')).coverage).toBe('covered');
+  });
+
+  it('покрытие записано раньше result: между записями участник ещё не сдавший, после done покрытие на месте', async () => {
+    await seedSwarm();
+    const seen: { result: string | null; coverage: string | null | undefined }[] = [];
+    beforeFinish.hook = async () => {
+      const map = await readMapFile();
+      seen.push({ result: session(map, 's-02').result, coverage: (await memberOf('s-02')).coverage });
+    };
+    try {
+      await callOk(await connect('s-02'), 'report', { status: 'done', summary: 'часть', coverage: 'partial' });
+    } finally {
+      beforeFinish.hook = null;
+    }
+    expect(seen).toEqual([{ result: null, coverage: 'partial' }]);
+    expect(session(await readMapFile(), 's-02').result).toBe('done');
+    expect((await memberOf('s-02')).coverage).toBe('partial');
+  });
+});
 
 
 
+
+
+describe('close_session', () => {
+  /** s-01 — вызывающая; s-02 создала она, s-03 — s-02, s-04 завёл человек, s-05 создала s-01, но она в рое. */
+  async function seedCreated(): Promise<void> {
+    await updateMap(project, workId, (map) => {
+      addSession(map, { provider: 'claude', label: 'дитя', task: 'x', createdBy: 's-01' });
+      addSession(map, { provider: 'claude', label: 'внук', task: 'x', createdBy: 's-02' });
+      addSession(map, { provider: 'claude', label: 'человека', task: 'x' });
+      addSession(map, { provider: 'claude', label: 'трутень', task: 'x', createdBy: 's-01' });
+      map.swarms = [{
+        id: 'sw-01', tag: 'T', creator: { kind: 'human' }, objective: 'o', queen: 's-05',
+        members: [{ sessionId: 's-05', role: 'queen', n: 1, addedAt: new Date().toISOString(), handedAt: null }],
+        status: 'running', createdAt: new Date().toISOString(), endedAt: null, expiredAt: null, result: null, failure: null, seenAt: null,
+      }];
+    });
+  }
+
+  it('себя можно; созданную собой и потомка потомка — тоже, без согласия человека', async () => {
+    await seedCreated();
+    const client = await connect('s-01');
+
+    await callOk(client, 'close_session', { target: 's-03' });
+    await callOk(client, 'close_session', { target: 's-02' });
+    await callOk(client, 'close_session', { target: 's-01' });
+
+    const map = await readMapFile();
+    expect(['s-01', 's-02', 's-03'].map((id) => session(map, id).lifecycle)).toEqual(['closed', 'closed', 'closed']);
+  });
+
+  it('чужую, созданную человеком и участника роя — отказ с понятным текстом, карта не меняется', async () => {
+    await seedCreated();
+    const child = await connect('s-02');
+
+    const foreign = await call(child, 'close_session', { target: 's-01' });
+    expect(foreign.isError).toBe(true);
+    expect(foreign.text).toContain('the calling session, a session it created, or');
+    const human = await call(await connect('s-01'), 'close_session', { target: 's-04' });
+    expect(human.isError).toBe(true);
+    expect(human.text).toContain('s-04 is not one of them');
+    const swarm = await call(await connect('s-01'), 'close_session', { target: 's-05' });
+    expect(swarm.isError).toBe(true);
+    expect(swarm.text).toContain('swarm member');
+
+    const map = await readMapFile();
+    expect(['s-01', 's-04', 's-05'].map((id) => session(map, id).lifecycle)).not.toContain('closed');
+  });
+});
 
 describe('send_message и check_inbox', () => {
   it('сообщение доходит и помечается прочитанным один раз', async () => {
@@ -1393,7 +1597,7 @@ describe('add_to_room', () => {
   /** Версия строки работы: после отказа она не сдвинулась — карту не записывали. */
   const rawMap = (): number | undefined => workVersion(project, workId);
 
-  it('ведущий вводит живую сессию: она в members, в ленте — системная строка, письма ей нет', async () => {
+  it('ведущий вводит живую сессию: она в members, в ленте — системная строка, а ящик новичка — одно письмо о вводе', async () => {
     const { lead } = await setup();
     const result = await callOk(lead, 'add_to_room', { room: 'r-01', session: 's-04' });
 
@@ -1407,9 +1611,19 @@ describe('add_to_room', () => {
       to: [HUMAN],
       text: '@s04 joined the room',
     });
-    // Письма о добавлении новому участнику не пишется: его ящик пуст.
+    // Новичок получает одно прямое письмо от system вместо истории комнаты; в комнате одно прежнее письмо — приглашение s-02.
     const added = await connect('s-04');
-    expect(await callOk(added, 'check_inbox')).toEqual({ messages: [] });
+    const inbox = (await callOk(added, 'check_inbox')) as { messages: Array<Record<string, unknown>> };
+    expect(Object.keys(inbox)).toEqual(['messages']);
+    expect(inbox.messages).toHaveLength(1);
+    expect(inbox.messages[0]).toMatchObject({
+      from: 'system',
+      kind: 'note',
+      room: null,
+      text:
+        '@s01 added you to room r-01 "комната"; its lead is @s01. Earlier messages of the room (1) are not in your inbox: ' +
+        'read_room with room "r-01" shows the newest, page.next the older ones. Messages sent from now on reach you as usual.',
+    });
   });
 
   it('одна комната на сессию: введённая уходит из другой комнаты той же работы', async () => {
@@ -2002,16 +2216,15 @@ describe('send_message и check_inbox в комнате', () => {
       expect(fromWait?.roomTask).toEqual(fromInbox?.roomTask);
     });
 
-    it('в комнате нет живых участников — roomTask нет, письмо и toEveryone остаются', async () => {
+    it('в комнате нет живых участников — закрытая сессия писем не получает', async () => {
       const { a } = await roomSetup();
       await humanSays();
       await callOk(await connect('s-02'), 'close_session', { target: 's-02' });
       await callOk(await connect('s-03'), 'close_session', { target: 's-03' });
       await callOk(await connect('s-01'), 'close_session', { target: 's-01' });
 
-      const [letter] = await inboxOf(a);
-      expect(letter).toMatchObject({ text: TASK, toEveryone: true });
-      expect(letter).not.toHaveProperty('roomTask');
+      // Закрытую сессию не возобновить, поэтому непрочитанных писем у неё нет (isClosedReader в work/letters.ts).
+      expect(await inboxOf(a)).toEqual([]);
     });
 
     it('ведущий закрыт: роль считается по живому ведущему, а не по записи комнаты', async () => {
@@ -2110,6 +2323,234 @@ describe('send_message: callback — lead broadcast in a discussion room', () =>
     const refused = await call(lead, 'send_message', { room: 'r-01', text: 'поздно', kind: 'callback' });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain('archived');
+  });
+});
+
+describe('check_inbox и wait_for("inbox"): задания плана комнаты (assignment, openAssignments)', () => {
+  const HINT = 'Reading does not complete assignments; call plan_tasks.';
+  const EVIDENCE = { text: 'Измерено', artifacts: [] };
+
+  interface LetterView {
+    id: string;
+    from: string;
+    text: string;
+    assignment?: { planId: string; rev: number; item: number; kind: string; current: boolean };
+  }
+  const lettersOf = (inbox: Record<string, unknown>): LetterView[] => inbox['messages'] as LetterView[];
+
+  /**
+   * Принятый план verified-комнаты r-01: s-01 ведёт, s-02 владеет всеми пунктами, s-03 проверяет, s-04 вне
+   * комнаты. Письма-поручения резервируются сразу, как после принятия решения человеком.
+   */
+  async function planRoom(count = 1): Promise<{ lead: Client; owner: Client; verifier: Client; outsider: Client }> {
+    const draft: PlanDraft = {
+      mode: 'verified',
+      goal: 'Вход по паролю',
+      items: Array.from({ length: count }, (_, index) => ({
+        id: index + 1,
+        title: `Пункт ${index + 1}`,
+        owner: 's-02',
+        scope: `src/${index}.ts`,
+        criteria: ['Независимая проверка'],
+        verifier: 's-03',
+      })),
+    };
+    await updateMap(project, workId, (map, letters) => {
+      addSession(map, { provider: 'claude', label: 'исполнитель', task: 'делать' }); // s-02
+      addSession(map, { provider: 'claude', label: 'проверяющий', task: 'проверять' }); // s-03
+      addSession(map, { provider: 'claude', label: 'сторонний', task: 'делать' }); // s-04
+      addRoom(map, {
+        title: 'план',
+        creator: HUMAN,
+        members: ['s-01', 's-02', 's-03'],
+        lead: 's-01',
+        mode: 'verified',
+      });
+      const proposal = setProposal(map, 'r-01', 's-01', 'Решение', undefined, { plan: draft });
+      resolveProposal(map, letters, 'r-01', proposal.proposalId, 'accept', {
+        rev: proposal.rev,
+        planId: map.rooms[0]!.proposal!.plan!.id,
+        planRev: 0,
+      });
+      reservePlanEffects(map, letters);
+      // Решение и ответ человека на него тестам не нужны: читаем их за всех, остаются только поручения.
+      const at = new Date().toISOString();
+      const seen = letters.query({ roomId: 'r-01', kind: 'decision', limit: 100 }).map((message) => message.id);
+      const human = letters.query({ from: HUMAN, limit: 100 }).map((message) => message.id);
+      for (const id of ['s-01', 's-02', 's-03']) letters.markRead(id, [...seen, ...human], at);
+    });
+    return {
+      lead: await connect('s-01'),
+      owner: await connect('s-02'),
+      verifier: await connect('s-03'),
+      outsider: await connect('s-04'),
+    };
+  }
+
+  const item = (id: number) => ({ planId: 'pl-01', rev: 0, item: id });
+
+  // Минимальное допустимое хранилище автономного плана: проверяется только форма, не работа движка.
+  const autonomousStore = (): NonNullable<RoomPlan['autonomous']> => ({
+    budget: {
+      limits: { attemptsPerItem: 1, repairWaves: 0, minutesPerAttempt: 1, sessions: 1, concurrent: 1 },
+      spent: { attempts: 0, repairWaves: 0, sessions: 0, verifiers: 0, minutes: 0, launches: 0 },
+      reservations: [],
+    },
+    checks: [],
+    coverage: {},
+    criteriaVersion: {},
+    integration: { branch: 'b', baseSha: 'a', verifiedHead: 'a', candidateHead: null, queue: [], suspended: null },
+    attempts: [],
+    ops: [],
+    halted: null,
+    seq: { attempt: 0, receipt: 0, check: 0, op: 0 },
+  });
+
+  it('поручение плана несёт assignment (current: true), а ответ — openAssignments и подсказку', async () => {
+    const { owner } = await planRoom();
+
+    const inbox = await callOk(owner, 'check_inbox');
+    const [letter] = lettersOf(inbox);
+
+    expect(letter).toMatchObject({ from: 'parley' });
+    expect(letter?.text).toContain('Accepted plan pl-01, revision 0, item 1');
+    expect(letter?.assignment).toEqual({ planId: 'pl-01', rev: 0, item: 1, kind: 'ready', current: true });
+    expect(inbox['openAssignments']).toBe(1);
+    expect(inbox['hint']).toBe(HINT);
+  });
+
+  it('wait_for("inbox") помечает письмо так же и сообщает те же openAssignments и подсказку', async () => {
+    const { owner } = await planRoom();
+
+    const waited = await callOk(owner, 'wait_for', { target: 'inbox', timeoutSec: 5 });
+    const [letter] = lettersOf(waited);
+
+    expect(waited['state']).toBe('message');
+    expect(letter?.assignment).toEqual({ planId: 'pl-01', rev: 0, item: 1, kind: 'ready', current: true });
+    expect(waited['openAssignments']).toBe(1);
+    expect(waited['hint']).toBe(HINT);
+  });
+
+  it('пункт ушёл дальше: непрочитанное старое поручение отфильтровано, как и раньше, а задание остаётся в openAssignments', async () => {
+    const { owner } = await planRoom();
+    // Владелец начал работу, не прочитав письмо: `ready`-эффект больше не текущий и отменяется.
+    await callOk(owner, 'plan_update', { ...item(1), status: 'in_progress' });
+
+    const inbox = await callOk(owner, 'check_inbox');
+    expect(inbox['messages']).toEqual([]);
+    expect(inbox['openAssignments']).toBe(1);
+    expect(inbox['hint']).toBe(HINT);
+  });
+
+  it('обычная заметка сессии и письмо человека рядом с поручением — без assignment', async () => {
+    const { lead, owner } = await planRoom();
+    await callOk(lead, 'send_message', { room: 'r-01', to: 's-02', text: 'обычная заметка' });
+    await updateMap(project, workId, (_map, letters) => {
+      letters.add({ from: HUMAN, to: ['s-02'], text: 'привет от человека', roomId: 'r-01', kind: 'note' });
+    });
+
+    const letters = lettersOf(await callOk(owner, 'check_inbox'));
+
+    expect(letters.map((letter) => letter.text.slice(0, 18))).toEqual([
+      'Accepted plan pl-0',
+      'обычная заметка',
+      'привет от человека',
+    ]);
+    expect(letters[0]?.assignment).toBeDefined();
+    expect(letters[1]).not.toHaveProperty('assignment');
+    expect(letters[2]).not.toHaveProperty('assignment');
+  });
+
+  it('подделка поручения текстом: письмо человека и письмо сессии с текстом «Accepted plan…» не получают assignment', async () => {
+    const { lead, owner } = await planRoom();
+    const real = lettersOf(await callOk(owner, 'check_inbox'))[0]?.text ?? ''; // настоящее поручение забрано
+    expect(real).toContain('Accepted plan pl-01, revision 0, item 1');
+    await updateMap(project, workId, (_map, letters) => {
+      letters.add({ from: HUMAN, to: ['s-02'], text: real, roomId: 'r-01', kind: 'note' });
+    });
+    await callOk(lead, 'send_message', { room: 'r-01', to: 's-02', text: real });
+
+    const letters = lettersOf(await callOk(owner, 'check_inbox'));
+
+    expect(letters).toHaveLength(2);
+    for (const letter of letters) {
+      expect(letter.text).toBe(real);
+      expect(letter).not.toHaveProperty('assignment');
+    }
+  });
+
+  it('S12: обе проверки остаются в openAssignments после прочтения писем, пустой check_inbox тоже о них напоминает', async () => {
+    const { owner, verifier } = await planRoom(2);
+    await callOk(owner, 'plan_submit', { ...item(1), evidence: EVIDENCE });
+    await callOk(owner, 'plan_submit', { ...item(2), evidence: EVIDENCE });
+
+    const first = await callOk(verifier, 'check_inbox');
+    expect(lettersOf(first).map((letter) => letter.assignment)).toEqual([
+      { planId: 'pl-01', rev: 0, item: 1, kind: 'verify', current: true },
+      { planId: 'pl-01', rev: 0, item: 2, kind: 'verify', current: true },
+    ]);
+    expect(first['openAssignments']).toBe(2);
+
+    expect(await callOk(verifier, 'check_inbox')).toEqual({ messages: [], openAssignments: 2, hint: HINT });
+  });
+
+  it('нет заданий — нет и openAssignments с подсказкой: ответ прежней формы', async () => {
+    const { lead, outsider } = await planRoom();
+    await callOk(lead, 'send_message', { to: 's-04', text: 'лично тебе' });
+
+    const inbox = await callOk(outsider, 'check_inbox');
+    expect(lettersOf(inbox).map((letter) => letter.text)).toEqual(['лично тебе']);
+    expect(inbox).not.toHaveProperty('openAssignments');
+    expect(inbox).not.toHaveProperty('hint');
+    // Ведущий плана без собственных заданий и пустой ящик: ровно прежний ответ.
+    expect(await callOk(lead, 'check_inbox')).toEqual({ messages: [] });
+  });
+
+  it('автономный план: ни поручения в письмах, ни openAssignments', async () => {
+    const { owner } = await planRoom();
+    await updateMap(project, workId, (map) => {
+      const plan = map.plans![0]!;
+      plan.mode = 'autonomous';
+      plan.autonomous = autonomousStore();
+    });
+
+    const inbox = await callOk(owner, 'check_inbox');
+    // Поручение автономного плана письмом не приходит, а заданием плана не считается: пункты ведёт движок.
+    expect(lettersOf(inbox)).toEqual([]);
+    expect(inbox).not.toHaveProperty('openAssignments');
+    expect(inbox).not.toHaveProperty('hint');
+  });
+
+  /** Автономный план, дошедший до completing: движок резервирует ведущему письмо о завершении. */
+  async function completingAutonomous(): Promise<Client> {
+    const { lead } = await planRoom();
+    await updateMap(project, workId, (map, letters) => {
+      const plan = map.plans![0]!;
+      plan.mode = 'autonomous';
+      plan.autonomous = autonomousStore();
+      plan.status = 'completing';
+      reservePlanEffects(map, letters);
+    });
+    const effects = (await readMap(project, workId)).planEffects ?? [];
+    expect(effects.some((effect) => effect.kind === 'completing' && effect.target === 's-01')).toBe(true);
+    return lead;
+  }
+
+  // Письмо самого движка доходит, но поручением плана не считается: автономный план ведёт движок.
+  const expectNoAssignment = (inbox: Record<string, unknown>): void => {
+    const letters = lettersOf(inbox);
+    expect(letters.map((letter) => letter.text)).toEqual([expect.stringContaining('is ready for human completion')]);
+    expect(letters[0]).not.toHaveProperty('assignment');
+    expect(inbox).not.toHaveProperty('openAssignments');
+    expect(inbox).not.toHaveProperty('hint');
+  };
+
+  it('автономный план в completing: check_inbox отдаёт письмо ведущему без assignment, openAssignments и подсказки', async () => {
+    expectNoAssignment(await callOk(await completingAutonomous(), 'check_inbox'));
+  });
+
+  it('автономный план в completing: wait_for("inbox") тоже без assignment, openAssignments и подсказки', async () => {
+    expectNoAssignment(await callOk(await completingAutonomous(), 'wait_for', { target: 'inbox', timeoutSec: 5 }));
   });
 });
 
@@ -3201,7 +3642,7 @@ describe('trusted caller backlog MCP tools', () => {
     expect(listed.items).toEqual([]); expect(listed.rule).toBe('problems');
     expect(await readMapFile()).toEqual(before);
     expect(await readFile(path.join(project, '.parley', 'backlog.md')).catch(() => null)).toBeNull();
-    for (const name of ['backlog_list', 'backlog_suggest']) {
+    for (const name of ['backlog_list', 'backlog_suggest', 'backlog_take']) {
       const response = await call(client, name, { projectPath: '/private/secret', workId: 'w-99', sessionId: 's-99', kind: 'bug', title: 'Spoof', why: 'Reason' });
       expect(response.isError).toBe(true); expect(response.text).not.toContain('/private/secret');
     }
@@ -3226,13 +3667,13 @@ describe('trusted caller backlog MCP tools', () => {
     await setBacklogRule(project, 'everything');
     expect((await callOk(client, 'backlog_suggest', { kind: 'idea', title: 'Later feature', why: 'Useful' })).message).toBe('added: b-002');
   });
-  it('supports bounded status/text reads while exposing no manual mutation tool', async () => {
+  it('supports bounded status/text reads while exposing no manual edit or close tool', async () => {
     await addBacklogItem(project, { title: 'Human item', details: 'Needle detail' });
     const client = await connect('s-01');
     expect((await callOk(client, 'backlog_list', { filter: 'open', text: 'needle' })).items).toHaveLength(1);
     expect((await callOk(client, 'backlog_list', { filter: 'done' })).items).toEqual([]);
     const names = (await client.listTools()).tools.map(row => row.name);
-    expect(names.filter(name => name.startsWith('backlog'))).toEqual(['backlog_list', 'backlog_suggest']);
+    expect(names.filter(name => name.startsWith('backlog'))).toEqual(['backlog_list', 'backlog_suggest', 'backlog_take']);
     for (const args of [{ filter: 'private' }, { text: 'x'.repeat(4097) }, { text: '\0' }, { taken: 'w-01/r-01' }])
       expect((await call(client, 'backlog_list', args)).isError).toBe(true);
     expect((await readBacklog(project)).items[0]).toMatchObject({ checked: false });
@@ -3445,6 +3886,115 @@ describe('архивная комната в MCP (архив комнат, 3.3, 
   });
 });
 
+describe('карточки доски в MCP', () => {
+  beforeEach(() => { process.env.PATH = savedPath ?? ''; });
+  const AT = '2026-11-03T12:00:00.000Z';
+  const stateOf = async (id: string) => (await readBoardItems(project)).items.find(row => row.id === id)?.state;
+
+  it('backlog_take отмечает карточку вызвавшей сессией', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    const client = await connect('s-01');
+    expect(await callOk(client, 'backlog_take', { id: 'b-001' })).toEqual({ message: 'taken: b-001', id: 'b-001' });
+    const item = (await readBoardItems(project)).items[0]!;
+    expect(item).toMatchObject({ taken: `${workId}/s-01`, state: 'in-progress' });
+    expect(item.sent).toBeDefined();
+  });
+
+  it('backlog_take чужой взятой карточки — backlog-conflict', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/s-02`);
+    const response = await call(await connect('s-01'), 'backlog_take', { id: 'b-001' });
+    expect(response.isError).toBe(true);
+    expect(response.text).toBe('Backlog operation failed (backlog-conflict).');
+  });
+
+  it('backlog_take от закрытой сессии отказывает фиксированным текстом', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    await updateMap(project, workId, map => { map.sessions.find(row => row.id === 's-01')!.lifecycle = 'closed'; });
+    const response = await call(await connect('s-01'), 'backlog_take', { id: 'b-001' });
+    expect(response).toEqual({ isError: true, text: 'A live launched session is required to take backlog work.' });
+  });
+
+  it('backlog_list отдаёт state', async () => {
+    await addBacklogItem(project, { title: 'Open' });
+    await addBacklogItem(project, { title: 'Mine' });
+    await boardTake(project, 'b-002', `${workId}/s-01`);
+    const listed = await callOk(await connect('s-01'), 'backlog_list', { filter: 'all' });
+    expect((listed.items as { id: string; state: string }[]).map(row => [row.id, row.state])).toEqual([['b-001', 'backlog'], ['b-002', 'in-progress']]);
+  });
+
+  it('report done с backlog переводит в Review карточку, взятую этой сессией', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/s-01`);
+    const reply = await callOk(await connect('s-01'), 'report', { status: 'done', summary: 'готово', backlog: ['b-001'] });
+    expect(reply.backlog).toEqual({ review: ['b-001'], skipped: [] });
+    expect(reply).not.toHaveProperty('backlogHint');
+    expect(await stateOf('b-001')).toBe('review');
+  });
+
+  it('report done от участника комнаты, взявшей карточку, тоже переводит её', async () => {
+    await updateMap(project, workId, current => {
+      addSession(current, { provider: 'claude', label: 'второй', task: 'делать' });
+      addRoom(current, { title: 'комната', creator: 's-01', members: ['s-01', 's-02'], lead: 's-01' });
+    });
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/r-01`);
+    const reply = await callOk(await connect('s-02'), 'report', { status: 'done', summary: 'готово', backlog: ['b-001'] });
+    expect(reply.backlog).toEqual({ review: ['b-001'], skipped: [] });
+    expect(await stateOf('b-001')).toBe('review');
+  });
+
+  it('report done от участника архивной комнаты карточку не двигает', async () => {
+    await updateMap(project, workId, (current, letters) => {
+      addSession(current, { provider: 'claude', label: 'второй', task: 'делать' });
+      addRoom(current, { title: 'комната', creator: 's-01', members: ['s-01', 's-02'], lead: 's-01' });
+      archiveRoom(current, letters, 'r-01', AT);
+    });
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/r-01`);
+    const reply = await callOk(await connect('s-02'), 'report', { status: 'done', summary: 'готово', backlog: ['b-001'] });
+    expect(reply.backlog).toEqual({ review: [], skipped: [{ id: 'b-001', reason: 'not-yours' }] });
+    expect(await stateOf('b-001')).toBe('in-progress');
+  });
+
+  it('report done с карточкой из плана комнаты — skipped plan', async () => {
+    await updateMap(project, workId, current => {
+      addRoom(current, { title: 'комната', creator: 's-01', members: ['s-01'], lead: 's-01' });
+      current.plans!.push({ id: 'pl-01', roomId: 'r-01', mode: 'checklist', status: 'active', rev: 1, goal: 'g',
+        items: [{ id: 1, title: 'Step', owner: '', scope: 'Scope', after: [], criteria: [], verifier: null, status: 'ready', evidence: null, note: null, log: [] }],
+        backlog: ['b-001'], acceptedAt: AT, completedAt: null, cancelledAt: null, completionSummary: null } as RoomPlan);
+    });
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/s-01`);
+    const reply = await callOk(await connect('s-01'), 'report', { status: 'done', summary: 'готово', backlog: ['b-001'] });
+    expect(reply.backlog).toEqual({ review: [], skipped: [{ id: 'b-001', reason: 'plan' }] });
+    expect(await stateOf('b-001')).toBe('in-progress');
+  });
+
+  it('report progress с backlog ничего не двигает', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/s-01`);
+    const reply = await callOk(await connect('s-01'), 'report', { status: 'progress', summary: 'середина', backlog: ['b-001'] });
+    expect(reply).not.toHaveProperty('backlog');
+    expect(await stateOf('b-001')).toBe('in-progress');
+  });
+
+  it('report с неверным backlog — ошибка аргумента', async () => {
+    const response = await call(await connect('s-01'), 'report', { status: 'done', summary: 'x', backlog: ['oops'] });
+    expect(response.isError).toBe(true);
+    expect(response.text).toContain('argument backlog');
+  });
+
+  it('report done без backlog при взятой карточке даёт backlogHint', async () => {
+    const client = await connect('s-01');
+    expect(await callOk(client, 'report', { status: 'done', summary: 'готово' })).not.toHaveProperty('backlogHint');
+    await addBacklogItem(project, { title: 'Card' });
+    await boardTake(project, 'b-001', `${workId}/s-01`);
+    const reply = await callOk(client, 'report', { status: 'done', summary: 'готово' });
+    expect(reply.backlogHint).toBe('Board cards b-001 are in progress for you. If this result finishes them, call report again with status done and backlog ["b-001"].');
+  });
+});
+
 describe('owner private message visibility', () => {
   it('denies worker private mail in lists and lookups but retains own and owned-room messages', async () => {
     let privateId = '';
@@ -3501,10 +4051,12 @@ describe('застрявшая сессия: get_map, wait_for и send_message (
     await setStuck('s-02', need());
 
     const { sessions } = (await callOk(lead, 'get_map'))['map'] as {
-      sessions: { id: string; stuck: SessionNeed | null }[];
+      sessions: { id: string; stuck: SessionNeed['kind'] | null }[];
     };
 
-    expect(sessions.find((item) => item.id === 's-02')?.stuck).toEqual(need());
+    expect(sessions.find((item) => item.id === 's-02')?.stuck).toBe(need().kind);
+    const detail = await callOk(lead, 'get_map', { session: 's-02' });
+    expect((detail['session'] as { stuck: SessionNeed }).stuck).toEqual(need());
     expect(sessions.find((item) => item.id === 's-03')?.stuck).toBeNull();
   });
 
@@ -3568,7 +4120,7 @@ describe('застрявшая сессия: get_map, wait_for и send_message (
     const description = (name: string): string => tools.find((tool) => tool.name === name)?.description ?? '';
 
     expect(description('wait_for')).toContain(
-      '{"state":"stuck"}: that session waits for the human or its usage limit — do not wait for it again, Parley writes when it is back.',
+      '{"state":"stuck"}: waiting for the human or a usage limit — do not wait for it again, Parley writes when back.',
     );
     expect(description('send_message')).toContain('stuck');
   });
@@ -3624,6 +4176,52 @@ describe('застрявшая сессия: get_map, wait_for и send_message (
     expect(sent['warning']).toBe(
       'unknown parameters ignored: reply_to (did you mean replyTo?); @s02 is stuck (waiting for approval): it reads this when it is back',
     );
+  });
+
+  const setBlocked = (id: string): Promise<unknown> =>
+    updateMap(project, workId, (map) => {
+      session(map, id).wakeBlocked = { since: '2026-11-10T10:00:00.000Z', reason: 'role-provider-mismatch' };
+    });
+
+  it('wakeBlocked у адресата: warning с причиной, письмо записано', async () => {
+    const lead = await stuckSetup();
+    await setBlocked('s-02');
+
+    const sent = await callOk(lead, 'send_message', { to: 's-02', text: 'Проснись' });
+
+    expect(sent['warning']).toBe('@s02 cannot be woken (role-provider-mismatch): it reads this when the human resumes it');
+    expect((await readMapFile()).messages.find((message) => message.id === sent['messageId'])).toMatchObject({ text: 'Проснись' });
+  });
+
+  it('застрявший и заблокированный адресат: только предупреждение о застрявшем', async () => {
+    const lead = await stuckSetup();
+    await setStuck('s-02', need());
+    await setBlocked('s-02');
+
+    const sent = await callOk(lead, 'send_message', { to: 's-02', text: 'Лично' });
+
+    expect(sent['warning']).toBe('@s02 is stuck (waiting for approval): it reads this when it is back');
+  });
+
+  it('спящий адресат без providerSessionId и без прежних агентов: warning о сессии без разговора', async () => {
+    const lead = await stuckSetup();
+    await updateMap(project, workId, (map) => {
+      session(map, 's-02').lifecycle = 'sleeping';
+    });
+
+    const sent = await callOk(lead, 'send_message', { to: 's-02', text: 'Лично' });
+
+    expect(sent['warning']).toBe('@s02 is asleep with no conversation to resume: it reads this when the human starts it');
+  });
+
+  it('спящий адресат с разговором и свободным часом: ответ прежний', async () => {
+    const lead = await stuckSetup();
+    await updateMap(project, workId, (map) => {
+      session(map, 's-02').lifecycle = 'sleeping';
+      session(map, 's-02').providerSessionId = 'conv-1';
+    });
+
+    expect(await callOk(lead, 'send_message', { to: 's-02', text: 'Лично' })).toEqual({ messageId: expect.any(String) });
   });
 });
 

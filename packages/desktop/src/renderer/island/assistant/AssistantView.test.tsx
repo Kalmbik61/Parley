@@ -9,10 +9,11 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantProposal, AssistantState } from '@parley/protocol';
 import { S } from '../../../shared/strings.js';
-import * as engineModule from '../swarm/engine.js';
+import * as engineModule from '@parley/core/swarm';
 import { AssistantView, type AssistantViewProps } from './AssistantView.js';
+import { hotkeyLabel } from './labels.js';
 import { HOST_IDLE } from './store.js';
-import type { VoiceFrame } from './voice-features.js';
+import type { VoiceFrame } from '@parley/core/swarm';
 
 const PROPOSAL = { id: 'p1', target: 'Auth', where: 'Parley · Backend', kind: 'note', text: 'Please start with the tests.', wake: false } as const;
 
@@ -359,6 +360,162 @@ describe('карточки по action', () => {
     expect(screen.getByTestId('assistant-outcome-note').textContent).toBe('Room created, but the task was not sent');
   });
 
+  describe('карточка actions (руки помощника)', () => {
+    const ACTIONS = {
+      action: 'actions',
+      id: 'p7',
+      target: '2 steps',
+      where: 'Parley · my_harnas',
+      text: 'Update Parley to confirm this card.',
+      steps: [
+        { verb: 'sleep', line: 'Put S03 Ruslan to sleep', text: null, danger: false },
+        { verb: 'close', line: 'Close S05 Vera for good', text: null, danger: true },
+      ],
+    } as const;
+    const oneStep = (verb: 'create_work' | 'create_session' | 'create_room' | 'wake' | 'interrupt' | 'sleep' | 'close' | 'add_to_room' | 'message'): AssistantProposal => ({
+      ...ACTIONS,
+      steps: [{ verb, line: 'a step', text: null, danger: verb === 'close' }],
+    });
+
+    it('карточка шагов: строки, предупреждение у close, «Do all (2)»', () => {
+      show(ACTIONS);
+      expect(screen.getAllByTestId('assistant-step').map((el) => el.textContent)).toEqual([expect.stringContaining('Put S03 Ruslan to sleep'), expect.stringContaining('closes for good')]);
+      expect(screen.getByTestId('assistant-steps').tagName).toBe('OL');
+      expect(screen.getByTestId('assistant-send').textContent).toContain('Do all (2)');
+    });
+
+    it('текст общего вида карточки (для старого окна) не рисуется, только шаги', () => {
+      show(ACTIONS);
+      expect(screen.getByTestId('assistant-card').textContent).not.toContain('Update Parley to confirm this card.');
+    });
+
+    it('шаг без danger не получает «closes for good»', () => {
+      show(ACTIONS);
+      const [first] = screen.getAllByTestId('assistant-step');
+      expect(first!.textContent).not.toContain('closes for good');
+    });
+
+    it('один шаг: глагол шага на кнопке', () => {
+      const labels: Array<[Parameters<typeof oneStep>[0], string]> = [
+        ['create_work', 'Create'],
+        ['create_session', 'Create'],
+        ['create_room', 'Create'],
+        ['wake', 'Wake'],
+        ['interrupt', 'Stop'],
+        ['sleep', 'Put to sleep'],
+        ['close', 'Close'],
+        ['add_to_room', 'Add'],
+        ['message', 'Send'],
+      ];
+      for (const [verb, label] of labels) {
+        const { unmount } = render(<AssistantView {...props({}, { phase: 'awaiting-confirm', proposal: oneStep(verb) })} />);
+        expect(screen.getByTestId('assistant-send').textContent, verb).toBe(label);
+        unmount();
+      }
+    });
+
+    it('текст шага — в рамке с акцентной полосой, у шага без текста рамки нет', () => {
+      show({ ...ACTIONS, steps: [{ verb: 'message', line: 'Message S03 Ruslan', text: 'Please start with the tests.', danger: false }, { verb: 'wake', line: 'Wake S05 Vera', text: null, danger: false }] });
+      const [first, second] = screen.getAllByTestId('assistant-step');
+      expect(first!.querySelector('.border-l-2')!.textContent).toBe('Please start with the tests.');
+      expect(second!.querySelector('.border-l-2')).toBeNull();
+    });
+
+    it('Enter в пустом поле не подтверждает карточку actions; подсказка — «Confirm with the button»', () => {
+      const onDecide = vi.fn();
+      render(<AssistantView {...props({ onDecide }, { phase: 'awaiting-confirm', proposal: ACTIONS })} />);
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      submitForm();
+      expect(onDecide).not.toHaveBeenCalled();
+      expect(screen.getByTestId('assistant-card').textContent).toContain('Confirm with the button');
+      expect(screen.getByTestId('assistant-card').textContent).not.toContain('Enter to send');
+    });
+
+    it('кнопка карточки actions подтверждает после взвода', () => {
+      const onDecide = vi.fn();
+      render(<AssistantView {...props({ onDecide }, { phase: 'awaiting-confirm', proposal: ACTIONS })} />);
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      fireEvent.click(screen.getByTestId('assistant-send'));
+      expect(onDecide).toHaveBeenCalledWith('send');
+    });
+
+    it('отчёт: остановка на шаге и пометки', () => {
+      render(
+        <AssistantView
+          {...props(
+            {},
+            {
+              outcome: 'done',
+              report: {
+                proposalId: 'p7',
+                status: 'stopped',
+                steps: [
+                  { line: 'a', status: 'done' },
+                  { line: 'b', status: 'failed' },
+                ],
+                failedStep: 2,
+                reason: 'S05 Vera is already asleep',
+                notes: ['Alice waits for you to trust the folder'],
+              },
+            },
+          )}
+        />,
+      );
+      const report = screen.getByTestId('assistant-report');
+      expect(report.textContent).toContain('Stopped at step 2 of 2: S05 Vera is already asleep');
+      expect(report.textContent).toContain('Alice waits for you to trust the folder');
+      expect(screen.queryByTestId('assistant-done')).toBeNull();
+    });
+
+    it('отчёт: значки статусов шагов', () => {
+      render(
+        <AssistantView
+          {...props(
+            {},
+            {
+              report: {
+                proposalId: 'p7',
+                status: 'running',
+                steps: [
+                  { line: 'a', status: 'done' },
+                  { line: 'b', status: 'running' },
+                  { line: 'c', status: 'waiting' },
+                  { line: 'd', status: 'failed' },
+                  { line: 'e', status: 'skipped' },
+                ],
+                failedStep: null,
+                reason: null,
+                notes: [],
+              },
+            },
+          )}
+        />,
+      );
+      const lines = screen.getAllByTestId('assistant-report-step').map((el) => el.textContent);
+      expect(lines).toEqual(['✓a', '…b', 'c', '✗d', '–e'].map((text) => expect.stringContaining(text)));
+      expect(screen.getByTestId('assistant-report').textContent).toContain('Running step 2 of 5');
+    });
+
+    it('отчёт о завершённом плане заменяет «Done ✓»', () => {
+      render(<AssistantView {...props({}, { outcome: 'done', report: { proposalId: 'p7', status: 'done', steps: [{ line: 'a', status: 'done' }], failedStep: null, reason: null, notes: [] } })} />);
+      expect(screen.getByTestId('assistant-report').textContent).toContain('Done');
+      expect(screen.queryByTestId('assistant-done')).toBeNull();
+    });
+
+    it('пока есть карточка, отчёта нет; без отчёта (старый хост) — «Done ✓» как раньше', () => {
+      render(<AssistantView {...props({}, { outcome: 'done' })} />);
+      expect(screen.queryByTestId('assistant-report')).toBeNull();
+      expect(screen.getByTestId('assistant-done')).toBeTruthy();
+      cleanup();
+      render(<AssistantView {...props({}, { phase: 'awaiting-confirm', proposal: ACTIONS, report: { proposalId: 'p6', status: 'done', steps: [{ line: 'a', status: 'done' }], failedStep: null, reason: null, notes: [] } })} />);
+      expect(screen.queryByTestId('assistant-report')).toBeNull();
+    });
+  });
+
   it('Enter в пустом поле подтверждает карточку не-письма', () => {
     const onDecide = vi.fn();
     render(<AssistantView {...props({ onDecide }, { phase: 'awaiting-confirm', proposal: { ...BASE, action: 'room', title: 'Auth', members: ['S01 Ann'], lead: 'S01 Ann', task: null } })} />);
@@ -423,9 +580,9 @@ describe('речь: лицо, значок динамика, кадр голос
     expect(screen.getByTestId('assistant-speak').getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('строка G3: голос не скачан — подсказка видна в середине вида', () => {
-    render(<AssistantView {...props({ notice: S.assistant.voiceMissing('Serena') }, { answer: 'Two agents.' })} />);
-    expect(screen.getByTestId('assistant-scroll').textContent).toContain('Voice "Serena" isn\'t downloaded — open Settings');
+  it('строка G3: нет ключа — подсказка видна в середине вида', () => {
+    render(<AssistantView {...props({ notice: S.assistant.voiceNoKey }, { answer: 'Two agents.' })} />);
+    expect(screen.getByTestId('assistant-scroll').textContent).toContain('Add an OpenAI key in Settings → Assistant to hear answers');
   });
 
   it('кадр голоса: геттер voice читается в кадре роя (подставной rAF), не при рендере', () => {
@@ -466,5 +623,262 @@ describe('речь: лицо, значок динамика, кадр голос
     const engines = spyEngines();
     render(<AssistantView {...props({ input: 'speaking', reducedMotion: true }, { mood: 'joy' })} />);
     expect(engines[0]!.setSpec).toHaveBeenCalledWith(expect.objectContaining({ shape: 'face', emo: 'joy' }), expect.any(Number), true);
+  });
+});
+
+describe('Live-голос (T3)', () => {
+  const live = (patch: Partial<NonNullable<AssistantViewProps['live']>> = {}): NonNullable<AssistantViewProps['live']> => ({
+    phase: 'idle',
+    humanSpeaking: false,
+    modelPlaying: false,
+    checking: false,
+    emotion: 'calm',
+    notice: null,
+    onToggle: vi.fn(),
+    ...patch,
+  });
+
+  it('рой следует за Live: модель говорит — лицо с эмоцией, человек — облако, проверка — сфера; без Live — по хосту', () => {
+    const { rerender } = render(<AssistantView {...props({ live: live({ phase: 'live', modelPlaying: true, emotion: 'joy' }) })} />);
+    expect(screen.getByTestId('swarm').getAttribute('data-shape')).toBe('face');
+    expect(screen.getByTestId('swarm').getAttribute('data-emo')).toBe('joy');
+    rerender(<AssistantView {...props({ live: live({ phase: 'live', humanSpeaking: true }) })} />);
+    expect(screen.getByTestId('swarm').getAttribute('data-shape')).toBe('cloud');
+    rerender(<AssistantView {...props({ live: live({ phase: 'live', checking: true }) })} />);
+    expect(screen.getByTestId('swarm').getAttribute('data-shape')).toBe('sphere');
+    rerender(<AssistantView {...props({ live: live({ phase: 'idle', modelPlaying: true }) })} />);
+    expect(screen.getByTestId('swarm').getAttribute('data-shape')).toBe('cloud');
+  });
+
+  it('без live кнопки нет: пошаговый голос работает как раньше', () => {
+    render(<AssistantView {...props()} />);
+    expect(screen.queryByTestId('assistant-live')).toBeNull();
+    expect((screen.getByTestId('assistant-mic') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('кнопка запускает Live; во время сессии вид компактный (V4), кнопок остановки в нём нет — диалог завершают Esc и хоткей', () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(<AssistantView {...props({ live: live({ onToggle }) })} />);
+    fireEvent.click(screen.getByTestId('assistant-live'));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('assistant-live').getAttribute('aria-label')).toBe(S.assistant.live.start);
+    for (const phase of ['connecting', 'live', 'closing'] as const) {
+      rerender(<AssistantView {...props({ live: live({ phase, onToggle }) })} />);
+      expect(screen.queryByTestId('assistant-live')).toBeNull();
+      expect(screen.queryByTestId('assistant-mic')).toBeNull();
+    }
+  });
+
+  it('VA-13: сообщение об отказе показано, а ввод текста и микрофон остаются доступны', () => {
+    render(<AssistantView {...props({ live: live({ notice: S.assistant.live.noKey }) })} />);
+    expect(screen.getByTestId('assistant-live-notice').textContent).toBe(S.assistant.live.noKey);
+    expect((screen.getByTestId('assistant-input') as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByTestId('assistant-mic') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('T4: итог карточкой и удержанный итог показаны, карточку можно убрать', () => {
+    const onDismissResult = vi.fn();
+    render(
+      <AssistantView
+        {...props({
+          live: live({
+            phase: 'live',
+            results: [
+              { requestId: 'req-1', text: 'Two rooms are waiting.', kind: 'card' },
+              { requestId: 'req-2', text: '', kind: 'held' },
+            ],
+            onDismissResult,
+          }),
+        })}
+      />,
+    );
+    expect(screen.getByTestId('assistant-live-result-card').textContent).toContain('Two rooms are waiting.');
+    expect(screen.getByTestId('assistant-live-result-held').textContent).toBe(S.assistant.live.resultHeld);
+    fireEvent.click(screen.getByLabelText(S.assistant.live.dismissResult));
+    expect(onDismissResult).toHaveBeenCalledWith('req-1');
+  });
+
+  it('пока идёт запись пошагового голоса, Live не запускается', () => {
+    render(<AssistantView {...props({ input: 'listening', listenStartedAt: 0, live: live() })} />);
+    expect((screen.getByTestId('assistant-live') as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('компактный вид во время Live (V4)', () => {
+  const live = (patch: Partial<NonNullable<AssistantViewProps['live']>> = {}): NonNullable<AssistantViewProps['live']> => ({
+    phase: 'live',
+    humanSpeaking: false,
+    modelPlaying: false,
+    notice: null,
+    onToggle: vi.fn(),
+    ...patch,
+  });
+  const busyHost: Partial<AssistantState> = { phase: 'answering', question: 'Who is working?', answer: 'Two agents.' };
+  const HIDDEN = ['assistant-input', 'assistant-mic', 'assistant-live', 'assistant-speak', 'assistant-status', 'assistant-pending', 'assistant-history', 'assistant-question', 'assistant-answer', 'assistant-queued'];
+
+  it.each(['connecting', 'live', 'closing'] as const)('фаза %s: только лицо; ввод, кнопки, подсказки, история, ответ, очередь, «needs you» и подпись скрыты', (phase) => {
+    render(
+      <AssistantView
+        {...props(
+          {
+            live: live({ phase }),
+            pending: { name: 'Auth', total: 2 },
+            history: [{ id: 1, question: 'Earlier?', answer: 'Yes.' }],
+            queue: [{ id: 1, text: 'Later' }],
+            draft: 'half-typed',
+          },
+          busyHost,
+        )}
+      />,
+    );
+    expect(screen.getByTestId('assistant-view').querySelectorAll('canvas')).toHaveLength(1);
+    expect(screen.getByTestId('assistant-view').dataset.compact).toBe('true');
+    for (const id of HIDDEN) expect(screen.queryByTestId(id), id).toBeNull();
+    expect(screen.queryByText(S.assistant.escToClose)).toBeNull();
+    expect(screen.queryByText(S.assistant.hotkeyToTalk(hotkeyLabel('Alt+Space')))).toBeNull();
+    expect(screen.queryByText('Earlier?')).toBeNull();
+    expect(screen.getByTestId('assistant-scroll').childElementCount).toBe(0);
+  });
+
+  it('рой тот же элемент, что в обычном виде: при смене режима лицо не пересоздаётся и не прыгает', () => {
+    const { rerender } = render(<AssistantView {...props({ live: live({ phase: 'idle' }) })} />);
+    const canvas = screen.getByTestId('assistant-view').querySelector('canvas');
+    expect(canvas).not.toBeNull();
+    rerender(<AssistantView {...props({ live: live() })} />);
+    expect(screen.getByTestId('assistant-view').querySelector('canvas')).toBe(canvas);
+    expect(screen.getByTestId('assistant-view').querySelectorAll('canvas')).toHaveLength(1);
+  });
+
+  it('карточка подтверждения остаётся с рабочими кнопками', () => {
+    const p = props({ live: live() }, { phase: 'awaiting-confirm', proposal: PROPOSAL });
+    render(<AssistantView {...p} />);
+    expect(screen.getByTestId('assistant-card')).toBeTruthy();
+    expect(screen.queryByTestId('assistant-input')).toBeNull();
+    act(() => void vi.advanceTimersByTime(500));
+    fireEvent.click(screen.getByTestId('assistant-send'));
+    expect(p.onDecide).toHaveBeenCalledWith('send');
+    fireEvent.click(screen.getByTestId('assistant-cancel'));
+    expect(p.onDecide).toHaveBeenCalledWith('cancel');
+  });
+
+  it('итоги поручений голоса видны, карточку можно убрать', () => {
+    const onDismissResult = vi.fn();
+    render(
+      <AssistantView
+        {...props({
+          live: live({
+            results: [
+              { requestId: 'req-1', text: 'Two rooms are waiting.', kind: 'card' },
+              { requestId: 'req-2', text: '', kind: 'held' },
+            ],
+            onDismissResult,
+          }),
+        })}
+      />,
+    );
+    expect(screen.getByTestId('assistant-live-result-card').textContent).toContain('Two rooms are waiting.');
+    expect(screen.getByTestId('assistant-live-result-held')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(S.assistant.live.dismissResult));
+    expect(onDismissResult).toHaveBeenCalledWith('req-1');
+  });
+
+  it('уведомление — одна строка: отказ Live важнее уведомления острова, а оно — причины закрытой карточки', () => {
+    const { rerender } = render(<AssistantView {...props({ live: live({ notice: S.assistant.live.noKey }), notice: 'Island notice', cardError: 'Card closed' })} />);
+    expect(screen.getByTestId('assistant-live-notice').textContent).toBe(S.assistant.live.noKey);
+    expect(screen.queryByText('Island notice')).toBeNull();
+    expect(screen.queryByText('Card closed')).toBeNull();
+    rerender(<AssistantView {...props({ live: live(), notice: 'Island notice', cardError: 'Card closed' })} />);
+    expect(screen.getByTestId('assistant-notice').textContent).toBe('Island notice');
+    expect(screen.queryByText('Card closed')).toBeNull();
+    rerender(<AssistantView {...props({ live: live(), cardError: 'Card closed' })} />);
+    expect(screen.getByTestId('assistant-notice').textContent).toBe('Card closed');
+  });
+
+  it('ошибка карточки при открытой карточке показывается на ней, а не второй строкой', () => {
+    render(<AssistantView {...props({ live: live(), cardError: 'Send failed' }, { phase: 'awaiting-confirm', proposal: PROPOSAL })} />);
+    expect(screen.getAllByText('Send failed')).toHaveLength(1);
+    expect(screen.getByTestId('assistant-card').textContent).toContain('Send failed');
+  });
+
+  it('после idle обычный вид возвращается с черновиком и историей', () => {
+    const base = { draft: 'half-typed', history: [{ id: 1, question: 'Earlier?', answer: 'Yes.' }] };
+    const { rerender } = render(<AssistantView {...props({ ...base, live: live() })} />);
+    expect(screen.queryByTestId('assistant-input')).toBeNull();
+    rerender(<AssistantView {...props({ ...base, live: live({ phase: 'idle' }) })} />);
+    expect((screen.getByTestId('assistant-input') as HTMLInputElement).value).toBe('half-typed');
+    expect(screen.getByText('Earlier?')).toBeTruthy();
+    expect(screen.getByTestId('assistant-status')).toBeTruthy();
+    expect(screen.getByText(S.assistant.escToClose)).toBeTruthy();
+  });
+});
+
+describe('A8: значок автономного режима и стоп плана', () => {
+  const RUNNING = { proposalId: 'p9', status: 'running', steps: [{ line: 'a', status: 'done' }, { line: 'b', status: 'running' }, { line: 'c', status: 'waiting' }], failedStep: null, reason: null, notes: [] } as const;
+  const liveOn = { phase: 'live', humanSpeaking: false, modelPlaying: false, checking: false, emotion: 'calm', notice: null, onToggle: vi.fn() } as const;
+
+  it('значок есть при autonomous: true — в обычном и компактном виде', () => {
+    const { rerender } = render(<AssistantView {...props({}, { autonomous: true })} />);
+    expect(screen.getByTestId('assistant-auto').textContent).toBe(S.assistant.autoBadge);
+    expect(screen.getByTestId('assistant-auto').getAttribute('title')).toBe(S.assistant.autoBadgeHint);
+    rerender(<AssistantView {...props({ live: liveOn }, { autonomous: true })} />);
+    expect(screen.getByTestId('assistant-auto')).toBeTruthy();
+    expect(screen.queryByTestId('assistant-status')).toBeNull();
+  });
+
+  it('значка нет при false и при отсутствии поля', () => {
+    const { rerender } = render(<AssistantView {...props({}, { autonomous: false })} />);
+    expect(screen.queryByTestId('assistant-auto')).toBeNull();
+    rerender(<AssistantView {...props({}, {})} />);
+    expect(screen.queryByTestId('assistant-auto')).toBeNull();
+    rerender(<AssistantView {...props({ live: liveOn }, { autonomous: false })} />);
+    expect(screen.queryByTestId('assistant-auto')).toBeNull();
+  });
+
+  it('компактный вид с идущим планом: строка хода и «Stop», без полного отчёта', () => {
+    render(<AssistantView {...props({ live: liveOn, onStopPlan: vi.fn() }, { report: RUNNING })} />);
+    expect(screen.queryByTestId('assistant-report')).toBeNull();
+    expect(screen.getByTestId('assistant-report-line').textContent).toContain('Running step 2 of 3');
+    expect(screen.getByTestId('assistant-stop-plan').textContent).toBe(S.assistant.stopPlan);
+  });
+
+  it('клик «Stop» зовёт onStopPlan с id плана, затем вместо кнопки — «Stopping…»', () => {
+    const onStopPlan = vi.fn();
+    render(<AssistantView {...props({ onStopPlan }, { report: RUNNING })} />);
+    fireEvent.click(screen.getByTestId('assistant-stop-plan'));
+    expect(onStopPlan).toHaveBeenCalledWith('p9');
+    expect(screen.queryByTestId('assistant-stop-plan')).toBeNull();
+    expect(screen.getByText(S.assistant.stopping)).toBeTruthy();
+  });
+
+  it('то же в компактном виде', () => {
+    const onStopPlan = vi.fn();
+    render(<AssistantView {...props({ live: liveOn, onStopPlan }, { report: RUNNING })} />);
+    fireEvent.click(screen.getByTestId('assistant-stop-plan'));
+    expect(onStopPlan).toHaveBeenCalledWith('p9');
+    expect(screen.getByText(S.assistant.stopping)).toBeTruthy();
+  });
+
+  it('без onStopPlan или у законченного плана кнопки нет', () => {
+    const { rerender } = render(<AssistantView {...props({}, { report: RUNNING })} />);
+    expect(screen.queryByTestId('assistant-stop-plan')).toBeNull();
+    rerender(<AssistantView {...props({ onStopPlan: vi.fn() }, { report: { ...RUNNING, status: 'done' } })} />);
+    expect(screen.queryByTestId('assistant-stop-plan')).toBeNull();
+  });
+});
+
+describe('W4: watchNote', () => {
+  it('заметка слежения показана строкой уведомления и пропадает, когда хост её сбросил', () => {
+    const { rerender } = render(<AssistantView {...props({}, { watchNote: 'Two follow-up messages were dropped.' })} />);
+    expect(screen.getByTestId('assistant-notice').textContent).toBe('Two follow-up messages were dropped.');
+    rerender(<AssistantView {...props({}, { watchNote: null })} />);
+    expect(screen.queryByTestId('assistant-notice')).toBeNull();
+  });
+
+  it('собственное уведомление острова важнее заметки; в компактном виде заметка тоже видна', () => {
+    const live = { phase: 'live', humanSpeaking: false, modelPlaying: false, checking: false, emotion: 'calm', notice: null, onToggle: vi.fn() } as const;
+    const { rerender } = render(<AssistantView {...props({ notice: 'Island notice' }, { watchNote: 'Dropped.' })} />);
+    expect(screen.getByTestId('assistant-notice').textContent).toBe('Island notice');
+    rerender(<AssistantView {...props({ live }, { watchNote: 'Dropped.' })} />);
+    expect(screen.getByTestId('assistant-notice').textContent).toBe('Dropped.');
   });
 });

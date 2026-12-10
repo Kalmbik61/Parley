@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { addRoom, addSession, archiveRoom, createWork, mapLetterTx, cancelRoomPlan, ENGINE, HUMAN, parseMap, readStoredMap, replaceStoredMap, summarizePlanEffects, proposeCompletion, resolveProposal, halt, reserve, resume, setProposal, startAttempt, type AttemptChannelRequest, type CheckResult, type RoomPlan, type SessionNeed, type WindowWorkMap, type WorkMap } from '@parley/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAutonomousEngine, resolveAutonomousProposal, type EngineIO } from './autonomous-engine.js';
+import { createAutonomousEngine, ENGINE_SAFETY_TICK_MS, resolveAutonomousProposal, type EngineIO } from './autonomous-engine.js';
 import { attemptsEngineGitPath, type AttemptsProposal } from '../agent/attempts-endpoint.js';
 import { resolveRoomProposal, resumeAutonomousPlan } from './rooms-service.js';
 import type { RequestInfo } from '../context.js';
@@ -563,6 +563,24 @@ describe('autonomous integration', () => {
     expect(create.workspace).toMatchObject({ kind: 'clone', path: f.clone(), sha: f.sha });
   });
 
+  it('integrates two attempts that wrote the same excluded path with different content', async () => {
+    const f = await fixture(false, 2);
+    await f.engine.flush(f.projectPath, 'w-01');
+    for (const i of [0, 1]) {
+      await fs.mkdir(path.join(f.clone(i), '.omc'), { recursive: true });
+      await fs.writeFile(path.join(f.clone(i), '.omc', 'state.json'), `state of attempt ${i}`);
+      await fs.writeFile(path.join(f.clone(i), `item-${i + 1}.txt`), 'implemented');
+      expect(await f.submit(i)).toMatchObject({ ok: true });
+    }
+    await f.engine.flush(f.projectPath, 'w-01');
+    expect(f.read().autonomous!.halted).toBeNull();
+    expect(f.read().autonomous!.integration.suspended).toBeNull();
+    expect(f.read().items.map(item => item.status)).toEqual(['verified', 'verified']);
+    const head = f.read().autonomous!.integration.verifiedHead;
+    const files = (await exec('git', [`--git-dir=${attemptsEngineGitPath(f.projectPath, 'w-01')}`, 'ls-tree', '-r', '--name-only', head])).stdout.trim().split('\n');
+    expect(files).toEqual(['.gitignore', 'item-1.txt', 'item-2.txt', 'test.js']);
+  });
+
   it('rechecks an unchanged old-base submission on verifiedHead without moving the head', async () => {
     const f = await fixture(false, 2); await f.engine.flush(f.projectPath, 'w-01');
     await fs.writeFile(path.join(f.clone(), 'item-1.txt'), 'A');
@@ -977,6 +995,38 @@ it('excludes .parley-tmp from captures even when clone gitignore explicitly incl
   expect((await exec('git', [...args, 'ls-tree', '-r', f.attempt().sha!, '--', '.parley-tmp'])).stdout).toBe('');
   expect((await exec('git', [...args, 'show', `${f.attempt().sha}:retained.txt`])).stdout).toBe('temporary bytes');
   expect(await fs.readFile(path.join(f.clone(), '.parley-tmp', 'temporary.txt'), 'utf8')).toBe('temporary bytes');
+});
+
+it('excludes agent runtime folders in the repository root from captures and keeps nested ones', async () => {
+  const f = await fixture(); await f.engine.flush(f.projectPath, 'w-01');
+  const clone = f.clone();
+  for (const file of ['.omc/state.json', '.omx/log', '.claude/x', '.codex/y', '.agents/z', 'packages/x/.claude/file', 'src.txt']) {
+    await fs.mkdir(path.dirname(path.join(clone, file)), { recursive: true });
+    await fs.writeFile(path.join(clone, file), 'bytes');
+  }
+  expect(await f.submit()).toMatchObject({ ok: true });
+  const tree = (await exec('git', [`--git-dir=${attemptsEngineGitPath(f.projectPath, 'w-01')}`, 'ls-tree', '-r', '--name-only', f.attempt().sha!])).stdout.trim().split('\n');
+  // Только корень репозитория: вложенная папка того же имени — обычный файл проекта.
+  expect(tree).toEqual(['.gitignore', 'packages/x/.claude/file', 'src.txt', 'test.js']);
+  expect(await fs.readFile(path.join(clone, '.omc/state.json'), 'utf8')).toBe('bytes');
+});
+
+it('keeps base entries under an excluded folder unchanged instead of recording them as deleted', async () => {
+  const f = await fixture();
+  await fs.mkdir(path.join(f.projectPath, '.claude'));
+  await fs.writeFile(path.join(f.projectPath, '.claude', 'settings.json'), 'base settings');
+  await f.git('add', '.claude');
+  await f.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@test', 'commit', '-m', 'Tracked runtime file');
+  const base = await f.git('rev-parse', 'HEAD');
+  f.read().autonomous!.integration.baseSha = base; f.read().autonomous!.integration.verifiedHead = base;
+  await f.engine.flush(f.projectPath, 'w-01');
+  await fs.writeFile(path.join(f.clone(), '.claude', 'settings.json'), 'agent edit');
+  await fs.writeFile(path.join(f.clone(), '.claude', 'new.json'), 'agent file');
+  await fs.writeFile(path.join(f.clone(), 'result.txt'), 'result');
+  expect(await f.submit()).toMatchObject({ ok: true });
+  const args = [`--git-dir=${attemptsEngineGitPath(f.projectPath, 'w-01')}`];
+  expect((await exec('git', [...args, 'show', `${f.attempt().sha}:.claude/settings.json`])).stdout).toBe('base settings');
+  expect((await exec('git', [...args, 'ls-tree', '-r', '--name-only', f.attempt().sha!, '--', '.claude'])).stdout.trim()).toBe('.claude/settings.json');
 });
 
 it('halts before Go when the base tracks the reserved temporary path', async () => {
@@ -1446,6 +1496,7 @@ it('stores a large completion report before its compact card and preserves its h
   expect(JSON.parse(data.toString()).checks).toHaveLength(162);
 });
 
+// 300 attempts make every map write heavy: about 3 s locally, over the default 5 s on GitHub's macOS runners.
 it('halts without truncating when the compact completion card exceeds its limit', async () => {
   const f = await fixture(); await f.engine.flush(f.projectPath, 'w-01'); await f.submit();
   const update = f.io.updateMap;
@@ -1465,7 +1516,7 @@ it('halts without truncating when the compact completion card exceeds its limit'
   await f.engine.flush(f.projectPath, 'w-01');
   expect(f.map().rooms[0]!.proposal).toBeNull();
   expect(f.read().autonomous!.halted).toMatchObject({ reason: 'human', detail: expect.stringContaining('completion card exceeds limit:') });
-});
+}, 20_000);
 
 it('reconciles an already-written completion report after a lost settlement', async () => {
   const f = await fixture(); await f.engine.flush(f.projectPath, 'w-01'); await f.submit();
@@ -1553,5 +1604,144 @@ describe('human return of autonomous completion', () => {
     expect(f.map().rooms[0]!.proposal).toBeNull();
     await f.engine.flush(f.projectPath, 'w-01');
     expect(f.attempt(1)).toMatchObject({ item: 1, n: 2, status: 'running' });
+  });
+});
+
+describe('autonomous engine: gate by version and safety tick', () => {
+  afterEach(() => vi.useRealTimers());
+  // Остановленный план даёт тихий цикл: `cycle` читает карту, `drainSessions` и сам цикл грузят план — три чтения
+  // (`read`, `load`, `load`), записей нет. Файловая система без `.git` движка делает восстановление чисто памятным.
+  async function quiet(withVersion = true) {
+    const f = await fixture();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    f.map().plans![0] = halt(f.read(), { actor: ENGINE, rev: 1, now: now.toISOString(), reason: 'human', detail: 'Pause' });
+    let version = 1;
+    let listener: (() => void) | undefined;
+    const readMap = vi.fn(f.io.readMap);
+    const versionCalls = vi.fn(() => version);
+    const absent = async () => { throw Object.assign(new Error('absent'), { code: 'ENOENT' }); };
+    const io: EngineIO = {
+      ...f.io,
+      readMap,
+      ...(withVersion ? { version: versionCalls } : {}),
+      fs: { ...fs, stat: absent as typeof fs.stat },
+      // Запись движка растит версию и будит onChange, как настоящая работа.
+      updateMap: async (...args: Parameters<EngineIO['updateMap']>) => { const result = await f.io.updateMap(...args); version += 1; listener?.(); return result; },
+    };
+    const works = {
+      snapshot: () => ({ entries: [{ projectPath: f.projectPath, map: f.map(), version }] }) as unknown as WorksView,
+      onChange: (fn: (...args: never[]) => void) => { listener = fn as () => void; return () => {}; },
+    };
+    const engine = createAutonomousEngine(io, { provider: 'codex', verifier: { provider: 'claude', model: 'sonnet' }, works });
+    engines.push(engine);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    return { readMap, versionCalls, change: () => listener!(), foreignWrite: () => { version += 1; listener!(); }, tick: async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await vi.advanceTimersByTimeAsync(0); } };
+  }
+
+  it('onChange с той же версией не запускает цикл', async () => {
+    const q = await quiet();
+    const before = q.versionCalls.mock.calls.length;
+    q.change(); q.change(); q.change();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.versionCalls.mock.calls.length).toBe(before);
+  });
+
+  it('тик 30 с при той же версии не копирует карту', async () => {
+    const q = await quiet();
+    const reads = q.readMap.mock.calls.length, before = q.versionCalls.mock.calls.length;
+    await q.tick(ENGINE_SAFETY_TICK_MS - 1);
+    expect(q.versionCalls.mock.calls.length).toBe(before);
+    await q.tick(1);
+    expect(q.versionCalls.mock.calls.length).toBe(before + 3);
+    expect(q.readMap.mock.calls.length).toBe(reads);
+  });
+
+  it('смена версии — один цикл и одно чтение', async () => {
+    const q = await quiet();
+    const reads = q.readMap.mock.calls.length, before = q.versionCalls.mock.calls.length;
+    q.foreignWrite();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.readMap.mock.calls.length).toBe(reads + 1);
+    expect(q.versionCalls.mock.calls.length).toBe(before + 3);
+    q.change();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.versionCalls.mock.calls.length).toBe(before + 3);
+  });
+
+  it('без io.version каждое чтение идёт в readMap', async () => {
+    const q = await quiet(false);
+    const reads = q.readMap.mock.calls.length;
+    await q.tick(ENGINE_SAFETY_TICK_MS);
+    expect(q.readMap.mock.calls.length).toBe(reads + 3);
+  });
+});
+
+describe('прерывание проверок плана', () => {
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  const cancelledResult = (ctx: Parameters<EngineIO['runner']>[0], spec: Parameters<EngineIO['runner']>[1], sha: string, attemptId: string): CheckResult =>
+    ({ id: ctx.resultId, specId: spec.id, attemptId, sha, argvHash: digest(spec.argv), envHash: digest(spec.env), inputsOk: true, verdict: 'error', by: ENGINE, exitCode: null, summary: 'cancelled', outputTail: null, at: now.toISOString(), durationMs: 1 });
+  /** Поддельный runner стоит, пока не придёт abort (как настоящий: после abort возвращает итог `cancelled`). */
+  function hangingRunner(f: Fixture) {
+    const seen: AbortSignal[] = [];
+    let started!: () => void;
+    const running = new Promise<void>(resolve => { started = resolve; });
+    f.io.runner = vi.fn(async (ctx, spec, sha, attemptId) => {
+      seen.push(ctx.signal!); started();
+      await new Promise<void>(resolve => ctx.signal!.addEventListener('abort', () => resolve(), { once: true }));
+      return cancelledResult(ctx, spec, sha, attemptId);
+    });
+    return { seen, running };
+  }
+  const checkOps = (f: Fixture) => f.read().autonomous!.ops.filter(op => op.kind === 'check');
+
+  it('cancel aborts the running check and resolves', async () => {
+    const f = await fixture(); await f.engine.flush(f.projectPath, 'w-01');
+    const hang = hangingRunner(f);
+    const pending = f.submit();
+    await hang.running;
+    await f.engine.cancel({ projectPath: f.projectPath, workId: 'w-01', planId: 'pl-01', rev: 1 });
+    expect(hang.seen[0]!.aborted).toBe(true);
+    expect(f.read().status).toBe('cancelled');
+    // Прерванная проверка в карту итог не пишет: намерение закрыл сам cancel как failed.
+    expect(checkOps(f).map(op => op.state)).toEqual(['failed']);
+    expect(await pending).toMatchObject({ ok: false, error: { code: 'check-cancelled' } });
+  });
+
+  it('stop resolves while a check runs', async () => {
+    const f = await fixture(); await f.engine.flush(f.projectPath, 'w-01');
+    const hang = hangingRunner(f);
+    const pending = f.submit();
+    await hang.running;
+    await f.engine.stop();
+    expect(hang.seen[0]!.aborted).toBe(true);
+    // После остановки намерение разбирает сверка при старте: оно осталось intended, результата нет.
+    expect(checkOps(f).map(op => op.state)).toEqual(['intended']);
+    expect(await pending).toMatchObject({ ok: false, error: { code: 'check-cancelled' } });
+  });
+
+  it('a queued check of a cancelled work never starts', async () => {
+    const first = await fixture(); await first.engine.flush(first.projectPath, 'w-01');
+    const second = await fixture(); await second.engine.flush(second.projectPath, 'w-01');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let firstStarted!: () => void;
+    const firstRunning = new Promise<void>(resolve => { firstStarted = resolve; });
+    const passing = first.io.runner;
+    first.io.runner = vi.fn(async (ctx, spec, sha, attemptId) => { firstStarted(); await gate; return passing(ctx, spec, sha, attemptId); });
+    const pendingFirst = first.submit();
+    await firstRunning;
+    // Проверка второй работы встаёт в общую очередь за первой.
+    const pendingSecond = second.submit();
+    await vi.waitFor(() => expect(second.attempt().receipt).toBeTruthy());
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await second.engine.cancel({ projectPath: second.projectPath, workId: 'w-01', planId: 'pl-01', rev: 1 });
+    expect(second.read().status).toBe('cancelled');
+    expect(await pendingSecond).toMatchObject({ ok: false, error: { code: 'check-cancelled' } });
+    release();
+    expect(await pendingFirst).toMatchObject({ ok: true });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(second.io.runner).not.toHaveBeenCalled();
+    expect(checkOps(second)).toEqual([]);
   });
 });

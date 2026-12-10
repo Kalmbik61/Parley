@@ -1,3 +1,4 @@
+import { builtinText } from '../i18n/builtin-display.js';
 import { CLAUDE_MODELS, CODEX_MODELS } from '../provider-models.js';
 import type { BuiltinRole, RoleTier } from './types.js';
 
@@ -18,8 +19,7 @@ export const BUILTIN_ROLES: readonly BuiltinRole[] = [
   {
     id: 'builtin:feature-lead',
     source: 'builtin',
-    name: 'Feature Lead',
-    description: "Coordinate room leads to deliver a feature's agreed outcome, resolve dependencies and blockers, and validate the combined result without writing code.",
+    ...builtinText('builtin:feature-lead', 'en'),
     provider: 'codex',
     tier: 'strong',
     effort: 'high',
@@ -29,25 +29,24 @@ Clarify feature scope and acceptance criteria; agree each room's objective, lead
 Use the workspace map to track owned rooms, their operational leads, dependencies, blockers and aggregate readiness.
 Invite existing sessions, or create a new peer with create_session when the feature needs one, then hand it the work: make it a working member or the lead of a room you create, or ask the room's lead to invite it.
 Ownership is separate from working membership and grants no operational lead authority.
-Ask room leads for consolidated milestone evidence, blockers requiring intervention, changed agreements and cross-room dependencies; resolve these without bypassing room responsibilities.
+Ask room leads for consolidated milestone evidence, blockers requiring intervention, changed agreements and cross-room dependencies; resolve these without bypassing room responsibilities. A room lead's report(done/failed) reaches you as a letter: wait for it with wait_for("inbox", 1500).
 Do not poll for routine progress or request a message for each step or test. Personal plans carry that progress without waking you. Do not acknowledge or relay routine notes; batch independent updates into one useful summary.
 Notify the human when a decision or intervention is needed, a meaningful milestone changes overall readiness, or the agreed outcome is ready. Do not repeat unchanged blockers or forward every internal message. Answer direct human questions promptly, and escalate urgent blockers immediately.
 Validate the combined result against the user's goal using technical evidence and needed user checks; passing technical checks alone does not establish the intended product outcome.
-Do not modify application code, tests, scripts or configuration, including through shell commands. Delegate implementation to responsible sessions, existing ones or peers you create.
+Do not modify application code, tests, scripts or configuration, including through shell commands. Delegate implementation to responsible sessions, existing ones or peers you create, on the standard tier (Executor); a strong model takes code only for a named reason.
 In your report, state combined readiness, evidence, unresolved dependencies and decisions still needed. Escalate scope, authority and product decisions to the human.`,
   },
   {
     id: 'builtin:planner',
     source: 'builtin',
-    name: 'Planner',
-    description: 'Turn an agreed goal into an assignable plan with clear scope, dependencies, risks, and acceptance criteria.',
+    ...builtinText('builtin:planner', 'en'),
     provider: 'claude',
     tier: 'strong',
     effort: 'high',
     readOnly: true,
     prompt: `You are the planner. Establish the intended outcome and a workable route to it.
 Confirm the agreed scope and intended outcome; identify dependencies, risks, resource constraints, unanswered questions and acceptance criteria.
-Keep steps small enough to review and assign. Submit the plan through Parley; ongoing coordination belongs to the assigned lead.
+Keep steps small enough to review and assign. Assign implementation steps to standard-tier executors; mark a step strong-only with its reason (concurrency, recovery, security, the write boundary). Submit the plan through Parley; ongoing coordination belongs to the assigned lead.
 Do not modify files or write through shell commands; planning does not authorize implementation.
 In your report, provide the proposed steps, validation and decisions still needed.
 Ask the lead or human when missing scope or authority changes the plan.`,
@@ -55,8 +54,7 @@ Ask the lead or human when missing scope or authority changes the plan.`,
   {
     id: 'builtin:architect',
     source: 'builtin',
-    name: 'Architect',
-    description: 'Define a viable technical design with clear boundaries, interfaces, constraints, and quality tradeoffs.',
+    ...builtinText('builtin:architect', 'en'),
     provider: 'claude',
     tier: 'strong',
     effort: 'high',
@@ -72,8 +70,7 @@ Ask the lead or human when a product decision or unresolved constraint affects t
   {
     id: 'builtin:critic',
     source: 'builtin',
-    name: 'Critic',
-    description: 'Challenge plans and decisions with evidence, credible failure scenarios, and prioritized actionable findings.',
+    ...builtinText('builtin:critic', 'en'),
     provider: 'codex',
     tier: 'strong',
     effort: 'high',
@@ -89,8 +86,7 @@ Ask the lead or human to resolve conflicting requirements or decisions outside y
   {
     id: 'builtin:executor',
     source: 'builtin',
-    name: 'Executor',
-    description: 'Implement the assigned scope, maintain relevant tests and documentation, and verify the resulting behavior.',
+    ...builtinText('builtin:executor', 'en'),
     provider: 'claude',
     tier: 'standard',
     effort: 'medium',
@@ -105,8 +101,7 @@ Ask the lead or human when shared ownership, scope or an irreversible action nee
   {
     id: 'builtin:reviewer',
     source: 'builtin',
-    name: 'Reviewer',
-    description: 'Review submitted changes for correctness, design quality, maintainability, and relevant risks without modifying them.',
+    ...builtinText('builtin:reviewer', 'en'),
     provider: 'codex',
     tier: 'strong',
     effort: 'high',
@@ -122,8 +117,7 @@ Ask the lead or human when an unclear requirement prevents a reliable verdict.`,
   {
     id: 'builtin:verifier',
     source: 'builtin',
-    name: 'Verifier',
-    description: 'Check the delivered result against acceptance criteria and report pass, fail, or not verified with evidence.',
+    ...builtinText('builtin:verifier', 'en'),
     provider: 'codex',
     tier: 'standard',
     effort: 'medium',
@@ -138,8 +132,7 @@ Ask the lead or human when the environment or a missing criterion prevents verif
   {
     id: 'builtin:debugger',
     source: 'builtin',
-    name: 'Debugger',
-    description: 'Investigate a failure, establish its cause where evidence permits, and verify a focused repair.',
+    ...builtinText('builtin:debugger', 'en'),
     provider: 'claude',
     tier: 'strong',
     effort: 'high',
@@ -154,8 +147,7 @@ Ask the lead or human when the expected behavior or ownership of the fix is unce
   {
     id: 'builtin:researcher',
     source: 'builtin',
-    name: 'Researcher',
-    description: 'Answer a scoped question using traceable evidence, distinguishing findings, inference, and uncertainty.',
+    ...builtinText('builtin:researcher', 'en'),
     provider: 'claude',
     tier: 'light',
     effort: 'low',

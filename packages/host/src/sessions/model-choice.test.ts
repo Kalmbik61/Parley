@@ -33,6 +33,24 @@ function builtInList(entry: typeof PROVIDERS.claude): Array<{ id: string; label:
 }
 
 describe('resolveModelChoice: модель из диалога запуска против списка провайдера', () => {
+  it('проверяет Kimi по тому же каталогу, что и окно', async () => {
+    await writeProviders({ kimi: { models: [
+      { id: 'beta', label: 'Beta', efforts: ['max'] },
+      { id: 'alpha', label: 'Alpha', efforts: null },
+    ] } });
+    await expect(resolveModelChoice('kimi', '')).resolves.toEqual({});
+    await expect(resolveModelChoice('kimi', 'beta', 'max')).resolves.toEqual({ model: 'beta', effort: 'max' });
+    await expect(resolveModelChoice('kimi', 'stale')).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(resolveModelChoice('kimi', 'alpha', 'max')).rejects.toMatchObject({ code: 'bad_request' });
+  });
+
+  it('не теряет явный effort Kimi, если в каталоге нет моделей с уровнями', async () => {
+    for (const models of [[], [{ id: 'alpha', label: 'Alpha', efforts: null }]]) {
+      await writeProviders({ kimi: { models } });
+      await expect(resolveModelChoice('kimi', undefined, 'high')).rejects.toMatchObject({ code: 'bad_request' });
+    }
+  });
+
   it('каждое значение встроенных списков claude, codex и glm проходит и возвращается как есть', async () => {
     for (const entry of [PROVIDERS.claude, PROVIDERS.codex, PROVIDERS.glm]) {
       for (const { id } of builtInList(entry))

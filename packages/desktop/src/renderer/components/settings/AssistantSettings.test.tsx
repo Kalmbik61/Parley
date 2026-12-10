@@ -1,8 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { DownloadResult } from '../../../shared/voice-types.js';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../../../shared/strings.js';
-import { TTS_VOICES } from '../../../shared/tts-types.js';
+import { OPENAI_VOICES } from '../../../shared/tts-types.js';
 import { DEFAULT_UI } from '../../../shared/ui-types.js';
 import { createFakeBridge, type FakeBridge } from '../../test-utils/fake-bridge.js';
 import { chooseOption, installRadixSelectPolyfills } from '../../test-utils/radix-select.js';
@@ -14,6 +13,7 @@ installRadixSelectPolyfills();
 let bridge: FakeBridge;
 const saved: unknown[] = [];
 const text = S.assistant.settings;
+const hostProps = { bridge: undefined as never, config: null, locked: {}, save: async () => undefined };
 
 beforeEach(() => {
   bridge = createFakeBridge();
@@ -40,13 +40,13 @@ afterEach(() => cleanup());
 
 describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
   it('переключатель включает помощника через patchUi', () => {
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     fireEvent.click(screen.getByRole('switch', { name: text.enabled }));
     expect(saved).toEqual([{ assistant: { enabled: true } }]);
   });
 
   it('в списке провайдеров только подключённые, первым — «First connected»', async () => {
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     const trigger = screen.getByRole('combobox', { name: text.provider });
     await waitFor(() => expect(bridge.calls.some((call) => call.method === 'providers.list')).toBe(true));
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
@@ -55,7 +55,7 @@ describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
   });
 
   it('выбор провайдера сбрасывает модель', async () => {
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     await waitFor(() => expect(bridge.calls.some((call) => call.method === 'providers.list')).toBe(true));
     await chooseOption(screen.getByRole('combobox', { name: text.provider }), 'Codex');
     expect(saved).toEqual([{ assistant: { provider: 'codex', model: null } }]);
@@ -63,7 +63,7 @@ describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
 
   it('список моделей — из выбранного провайдера, первым «Fast default»', async () => {
     useUiStore.setState({ ui: { ...DEFAULT_UI, assistant: { ...DEFAULT_UI.assistant, provider: 'codex' } } });
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     await waitFor(() => expect(bridge.calls.some((call) => call.method === 'providers.list')).toBe(true));
     const trigger = screen.getByRole('combobox', { name: text.model });
     await waitFor(() => expect(trigger).toBeTruthy());
@@ -75,7 +75,7 @@ describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
   });
 
   it('язык: System первым, за ним English и Russian; выбор пишет код или null', async () => {
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     const trigger = screen.getByRole('combobox', { name: text.language });
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     const names = (await screen.findAllByRole('option')).map((option) => option.textContent);
@@ -88,12 +88,12 @@ describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
 
   it('сочетание занято — видна причина', async () => {
     bridge.app.assistantShortcut = async () => ({ accelerator: 'Alt+Space', ok: false });
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     await waitFor(() => expect(screen.getByText(text.shortcutTaken)).toBeTruthy());
   });
 
   it('сочетание: клик по полю и ⌥J пишут Alt+J через patchUi', () => {
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     const field = screen.getByTestId('shortcut-field');
     fireEvent.click(field);
     expect(screen.getByText(text.shortcutRecording)).toBeTruthy();
@@ -103,7 +103,7 @@ describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
   });
 
   it('запись сочетания снимает глобальный хоткей и возвращает его: мост получает true, затем false', () => {
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     const field = screen.getByTestId('shortcut-field');
     fireEvent.click(field);
     expect(bridge.assistantShortcutSuspended).toEqual([true]);
@@ -113,7 +113,7 @@ describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
 
   it('у GLM видна подсказка про 13 секунд', () => {
     useUiStore.setState({ ui: { ...DEFAULT_UI, assistant: { ...DEFAULT_UI.assistant, provider: 'glm' } } });
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     expect(screen.getByText(text.glmSlow)).toBeTruthy();
   });
 
@@ -121,118 +121,63 @@ describe('AssistantSettings (спека 2026-10-14, 6.1)', () => {
     const withHotkey = (hotkey: string): void =>
       useUiStore.setState({ ui: { ...DEFAULT_UI, assistant: { ...DEFAULT_UI.assistant, hotkey } } });
     withHotkey('alt + SPACE');
-    const first = render(<AssistantSettings />);
+    const first = render(<AssistantSettings {...hostProps} />);
     expect(screen.getByText(text.shortcutClaudeDesktop)).toBeTruthy();
     first.unmount();
     withHotkey('Option+Space');
-    const second = render(<AssistantSettings />);
+    const second = render(<AssistantSettings {...hostProps} />);
     expect(screen.getByText(text.shortcutClaudeDesktop)).toBeTruthy();
     second.unmount();
     withHotkey('Ctrl+Shift+J');
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     expect(screen.queryByText(text.shortcutClaudeDesktop)).toBeNull();
   });
 });
 
-describe('AssistantSettings: голос (план 3b, B20; #9 §6.8)', () => {
-  /** Скачивание, которое тест завершает сам: пока промис висит, идёт загрузка. */
-  const pendingDownload = (): { finish: (result: DownloadResult) => void } => {
-    let finish: (result: DownloadResult) => void = () => undefined;
-    bridge.app.assistantVoiceDownload = () => {
-      bridge.assistantVoiceCalls.push('download');
-      return new Promise((resolve) => {
-        finish = resolve;
-      });
-    };
-    return { finish: (result) => finish(result) };
-  };
-  const modelRow = (): HTMLElement => document.querySelector<HTMLElement>('[data-assistant-voice-model]')!;
-
+describe('AssistantSettings: голос (S-del)', () => {
   it('«Speak answers» пишет assistant.speak через patchUi', () => {
-    render(<AssistantSettings />);
+    render(<AssistantSettings {...hostProps} />);
     fireEvent.click(screen.getByRole('switch', { name: text.speak }));
     expect(saved).toEqual([{ assistant: { speak: true } }]);
   });
 
-  it('G4: у голосов видны род, языки и лицензия; на чистой установке выбрана Serena; выбор пишет id голоса', async () => {
-    render(<AssistantSettings />);
-    await waitFor(() => expect(screen.getAllByRole('radio').length).toBe(5));
-    expect(screen.getAllByRole('radio').map((radio) => radio.getAttribute('aria-label'))).toEqual(['Serena', 'Ryan', 'Aiden', 'Vivian', 'Ono Anna']);
-    expect((screen.getByRole('radio', { name: 'Serena' }) as HTMLInputElement).checked).toBe(true);
-    const serena = document.querySelector('[data-assistant-voice="qwen3-0.6b/serena"]')!;
-    expect(serena.textContent).toContain(text.voiceDetails(text.voiceGender.female, 'Russian, English', 'Apache-2.0'));
-    const ryan = document.querySelector('[data-assistant-voice="qwen3-0.6b/ryan"]')!;
-    expect(ryan.textContent).toContain(text.voiceGender.male);
-    fireEvent.click(screen.getByRole('radio', { name: 'Ryan' }));
-    expect(saved).toEqual([{ assistant: { voice: 'qwen3-0.6b/ryan' } }]);
-    expect(screen.getByText(text.voiceCredit)).toBeTruthy();
+  it('голоса OpenAI: радио по списку, выбор пишет assistant.apiVoice; ни Download, ни Delete', () => {
+    render(<AssistantSettings {...hostProps} />);
+    expect(screen.queryAllByRole('radio')).toHaveLength(OPENAI_VOICES.length);
+    fireEvent.click(screen.getByTestId('assistant-api-voice-nova'));
+    expect(saved).toEqual([{ assistant: { apiVoice: 'nova' } }]);
+    expect(screen.queryByText(S.voice.settings.download)).toBeNull();
+    expect(document.querySelector('[data-assistant-voice], [data-assistant-voice-model]')).toBeNull();
+  });
+});
+
+describe('AssistantSettings: Autonomous mode', () => {
+  const props = (config: unknown, locked: Record<string, string>, save = vi.fn(async () => undefined)) => ({
+    bridge: undefined as never,
+    config: config as never,
+    locked,
+    save,
   });
 
-  it('язык без голоса (uk): голосов нет, видна строка, что ответы будут текстом', async () => {
-    useUiStore.setState({ ui: { ...DEFAULT_UI, assistant: { ...DEFAULT_UI.assistant, language: 'uk' } } });
-    render(<AssistantSettings />);
-    await waitFor(() => expect(screen.getByText(text.voiceNoLanguage)).toBeTruthy());
-    expect(screen.queryAllByRole('radio')).toEqual([]);
+  it('переключателя нет, когда ключа нет в config', () => {
+    render(<AssistantSettings {...props({}, {})} />);
+    expect(screen.queryByRole('switch', { name: text.autonomy })).toBeNull();
   });
 
-  it('голос недоступен (x64, сбой движка): видна строка, Download не нажимается', async () => {
-    bridge.setAssistantVoiceState({ state: 'unavailable', reason: 'the voice engine needs Apple Silicon' });
-    bridge.app.assistantVoices = async () => TTS_VOICES.map((voice) => ({ ...voice, downloaded: false }));
-    render(<AssistantSettings />);
-    await waitFor(() => expect(screen.getByText(text.voiceUnavailable)).toBeTruthy());
-    expect((within(modelRow()).getByRole('button', { name: S.voice.settings.download }) as HTMLButtonElement).disabled).toBe(true);
+  it('ключ в locked: переключатель выключен для правки, есть подпись', () => {
+    render(<AssistantSettings {...props({ assistantAutonomy: false }, { assistantAutonomy: 'env' })} />);
+    expect(screen.getByRole('switch', { name: text.autonomy }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText(S.settings.lockedBy('env'))).toBeTruthy();
   });
 
-  it('G3: без весов — кнопка Download с размером 1214 MB, само ничего не качается', async () => {
-    render(<AssistantSettings />);
-    await waitFor(() => expect(bridge.assistantVoiceCalls).toContain('voices'));
-    expect(modelRow().textContent).toContain(S.voice.settings.sizeMb(1214));
-    expect(within(modelRow()).getByRole('button', { name: S.voice.settings.download })).toBeTruthy();
-    expect(bridge.assistantVoiceCalls).not.toContain('download');
-  });
-
-  it('E5, Download: кнопка качает веса, виден прогресс, затем «Preparing voice…» до ready', async () => {
-    const download = pendingDownload();
-    render(<AssistantSettings />);
-    fireEvent.click(within(modelRow()).getByRole('button', { name: S.voice.settings.download }));
-    expect(bridge.assistantVoiceCalls).toContain('download');
-    act(() => bridge.emitAssistantVoiceProgress({ id: 'qwen3-tts-0.6b-q8_0', receivedBytes: 606_767_232, totalBytes: 1_213_534_464 }));
-    expect(modelRow().textContent).toContain(S.voice.settings.progress(606_767_232, 1_213_534_464));
-    await act(async () => {
-      bridge.setAssistantVoiceState({ state: 'warming' });
-      download.finish({ ok: true });
-    });
-    await waitFor(() => expect(modelRow().textContent).toContain(text.voicePreparing));
-    expect(within(modelRow()).getByRole('button', { name: S.voice.settings.remove })).toBeTruthy();
-    act(() => bridge.setAssistantVoiceState({ state: 'ready' }));
-    await waitFor(() => expect(modelRow().textContent).not.toContain(text.voicePreparing));
-  });
-
-  it('D5, Cancel: во время скачивания кнопка Cancel отменяет его, голос остаётся нескачанным', async () => {
-    const download = pendingDownload();
-    render(<AssistantSettings />);
-    fireEvent.click(within(modelRow()).getByRole('button', { name: S.voice.settings.download }));
-    await act(async () => {
-      fireEvent.click(within(modelRow()).getByRole('button', { name: S.voice.settings.cancel }));
-    });
-    expect(bridge.assistantVoiceCalls).toContain('cancel');
-    await act(async () => download.finish({ error: 'cancelled' }));
-    expect(within(modelRow()).getByRole('button', { name: S.voice.settings.download })).toBeTruthy();
-  });
-
-  it('D5, Delete: скачанные веса удаляются, голоса снова не скачаны, само ничего не качается', async () => {
-    bridge.setAssistantVoiceState({ state: 'ready' });
-    bridge.app.assistantVoiceRemove = async () => {
-      bridge.assistantVoiceCalls.push('remove');
-      bridge.setAssistantVoiceState({ state: 'not-downloaded' });
-    };
-    render(<AssistantSettings />);
-    const remove = await within(modelRow()).findByRole('button', { name: S.voice.settings.remove });
-    await act(async () => {
-      fireEvent.click(remove);
-    });
-    expect(bridge.assistantVoiceCalls).toContain('remove');
-    await waitFor(() => expect(within(modelRow()).getByRole('button', { name: S.voice.settings.download })).toBeTruthy());
-    expect(bridge.assistantVoiceCalls).not.toContain('download');
+  it('клик зовёт save(assistantAutonomy, true); включённый режим показывает checked', () => {
+    const save = vi.fn(async () => undefined);
+    const { rerender } = render(<AssistantSettings {...props({ assistantAutonomy: false }, {}, save)} />);
+    const toggle = screen.getByRole('switch', { name: text.autonomy });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    expect(save).toHaveBeenCalledWith('assistantAutonomy', 'true');
+    rerender(<AssistantSettings {...props({ assistantAutonomy: true }, {}, save)} />);
+    expect(screen.getByRole('switch', { name: text.autonomy }).getAttribute('aria-checked')).toBe('true');
   });
 });

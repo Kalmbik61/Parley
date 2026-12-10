@@ -5,7 +5,7 @@
  *
  * Облик Organic (спека окна 2026-09-29, 1.2): пилюля 26px, сдвиг на уровень `marginLeft: 20·depth` (заливка начинается
  * после изгиба линии дерева, `TreeGuides.tsx`) и `paddingLeft` 8, зазор 6, 12px; значок состояния 12, значок агента 13,
- * слово 11px строчными, GitBranch 11 (тултип `Own worktree · {branch}`), время 10px шириной 22. Фон: `blocked` —
+ * слово 11px строчными, GitBranch 11 (тултип `Own worktree · {branch} ← {base}`; у общей базы — свой цвет, `lib/branch-colors.ts`), время 10px шириной 22. Фон: `blocked` —
  * `accent-200` (слово `accent-800`), `unseen` — `accent-2-200` (слово `accent-2-800`), иначе выбранная и hover — `text 9%`; подкраска бьёт выбор. Выбранная —
  * вес 700. Закрытая — `data-dimmed="row"`: значки .5 при правиле `dimmed.css`. На hover весь текст строки —
  * основной цвет (наследство куска 1: `neutral-700` на заливке hover ниже 4.5:1). Оба цвета задаются явно
@@ -14,6 +14,18 @@
  *
  * Живой сессии, которой нужен человек (`need`), слово состояния заменяет слово причины (`approval`, `limit · 19:27`,
  * `starting`…; `attention/derive.ts#needLabel`), а тултип строки добавляет обрамление и `detail` (спека застрявших 7.3).
+ *
+ * Спящей сессии, которую усыпил хост (`autoSleep`, спека сна агентов 4.1), слово `asleep` заменяет слово причины сна
+ * (`asleep · idle`, `asleep · swarm done`; `autoSleepWord` из core), а тултип строки добавляет, зачем она спит и чем её
+ * поднять. Итог важнее сна, как в `agentStatus` (единый источник статусов): сессия, сдавшая `done`/`failed`, остаётся со
+ * словом итога, а объяснение в тултипе есть у любой усыплённой хостом. Остановленная человеком (`autoSleep` нет) осталась
+ * как была. Нужен человек (`need`) — он важнее причины сна.
+ *
+ * Сессии, чей запуск ждёт слота машины (`queued`, спека ёмкости 4.2 и 4.5), слово очереди с причиной и числами
+ * (`queued · limit 18/18`, `queued · low memory`; `queuedWord` из core) заменяет слово состояния, а тултип
+ * строки говорит, чего она ждёт. Итог важнее очереди, как в `agentStatus`: сессия с итогом остаётся со словом итога, но
+ * тултип очереди есть у любой, чей запуск ждёт. Очередь важнее причины сна: письмо, поднявшее усыплённую в очередь,
+ * уже разбудило её, и «Resume wakes it» её не касается.
  *
  * Перетаскивание — контракт 2.6, как у строки прежнего дерева сессий: `DndContext`
  * один на окно (`AppShell`), тащатся только строки активной работы (спека 6.4) — у
@@ -52,23 +64,27 @@ import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } fro
 import { GitBranch, Mail } from 'lucide-react';
 import { useDndContext, useDraggable } from '@dnd-kit/core';
 import type { WorkSession } from '@parley/core';
-import { sessionDotStateWithNeed, stateWord } from '@parley/core/session-state';
+import { sessionDotStateWithNeed } from '@parley/core/session-state';
 import type { ParleyBridge } from '../../shared/bridge.js';
-import { S } from '../../shared/strings.js';
-import { needLabel, needTooltip, sessionAttention, sessionNeed } from '../attention/derive.js';
+import { S, sessionStateText } from '../../shared/strings.js';
+import { needTooltip, sessionAttention, sessionNeed } from '../attention/derive.js';
 import { openAgentInPanel } from '../agents/open-agents.js';
 import { AgentIcon } from '../components/AgentIcon.js';
 import { AgentsBadge } from '../components/AgentsBadge.js';
 import { AgentStateDot } from '../components/AgentStateDot.js';
 import { dndId, type DragSourceData } from '../layout/dnd.js';
+import { BRANCH_COLOR_CLASS } from '../lib/branch-colors.js';
 import { RoleChip } from '../lib/role-summary.js';
 import { cn } from '../lib/cn.js';
 import { formatMetricsLine } from '../lib/metrics-line.js';
 import { sessionRowLabel, sessionTag } from '../lib/participant.js';
+import { sessionWord } from '../lib/session-word.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
 import { relativeTime } from '../lib/relative-time.js';
+import { terminalStatusLabel } from '../lib/terminal-status-label.js';
 import type { ActivityEntry } from '../store/activity.js';
 import { useNoticesStore } from '../store/notices.js';
+import { useProviderMissing } from '../store/provider-missing.js';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../ui/hover-card.js';
 import { SessionInlineRename } from './InlineRename.js';
 import { SessionRowMenu } from './SessionRowMenu.js';
@@ -118,6 +134,8 @@ export interface SessionRowProps {
   roomId?: string;
   /** Ведущий комнаты — `★` после названия; только у участника комнаты. */
   lead?: boolean;
+  /** Слот 0…4 цвета значка ветки (`sessionBranchColor`); `null` или нет — вторичный цвет. */
+  branchColor?: number | null;
 }
 
 // `memo`: строка перерисовывается, только когда сменились её сессия, её запись активности
@@ -138,6 +156,7 @@ export const SessionRow = memo(function SessionRow({
   guides = NO_GUIDES,
   roomId,
   lead = false,
+  branchColor = null,
 }: SessionRowProps): JSX.Element {
   const data: DragSourceData = { item: { kind: 'session', sessionId: session.id } };
   const dragId = dndId.session(workKey, session.id);
@@ -228,7 +247,18 @@ export const SessionRow = memo(function SessionRow({
   // такой сессии — `blocked`, даже когда ход закончен (лимит и вход оставляют `unseen`/`idle`).
   const need = sessionNeed(session, live);
   const state = sessionDotStateWithNeed(session, live?.activity ?? null, need);
-  const word = need === null ? stateWord(state, session.lifecycle) : needLabel(need, now.getTime());
+  // Усыплённая хостом (`hostSleep`): слово причины сна вместо `asleep`, а тултип объясняет сон при любом итоге. `need` у
+  // спящей всегда `null` (`sessionNeed`), но первым в выборе слова остаётся он. Итог важнее сна, как у агентов: слово сна —
+  // там, где им статус `asleep` (`agentStatus`, единый источник), а сессия с итогом остаётся со словом итога. Нет
+  // `autoSleep` (или `null`) — сессию остановил человек: слово состояния, как раньше.
+  const hostSleep = need === null && session.lifecycle === 'sleeping' ? (session.autoSleep ?? null) : null;
+  // Запуск ждёт слота машины (`queued`): запись очереди решает только у `pending` и `sleeping`, как в `agentStatus` — у
+  // живой и закрытой её снимает `transitionSession`, а если она осталась, жизненный цикл главнее. Слово очереди — там,
+  // где `agentStatus` называет сессию `queued` (с итогом остаётся слово итога); тултип очереди — при любом итоге, как у сна.
+  const queued = session.lifecycle === 'pending' || session.lifecycle === 'sleeping' ? (session.queued ?? null) : null;
+  // Слово выбирает `sessionWord` (`lib/session-word.ts`): тот же выбор у карточки доски.
+  const word = sessionWord(session, live, now);
+  const cliStatus = terminalStatusLabel(session, activity);
   const attention = sessionAttention(session, live);
   const closed = session.lifecycle === 'closed';
   const label = sessionRowLabel(session.id, session.label);
@@ -242,6 +272,7 @@ export const SessionRow = memo(function SessionRow({
   // Живые субагенты — бейдж с поповером (кусок 4b); хост прежней версии списка не присылает, и счётчик `▤N` остаётся в
   // тултипе. Метрики спящей и закрытой сессии — след прошлого процесса: у них агентов нет, как и на карточке участника комнаты.
   const agents = session.lifecycle === 'active' ? (activity?.metrics?.tasks ?? []) : [];
+  const providerMissing = useProviderMissing(session.provider);
   const unreadMail = !closed && (activity?.metrics?.unread ?? 0) > 0;
   // Последний агент закончил при открытом поповере — бейдж ушёл вместе с ним и «закрыто» не сообщил: без сброса тултип
   // строки остался бы спрятан насовсем.
@@ -337,8 +368,15 @@ export const SessionRow = memo(function SessionRow({
           // Закрытая строка приглушена цветом текста (styles/dimmed.css), не opacity (ревью M12).
           {...(closed ? { 'data-dimmed': 'row' } : {})}
         >
-          <AgentStateDot state={state} lifecycle={session.lifecycle} />
-          <AgentIcon provider={session.provider} size={13} />
+          {/* Спящая сессия (процесса нет, Resume её будит): 💤 вместо значка итога, как у архивной работы. */}
+          {session.lifecycle === 'sleeping' ? (
+            <span data-sleeping title={S.sidebar.asleepSession} aria-label={S.sidebar.asleepSession} className="inline-flex h-3 w-3 shrink-0 items-center justify-center text-[10px] leading-none">
+              💤
+            </span>
+          ) : (
+            <AgentStateDot state={state} lifecycle={session.lifecycle} />
+          )}
+          <AgentIcon provider={session.provider} size={13} sessionId={session.id} />
           {renaming ? (
             <span className="flex min-w-[12ch] flex-1 items-center gap-1.5">
               <span className={cn('shrink-0', selected && 'font-bold')}>{sessionTag(session.id)}</span>
@@ -347,7 +385,7 @@ export const SessionRow = memo(function SessionRow({
           ) : (
             <span className={cn('min-w-[5ch] flex-1 truncate', selected && 'font-bold')}>{label}</span>
           )}
-          <RoleChip cwd={session.worktree?.path ?? projectPath} revision={`${session.pid}:${session.startedAtProcess}:${session.lifecycle}:${session.worktree?.path}`} role={session.role} sessionRef={{ projectPath, workId, sessionId: session.id }} bridge={bridge} />
+          <RoleChip cwd={session.worktree?.path ?? projectPath} role={session.role} sessionRef={{ projectPath, workId, sessionId: session.id }} bridge={bridge} />
           {lead ? (
             <span data-lead title={S.sidebar.lead} className="shrink-0 text-[11px] text-accent-700">
               ★
@@ -362,6 +400,11 @@ export const SessionRow = memo(function SessionRow({
               className="inline-flex shrink-0 animate-pulse text-accent-700 motion-reduce:animate-none"
             >
               <Mail className="size-[11px]" aria-hidden="true" />
+            </span>
+          ) : null}
+          {providerMissing && !closed ? (
+            <span data-provider-missing role="img" title={S.sidebar.providerRemoved} aria-label={S.sidebar.providerRemoved} className="shrink-0 text-status-warning-text">
+              ⚠
             </span>
           ) : null}
           {trustWait ? (
@@ -388,15 +431,22 @@ export const SessionRow = memo(function SessionRow({
             />
           ) : null}
           <span
+            title={cliStatus ?? undefined}
             className={cn(
               'shrink-0 truncate text-[11px]',
+              cliStatus !== null && 'max-w-[48%]',
               blocked ? 'text-accent-800' : unseen ? 'text-accent-2-800' : secondary,
             )}
           >
-            {word}
+            {cliStatus ?? word}
           </span>
           {session.worktree !== null ? (
-            <span data-worktree title={S.sidebar.ownWorktree(session.worktree.branch)} className={cn('inline-flex shrink-0', secondary)}>
+            <span
+              data-worktree
+              {...(branchColor === null ? {} : { 'data-branch-color': branchColor + 1 })}
+              title={S.sidebar.ownWorktree(session.worktree.branch, session.worktree.base)}
+              className={cn('inline-flex shrink-0', branchColor === null ? secondary : BRANCH_COLOR_CLASS[branchColor])}
+            >
               <GitBranch className="size-[11px]" aria-hidden="true" />
             </span>
           ) : null}
@@ -407,7 +457,13 @@ export const SessionRow = memo(function SessionRow({
       </HoverCardTrigger>
       </SessionRowMenu>
       <HoverCardContent side="right" align="start" className="w-72 space-y-1.5 p-3 text-xs">
-        <SessionTooltip session={session} activity={activity} word={word} needTip={need === null ? null : needTooltip(need)} />
+        <SessionTooltip
+          session={session}
+          activity={activity}
+          word={word}
+          needTip={need === null ? null : needTooltip(need)}
+          sleepTip={queued !== null ? S.sidebar.queuedTooltip : hostSleep === null ? null : S.sidebar.autoSleepTooltip}
+        />
       </HoverCardContent>
     </HoverCard>
   );
@@ -418,17 +474,20 @@ function SessionTooltip({
   activity,
   word,
   needTip,
+  sleepTip,
 }: {
   session: WorkSession;
   activity: ActivityEntry | null;
   word: string;
   /** Чего ждёт сессия от человека (`needTooltip`); `null` — ничего. */
   needTip: string | null;
+  /** Почему у сессии нет процесса и чем её поднять: её усыпил хост или её запуск ждёт слота машины; `null` — объяснять нечего. */
+  sleepTip: string | null;
 }): JSX.Element {
   const task = session.task.length > TASK_PREVIEW ? `${session.task.slice(0, TASK_PREVIEW)}…` : session.task;
   // Слово итога: у сессии с итогом — он сам (`result` — только 'done' | 'failed'), иначе
   // текущее состояние строки (при `need` — слово причины).
-  const outcome = session.result === null ? word : stateWord(session.result, session.lifecycle);
+  const outcome = session.result === null ? word : sessionStateText(session.result, session.lifecycle);
   const metrics = activity?.metrics ?? null;
   return (
     <div data-session-tooltip className="space-y-1.5">
@@ -439,9 +498,10 @@ function SessionTooltip({
       ) : null}
       <div>{outcome}</div>
       {needTip === null ? null : <div className="break-words">{needTip}</div>}
+      {sleepTip === null ? null : <div className="break-words">{sleepTip}</div>}
       {metrics?.model !== null && metrics?.model !== undefined ? <div className="font-mono">{metrics.model}</div> : null}
       {metrics !== null ? <div className="text-muted-foreground">{formatMetricsLine(metrics)}</div> : null}
-      {session.worktree !== null ? <div className="font-mono">⎇ {session.worktree.branch}</div> : null}
+      {session.worktree !== null ? <div className="font-mono">⎇ {session.worktree.branch} ← {session.worktree.base}</div> : null}
     </div>
   );
 }

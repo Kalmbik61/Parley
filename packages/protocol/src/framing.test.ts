@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BadFrameError,
   LineDecoder,
   LineTooLongError,
   MAX_LINE_BYTES,
@@ -53,6 +54,25 @@ describe('LineDecoder', () => {
     const huge = Buffer.alloc(MAX_LINE_BYTES + 1, 'a');
     expect(() => decoder.push(huge)).toThrow(LineTooLongError);
   });
+
+  it('бросает BadFrameError, а не SyntaxError, на любой нечитаемой строке', () => {
+    for (const variant of ['garbage', '{', '{"id":1,', ']', '\u0000\u0001', 'undefined']) {
+      let thrown: unknown;
+      try {
+        new LineDecoder().push(Buffer.from(`${variant}\n`));
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(BadFrameError);
+      expect(thrown).not.toBeInstanceOf(SyntaxError);
+      expect((thrown as Error).message).not.toContain(variant);
+    }
+  });
+
+  it('BadFrameError не прячет LineTooLongError', () => {
+    const huge = Buffer.concat([Buffer.alloc(MAX_LINE_BYTES + 1, 'a'), Buffer.from('\n')]);
+    expect(() => new LineDecoder().push(huge)).toThrow(LineTooLongError);
+  });
 });
 
 describe('parseIncoming', () => {
@@ -82,6 +102,23 @@ describe('parseIncoming', () => {
       kind: 'invalid',
       id: 3,
       error: { code: 'unknown_method', message: 'unknown method: no.such.method' },
+    });
+  });
+
+  // Имена с Object.prototype не методы: поиск идёт только по собственным ключам таблиц.
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('имя %s из прототипа — unknown_method у запроса, без исключения', (method) => {
+    expect(parseIncoming({ id: 7, method, params: {} })).toEqual({
+      kind: 'invalid',
+      id: 7,
+      error: { code: 'unknown_method', message: `unknown method: ${method}` },
+    });
+  });
+
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('имя %s из прототипа — unknown_method у уведомления, без исключения', (method) => {
+    expect(parseIncoming({ method, params: {} })).toEqual({
+      kind: 'invalid',
+      id: null,
+      error: { code: 'unknown_method', message: `unknown method: ${method}` },
     });
   });
 

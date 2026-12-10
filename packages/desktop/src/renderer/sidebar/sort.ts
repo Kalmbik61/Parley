@@ -6,13 +6,16 @@
  * от родителя к дочерним сессиям (`treeGuides`) считаются по этим же строкам.
  */
 
-import type { Room, WindowWorkEntry, WindowWorkMap, WorkSession } from '@parley/core';
+import { displayLocale } from '../../shared/app-locale.js';
+import type { Room, WindowWorkEntry, WindowWorkMap, WorkSession, WorkSwarm } from '@parley/core';
+import { swarmMemberIds } from '@parley/core/swarms';
 import { S } from '../../shared/strings.js';
 import { ATTENTION_RANK, attentionOf as attentionIn, type WorkAttention } from '../attention/derive.js';
 import { isoMs } from '../lib/iso-time.js';
 import { agentsLeftWithoutRoom, isRoomArchived } from '../lib/room-archive.js';
 import { roomLiveLead } from '../lib/room-lead.js';
 import { roomLastAt, roomSessions } from '../lib/room-view.js';
+import { isSwarmShown, swarmMemberViews, type SwarmMemberView } from '../lib/swarm-view.js';
 import { treeOrder, workKey } from '../lib/tree-order.js';
 
 export interface SidebarSection {
@@ -165,7 +168,7 @@ export function buildSections(input: {
     .sort((a, b) => {
       const byRank = b.rank - a.rank;
       if (byRank !== 0) return byRank;
-      const byName = a.section.title.localeCompare(b.section.title, 'en-US');
+      const byName = a.section.title.localeCompare(b.section.title, displayLocale());
       if (byName !== 0) return byName;
       // Две папки с одним именем в разных местах — порядок всё равно устойчивый.
       return a.section.key < b.section.key ? -1 : a.section.key > b.section.key ? 1 : 0;
@@ -209,7 +212,10 @@ export interface CardSessionRow {
   kind: 'session';
   session: WorkSession;
   depth: number;
-  /** Кто запустил сессию (`WorkSession.parent`); от этой строки до строки родителя идёт линия дерева (`treeGuides`). */
+  /**
+   * Кто запустил сессию (`WorkSession.parent`, у новых — показанный создатель `createdBy`); от этой строки до строки
+   * родителя идёт линия дерева (`treeGuides`).
+   */
   parent: string | null;
 }
 
@@ -223,11 +229,11 @@ export interface CardRoomRow {
   parent: string | null;
   /** Ведущий (`roomLiveLead`), `★` — у него; `null` — живых участников нет, комната закрыта. */
   lead: string | null;
-  /** Участники, что стоят в этой комнате и показаны строками развёрнутой комнаты: закрытые — при `showClosed`. */
+  /** Незакрытые участники, что стоят в этой комнате и показаны строками развёрнутой комнаты; закрытые — в блоке «Closed sessions» (`closedRows`). Значки-счётчики свёрнутой комнаты считают их же. */
   members: WorkSession[];
   /**
-   * Все участники-сессии, что стоят в этой комнате, закрытые тоже: значки-счётчики свёрнутой комнаты, тултип и правило
-   * развёртывания считают всех. Сессия старой карты, числящаяся в нескольких комнатах (решение 4), стоит в самой
+   * Все участники-сессии, что стоят в этой комнате, закрытые тоже: тултип и правило развёртывания считают всех (значки-счётчики
+   * свёрнутой комнаты считают `members`). Сессия старой карты, числящаяся в нескольких комнатах (решение 4), стоит в самой
    * ранней и в `sessions` остальных не входит: иначе один агент считался бы в бейджах двух комнат.
    */
   sessions: WorkSession[];
@@ -245,7 +251,21 @@ export interface CardRoomRow {
   archiveStops: WorkSession[];
 }
 
-export type CardRow = CardSessionRow | CardRoomRow;
+/**
+ * Строка карточки — рой (спека роя v1, 7.1). Сессии роя обычными строками не выводятся: они видны только в раскрытой
+ * строке роя (`members`: королева, трутни, проверяющие).
+ */
+export interface CardSwarmRow {
+  kind: 'swarm';
+  swarm: WorkSwarm;
+  /** Глубина создателя + 1; у роя человека и роя, чьего создателя не видно, — 0. */
+  depth: number;
+  /** Создатель для линии дерева: id его строки (сессия или комната); `null` — рой на верхнем уровне. */
+  parent: string | null;
+  members: SwarmMemberView[];
+}
+
+export type CardRow = CardSessionRow | CardRoomRow | CardSwarmRow;
 
 /** Время создания комнаты для порядка «самая ранняя»; битая дата — самая поздняя: настоящая её всегда обходит. */
 const createdMs = (room: Room): number => isoMs(room.createdAt) ?? Number.POSITIVE_INFINITY;
@@ -290,7 +310,7 @@ export function homeRoomOf(map: WindowWorkMap, sessionId: string): Room | null {
 const staysOnCard = (session: WorkSession): boolean => session.lifecycle === 'active' || session.lifecycle === 'pending';
 
 /** Строка комнаты (`cardRows`, `archivedRows`): состав участников зависит от `home` и от того, в архиве ли комната. */
-function buildRoomRow(map: WindowWorkMap, home: Map<string, Room>, showClosed: boolean, room: Room, depth: number, parent: string | null): CardRoomRow {
+function buildRoomRow(map: WindowWorkMap, home: Map<string, Room>, room: Room, depth: number, parent: string | null): CardRoomRow {
   const archived = isRoomArchived(room);
   // Только те, кого сайдбар поставил в эту комнату: запись `room.members` старой карты может числить сессию и в другой.
   // Работающие участники архивной комнаты стоят на карточке своими строками (`staysOnCard`), второй раз их не выводим.
@@ -303,7 +323,7 @@ function buildRoomRow(map: WindowWorkMap, home: Map<string, Room>, showClosed: b
     depth,
     parent,
     lead: roomLiveLead(map, room),
-    members: sessions.filter((session) => showClosed || session.lifecycle !== 'closed'),
+    members: sessions.filter((session) => session.lifecycle !== 'closed'),
     sessions,
     lastAt: roomLastAt(map, room),
     archived,
@@ -312,7 +332,36 @@ function buildRoomRow(map: WindowWorkMap, home: Map<string, Room>, showClosed: b
 }
 
 /**
- * Сессии-якоря идут в порядке `treeOrder`, принадлежащие им комнаты — сразу под ними.
+ * Сессии, что встают под строкой своего создателя (`WorkSession.createdBy`): `children` — по создателю в порядке карты,
+ * `placed` — их id. Создатель должен сам стоять строкой среди `shown`; иначе (удалён, спрятан закрытым, стоит участником
+ * комнаты) сессия остаётся на своём месте, как комната без живого владельца. Сессия, чья цепочка создателей
+ * возвращается к ней самой, тоже остаётся на месте: битая карта не прячет строки и не зацикливает обход.
+ */
+function createdUnder(shown: readonly WorkSession[]): { children: Map<string, WorkSession[]>; placed: Set<string> } {
+  const byId = new Map(shown.map((session) => [session.id, session]));
+  const children = new Map<string, WorkSession[]>();
+  const placed = new Set<string>();
+  for (const session of shown) {
+    const creator = session.createdBy ?? null;
+    if (creator === null || !byId.has(creator)) continue;
+    const seen = new Set<string>();
+    let up: string | null = creator;
+    while (up !== null && up !== session.id && !seen.has(up)) {
+      seen.add(up);
+      up = byId.get(up)?.createdBy ?? null;
+    }
+    if (up === session.id) continue;
+    const list = children.get(creator);
+    if (list === undefined) children.set(creator, [session]);
+    else list.push(session);
+    placed.add(session.id);
+  }
+  return { children, placed };
+}
+
+/**
+ * Сессии-якоря идут в порядке `treeOrder`, принадлежащие им комнаты — сразу под ними, а следом — сессии, заведённые
+ * ими через `create_session` (`createdUnder`), со своими комнатами и сессиями глубже.
  * Владелец остаётся видимым, пока у него есть открытые комнаты, даже если закрыт или состоит
  * в другой комнате. Комнаты без владельца стоят в корне, в порядке карты. Рабочие участники
  * показаны внутри комнаты; их ссылки не раскрывают принадлежащие им комнаты повторно.
@@ -320,41 +369,97 @@ function buildRoomRow(map: WindowWorkMap, home: Map<string, Room>, showClosed: b
  * Архивные комнаты (спека архива комнат, 5.1) в основных строках не выводятся — их даёт `archivedRows`, под ссылкой
  * «N archived rooms». Сессия, чья домашняя комната архивная, стоит обычной строкой, если она работает (`staysOnCard`),
  * а спящая и закрытая уходят под ссылку вместе с комнатой.
+ *
+ * Закрытых сессий в основных строках нет (план 2026-11-15, 3.1): их даёт `closedRows`. Исключение — закрытый владелец
+ * открытой комнаты: он остаётся якорем своей комнаты. Законченные рои, скрытые `isSwarmShown`, тоже уходят в `closedRows`.
  */
-export function cardRows(map: WindowWorkMap, showClosed: boolean): CardRow[] {
+export function cardRows(map: WindowWorkMap): CardRow[] {
   const home = homeRooms(map);
   const rows: CardRow[] = [];
   // Владелец — отдельный якорь даже внутри рабочей комнаты. Его ссылка среди участников
   // не раскрывает поддерево повторно, поэтому self-membership и циклы владения безопасны.
   const activeRooms = map.rooms.filter((room) => !isRoomArchived(room));
   const owners = new Set(activeRooms.flatMap((room) => room.ownerId ? [room.ownerId] : []));
-  for (const { session, depth } of treeOrder(map.sessions)) {
+  // Сессии роя обычными строками не выводятся (спека роя, 7.1): они в раскрытой строке роя.
+  const swarmSessions = swarmMemberIds(map);
+  const own = treeOrder(map.sessions).filter(({ session }) => {
+    if (swarmSessions.has(session.id)) return false;
     const room = home.get(session.id);
     const anchor = owners.has(session.id);
-    if (anchor || room === undefined || (isRoomArchived(room) && staysOnCard(session))) {
-      if (anchor || showClosed || session.lifecycle !== 'closed') {
-        rows.push({ kind: 'session', session, depth, parent: session.parent });
-        for (const owned of activeRooms.filter((candidate) => candidate.ownerId === session.id)) {
-          rows.push(buildRoomRow(map, home, showClosed, owned, depth + 1, session.id));
-        }
-      }
+    return (anchor || room === undefined || (isRoomArchived(room) && staysOnCard(session))) &&
+      (anchor || session.lifecycle !== 'closed');
+  });
+  const created = createdUnder(own.map(({ session }) => session));
+  // Рои: видимые стоят под создателем (сессия — после его комнат, комната — сразу под строкой), остальные — на верхнем
+  // уровне в конце, как комнаты без владельца.
+  const swarms = (map.swarms ?? []).filter((swarm) => isSwarmShown(swarm, false));
+  const placed = new Set<string>();
+  const pushSwarms = (matches: (swarm: WorkSwarm) => boolean, depth: number, parent: string | null): void => {
+    for (const swarm of swarms) {
+      if (placed.has(swarm.id) || !matches(swarm)) continue;
+      placed.add(swarm.id);
+      rows.push({ kind: 'swarm', swarm, depth, parent, members: swarmMemberViews(swarm, map.sessions) });
     }
+  };
+  const pushRoom = (room: Room, depth: number, parent: string | null): void => {
+    rows.push(buildRoomRow(map, home, room, depth, parent));
+    pushSwarms((swarm) => swarm.creator.kind === 'room' && swarm.creator.roomId === room.id, depth + 1, room.id);
+  };
+  const push = (session: WorkSession, depth: number, parent: string | null): void => {
+    rows.push({ kind: 'session', session, depth, parent });
+    for (const owned of activeRooms.filter((candidate) => candidate.ownerId === session.id)) pushRoom(owned, depth + 1, session.id);
+    pushSwarms((swarm) => swarm.creator.kind === 'session' && swarm.creator.sessionId === session.id, depth + 1, session.id);
+    for (const child of created.children.get(session.id) ?? []) push(child, depth + 1, session.id);
+  };
+  for (const { session, depth } of own) {
+    if (!created.placed.has(session.id)) push(session, depth, session.parent);
   }
   for (const room of activeRooms) {
-    if (!room.ownerId || !map.sessions.some((session) => session.id === room.ownerId)) {
-      rows.push(buildRoomRow(map, home, showClosed, room, 0, null));
-    }
+    if (!room.ownerId || !map.sessions.some((session) => session.id === room.ownerId)) pushRoom(room, 0, null);
   }
+  pushSwarms(() => true, 0, null);
   return rows;
 }
 
 /**
- * Строки архивных комнат карточки (спека архива комнат, 5.1) — под ссылкой «N archived rooms», в порядке карты. Их
+ * Строки архивных комнат карточки (спека архива комнат, 5.1) — под заголовком «Archived rooms», в порядке карты. Их
  * число — число в ссылке, даже у комнаты без единого участника под ссылкой.
  */
-export function archivedRows(map: WindowWorkMap, showClosed: boolean): CardRoomRow[] {
+export function archivedRows(map: WindowWorkMap): CardRoomRow[] {
   const home = homeRooms(map);
-  return map.rooms.filter(isRoomArchived).map((room) => buildRoomRow(map, home, showClosed, room, 0, null));
+  return map.rooms.filter(isRoomArchived).map((room) => buildRoomRow(map, home, room, 0, null));
+}
+
+/** Время закрытия для порядка блока: `closedAt`, затем `endedAt`, `resultAt`, `startedAt`; даты нет — `null`. */
+function closedMs(session: WorkSession): number | null {
+  for (const value of [session.closedAt, session.endedAt, session.resultAt, session.startedAt]) {
+    const ms = value === null || value === undefined ? null : isoMs(value);
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
+/**
+ * Строки блока «Closed sessions» (план 2026-11-15, 3.2): сначала рои, скрытые из основных строк, затем закрытые сессии
+ * без своей строки в `cardRows` и не участники роя — плоско, глубина 0, свежие сверху (`closedMs`); без даты — в конце,
+ * в порядке карты. Число в заголовке блока — число строк.
+ */
+export function closedRows(map: WindowWorkMap): CardRow[] {
+  const rows: CardRow[] = (map.swarms ?? [])
+    .filter((swarm) => !isSwarmShown(swarm, false))
+    .map((swarm) => ({ kind: 'swarm', swarm, depth: 0, parent: null, members: swarmMemberViews(swarm, map.sessions) }));
+  const main = new Set<string>();
+  for (const row of cardRows(map)) if (row.kind === 'session') main.add(row.session.id);
+  const swarmSessions = swarmMemberIds(map);
+  const closed = map.sessions
+    .map((session, index) => ({ session, index, ms: closedMs(session) }))
+    .filter(({ session }) => session.lifecycle === 'closed' && !main.has(session.id) && !swarmSessions.has(session.id));
+  closed.sort((a, b) => {
+    if (a.ms === null || b.ms === null) return a.ms === b.ms ? a.index - b.index : a.ms === null ? 1 : -1;
+    return b.ms - a.ms || a.index - b.index;
+  });
+  for (const { session } of closed) rows.push({ kind: 'session', session, depth: 0, parent: null });
+  return rows;
 }
 
 /**
@@ -373,13 +478,17 @@ export const NO_GUIDES: readonly TreeGuide[] = [];
 
 /** Строка карточки показывает сессию `id`: строка сессии или строка комнаты, где она стоит среди участников. */
 const rowHolds = (row: CardRow, id: string): boolean =>
-  row.kind === 'session' ? row.session.id === id : row.sessions.some((member) => member.id === id);
+  row.kind === 'session'
+    ? row.session.id === id
+    : row.kind === 'room'
+      ? row.room.id === id || row.sessions.some((member) => member.id === id)
+      : row.swarm.id === id;
 
 /**
  * Метки линий дерева по строкам карточки (`cardRows`), по массиву на строку. Ребро — от строки ребёнка `i` к ближайшей
  * выше строке `j`, что показывает его родителя (`CardRow.parent`): `start` у `j`, `pass` у строк строго между ними,
  * `elbow` у `i`; ответвление к старшему из детей и ствол к младшим получаются сами — у строки две метки. Ребра нет,
- * если строки родителя выше не видно (закрыт и спрятан под «N more closed», архив) или ребёнок стоит не правее колонки
+ * если строки родителя выше не видно (закрыт и спрятан в блоке «Closed sessions», архив) или ребёнок стоит не правее колонки
  * родителя (строка комнаты, поставленная участником с другой глубиной): линия вела бы к чужой строке или назад.
  */
 export function treeGuides(rows: readonly CardRow[]): Array<readonly TreeGuide[]> {

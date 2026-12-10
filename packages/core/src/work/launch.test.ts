@@ -1,6 +1,6 @@
 import { readNativeContext, readNativeSkillCatalog } from './native-context.js';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,10 +33,13 @@ import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } 
 import { PROVIDERS } from '../providers.js';
 import { setResult } from './map.js';
 import { defaultSessionName } from './names.js';
+import { submitPlanItem } from './plans.js';
+import { resolveProposal, setProposal } from './proposals.js';
 import { addRoom } from './rooms.js';
-import { workSettingsJson } from './settings-file.js';
+import { CLOSE_SESSION_PERMISSION, packetBridgeCommand, workSettingsJson } from './settings-file.js';
 import { createWork, readMap, updateMap, workPaths, workVersion } from './store.js';
 import { createWorktree } from './worktree.js';
+import { grantTrust, revokeTrust } from './trust.js';
 import { BRANCH_PREFIX } from '../names.js';
 
 const runGit = promisify(execFile);
@@ -219,6 +222,22 @@ const sessionEnv = (workDir: string, sessionId: string): Record<string, string> 
   HARNAS_SKILL_NAVIGATOR: '0',
   PARLEY_NATIVE_CONTEXT_REVISION: expect.any(String),
   HARNAS_NATIVE_CONTEXT_REVISION: expect.any(String),
+});
+
+describe('createNewSession: назначение плеча опыта пишется той же записью (Э-1, уточнение 9)', () => {
+  it('назначение ложится в запись сессии при создании, на обоих путях (проект без работ и выбранная работа); без него поля нет', async () => {
+    const trial = { name: 'exp-a', arm: 'control' as const, at: '2026-11-17T10:00:00.000Z', tag: '0123456789abcdef0123456789abcdef' };
+    const fresh = await createNewSession(project, null, trial);
+    expect((await readMap(project, fresh.workId)).sessions[0]?.trial).toEqual(trial);
+    expect(fresh.session.trial).toEqual(trial);
+
+    const { workId } = await pending('claude');
+    const chosen = await createNewSession(project, workId, { ...trial, arm: 'packet' });
+    const plain = await createNewSession(project, workId);
+    const map = await readMap(project, workId);
+    expect(map.sessions.find((session) => session.id === chosen.session.id)?.trial).toEqual({ ...trial, arm: 'packet' });
+    expect(map.sessions.find((session) => session.id === plain.session.id)).not.toHaveProperty('trial');
+  });
 });
 
 describe('метки быстрой сессии и автозаголовок', () => {
@@ -458,7 +477,7 @@ describe('план запуска', () => {
 
     expect(plan.command).toBe('claude');
     expect(plan.cwd).toBe(project);
-    expect(plan.env).toEqual(sessionEnv(paths.dir, sessionId));
+    expect(plan.env).toEqual({ ...sessionEnv(paths.dir, sessionId), CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '1860000' });
     expect(plan.providerSessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
     expect(plan.args.slice(0, 2)).toEqual(['--session-id', plan.providerSessionId]);
 
@@ -554,6 +573,30 @@ describe('план запуска', () => {
     const resumed = await planResume(project, workId, await sessionOf(workId, sessionId));
     expect(resumed.args[resumed.args.indexOf('--settings') + 1]).toBe(file);
     expect(await readFile(file, 'utf8')).toBe(workSettingsJson());
+  });
+
+  it('packetBridge: мост пакета комнаты только у claude и только с hookUrl; файл — свой у сессии; без него файл прежний', async () => {
+    const url = 'http://127.0.0.1:41234/hooks';
+    const packetBridge = { launcher: '/h/bin/parley-packet-hook', url: 'http://127.0.0.1:41234/hooks/packet' };
+    const bridge = packetBridgeCommand(packetBridge.launcher, packetBridge.url, 'PARLEY_HOOK_TOKEN');
+    const settingsOf = async (plan: { args: string[] }): Promise<string> => readFile(plan.args[plan.args.indexOf('--settings') + 1] as string, 'utf8');
+
+    const claude = await pending('claude');
+    const withBridge = await planLaunch(project, claude.workId, await sessionOf(claude.workId, claude.sessionId), { hookUrl: url, packetBridge });
+    expect(withBridge.args[withBridge.args.indexOf('--settings') + 1]).toBe(path.join(workPaths(project, claude.workId).dir, 'settings', `${claude.sessionId}.json`));
+    expect(await settingsOf(withBridge)).toBe(workSettingsJson({ hookUrl: url, packetBridge: bridge }));
+    expect(await settingsOf(withBridge)).toContain('"timeout": 2');
+
+    // Без hookUrl регистрации нет — моста нет; без packetBridge файл общий и прежний.
+    const noUrl = await planLaunch(project, claude.workId, await sessionOf(claude.workId, claude.sessionId), { packetBridge });
+    expect(await settingsOf(noUrl)).toBe(workSettingsJson());
+    const plain = await planLaunch(project, claude.workId, await sessionOf(claude.workId, claude.sessionId), { hookUrl: url });
+    expect(await settingsOf(plain)).toBe(workSettingsJson({ hookUrl: url }));
+
+    // GLM — тот же CLI, но срез его не затрагивает.
+    const glm = await pending('glm');
+    const glmPlan = await planLaunch(project, glm.workId, await sessionOf(glm.workId, glm.sessionId), { hookUrl: url, packetBridge });
+    expect(await settingsOf(glmPlan)).not.toContain('parley-packet-hook');
   });
 
   it('у claude ни notify, ни каталога codex-журнала запуск не добавляет', async () => {
@@ -1014,6 +1057,30 @@ describe('план возобновления', () => {
       }
     });
 
+    it('корень цели: транскрипт только в чужом корне — для custom-* разговора нет', async () => {
+      await writeCustomProviders(
+        [{ id: 'custom-local', label: 'Local', preset: 'other', baseUrl: 'http://127.0.0.1:9/anthropic', auth: 'bearer',
+          models: { opus: 'a', sonnet: 'b', haiku: 'c', subagent: 'b' }, contextWindow: null, linkClaude: false }],
+        customProvidersFile(),
+      );
+      setEnv('PARLEY_CLAUDE_PROJECTS_DIR', undefined);
+      const fakeHome = await mkdtemp(path.join(tmpdir(), 'parley-claude-home-'));
+      try {
+        setEnv('HOME', fakeHome);
+        setEnv('CLAUDE_CONFIG_DIR', undefined);
+        // Свой корень провайдера прочитан и пуст; транскрипт лежит в корне `~/.claude`.
+        await mkdir(path.join(home, 'providers', 'custom-local', 'projects', '-p'), { recursive: true });
+        await mkdir(path.join(fakeHome, '.claude', 'projects', '-p'), { recursive: true });
+        await writeFile(path.join(fakeHome, '.claude', 'projects', '-p', `${id}.jsonl`), '{"type":"user"}\n');
+        const { workId, sessionId } = await pending('custom-local');
+        await withId(workId, sessionId);
+        const plan = await planResume(project, workId, await sessionOf(workId, sessionId));
+        expect(plan.args).not.toContain('--resume');
+      } finally {
+        await rm(fakeHome, { recursive: true, force: true });
+      }
+    });
+
     it('ни один корень истории не прочитать — ответа нет, остаётся --resume', async () => {
       setEnv('PARLEY_CLAUDE_PROJECTS_DIR', path.join(logs, 'нет-такого-каталога'));
       const { workId, sessionId } = await pending('claude');
@@ -1206,7 +1273,8 @@ describe('правило приоритета браузера Parley в зап�
   });
 
   it('Claude и GLM с каналом: в файле --settings заранее разрешены все четырнадцать browser_*, спрашивать нечего; без канала правил нет', async () => {
-    const allowed = ['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads'].map((op) => `mcp__parley__browser_${op}`);
+    const allowed = ['tabs', 'console', 'network', 'screenshot', 'open', 'navigate', 'snapshot', 'action', 'wait_for', 'resize', 'evaluate', 'cookies', 'storage', 'downloads', 'close'].map((op) => `mcp__parley__browser_${op}`);
+    allowed.push(CLOSE_SESSION_PERMISSION);
     for (const provider of ['claude', 'glm']) {
       const { workId, sessionId } = await pending('claude');
       const session = { ...(await sessionOf(workId, sessionId)), provider };
@@ -1515,7 +1583,7 @@ describe('привязка к логу провайдера без внешне�
       expect((await sessionOf(workId, first)).providerSessionId).toBe('лог-первой');
     });
 
-    it('обе ищут одновременно и видят один лог: его получает одна, вторая остаётся без привязки', async () => {
+    it('обе ещё без привязки и ищут одновременно: догадки по папке нет, логу назначит себя доказательство MCP', async () => {
       const { workId, first, second } = await twoSessions();
       await writeRollout('единственный-лог', project, '2026-09-02T10:00:01.000Z');
 
@@ -1524,12 +1592,50 @@ describe('привязка к логу провайдера без внешне�
         linkSession(project, workId, await sessionOf(workId, second), { codexRoot: logs }),
       ]);
 
+      // Каждая видит рядом непривязанную соседку и чужого лога не берёт.
+      expect(results).toEqual([null, null]);
       const holders = (await readMap(project, workId)).sessions.filter(
-        (session) => session.providerSessionId === 'единственный-лог',
+        (session) => session.providerSessionId !== null,
       );
-      expect(holders).toHaveLength(1);
-      // Проигравшая ничего не записала и говорит об этом: «привязывать нечего».
-      expect(results.filter((result) => result === null)).toHaveLength(1);
+      expect(holders).toHaveLength(0);
+    });
+
+    it('рядом непривязанная соседка: лог второй сессии первой не достаётся, даже если её собственного ещё нет', async () => {
+      const { workId, first } = await twoSessions();
+      // Лог второй лежит в допуске первой, а собственного лога у первой пока нет.
+      await writeRollout('лог-второй', project, '2026-09-02T10:00:04.000Z');
+
+      const found = await linkSession(project, workId, await sessionOf(workId, first), { codexRoot: logs });
+
+      expect(found).toBeNull();
+      expect((await sessionOf(workId, first)).providerSessionId).toBeNull();
+    });
+
+    it('непривязанная соседка стартовала больше минуты назад или позже: окно кончилось, догадка работает как раньше', async () => {
+      const { workId, first, second } = await twoSessions();
+      await updateMap(project, workId, (map) => {
+        const other = map.sessions.find((session) => session.id === second);
+        if (other !== undefined) other.startedAt = '2026-09-02T10:05:00.000Z';
+      });
+      await writeRollout('лог-первой', project, '2026-09-02T10:00:01.000Z');
+
+      const found = await linkSession(project, workId, await sessionOf(workId, first), { codexRoot: logs });
+
+      expect(found).toBe('лог-первой');
+      expect((await sessionOf(workId, first)).providerSessionId).toBe('лог-первой');
+    });
+
+    it('соседка уже привязана (или спит): догадка по папке работает как раньше', async () => {
+      const { workId, first, second } = await twoSessions();
+      await writeRollout('лог-первой', project, '2026-09-02T10:00:01.000Z');
+      await updateMap(project, workId, (map) => {
+        const other = map.sessions.find((session) => session.id === second);
+        if (other !== undefined) other.providerSessionId = 'лог-второй';
+      });
+
+      const found = await linkSession(project, workId, await sessionOf(workId, first), { codexRoot: logs });
+
+      expect(found).toBe('лог-первой');
     });
   });
 
@@ -1563,12 +1669,18 @@ describe('common session layer delivery', () => {
   it('Codex carries project rules in launch/new/resume and keeps the resume pointer last', async () => {
     const { workId, sessionId } = await pending('codex');
     await writeFile(path.join(project, 'PARLEY.md'), '# Team\n<!-- template -->\nUse fixtures.');
+    const globalFile = path.join(home, 'PARLEY.md');
+    await writeFile(globalFile, '<!-- hidden global comment -->\nOriginal global rule.');
     const session = await sessionOf(workId, sessionId);
-    for (const plan of [await planLaunch(project, workId, session), await planNew(project, workId, session),
-      await planResume(project, workId, { ...session, providerSessionId: 'codex-thread' }, { prompt: 'INBOX POINTER' })]) {
+    const plans = [await planLaunch(project, workId, session), await planNew(project, workId, session)];
+    await writeFile(globalFile, 'Updated global rule.');
+    plans.push(await planResume(project, workId, { ...session, providerSessionId: 'codex-thread' }, { prompt: 'INBOX POINTER' }));
+    for (const plan of plans) {
       const layer = codexLayer(plan.args);
+      const globalRule = plan.args[0] === 'resume' ? 'Updated global rule.' : 'Original global rule.';
       expect(layer).toContain(`your session is ${sessionId}`);
-      expect(layer).toContain('Team rules of this project (PARLEY.md):\n# Team\n\nUse fixtures.');
+      expect(layer).toContain(`Global user rules (PARLEY.md):\n${globalRule}\n\nTeam rules of this project (PARLEY.md):\n# Team\n\nUse fixtures.`);
+      expect(layer).not.toContain('hidden global comment');
       expect(layer).not.toContain('template');
       expect(layer).not.toContain('прогнать e2e');
       expect(plan.args).toContain('project_doc_fallback_filenames=["CLAUDE.md"]');
@@ -1576,6 +1688,75 @@ describe('common session layer delivery', () => {
       expect(layer).toContain('verify its effects before retrying');
       if (plan.args[0] === 'resume') expect(plan.args.at(-1)).toBe('INBOX POINTER');
     }
+  });
+
+  it.each(['claude', 'glm', 'qwen'])('%s gets global rules in a project without PARLEY.md', async (provider) => {
+    const { workId, sessionId } = await pending(provider);
+    const session = await sessionOf(workId, sessionId);
+    await writeFile(path.join(home, 'PARLEY.md'), 'Use global fixtures.');
+    const plan = await planLaunch(project, workId, session);
+    const layer = plan.args[plan.args.indexOf('--append-system-prompt') + 1];
+    expect(layer).toContain('Global user rules (PARLEY.md):\nUse global fixtures.');
+    expect(layer).not.toContain('Team rules of this project');
+  });
+
+  it('writes the OpenCode session instructions with global Parley rules', async () => {
+    const { workId, sessionId } = await pending('opencode');
+    const session = await sessionOf(workId, sessionId);
+    await writeFile(path.join(home, 'PARLEY.md'), 'Use global fixtures.');
+    const plan = await planLaunch(project, workId, session);
+    const config = JSON.parse(plan.opencodeServer!.env['OPENCODE_CONFIG_CONTENT']!) as { instructions: string[] };
+    expect(await readFile(config.instructions[0]!, 'utf8')).toContain('Global user rules (PARLEY.md):\nUse global fixtures.');
+  });
+
+  it('loads both rule files for Kimi and refreshes them on resume', async () => {
+    const { workId, sessionId } = await pending('kimi');
+    const session = await sessionOf(workId, sessionId);
+    const file = path.join(home, 'PARLEY.md');
+    await writeFile(file, 'Original global rule.');
+    await writeFile(path.join(project, 'PARLEY.md'), 'Project rule.');
+    const fresh = await planNew(project, workId, session);
+    expect(fresh.args).toEqual([]);
+    expect(fresh.kimiNative).toMatchObject({
+      instructions: 'Global user rules (PARLEY.md):\nOriginal global rule.\n\nTeam rules of this project (PARLEY.md):\nProject rule.',
+    });
+    expect(fresh.deferredPrompt).toBeUndefined();
+    await writeFile(file, 'Updated global rule.');
+    const resumed = await planResume(project, workId, { ...session, providerSessionId: 'kimi-session' });
+    expect(resumed.args).toEqual(['--session', 'kimi-session']);
+    expect(resumed.providerSessionId).toBe('kimi-session');
+    expect(resumed.kimiNative).toMatchObject({ instructions: expect.stringContaining('Updated global rule.') });
+  });
+
+  it.each([['manual', []], ['yolo', ['--yolo']], ['auto', ['--auto']]] as const)('launches Kimi %s as a native PTY and defers its first prompt', async (kimiPermissionMode, flags) => {
+    const { workId, sessionId } = await pending('kimi');
+    const session = await sessionOf(workId, sessionId);
+    const plan = await planLaunch(project, workId, { ...session, kimiPermissionMode }, { handover: 'HANDOVER' });
+    expect(plan.args).toEqual(flags);
+    expect(plan.providerSessionId).toBeNull();
+    expect(plan.kimiNative?.permissionMode).toBe(kimiPermissionMode);
+    expect(plan.deferredPrompt).toContain('HANDOVER');
+  });
+
+  it('reports global rule read failures without dropping project rules', async () => {
+    const { workId, sessionId } = await pending('codex');
+    const session = await sessionOf(workId, sessionId);
+    await mkdir(path.join(home, 'PARLEY.md'));
+    await writeFile(path.join(project, 'PARLEY.md'), 'PROJECT RULES');
+    const plan = await planLaunch(project, workId, session);
+    expect(plan.diagnostics?.map((warning) => warning.code)).toContain('global-parley-md-unreadable');
+    expect(codexLayer(plan.args)).toContain('PROJECT RULES');
+  });
+
+  it('reports truncation of global rules independently of project rules', async () => {
+    const { workId, sessionId } = await pending('codex');
+    const session = await sessionOf(workId, sessionId);
+    await writeFile(path.join(home, 'PARLEY.md'), 'FIRST GLOBAL RULE\n' + 'x'.repeat(40000));
+    await writeFile(path.join(project, 'PARLEY.md'), 'PROJECT RULES');
+    const plan = await planLaunch(project, workId, session);
+    expect(plan.diagnostics?.map((warning) => warning.code)).toContain('global-parley-md-truncated');
+    expect(codexLayer(plan.args)).toContain('FIRST GLOBAL RULE\n[PARLEY.md is cut at 32 KB by Parley]');
+    expect(codexLayer(plan.args)).toContain('PROJECT RULES');
   });
 
   it('quiet Codex gets the existing brief as context, never as a first prompt', async () => {
@@ -1694,6 +1875,78 @@ describe('плейбук рецепта в слое ведущего', () => {
       closed.lifecycle = 'closed';
     });
     expect(codexLayer((await planLaunch(project, workId, await sessionOf(workId, next))).args)).toContain('SECRET LEAD PLAYBOOK');
+  });
+});
+
+describe('открытые задания комнаты в слое сессии (C6)', () => {
+  const BLOCK = 'Open room assignments (reading a letter does not finish them; call plan_tasks):';
+  const systemLayer = (args: string[]): string => args[args.indexOf('--append-system-prompt') + 1] ?? '';
+  const developerLayer = (args: string[]): string => {
+    const arg = args.find((value) => value.startsWith('developer_instructions='));
+    return arg === undefined ? '' : (JSON.parse(arg.slice('developer_instructions='.length)) as string);
+  };
+
+  /** Комната из двух сессий с принятым планом: первая владеет пунктом 1, вторая заданий не имеет. */
+  async function withAssignment(provider: string): Promise<{ workId: string; owner: string; other: string; planId: string }> {
+    const { workId, sessionId: owner } = await pending(provider);
+    const other = await createPendingSession(project, workId, { provider, label: 'второй', task: 'x' });
+    await updateMap(project, workId, (map, letters) => {
+      addRoom(map, { title: 'R', creator: 'human', members: [owner, other], lead: owner, mode: 'checklist' });
+      const proposal = setProposal(map, 'r-01', owner, 'Decision', new Date().toISOString(), {
+        plan: { mode: 'checklist', goal: 'Goal', items: [{ id: 1, title: 'Implement', owner, scope: 'src/a.ts' }] },
+      });
+      const plan = map.rooms[0]!.proposal!.plan!;
+      resolveProposal(map, letters, 'r-01', proposal.proposalId, 'accept', { rev: proposal.rev, planId: plan.id, planRev: plan.rev }, new Date().toISOString());
+    });
+    return { workId, owner, other, planId: (await readMap(project, workId)).plans![0]!.id };
+  }
+
+  it('resume с {systemPrompt} несёт блок для сессии с открытым заданием и не несёт для сессии без него', async () => {
+    const { workId, owner, other, planId } = await withAssignment('claude');
+    const id = '7fa0e1ee-cc7b-4a1e-9d4e-000000000010';
+    await claudeTranscript(id);
+    await updateMap(project, workId, (map) => {
+      map.sessions.find((row) => row.id === owner)!.providerSessionId = id;
+    });
+
+    const resumed = await planResume(project, workId, await sessionOf(workId, owner));
+    expect(resumed.args).toContain('--resume');
+    const layer = systemLayer(resumed.args);
+    expect(layer).toContain(`${BLOCK} ${planId} rev 0 #1 start.`);
+    // Блок идёт сразу за вставкой гида: строка сессии стоит раньше него.
+    expect(layer.indexOf(`your session is ${owner}`)).toBeGreaterThan(-1);
+    expect(layer.indexOf(`your session is ${owner}`)).toBeLessThan(layer.indexOf(BLOCK));
+    // Тот же слой собирают launch и new.
+    for (const plan of [await planLaunch(project, workId, await sessionOf(workId, owner)), await planNew(project, workId, await sessionOf(workId, owner))]) {
+      expect(systemLayer(plan.args)).toContain(`${planId} rev 0 #1 start`);
+    }
+    // Участник без заданий блока не получает.
+    expect(systemLayer((await planLaunch(project, workId, await sessionOf(workId, other))).args)).not.toContain('Open room assignments');
+
+    // Пункт сдан (checklist: сдача завершает его) — заданий нет, и блока тоже.
+    await updateMap(project, workId, (map, letters) => {
+      submitPlanItem(map, letters, planId, 0, 1, owner, { text: 'Done', artifacts: [] }, new Date().toISOString());
+    });
+    const after = await planResume(project, workId, await sessionOf(workId, owner));
+    expect(systemLayer(after.args)).not.toContain('Open room assignments');
+  });
+
+  it('Codex: блок в developer_instructions при launch, new и resume', async () => {
+    const { workId, owner, planId } = await withAssignment('codex');
+    const session = { ...await sessionOf(workId, owner), providerSessionId: 'id' };
+    for (const plan of [await planLaunch(project, workId, session), await planNew(project, workId, session), await planResume(project, workId, session)]) {
+      expect(developerLayer(plan.args)).toContain(`${planId} rev 0 #1 start`);
+    }
+  });
+
+  it('ограничение: раннер без системного слоя и developerInstructions блока не получает', async () => {
+    const { workId, owner } = await withAssignment('codex');
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({ codex: { args: ['CUSTOM', '{prompt}'], resumeArgs: ['AGAIN', '{providerSessionId}', '{prompt}'] } }));
+    const session = { ...await sessionOf(workId, owner), providerSessionId: 'id' };
+    // Документированное ограничение: слой несут только раннеры с `{systemPrompt}` или `{developerInstructions}`;
+    // без них задание до агента дойдёт только письмом и чтением `plan_tasks`.
+    expect(JSON.stringify((await planLaunch(project, workId, session)).args)).not.toContain('Open room assignments');
+    expect(JSON.stringify((await planResume(project, workId, session)).args)).not.toContain('Open room assignments');
   });
 });
 
@@ -2321,9 +2574,19 @@ describe('fresh canonical project memory on session assembly', () => {
     await writeFile(path.join(project, '.parley', 'memory.md'), '## Facts\n<<<<<<< PRIVATE CONFLICT\n');
     const unsafe = await planResume(project, workId, { ...session, providerSessionId: 'memory-thread' });
     expect(unsafe.diagnostics?.filter(row => row.code === 'memory-unreadable')).toHaveLength(1); expect(codexLayer(unsafe.args)).not.toContain('PRIVATE CONFLICT');
+    expect(unsafe.diagnostics?.find(row => row.code === 'memory-unreadable')?.message).toContain('memory-merge-conflict');
     await writeFile(path.join(project, '.parley', 'memory.md'), '## Facts\n' + Array.from({ length: 50 }, (_, n) => `- ${'界'.repeat(200)} ${n} <!-- m-${String(n + 1).padStart(3, '0')} -->\n`).join(''));
     const large = await planLaunch(project, workId, session); expect(large.diagnostics?.filter(row => row.code === 'memory-truncated')).toHaveLength(1);
     expect(codexLayer(large.args)).toContain('[Project memory is cut at 12 KiB');
+  });
+  it('names the unverified Git context instead of blaming memory.md', async () => {
+    const { workId, sessionId } = await pending('codex'); const session = await sessionOf(workId, sessionId);
+    // A `.git` folder with an empty HEAD is a repository look-alike that Git rejects: the project context cannot be verified.
+    await mkdir(path.join(project, '.git')); await writeFile(path.join(project, '.git', 'HEAD'), '');
+    const plan = await planLaunch(project, workId, session);
+    expect(plan.diagnostics?.filter(row => row.code === 'project-context-unavailable')).toHaveLength(1);
+    expect(plan.diagnostics?.find(row => row.code === 'project-context-unavailable')?.message).toContain('git-context-unverified');
+    expect(plan.diagnostics?.some(row => row.code === 'memory-unreadable')).toBe(false);
   });
 });
 
@@ -3181,4 +3444,206 @@ it('refuses autonomous Claude roles that require native permission delivery', as
   session.role = { source: 'claude', name: 'native-reviewer' };
   const roleCatalog = { roles: [{ id: 'claude:native-reviewer', source: 'claude' as const, provider: 'claude' as const, name: 'native-reviewer', description: '', path: '/fixture/native-reviewer.md', nativeAgent: 'native-reviewer', readOnly: false }], diagnostics: [], partial: false };
   await expect(planLaunch(project, workId, session, { roleCatalog })).rejects.toThrow('confinement-unavailable');
+});
+
+describe('ревизия агента в окружении запуска (спека передачи сессии 6.1)', () => {
+  it('переведённая сессия несёт ревизию из карты в окружение процесса и сервера MCP: Claude и Codex', async () => {
+    for (const provider of ['claude', 'codex'] as const) {
+      const { workId, sessionId } = await pending(provider);
+      await updateMap(project, workId, (map) => {
+        map.sessions.find((session) => session.id === sessionId)!.agentRevision = 'rev-switch';
+      });
+      const plan = await planLaunch(project, workId, await sessionOf(workId, sessionId));
+      expect(plan.env.PARLEY_AGENT_REVISION).toBe('rev-switch');
+      expect(plan.env.HARNAS_AGENT_REVISION).toBe('rev-switch');
+      const env =
+        provider === 'claude'
+          ? JSON.parse(await readFile(plan.args[plan.args.indexOf('--mcp-config') + 1] as string, 'utf8')).mcpServers.parley.env
+          : (parseTomlAssignment(plan.args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> }).env;
+      expect(env.PARLEY_AGENT_REVISION).toBe('rev-switch');
+    }
+  });
+
+  it('сессия без замены — без переменной', async () => {
+    const { workId, sessionId } = await pending('claude');
+    const plan = await planLaunch(project, workId, await sessionOf(workId, sessionId));
+    expect(plan.env).not.toHaveProperty('PARLEY_AGENT_REVISION');
+    const config = JSON.parse(await readFile(plan.args[plan.args.indexOf('--mcp-config') + 1] as string, 'utf8'));
+    expect(config.mcpServers.parley.env).not.toHaveProperty('PARLEY_AGENT_REVISION');
+  });
+});
+
+describe('launch с пакетом передачи', () => {
+  const handover = 'HANDOVER: предыдущий агент сделал шаги 1–2';
+
+  it('launch: бриф и пакет первым сообщением через пустую строку', async () => {
+    const { workId, sessionId } = await pending('claude');
+    const plan = await planLaunch(project, workId, await sessionOf(workId, sessionId), { handover });
+    const first = plan.args.at(-1) ?? '';
+    expect(first).toContain('прогнать e2e');
+    expect(first.indexOf('прогнать e2e')).toBeLessThan(first.indexOf(handover));
+    expect(first).toContain(`\n\n${handover}`);
+  });
+
+  it('тихая сессия: первым сообщением уходит один пакет', async () => {
+    const { workId, session } = await createNewSession(project, null);
+    const plan = await planLaunch(project, workId, await sessionOf(workId, session.id), { handover });
+    expect(plan.args.at(-1)).toBe(handover);
+  });
+
+  it('resume и new игнорируют пакет', async () => {
+    const { workId, sessionId } = await pending('claude');
+    const resumed = await planResume(project, workId, await sessionOf(workId, sessionId), { handover });
+    expect(resumed.args.join('\n')).not.toContain(handover);
+    const created = await createNewSession(project, null);
+    const fresh = await planNew(project, created.workId, await sessionOf(created.workId, created.session.id), { handover });
+    expect(fresh.args.join('\n')).not.toContain(handover);
+  });
+
+  it('providerSessionId: null — уходит новый uuid', async () => {
+    const { workId, sessionId } = await pending('claude');
+    const plan = await planLaunch(project, workId, await sessionOf(workId, sessionId), { handover });
+    expect(plan.providerSessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
+    expect(plan.args[plan.args.indexOf('--session-id') + 1]).toBe(plan.providerSessionId);
+  });
+});
+
+describe('resume форком чужого разговора (спека передачи сессии, 5.4.1)', () => {
+  const source = '11111111-2222-4333-8444-555555555555';
+
+  it('forkFrom: --resume <источник> --fork-session --session-id <новый>, новый id в плане, указатель первым ходом', async () => {
+    const { workId, sessionId } = await pending('claude');
+    const plan = await planResume(project, workId, await sessionOf(workId, sessionId), { forkFrom: source, prompt: 'You continue here.' });
+    const at = plan.args.indexOf('--resume');
+    expect(plan.args.slice(at, at + 5)).toEqual(['--resume', source, '--fork-session', '--session-id', plan.providerSessionId]);
+    expect(plan.providerSessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
+    expect(plan.providerSessionId).not.toBe(source);
+    expect(plan.args.at(-1)).toBe('You continue here.');
+  });
+
+  it('forkFrom не у Claude Code и не в resume — обычный запуск', async () => {
+    const { workId, sessionId } = await pending('claude');
+    const launched = await planLaunch(project, workId, await sessionOf(workId, sessionId), { forkFrom: source });
+    expect(launched.args).not.toContain('--fork-session');
+    const codex = await pending('codex');
+    const resumed = await planResume(project, codex.workId, await sessionOf(codex.workId, codex.sessionId), { forkFrom: source });
+    expect(resumed.args).not.toContain('--fork-session');
+  });
+});
+
+describe('доверие к папке у Claude Code (спека мобильного приложения, 4.2; план A29)', () => {
+  /** Файл состояния профиля, каким его оставил CLI: свои поля и чужой проект. Всё во временном `home` теста. */
+  const CLI_STATE = { numStartups: 3, oauthAccount: { emailAddress: 'secret-marker@example.invalid' }, projects: { '/elsewhere': { hasTrustDialogAccepted: true } } };
+  const seed = async (dir: string): Promise<string> => {
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, '.claude.json');
+    await writeFile(file, JSON.stringify(CLI_STATE, null, 2), { mode: 0o600 });
+    return file;
+  };
+  const projects = async (file: string) => JSON.parse(await readFile(file, 'utf8')).projects as Record<string, unknown>;
+
+  it('claude в папке с записью trust.json: до запуска её realpath принят в файле профиля CLAUDE_CONFIG_DIR, прочее как было', async () => {
+    const dir = path.join(home, 'claude-profile');
+    const file = await seed(dir);
+    setEnv('CLAUDE_CONFIG_DIR', dir);
+    await grantTrust(project, 'window');
+    const { workId, sessionId } = await pending('claude');
+    const plan = await planLaunch(project, workId, await sessionOf(workId, sessionId));
+    expect(plan.command).toBe('claude');
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+      ...CLI_STATE,
+      projects: { ...CLI_STATE.projects, [await realpath(project)]: { hasTrustDialogAccepted: true } },
+    });
+  });
+
+  it('grant → запуск → revoke: отметка Parley снята; отметка, поставленная в самом CLI, отзыв переживает (M3)', async () => {
+    const dir = path.join(home, 'claude-profile');
+    const file = await seed(dir);
+    setEnv('CLAUDE_CONFIG_DIR', dir);
+    const real = await realpath(project);
+    await grantTrust(project, 'phone');
+    const { workId, sessionId } = await pending('claude');
+    await planLaunch(project, workId, await sessionOf(workId, sessionId));
+    expect(await projects(file)).toHaveProperty([real], { hasTrustDialogAccepted: true });
+    await revokeTrust(project);
+    expect(await projects(file)).toEqual({ ...CLI_STATE.projects, [real]: { hasTrustDialogAccepted: false } });
+
+    // Человек сам принял доверие в CLI: Parley видит готовую отметку, своей её не считает и при отзыве не снимает.
+    await writeFile(file, JSON.stringify({ ...CLI_STATE, projects: { [real]: { hasTrustDialogAccepted: true } } }, null, 2));
+    await grantTrust(project, 'window');
+    await planLaunch(project, workId, await sessionOf(workId, sessionId));
+    await revokeTrust(project);
+    expect(await projects(file)).toEqual({ [real]: { hasTrustDialogAccepted: true } });
+  });
+
+  it('GLM — профиль ~/.claude.json, его CLAUDE_CONFIG_DIR хост срезает', async () => {
+    const fakeHome = path.join(home, 'user-home');
+    const file = await seed(fakeHome);
+    const foreign = await seed(path.join(home, 'foreign-profile'));
+    setEnv('HOME', fakeHome);
+    setEnv('CLAUDE_CONFIG_DIR', path.dirname(foreign));
+    await grantTrust(project, 'window');
+    const { workId, sessionId } = await pending('glm');
+    await planLaunch(project, workId, await sessionOf(workId, sessionId));
+    expect(await projects(file)).toHaveProperty([await realpath(project)], { hasTrustDialogAccepted: true });
+    expect(await projects(foreign)).toEqual(CLI_STATE.projects);
+  });
+
+  it('папка без записи доверия и не Claude-провайдер (Codex) — файл профиля не меняется', async () => {
+    const dir = path.join(home, 'claude-profile');
+    const file = await seed(dir);
+    setEnv('CLAUDE_CONFIG_DIR', dir);
+    const claude = await pending('claude');
+    await planLaunch(project, claude.workId, await sessionOf(claude.workId, claude.sessionId));
+    await grantTrust(project, 'window');
+    const codex = await pending('codex');
+    await planLaunch(project, codex.workId, await sessionOf(codex.workId, codex.sessionId));
+    expect(await readFile(file, 'utf8')).toBe(JSON.stringify(CLI_STATE, null, 2));
+  });
+
+  it('сбой записи не роняет запуск: план собран, в предупреждениях строка без содержимого файла', async () => {
+    const dir = path.join(home, 'claude-profile');
+    await seed(dir);
+    setEnv('CLAUDE_CONFIG_DIR', dir);
+    await grantTrust(project, 'window');
+    const { workId, sessionId } = await pending('claude');
+    await chmod(dir, 0o500);
+    try {
+      const plan = await planLaunch(project, workId, await sessionOf(workId, sessionId));
+      expect(plan.command).toBe('claude');
+      const line = plan.warnings.find((warning) => warning.includes('trusted for Claude Code'));
+      expect(line).toMatch(/\(EACCES\)/);
+      expect(plan.warnings.join('\n')).not.toContain('secret-marker');
+    } finally {
+      await chmod(dir, 0o700);
+    }
+  });
+});
+
+describe('порог фонового режима MCP у Claude Code', () => {
+  const KEY = 'CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS';
+  const saved = process.env[KEY];
+  afterEach(() => {
+    if (saved === undefined) delete process.env[KEY]; else process.env[KEY] = saved;
+  });
+  const envOf = async (provider: string) => {
+    const { workId, sessionId } = await pending(provider);
+    return (await planLaunch(project, workId, await sessionOf(workId, sessionId))).env;
+  };
+
+  it('Claude, GLM и свой провайдер получают порог, Codex — нет', async () => {
+    delete process.env[KEY];
+    await writeCustomProviders(
+      [{ id: 'custom-local', label: 'Local', preset: 'other', baseUrl: 'http://127.0.0.1:9/anthropic', auth: 'bearer',
+        models: { opus: 'm-big', sonnet: 'm-mid', haiku: 'm-small', subagent: 'm-mid' }, contextWindow: null, linkClaude: false }],
+      customProvidersFile(),
+    );
+    for (const provider of ['claude', 'glm', 'custom-local']) expect((await envOf(provider))[KEY]).toBe('1860000');
+    expect(await envOf('codex')).not.toHaveProperty(KEY);
+  });
+
+  it('значение из окружения хоста остаётся', async () => {
+    process.env[KEY] = '5000';
+    expect(await envOf('claude')).not.toHaveProperty(KEY);
+  });
 });

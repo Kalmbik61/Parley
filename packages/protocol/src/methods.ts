@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { SessionProcessesSnapshot } from './processes.js';
 import { browserAgentResultParams } from './browser-agent.js';
 import { capabilitySkillMethodSchemas } from './capability-skill-actions.js';
 import type { CapabilitySkillMethodResults } from './capability-skill-actions.js';
@@ -9,8 +10,10 @@ import type {
   MergeCheck,
   MergeResult,
   ProjectChanges,
+  RemoveCopyResult,
   RoomUsage,
   WorktreeDiff,
+  WorktreeLeftover,
 } from '@parley/core';
 import type { CapabilitySnapshot } from './capability-snapshot.js';
 import { capabilityPluginMethodSchemas } from './capability-plugin-actions.js';
@@ -20,13 +23,21 @@ import type { CapabilityActionResult } from './capability-actions.js';
 import { planMethodSchemas } from './plan-actions.js';
 import type { PlanMethodResults } from './plan-actions.js';
 import { assistantMethodSchemas } from './assistant.js';
+import { cardsMethodSchemas } from './remote/cards.js';
+import type { CardsMethodResults } from './remote/cards.js';
+import { voiceMethodSchemas } from './remote/voice.js';
+import type { VoiceMethodResults } from './remote/voice.js';
 import { customProviderMethodSchemas } from './custom-providers.js';
 import type { CustomProviderInfo, CustomProviderMethodResults } from './custom-providers.js';
+import type { QwenAuthHints } from './qwen-auth.js';
+import { kimiConfigValue, kimiPermissionMode, type KimiMethodResults } from './kimi.js';
 import type { AssistantMethodResults } from './assistant.js';
 import { telegramMethodSchemas } from './telegram.js';
+import { voiceProviderMethodSchemas } from './voice-provider.js';
+import type { VoiceProviderMethodResults } from './voice-provider.js';
 import type { TelegramMethodResults } from './telegram.js';
-import { consentMethodSchemas } from './consents.js';
-import type { ConsentMethodResults } from './consents.js';
+import { consentMethodSchemas, roleChangeAck } from './consents.js';
+import type { ConsentMethodResults, RoleChange } from './consents.js';
 import { journalMethodSchemas } from './journal.js';
 import type { JournalMethodResults } from './journal.js';
 import { memoryMethodSchemas } from './memory.js';
@@ -37,10 +48,14 @@ import { contextPageMethodSchemas } from './context-pages.js';
 import type { ContextPageMethodResults } from './context-pages.js';
 import { backlogMethodSchemas } from './backlog.js';
 import type { BacklogMethodResults } from './backlog.js';
+import { worksSyncRequest } from './works-sync.js';
+import type { WorksSyncResult } from './works-sync.js';
+import { worksMailStateRequest } from './works-mail-state.js';
+import type { WorksMailStateResult } from './works-mail-state.js';
 import { feedDecision } from './feed.js';
 import type { FeedDecisions } from './feed.js';
 import type { ProgressResult } from './feed-progress.js';
-import type { Capabilities, CompactResult, HostDiagnostics, ModelOption, ProfileStatus, ProviderCheck, ProviderLimits, SendResult, SessionRef, WorksSnapshot } from './types.js';
+import type { Capabilities, CapacitySnapshot, CliStatus, CliUpdate, CompactResult, HostDiagnostics, ModelOption, ProfileStatus, ProviderCheck, ProviderLimits, SendResult, SessionRef, WorksSnapshot } from './types.js';
 
 /** Снимок рецепта комнаты: границы те же, что у карты (`parseMap`). */
 const recipeSnapshot = z
@@ -92,7 +107,10 @@ export const EFFORT_TOKEN_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Схемы параметров запросов (с ответом, с числовым `id`). */
 export const METHODS = {
   ...assistantMethodSchemas,
+  ...voiceMethodSchemas,
+  ...cardsMethodSchemas,
   ...telegramMethodSchemas,
+  ...voiceProviderMethodSchemas,
   ...consentMethodSchemas,
   ...customProviderMethodSchemas,
   ...capabilityPluginMethodSchemas,
@@ -113,11 +131,24 @@ export const METHODS = {
   'host.profile.status': z.object({}),
   'providers.list': z.object({}),
   'providers.refreshLimits': z.object({}),
+  // Пропустить найденную версию CLI провайдера (спека 2026-11-02): строка вернётся, когда выйдет следующая.
+  'providers.skipUpdate': z.object({ provider: z.string() }),
+  // Обновить CLI провайдера его собственной командой `update` (спека 2026-11-02, раздел 4); сессии не трогаются.
+  'providers.update': z.object({ provider: z.string() }),
+  // Проверить версии сейчас (спека Qwen, §4.4): свежая проба CLI и свежий запрос последней версии; не чаще раза в 10 с на CLI.
+  'providers.checkUpdates': z.object({ provider: z.string() }),
+  // Установить CLI провайдера установщиком вендора (спека Qwen, §4.2): argv константный, из запроса — только провайдер.
+  'providers.install': z.object({ provider: z.string() }),
   'providers.check': z.object({ provider: z.string() }),
   // Key normalization belongs to core: trim edges before checking the length or whitespace.
   'providers.setKey': z.object({ provider: z.string(), key: z.string() }),
   'providers.clearKey': z.object({ provider: z.string() }),
   'works.list': z.object({}),
+  // Ограниченная синхронизация снимка работ (спека 2026-11-01): пагинированные reset/delta-транзакции
+  // вместо одного глобального снимка; только с клиентами с признаком `works-sync`. Запрос — либо курсор
+  // продолжения, либо применённая ревизия для новой транзакции. Форму ответа см. `works-sync.ts`.
+  'works.sync': worksSyncRequest,
+  'works.mailState': worksMailStateRequest,
   'works.create': z.object({ projectPath: z.string(), title: z.string(), goal: z.string() }),
   'works.delete': z.object({ projectPath: z.string(), workId: z.string() }),
   'works.rename': z.object({ projectPath: z.string(), workId: z.string(), title: renameTitle }),
@@ -126,6 +157,8 @@ export const METHODS = {
     workId: z.string(),
     status: z.enum(['active', 'done', 'archived']),
   }),
+  // Флаг «агенты закрывают завершённые сессии» ставит только человек из окна (план 4, задача 5).
+  'works.setCloseFinished': z.object({ projectPath: z.string(), workId: z.string(), closeFinished: z.boolean() }),
   'roles.list': z.object({ projectPath: z.string(), ref: sessionRef.optional() }),
   // Каталог рецептов комнат: встроенные и рецепты выбранного проекта (спека рецептов, 5–6).
   'recipes.list': z.object({ projectPath: z.string().min(1) }).strict(),
@@ -157,18 +190,44 @@ export const METHODS = {
     // Явный выбор облегчённого запуска из диалога (C2.2). Без поля решает хост по настройке `leanAgents` и источнику
     // сессии; старое окно поля не шлёт, старый хост его отбрасывает.
     lean: z.boolean().optional(),
+    kimiPermissionMode: kimiPermissionMode.optional(),
+  }).refine((input) => input.kimiPermissionMode === undefined || input.provider === 'kimi', {
+    path: ['kimiPermissionMode'], message: 'Only Kimi Code supports a launch permission mode',
   }),
   'sessions.resume': z.object({ ref: sessionRef }),
   'sessions.stop': z.object({ ref: sessionRef }),
   'sessions.delete': z.object({ ref: sessionRef, force: z.boolean().optional() }),
   'sessions.close': z.object({ ref: sessionRef }),
+  // Рой из окна (спека роя v1, 6): человек заводит королеву; создатель — `human`, лимиты агентов рой не тратит. Тег — 1–24 знака
+  // без перевода строки, задача — до 4096 (`isSwarmTag`, `SWARM_OBJECTIVE_MAX` в core); остальные поля как у `sessions.create`.
+  // Отмена закрывает живых участников; «seen» — человек увидел итог. Старый хост методов не знает — окно прячет кнопки.
+  'swarms.create': z.object({
+    projectPath: z.string(),
+    workId: z.string(),
+    tag: z.string().min(1).max(24).regex(/^[^\r\n]*$/),
+    objective: z.string().max(4096),
+    provider: z.string(),
+    role: z.object({ source: z.enum(['builtin', 'claude', 'codex']), name: z.string().min(1).max(4096) }).nullable().optional(),
+    model: z.string().max(200).regex(/^(?:[^\s-]\S*)?$/).nullable().optional(),
+    effort: z.string().regex(EFFORT_TOKEN_RE).nullable().optional(),
+  }),
+  'swarms.cancel': z.object({ projectPath: z.string(), workId: z.string(), swarmId: z.string() }),
+  'swarms.seen': z.object({ projectPath: z.string(), workId: z.string(), swarmId: z.string() }),
   // Rename из меню строки сессии (часть 2 спеки архива комнат, 15). Ярлык — по правилу `works.rename`: пустое после
   // обрезки не проходит схему. Сессии нет в карте — `bad_request`, как у `rooms.rename`. Старый хост метода не знает —
   // окно по списку методов прячет пункт.
   'sessions.rename': z.object({ ref: sessionRef, label: renameTitle }),
   'sessions.interrupted': z.object({}),
   // Режим разрешений (план 2026-10-01, решение 4): хост жмёт Shift+Tab и сверяет подвал терминала.
+  'kimi.getControl': z.object({ ref: sessionRef }),
+  'kimi.setControl': z.object({ ref: sessionRef, target: z.enum(['terminal', 'chat']), hasDraft: z.boolean().optional() }),
+  'kimi.getState': z.object({ ref: sessionRef }),
+  'kimi.setConfig': z.object({ ref: sessionRef, configId: z.string().min(1).max(1024), value: kimiConfigValue }),
   'sessions.setMode': z.object({ ref: sessionRef, mode: permissionModeChoice }),
+  // «Keep awake» из меню строки сессии (спека сна агентов, 4.1): человек запрещает хосту усыплять сессию, флаг лежит в
+  // карте. Закрытая сессия — `conflict`, нет сессии или работы — `not_found`. Агент флаг не ставит. Старый хост метода не
+  // знает — окно прячет пункт.
+  'sessions.setKeepAwake': z.object({ ref: sessionRef, keepAwake: z.boolean() }),
   // Смена effort идущей сессии из меню чата (нормалайзер модели и effort, 5.7). «По умолчанию» здесь не выбирается:
   // `/effort auto` стёр бы сохранённый уровень человека. Уровни модели сверяет хост (`bad_request`).
   'sessions.setEffort': z.object({ ref: sessionRef, effort: z.string().regex(EFFORT_TOKEN_RE) }),
@@ -177,6 +236,19 @@ export const METHODS = {
   // Смена модели идущей сессии из меню чата (нормалайзер модели и effort, 5.8): то же одно слово, что у
   // `sessions.create`, но непустое. Список моделей сверяет хост (`bad_request`).
   'sessions.setModel': z.object({ ref: sessionRef, model: z.string().max(200).regex(/^[^\s-]\S*$/) }),
+  // Замена агента сессии (спека 2026-10-30, 5.2): какие цели есть и что сессия сохранит; сама замена.
+  'sessions.switchOptions': z.object({ ref: sessionRef }),
+  'sessions.switchAgent': z.object({
+    ref: sessionRef,
+    requestId: z.string().uuid(),
+    provider: z.string().min(1),
+    model: z.string().max(200).nullable().optional(),
+    effort: z.string().regex(EFFORT_TOKEN_RE).nullable().optional(),
+    carry: z.enum(['handover', 'transcript']).default('handover'),
+    force: z.boolean().optional(),
+    /** The role change the human saw (spec 2026-11-12, 2.3); required by the host only when read-only is lost. */
+    roleChange: roleChangeAck.optional(),
+  }),
   // Подсказки поля ввода вида «Chat» (живая проверка 2026-10-02): команды, скиллы и субагенты CLI
   // провайдера у человека и в проекте — хост только читает их папки.
   'capabilities.get': z.object({ projectPath: z.string().min(1) }).strict(),
@@ -188,9 +260,13 @@ export const METHODS = {
   'sessions.resumeInterrupted': z.object({ refs: z.array(sessionRef) }),
   'pty.attach': z.object({ ref: sessionRef }),
   'pty.detach': z.object({ ref: sessionRef }),
+  // Процессы PTY сессии для тулбара: подписка отдаёт начальный снимок, дальше — `processes.changed`.
+  'processes.subscribe': z.object({ ref: sessionRef }),
+  'processes.unsubscribe': z.object({ ref: sessionRef }),
   'wake.pause': z.object({}),
   'wake.resume': z.object({}),
   'wake.state': z.object({}),
+  'capacity.get': z.object({}),
   'settings.get': z.object({}),
   'settings.set': z.object({ key: z.string(), value: z.string() }),
   'rooms.create': z.object({
@@ -282,16 +358,26 @@ export const METHODS = {
     // Момент нажатия Send в окне (мс эпохи, одни часы с хостом): из него хост считает ожидание в очереди окна
     // (журнал задержек, `queueMs`). Старый хост поле отбросит, старое окно его не шлёт.
     requestedAt: z.number().optional(),
+    // Ответ на сообщение этой комнаты (кнопка Reply): хост хранит связь как у `send_message replyTo`, окно рисует
+    // цитату. Старый хост поле отбросит, старое окно его не шлёт.
+    replyTo: z.string().min(1).optional(),
   }),
   'worktrees.available': z.object({ projectPath: z.string() }),
   // `patch` только добавлен: старый хост его отбросит, старое окно не шлёт. false — `patch: ''`.
   'worktrees.diff': z.object({ ref: sessionRef, patch: z.boolean().optional() }),
+  // Версия набора изменений — дёшево, без патча: окно перечитывает дифф, только если она сменилась. Методы необязательные: старый хост их не знает.
+  'worktrees.version': z.object({ ref: sessionRef }),
   'worktrees.commit': z.object({ ref: sessionRef, message: z.string().min(1) }),
   'worktrees.merge': z.object({ ref: sessionRef }),
   'worktrees.discard': z.object({ ref: sessionRef, force: z.boolean() }),
   // Этап 8: конфликты до слияния и изменения папки проекта для сессии без worktree (спека 3.2, 11.5).
   'worktrees.mergeCheck': z.object({ ref: sessionRef }),
+  'worktrees.hold': z.object({ refs: z.array(sessionRef).max(500) }),
+  // Остатки уборки копий и принудительное «Remove copy» (спека 2026-11-03, 4.1).
+  'worktrees.leftovers': z.object({}),
+  'worktrees.removeCopy': z.object({ ref: sessionRef }),
   'changes.project': z.object({ ref: sessionRef, patch: z.boolean().optional() }),
+  'changes.version': z.object({ ref: sessionRef }),
   'changes.commitProject': z.object({ ref: sessionRef, message: z.string().min(1).max(10000) }),
   // Пачка окна — до 500 id (500 мс тишины); пустую слать незачем.
   'mail.markRead': z.object({
@@ -302,7 +388,9 @@ export const METHODS = {
   // Предел 64 КиБ хост считает в байтах UTF-8 после очистки (спека 8.6, шаг 2): схема
   // байтов не видит, поэтому здесь только «не пусто».
   // `requestedAt` — как у `rooms.send`: метка нажатия Send для `queueMs` в журнале хоста.
-  'pty.send': z.object({ ref: sessionRef, text: z.string().min(1), submit: z.boolean(), requestedAt: z.number().optional() }),
+  'pty.send': z.object({ ref: sessionRef, text: z.string().min(1), submit: z.boolean(), requestedAt: z.number().optional(), intent: z.literal('steer').optional() }),
+  // Видимый экран терминала сессии (панель вопроса в Chat): без `rows` — весь экран, с `rows` — нижние строки; сессии нет — пустой список.
+  'pty.screenText': z.strictObject({ ref: sessionRef, rows: z.number().int().min(1).max(200).optional() }),
   // Отдельная ограниченная проекция острова: никаких renderer path/agentId/limit.
   'feed.progress': z.strictObject({ ref: sessionRef }),
   // Лента вида «Chat» (план 2026-10-01, Task 2, решение 14). `agentId` — лента субагента из его
@@ -332,13 +420,13 @@ export const METHODS = {
 
 // Уведомления клиента — без id и без ответа: их слишком много, чтобы ждать каждое.
 export const NOTIFICATIONS = {
-  'pty.input': z.object({ ref: sessionRef, data: z.string() }),
-  'pty.resize': z.object({ ref: sessionRef, cols: z.number().int().min(2), rows: z.number().int().min(2) }),
+  'pty.input': z.object({ ref: sessionRef, data: z.string(), generation: z.string().uuid().optional() }),
+  'pty.resize': z.object({ ref: sessionRef, cols: z.number().int().min(2), rows: z.number().int().min(2), generation: z.string().uuid().optional() }),
   // Окно видит терминал сессии — «просмотрено» ставит видимость, а не подключение (спека 7.2).
   'activity.seen': z.object({ ref: sessionRef }),
 } as const;
 
-export interface Results extends AssistantMethodResults, TelegramMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
+export interface Results extends KimiMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
   /** `methods` — все методы и уведомления хоста; нет поля — хост до этапа 3 (спека 3.2). */
   /** `features` — что хост умеет сверх протокола 1 (например, компактные снимки): нет поля — хост до P35. */
   hello: { hostVersion: string; protocol: number; pid: number; methods?: string[]; features?: string[] };
@@ -349,6 +437,44 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
   'host.profile.status': ProfileStatus;
   /** Перечитаны источники CLI и запрошена квота подключённого Z.ai; свежесть зависит от источника. */
   'providers.refreshLimits': { ok: true };
+  /** Версия `update.latest` провайдера помечена пропущенной; пропускать нечего — `bad_request`. */
+  'providers.skipUpdate': { ok: true };
+  /** Состояние CLI провайдера после проверки; в пределах 10 с от прошлой проверки — текущее состояние без новой. */
+  'providers.checkUpdates': { cli: CliStatus };
+  /**
+   * `busy` — обновление этого CLI уже идёт. `done`: `ok` — выход 0 и версия выросла (или равна найденной);
+   * `output` — последние 4 КБ stdout и stderr; `manualCommand` — при `ok: false`; `smoke` — пробный запуск Codex с
+   * флагами Parley; `runningSessions` — активные сессии этого CLI, они остаются на старой версии до перезапуска.
+   */
+  /**
+   * `busy` — установка или обновление этого CLI уже идёт. `done`: `ok` — выход 0, без таймаута, версия у найденного
+   * бинаря и успешная проба; `version` — версия найденного бинаря; `output` — последние 4 КБ вывода установщика;
+   * `error` и `manualCommand` — при `ok: false`; `pathNote` — бинарь найден только по точному ожидаемому пути.
+   */
+  'providers.install':
+    | { state: 'busy' }
+    | {
+        state: 'done';
+        ok: boolean;
+        version: string | null;
+        output: string;
+        error?: string;
+        manualCommand?: string;
+        pathNote?: string;
+        smoke?: { ok: boolean; output: string };
+      };
+  'providers.update':
+    | { state: 'busy' }
+    | {
+        state: 'done';
+        ok: boolean;
+        from: string | null;
+        to: string | null;
+        output: string;
+        runningSessions: number;
+        manualCommand?: string;
+        smoke?: { ok: boolean; output: string };
+      };
   /**
    * Явная проверка сохранённого ключа тестовым сообщением (только у провайдера с ключом — GLM).
    * `null` — провайдер не готов локально (нет CLI нужной версии или ключа: см. `providers.list.needs`),
@@ -365,11 +491,10 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
       /** Only a masked hint is returned for providers that use a saved key. */
       keyHint?: string | null;
       /**
-       * Trusted built-in CLI family; older hosts omit this field. Temporarily `'claude' | null` only: the window's feed
-       * availability checks type `family` that narrowly, so `'codex'` (Codex accounts, subscriptions spec 5.2, stage 3)
-       * is added in the task that updates those consumers.
+       * Trusted built-in CLI family; older hosts omit this field, and an entry without a family (providers.json) is
+       * `null`. A reader that meets a value it does not know treats it as neutral.
        */
-      family?: 'claude' | null;
+      family?: 'claude' | 'codex' | 'qwen' | 'opencode' | null;
       // Три поля ниже необязательны, как `hello.methods`: хост переживает окно, а `PROTOCOL_VERSION`
       // остаётся 1, поэтому новое окно с хостом, оставшимся с живыми сессиями, получит элементы без
       // них. Нынешний хост отдаёт их всегда; нет поля — окно читает «контрола нет» и «версии нет».
@@ -407,15 +532,35 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
       check?: ProviderCheck | null;
       /** Описание своего провайдера (спека 5.1); у встроенных нет. Необязательно по той же причине, что `limits`. */
       custom?: CustomProviderInfo | null;
+      /** Новая версия CLI провайдера; `null` — версия не новее, её пропустили или проверки не было. Хост до T2 поля не знает. */
+      update?: CliUpdate | null;
+      /** Состояние CLI (claude, codex, qwen; GLM и свои провайдеры делят строку `claude`); хост до этой версии поля не знает. */
+      cli?: CliStatus;
+      /**
+       * Qwen Code only: sign-in hints (spec 2026-11-11, 3.6). Presence and two non-secret strings, never a verdict and never
+       * a secret: `selectedType` and `model` come from `security.auth.selectedType` and `model.name` of the Qwen home's
+       * settings file; the credential file and the env key are reported as presence only. A host before this field omits it.
+       */
+      qwenAuth?: QwenAuthHints | null;
+      /**
+       * OpenCode only (spec 2026-11-12, 4.12): how many integrations `opencode auth list` reports as connected. A count and
+       * nothing else; never stored, never a verdict. `null` — not known yet or the probe failed. A host before this field omits it.
+       */
+      opencodeAuth?: { connected: number } | null;
+      /** Native Kimi supports the embedded provider login terminal. */
+      kimiAuth?: { signingIn: boolean };
     }>;
   };
   'providers.setKey': { keyHint: string };
   'providers.clearKey': { ok: true };
   'works.list': WorksSnapshot;
+  'works.sync': WorksSyncResult;
+  'works.mailState': WorksMailStateResult;
   'works.create': { workId: string };
   'works.delete': { ok: true };
   'works.rename': { ok: true };
   'works.setStatus': { ok: true };
+  'works.setCloseFinished': { ok: true };
   'roles.list': import('@parley/core').RoleList;
   'recipes.list': import('@parley/core').RecipeCatalogView;
   'sessions.create': { ref: SessionRef };
@@ -423,10 +568,15 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
   'sessions.stop': { ok: true };
   'sessions.delete': { ok: true };
   'sessions.close': { ok: true };
+  'swarms.create': { swarmId: string; queenSessionId: string };
+  'swarms.cancel': { ok: true };
+  'swarms.seen': { ok: true };
   'sessions.rename': { ok: true };
   'sessions.interrupted': { refs: SessionRef[] };
   /** `mode` — что показал подвал (сырая строка CLI, `null` — подвала не нашли); `verified` — сошлось с целью. */
   'sessions.setMode': { mode: string | null; verified: boolean };
+  /** `keepAwake` — значение, записанное в карту: `false` — флага в карте больше нет. */
+  'sessions.setKeepAwake': { keepAwake: boolean };
   /**
    * Смена effort ползунком `/effort` (нормалайзер модели и effort, 5.7). `effort` — уровень, который
    * показал подвал CLI (`null` — подвала не нашли); `verified` — он совпал с целью, и хост записал его в
@@ -442,6 +592,34 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
    * переписал в карте.
    */
   'sessions.setModel': { model: string; effort: string | null; restarted: boolean };
+  /** Цели замены агента; `suggested` — предвыбор окна (спека 2026-10-30, 5.2 и 6.10); `blockers` пуст — замена возможна. */
+  'sessions.switchOptions': {
+    current: { provider: string; available: boolean; reason: 'limit' | 'sign-in' | 'provider-missing' | null };
+    targets: Array<{
+      id: string;
+      label: string;
+      family: string | null;
+      available: boolean;
+      needs: string | null;
+      limits: ProviderLimits | null;
+      transcript: boolean;
+      /** The role change when the session continues on this target; `null` — none. Older hosts omit it. */
+      roleChange?: RoleChange | null;
+    }>;
+    suggested: string | null;
+    keeps: { rooms: number; leads: string[]; owns: string[]; children: number; unread: number; worktree: string | null };
+    blockers: string[];
+  };
+  /**
+   * `held` — запуск ждёт согласия (папка Codex); `queued` — запуск ждёт свободного слота машины (очередь, спека ёмкости
+   * 4.2); `carried` — как передан контекст.
+   */
+  'sessions.switchAgent': {
+    outcome: 'started' | 'held' | 'queued';
+    carried: 'handover' | 'transcript';
+    /** Роль сменилась (id ролей): прежняя не запускается у цели, `to: null` — без роли. Старый хост поля не шлёт. */
+    role?: { from: string; to: string | null };
+  };
   /** Списки отсортированы по имени; у провайдера без поддержки (Codex) — пустые. */
   'capabilities.list': Capabilities;
   'capabilities.get': CapabilitySnapshot;
@@ -450,11 +628,15 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
   'capabilities.mcp.remove': CapabilityActionResult;
   'capabilities.mcp.check': CapabilityActionResult;
   'sessions.resumeInterrupted': { ok: true };
-  'pty.attach': { snapshot: string; cols: number; rows: number };
+  /** Echo generation on raw input and resize when supplied. Other providers and older hosts omit it. */
+  'pty.attach': { snapshot: string; cols: number; rows: number; generation?: string };
   'pty.detach': { ok: true };
+  'processes.subscribe': SessionProcessesSnapshot;
+  'processes.unsubscribe': { ok: true };
   'wake.pause': { paused: boolean };
   'wake.resume': { paused: boolean };
   'wake.state': { paused: boolean };
+  'capacity.get': CapacitySnapshot;
   'settings.get': { config: ParleyConfig; locked: Record<string, string> };
   'settings.set': { config: ParleyConfig };
   'rooms.create': { roomId: string };
@@ -475,16 +657,22 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
   'rooms.resolveProposal': { messageId: string };
   'plans.resumeAutonomous': { ok: true };
   'rooms.send': { messageId: string };
-  'worktrees.available': { available: boolean };
+  'worktrees.available': { available: boolean; gitRoot?: boolean };
   'worktrees.diff': WorktreeDiff;
+  'worktrees.version': { version: string };
   'worktrees.commit': { commit: string };
   'worktrees.merge': MergeResult;
   'worktrees.discard': { ok: true };
   'worktrees.mergeCheck': MergeCheck;
+  'worktrees.hold': { ok: true };
+  'worktrees.leftovers': { items: WorktreeLeftover[] };
+  'worktrees.removeCopy': RemoveCopyResult;
   'changes.project': ProjectChanges;
+  'changes.version': { version: string };
   'changes.commitProject': { commit: string };
   'mail.markRead': { marked: number };
   'pty.send': SendResult;
+  'pty.screenText': { lines: string[] };
   'feed.progress': ProgressResult;
   /**
    * `schemaVersion` — `FEED_SCHEMA_VERSION` хоста; дальше дельты `feed.changed` по `revision`.
@@ -501,7 +689,7 @@ export interface Results extends AssistantMethodResults, TelegramMethodResults, 
   'feed.subscribe': { ok: true };
   'feed.unsubscribe': { ok: true };
   /** `applied: false` — карточка уже не ждёт (ответили в терминале, второе нажатие); `state` — её состояние. */
-  'feed.decide': { applied: boolean; state: FeedCardState };
+  'feed.decide': { applied: boolean; state: FeedCardState; awaitingConfirmation?: true };
   'feed.interrupt': { ok: true };
   /** `accepted: false` — операция уже закрыта (срок, уход окна) или ушла другому клиенту. */
   'browser.agentResult': { accepted: boolean };

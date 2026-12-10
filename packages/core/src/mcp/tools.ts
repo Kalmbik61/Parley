@@ -29,6 +29,7 @@ import {
   supportsEffort,
 } from '../providers.js';
 import { roleSummaries, sessionRoleCatalog } from '../work/agents.js';
+import { inboxFenced } from '../work/auto-sleep.js';
 import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, discussionMemberRole, memberRole } from '../work/brief.js';
 import { CONTEXT_LIMITS, FIND_SKILL_MAX_BYTES, LETTER_MAX_CHARS, LETTER_SOFT_CHARS, READ_GUIDE_MAX_BYTES, boundResponse, contextBytes, markedExcerpt } from '../work/context-budget.js';
 import {
@@ -44,13 +45,17 @@ import {
   parseCursor,
   seqOf,
   textPage,
+  mapOverview,
+  topologyListPage,
+  TOPOLOGY_FIELDS,
+  type TopologyField,
 } from '../work/context-pages.js';
-import { settleDelayMs } from '../work/delivery.js';
+import { heldWarning, settleDelayMs } from '../work/delivery.js';
 import { guide, GUIDE_TOPICS, guideTopic } from '../work/guide.js';
-import { storeLetterReader, unreadLetters, writeLetters, type LetterReads } from '../work/letter-store.js';
+import { mapLetterTx, storeLetterReader, storeLetterReads, unreadLetters, writeLetters, type LetterReads } from '../work/letter-store.js';
 import { recipientsOf } from '../work/letters.js';
 import { isCodexThreadBinding, transitionSession } from '../work/map.js';
-import { readBacklog } from '../work/backlog.js';
+import { boardTake, markBoardReview, planBacklogIds, readBoardItems, type BoardSkipReason } from '../work/board.js';
 import { listBacklogSuggestions, suggestBacklog } from '../work/backlog-suggestions.js';
 import { rememberProjectMemory } from '../work/memory-suggestions.js';
 import { HISTORY_SCOPES, HistorySearchError, MAX_SEARCH_LIMIT, searchHistory } from '../work/history-search.js';
@@ -59,6 +64,7 @@ import { readProjectMemory } from '../work/project-memory.js';
 import type { MemoryKind } from '../work/project-memory.js';
 import { readProjectPreferences } from '../work/project-preferences.js';
 import { finishSession } from '../work/metrics.js';
+import { REPORT_UPDATE_WINDOW_MS, isReportLetterAbout, reportLetterText, reportRecipients, type ReportRecipient } from '../work/task-giver.js';
 import { SHORT_PROFILE_HIDDEN_TOOLS } from '../work/mcp-config.js';
 import { PROPOSAL_TEXT_MAX } from '../work/proposals.js';
 import {
@@ -66,16 +72,26 @@ import {
   countRecipients,
   deniedForAgent,
   limitsFromConfig,
+  RESOURCE_WINDOW_MS,
   ResourceDeniedError,
+  resumesInWindow,
   type ResourceLimits,
 } from '../work/resource-policy.js';
+import { capacityReport, type CapacityReport } from '../work/capacity-report.js';
+import { currentPlanEffect, planEffectOwnsLetter } from '../work/plan-effects.js';
+import { planTasksNext } from '../work/plan-tasks.js';
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
-import { CREATE_SESSION_TOOL, SESSION_CREATION_UNAVAILABLE, createSession } from './session-tools.js';
+import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
+import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
+import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
-import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireCallback, requireOpenRoom, returnMember } from '../work/rooms.js';
-import { reportedStatus } from '../work/session-state.js';
+import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
+import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireCallback, requireOpenRoom, returnMember } from '../work/rooms.js';
+import { agentStatus, asleepHint } from '../work/session-state.js';
+import { SWARM_COVERAGES, swarmOfSession } from '../work/swarms.js';
+import type { SwarmCoverage } from '../work/swarms.js';
 import { stuckHint, stuckWarning } from '../work/stuck.js';
-import { SharedStateError, inspectSharedIgnore, readMap, readWorksIndex, sharedProjectPaths, updateMap, workVersionKey } from '../work/store.js';
+import { SharedStateError, inspectSharedIgnore, readMap, readWorksIndex, sharedProjectPaths, updateMap, viewMap, workVersionKey } from '../work/store.js';
 import { participantLabel, sessionMention, agentLetterAudience, agentLetterVisible } from '../work/thread.js';
 import {
   HUMAN,
@@ -84,11 +100,13 @@ import {
   type Artifact,
   type Message,
   type Room,
+  type SessionResult,
   type WorkMap,
   type WorkSession,
 } from '../work/types.js';
-import { BROWSER_UNAVAILABLE, createBrowserTools } from './browser-tools.js';
+import { BROWSER_TOOLS, BROWSER_UNAVAILABLE, createBrowserTools } from './browser-tools.js';
 import type { McpContext } from './context.js';
+import { inboxPage, type InboxCharLimit, type InboxExtras } from './inbox-page.js';
 import { watchInbox, type Ring } from './inbox-watch.js';
 import { waitForMap } from './watch-map.js';
 
@@ -110,11 +128,18 @@ const SETTLE_SLACK_MS = 20;
 /**
  * Состояние, на котором `wait_for` перестаёт ждать (спецификация 7.1): у цели
  * есть итог, она ждёт человека (`stuck`: спека застрявших 5.3 — итога ещё нет, но и ждать её незачем) или
- * процесса больше нет — ушла в `sleeping` или `closed`. `null` — цель ещё работает.
+ * процесса больше нет — ушла в `sleeping` или `closed`. Усыплённая хостом (`autoSleep`) — `asleep`: она не кончила
+ * и не умерла, письмо её поднимет (спека сна агентов 4.1). `null` — цель ещё работает. Идёт замена агента (спека
+ * передачи сессии 6.2) — тоже работает: между остановкой прежнего агента и стартом нового сессия `sleeping`, а
+ * `stuck` снят, но работа у неё не кончилась. Цель в очереди машины (`queued`, спека ёмкости 4.2) тоже работает: процесса
+ * ещё нет, но запуск начнётся сам, и `wait_for` ждёт её, как работающую. Итог и `stuck` отвечают раньше очереди.
  */
-function finishedState(session: WorkSession): string | null {
+export function finishedState(session: WorkSession): string | null {
+  if ((session.switching ?? null) !== null) return null;
   if (session.result !== null) return session.result;
   if ((session.stuck ?? null) !== null) return 'stuck';
+  if (session.queued != null && session.lifecycle !== 'closed') return null;
+  if (session.lifecycle === 'sleeping' && session.autoSleep != null) return 'asleep';
   return session.lifecycle === 'sleeping' || session.lifecycle === 'closed'
     ? session.lifecycle
     : null;
@@ -292,10 +317,52 @@ function roomTaskOf(map: WorkMap, message: Message, recipientId: string) {
   };
 }
 
-/** Письмо в ответе `check_inbox` и `wait_for("inbox")`: `messageView` и, для задачи человека всем, `roomTask`. */
-const inboxView = (message: Message, map: WorkMap, recipientId: string) => {
+/**
+ * Поручение плана, которым владеет письмо: ссылка на план, ревизию и пункт считается на сервере по эффекту плана
+ * (`planEffectOwnsLetter` сверяет id письма, отправителя Parley, адресата и текст), а не по тексту письма —
+ * «Accepted plan…» в чужом письме полномочий не даёт. Эффект без плана (`mode`) и эффект автономного плана
+ * поручением не считаются. `current` — поручение всё ещё действует; устаревшие письма плана `unreadFor` отсекает
+ * раньше, поэтому в ответе `check_inbox` оно практически всегда `true`. Письма лежат вне карты, поэтому актуальность эффекта сверяется через `byId` записи, в которой письма отдаются.
+ */
+function assignmentOf(map: WorkMap, message: Message, byId: (id: string) => Message | undefined) {
+  const owner = (map.planEffects ?? []).find((value) => planEffectOwnsLetter(value, message));
+  if (owner === undefined || owner.planId === null) return undefined;
+  // Метки поручения — только checklist и verified: письма автономного плана (например `completing` ведущему) ведёт движок.
+  const plan = map.plans?.find((row) => row.id === owner.planId && row.rev === owner.rev);
+  if (plan === undefined || plan.mode === 'autonomous') return undefined;
+  return {
+    planId: owner.planId,
+    rev: owner.rev,
+    item: owner.item,
+    kind: owner.kind,
+    current: currentPlanEffect(map, owner, byId),
+  };
+}
+
+/**
+ * Письмо в ответе `check_inbox` и `wait_for("inbox")`: `messageView`, для задачи человека всем — `roomTask`,
+ * для поручения плана — `assignment`.
+ */
+const inboxView = (message: Message, map: WorkMap, recipientId: string, byId: (id: string) => Message | undefined) => {
   const roomTask = roomTaskOf(map, message, recipientId);
-  return { ...messageView(message, map), ...(roomTask === undefined ? {} : { roomTask }) };
+  const assignment = assignmentOf(map, message, byId);
+  return {
+    ...messageView(message, map),
+    ...(roomTask === undefined ? {} : { roomTask }),
+    ...(assignment === undefined ? {} : { assignment }),
+  };
+};
+
+/**
+ * Открытые задания плана у сессии. Прочтение письма их не закрывает (S12 прочёл оба поручения проверки и
+ * закончил ход), поэтому ответ `check_inbox` и `wait_for("inbox")` напоминает о них и после прочтения. Нет
+ * заданий — нет полей: ответ остаётся прежней формы. Подсказка одна на ответ, а не на письмо.
+ */
+const openAssignmentsNotice = (map: WorkMap, sessionId: string) => {
+  const { total } = planTasksNext(map, sessionId);
+  return total === 0
+    ? {}
+    : { openAssignments: total, hint: 'Reading does not complete assignments; call plan_tasks.' };
 };
 
 /**
@@ -352,6 +419,7 @@ const CLOSES: Annotations = { readOnlyHint: false, destructiveHint: true, openWo
 export const TOOLS: Tool[] = [
   AGENT_PLAN_TOOL,
   ...PLAN_TOOLS,
+  PLAN_TASKS_TOOL,
   {
     name: 'backlog_list', annotations: READS,
     description: 'Read this project backlog before suggesting work outside your task.',
@@ -367,6 +435,12 @@ export const TOOLS: Tool[] = [
       kind: { type: 'string', enum: ['bug', 'debt', 'idea'] }, title: { type: 'string', minLength: 1, maxLength: 4096 },
       details: { type: 'string', maxLength: 65536 }, why: { type: 'string', minLength: 1, maxLength: 16384 },
     }, required: ['kind', 'title', 'why'], additionalProperties: false },
+  },
+  {
+    name: 'backlog_take', annotations: WRITES,
+    description: 'Mark one backlog item as taken by you when the human asks you to take it from the board.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', pattern: '^b-\\d{3,}$' } },
+      required: ['id'], additionalProperties: false },
   },
   {
     name: 'remember', annotations: WRITES,
@@ -397,7 +471,7 @@ export const TOOLS: Tool[] = [
     name: 'get_map',
     annotations: READS,
     description:
-      'The compact workspace map: sessions with statuses, rooms, plan revisions, unread counts, message cursors. Call it first. Long texts and history come as pages via the parameters. The provider catalog comes with field "providers", only before create_session. Details: read_guide.',
+      'The compact workspace map: partial summaries within 48 KiB. Call it first. Lists: field, page.next. The provider catalog comes with field "providers", only before create_session. Details: read_guide.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -405,22 +479,30 @@ export const TOOLS: Tool[] = [
         room: { type: 'string' },
         field: {
           type: 'string',
-          enum: ['goal', 'title', 'task', 'summary', 'history', 'artifacts', 'contextFrom', 'messages', 'message', 'summaries', 'archive', 'providers'],
-          description: 'task…contextFrom go with session; messages — room pages (no room: direct ones); message — one by id; archive — other workspaces.',
+          enum: ['goal', 'title', 'task', 'summary', 'history', 'artifacts', 'contextFrom', 'messages', 'message', 'summaries', 'archive', 'providers', ...TOPOLOGY_FIELDS, 'plan', 'packet'],
+          description: 'task…contextFrom: with session; messages: room pages (no room: direct); message: by id; archive: other workspaces.',
         },
         id: { type: 'string' },
+        rev: { type: 'integer', minimum: 0 },
         kind: { type: 'string', enum: [...MESSAGE_KINDS] },
         cursor: { type: 'string', description: '`next` of the previous page.' },
-        maxBytes: { type: 'integer', minimum: PAGE_MIN_BYTES, maximum: PAGE_MAX_BYTES, description: 'Page size in bytes; default 65536.' },
+        maxBytes: { type: 'integer', minimum: PAGE_MIN_BYTES, maximum: PAGE_MAX_BYTES, description: 'Page bytes; default 65536.' },
       },
       additionalProperties: false,
     },
   },
   {
+    name: 'get_capacity',
+    annotations: READS,
+    description:
+      'How busy Parley and this machine are: live, asleep and queued sessions, your child sessions and subagents, the limits that apply and how much of each is used, memory pressure. Call it before starting several sessions or a heavy job.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
     name: 'report',
     annotations: WRITES,
     description:
-      'Report on your own session: done or failed hands in the result (the session stays reachable, not closed); progress is an interim summary. A repeat overwrites the summary and artifacts.',
+      'Report your result (done/failed; stays reachable, not closed) or progress. Replaces summary and artifacts. Done/failed mails your room lead, room owner or task giver; the answer names them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -435,6 +517,10 @@ export const TOOLS: Tool[] = [
             required: ['kind', 'path'],
           },
         },
+        backlog: { type: 'array', maxItems: 30, uniqueItems: true, items: { type: 'string', pattern: '^b-\\d{3,}$' },
+          description: 'Board cards this done result finishes; they move to Review.' },
+        coverage: { type: 'string', enum: ['covered', 'partial'],
+          description: 'Swarm members only: covered if the whole slice is read and its questions answered, else partial.' },
       },
       required: ['status', 'summary'],
     },
@@ -446,7 +532,7 @@ export const TOOLS: Tool[] = [
     name: 'wait_for',
     annotations: WRITES,
     description:
-      'Wait for a session to finish (target = its id) or for mail (target = "inbox"); mail comes back marked read, so check_inbox is not needed. Timeout returns {"state":"running"}. {"state":"stuck"}: that session waits for the human or its usage limit — do not wait for it again, Parley writes when it is back. A session that already handed in its report returns the old result at once by id: wait for its answer to a new job via "inbox".',
+      'Wait for a session (target = its id) or mail (target = "inbox"); mail is marked read. Timeout returns {"state":"running"}. {"state":"stuck"}: waiting for the human or a usage limit — do not wait for it again, Parley writes when back. A session that already handed in its report returns the old result at once by id: wait for its answer to a new job via "inbox": its next report arrives there as a letter.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -493,7 +579,7 @@ export const TOOLS: Tool[] = [
     name: 'check_inbox',
     annotations: WRITES,
     description:
-      "Return this session's unread messages (direct and from its rooms) and mark them read.",
+      "Return a page of this session's unread messages (direct and from its rooms) and mark it read.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -522,7 +608,7 @@ export const TOOLS: Tool[] = [
     name: 'add_to_room',
     annotations: WRITES,
     description:
-      "Bring another session of this workspace into the room. Lead only. One room per session: it leaves its other rooms and the feed shows \"@s04 joined the room\". The new participant gets no message: tell it in the room what you expect.",
+      "Add a session. Lead only. One room per session; feed: \"@s04 joined the room\". It gets a note, not the history: say what you expect.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -603,11 +689,11 @@ export const TOOLS: Tool[] = [
     name: 'close_session',
     annotations: CLOSES,
     description:
-      "Close only the calling session, and only after the human's explicit consent.",
+      "Close yourself after the human's explicit consent or, if work.closeFinished, after report(done); ones you created: when accepted.",
     inputSchema: {
       type: 'object',
       properties: {
-        target: { type: 'string', description: 'Your own session id.' },
+        target: { type: 'string', description: 'Yours, one you created, or (closeFinished) a finished member of your room.' },
       },
       required: ['target'],
     },
@@ -637,7 +723,31 @@ async function getMap(context: McpContext, args: Record<string, unknown> = {}, s
   if (Object.keys(args).length > 0) return mapPage(context, map, args, signal);
   // Плейбук рецепта получает только ведущий (слоем и письмом): в топологии агенту видны id и имя рецепта.
   // Каталог провайдеров в карту не входит: он нужен только при создании сессии и приходит по `field: "providers"`.
-  return { sessionId: context.sessionId, map: mapTopology(map, context.sessionId, storeLetterReader(context.projectPath, context.workId)) };
+  return mapOverview(map, context.sessionId, storeLetterReader(context.projectPath, context.workId));
+}
+
+/**
+ * `get_capacity`: карта с письмами агентов только за последний час (не вся история), числа машины — от хоста.
+ * Один `now` на выборку писем и на расчёт: окно часа в обоих местах одно.
+ */
+async function getCapacity(context: McpContext, signal?: AbortSignal): Promise<CapacityReport> {
+  const now = Date.now();
+  const limits = await limitsOf(context);
+  const map = await readMap(context.projectPath, context.workId);
+  const messages = storeLetterReader(context.projectPath, context.workId).page({
+    sinceAt: new Date(now - RESOURCE_WINDOW_MS).toISOString(),
+    agentsOnly: true,
+    limit: limits.workMessages,
+  });
+  const facts = (await context.capacity?.(signal)) ?? null;
+  return capacityReport({
+    map: { ...map, messages },
+    sessionId: context.sessionId,
+    limits,
+    resumeRate: (await loadConfig()).config.resumeRate,
+    facts,
+    now,
+  });
 }
 
 /**
@@ -684,6 +794,48 @@ const optionalString = (args: Record<string, unknown>, name: string): string | u
   return value;
 };
 
+/**
+ * Чей пакет собирать для `get_map {field: "packet"}`. Участнику комната не нужна: она одна. Владелец вне состава обязан
+ * назвать её. Несуществующая и чужая комната отвечают одинаково: по ответу не узнать, есть ли она.
+ */
+function packetTarget(map: WorkMap, sessionId: string, roomId: string | undefined): PacketTarget {
+  const unavailable = (id: string): PageError => new PageError('unknown-target', `room ${id} is not available to this session`);
+  if (roomId !== undefined) {
+    const room = map.rooms.find((candidate) => candidate.id === roomId);
+    if (room === undefined) throw unavailable(roomId);
+    if (room.members.includes(sessionId)) return { roomId, viewer: { kind: 'member', sessionId } };
+    if (room.ownerId === sessionId) return { roomId, viewer: { kind: 'owner', sessionId } };
+    throw unavailable(roomId);
+  }
+  const mine = map.rooms.filter((candidate) => candidate.members.includes(sessionId));
+  if (mine.length === 1) return { roomId: mine[0]!.id, viewer: { kind: 'member', sessionId } };
+  if (mine.length > 1) throw new PageError('unknown-target', `You are in several rooms (${mine.map((room) => room.id).join(', ')}); name one with room.`);
+  const owned = map.rooms.filter((candidate) => candidate.ownerId === sessionId);
+  if (owned.length > 0) throw new PageError('unknown-target', `You are not a member of any room; name the room you own with room (${owned.map((room) => room.id).join(', ')}).`);
+  throw new PageError('unknown-target', 'This session is in no room: there is no room state packet.');
+}
+
+/**
+ * Инструменты, которые сервер добавляет к каталогу `ToolRunner.list` при канале агента: браузер окна и создание сессий.
+ * Один источник для `ListTools` и для имён в пакете состояния, чтобы пакет не разошёлся со списком сервера.
+ */
+function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean): Tool[] {
+  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL] : [])];
+}
+
+/** Extras appended by createParleyServer after its authenticated remote runner's list. */
+export function sessionMcpExtraToolNames(): string[] {
+  return agentChannelTools(BROWSER_TOOLS, true).map(tool => tool.name);
+}
+
+/** Имена инструментов, которые сервер объявляет этой сессии: каталог, профиль, навигатор навыков и канал агента — как у `ListTools`. */
+function declaredToolNames(context: McpContext): string[] {
+  const names = TOOLS.filter((tool) => toolDeclaredInProfile(context, tool)).map((tool) => tool.name);
+  if (context.skillNavigator === true) names.push(FIND_SKILL.name);
+  const channel = context.agent === undefined && context.hasAgentChannel !== true ? [] : agentChannelTools(BROWSER_TOOLS, context.sessionId !== null);
+  return [...names, ...channel.map((tool) => tool.name)];
+}
+
 /** Ограниченные страницы `get_map`: поле, список или письма — по параметрам; без параметров карту отдаёт `getMap`. */
 async function mapPage(context: McpContext, map: WorkMap, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const maxBytes = clampPageBytes(numberArg(args, 'maxBytes'));
@@ -693,16 +845,41 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
   const cursorRaw = optionalString(args, 'cursor');
   const letters = storeLetterReader(context.projectPath, context.workId);
   try {
+    if ((TOPOLOGY_FIELDS as readonly (string | undefined)[]).includes(field)) {
+      if (sessionId !== undefined || roomId !== undefined || args['kind'] !== undefined || args['id'] !== undefined || args['rev'] !== undefined)
+        throw new PageError('invalid-cursor', 'Collection pages accept only field, cursor and maxBytes; use session or room for detail.');
+      return topologyListPage(map, context.sessionId, letters, { field: field as TopologyField, ...(cursorRaw === undefined ? {} : { cursor: cursorRaw }), maxBytes });
+    }
+    if (field === 'packet') {
+      if (sessionId !== undefined || args['kind'] !== undefined || args['id'] !== undefined || args['rev'] !== undefined || cursorRaw !== undefined)
+        throw new PageError('invalid-cursor', 'Field packet accepts only room and maxBytes.');
+      if (context.sessionId === null) throw new Error(NO_SESSION);
+      const built = buildRoomPacket(map, packetTarget(map, context.sessionId, roomId), storeLetterReads(context.projectPath, context.workId), declaredToolNames(context), new Date().toISOString());
+      if (!built.ok) throw new PageError('unknown-target', built.message);
+      // Пакет не режется: если запрошенного предела не хватает, отказ называет нужный размер.
+      if (built.bytes > maxBytes) throw new Error(`The room state packet is ${built.bytes} bytes, more than maxBytes ${maxBytes}; it is never cut. Call again with maxBytes of at least ${built.bytes}.`);
+      return built.text;
+    }
+    if (field === 'plan') {
+      const id = stringArg(args, 'id');
+      const rev = args['rev'];
+      if (!Number.isSafeInteger(rev) || (rev as number) < 0) throw new PageError('unknown-target', 'field plan requires the exact numeric rev from a plan summary.');
+      const plan = map.plans?.find((p) => p.id === id && p.rev === rev);
+      if (plan === undefined) throw new PageError('unknown-target', 'Plan id/rev is no longer current; refresh field plans.');
+      if (context.sessionId === null || !canReadRoom(requireRoom(map, plan.roomId), context.sessionId))
+        throw new PageError('unknown-target', 'Plan detail is not available to this session.');
+      return { field, id: plan.id, rev: plan.rev, status: plan.status, format: 'json', ...textPage(JSON.stringify(plan), cursorRaw, maxBytes) };
+    }
     if (field === undefined) {
       if (sessionId !== undefined) {
         const session = requireSession(map, sessionId);
-        const entry = mapTopology(map, context.sessionId, letters).sessions.find((candidate) => candidate.id === sessionId);
+        const entry = mapTopology({ ...map, sessions: [session], rooms: [], plans: [] }, context.sessionId, letters).sessions[0];
         return { session: { ...entry, artifacts: session.artifacts.slice(0, 20), history: session.history.slice(-20) } };
       }
       if (roomId !== undefined) {
         const room = requireRoom(map, roomId);
         if (context.sessionId === null || !canReadRoom(room, context.sessionId)) throw new Error(`room ${roomId} is not available to this session`);
-        const topology = mapTopology(map, context.sessionId, letters).rooms.find((candidate) => candidate.id === roomId);
+        const topology = mapTopology({ ...map, sessions: [], rooms: [room], plans: [] }, context.sessionId, letters).rooms[0];
         const { recipe, recipeLeadNotified, ...rest } = room;
         void recipeLeadNotified;
         // Решение целиком (до 10000 знаков) — здесь, а не в общей топологии.
@@ -727,7 +904,7 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
       const withSummary = map.sessions.filter((session) => session.summary !== null);
       const { items, page } = pageBySeq(withSummary, {
         seq: (session) => seqOf(session.id, 's-'),
-        view: (session) => ({ id: session.id, label: session.label, status: reportedStatus(session), source: session.summarySource, text: session.summary ?? '' }),
+        view: (session) => ({ id: session.id, label: session.label, status: agentStatus(session), source: session.summarySource, text: session.summary ?? '' }),
         shrink: (view, limit) => shrinkSummary(view, limit),
         cursor: parseCursor(cursorRaw),
         maxBytes,
@@ -796,9 +973,12 @@ async function report(
   const status = enumArg(args, 'status', ['done', 'failed', 'progress'] as const);
   const summary = stringArg(args, 'summary');
   const artifacts = artifactsArg(args);
+  const backlogIds = backlogIdsArg(args);
+  const coverage = coverageArg(args);
 
   // Резюме пишем до смены статуса: ждущий `wait_for` просыпается на статусе и
   // должен увидеть уже готовое резюме, а не пустое поле.
+  const previous: { result?: SessionResult | null; summary?: string | null } = {};
   let map = await updateMap(context.projectPath, context.workId, (current) => {
     const session = requireSession(current, sessionId);
     // Закрытая сессия ничего больше не сдаёт (спецификация 7.1) — проверяем
@@ -806,24 +986,194 @@ async function report(
     if (session.lifecycle === 'closed') {
       throw new Error(`session ${sessionId} is closed: report not accepted`);
     }
+    previous.result = session.result;
+    previous.summary = session.summary;
     session.summary = summary;
     session.summarySource = 'agent';
     session.artifacts = artifacts;
+    // Покрытие (спека «видимые дыры», 3.4) пишется в этой же записи, раньше смены `result` (`finishSession` ниже): хост,
+    // увидев `done`, уже видит покрытие. Записывает только сдающий трутень или проверяющий; поле без значения прежнее не стирает.
+    if (coverage !== null && status === 'done') {
+      const member = swarmOfSession(current, sessionId)?.member;
+      if (member !== undefined && member.role !== 'queen') member.coverage = coverage;
+    }
   });
+  let notice: string | null = null;
+  let notified: string[] | undefined;
+  let warning: string | undefined;
   if (status !== 'progress') {
+    // Письмо уже лежит, когда смена результата разбудит ожидающего по id.
+    const sent = writeReportLetter(context, sessionId, status, summary, previous);
+    if (sent !== null) {
+      notified = sent.recipients.map((recipient) => recipient.id);
+      notice = reportNotice(map, sessionId, sent);
+    } else {
+      notified = [];
+      warning = reportLetterWarning(map, sessionId);
+    }
     // Итоговые метрики в карту фиксирует общий код жизненного цикла.
     map = await finishSession(context.projectPath, context.workId, sessionId, status);
   }
 
   const session = requireSession(map, sessionId);
+  const hint = status === 'done' ? closeFinishedHint(map, sessionId) : null;
+  const next = [notice, hint].filter((part): part is string => part !== null).join(' ');
+  // Карточки доски: только при done; при progress и failed номера молча не учитываются.
+  let board: { review: string[]; skipped: { id: string; reason: BoardSkipReason }[] } | undefined;
+  let backlogHint: string | undefined;
+  if (status === 'done') {
+    const takenBy = boardTakenBy(map, context.workId, sessionId);
+    if (backlogIds.length > 0) {
+      board = await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map));
+    } else {
+      backlogHint = await boardCardsHint(context.projectPath, takenBy);
+    }
+  }
   return {
     sessionId,
     // Ответ прежней формы: сданный итог виден сразу, даже у сессии, которую
     // харнесс ещё не отметил запущенной.
-    status: session.result ?? reportedStatus(session),
+    status: session.result ?? agentStatus(session),
     summary: session.summary,
     artifacts: session.artifacts,
+    ...(notified !== undefined ? { notified } : {}),
+    ...(warning !== undefined ? { warning } : {}),
+    ...(next !== '' ? { next } : {}),
+    ...(board !== undefined ? { backlog: board } : {}),
+    ...(backlogHint !== undefined ? { backlogHint } : {}),
   };
+}
+
+/**
+ * Письмо о сдаче всем адресатам `reportRecipients` одной записью. Повтор того же итога в пределах окна письма не пишет;
+ * другой итог в окне — письмо с пометкой `(update)`. Две попытки; обе упали — `null` (итог сохранён, письма нет).
+ */
+function writeReportLetter(
+  context: McpContext,
+  sessionId: string,
+  status: SessionResult,
+  summary: string,
+  previous: { result?: SessionResult | null; summary?: string | null },
+): { recipients: ReportRecipient[]; repeat: boolean } | null {
+  let failure: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return writeLetters(context.projectPath, context.workId, (letters, current) => {
+        const recipients = reportRecipients(current, letters, sessionId);
+        if (recipients.length === 0) return { recipients, repeat: false };
+        const sinceAt = new Date(Date.now() - REPORT_UPDATE_WINDOW_MS).toISOString();
+        const recent = letters.query({ from: SYSTEM, roomId: null, sinceAt, newestFirst: true, limit: 50 })
+          .some((message) => isReportLetterAbout(message, sessionId));
+        if (recent && previous.result === status && previous.summary === summary) return { recipients, repeat: true };
+        const ids = recipients.map((recipient) => recipient.id);
+        const at = new Date().toISOString();
+        for (const id of ids) {
+          const older = letters.unreadFor(id).filter((message) => isReportLetterAbout(message, sessionId));
+          letters.markRead(id, older.map((message) => message.id), at);
+        }
+        const rooms = [...new Set(recipients.flatMap((recipient) => recipient.roomId === undefined ? [] : [recipient.roomId]))];
+        letters.add({ from: SYSTEM, roomId: null, to: ids, kind: 'note',
+          text: reportLetterText(sessionId, status, summary, { rooms, update: recent }) });
+        return { recipients, repeat: false };
+      });
+    } catch (error) {
+      failure = error;
+    }
+  }
+  process.stderr.write(`parley-mcp: report letter of ${sessionId} not written: ${(failure as Error).message}\n`);
+  return null;
+}
+
+/** Фраза в `next` о том, кого уведомил `report` (или почему никого). */
+function reportNotice(map: WorkMap, sessionId: string, sent: { recipients: ReportRecipient[]; repeat: boolean }): string {
+  if (sent.recipients.length > 0) {
+    const list = sent.recipients.map((recipient) => {
+      const role = recipient.as === 'giver' ? 'task giver' : `${recipient.as === 'lead' ? 'lead' : 'owner'} of ${recipient.roomId}`;
+      return `${recipient.id} (${role})`;
+    }).join(', ');
+    return sent.repeat ? `Already notified ${list} with this result; no new letter.` : `Notified ${list}.`;
+  }
+  const member = swarmOfSession(map, sessionId);
+  if (member !== null) {
+    return `Handed in to swarm ${member.swarm.id}: Parley passes swarm results on by itself; do not message anyone about it.`;
+  }
+  const createdBy = map.sessions.find((row) => row.id === sessionId)?.createdBy;
+  const humanOnly = (createdBy == null || createdBy === '' || createdBy === HUMAN) &&
+    map.rooms.every((room) => isRoomArchived(room) || !isMember(room, sessionId) || room.ownerId == null);
+  return humanOnly
+    ? 'Nobody was notified: the human sees the result in the window.'
+    : 'Nobody was notified: no live task giver, room lead or room owner. If a session waits for this result, write to it: send_message {to: "<id>", text: "<result>"}.';
+}
+
+/** Ответ, когда письмо о сдаче не записано дважды: итог сохранён, агент пишет адресатам сам. */
+function reportLetterWarning(map: WorkMap, sessionId: string): string {
+  const candidates = reportRecipients(map, mapLetterTx({ ...map, messages: [] }).letters, sessionId);
+  const base = 'The result is saved, but the notice letter was not written.';
+  if (candidates.length === 0) return base;
+  const calls = candidates.map((recipient) => recipient.roomId === undefined
+    ? `send_message {to: "${recipient.id}", text: "<result>"}`
+    : `send_message {room: "${recipient.roomId}", to: ["${recipient.id}"], text: "<result>"}`);
+  return `${base} Tell them yourself: ${calls.join('; ')}.`;
+}
+
+/** `coverage` отчёта: необязательное, одно из двух слов; другое значение — ошибка аргумента до любой записи. */
+function coverageArg(args: Record<string, unknown>): SwarmCoverage | null {
+  return args['coverage'] === undefined ? null : enumArg(args, 'coverage', SWARM_COVERAGES);
+}
+
+function backlogIdsArg(args: Record<string, unknown>): string[] {
+  const value = args['backlog'];
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 30 || new Set(value).size !== value.length ||
+    value.some((id) => typeof id !== 'string' || !/^b-\d{3,}$/.test(id))) {
+    throw new Error('argument backlog: expected up to 30 unique card ids like b-012');
+  }
+  return value as string[];
+}
+
+/** Кто «владеет» карточкой для отчёта: сама сессия и её живые комнаты (`taken` бывает вида workId/s-NN или workId/r-NN). */
+function boardTakenBy(map: WorkMap, workId: string, sessionId: string): string[] {
+  return [`${workId}/${sessionId}`, ...map.rooms.filter((room) => isMember(room, sessionId) && !isRoomArchived(room))
+    .map((room) => `${workId}/${room.id}`)];
+}
+
+/** Подсказка в момент действия: done без `backlog`, а у сессии есть карточки в In progress. */
+async function boardCardsHint(projectPath: string, takenBy: readonly string[]): Promise<string | undefined> {
+  let ids: string[];
+  try {
+    ids = (await readBoardItems(projectPath)).items
+      .filter((item) => item.state === 'in-progress' && item.taken !== undefined && takenBy.includes(item.taken))
+      .flatMap((item) => item.id === null ? [] : [item.id]);
+  } catch { return undefined; }
+  if (ids.length === 0) return undefined;
+  return `Board cards ${ids.join(', ')} are in progress for you. If this result finishes them, call report again with status done and backlog [${ids.map((id) => `"${id}"`).join(', ')}].`;
+}
+
+/**
+ * Подсказка в ответ на `report(done)`, когда рабочее пространство разрешает агентам закрывать завершённые сессии:
+ * правила из брифа и гида агент забывает, а здесь они под рукой в момент действия. Ведущий живой открытой комнаты
+ * получает список завершивших участников (не закрытых и не из роя), остальные участники комнат и созданные сессии —
+ * напоминание закрыть себя последним вызовом; сессия, запущенная человеком без комнаты, — ничего.
+ */
+function closeFinishedHint(map: WorkMap, sessionId: string): string | null {
+  if (map.work.closeFinished !== true) return null;
+  const rooms = map.rooms.filter((room) => !isRoomArchived(room) && isMember(room, sessionId));
+  const led = rooms.filter((room) => liveLead(map, room) === sessionId);
+  if (led.length > 0) {
+    const finished = map.sessions
+      .filter((row) =>
+        row.id !== sessionId && row.lifecycle !== 'closed' && row.result === 'done' && swarmOfSession(map, row.id) === null &&
+        led.some((room) => room.members.includes(row.id)))
+      .map((row) => row.id);
+    return finished.length > 0
+      ? `The human lets agents close finished sessions in this workspace (work.closeFinished): that is the human's explicit consent. These members of your room have finished and are still open: call close_session with target set to each of: ${finished.join(', ')}, unless you still need one of them; the tool allows it.`
+      : null;
+  }
+  const createdBy = map.sessions.find((row) => row.id === sessionId)?.createdBy;
+  if (rooms.length > 0 || (typeof createdBy === 'string' && createdBy !== '')) {
+    return `The human lets agents close finished sessions in this workspace (work.closeFinished): that is the human's explicit consent. Nobody sends an acceptance, silence means accepted: unless the lead or the session that created you asked you to stay open, call close_session with target "${sessionId}" as your last call.`;
+  }
+  return null;
 }
 
 /**
@@ -881,6 +1231,15 @@ async function waitFor(
   const target = stringArg(args, 'target');
   const timeoutMs = waitTimeoutMs(numberArg(args, 'timeoutSec'));
   const read = (): Promise<WorkMap> => readMap(context.projectPath, context.workId);
+  /**
+   * Хост усыпляет эту сессию или уже усыпил (`inboxFenced`): письма ей не выдаются, ожидание отвечает `running`. Синхронно
+   * и без копии карты: от проверки отмены до ответа ниже `await` быть не должно.
+   */
+  const fenced = (): boolean =>
+    viewMap(context.projectPath, context.workId, (map) => {
+      const session = map.sessions.find((candidate) => candidate.id === sessionId);
+      return session !== undefined && inboxFenced(session);
+    });
   /** Сколько ещё ждать тишины по этим письмам, мс; 0 — доставлять сейчас (окно и потолок — из контекста, для тестов). */
   const settleDelay = (unread: readonly Message[]): number =>
     settleDelayMs(unread, sessionId, Date.now(), context.settleMs, context.settleMaxMs);
@@ -929,6 +1288,9 @@ async function waitFor(
           hint: stuckHint(target, session.stuck, new Date()),
         };
       }
+      // Усыплённая хостом: итога не будет, пока её не разбудит письмо, а ждать её до таймаута впустую. Отвечаем сразу и вместо
+      // резюме и артефактов даём подсказку, что делать: писать ей или ждать почту.
+      if (state === 'asleep') return { state, sessionId: target, hint: asleepHint(target) };
       return state !== null
         ? {
             state,
@@ -985,13 +1347,25 @@ async function waitFor(
   // Функцией, а не полем `signal.aborted` напрямую: после `await` отмена могла прийти, а компилятор помнил бы прежнее `false`.
   const cancelled = (): boolean => signal?.aborted === true;
   for (;;) {
+    // Отметка «засыпает»: письма остаются непрочитанными, ждать их незачем — сессию остановят. Ни одной строки журнала.
+    if (fenced()) return { state: 'running' };
     const timeLeftMs = Math.max(endsAt - Date.now(), 0);
     // Письма лежат, но пачка не устоялась: проба из-за этого не сработает до смены карты, а срок идёт по часам. Поэтому ждём
     // не дольше срока и пересчитываем (не раньше, чем кончится таймаут вызова).
     const unsettledMs = target === 'inbox' ? settleDelay(unreadLetters(context.projectPath, context.workId, sessionId)) : 0;
     wakeOnPending = unsettledMs === 0;
     const found = await waitOnce(unsettledMs > 0 ? Math.min(timeLeftMs, unsettledMs + SETTLE_SLACK_MS) : timeLeftMs);
-    if (target !== 'inbox') return found === null ? { state: 'running' } : found;
+    if (target !== 'inbox') {
+      if (found !== null && typeof found === 'object' && 'state' in found && (found.state === 'done' || found.state === 'failed')) {
+        try {
+          writeLetters(context.projectPath, context.workId, (letters) => {
+            const reports = letters.unreadFor(sessionId).filter((message) => isReportLetterAbout(message, target));
+            letters.markRead(sessionId, reports.map((message) => message.id), new Date().toISOString());
+          });
+        } catch { /* Сбой отметки прочтения не должен терять ответ ожидания. */ }
+      }
+      return found === null ? { state: 'running' } : found;
+    }
     if (found === PENDING) continue;
     if (found === null) {
       if (cancelled()) return { state: 'running' };
@@ -1009,8 +1383,10 @@ async function waitFor(
     // Брошенный вызов: ход сессии кончился или начался заново после старта вызова (человек прервал ход, а клиент отмену не
     // прислал — Codex). Агент ответа не увидит; письмо остаётся непрочитанным, и хост напечатает на него указатель.
     if (context.turnBoundarySince?.(startedAt) === true) return { state: 'running' };
-    const messages = takeInbox(context, sessionId);
-    if (messages.length > 0) return { state: 'message', messages };
+    // Хост поставил отметку, пока шло ожидание: письмо остаётся непрочитанным. `takeInbox` проверяет это ещё раз в своей записи.
+    if (fenced()) return { state: 'running' };
+    const { messages, extras } = takeInbox(context, sessionId);
+    if (messages.length > 0) return { state: 'message', messages, ...extras };
     // Письма успел забрать параллельный `check_inbox`: пустой `message` не отдаём, ждём остаток таймаута. Пауза перед
     // новым ожиданием — на случай, если проба и `takeInbox` разойдутся: без неё цикл крутился бы в микрозадачах до таймаута.
     const remaining = endsAt - Date.now();
@@ -1056,6 +1432,7 @@ async function sendMessage(
   const limits = await limitsOf(context);
   let created = '';
   let stuckNotes: string[] = [];
+  const resumeRate = context.resumeRate ?? DEFAULT_CONFIG.resumeRate;
   writeLetters(context.projectPath, context.workId, (letters, current) => {
     // Отправителя проверяем наравне с получателем: сервер удалённой сессии ещё
     // жив, и без проверки в карту легло бы письмо от несуществующего адресата,
@@ -1121,7 +1498,8 @@ async function sendMessage(
         throw new Error('without room, exactly one addressee in to is required');
       }
       const target = to[0] as string;
-      assertDeliverable(current, target);
+      // Человек — не сессия: прямое письмо ему (ответ на его письмо) проверки доставки не проходит, его читает окно.
+      if (target !== HUMAN) assertDeliverable(current, target);
       assertMessageBudget(current, letters, { actor: sessionId, room: null, messages: 1, recipients: 1, limits });
       sent = letters.add({ roomId: null, from: sessionId, to: [target], text, kind });
     }
@@ -1129,8 +1507,11 @@ async function sendMessage(
     // Адресат (явный или по рассылке комнаты) застрял: письмо уже записано, но прочтёт он его по возвращении (5.3).
     const now = new Date();
     stuckNotes = recipientsOf(sent, current).flatMap((id) => {
-      const need = current.sessions.find((candidate) => candidate.id === id)?.stuck;
-      return need == null ? [] : [stuckWarning(id, need, now)];
+      const recipient = current.sessions.find((candidate) => candidate.id === id);
+      if (recipient?.stuck != null) return [stuckWarning(id, recipient.stuck, now)];
+      // Застрявшему — только предупреждение о застрявшем. Остальные: письмо записано, но поднять адресата нечем или нельзя.
+      const held = recipient === undefined ? null : heldWarning(recipient, resumesInWindow(current, id, now.getTime()), resumeRate);
+      return held === null ? [] : [held];
     });
   });
   const warnings = [
@@ -1146,19 +1527,94 @@ async function sendMessage(
  * `wait_for("inbox")`: письмо не бывает отмечено, не будучи отданным хотя бы одному из вызовов. Пустой ящик ничего не пишет:
  * ни версии работы, ни `updatedAt` (спека хранилища 6.2); сдвиг — когда отмечено письмо.
  */
-function takeInbox(context: McpContext, sessionId: string): ReturnType<typeof inboxView>[] {
+function takeInbox(
+  context: McpContext,
+  sessionId: string,
+  limit?: InboxCharLimit,
+  lockTimeoutMs?: number,
+): { messages: ReturnType<typeof inboxView>[]; extras: InboxExtras } {
   const at = new Date().toISOString();
   return writeLetters(context.projectPath, context.workId, (letters, current) => {
     requireSession(current, sessionId);
-    const inbox = letters.unreadFor(sessionId);
-    const views = inbox.map((message) => inboxView(message, current, sessionId));
-    letters.markRead(sessionId, inbox.map((message) => message.id), at);
-    return views;
-  });
+    // Ограда агента ещё раз — в той же записи, где письма помечаются: `wait_for`, начатый до замены агента, иначе забрал бы
+    // почту нового (спека передачи сессии 6.1). Отказ откатывает запись: письма остаются непрочитанными.
+    const revision = current.sessions.find((session) => session.id === sessionId)?.agentRevision ?? null;
+    if (revision !== null && revision !== context.agentRevision) throw new Error(STALE_AGENT);
+    // Сессию усыпляет хост или уже усыпил (`inboxFenced`): письма не выдаются и не помечаются, но и ошибки нет — они поднимут её
+    // после сна. Тоже в этой записи: отметка, поставленная после проверки в `waitFor`, письма не заберёт.
+    if (inboxFenced(requireSession(current, sessionId))) return { messages: [], extras: {} };
+    // Одна страница (`inboxPage`): прочитанными помечается только отданное, остальное ждёт следующего вызова.
+    const page = inboxPage(
+      letters.unreadFor(sessionId),
+      (message) => inboxView(message, current, sessionId, (id) => letters.byId(id)),
+      openAssignmentsNotice(current, sessionId),
+      limit,
+    );
+    letters.markRead(sessionId, page.ids, at);
+    return { messages: page.messages, extras: page.extras };
+  }, lockTimeoutMs === undefined ? undefined : { lockTimeoutMs });
+}
+
+/** Первая строка текста, которым хост доставляет письма вместе с указателем (`takeInlineMail`). */
+export const INLINE_MAIL_LINE = 'Parley delivered the messages announced above; they are marked read. Do not call check_inbox for them.';
+/** Предел всего текста доставки: строка и страница в компактном JSON. */
+export const INLINE_MAIL_MAX_CHARS = 9000;
+
+/**
+ * Письма сессии для хука `UserPromptSubmit` (хост отвечает им на указатель): та же страница и та же пометка прочитанными, что у
+ * `check_inbox` (`takeInbox`), но в пределе `INLINE_MAIL_MAX_CHARS` символов. Письма, не влезшие в предел, остаются непрочитанными и
+ * считаются в `remaining`. `null` — выдавать нечего (пусто, ограда сна); устаревший агент и сбой записи — исключение, ничего не помечено.
+ */
+export function takeInlineMail(
+  context: McpContext,
+  sessionId: string,
+  lockTimeoutMs?: number,
+): { text: string; letters: number } | null {
+  const { messages, extras } = takeInbox(context, sessionId, { chars: INLINE_MAIL_MAX_CHARS - INLINE_MAIL_LINE.length - 1 }, lockTimeoutMs);
+  if (messages.length === 0) return null;
+  return { text: `${INLINE_MAIL_LINE}\n${JSON.stringify({ messages, ...extras })}`, letters: messages.length };
+}
+
+/**
+ * Пакет состояния комнаты для сессии контекста (мост после сжатия, спека 2026-11-16, 3.5): та же сборка, что у
+ * `get_map {field: "packet"}` без параметра `room`. `null` — пакета нет: сессия без комнаты или в нескольких комнатах
+ * (мосту некого выбирать), комната закрыта, сбой сборки. Ничего не пишет.
+ */
+export async function sessionRoomPacket(context: McpContext, at: string = new Date().toISOString()): Promise<RoomPacketResult | null> {
+  if (context.sessionId === null) return null;
+  const map = await readMap(context.projectPath, context.workId);
+  let target: PacketTarget;
+  try {
+    target = packetTarget(map, context.sessionId, undefined);
+  } catch {
+    return null;
+  }
+  return buildRoomPacket(map, target, storeLetterReads(context.projectPath, context.workId), declaredToolNames(context), at);
 }
 
 async function checkInbox(context: McpContext, sessionId: string): Promise<unknown> {
-  return { messages: takeInbox(context, sessionId) };
+  const { messages, extras } = takeInbox(context, sessionId);
+  return { messages, ...extras };
+}
+
+/** Сессия роя в комнату не входит (спека роя v1, 4): проверка по карте, `code: message` как у остальных отказов роя. */
+function assertNotSwarmMember(map: WorkMap, sessionId: string): void {
+  if (swarmOfSession(map, sessionId) !== null) throw new Error(`swarm-member: ${sessionId} is a member of a swarm and cannot join a room.`);
+}
+
+/** Сколько комнат одна сессия может завести за скользящий час (`RESOURCE_WINDOW_MS`). */
+const ROOMS_PER_HOUR = 5;
+
+/**
+ * Сессию из открытой комнаты, которую завёл человек, уводит только человек или живой ведущий этой комнаты.
+ * `exceptRoomId` — комната, куда сессию зовут: её саму отказом не считаем.
+ */
+function assertNotInHumanRoom(map: WorkMap, caller: string, memberId: string, exceptRoomId: string | null): void {
+  const room = map.rooms.find((row) => row.creator === HUMAN && !isRoomArchived(row) && isMember(row, memberId)
+    && row.id !== exceptRoomId && liveLead(map, row) !== caller);
+  if (room !== undefined) {
+    throw new Error(`session ${memberId} works in room ${room.id}, which the human set up: only the human or that room's lead can move it`);
+  }
 }
 
 async function createRoom(
@@ -1175,6 +1631,11 @@ async function createRoom(
   let roomId = '';
   await updateMap(context.projectPath, context.workId, (current, letters) => {
     requireSession(current, sessionId);
+    const since = Date.now() - RESOURCE_WINDOW_MS;
+    const recent = current.rooms.filter((row) => row.creator === sessionId && Date.parse(row.createdAt) > since).length;
+    if (recent >= ROOMS_PER_HOUR) {
+      throw new Error(`too many rooms: ${recent} created by this session in the last hour (limit ${ROOMS_PER_HOUR}); reuse a room with add_to_room or ask the human`);
+    }
     const members = [...new Set(membersInput)];
     const invited = members.filter((id) => id !== sessionId);
     for (const memberId of members) {
@@ -1182,6 +1643,8 @@ async function createRoom(
       if (member.lifecycle === 'closed') {
         throw new Error(`session ${memberId} is closed: it cannot be added to the room`);
       }
+      assertNotSwarmMember(current, memberId);
+      assertNotInHumanRoom(current, sessionId, memberId, null);
     }
     // Приглашение — письмо от создателя каждому участнику: оно расходует тот же бюджет писем, что и `send_message`,
     // иначе исчерпанный лимит обходился бы созданием комнаты.
@@ -1220,9 +1683,12 @@ async function addToRoom(
     // Правила — ведущий, живая комната, закрытая или чужая сессия, уже участник, одна комната на сессию —
     // держит `addMemberByLead`. Его `RoomRuleError` уходит агенту текстом ошибки, как у `propose_decision`,
     // а исключение из мутатора не даёт `updateMap` записать карту: после отказа она не меняется.
-    // Допуска бюджета здесь нет намеренно (P37): `addMemberByLead` пишет только системную строку «joined the room»
-    // (`from: system`, адресат — человек), она никого не будит, не рассылается и в бюджет писем не входит. Письма
-    // приглашённому здесь нет, в отличие от `create_room`; разговорная квота управление комнатой не блокирует.
+    // Допуска бюджета здесь нет намеренно (P37): `addMemberByLead` пишет системную строку «joined the room»
+    // (`from: system`, адресат — человек) и одно прямое письмо новичку от `system` (кто ввёл, ведущий, число прежних
+    // писем): они не рассылаются и в бюджет писем `parley` не входят; письмо будит новичка сразу. Разговорная квота
+    // управление комнатой не блокирует.
+    assertNotSwarmMember(current, target);
+    assertNotInHumanRoom(current, sessionId, target, roomId);
     messageId = addMemberByLead(current, letters, roomId, sessionId, target).id;
   });
   return { messageId };
@@ -1346,11 +1812,22 @@ async function closeSession(
   const target = stringArg(args, 'target');
 
   await updateMap(context.projectPath, context.workId, (current) => {
-    requireSession(current, target);
+    const targetSession = requireSession(current, target);
     if (target !== sessionId) {
-      throw new Error(
-        'close_session can only close the calling session',
-      );
+      if (swarmOfSession(current, target) !== null) {
+        throw new Error(`close_session cannot close ${target}: it is a swarm member; only the human cancels a swarm`);
+      }
+      // Право лида (sg-12): флаг разрешения включён, вызывающий — живой лид комнаты, цель — её участник с итогом `done`.
+      // Участника роя отсекла проверка выше.
+      const finishedMemberOfLedRoom =
+        current.work.closeFinished === true &&
+        targetSession.result === 'done' &&
+        current.rooms.some((room) => !isRoomArchived(room) && liveLead(current, room) === sessionId && isMember(room, target));
+      if (!isCreatedDescendant(current, sessionId, target) && !finishedMemberOfLedRoom) {
+        throw new Error(
+          `close_session can only close the calling session, a session it created, or — when the workspace lets agents close finished sessions — a finished member of the room it leads (${target} is not one of them)`,
+        );
+      }
     }
     transitionSession(current, target, 'closed');
   });
@@ -1363,7 +1840,7 @@ const NO_SESSION =
 /** Only the immutable launched caller supplies project/work/session identity; tool arguments cannot redirect it. */
 async function backlogTool(context: McpContext, name: string, args: Record<string, unknown>): Promise<unknown> {
   try {
-    const allowed = name === 'backlog_list' ? ['filter', 'text'] : ['kind', 'title', 'details', 'why'];
+    const allowed = name === 'backlog_list' ? ['filter', 'text'] : name === 'backlog_take' ? ['id'] : ['kind', 'title', 'details', 'why'];
     if (Object.keys(args).some(key => !allowed.includes(key))) throw new SharedStateError('backlog-invalid');
     const sessionId = context.sessionId;
     if (sessionId === null) throw new Error('Backlog tools require a known launched session.');
@@ -1374,7 +1851,7 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
       const filter = args.filter ?? 'open'; const text = args.text ?? '';
       if (!['open', 'taken', 'done', 'all'].includes(String(filter)) || typeof filter !== 'string' ||
         typeof text !== 'string' || text.length > 4096 || text.includes('\0')) throw new SharedStateError('backlog-invalid');
-      const document = await readBacklog(context.projectPath);
+      const document = await readBoardItems(context.projectPath);
       const needle = text.toLowerCase();
       const items = document.items.filter(row => (filter === 'all' || (filter === 'done' ? row.checked :
         filter === 'taken' ? !row.checked && row.taken !== undefined : !row.checked)) &&
@@ -1387,6 +1864,12 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
       if (items.length > 10_000 || pending.length > 10_000 || Buffer.byteLength(JSON.stringify(result), 'utf8') > 4 * 1024 * 1024)
         throw new Error('The backlog snapshot is too large.');
       return result;
+    }
+    if (name === 'backlog_take') {
+      if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to take backlog work.');
+      if (typeof args.id !== 'string' || !/^b-\d{3,}$/.test(args.id)) throw new SharedStateError('backlog-invalid');
+      const taken = await boardTake(context.projectPath, args.id, `${context.workId}/${sessionId}`);
+      return { message: `taken: ${taken.id}`, id: taken.id };
     }
     if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to suggest backlog work.');
     if (!['bug', 'debt', 'idea'].includes(String(args.kind)) || typeof args.kind !== 'string' ||
@@ -1412,7 +1895,7 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
     if (error instanceof SharedStateError) throw new Error(`Backlog operation failed (${error.code}).`);
     // Never return parser/filesystem/raw-input errors through the generic MCP error handler.
     const safe = error instanceof Error && ['Backlog tools require a known launched session.',
-      'A live launched session is required to suggest backlog work.', 'The backlog snapshot is too large.'].includes(error.message);
+      'A live launched session is required to suggest backlog work.', 'A live launched session is required to take backlog work.', 'The backlog snapshot is too large.'].includes(error.message);
     throw new Error(safe ? (error as Error).message : 'Backlog operation could not be completed.');
   }
 }
@@ -1500,9 +1983,13 @@ async function dispatch(
   args: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  if (name === 'backlog_list' || name === 'backlog_suggest') return backlogTool(context, name, args);
+  if (name === 'backlog_list' || name === 'backlog_suggest' || name === 'backlog_take') return backlogTool(context, name, args);
   if (name === 'remember' || name === 'memory_read' || name === 'search_history') return memoryTool(context, name, args);
   if (name === 'get_map') return getMap(context, args, signal);
+  if (name === 'get_capacity') {
+    if (Object.keys(args).length > 0) throw new Error('get_capacity takes no arguments');
+    return getCapacity(context, signal);
+  }
   if (name === 'list_roles') {
     const map = await readMap(context.projectPath, context.workId);
     const caller = map.sessions.find(item => item.id === context.sessionId);
@@ -1517,6 +2004,7 @@ async function dispatch(
   if (sessionId === null) throw new Error(NO_SESSION);
 
   if (name === 'publish_agent_plan') return publishAgentPlan(context, args);
+  if (name === 'plan_tasks') return planTasks(context, sessionId, args);
   if (name === 'report') return report(context, sessionId, args);
   if (name === 'wait_for') return waitFor(context, sessionId, args, signal);
   if (name === 'send_message') return sendMessage(context, sessionId, args);
@@ -1536,7 +2024,7 @@ async function dispatch(
  * при подключении, поэтому он короткий и весь про поведение: этикет тут —
  * половина защиты от переписки двух вежливых агентов до конца лимита (4.7).
  */
-export const CHANNEL_INSTRUCTIONS = `Colleagues' messages in this workspace are announced with the tag <channel source="parley">: in it from is the sender session's id, from_label is its role, kind is the kind of message. The tag has no message text: if you see the tag, call check_inbox, it returns all unread messages at once.
+export const CHANNEL_INSTRUCTIONS = `Colleagues' messages in this workspace are announced with the tag <channel source="parley">: in it from is the sender session's id, from_label is its role, kind is the kind of message. The tag has no message text: if you see the tag, call check_inbox; it returns the oldest unread messages, and while its answer has remaining, call it again.
 Answer with send_message(to=<from>) only to a \`question\`; a note and a decision need no answer, do not write "thanks" or "agreed". Record an agreement with one message with kind: decision to the one you agreed with.
 Each message is announced once; check_inbox and wait_for("inbox") are a safety net in case the channel is silent.`;
 
@@ -1628,7 +2116,19 @@ async function bindCodexThread(
     await updateMap(context.projectPath, context.workId, (current) => {
       const target = current.sessions.find((candidate) => candidate.id === sessionId);
       if (target === undefined || target.provider !== 'codex') return;
-      if (writeRaw) target.providerSessionId = rawThread;
+      if (writeRaw) {
+        // Тот же тред у другой живой сессии без доказательства — это догадка запасного пути, не её тред: снимаем,
+        // чтобы две сессии не держали один лог (она привяжется своим вызовом или найдёт свой лог заново).
+        // Спящая, ожидающая и закрытая сессии не трогаются: их providerSessionId — handle возобновления.
+        for (const other of current.sessions) {
+          if (other.id === target.id || other.provider !== 'codex' || other.lifecycle !== 'active') continue;
+          if (other.providerSessionId !== rawThread) continue;
+          if (other.codexThreadBinding?.threadId === rawThread) continue;
+          other.providerSessionId = null;
+          if (other.codexThreadBinding !== undefined) other.codexThreadBinding = { ...other.codexThreadBinding, threadId: null };
+        }
+        target.providerSessionId = rawThread;
+      }
       // Не доверять readMap до lock: новый launch мог уже сбросить record.
       const locked = proof === null ? null : matchingCodexLaunch(target, proof.launchRevision);
       if (proof !== null && locked !== null && target.providerSessionId === proof.thread) {
@@ -1805,10 +2305,33 @@ export interface ToolRunner {
  * вызова и ответ агенту — текстом, а ошибки результатом с `isError`. Браузерных инструментов и `create_session` здесь
  * нет: им нужен канал агента к окну, и они остаются за сервером (`createParleyServer`).
  */
+/**
+ * Инструменты, которые ничего не пишут от имени сессии: их ограда агента (спека передачи сессии 6.1) не касается.
+ * `check_inbox` и `wait_for` сюда не входят — они помечают письма прочитанными.
+ */
+const AGENT_FENCE_FREE = new Set(['get_map', 'get_capacity', 'read_guide', 'list_roles', 'read_room', 'find_skill', 'memory_read', 'backlog_list', 'search_history', 'attempt_status']);
+
+export const STALE_AGENT = 'This session now continues with another agent: this process belongs to the previous one. Stop working and do not call Parley tools again.';
+
+/**
+ * Ограда записей прежнего агента (спека передачи сессии 6.1): у сессии, переведённой на другого агента, в карте
+ * `agentRevision`, и процесс с другой ревизией (или без неё — запущен до замены) — осиротевший сервер прежнего агента.
+ * Сессия без ревизии в карте не переводилась: ограды нет. Нет сессии в карте — решают сами инструменты.
+ */
+export async function staleAgent(context: McpContext): Promise<boolean> {
+  if (context.sessionId === null) return false;
+  const map = await readMap(context.projectPath, context.workId);
+  const current = map.sessions.find((session) => session.id === context.sessionId)?.agentRevision ?? null;
+  return current !== null && current !== context.agentRevision;
+}
+
+const toolDeclaredInProfile = (context: McpContext, tool: Tool): boolean =>
+  context.toolProfile !== 'short' || !(SHORT_PROFILE_HIDDEN_TOOLS as readonly string[]).includes(tool.name);
+
 export function createToolRunner(context: McpContext): ToolRunner {
   const navigator = context.skillNavigator === true ? skillNavigator(context) : null;
   // Профиль `short` (Codex): три инструмента памяти не объявляются; вызов такого имени уходит в обычный разбор, как и любое неизвестное.
-  const declaredInProfile = (tool: Tool): boolean => context.toolProfile !== 'short' || !(SHORT_PROFILE_HIDDEN_TOOLS as readonly string[]).includes(tool.name);
+  const declaredInProfile = (tool: Tool): boolean => toolDeclaredInProfile(context, tool);
   // Тред Codex привязывается один раз за жизнь исполнителя — с первого вызова, где `_meta.threadId` есть.
   const revision = context.nativeContextRevision;
   const launchRevision = typeof revision === 'string' && THREAD_ID.test(revision) && revision === revision.toLowerCase() ? revision : null;
@@ -1823,6 +2346,7 @@ export function createToolRunner(context: McpContext): ToolRunner {
       // До самого инструмента: `wait_for` может держать вызов до получаса, а привязка нужна сразу.
       if (!threadBinding.rawBound || !threadBinding.proofBound) await bindCodexThread(context, meta, threadBinding);
       try {
+        if (!AGENT_FENCE_FREE.has(name) && await staleAgent(context)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
         const result = name === 'find_skill' ? await navigator!.find(args)
           : await dispatch(context, name, args, signal);
         // Гид — готовый текст: заворачивать его в JSON-строку с экранированием
@@ -1880,7 +2404,7 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
   const browser = context.agent === undefined ? null : createBrowserTools(context.agent, { clientName: () => server.getClientVersion()?.name });
   const sessionAgent = sessionId === null ? undefined : context.agent;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...await tools.list(), ...(browser?.tools ?? []), ...(sessionAgent ? [CREATE_SESSION_TOOL] : [])],
+    tools: [...await tools.list(), ...agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined)],
   }));
   server.setRequestHandler(
     CallToolRequestSchema,
@@ -1894,6 +2418,16 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
         return sessionAgent === undefined
           ? { content: [{ type: 'text', text: SESSION_CREATION_UNAVAILABLE }], isError: true }
           : createSession(sessionAgent, args, extra.signal);
+      }
+      if (request.params.name === 'request_agent_switch') {
+        return sessionAgent === undefined
+          ? { content: [{ type: 'text', text: AGENT_SWITCH_UNAVAILABLE }], isError: true }
+          : requestAgentSwitch(sessionAgent, args, extra.signal);
+      }
+      if (request.params.name === 'create_swarm' || request.params.name === 'swarm_add') {
+        return sessionAgent === undefined
+          ? { content: [{ type: 'text', text: SWARM_UNAVAILABLE }], isError: true }
+          : (request.params.name === 'create_swarm' ? createSwarm : swarmAdd)(sessionAgent, args, extra.signal);
       }
       return tools.call(request.params.name, args, request.params._meta, extra.signal);
     },

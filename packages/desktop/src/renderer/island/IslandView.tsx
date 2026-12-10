@@ -40,7 +40,7 @@
  * форму мгновенно: два кадра у формы нет класса перехода (§12.4).
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { ChevronUp } from 'lucide-react';
 import type { FeedDecision } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
@@ -50,6 +50,7 @@ import type { IslandApi, IslandConfig } from '../../shared/island.js';
 import { alwaysRules } from '../chat/cards/always-rules.js';
 import { AgentIcon } from '../components/AgentIcon.js';
 import { AgentStateDot } from '../components/AgentStateDot.js';
+import { SwarmIcon } from '../components/SwarmIcon.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
 import { CARD_ARM_MS } from './arm.js';
@@ -65,9 +66,9 @@ import { Swarm } from './swarm/Swarm.js';
 import { ProgressView } from './ProgressView.js';
 import type { ProgressState } from './progress.js';
 import { HOST_IDLE } from './assistant/store.js';
-import { REACTION_FOR, swarmSpecFor, type SwarmPulse } from './swarm/spec.js';
+import { liveActive, REACTION_FOR, swarmSpecFor, swarmSpecForLive, type SwarmPulse } from '@parley/core/swarm';
 import { droppedMinWidth, notchShift } from './notch.js';
-import { capsuleContent, NotchCapsule } from './NotchCapsule.js';
+import { CapsuleSwarm, capsuleContent, NotchCapsule } from './NotchCapsule.js';
 
 /** Пауза кнопок решения после показа карточки — в `arm.ts` (её же берёт карточка согласия); здесь для импортов вида. */
 export { CARD_ARM_MS };
@@ -93,6 +94,10 @@ export interface IslandAssistantProps {
 export type IslandConsentProps = ConsentViewProps;
 
 export interface IslandViewProps {
+  /** Статус sync внутри замеряемой формы: Retry входит в native hit rect. */
+  syncNotice?: ReactNode;
+  /** Наличие настоящего сообщения: React element сам по себе может вернуть null. */
+  syncNoticeActive?: boolean;
   model: IslandModel;
   items: readonly IslandRequest[];
   index: number;
@@ -141,21 +146,34 @@ type Morph = 'grow' | 'shrink';
 export const sessionKeyOf = (item: IslandRequest): string => item.key.slice(0, item.key.lastIndexOf('\u0000'));
 
 function rowTarget(row: IslandRow): FocusTarget {
-  return row.kind === 'session'
-    ? { kind: 'session', ref: row.ref }
-    : { kind: 'room', projectPath: row.projectPath, workId: row.workId, roomId: row.roomId };
+  if (row.kind === 'session') return { kind: 'session', ref: row.ref, ...(row.state === 'native' ? { view: 'terminal' } : {}) };
+  if (row.kind === 'work-swarm') return { kind: 'session', ref: { projectPath: row.projectPath, workId: row.workId, sessionId: row.queenId } };
+  return { kind: 'room', projectPath: row.projectPath, workId: row.workId, roomId: row.roomId };
 }
 
 /**
  * Мини-рой в кнопке пилюли: canvas 28 px лежит в кнопке 26 px, как `.dotbtn` макета; 30 кадров/с только пока помощник
- * занят. При речи — сфера с палитрой лица звучащего предложения.
+ * занят. Пока помощник говорит — лицо капсулы выреза (`CapsuleSwarm`): рот идёт по голосу, эмоция — по предложению.
  */
 function MiniSwarm({ assistant, reducedMotion }: { assistant: IslandAssistantProps; reducedMotion: boolean }): JSX.Element {
-  const { host, input } = assistant.view;
+  const { host, input, live } = assistant.view;
   const sentenceMood = assistant.view.sentenceMood ?? undefined;
-  const spec = useMemo(() => swarmSpecFor(host, input, true, sentenceMood), [host.phase, host.mood, input, sentenceMood]);
+  const liveOn = liveActive(live);
+  const liveHumanSpeaking = live?.humanSpeaking === true;
+  const liveModelPlaying = live?.modelPlaying === true;
+  const liveChecking = live?.checking === true;
+  const liveEmotion = live?.emotion ?? 'calm';
+  const livePhase = live?.phase ?? 'idle';
+  const spec = useMemo(
+    () =>
+      liveOn
+        ? swarmSpecForLive({ phase: livePhase, humanSpeaking: liveHumanSpeaking, modelPlaying: liveModelPlaying, checking: liveChecking, emotion: liveEmotion }, true)
+        : swarmSpecFor(host, input, true, sentenceMood),
+    [liveOn, livePhase, liveHumanSpeaking, liveModelPlaying, liveChecking, liveEmotion, host.phase, host.mood, input, sentenceMood],
+  );
+  if (!liveOn && input === 'speaking') return <CapsuleSwarm assistant={assistant} face pulse={assistant.pulse ?? null} reducedMotion={reducedMotion} height={32} />;
   return (
-    <Swarm spec={spec} souls={150} width={28} height={28} d={17} cy={14} k={0.15} minPx={1.5} seed={5} fps={assistant.busy ? 30 : 0} pulse={assistant.pulse ?? null} reducedMotion={reducedMotion} />
+    <Swarm spec={spec} souls={150} width={28} height={28} d={17} cy={14} k={0.15} minPx={1.5} seed={5} fps={assistant.busy || liveOn ? 30 : 0} pulse={assistant.pulse ?? null} reducedMotion={reducedMotion} />
   );
 }
 
@@ -181,7 +199,8 @@ function Pill(props: IslandViewProps): JSX.Element {
     // содержимое строки по центру, чтобы пилюля не уезжала вбок из-под курсора.
     <div data-testid="island-pill" className="island-reveal flex items-center justify-center gap-2 whitespace-nowrap px-3 py-1.5 text-sm">
       {props.assistant === null ? null : (
-        <button type="button" data-testid="assistant-dot" aria-label={S.assistant.ask} className="grid size-[26px] -ml-1 cursor-pointer place-items-center overflow-visible rounded-full hover:bg-white/10" onClick={props.assistant.onOpen}>
+        // Без обводки фокуса: кольцо вокруг мини-роя читалось бы частью лица (решение человека). Подсветка — только наведением.
+        <button type="button" data-testid="assistant-dot" aria-label={S.assistant.ask} className="grid size-[26px] -ml-1 cursor-pointer place-items-center overflow-visible rounded-full outline-none hover:bg-white/10" onClick={props.assistant.onOpen}>
           <MiniSwarm assistant={props.assistant} reducedMotion={props.config.motion === 'reduce'} />
         </button>
       )}
@@ -195,7 +214,7 @@ function Pill(props: IslandViewProps): JSX.Element {
           {model.providers.map((provider) => (
             <AgentIcon key={provider} provider={provider} size={14} />
           ))}
-          <span>{S.island.pill(model.working, model.waiting, model.done, model.subagents, model.proposals)}</span>
+          <span>{S.island.pill(model.working, model.waiting, model.done, model.subagents, model.proposals, model.nativeKimi)}</span>
         </div>
       ) : (
         <span data-testid="island-idle" className="text-muted-foreground">
@@ -208,6 +227,29 @@ function Pill(props: IslandViewProps): JSX.Element {
 
 type RoomRow = Extract<IslandRow, { kind: 'room' }>;
 type SessionRow = Extract<IslandRow, { kind: 'session' }>;
+type WorkSwarmRow = Extract<IslandRow, { kind: 'work-swarm' }>;
+
+/** Ряд роя работы (спека роя v1, 7.4): значок, тег, счётчик и полоска сдавших; клик ведёт к королеве. */
+function SwarmLine({ row, api, reducedMotion }: { row: WorkSwarmRow; api: IslandApi; reducedMotion: boolean }): JSX.Element {
+  const percent = row.total === 0 ? 0 : Math.round((row.handed / row.total) * 100);
+  return (
+    <button
+      type="button"
+      data-testid="island-work-swarm"
+      data-swarm-status={row.state}
+      title={S.workSwarm.rowTitle(row.tag, S.workSwarm.status[row.state])}
+      className="relative flex w-full cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-left text-[13px] hover:bg-white/10"
+      onClick={() => api.open(rowTarget(row))}
+    >
+      <SwarmIcon status={row.state} size={16} handed={row.handed} total={row.total} theme="dark" reducedMotion={reducedMotion} />
+      <span className="min-w-0 flex-1 truncate">{S.workSwarm.island.row(row.tag, row.handed, row.total)}</span>
+      <span className="shrink-0 text-muted-foreground">{S.workSwarm.status[row.state]}</span>
+      <span aria-hidden="true" className="absolute inset-x-1 bottom-0 h-[2px] overflow-hidden rounded bg-white/15">
+        <span className="block h-full bg-[#d67f48]" style={{ width: `${percent}%` }} />
+      </span>
+    </button>
+  );
+}
 
 function RoomLine({ room, api, selected }: { room: RoomRow; api: IslandApi; selected?: boolean }): JSX.Element {
   return <div data-testid="island-room" className="flex min-w-0 flex-wrap gap-1 text-[13px] text-foreground/75">
@@ -275,6 +317,9 @@ function List(props: IslandViewProps): JSX.Element {
               .filter((row): row is RoomRow => row.kind === 'room')
               .map((room) => <RoomLine key={room.key} room={room} api={api} selected={props.navigationKey === `room:${room.proposal?.key}`} />)}
             {group.rows
+              .filter((row): row is WorkSwarmRow => row.kind === 'work-swarm')
+              .map((row) => <SwarmLine key={row.key} row={row} api={api} reducedMotion={props.config.motion === 'reduce'} />)}
+            {group.rows
               .filter((row): row is SessionRow => row.kind === 'session')
               .map((row) => {
                 const selected = progress?.selected != null && refKey(progress.selected) === refKey(row.ref);
@@ -284,13 +329,13 @@ function List(props: IslandViewProps): JSX.Element {
                       {row.state === 'done' ? <DoneLine row={row} api={api} /> : (
                         <button type="button" className="flex w-full cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-white/10" onClick={() => api.open(rowTarget(row))}>
                           {/* Точка — та же, что в сайдбаре: ждущая сессия «blocked», остальное (в работе) — «working». */}
-                          <AgentStateDot state={row.state === 'subagents' ? 'idle' : row.state === 'needs-you' ? 'blocked' : 'working'} size="sm" />
+                          <AgentStateDot state={row.state === 'subagents' || row.state === 'native' ? 'idle' : row.state === 'needs-you' ? 'blocked' : 'working'} size="sm" />
                           <span className="min-w-0 flex-1 truncate">{row.label}</span>
-                          {row.inTerminal ? <span className="text-[13px] text-muted-foreground">{S.island.waitingInTerminal}</span> : null}
+                          {row.inTerminal ? <span className="text-[13px] text-muted-foreground">{row.state === 'native' ? S.island.openTerminal : S.island.waitingInTerminal}</span> : null}
                         </button>
                       )}
                     </div>
-                    {progress !== undefined ? <button type="button" aria-label={S.island.progress.show} aria-expanded={selected}
+                    {row.state !== 'native' && progress !== undefined ? <button type="button" aria-label={S.island.progress.show} aria-expanded={selected}
                       className="cursor-pointer rounded px-2 py-1 text-muted-foreground hover:bg-white/10 hover:text-foreground"
                       onClick={() => selected ? progress.onClose() : progress.onSelect(row.ref)}>≡</button> : null}
                   </div>
@@ -315,7 +360,9 @@ function List(props: IslandViewProps): JSX.Element {
 
 function Actions({ item, armed, api, onDecide }: { item: IslandRequest; armed: boolean; api: IslandApi; onDecide: IslandViewProps['onDecide'] }): JSX.Element {
   const { card } = item;
-  const open = (): void => api.open(item.inWindow && card !== null ? { kind: 'session', ref: item.ref, cardId: card.cardId } : { kind: 'session', ref: item.ref });
+  // Запись без карточки, которую хост показывает панелью вопроса терминала (`inWindow`), ведёт в Chat явно: уже открытая
+  // вкладка в виде Terminal иначе осталась бы в нём. Без метода хоста — как раньше, вид вкладки не трогаем.
+  const open = (): void => api.open(item.inWindow && card !== null ? { kind: 'session', ref: item.ref, cardId: card.cardId } : item.inWindow ? { kind: 'session', ref: item.ref, view: 'chat' } : { kind: 'session', ref: item.ref });
   // Решение выключено, пока оно уходит, и первые `CARD_ARM_MS` после показа запроса.
   const disabled = item.deciding || !armed;
   const openButton = (
@@ -325,6 +372,26 @@ function Actions({ item, armed, api, onDecide }: { item: IslandRequest; armed: b
   );
   if (!item.inWindow || card === null) return openButton;
   if (card.kind === 'permission') {
+    if (card.permissionOptions !== undefined) {
+      if (card.permissionOptions.length === 0) return openButton;
+      return (
+        <>
+          {card.permissionOptions.map(({ optionId, name, kind }) => (
+            <Button
+              key={optionId}
+              type="button"
+              size="default"
+              variant={kind === 'allow_once' ? 'default' : 'outline'}
+              className="h-auto min-h-9 max-w-full cursor-pointer whitespace-normal py-1.5 text-center text-sm [overflow-wrap:anywhere]"
+              disabled={disabled}
+              onClick={() => onDecide(item.key, { kind: 'permission', behavior: kind.startsWith('allow_') ? 'allow' : 'deny', optionId })}
+            >
+              {name}
+            </Button>
+          ))}
+        </>
+      );
+    }
     const rules = alwaysRules(card.suggestions);
     return (
       <>
@@ -376,7 +443,7 @@ function useRequestFocus(identity: string | null, owned: boolean, takeKeyboard: 
 
 function ConsentRequest({ consent, showId, owned, selected, takeKeyboard }: { consent: IslandConsentProps; showId: number; owned: boolean; selected: boolean; takeKeyboard(): void }): JSX.Element {
   const { card } = consent;
-  const identity = JSON.stringify([showId, card.id, card.kind, card.folder, card.projectPath, card.requestedBy]);
+  const identity = JSON.stringify([showId, card.id, card.kind, card.kind === 'folder-trust' ? card.folder : card.kind === 'agent-switch' ? card.ref : card.repo, card.projectPath, card.requestedBy]);
   const focus = useRequestFocus(identity, owned, takeKeyboard);
   return <div {...focus} data-testid="island-consent-request" aria-current={selected ? 'true' : undefined} className={selected ? 'rounded ring-1 ring-ring' : undefined}><ConsentView key={identity} {...consent} /></div>;
 }
@@ -489,7 +556,8 @@ function Card(props: IslandViewProps & { questionDraft: QuestionFormDraft; onQue
 }
 
 export function IslandView(props: IslandViewProps): JSX.Element {
-  const { model, items, listOpen, config, retracted, doneCount, hovered, shapeRef, api, onDragStart, onDragEnd, onHide, assistant, consent, showId } = props;
+  const { model, items, listOpen, config, doneCount, hovered, shapeRef, api, onDragStart, onDragEnd, onHide, assistant, consent, showId } = props;
+  const retracted = props.retracted && !props.syncNoticeActive;
   // Один draft выбранного вопроса живёт выше условного Card. showId не входит в identity: уборка и перекрытие не стирают ввод.
   const selected = items[props.index] ?? items[0];
   const question = selected?.inWindow && selected.note !== 'elsewhere' && selected.card?.kind === 'question' && selected.card.state === 'pending' ? selected.card : null;
@@ -561,7 +629,7 @@ export function IslandView(props: IslandViewProps): JSX.Element {
   const assistantBig = assistant !== null && assistant.open && !assistant.collapsed;
   // В вырезе: выдвинутый вид, капсула фона или голый вырез. Наведение форму не выдвигает: открывают клик, язычок и
   // хоткеи (`listOpen`, помощник), а запросы к человеку — сами, и предложение комнаты тоже (B26 F-B26-3).
-  const dropped = !retracted && (listOpen || assistantBig || consent !== null || items.length > 0 || (model.proposals ?? 0) > 0 ||
+  const dropped = !retracted && (props.syncNoticeActive === true || listOpen || assistantBig || consent !== null || items.length > 0 || (model.proposals ?? 0) > 0 ||
     props.navigationKey != null || props.navigationEmpty === true);
   const capsule = notch === null || dropped ? null : capsuleContent(model, doneCount, assistant);
   const notchView = notch === null ? null : dropped ? 'dropped' : capsule !== null ? 'capsule' : 'bare';
@@ -609,6 +677,7 @@ export function IslandView(props: IslandViewProps): JSX.Element {
             )
           ) : (
             <>
+              {props.syncNoticeActive ? props.syncNotice : null}
               {assistantBig ? (
                 <AssistantView {...assistant.view} maxHeight={`calc(100vh - ${config.topInset + BOTTOM_RESERVE_PX}px)`} reducedMotion={config.motion === 'reduce'} />
               ) : consent !== null ? (

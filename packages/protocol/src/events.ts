@@ -1,4 +1,4 @@
-import type { AssistantState } from './assistant.js';
+import type { AssistantCardChanged, AssistantJobChanged, AssistantState } from './assistant.js';
 import type { TelegramStatus } from './telegram.js';
 import type { ConsentCard } from './consents.js';
 import type { BacklogChanged } from './backlog.js';
@@ -6,7 +6,9 @@ import type { BrowserAgentOpEvent } from './browser-agent.js';
 import type { CapabilitySnapshot } from './capability-snapshot.js';
 import type { FeedItem, SessionActivity } from '@parley/core';
 import type { FeedDecisions } from './feed.js';
+import type { SessionProcessesSnapshot } from './processes.js';
 import type {
+  CapacitySnapshot,
   HostNotice,
   LiveMetrics,
   ProviderLimits,
@@ -14,20 +16,45 @@ import type {
   SessionRef,
   WorksSnapshot,
 } from './types.js';
+import type { WorksSyncInvalidated } from './works-sync.js';
+import type { CardsEvents } from './remote/cards.js';
+import type { VoiceEvents } from './remote/voice.js';
+import type { KimiConfigOption, KimiControl, KimiRequest } from './kimi.js';
+
+/** Advisory CLI status only. Never evidence for readiness, permissions, or delivery. */
+export type TerminalStatus =
+  | { state: 'idle' | 'working' | 'done' | 'error' }
+  | { state: 'blocked'; kind?: 'auth' | 'permission' | 'question' };
 
 /** Однонаправленные события хоста → клиенту, без ответа. */
 export interface Events {
   'backlog.changed': BacklogChanged;
   'capabilities.changed': { projectPath: string; snapshot: CapabilitySnapshot };
   'works.changed': WorksSnapshot;
+  /**
+   * Более новая структурная версия работ (спека 2026-11-01): только клиентам с признаком `works-sync`,
+   * вместо подталкивания снимком. Почтовые изменения (mail-only) событие не порождают — им остаётся
+   * `rooms.mail`. Клиент замечает wanted-ревизию и вытягивает `works.sync`.
+   */
+  'works.invalidated': WorksSyncInvalidated;
   /** Письма одной работы за пачку, только окнам с признаком `rooms-mail` (спека rooms.mail 6.3). */
   'rooms.mail': RoomsMailEvent;
-  'activity.changed': { ref: SessionRef; activity: SessionActivity; metrics: LiveMetrics | null };
+  'activity.changed': {
+    ref: SessionRef;
+    activity: SessionActivity;
+    metrics: LiveMetrics | null;
+    /** Absent or null means the current PTY has no report. */
+    terminalStatus?: TerminalStatus | null;
+  };
   'pty.output': { ref: SessionRef; data: string };
   'pty.resync': { ref: SessionRef };
+  /** Заменяющий снимок процессов сессии — только подписчикам `processes.subscribe`. */
+  'processes.changed': SessionProcessesSnapshot;
   'pty.exit': { ref: SessionRef; exitCode: number; signal: number | null };
   'host.notice': HostNotice;
   'wake.changed': { paused: boolean };
+  /** Изменились числа ёмкости машины или очередь запусков (не чаще раза в `CAPACITY_PUBLISH_MS` хоста). */
+  'capacity.changed': CapacitySnapshot;
   /**
    * Изменилось то, что окна знают о провайдере: сохранённый ключ или исход его явной проверки
    * (`providers.list.check`). Каждое окно перечитывает `providers.list`.
@@ -59,12 +86,28 @@ export interface Events {
     decisions?: FeedDecisions | null;
   };
   /**
+   * Хост снял подписки клиента на ленты (буфер записи клиента перегружен): дельты могли пропасть, ленту `ref`
+   * нужно подписать и взять снимком заново. Только клиенту с признаком `feed-resync`; телефону не уходит.
+   */
+  'feed.resync': { ref: SessionRef };
+  /**
    * Операция агента над браузером окна (спека браузера 2026-10-07, 3.7): только клиенту с возможностью
    * `browser-agent` в `hello.features`, одному. Ответ — метод `browser.agentResult` с тем же `opId`.
    */
   'browser.agentOp': BrowserAgentOpEvent;
   'assistant.changed': AssistantState;
+  'assistant.job.changed': AssistantJobChanged;
+  'assistant.card.changed': AssistantCardChanged;
+  /** Телефону: job помощника в проекции без логов и argv (план голоса, B3). */
+  'jobs.changed': VoiceEvents['jobs.changed'];
+  /** Телефону: карточка помощника в проекции без payload (T4a). */
+  'cards.changed': CardsEvents['cards.changed'];
+  /** Телефону: голосовая сессия закрыта (любая причина). */
+  'voice.session.closed': VoiceEvents['voice.session.closed'];
   'telegram.changed': TelegramStatus;
+  'kimi.control': { ref: SessionRef; control: KimiControl };
+  'kimi.requests': { ref: SessionRef; requests: KimiRequest[] };
+  'kimi.configChanged': { ref: SessionRef; config: KimiConfigOption[] };
   /**
    * Изменились карточки согласий (спека 2026-10-21, 4.4): `upsert` — новые и изменённые, `removed` — `id` решённых
    * и снятых. Окна, остров и Telegram по нему показывают и закрывают карточку «доверять ли папке».

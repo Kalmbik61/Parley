@@ -79,6 +79,16 @@ export async function isGitRepo(projectPath: string): Promise<boolean> {
   }
 }
 
+/** Папка проекта — сам корень рабочего дерева git (а не подкаталог чужого репозитория): автономному режиму нужен корень. */
+export async function isGitRoot(projectPath: string): Promise<boolean> {
+  try {
+    const { stdout } = await run('git', [...NO_FSMONITOR, '-C', projectPath, 'rev-parse', '--show-toplevel']);
+    return (await realpath(stdout.trim())) === (await realpath(projectPath));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Ветка каталога; при отсоединённой голове ветки нет — берём SHA коммита,
  * чтобы worktree всё равно мог отвестись от чего-то конкретного.
@@ -90,14 +100,49 @@ export async function baseBranchOf(checkoutPath: string): Promise<string> {
   return (await run('git', [...NO_FSMONITOR, '-C', checkoutPath, 'rev-parse', 'HEAD'])).stdout.trim();
 }
 
+/** Каталог есть: ENOENT/ENOTDIR — нет, любая другая ошибка `stat` (EACCES, EMFILE) — не «нет», а сбой. */
+async function directoryExists(dir: string): Promise<boolean> {
+  try {
+    await stat(dir);
+    return true;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+/** Знает ли git этот путь как рабочую копию; git пишет realpath, а каталога может не быть — сравнение по realpath родителя. */
+async function isRegistered(projectPath: string, dir: string): Promise<boolean> {
+  // Нет и родителя — копия не могла быть зарегистрирована под realpath, остаётся сравнение как есть.
+  const parent = await realpath(path.dirname(dir)).catch(() => path.dirname(dir));
+  const real = path.join(parent, path.basename(dir));
+  return (await listWorktrees(projectPath)).some((entry) => entry.path === real || entry.path === dir);
+}
+
 /**
  * Заводит worktree на диске: каталог создаёт сама команда, родителя — на всякий случай мы.
  * База и ветка — из карты (база бывает веткой родителя): проверка до git и до
  * mkdir, `--end-of-options` — чтобы база вида `--upload-pack=…` не стала флагом.
+ * `reuseBranch` поднимает копию на уже существующей ветке (после уборки каталога);
+ * без него существующая ветка — отказ git, как и прежде.
  */
-export async function createWorktree(projectPath: string, info: WorktreeInfo): Promise<void> {
+export async function createWorktree(
+  projectPath: string,
+  info: WorktreeInfo,
+  options: { reuseBranch?: boolean } = {},
+): Promise<void> {
   await assertRevisions(projectPath, [info.base, info.branch]);
   await mkdir(path.dirname(info.path), { recursive: true });
+  // Регистрация осталась после ручного удаления каталога — git иначе откажет в `add`.
+  if ((await isRegistered(projectPath, info.path)) && !(await directoryExists(info.path))) {
+    await run('git', [...NO_FSMONITOR, '-C', projectPath, 'worktree', 'prune']);
+  }
+  const { code } = await exitCode(['-C', projectPath, 'show-ref', '--verify', '--quiet', `refs/heads/${info.branch}`]);
+  if (options.reuseBranch === true && code === 0) {
+    await run('git', [...NO_FSMONITOR, '-C', projectPath, 'worktree', 'add', '--end-of-options', info.path, info.branch]);
+    return;
+  }
   await run('git', [
     ...NO_FSMONITOR,
     '-C',
@@ -143,6 +188,65 @@ const UNTRACKED_CONCURRENCY = 8;
  * идут в `files` без чисел (`null`), их число — `uncountedUntracked`.
  */
 export const UNTRACKED_COUNTED = 500;
+
+/** Патч одного файла больше этого заменяется заглушкой (C1b-7). */
+export const PATCH_FILE_MAX_BYTES = 400 * 1024;
+/** Сумма кусков патча не больше этого; остальные куски — заглушки. */
+export const PATCH_TOTAL_MAX_BYTES = 2 * 1024 * 1024;
+/** Неотслеживаемый файл больше этого не читается ни для чисел, ни для патча. */
+export const UNTRACKED_READ_MAX_BYTES = 8 * 1024 * 1024;
+
+const PATCH_HEADER = 'diff --git ';
+
+function omittedNote(bytes: number): string {
+  return `# parley: patch omitted, too large to show (${Math.ceil(bytes / 1024)} KiB)\n`;
+}
+
+/**
+ * Режет патч по заголовкам `diff --git `: кусок файла больше `PATCH_FILE_MAX_BYTES` и каждый кусок,
+ * не влезающий в `PATCH_TOTAL_MAX_BYTES`, заменяется своим заголовком и строкой-заглушкой. Файл остаётся
+ * в патче, ничего не пропадает молча. Заголовок распознаётся только в начале строки: строки
+ * содержимого в унифицированном diff всегда начинаются с ` `, `+`, `-` или `\`, так что строка,
+ * похожая на заголовок внутри файла, границей не считается. Делим по `\n`, а не по `^` с флагом `m`
+ * (тот считает границей ещё и `\r`, `\u2028`).
+ */
+export function capPatch(patch: string): string {
+  const starts: number[] = [];
+  if (patch.startsWith(PATCH_HEADER)) starts.push(0);
+  for (let at = patch.indexOf(`\n${PATCH_HEADER}`); at !== -1; at = patch.indexOf(`\n${PATCH_HEADER}`, at + 1)) {
+    starts.push(at + 1);
+  }
+  if (starts.length === 0) return patch;
+  let out = patch.slice(0, starts[0]);
+  let total = 0;
+  for (let i = 0; i < starts.length; i += 1) {
+    const piece = patch.slice(starts[i], starts[i + 1] ?? patch.length);
+    const bytes = Buffer.byteLength(piece, 'utf8');
+    if (bytes > PATCH_FILE_MAX_BYTES || total + bytes > PATCH_TOTAL_MAX_BYTES) {
+      const newline = piece.indexOf('\n');
+      const header = newline === -1 ? piece : piece.slice(0, newline);
+      out += `${header}\n${omittedNote(bytes)}`;
+    } else {
+      out += piece;
+      total += bytes;
+    }
+  }
+  return out;
+}
+
+/** Размер неотслеживаемого файла по `lstat`; `null` — не узнать (git разберётся сам). */
+async function untrackedSize(at: GitAt, filePath: string): Promise<number | null> {
+  try {
+    return (await lstat(path.join(at.cwd, filePath))).size;
+  } catch {
+    return null;
+  }
+}
+
+/** Заголовок в кавычках, если в имени перевод строки: сырой `\n` в нём стал бы ложной границей. */
+function stubHeaderPath(filePath: string): string {
+  return /[\n\r]/.test(filePath) ? JSON.stringify(filePath) : filePath;
+}
 
 /** Предел вывода git: у `execFile` по умолчанию 1 МБ, а патч с lock-файлами больше. */
 const MAX_BUFFER = 256 * 1024 * 1024;
@@ -622,6 +726,10 @@ async function untrackedFiles(at: GitAt, pathspec: string[] = []): Promise<strin
  * `git add -N`: чтение индекс не трогает. Код 1 — «отличаются», не сбой.
  */
 async function untrackedCounts(at: GitAt, filePath: string): Promise<DiffFile> {
+  const size = await untrackedSize(at, filePath);
+  if (size !== null && size > UNTRACKED_READ_MAX_BYTES) {
+    return { path: filePath, status: 'A', oldPath: null, additions: null, deletions: null };
+  }
   const { code, stdout } = await gitWithCode(at, [
     'diff',
     ...DIFF_READ,
@@ -719,6 +827,11 @@ async function listWorktrees(projectPath: string): Promise<WorktreeListEntry[]> 
  * «файлы отличаются», не сбой; `execFile` иначе принял бы его за ошибку.
  */
 async function untrackedPatch(at: GitAt, filePath: string): Promise<string> {
+  const size = await untrackedSize(at, filePath);
+  if (size !== null && size > UNTRACKED_READ_MAX_BYTES) {
+    const name = stubHeaderPath(filePath);
+    return `${PATCH_HEADER}a/${name} b/${name}\n${omittedNote(size)}`;
+  }
   const { code, stdout } = await gitWithCode(at, ['diff', ...DIFF_READ, '--no-index', '--', '/dev/null', filePath]);
   if (code !== 0 && code !== 1) throw new Error(`git diff --no-index ${filePath}: exit code ${code}`);
   return stdout;
@@ -781,6 +894,75 @@ export interface WorktreeDiff {
    * хост старее раунда fix-final-c, считать 0.
    */
   uncountedUntracked?: number;
+  /** Копию убрала уборка и влитую ветку удалила вместе с ней: дифф пуст. Нет поля — старый хост. */
+  branchDeleted?: boolean;
+}
+
+/** Есть ли локальная ветка `refs/heads/<branch>`. */
+async function branchExists(projectPath: string, branch: string): Promise<boolean> {
+  const { code } = await exitCode(['-C', projectPath, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+  return code === 0;
+}
+
+/** Дифф ветки, чью копию убрала уборка: всё из папки проекта, без чтения копии. */
+async function branchOnlyDiff(
+  projectPath: string,
+  info: WorktreeInfo,
+  options: { patch?: boolean },
+): Promise<WorktreeDiff> {
+  const project = await readerAt(projectPath);
+  const baseCheckout = await findBaseCheckout(projectPath, info.base);
+  const baseDirty =
+    baseCheckout === null
+      ? false
+      : await isDirty(await checkoutReader(projectPath, baseCheckout), await projectPrefix(project));
+  if (!(await branchExists(projectPath, info.branch))) {
+    return {
+      patch: '',
+      files: [],
+      uncommitted: false,
+      baseCheckout,
+      baseDirty,
+      mergeBase: '',
+      stats: { additions: 0, deletions: 0 },
+      commits: [],
+      uncommittedPaths: [],
+      uncountedUntracked: 0,
+      branchDeleted: true,
+    };
+  }
+  const mergeBase = (await readGit(project, ['merge-base', '--end-of-options', info.base, info.branch])).trim();
+  const range = `${mergeBase}..${info.branch}`;
+  const [status, numstat] = await Promise.all([
+    readGitBuffer(project, ['diff', ...DIFF_READ, '-M', '--name-status', '-z', '--end-of-options', range]),
+    readGitBuffer(project, ['diff', ...DIFF_READ, '-M', '--numstat', '-z', '--end-of-options', range]),
+  ]);
+  const counts = parseNumstat(numstat);
+  const files = joinDiffFiles(parseNameStatusZ(status), counts);
+  const commits = parseCommits(
+    await readGit(project, [
+      'log',
+      '-n',
+      String(MAX_COMMITS),
+      '--format=%H%x00%s%x00%an%x00%aI',
+      '--end-of-options',
+      range,
+    ]),
+  );
+  const patch =
+    options.patch === false ? '' : capPatch(await readGit(project, ['diff', ...DIFF_READ, '--end-of-options', range]));
+  return {
+    patch,
+    files,
+    uncommitted: false,
+    baseCheckout,
+    baseDirty,
+    mergeBase,
+    stats: sumStats(files),
+    commits,
+    uncommittedPaths: [],
+    uncountedUntracked: 0,
+  };
 }
 
 /**
@@ -795,6 +977,7 @@ export async function worktreeDiff(
 ): Promise<WorktreeDiff> {
   return withGitState(projectPath, async () => {
     await assertRevisions(projectPath, [info.base, info.branch]);
+    if (info.removedAt) return branchOnlyDiff(projectPath, info, options);
     const worktree = await checkoutReader(projectPath, info.path);
     const project = await readerAt(projectPath);
     const mergeBase = (
@@ -851,7 +1034,7 @@ export async function worktreeDiff(
       const untrackedPatches = await mapLimited(untracked.slice(0, UNTRACKED_COUNTED), UNTRACKED_CONCURRENCY, (filePath) =>
         untrackedPatch(worktree, filePath),
       );
-      patch = `${committedPatch}${uncommittedPatch}${untrackedPatches.join('')}`;
+      patch = capPatch(`${committedPatch}${uncommittedPatch}${untrackedPatches.join('')}`);
     }
 
     return {
@@ -936,7 +1119,7 @@ export async function projectChanges(
       const untrackedPatches = await mapLimited(untracked.slice(0, UNTRACKED_COUNTED), UNTRACKED_CONCURRENCY, (filePath) =>
         untrackedPatch(project, filePath),
       );
-      patch = `${trackedPatch}${untrackedPatches.join('')}`;
+      patch = capPatch(`${trackedPatch}${untrackedPatches.join('')}`);
     }
 
     return {
@@ -947,6 +1130,100 @@ export async function projectChanges(
       uncountedUntracked: uncountedOf(untracked),
     };
   });
+}
+
+/** Больше путей в status — версия «летучая»: каждый вызов даёт новое значение, окно всегда делает полный запрос. */
+export const VERSION_MAX_PATHS = 5000;
+
+let volatileSeq = 0;
+/** Значение, которое никогда не совпадёт с прежним: неверно пропустить обновление хуже, чем сделать лишнее. */
+function volatileVersion(): string {
+  volatileSeq += 1;
+  return `volatile:${Date.now()}:${volatileSeq}`;
+}
+
+/**
+ * Отпечаток путей из status: сырая запись (XY и старое имя при переименовании) плюс `mtimeMs:ctimeMs:size` из `lstat`.
+ * Status не видит правку файла, который уже изменён (тот же `M`); mtime/ctime/size её ловят. Не ловится только правка,
+ * после которой совпали все три числа сразу (ctime ядро ставит само, подделать его без смены часов нельзя).
+ * `null` — путей слишком много.
+ */
+async function statusFingerprint(at: GitAt, args: string[]): Promise<string | null> {
+  const raw = await readGitBuffer(at, args);
+  const paths = parsePorcelainPaths(raw);
+  if (paths.length > VERSION_MAX_PATHS) return null;
+  const root = (await readGit(at, ['rev-parse', '--show-toplevel'])).trim();
+  const stamps = await mapLimited(paths, 32, async (filePath) => {
+    try {
+      const info = await lstat(path.join(root, filePath));
+      return `${info.mtimeMs}:${info.ctimeMs}:${info.size}`;
+    } catch {
+      return 'gone';
+    }
+  });
+  return createHash('sha1').update(raw).update('\u0000').update(stamps.join('\u0000')).digest('hex');
+}
+
+/**
+ * Версия набора изменений worktree — дёшево, без патча: меняется при коммите (rev-parse ветки, базы и головы worktree),
+ * при любой правке, индексе, новом или удалённом файле, переименовании (status и lstat путей), при смене грязности
+ * базы (`baseDirty`). Любой отказ git, исчезнувшая папка и больше `VERSION_MAX_PATHS` путей дают летучее значение.
+ */
+export async function worktreeVersion(projectPath: string, info: WorktreeInfo): Promise<string> {
+  try {
+    await assertRevisions(projectPath, [info.base, info.branch]);
+    const project = await readerAt(projectPath);
+    const parts = [
+      (await readGit(project, ['rev-parse', info.branch])).trim(),
+      (await readGit(project, ['rev-parse', info.base])).trim(),
+    ];
+    const baseCheckout = await findBaseCheckout(projectPath, info.base);
+    parts.push(
+      baseCheckout === null
+        ? 'no-base-checkout'
+        : String(await isDirty(await checkoutReader(projectPath, baseCheckout), await projectPrefix(project))),
+    );
+    if (info.removedAt) {
+      parts.push('removed');
+    } else {
+      const worktree = await checkoutReader(projectPath, info.path);
+      parts.push((await readGit(worktree, ['rev-parse', 'HEAD'])).trim());
+      const status = await statusFingerprint(worktree, [
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        NO_SUBMODULE_WALK,
+        ...WORKTREE_PATHSPEC,
+      ]);
+      if (status === null) return volatileVersion();
+      parts.push(status);
+    }
+    return createHash('sha1').update(parts.join('\u0000')).digest('hex');
+  } catch {
+    return volatileVersion();
+  }
+}
+
+/** Версия изменений папки проекта (`projectChanges`): голова, ветка, status без каталога состояния и lstat путей. */
+export async function projectVersion(projectPath: string): Promise<string> {
+  try {
+    const project = await readerAt(projectPath);
+    const head = (await readGit(project, ['rev-parse', 'HEAD'])).trim();
+    const branch = (await readGit(project, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+    const status = await statusFingerprint(project, [
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--untracked-files=all',
+      NO_SUBMODULE_WALK,
+      ...STATE_PATHSPEC,
+    ]);
+    if (status === null) return volatileVersion();
+    return createHash('sha1').update([head, branch, status].join('\u0000')).digest('hex');
+  } catch {
+    return volatileVersion();
+  }
 }
 
 /**
@@ -1033,12 +1310,15 @@ export async function mergeWorktree(
   if (baseCheckout === null) return { ok: false, reason: 'base_not_checked_out', files: [] };
 
   // Обе копии — до любого git в них: база бывает веткой родителя, то есть его worktree.
-  const own = await pinnedCheckout(projectPath, info.path);
+  // Копию убрала уборка — своей копии нет, сливается одна ветка.
+  const own = info.removedAt ? null : await pinnedCheckout(projectPath, info.path);
   const base = await pinnedCheckout(projectPath, baseCheckout);
   const prefix = await projectPrefix(await readerAt(projectPath));
   if (await isDirty(await readerAt(base.cwd, base.pin), prefix)) return { ok: false, reason: 'base_dirty', files: [] };
 
-  if (await isDirty(await readerAt(own.cwd, own.pin), prefix)) return { ok: false, reason: 'uncommitted', files: [] };
+  if (own !== null && (await isDirty(await readerAt(own.cwd, own.pin), prefix))) {
+    return { ok: false, reason: 'uncommitted', files: [] };
+  }
 
   const inBase = [...NO_FSMONITOR, '-C', base.cwd, ...base.pin];
   try {
@@ -1070,6 +1350,13 @@ export async function discardWorktree(
   // Ветка из карты — проверка раньше `worktree remove`: иначе каталог уже
   // удалён, а `branch -D` с флагом вместо имени падает на полпути.
   await assertRevisions(projectPath, [info.branch]);
+  if (info.removedAt) {
+    // Копии нет: остаётся ветка, если её не удалила уборка.
+    if (await branchExists(projectPath, info.branch)) {
+      await run('git', [...NO_FSMONITOR, '-C', projectPath, 'branch', '-D', '--end-of-options', info.branch]);
+    }
+    return;
+  }
   // Подменённый `.git` — не отбрасываем: `worktree remove` и так откажет, а проверка
   // чистоты ниже запустила бы git в копии агента.
   const own = await pinnedCheckout(projectPath, info.path);
@@ -1090,4 +1377,81 @@ export async function discardWorktree(
   removeArgs.push('--', info.path);
   await run('git', [...NO_FSMONITOR, ...removeArgs]);
   await run('git', [...NO_FSMONITOR, '-C', projectPath, 'branch', '-D', '--end-of-options', info.branch]);
+}
+
+/** Влита ли ветка в базу: `branch` — предок `base`. Код 0 — да, 1 — нет, прочее — сбой git. */
+export async function isBranchMerged(projectPath: string, branch: string, base: string): Promise<boolean> {
+  const { code } = await exitCode(['-C', projectPath, 'merge-base', '--is-ancestor', '--end-of-options', branch, base]);
+  if (code === 0) return true;
+  if (code === 1) return false;
+  throw new Error(`git merge-base --is-ancestor: exit code ${code}`);
+}
+
+export type RemoveCopyResult =
+  | { removed: true; branchDeleted: boolean }
+  | { removed: false; reason: 'dirty'; files: number }
+  | { removed: false; reason: 'refused'; message: string };
+
+/**
+ * Убирает каталог копии сессии, ветку удаляет только влитую в базу. Грязная копия без
+ * `force` не трогается (`dirty` с числом записей; каталог состояния проекта не в счёт).
+ * Каталога уже нет — шаг удаления пропускается, но правило ветки применяется.
+ */
+export async function removeWorktreeCopy(
+  projectPath: string,
+  info: WorktreeInfo,
+  options: { force?: boolean } = {},
+): Promise<RemoveCopyResult> {
+  await assertRevisions(projectPath, [info.base, info.branch]);
+  if (await directoryExists(info.path)) {
+    let own: { cwd: string; pin: string[] };
+    try {
+      own = await pinnedCheckout(projectPath, info.path);
+    } catch (error) {
+      if (error instanceof GitStateError) return { removed: false, reason: 'refused', message: error.message };
+      throw error;
+    }
+    if (options.force !== true) {
+      const prefix = await projectPrefix(await readerAt(projectPath));
+      const entries = parsePorcelainPaths(
+        await readGitBuffer(await readerAt(own.cwd, own.pin), [
+          'status',
+          '--porcelain',
+          '-z',
+          '--untracked-files=all',
+          NO_SUBMODULE_WALK,
+          '--',
+          '.',
+          ...STATE_DIRS.map((dir) => `:(exclude)${prefix}${dir}`),
+        ]),
+      );
+      if (entries.length > 0) return { removed: false, reason: 'dirty', files: entries.length };
+    }
+    const removeArgs = ['-C', projectPath, 'worktree', 'remove'];
+    if (options.force === true) removeArgs.push('--force');
+    removeArgs.push('--', info.path);
+    try {
+      await run('git', [...NO_FSMONITOR, ...removeArgs]);
+    } catch (error) {
+      const stderr = (error as { stderr?: unknown }).stderr;
+      const first = typeof stderr === 'string' ? (stderr.split('\n').find((line) => line.trim() !== '') ?? '') : '';
+      return { removed: false, reason: 'refused', message: first !== '' ? first : String(error) };
+    }
+  } else if (await isRegistered(projectPath, info.path)) {
+    // Регистрация осталась после ручного удаления: с ней git не даст снять ветку.
+    await run('git', [...NO_FSMONITOR, '-C', projectPath, 'worktree', 'prune']);
+  }
+
+  // Каталог уже убран: сбой правила ветки не должен терять этот факт.
+  let branchDeleted = false;
+  try {
+    const { code } = await exitCode(['-C', projectPath, 'show-ref', '--verify', '--quiet', `refs/heads/${info.branch}`]);
+    if (code === 0 && info.branch !== info.base && (await isBranchMerged(projectPath, info.branch, info.base))) {
+      await run('git', [...NO_FSMONITOR, '-C', projectPath, 'branch', '-D', '--end-of-options', info.branch]);
+      branchDeleted = true;
+    }
+  } catch {
+    branchDeleted = false;
+  }
+  return { removed: true, branchDeleted };
 }

@@ -9,30 +9,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { FeedItem, ParleyConfig, WorkSession } from '@parley/core';
-import { refKey, type Capabilities, type ConsentCard, type SendResult, type SessionRef } from '@parley/protocol';
+import type { FeedItem, FeedQuestionCard, ParleyConfig, WorkSession } from '@parley/core';
+import { KIMI_NATIVE_TERMINAL_FEATURE, KIMI_PTY_GENERATION_FEATURE, refKey, type Capabilities, type ConsentCard, type KimiConfigOption, type PendingLetter, type SendResult, type SessionRef } from '@parley/protocol';
 import type { DirEntry } from '../../shared/files-types.js';
 import { S } from '../../shared/strings.js';
 import type { TerminalView } from '../../shared/layout-types.js';
 import { EMPTY_HISTORY } from '../layout/history.js';
 import { TerminalBody } from '../layout/bodies/TerminalBody.js';
+import { setVisibilityCheck } from '../keys/type-to-focus.js';
 import { useLayoutStore } from '../layout/store.js';
+import { emptyLayout, findTab, openTab } from '../layout/tree.js';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
 import { useActivityStore } from '../store/activity.js';
 import { useHostConfigStore } from '../store/config.js';
 import { useConsentsStore } from '../store/consents.js';
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore } from '../store/providers.js';
+import { useSwitchAgentStore } from '../store/switch-agent.js';
 import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
 import { composeRoomMessage } from '../components/rooms/attachments.js';
 import { fakeDictationDeps } from '../test-utils/dictation.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
-import { activityMap, makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import type { SendWithToastDeps } from '../terminal/send.js';
 import { useDictationStore } from '../voice/dictation-store.js';
 import { resetCapabilitiesStoreForTests } from './capabilities-store.js';
+import { ChatView } from './ChatView.js';
 import { CHAT_RETRY_MS, chatOutbox } from './chat-outbox.js';
+import { replyQuote, withQuote } from './reply.js';
 import { resetFeedStoreForTests, useFeedStore } from './store.js';
 import { resetChatUiStoreForTests, useChatUiStore } from './ui-store.js';
 import { resetThumbnailCacheForTests } from './use-thumbnail.js';
@@ -63,10 +68,11 @@ let bridge: FakeBridge;
 let sendDeps: SendWithToastDeps;
 
 function body(session: WorkSession, view?: TerminalView): JSX.Element {
+  const sessionId = session.id;
   const tab = view === undefined
-    ? { kind: 'terminal' as const, id: 'terminal:s-01', sessionId: 's-01' }
-    : { kind: 'terminal' as const, id: 'terminal:s-01', sessionId: 's-01', view };
-  return <TerminalBody workKey="/tmp/p w-01" tab={tab} session={session} sessionRef={REF} active bridge={bridge} sendDeps={sendDeps} />;
+    ? { kind: 'terminal' as const, id: `terminal:${sessionId}`, sessionId }
+    : { kind: 'terminal' as const, id: `terminal:${sessionId}`, sessionId, view };
+  return <TerminalBody workKey="/tmp/p w-01" tab={tab} session={session} sessionRef={{ ...REF, sessionId }} active bridge={bridge} sendDeps={sendDeps} />;
 }
 
 function renderBody(session: WorkSession, view?: TerminalView): ReturnType<typeof render> {
@@ -113,6 +119,137 @@ afterEach(() => {
   useWorksStore.setState(useWorksStore.getInitialState(), true);
   useHostConfigStore.setState({ config: null });
   useConsentsStore.setState({ cards: [], asking: null });
+});
+
+describe('Kimi Code session configuration', () => {
+  const model = (currentValue: string): KimiConfigOption => ({
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue,
+    options: [{ group: 'available', name: 'Available models', options: [
+      { value: 'a', name: 'Kimi A' }, { value: 'b', name: 'Kimi B' },
+    ] }],
+  });
+  const thinking: KimiConfigOption = { id: 'thinking', name: 'Thinking', type: 'boolean', currentValue: true };
+  const mode: KimiConfigOption = {
+    id: 'permission', name: 'Permissions', category: 'mode', type: 'select', currentValue: 'ask',
+    options: [{ value: 'ask', name: 'Ask first' }],
+  };
+
+  beforeEach(() => {
+    hostWith([...FEED_METHODS, 'kimi.getState', 'kimi.setConfig', 'sessions.setMode']);
+    // A native ACP session does not require a reported CLI version to display Chat.
+    useProvidersStore.setState({ providers: [{ id: 'kimi', label: 'Kimi Code', available: true, version: null, limits: null }], loaded: true });
+  });
+
+  it('shows each session’s confirmed model and uses the restored snapshot when the chat reopens', async () => {
+    const first = makeSession('s-01', 'S01', { provider: 'kimi', model: 'old-map-value' });
+    const second = makeSession('s-02', 'S02', { provider: 'kimi' });
+    const secondRef = { ...REF, sessionId: second.id };
+    bridge.setHandler('kimi.getState', ({ ref }) => ({ requests: [], config: [model(ref.sessionId === first.id ? 'a' : 'b')] }));
+    const left = renderBody(first);
+    const right = renderBody(second, 'chat');
+    await waitFor(() => {
+      expect(within(left.container).getByRole('button', { name: /Kimi A/ })).toBeDefined();
+      expect(within(right.container).getByRole('button', { name: /Kimi B/ })).toBeDefined();
+    });
+
+    act(() => bridge.emit('kimi.configChanged', { ref: secondRef, config: [model('a')] }));
+    expect(within(left.container).getByRole('button', { name: /Kimi A/ })).toBeDefined();
+    expect(within(right.container).getByRole('button', { name: /Kimi A/ })).toBeDefined();
+    act(() => bridge.emit('kimi.configChanged', { ref: REF, config: [model('b')] }));
+    expect(within(left.container).getByRole('button', { name: /Kimi B/ })).toBeDefined();
+    expect(within(right.container).getByRole('button', { name: /Kimi A/ })).toBeDefined();
+
+    left.unmount();
+    bridge.setHandler('kimi.getState', () => ({ requests: [], config: [model('b')] }));
+    const resumed = renderBody(first);
+    expect(await within(resumed.container).findByRole('button', { name: /Kimi B/ })).toBeDefined();
+  });
+
+  it('displays only supported controls and applies a choice only after the CLI confirms it', async () => {
+    const extra: KimiConfigOption = { ...mode, id: 'speed', name: 'Speed', category: 'model_config' };
+    bridge.setHandler('kimi.getState', () => ({ requests: [], config: [model('a'), thinking, mode, extra] }));
+    let confirm: (config: KimiConfigOption[]) => void = () => { throw new Error('No pending request'); };
+    bridge.setHandler('kimi.setConfig', () => new Promise((resolve) => {
+      confirm = (config) => resolve({ config });
+    }));
+    renderBody(makeSession('s-01', 'S01', { provider: 'kimi' }));
+    const trigger = await screen.findByRole('button', { name: /Kimi A/ });
+    expect(trigger.textContent).not.toContain('Ask first');
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Thinking' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('menuitem', { name: 'Ask first' }).getAttribute('aria-checked')).toBeNull();
+    expect(screen.queryByText('Speed')).toBeNull();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Kimi B' }));
+    expect(bridge.calls).toContainEqual({ method: 'kimi.setConfig', params: { ref: REF, configId: 'model', value: 'b' } });
+    expect(trigger.textContent).toContain('Kimi A');
+
+    await act(async () => confirm([model('b')]));
+    expect(trigger.textContent).toContain('Kimi B');
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    expect(screen.getByRole('menuitemradio', { name: 'Kimi B' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Ask first' })).toBeNull();
+  });
+
+  it('uses the verified permission labels, keeps Plan, and sends Always Ask even when the snapshot says default', async () => {
+    const reported: KimiConfigOption = {
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+      options: [
+        { value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' },
+        { group: 'permissions', name: 'Permissions', options: [
+          { value: 'yolo', name: 'YOLO' }, { value: 'auto', name: 'Auto' },
+        ] },
+      ],
+    };
+    bridge.setHandler('kimi.getState', () => ({ requests: [], config: [reported] }));
+    bridge.setHandler('kimi.setConfig', () => ({ config: [reported] }));
+    renderBody(makeSession('s-01', 'S01', { provider: 'kimi' }));
+    const trigger = await screen.findByRole('button', { name: /Kimi Code settings/ });
+    expect(trigger.textContent).not.toMatch(/Default|Always Ask/);
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    expect(screen.getByRole('menuitem', { name: 'Plan' })).toBeDefined();
+    expect(screen.getByRole('menuitem', { name: 'Automatic / Ask When Needed' }).title).toMatch(/sensitive/);
+    expect(screen.getByRole('menuitem', { name: 'Full access / Never Ask' }).title).toMatch(/sandbox/);
+    const manual = screen.getByRole('menuitem', { name: 'Always Ask' });
+    expect(manual.getAttribute('aria-checked')).toBeNull();
+    fireEvent.click(manual);
+    await waitFor(() => expect(bridge.calls).toContainEqual({
+      method: 'kimi.setConfig', params: { ref: REF, configId: 'mode', value: 'default' },
+    }));
+  });
+
+  it('shows the CLI refusal and keeps the last confirmed value', async () => {
+    bridge.setHandler('kimi.getState', () => ({ requests: [], config: [model('a')] }));
+    bridge.setHandler('kimi.setConfig', () => { throw new Error('Model unavailable for this account'); });
+    renderBody(makeSession('s-01', 'S01', { provider: 'kimi' }));
+    const trigger = await screen.findByRole('button', { name: /Kimi A/ });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Kimi B' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Model unavailable for this account')));
+    expect(trigger.textContent).toContain('Kimi A');
+    expect(screen.queryByTestId('chat-mode')).toBeNull();
+  });
+
+  it('uses the pushed config when a snapshot or a change reply arrives late', async () => {
+    let snapshot: (config: KimiConfigOption[]) => void = () => { throw new Error('No pending snapshot'); };
+    bridge.setHandler('kimi.getState', () => new Promise((resolve) => {
+      snapshot = (config) => resolve({ requests: [], config });
+    }));
+    let confirm: (config: KimiConfigOption[]) => void = () => { throw new Error('No pending request'); };
+    bridge.setHandler('kimi.setConfig', () => new Promise((resolve) => {
+      confirm = (config) => resolve({ config });
+    }));
+    renderBody(makeSession('s-01', 'S01', { provider: 'kimi' }));
+    act(() => bridge.emit('kimi.configChanged', { ref: REF, config: [model('a')] }));
+    await act(async () => snapshot([model('b')]));
+    const trigger = screen.getByRole('button', { name: /Kimi A/ });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Kimi B' }));
+    act(() => bridge.emit('kimi.configChanged', { ref: REF, config: [model('a'), mode] }));
+    await act(async () => confirm([model('b')]));
+    expect(trigger.textContent).toContain('Kimi A');
+    expect(trigger.textContent).not.toContain('Ask first');
+  });
 });
 
 describe('TerminalBody — вид вкладки', () => {
@@ -268,7 +405,21 @@ describe('ChatView — лента', () => {
     setFeed([prompt('p1', 'hi'), text('t1', 'hello there'), turn('u1')]);
     expect(screen.getByTestId('chat-prompt').textContent).toContain('hi');
     expect(screen.getByTestId('chat-text').textContent).toContain('hello there');
+    // Законченный ход по умолчанию свёрнут: вместо черты «Turn finished» — строка статуса.
+    expect(screen.getByTestId('chat-turn').textContent).toBe(S.chat.fold.completed('1s'));
+  });
+
+  it('режим «Finished turns» из настроек доходит до ленты: Expanded показывает вызовы и черту, Fold work — свёртку', () => {
+    renderBody(makeSession('s-01', 'S01'));
+    const call: FeedItem = { id: 'c1', at: AT, kind: 'tool', toolUseId: 'c1', name: 'Read', input: {}, status: 'done' };
+    const items = [prompt('p1', 'hi'), call, text('t1', 'hello there'), turn('u1')];
+    setFeed(items);
+    expect(screen.getByTestId('chat-turn').textContent).toBe(S.chat.fold.completed('1s'));
+    expect(screen.queryAllByTestId('chat-tool')).toHaveLength(0);
+    act(() => useUiStore.setState({ ui: { ...useUiStore.getState().ui, chatFold: 'off' } }));
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(1);
     expect(screen.getByTestId('chat-turn').textContent).toBe(S.chat.turn('1s'));
+    act(() => useUiStore.setState({ ui: { ...useUiStore.getState().ui, chatFold: 'replies' } }));
   });
 
   it('у низа — новое прижимается к низу; прокрутили вверх — не дёргаем, «Jump to latest» возвращает', () => {
@@ -353,10 +504,10 @@ describe('ChatView — поле ввода и тулбар', () => {
     fireEvent.keyDown(field(), { key: 'Enter' });
     expect(sends()).toEqual([{ ref: REF, text: 'first line', submit: true, requestedAt: expect.any(Number) }]);
     expect(field().value).toBe('');
-    // До ответа хоста — серый «Waiting»; ушло без хода — он уходит: промпт придёт хуком сам.
+    // До ответа хоста — серый «Waiting»; после Enter серый пузырь остаётся до прихода промпта.
     expect(screen.getByTestId('chat-queued').getAttribute('data-state')).toBe('waiting');
     await act(async () => {});
-    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(screen.getByTestId('chat-queued').getAttribute('data-state')).toBe('submitted');
     // Пустое поле Enter не отправляет.
     fireEvent.keyDown(field(), { key: 'Enter' });
     expect(sends()).toHaveLength(1);
@@ -387,7 +538,86 @@ describe('ChatView — поле ввода и тулбар', () => {
     expect(screen.getAllByTestId('chat-prompt')).toHaveLength(2);
   });
 
-  it('busy — серый «Waiting» остаётся без тоста, через секунду повтор; удачный — уходит', async () => {
+  it('промпт с указателями Parley подтверждает тот же серый пузырь', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'go')]);
+    type('вот что еще нашли');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    const bubble = screen.getByTestId('chat-queued');
+    await act(async () => {});
+    expect(bubble.getAttribute('data-state')).toBe('queued');
+    setFeed([prompt('p1', 'go'), turn('u1'), prompt('p2', 'New messages (1). Call check_inbox.\nвот что еще нашли\nNew messages (2). Call check_inbox.')], 2);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(screen.getAllByTestId('chat-prompt').at(-1)).toBe(bubble);
+  });
+
+  it('clears both Codex delivery indicators when a single recorded prompt contains both sends', async () => {
+    const session = makeSession('s-01', 'Codex', { provider: 'codex' });
+    sendDeps.session = () => session;
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: FEED_METHODS, features: ['feed-codex'] } });
+    useProvidersStore.setState({ providers: [{ id: 'codex', label: 'Codex', available: true, version: '0.166.0', limits: null }], loaded: true });
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    renderBody(session, 'chat');
+    const composer = within(screen.getByTestId('chat-composer')).getByRole('textbox');
+    const send = async (value: string) => {
+      fireEvent.change(composer, { target: { value } });
+      fireEvent.keyDown(composer, { key: 'Enter' });
+      await act(async () => {});
+    };
+    const first = 'Check this screenshot\n\nAttachments:\n- `/tmp/example.png`';
+    const second = 'Why does the agent show idle?';
+    const initial = prompt('old', 'Earlier turn');
+    setFeed([initial]);
+    await send(first);
+    setFeed([initial, turn('end')], 2);
+    await send(second);
+    const pending = screen.getAllByTestId('chat-queued');
+    expect(pending.map(el => el.dataset.state)).toEqual(['queued', 'submitted']);
+    setFeed([initial, turn('end'), prompt('batch', second + '\n' + first), text('reply', 'Answered both'), turn('complete')], 3);
+    expect(screen.queryAllByTestId('chat-queued')).toHaveLength(0);
+    expect(screen.getAllByTestId('chat-prompt')).toHaveLength(2);
+    expect(screen.getAllByTestId('chat-prompt')[1]).toBe(pending[0]);
+    expect(screen.getByText('Answered both')).toBeTruthy();
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('confirms a delayed native Kimi attachment and feedback from one user-context message', async () => {
+    const session = makeSession('s-01', 'Kimi', { provider: 'kimi' });
+    sendDeps.session = () => session;
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: FEED_METHODS,
+      features: [KIMI_PTY_GENERATION_FEATURE, 'kimi-shared-terminal'] } });
+    useProvidersStore.setState({ providers: [{ id: 'kimi', label: 'Kimi Code', available: true, version: '2.8.0', limits: null }], loaded: true });
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    renderBody(session, 'chat');
+    setFeed([]);
+    const composer = within(screen.getByTestId('chat-composer')).getByRole('textbox');
+    const send = async (value: string) => {
+      fireEvent.change(composer, { target: { value } });
+      fireEvent.keyDown(composer, { key: 'Enter' });
+      await act(async () => {});
+    };
+    const annotation = '/tmp/drops/context/annotations-example-c15f.md';
+    const attachment = `@"${annotation}" @"${annotation.replace('.md', '.png')}"`;
+    const feedback = 'The filters and the panel padding differ from the design.';
+    await send(attachment + ' ');
+    await send(feedback);
+    setFeed([text('background', 'Earlier work is still running')], 2);
+    const pending = screen.getAllByTestId('chat-queued');
+    expect(pending).toHaveLength(2);
+    const labels = pending.map(row => row.textContent);
+    setFeed([prompt('kimi-native:session_test:prompt:msg_42', attachment + '\n\n' + feedback), text('reply', 'Checking the annotations')], 3);
+    expect(screen.queryAllByTestId('chat-queued')).toHaveLength(0);
+    expect(labels.every(label => label?.includes('Waiting for Kimi to accept the message'))).toBe(true);
+    const recorded = screen.getByTestId('chat-prompt');
+    expect(recorded).toBe(pending[0]);
+    expect(within(recorded).getByTestId('chat-attachment').dataset.path).toBe(annotation);
+    expect(recorded.textContent).toContain(feedback);
+    expect(recorded.textContent).not.toContain('/tmp/');
+    expect(sends()).toHaveLength(2);
+  });
+
+  it('busy — серый «Waiting» остаётся без тоста, через секунду повтор; после удачи ждёт промпт', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       let busy = true;
@@ -406,7 +636,7 @@ describe('ChatView — поле ввода и тулбар', () => {
         await vi.advanceTimersByTimeAsync(1000);
       });
       expect(sends()).toHaveLength(2);
-      expect(screen.queryByTestId('chat-queued')).toBeNull();
+      expect(screen.getByTestId('chat-queued').getAttribute('data-state')).toBe('submitted');
     } finally {
       vi.useRealTimers();
     }
@@ -500,7 +730,6 @@ describe('ChatView — поле ввода и тулбар', () => {
     fireEvent.keyDown(field(), { key: 'Enter' });
     await act(async () => {});
     view.unmount();
-    expect(useChatUiStore.getState().queued[refKey(REF)]?.map((entry) => entry.text)).toEqual(['queued one']);
     renderBody(makeSession('s-01', 'S01'));
     expect(screen.getByTestId('chat-queued').textContent).toContain('queued one');
   });
@@ -590,6 +819,56 @@ describe('ChatView — баннер ожидания в терминале (ку
     });
   };
 
+  it('a Qwen Code session blocked without a card shows "Waiting for approval in the terminal"', () => {
+    useLayoutStore.setState({
+      activeWorkKey: WORK_KEY,
+      layouts: {
+        [WORK_KEY]: {
+          root: { type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01' }], activeTabId: 'terminal:s-01' },
+          activeGroupId: 'g1',
+          closedTabs: [],
+        },
+      },
+      hydrated: { [WORK_KEY]: true },
+      pending: {},
+      history: EMPTY_HISTORY,
+      mru: {},
+      navigating: false,
+    });
+    useProvidersStore.setState({ providers: [{ id: 'qwen', label: 'Qwen Code', available: true, family: 'qwen', version: '0.27.2', limits: null } as never], loaded: true });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.4.0', methods: FEED_METHODS, features: ['feed-qwen'] } as never });
+    activity('blocked');
+    renderBody({ ...makeSession('s-01', 'S01'), provider: 'qwen' });
+    setFeed([prompt('p1', 'hi')]);
+    settle();
+    expect(screen.getByTestId('chat-waiting-banner').textContent).toContain('Waiting for approval in the terminal');
+  });
+
+  it('an OpenCode session blocked without a card shows "Waiting for approval in the terminal"', () => {
+    useLayoutStore.setState({
+      activeWorkKey: WORK_KEY,
+      layouts: {
+        [WORK_KEY]: {
+          root: { type: 'group', id: 'g1', tabs: [{ kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01' }], activeTabId: 'terminal:s-01' },
+          activeGroupId: 'g1',
+          closedTabs: [],
+        },
+      },
+      hydrated: { [WORK_KEY]: true },
+      pending: {},
+      history: EMPTY_HISTORY,
+      mru: {},
+      navigating: false,
+    });
+    useProvidersStore.setState({ providers: [{ id: 'opencode', label: 'OpenCode', available: true, family: 'opencode', version: '2.2.7', limits: null } as never], loaded: true });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.4.0', methods: FEED_METHODS, features: ['feed-opencode'] } as never });
+    activity('blocked');
+    renderBody({ ...makeSession('s-01', 'S01'), provider: 'opencode' });
+    setFeed([prompt('p1', 'hi')]);
+    settle();
+    expect(screen.getByTestId('chat-waiting-banner').textContent).toContain(S.chat.waitingBanner.opencodeApproval);
+  });
+
   it('blocked без pending-карточки — баннер есть через 300 мс; клик уводит вкладку в терминал', () => {
     useLayoutStore.setState({
       activeWorkKey: WORK_KEY,
@@ -657,6 +936,362 @@ describe('ChatView — баннер ожидания в терминале (ку
     renderBody(makeSession('s-01', 'S01'));
     setFeed([prompt('p1', 'hi')]);
     settle(1000);
+    expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+  });
+});
+
+describe('ChatView — панель вопроса терминала (план 2026-11-18, задача 2)', () => {
+  const card = (): Extract<FeedItem, { kind: 'permission' }> => ({
+    id: 'card-1',
+    at: AT,
+    kind: 'permission',
+    cardId: 'card-1',
+    state: 'pending',
+    toolUseId: null,
+    toolName: 'Bash',
+    toolInput: { command: 'ls' },
+    suggestions: [],
+    notified: false,
+  });
+  const need = (kind: 'approval' | 'startup') => ({ kind, since: AT, detail: null, resetsAt: null, window: null, account: null }) as const;
+  const wait = (value: 'blocked' | 'idle', withNeed?: 'approval' | 'startup'): void =>
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, value, withNeed === undefined ? {} : { need: need(withNeed) })]) });
+  const settle = async (ms = 300): Promise<void> => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  let disposeFeed: (() => void) | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    bridge.setHandler('pty.screenText', () => ({ lines: ['', 'Trust this folder?', ''] }));
+    bridge.setHandler('kimi.getState', () => ({ requests: [], config: [] }));
+  });
+  afterEach(() => {
+    disposeFeed?.();
+    disposeFeed = undefined;
+    vi.useRealTimers();
+  });
+
+  it.each(['qwen', 'custom-qwen-test'])('never mounts raw PTY or waiting banners across delayed %s questions and review', async provider => {
+    disposeFeed = useFeedStore.getState().init(bridge);
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+      methods: [...FEED_METHODS, 'pty.screenText', 'feed.decide'], features: ['feed-qwen'] } });
+    useProvidersStore.setState({ providers: [], loaded: false });
+    const mounted: string[] = [];
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement)) continue;
+        for (const el of [node, ...node.querySelectorAll('[data-testid]')]) {
+          const id = el.getAttribute('data-testid');
+          if (id === 'chat-terminal-prompt' || id === 'terminal-body' || id === 'chat-waiting-banner') mounted.push(id);
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      // Generic blocked activity can be published before Qwen's question classification.
+      wait('blocked', 'approval');
+      renderBody(makeSession('s-01', provider, { provider }), 'chat');
+      await settle(1500);
+      expect(screen.getByTestId('tab-view-pending')).toBeDefined();
+      expect(mounted).toEqual([]);
+      act(() => useProvidersStore.setState({ providers: [{ id: provider, label: provider, available: true,
+        family: 'qwen', version: '0.27.2', limits: null }], loaded: true }));
+      await settle(1500);
+      expect(mounted).toEqual([]);
+      expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+      act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'blocked', {
+        need: { ...need('approval'), kind: 'question' },
+      })]) }));
+      await settle(1500);
+      const question: FeedQuestionCard = { id: 'q1', cardId: 'q1', at: AT, state: 'pending', kind: 'question',
+        toolName: 'AskUserQuestion', toolUseId: null, toolInput: {}, questions: [{ question: 'Which colour?', header: null,
+          options: [{ label: 'Blue', description: null }, { label: 'Green', description: null }], multiSelect: false }] };
+      setFeed([question]);
+      await settle(0);
+      expect(within(screen.getByTestId('chat-pending-cards')).getByTestId('chat-card').textContent).toContain('Which colour?');
+      expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+      bridge.setHandler('feed.decide', () => {
+        setFeed([{ ...question, state: 'answered', answers: { 'Which colour?': 'Green' } }], 2);
+        return { applied: true, state: 'answered' };
+      });
+      fireEvent.click(screen.getByRole('radio', { name: 'Green' }));
+      fireEvent.click(screen.getByTestId('card-submit'));
+      await settle(1500);
+      expect(screen.queryByTestId('chat-pending-cards')).toBeNull();
+      expect(bridge.calls.find(call => call.method === 'feed.decide')?.params).toMatchObject({
+        cardId: 'q1', decision: { kind: 'question', answers: { 'Which colour?': 'Green' } },
+      });
+      const second = { ...question, id: 'q2', cardId: 'q2', questions: [{ ...question.questions[0]!, question: 'Which shape?' }] };
+      setFeed([{ ...question, state: 'answered' }, second], 3);
+      await settle(1500);
+      expect(within(screen.getByTestId('chat-pending-cards')).getByTestId('chat-card').textContent).toContain('Which shape?');
+      setFeed([{ ...question, state: 'answered' }, { ...second, state: 'answered' }], 4);
+      await settle(1500);
+      const review = { ...question, id: 'review', cardId: 'review', questions: [{ ...question.questions[0]!,
+        question: 'Ready to submit your answers?', options: [{ label: 'Submit answers', description: null }, { label: 'Cancel', description: null }] }] };
+      setFeed([{ ...question, state: 'answered' }, { ...second, state: 'answered' }, review], 5);
+      await settle(1500);
+      expect(within(screen.getByTestId('chat-pending-cards')).getByTestId('chat-card').textContent).toContain('Ready to submit your answers?');
+      expect(mounted).toEqual([]);
+      expect(bridge.calls.filter(call => call.method === 'pty.screenText')).toEqual([]);
+      expect(bridge.notified.filter(call => call.method === 'pty.input')).toEqual([]);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it.each(['qwen', 'custom-qwen-test'])('keeps %s question waits safe while provider family hydrates', async provider => {
+    hostWith([...FEED_METHODS, 'pty.screenText']);
+    useProvidersStore.setState({ providers: [], loaded: false });
+    wait('blocked');
+    // Exercise ChatView itself while metadata for an already open Chat is refreshed.
+    render(<ChatView workKey="/tmp/p w-01" tab={{ kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01', view: 'chat' }}
+      sessionRef={REF} visible live bridge={bridge} sendDeps={sendDeps} provider={provider} storedModel={null} storedEffort={null} />);
+    await settle(1500);
+    act(() => useProvidersStore.setState({ providers: [{ id: provider, label: provider, available: true, version: '0.27.2', limits: null }], loaded: true }));
+    await settle(1500);
+    act(() => useProvidersStore.setState({ providers: [{ id: provider, label: provider, available: true, family: 'qwen', version: '0.27.2', limits: null }] }));
+    await settle(1500);
+    expect(bridge.calls.filter(call => call.method === 'pty.screenText')).toEqual([]);
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+    expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+  });
+
+  it('keeps manual Terminal navigation available for an unrecognised Qwen question', async () => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+      methods: [...FEED_METHODS, 'pty.screenText'], features: ['feed-qwen'] } });
+    useProvidersStore.setState({ providers: [{ id: 'qwen', label: 'Qwen', available: true, family: 'qwen', version: '0.27.2', limits: null }], loaded: true });
+    const key = '/tmp/p w-01';
+    const tab = { kind: 'terminal' as const, id: 'terminal:s-01', sessionId: 's-01', view: 'chat' as const };
+    const originalLayout = useLayoutStore.getState();
+    try {
+      originalLayout.drop(key);
+      originalLayout.hydrate(key, openTab(emptyLayout(), tab));
+      wait('blocked');
+      const session = makeSession('s-01', 'Qwen', { provider: 'qwen' });
+      const view = renderBody(session, 'chat');
+      await settle(1500);
+      expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+      fireEvent.click(segment('Terminal'));
+      const result = findTab(useLayoutStore.getState().layouts[key]!, tab.id);
+      expect(result?.group.tabs[result.index]).toMatchObject({ view: 'terminal' });
+      view.rerender(body(session, 'terminal'));
+      expect(segment('Terminal').getAttribute('aria-checked')).toBe('true');
+      expect(screen.getByTestId('terminal-body')).toBeDefined();
+      expect(screen.queryByTestId('chat-view')).toBeNull();
+    } finally {
+      useLayoutStore.setState(originalLayout);
+    }
+  });
+
+  it.each(['startup', 'sign-in'] as const)('retains Qwen %s terminal fallback', async kind => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+      methods: [...FEED_METHODS, 'pty.screenText'], features: ['feed-qwen'] } });
+    useProvidersStore.setState({ providers: [{ id: 'qwen', label: 'Qwen', available: true, family: 'qwen', version: '0.27.2', limits: null }], loaded: true });
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'blocked', { need: { ...need('startup'), kind } })]) });
+    renderBody(makeSession('s-01', 'Qwen', { provider: 'qwen' }), 'chat');
+    await settle(300);
+    expect(screen.getByTestId('chat-terminal-prompt')).toBeDefined();
+  });
+
+  it.each([false, true])('keeps the Kimi draft and uses provider options without raw answer controls (shared=%s)', async (shared) => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+      methods: [...FEED_METHODS, 'pty.screenText', 'kimi.getState', 'feed.decide', 'feed.interrupt'],
+      features: [KIMI_PTY_GENERATION_FEATURE, ...(shared ? ['kimi-shared-terminal'] : [])] } });
+    useProvidersStore.setState({ providers: [{ id: 'kimi', label: 'Kimi Code', available: true, version: null, limits: null }], loaded: true });
+    const earlier = prompt('p1', 'review notes');
+    bridge.setHandler('feed.subscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.unsubscribe', () => ({ ok: true }));
+    bridge.setHandler('kimi.getState', () => ({ requests: [], config: [{
+      id: 'model', name: 'ACP model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'Kimi A' }],
+    }] }));
+    bridge.setHandler('feed.snapshot', () => ({ schemaVersion: 1, mode: null, revision: 1, items: [earlier] }));
+    bridge.setHandler('feed.decide', () => ({ applied: true, state: 'allowed' }));
+    disposeFeed = useFeedStore.getState().init(bridge);
+    useFeedStore.getState().open(REF);
+    renderBody(makeSession('s-01', 'Kimi', { provider: 'kimi' }), 'chat');
+    const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: S.chat.composer.kimiLabel });
+    fireEvent.change(field, { target: { value: 'my unsent follow-up' } });
+    act(() => wait('blocked', 'approval'));
+    await settle(1000);
+
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+    if (shared) {
+      const key = '/tmp/p w-01';
+      const tab = { id: 'terminal:s-01', kind: 'terminal' as const, sessionId: REF.sessionId, view: 'chat' as const };
+      const originalLayout = useLayoutStore.getState();
+      try {
+        originalLayout.drop(key);
+        originalLayout.hydrate(key, openTab(emptyLayout(), tab));
+        fireEvent.click(screen.getByRole('button', { name: S.chat.waitingBanner.open }));
+        const result = findTab(useLayoutStore.getState().layouts[key]!, tab.id);
+        expect(result?.group.tabs[result.index]).toMatchObject({ view: 'terminal' });
+      } finally {
+        useLayoutStore.setState(originalLayout);
+      }
+      expect(screen.queryByRole('button', { name: /Kimi A/ })).toBeNull();
+      expect(bridge.calls.some(({ method }) => method === 'kimi.getState')).toBe(false);
+    } else {
+      expect(screen.getByTestId('chat-waiting-banner').textContent).toBe(S.chat.kimi.waitingForRequest);
+      expect(screen.queryByTestId('chat-waiting-open')).toBeNull();
+    }
+    expect(bridge.calls.some(({ method }) => method === 'pty.screenText')).toBe(false);
+    expect(field.value).toBe('my unsent follow-up');
+
+    act(() => bridge.emit('feed.changed', { ref: REF, mode: null, revision: 2, decisions: 'window', removed: [],
+      upsert: [{ ...card(), id: 'kimi:request', cardId: 'kimi:request', permissionOptions: [
+        { name: 'Approve Kimi request', optionId: 'once', kind: 'allow_once' },
+        { name: 'Reject this tool', optionId: 'reject-this-tool', kind: 'reject_once' },
+      ] }],
+    }));
+    await settle();
+    expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reject this tool' })).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve Kimi request' }));
+    await settle(0);
+    expect(bridge.calls).toContainEqual({ method: 'feed.decide', params: {
+      ref: REF, cardId: 'kimi:request', decision: { kind: 'permission', behavior: 'allow', optionId: 'once' },
+    } });
+    expect(bridge.notified.some(({ method }) => method === 'pty.input')).toBe(false);
+    expect(field.value).toBe('my unsent follow-up');
+  });
+
+  it.each(['kimi', 'claude'] as const)('keeps the raw prompt for compatible %s hosts', async (provider) => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+      methods: [...FEED_METHODS, 'pty.screenText', 'kimi.getState'], features: [provider === 'kimi' ? KIMI_NATIVE_TERMINAL_FEATURE : KIMI_PTY_GENERATION_FEATURE] } });
+    if (provider === 'kimi') {
+      useProvidersStore.setState({ providers: [{ id: 'kimi', label: 'Kimi Code', available: true, version: null, limits: null }], loaded: true });
+    }
+    wait('blocked');
+    renderBody(makeSession('s-01', 'S01', { provider }), 'chat');
+    setFeed([prompt('p1', 'hi')]);
+    await settle();
+    fireEvent.click(screen.getByTestId('chat-terminal-prompt-escape'));
+    expect(bridge.notified).toContainEqual({ method: 'pty.input', params: { ref: REF, data: '\x1b' } });
+  });
+
+  it('хост знает pty.screenText: при ожидании — панель с текстом экрана, прежнего баннера нет', async () => {
+    hostWith([...FEED_METHODS, 'pty.screenText']);
+    wait('blocked');
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'hi')]);
+    await settle();
+    expect(screen.getByTestId('chat-terminal-prompt')).not.toBeNull();
+    expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+    expect(screen.getByTestId('chat-terminal-prompt-screen').textContent).toBe('Trust this folder?');
+    expect(screen.getByTestId('chat-terminal-prompt-title').textContent).toBe(S.chat.waitingBanner.text);
+  });
+
+  it('заголовок — причина ожидания из needReason, когда нужда известна', async () => {
+    hostWith([...FEED_METHODS, 'pty.screenText']);
+    wait('blocked', 'approval');
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'hi')]);
+    await settle();
+    expect(screen.getByTestId('chat-terminal-prompt-title').textContent).toBe('Waiting for your approval in its terminal');
+  });
+
+  it('хост без pty.screenText: прежний баннер, панели нет, запросов экрана нет', async () => {
+    hostWith(FEED_METHODS);
+    wait('blocked');
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'hi')]);
+    await settle(1000);
+    expect(screen.getByTestId('chat-waiting-banner').textContent).toContain(S.chat.waitingBanner.text);
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+    expect(bridge.calls.filter((c) => c.method === 'pty.screenText')).toHaveLength(0);
+  });
+
+  it('ждущая карточка в ленте — нет ни панели, ни баннера', async () => {
+    hostWith([...FEED_METHODS, 'pty.screenText']);
+    wait('blocked');
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([card()]);
+    await settle(1000);
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+    expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
+  });
+
+  it('renders the Codex hook warning and three explicit choices in Chat before the first turn', async () => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [...FEED_METHODS, 'pty.screenText', 'feed.decide'], features: ['feed-codex'] } });
+    useProvidersStore.setState({ providers: [{ id: 'codex', label: 'Codex', available: true, version: '0.166.0', limits: null }], loaded: true });
+    wait('blocked', 'startup');
+    const answer = "Continue without trusting (hooks won't run)";
+    const card: FeedQuestionCard = {
+      id: 'codex-startup:test', cardId: 'codex-startup:test', kind: 'question', at: AT, state: 'pending',
+      via: 'terminal', toolName: 'codex_startup', toolUseId: null, toolInput: {},
+      questions: [{ header: 'Hooks need review', question: '1 hook is new or changed. Hooks can run outside the sandbox after you trust them.',
+        multiSelect: false, field: { id: 'answer', type: 'choice', required: true },
+        options: ['Review hooks', 'Trust all and continue', answer].map(label => ({ label, description: null })) }],
+    };
+    bridge.setHandler('feed.subscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.unsubscribe', () => ({ ok: true }));
+    bridge.setHandler('feed.snapshot', () => ({ schemaVersion: 1, mode: null, revision: 1, decisions: 'window', items: [card] }));
+    bridge.setHandler('feed.decide', () => ({ applied: true, state: 'answered' }));
+    disposeFeed = useFeedStore.getState().init(bridge);
+    useFeedStore.getState().open(REF);
+    renderBody(makeSession('s-01', 'Codex', { provider: 'codex' }), 'chat');
+    await settle();
+    const dock = screen.getByTestId('chat-pending-cards');
+    expect(dock.nextElementSibling).toBe(screen.getByTestId('chat-composer'));
+    expect(within(dock).getByTestId('chat-card')).toBeTruthy();
+    expect(screen.getByText('Hooks need review')).toBeTruthy();
+    expect(screen.getByTestId('chat-card').textContent).toContain('Hooks can run outside the sandbox');
+    expect(screen.getAllByTestId('card-option')).toHaveLength(3);
+    expect(screen.queryByTestId('card-other')).toBeNull();
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
+    expect((screen.getByTestId('card-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: answer }));
+    fireEvent.click(screen.getByTestId('card-submit'));
+    expect(bridge.calls.find(call => call.method === 'feed.decide')?.params).toMatchObject({
+      cardId: card.id, decision: { kind: 'question', answers: {}, values: { answer } },
+    });
+  });
+
+  it.each(['qwen', 'kimi'] as const)('keeps active %s requests above the composer and restores answered cards to history', async provider => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test', methods: [...FEED_METHODS, 'feed.decide', 'kimi.getState'],
+      features: provider === 'qwen' ? ['feed-qwen'] : [KIMI_PTY_GENERATION_FEATURE, 'kimi-shared-terminal'] } });
+    useProvidersStore.setState({ providers: [{ id: provider, label: provider, available: true, family: provider,
+      version: provider === 'qwen' ? '0.27.2' : '2.7.3', limits: null }], loaded: true });
+    renderBody(makeSession('s-01', provider, { provider }), 'chat');
+    const question: FeedQuestionCard = { id: 'question', cardId: 'question', at: AT, state: 'pending', kind: 'question',
+      toolName: 'AskUserQuestion', toolUseId: null, toolInput: {}, questions: [{ question: 'Which file?', header: null,
+        options: [{ label: 'README.md', description: null }, { label: 'CHANGELOG.md', description: null }], multiSelect: false }] };
+    const history = Array.from({length: 100}, (_, i) => text('message-' + i, 'Message ' + i));
+    setFeed([...history, question, card()]);
+    await settle();
+    const dock = screen.getByTestId('chat-pending-cards');
+    expect(dock.nextElementSibling).toBe(screen.getByTestId('chat-composer'));
+    expect(within(dock).getAllByTestId('chat-card')).toHaveLength(2);
+    expect(within(screen.getByTestId('chat-feed')).queryByTestId('chat-card')).toBeNull();
+    const field = within(screen.getByTestId('chat-composer')).getByRole<HTMLTextAreaElement>('textbox');
+    fireEvent.change(field, { target: { value: 'my draft' } });
+    setFeed([...history, { ...question, state: 'answered', answers: { 'Which file?': 'README.md' } }, card()], 2);
+    await settle();
+    expect(within(dock).getAllByTestId('chat-card')).toHaveLength(1);
+    expect(within(screen.getByTestId('chat-feed')).getByTestId('chat-card').dataset.cardState).toBe('answered');
+    expect(field.value).toBe('my draft');
+  });
+
+  it('нужда вида startup показывает панель, даже если активность не blocked', async () => {
+    hostWith([...FEED_METHODS, 'pty.screenText']);
+    wait('idle', 'startup');
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'hi')]);
+    await settle();
+    expect(screen.getByTestId('chat-terminal-prompt-title').textContent).toBe('Waiting in its terminal since launch (sign-in, folder trust or another startup screen)');
+  });
+
+  it('нужда startup без pty.screenText баннера не добавляет', async () => {
+    hostWith(FEED_METHODS);
+    wait('idle', 'startup');
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'hi')]);
+    await settle(1000);
+    expect(screen.queryByTestId('chat-terminal-prompt')).toBeNull();
     expect(screen.queryByTestId('chat-waiting-banner')).toBeNull();
   });
 });
@@ -761,6 +1396,26 @@ describe('ChatView — меню режима (кусок 4a, решения К �
 });
 
 describe('ChatView — индикатор работы и Resume (живая проверка 2026-10-02)', () => {
+  it('shows a shared Kimi turn before the Chat feed catches up and stops labeling it working on block or end', () => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+      methods: FEED_METHODS, features: ['kimi-shared-terminal'] } });
+    renderBody(makeSession('s-01', 'Kimi', { provider: 'kimi' }), 'chat');
+    setFeed([prompt('old', 'Previous turn'), turn('old-end')]);
+    const setActivity = (value: 'working' | 'blocked' | 'unseen', turnEndedAt?: string) =>
+      act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, value, { turnEndedAt })]) }));
+    setActivity('working');
+    expect(screen.getByTestId('chat-working').textContent).toContain(S.chat.working);
+
+    setFeed([prompt('new', 'Think')], 2);
+    setActivity('blocked');
+    expect(screen.queryByTestId('chat-working')).toBeNull();
+    setActivity('working');
+    expect(screen.getByTestId('chat-working')).toBeTruthy();
+    setActivity('unseen', AT);
+    expect(screen.queryByTestId('chat-working')).toBeNull();
+    expect(screen.queryByTestId('chat-stop')).toBeNull();
+  });
+
   it('shows retry attempts with Stop available, then clears the countdown on recovery or failure', () => {
     renderBody(makeSession('s-01', 'S01'));
     const retry: FeedItem = {
@@ -1440,9 +2095,8 @@ describe('ChatView — вложения в поле ввода (живая пр�
     expect(field().value).toBe('');
     expect(chips()).toEqual([]);
     expect(document.activeElement).toBe(field());
-    // Без хода — серый «Waiting» уходит, как только хост ответил: промпт придёт хуком сразу.
     await act(async () => {});
-    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(within(screen.getByTestId('chat-queued')).getAllByTestId('chat-attachment')).toHaveLength(2);
   });
 
   it('одни вложения без текста отправляются: Send доступна, уходят только упоминания, Enter в пустом поле — то же', async () => {
@@ -1522,6 +2176,137 @@ describe('ChatView — очередь отправки', () => {
     bridge.calls.filter((call) => call.method === 'pty.send').map((call) => (call.params as { text: string }).text);
   const states = (): Array<string | null> => screen.queryAllByTestId('chat-queued').map((node) => node.getAttribute('data-state'));
 
+  it('сообщение сразу в ленте и остаётся тем же пузырём от отправки до промпта', async () => {
+    let answer!: (result: SendResult) => void;
+    bridge.setHandler('pty.send', () => new Promise<SendResult>((resolve) => (answer = resolve)));
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([]);
+    type('hello');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    const bubble = screen.getByTestId('chat-queued');
+    expect(bubble.textContent).toContain('hello');
+    expect(field().value).toBe('');
+
+    await act(async () => answer({ inserted: true, submitted: true, reason: null }));
+    expect(screen.getByTestId('chat-queued')).toBe(bubble);
+    expect(bubble.textContent).toContain(S.chat.submitted);
+    expect(screen.queryByTestId('chat-prompt')).toBeNull();
+
+    setFeed([prompt('p1', 'hello')], 2);
+    expect(screen.getByTestId('chat-prompt')).toBe(bubble);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+  });
+
+  it('Qwen: терминал уже занят, лента ещё нет — принятый в очередь текст не пропадает', async () => {
+    const session = makeSession('s-01', 'Qwen Code', { provider: 'qwen' });
+    useProvidersStore.setState({
+      providers: [{ id: 'qwen', label: 'Qwen Code', available: true, family: 'qwen', version: '0.27.2', limits: null }],
+    });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.4.0', methods: FEED_METHODS, features: ['feed-qwen'] } });
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [session] })] });
+    useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true });
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    const view = renderBody(session);
+    const before = [prompt('p0', 'previous'), turn('u0')];
+    setFeed(before);
+
+    const composer = screen.getByRole('textbox', { name: S.chat.composer.qwenLabel });
+    fireEvent.change(composer, { target: { value: 'follow-up' } });
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    const bubble = screen.getByTestId('chat-queued');
+    await act(async () => {});
+    expect(sentTexts()).toEqual(['follow-up']);
+    expect(screen.getByTestId('chat-queued')).toBe(bubble);
+    expect(bubble.getAttribute('data-state')).toBe('submitted');
+
+    const running: FeedItem[] = [
+      ...before,
+      prompt('p1', 'run a command'),
+      { id: 'bash', at: AT, kind: 'tool', name: 'Bash', toolUseId: 'bash', input: { command: 'git commit' }, status: 'running' },
+    ];
+    setFeed(running, 2);
+    view.rerender(body(session, 'terminal'));
+    expect(screen.queryByTestId('chat-view')).toBeNull();
+    view.rerender(body(session, 'chat'));
+    setFeed(running, 3);
+    const restored = screen.getByTestId('chat-queued');
+    expect(restored.textContent).toContain('follow-up');
+
+    setFeed([...running, turn('u1'), prompt('p2', 'follow-up')], 4);
+    expect(screen.getAllByTestId('chat-prompt').at(-1)).toBe(restored);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(sentTexts()).toEqual(['follow-up']);
+  });
+
+  it('local — обычный пузырь с действиями, переживает размонтирование и позднее подтверждение', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    const session = makeSession('s-01', 'S01');
+    const view = renderBody(session);
+    setFeed([]);
+    type('follow-up');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await act(async () => {});
+    const bubble = screen.getByTestId('chat-queued');
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'working')]), loaded: true }));
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle')]), loaded: true }));
+    expect(screen.getByTestId('chat-prompt')).toBe(bubble);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(within(bubble).getByRole('button', { name: S.chat.actions.copy })).not.toBeNull();
+    expect(within(bubble).getByRole('button', { name: S.chat.actions.sendAgain })).not.toBeNull();
+    view.rerender(body(session, 'terminal'));
+    view.rerender(body(session, 'chat'));
+    setFeed([]);
+    const restored = screen.getByTestId('chat-prompt');
+    expect(restored.textContent).toContain('follow-up');
+    setFeed([prompt('p1', 'Call check_inbox.follow-up')], 2);
+    expect(screen.getAllByTestId('chat-prompt')).toEqual([restored]);
+    setFeed([], 3);
+    expect(screen.getAllByTestId('chat-prompt')).toEqual([restored]);
+    expect(restored.textContent).toContain('follow-up');
+    expect(sentTexts()).toEqual(['follow-up']);
+  });
+
+  it('промпт до ответа на pty.send сменяет серое состояние без дубля', async () => {
+    let answer!: (result: SendResult) => void;
+    bridge.setHandler('pty.send', () => new Promise<SendResult>((resolve) => (answer = resolve)));
+    renderBody(makeSession('s-01', 'S01'));
+    const previous = [prompt('p0', 'repeat'), turn('u0')];
+    setFeed(previous);
+    type('repeat');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    const bubble = screen.getByTestId('chat-queued');
+    expect(screen.getByTestId('chat-prompt')).not.toBe(bubble);
+
+    setFeed([...previous, prompt('p1', 'repeat')], 2);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(screen.getAllByTestId('chat-prompt')[1]).toBe(bubble);
+    await act(async () => answer({ inserted: true, submitted: true, reason: null }));
+    expect(screen.getAllByTestId('chat-prompt')[1]).toBe(bubble);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+  });
+
+  it('два одинаковых сообщения подтверждаются по одному и в порядке отправки', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([]);
+    for (let index = 0; index < 2; index += 1) {
+      type('repeat');
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      await act(async () => {});
+    }
+    const bubbles = screen.getAllByTestId('chat-queued');
+    expect(bubbles).toHaveLength(2);
+    setFeed([prompt('p1', 'repeat')], 2);
+    expect(screen.getByTestId('chat-prompt')).toBe(bubbles[0]);
+    expect(screen.getByTestId('chat-queued')).toBe(bubbles[1]);
+
+    setFeed([prompt('p1', 'repeat'), turn('u1'), prompt('p2', 'repeat')], 3);
+    const confirmed = screen.getAllByTestId('chat-prompt');
+    expect(confirmed[0]).toBe(bubbles[0]);
+    expect(confirmed[1]).toBe(bubbles[1]);
+    expect(screen.queryByTestId('chat-queued')).toBeNull();
+  });
+
   it('окончательный отказ — поле пустое, серый «Not sent» с Retry и ×; Retry шлёт снова', async () => {
     bridge.setHandler('pty.send', () => ({ inserted: false, submitted: false, reason: 'no-paste-mode' }));
     renderBody(makeSession('s-01', 'S01'));
@@ -1537,6 +2322,9 @@ describe('ChatView — очередь отправки', () => {
     fireEvent.click(within(grey).getByRole('button', { name: S.common.retry }));
     await act(async () => {});
     expect(sentTexts()).toEqual(['важное', 'важное']);
+    expect(screen.getByTestId('chat-queued')).toBe(grey);
+    setFeed([prompt('p1', 'важное')], 2);
+    expect(screen.getByTestId('chat-prompt')).toBe(grey);
     expect(screen.queryByTestId('chat-queued')).toBeNull();
   });
 
@@ -1556,7 +2344,7 @@ describe('ChatView — очередь отправки', () => {
     fireEvent.click(within(screen.getAllByTestId('chat-queued')[0]!).getByRole('button', { name: S.outbox.remove }));
     await act(async () => {});
     expect(sentTexts()).toEqual(['first', 'second']);
-    expect(states()).toEqual([]);
+    expect(states()).toEqual(['submitted']);
   });
 
   it('три сообщения подряд — pty.send строго по одному и по порядку; кнопка — Queue, пока очередь не пуста', async () => {
@@ -1591,6 +2379,8 @@ describe('ChatView — очередь отправки', () => {
     expect(sentTexts()).toEqual(['one', 'two']);
     await act(async () => answer({ inserted: true, submitted: true, reason: null }));
     renderBody(makeSession('s-01', 'S01'));
+    expect(states()).toEqual(['submitted', 'submitted']);
+    setFeed([prompt('p1', 'one'), turn('u1'), prompt('p2', 'two')], 2);
     expect(states()).toEqual([]);
   });
 
@@ -1625,10 +2415,44 @@ describe('ChatView — очередь отправки', () => {
       fireEvent.click(within(screen.getByTestId('chat-queued')).getByRole('button', { name: S.common.retry }));
       await act(async () => {});
       expect(requestedAts()).toEqual([sentAt, sentAt, sentAt, retriedAt]);
-      expect(states()).toEqual([]);
+      expect(states()).toEqual(['submitted']);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('Reply у ответа модели: цитата — плашкой над полем, уходит блоком «> …» перед текстом, в пузыре — свёрнутой; × убирает', async () => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    renderBody(makeSession('s-01', 'S01'));
+    const answer = `${'длинный ответ '.repeat(30)}конец`;
+    setFeed([prompt('p1', 'вопрос'), text('t1', answer), turn('u1')]);
+    const reply = (): void => {
+      fireEvent.click(within(screen.getByTestId('chat-text')).getByRole('button', { name: S.chat.actions.reply }));
+    };
+    reply();
+    const quote = replyQuote(answer, '');
+    expect(quote.endsWith('…')).toBe(true);
+    expect(screen.getByTestId('reply-plate').textContent).toBe(quote);
+    fireEvent.click(screen.getByRole('button', { name: S.chat.reply.remove }));
+    expect(screen.queryByTestId('reply-plate')).toBeNull();
+
+    reply();
+    // Слэш-команда уходит без цитаты, плашка остаётся до следующего сообщения.
+    type('/compact');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await act(async () => {});
+    expect(sentTexts()).toEqual(['/compact']);
+    expect(screen.getByTestId('reply-plate').textContent).toBe(quote);
+    type('уточни');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await act(async () => {});
+    expect(sentTexts()).toEqual(['/compact', withQuote(quote, 'уточни')]);
+    expect(screen.queryByTestId('reply-plate')).toBeNull();
+
+    setFeed([prompt('p1', 'вопрос'), text('t1', answer), turn('u1'), prompt('p2', withQuote(quote, 'уточни'))], 2);
+    const bubble = screen.getAllByTestId('chat-prompt').at(-1) as HTMLElement;
+    expect(within(bubble).getByTestId('chat-prompt-quote').textContent).toBe(quote);
+    expect(within(bubble).getByTestId('chat-prompt-quote').className).toContain('line-clamp-3');
   });
 
   it('Send again под своим сообщением — тот же текст уходит через очередь', async () => {
@@ -1665,8 +2489,61 @@ describe('ChatView — очередь отправки', () => {
     expect(sentTexts()).toEqual([]);
   });
 
-  it('«Send now» отдаёт ждущее сообщение в CLI во время хода; ход закрылся — второе уходит само', async () => {
+  it('во время сжатия сообщение держит окно: серое с «Send now» и ×; сжатие кончилось — уходит один раз', async () => {
     bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    const compaction = (phase: 'running' | 'compacted'): void => {
+      const metrics = { tokensIn: null, tokensOut: null, durationMs: null, unread: 0, subagents: 0, model: null, compaction: phase };
+      useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle', { metrics })]), loaded: true });
+    };
+    goLive();
+    compaction('running');
+    renderBody(makeSession('s-01', 'S01'));
+    // Хост напечатал `/compact`: слэш-команда и заметка сжатия хода не открывают.
+    setFeed([prompt('p0', 'go'), turn('u0'), prompt('p1', '/compact'), { id: 'n1', at: AT, kind: 'notice', notice: { type: 'compact', phase: 'pre', trigger: 'manual' } }]);
+    type('later');
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await act(async () => {});
+    const grey = screen.getByTestId('chat-queued');
+    expect(grey.getAttribute('data-state')).toBe('waiting');
+    expect(within(grey).getByRole('button', { name: S.outbox.sendNow })).not.toBeNull();
+    expect(within(grey).getByRole('button', { name: S.outbox.remove })).not.toBeNull();
+    expect(sentTexts()).toEqual([]);
+    act(() => compaction('compacted'));
+    await act(async () => {});
+    expect(sentTexts()).toEqual(['later']);
+  });
+
+  it('письма, которые сессия ещё не забрала, — серыми в очереди без кнопок, с отправителем, комнатой и причиной; забрала — уходят', async () => {
+    const pending = (pendingLetters: PendingLetter[], compaction: 'running' | null = 'running'): void => {
+      const metrics = { tokensIn: null, tokensOut: null, durationMs: null, unread: pendingLetters.length, subagents: 0, model: null, mailWaiting: 'busy' as const, compaction, pendingLetters };
+      useActivityStore.setState({ byRef: activityMap([makeActivity(REF, 'idle', { metrics })]), loaded: true });
+    };
+    useWorksStore.setState({
+      entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [makeSession('s-01', 'S01'), makeSession('s-02', 'reviewer')], rooms: [makeRoom('r-01', 'Review room')] })],
+    });
+    const letters: PendingLetter[] = [
+      { id: 'm-1', from: 's-02', roomId: 'r-01', text: 'please review' },
+      { id: 'm-2', from: 'human', roomId: null, text: 'and mine' },
+    ];
+    pending(letters);
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p0', 'go'), turn('u0')]);
+    const rows = screen.getAllByTestId('chat-letter');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain(S.chat.letter.from('S02 reviewer', 'Review room'));
+    expect(rows[0]!.textContent).toContain('please review');
+    expect(rows[0]!.textContent).toContain(S.chat.letter.waiting(S.chat.letter.compacting));
+    expect(rows[1]!.textContent).toContain(S.chat.letter.from(S.chat.letter.you, null));
+    for (const row of rows) expect(within(row).queryAllByRole('button')).toEqual([]);
+    // Сжатия нет — причина та же, что в строке доставки комнаты.
+    act(() => pending(letters, null));
+    expect(screen.getAllByTestId('chat-letter')[0]!.textContent).toContain(S.chat.letter.waiting(S.rooms.mailWait.busy));
+    act(() => pending([]));
+    expect(screen.queryAllByTestId('chat-letter')).toEqual([]);
+  });
+
+  it.each([false, true])('«Send now» отправляет только выбранное сообщение и подтверждает его в ленте (steered=%s)', async (steered) => {
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null, ...(steered ? { steered: true } : {}) }));
     goLive();
     renderBody(makeSession('s-01', 'S01'));
     setFeed([prompt('p1', 'go')]);
@@ -1680,11 +2557,24 @@ describe('ChatView — очередь отправки', () => {
     fireEvent.click(within(second).getByRole('button', { name: S.outbox.sendNow }));
     await act(async () => {});
     expect(sentTexts()).toEqual(['second']);
-    // Ушедшее стало серым «Queued» CLI — без кнопок; первое всё ещё ждёт.
-    expect(states()).toEqual(['queued', 'waiting']);
-    setFeed([prompt('p1', 'go'), turn('u1'), prompt('p2', 'second'), turn('u2')], 2);
+    expect(bridge.calls.filter(c => c.method === 'pty.send').map(c => c.params)).toEqual([
+      expect.objectContaining({ text: 'second', intent: 'steer' }),
+    ]);
+    expect(states()).toEqual([steered ? 'submitted' : 'queued', 'waiting']);
+    expect(screen.getAllByTestId('chat-queued')[0]).toBe(second);
+    if (steered) {
+      const echoed = { ...prompt('p2', 'second'), steered: true } as const;
+      setFeed([prompt('p1', 'go'), echoed], 2);
+      expect(screen.getAllByTestId('chat-prompt')[1]).toBe(second);
+      expect(sentTexts()).toEqual(['second']);
+      setFeed([prompt('p1', 'go'), echoed, turn('u1')], 3);
+    } else {
+      setFeed([prompt('p1', 'go'), turn('u1'), prompt('p2', 'second'), turn('u2')], 2);
+    }
+    expect(screen.getAllByTestId('chat-prompt')[1]).toBe(second);
     await act(async () => {});
     expect(sentTexts()).toEqual(['second', 'first']);
+    expect(bridge.calls.filter(c => c.method === 'pty.send')[1]?.params).not.toHaveProperty('intent');
   });
 });
 
@@ -1764,8 +2654,10 @@ describe('ChatView — агенты: тулбар, прокрутка к кар�
     await act(async () => {});
     expect(request).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledWith(KEY, 'g1');
-    // Первая работающая — четвёртая строка: три по 100px над ней.
-    expect(feed.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 300 }));
+    // Ход законченный, карточка в свёрнутой группе: лента раскрывает группу и едет к шестой строке (prompt, статус, текст,
+    // заголовок группы, a0, a1). Над ней четыре замеренные строки по 100px и a0, которую только что показали и ещё
+    // не измерили, — она в оценке 56px.
+    expect(feed.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 456 }));
     expect(useChatUiStore.getState().reveal).toBeNull();
     // Прилипание к низу снято: человек читает выше.
     expect(screen.getByRole('button', { name: S.chat.jumpToLatest })).toBeTruthy();
@@ -1840,7 +2732,8 @@ describe('ChatView — агенты: тулбар, прокрутка к кар�
     expect(useChatUiStore.getState().reveal).toMatchObject({ agentId: 'g1' });
     setFeed([prompt('p1', 'go'), agent('a1', 'g1'), turn('u1')], 2);
     await act(async () => {});
-    expect(feed.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 100 }));
+    // prompt, статус хода и заголовок раскрытой группы — три строки над карточкой.
+    expect(feed.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 300 }));
     expect(useChatUiStore.getState().reveal).toBeNull();
   });
 
@@ -1862,8 +2755,7 @@ describe('ChatView — агенты: тулбар, прокрутка к кар�
     expect(bridge.calls.filter((call) => call.method === 'pty.send').map((call) => call.params)).toEqual([
       { ref: REF, text: 'meanwhile, a question', submit: true, requestedAt: expect.any(Number) },
     ]);
-    // Без хода — без серого элемента: промпт придёт хуком сразу.
-    expect(screen.queryByTestId('chat-queued')).toBeNull();
+    expect(screen.getByTestId('chat-queued').getAttribute('data-state')).toBe('submitted');
   });
 
   it('родитель проснулся по <task-notification> и работает сам (идущий вызов) — Stop на месте, как у любого хода', () => {
@@ -1877,6 +2769,35 @@ describe('ChatView — агенты: тулбар, прокрутка к кар�
     ]);
     expect(screen.getByTestId('chat-stop')).toBeTruthy();
     expect(running()).toBeNull();
+  });
+});
+
+describe('ChatView — Qwen Code', () => {
+  it('поле ввода подписано Qwen Code, а не Claude', () => {
+    useProvidersStore.setState({ providers: [{ id: 'qwen', label: 'Qwen Code', available: true, family: 'qwen', version: '0.27.2', limits: null } as never], loaded: true });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.4.0', methods: FEED_METHODS, features: ['feed-qwen'] } as never });
+    renderBody({ ...makeSession('s-01', 'S01'), provider: 'qwen' });
+    setFeed([prompt('p1', 'hi')]);
+    const field = screen.getByRole('textbox', { name: S.chat.composer.qwenLabel }) as HTMLTextAreaElement;
+    expect(field.placeholder).toBe(S.chat.composer.qwenPlaceholder);
+    expect(field.placeholder).toBe('Message Qwen Code — Enter to send');
+  });
+});
+
+describe('ChatView — OpenCode', () => {
+  const OC = [{ id: 'opencode', label: 'OpenCode', available: true, family: 'opencode', version: '2.2.7', limits: null } as never];
+  const connect = (): void => {
+    useProvidersStore.setState({ providers: OC, loaded: true });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.4.0', methods: FEED_METHODS, features: ['feed-opencode'] } as never });
+  };
+
+  it('the field is labelled OpenCode, not Claude', () => {
+    connect();
+    renderBody({ ...makeSession('s-01', 'S01'), provider: 'opencode' });
+    setFeed([prompt('p1', 'hi')]);
+    const field = screen.getByRole('textbox', { name: S.chat.composer.opencodeLabel }) as HTMLTextAreaElement;
+    expect(field.placeholder).toBe(S.chat.composer.opencodePlaceholder);
+    expect(field.placeholder).toBe('Message OpenCode — Enter to send');
   });
 });
 
@@ -1917,6 +2838,39 @@ describe('ChatView — Codex', () => {
     await act(async () => {});
     const sent = bridge.calls.filter((call) => call.method === 'pty.send').map((call) => call.params);
     expect(sent).toEqual([{ ref: REF, text: composeRoomMessage('hi', ['/tmp/a b.png']), submit: true, requestedAt: expect.any(Number) }]);
+  });
+
+  it.each(['pick', 'drop'])('Codex: %s отправляет копию изображения вместо исходного пути', async (via) => {
+    const source = via === 'pick' ? '/Library/Containers/Telegram/IMAGE 11:39.jpg' : '/fake/IMAGE 11:39.jpg';
+    const saved = '/h/drops/attachment.jpg';
+    const imported = vi.spyOn(bridge.app, 'importDropImage').mockResolvedValue(saved);
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+    if (via === 'pick') {
+      bridge.setChosenFiles([source, '/tmp/notes.txt']);
+      fireEvent.click(screen.getByTestId('chat-attach'));
+    } else {
+      fireEvent.drop(screen.getByTestId('chat-view'), { dataTransfer: { types: ['Files'], files: [new File([], 'IMAGE 11:39.jpg')] } });
+    }
+    await act(async () => {});
+    expect(imported).toHaveBeenCalledTimes(1);
+    expect(imported).toHaveBeenCalledWith(source);
+    fireEvent.change(field(), { target: { value: 'look' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await act(async () => {});
+    const sent = bridge.calls.find((call) => call.method === 'pty.send')?.params;
+    expect(sent).toMatchObject({ text: composeRoomMessage('look', via === 'pick' ? [saved, '/tmp/notes.txt'] : [saved]) });
+  });
+
+  it('Codex: отказ копирования виден сразу, исходный путь не становится вложением', async () => {
+    vi.spyOn(bridge.app, 'importDropImage').mockRejectedValue(new Error('Operation not permitted'));
+    bridge.setChosenFiles(['/Library/Containers/Telegram/photo.jpg']);
+    fireEvent.change(field(), { target: { value: 'draft' } });
+    fireEvent.click(screen.getByTestId('chat-attach'));
+    await act(async () => {});
+    expect(toast.error).toHaveBeenCalledWith(S.terminal.imageImportFailed);
+    expect(useChatUiStore.getState().attachments[refKey(REF)] ?? []).toEqual([]);
+    expect(field().value).toBe('draft');
+    expect(bridge.calls.some((call) => call.method === 'pty.send')).toBe(false);
   });
 
   describe('подсказка про хуки', () => {
@@ -2249,3 +3203,201 @@ describe('ChatView — история ↑/↓ (спека 2026-10-16, 3.2)', () 
   });
 });
 
+
+describe('ChatView — замена агента (баннер и разделители)', () => {
+  const need = (kind: 'limit' | 'sign-in', resetsAt: string | null = null) =>
+    ({ kind, since: '2026-10-30T10:00:00.000Z', detail: null, resetsAt, window: null, account: null }) as never;
+  const seed = (session: WorkSession): WorkSession => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/p', sessions: [session] })], branches: {}, loading: false, error: null });
+    renderBody(session);
+    setFeed([prompt('p1', 'hi')]);
+    return session;
+  };
+  const prompt = (id: string, text: string, at = '2026-10-30T09:00:00.000Z'): FeedItem => ({ id, at, kind: 'prompt', text, images: 0 }) as FeedItem;
+  const banner = (): string | null => screen.queryByTestId('chat-switch-banner')?.textContent ?? null;
+
+  afterEach(() => useSwitchAgentStore.setState({ ref: null }));
+
+  it('limit и sign-in — limit и sign-in; кнопка открывает диалог для сессии', () => {
+    hostWith([...FEED_METHODS, 'sessions.switchAgent']);
+    seed(makeSession('s-01', 'S01', { stuck: need('sign-in') }));
+    expect(banner()).toBe(`Claude Code needs a sign-in${S.chat.switchBanner.action}`);
+    cleanup();
+    seed(makeSession('s-01', 'S01', { stuck: need('limit') }));
+    expect(banner()).toBe(`Out of Claude Code usage${S.chat.switchBanner.action}`);
+    cleanup();
+    seed(makeSession('s-01', 'S01', { stuck: need('limit') }));
+    fireEvent.click(screen.getByTestId('chat-switch-open'));
+    expect(useSwitchAgentStore.getState().ref).toEqual(REF);
+  });
+
+  it('limit с часом сброса называет время', () => {
+    hostWith([...FEED_METHODS, 'sessions.switchAgent']);
+    const resetsAt = new Date(2026, 9, 30, 16, 27).toISOString();
+    seed(makeSession('s-01', 'S01', { stuck: need('limit', resetsAt) }));
+    expect(banner()).toContain('usage until');
+  });
+
+  it('идёт замена — «Switching to …» без кнопки; без sessions.switchAgent, у закрытой и autonomous баннера нет', () => {
+    hostWith([...FEED_METHODS, 'sessions.switchAgent']);
+    seed(makeSession('s-01', 'S01', { switching: { id: 'x', to: 'codex', since: '2026-10-30T10:00:00.000Z' } }));
+    expect(banner()).toBe('Switching to Codex…');
+    expect(screen.queryByTestId('chat-switch-open')).toBeNull();
+    cleanup();
+    seed(makeSession('s-01', 'S01', { stuck: need('limit'), lifecycle: 'closed' }));
+    expect(banner()).toBeNull();
+    cleanup();
+    seed(makeSession('s-01', 'S01', { stuck: need('limit'), workspace: { kind: 'clone', path: '/tmp/ws' } } as never));
+    expect(banner()).toBeNull();
+    cleanup();
+    hostWith(FEED_METHODS);
+    seed(makeSession('s-01', 'S01', { stuck: need('limit') }));
+    expect(banner()).toBeNull();
+  });
+
+  it('две замены — два разделителя с текстами по записям previousAgents', () => {
+    const binding = (provider: string, endedAt: string, reason: 'limit' | 'manual', requestedBy: string) => ({
+      provider, model: null, effort: null, providerSessionId: null, startedAt: null, endedAt, reason, requestedBy, carried: 'handover' as const,
+    });
+    seed(makeSession('s-01', 'S01', {
+      provider: 'claude',
+      model: 'opus',
+      previousAgents: [
+        binding('codex', new Date(2026, 9, 30, 10, 5).toISOString(), 'limit', 'human'),
+        binding('claude', new Date(2026, 9, 30, 11, 40).toISOString(), 'manual', 's-02'),
+      ],
+    }));
+    const texts = screen.getAllByTestId('chat-switch-divider').map((item) => item.textContent);
+    expect(texts).toEqual([
+      'Continued on Claude Code (codex: usage limit)'.replace('Claude Code', 'Claude Code · 10:05').replace('codex', 'Codex'),
+      'Continued on Claude Code · opus · 11:40 (Claude Code: switched by @s02)',
+    ]);
+  });
+});
+
+describe('ChatView — поиск ⌘F по ленте (план 2026-11-01, задача 9)', () => {
+  const tool = (id: string, output: string): FeedItem =>
+    ({ id, at: AT, kind: 'tool', toolUseId: id, name: 'Bash', input: { command: 'ls' }, status: 'done', response: { text: output, size: output.length, truncated: false } }) as FeedItem;
+
+  beforeEach(() => setVisibilityCheck(() => true));
+  afterEach(() => setVisibilityCheck());
+
+  it('просьба открыть поиск рисует полосу над лентой и ставит фокус в её поле; без просьбы полосы нет', () => {
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'hi'), text('t1', 'hello')]);
+    expect(screen.queryByTestId('chat-find')).toBeNull();
+    act(() => useChatUiStore.getState().openFind(refKey(REF)));
+    const bar = screen.getByTestId('chat-find');
+    expect(bar.parentElement).toBe(screen.getByTestId('chat-feed').parentElement);
+    expect(document.activeElement).toBe(within(bar).getByRole('textbox'));
+  });
+
+  it('набранное находит слово в выводе вызова из свёрнутого хода: 1/1, группа раскрыта, вывод на экране', () => {
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'go'), tool('c1', 'result with needle inside'), text('t1', 'done'), turn('u1')]);
+    expect(screen.queryAllByTestId('chat-tool')).toHaveLength(0);
+    act(() => useChatUiStore.getState().openFind(refKey(REF)));
+    fireEvent.change(within(screen.getByTestId('chat-find')).getByRole('textbox'), { target: { value: 'needle' } });
+    expect(screen.getByTestId('chat-find-count').textContent).toBe('1/1');
+    expect(screen.getByTestId('chat-tool-result').textContent).toBe('result with needle inside');
+  });
+
+  it('Esc закрывает полосу и возвращает фокус в поле сообщения; повторное открытие — пустая полоса', () => {
+    renderBody(makeSession('s-01', 'S01'));
+    setFeed([prompt('p1', 'hi')]);
+    act(() => useChatUiStore.getState().openFind(refKey(REF)));
+    const field = within(screen.getByTestId('chat-find')).getByRole('textbox');
+    fireEvent.change(field, { target: { value: 'hi' } });
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(screen.queryByTestId('chat-find')).toBeNull();
+    expect(useChatUiStore.getState().find[refKey(REF)]?.open).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Message to Claude' }));
+    act(() => useChatUiStore.getState().openFind(refKey(REF)));
+    expect((within(screen.getByTestId('chat-find')).getByRole('textbox') as HTMLInputElement).value).toBe('');
+  });
+
+  it('перемонтирование ChatView возвращает открытую полосу с набранным запросом; закрытая открывается пустой', () => {
+    const session = makeSession('s-01', 'S01');
+    const view = renderBody(session);
+    setFeed([prompt('p1', 'hi'), text('t1', 'hello there')]);
+    act(() => useChatUiStore.getState().openFind(refKey(REF)));
+    fireEvent.change(within(screen.getByTestId('chat-find')).getByRole('textbox'), { target: { value: 'hello' } });
+    view.unmount();
+    renderBody(session);
+    setFeed([prompt('p1', 'hi'), text('t1', 'hello there')]);
+    const field = within(screen.getByTestId('chat-find')).getByRole('textbox') as HTMLInputElement;
+    expect(field.value).toBe('hello');
+    expect(screen.getByTestId('chat-find-count').textContent).toBe('1/1');
+  });
+
+  describe('подсветка в окне с несколькими вкладками Chat', () => {
+    class FakeHighlight {
+      readonly ranges: Range[];
+      constructor(...ranges: Range[]) {
+        this.ranges = ranges;
+      }
+    }
+    const g = globalThis as unknown as { CSS?: unknown; Highlight?: unknown };
+    const original = { css: g.CSS, highlight: g.Highlight };
+    let registry: Map<string, unknown>;
+    beforeEach(() => {
+      registry = new Map();
+      g.CSS = { highlights: registry };
+      g.Highlight = FakeHighlight;
+    });
+    afterEach(() => {
+      g.CSS = original.css;
+      g.Highlight = original.highlight;
+    });
+
+    const tabBody = (session: WorkSession, active: boolean): JSX.Element => (
+      <TerminalBody workKey="/tmp/p w-01" tab={{ kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01' }} session={session} sessionRef={REF} active={active} bridge={bridge} sendDeps={sendDeps} />
+    );
+    const type = (value: string): void => {
+      fireEvent.change(within(screen.getByTestId('chat-find')).getByRole('textbox'), { target: { value } });
+    };
+
+    it('скрытая вкладка с открытой полосой общую подсветку окна не трогает', () => {
+      const session = makeSession('s-01', 'S01');
+      const view = render(tabBody(session, false));
+      setFeed([prompt('p1', 'hi'), text('t1', 'hello there')]);
+      const foreign = new FakeHighlight();
+      registry.set('chat-find', foreign);
+      act(() => useChatUiStore.getState().openFind(refKey(REF)));
+      type('hello');
+      // Ещё одна отрисовка скрытой вкладки (так её перерисовывает стрим).
+      setFeed([prompt('p1', 'hi'), text('t1', 'hello there, and more')], 2);
+      expect(registry.get('chat-find')).toBe(foreign);
+      expect(registry.has('chat-find-active')).toBe(false);
+      view.unmount();
+    });
+
+    it('вкладка, что красила подсветку, при скрытии её снимает; при возврате красит снова', () => {
+      const session = makeSession('s-01', 'S01');
+      const view = render(tabBody(session, true));
+      setFeed([prompt('p1', 'hi'), text('t1', 'hello there')]);
+      act(() => useChatUiStore.getState().openFind(refKey(REF)));
+      type('hello');
+      expect(registry.has('chat-find')).toBe(true);
+      view.rerender(tabBody(session, false));
+      expect(registry.has('chat-find')).toBe(false);
+      expect(registry.has('chat-find-active')).toBe(false);
+      view.rerender(tabBody(session, true));
+      expect(registry.has('chat-find')).toBe(true);
+    });
+  });
+});
+
+it('makes Kimi Chat read-only until ownership returns, without acting on a tab change', async () => {
+  useHostStore.setState({ status: { state: 'connected', hostVersion: 'test',
+    methods: [...FEED_METHODS, 'kimi.getState', 'kimi.getControl', 'kimi.setControl'], features: ['kimi-native-terminal'] } });
+  useProvidersStore.setState({ providers: [{ id: 'kimi', label: 'Kimi Code', available: true, version: null, limits: null }], loaded: true });
+  bridge.setHandler('kimi.getControl', () => ({ owner: 'terminal' }));
+  bridge.setHandler('kimi.getState', () => ({ requests: [], config: [] }));
+  renderBody(makeSession('s-01', 'Kimi', { provider: 'kimi' }), 'chat');
+  await screen.findByRole('button', { name: /open terminal/i });
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(bridge.calls.some(({ method }) => method === 'kimi.setControl')).toBe(false);
+  act(() => bridge.emit('kimi.control', { ref: REF, control: { owner: 'chat', canTakeover: true } }));
+  expect(await screen.findByRole('textbox')).toBeDefined();
+});

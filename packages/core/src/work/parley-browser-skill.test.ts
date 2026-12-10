@@ -1,6 +1,6 @@
 /**
  * Скилл `parley-browser` (спека браузера, 5.3; этап D): frontmatter по спецификации Agent Skills, английский текст до
- * 220 строк, все 14 инструментов `browser_*` на месте, выдуманных нет, разделы и фразы, которые нельзя потерять.
+ * 220 строк, все 15 инструментов `browser_*` на месте, выдуманных нет, разделы и фразы, которые нельзя потерять.
  * Коды ошибок канала сверяет контрактный тест протокола (core протокол не импортирует).
  */
 import { describe, expect, it } from 'vitest';
@@ -42,7 +42,7 @@ describe('скилл parley-browser: тело', () => {
 
   it('называет каждый инструмент browser_* и только существующие', () => {
     const names = BROWSER_TOOLS.map((tool) => tool.name);
-    expect(names).toHaveLength(14);
+    expect(names).toHaveLength(15);
     for (const name of names) expect(body, name).toContain(`\`${name}\``);
     const mentioned = new Set([...body.matchAll(/`(browser_[a-z_]+)`/g)].map((match) => match[1] ?? ''));
     for (const name of mentioned) expect(names, name).toContain(name);
@@ -83,9 +83,16 @@ describe('скилл parley-browser: тело', () => {
       'macOS may ask',
       'moves the mouse',
       'Parley allows them in advance',
+      'content not available: another site',
     ]) {
       expect(body, phrase).toContain(phrase);
     }
+  });
+
+  it('Troubleshooting: строки про клиентский сертификат и окно доступа macOS к ключу', () => {
+    const troubleshooting = body.slice(body.indexOf('## Troubleshooting'));
+    expect(troubleshooting).toContain('A note says the site asks for a client certificate: only the human can choose it, in the browser panel. Ask them, then retry.');
+    expect(troubleshooting).toContain('may wait for a macOS key access window: ask the human to answer it with "Always Allow".');
   });
 
   it('старых запретов этапов B2/C в тексте нет', () => {
@@ -104,5 +111,6 @@ describe('скилл parley-browser: тело', () => {
     expect(body).toContain('an older Parley window: ask the human to update Parley');
     expect(body).toContain('| `human_busy` |');
     expect(body).toContain('| `stale_ref` |');
+    expect(body).toContain('| `covered` |');
   });
 });

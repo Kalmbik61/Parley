@@ -1,4 +1,6 @@
 export { PROTOCOL_VERSION } from './version.js';
+export { WorksMailStateAssembler, worksMailStateRequest } from './works-mail-state.js';
+export type { WorksMailState, WorksMailStateApplied, WorksMailStateIdentity, WorksMailStateField, WorksMailStateRecord, WorksMailStatePage, WorksMailStateResult, WorksMailStateFailureReason } from './works-mail-state.js';
 export { HOST_ERROR_REASONS, PROVIDER_CHECK_REASONS, refKey } from './types.js';
 export type {
   EffortOption,
@@ -14,6 +16,7 @@ export type {
   CompactionPhase,
   LimitWindow,
   LiveMetrics,
+  UsageSegment,
   LiveTask,
   MailWait,
   ModelOption,
@@ -22,8 +25,12 @@ export type {
   CapabilityCommand,
   CapabilitySkill,
   CapabilitySource,
+  CapacitySnapshot,
+  CliStatus,
+  CliUpdate,
   CompactResult,
   NoticeKind,
+  PendingLetter,
   ProfileStatus,
   ProtocolError,
   ProviderCheck,
@@ -45,6 +52,13 @@ export {
   FEED_DECISION_ANSWER_LIMIT,
   FEED_DECISION_MESSAGE_LIMIT,
   FEED_CODEX_FEATURE,
+  FEED_QWEN_FEATURE,
+  QWEN_FEED_MIN_VERSION,
+  FEED_OPENCODE_FEATURE,
+  OPENCODE_FEED_MIN_VERSION,
+  FEED_RESYNC_FEATURE,
+  FEED_MAIL_FEATURE,
+  FEED_MAIL_TEXT_LIMIT,
   FEED_IMAGE_MIME_LIMIT,
   FEED_IMAGE_PATH_LIMIT,
   FEED_IMAGES_PER_CALL,
@@ -70,8 +84,10 @@ export type {
   Result,
   Results,
 } from './methods.js';
-export type { EventData, EventName, Events } from './events.js';
+export type { SessionProcess, SessionProcessesSnapshot } from './processes.js';
+export type { EventData, EventName, Events, TerminalStatus } from './events.js';
 export {
+  BadFrameError,
   LineDecoder,
   LineTooLongError,
   MAX_LINE_BYTES,
@@ -96,11 +112,44 @@ export type { CapabilityMcpInput, CapabilityMcpAdd, CapabilityMcpTarget, Capabil
 export { capabilityActionReason, capabilityActionAvailability, capabilityMcpActions, capabilityMcpAddAvailability } from './capability-snapshot.js';
 export type { CapabilityActionReason, CapabilityActionAvailability, CapabilityMcpActions, CapabilityMcpAddAvailability } from './capability-snapshot.js';
 
-export { COMPACT_MAX_INSTRUCTIONS, COMPACT_WORKS_FEATURE, LEGACY_SNAPSHOT_MAX_BYTES, ROOMS_MAIL_FEATURE, contextPageMethodSchemas } from './context-pages.js';
+export { COMPACT_MAX_INSTRUCTIONS, COMPACT_WORKS_FEATURE, LEGACY_SNAPSHOT_MAX_BYTES, ROOMS_MAIL_FEATURE, WORKTREE_HOLDS_FEATURE, contextPageMethodSchemas } from './context-pages.js';
 export type { ContextPageMethodName, ContextPageMethodParams, ContextPageMethodResults } from './context-pages.js';
 
-export { BACKLOG_SNAPSHOT_MAX_BYTES, backlogAuthor, backlogChanged, backlogDiagnostic, backlogErrorCode, backlogFileChoice, backlogItem, backlogMethodSchemas, backlogPrepareTakeResult, backlogRule, backlogSnapshot, backlogSuggestion } from './backlog.js';
-export type { BacklogAuthor, BacklogChanged, BacklogDiagnostic, BacklogErrorCode, BacklogFileChoice, BacklogMethodName, BacklogMethodParams, BacklogMethodResults, BacklogRule, BacklogSnapshot } from './backlog.js';
+export {
+  WORKS_SYNC_FEATURE,
+  WORKS_SYNC_PAGE_BYTES,
+  WORKS_SYNC_PAGE_BYTES_FALLBACK,
+  WORKS_SYNC_INFLIGHT,
+  WORKS_SYNC_SLICE_MS,
+  WORKS_SYNC_PIN_IDLE_MS,
+  WORKS_SYNC_STALE_MS,
+  WORKS_SYNC_ENCODED_CACHE_BYTES,
+  WORKS_SYNC_JOURNAL_COMMITS,
+  WORKS_SYNC_JOURNAL_BYTES,
+  WorksSyncReducer,
+  worksSyncRequest,
+  worksSyncNamedRows,
+} from './works-sync.js';
+export type {
+  WorksSyncApplyOutcome,
+  WorksSyncCommitInfo,
+  WorksSyncInvalidated,
+  WorksSyncPage,
+  WorksSyncRecord,
+  WorksSyncRejectReason,
+  WorksSyncResetReason,
+  WorksSyncResetRequired,
+  WorksSyncResult,
+  WorksSyncRootsChange,
+  WorksSyncSurfaceBatch,
+  WorksSyncSurfaceStatus,
+  WorksSyncTransaction,
+  WorksSyncView,
+  WorksSyncWorkKey,
+} from './works-sync.js';
+
+export { BACKLOG_SNAPSHOT_MAX_BYTES, backlogAuthor, backlogChanged, backlogDiagnostic, backlogErrorCode, backlogFileChoice, backlogItem, backlogMethodSchemas, backlogPrepareTakeResult, backlogInboxResult, backlogRule, backlogSnapshot, backlogState, backlogSuggestion, backlogTransferResult } from './backlog.js';
+export type { BacklogAuthor, BacklogChanged, BacklogDiagnostic, BacklogErrorCode, BacklogFileChoice, BacklogMethodName, BacklogMethodParams, BacklogMethodResults, BacklogRule, BacklogSnapshot, BacklogState } from './backlog.js';
 
 export { capabilityPluginActions } from './capability-snapshot.js';
 export type { CapabilityPluginActions } from './capability-snapshot.js';
@@ -167,6 +216,7 @@ export type {
   BrowserAgentOwner,
   BrowserAgentRequestDetail,
   BrowserAgentRequestSummary,
+  BrowserAgentCloseResult,
   BrowserAgentResizeResult,
   BrowserAgentResult,
   BrowserAgentScreenshotResult,
@@ -176,21 +226,42 @@ export type {
   BrowserAgentTabsResult,
   BrowserAgentWaitResult,
 } from './browser-agent.js';
-export { assistantMethodSchemas } from './assistant.js';
+export { ASSISTANT_ACTIONS_FEATURE, assistantDecidedViaSchema, assistantJobCorrelationSchema, assistantJobOriginSchema, assistantMethodSchemas, reportLine } from './assistant.js';
 export type {
+  ActionStepView,
+  ActionVerb,
+  ActionsReport,
+  AssistantCardChanged,
+  AssistantDecidedVia,
   AssistantDetail,
+  AssistantJobChanged,
+  AssistantJobCorrelation,
+  AssistantJobOrigin,
+  AssistantJournalItem,
   AssistantMethodResults,
   AssistantOrigin,
   AssistantPhase,
   AssistantProposal,
+  AssistantRequestAck,
+  AssistantRequestJob,
+  AssistantRequestView,
   AssistantSettings,
   AssistantState,
+  CardDecideResult,
   ProposalCardView,
   RoomProposalView,
+  VoiceTelemetryRow,
 } from './assistant.js';
 export { telegramMethodSchemas } from './telegram.js';
 export type { TelegramMethodResults, TelegramPolling, TelegramStatus } from './telegram.js';
+export { voiceProviderMethodSchemas } from './voice-provider.js';
+export type { VoiceProviderCheck, VoiceProviderCheckCode, VoiceProviderMethodResults, VoiceProviderState } from './voice-provider.js';
 export { consentMethodSchemas } from './consents.js';
-export type { ConsentCard, ConsentMethodResults, TrustRecord } from './consents.js';
+export type { AgentSwitchCard, ConsentCard, ConsentMethodResults, FolderTrustCard, ProjectMcpCard, ProjectMcpServer, RoleChange, RoleChangeAck, TrustRecord } from './consents.js';
 export { CODEX_ACCOUNT_PREFIX, CUSTOM_PROVIDER_PREFIX, customProviderMethodSchemas, isCodexAccountId, isCustomProviderId, isManagedProviderId } from './custom-providers.js';
-export type { CustomAccountInfo, CustomEndpointInfo, CustomProviderAuth, CustomProviderInfo, CustomProviderKind, CustomProviderMethodResults, CustomProviderSaveParams, CustomProviderModels } from './custom-providers.js';
+export type { QwenAuthHints } from './qwen-auth.js';
+export type { CustomAccountInfo, CustomEndpointInfo, CustomProviderAuth, CustomProviderInfo, CustomProviderKind, CustomProviderMethodResults, CustomProviderSaveParams, CustomProviderModels, KimiLoginRegion } from './custom-providers.js';
+export type * from './human-overview.js';
+
+export { KIMI_NATIVE_TERMINAL_FEATURE, KIMI_SHARED_TERMINAL_FEATURE, KIMI_PTY_GENERATION_FEATURE, KIMI_LAUNCH_MODES_FEATURE, kimiConfigOption, kimiElicitationSchema, kimiPermissionOption, kimiResponse } from './kimi.js';
+export type { KimiControl, KimiConfigOption, KimiMethodResults, KimiPermissionContent, KimiRequest, KimiResponse, KimiState } from './kimi.js';

@@ -56,8 +56,8 @@
  *
  * Lean-режим (C2.2): участники комнаты уходят в `sessions.create` с `lean` из настройки `leanAgents` (читается при
  * открытии вместе с порогами; не пришла к «Create room» — комната спрашивает её ещё раз, и всё равно нет — поля нет,
- * решает хост), одиночная сессия и сессии без комнаты — со своим флажком «Lean session» (по умолчанию снят; без галочки
- * поля нет).
+ * решает хост), одиночная сессия и сессии без комнаты — со своим флажком «Lean session» (по умолчанию он по `leanAgents`, пока
+ * человек его не тронул; без галочки поля нет).
  * Флажок виден, только когда хост отдал `leanAgents`: старый хост поле `lean` отбрасывает, и галочка бы врала.
  *
  * Бюджет работы (P37): пороги читаются из настроек при открытии, занятое — из карты выбранной работы. Подвал показывает,
@@ -78,6 +78,8 @@
  * к фону диалога 2.69:1, ниже порога 3:1 для признака состояния.
  */
 
+import { recipeDisplay } from '@parley/core/builtin-display';
+import { appI18n } from '../../../shared/app-locale.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RecipeAgent, RecipeCatalogView, RecipeEntryView, WindowWorkEntry } from '@parley/core';
 import {
@@ -165,8 +167,12 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const [inRoom, setInRoom] = useState(true);
   const [worktree, setWorktree] = useState(false);
   const [worktreeAvailable, setWorktreeAvailable] = useState(false);
-  /** «Lean session» одиночной сессии: по умолчанию снят. У комнаты вместо него настройка `leanAgents`. */
+  // Корень git для Autonomous: null — ответа нет (ждём, сбой, старый хост без gitRoot) и подсказки тоже нет.
+  const [gitRoot, setGitRoot] = useState<boolean | null>(null);
+  /** «Lean session» одиночной сессии: начальное значение — настройка `leanAgents`, пока человек не тронул галочку. У комнаты вместо него сама настройка. */
   const [lean, setLean] = useState(false);
+  /** Человек менял галочку в этом открытии: пришедшие позже настройки её не перезаписывают. */
+  const leanTouchedRef = useRef(false);
   /** `leanAgents` из настроек этого открытия; `null` — хост её не отдал (старый хост) или ответ не пришёл. */
   const [leanAgents, setLeanAgents] = useState<boolean | null>(null);
   /** Каталог рецептов проекта; `null` — не загружен или хост рецептов не знает: выбора рецепта тогда нет. */
@@ -214,6 +220,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     setWorkChoice(work === null ? null : workKey(work.projectPath, work.workId));
     setWorktree(false);
     setLean(false);
+    leanTouchedRef.current = false;
     setRecipeId(null);
     setMode('free');
     setSaving(false);
@@ -235,7 +242,10 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
       .then(({ config }) => {
         if (stale) return;
         if (RESOURCE_LIMIT_KEYS.every((key) => typeof config[key] === 'number')) setLimits(limitsFromConfig(config));
-        if (typeof config.leanAgents === 'boolean') setLeanAgents(config.leanAgents);
+        if (typeof config.leanAgents === 'boolean') {
+          setLeanAgents(config.leanAgents);
+          if (!leanTouchedRef.current) setLean(config.leanAgents);
+        }
       })
       .catch(() => {
         // Без порогов подвал бюджета не показывается, а решает хост.
@@ -269,13 +279,16 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
 
   useEffect(() => {
     setWorktreeAvailable(false);
+    setGitRoot(null);
     setWorktree(false);
     if (!open || projectPath === null) return;
     let stale = false;
     bridge
       .call('worktrees.available', { projectPath })
       .then((result) => {
-        if (!stale) setWorktreeAvailable(result.available);
+        if (stale) return;
+        setWorktreeAvailable(result.available);
+        if (typeof result.gitRoot === 'boolean') setGitRoot(result.gitRoot);
       })
       .catch(() => {
         // Без ответа флажок просто остаётся неактивным.
@@ -408,7 +421,8 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
         label: multi ? '' : name.trim(),
         task: backlog ? task : '',
         // Участники комнаты — по настройке (хост её не отдал — решает сам), сессии без комнаты — только с галочкой.
-        lean: roomMode ? roomLean : lean ? true : null,
+        // Скрытый чекбокс (leanAgents === null) не отправляет прежнюю галочку.
+        lean: roomMode ? roomLean : lean && leanAgents !== null ? true : null,
         logFailures: !backlog,
         isCancelled: () => launch.cancelled,
         pinProvider: (key, provider) => updateAgent(key, { provider }),
@@ -531,12 +545,14 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
                 <SelectTrigger aria-label={S.recipes.field}><SelectValue /></SelectTrigger>
                 <SelectContent className={LIST_HEIGHT}>
                   <SelectItem value={NO_RECIPE}>{S.recipes.none}</SelectItem>
-                  {recipes.entries.map((entry) => entry.status === 'valid'
-                    ? <SelectItem key={entry.recipe.id} value={entry.recipe.id} title={entry.recipe.name} className={ITEM_CLIP}>{entry.recipe.name}</SelectItem>
-                    : <SelectItem key={entry.id} value={entry.id} disabled title={entry.file} className={ITEM_CLIP}>{S.recipes.invalidOption(entry.file, S.recipes.reason[entry.diagnostic.code] ?? entry.diagnostic.code)}</SelectItem>)}
+                  {recipes.entries.map((entry) => {
+                    if (entry.status === 'invalid') return <SelectItem key={entry.id} value={entry.id} disabled title={entry.file} className={ITEM_CLIP}>{S.recipes.invalidOption(entry.file, S.recipes.reason[entry.diagnostic.code] ?? entry.diagnostic.code)}</SelectItem>;
+                    const { name } = recipeDisplay(entry.recipe, appI18n.locale);
+                    return <SelectItem key={entry.recipe.id} value={entry.recipe.id} title={name} className={ITEM_CLIP}>{name}</SelectItem>;
+                  })}
                 </SelectContent>
               </Select>
-              {chosenRecipe === null ? null : <p data-recipe-description className="m-0 break-words text-xs text-neutral-700">{chosenRecipe.recipe.description}</p>}
+              {chosenRecipe === null ? null : <p data-recipe-description className="m-0 break-words text-xs text-neutral-700">{recipeDisplay(chosenRecipe.recipe, appI18n.locale).description}</p>}
             </div>
           ) : null}
           <div className={cn('grid gap-3', showName ? 'grid-cols-2' : 'grid-cols-1')}>
@@ -624,7 +640,14 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
             {roomMode || leanAgents === null ? null : (
               <span className="flex items-center gap-1">
                 <label className="flex items-center gap-2">
-                  <Checkbox checked={lean} disabled={groupLocked} onCheckedChange={(value) => setLean(value === true)} />
+                  <Checkbox
+                    checked={lean}
+                    disabled={groupLocked}
+                    onCheckedChange={(value) => {
+                      leanTouchedRef.current = true;
+                      setLean(value === true);
+                    }}
+                  />
                   {text.leanSession}
                 </label>
                 <FieldHint field={text.leanSession} text={text.hints.leanSession} />
@@ -650,6 +673,8 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
           </div>
           {/* Рецепт и режим живут только у комнаты (спека рецептов, 5.3: не меньше двух агентов): без комнаты они молча терялись. */}
           {!roomMode && (recipeId !== null || mode !== 'free') ? <p role="status" data-recipe-dropped className="m-0 text-xs text-neutral-700">{multi ? text.separateDropsRecipe : S.recipes.singleDropsRecipe}</p> : null}
+          {/* Подсказка — только у выбранного Autonomous и только по явному ответу «не корень git» (gitRoot === false): пока ответа нет или он не пришёл, её нет. */}
+          {roomMode && mode === 'autonomous' && gitRoot === false ? <p role="status" data-autonomous-needs-git className="m-0 text-xs text-neutral-700">{S.plans.autonomousNeedsGit}</p> : null}
           {multi && !worktreeAvailable && agents.some((row) => row.worktree === true) ? <p className="m-0 text-xs text-neutral-700">{S.recipes.noWorktree}</p> : null}
         </div>
         </TooltipProvider>
@@ -673,7 +698,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
           </div>
           <DialogClose asChild>
             <Button type="button" variant="outline">
-              {S.common.cancel}
+              {text.cancel}
             </Button>
           </DialogClose>
           <Button type="button" disabled={busy || providers === null || providersLoading || providersError !== null || availabilityError !== null || selected === null || budgetBlocked !== null || agents.some((row) => row.roleMissing !== null)} onClick={() => void submit()}>

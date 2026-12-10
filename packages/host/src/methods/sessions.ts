@@ -4,6 +4,7 @@
  * здесь только разбор параметров протокола и форма ответа.
  */
 
+import { hostText } from '../host-text.js';
 import {
   effortsFor,
   hookedSince,
@@ -25,7 +26,9 @@ import { switchMode } from '../pty/mode-switch.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { atPrompt, busyError } from '../sessions/sessions-service.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
+import type { SwarmsService } from '../swarms/swarms-service.js';
 import type { WakeService } from '../wake/wake-service.js';
+import { notFoundOnGone, requireWork } from './works.js';
 
 export interface SessionMethodDeps {
   sessions: SessionsService;
@@ -40,6 +43,8 @@ export interface SessionMethodDeps {
   wake: Pick<WakeService, 'inFlight'>;
   /** Лента узнаёт сверенный режим; без неё метод только отвечает. */
   feed?: Pick<FeedService, 'noteMode'>;
+  /** Закрытие королевы роя человеком отменяет рой (спека роя v1, 3); без службы роёв оно роняет его. */
+  swarms?: Pick<SwarmsService, 'humanClosed'>;
 }
 
 export interface SessionHandlers {
@@ -49,10 +54,13 @@ export interface SessionHandlers {
   sessionsDelete: Handler<'sessions.delete'>;
   sessionsClose: Handler<'sessions.close'>;
   sessionsRename: Handler<'sessions.rename'>;
+  sessionsSetKeepAwake: Handler<'sessions.setKeepAwake'>;
   sessionsInterrupted: Handler<'sessions.interrupted'>;
   sessionsSetMode: Handler<'sessions.setMode'>;
   sessionsSetEffort: Handler<'sessions.setEffort'>;
   sessionsSetModel: Handler<'sessions.setModel'>;
+  sessionsSwitchOptions: Handler<'sessions.switchOptions'>;
+  sessionsSwitchAgent: Handler<'sessions.switchAgent'>;
   sessionsResumeInterrupted: Handler<'sessions.resumeInterrupted'>;
 }
 
@@ -62,7 +70,7 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
       // `exactOptionalPropertyTypes`: zod даёт `worktree?: boolean | undefined`,
       // а `CreateSessionInput.worktree?: boolean` явного `undefined` ключом не
       // принимает — той же дорогой, что `LaunchOptions.prompt` в `launch.ts`.
-      const { worktree, model, effort, role, agent, lean, ...rest } = params;
+      const { worktree, model, effort, role, agent, lean, kimiPermissionMode, ...rest } = params;
       const created = await deps.sessions.create({
         ...rest,
         ...(role === undefined ? {} : { role }),
@@ -71,6 +79,7 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
         ...(lean === undefined ? {} : { lean }),
+        ...(kimiPermissionMode === undefined ? {} : { kimiPermissionMode }),
       });
       // `held` (запуск Codex ждёт согласия на папку) в ответ окна не идёт: `ref` остаётся чистым указателем.
       return { ref: { projectPath: created.projectPath, workId: created.workId, sessionId: created.sessionId } };
@@ -82,7 +91,7 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
     },
 
     sessionsStop: async (params) => {
-      await deps.sessions.stop(params.ref);
+      await deps.sessions.stop(params.ref, 'human');
       return { ok: true };
     },
 
@@ -92,7 +101,9 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
     },
 
     sessionsClose: async (params) => {
-      await deps.sessions.close(params.ref);
+      // До закрытия: сверка роёв может прийти раньше, чем метод вернётся.
+      deps.swarms?.humanClosed(params.ref);
+      await deps.sessions.close(params.ref, 'human');
       return { ok: true };
     },
 
@@ -101,7 +112,7 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
     // на месте, иначе карточка всплыла бы в начало своего ранга. Закрытую сессию тоже можно переименовать.
     sessionsRename: async ({ ref, label }) => {
       if (!workExists(ref.projectPath, ref.workId)) {
-        throw new HostError('bad_request', `workspace ${ref.workId} does not exist`);
+        throw new HostError('bad_request', hostText('workspaceDoesNotExist', { workId: ref.workId }));
       }
       await updateMap(
         ref.projectPath,
@@ -118,10 +129,34 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
       return { ok: true };
     },
 
+    // «Keep awake» из меню строки сессии: чистая запись в карту, процесс не трогаем. Флаг ставит только человек. Нет ключа —
+    // то же, что `false`, поэтому при снятии ключ удаляется, а не получает `false` или `null`. Закрытость проверяется в той
+    // же записи, что и флаг: закрытие не проскочит между проверкой и записью. Как и rename, не событие работы: `updatedAt`
+    // стоит на месте.
+    sessionsSetKeepAwake: async ({ ref, keepAwake }) => {
+      requireWork(ref.projectPath, ref.workId);
+      await updateMap(
+        ref.projectPath,
+        ref.workId,
+        (map) => {
+          const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
+          if (session === undefined) {
+            throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
+          }
+          if (session.lifecycle === 'closed') throw new HostError('conflict', `session ${ref.sessionId} is closed`);
+          if (keepAwake) session.keepAwake = true;
+          else delete session.keepAwake;
+        },
+        { touch: false },
+      ).catch(notFoundOnGone);
+      return { keepAwake };
+    },
+
     sessionsInterrupted: async () => ({ refs: deps.sessions.interrupted() }),
 
     // Нажатия Shift+Tab — печать хоста по явному действию человека; ответов хукам тут нет.
     sessionsSetMode: async (params) => {
+      if (deps.sessions.kimiBlocksChat?.(params.ref)) throw new HostError('conflict', 'Kimi Chat is read-only while Terminal has control');
       const result = await switchMode({ pty: deps.pty }, params.ref, params.mode);
       if (result.mode !== null) deps.feed?.noteMode(params.ref, result.mode);
       return result;
@@ -134,23 +169,23 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
     sessionsSetEffort: async ({ ref, effort }) =>
       deps.sessions.exclusive(ref, async () => {
         const handle = deps.pty.get(ref);
-        if (handle === undefined) throw new HostError('not_found', `no live PTY for session ${ref.sessionId}`);
+        if (handle === undefined) throw new HostError('not_found', hostText('noLivePty', { sessionId: ref.sessionId }));
         const session = (await readMap(ref.projectPath, ref.workId)).sessions.find(
           (candidate) => candidate.id === ref.sessionId,
         );
         if (session === undefined) {
-          throw new HostError('not_found', `session ${ref.sessionId} is not in the map of workspace ${ref.workId}`);
+          throw new HostError('not_found', hostText('sessionNotInWorkspace', { sessionId: ref.sessionId, workId: ref.workId }));
         }
         const entry = (await loadProviders())[session.provider];
         if (entry === undefined || !isClaudeCode(entry)) {
-          throw new HostError('bad_request', 'effort of a running session can be changed only for Claude Code sessions');
+          throw new HostError('bad_request', hostText('effortChangeClaudeOnly'));
         }
         // `null` — явный «Default»: уровни те же, что у модели по умолчанию.
         const model = session.model ?? undefined;
         const resolved = resolveModelEffort(entry, { ...(model === undefined ? {} : { model }), effort });
         if ('error' in resolved) throw new HostError('bad_request', resolved.error);
         const levels = effortsFor(entry, model);
-        if (levels === null) throw new HostError('bad_request', `provider ${entry.id} does not accept effort`);
+        if (levels === null) throw new HostError('bad_request', hostText('providerNoEffort', { id: entry.id }));
 
         // Дальше — только то, что видно на экране и в журнале; при любом отказе в PTY не уходит ни одной клавиши.
         const live = deps.activity.get(ref);
@@ -176,6 +211,19 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
 
     // Модель — перезапуском через resume с новым `--model` (спека нормалайзера, 5.8): правила и порядок — в сервисе.
     sessionsSetModel: async ({ ref, model }) => deps.sessions.setModel(ref, model),
+
+    // Замена агента на месте (спека 2026-10-30, 5.2–5.3): правила, порядок и восстановление — в сервисе.
+    sessionsSwitchOptions: async ({ ref }) => deps.sessions.switchOptions(ref),
+    sessionsSwitchAgent: async ({ ref, requestId, provider, model, effort, carry, force, roleChange }) =>
+      deps.sessions.switchAgent(ref, {
+        requestId,
+        provider,
+        carry,
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+        ...(force === undefined ? {} : { force }),
+        ...(roleChange === undefined ? {} : { roleChange }),
+      }),
 
     sessionsResumeInterrupted: async (params) => {
       await deps.sessions.resumeInterrupted(params.refs);

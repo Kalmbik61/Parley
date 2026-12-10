@@ -1,43 +1,67 @@
+import { hostText } from './host-text.js';
+import { hostLocaleReader } from './locale.js';
 import { AGENT_PROVIDERS_PATH, createProvidersEndpoint, providerRowsOf } from './agent/providers-endpoint.js';
 import { AGENT_SESSIONS_PATH, createSessionEndpoint } from './agent/session-endpoint.js';
+import { AGENT_SWITCH_PATH, createSwitchEndpoint } from './agent/switch-endpoint.js';
+import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
 import { createToolsEndpoint } from './agent/tools-endpoint.js';
 import { randomBytes } from 'node:crypto';
 import { mkdir, chmod, link, rename, rm, writeFile } from 'node:fs/promises';
+import type { Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AGENT_TOOLS_PATH,
   ASSISTANT_MIN_VERSIONS,
+  ASSISTANT_PROVIDER_ORDER,
+  JOB_CANCEL_SAFE_TOOLS,
+  assistantCwd,
   bothEnv,
   clearSecret,
   closeWorkDb,
+  openMemoryDb,
+  workDb,
+  createWork,
   findRunnerBinary,
   grantTrust,
   isMember,
+  isTrusted,
   isRoomArchived,
   isStaleHostLock,
   loadConfig,
   loadProviders,
+  PARLEY,
+  providerLabel,
+  updateMap,
+  defaultQwenRoot,
+  userClaudeConfigDir,
   migrateMapsToDb,
   migrateProjects,
   parleyHome,
   parseHostLock,
   processStartedAt,
   providerReadiness,
+  sessionMcpExtraToolNames,
   providerReadinessError,
   readHostLock,
   readMap,
   readSecret,
   rewriteArtifactRefs,
+  roleSummaries,
+  rotateWorkJournals,
   socketIsAlive,
   versionAtLeast,
   workPaths,
   writeSecret,
+  type McpContext,
   type ProjectMigration,
   type ProviderEntry,
+  type Room,
+  type ToolLaunch,
+  type WorkMap,
 } from '@parley/core';
 import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
@@ -53,15 +77,20 @@ import { createWindowCounters } from './health/window-counters.js';
 import { createProfiler } from './diagnostics/profiler.js';
 import { hostPaths, MAX_SOCKET_PATH_BYTES } from './paths.js';
 import type { HostPaths } from './paths.js';
-import { HOST_ERROR_REASONS } from '@parley/protocol';
+import { ASSISTANT_ACTIONS_FEATURE, HOST_ERROR_REASONS } from '@parley/protocol';
 import type { HostNotice, Result, SessionRef } from '@parley/protocol';
+import { projectPhoneJob } from '@parley/protocol/remote';
 import { createHostHandlers } from './methods/index.js';
 import { createCachedCatalog } from './methods/role-catalog-cache.js';
 import { createWorksService } from './works/works-service.js';
 import { createActivityService } from './activity/activity-service.js';
+import { createCapacityFeed } from './capacity/capacity-feed.js';
+import { createCapacityService } from './capacity/capacity-service.js';
+import { createPressureSensor } from './capacity/memory-pressure.js';
 import { createCompactionService, type CompactionService } from './compaction/compaction-service.js';
 import { createConsentsService } from './consents/consents-service.js';
 import { createHeldLaunchActions } from './consents/held-launches.js';
+import { createProjectMcp } from './consents/project-mcp.js';
 import { createContextService } from './context/context-service.js';
 import { createCodexLogPoller } from './activity/codex-log-poll.js';
 import { linkTerminalActivity } from './activity/terminal-link.js';
@@ -73,38 +102,84 @@ import { createCustomCheckService } from './providers/custom-check.js';
 import type { CustomCheckOptions } from './providers/custom-check.js';
 import { createLimitsService } from './limits/limits-service.js';
 import type { LimitsServiceOptions } from './limits/limits-service.js';
+import { startKimiCatalog, type KimiModelsProbe } from './providers/kimi-catalog.js';
 import { startCodexCatalog } from './providers/codex-catalog.js';
+import { startOpencodeAuthHint, type OpencodeAuthProbe } from './providers/opencode-auth-hint.js';
+import { startOpencodeCatalog, type OpencodeModelsProbe } from './providers/opencode-catalog.js';
+import { startQwenCatalog, type QwenModelsProbe } from './providers/qwen-catalog.js';
 import type { CatalogProbe } from './providers/codex-catalog.js';
 import { startProviderVersions } from './providers/versions.js';
+import { createCliUpdates, type CliUpdatesOptions } from './providers/updates.js';
+import { createCliUpdateRunner } from './providers/update-run.js';
+import { createCliInstaller } from './providers/install-run.js';
+import { createCliRun } from './providers/cli-run.js';
 import type { VersionProbe } from './providers/versions.js';
 import { createPtyManager } from './pty/pty-manager.js';
+import { createKimiNativeSession } from './kimi/native-session.js';
+import { createKimiAuth } from './providers/kimi-auth.js';
+import { createProcessMonitor } from './pty/process-monitor.js';
 import { createSender } from './pty/send.js';
 import { createFeedService } from './feed/feed-service.js';
 import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
 import { createPlanEffectsService } from './rooms/plan-effects.js';
 import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-engine.js';
+import { swarmMemberOf } from './swarms/spawn.js';
+import { createSwarmsService } from './swarms/swarms-service.js';
 import { createHistoryService } from './rooms/history-service.js';
-import { createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
-import { createAssistantEndpoint } from './assistant/assistant-endpoint.js';
+import { addRoomMember, createHumanRoom, resolveRoomProposal, sendHumanLetter } from './rooms/rooms-service.js';
+import { ASSISTANT_PATH, createAssistantEndpoint } from './assistant/assistant-endpoint.js';
+import { createJobTokens } from './assistant/job-tokens.js';
 import { createAssistantService, type AssistantService } from './assistant/assistant-service.js';
 import { createReminderStore } from './assistant/reminders.js';
+import { createCardStore } from './assistant/cards.js';
+import { createConversationStore } from './assistant/conversation-store.js';
+import { createJobs, type Job } from './assistant/jobs.js';
+import { createRequests } from './assistant/requests.js';
+import { createRequestLinker, type RequestLinker } from './assistant/request-link.js';
+import { createRequestStatus, type RequestStatusReader } from './assistant/request-status.js';
+import { createJobPrompt } from './assistant/job-context.js';
+import { createServiceMessages, startServiceQueue, type ServiceMessages } from './assistant/service-messages.js';
+import { createJobExecutor } from './assistant/job-executor.js';
+import { createLiveClient } from './voice/live-client.js';
+import { createVoiceSessionService } from './voice/voice-session-service.js';
+import { createVoiceTelemetry, LIVE_USD_PER_MINUTE } from './voice/telemetry.js';
+import { dailyBudget } from './voice/budget.js';
 import { AGENT_BROWSER_PATH, createBrowserEndpoint } from './agent/browser-endpoint.js';
-import { createHookServer } from './hooks/hook-server.js';
+import { createHookServer, type HookRequest } from './hooks/hook-server.js';
+import { createPacketEndpoint, PACKET_PATH, packetContext } from './hooks/packet-endpoint.js';
+import { ensurePacketHookLauncher } from './hooks/packet-hook-launcher.js';
+import { createInlineMail, hookWithInlineMail } from './hooks/inline-mail.js';
+import { appendMailJournal } from './feed/mail-journal.js';
+import { createSilentEndings } from './endings/silent-endings.js';
 import { createSessionsService } from './sessions/sessions-service.js';
+import { createOpencodeSupervisor } from './opencode/server.js';
+import { createOpencodeBridge } from './opencode/events.js';
 import { providerLaunchEnv } from './sessions/provider-env.js';
 import { createReadyJournal } from './sessions/ready-journal.js';
+import { createQwenBinding } from './activity/qwen-binding.js';
+import { createAutoSleepService } from './sleep/auto-sleep-service.js';
 import { limitAlternatives } from './stuck/limit-alternatives.js';
 import { createStuckService, stuckReportFromEnv } from './stuck/stuck-service.js';
 import { limitReturnFromEnv } from './wake/limit-return.js';
+import { withDeadline } from './deadline.js';
 import { createWakeService } from './wake/wake-service.js';
+import { createWorktreeHolds } from './worktrees/holds.js';
 import { createWorktreesService } from './worktrees/worktrees-service.js';
+import { createWorktreeSweeper } from './worktrees/worktree-sweeper.js';
 import { readHostVersion } from './version.js';
+import { createIngest } from './notifications/ingest.js';
+import { createRouter } from './notifications/router.js';
+import { createNotificationStore } from './notifications/store.js';
 
 export interface HostOptions {
   home?: string;
   idleMs?: number;
   helloTimeoutMs?: number;
+  /** Срок одного хука остановки, мс (по умолчанию 5 с); тесты ставят короче. */
+  shutdownHookMs?: number;
+  /** Срок всей остановки, мс (по умолчанию 15 с). */
+  shutdownTotalMs?: number;
   version?: string;
   /**
    * Проба версии CLI провайдеров на старте (`<команда> --version`, одна на команду). Без неё
@@ -119,6 +194,27 @@ export interface HostOptions {
    * зовут `startHost` без пробы или с подменой.
    */
   probeCodexCatalog?: CatalogProbe;
+  probeKimiCatalog?: KimiModelsProbe;
+  /**
+   * Проба каталога моделей Qwen Code на старте (`qwen --acp`, спека 2026-11-12, 8.4). Без неё каталога нет и `models` у
+   * `qwen` остаётся как есть: подключает её только `main.ts`, тесты настоящий qwen не запускают.
+   */
+  probeQwenCatalog?: QwenModelsProbe;
+  /**
+   * Probe of the OpenCode model catalog at start (`opencode models --standalone`, spec 2026-11-12, 4.7). Without it there is no
+   * catalog and `models` of `opencode` stays as it is: only `main.ts` connects it, tests never run the real opencode.
+   */
+  probeOpencodeCatalog?: OpencodeModelsProbe;
+  /**
+   * Probe of the OpenCode sign-in count (`opencode auth list --format json --standalone`, spec 2026-11-12, 4.12) for the provider
+   * card. Without it the card shows no count: only `main.ts` connects it, tests never run the real opencode.
+   */
+  probeOpencodeAuth?: OpencodeAuthProbe;
+  /**
+   * Проверка новых версий CLI раз в сутки (`codex`, `claude`; спека 2026-11-02). Без неё ничего не спрашивается и в
+   * `providers.list` нет поля `update`: сетевой `fetch` подключает только `main.ts`, тесты передают подмену.
+   */
+  cliUpdates?: Pick<CliUpdatesOptions, 'fetchImpl' | 'home' | 'userHome' | 'env' | 'now'>;
   /**
    * Лимиты подписок (спека комнат Organic, 3.5): корень логов Codex, часы и период опроса. Боевой хост
    * не задаёт ничего — опрос раз в 30 секунд, логи в `~/.codex/sessions`; тесты и E2E окна — свои.
@@ -168,6 +264,18 @@ export class SocketPathTooLong extends Error {
 
 const DEFAULT_IDLE_MS = 300_000;
 const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
+const SHUTDOWN_HOOK_MS = 5_000;
+const SHUTDOWN_TOTAL_MS = 15_000;
+/** Сколько `server.close` ждёт, пока клиенты закроются сами, прежде чем их сокеты уничтожаются. */
+const CLIENT_CLOSE_GRACE_MS = 1_000;
+const GLOBAL_PARLEY_MD_TEMPLATE = `# PARLEY.md
+
+<!--
+Add your personal rules below this comment. Parley loads them for agents across
+all your projects. For example, you can set a preferred response language or
+say which checks to run before reporting a change.
+-->
+`;
 
 export async function startHost(options: HostOptions = {}): Promise<RunningHost> {
   const resolvedHome = options.home ?? parleyHome();
@@ -210,6 +318,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   }
   await Promise.all([paths.socket, paths.token].map((file) => rm(file, { force: true })));
 
+  try {
+    await writeFile(path.join(resolvedHome, 'PARLEY.md'), GLOBAL_PARLEY_MD_TEMPLATE, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EEXIST') log.warn('Could not create the global PARLEY.md', { code });
+  }
+
   // 4. Токен рукопожатия — новый на каждый запуск, права 0600 гарантируются chmod,
   //    а не только `mode` у writeFile (тот режется umask).
   const token = randomBytes(32).toString('hex');
@@ -221,6 +336,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   //     автозапуска сессий — ни клиент, ни наблюдатель ещё не держат старый путь, `works.create` не успеет записать в
   //     каталог, который сейчас переименуется, а служба работ первым же чтением увидит уже переехавшие карты.
   const migration = await migrateStorage(log);
+  // Хранилища помощника, уведомлений и голоса берут базу при создании. Базу, которую не поднять до текущей схемы
+  // (причина уже в журнале, работы окно покажет как нечитаемые), они получают в памяти: старт хоста она не роняет.
+  const sideDb = ((): ReturnType<typeof workDb> => {
+    try {
+      return workDb();
+    } catch {
+      return openMemoryDb();
+    }
+  })();
   // Работа, что осталась в файле, из списка окна пропадает: окну нужно её назвать. Текст — путь `map.json` (из него окно
   // берёт номер работы и имя проекта) и со следующей строки причина; подробности остаются в журнале хоста.
   const startupNotices = migration.unmoved.map(
@@ -235,6 +359,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const hostVersion = options.version ?? readHostVersion();
   const idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
   const helloTimeoutMs = options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
+  const shutdownHookMs = options.shutdownHookMs ?? SHUTDOWN_HOOK_MS;
+  const shutdownTotalMs = options.shutdownTotalMs ?? SHUTDOWN_TOTAL_MS;
 
   let resolveClosed!: (reason: string) => void;
   const closed = new Promise<string>((resolve) => {
@@ -249,6 +375,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   const handle = createHostContext({
     version: hostVersion,
+    locale: hostLocaleReader(resolvedHome),
     paths,
     log,
     onIdleChange: (idle) => idleWatcher.notify(idle),
@@ -260,7 +387,16 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // через `works.list`/`works.changed`, а на остановке хост снимает свою аренду.
   // Счётчики окна строки состояния: сервисы пишут, health читает и обнуляет.
   const windowCounters = createWindowCounters();
-  const worksService = createWorksService(handle.context, { windowCounters });
+  const worksService = createWorksService(handle.context, {
+    windowCounters,
+    // The paged/versioned sync path is now the normal desktop protocol. Older clients
+    // continue to negotiate the legacy works.list flow.
+    sync: { enabled: true },
+    // `ptyManager` создаётся ниже, поэтому набор берётся лениво, на каждую сверку живости.
+    ownedPids: () => new Set(ptyManager.list().map((h) => h.pid)),
+    // Служба активности создаётся позже: лог сессии берётся из её индекса лениво, на каждую сверку живости.
+    logFileOf: (ref) => activityService.logFile(ref),
+  });
   // Сервис зовёт onFailure по разу на каждый код сбоя (конфликт снимка, журнал решения), а у человека одна карточка
   // с одним текстом: повтор для той же работы только вытеснял бы из строки статуса прежние уведомления.
   const planEffectNoticed = new Set<string>();
@@ -272,7 +408,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       handle.context.broadcast('host.notice', {
         kind: 'plan-effect-failed',
         ref: null,
-        text: 'Plan delivery or export remains pending. Open the plan and retry after resolving the conflict.',
+        text: hostText('planEffectsPending').in(handle.context.locale?.()),
         at: new Date().toISOString(),
       });
     },
@@ -307,7 +443,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // 30 секунд; окну — в `providers.list` и событием `providers.limitsChanged`. Запускается в конце
   // старта, когда снимок работ уже прочитан. Создаётся до активности: время сброса лимита сессии она берёт
   // у этой службы (спека «Застрявшие сессии», 3.4).
-  const limitsService = createLimitsService(handle.context, worksService, options.limits);
+  // Живые rollout-файлы Codex берутся лениво, после старта: `ptyManager` и активность создаются ниже.
+  const limitsService = createLimitsService(handle.context, worksService, {
+    liveCodexLogs: () =>
+      ptyManager.list().filter((h) => h.provider === 'codex').flatMap((h) => activityService.codexLogFiles(h.ref)),
+    ...options.limits,
+  });
   handle.context.onShutdown(async () => limitsService.stop());
 
   // Активность живёт поверх работ: точка статуса и строка метрик окна (1.5).
@@ -321,7 +462,36 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   // Вход в аккаунты подписки (спека подписок 5.5): состояние по команде самого CLI, вход в своём маленьком PTY. Создаётся
   // до сессий и службы «застрял»: обе берут у неё `status`. Проверка на старте (К5) идёт в фоне, старт хоста её не ждёт.
-  const authService = createAuthService(handle.context, options.auth);
+  // Каталог моделей Qwen Code (спека 2026-11-12, 8.4): проба на старте и раз в 6 часов в фоне, после входа в Qwen — заново.
+  // Новый список хост пишет в `qwen-models.json` (его читает `loadProviders`) и сообщает окну `providers.changed`. Заводится до
+  // службы входа: конец входа в Qwen просит у каталога свежую пробу.
+  const qwenCatalog = startQwenCatalog(options.probeQwenCatalog, log, () => {
+    handle.context.broadcast('providers.changed', { provider: 'qwen' });
+  });
+  // OpenCode model catalog (spec 2026-11-12, 4.7): a probe at start and every 6 hours in the background; a new list goes to
+  // `opencode-models.json` (read by `loadProviders`) and the window gets `providers.changed`.
+  const opencodeCatalog = startOpencodeCatalog(options.probeOpencodeCatalog, log, () => {
+    handle.context.broadcast('providers.changed', { provider: 'opencode' });
+  });
+  // The sign-in count of OpenCode for its card: asked when the card is listed, not at start; the window reloads when it changes.
+  const opencodeAuth = startOpencodeAuthHint(options.probeOpencodeAuth, () => {
+    handle.context.broadcast('providers.changed', { provider: 'opencode' });
+  });
+  const kimiCatalog = startKimiCatalog(options.probeKimiCatalog, log, () => {
+    handle.context.broadcast('providers.changed', { provider: 'kimi' });
+  });
+  const authService = createAuthService(handle.context, {
+    ...options.auth,
+    refreshKimi: options.auth?.refreshKimi ?? (async () => {
+      const entry = (await loadProviders()).kimi;
+      return entry === undefined ? false : kimiAuth.refreshNow(entry.runner.command);
+    }),
+    onSignInExit: (provider, signedIn) => {
+      options.auth?.onSignInExit?.(provider, signedIn);
+      if (provider === 'qwen') void qwenCatalog.refresh();
+      if (provider === 'kimi') void kimiCatalog.invalidate();
+    },
+  });
   handle.context.onShutdown(async () => authService.stop());
   // Вошёл ли аккаунт для запуска сессии и помощника: кэш службы входа, а пока он пуст (старт хоста, первая проверка ещё
   // идёт) — исход самой проверки, общей с фоновой. Иначе вошедший аккаунт отказывал бы первые секунды после старта (спека
@@ -342,6 +512,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Живые PTY сессий (1.6). На остановке хоста добиваются вместе с ним —
   // иначе процесс агента остаётся сиротой без хоста, который бы его закрыл.
   const ptyManager = createPtyManager(handle.context, windowCounters);
+  // Сторож тихих концовок (работы, активность и PTY уже есть). Его `stop` — раньше `sessionsService.stopAll` (хуки идут по
+  // порядку регистрации): выключение хоста гасит процессы, и ни одно письмо о «тихом конце» не должно за ним последовать.
+  const silentEndings = createSilentEndings(handle.context, { works: worksService, activity: activityService, pty: ptyManager });
+  handle.context.onShutdown(async () => silentEndings.stop());
+  // Процессы PTY для тулбара: один `ps` на тик, опрос только пока есть подписчики.
+  const processMonitor = createProcessMonitor({ log: handle.context.log, livePtys: () => ptyManager.list() });
+  handle.context.onShutdown(async () => processMonitor.stop());
 
   // Состояние сессий codex — по потоку их терминала, а не по хукам (спека комнат Organic, 3.6): менеджер PTY
   // разбирает заголовок окна и уведомления, сервис активности выводит из них состояние.
@@ -356,7 +533,15 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     works: worksService,
     activity: activityService,
     pty: ptyManager,
-  }, options.codexHookGraceMs === undefined ? {} : { codexHookGraceMs: options.codexHookGraceMs });
+    // Отказ с текстом по вопросу терминала Codex уходит тем же отправителем, что `pty.send` (он создаётся ниже и зовётся позже).
+    send: (params) => send(params, handle.context.log),
+  }, {
+    ...(options.codexHookGraceMs === undefined ? {} : { codexHookGraceMs: options.codexHookGraceMs }),
+    // OpenCode Chat reads the messages of the session's own server (the supervisor is created further down; it is only called later).
+    opencodeServer: (ref) => opencodeSupervisor.get(ref),
+    kimiNativeDecide: (ref, requestId, decision) => kimiNative.decide(ref, requestId, decision),
+    kimiBlocksChat: (ref) => sessionsService.kimiBlocksChat(ref),
+  });
   // Канал агента к браузеру окна (спека браузера 2026-10-07, 3.7): путь `/agent/browser` на сервере хуков и свой
   // реестр токенов — у всех провайдеров. Операцию исполняет окно с возможностью `browser-agent`.
   const browserEndpoint = createBrowserEndpoint({
@@ -378,16 +563,46 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Приёмник инструментов помощника (задача 8) нужен серверу хуков при создании, сам сервис — после сессий.
   // eslint-disable-next-line prefer-const -- поздняя привязка: замыкание приёмника читает её раньше присваивания
   let assistantService: AssistantService | undefined;
+  // Связь голосовых поручений (T5): строится после jobs и Request, а сервис зовёт её уже при вызове инструмента job.
+  // eslint-disable-next-line prefer-const -- поздняя привязка: сервис создаётся раньше jobs
+  let assistantLinker: RequestLinker | undefined;
+  // eslint-disable-next-line prefer-const -- поздняя привязка: Request создаются после сервиса помощника
+  let assistantStatus: RequestStatusReader | undefined;
+  // Служебные сообщения в разговор острова (спека автономии §6.3): строятся после jobs и Request, сервис зовёт их позже.
+  // eslint-disable-next-line prefer-const -- поздняя привязка: Request создаются после сервиса помощника
+  let serviceMessages: ServiceMessages | undefined;
+  // Токены job помощника (план голоса, T1): у каждого job свой токен MCP, токен разговора ему не отдаётся.
+  const assistantJobTokens = createJobTokens();
   const assistantEndpoint = createAssistantEndpoint({
     log,
-    tool: (name, args) =>
+    jobTokens: assistantJobTokens,
+    tool: (name, args, caller) =>
       assistantService === undefined
         ? Promise.resolve({ status: 503, body: { error: 'the assistant is not ready' } })
-        : assistantService.tool(name, args),
+        : assistantService.tool(name, args, caller),
   });
   const sessionEndpoint = createSessionEndpoint({
     authenticate: (req) => browserEndpoint.authenticate(req),
     create: (input) => sessionsService.create(input),
+  });
+  // Просьба агента продолжить сессию на другом провайдере (спека замены агента, 5.5): только карточка согласия.
+  const switchEndpoint = createSwitchEndpoint({
+    authenticate: (req) => browserEndpoint.authenticate(req),
+    readMap: (ref) => readMap(ref.projectPath, ref.workId),
+    providerLabel: async (provider) => {
+      const entry = (await loadProviders())[provider];
+      return entry === undefined ? null : providerLabel(entry);
+    },
+    // Смена роли на цели — на карточке (спека 2026-11-12, 2.4): человек видит её до Allow.
+    request: async (input) => {
+      const roleChange = await sessionsService.roleChangeFor(input.ref, input.provider);
+      consentsService.requestSwitch(roleChange === null ? input : { ...input, roleChange });
+    },
+  });
+  const swarmEndpoint = createSwarmEndpoint({
+    authenticate: (req) => browserEndpoint.authenticate(req),
+    create: (input) => sessionsService.create(input),
+    memberOf: swarmMemberOf,
   });
   const autonomousEngine = createAutonomousEngine(autonomousEngineIO({
     create: input => sessionsService.create(input),
@@ -417,30 +632,106 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Строки провайдеров для `get_map {field: "providers"}` — те же, что у `/agent/providers`: ходить к себе по HTTP
   // незачем; `wait_for` будит изменение работ службы, а не `fs.watch`; `list_roles` берёт общий кэш каталога. Токен
   // тот же, что у остальных маршрутов агента.
+  const toolContextFor = (ref: SessionRef, launch: ToolLaunch): Promise<McpContext> =>
+    hostToolContext(ref, launch, {
+      // Канал агента — по регистрации хоста: от него зависят имена инструментов канала, которые пакет комнаты называет сессии.
+      agentChannel: (agentRef) => browserEndpoint.isRegistered(agentRef),
+      providerRows: listProviderRows,
+      onWorksChange: mapChangeSignal(worksService),
+      roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
+      attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
+      turnBoundary: turnBoundarySource(worksService, activityService),
+      // Лента ёмкости заведена ниже по файлу; вызов поздний, как у `sessionsService`. Сбой снимка не должен ронять
+      // инструмент: `null` — в ответе `machine: null`.
+      capacity: async (ref) => {
+        try {
+          const live = activityService.get(ref)?.activity;
+          return {
+            machine: (await capacityFeed.snapshot()).machine,
+            activity: live === undefined ? null : { subagents: live.subagents, background: live.runningBackground },
+          };
+        } catch (error) {
+          log.warn('ёмкость: числа для get_capacity не собрались', { error: String(error) });
+          return null;
+        }
+      },
+    });
   const toolsEndpoint = createToolsEndpoint({
     authenticate: (req) => browserEndpoint.authenticate(req),
-    contextFor: (ref, launch) =>
-      hostToolContext(ref, launch, {
-        providerRows: listProviderRows,
-        onWorksChange: mapChangeSignal(worksService),
-        roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
-        attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
-        turnBoundary: turnBoundarySource(worksService, activityService),
-      }),
+    contextFor: toolContextFor,
     log,
+    // Qwen readiness needs the agent's Parley MCP client connected (spec 2026-11-11, 3.4 amendment).
+    generationOf: (ref) => activityService.processGeneration(ref),
+    onList: (ref, generation, names) => {
+      activityService.mcpListed(ref, generation);
+      if (generation !== null && generation === activityService.processGeneration(ref) && kimiNative.has(ref)) {
+        kimiNative.listed(ref, [...names, ...sessionMcpExtraToolNames()]);
+      }
+    },
   });
-  const hookServer = createHookServer({
+  const inlineMail = createInlineMail({
     log,
-    onHook: (request) => {
+    provider: (ref) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find((session) => session.id === ref.sessionId)?.provider,
+    context: toolContextFor,
+    mailJournal: appendMailJournal,
+    delivered: (ref, text, at) => feedService.delivered(ref, text, at),
+  });
+  const qwenBinding = createQwenBinding({
+    log,
+    qwenRoot: defaultQwenRoot(),
+    session: (ref) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find((session) => session.id === ref.sessionId),
+    store: async (ref, binding) => {
+      await updateMap(ref.projectPath, ref.workId, (map) => {
+        const target = map.sessions.find((session) => session.id === ref.sessionId);
+        if (target !== undefined) target.qwenTranscript = binding;
+      }, { touch: false });
+    },
+  });
+  // One hook handler chain: the HTTP hook receiver and the OpenCode event bridge (spec 2026-11-12, 4.4) both feed it.
+  const dispatchHook = (request: HookRequest): void => {
+      if (request.body.client_type === 'kimi_code_cli') {
+        if (!kimiNative.onHook(request.ref, request.body)) { request.respond({}); return; }
+        if (request.body.hook_event_name !== 'UserPromptSubmit') { request.respond({}); return; }
+        const parts = request.body.prompt;
+        const prompt = Array.isArray(parts) ? parts.flatMap(part =>
+          part?.type === 'text' && typeof part.text === 'string' ? [part.text] : [],
+        ).join('\n') : '';
+        const rules = kimiNative.instructions(request.ref) ?? '';
+        const adapted: HookRequest = {
+          ...request,
+          body: { ...request.body, prompt },
+          respond(reply) {
+            const inline = (reply.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext;
+            const extra = [rules, inline].filter(Boolean).join('\n\n');
+            request.respond(extra ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: extra } } : {});
+          },
+        };
+        if (!inlineMail.handle(adapted)) adapted.respond({});
+        return;
+      }
+      void qwenBinding.onHook(request);
       readyJournal.onHook(request.ref);
       try {
         compactionService?.onHook(request.ref, request.body);
       } catch (error) {
         log.warn(`compaction hook failed: ${error instanceof Error ? error.message : String(error)}`);
       }
-      feedService.onHook(request);
-    },
-    routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes() },
+      // Указатель на письма с хуком `UserPromptSubmit`: хост отвечает сам (письма в `additionalContext`), а лента получает
+      // событие с глухим `respond`: её `{}` второй ответ не перебьёт.
+      hookWithInlineMail(inlineMail, (hook) => feedService.onHook(hook))(request);
+  };
+  // Путь пакета состояния комнаты (спека 2026-11-16, 3.5): доступ проверяет приёмник общей с `/hooks` точкой, сессия — из регистрации.
+  // Возможности запуска (навигатор, профиль, канал агента) — из состояния хоста: снимок запуска, который процесс MCP этой сессии
+  // прислал по своему токену (`launchOf`), и регистрация хуков; запрос моста их не называет. Снимка нет — пакета нет.
+  const packetEndpoint = createPacketEndpoint({
+    log,
+    context: packetContext(toolsEndpoint, toolContextFor),
+  });
+  const hookServer = createHookServer({
+    log,
+    onHook: dispatchHook,
+    guarded: { [PACKET_PATH]: (request) => packetEndpoint.handle(request) },
+    routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_SWITCH_PATH]: (req, res) => switchEndpoint.handle(req, res), [AGENT_SWARMS_PATH]: (req, res) => swarmEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes() },
   });
 
   // Версии CLI пробуются один раз на старте, пока остальное поднимается; `providers.list` их ждёт, а
@@ -472,21 +763,61 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     });
     return codexHookCommand;
   };
+  // Мост пакета комнаты: запускатель заводится при первой надобности, когда настройка `roomPacket` включена на запуске
+  // `claude`. Не записался — запуск идёт без моста, следующий пробует снова.
+  let packetLauncher: Promise<string | undefined> | undefined;
+  const packetHookOnce = async (): Promise<{ launcher: string; url: string } | undefined> => {
+    if (!(await loadConfig()).config.roomPacket) return undefined;
+    const origin = hookServer.origin();
+    if (origin === null) return undefined;
+    packetLauncher ??= ensurePacketHookLauncher(
+      parleyHome(),
+      process.execPath,
+      fileURLToPath(new URL('./hooks/packet-hook-bin.js', import.meta.url)),
+    ).catch((error: unknown) => {
+      log.warn('пакет комнаты: запускатель не записан, запуск без моста', { error: String(error) });
+      packetLauncher = undefined;
+      return undefined;
+    });
+    const launcher = await packetLauncher;
+    return launcher === undefined ? undefined : { launcher, url: `${origin}${PACKET_PATH}` };
+  };
   // Согласия человека на папку (спека 2026-10-21, 4.2 и 4.4): запуск Codex без согласия на проект ждёт здесь. Служба
   // заводится до сессий и будильника, а продолжает запуски через них — привязка поздняя, замыкания читают их позже.
   /* eslint-disable prefer-const -- поздняя привязка: продолжение запусков читает сервисы, созданные ниже */
   let sessionsService!: ReturnType<typeof createSessionsService>;
   let wakeService!: ReturnType<typeof createWakeService>;
   /* eslint-enable prefer-const */
+  // Серверы MCP из `.mcp.json` проекта (спека 2026-11-02, 7): решения Parley лежат в `<parleyHome>/mcp-consent.json`,
+  // собственные решения Claude только читаются.
+  const projectMcp = createProjectMcp({
+    home: parleyHome(),
+    userHome: os.homedir(),
+    claudeConfigDir: userClaudeConfigDir(),
+    log: handle.context.log,
+  });
   const consentsService = createConsentsService({
     home: parleyHome(),
     host: handle.context,
     trust: { grant: (folder, by) => grantTrust(folder, by) },
+    projectMcp: projectMcp.store,
     ...createHeldLaunchActions({
       launch: (ref, mode, launchOptions) => sessionsService.launch(ref, mode, launchOptions),
       close: (ref) => sessionsService.close(ref),
       retry: (ref) => wakeService.retry(ref),
+      switched: (ref) => wakeService.switched(ref),
     }),
+    // `allow` карточки `agent-switch`: замена от имени человека; ошибка уходит просившему письмом и окну уведомлением.
+    switchAgent: (ref, request) => sessionsService.switchAgent(ref, request),
+    tellRequester: async (ref, to, text) => {
+      await updateMap(ref.projectPath, ref.workId, (map, letters) => {
+        if (!map.sessions.some((session) => session.id === to && session.lifecycle !== 'closed')) return;
+        letters.add({ roomId: null, from: PARLEY, to: [to], text, kind: 'note', at: new Date().toISOString() });
+      });
+    },
+    noticeFailure: (ref, text) => {
+      handle.context.broadcast('host.notice', { kind: 'launch-failed', ref, text, at: new Date().toISOString() });
+    },
     // Держать больше нечего: процесс уже идёт, сессия закрыта, запущена другим путём или исчезла вместе с работой.
     isLive: async (ref: SessionRef): Promise<boolean> => {
       if (ptyManager.get(ref) !== undefined) return true;
@@ -499,17 +830,84 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     },
   });
   handle.context.onShutdown(async () => consentsService.stop());
+  // Датчик давления памяти (спека 2026-10-30, 4.2): раз в 10 с читает уровень. По нему сервис ёмкости пускает запуски или
+  // держит их в очереди, а сервис сна решает, пора ли усыплять простаивающих. Читать начинает перед будильником (ниже).
+  const pressureSensor = createPressureSensor();
+  handle.context.onShutdown(async () => pressureSensor.stop());
+  // Потолок машины (спека 2026-10-30, 4.2): допуск запусков, резерв слота и очередь. Заводится до сессий, они зовут его на
+  // каждом `launch`; продолжение очереди (`launch`, `retry`) и сон ради слота читают сервисы, созданные ниже, — привязка
+  // поздняя, как у согласий. Останавливается раньше `stopAll`, чтобы выходы процессов при остановке хоста не продвигали
+  // очередь.
+  const capacityService = createCapacityService(handle.context, {
+    pty: ptyManager,
+    works: worksService,
+    pressure: pressureSensor,
+    config: async () => (await loadConfig()).config,
+    launch: (ref, mode, choice) => sessionsService.launch(ref, mode, choice),
+    retry: (ref) => wakeService.retry(ref),
+    sleep: () => autoSleepService,
+  });
+  handle.context.onShutdown(async () => capacityService.stop());
+  // Числа ёмкости для окна (спека 2026-10-30, 4.5): снимок по запросу и рассылка `capacity.changed`.
+  const capacityFeed = createCapacityFeed(handle.context, {
+    capacity: capacityService,
+    pressure: pressureSensor,
+    works: worksService,
+    pty: ptyManager,
+    config: async () => (await loadConfig()).config,
+  });
+  handle.context.onShutdown(async () => capacityFeed.stop());
+  // OpenCode servers (spec 2026-11-12, 4.2): one per live OpenCode session, run file in the Parley home.
+  const opencodeSupervisor = createOpencodeSupervisor({
+    home: resolvedHome,
+    log,
+    // The last message poll before a planned stop keeps the Chat of a closed session (spec 2026-11-12, 4.11).
+    beforeStop: (ref, server) => feedService.opencodeLastPoll(ref, server),
+  });
+  // OpenCode events (spec 2026-11-12, 4.4): the session's SSE stream into the journal and the hook chain.
+  const opencodeEvents = createOpencodeBridge({
+    log,
+    hook: dispatchHook,
+    // An event of the session makes the Chat feed poll its server now (spec 4.11).
+    onSessionEvent: (ref) => void feedService.opencodePoll(ref).catch(() => {}),
+  });
+  handle.context.onShutdown(async () => opencodeEvents.stopAll());
+  const kimiAuth = createKimiAuth(() => handle.context.broadcast('providers.changed', { provider: 'kimi' }));
+  const kimiNative = createKimiNativeSession({
+    pty: ptyManager,
+    log,
+    bind: (ref, binding, id, pid, bootstrap) => sessionsService.bindKimiNative(ref, binding, id, pid, bootstrap),
+    bootstrap: (ref, binding, owner, id, action) => sessionsService.kimiBootstrap(ref, binding, owner, id, action),
+    event: feedService.kimiNativeEvent,
+    turnEnd: (ref, binding, id, poison) => sessionsService.kimiUnloadTurnEnd(ref, binding, id, poison),
+    reset: feedService.kimiNativeReset,
+    requests: feedService.kimiNativeRequests,
+    activity: activityService.kimiActivity,
+    startupFailed: feedService.kimiNativeStartupFailed,
+    readyChanged: (ref) => wakeService.kimiReadyChanged(ref),
+    fence: (ref) => { browserEndpoint.unregister(ref); toolsEndpoint.forget(ref); },
+  });
   sessionsService = createSessionsService(
     handle.context,
     worksService,
     ptyManager,
     activityService,
     {
+      endings: silentEndings,
+      capacity: capacityService,
       consents: consentsService,
+      projectMcp,
       hooks: hookServer,
+      opencode: opencodeSupervisor,
+      opencodeEvents,
+      kimiNative,
+      kimiHasHistory: feedService.kimiHasHistory,
+      kimiSeedCheckpoint: feedService.kimiSeedCheckpoint,
+      deferFirst: (ref, pid, text) => wakeService.deferFirst(ref, pid, text),
       providerVersions,
       signedIn: accountSignedIn,
       codexHookCommand: codexHookCommandOnce,
+      packetHook: packetHookOnce,
       agent: {
         url: () => {
           const origin = hookServer.origin();
@@ -522,9 +920,33 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
           toolsEndpoint.forget(ref);
         },
       },
+      // Замена агента (спека 2026-10-30): эпизод «застрял» закрывается молча, будильник (создан ниже) забывает прежний
+      // подъём, подсказка цели — те же вошедшие аккаунты и лимиты, что в письме о лимите.
+      takeover: {
+        stuck: stuckService,
+        wake: () => wakeService,
+        alternatives: (provider) => limitAlternatives(provider, { limits: limitsService, signedIn: (id) => authService.status(id) }),
+        limits: (provider) => limitsService.get(provider),
+      },
     },
   );
+  // Будильник и сон — до остановки сессий: письмо, пришедшее посреди `stopAll`, не должно поднять сессию снова.
+  // Сервисы создаются ниже, замыкания читают их позже; у обоих `stop()` идемпотентен.
+  handle.context.onShutdown(async () => wakeService.stop());
+  handle.context.onShutdown(async () => autoSleepService.stop());
   handle.context.onShutdown(() => sessionsService.stopAll());
+  handle.context.onShutdown(async () => {
+    await kimiAuth.stop();
+  });
+  // Sessions stop their servers on exit; this catches any left (a TUI that did not exit in time). The lifelines also
+  // kill their groups when the host's pipes close.
+  handle.context.onShutdown(() => opencodeSupervisor.stopAll());
+  // Жизненный цикл роёв (спека роя v1, 3): сверка на каждом снимке работ и раз в 30 с; стартует после чтения работ.
+  // Королеву завершённого роя усыпляет сервис сна: он создаётся ниже, замыкание читает его позже.
+  const swarmsService = createSwarmsService(handle.context, worksService, sessionsService, {}, {
+    requestSleep: (ref, reason) => autoSleepService.requestSleep(ref, reason),
+  });
+  handle.context.onShutdown(() => swarmsService.stop());
   // После остановки сессий: их `SessionEnd` ещё доходят до ленты и получают ответ. Потом всем
   // висящим хукам — `{}`, и приёмник закрывается.
   handle.context.onShutdown(async () => {
@@ -547,12 +969,29 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     {
       compacting: (ref) => compactionService?.holds(ref) === true,
       windowCounters,
+      kimiReady: kimiNative.ready,
       // Возврат после сброса лимита (спека застрявших 6.3): окно провайдера из службы лимитов, сроки — рычаги E2E.
       limits: limitsService,
       limitReturn: limitReturnFromEnv(process.env),
+      // OpenCode: the brief, the pointer and the limit-return text go through the session server's API (O7).
+      opencodeServer: (ref) => opencodeSupervisor.get(ref),
     },
   );
-  handle.context.onShutdown(async () => wakeService.stop());
+
+  // Сон агентов (спека 2026-10-30, 4.1): усыпляет простаивающих агентов Claude Code, а письмо поднимает их будильником.
+  // Сжатие создаётся ниже: замыкание читает его позже, как у будильника.
+  const autoSleepService = createAutoSleepService(handle.context, {
+    works: worksService,
+    activity: activityService,
+    pty: ptyManager,
+    sessions: sessionsService,
+    wake: wakeService,
+    compacting: (ref) => compactionService?.holds(ref) === true,
+    silentTurns: silentEndings,
+    config: async () => (await loadConfig()).config,
+    // Сон по давлению памяти и ради слота очереди (спека, 4.2) читает тот же датчик, что и сервис ёмкости.
+    pressure: pressureSensor,
+  });
 
   compactionService = createCompactionService({
     host: handle.context,
@@ -570,9 +1009,34 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     activity: activityService,
     wake: wakeService,
     switching: (ref: SessionRef) => sessionsService.exclusive.held(ref),
+    kimiSendTarget: kimiNative.sendTarget,
   });
   const secretOf = (entry: ProviderEntry): Promise<string | null> =>
     entry.runner.secret === undefined ? Promise.resolve(null) : readSecret(entry.runner.secret);
+  // Готовность провайдера к запуску агента: ключ, версия CLI для окна, вход аккаунта подписки. Версия для помощника — в `ready`.
+  const sessionReady = async (entry: ProviderEntry): Promise<string | null> => {
+    await providerVersions.ready;
+    const key = await secretOf(entry);
+    const readiness = await providerReadiness(entry, {
+      keyPresent: key !== null,
+      probeVersion: (command) => providerVersions.fresh(command),
+      // Аккаунт подписки готов только со входом (спека подписок 5.5): без этого помощник отказывал бы и вошедшему.
+      signedIn: entry.account === undefined ? null : await accountSignedIn(entry.id),
+    });
+    if (readiness.needs !== null || readiness.error !== null) return providerReadinessError(entry, readiness) ?? `${entry.label} is not ready`;
+    return null;
+  };
+  const assistantReady = async (entry: ProviderEntry): Promise<string | null> => {
+    const notReady = await sessionReady(entry);
+    if (notReady !== null) return notReady;
+    const min = ASSISTANT_MIN_VERSIONS[entry.runner.command];
+    const version = providerVersions.get(entry.runner.command);
+    return min !== undefined && version !== null && !versionAtLeast(version, min)
+      ? `Update the ${entry.label} CLI to ${min} or newer to use the assistant`
+      : null;
+  };
+  const assistantLaunchEnv = async (entry: ProviderEntry): Promise<NodeJS.ProcessEnv> => providerLaunchEnv(entry, process.env, {}, await secretOf(entry));
+  const assistantCards = createCardStore(sideDb);
   const reminders = createReminderStore({ home: parleyHome(), log: (line) => log.info(line) });
   assistantService = createAssistantService({
     broadcast: (event, data) => handle.context.broadcast(event, data),
@@ -581,40 +1045,180 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     feed: feedService,
     send,
     launch: async (ref, mode, options) => {
+      const outcome = await sessionsService.launch(ref, mode, options);
       // Запуск Codex ждёт согласия человека на папку: письмо ассистента не доставлено, он скажет об этом и не отметит «sent».
-      if ((await sessionsService.launch(ref, mode, options)) === 'held') {
-        throw new HostError('conflict', 'The session waits for the human to trust the folder. Send the message again after it is allowed.');
+      if (outcome === 'held') {
+        throw new HostError('conflict', hostText('trustBeforeRetry'));
+      }
+      // Машине тесно: сессия стоит в очереди и стартует сама, а письмо ей пока уйти не может — так же.
+      if (outcome === 'queued') {
+        throw new HostError('conflict', 'This machine is at its agent limit: the session is queued and starts by itself when a slot frees. Send the message again after it starts.');
       }
     },
     sendLetter: (input) => sendHumanLetter(input, { via: 'assistant' }),
     createRoom: (input) => createHumanRoom(input),
     resolveRoomProposal: (input) => resolveRoomProposal(input),
-    endpoint: { origin: () => hookServer.origin(), setToken: (token) => assistantEndpoint.setToken(token) },
-    providers: () => loadProviders(),
-    ready: async (entry) => {
-      await providerVersions.ready;
-      const key = await secretOf(entry);
-      const readiness = await providerReadiness(entry, {
-        keyPresent: key !== null,
-        probeVersion: (command) => providerVersions.fresh(command),
-        // Аккаунт подписки готов только со входом (спека подписок 5.5): без этого помощник отказывал бы и вошедшему.
-        signedIn: entry.account === undefined ? null : await accountSignedIn(entry.id),
+    endpoint: { origin: () => hookServer.origin(), setToken: (run) => assistantEndpoint.setToken(run) },
+    // Шаги плана карточки `actions` (спека 2026-10-28, 6.1): те же функции хоста, что зовёт окно.
+    createWork: async (input) => (await createWork(input.projectPath, { title: input.title, goal: input.goal })).work.id,
+    // `exactOptionalPropertyTypes`: zod даёт `role?: … | undefined`, а `CreateSessionInput` явного `undefined` ключом не принимает —
+    // как в `sessionsCreate` (methods/sessions.ts). Отсутствующая `model` остаётся без ключа, явный `null` доходит.
+    createSession: (input) => {
+      const { worktree, model, effort, role, agent, lean, ...rest } = input;
+      return sessionsService.create({
+        ...rest,
+        ...(role === undefined ? {} : { role }),
+        ...(agent === undefined ? {} : { agent }),
+        ...(worktree === undefined ? {} : { worktree }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+        ...(lean === undefined ? {} : { lean }),
       });
-      if (readiness.needs !== null || readiness.error !== null) return providerReadinessError(entry, readiness) ?? `${entry.label} is not ready`;
-      const min = ASSISTANT_MIN_VERSIONS[entry.runner.command];
-      const version = providerVersions.get(entry.runner.command);
-      return min !== undefined && version !== null && !versionAtLeast(version, min)
-        ? `Update the ${entry.label} CLI to ${min} or newer to use the assistant`
-        : null;
     },
-    launchEnv: async (entry) => providerLaunchEnv(entry, process.env, {}, await secretOf(entry)),
+    resume: (ref, prompt) => sessionsService.launch(ref, 'resume', { by: 'human', ...(prompt === null ? {} : { prompt }) }),
+    interrupt: (ref) => feedService.interrupt(ref),
+    stopSession: (ref) => sessionsService.stop(ref, 'human'),
+    closeSession: (ref) => sessionsService.close(ref, 'human'),
+    addRoomMember: (input) => addRoomMember(input),
+    roles: async (projectPath) => roleSummaries(await roleCatalog(projectPath, { codex: true })).roles,
+    leanAgents: async () => (await loadConfig()).config.leanAgents,
+    // Флаг автономии — для записи допуска попытки хода; читается без кэша, при выпуске её токена (A2).
+    autonomy: async () => (await loadConfig()).config.assistantAutonomy,
+    startedAt: (ref) => ptyManager.get(ref)?.startedAt,
+    // Итог автономного действия без получателя и событие слежения — служебным Request (спека автономии §5.3, §6.3).
+    deliverOutcome: (card, outcome) => void serviceMessages?.outcome(card, outcome),
+    onWatchEvent: (event) => void serviceMessages?.watchEvent(event),
+    onAutonomyOff: () => void serviceMessages?.autonomyOff(),
+    // Прогон job действителен для автономного действия (спека автономии §5.2, правило 3): токен этого прогона жив и job `running`.
+    jobLive: (admission) => assistantJobTokens.current(admission.jobId)?.runId === admission.runId && assistantJobs.getJob(admission.jobId)?.state === 'running',
+    providerReady: sessionReady,
+    // `telegram` создаётся ниже, но зовётся уже после запуска, как `onReminderWhileOff`.
+    actionsShown: () =>
+      handle.context.clients().some((client) => client.features.has(ASSISTANT_ACTIONS_FEATURE)) ||
+      (telegram.status().enabled && telegram.status().owner !== null),
+    providers: () => loadProviders(),
+    ready: assistantReady,
+    launchEnv: assistantLaunchEnv,
     binary: (command) => findRunnerBinary(command, process.env),
     reminders,
+    cards: assistantCards,
+    jobTools: assistantJobTokens,
+    requestLink: {
+      link: (jobId, raw) => assistantLinker?.link(jobId, raw) ?? { ok: false, status: 409, error: 'link_request is not ready' },
+      proposeRefusal: (jobId) => assistantLinker?.proposeRefusal(jobId) ?? null,
+    },
+    requestStatus: {
+      status: (jobId) => assistantStatus?.status(jobId) ?? { ok: false, status: 409, error: 'request_status is not ready' },
+    },
+    conversations: createConversationStore(sideDb),
     home: parleyHome(),
     log: (line) => log.info(line),
     onReminderWhileOff: (reminder) => telegram.reminderWhileOff(reminder),
   });
   const reminderTarget = assistantService;
+  // Окно узнаёт о режиме при старте; смену флага подхватывает обёртка `settings.set`.
+  // Слежение за ответом сессий, которым помощник дал работу без подтверждения (спека автономии §6.2).
+  const watchingAssistant = assistantService;
+  activityService.onChange((ref) => watchingAssistant.watchActivity(ref));
+  worksService.onChange(() => watchingAssistant.watchWorks());
+
+  // Вход job голосового Request (текст, контекст, открытые Request): Request создаётся после jobs, поэтому поздняя привязка.
+  // eslint-disable-next-line prefer-const -- поздняя привязка: замыкание executor читает её раньше присваивания
+  let jobPrompt: ((job: Job) => string) | undefined;
+  // Jobs помощника: отдельный прогон CLI на job; перед стартом хоста сверяются «зависшие» running, при остановке прогоны гасятся.
+  const assistantJobs = createJobs({
+    db: sideDb,
+    execute: createJobExecutor({
+      providers: () => loadProviders(),
+      ready: assistantReady,
+      launchEnv: assistantLaunchEnv,
+      binary: (command) => findRunnerBinary(command, process.env),
+      cwd: assistantCwd(parleyHome()),
+      log: (line) => log.warn(line),
+      tokens: assistantJobTokens,
+      // Флаг автономии — для записи допуска прогона job; читается при выпуске его токена (A2).
+      autonomy: async () => (await loadConfig()).config.assistantAutonomy,
+      promptOf: (job) => jobPrompt?.(job) ?? job.requestText,
+      endpointUrl: () => {
+        const origin = hookServer.origin();
+        return origin === null ? null : `${origin}${ASSISTANT_PATH}`;
+      },
+    }),
+    defaultProvider: () => assistantService?.settings()?.provider ?? ASSISTANT_PROVIDER_ORDER[0] ?? 'claude',
+    // Job, что шёл при остановке: исходы его автономных карточек — в его резюме (спека автономии §5.3).
+    restartNote: (job, room) => assistantService.claimRestartOutcome(job.jobId, room),
+    // Событие слежения, вернувшееся после лимита, прошло политику очереди: Request снятых неактуальны (спека автономии §6.3).
+    onServiceDrop: (drops) => serviceMessages?.dropped(drops),
+    log: (line) => log.info(line),
+  });
+  // Request голосовых поручений: durable в той же базе, связан с job по ключу; закрытие голоса job не отменяет.
+  const assistantRequests = createRequests({ db: sideDb, jobs: assistantJobs });
+  jobPrompt = createJobPrompt({
+    requests: assistantRequests,
+    jobs: assistantJobs,
+    // Название работы — из снимка работ по ref: в записи слежения его нет (W5).
+    recentSessions: () =>
+      assistantService.recentSessions().map((item) => ({
+        name: item.name,
+        work: worksService.snapshot().entries.find((entry) => entry.projectPath === item.ref.projectPath && entry.map.work.id === item.ref.workId)?.map.work.title ?? item.ref.workId,
+      })),
+    language: () => assistantService.settings()?.language ?? null,
+  });
+  serviceMessages = createServiceMessages({
+    requests: assistantRequests,
+    jobs: assistantJobs,
+    takeResult: (proposalId) => assistantCards.takeResult(proposalId, 'sent_as_message'),
+    // Флаг из состояния сервиса — синхронно, в одном участке с созданием Request; его ведёт `refreshAutonomy`.
+    autonomous: () => assistantService.state().autonomous === true,
+    note: (text) => assistantService.noteWatch(text),
+  });
+  assistantStatus = createRequestStatus({ requests: assistantRequests });
+  assistantLinker = createRequestLinker({
+    db: sideDb,
+    requests: assistantRequests,
+    jobs: assistantJobs,
+    cards: assistantCards,
+    tokens: assistantJobTokens,
+    safeTools: JOB_CANCEL_SAFE_TOOLS,
+  });
+  assistantJobs.onJobChanged((job) => handle.context.broadcast('assistant.job.changed', { jobId: job.jobId, state: job.state, revision: job.revision }));
+  // Прогон job кончился: итоги его автономных действий, что он не забрал, уходят дальше (спека автономии §5.3).
+  assistantJobs.onJobChanged((job) => {
+    if (job.state !== 'queued' && job.state !== 'running') assistantService.jobEnded(job.jobId);
+  });
+  assistantService.onCardChanged((change) => handle.context.broadcast('assistant.card.changed', change));
+  // Телефону — проекция job без логов и argv (план голоса, B3); граница `remote` пропускает событие по REMOTE_EVENTS.
+  assistantJobs.onJobChanged((job) => {
+    const projected = projectPhoneJob(job);
+    if (projected !== null) handle.context.broadcast('jobs.changed', { job: projected });
+  });
+  // Телефону — проекция карточки на каждую смену состояния (в том числе терминальную); граница `remote` пропускает по REMOTE_EVENTS.
+  assistantService.onCardChanged((change) => {
+    const card = assistantService.phoneCard(change.cardId);
+    if (card !== null) handle.context.broadcast('cards.changed', { card });
+  });
+  // Канонические уведомления: события ядра (терминальные jobs, карточки) пишутся в store, прошлые не заливаются.
+  // До T4 канала `app` нет, поэтому режим константа TELEGRAM_ONLY: в `app` ничего не копится, Telegram получает прежнее.
+  const notificationStore = createNotificationStore(sideDb);
+  // Переназначается после создания `telegram`: события ядра могут прийти раньше.
+  let telegramAllowed = (): boolean => false;
+  const notificationRouter = createRouter({
+    store: notificationStore,
+    mode: () => 'TELEGRAM_ONLY',
+    presence: () => ({ appActive: false, telegramAllowed: telegramAllowed() }),
+  });
+  const notificationIngest = createIngest({
+    store: notificationStore,
+    hostId: 'local',
+    dispatch: (row, inline) => notificationRouter.dispatch(row, inline),
+  });
+  assistantJobs.onJobChanged((job) => notificationIngest.onJob(job));
+  assistantService.onCardChanged((change) => notificationIngest.onCard(change));
+  // После сверки job: исходы автономных карточек, что не забрал ни один job, уходят в доставку (спека автономии §5.3).
+  // Начальный флаг режима (и снятие ждущих событий слежения при выключенном) — до сверки и разбора очереди job (спека
+  // автономии §6.2); затем исходы автономных карточек, что не забрал ни один job, уходят в доставку (§5.3).
+  void startServiceQueue({ assistant: assistantService, messages: serviceMessages, jobs: assistantJobs, log: (line) => log.info(line) });
+  handle.context.onShutdown(async () => assistantJobs.stop());
 
   // Канал Telegram (план B): опрос бота, карточки и письма; остановка раньше помощника, чтобы мост отписался первым.
   const telegram = createTelegramService({
@@ -628,7 +1232,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     // `by: 'telegram'` называет канал решения в trust.json: кто выдал доверие папке.
     consents: {
       list: () => consentsService.list(),
-      decide: (id, decision) => consentsService.decide(id, decision, 'telegram'),
+      decide: (id, decision, roleChange) => consentsService.decide(id, decision, 'telegram', undefined, undefined, roleChange),
       onChange: (listener) => consentsService.onChange(listener),
     },
     sendLetter: (input) => sendHumanLetter(input, { via: 'telegram' }),
@@ -646,8 +1250,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         ? { bin: process.env.PARLEY_WHISPER_BIN, vadModel: process.env.PARLEY_WHISPER_VAD }
         : null,
     macName: os.hostname(),
+    notifications: { store: notificationStore, router: notificationRouter, hostId: 'local' },
     log: (line) => log.info(line),
   });
+  telegramAllowed = () => {
+    const s = telegram.status();
+    return s.enabled && s.token === 'set' && s.owner !== null && s.polling !== 'conflict';
+  };
   handle.context.onShutdown(async () => telegram.stop());
   handle.context.onShutdown(async () => reminders.stop());
   handle.context.onShutdown(async () => assistantService?.stop());
@@ -665,6 +1274,14 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Дифф, коммит, слияние и отбрасывание worktree сессии (4.2) — «Остановить»
   // при отбрасывании она делит с обычным `sessions.stop`.
   const worktreesService = createWorktreesService(sessionsService);
+  const worktreeHolds = createWorktreeHolds(() => handle.context.clients());
+  // Уборка копий закончивших сессий: проход сразу и на каждое изменение работ, только при открытом окне.
+  const worktreeSweeper = createWorktreeSweeper(handle.context, {
+    works: worksService,
+    sessions: sessionsService,
+    holds: worktreeHolds,
+  });
+  handle.context.onShutdown(async () => worktreeSweeper.stop());
 
   // Сокет слушает раньше первого чтения работ (п. 5 ниже, затем `worksService.start()`):
   // методы снимка работ (WORKS_GATED_* в methods/index.ts) ждут его, иначе окно, подключившееся
@@ -680,6 +1297,48 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   worksReady.catch(() => undefined);
 
   // Явная проверка ключа Z.ai: тестовое сообщение только по запросу окна; старт хоста в сеть не ходит.
+  // Проверка версий CLI: фон со своим таймером, старт хоста, `providers.list` и запуск сессий её не ждут.
+  const cliUpdates =
+    options.cliUpdates === undefined
+      ? undefined
+      : createCliUpdates({
+          ...options.cliUpdates,
+          log,
+          onChange: (command) => handle.context.broadcast('providers.changed', { provider: command }),
+        });
+  cliUpdates?.start();
+  // Один раннер процессов CLI на хост: флаг занятости на CLI общий у обновления и установки (спека Qwen, §4.2 п. 5).
+  const cliRun = createCliRun();
+  // Обновление CLI по просьбе человека (`providers.update`): сессии считаются, но не трогаются.
+  const cliUpdateRunner =
+    cliUpdates === undefined
+      ? undefined
+      : createCliUpdateRunner({
+          log,
+          cli: cliRun,
+          versions: providerVersions,
+          updates: cliUpdates,
+          ...(options.cliUpdates?.env === undefined ? {} : { env: options.cliUpdates.env }),
+          runningSessions: async (command) => {
+            const registry = await loadProviders();
+            return ptyManager.list().filter((pty) => pty.provider !== null && registry[pty.provider]?.runner.command === command).length;
+          },
+        });
+  // Установка CLI по просьбе человека (`providers.install`): тот же раннер, затем перепроверка последней версии.
+  const cliInstaller =
+    cliUpdates === undefined
+      ? undefined
+      : createCliInstaller({
+          log,
+          cli: cliRun,
+          versions: providerVersions,
+          updates: cliUpdates,
+          ...(options.cliUpdates?.env === undefined ? {} : { env: options.cliUpdates.env }),
+        });
+  // Остановка хоста убивает идущие установщики и обновления целыми группами.
+  handle.context.onShutdown(async () => cliRun.stop());
+  handle.context.onShutdown(async () => cliUpdates?.stop());
+
   const glmCheck = createGlmCheckService(handle.context, options.glmCheck);
   const customCheck = createCustomCheckService(handle.context, options.customCheck);
 
@@ -690,7 +1349,37 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const profiler = createProfiler({ dir: path.join(paths.dir, 'diagnostics'), log: handle.context.log });
   handle.context.onShutdown(async () => profiler.stop());
 
+  // Платный голос с телефона: открыт, когда на Mac включён «Speak answers» (окно присылает его в `assistant.configure`, ниже)
+  // и сохранён ключ OpenAI (его проверяет сам prepare). Лимит минут меняется через `settings.set`.
+  const initialConfig = (await loadConfig()).config;
+  let speakAnswers = false;
+  let voiceDailyMinutes = initialConfig.voiceDailyMinutes;
+  // Локальная телеметрия голоса (T6): итоговый расход закрытой сессии перезаписывает прежнюю оценку.
+  const voiceTelemetry = createVoiceTelemetry({ db: sideDb, requests: assistantRequests, jobs: assistantJobs, usdPerMinute: () => LIVE_USD_PER_MINUTE });
+  // Одна сессия на хост; ключ OpenAI читает live-client из `voice:openai` в момент вызова.
+  const voiceSessions = createVoiceSessionService({
+    db: sideDb,
+    live: createLiveClient(),
+    dailyMinutes: () => voiceDailyMinutes,
+    onClosed: (voiceSessionId, reason) => {
+      try {
+        voiceTelemetry.refreshSession(voiceSessionId);
+      } catch {
+        // телеметрия не мешает закрытию голоса
+      }
+      handle.context.broadcast('voice.session.closed', { voiceSessionId, reason });
+    },
+  });
+  // Остановка хоста и выключение платного голоса закрывают открытую сессию: звук идёт напрямую в OpenAI и иначе тарифицировался бы до их лимита.
+  const closeActiveVoice = async (): Promise<void> => {
+    await voiceSessions.stop().catch(() => {});
+  };
+  handle.context.onShutdown(closeActiveVoice);
   const handlers = createHostHandlers({
+    voice: {
+      service: voiceSessions,
+      usage: () => dailyBudget(workDb(), voiceDailyMinutes, new Date()),
+    },
     roleCatalog,
     backlog: backlogService,
     planEffects,
@@ -698,7 +1387,14 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     history,
     worksReady,
     providerVersions,
+    ...(cliUpdates === undefined ? {} : { cliUpdates }),
+    ...(cliUpdateRunner === undefined ? {} : { cliUpdateRunner }),
+    ...(cliInstaller === undefined ? {} : { cliInstaller }),
     codexCatalog,
+    qwenCatalog,
+    opencodeCatalog,
+    kimiCatalog,
+    opencodeAuth,
     limits: limitsService,
     glmCheck,
     customCheck,
@@ -707,14 +1403,34 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     activity: activityService,
     pty: ptyManager,
     sessions: sessionsService,
+    kimiAuth,
+    swarms: swarmsService,
     wake: wakeService,
     consents: consentsService,
+    capacityFeed,
     compaction: compactionService,
     worktrees: worktreesService,
+    holds: worktreeHolds,
+    sweeper: worktreeSweeper,
     feed: feedService,
+    processMonitor,
     browserAgent: browserEndpoint,
     send,
+    kimiAllowRaw: kimiNative.allowRaw,
     assistant: assistantService,
+    assistantRequests,
+    voiceTelemetry,
+    assistantJobs: {
+      ...assistantJobs,
+      ackInline(jobId, rev) {
+        const r = assistantJobs.ackInline(jobId, rev);
+        if (r.ok) {
+          const job = assistantJobs.getJob(jobId);
+          if (job) notificationIngest.onInlineDelivered(job);
+        }
+        return r;
+      },
+    },
     telegram,
     health,
     profiler,
@@ -725,6 +1441,37 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   if (providersListHandler !== undefined) {
     listProviders = () => providersListHandler({} as never, {} as RequestInfo) as Promise<Result<'providers.list'>>;
   }
+  // Запуск с телефона (спека мобильного приложения 4.2): значение `remoteCreate` держится здесь и меняется только через
+  // `settings.set`. Смена закрывает соединения клиентов `remote`: мост переподключится и получит новый `hello.methods`.
+  let remoteCreate = (await loadConfig()).config.remoteCreate;
+  const settingsSetHandler = handlers.methods['settings.set'];
+  if (settingsSetHandler !== undefined) {
+    handlers.methods['settings.set'] = async (params, request) => {
+      const result = (await settingsSetHandler(params, request)) as Result<'settings.set'>;
+      if (result.config.remoteCreate !== remoteCreate) {
+        remoteCreate = result.config.remoteCreate;
+        for (const client of handle.context.clients()) if (client.role === 'remote') client.close();
+      }
+      voiceDailyMinutes = result.config.voiceDailyMinutes;
+      // Флаг автономии меняется без перезапуска: сервис применяет новое значение сразу и переиздаёт состояние.
+      void assistantService.refreshAutonomy(result.config.assistantAutonomy);
+      return result;
+    };
+  }
+  // «Speak answers» с Mac меняет `hello.methods` моста: выключение рвёт идущий голос, клиентов `remote` закрываем в обе стороны.
+  const assistantConfigureHandler = handlers.methods['assistant.configure'];
+  if (assistantConfigureHandler !== undefined) {
+    handlers.methods['assistant.configure'] = async (params, request) => {
+      const result = await assistantConfigureHandler(params, request);
+      const speak = (params as { speak?: boolean }).speak === true;
+      if (speak !== speakAnswers) {
+        speakAnswers = speak;
+        if (!speak) void closeActiveVoice();
+        for (const client of handle.context.clients()) if (client.role === 'remote') client.close();
+      }
+      return result;
+    };
+  }
   health.start();
   handle.context.onShutdown(async () => health.stop());
   const server = createHostServer({
@@ -733,6 +1480,64 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     helloTimeoutMs,
     methodHandlers: handlers.methods,
     notificationHandlers: handlers.notifications,
+    phoneVoice: () => speakAnswers,
+    remoteLaunch: {
+      enabled: () => remoteCreate,
+      workOpen: (projectPath, workId) => {
+        const entry = worksService.entry(projectPath, workId);
+        return entry !== undefined && entry.map.work.status !== 'archived';
+      },
+      roomAutonomous: (projectPath, workId, roomId) =>
+        worksService.entry(projectPath, workId)?.map.rooms.find((room) => room.id === roomId)?.mode === 'autonomous',
+      projectKnown: (projectPath) => worksService.snapshot().entries.some((entry) => entry.projectPath === projectPath),
+      workKnown: (projectPath, workId) => worksService.entry(projectPath, workId) !== undefined,
+      sessionKnown: (projectPath, workId, sessionId) => {
+        const entry = worksService.entry(projectPath, workId);
+        return entry !== undefined && entry.map.work.status !== 'archived' && entry.map.sessions.some((session) => session.id === sessionId);
+      },
+      // Свежая карта, не снимок: телефон шлёт вызов по своему, возможно устаревшему, снимку (критик A37a M1).
+      sessionState: async (projectPath, workId, sessionId) => {
+        if (worksService.entry(projectPath, workId) === undefined) return null;
+        const map = await readMap(projectPath, workId).catch(() => null);
+        const session = map?.sessions.find((entry) => entry.id === sessionId);
+        if (!map || !session) return null;
+        const live = sessionsService.live({ projectPath, workId, sessionId }) === true;
+        const engine = session.workspace !== undefined && session.workspace !== null;
+        return { workArchived: map.work.status === 'archived', lifecycle: session.lifecycle, live, engine };
+      },
+      // Свежая карта, не снимок (правки 21): комната могла уйти в автономный прогон или работа — в архив после снимка.
+      roomState: async (projectPath, workId, roomId) => {
+        if (worksService.entry(projectPath, workId) === undefined) return null;
+        const map = await readMap(projectPath, workId).catch(() => null);
+        const room = map?.rooms.find((entry) => entry.id === roomId);
+        if (!map || !room) return null;
+        const signs = autonomousRun(map, room);
+        return { workArchived: map.work.status === 'archived', autonomous: signs.mode || signs.engineMember || signs.livePlan };
+      },
+      // Свежая карта, не снимок (b-023): `rooms.create` уводит участников из прежних комнат (`leaveOtherRooms`), и сессию
+      // прогона телефон оттуда не забирает. Участник в прогоне — незакрытая сессия движка или участник комнаты прогона.
+      // Архивная комната одним режимом не держит: прогон в ней кончился, если нет живой сессии движка и живого плана.
+      membersState: async (projectPath, workId, members) => {
+        if (worksService.entry(projectPath, workId) === undefined) return null;
+        const map = await readMap(projectPath, workId).catch(() => null);
+        if (!map) return null;
+        const inRun = (id: string): boolean => {
+          const session = map.sessions.find((entry) => entry.id === id);
+          if (session !== undefined && session.lifecycle !== 'closed' && session.workspace != null) return true;
+          return map.rooms.some((room) => {
+            if (!room.members.includes(id)) return false;
+            const signs = autonomousRun(map, room);
+            return signs.engineMember || signs.livePlan || (signs.mode && room.archivedAt == null);
+          });
+        };
+        return { workArchived: map.work.status === 'archived', autonomous: members.some(inRun) };
+      },
+      // Тем же путём, что окно (`NewWorkComposer`): `trust.check`, и только без записи — `trust.grant` в тот же `trust.json`.
+      // Готовая запись не переписывается: кто доверил папку первым, остаётся в `by`.
+      trustFolder: async (projectPath) => {
+        if (!(await isTrusted(projectPath, parleyHome()))) await grantTrust(projectPath, 'phone', parleyHome());
+      },
+    },
     // Активность хост шлёт только при изменении, а живёт дольше окна: окно,
     // перезапущенное при живом хосте, до следующего события считало бы
     // ждущую разрешения сессию `idle` — в `blocked` она событий больше не шлёт.
@@ -752,6 +1557,13 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       handlers.dropClient(client);
       backlogService.removeClient(client.id);
     },
+  });
+
+  // Все соединения, в том числе не прошедшие `hello`: на остановке не закрывшиеся сами уничтожаются.
+  const sockets = new Set<Socket>();
+  server.on('connection', (socket: Socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
   });
 
   // 5. `listen`, затем сокет переводится на 0600 (изначально его создаёт `listen`).
@@ -781,6 +1593,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // 7. Таймер простоя: ни клиентов, ни занятых ключей — отсчёт стартует сразу.
   idleWatcher.notify(true);
 
+  // OpenCode backstop (spec 2026-11-12, 4.2 "Host dies first"): before any session can be resumed, the groups of
+  // lifelines a previous host left alive are killed. Only pids with the recorded start time; no environment is read.
+  await opencodeSupervisor.sweep().catch((error: unknown) => {
+    log.error('opencode run file was not swept', { error: String(error) });
+  });
+
   const startFailure = await worksService.start().then(
     () => null,
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
@@ -789,10 +1607,19 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // пустая таблица иначе сошла бы за «работ нет» и окно не показало бы причину (`works-unreadable`).
   const worksFailure = migration.unreadable ?? startFailure;
   if (worksFailure === null) {
+    // Журналы хуков спящих и закрытых сессий сжимаются здесь: сверка живости прошла, а читателей журнала (список
+    // прерванных ниже, служба активности и будильник позже) ещё нет — позиции их массивов события не сдвинутся. Срок
+    // ограничен `JOURNAL_ROTATE_BUDGET_MS`, остаток доберётся следующий старт.
+    const trimmed = await rotateWorkJournals(worksService.snapshot().entries).catch(() => ({ rotated: 0, freedBytes: 0 }));
+    if (trimmed.rotated > 0) log.info('журналы хуков сжаты', trimmed);
     // Сверка живости уже прошла на первом чтении работ: те, чей журнал оборван
     // посреди хода, прерваны падением прошлого хоста (спека 10).
     await sessionsService.collectInterrupted().catch((error: unknown) => {
       log.error('список прерванных сессий не собрался', { error: String(error) });
+    });
+    // Замена агента, оборванная прежним хостом: `switching` в карте снимается до того, как будильник начнёт будить.
+    await sessionsService.clearStaleSwitches().catch((error: unknown) => {
+      log.error('оборванные замены агента не снялись', { error: String(error) });
     });
     // После сбора прерванных, а не сразу после чтения: sessions.interrupted тоже ждёт этих ворот
     // (раунд lane-r4, п. 4) — иначе окно на старте получало пустой список и баннера не было.
@@ -805,7 +1632,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     log.error('первое чтение работ не удалось', { error: worksFailure });
     await worksService.stop();
     failWorksReady(
-      new HostError('internal', `workspaces could not be read at host start: ${worksFailure}`, {
+      new HostError('internal', hostText('workspacesReadFailed', { worksFailure }), {
         reason: HOST_ERROR_REASONS.worksUnreadable,
       }),
     );
@@ -819,13 +1646,23 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // До активности: сверка эпизодов с картой идёт по первому изменению каждой сессии (спека застрявших 4.4), а оно
   // приходит из самого `activityService.start()`.
   stuckService.start();
+  silentEndings.start();
   // Состояние входа аккаунтов (К5): в фоне, `providers.changed` придёт, когда ответы CLI будут разобраны.
   void authService.refreshAll();
   await activityService.start();
   planEffects.start();
   autonomousEngine.start();
+  swarmsService.start();
   history.start();
+  // Датчик начинает читать раньше будильника и сна, очередь стартует после них: уже первый проход насоса может и
+  // перепроверить письма (будильник), и усыпить простаивающего ради слота (сон).
+  pressureSensor.start();
   wakeService.start();
+  autoSleepService.start();
+  worktreeSweeper.start();
+  // Очередь собирается из карт работ, прочитанных выше: запуски, что ждали слота до перезапуска хоста, продолжаются.
+  capacityService.start();
+  capacityFeed.start();
   // Первое чтение лимитов — после чтения работ: файлы сессий ищутся по их картам. Окно, подключившееся
   // раньше, получит лимиты событием.
   await limitsService.start();
@@ -844,24 +1681,55 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
 
-    for (const hook of shutdownHooks) {
-      // Хуки останавливают сессии по очереди, не параллельно — await в цикле намеренный.
-      await hook().catch((error: unknown) => {
-        log.error('хук остановки упал', { error: String(error) });
-      });
-    }
-    // База работ — после всех хуков, службу работ (опрос базы) в их числе: журнал WAL сводится в файл базы здесь, а не
-    // восстанавливается следующим стартом (спека хранилища 6.1).
-    try {
-      closeWorkDb();
-    } catch (error) {
-      log.error('база работ не закрылась', { error: String(error) });
-    }
+    let dbClosed = false;
+    const closeDb = (): void => {
+      if (dbClosed) return;
+      dbClosed = true;
+      try {
+        closeWorkDb();
+      } catch (error) {
+        log.error('база работ не закрылась', { error: String(error) });
+      }
+    };
+    // После общего срока шаги в фоне новых хуков не начинают.
+    let abandoned = false;
+    const steps = async (): Promise<void> => {
+      for (const [index, hook] of shutdownHooks.entries()) {
+        if (abandoned) return;
+        // Хуки останавливают сессии по очереди, не параллельно — await в цикле намеренный.
+        try {
+          const outcome = await withDeadline(
+            (async () => hook())(),
+            shutdownHookMs,
+          );
+          if (outcome === 'timeout') log.warn('shutdown hook timed out', { hook: index, ms: shutdownHookMs });
+        } catch (error) {
+          log.error('хук остановки упал', { error: String(error) });
+        }
+      }
+      if (abandoned) return;
+      // База работ — после всех хуков, службу работ (опрос базы) в их числе: журнал WAL сводится в файл базы здесь, а не
+      // восстанавливается следующим стартом (спека хранилища 6.1).
+      closeDb();
 
-    // `server.close()` дожидается закрытия всех соединений — без явного
-    // разрыва клиенты, которые сами не отключились, повесили бы остановку.
-    for (const client of handle.context.clients()) client.close();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+      // `server.close()` дожидается закрытия всех соединений — без явного
+      // разрыва клиенты, которые сами не отключились, повесили бы остановку.
+      for (const client of handle.context.clients()) client.close();
+      await withDeadline(new Promise<void>((resolve) => server.close(() => resolve())), CLIENT_CLOSE_GRACE_MS);
+      for (const socket of sockets) socket.destroy();
+    };
+    const outcome = await withDeadline(steps(), shutdownTotalMs).catch((error: unknown) => {
+      log.error('остановка хоста упала', { error: String(error) });
+      return 'done' as const;
+    });
+    if (outcome === 'timeout') {
+      abandoned = true;
+      log.error('shutdown deadline exceeded', { ms: shutdownTotalMs });
+      for (const socket of sockets) socket.destroy();
+      // steps() брошен вместе с server.close(): без этого сервер слушает уже снятый сокет.
+      server.close();
+      closeDb();
+    }
     // Замок — последним: пока он держится, новый хост не стартует и не застанет сокет и токен
     // уходящего (lane-r4).
     await Promise.all([paths.socket, paths.token].map((file) => rm(file, { force: true })));
@@ -874,6 +1742,29 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   log.info('хост запущен', { pid: process.pid, version: hostVersion });
 
   return { paths, context: handle.context, closed };
+}
+
+/**
+ * Признаки автономного прогона комнаты (правило 20.3, критик A41a M1) по отдельности: режим комнаты; незакрытый участник —
+ * сессия движка (`workspace`), которую `archiveHumanRoom` с `stopSessions` усыпил бы мимо `remoteSessionGate`; живой
+ * автономный план комнаты — `active` или `completing`, либо с неисполненной операцией (`intended`): `deleteRoom` унёс бы
+ * его вместе с комнатой. Предложенный, завершённый и отменённый план без операций прогоном не считается. Меню комнаты
+ * (`roomState`) берёт любой из трёх; участники новой комнаты (`membersState`) у архивной комнаты режим не считают.
+ */
+function autonomousRun(map: WorkMap, room: Room): { mode: boolean; engineMember: boolean; livePlan: boolean } {
+  const engineMember = room.members.some((id) => {
+    const member = map.sessions.find((entry) => entry.id === id);
+    return member !== undefined && member.lifecycle !== 'closed' && member.workspace != null;
+  });
+  const livePlan = (map.plans ?? []).some(
+    (plan) =>
+      plan.roomId === room.id &&
+      plan.mode === 'autonomous' &&
+      (plan.status === 'active' ||
+        plan.status === 'completing' ||
+        (plan.autonomous?.ops ?? []).some((op) => op.state === 'intended')),
+  );
+  return { mode: room.mode === 'autonomous', engineMember, livePlan };
 }
 
 /**

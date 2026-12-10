@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stopHost } from './stop-host.js';
-import { assertUnderTmpdir, RUN_HOMES_ENV } from './tmp.js';
+import { assertUnderTmpdir, RUN_HOMES_ENV, seedTestLocale } from './tmp.js';
 
 /**
  * Список домов этого прогона (`makeTempHome`) и уборка по нему в конце: воркер, снятый по
@@ -27,6 +27,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const defaultHome = path.join(dir, 'home');
   await mkdir(defaultHome);
   assertUnderTmpdir(defaultHome);
+  await seedTestLocale(defaultHome);
   for (const name of ['PARLEY_HOME', 'HARNAS_HOME']) {
     const outside = process.env[name];
     if (outside !== undefined && outside !== '') {
@@ -47,6 +48,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   // Хост на старте спрашивает версию CLI (`<команда> --version`). В E2E настоящие claude и codex
   // запускать нельзя, а подменён у спеков только claude (и не у всех): пробу отключаем целиком.
   process.env.PARLEY_SKIP_VERSION_PROBE = '1';
+  // Умолчания хоста — сон простаивающих агентов (60 минут) и потолок машины по памяти (auto) — гасят и
+  // будят сессии сами; спекам нужен предсказуемый хост, как в его тестах. Спек потолка
+  // (`capacity.spec.ts`) задаёт `PARLEY_MACHINE_CONCURRENT` у себя после `...process.env` и это закрепление перекрывает.
+  process.env.PARLEY_SLEEP_AFTER_MINUTES = '0';
+  process.env.PARLEY_MACHINE_CONCURRENT = 'off';
 
   return async () => {
     const homes = (await readFile(list, 'utf8').catch(() => ''))

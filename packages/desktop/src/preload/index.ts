@@ -1,6 +1,11 @@
+import type { IpcRenderer } from 'electron';
+import type { WorksSyncSurfaceBatch, WorksSyncSurfaceStatus } from '@parley/protocol';
+import type { WorksSyncBridge } from '../shared/bridge.js';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { EventMessage, EventName, MethodName, NotificationName } from '@parley/protocol';
-import type { AppNote, AssistantVoiceProgress, CloseAnswer, DiagnosticsSaveResult, FocusTarget, ParleyBridge, HostStatus, UpdateInfo } from '../shared/bridge.js';
+import type { AboutInfo, AppNote, UpdateCheckResult, CloseAnswer, DiagnosticsSaveResult, FocusTarget, ParleyBridge, HostStatus, UpdateResult, UpdateState } from '../shared/bridge.js';
+import type { BrowserAuthCancel, BrowserAuthRequest } from '../shared/basic-auth.js';
+import type { BrowserCertCancel, BrowserCertRequest } from '../shared/client-cert.js';
 import type { DevtoolsBatch, DevtoolsSnapshot, ResponseBody, ViewportSpec } from '../shared/browser-devtools.js';
 import type {
   AgentActivity,
@@ -18,7 +23,6 @@ import type {
   SavedContext,
 } from '../shared/browser-types.js';
 import type { AssistantShortcutStatus, SessionVisibilityReport, TtsEngineState } from '../shared/island.js';
-import type { AssistantVoice } from '../shared/tts-types.js';
 import type { ActionId } from '../shared/keybindings.js';
 import type {
   DiffFile,
@@ -38,6 +42,8 @@ import type {
 import type { WorkLayout } from '../shared/layout-types.js';
 import type { NotesFile } from '../shared/notes-types.js';
 import type { RecipeSaveRequest, RecipeSaveResult } from '../shared/recipe-save.js';
+import type { RemoteCallName, RemoteCalls, RemoteEvent } from '../shared/remote-types.js';
+import type { RelaySetupCallName, RelaySetupCalls, RelaySetupEvent } from '../shared/relay-setup-types.js';
 import type { Appearance, UiFile } from '../shared/ui-types.js';
 import type {
   DownloadProgress,
@@ -63,11 +69,14 @@ const browserDevtoolsListeners = new Set<(batch: DevtoolsBatch) => void>();
 const browserAgentOpenTabListeners = new Set<(e: AgentOpenTab) => void>();
 const browserAgentActivityListeners = new Set<(e: AgentActivity) => void>();
 const browserAgentResizeListeners = new Set<(e: AgentResize) => void>();
+const browserAuthRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
+const browserAuthCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
+const browserCertRequestListeners = new Set<(e: BrowserCertRequest) => void>();
+const browserCertCancelListeners = new Set<(e: BrowserCertCancel) => void>();
 const windowFocusListeners = new Set<(focused: boolean) => void>();
-const updateListeners = new Set<(info: UpdateInfo) => void>();
+const updateListeners = new Set<(state: UpdateState) => void>();
 const voiceProgressListeners = new Set<(progress: DownloadProgress) => void>();
 const assistantVoiceStateListeners = new Set<(state: TtsEngineState) => void>();
-const assistantVoiceProgressListeners = new Set<(progress: AssistantVoiceProgress) => void>();
 /** Цель клика, пришедшая, пока у `onFocusTarget` не было слушателей (кусок 4.3). */
 let heldFocusTarget: FocusTarget | null = null;
 /**
@@ -156,12 +165,37 @@ ipcRenderer.on('browser:agent-resize', (_event, e: AgentResize) => {
   for (const listener of browserAgentResizeListeners) listener(e);
 });
 
+ipcRenderer.on('browser:auth-request', (_event, e: BrowserAuthRequest) => {
+  for (const listener of browserAuthRequestListeners) listener(e);
+});
+
+ipcRenderer.on('browser:auth-cancel', (_event, e: BrowserAuthCancel) => {
+  for (const listener of browserAuthCancelListeners) listener(e);
+});
+
+ipcRenderer.on('browser:cert-request', (_event, e: BrowserCertRequest) => {
+  for (const listener of browserCertRequestListeners) listener(e);
+});
+
+ipcRenderer.on('browser:cert-cancel', (_event, e: BrowserCertCancel) => {
+  for (const listener of browserCertCancelListeners) listener(e);
+});
+
 ipcRenderer.on('app:window-focus', (_event, focused: boolean) => {
   for (const listener of windowFocusListeners) listener(focused);
 });
 
-ipcRenderer.on('app:update-available', (_event, info: UpdateInfo) => {
-  for (const listener of updateListeners) listener(info);
+const relaySetupListeners = new Set<(event: RelaySetupEvent) => void>();
+ipcRenderer.on('relay-setup:event', (_event, payload: RelaySetupEvent) => {
+  for (const listener of relaySetupListeners) listener(payload);
+});
+const remoteListeners = new Set<(event: RemoteEvent) => void>();
+ipcRenderer.on('remote:event', (_event, payload: RemoteEvent) => {
+  for (const listener of remoteListeners) listener(payload);
+});
+
+ipcRenderer.on('app:update-state', (_event, state: UpdateState) => {
+  for (const listener of updateListeners) listener(state);
 });
 
 ipcRenderer.on('voice:progress', (_event, progress: DownloadProgress) => {
@@ -172,9 +206,6 @@ ipcRenderer.on('app:assistant-voice-state', (_event, state: TtsEngineState) => {
   for (const listener of assistantVoiceStateListeners) listener(state);
 });
 
-ipcRenderer.on('app:assistant-voice-progress', (_event, progress: AssistantVoiceProgress) => {
-  for (const listener of assistantVoiceProgressListeners) listener(progress);
-});
 
 /**
  * Единственный выход рендерера наружу. Всё идёт через `ipcRenderer.invoke`/`send`
@@ -185,7 +216,62 @@ ipcRenderer.on('app:assistant-voice-progress', (_event, progress: AssistantVoice
 // стирает связь между методом и его параметрами/результатом на границе
 // процессов, а вызывающая сторона (`ParleyBridge`) типизирована как раз для
 // того, чтобы эту связь вернуть на стороне рендерера.
+// Песочница не умеет require локального shared CJS chunk: initializer намеренно
+// повторён из works-sync.ts, иначе два preload-входа выделяют его в общий chunk.
+function createWorksSyncBridge(ipc: Pick<IpcRenderer, 'on' | 'send'>): WorksSyncBridge {
+  let nextStream = 0;
+  type Consumer = { stream: number; batch: Parameters<WorksSyncBridge['subscribe']>[0];
+    status: Parameters<WorksSyncBridge['subscribe']>[1]; last: WorksSyncSurfaceStatus | null; failed: boolean };
+  let consumer: Consumer | null = null;
+  ipc.on('works-sync:batch', async (_event, stream: number, delivery: number, batch: WorksSyncSurfaceBatch) => {
+    const current = consumer;
+    if (current === null || current.stream !== stream || current.failed) return;
+    try {
+      await current.batch(batch);
+      if (consumer === current && current.stream === stream && !current.failed) ipc.send('works-sync:ack', stream, delivery);
+    } catch {
+      if (consumer !== current || current.stream !== stream) return;
+      current.failed = true;
+      const failure: WorksSyncSurfaceStatus = { state: 'error', epoch: current.last?.epoch ?? batch.transaction.epoch,
+        applied: current.last?.applied ?? batch.transaction.base, error: 'protocol', retryable: true };
+      current.last = failure;
+      ipc.send('works-sync:unsubscribe', stream);
+      // Ошибка сохраняется до явного ремонта; callback остаётся для новой подписки.
+      try { current.status(failure); } catch { /* Consumer status callback also failed. */ }
+    }
+  });
+  ipc.on('works-sync:status', (_event, stream: number, status: WorksSyncSurfaceStatus) => {
+    if (consumer?.stream !== stream || consumer.failed) return;
+    consumer.last = status;
+    consumer.status(status);
+  });
+  return {
+    subscribe(batch, status) {
+      if (consumer !== null) ipc.send('works-sync:unsubscribe', consumer.stream);
+      const current: Consumer = { stream: ++nextStream, batch, status, last: null, failed: false };
+      consumer = current;
+      ipc.send('works-sync:subscribe', current.stream);
+      return () => {
+        if (consumer !== current) return;
+        consumer = null;
+        ipc.send('works-sync:unsubscribe', current.stream);
+      };
+    },
+    retry: () => {
+      if (consumer?.failed) {
+        consumer.stream = ++nextStream;
+        consumer.failed = false;
+        ipc.send('works-sync:subscribe', consumer.stream);
+      }
+      ipc.send('works-sync:retry');
+    },
+  };
+}
+
+
 const bridge = {
+  worksSync: createWorksSyncBridge(ipcRenderer),
+  locale: (): unknown => ipcRenderer.sendSync('app:locale'),
   call: (method: MethodName, params: unknown) => ipcRenderer.invoke('host:call', method, params),
   notify: (method: NotificationName, params: unknown) => {
     ipcRenderer.send('host:notify', method, params);
@@ -234,6 +320,8 @@ const bridge = {
     chooseFolder: () => ipcRenderer.invoke('app:choose-folder') as Promise<string | null>,
     chooseFiles: () => ipcRenderer.invoke('app:choose-files') as Promise<string[]>,
     version: () => ipcRenderer.invoke('app:version') as Promise<string | null>,
+    checkForUpdates: () => ipcRenderer.invoke('app:check-for-updates') as Promise<UpdateCheckResult>,
+    aboutInfo: () => ipcRenderer.invoke('app:about-info') as Promise<AboutInfo>,
     restartHost: () => ipcRenderer.invoke('app:restart-host') as Promise<void>,
     reconnect: () => ipcRenderer.invoke('app:reconnect') as Promise<void>,
     loadLayout: (workKey: string) =>
@@ -251,18 +339,10 @@ const bridge = {
     assistantShortcutSuspend: (on: boolean) => ipcRenderer.send('app:assistant-shortcut-suspend', on),
     islandShortcut: () => ipcRenderer.invoke('app:island-shortcut') as Promise<AssistantShortcutStatus>,
     islandShortcutSuspend: (on: boolean) => ipcRenderer.send('app:island-shortcut-suspend', on),
-    assistantVoices: () => ipcRenderer.invoke('app:assistant-voices') as Promise<AssistantVoice[]>,
-    assistantVoiceDownload: () => ipcRenderer.invoke('app:assistant-voice-download') as Promise<DownloadResult>,
-    assistantVoiceCancel: () => ipcRenderer.invoke('app:assistant-voice-cancel') as Promise<void>,
-    assistantVoiceRemove: () => ipcRenderer.invoke('app:assistant-voice-remove') as Promise<void>,
     assistantVoiceState: () => ipcRenderer.invoke('app:assistant-voice-state') as Promise<TtsEngineState>,
     onAssistantVoiceState: (listener: (state: TtsEngineState) => void) => {
       assistantVoiceStateListeners.add(listener);
       return () => assistantVoiceStateListeners.delete(listener);
-    },
-    onAssistantVoiceProgress: (listener: (progress: AssistantVoiceProgress) => void) => {
-      assistantVoiceProgressListeners.add(listener);
-      return () => assistantVoiceProgressListeners.delete(listener);
     },
     loadNotes: (workKey: string, sessionId: string) =>
       ipcRenderer.invoke('app:load-notes', workKey, sessionId) as Promise<{ file: NotesFile; corruptedTo: string | null }>,
@@ -307,6 +387,7 @@ const bridge = {
     pathForFile: (file: File) => webUtils.getPathForFile(file),
     saveDropImage: (source: 'clipboard') =>
       ipcRenderer.invoke('app:save-drop-image', source) as Promise<string | null>,
+    importDropImage: (absPath: string) => ipcRenderer.invoke('app:import-drop-image', absPath) as Promise<string>,
     imageThumbnail: (path: string, maxPx?: number) =>
       ipcRenderer.invoke('app:image-thumbnail', path, maxPx) as Promise<string | null>,
     setDirtyBuffers: (count: number) => {
@@ -319,22 +400,49 @@ const bridge = {
     answerClose: (answer: CloseAnswer) => {
       ipcRenderer.send('app:close-answer', answer);
     },
-    onUpdateAvailable: (listener: (info: UpdateInfo) => void) => {
-      updateListeners.add(listener);
-      // Найденное до подписки (окно ещё грузилось или показывало «Connecting…»); отписавшемуся ответ не нужен.
-      void (ipcRenderer.invoke('app:get-update') as Promise<UpdateInfo | null>)
-        .then((info) => {
-          if (info !== null && updateListeners.has(listener)) listener(info);
+    getUpdateState: () => ipcRenderer.invoke('app:get-update-state') as Promise<UpdateState>,
+    onUpdateState: (listener: (state: UpdateState) => void) => {
+      // Событие, пришедшее раньше ответа на запрос, новее ответа: ответ его не затирает.
+      let fresh = false;
+      const wrapped = (state: UpdateState): void => {
+        fresh = true;
+        listener(state);
+      };
+      updateListeners.add(wrapped);
+      // Состояние до подписки (окно ещё грузилось или показывало «Connecting…»); отписавшемуся ответ не нужен.
+      void (ipcRenderer.invoke('app:get-update-state') as Promise<UpdateState>)
+        .then((state) => {
+          if (!fresh && updateListeners.has(wrapped)) listener(state);
         })
         .catch(() => {});
-      return () => updateListeners.delete(listener);
+      return () => updateListeners.delete(wrapped);
+    },
+    downloadUpdate: () => ipcRenderer.invoke('app:download-update') as Promise<void>,
+    cancelUpdateDownload: () => ipcRenderer.invoke('app:cancel-update-download') as Promise<void>,
+    installUpdate: () => ipcRenderer.invoke('app:install-update') as Promise<void>,
+    takeUpdateResult: () => ipcRenderer.invoke('app:take-update-result') as Promise<UpdateResult | null>,
+  },
+  remote: {
+    call: <N extends RemoteCallName>(name: N, params: RemoteCalls[N]['params']) =>
+      ipcRenderer.invoke('remote:call', name, params) as Promise<RemoteCalls[N]['result']>,
+    on: (listener: (event: RemoteEvent) => void) => {
+      remoteListeners.add(listener);
+      return () => remoteListeners.delete(listener);
+    },
+  },
+  relaySetup: {
+    call: <N extends RelaySetupCallName>(name: N, params: RelaySetupCalls[N]['params']) =>
+      ipcRenderer.invoke('relay-setup:call', name, params) as Promise<RelaySetupCalls[N]['result']>,
+    on: (listener: (event: RelaySetupEvent) => void) => {
+      relaySetupListeners.add(listener);
+      return () => relaySetupListeners.delete(listener);
     },
   },
   files: {
     stat: (root: FileRoot, paths: string[]) =>
       ipcRenderer.invoke('files:stat', root, paths) as Promise<Array<FileStat | null>>,
-    locate: (workKey: string, absPaths: string[]) =>
-      ipcRenderer.invoke('files:locate', workKey, absPaths) as Promise<Array<Located | null>>,
+    locate: (workKey: string, absPaths: string[], options?: { external?: boolean }) =>
+      ipcRenderer.invoke('files:locate', workKey, absPaths, options) as Promise<Array<Located | null>>,
     list: (root: FileRoot, dir: string) => ipcRenderer.invoke('files:list', root, dir) as Promise<DirEntry[]>,
     readText: (root: FileRoot, path: string) => ipcRenderer.invoke('files:read-text', root, path) as Promise<TextFile>,
     readBytes: (root: FileRoot, path: string, limit?: number) =>
@@ -419,6 +527,28 @@ const bridge = {
       browserAgentResizeListeners.add(listener);
       return () => browserAgentResizeListeners.delete(listener);
     },
+    rememberCredentials: (webContentsId: number, url: string) => ipcRenderer.invoke('browser:remember-credentials', webContentsId, url) as Promise<void>,
+    claimCredentials: (webContentsId: number, pageId: string) => ipcRenderer.invoke('browser:claim-credentials', webContentsId, pageId) as Promise<void>,
+    onAuthRequest: (listener: (e: BrowserAuthRequest) => void) => {
+      browserAuthRequestListeners.add(listener);
+      return () => browserAuthRequestListeners.delete(listener);
+    },
+    onAuthCancel: (listener: (e: BrowserAuthCancel) => void) => {
+      browserAuthCancelListeners.add(listener);
+      return () => browserAuthCancelListeners.delete(listener);
+    },
+    authResponse: (requestId: string, credentials: { username: string; password: string } | null) =>
+      ipcRenderer.invoke('browser:auth-response', requestId, credentials === null ? null : credentials.username, credentials?.password) as Promise<void>,
+    onCertRequest: (listener: (e: BrowserCertRequest) => void) => {
+      browserCertRequestListeners.add(listener);
+      return () => browserCertRequestListeners.delete(listener);
+    },
+    onCertCancel: (listener: (e: BrowserCertCancel) => void) => {
+      browserCertCancelListeners.add(listener);
+      return () => browserCertCancelListeners.delete(listener);
+    },
+    certResponse: (requestId: string, answer: { fingerprint: string; remember: boolean } | null) =>
+      ipcRenderer.invoke('browser:cert-response', requestId, answer === null ? null : answer.fingerprint, answer?.remember === true) as Promise<void>,
     agentStop: (webContentsId: number) => ipcRenderer.invoke('browser:agent-stop', webContentsId) as Promise<void>,
     agentFocusReady: (id: string, ok: boolean) => ipcRenderer.invoke('browser:agent-focus-ready', id, ok) as Promise<void>,
   },

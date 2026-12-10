@@ -16,13 +16,15 @@ import { realpath } from 'node:fs/promises';
 import { loadConfig, type CodexWriteApprovals } from '../config.js';
 import { codexHookFlags } from './codex-hooks.js';
 import { codexPolicyArgs, trustArgs } from './codex-policy.js';
+import { syncClaudeTrust } from './trust.js';
 import { prepareWorktreeGitWrites } from './worktree.js';
 import { findRunnerBinary } from './find-binary.js';
 import { CLAUDE_LEAN_ENV, CLAUDE_LEAN_FLAGS, codexLeanFlags, readCodexMcpServerIds, readUserPluginIds } from './lean.js';
 import { writeNativeContext, writeNativeSkillCatalog, stampNativeContext, type NativeContextDescriptor } from './native-context.js';
-import { claudeProjectRoots } from '../discover.js';
+import { CLAUDE_PROJECTS_DIR_KEY, claudeProjectRoots } from '../discover.js';
+import { defaultQwenRoot, discoverQwenSessions } from '../qwen/discover.js';
 import { isServiceText, type SessionIndex } from '../session-index.js';
-import { bothEnv } from '../names.js';
+import { bothEnv, envValue, MCP_SERVER_NAME } from '../names.js';
 import { userClaudeConfigDir, wantLinks } from '../custom-provider-dir.js';
 import {
   EFFORT_TOKEN,
@@ -44,21 +46,27 @@ import type { RoleCatalog } from '../roles/types.js';
 import type { RequiredRolePermissions } from '../roles/catalog.js';
 import { CHANNEL_VALUE, NO_CHANNEL_WARNING } from './channel.js';
 import { loadBrief, writeBrief } from './brief.js';
-import { BROWSER_PRIORITY_RULE, CODEX_APPROVAL_GUIDANCE, CODEX_TOOL_EXAMPLES, linkedSettingsRule, systemGuidance } from './guidance.js';
-import { readParleyMd } from './parley-md.js';
+import { BROWSER_PRIORITY_RULE, CODEX_APPROVAL_GUIDANCE, CODEX_TOOL_EXAMPLES, OPENCODE_TOOL_EXAMPLES, linkedSettingsRule, systemGuidance } from './guidance.js';
+import { assignmentsBlock } from './plan-tasks.js';
+import { readGlobalParleyMd, readParleyMd } from './parley-md.js';
 import { readProjectMemory } from './project-memory.js';
 import type { MemoryItem } from './project-memory.js';
 import { leadRecipeBlock } from './recipe-lead.js';
 import { buildSessionLayer, developerInstructions, validateLayerArguments, type SessionLayerInput, type SessionLayerWarning } from './session-layer.js';
 import { addSession, isCodexThreadBinding, removeSession, transitionSession, type NewSession } from './map.js';
 import { NEW_LABEL } from './names.js';
-import { mcpConfigValue, writeMcpConfig, type AgentChannel } from './mcp-config.js';
-import { finishSession, linkProviderSession, type MetricsRoots } from './metrics.js';
-import { writeWorkSettings } from './settings-file.js';
+import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfig, type AgentChannel } from './mcp-config.js';
+import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
+import { packetBridgeCommand, writeSessionSettings, writeWorkSettings } from './settings-file.js';
+import { ensureStateDir } from './state-dir.js';
+import { QWEN_SYSTEM_SETTINGS_ENV, writeQwenSettings } from './qwen-settings-file.js';
+import { OPENCODE_SERVER_URL_SLOT, opencodeServerEnv } from './opencode-config.js';
+import { opencodeRoleLaunch } from './opencode-role.js';
 import { CLAUDE_SKILL_BUDGET_ENV, CODEX_SKILL_CATALOG_OVERRIDE, claudeSkillReduction, codexSkillRoute } from './skill-reduction.js';
 import { isPointerText } from './delivery.js';
-import { createWork, deleteSessionFiles, readMap, updateMap, workPaths } from './store.js';
-import type { LaunchedBy, WorkMap, WorkSession } from './types.js';
+import { createWork, deleteSessionFiles, parleyHome, readMap, SharedStateError, updateMap, workPaths } from './store.js';
+import { withTrialAssignment, type TrialProtocolOptions } from './trial-ledger.js';
+import type { KimiPermissionMode, LaunchedBy, WorkMap, WorkSession } from './types.js';
 
 /** Чего хочет запуск сверх самой сессии. */
 export interface LaunchOptions {
@@ -74,6 +82,17 @@ export interface LaunchOptions {
    * печатает указатель сам после первого простоя.
    */
   prompt?: string;
+  /**
+   * Пакет передачи при замене агента (спека передачи сессии, 5.4): уходит первым сообщением после брифа
+   * (у тихой сессии — единственным). Только в режиме `launch`; в `resume` и `new` игнорируется.
+   */
+  handover?: string;
+  /**
+   * Продолжение чужого разговора форком (спека передачи сессии, 5.4, 5.4.1): `resume` поднимает разговор с этим id
+   * (его транскрипт хост уже скопировал в папку провайдера) как `--resume <id> --fork-session --session-id <новый>`.
+   * Новый id — в `providerSessionId` плана. Только Claude Code и только в `resume`; шаблон без `--resume` — ошибка.
+   */
+  forkFrom?: string;
   /**
    * Явный выбор модели и усилия для запуска перекрывает выбор, записанный в карте
    * (`WorkSession.model`, `.effort`), — и при запуске, и при `resume`. Нет выбора — умолчание
@@ -98,11 +117,22 @@ export interface LaunchOptions {
    */
   codexHookCommand?: string;
   /**
+   * Мост пакета состояния комнаты (спека 2026-11-16, 3.5): запускатель `PARLEY_HOME/bin/parley-packet-hook` и адрес пути
+   * пакета приёмника хуков. Хост передаёт его при включённой настройке `roomPacket`; в файл настроек он попадает только у
+   * провайдера `claude` и только вместе с `hookUrl`. Нет поля — файл настроек как раньше.
+   */
+  packetBridge?: { launcher: string; url: string };
+  /**
    * Доверие к папке, которое хост выдал запуску Codex: `realpath` папки проекта и cwd сессии (спека 2026-10-21, 4.3).
    * С ним в шаблон ложится `{trust}` — `-c projects={…}` из `trustArgs`, и Codex не показывает экран доверия. Нет поля —
    * подстановка выпадает. Остальным провайдерам игнорируется.
    */
   trust?: { project: string; cwd: string };
+  /**
+   * Решения человека о серверах MCP из `.mcp.json` (спека 2026-11-02, 7): уходят в файл `--settings` сессии ключами
+   * `enabledMcpjsonServers` и `disabledMcpjsonServers`. Файл тогда всегда свой у сессии. Нет поля или пусто — ключей нет.
+   */
+  projectMcp?: { enabled: readonly string[]; disabled: readonly string[] };
   /**
    * Режим одобрений пишущих ролей Codex, который хост выбрал после пробы версии (`auto` ниже `CODEX_AUTO_MIN_VERSION`
    * идёт как `terminal`). Нет поля — режим из настроек запуска (`codexWriteApprovals`).
@@ -135,6 +165,23 @@ export interface LaunchPlan {
   warnings: string[];
   /** Safe warning codes for host logging and deduplicated notices. */
   diagnostics?: Array<SessionLayerWarning | { code: 'role-missing'; message: string }>;
+  /**
+   * The first message of a new conversation that the runner cannot take as an argument: the host types it once the
+   * session is ready. A model turn must not start before MCP discovery. Absent — nothing to type.
+   */
+  deferredPrompt?: string;
+  /**
+   * OpenCode 2.x (spec 2026-11-12, 4.2–4.3): the environment of the session's `opencode serve`, which the host starts
+   * before the TUI — the config documents and the update switch. `args` carry `OPENCODE_SERVER_URL_SLOT` where the
+   * host puts the server's address; the password is the host's own and never in the plan.
+   */
+  opencodeServer?: { env: Record<string, string> };
+  /** Session-scoped values for the native Kimi PTY and its inherited MCP environment. */
+  kimiNative?: {
+    permissionMode?: KimiPermissionMode;
+    mcpEnv: Record<string, string>;
+    instructions?: string;
+  };
 }
 
 async function entryOf(provider: string): Promise<ProviderEntry> {
@@ -186,9 +233,9 @@ async function writtenBrief(
  * (их нет, нет доступа) — разговор считается, и остаётся прежний `--resume`: новый процесс с занятым id
  * Claude Code не запустит («Session ID … is already in use»), а это хуже, чем «No conversation found».
  */
-async function claudeConversationExists(id: string): Promise<boolean> {
+async function claudeConversationExists(id: string, roots: string[] = claudeProjectRoots()): Promise<boolean> {
   let readAny = false;
-  for (const root of claudeProjectRoots()) {
+  for (const root of roots) {
     let projects: Dirent[];
     try {
       projects = await readdir(root, { withFileTypes: true });
@@ -209,6 +256,39 @@ async function claudeConversationExists(id: string): Promise<boolean> {
 }
 
 /**
+ * Is there a Qwen Code transcript for this id: the bound path (from `SessionStart`) or `<id>.jsonl` under
+ * `<qwenHome>/projects/*\/chats`. Qwen creates it with the first prompt, and `qwen --resume` of a session that slept before
+ * that fails, so such a session starts again with the same id (`--session-id`), as Claude's does. Like Claude's check, only
+ * an exact "no" counts: a history root that cannot be read leaves the plain `--resume`.
+ */
+async function qwenConversationExists(id: string, bound?: string): Promise<boolean> {
+  if (bound !== undefined) {
+    try {
+      if ((await stat(bound)).isFile()) return true;
+    } catch {
+      // The bound file is gone: look by id.
+    }
+  }
+  const root = defaultQwenRoot();
+  try {
+    await readdir(root);
+  } catch {
+    return true;
+  }
+  return (await discoverQwenSessions(root)).some((found) => found.id === id.toLowerCase());
+}
+
+/**
+ * Корни, где искать разговор записи провайдера: известна своя папка конфигурации (аккаунт Claude, свой провайдер) —
+ * только её `projects`, чтобы транскрипт чужого аккаунта не сошёл за свой. Подмена тестов и записи без своей
+ * папки — все корни, как раньше.
+ */
+function conversationRoots(entry: ProviderEntry): string[] {
+  if (envValue(process.env, CLAUDE_PROJECTS_DIR_KEY) !== undefined) return claudeProjectRoots();
+  return entry.runner.configDir === undefined ? claudeProjectRoots() : [path.join(entry.runner.configDir, 'projects')];
+}
+
+/**
  * Как поднимается процесс: `launch` — по брифу, `resume` — по `resumeArgs`,
  * `new` — быстрая сессия без промпта вовсе (дизайн TUI v2, 5.1).
  */
@@ -225,6 +305,8 @@ async function plan(
   // Immutable for this launch and its MCP child, including resume.
   const { config: launchConfig } = await loadConfig();
   const nativeContextRevision = randomUUID();
+  // Ревизия агента — из карты, не на каждый запуск: меняет её только замена агента (спека передачи сессии 6.1).
+  const agentRevision = session.agentRevision ?? undefined;
   let entry = await entryOf(session.provider);
   const skillNavigator = launchConfig.skillNavigator;
   // Режим одобрений пишущих ролей Codex: решение хоста (проба версии) важнее настройки; и политика, и хуки идут от него.
@@ -263,10 +345,16 @@ async function plan(
   // новый процесс по тому же брифу, запись в карте остаётся прежней. Id Claude Code харнесс выдаёт
   // сам (`--session-id`) ещё на запуске, а транскрипт появляется с первым сообщением: сессию, уснувшую
   // раньше, `--resume` не поднимет («No conversation found»), и её тоже запускаем заново — с тем же id.
+  const forkFrom = mode === 'resume' && isClaudeCode(entry) ? options.forkFrom : undefined;
   const resuming =
-    mode === 'resume' &&
-    session.providerSessionId !== null &&
-    (!isClaudeCode(entry) || (await claudeConversationExists(session.providerSessionId)));
+    forkFrom !== undefined ||
+    (mode === 'resume' &&
+      session.providerSessionId !== null &&
+      (isClaudeCode(entry)
+        ? await claudeConversationExists(session.providerSessionId, conversationRoots(entry))
+        : entry.runner.mcpConfig === 'qwen-system-settings'
+          ? await qwenConversationExists(session.providerSessionId, session.qwenTranscript?.path)
+          : true));
   let providerSessionId: string | null = null;
 
   // Navigator launches isolate the generated settings file per session; off keeps the work path.
@@ -285,8 +373,12 @@ async function plan(
 
   // Нативная роль Claude берёт список инструментов у себя: Skill и `find_skill` ей не гарантированы (спека, 6.1).
   const nativeClaudeRole = !workspace && (role.nativeAgent !== null || (isClaudeCode(entry) && options.layer?.nativeClaudeRole === true));
-  // Сервер `parley`, а с ним `find_skill`, доходит до агента только шаблоном с `{mcpConfig}`.
-  const mcpRoute = template.includes('{mcpConfig}') && entry.runner.mcpConfig !== undefined;
+  // Сервер `parley`, а с ним `find_skill`, доходит до агента по виду маршрута: файл конфига и `-c` Codex — шаблоном с
+  // `{mcpConfig}`, системный файл настроек Qwen Code — окружением процесса, без подстановки.
+  const opencode = entry.runner.mcpConfig === 'opencode-server';
+  const kimi = entry.runner.mcpConfig === 'kimi-native';
+  const mcpRoute = entry.runner.mcpConfig === 'qwen-system-settings' || opencode || kimi
+    || (entry.runner.mcpConfig !== undefined && template.includes('{mcpConfig}'));
 
   // Доверие к папке — только Codex, только то, что выдал хост (`options.trust`), и только если шаблон несёт `{trust}`:
   // иначе пара не уйдёт в процесс, и в родной контекст навигатора ей тоже нечего попадать (диагностика пробела ниже).
@@ -321,6 +413,15 @@ async function plan(
   let codexListUnread = false;
   let disablePlugins: string[] = [];
   const claudeConfigDir = claudeConfigEnv ? path.resolve(cwd, claudeConfigEnv) : path.join(process.env.HOME ?? homedir(), '.claude');
+  // Доверие к папке у Claude Code — отметкой в файле состояния профиля, флага у него нет (спека мобильного приложения,
+  // 4.2; у Codex — `{trust}` выше). Только папка проекта с записью в `trust.json`; сбой записи — строка в лог, не отказ.
+  if (isClaudeCode(entry)) {
+    const accepted = await syncClaudeTrust(projectPath, {
+      configDir: claudeConfigEnv ? path.resolve(cwd, claudeConfigEnv) : undefined,
+      home: process.env.HOME ?? homedir(),
+    });
+    warnings.push(...accepted.warnings);
+  }
   if (skillNavigator && isClaudeCode(entry)) {
     const claude = await claudeSkillReduction({
       nativeRole: nativeClaudeRole,
@@ -357,6 +458,7 @@ async function plan(
     skillNavigator,
     skillListReduced: skillList !== undefined,
     nativeContextRevision,
+    ...(agentRevision === undefined ? {} : { agentRevision }),
     // Короткий набор инструментов — только у Codex: Claude читает файл `--mcp-config` (он ниже, без профиля).
     ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
     env: process.env,
@@ -372,6 +474,7 @@ async function plan(
           skillNavigator,
           skillListReduced: skillList !== undefined,
           nativeContextRevision,
+          ...(agentRevision === undefined ? {} : { agentRevision }),
           ...(options.agent === undefined ? {} : { agent: options.agent }),
         })
       : null;
@@ -416,6 +519,8 @@ async function plan(
     subs.approvals = [...(subs.approvals ?? []), '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`];
   }
   if (template.includes('{settingsFile}')) {
+    const hasProjectMcp = options.projectMcp !== undefined && (options.projectMcp.enabled.length > 0 || options.projectMcp.disabled.length > 0);
+    const packetBridge = entry.id === 'claude' && options.hookUrl !== undefined && options.packetBridge !== undefined ? options.packetBridge : undefined;
     // Плагины пользователя lean выключает вместе с модом jev одним списком. Файл — свой у сессии: в общем файле работы
     // список лёг бы и на сессии без lean.
     if (lean && isClaudeCode(entry)) {
@@ -423,7 +528,11 @@ async function plan(
     }
     subs.settingsFile = await writeWorkSettings(projectPath, workId, {
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
-      ...(skillNavigator || lean || workspace ? { sessionId: session.id } : {}),
+      // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
+      ...(skillNavigator || lean || workspace || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
+      ...(hasProjectMcp ? { projectMcp: options.projectMcp } : {}),
+      // Только провайдер `claude`: GLM и прочие аккаунты на том же CLI срез не затрагивает.
+      ...(packetBridge === undefined ? {} : { packetBridge: packetBridgeCommand(packetBridge.launcher, packetBridge.url, 'PARLEY_HOOK_TOKEN') }),
       ...(workspace ? { autonomous: true } : {}),
       ...(disablePlugins.length > 0 ? { disablePlugins } : {}),
       // Инструменты `browser_*` у сессии есть, только когда канал агента лёг в конфиг MCP (спека браузера, 5.1).
@@ -440,6 +549,22 @@ async function plan(
         : { model: options.model ?? session.model ?? entry.runner.settingsModel }),
     });
   }
+  // Qwen Code: сервер `parley` и хуки — в системном файле настроек сессии (спека 2026-11-11, 3.3). Режим одобрений —
+  // стартовый `auto` у каждой сессии, новой и продолженной (решение DA1, спека 2026-11-12, 9.2); `--yolo` — никогда. Режим,
+  // переключённый внутри TUI, Parley не запоминает: следующий запуск снова стартует с `auto`.
+  let qwenSettingsFile: string | undefined;
+  if (entry.runner.mcpConfig === 'qwen-system-settings') {
+    const written = await writeQwenSettings(projectPath, workId, session.id, {
+      mcp: params,
+      ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
+      ...(options.agent !== undefined ? { allowBrowser: true } : {}),
+    });
+    qwenSettingsFile = written.file;
+    if (written.kept.length > 0) {
+      warnings.push(`The Qwen system settings file sets ${written.kept.join(', ')}; Parley keeps the administrator's value instead of its default.`);
+    }
+    subs.approvalMode = 'auto';
+  }
   if (skillList === 'removed') subs.skillCatalog = CODEX_SKILL_CATALOG_OVERRIDE;
   // Хуки Codex — только в режиме `parley` настройки `codexWriteApprovals` (спека 2026-10-21, 5.2): без доверия в `/hooks`
   // Codex остановил бы старт экраном ревью, а в `auto` хук `PermissionRequest` шёл бы раньше авторевьюера.
@@ -453,10 +578,13 @@ async function plan(
   }
   const hasSystemLayer = template.includes('{systemPrompt}');
   const hasDeveloperLayer = template.includes('{developerInstructions}');
+  // OpenCode has no prompt flag: the layer goes to a per-session file that the server config lists as `instructions`
+  // (spec 2026-11-12, §4.6 amendment; observed on 2.2.7: the file reaches the model's system prompt).
+  const hasInstructionsLayer = opencode;
   if (options.layer?.role?.trim()) {
     const deliverable = nativeClaudeRole
       ? role.nativeAgent !== null && template.includes('{agent}')
-      : hasSystemLayer || hasDeveloperLayer;
+      : hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer;
     if (!deliverable) throw new Error('role-delivery-unavailable: this runner cannot deliver the required role.');
   }
   if (entry.id === 'codex' && !hasDeveloperLayer) {
@@ -475,14 +603,27 @@ async function plan(
   }
   // One current layer for launch/new/resume; only its provider channel differs.
   let blockBytes;
-  if (hasSystemLayer || hasDeveloperLayer) {
+  let instructionsFile: string | undefined;
+  const hasSessionLayer = hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer;
+  const [globalParley, parley] = hasSessionLayer || kimi
+    ? await Promise.all([readGlobalParleyMd(parleyHome()), readParleyMd(projectPath)])
+    : [];
+  diagnostics.push(...(globalParley?.warnings ?? []), ...(parley?.warnings ?? []));
+  const fileRules = { globalParleyMd: globalParley?.text ?? '', parleyMd: parley?.text ?? '' };
+  if (hasSessionLayer) {
     const map = await readMap(projectPath, workId);
     const brief = quiet ? await writtenBrief(projectPath, workId, session.id) : null;
-    const parley = await readParleyMd(projectPath);
-    diagnostics.push(...parley.warnings);
     let memoryItems: MemoryItem[] = [];
     try { memoryItems = (await readProjectMemory(projectPath)).items; }
-    catch { diagnostics.push({ code: 'memory-unreadable', message: 'Parley could not read project memory; resolve memory.md conflicts or access errors before the next launch.' }); }
+    catch (error) {
+      const reason = error instanceof SharedStateError ? error.code : (error as NodeJS.ErrnoException).code ?? 'unknown';
+      // A project-context failure is another cause than a bad memory.md: name it so the human does not hunt for conflicts.
+      if (error instanceof SharedStateError && ['project-unavailable', 'git-context-unverified', 'main-project-unavailable'].includes(error.code)) {
+        diagnostics.push({ code: 'project-context-unavailable', message: `Parley could not verify this project's Git repository (${reason}); project memory is skipped. Check \`git worktree list\` and the host log.` });
+      } else {
+        diagnostics.push({ code: 'memory-unreadable', message: `Parley could not read project memory (${reason}); resolve memory.md conflicts or access errors before the next launch.` });
+      }
+    }
     const bridge = entry.id === 'codex' && await codexBridgeApplies(cwd)
       ? 'Project instructions here were written for Claude Code (CLAUDE.md): they may name skills, slash commands or tools you do not have — skip those parts.'
       : '';
@@ -502,24 +643,33 @@ async function plan(
       ...(role.role ? { role: role.roleText } : {}),
       nativeClaudeRole,
       guidance: systemGuidance(map, session.id, {
-        skillNavigator: skillNavigator && !nativeClaudeRole && template.includes('{mcpConfig}') && mcp !== undefined,
+        skillNavigator: skillNavigator && !nativeClaudeRole && mcpRoute,
         ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
         ...(skillList === undefined ? {} : { skillList }),
         // Цель стоит в брифе, который уйдёт тем же запуском (системным слоем или первым сообщением): дважды не нужна.
         omitGoal: brief !== null || (!resuming && mode !== 'new' && !quiet),
       }),
-      bridge: [entry.id === 'codex' && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' ? CODEX_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
+      // Открытые задания комнаты — только по карте, как плейбук: читать письмо мало, а прочитанное при `resume` иначе
+      // забылось бы. Несут их лишь раннеры с `{systemPrompt}`/`{developerInstructions}`; у остальных блока нет
+      // (известное ограничение), и задание доходит письмом и чтением `plan_tasks`.
+      assignments: assignmentsBlock(map, session.id),
+      bridge: [entry.id === 'codex' && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' ? CODEX_TOOL_EXAMPLES : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
       links,
       // Правило — только там, где у агента есть `browser_open`: канал выдан и сервер MCP доходит шаблоном с `{mcpConfig}`.
       ...(options.agent !== undefined && mcpRoute ? { browser: BROWSER_PRIORITY_RULE } : {}),
       ...(brief === null ? {} : { brief }),
-      parleyMd: parley.text,
+      ...fileRules,
       memoryItems,
     });
     blockBytes = layer.blockBytes;
     diagnostics.push(...layer.warnings);
     if (hasSystemLayer) subs.systemPrompt = layer.text;
     if (hasDeveloperLayer) subs.developerInstructions = developerInstructions(layer.text);
+    if (hasInstructionsLayer) {
+      // Rewritten on every launch and resume: the layer is current, as with the other channels.
+      instructionsFile = path.join(paths.dir, 'settings', `${session.id}-opencode-instructions.md`);
+      await writeSessionSettings(await ensureStateDir(projectPath), paths.dir, instructionsFile, `${layer.text}\n`);
+    }
   }
 
   // Модель и усилие считает роль (`prepareSessionRole` выше): явный выбор запуска, иначе записанный в
@@ -535,19 +685,19 @@ async function plan(
   }
 
   if (resuming) {
-    subs.providerSessionId = session.providerSessionId as string;
+    subs.providerSessionId = forkFrom ?? (session.providerSessionId as string);
     // Бриф возобновлённой сессии заново не посылается: разговор помнит старый. Изменился он с тех пор (задача,
     // комнаты, роли, решения) — одна строка с новой ревизией и отсылкой к карте. Без изменений и без нового
     // поручения указатель на письма уходит как был, и повторного подбора скилла ему не навязывают.
     let notice = '';
-    if (!quiet && template.includes('{prompt}')) {
+    if (!quiet && (template.includes('{prompt}') || kimi)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
         notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): the task, rooms, roles or decisions were amended. Call get_map for the current state before continuing.`;
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');
-    if (prompt !== '' && template.includes('{prompt}')) subs.prompt = prompt;
+    if (prompt !== '' && (template.includes('{prompt}') || kimi)) subs.prompt = prompt;
   } else {
     // Быстрая сессия стартует без промпта: карту и правила агент получает
     // через MCP, бриф ей не пишется (5.1). Тихая — тоже: её бриф уже уехал
@@ -556,15 +706,58 @@ async function plan(
     // Сессию без разговора, поднятую письмом, указатель догоняет её первым сообщением: будильник уже
     // счёл письма указанными (`{prompt}` в `resumeArgs`) и второй раз их не напечатает.
     const pointer = mode === 'resume' ? (options.prompt ?? '') : '';
-    const first = [brief, pointer].filter((part) => part !== '').join('\n\n');
+    const handover = mode === 'launch' ? (options.handover ?? '') : '';
+    const first = [brief, handover, pointer].filter((part) => part !== '').join('\n\n');
     if (first !== '') subs.prompt = first;
     if (entry.linkBy === 'session-id') {
-      providerSessionId = session.providerSessionId ?? randomUUID();
+      // OpenCode takes only ids that start with `ses` (spike §6); `-s` creates the session or continues it.
+      providerSessionId = session.providerSessionId ?? (opencode ? `ses_${randomUUID()}` : randomUUID());
       subs.sessionUuid = providerSessionId;
     }
   }
+  // OpenCode: the TUI attaches to the host's server (the slot below) and names its session; writable roles start with
+  // `--auto` (spec 4.10), read-only ones rely on the deny rules of the server config (4.8). The config goes to the
+  // server, not to the TUI (spike §1).
+  let opencodeServer: LaunchPlan['opencodeServer'];
+  if (opencode) {
+    subs.serverUrl = OPENCODE_SERVER_URL_SLOT;
+    const id = resuming ? subs.providerSessionId : providerSessionId;
+    if (id !== undefined && id !== null) subs.sessionId = id;
+    const launch = opencodeRoleLaunch(role);
+    if (launch.autoFlag !== undefined) subs.autoFlag = launch.autoFlag;
+    opencodeServer = { env: opencodeServerEnv({
+      mcp: params,
+      readOnly: launch.readOnly,
+      ...(subs.model === undefined ? {} : { model: subs.model }),
+      ...(instructionsFile === undefined ? {} : { instructions: [instructionsFile] }),
+    }) };
+  }
+
+  const kimiInstructions = kimi ? buildSessionLayer({ guidance: '', ...fileRules }).text : '';
+  const kimiNative: LaunchPlan['kimiNative'] = kimi ? {
+    ...(!resuming && session.kimiPermissionMode !== undefined ? { permissionMode: session.kimiPermissionMode } : {}),
+    mcpEnv: mcpConfig(params).mcpServers[MCP_SERVER_NAME]?.env ?? {},
+    ...(kimiInstructions === '' ? {} : { instructions: kimiInstructions }),
+  } : undefined;
 
   const { command, args } = resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
+  if (kimi) {
+    if (resuming) providerSessionId = subs.providerSessionId ?? null;
+    else {
+      if (kimiNative?.permissionMode === 'yolo') args.push('--yolo');
+      if (kimiNative?.permissionMode === 'auto') args.push('--auto');
+      if (subs.model !== undefined) args.push('--model', subs.model);
+    }
+  }
+  const deferredPrompt = kimi || ((entry.runner.mcpConfig === 'qwen-system-settings' || opencode) && !resuming && !template.includes('{prompt}'))
+    ? subs.prompt : undefined;
+  if (forkFrom !== undefined) {
+    // Форк, а не продолжение копии (5.4.1, п. 1): у нового агента свой id, и один разговор не живёт в двух корнях.
+    const at = args.findIndex((arg, index) => arg === '--resume' && args[index + 1] === forkFrom);
+    if (at === -1) throw new Error('fork-unsupported: the resume template of this provider has no --resume <id>');
+    providerSessionId = randomUUID();
+    args.splice(at + 2, 0, '--fork-session', '--session-id', providerSessionId);
+  }
   if (workspace && entry.id === 'claude') args.unshift('--permission-mode', 'auto');
   validateLayerArguments(args, blockBytes, subs.systemPrompt);
   if (skillNavigator && skillList === undefined && (!nativeVerified || codexListUnread)) {
@@ -583,14 +776,23 @@ async function plan(
     env: {
       ...entry.runner.env,
       ...bothEnv({ WORK_DIR: paths.dir, SESSION_ID: session.id, SKILL_NAVIGATOR: skillNavigator ? '1' : '0', NATIVE_CONTEXT_REVISION: nativeContextRevision,
+        ...(agentRevision === undefined ? {} : { AGENT_REVISION: agentRevision }),
         ...(skillList === undefined ? {} : { SKILL_LIST_REDUCED: '1' }) }),
       ...(isClaudeCode(entry) && skillList === 'names' ? CLAUDE_SKILL_BUDGET_ENV : {}),
       ...(lean && isClaudeCode(entry) ? CLAUDE_LEAN_ENV : {}),
+      // Значение, уже заданное человеком в окружении хоста, остаётся: процесс его унаследует.
+      ...(isClaudeCode(entry) && process.env['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS'] === undefined
+        ? { CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: String(CLAUDE_MCP_AUTO_BACKGROUND_MS) } : {}),
       ...(workspace ? { TMPDIR: path.join(workspace.path, '.parley-tmp') } : {}),
+      ...(qwenSettingsFile === undefined ? {} : { [QWEN_SYSTEM_SETTINGS_ENV]: qwenSettingsFile }),
+      ...(kimi && !resuming && subs.effort !== undefined ? { KIMI_MODEL_THINKING_EFFORT: subs.effort } : {}),
     },
     providerSessionId,
     warnings,
     diagnostics,
+    ...(deferredPrompt === undefined ? {} : { deferredPrompt }),
+    ...(opencodeServer === undefined ? {} : { opencodeServer }),
+    ...(kimiNative === undefined ? {} : { kimiNative }),
   };
 }
 
@@ -681,12 +883,21 @@ export interface NewSessionResult {
 export async function createNewSession(
   projectPath: string,
   workId: string | null,
+  trial?: NewSession['trial'],
+  protocol?: TrialProtocolOptions,
 ): Promise<NewSessionResult> {
   const id = workId ?? (await createWork(projectPath, { title: UNTITLED_WORK, goal: '' })).work.id;
   let created: WorkSession | undefined;
-  await updateMap(projectPath, id, (map) => {
-    created = addSession(map, { provider: 'claude', label: NEW_LABEL, task: '' });
-  });
+  // Назначение идёт по протоколу списка: намерение — прямо перед записью карты, отмена или подтверждение — после неё.
+  await withTrialAssignment(
+    trial,
+    { projectPath, workId: id },
+    (assigned) => updateMap(projectPath, id, (map) => {
+      created = addSession(map, { provider: 'claude', label: NEW_LABEL, task: '', ...(assigned === undefined ? {} : { trial: assigned }) });
+    }),
+    () => created!.id,
+    protocol,
+  );
   if (created === undefined) throw new Error(`session in workspace ${id} was not created`);
   return { workId: id, session: created };
 }
@@ -755,12 +966,21 @@ export async function createPendingSession(
   workId: string,
   init: NewSession,
   admit?: (map: WorkMap, sessionId: string) => void,
+  protocol?: TrialProtocolOptions,
 ): Promise<string> {
   let created = '';
-  const map = await updateMap(projectPath, workId, (current) => {
-    created = addSession(current, init).id;
-    admit?.(current, created);
-  });
+  // Назначение (`init.trial`) идёт по протоколу списка; бриф пишется после него, и его сбой отменой не считается.
+  const { trial, ...rest } = init;
+  const map = await withTrialAssignment(
+    trial,
+    { projectPath, workId },
+    (assigned) => updateMap(projectPath, workId, (current) => {
+      created = addSession(current, assigned === undefined ? rest : { ...rest, trial: assigned }).id;
+      admit?.(current, created);
+    }),
+    () => created,
+    protocol,
+  );
   await writeBrief(projectPath, map, created);
   return created;
 }
@@ -839,6 +1059,16 @@ export async function startSession(
   if (started !== undefined) await stampNativeContext(projectPath, workId, sessionId, started, nativeContextRevision).catch(() => {});
 }
 
+/** Окно, в котором старты двух Codex-сессий одной папки не различить по времени логов. */
+const UNBOUND_NEIGHBOUR_WINDOW_MS = 60_000;
+
+/** Старт соседки неизвестен или ближе минуты к нашему: считаем, что различить логи нельзя. */
+function startedNear(other: string | null, own: string): boolean {
+  if (other === null) return true;
+  const gap = Math.abs(Date.parse(other) - Date.parse(own));
+  return Number.isNaN(gap) || gap < UNBOUND_NEIGHBOUR_WINDOW_MS;
+}
+
 /**
  * Привязка сессии к логу провайдера, который не принимает id снаружи: сессия
  * ищется по cwd и времени запуска (спецификация, раздел 5). Найденный id
@@ -859,9 +1089,17 @@ export async function linkSession(
   // Логи, занятые другими сессиями работы, своими не берём: рядом запущенный агент в том же каталоге иначе
   // получил бы самый ранний лог — чужой.
   const taken = new Set<string>();
+  let unboundNeighbour = false;
   for (const other of (await readMap(projectPath, workId)).sessions) {
-    if (other.id !== session.id && other.providerSessionId !== null) taken.add(other.providerSessionId);
+    if (other.id === session.id) continue;
+    if (other.providerSessionId !== null) taken.add(other.providerSessionId);
+    else if (session.provider === 'codex' && other.provider === 'codex' && other.lifecycle === 'active' &&
+      startedNear(other.startedAt, session.startedAt)) unboundNeighbour = true;
   }
+  // Рядом, в пределах минуты, стартовала живая Codex-сессия без привязки: её лог по папке и времени от нашего
+  // не отличить, и догадка отдала бы один из них не той сессии. Тред назовёт `_meta.threadId` первого вызова
+  // MCP (`bindCodexThread`). Дальше окна логи различимы по времени, и сессии без вызовов MCP привязываются по-старому.
+  if (unboundNeighbour) return null;
   const found = await linkProviderSession(
     entry,
     { cwd: projectPath, startedAt: session.startedAt },
@@ -897,7 +1135,7 @@ export async function finishExited(
   workId: string,
   sessionId: string,
   exit: { exitCode: number; signal: number | undefined },
-  roots: MetricsRoots = {},
+  roots: MetricsRoots & Pick<FinishOptions, 'logFileOf'> = {},
 ): Promise<void> {
   const session = (await readMap(projectPath, workId)).sessions.find(
     (candidate) => candidate.id === sessionId,

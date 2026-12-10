@@ -8,20 +8,26 @@
  * Опроса нет: пересчёт идёт по событиям наблюдателей (журнал хуков, лог
  * провайдера, список работ), по одному таймеру на сессию — на момент, когда
  * истечёт порог тишины, если сессия сейчас `working`, — и по дочитыванию
- * журналов после новых наблюдателей (`watch-settle`). Планового `setInterval`
- * в файле нет и не должно быть (приёмка куска 1.5).
+ * журналов после новых наблюдателей (`watch-settle`). Проход списка работ
+ * пересчитывает только сессии с изменившимся входом (`changedSessions`), а не
+ * все сессии всех работ. Единственный периодический таймер — страховка
+ * `SAFETY_RESCAN_MS`: она перечитывает журналы активных сессий, если
+ * наблюдатель потерял запись без уведомления.
  */
 
+import { hostText } from '../host-text.js';
 import { latestAgentPlan } from '@parley/core/agent-plan';
 import { existsSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   DEFAULT_BACKGROUND_HOLD_MS,
+  DEFAULT_QUIET_TURN_HOLD_MS,
   PARLEY_STARTUP_NOTIFICATION,
   PERMISSION_ANSWERED_EVENT,
   TERMINAL_WORKING_EVENT,
   activityOf,
+  presentedActivity,
   claudeProjectRoots,
   applyAutoTitle,
   autoTitleOf,
@@ -35,17 +41,25 @@ import {
   linkSession,
   loadConfig,
   legacyUsage,
+  loadProviders,
+  providerLabel,
+  bindingUsage,
+  currentSegmentUsage,
+  sumSegments,
   openEvents,
   pickResetsAt,
   resetPointerLabel,
   selectUsage,
   sessionTag,
   unreadCount,
+  unreadLetters,
   watchEvents,
   workPaths,
   type Activity,
   type ContextFill,
   type ActivityLog,
+  byFamily,
+  providerFamily,
   type EventRecord,
   type EventsLog,
   type EventsWatcher,
@@ -55,23 +69,29 @@ import {
   type SessionIndex,
   type SessionNeed,
   type TimelineReader,
+  type AgentBinding,
   type UsageResolver,
   type UsageSummary,
   type WorkEntry,
+  type WorkMap,
   type WorkSession,
 } from '@parley/core';
 import {
   refKey,
   type EventData,
+  type TerminalStatus,
   type LiveMetrics,
+  type UsageSegment,
   type MailWait,
   type LiveTask,
+  type PendingLetter,
   type SessionRef,
 } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import type { WindowCounters } from '../health/window-counters.js';
 import type { LimitsService } from '../limits/limits-service.js';
 import type { CodexSignal } from '../pty/codex-terminal.js';
+import type { QwenStatus } from '../pty/qwen-terminal.js';
 import { mailSessions } from '../mail-sessions.js';
 import { createSettler } from '../watch-settle.js';
 import type { MailNotice, WorksService, WorksView } from '../works/works-service.js';
@@ -98,6 +118,8 @@ export interface ActivityServiceOptions extends MetricsRoots {
   silenceThresholdMs?: number;
   /** Предел удержания фоновыми субагентами и ожиданием `wait_for` (`activityOf`); по умолчанию — час. */
   backgroundHoldMs?: number;
+  /** Предел показа тишины открытого хода как `working` (`activityOf`); по умолчанию 15 минут. */
+  quietTurnHoldMs?: number;
   /**
    * Чтение `meta.json` субагента — сверх интерфейса плана: тест подставляет читателя-счётчика и видит, что и
    * когда спросили. По умолчанию — `readSubagentMeta`.
@@ -110,7 +132,7 @@ export interface ActivityServiceOptions extends MetricsRoots {
    * входа или доверия к папке, и сессии «нужен ты» (спека комнат, 3.6, «Экраны старта»).
    */
   startupWaitMs?: number;
-  /** Запас сверх ожидания вызова code mode Codex, после которого сессия «нужен ты» (`CODEX_CALL_GRACE_MS`). */
+  /** Запас сверх ожидания вызова code mode Codex до диагностического уведомления (`CODEX_CALL_GRACE_MS`). */
   codexCallGraceMs?: number;
   /**
    * Служба лимитов хоста: время сброса лимита берётся у неё раньше, чем из текста ошибки (спека «Застрявшие сессии»,
@@ -141,6 +163,8 @@ export interface ActivityService {
   onChange(listener: (ref: SessionRef, value: SessionLive) => void): () => void;
   /** Текущая активность всех сессий, которые держит сервис, — повтор для нового клиента. */
   current(): Array<EventData<'activity.changed'>>;
+  /** Display-only native terminal evidence, kept out of SessionLive and onChange. */
+  setTerminalStatus(ref: SessionRef, status: TerminalStatus | null): void;
   /**
    * Состояние сессии codex по его терминалу, а не по хукам (спека комнат, 3.6): хуков Codex харнесс не
    * включает. Запущен процесс — прежние сигналы забыты и идёт срок экранов старта.
@@ -158,7 +182,27 @@ export interface ActivityService {
    * и «новые» строки журнала (спека «Застрявшие сессии», 3.2). У возобновлённой сессии журнал прошлого запуска не пуст, и
    * экран старта ловится по тому, что с запуска нынешнего процесса ничего не прибавилось.
    */
-  processStarted(ref: SessionRef): void;
+  processStarted(ref: SessionRef, spawnedAt?: number): void;
+  /** Lifecycle and turn boundaries delivered by the current native Kimi process. */
+  kimiActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void;
+  /** Qwen Code program status (OSC 7501) of the session's current process (spec 2026-11-11, 3.4 amendment). */
+  qwenStatus(ref: SessionRef, status: QwenStatus): void;
+  /**
+   * The process generation of the session (`processStarted` counts them); `null` — no process started under this host.
+   * The tools endpoint takes it when a `tools/list` request arrives and hands it back to `mcpListed`.
+   */
+  processGeneration(ref: SessionRef): number | null;
+  /**
+   * The session's Parley MCP server got its tool list answered: the agent's MCP client is connected. Counts only for the
+   * generation that sent the request and only while it is still the current one: a list of a replaced process does not
+   * certify its successor (spec 2026-11-11, 3.4 amendment).
+   */
+  mcpListed(ref: SessionRef, generation: number | null): void;
+  /**
+   * The session's current Qwen process last reported OSC 7501 `state=blocked` (sign-in, a permission or a question in
+   * its terminal): nothing may be typed or submitted. Other providers and sessions without a report — `false`.
+   */
+  qwenBlocked(ref: SessionRef): boolean;
   /**
    * План 2026-10-01, кусок 4a, решение О: окно держит вопрос агента (хук `PreToolUse`) — сессия
    * 'blocked', пока хук не отпущен: журнал событий удержанного вопроса не видит и по тишине считал бы её
@@ -187,13 +231,49 @@ export interface ActivityService {
    * Журнал какой-то сессии изменился (индекс логов; живая лента по нему ловит прерывание Esc —
    * запись «[Request interrupted by user…]», план 2026-10-01, решение 5). Возвращает отписку.
    */
-  onLogChange(listener: () => void): () => void;
+  onLogChange(listener: (change?: LogChange) => void): () => void;
   /** Источник цифр итога комнаты (спека расхода токенов, 5.2): итог сессии целиком, границы её лога и срез по окнам. */
   usageResolver(): UsageResolver;
   stop(): Promise<void>;
 }
 
 const workKeyOf = (projectPath: string, workId: string): string => `${projectPath}\u0000${workId}`;
+
+/**
+ * Страховка от потерянных записей: журналы активных сессий перечитываются раз в этот срок, даже если наблюдатель
+ * ничего не принёс (`createSettler` даёт только разовую серию пауз после нового наблюдателя).
+ */
+export const SAFETY_RESCAN_MS = 30_000;
+
+const isLive = (session: WorkSession): boolean => session.lifecycle === 'active';
+
+/**
+ * Общий вход пересчёта всех сессий работы: что читают правила непрочитанного (`isUnreadFor`, `recipientsOf`,
+ * `cancelledPlanLetter`, `currentPlanEffect`, `actionable`, `liveLead`, `isRoomClosed`) и автозаголовок. Состав сессий
+ * идёт целиком (id и признак закрытой): удаление сессии помечает её письма удалёнными, а список писем адресатов
+ * (`pendingLetters`) читается заново.
+ */
+const sharedPrint = (map: WorkMap): string =>
+  JSON.stringify([
+    map.work.title,
+    map.work.status,
+    map.rooms,
+    map.plans ?? null,
+    map.planEffects ?? null,
+    map.sessions.map((session) => [session.id, session.lifecycle === 'closed']),
+  ]);
+
+/** Тот же журнал: чтение без новых строк отдаёт те же записи (`openEvents` копирует массив, но не записи). */
+const sameJournal = (a: readonly EventRecord[] | null, b: readonly EventRecord[] | null): boolean =>
+  a === b || (a !== null && b !== null && a.length === b.length && a.at(-1) === b.at(-1));
+
+/** Что проход работ видел у работы в прошлый раз: версия строки и отпечатки входов. */
+interface SeenWork {
+  version: number | undefined;
+  incarnation: number | undefined;
+  shared: string;
+  sessions: Map<string, string>;
+}
 
 /**
  * Неудачное чтение `meta.json` субагента повторяется не чаще: Claude пишет файл рядом со стартом, а пересчётов
@@ -221,11 +301,22 @@ const DEFAULT_TRUST_WAIT_MS = 20_000;
 const DEFAULT_STARTUP_WAIT_MS = 20_000;
 /**
  * Запас сверх заявленного ожидания вызова code mode Codex (`exec`/`wait`): вызов без вывода дольше
- * `yield_time_ms` плюс этот запас считается застрявшим на запросе одобрения (разбор 2026-10-16).
+ * `yield_time_ms` плюс этот запас вызывает диагностическое уведомление, не меняя состояние сессии.
  */
 export const CODEX_CALL_GRACE_MS = 120_000;
 /** Ожидание вызова code mode, когда оно не указано (`yieldMs === null`): по умолчанию у Codex около 30 с. */
 export const CODEX_DEFAULT_YIELD_MS = 30_000;
+
+/** Сколько последних незабранных писем сессии уходит окну в `pendingLetters`; полное число — `unread`. */
+export const PENDING_LETTERS_MAX = 20;
+/** Сколько знаков текста письма уходит окну в `pendingLetters`; длиннее — с «…». */
+export const PENDING_LETTER_TEXT_MAX = 200;
+
+/** Начало текста письма для очереди Chat: одной строкой, длиннее `PENDING_LETTER_TEXT_MAX` — с «…». */
+function letterPreview(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > PENDING_LETTER_TEXT_MAX ? `${flat.slice(0, PENDING_LETTER_TEXT_MAX)}…` : flat;
+}
 
 /**
  * Рычаг E2E окна: `PARLEY_CODEX_STARTUP_MS` (и прежняя `HARNAS_CODEX_STARTUP_MS`) — срок экранов старта Codex в миллисекундах. Тест не может
@@ -261,6 +352,11 @@ interface TerminalState {
   turnSeen: boolean;
   /** Когда запущен этот процесс, мс: ошибка хода в rollout старше него — прошлого процесса того же разговора. */
   startedAt: number;
+  /**
+   * Строк журнала хуков сессии на запуске: они — прошлых процессов (resume, прежний агент до замены). За ними
+   * ставится граница нового процесса, как у Claude (`withLaunchBoundary`): лимит или вопрос прошлого `need` не дают.
+   */
+  journalLength: number;
 }
 
 /**
@@ -372,6 +468,36 @@ interface Launch {
  * время одно — mtime файла. Её время — запуск процесса: новее всего прошлого, в том числе записи об ошибке API в логе, с
  * которой запасной путь лимита сверяет начало работы.
  */
+/** Need detail of a Qwen session past the startup grace without readiness (spec 2026-11-11, 3.4). */
+export const QWEN_STARTUP_ATTENTION = 'Qwen needs attention at startup (sign-in or a dialog): see the terminal';
+/** The same when the process never reported its program status (OSC 7501), as another qwen version might not. */
+export const QWEN_STARTUP_NO_STATUS = 'Qwen needs attention at startup: see the terminal';
+
+/** Readiness facts of one Qwen process (spec 2026-11-11, 3.4 amendment). */
+interface QwenProcess {
+  /** The process generation (`processStarted`): facts of another generation are not this process's. */
+  generation: number;
+  /** Spawn time of the process, taken before the spawn: journal lines written earlier belong to a past process. */
+  spawnedAt: number;
+  /** Any OSC 7501 report arrived. */
+  statusSeen: boolean;
+  /** `state=idle` arrived: the prompt accepts input. */
+  idleSeen: boolean;
+  /** Since when it reports `blocked:kind=auth` (the sign-in picker); `null` — not now. */
+  authAt: number | null;
+  /** The session's Parley MCP server listed its tools through the host. */
+  mcpListed: boolean;
+  /** A live native prompt also drives the in-chat terminal panel for unrecognised layouts. */
+  promptNeed?: SessionNeed;
+  /** The last report was `state=blocked`. */
+  blocked: boolean;
+}
+
+/** A journal line that proves the Qwen process accepts input (spec 2026-11-11, 3.4). */
+export const isQwenReadiness = (event: EventRecord): boolean =>
+  (event.name === 'Notification' && (event.notificationType === 'auth_success' || event.notificationType === 'idle_prompt')) ||
+  (event.name === 'UserPromptSubmit' && event.promptEmpty !== true);
+
 function withLaunchBoundary(
   journal: readonly EventRecord[] | null,
   launch: Launch | null,
@@ -420,7 +546,8 @@ export function wholeSessionUsage(selected: UsageSummary, hasLog: boolean, provi
     input: 0,
     output: 0,
     cacheRead: 0,
-    cacheWrite: provider === 'codex' ? null : 0,
+    // Cache writes are not observed for Codex or Qwen Code: unknown, not zero.
+    cacheWrite: byFamily(provider, { claude: 0, codex: null, qwen: null, opencode: 0, neutral: 0 }),
     totalInput: 0,
     source: 'native-index',
     observedAt: null,
@@ -442,6 +569,7 @@ export function createActivityService(
   const nowFn = options.now ?? Date.now;
   let silenceThresholdMs = options.silenceThresholdMs ?? 30_000;
   const backgroundHoldMs = options.backgroundHoldMs ?? DEFAULT_BACKGROUND_HOLD_MS;
+  const quietTurnHoldMs = options.quietTurnHoldMs ?? DEFAULT_QUIET_TURN_HOLD_MS;
   const trustWaitMs = options.trustWaitMs ?? DEFAULT_TRUST_WAIT_MS;
   const startupWaitMs = options.startupWaitMs ?? DEFAULT_STARTUP_WAIT_MS;
   const codexCallGraceMs = options.codexCallGraceMs ?? CODEX_CALL_GRACE_MS;
@@ -449,7 +577,8 @@ export function createActivityService(
 
   const logIndex: LogIndex = createLogIndex(roots, options.timelineReader === undefined ? {} : { reader: options.timelineReader });
   const live = new Map<string, SessionLive>();
-  /** Выведенная активность до подмены на `blocked` (вопрос, сторож): с ней сверяются сигналы терминала. */
+  const terminalStatuses = new Map<string, TerminalStatus>();
+  /** Выведенная активность до подмены на `blocked` удержанным вопросом: с ней сверяются сигналы терминала. */
   const derivedActivity = new Map<string, Activity>();
   /**
    * Наибольшая граница хода (`SessionActivity.turnBoundaryAt`), виденная у сессии, по ключу сессии. У Codex `eventsFor`
@@ -459,6 +588,7 @@ export function createActivityService(
    */
   const turnBoundaries = new Map<string, string>();
   const journals = new Map<string, readonly EventRecord[] | null>();
+  const kimiEvents = new Map<string, EventRecord[]>();
   const seenAt = new Map<string, string>();
   const silenceTimers = new Map<string, NodeJS.Timeout>();
   const autoTitled = new Set<string>();
@@ -466,7 +596,7 @@ export function createActivityService(
   const pointerLabelReset = new Set<string>();
   /** Сессии, чей вопрос агента удержан окном (`questionHeld`): им публикуется `blocked` с `need` вопроса. */
   const questionHeldKeys = new Map<string, HeldQuestion>();
-  /** Таймеры сторожа вызова code mode Codex по ключу сессии: срабатывают в момент, когда вызов считается застрявшим. */
+  /** Таймеры диагностического уведомления о долгом вызове code mode Codex по ключу сессии. */
   const codexCallTimers = new Map<string, NodeJS.Timeout>();
   /** Время вызова (`openCodeCall.at`), о котором сторож уже сообщил, по ключу сессии: одно уведомление на вызов. */
   const codexCallNotified = new Map<string, string>();
@@ -474,11 +604,17 @@ export function createActivityService(
   const mailWaits = new Map<string, MailWait>();
   const contexts = new Map<string, ContextFill>();
   const compactions = new Map<string, CompactionTrack>();
+  /** Незабранные письма по ключу сессии (`pendingOf`) и число непрочитанного, при котором их прочли. */
+  const pendingLetters = new Map<string, { unread: number; letters: PendingLetter[] }>();
   const hooksMissingNotified = new Set<string>();
   const trustWaitTimers = new Map<string, NodeJS.Timeout>();
   const trustWaitNotified = new Set<string>();
   /** Срок экрана старта у Claude и GLM (`startupEventOf`): по таймеру на сессию, чтобы пересчитать её на сроке. */
   const startupTimers = new Map<string, NodeJS.Timeout>();
+  /** What the current Qwen process has shown since its start: OSC 7501 reports and the Parley MCP tool list. */
+  const qwenProcesses = new Map<string, QwenProcess>();
+  /** Process generations by session key (`processStarted`); they only grow, so a stale one never matches again. */
+  const generations = new Map<string, number>();
   /** Запуски процессов, которые видел хост (`processStarted`), по ключу сессии: отсчёт срока и «новых» строк журнала. */
   const launches = new Map<string, Launch>();
   /**
@@ -495,6 +631,13 @@ export function createActivityService(
   const linkInFlight = new Set<string>();
   const terminals = new Map<string, TerminalState>();
   const workWatches = new Map<string, WorkWatch>();
+  /** Что проход работ видел у каждой работы (`changedSessions`), по ключу работы. */
+  const seenWorks = new Map<string, SeenWork>();
+  /**
+   * Сессии с `need` лимита, у которых время сброса ещё не защёлкнуто (`publishedNeed`): окно провайдера может прийти
+   * позже удара и службы лимитов никто не слушает, поэтому такая сессия пересчитывается на каждом проходе работ.
+   */
+  const limitPending = new Set<string>();
   const listeners = new Set<(ref: SessionRef, value: SessionLive) => void>();
   /**
    * `meta.json` субагентов, у которых снимок хуков не назвал описания: прочитанное и неудачи по ключу
@@ -517,14 +660,15 @@ export function createActivityService(
   const mailDirty = new Map<string, { ref: SessionRef; journal: EventsLog }>();
   let mailFlushQueued = false;
   let unsubscribeLog: (() => void) | undefined;
+  let safetyTimer: NodeJS.Timeout | undefined;
   /**
    * На macOS fs.watch каталогов живёт в одном на процесс потоке FSEvents, и libuv пересоздаёт его на каждом
    * новом наблюдателе: запись, сделанная в этот миг, не доходит ни до одного наблюдателя процесса (опыт
    * 2026-10-06: 3 записи из 150, если в миг записи заводится наблюдатель другого каталога). Поэтому после
-   * новых наблюдателей — своих журналов и индекса логов — перечитываются журналы всех работ, а не только той,
-   * чей наблюдатель заведён.
+   * новых наблюдателей — своих журналов и индекса логов — перечитываются журналы активных сессий всех работ, а не
+   * только той, чей наблюдатель заведён (`rescanLive`).
    */
-  const catchUp = createSettler(() => settleAllJournals());
+  const catchUp = createSettler(() => rescanLive());
 
   function clearSilenceTimer(key: string): void {
     const timer = silenceTimers.get(key);
@@ -563,6 +707,38 @@ export function createActivityService(
   }
 
   /**
+   * Sessions whose state comes from the hook journal: the Claude Code family, Qwen Code (its per-session system
+   * settings file journals the same way) and OpenCode (the host's event bridge writes the journal, `opencode/events.ts`;
+   * its first line of a process is the readiness `SessionStart`). Codex and a null or unknown family do not.
+   */
+  function hooksExpected(session: WorkSession): boolean {
+    return byFamily(session.provider, { claude: true, codex: false, qwen: true, opencode: true, neutral: false });
+  }
+
+  const isQwen = (session: WorkSession): boolean =>
+    byFamily(session.provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false });
+
+  /**
+   * Qwen readiness (spec 2026-11-11, 3.4 and its amendment): `SessionStart` is not ready, because Qwen fires it under its
+   * sign-in picker. The current process is ready once its terminal reported OSC 7501 `state=idle` and its Parley MCP
+   * client listed the tools, or once its journal shows input: `auth_success`, `idle_prompt` or a real prompt
+   * (`UserPromptSubmit` that is not Qwen's empty follow-up). A journal line counts only by its own payload time at or
+   * after the spawn of the current process: its position past the cached journal length proves nothing, because the
+   * journal is read asynchronously and a read finishing after a fast resume brings old lines past that length.
+   */
+  function qwenReady(key: string): boolean {
+    const current = qwenProcesses.get(key);
+    // The terminal says the prompt is idle and the agent's Parley MCP client has its tools: the first turn can use them.
+    if (current?.idleSeen === true && current.mcpListed) return true;
+    // The journal shows the process took input (a real prompt, idle after a turn, a finished sign-in).
+    const journal = journals.get(key) ?? [];
+    if (current === undefined) return journal.slice(launches.get(key)?.journalLength ?? 0).some(isQwenReadiness);
+    return journal.some(
+      (event) => isQwenReadiness(event) && event.atFromPayload === true && Date.parse(event.at) >= current.spawnedAt,
+    );
+  }
+
+  /**
    * События сессии для свёртки. У Claude Code — журнал хуков. У codex хуков нет: журнал `events/` пишет
    * только скрипт `notify` (конец хода), поэтому его отсутствие не поломка хуков, а к журналу добавляется
    * последнее известное состояние терминала — по времени, как если бы это был хук. Сессия codex — и та,
@@ -571,12 +747,25 @@ export function createActivityService(
    * нового процесса (`withLaunchBoundary`).
    */
   function eventsFor(session: WorkSession, key: string): readonly EventRecord[] | null {
+    if (session.provider === 'kimi') return kimiEvents.get(key) ?? null;
     const journal = journals.get(key) ?? null;
     const terminal = terminals.get(key);
-    if (terminal === undefined && session.provider !== 'codex') {
+    // Qwen states `starting` and `started` (spec 3.4): until the current process shows readiness, its lines stay out of
+    // the fold. Its `SessionStart` alone must not make the session look ready (`hookedSince`), so nothing is typed
+    // into the pty before `ready`; past the grace `startupEventOf` adds the startup attention.
+    if (terminal === undefined && journal !== null && isQwen(session) && hostProcessLive(session, key) && !qwenReady(key)) {
+      return journal.slice(0, launches.get(key)?.journalLength ?? 0);
+    }
+    if (terminal === undefined && hooksExpected(session)) {
       return withLaunchBoundary(journal, launchBoundaryOf(session, key));
     }
-    let base = journal ?? [];
+    // Строки до запуска процесса Codex — прошлых процессов (прежний агент до замены, прошлый запуск): за ними граница
+    // нового процесса, как у Claude. Журнал короче записанного (переписан) — позиции не доверяем, границы нет.
+    const launch =
+      terminal !== undefined && terminal.journalLength > 0 && (journal?.length ?? 0) >= terminal.journalLength
+        ? { at: terminal.startedAt, journalLength: terminal.journalLength }
+        : null;
+    let base = withLaunchBoundary(journal, launch) ?? [];
     const last = terminal?.last;
     if (terminal === undefined || last === null || last === undefined) return base;
     // События ожидания человека идущего эпизода идут раньше последнего сигнала (`TerminalState.waiting`).
@@ -625,7 +814,7 @@ export function createActivityService(
     return (
       session.launchedBy === 'host' &&
       session.lifecycle === 'active' &&
-      session.provider !== 'codex' &&
+      hooksExpected(session) &&
       !terminals.has(key)
     );
   }
@@ -646,10 +835,10 @@ export function createActivityService(
    * процесса не прибавилось. Без записи о запуске (`processStarted`) отсчёт идёт от пустого журнала.
    */
   function waitsForStartup(session: WorkSession, key: string): boolean {
-    return (
-      hostProcessLive(session, key) &&
-      (journals.get(key)?.length ?? 0) === (launches.get(key)?.journalLength ?? 0)
-    );
+    if (!hostProcessLive(session, key)) return false;
+    // Qwen waits until readiness, not until its first line (`SessionStart` fires under the sign-in picker).
+    if (isQwen(session)) return !qwenReady(key);
+    return (journals.get(key)?.length ?? 0) === (launches.get(key)?.journalLength ?? 0);
   }
 
   /**
@@ -668,12 +857,17 @@ export function createActivityService(
     log: ActivityLog | null,
   ): EventRecord | null {
     if (!waitsForStartup(session, key)) return null;
-    const due = startupDue(session, key);
+    const qwen = isQwen(session) ? qwenProcesses.get(key) : undefined;
+    // Qwen under its sign-in picker says so itself: attention at once, not after the grace.
+    const due = qwen?.authAt ?? startupDue(session, key);
     if (!(due <= now)) return null;
     if (Date.parse(log?.lastRecordAt ?? '') > launchedAtOf(session, key)) return null;
     return {
       ...bareEvent(new Date(due).toISOString(), 'Notification'),
       notificationType: PARLEY_STARTUP_NOTIFICATION,
+      // It does not assert that sign-in failed: Qwen may stand at any startup dialog. No OSC 7501 at all (another qwen
+      // version): the shorter text, and nothing is ever typed (`hookedSince` stays false).
+      ...(isQwen(session) ? { message: qwen?.statusSeen === true ? QWEN_STARTUP_ATTENTION : QWEN_STARTUP_NO_STATUS } : {}),
     };
   }
 
@@ -715,7 +909,8 @@ export function createActivityService(
     now: number,
   ): void {
     clearSilenceTimer(key);
-    if (activity.activity !== 'working') return;
+    // Тишина открытого хода (`quietTurn`) тоже ждёт своего предела `quietTurnHoldMs`, иначе он не сработал бы.
+    if (activity.activity !== 'working' && activity.quietTurn !== true) return;
 
     const eventAt = activity.lastEventAt === null ? Number.NaN : Date.parse(activity.lastEventAt);
     const recordAt = log?.lastRecordAt == null ? Number.NaN : Date.parse(log.lastRecordAt);
@@ -725,7 +920,8 @@ export function createActivityService(
     );
     if (!Number.isFinite(quietAt)) return;
     const silenceAt = quietAt + silenceThresholdMs;
-    const holdAt = quietAt + backgroundHoldMs;
+    // Тишина открытого хода снимается раньше предела фоновых задач.
+    const holdAt = quietAt + (activity.quietTurn === true ? quietTurnHoldMs : backgroundHoldMs);
     const deadline = silenceAt >= now ? silenceAt : holdAt >= now ? holdAt : null;
     if (deadline === null) return;
 
@@ -753,6 +949,26 @@ export function createActivityService(
    */
   const unreadOf = (entry: WorkEntry, sessionId: string): number =>
     unreadCount(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map }).total;
+
+  /**
+   * Незабранные письма сессии для очереди Chat: последние `PENDING_LETTERS_MAX` неудалённых — удалённые будильник не
+   * доставляет. Метрики пересчитываются на каждый хук, а письма читаются из базы с текстом, поэтому список помнится до
+   * записи писем этой сессии (`handleMail`) или карты (`handleWorksChange`) и до другого числа непрочитанного.
+   */
+  const pendingOf = (key: string, entry: WorkEntry, sessionId: string, unread: number): PendingLetter[] => {
+    if (unread === 0) {
+      pendingLetters.delete(key);
+      return [];
+    }
+    const cached = pendingLetters.get(key);
+    if (cached?.unread === unread) return cached.letters;
+    const letters = unreadLetters(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map })
+      .filter((message) => message.deleted !== true)
+      .slice(-PENDING_LETTERS_MAX)
+      .map((message) => ({ id: message.id, from: message.from, roomId: message.roomId, text: letterPreview(message.text) }));
+    pendingLetters.set(key, { unread, letters });
+    return letters;
+  };
 
   /**
    * Чтение `meta.json` субагента в фоне: пока оно идёт, окно видит задачу без описания. Прочитано —
@@ -844,6 +1060,88 @@ export function createActivityService(
     });
   }
 
+  const activityResolver = (): UsageResolver => ({
+    whole: (session) => wholeSessionUsage(selectedUsage(session), logIndex.index(session) !== undefined, session.provider),
+    bounds: (session) => {
+      const found = logIndex.index(session);
+      return found === undefined ? null : { startedAt: found.startedAt, endedAt: found.endedAt };
+    },
+    slice: async (session, windows, excludeIds) => (await logIndex.usageIn(session, windows, excludeIds)) ?? null,
+    cost: async (session, window) => (await logIndex.costIn(session, window)) ?? null,
+    ids: async (session, windows) => (await logIndex.idsIn(session, windows)) ?? null,
+  });
+
+  /** Расход текущего отрезка переведённой сессии: считается по логу асинхронно, метрики читают последнее значение. */
+  const currentSegments = new Map<string, { lastEnd: string; usage: UsageSummary | null; cost: number | null; at: number; running: boolean }>();
+  const providerLabels = new Map<string, string>();
+
+  function refreshCurrentSegment(ref: SessionRef, key: string, session: WorkSession): void {
+    const lastEnd = session.previousAgents?.at(-1)?.endedAt;
+    if (lastEnd === undefined) return;
+    const known = currentSegments.get(key);
+    if (known !== undefined && (known.running || (known.lastEnd === lastEnd && nowFn() - known.at < 2000))) return;
+    const entry = { lastEnd, usage: known?.usage ?? null, cost: known?.cost ?? null, at: nowFn(), running: true };
+    currentSegments.set(key, entry);
+    void (async () => {
+      try {
+        const registry = await loadProviders();
+        for (const id of new Set([session.provider, ...(session.previousAgents ?? []).map((item) => item.provider)])) {
+          const found = registry[id];
+          if (found !== undefined) providerLabels.set(id, providerLabel(found));
+        }
+        const resolver = activityResolver();
+        const usage = await currentSegmentUsage(session, resolver);
+        const cost = (await resolver.cost?.(session, { from: lastEnd, to: null })) ?? null;
+        const changed = JSON.stringify([usage, cost]) !== JSON.stringify([entry.usage, entry.cost]);
+        // Запись сессии, ушедшей из карты за время чтения, чистка уже убрала: заново она не заводится.
+        if (currentSegments.get(key) === entry) currentSegments.set(key, { lastEnd, usage, cost, at: nowFn(), running: false });
+        if (changed && !stopped) recompute(ref);
+      } catch (error) {
+        if (currentSegments.get(key) === entry) currentSegments.set(key, { lastEnd, usage: entry.usage, cost: entry.cost, at: nowFn(), running: false });
+        host.log.warn('расход текущего отрезка не посчитался', { sessionId: session.id, error: String(error) });
+      }
+    })();
+  }
+
+  function segmentsOf(
+    ref: SessionRef,
+    key: string,
+    session: WorkSession,
+  ): { list: UsageSegment[]; total: UsageSummary } | null {
+    const previous = session.previousAgents ?? [];
+    if (previous.length === 0) {
+      currentSegments.delete(key);
+      return null;
+    }
+    refreshCurrentSegment(ref, key, session);
+    const label = (id: string): string => providerLabels.get(id) ?? id;
+    const bare: AgentBinding = { ...previous[0]! };
+    delete bare.usage;
+    const unknown = bindingUsage(bare);
+    const current = currentSegments.get(key)?.usage ?? unknown;
+    const list: UsageSegment[] = [
+      ...previous.map((binding) => ({
+        provider: binding.provider,
+        providerLabel: label(binding.provider),
+        model: binding.model,
+        from: binding.startedAt,
+        to: binding.endedAt,
+        usage: bindingUsage(binding),
+        costUsd: binding.costUsd ?? null,
+      })),
+      {
+        provider: session.provider,
+        providerLabel: label(session.provider),
+        model: session.model ?? null,
+        from: previous.at(-1)!.endedAt,
+        to: null,
+        usage: current,
+        costUsd: currentSegments.get(key)?.cost ?? null,
+      },
+    ];
+    return { list, total: sumSegments(list.map((segment) => segment.usage)) };
+  }
+
   function metricsFor(
     ref: SessionRef,
     key: string,
@@ -854,7 +1152,9 @@ export function createActivityService(
   ): LiveMetrics {
     // Модель в карте не хранится никогда (work-rows.ts, sidebar.tsx).
     const snapshot = session.metrics;
-    const selected = selectedUsage(session);
+    // Сессию переводили (5.9): итог — сумма закрытых отрезков и текущего, а не весь лог последнего разговора.
+    const segments = segmentsOf(ref, key, session);
+    const selected = segments?.total ?? selectedUsage(session);
     const usage: UsageSummary = {
       ...selected,
       // Комнату и прогон по одной сессии не определить: сессия бывает в нескольких комнатах.
@@ -863,15 +1163,17 @@ export function createActivityService(
     // Все провайдеры — из `ContextService`: Claude и GLM — файл строки статуса, Codex — хвост rollout.
     const fill = contexts.get(key) ?? null;
     const view = contextView(fill, compactions.get(key));
+    const unread = unreadOf(entry, session.id);
     return {
       usage,
+      ...(segments === null ? {} : { usageSegments: segments.list }),
       tokensIn: usage.input,
       tokensOut: usage.output,
       durationMs:
         usage.source === 'native-index'
           ? (indexed?.durationMs ?? snapshot?.durationMs ?? null)
           : (snapshot?.durationMs ?? indexed?.durationMs ?? null),
-      unread: unreadOf(entry, session.id),
+      unread,
       subagents: activity.subagents,
       model: indexed?.primaryModel ?? null,
       plan: latestAgentPlan(session.agentPlan, indexed?.plan),
@@ -880,11 +1182,13 @@ export function createActivityService(
       mailWaiting: mailWaits.get(key) ?? null,
       context: view.context,
       compaction: view.compaction,
+      pendingLetters: pendingOf(key, entry, session.id, unread),
     };
   }
 
   const sameLive = (a: SessionLive, b: SessionLive): boolean =>
-    JSON.stringify(a) === JSON.stringify(b);
+    JSON.stringify(a.activity) === JSON.stringify(b.activity) &&
+    JSON.stringify(a.metrics) === JSON.stringify(b.metrics);
 
   /**
    * Заголовок Claude Code доехал до индекса логов — переименование один раз (5.1). Ярлык сессии меняется, только пока он
@@ -932,13 +1236,16 @@ export function createActivityService(
   ): void {
     if (session.launchedBy !== 'host' || session.lifecycle !== 'active') return;
     // Хуков Codex харнесс не включает: их отсутствие у него — норма, состояние ведёт терминал.
-    if (terminals.has(key) || session.provider === 'codex') return;
+    if (terminals.has(key) || !hooksExpected(session)) return;
+    // OpenCode has no hooks either: this notice never applies to it. Its journal comes from the host's event bridge, whose
+    // first write (the readiness `SessionStart`) also creates `events/`, so a missing journal says nothing about hooks.
+    if (byFamily(session.provider, { claude: false, codex: false, qwen: false, opencode: true, neutral: false })) return;
     if (events !== null || hooksMissingNotified.has(key)) return;
     hooksMissingNotified.add(key);
     host.broadcast('host.notice', {
       kind: 'hooks-missing',
       ref,
-      text: `Claude Code hooks did not arrive for session ${ref.sessionId} — status comes from the log`,
+      text: hostText('hooksMissing', { provider: isQwen(session) ? 'Qwen Code' : 'Claude Code', sessionId: ref.sessionId }).in(host.locale?.()),
       at: new Date().toISOString(),
     });
   }
@@ -954,8 +1261,9 @@ export function createActivityService(
       clearTrustWaitTimer(key);
       return;
     }
-    // Экраны старта Codex ловит свой срок (`terminalStarted`): хуков у него не будет ни в одной папке.
-    if (terminals.has(key) || session.provider === 'codex') {
+    // Экраны старта Codex ловит свой срок (`terminalStarted`): хуков у него не будет ни в одной папке. Qwen has folder
+    // trust off by default; its startup screens are the readiness state's startup attention.
+    if (terminals.has(key) || !hooksExpected(session) || isQwen(session)) {
       clearTrustWaitTimer(key);
       return;
     }
@@ -976,7 +1284,7 @@ export function createActivityService(
         host.broadcast('host.notice', {
           kind: 'trust-wait',
           ref,
-          text: `${sessionTag(ref.sessionId)} has not responded since launch — it may be waiting for folder trust`,
+          text: hostText('claudeStartupWaiting', { session: sessionTag(ref.sessionId) }).in(host.locale?.()),
           at: new Date().toISOString(),
         });
       }, delay),
@@ -1000,7 +1308,7 @@ export function createActivityService(
     host.broadcast('host.notice', {
       kind: 'startup-wait',
       ref,
-      text: `${sessionTag(ref.sessionId)} has not shown a status since launch — it may be waiting for sign-in or folder trust in the Codex terminal`,
+      text: hostText('codexStartupWaiting', { session: sessionTag(ref.sessionId) }).in(host.locale?.()),
       at,
     });
     recompute(ref);
@@ -1019,6 +1327,16 @@ export function createActivityService(
     }
   }
 
+  function activityEvent(ref: SessionRef, value: SessionLive): EventData<'activity.changed'> {
+    const terminalStatus = terminalStatuses.get(refKey(ref));
+    return {
+      ref,
+      activity: presentedActivity(value.activity),
+      metrics: value.metrics,
+      ...(terminalStatus === undefined ? {} : { terminalStatus }),
+    };
+  }
+
   function recompute(ref: SessionRef): void {
     if (stopped) return;
     const entry = works.entry(ref.projectPath, ref.workId);
@@ -1033,6 +1351,8 @@ export function createActivityService(
     // Общая свежесть лога не годится: token_count после ответа снова вернул бы working.
     // Процесс вышел — сессия снова читается по журналу и логу, как всякая спящая.
     const driven = terminals.has(key);
+    // Native Kimi has explicit turn and PTY boundaries even when thinking produces no records.
+    const kimiDriven = session.provider === 'kimi' && kimiEvents.has(key);
     const log = driven ? null : logIndex.log(session);
     // Экран старта Claude и GLM — событие свёртки, а не журнала: настоящих строк с запуска процесса ещё нет, а работы в
     // транскрипте — тоже.
@@ -1042,7 +1362,7 @@ export function createActivityService(
     // `tui.animations=false`, долгий инструмент), а ложный конец хода — это «finished» в macOS и Enter
     // вместо Tab в идущий ход. Выход процесса известен (`terminalStopped`), конец хода — сигнал терминала
     // (`Ready`, OSC 9) или `Stop` от notify.
-    const threshold = driven ? Number.POSITIVE_INFINITY : silenceThresholdMs;
+    const threshold = driven || kimiDriven ? Number.POSITIVE_INFINITY : silenceThresholdMs;
 
     // `seen` зависит от `turnEndedAt`, а он — результат самой свёртки: первый
     // проход узнаёт его, второй считает финальную `activity` (план, кусок 1.5).
@@ -1053,6 +1373,7 @@ export function createActivityService(
       now,
       silenceThresholdMs: threshold,
       backgroundHoldMs,
+      quietTurnHoldMs,
     });
     const seen = isSeen(seenAt.get(key), draft.turnEndedAt);
     const folded = activityOf({
@@ -1062,6 +1383,7 @@ export function createActivityService(
       now,
       silenceThresholdMs: threshold,
       backgroundHoldMs,
+      quietTurnHoldMs,
     });
     // Пока от нынешнего процесса не пришло ни одной строки, свёртка видит прошлое (журнал прошлого запуска) и то, что
     // дописал хост: границу процесса (`withLaunchBoundary`) и экран старта (`startupEventOf`). Хука нового процесса в них
@@ -1094,8 +1416,8 @@ export function createActivityService(
     const index = logIndex.index(session);
     const metrics = metricsFor(ref, key, entry, session, activity, index);
 
-    // Сторож Codex: долгий вызов без вывода или конец хода с ещё незавершённой ячейкой (s21).
-    let codexStuck: { since: string; detail: string | null } | null = null;
+    // Сторож Codex сообщает о долгом вызове или незавершённой ячейке, но не доказывает ожидание человека.
+    // Активность и `need` остаются по событиям провайдера.
     const pendingCell = driven && index?.lastTurnEvent?.type === 'task_complete' ? index.pendingCodeCell : undefined;
     const call = pendingCell === undefined
       ? driven && activity.activity === 'working' ? index?.openCodeCall : undefined
@@ -1110,15 +1432,7 @@ export function createActivityService(
         clearCodexCallTimer(key);
       } else if (now >= stuckAt) {
         clearCodexCallTimer(key);
-        const text = `${sessionTag(ref.sessionId)} ${pendingCell === undefined ? 'has not returned from a Codex tool call' : 'finished its turn with an unfinished tool operation'}. Check pending approvals; if already answered, stop the stuck operation and verify its effects before retrying.`;
-        // Начало эпизода — время вызова (у незавершённой ячейки — её время), а не `now`: срок сторожа в ветке ячейки
-        // равен «сейчас», и `since` уезжал бы на каждом пересчёте.
-        // `detail` попадает в строку комнаты и письмо ведущему: он нейтральный, без указания «проверь и остановись» —
-        // агент мог бы принять его за своё. Полный текст с инструкцией остаётся только в уведомлении хоста (`codex-call-wait`).
-        codexStuck = {
-          since: call.at,
-          detail: pendingCell === undefined ? 'a Codex tool call has not returned' : 'its turn finished with an unfinished tool operation',
-        };
+        const text = hostText(pendingCell === undefined ? 'codexCallWaiting' : 'codexCallUnfinished', { session: sessionTag(ref.sessionId) }).in(host.locale?.());
         const noticeKey = pendingCell === undefined ? call.at : `cell:${pendingCell.id}:${pendingCell.at}`;
         if (codexCallNotified.get(key) !== noticeKey) {
           codexCallNotified.set(key, noticeKey);
@@ -1142,43 +1456,34 @@ export function createActivityService(
     }
 
     derivedActivity.set(key, activity.activity);
-    // Удержанный вопрос агента или застрявший вызов: публикуется 'blocked', а таймер тишины и метрики — по настоящему
-    // значению. Если свёртка и так 'blocked', её `need` (одобрение, экран старта) точнее и остаётся. Вопросу в окне
-    // соответствует `need` вопроса; застрявшему вызову Codex — одобрение: сторож не знает, чего ждёт ход, но самая
-    // частая причина — неотвеченный запрос к человеку, и текст его уведомления становится `detail`. `need` из
-    // событий самого CLI (лимит, вход: ход ими оборван, а не стоит) главнее — они остаются, сторож к ним ничего не
-    // добавляет: `blocked` с таким `need` несогласован (`reportedNeed`).
+    // Удержанный окном вопрос публикуется как `blocked`; уже выведенное ожидание провайдера точнее и остаётся.
     const held = questionHeldKeys.get(key);
-    const waiting: SessionActivity =
+    let waiting: SessionActivity =
       activity.activity === 'blocked'
         ? activity
         : held !== undefined
           ? { ...activity, activity: 'blocked', need: questionNeedOf(held) }
-          : codexStuck !== null && activity.need === null
-            ? {
-                ...activity,
-                activity: 'blocked',
-                need: {
-                  kind: 'approval',
-                  since: codexStuck.since,
-                  detail: codexStuck.detail,
-                  resetsAt: null,
-                  window: null,
-                  account: null,
-                },
-              }
-            : activity;
+          : activity;
+    const nativeNeed = isQwen(session) ? qwenProcesses.get(key)?.promptNeed : undefined;
+    if (nativeNeed) {
+      waiting = { ...waiting, activity: 'blocked', need: nativeNeed };
+    }
     const need = publishedNeed(key, session, waiting.need, now);
     const published: SessionActivity = need === waiting.need ? waiting : { ...waiting, need };
     const value: SessionLive = { activity: published, metrics };
 
-    if (driven) clearSilenceTimer(key);
+    if (driven || kimiDriven) clearSilenceTimer(key);
     else scheduleSilenceTimer(ref, key, activity, log, now);
 
     const previous = live.get(key);
     live.set(key, value);
     if (previous === undefined || !sameLive(previous, value)) {
-      host.broadcast('activity.changed', { ref, activity: published, metrics });
+      // Клиентам уходит показанное значение: тишина открытого хода выглядит как `working`. Рассылка — только когда
+      // изменилось оно; слушатели хоста (письма, сон, сжатие) читают сырое.
+      const event = activityEvent(ref, value);
+      if (previous === undefined || !sameLive({ ...previous, activity: presentedActivity(previous.activity) }, event)) {
+        host.broadcast('activity.changed', event);
+      }
       for (const listener of listeners) listener(ref, value);
     }
 
@@ -1208,10 +1513,12 @@ export function createActivityService(
   ): SessionNeed | null {
     if (need === null || session.lifecycle !== 'active') {
       limitResets.delete(key);
+      limitPending.delete(key);
       return null;
     }
     if (need.kind !== 'limit') {
       limitResets.delete(key);
+      limitPending.delete(key);
       return need;
     }
     let reset = limitResets.get(key);
@@ -1220,6 +1527,9 @@ export function createActivityService(
       reset = { resetsAt: picked.resetsAt, window: picked.window };
       if (reset.resetsAt !== null) limitResets.set(key, reset);
     }
+    // Времени сброса нет: окно лимита доедет позже без событий сессии, и её досчитает проход работ.
+    if (reset.resetsAt === null) limitPending.add(key);
+    else limitPending.delete(key);
     return { ...need, ...reset };
   }
 
@@ -1282,10 +1592,28 @@ export function createActivityService(
     const eventsDir = workPaths(entry.projectPath, entry.map.work.id).events;
     let watch = workWatches.get(wk);
     if (watch === undefined) {
-      watch = { journal: openEvents(eventsDir), watcher: null };
+      // One reader for the whole work; each session's journal is parsed with its own provider family.
+      const projectPath = entry.projectPath;
+      const workId = entry.map.work.id;
+      watch = {
+        journal: openEvents(eventsDir, (sessionId) => {
+          const provider = works.entry(projectPath, workId)?.map.sessions.find((session) => session.id === sessionId)?.provider;
+          return provider === undefined ? null : providerFamily(provider);
+        }),
+        watcher: null,
+      };
       workWatches.set(wk, watch);
     }
-    if (watch.watcher !== null || !existsSync(eventsDir)) return { watch, renewed: false };
+    // Наблюдатель нужен работе не в архиве с активной сессией: хуки пишет только живой процесс. Он заводится лениво и при
+    // засыпании сессий остаётся — каждый новый наблюдатель пересоздаёт поток FSEvents процесса и теряет записи
+    // (комментарий у `catchUp`). Читатель журналов остаётся и у архивной работы.
+    if (entry.map.work.status === 'archived') {
+      watch.watcher?.close();
+      watch.watcher = null;
+      return { watch, renewed: false };
+    }
+    if (watch.watcher !== null) return { watch, renewed: false };
+    if (!entry.map.sessions.some(isLive) || !existsSync(eventsDir)) return { watch, renewed: false };
 
     const current = watch;
     let failed = false;
@@ -1319,12 +1647,29 @@ export function createActivityService(
     return { watch, renewed: true };
   }
 
-  /** Дочитывание журналов работы после включения наблюдателя: чтение без новых байт состояния не меняет. */
-  function settleJournals(projectPath: string, workId: string): void {
-    const current = works.entry(projectPath, workId);
-    const watch = workWatches.get(workKeyOf(projectPath, workId));
-    if (stopped || current === undefined || watch === undefined) return;
-    for (const session of current.map.sessions) void readJournal(projectPath, workId, watch.journal, session.id);
+  /**
+   * Дочитывание журналов активных сессий всех работ: после новых наблюдателей (`catchUp`) и по страховочному таймеру
+   * (`SAFETY_RESCAN_MS`). Чтение без новых байт состояния не меняет. Спящие и закрытые сессии хуков не пишут.
+   * Заодно индексу логов отдаются логи этих сессий, кроме Codex (его дочитывает `codex-log-poll.ts`): потерянное
+   * событие наблюдателя логов иначе дождалось бы следующей записи в файл. Без изменений это один `stat` на файл.
+   */
+  function rescanLive(): void {
+    if (stopped) return;
+    const logs: string[] = [];
+    for (const entry of works.snapshot().entries) {
+      const watch = workWatches.get(workKeyOf(entry.projectPath, entry.map.work.id));
+      for (const session of entry.map.sessions) {
+        if (!isLive(session)) continue;
+        if (watch !== undefined) void readJournal(entry.projectPath, entry.map.work.id, watch.journal, session.id);
+        // The log index serves the Claude family and Qwen; Codex has `codex-log-poll.ts`.
+        // A Qwen session not yet indexed (created after the watcher attached, event missed) is probed through its binding.
+        const file = byFamily(session.provider, { claude: true, codex: false, qwen: true, opencode: false, neutral: false })
+          ? (logIndex.index(session)?.file ?? session.qwenTranscript?.path)
+          : undefined;
+        if (file !== undefined) logs.push(file);
+      }
+    }
+    if (logs.length > 0) logIndex.rescan(logs);
   }
 
   async function readJournal(
@@ -1337,17 +1682,12 @@ export function createActivityService(
     const events = await journal.read(sessionId).catch(() => null);
     if (stopped) return;
     const ref: SessionRef = { projectPath, workId, sessionId };
-    journals.set(refKey(ref), events);
-    recompute(ref);
-  }
-
-  /**
-   * Дочитывание всех журналов после новых наблюдателей (`catchUp`): иначе потерянная строка ждала бы
-   * следующей записи того же журнала — у свежей сессии это первый хук, без которого хост не пускает
-   * отправку из окна (`hookedSince`).
-   */
-  function settleAllJournals(): void {
-    for (const entry of works.snapshot().entries) settleJournals(entry.projectPath, entry.map.work.id);
+    const key = refKey(ref);
+    const known = journals.has(key);
+    const previous = journals.get(key) ?? null;
+    journals.set(key, events);
+    // Журнал без новых строк состояния не меняет: пересчёт только у нового журнала или изменившегося.
+    if (!known || !sameJournal(previous, events)) recompute(ref);
   }
 
   /** Работы и сессии, которых в свежем снимке больше нет: состояние не копится вечно. */
@@ -1368,9 +1708,13 @@ export function createActivityService(
       watch.watcher?.close();
       workWatches.delete(wk);
     }
+    for (const wk of Array.from(seenWorks.keys())) if (!validWorks.has(wk)) seenWorks.delete(wk);
+    for (const key of Array.from(limitPending)) if (!validSessions.has(key)) limitPending.delete(key);
+    for (const key of Array.from(currentSegments.keys())) if (!validSessions.has(key)) currentSegments.delete(key);
 
     for (const [key] of Array.from(journals)) if (!validSessions.has(key)) journals.delete(key);
     for (const [key] of Array.from(live)) if (!validSessions.has(key)) live.delete(key);
+    for (const key of terminalStatuses.keys()) if (!validSessions.has(key)) terminalStatuses.delete(key);
     for (const key of Array.from(derivedActivity.keys())) if (!validSessions.has(key)) derivedActivity.delete(key);
     for (const key of Array.from(turnBoundaries.keys())) if (!validSessions.has(key)) turnBoundaries.delete(key);
     for (const [key] of Array.from(subagentCaches)) {
@@ -1418,23 +1762,67 @@ export function createActivityService(
     for (const [key] of Array.from(startupTimers)) if (!validSessions.has(key)) clearStartupTimer(key);
   }
 
+  /**
+   * Сессии работы, чей вход пересчёта изменился с прошлого прохода. Входы `recompute`, и кто видит их изменение:
+   * - своя запись карты (`JSON.stringify(session)`: жизненный цикл, метки, снимок метрик, переводы, план, привязки);
+   * - общее по работе (`sharedPrint`: название, статус, комнаты с порогами входа, планы и их эффекты, состав сессий) —
+   *   изменилось, пересчитываются все сессии работы;
+   * - письма и отметки прочтения в базе — уведомление `onMail` (`handleMail`); отметка, записанная другим процессом, —
+   *   исключение: сессия обновится на своём следующем событии (журнал лога → `LogChange.affects`);
+   * - журнал хуков, индекс логов, терминал, запуск процесса, просмотр, контекст, сжатие, вопрос, причина ожидания,
+   *   расход отрезка, `meta.json` субагентов, таймеры тишины, старта и сторожа — каждый зовёт `recompute` сам;
+   * - служба лимитов не уведомляет: сессию с `need` лимита без времени сброса досчитывает `limitPending`.
+   * Та же определённая версия и та же `incarnation`, что в прошлый раз, — карта та же, и ничего не сериализуется; без
+   * точной версии решают отпечатки.
+   */
+  function changedSessions(entry: WorkEntry): ReadonlySet<string> {
+    const wk = workKeyOf(entry.projectPath, entry.map.work.id);
+    const seen = seenWorks.get(wk);
+    if (
+      seen !== undefined &&
+      entry.version !== undefined &&
+      seen.version === entry.version &&
+      seen.incarnation === entry.incarnation
+    ) {
+      return new Set();
+    }
+    const shared = sharedPrint(entry.map);
+    const sessions = new Map<string, string>();
+    const changed = new Set<string>();
+    for (const session of entry.map.sessions) {
+      const print = JSON.stringify(session);
+      sessions.set(session.id, print);
+      if (seen === undefined || seen.shared !== shared || seen.sessions.get(session.id) !== print) changed.add(session.id);
+    }
+    seenWorks.set(wk, { version: entry.version, incarnation: entry.incarnation, shared, sessions });
+    return changed;
+  }
+
   function handleWorksChange(snapshot: WorksView): void {
     if (stopped) return;
     for (const entry of snapshot.entries) {
       const { watch, renewed } = ensureWorkWatch(entry);
+      const changed = changedSessions(entry);
       for (const session of entry.map.sessions) {
         const ref: SessionRef = {
           projectPath: entry.projectPath,
           workId: entry.map.work.id,
           sessionId: session.id,
         };
-        if (journals.has(refKey(ref)) && !renewed) recompute(ref);
-        // Журнал читается и у уже известной сессии: событие, дописанное в окно между созданием fs-наблюдателя
-        // и его реальным включением, наблюдатель теряет, и до следующей записи хука его не увидел бы никто.
-        // Чтение инкрементальное — без новых байт это один stat. Первое чтение журнала новой сессии —
-        // читатель мог появиться раньше её (работа известна, сессия только что добавлена); после нового
-        // наблюдателя — всё, что хуки дописали без него.
-        void readJournal(entry.projectPath, entry.map.work.id, watch.journal, session.id);
+        const key = refKey(ref);
+        const known = journals.has(key);
+        if (changed.has(session.id)) {
+          // Комнаты и участники карты решают, чьё письмо непрочитано (`isUnreadFor`): список писем читается заново.
+          pendingLetters.delete(key);
+          if (known) recompute(ref);
+        } else if (limitPending.has(key)) {
+          recompute(ref);
+        }
+        // Журнал читается у сессии без прочитанного журнала (читатель мог появиться раньше её), у изменившейся и после
+        // нового наблюдателя: всё, что хуки дописали без него, и событие, дописанное в окно между созданием
+        // fs-наблюдателя и его реальным включением, никто не увидел бы до следующей записи хука. Чтение
+        // инкрементальное — без новых байт это один stat, а пересчёт идёт только при изменившемся журнале.
+        if (!known || renewed || changed.has(session.id)) void readJournal(entry.projectPath, entry.map.work.id, watch.journal, session.id);
       }
     }
     pruneRemoved(snapshot);
@@ -1442,7 +1830,7 @@ export function createActivityService(
 
   /**
    * Запись писем без записи карты (спека rooms.mail 6.7): `unread` в метриках меняется только у адресатов новых писем и
-   * читателей, и `onChange` её уже не приносит. Как `handleWorksChange` для всех сессий, здесь для названных: журнал
+   * читателей, и `onChange` её уже не приносит. Как `handleWorksChange` для изменившихся сессий, здесь для названных: журнал
    * перечитывается (чтение инкрементальное, без новых байт — один stat), и наблюдатель за каталогом журналов, появившимся
    * после старта, заводится. Без этого указатель будильника ждал бы потерянного хука адресата до дочитывания по таймеру
    * (`catchUp`), а хуки его ответа остались бы без наблюдателя до следующей записи карты.
@@ -1454,6 +1842,7 @@ export function createActivityService(
     const { watch } = ensureWorkWatch(entry);
     for (const sessionId of mailSessions(notice, entry.map)) {
       const ref: SessionRef = { projectPath: notice.projectPath, workId: notice.workId, sessionId };
+      pendingLetters.delete(refKey(ref));
       mailDirty.set(refKey(ref), { ref, journal: watch.journal });
     }
     if (mailDirty.size === 0 || mailFlushQueued) return;
@@ -1505,12 +1894,18 @@ export function createActivityService(
       // (`~/.claude/projects`), а старт хоста ждать это не должен — до готовности
       // индекса activity просто не видит страховки по логу и живёт одними хуками.
       // Готовый индекс заводит свои наблюдатели, и журналы перечитываются ещё раз.
-      void logIndex.start().then(() => catchUp.schedule(), (error: unknown) => {
+      void logIndex.start().then((stats) => {
+        if (stats !== null) host.log.info('индекс логов провайдера построен', stats);
+        catchUp.schedule();
+      }, (error: unknown) => {
         host.log.error('индекс логов провайдера не построился', { error: String(error) });
       });
       unsubscribeWorks = works.onChange((snapshot) => handleWorksChange(snapshot));
       unsubscribeMail = works.onMail(handleMail);
       handleWorksChange(works.snapshot());
+      // Страховка: наблюдатель бывает слеп без уведомления (поток FSEvents пересоздан в миг записи).
+      safetyTimer = setInterval(rescanLive, SAFETY_RESCAN_MS);
+      safetyTimer.unref();
     },
     get: (ref) => live.get(refKey(ref)),
     mailWaiting(ref, reason) {
@@ -1559,16 +1954,7 @@ export function createActivityService(
     onLogChange(listener) {
       return logIndex.onChange(listener);
     },
-    usageResolver() {
-      return {
-        whole: (session) => wholeSessionUsage(selectedUsage(session), logIndex.index(session) !== undefined, session.provider),
-        bounds: (session) => {
-          const found = logIndex.index(session);
-          return found === undefined ? null : { startedAt: found.startedAt, endedAt: found.endedAt };
-        },
-        slice: async (session, windows) => (await logIndex.usageIn(session, windows)) ?? null,
-      };
-    },
+    usageResolver: activityResolver,
     logFile(ref) {
       const session = works
         .entry(ref.projectPath, ref.workId)
@@ -1607,14 +1993,77 @@ export function createActivityService(
         startupTimer: undefined,
         turnSeen: false,
         startedAt: nowFn(),
+        journalLength: journals.get(key)?.length ?? 0,
       };
       state.startupTimer = setTimeout(() => startupExpired(ref, key, state), startupWaitMs);
       terminals.set(key, state);
       recomputeOnStart(ref);
     },
-    processStarted(ref) {
+    kimiActivity(ref, state, detail) {
       if (stopped) return;
       const key = refKey(ref);
+      const at = new Date(nowFn()).toISOString();
+      const events = kimiEvents.get(key) ?? [];
+      const event = state === 'ready' ? bareEvent(at, 'SessionStart')
+        : state === 'ended' ? bareEvent(at, 'Stop')
+        : state === 'blocked' ? { ...bareEvent(at, 'Notification'), notificationType: 'permission_prompt', message: detail ?? null }
+        : bareEvent(at, events.at(-1)?.name === 'Notification' ? PERMISSION_ANSWERED_EVENT : 'UserPromptSubmit');
+      kimiEvents.set(key, [...events.slice(-15), event]);
+      recompute(ref);
+    },
+    qwenStatus(ref, status) {
+      if (stopped) return;
+      const key = refKey(ref);
+      const current = qwenProcesses.get(key);
+      // Reports before `processStarted` of this generation have no process to belong to.
+      if (current === undefined) return;
+      current.statusSeen = true;
+      if (status.state === 'idle') current.idleSeen = true;
+      current.blocked = status.state === 'blocked';
+      if (current.blocked && (status.kind === 'question' || status.kind === 'permission')) {
+        const kind = status.kind === 'permission' ? 'approval' : 'question';
+        current.promptNeed = {
+          kind, since: current.promptNeed?.kind === kind ? current.promptNeed.since : new Date(nowFn()).toISOString(),
+          detail: clampDetail(status.msg), resetsAt: null, window: null, account: null,
+        };
+      } else {
+        delete current.promptNeed;
+      }
+      const auth = status.state === 'blocked' && status.kind === 'auth';
+      // The picker is left once Qwen reports any other state.
+      current.authAt = auth ? (current.authAt ?? nowFn()) : null;
+      recompute(ref);
+    },
+    qwenBlocked(ref) {
+      return qwenProcesses.get(refKey(ref))?.blocked === true;
+    },
+    processGeneration(ref) {
+      return generations.get(refKey(ref)) ?? null;
+    },
+    mcpListed(ref, generation) {
+      if (stopped) return;
+      const current = qwenProcesses.get(refKey(ref));
+      // The list was asked by another (replaced) process, or before any process of this host: not this process's tools.
+      if (current === undefined || generation === null || current.generation !== generation || current.mcpListed) return;
+      current.mcpListed = true;
+      recompute(ref);
+    },
+    processStarted(ref, spawnedAt) {
+      if (stopped) return;
+      const key = refKey(ref);
+      kimiEvents.delete(key);
+      const generation = (generations.get(key) ?? 0) + 1;
+      generations.set(key, generation);
+      // A new process generation: nothing it has not shown yet counts (stale OSC or MCP of the previous process).
+      qwenProcesses.set(key, {
+        generation,
+        spawnedAt: spawnedAt ?? nowFn(),
+        statusSeen: false,
+        idleSeen: false,
+        authAt: null,
+        mcpListed: false,
+        blocked: false,
+      });
       launches.set(key, { at: nowFn(), journalLength: journals.get(key)?.length ?? 0 });
       // Срок и счёт новых строк начинаются заново: таймер прежнего запуска (Resume) к этому процессу не относится.
       clearStartupTimer(key);
@@ -1655,6 +2104,7 @@ export function createActivityService(
       const key = refKey(ref);
       // Запись о запуске относится к процессу: у Claude и GLM состояния терминала нет, и выход иначе её не снимал бы.
       launches.delete(key);
+      if (kimiEvents.delete(key)) recompute(ref);
       if (!terminals.has(key)) return;
       clearTerminal(key);
       clearCodexCallTimer(key);
@@ -1668,6 +2118,20 @@ export function createActivityService(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    setTerminalStatus(ref, status) {
+      if (stopped) return;
+      const key = refKey(ref);
+      const previous = terminalStatuses.get(key);
+      if (status === null) {
+        if (!terminalStatuses.delete(key)) return;
+      } else {
+        if (previous?.state === status.state &&
+          (status.state !== 'blocked' || (previous.state === 'blocked' && previous.kind === status.kind))) return;
+        terminalStatuses.set(key, status);
+      }
+      const value = live.get(key);
+      if (value !== undefined) host.broadcast('activity.changed', activityEvent(ref, value));
+    },
     current() {
       // Идём по снимку работ, а не по ключам `live`: из ключа ref не собрать, а
       // снимок и так единственный источник того, какие сессии существуют.
@@ -1680,7 +2144,7 @@ export function createActivityService(
             sessionId: session.id,
           };
           const value = live.get(refKey(ref));
-          if (value !== undefined) result.push({ ref, activity: value.activity, metrics: value.metrics });
+          if (value !== undefined) result.push(activityEvent(ref, value));
         }
       }
       return result;
@@ -1693,6 +2157,8 @@ export function createActivityService(
       unsubscribeMail?.();
       unsubscribeLog?.();
       catchUp.cancel();
+      if (safetyTimer !== undefined) clearInterval(safetyTimer);
+      safetyTimer = undefined;
       for (const timer of silenceTimers.values()) clearTimeout(timer);
       silenceTimers.clear();
       for (const timer of trustWaitTimers.values()) clearTimeout(timer);
@@ -1700,6 +2166,7 @@ export function createActivityService(
       for (const timer of codexCallTimers.values()) clearTimeout(timer);
       codexCallTimers.clear();
       derivedActivity.clear();
+      terminalStatuses.clear();
       for (const timer of startupTimers.values()) clearTimeout(timer);
       startupTimers.clear();
       for (const key of Array.from(terminals.keys())) clearTerminal(key);

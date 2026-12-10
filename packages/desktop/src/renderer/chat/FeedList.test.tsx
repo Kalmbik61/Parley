@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import * as ReactVirtual from '@tanstack/react-virtual';
 import type { FeedAgent, FeedItem } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
@@ -14,6 +15,11 @@ import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js'
 import { ChatEnvContext } from './chat-env.js';
 import { FeedList } from './FeedList.js';
 import { TRANSCRIPT_TAIL } from './items/AgentItem.js';
+
+// Копия экспортов позволяет поставить scoped spy на CJS-export, сохранив настоящий хук.
+vi.mock('@tanstack/react-virtual', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@tanstack/react-virtual')>(),
+}));
 
 /** Сколько раз рисовался текст каждого элемента — по `id`. */
 const textRenders = vi.hoisted(() => new Map<string, number>());
@@ -302,6 +308,243 @@ describe('FeedList — просьба показать карточку аген
     const view = render(feed(items()));
     const scroller = fakeScroller();
     view.rerender(feed(items()));
+    expect(scroller.scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('FeedList — свёртка законченного хода', () => {
+  const prompt = (id: string): FeedItem => ({ id, at: AT, kind: 'prompt', text: 'go', images: 0 });
+  const tool = (id: string, name = 'Read'): FeedItem => ({ id, at: AT, kind: 'tool', toolUseId: id, name, input: { file_path: `/src/${id}.ts` }, status: 'done' });
+  const turn = (id: string): FeedItem => ({ id, at: AT, kind: 'turn', durationMs: 151_000 });
+  const finished = (): FeedItem[] => [prompt('p1'), tool('t1'), tool('t2', 'Bash'), text('a1', 'answer'), turn('u1')];
+
+  it('законченный ход: строка статуса, заголовок группы, ответ; вызовов в DOM нет', () => {
+    render(feed(finished()));
+    expect(screen.getByTestId('chat-turn').textContent).toBe('Completed in 2m 31s');
+    const header = screen.getByRole('button', { name: 'Read files, ran commands' });
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(header.getAttribute('title')).toBe('Read files, ran commands');
+    expect(screen.queryAllByTestId('chat-tool')).toHaveLength(0);
+    expect(screen.getByTestId('chat-text').textContent).toBe('answer');
+  });
+
+  it('заголовок раскрывает группу кликом и клавишей; фокус остаётся на кнопке', () => {
+    render(feed(finished()));
+    const header = screen.getByRole('button', { name: 'Read files, ran commands' });
+    header.focus();
+    fireEvent.click(header);
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(2);
+    expect(document.activeElement).toBe(header);
+    fireEvent.click(header);
+    expect(screen.queryAllByTestId('chat-tool')).toHaveLength(0);
+    expect(document.activeElement).toBe(header);
+  });
+
+  it('строка статуса хода раскрывает и сворачивает все его группы', () => {
+    render(feed(finished()));
+    const control = screen.getByTestId('chat-turn');
+    expect(control.tagName).toBe('BUTTON');
+    fireEvent.click(control);
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(2);
+    expect(control.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(control);
+    expect(screen.queryAllByTestId('chat-tool')).toHaveLength(0);
+  });
+
+  it('ход без групп — статичная строка, не кнопка', () => {
+    render(feed([prompt('p1'), text('a1', 'answer'), turn('u1')]));
+    expect(screen.getByTestId('chat-turn').tagName).toBe('DIV');
+  });
+
+  it('раскрытие группы у низа не прилипает к новому дну: заголовок остаётся на месте, «Jump to latest» возвращает вниз', () => {
+    render(feed(finished()));
+    expect(screen.queryByRole('button', { name: S.chat.jumpToLatest })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Read files, ran commands' }));
+    expect(screen.getByRole('button', { name: S.chat.jumpToLatest })).toBeTruthy();
+  });
+
+  it('режим off — лента как раньше, черта «Turn finished»', () => {
+    render(<ChatEnvContext.Provider value={{ bridge, sessionRef: REF }}><FeedList items={finished()} queued={[]} note={null} fold="off" /></ChatEnvContext.Provider>);
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(2);
+    expect(screen.getByTestId('chat-turn').textContent).toBe('Turn finished · 3m');
+  });
+
+  it('свёрнутая группа держит тень под hidden=until-found; beforematch раскрывает группу', () => {
+    render(feed(finished()));
+    const shadow = screen.getByTestId('chat-process-shadow');
+    expect(shadow.getAttribute('hidden')).toBe('until-found');
+    expect(shadow.textContent).toContain('/src/t1.ts');
+    expect(shadow.querySelector('button, a, img, input')).toBeNull();
+    act(() => { shadow.dispatchEvent(new Event('beforematch')); });
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(2);
+    expect(screen.queryByTestId('chat-process-shadow')).toBeNull();
+  });
+
+  it('фокус внутри вызова, когда ход заканчивается, — группа остаётся открытой', () => {
+    const running = [prompt('p1'), tool('t1'), text('a1', 'answer')];
+    const view = render(feed(running));
+    const button = within(screen.getAllByTestId('chat-tool')[0]!).getByRole('button');
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    view.rerender(feed([...running, turn('u1')]));
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Read files' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('фокус ушёл без blur (строку убрал виртуализатор) — ход сворачивается строкой статуса', () => {
+    const running = [prompt('p1'), tool('t1'), text('a1', 'answer')];
+    const view = render(feed(running));
+    within(screen.getAllByTestId('chat-tool')[0]!).getByRole('button').focus();
+    view.rerender(feed([...running, turn('u1')]));
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(1);
+    // Фокус уходит на body, события blur строка не получает.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(screen.getByTestId('chat-turn'));
+    expect(screen.queryAllByTestId('chat-tool')).toHaveLength(0);
+  });
+
+  it('тень скрыта с первой отрисовки', () => {
+    render(feed(finished()));
+    expect(screen.getByTestId('chat-process-shadow').hasAttribute('hidden')).toBe(true);
+  });
+
+  it('reveal элемента из свёрнутой группы раскрывает её и зовёт onRevealed', () => {
+    const onRevealed = vi.fn();
+    render(feed(finished(), undefined, { request: { itemId: 't2', nonce: 7 }, onRevealed }));
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(2);
+    expect(onRevealed).toHaveBeenCalledWith(7);
+  });
+});
+
+describe('FeedList — поиск ⌘F (план 2026-11-01, задача 9)', () => {
+  const ROW_PX = 100;
+  const prompt = (id: string): FeedItem => ({ id, at: AT, kind: 'prompt', text: 'go', images: 0 });
+  const tool = (id: string, output: string, name = 'Read'): FeedItem =>
+    ({ id, at: AT, kind: 'tool', toolUseId: id, name, input: { file_path: `/src/${id}.ts` }, status: 'done', response: { text: output, size: output.length, truncated: false } }) as FeedItem;
+  const turn = (id: string): FeedItem => ({ id, at: AT, kind: 'turn', durationMs: 1000 });
+  // Законченный ход свёрнут: вызовы t1 и t2 лежат в группе, их вывод в DOM не лежит.
+  const finished = (): FeedItem[] => [prompt('p1'), tool('t1', 'first needle here'), tool('t2', 'second needle here', 'Bash'), text('a1', 'answer'), turn('u1')];
+  type Find = NonNullable<React.ComponentProps<typeof FeedList>['find']>;
+  const target = (itemId: string, nonce: number, part: 'tool-output' | 'tool-name' | 'text' = 'tool-output'): Find => ({
+    query: 'needle',
+    target: { itemId, part, itemNth: 0, nonce },
+  });
+  const withFind = (items: readonly FeedItem[], find?: Find): JSX.Element => (
+    <ChatEnvContext.Provider value={{ bridge, sessionRef: REF }}>
+      <FeedList items={items} queued={[]} note={null} {...(find === undefined ? {} : { find })}>
+        <div data-testid="slot" />
+      </FeedList>
+    </ChatEnvContext.Provider>
+  );
+
+  function fakeScroller(): { scrollTo: ReturnType<typeof vi.fn> } {
+    const el = screen.getByTestId('chat-feed');
+    let top = 0;
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 5000 });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+    const scrollTo = vi.fn((options: { top: number }) => {
+      top = options.top;
+      queueMicrotask(() => el.dispatchEvent(new Event('scroll')));
+    });
+    (el as unknown as { scrollTo: typeof scrollTo }).scrollTo = scrollTo;
+    return { scrollTo };
+  }
+  const settle = (): Promise<void> => act(async () => {});
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute('data-testid') === 'chat-feed' ? 600 : this.hasAttribute('data-index') ? ROW_PX : 0;
+      },
+    });
+  });
+
+  it('children лежат в рамке ленты (сюда встаёт полоса поиска)', () => {
+    render(withFind(finished()));
+    expect(screen.getByTestId('chat-feed').parentElement).toBe(screen.getByTestId('slot').parentElement);
+  });
+
+  it('цель в свёрнутой группе раскрывает группу, раскрывает вызов с выводом и прокручивает к строке', async () => {
+    const view = render(withFind(finished()));
+    const scroller = fakeScroller();
+    expect(screen.queryAllByTestId('chat-tool')).toHaveLength(0);
+    view.rerender(withFind(finished(), target('t2', 1)));
+    await settle();
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(2);
+    expect(screen.getByTestId('chat-tool-result').textContent).toBe('second needle here');
+    expect(scroller.scrollTo).toHaveBeenCalled();
+  });
+
+  it('совпадение в имени вызова вызов не раскрывает, а вывод остаётся в DOM только у раскрытого', async () => {
+    const view = render(withFind(finished()));
+    fakeScroller();
+    view.rerender(withFind(finished(), target('t1', 1, 'tool-name')));
+    await settle();
+    expect(screen.getAllByTestId('chat-tool')).toHaveLength(2);
+    expect(screen.queryByTestId('chat-tool-result')).toBeNull();
+  });
+
+  it('поиск снимает прилипание к низу: «Jump to latest» появилась, новый элемент ленту не уводит', async () => {
+    const view = render(withFind(finished()));
+    fakeScroller();
+    expect(screen.queryByRole('button', { name: S.chat.jumpToLatest })).toBeNull();
+    view.rerender(withFind(finished(), target('t1', 1)));
+    await settle();
+    expect(screen.getByRole('button', { name: S.chat.jumpToLatest })).toBeTruthy();
+  });
+
+  it('цель с тем же nonce исполняется один раз; новый nonce на ту же цель — снова', async () => {
+    vi.useFakeTimers();
+    const useVirtualizer = vi.spyOn(ReactVirtual, 'useVirtualizer');
+    try {
+      const view = render(withFind(finished()));
+      fakeScroller();
+      const virtualizer = useVirtualizer.mock.results[0]!.value;
+      const scrollToIndex = vi.spyOn(virtualizer, 'scrollToIndex');
+      try {
+        view.rerender(withFind(finished(), target('t1', 4)));
+        await settle();
+        expect(scrollToIndex.mock.calls).toEqual([[3, { align: 'center' }]]);
+        view.rerender(withFind([...finished(), text('a2', 'later')], target('t1', 4)));
+        await settle();
+        // virtual-core может поправить DOM-прокрутку на кадре без нового запроса от поиска.
+        act(() => vi.advanceTimersToNextFrame());
+        expect(scrollToIndex).toHaveBeenCalledTimes(1);
+        view.rerender(withFind([...finished(), text('a2', 'later')], target('t1', 5)));
+        await settle();
+        act(() => vi.advanceTimersToNextFrame());
+        expect(scrollToIndex).toHaveBeenCalledTimes(2);
+        expect(scrollToIndex).toHaveBeenLastCalledWith(3, { align: 'center' });
+      } finally {
+        view.unmount();
+        scrollToIndex.mockRestore();
+      }
+    } finally {
+      useVirtualizer.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('закрытая полоса забывает исполненную цель: тот же nonce в новой полосе снова работает', async () => {
+    const view = render(withFind(finished()));
+    const scroller = fakeScroller();
+    view.rerender(withFind(finished(), target('t1', 1)));
+    await settle();
+    const first = scroller.scrollTo.mock.calls.length;
+    view.rerender(withFind(finished()));
+    view.rerender(withFind(finished(), target('t1', 1)));
+    await settle();
+    expect(scroller.scrollTo.mock.calls.length).toBeGreaterThan(first);
+  });
+
+  it('цели нет в ленте — ничего не прокручивается', async () => {
+    const view = render(withFind(finished()));
+    const scroller = fakeScroller();
+    view.rerender(withFind(finished(), target('nope', 1)));
+    await settle();
     expect(scroller.scrollTo).not.toHaveBeenCalled();
   });
 });

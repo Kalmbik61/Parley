@@ -50,6 +50,7 @@ export { extendCodexSessionIndex } from './codex/index-session.js';
 export type { CodexIndexState } from './codex/index-session.js';
 export { createSessionIndexer } from './session-indexer.js';
 export type { SessionIndexer, SessionIndexerOptions } from './session-indexer.js';
+export { cleanInline, cleanMultiline, startsShellLine, stripEscapes } from './text-clean.js';
 export { readJsonlTail } from './jsonl-tail.js';
 export type { TailCursor, TailHandler, TailResult } from './jsonl-tail.js';
 export { indexSubsession, readSubagentMeta } from './subsession.js';
@@ -58,20 +59,53 @@ export { buildIndex, buildSessionTree, loadSessionTree } from './session-tree.js
 export type { SessionTree } from './session-tree.js';
 export { readSessionWorkflows, readWorkflowDescriptor } from './workflow.js';
 export type { WorkflowInfo } from './workflow.js';
-export { claudeSource, codexSource, watchSessions } from './watch.js';
+export { claudeSource, codexSource, qwenSource, watchSessions } from './watch.js';
 export type { SessionChange, SessionWatcher, WatchOptions, WatchSource } from './watch.js';
 export { gitBranch } from './git.js';
 export { buildAllSessions } from './all-sessions.js';
+export type { IndexReuse } from './index-reuse.js';
 export type { AllSessionsOptions } from './all-sessions.js';
-export { defaultCodexRoot, discoverCodexSessions } from './codex/discover.js';
+export { codexLogId, defaultCodexRoot, discoverCodexSessions } from './codex/discover.js';
 export type { DiscoveredCodexSession } from './codex/discover.js';
+export { qwenHome } from './qwen/home.js';
+export { QWEN_HOOK_EVENTS, QwenSettingsError } from './work/qwen-settings-file.js';
+export { qwenAuthHints } from './qwen/auth-state.js';
+export { defaultQwenRoot, discoverQwenSessions, isQwenTranscriptPath, qwenLogId } from './qwen/discover.js';
+export type { DiscoveredQwenSession } from './qwen/discover.js';
+export { buildQwenIndex, extendQwenSessionIndex, indexQwenSession, QwenIndexAccumulator } from './qwen/index-session.js';
+export type { QwenIndexState } from './qwen/index-session.js';
+export { qwenBindingCandidate, qwenBindingHolds } from './qwen/binding.js';
+export type { QwenTranscriptBinding } from './qwen/binding.js';
+export type { QwenAuthDeps, QwenAuthHint, QwenAuthHints } from './qwen/auth-state.js';
+export {
+  OPENCODE_CLI_CONFIG_ENV,
+  OPENCODE_CONFIG_ENV,
+  OPENCODE_DISABLE_AUTOUPDATE_ENV,
+  OPENCODE_PASSWORD_ENV,
+  OPENCODE_READ_ONLY_DENY,
+  OPENCODE_SERVER_URL_SLOT,
+  buildOpencodeConfig,
+  opencodeCliConfigContent,
+  opencodeConfigContent,
+  opencodePermissions,
+  opencodeServerEnv,
+} from './work/opencode-config.js';
+export type { OpencodeConfig, OpencodeConfigParams, OpencodePermission } from './work/opencode-config.js';
+export { opencodeRoleLaunch, OPENCODE_AUTO_FLAG } from './work/opencode-role.js';
+export type { OpencodeRoleLaunch } from './work/opencode-role.js';
+export { emptyOpencodeBridgeState, mapOpencodeEvent } from './feed/opencode/events.js';
+export type { OpencodeBridgeState, OpencodeJournalRecord, OpencodeMapped, OpencodeUsageFact } from './feed/opencode/events.js';
+export { applyOpencodeMessages, emptyOpencodeCursor, feedFromOpencodeMessages, mailFromExecute } from './feed/opencode/apply-opencode.js';
+export type { OpencodeCursor, OpencodeUsage } from './feed/opencode/apply-opencode.js';
 export { buildCodexIndex, indexCodexSession } from './codex/index-session.js';
-export { readCodexLimits } from './codex/limits.js';
+export { CODEX_LIMITS_DAY_DIRS, createCodexLimitsReader, readCodexLimits } from './codex/limits.js';
+export type { CodexLimitsReader } from './codex/limits.js';
 export { dropExpiredWindows, mergeLimits, readWorkLimits } from './limits.js';
 export type { LimitWindow, ProviderLimits } from './limits.js';
 export {
   claudeContextFill,
   codexContextFill,
+  qwenContextFill,
   CODEX_BASELINE_TOKENS,
   CONTEXT_DIR,
   contextFile,
@@ -87,6 +121,9 @@ export {
   agentEnv,
   assistantCommand,
   codexModelsFile,
+  qwenModelsFile,
+  kimiModelsFile,
+  opencodeModelsFile,
   commandBinary,
   commandInPath,
   effortsFor,
@@ -96,6 +133,8 @@ export {
   providerReadinessError,
   loadProviders,
   isClaudeCode,
+  providerFamily,
+  byFamily,
   isManagedEntry,
   managedRecord,
   ownsHookToken,
@@ -184,8 +223,12 @@ export {
 } from './work/map.js';
 export { defaultSessionName } from './work/names.js';
 export {
+  AUTO_SLEEP_WORDS,
   NEED_WORDS,
   STATE_WORDS,
+  agentStatus,
+  asleepHint,
+  autoSleepWord,
   dotState,
   liveStatus,
   needWord,
@@ -197,7 +240,7 @@ export {
 export type { DotState, SessionAxes, StateWordKey } from './work/session-state.js';
 export { isUnreadFor, lookupIn, recipientsOf, unreadFor } from './work/letters.js';
 export type { LetterLookup } from './work/letters.js';
-export { channelStats, letterById, letterCount, mapLetterReader, mapLetterTx, markHumanRead, previewLetterTx, readLetters, roomLetterTops, storeLetterReader, storeLetterReads, unreadCount, unreadLetters, withLetterSnapshot, writeLetters } from './work/letter-store.js';
+export { channelStats, letterById, letterCount, mapLetterReader, mapLetterTx, markHumanRead, previewLetterTx, readLetters, roomLetterTops, storeLetterReader, storeLetterReads, unreadCount, unreadLetters, withLetterSnapshot, writeLetters, writeLettersAsync } from './work/letter-store.js';
 export type { LetterJournal, LetterQuery, LetterReads, LetterTx, NewLetter, UnreadOptions } from './work/letter-store.js';
 export {
   LETTER_PAGE_MAX_ITEMS,
@@ -213,6 +256,11 @@ export {
   keepNewestWithin,
   listPage,
   mailWorkMap,
+  mailWorkMapCooperative,
+  captureWindowMail,
+  projectWindowMail,
+  CooperativeWork,
+  cloneWindowValue,
   mapTopology,
   messagePage,
   pageBySeq,
@@ -225,7 +273,7 @@ export {
   WINDOW_TEXT_MAX,
   WINDOW_UNREAD_MAX,
 } from './work/context-pages.js';
-export type { LetterReader, MapTopology, PageCursor, PageInfo, TextPage, WindowOptions } from './work/context-pages.js';
+export type { CapturedWindowMail, CooperativeWorkOptions, CooperativeWorkStats, LetterReader, MapTopology, PageCursor, PageInfo, TextPage, WindowOptions } from './work/context-pages.js';
 export type { NewMessage, NewSession, TransitionOptions } from './work/map.js';
 export {
   addMember,
@@ -238,6 +286,7 @@ export {
   archiveRoom,
   archiveAgentRoom,
   deleteRoom,
+  isCreatedDescendant,
   isDescendant,
   isMember,
   isRoomArchived,
@@ -293,6 +342,9 @@ export {
   discardWorktree,
   DirtyWorktreeError,
   isGitRepo,
+  isGitRoot,
+  isBranchMerged,
+  removeWorktreeCopy,
   baseBranchOf,
   checkoutGitDir,
   checkProjectConnectivity,
@@ -311,7 +363,10 @@ export {
   parsePorcelainPaths,
   plannedWorktree,
   projectChanges,
+  projectVersion,
+  VERSION_MAX_PATHS,
   worktreeDiff,
+  worktreeVersion,
 } from './work/worktree.js';
 export type {
   BranchCommit,
@@ -320,6 +375,7 @@ export type {
   MergeCheck,
   MergeResult,
   ProjectChanges,
+  RemoveCopyResult,
   WorktreeDiff,
 } from './work/worktree.js';
 export {
@@ -336,6 +392,7 @@ export {
   readWorksIndex,
   renameWork,
   replaceStoredMap,
+  setWorkCloseFinished,
   setWorkStatus,
   updateMap,
   viewMap,
@@ -343,14 +400,16 @@ export {
   workExists,
   workPaths,
   workVersion,
+  workIdentity,
   worksIndexPath,
 } from './work/store.js';
 export type { MapWrittenEvent, NewWork, UpdateMapOptions, WorkPaths, WriteOptions } from './work/store.js';
+export { kimiArchiveDirectory } from './work/kimi-archive.js';
 export { ensureStateDir, isDirectorySync, stateDir } from './work/state-dir.js';
 export { isStaleHostLock, parseHostLock, readHostLock, socketIsAlive } from './host-lock.js';
 export type { HostLock } from './host-lock.js';
 export { MIGRATION_RECORD, migrateHome, migrateProjects, rewriteArtifactRefs } from './migrate.js';
-export { closeWorkDb } from './work/db.js';
+export { closeWorkDb, openMemoryDb, workDb } from './work/db.js';
 export { migrateMapsToDb } from './work/migrate-to-db.js';
 export type { MapMigrationResult } from './work/migrate-to-db.js';
 export type {
@@ -370,6 +429,8 @@ export type { HostLease } from './work/lease.js';
 export { decisionsOf, participantLabel, sessionMention, sessionTag, threadOf } from './work/thread.js';
 export type { Thread } from './work/thread.js';
 export { buildBrief, writeBrief } from './work/brief.js';
+export { appendAgentBinding, applyAgentSwitch, PREVIOUS_AGENTS_MAX, switchBlockers } from './work/agent-switch.js';
+export type { AgentTarget } from './work/agent-switch.js';
 export {
   applyAutoTitle,
   autoTitleOf,
@@ -397,10 +458,13 @@ export type { TrustFile, TrustRecord } from './work/trust.js';
 export {
   BinaryNotFoundError,
   findBinary,
+  expectedRunnerBinary,
   findRunnerBinary,
   overrideValue,
   overrideVariable,
+  resolveRunnerBinary,
 } from './work/find-binary.js';
+export type { RunnerBinary, RunnerBinarySource } from './work/find-binary.js';
 export { GUIDE } from './work/guide.js';
 export { SKILL_MD } from './work/skill.js';
 export { PARLEY_BROWSER_SKILL_MD, PARLEY_BROWSER_SKILL_NAME } from './work/parley-browser-skill.js';
@@ -421,7 +485,9 @@ export {
   summaryPrompt,
 } from './work/summary.js';
 export type { AutoSummaryOptions, TranscriptOptions } from './work/summary.js';
-export { readWorks, watchWorks } from './work/works.js';
+export { collectHandover, formatHandover, HANDOVER_BUDGET } from './work/handover.js';
+export type { HandoverInput } from './work/handover.js';
+export { captureWorks, readWorks, watchWorks } from './work/works.js';
 export type { WatchWorksOptions, WindowWorkEntry, WorkEntry, WorksWatcher } from './work/works.js';
 export {
   LINK_TOLERANCE_MS,
@@ -447,7 +513,7 @@ export {
   parseSetting,
   saveConfig,
 } from './config.js';
-export type { CodexWriteApprovals, ParleyConfig, LoadedConfig } from './config.js';
+export type { CodexWriteApprovals, MachineConcurrent, ParleyConfig, LoadedConfig } from './config.js';
 export { CODEX_AUTO_MIN_VERSION } from './work/codex-policy.js';
 export {
   SecretFormatError,
@@ -465,7 +531,7 @@ export {
   telegramTokenFingerprint,
   maskTelegramTokens,
 } from './telegram.js';
-export { DEFAULT_BACKGROUND_HOLD_MS, activityOf, hookedSince } from './work/activity.js';
+export { DEFAULT_BACKGROUND_HOLD_MS, DEFAULT_QUIET_TURN_HOLD_MS, activityOf, hookedSince, presentedActivity } from './work/activity.js';
 export type {
   Activity,
   ActivityLog,
@@ -510,6 +576,9 @@ export type {
 export {
   PARLEY_STARTUP_NOTIFICATION,
   PERMISSION_ANSWERED_EVENT,
+  INLINE_MAIL_EVENT,
+  ROOM_PACKET_EVENT,
+  PACKET_BRIDGE_EVENT,
   TERMINAL_WORKING_EVENT,
   bareEvent,
   eventRecordOf,
@@ -518,6 +587,15 @@ export {
   textOf,
   watchEvents,
 } from './work/events.js';
+export type { EventsFamily } from './work/events.js';
+export {
+  JOURNAL_CUT_SEARCH,
+  JOURNAL_ROTATE_BUDGET_MS,
+  JOURNAL_ROTATE_BYTES,
+  rotateJournal,
+  rotateWorkJournals,
+} from './work/journal-rotate.js';
+export type { JournalRotation } from './work/journal-rotate.js';
 export type {
   BackgroundTask,
   EventRecord,
@@ -527,6 +605,7 @@ export type {
 } from './work/events.js';
 export {
   deliveryAction,
+  heldWarning,
   isPointerText,
   LIMIT_RETURN_TEXT,
   limitReturnText,
@@ -537,6 +616,38 @@ export {
   wakesAtOnce,
 } from './work/delivery.js';
 export type { DeliveryAction, DeliveryInput } from './work/delivery.js';
+export { isTaskLetter, reportRecipients } from './work/task-giver.js';
+export {
+  lastTaskLetter,
+  nudgeText,
+  silentEndingText,
+  silentTurnEnd,
+  silentTurnStep,
+  tellSilentEnding,
+} from './work/silent-endings.js';
+export type { SilentEnding, SilentEndingKind, SilentEndingMark } from './work/silent-endings.js';
+export type { ReportRecipient } from './work/task-giver.js';
+export {
+  autoSleepVerdict,
+  deliveredSince,
+  hurriedSleepMinutes,
+  inboxFenced,
+  RESUMED_SLEEP_FLOOR_MINUTES,
+  WARN_SLEEP_MINUTES,
+} from './work/auto-sleep.js';
+export type { AutoSleepBlock, AutoSleepInput, AutoSleepVerdict, SleepHurry } from './work/auto-sleep.js';
+export {
+  AUTO_MACHINE_SHARE,
+  HUMAN_OVERFLOW,
+  QUEUE_ORDER,
+  compareQueued,
+  launchClassOf,
+  machineAdmission,
+  machineLimit,
+  mergeQueued,
+  queuedAhead,
+} from './work/machine-capacity.js';
+export type { Admission, AdmissionInput, MachineTicket } from './work/machine-capacity.js';
 export {
   START_TOLERANCE_MS,
   checkSession,
@@ -550,6 +661,8 @@ export {
   FEED_HOOK_EVENTS,
   HOOK_COMMAND,
   HOOK_EVENTS,
+  PACKET_BRIDGE_TIMEOUT_SEC,
+  packetBridgeCommand,
   workSettings,
   workSettingsJson,
   writeWorkSettings,
@@ -586,6 +699,8 @@ export {
   AGENT_TOKEN_ENV,
   AGENT_URL_ENV,
   MCP_SERVER_BIN,
+  MCP_SERVER_ENTRY,
+  validKimiConfigToml,
   codexMcpOverride,
   mcpConfig,
   mcpConfigJson,
@@ -593,6 +708,7 @@ export {
   writeMcpConfig,
 } from './work/mcp-config.js';
 export type { AgentChannel, McpConfigFile, McpConfigParams, McpStdioServer } from './work/mcp-config.js';
+export { captureKimiFollowUp, type KimiFollowUpMode } from './work/kimi-follow-up.js';
 export {
   CHANNEL_MIN_VERSION,
   CHANNEL_VALUE,
@@ -622,18 +738,30 @@ export {
   RATE_WINDOW_MS,
   createParleyServer,
   createToolRunner,
+  sessionMcpExtraToolNames,
+  finishedState,
+  takeInlineMail,
+  sessionRoomPacket,
+  INLINE_MAIL_MAX_CHARS,
 } from './mcp/tools.js';
+export type { RoomPacketResult } from './work/room-packet.js';
 export type { ToolRunner } from './mcp/tools.js';
 export type { MapChanges } from './mcp/watch-map.js';
 export { HUMAN, MESSAGE_KINDS, SYSTEM, PARLEY, ENGINE } from './work/types.js';
 export type {
   Artifact,
+  AutoSleep,
+  AutoSleepReason,
   HistoryEntry,
+  LaunchClass,
   LaunchedBy,
+  MemoryPressure,
   Message,
   MessageKind,
   MessageVia,
   Proposal,
+  QueuedLaunch,
+  QueueReason,
   Room,
   RoomMembership,
   SessionLifecycle,
@@ -647,15 +775,17 @@ export type {
   WorkMap,
   WorkProvider,
   WorkSession,
+  AgentBinding,
   CodexThreadBinding,
   WorkStatus,
   WorksIndex,
   WorktreeInfo,
+  WorktreeSeed,
   CloneWorkspace,
   ArtifactsWorkspace,
 } from './work/types.js';
 
-export { createParleyMd, ensureParleyMd } from './work/parley-md.js';
+export { createParleyMd, ensureParleyMd, readGlobalParleyMd } from './work/parley-md.js';
 
 export { BUILTIN_ROLES, modelForTier } from './roles/builtin.js';
 export { buildRoleCatalog, listRoleCatalog, resolveRoleChoice, RoleChoiceError } from './roles/catalog.js';
@@ -663,9 +793,10 @@ export type { RoleChoice, RequiredRolePermissions, ResolvedRoleChoice } from './
 export type { RoleCatalog, RoleDefinition, RoleDiagnostic } from './roles/types.js';
 export { readCodexRoleContext, projectCodexRoleContext, readCodexNativeContext } from './roles/context.js';
 export type { CodexRoleContext, CodexContextOptions, CodexNativeContext } from './roles/context.js';
-export { sessionRole, roleId, roleFromId, sessionRoleCatalog, prepareSessionRole, assertRoleDelivery, roleSummaries } from './work/agents.js';
-export type { SessionRoleCatalogOptions, RoleSummary, RoleList } from './work/agents.js';
-export type { SessionRole } from './work/types.js';
+export { sessionRole, roleId, roleFromId, sessionRoleCatalog, prepareSessionRole, roleForProvider, roleChangeOnSwitch, assertRoleDelivery, roleSummaries, roleProvider, roleModel } from './work/agents.js';
+export type { SessionRoleCatalogOptions, RoleChange, RoleSummary, RoleList } from './work/agents.js';
+export { isKimiPermissionMode } from './work/types.js';
+export type { KimiPermissionMode, SessionRole } from './work/types.js';
 
 // Shared project domain. Runtime workPaths continue to use their original local project path.
 export { resolveMainCheckout, resolveSharedProjectContext } from './work/project-context.js';
@@ -674,12 +805,31 @@ export { sharedProjectPaths, SharedStateError, inspectSharedIgnore, prepareShare
 export type { BacklogFileChoice, SharedProjectPaths, SharedDiagnostic, SharedWriteOptions, SharedStateErrorCode, SharedFileSnapshot } from './work/store.js';
 export { parseBacklog, readBacklog, addBacklogItem, updateBacklogItem, removeBacklogItem, takeBacklogItem, completeBacklogItem } from './work/backlog.js';
 export type { BacklogItem, BacklogDocument, BacklogInput, BacklogPatch, BacklogWriteResult, BacklogSuggestion, SuggestionKind } from './work/backlog.js';
+export { backlogState, boardMetaPath, readBoardMeta, updateBoardMeta, boardItems } from './work/board-meta.js';
+export type { BacklogState, BoardItemMeta, BoardMeta, BoardItem } from './work/board-meta.js';
+export { boardInboxPath, ensureBoardInbox, readBoardItems, boardTake, boardMove, markBoardReview, boardTransfer, planBacklogIds, boardCardMessage } from './work/board.js';
+export type { BoardSkipReason } from './work/board.js';
 export { listBacklogSuggestions, suggestBacklog, acceptBacklogSuggestion, dismissBacklogSuggestion } from './work/backlog-suggestions.js';
 export type { BacklogSuggestionInput, BacklogSuggestionResult, SuggestionOptions } from './work/backlog-suggestions.js';
 export { readProjectPreferences, setBacklogFile, setBacklogRule } from './work/project-preferences.js';
 export type { BacklogRule, ProjectPreferences } from './work/project-preferences.js';
 
-export { PLAN_ITEM_MAX, PLAN_TEXT_MAX, PlanConflictError, validateAutonomousDraft, activeRoomPlan, planItemSatisfied, planItemsComplete, cancelRoomPlan, reconcileRoomPlans, setRoomMode, submitPlanItem, updatePlanItem, verifyPlanItem } from './work/plans.js';
+export { PLAN_ITEM_MAX, PLAN_TEXT_MAX, PLAN_SUBMISSIONS_MAX, PLAN_OLD_EVIDENCE_MAX, PlanConflictError, validateAutonomousDraft, activeRoomPlan, planItemSatisfied, planItemsComplete, cancelRoomPlan, reconcileRoomPlans, savePlanCheckpoint, setRoomMode, submitPlanItem, updatePlanItem, verifyPlanItem } from './work/plans.js';
+export { planItemDuties, planSubmission } from './work/plan-state.js';
+export type { PlanDuty, PlanDutyAction, PlanDutyRole, PlanWaitingFor } from './work/plan-state.js';
+export { PLAN_TASKS_MAX_BYTES, planTasksNext, planTasksView } from './work/plan-tasks.js';
+export type {
+  PlanFinishedItem,
+  PlanItemDetail,
+  PlanNextAssignment,
+  PlanTaskAction,
+  PlanTaskCheckpoint,
+  PlanTaskEntry,
+  PlanTaskLog,
+  PlanTasksNext,
+  PlanTasksQuery,
+  PlanTasksView,
+} from './work/plan-tasks.js';
 export {
   intendOp, settleOp, startAttempt, normalizeAttemptSubmission, submitAttempt, receipt, recordCheck, coverageVerdict,
   returnAttempt, enqueue, integrate, suspend, supersedeByAmendment, lateDefect, halt,
@@ -690,7 +840,14 @@ export type { PlanSnapshotFlushResult } from './work/plan-snapshots.js';
 export { proposeCompletion } from './work/proposals.js';
 export type { ProposalOptions } from './work/proposals.js';
 export type { MapCompact, MapCompactMail } from './work/types.js';
-export type { RoomMode, PlanMode, PlanStatus, PlanItemStatus, PlanDraft, PlanItemInput, PlanItem, PlanEvidence, RoomPlan, PlanExportIntent } from './work/types.js';
+export type { RoomMode, PlanMode, PlanStatus, PlanItemStatus, PlanDraft, PlanItemInput, PlanItem, PlanEvidence, PlanSubmission, PlanCheckpoint, RoomPlan, PlanExportIntent } from './work/types.js';
+export type { SessionTrial, DamagedTrial, TrialArm, DamagedTrace, TrialSegment, TrialSessionTrace, TrialRoomRow, TrialUnknownParticipation, TrialTrace } from './work/types.js';
+export { isDamagedTrial, isTrialName, isTrialTag, TRIAL_ARMS, TRIAL_TAG_PATTERN } from './work/types.js';
+export { isDamagedTrace, trialSegments, trialUnknownParticipation } from './work/trial-trace.js';
+export type { TrialSegments, TrialSegmentSource } from './work/trial-trace.js';
+export type { TrialLedgerIo } from './work/trial-ledger.js';
+export { appendTrialLedger, parseTrialLedger, readTrialLedger, trialLedgerFile, unresolvedIntents, withTrialAssignment } from './work/trial-ledger.js';
+export type { TrialCancelLine, TrialConfirmLine, TrialIntentLine, TrialLedger, TrialLedgerLine, TrialTarget, TrialProtocolOptions, UnresolvedIntent } from './work/trial-ledger.js';
 export type { AutonomousDraft, AttemptChannelRequest, AutonomousPlan, PlanAttempt, HandoffManifest, HandoffManifestInput, Receipt, CheckSpec, CheckResult, Integration, AutonomousBudget, AutonomousOp } from './work/types.js';
 
 export { parseProjectMemory, readProjectMemory, addProjectMemory, updateProjectMemory, removeProjectMemory, undoProjectMemory } from './work/project-memory.js';
@@ -700,11 +857,12 @@ export type { RememberInput, RememberOptions, MemorySuggestionResult, UndoableMe
 export { formatMemoryFactBlock, MEMORY_MAX_BYTES, MEMORY_TRUNCATION_MARKER } from './work/session-layer.js';
 export type { MemoryLayerWarning, SessionLayerWarning } from './work/session-layer.js';
 
-export { capturePlanNotice, reservePlanEffects, flushPlanEffects, resumablePlanLetter, summarizePlanEffects } from './work/plan-effects.js';
+export { capturePlanNotice, reservePlanEffects, PLAN_LETTERS_PER_HOUR, flushPlanEffects, resumablePlanLetter, summarizePlanEffects } from './work/plan-effects.js';
 export type { PlanEffect, PlanBacklogIntent } from './work/types.js';
 export type { PlanEffectsSummary, PlanReservation } from './work/plan-effects.js';
 
 export {
+  CREATION_WINDOW_MS,
   DEFAULT_RESOURCE_LIMITS,
   REQUEST_BUDGET_EXTENSION,
   RESOURCE_COVERAGE,
@@ -714,14 +872,18 @@ export {
   ResourceDeniedError,
   assertMessageBudget,
   attemptKindFor,
+  checkSwarmSpawn,
   countRecipients,
   deniedForAgent,
   limitsFromConfig,
+  noteCreation,
+  recentCreations,
   reserveAttempt,
   resourceStatus,
   roomOfSession,
   settleAttempt,
   settleByEvidence,
+  swarmBusy,
   teamStartFits,
 } from './work/resource-policy.js';
 export type {
@@ -729,11 +891,44 @@ export type {
   MessageRequest,
   ReserveRequest,
   ResourceDeniedCode,
+  ResourceDeniedScope,
   ResourceLimits,
   ResourceStatus,
   ScopeStatus,
+  SwarmSpawnRequest,
 } from './work/resource-policy.js';
-export type { ResourceAttempt, ResourceKind, WorkResources } from './work/types.js';
+export type { CreationKind, ResourceAttempt, ResourceKind, WorkResources } from './work/types.js';
+
+export { capacityReport, machineCapacity } from './work/capacity-report.js';
+export type {
+  CapacityFacts,
+  CapacityLimit,
+  CapacityReport,
+  CapacityReportInput,
+  MachineCapacity,
+  MachineInput,
+} from './work/capacity-report.js';
+
+export {
+  SWARM_COVERAGES,
+  SWARM_OBJECTIVE_MAX,
+  SWARM_ROLES,
+  SWARM_SLICE_MAX,
+  SWARM_STATUSES,
+  SWARM_SUMMARY_MAX,
+  SWARM_TAG_MAX,
+  isSwarmSlice,
+  isSwarmTag,
+  isSwarmExpired,
+  isSwarmTerminal,
+  memberOutcome,
+  memberState,
+  swarmDeadline,
+  swarmMemberIds,
+  swarmOfSession,
+  swarmProgress,
+} from './work/swarms.js';
+export type { SwarmCoverage, SwarmCreator, SwarmMemberOutcome, SwarmMemberState, SwarmRole, SwarmStatus, WorkSwarm, WorkSwarmMember } from './work/swarms.js';
 
 export { captureDecisionJournal, flushDecisionJournal, validateDecisionJournalStorage, DecisionJournalError, readDecisionJournalFiles, classifyDecisionFile, DECISION_LIST_MAX_FILES } from './work/decision-journal.js';
 export type { DecisionJournalIntent, DecisionJournalCode, DecisionJournalFlushResult, DecisionJournalFile, DecisionJournalListing, DecisionFileState } from './work/decision-journal.js';
@@ -780,12 +975,15 @@ export {
 export type { ClaudeSidechain, UsageLedger } from './work/usage-observations.js';
 export {
   DEFAULT_TIMELINE_READER,
+  claudeCostIn,
+  claudeDeltaIdsIn,
   claudeUsageFromTimelines,
   codexUsageFromTimeline,
   extendUsageTimeline,
 } from './work/usage-timeline.js';
 export type { SubagentTimeline, TimelineReader, UsageTimeline } from './work/usage-timeline.js';
 export { roomUsage } from './work/room-usage.js';
+export { bindingUsage, currentSegmentUsage, sumSegments } from './work/usage-segments.js';
 export type { RoomUsage, RoomUsageMember, UsageResolver } from './work/room-usage.js';
 export { MODEL_MOODS, matchConfirm, normalizePhrase, normalizeSentText, splitMood } from './assistant/text.js';
 export type { AssistantLanguage, AssistantMood, ConfirmAnswer, MoodSplit } from './assistant/text.js';
@@ -796,4 +994,37 @@ export {
   assistantPrompt, codexInstructionsFile, versionAtLeast,
 } from './assistant/launch.js';
 export type { AssistantMcpParams } from './assistant/launch.js';
+export { JOB_CANCEL_SAFE_TOOLS, JOB_ONLY_TOOLS, JOB_TOKEN_PREFIX, JOB_TOOL_ALLOWLIST } from './mcp/assistant.js';
 export type { AgentPlanStatus, AgentPlanItem, AgentPlanState, AgentPlanSummary, AgentPlan, PlanCall } from './agent-plan.js';
+export { fetchLatestVersion, installMethod, isNewer } from './cli-updates.js';
+export type { CliUpdateProvider, InstallMethod, LatestVersionSource } from './cli-updates.js';
+export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+export type {
+  CliDescriptor,
+  CliInstallDescriptor,
+  CliInstallTool,
+  CliInstallMethod,
+  CliInstallPlan,
+  CliLatestSource,
+  CliPlatform,
+  CliTool,
+  CliUpdatePlan,
+} from './cli-tools.js';
+export { sessionWorktreeFinished } from './work/worktree-owner.js';
+export type { WorktreeLeftover } from './work/worktree-owner.js';
+export {
+  INCLUDE_MAX_ENTRIES,
+  INCLUDE_MAX_FILE_BYTES,
+  listIncludePaths,
+  resolveIncludePaths,
+  WORKTREE_INCLUDE_FILE,
+} from './work/worktree-include.js';
+export {
+  LOCK_FILE_NAMES,
+  SEED_MAX_ENTRIES,
+  SEED_TIMEOUT_MS,
+  describeSeed,
+  seedWorktree,
+  toWorktreeSeed,
+} from './work/worktree-seed.js';
+export type { SeedDeps, SeedReport, SeedSkip, SeedSkipReason } from './work/worktree-seed.js';

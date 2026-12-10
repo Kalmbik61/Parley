@@ -10,14 +10,14 @@
  * anchor…строка в видимом порядке, тоже без открытия. Диапазон берётся по видимому порядку
  * данных (`selectionOrder`), а не по DOM: виртуализатор временно размонтирует карточки за
  * краем списка, а набор в этом случае терять нельзя. Строка, пропавшая из карты или скрытая
- * сворачиванием (проект, комната, «N more closed», «N archived rooms»), из набора удаляется
+ * сворачиванием (проект, комната, «Closed sessions», «Archived rooms»), из набора удаляется
  * pruning'ом при синхронизации порядка.
  */
 
 import { create } from 'zustand';
 import type { Room, WorkSession } from '@parley/core';
 import { workKey } from '../lib/tree-order.js';
-import { archivedRows, cardRows, type SidebarSection } from './sort.js';
+import { archivedRows, cardRows, closedRows, type SidebarSection } from './sort.js';
 
 /** Вид строки выбора: только сессии и комнаты — карточка работы в набор не входит. */
 export type SelectionKind = 'session' | 'room';
@@ -216,7 +216,7 @@ export function selectionSyncOrder(order: SelectionItem[]): void {
 
 /**
  * Видимый порядок строк выбора по секциям сайдбара — тот же порядок, что рисуют карточки
- * (`cardRows`/`archivedRows` и участники развёрнутых комнат сразу под своей строкой), поэтому
+ * (`cardRows`/`closedRows`/`archivedRows` и участники развёрнутых комнат сразу под своей строкой), поэтому
  * диапазон по нему совпадает с экранным. Порядок данных, а не DOM: виртуализация строки не
  * убирает, и pruning по ней набор переживает прокрутку. Выбор комнаты участников не включает:
  * участник — самостоятельная строка и попадает в порядок только развёрнутой комнатой.
@@ -240,12 +240,18 @@ export function selectionOrder(
           for (const member of room.members) order.push({ workKey: key, kind: 'session', id: member.id });
         }
       };
-      for (const row of cardRows(entry.map, closedShown)) {
+      for (const row of cardRows(entry.map)) {
         if (row.kind === 'session') order.push({ workKey: key, kind: 'session', id: row.session.id });
-        else pushRoom(row);
+        else if (row.kind === 'room') pushRoom(row);
+      }
+      if (closedShown) {
+        for (const row of closedRows(entry.map)) {
+          if (row.kind === 'session') order.push({ workKey: key, kind: 'session', id: row.session.id });
+          else if (row.kind === 'room') pushRoom(row);
+        }
       }
       if (isArchivedShown(key)) {
-        for (const row of archivedRows(entry.map, closedShown)) pushRoom(row);
+        for (const row of archivedRows(entry.map)) pushRoom(row);
       }
     }
   }

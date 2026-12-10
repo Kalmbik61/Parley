@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { buildRoleCatalog } from '@parley/core';
+import { WORKS_SYNC_FEATURE } from '@parley/protocol';
 import type { RequestInfo } from '../context.js';
 import type { AssistantService } from '../assistant/assistant-service.js';
 import type { ConsentsService } from '../consents/consents-service.js';
 import type { FeedService } from '../feed/feed-service.js';
+import { WorksSyncHost, resolvePreparedWorksSyncReply } from '../works/works-sync.js';
 import { createHostHandlers, WORKS_GATED_METHODS, WORKS_GATED_NOTIFICATIONS } from './index.js';
 import type { MethodDeps } from './index.js';
 
@@ -22,7 +24,7 @@ function fakeDeps(worksReady: Promise<void>): { deps: MethodDeps; touched: () =>
       {},
       {
         get: (_target, key) => {
-          if (key === 'then') return undefined;
+          if (key === 'then' || key === 'sync') return undefined;
           return () => {
             calls += 1;
             return key === 'on' ? () => {} : undefined;
@@ -48,6 +50,61 @@ it('registers the window-only decisions list and room history actions', () => {
   const handlers = createHostHandlers(deps);
   for (const name of ['decisions.list', 'rooms.history.get', 'rooms.history.share', 'rooms.history.unshare'] as const)
     expect(handlers.methods[name]).toBeTypeOf('function');
+});
+
+it('registers the optional worktrees.version and changes.version', () => {
+  const { deps } = fakeDeps(Promise.resolve());
+  const handlers = createHostHandlers(deps);
+  for (const name of ['worktrees.version', 'changes.version'] as const) expect(handlers.methods[name]).toBeTypeOf('function');
+});
+
+it('registers opt-in works.sync behind readiness and releases its client on disconnect', async () => {
+  let ready!: () => void;
+  const { deps } = fakeDeps(new Promise<void>(resolve => { ready = resolve; }));
+  expect(createHostHandlers(deps).methods['works.sync']).toBeUndefined();
+  expect(createHostHandlers(deps).methods['works.mailState']).toBeUndefined();
+  const sync = new WorksSyncHost();
+  const pull = vi.spyOn(sync, 'pull');
+  const drop = vi.spyOn(sync, 'dropClient');
+  const handlers = createHostHandlers({ ...deps, works: { ...deps.works, sync } });
+  expect(handlers.methods['works.mailState']).toBeTypeOf('function');
+  const client = { id: 'fixture', features: new Set([WORKS_SYNC_FEATURE]), writableLength: () => 0 } as RequestInfo['client'];
+  let settled = false;
+  try {
+    const pending = handlers.methods['works.sync']!({ base: 0 } as never, { client } as RequestInfo).then(value => { settled = true; return value; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(pull).not.toHaveBeenCalled();
+    ready();
+    const token = await pending;
+    expect(pull).not.toHaveBeenCalled();
+    expect((await resolvePreparedWorksSyncReply(token, 42))?.result.kind).toBe('page');
+    expect(pull).toHaveBeenCalledWith(client, { base: 0 }, 42);
+    handlers.dropClient(client);
+    expect(drop).toHaveBeenCalledWith(client.id);
+  } finally { sync.stop(); }
+});
+
+it('capacity.get регистрируется, только если лента ёмкости передана', () => {
+  const { deps } = fakeDeps(Promise.resolve());
+  const capacityFeed = { snapshot: vi.fn() };
+  expect(createHostHandlers({ ...deps, capacityFeed }).methods['capacity.get']).toBeTypeOf('function');
+  expect(createHostHandlers(deps).methods['capacity.get']).toBeUndefined();
+});
+
+it('capacity.get до worksReady не трогает ленту; после — отдаёт её снимок', async () => {
+  let markReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    markReady = resolve;
+  });
+  const { deps } = fakeDeps(ready);
+  const snapshot = vi.fn(async () => ({ machine: { live: 1, limit: null, queued: 0, pressure: 'normal', swapGb: null, sleepMinutes: null }, queue: [] }));
+  const handlers = createHostHandlers({ ...deps, capacityFeed: { snapshot } as unknown as MethodDeps['capacityFeed'] });
+  const pending = handlers.methods['capacity.get']!({} as never, {} as RequestInfo);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(snapshot).not.toHaveBeenCalled();
+  markReady();
+  await expect(pending).resolves.toMatchObject({ machine: { live: 1 } });
 });
 
 it('assistant.* регистрируются, только если сервис помощника передан', () => {
@@ -188,6 +245,9 @@ describe('методы на старте хоста ждут первого чт
         'plans.cancel',
         'plans.retryEffects',
         'works.list',
+        'works.sync',
+        'works.mailState',
+        'capacity.get',
         'decisions.list',
         'sessions.create',
         'sessions.resume',
@@ -200,6 +260,8 @@ describe('методы на старте хоста ждут первого чт
         'sessions.compact',
         'sessions.cancelCompact',
         'sessions.setModel',
+        'sessions.switchOptions',
+        'sessions.switchAgent',
         'sessions.resumeInterrupted',
         'pty.attach',
         'pty.detach',
@@ -211,9 +273,20 @@ describe('методы на старте хоста ждут первого чт
         'feed.unsubscribe',
         'feed.decide',
         'feed.interrupt',
+        'kimi.getState',
+        'kimi.setConfig',
+        'kimi.getControl',
+        'kimi.setControl',
       ].sort(),
     );
     expect([...WORKS_GATED_NOTIFICATIONS]).toEqual(['activity.seen']);
+  });
+
+  it('pty.screenText зарегистрирован и не входит в перечень ждущих работ (экран не зависит от снимка работ)', () => {
+    const { deps } = fakeDeps(new Promise<void>(() => {}));
+    const handlers = createHostHandlers(deps);
+    expect(handlers.methods['pty.screenText']).toBeTypeOf('function');
+    expect(WORKS_GATED_METHODS).not.toContain('pty.screenText');
   });
 
   it('до worksReady ни один из них не трогает сервисы; после — трогает', async () => {
@@ -276,4 +349,27 @@ it('browser.agentResult: сообщение 5000 знаков — агенту 2
 it('без приёмника агента метода browser.agentResult нет', () => {
   const { deps } = fakeDeps(Promise.resolve());
   expect(createHostHandlers(deps).methods['browser.agentResult']).toBeUndefined();
+});
+
+it('processes.* регистрируются только при мониторе процессов, снимка работ не ждут, а dropClient снимает подписки клиента', async () => {
+  const names = ['processes.subscribe', 'processes.unsubscribe'] as const;
+  const { deps } = fakeDeps(Promise.resolve());
+  for (const name of names) expect(createHostHandlers(deps).methods).not.toHaveProperty(name);
+
+  const stop = vi.fn();
+  const monitor = { subscribe: vi.fn(() => stop), refresh: vi.fn(async () => {}) };
+  const handlers = createHostHandlers({
+    ...deps,
+    pty: { ...deps.pty, get: () => ({}), on: () => () => {} } as never,
+    processMonitor: monitor,
+  });
+  for (const name of names) {
+    expect(handlers.methods[name]).toBeTypeOf('function');
+    expect(WORKS_GATED_METHODS as readonly string[]).not.toContain(name);
+  }
+  const client = { send: () => true } as never;
+  await handlers.methods['processes.subscribe']!({ ref } as never, { client } as unknown as RequestInfo);
+  expect(monitor.subscribe).toHaveBeenCalledTimes(1);
+  handlers.dropClient(client);
+  expect(stop).toHaveBeenCalledTimes(1);
 });

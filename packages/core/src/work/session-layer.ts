@@ -4,13 +4,15 @@ import { validMemoryText, validateMemoryProvenance, type MemoryItem } from './pr
 
 export const SESSION_ARGUMENT_MAX_BYTES = 98304;
 export const MEMORY_MAX_BYTES = 12288;
-export interface MemoryLayerWarning { code: 'memory-truncated' | 'memory-unreadable'; message: string }
+export interface MemoryLayerWarning { code: 'memory-truncated' | 'memory-unreadable' | 'project-context-unavailable'; message: string }
 export type SessionLayerWarning = LayerWarning | MemoryLayerWarning;
 export const MEMORY_TRUNCATION_MARKER = '[Project memory is cut at 12 KiB; clean up memory.md to include the remaining facts.]';
 const SPAWN_RESERVE_BYTES = 32768;
 
 export interface SessionLayerInput {
   guidance: string;
+  /** Открытые задания комнаты (`assignmentsBlock`): сразу после вставки; пусто — блока нет. */
+  assignments?: string;
   /** Приоритет браузера Parley (`BROWSER_PRIORITY_RULE`): только запуску с каналом агента и сервером MCP. */
   browser?: string;
   bridge?: string;
@@ -22,6 +24,8 @@ export interface SessionLayerInput {
   playbook?: string;
   isLead?: boolean;
   brief?: string;
+  /** Formatted by readGlobalParleyMd. */
+  globalParleyMd?: string;
   /** Already preprocessed by processParleyMd. */
   parleyMd?: string;
   memoryFacts?: string;
@@ -30,7 +34,7 @@ export interface SessionLayerInput {
 }
 
 export type LayerBlockBytes = Record<
-  'guidance' | 'browser' | 'bridge' | 'links' | 'role' | 'playbook' | 'brief' | 'parleyMd' | 'memoryFacts',
+  'guidance' | 'assignments' | 'browser' | 'bridge' | 'links' | 'role' | 'playbook' | 'brief' | 'globalParleyMd' | 'parleyMd' | 'memoryFacts',
   number
 >;
 export interface SessionLayer {
@@ -115,12 +119,14 @@ export function buildSessionLayer(input: SessionLayerInput): SessionLayer {
   if (memory?.truncated) warnings.push({ code: 'memory-truncated', message: 'Parley cut project memory at 12 KiB; clean up memory.md to include the remaining facts.' });
   const parts = {
     guidance: input.guidance,
+    assignments: input.assignments ?? '',
     browser: input.browser ?? '',
     bridge: input.bridge ?? '',
     links: input.links ?? '',
     role: role.text,
     playbook: playbook.text,
     brief: input.brief ?? '',
+    globalParleyMd: input.globalParleyMd ?? '',
     parleyMd: input.parleyMd ?? '',
     memoryFacts: memory?.text ?? input.memoryFacts ?? '',
   };
@@ -131,12 +137,14 @@ export function buildSessionLayer(input: SessionLayerInput): SessionLayer {
     throw new SessionLayerTooLargeError({ memoryBytes: blockBytes.memoryFacts, blockBytes });
   const text = [
     parts.guidance,
+    parts.assignments,
     parts.browser,
     parts.bridge,
     parts.links,
     parts.role,
     parts.playbook,
     parts.brief,
+    parts.globalParleyMd,
     parts.parleyMd.trim() === ''
       ? ''
       : `Team rules of this project (PARLEY.md):\n${parts.parleyMd}`,

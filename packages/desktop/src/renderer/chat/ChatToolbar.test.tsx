@@ -1,15 +1,22 @@
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore } from '../store/providers.js';
+import { refKey } from '@parley/protocol';
+import { setAppLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 // packages/desktop/src/renderer/chat/ChatToolbar.test.tsx
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_HISTORY } from '../layout/history.js';
 import { useLayoutStore } from '../layout/store.js';
 import { emptyLayout, openTab } from '../layout/tree.js';
+import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
-import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { BRANCH_COLOR_CLASS, branchColors } from '../lib/branch-colors.js';
+import { makeActivity, makeSession, makeSwarm, makeSwarmMember, makeWork } from '../test-utils/work-fixtures.js';
 import { ChatToolbar } from './ChatToolbar.js';
+
+const applyFocusTarget = vi.hoisted(() => vi.fn());
+vi.mock('../attention/focus-target.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../attention/focus-target.js')>()), applyFocusTarget }));
 
 afterEach(() => {
   cleanup();
@@ -57,6 +64,123 @@ describe('ChatToolbar — кнопка «Browser» панели браузера
   });
 });
 
+describe('ChatToolbar — где человек: тег и ярлык сессии по центру', () => {
+  const KEY = '/tmp/proj w-01';
+
+  function setUp(label: string): void {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/proj', sessions: [makeSession('s-38', label)] })], branches: {}, loading: false, error: null });
+    const layout = openTab(emptyLayout(), { kind: 'terminal', id: 'terminal:s-38', sessionId: 's-38' }, 'active');
+    useLayoutStore.setState({ activeWorkKey: KEY, layouts: { [KEY]: layout }, hydrated: { [KEY]: true }, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
+  }
+
+  it('подпись как в сайдбаре в обоих видах, полный текст в подсказке; переименование обновляет её', () => {
+    setUp('УЛУЧШАЙЗИНГ-ЛИД');
+    const { rerender } = render(<ChatToolbar workKey={KEY} tabId="terminal:s-38" view="chat" available provider="claude" />);
+    const title = screen.getByTestId('chat-toolbar-title');
+    expect(title.textContent).toBe('S38 УЛУЧШАЙЗИНГ-ЛИД');
+    expect(title.title).toBe('S38 УЛУЧШАЙЗИНГ-ЛИД');
+    // Обрезка многоточием и только свободное место: соседей подпись не теснит.
+    expect(title.className).toContain('truncate');
+    expect(title.className).toContain('min-w-0');
+    // Плашка: без капса и разрядки, токены заливки и текста, шрифт приложения.
+    expect(title.className).not.toContain('uppercase');
+    expect(title.className).not.toContain('tracking');
+    expect(title.className).toContain('bg-(--session-title-fill)');
+    expect(title.className).toContain('text-(--session-title-ink)');
+    expect(title.className).toContain('font-sans');
+    expect(title.className).toContain('text-[20px]');
+    expect(title.className).toContain('font-semibold');
+    expect(screen.getByTestId('chat-toolbar-plate').querySelectorAll('svg')).toHaveLength(2);
+    rerender(<ChatToolbar workKey={KEY} tabId="terminal:s-38" view="terminal" available provider="claude" />);
+    expect(screen.getByTestId('chat-toolbar-title').textContent).toBe('S38 УЛУЧШАЙЗИНГ-ЛИД');
+
+    act(() => {
+      useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/proj', sessions: [makeSession('s-38', 'новое имя')] })] });
+    });
+    expect(screen.getByTestId('chat-toolbar-title').textContent).toBe('S38 новое имя');
+    expect(screen.getByTestId('chat-toolbar-title').title).toBe('S38 новое имя');
+  });
+
+  it('вкладки сессии нет в раскладке — подписи нет, место остаётся пустым', () => {
+    render(<ChatToolbar workKey="k" tabId="t" view="chat" available provider="claude" />);
+    const title = screen.getByTestId('chat-toolbar-title');
+    expect(title.textContent).toBe('');
+    expect(title.hasAttribute('title')).toBe(false);
+  });
+});
+
+describe('ChatToolbar — ветка сессии в шапке', () => {
+  const KEY = '/tmp/proj w-01';
+  const PROJECT = '/tmp/proj';
+  const wt = (id: string, base = 'main') => ({ path: `/tmp/${id}`, branch: `parley/w-01/${id}`, base, createdAt: null });
+
+  function setUp(sessions: ReturnType<typeof makeSession>[], branches: Record<string, string | null> = {}): void {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: PROJECT, sessions })], branches, loading: false, error: null });
+    const layout = openTab(emptyLayout(), { kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01' }, 'active');
+    useLayoutStore.setState({ activeWorkKey: KEY, layouts: { [KEY]: layout }, hydrated: { [KEY]: true }, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
+  }
+  const show = (view: 'chat' | 'terminal' = 'chat') => render(<ChatToolbar workKey={KEY} tabId="terminal:s-01" view={view} available provider="claude" />);
+
+  it('сессия в папке проекта: живая ветка проекта, тултип «Project folder · …», в обоих видах', () => {
+    setUp([makeSession('s-01', 'lead')], { [PROJECT]: 'feat/x' });
+    const { rerender } = show();
+    const chip = screen.getByTestId('chat-branch');
+    expect(chip.textContent).toBe('feat/x');
+    expect(chip.title).toBe('Project folder · feat/x');
+    expect(chip.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(chip.querySelector('.font-mono')?.className).toContain('truncate');
+    expect(chip.className).toContain('max-w-[30%]');
+    expect(chip.className).toContain('shrink');
+    rerender(<ChatToolbar workKey={KEY} tabId="terminal:s-01" view="terminal" available provider="claude" />);
+    expect(screen.getByTestId('chat-branch').textContent).toBe('feat/x');
+  });
+
+  it('чип стоит перед плашкой с подписью', () => {
+    setUp([makeSession('s-01', 'lead')], { [PROJECT]: 'feat/x' });
+    show();
+    const position = screen.getByTestId('chat-branch').compareDocumentPosition(screen.getByTestId('chat-toolbar-plate'));
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('worktree-сессия: её ветка и тултип с базой', () => {
+    setUp([makeSession('s-01', 'lead', { worktree: wt('s-01') })], { [PROJECT]: 'feat/x' });
+    show();
+    const chip = screen.getByTestId('chat-branch');
+    expect(chip.textContent).toBe('parley/w-01/s-01');
+    expect(chip.title).toBe('Own worktree · parley/w-01/s-01 ← main');
+    expect(screen.getByTestId('chat-branch-icon').getAttribute('class')).not.toContain('text-branch-');
+  });
+
+  it('нет worktree и ветка проекта неизвестна — чипа нет', () => {
+    setUp([makeSession('s-01', 'lead')], { [PROJECT]: null });
+    show();
+    expect(screen.queryByTestId('chat-branch')).toBeNull();
+  });
+
+  it('клон: ветка клона и тултип «Own clone · …»', () => {
+    setUp([makeSession('s-01', 'lead', { workspace: { kind: 'clone', path: '/tmp/clone', branch: 'clone/b', sha: 'abc' } })], { [PROJECT]: 'feat/x' });
+    show();
+    const chip = screen.getByTestId('chat-branch');
+    expect(chip.textContent).toBe('clone/b');
+    expect(chip.title).toBe('Own clone · clone/b');
+  });
+
+  it('папка артефактов — чипа нет', () => {
+    setUp([makeSession('s-01', 'lead', { workspace: { kind: 'artifacts', path: '/tmp/art' } })], { [PROJECT]: 'feat/x' });
+    show();
+    expect(screen.queryByTestId('chat-branch')).toBeNull();
+  });
+
+  it('две открытые worktree-сессии с общей базой: значок чипа красится слотом из branchColors', () => {
+    const sessions = [makeSession('s-01', 'a', { worktree: wt('s-01') }), makeSession('s-02', 'b', { worktree: wt('s-02') })];
+    setUp(sessions);
+    show();
+    const slot = branchColors(sessions).get('main');
+    expect(slot).toBe(2);
+    expect(screen.getByTestId('chat-branch-icon').getAttribute('class')).toContain(BRANCH_COLOR_CLASS[slot ?? 0]);
+  });
+});
+
 describe('ChatToolbar — расход токенов сессии (спека расхода токенов, 3.4)', () => {
   it('metrics — значок в тулбаре; без них — нет', () => {
     const metrics = { tokensIn: 10, tokensOut: 2, durationMs: null, unread: 0, subagents: 0, model: null };
@@ -99,5 +223,75 @@ describe('ChatToolbar availability explanation', () => {
     render(<ChatToolbar workKey="k" tabId="t" view="terminal" available provider="codex" />);
     expect((screen.getByText('Chat') as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText('Chat').closest('[title]')).toBeNull();
+  });
+});
+
+describe('ChatToolbar — чип роя (спека роя, 7.2)', () => {
+  const KEY = '/tmp/proj w-01';
+  const members = [makeSwarmMember('s-q', 'queen'), makeSwarmMember('s-d1', 'drone', 1, true), makeSwarmMember('s-d2', 'drone', 2)];
+
+  function setUp(sessionId: string, patch: Parameters<typeof makeSwarm>[2] = {}): void {
+    const sessions = [makeSession('s-q', 'queen'), makeSession('s-d1', 'one'), makeSession('s-d2', 'two'), makeSession('s-x', 'plain')];
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/proj', sessions, swarms: [makeSwarm('sw-01', 's-q', { members, ...patch })] })], branches: {}, loading: false, error: null });
+    const layout = openTab(emptyLayout(), { kind: 'terminal', id: `terminal:${sessionId}`, sessionId }, 'active');
+    useLayoutStore.setState({ activeWorkKey: KEY, layouts: { [KEY]: layout }, hydrated: { [KEY]: true }, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
+  }
+
+  it('у королевы — «Research · 1/2», пока рой идёт; после конца — «✓ 1/2»', () => {
+    setUp('s-q');
+    const { rerender } = render(<ChatToolbar workKey={KEY} tabId="terminal:s-q" view="chat" available provider="claude" />);
+    expect(screen.getByTestId('chat-swarm-chip').textContent).toMatch(/Research · 1\/2$/);
+    setUp('s-q', { status: 'done' });
+    rerender(<ChatToolbar workKey={KEY} tabId="terminal:s-q" view="chat" available provider="claude" />);
+    expect(screen.getByTestId('chat-swarm-chip').textContent).toBe('✓1/2');
+  });
+
+  it('у трутня — ссылка «in swarm Research», клик открывает королеву', () => {
+    setUp('s-d2');
+    render(<ChatToolbar workKey={KEY} tabId="terminal:s-d2" view="chat" available provider="claude" />);
+    const link = screen.getByTestId('chat-swarm-chip');
+    expect(link.textContent).toMatch(/in swarm Research$/);
+    fireEvent.click(link);
+    expect(applyFocusTarget).toHaveBeenCalledWith({ kind: 'session', ref: { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-q' } }, expect.anything());
+  });
+
+  it('у сессии вне роя чипа нет', () => {
+    setUp('s-x');
+    render(<ChatToolbar workKey={KEY} tabId="terminal:s-x" view="chat" available provider="claude" />);
+    expect(screen.queryByTestId('chat-swarm-chip')).toBeNull();
+  });
+});
+
+describe('ChatToolbar — CLI status in Chat and Terminal', () => {
+  const ref = { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' };
+  const KEY = '/tmp/proj w-01';
+  const tabId = 'terminal:s-01';
+
+  afterEach(() => {
+    setAppLocale('en');
+    useActivityStore.setState({ byRef: {} });
+  });
+
+  it.each([
+    ['en', 'CLI needs input'],
+    ['ru', 'CLI ждёт ввода'],
+  ] as const)('shows the same advisory in both views in %s and no approval action', (locale, label) => {
+    setAppLocale(locale);
+    const session = makeSession(ref.sessionId, 'OpenCode', { provider: 'opencode' });
+    const entry = makeActivity(ref, 'idle');
+    useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [session] })] });
+    const layout = openTab(emptyLayout(), { kind: 'terminal', id: tabId, sessionId: ref.sessionId }, 'active');
+    useLayoutStore.setState({ layouts: { [KEY]: layout } });
+    useActivityStore.setState({ byRef: { [refKey(ref)]: { ...entry, terminalStatus: { state: 'blocked', kind: 'permission' } } } });
+    const props = { workKey: KEY, tabId, available: true, provider: 'opencode' };
+    const { rerender } = render(<ChatToolbar {...props} view="chat" />);
+    expect(screen.getAllByText(label)).toHaveLength(1);
+    expect(screen.getByText(S.chat.segment.terminal).closest('button')?.disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: /approve|разрешить/i })).toBeNull();
+    rerender(<ChatToolbar {...props} view="terminal" />);
+    expect(screen.getAllByText(label)).toHaveLength(1);
+
+    act(() => useActivityStore.setState({ byRef: { [refKey(ref)]: entry } }));
+    expect(screen.queryByText(label)).toBeNull();
   });
 });

@@ -1,12 +1,16 @@
 {
   "name": "@parley/protocol",
-  "version": "0.21.0",
+  "version": "0.39.11",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./remote": {
+      "types": "./dist/remote/index.d.ts",
+      "default": "./dist/remote/index.js"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

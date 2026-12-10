@@ -24,7 +24,7 @@ import type { HostContext } from '../context.js';
 import type { LimitsService } from '../limits/limits-service.js';
 import { createWorksService } from '../works/works-service.js';
 import type { WorksService } from '../works/works-service.js';
-import { createActivityService, wholeSessionUsage } from './activity-service.js';
+import { createActivityService, PENDING_LETTER_TEXT_MAX, wholeSessionUsage } from './activity-service.js';
 import type { ActivityService, ActivityServiceOptions } from './activity-service.js';
 import type { SubagentMeta } from './subagent-meta.js';
 import { createWindowCounters } from '../health/window-counters.js';
@@ -115,6 +115,16 @@ const labelOnDisk = async (workId: string, sessionId: string): Promise<string | 
 
 const hook = (name: string, extra: Record<string, unknown> = {}): string =>
   `${JSON.stringify({ hook_event_name: name, ...extra })}\n`;
+
+/**
+ * Толчок пересчёта сессии правкой её же записи в карте: проход работ пересчитывает только сессии с изменившимся входом,
+ * и работа, заведённая рядом (`createWork`), чужую сессию уже не толкает.
+ */
+const nudge = (ref: SessionRef, task: string): Promise<unknown> =>
+  updateMap(project, ref.workId, (map) => {
+    const session = map.sessions.find((item) => item.id === ref.sessionId);
+    if (session !== undefined) session.task = task;
+  });
 
 /**
  * Заводит активную сессию `s-01` в новой работе и готовит каталог `events/`. `label: NEW_LABEL` — карта старой
@@ -419,6 +429,61 @@ describe('createActivityService', () => {
     expect(worksChanged()).toBe(before);
   }, 20_000);
 
+  // Очередь Chat: письма, которые сессия ещё не забрала, окно показывает серыми, пока будильник их держит (сжатие, ход).
+  it('5г: недоставленные письма — в metrics.pendingLetters по порядку, текст сокращён; прочитанное оттуда уходит', async () => {
+    const { ref, workId } = await activeSession();
+    let first = '';
+    await updateMap(project, workId, (_map, letters) => {
+      first = letters.add({ roomId: null, from: 's-00', to: [ref.sessionId], text: 'привет', kind: 'note' }).id;
+      letters.add({ roomId: null, from: 's-00', to: [ref.sessionId], text: 'прочитано', kind: 'note', readBy: { [ref.sessionId]: new Date().toISOString() } });
+      letters.add({ roomId: null, from: 'human', to: [ref.sessionId], text: 'x'.repeat(PENDING_LETTER_TEXT_MAX + 50), kind: 'note' });
+    });
+    const w = await works();
+    const a = activity(w);
+    await a.start();
+    await settle();
+
+    const pending = (): Array<[string, string]> => (a.get(ref)?.metrics?.pendingLetters ?? []).map((letter) => [letter.from, letter.text]);
+    expect(pending()).toEqual([
+      ['s-00', 'привет'],
+      ['human', `${'x'.repeat(PENDING_LETTER_TEXT_MAX)}…`],
+    ]);
+
+    await updateMap(project, workId, (_map, letters) => {
+      letters.markRead(ref.sessionId, [first], new Date().toISOString());
+    });
+    expect(pending().map(([from]) => from)).toEqual(['human']);
+  }, 20_000);
+
+  // Метрики пересчитываются на каждый хук, а письма читаются из базы с текстом: без новых писем список берётся из памяти.
+  it('5д: хуки без новых писем список незабранных писем заново не читают; новое письмо — читают', async () => {
+    const { ref, workId } = await activeSession();
+    await updateMap(project, workId, (_map, letters) => {
+      letters.add({ roomId: null, from: 's-00', to: [ref.sessionId], text: 'привет', kind: 'note' });
+    });
+    const counters = createWindowCounters();
+    const w = await works();
+    const a = activity(w, { windowCounters: counters });
+    await a.start();
+    await settle();
+    const base = counters.read().recomputes;
+    const reads = vi.spyOn(core, 'unreadLetters');
+    try {
+      await appendFile(path.join(workPaths(project, ref.workId).events, `${ref.sessionId}.jsonl`), hook('UserPromptSubmit') + hook('Stop'));
+      await settle();
+      expect(counters.read().recomputes).toBeGreaterThan(base);
+      expect(reads).not.toHaveBeenCalled();
+
+      await updateMap(project, workId, (_map, letters) => {
+        letters.add({ roomId: null, from: 's-00', to: [ref.sessionId], text: 'ещё', kind: 'note' });
+      });
+      expect(a.get(ref)?.metrics?.pendingLetters?.map((letter) => letter.text)).toEqual(['привет', 'ещё']);
+      expect(reads).toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+    }
+  }, 20_000);
+
   // Тот же рисунок, что у будильника: каждое уведомление `onMail` пересчитывало адресата и перечитывало его журнал заново.
   it('5в: пачка из 60 писем подряд пересчитывает сессию и читает её журнал по разу, а не по разу на письмо', async () => {
     const { ref, workId } = await activeSession();
@@ -610,7 +675,7 @@ describe('createActivityService', () => {
   }, 60_000);
 
   it('7: hooks-missing приходит один раз для сессии хоста без журнала', async () => {
-    await activeSession({ launchedBy: 'host', createEventsDir: false });
+    const { ref } = await activeSession({ launchedBy: 'host', createEventsDir: false });
     const w = await works();
     const a = activity(w);
     await a.start();
@@ -626,8 +691,8 @@ describe('createActivityService', () => {
       /^Claude Code hooks did not arrive for session s-\d+ — status comes from the log$/,
     );
 
-    // Дальнейшие пересчёты (например, works.changed от другой работы) второго не дают.
-    await createWork(project, { title: 'Толчок' });
+    // Дальнейшие пересчёты (например, правка записи самой сессии) второго не дают.
+    await nudge(ref, 'другая задача');
     await settle(200);
     expect(
       broadcasts.filter(
@@ -770,8 +835,8 @@ describe('createActivityService', () => {
     const afterFirst = activityChanges(ref).length;
     expect(afterFirst).toBeGreaterThan(0);
 
-    // Толчок works.changed без изменения активности самой сессии.
-    await createWork(project, { title: 'Ещё одна' });
+    // Пересчёт от правки записи сессии без изменения её активности.
+    await nudge(ref, 'другая задача');
     await settle(200);
 
     expect(activityChanges(ref).length).toBe(afterFirst);
@@ -1177,6 +1242,32 @@ describe('createActivityService: субагенты и ожидание (Parley 
     expect(a.get(ref)?.metrics?.tasks).toEqual([]);
   }, 20_000);
 
+  it('тишина открытого хода: get — сырое unseen, current и рассылка — working; по пределу одно unseen (false-done)', async () => {
+    const { ref } = await activeSession();
+    const w = await works();
+    // Предел тишины открытого хода короче часового предела фоновых задач: таймер ждёт именно его.
+    const a = activity(w, { silenceThresholdMs: 300, quietTurnHoldMs: 1500 });
+    await a.start();
+    await settle();
+
+    await appendFile(journalOf(ref), hook('UserPromptSubmit'));
+    await waitFor(() => a.get(ref)?.activity.activity === 'working');
+    const base = activityChanges(ref).length;
+
+    // Порог тишины прошёл, ход не закончен: сырое значение — unseen, клиентам — по-прежнему working.
+    await waitFor(() => a.get(ref)?.activity.activity === 'unseen', 5000);
+    expect(a.get(ref)?.activity.quietTurn).toBe(true);
+    const shown = a.current().find((item) => item.ref.sessionId === ref.sessionId);
+    expect(shown?.activity.activity).toBe('working');
+    expect(shown?.activity.quietTurn).toBeUndefined();
+    expect(activityChanges(ref).length).toBe(base);
+
+    // Предел `quietTurnHoldMs`: ход считается законченным, одно широковещание unseen.
+    await waitFor(() => activityChanges(ref).at(-1)?.activity === 'unseen', 5000);
+    expect(activityChanges(ref).length).toBe(base + 1);
+    expect(a.get(ref)?.activity.quietTurn).toBeUndefined();
+  }, 20_000);
+
   it('порог тишины давно прошёл, а сессию держит фоновая задача: таймер тишины не крутится вхолостую', async () => {
     const { ref } = await activeSession();
     let calls = 0;
@@ -1466,7 +1557,7 @@ describe('need: потребность сессии (спека «Застряв
     // Пересчёт через 30 с: правило «сейчас» дало бы новое время, а эпизод держит первое.
     const broadcast = activityChanges(ref).length;
     clock += 30_000;
-    await createWork(project, { title: 'Ещё одна' });
+    await nudge(ref, 'другая задача');
     await settle(300);
     expect(a.get(ref)?.activity.need?.resetsAt).toBe(first);
     expect(activityChanges(ref).length).toBe(broadcast);
@@ -1490,7 +1581,7 @@ describe('need: потребность сессии (спека «Застряв
     // Сброс прошёл: служба лимитов окно уже не отдаёт (`dropExpiredWindows`), а эпизод всё ещё идёт.
     clock = Date.parse(firstReset) + 1000;
     fake.set(null);
-    await createWork(project, { title: 'Ещё одна' });
+    await nudge(ref, 'другая задача');
     await settle(300);
     expect(a.get(ref)?.activity.need).toMatchObject({ resetsAt: firstReset, window: 'session' });
 
@@ -1502,6 +1593,25 @@ describe('need: потребность сессии (спека «Застряв
     await appendFile(journal(ref), failure(LIMIT_NO_TIME));
     await waitFor(() => a.get(ref)?.activity.need?.kind === 'limit');
     expect(a.get(ref)?.activity.need).toMatchObject({ resetsAt: secondReset, window: 'session' });
+  }, 20_000);
+
+  // Служба лимитов не уведомляет: окно провайдера, пришедшее позже удара, доезжает проходом списка работ.
+  it('лимит без времени сброса досчитывается на проходе работ', async () => {
+    const { ref } = await activeSession();
+    const w = await works();
+    const fake = fakeLimits();
+    const a = activity(w, { limits: fake.limits });
+    await a.start();
+    await settle();
+
+    await appendFile(journal(ref), hook('UserPromptSubmit') + failure(LIMIT_NO_TIME));
+    await waitFor(() => a.get(ref)?.activity.need?.kind === 'limit');
+    expect(a.get(ref)?.activity.need?.resetsAt).toBeNull();
+
+    const reset = new Date(Date.now() + 3_600_000).toISOString();
+    fake.set(exhausted(reset));
+    await createWork(project, { title: 'Ещё одна' });
+    await waitFor(() => a.get(ref)?.activity.need?.resetsAt === reset);
   }, 20_000);
 
   it('спящая сессия с ошибкой лимита в журнале — need: null; пока она жива, он есть', async () => {
@@ -2140,6 +2250,93 @@ describe('токены сессии: свежесть и учёт кэша (P36)
     expect(a.get(ref)?.metrics?.usage).toMatchObject({ source: 'native-index', stale: false });
   }, 30_000);
 
+  it('сессия с двумя заменами: три отрезка, итог — сумма, копии форка и их стоимость второй раз не считаются (5.9)', async () => {
+    const T0 = '2026-10-04T12:00:00.000Z';
+    const T1 = '2026-10-04T12:10:00.000Z';
+    const T2 = '2026-10-04T12:20:00.000Z';
+    const reply = (id: string, at: string, input: number, output: number, thread = NATIVE) =>
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: thread,
+        cwd: project,
+        timestamp: at,
+        message: {
+          role: 'assistant',
+          id,
+          model: 'claude-opus-5',
+          usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      });
+    const cost = (total: number) => JSON.stringify({ type: 'cost-state', sessionId: NATIVE, totalCostUSD: total, hasUnknownModelCost: false });
+    await mkdir(path.join(claudeRoot, '-proj'), { recursive: true });
+    // Разговор первого агента (другой аккаунт): два ответа в окне первого отрезка.
+    await writeFile(
+      path.join(claudeRoot, '-proj', 'old-thread.jsonl'),
+      `${reply('mm1', '2026-10-04T12:01:00.000Z', 100, 10, 'old-thread')}\n${reply('mm2', '2026-10-04T12:05:00.000Z', 200, 20, 'old-thread')}\n`,
+    );
+    // Форк: копия первого ответа со своим временем, копия второго с переписанным временем (внутри окна), затем новые
+    // ответы второго и третьего отрезков; `cost-state` — накопитель, копия несёт старый итог.
+    await writeFile(
+      path.join(claudeRoot, '-proj', `${NATIVE}.jsonl`),
+      [
+        reply('mm1', '2026-10-04T12:01:00.000Z', 100, 10),
+        cost(3),
+        reply('mm2', '2026-10-04T12:15:00.000Z', 200, 20),
+        reply('mm3', '2026-10-04T12:12:00.000Z', 300, 30),
+        cost(3.5),
+        reply('mm4', '2026-10-04T12:25:00.000Z', 400, 40),
+        cost(4.25),
+      ].join('\n') + '\n',
+    );
+    const ref = await session({ metrics: null });
+    const w = await works();
+    const a = activity(w);
+    await a.start();
+    await waitFor(() => a.get(ref)?.metrics?.model === 'claude-opus-5', 15_000);
+    const resolver = a.usageResolver();
+    const frozen = (input: number, output: number) =>
+      freezeUsage(
+        { input, output, cacheRead: 0, cacheWrite: 0, totalInput: input, source: 'native-index', observedAt: T1, stale: false, completeness: 'complete', coverage: 'conversation' },
+        { binding: 'old-thread', epoch: null, closed: true },
+      );
+    const first = {
+      provider: 'custom-claude-2', model: 'opus', effort: null, providerSessionId: 'old-thread', startedAt: T0, endedAt: T1,
+      reason: 'limit' as const, requestedBy: 'human', carried: 'transcript' as const, usage: frozen(300, 30), costUsd: 1,
+    };
+    // Второй отрезок закрывает `setModel`: срез форка за [T1, T2) без копий и стоимость по накопителю.
+    const base = (await core.readMap(project, ref.workId)).sessions.find((item) => item.id === ref.sessionId)!;
+    const closing = await core.currentSegmentUsage({ ...base, previousAgents: [first] }, resolver, [{ from: T1, to: T2 }]);
+    const secondCost = (await resolver.cost?.(base, { from: T1, to: T2 })) ?? null;
+    expect(closing).toMatchObject({ input: 300, output: 30 });
+    expect(secondCost).toBeCloseTo(0.5);
+    const second = {
+      provider: 'claude', model: 'opus', effort: null, providerSessionId: NATIVE, startedAt: T1, endedAt: T2,
+      reason: 'model' as const, requestedBy: 'human', carried: 'transcript' as const,
+      usage: freezeUsage(closing!, { binding: NATIVE, epoch: null, closed: true }), costUsd: secondCost,
+    };
+    await updateMap(project, ref.workId, (map) => {
+      const found = map.sessions.find((item) => item.id === ref.sessionId)!;
+      found.previousAgents = [first, second];
+      found.model = 'sonnet';
+    });
+    await w.refresh?.();
+    await waitFor(() => (a.get(ref)?.metrics?.usageSegments?.length ?? 0) === 3, 15_000);
+    await waitFor(() => a.get(ref)?.metrics?.usageSegments?.[2]?.costUsd != null, 15_000);
+
+    const metrics = a.get(ref)?.metrics;
+    const segments = metrics?.usageSegments ?? [];
+    expect(segments.map((segment) => [segment.provider, segment.model, segment.from, segment.to])).toEqual([
+      ['custom-claude-2', 'opus', T0, T1],
+      ['claude', 'opus', T1, T2],
+      ['claude', 'sonnet', T2, null],
+    ]);
+    expect(segments.map((segment) => [segment.usage.input, segment.usage.output])).toEqual([[300, 30], [300, 30], [400, 40]]);
+    expect(segments[0]!.costUsd).toBe(1);
+    expect(segments[1]!.costUsd).toBeCloseTo(0.5);
+    expect(segments[2]!.costUsd).toBeCloseTo(0.75);
+    expect(metrics?.usage).toMatchObject({ input: 1000, output: 100, completeness: 'complete' });
+  }, 40_000);
+
   it('Codex: ненаблюдаемая запись в кэш — null, а не измеренный ноль', async () => {
     const ref = await session({ provider: 'codex', metrics: null });
     const dir = path.join(codexRoot, '2026', '10', '04');
@@ -2532,4 +2729,28 @@ it('publishes personal plans from map changes without a native log or Chat suppo
   await updateMap(project, workId, map => { map.sessions[0]!.agentPlan!.items[0]!.status = 'completed'; });
   await waitFor(() => a.get(ref)?.metrics?.plan?.summary.done === 1);
   expect((readStoredMap(project, workId)).messages).toEqual(messages);
+});
+
+it('clears advisory terminal status explicitly, without notifying onChange', async () => {
+  const { ref } = await activeSession();
+  const w = await works();
+  const a = activity(w);
+  await a.start();
+  await waitFor(() => a.get(ref) !== undefined);
+  const original = a.get(ref);
+  const onChange = vi.fn();
+  const off = a.onChange(onChange);
+  broadcasts.length = 0;
+
+  a.setTerminalStatus(ref, { state: 'working' });
+  a.setTerminalStatus(ref, null);
+  a.setTerminalStatus(ref, null);
+  const updates = broadcasts.filter(({ event }) => event === 'activity.changed').map(({ data }) => data);
+  expect(updates).toHaveLength(2);
+  expect(updates[0]).toMatchObject({ terminalStatus: { state: 'working' } });
+  expect((updates[1] as EventData<'activity.changed'>).terminalStatus ?? null).toBeNull();
+  expect(a.current()).toContainEqual(updates[1]);
+  expect(a.get(ref)).toBe(original);
+  expect(onChange).not.toHaveBeenCalled();
+  off();
 });

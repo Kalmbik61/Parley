@@ -102,6 +102,9 @@ export interface SettingsFile {
   enabledPlugins?: Record<string, false>;
   /** Правила разрешений сессии; сейчас — только заранее разрешённые инструменты браузера (спека браузера, 5.1). */
   permissions?: { allow: string[] };
+  /** Решения человека о серверах MCP из `.mcp.json` (`WorkSettingsOptions.projectMcp`). */
+  enabledMcpjsonServers?: string[];
+  disabledMcpjsonServers?: string[];
 }
 
 /**
@@ -112,6 +115,12 @@ const browserRule = (op: string): string => `mcp__${MCP_SERVER_NAME}__browser_${
 
 /** Заранее разрешены все, `browser_evaluate`, `browser_cookies` и `browser_storage` тоже (решение владельца 2026-10-21, дизайн доверия Codex 5.4; отменяет правила `ask` решений 2026-10-20, п. 2, и 2026-10-21, п. 9). */
 export const BROWSER_PERMISSIONS: readonly string[] = BROWSER_TOOL_OPS.map(browserRule);
+
+/**
+ * Решение владельца 2026-11-01: `close_session` идёт без вопроса, у каждой сессии с каналом агента.
+ * Право закрыть эту сессию проверяет сервер (`closeSession` в `mcp/tools.ts`), а не вопрос Claude Code.
+ */
+export const CLOSE_SESSION_PERMISSION = `mcp__${MCP_SERVER_NAME}__close_session`;
 
 /** События, которые лента получает HTTP-хуками (вид «Chat», решение 1). */
 export const FEED_HOOK_EVENTS = [
@@ -145,7 +154,7 @@ const FEED_TIMEOUT_SEC: Readonly<Record<string, number>> = {
 };
 
 /** Переменные окружения агента, которые Claude Code подставляет в заголовки HTTP-хука. */
-const HOOK_TOKEN_ENV = `${ENV_PREFIX}HOOK_TOKEN`;
+export const HOOK_TOKEN_ENV = `${ENV_PREFIX}HOOK_TOKEN`;
 const SESSION_ID_ENV = `${ENV_PREFIX}SESSION_ID`;
 
 export interface WorkSettingsOptions {
@@ -174,12 +183,38 @@ export interface WorkSettingsOptions {
   /**
    * У сессии есть канал агента, значит, есть и инструменты `browser_*`: снять вопрос Claude Code перед первым вызовом
    * каждого, кроме browser_evaluate, browser_cookies и browser_storage, правилами `permissions.allow` в этом файле (спека браузера, 5.1; в `~/.claude` ничего не пишется).
-   * Так же ведёт себя Codex, которому читающие инструменты разрешает `readOnlyHint`.
+   * Так же ведёт себя Codex, которому читающие инструменты разрешает `readOnlyHint`. Тем же условием разрешён и `close_session` (`CLOSE_SESSION_PERMISSION`).
    */
   allowBrowser?: boolean;
+  /**
+   * Решения человека о серверах MCP из `.mcp.json` (спека 2026-11-02, 7): ключи `enabledMcpjsonServers` и
+   * `disabledMcpjsonServers` этого файла. Другие ключи не затрагиваются; пусто в обоих списках — ключей нет.
+   * Файл с такими ключами всегда свой у сессии (`writeWorkSettings` ставит `sessionId` по вызову хоста): общий файл
+   * работы мог бы отдать включённый список сессии из другого репозитория.
+   */
+  projectMcp?: { enabled: readonly string[]; disabled: readonly string[] };
+  /**
+   * Команда моста пакета состояния комнаты (`packetBridgeCommand`): второй командный хук группы `SessionStart` с пределом
+   * `PACKET_BRIDGE_TIMEOUT_SEC`. Только при `hookUrl`: у запуска без регистрации хуков нет адреса приёмника, и моста нет.
+   * Нет поля — файл побайтно прежний.
+   */
+  packetBridge?: string;
 }
 
-function feedHook(url: string, event: string, tokenEnv: string): HookHttp {
+/** Предел командного хука моста пакета: опоздавший ответ стоит сессии весь предел (стенд: около 10 с при пределе 10). */
+export const PACKET_BRIDGE_TIMEOUT_SEC = 2;
+
+const quoteArg = (value: string): string => `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
+
+/**
+ * Команда хука-моста: запускатель, адрес пути пакета и имя переменной с токеном запуска. В окружении процесса Claude Code адреса
+ * приёмника нет, поэтому он едет аргументом команды в файле настроек.
+ */
+export function packetBridgeCommand(launcher: string, url: string, tokenEnv: string): string {
+  return `${quoteArg(launcher)} ${quoteArg(url)} ${tokenEnv}`;
+}
+
+export function feedHook(url: string, event: string, tokenEnv: string): HookHttp {
   const hook: HookHttp = {
     type: 'http',
     url,
@@ -212,6 +247,8 @@ export function workSettings({
   disablePlugins = [],
   allowBrowser = false,
   autonomous = false,
+  projectMcp,
+  packetBridge,
 }: WorkSettingsOptions = {}): SettingsFile {
   const hooks: Record<string, HookMatcher[]> = {};
   for (const event of HOOK_EVENTS) {
@@ -234,9 +271,13 @@ export function workSettings({
       }
     }
   }
+  // Мост пакета — второй командный хук `SessionStart`, сразу после журнального `cat >>`; без регистрации хуков моста нет.
+  if (packetBridge !== undefined && hookUrl !== undefined) {
+    hooks['SessionStart']?.[0]?.hooks.splice(1, 0, { type: 'command', command: packetBridge, timeout: PACKET_BRIDGE_TIMEOUT_SEC });
+  }
   const allow = [
     ...(autonomous ? [`mcp__${MCP_SERVER_NAME}`] : []),
-    ...(allowBrowser ? BROWSER_PERMISSIONS : []),
+    ...(allowBrowser ? [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] : []),
   ];
   return {
     hooks,
@@ -245,6 +286,9 @@ export function workSettings({
     ...(model === undefined ? {} : { model }),
     ...(allow.length > 0 ? { permissions: { allow } } : {}),
     ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map((id) => [id, false as const])) }),
+    ...(projectMcp === undefined || (projectMcp.enabled.length === 0 && projectMcp.disabled.length === 0)
+      ? {}
+      : { enabledMcpjsonServers: [...new Set(projectMcp.enabled)], disabledMcpjsonServers: [...new Set(projectMcp.disabled)] }),
   };
 }
 
@@ -257,7 +301,7 @@ export function workSettingsJson(options: WorkSettingsOptions = {}): string {
  * file. Directory handles and repeated identity checks bound path redirects; Node's
  * portable rename API still has a final parent-check/rename race (no openat/renameat).
  */
-async function writeSessionSettings(stateRoot: string, workDir: string, file: string, json: string): Promise<void> {
+export async function writeSessionSettings(stateRoot: string, workDir: string, file: string, json: string): Promise<void> {
   const unsafe = (): Error => new Error('unsafe-session-settings-path');
   const same = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
   const rootStat = await lstat(stateRoot);

@@ -8,22 +8,32 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { DndContext, PointerSensor, useDraggable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import type { ILink } from '@xterm/xterm';
-import { refKey, type ConsentCard, type SessionRef } from '@parley/protocol';
+import { refKey, type BacklogSnapshot, type ConsentCard, type SessionRef } from '@parley/protocol';
 import { toast } from 'sonner';
+import { chatOutbox } from '../chat/chat-outbox.js';
+import { useFeedStore } from '../chat/store.js';
+import { resetChatUiStoreForTests, useChatUiStore } from '../chat/ui-store.js';
+import { useBoardStore } from '../board/board-store.js';
 import { bufferKey } from '../files/buffer.js';
 import { useFilesStore } from '../files/store.js';
+import { dndId, dragItemOf, type DragItem, type DragSourceData } from '../layout/dnd.js';
+import { useDragStore } from '../layout/drag-store.js';
 import { useLayoutStore } from '../layout/store.js';
+import { TerminalBody } from '../layout/bodies/TerminalBody.js';
+import { emptyLayout, findTab, openTab } from '../layout/tree.js';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
 import { workKey } from '../lib/tree-order.js';
 import { useConsentsStore } from '../store/consents.js';
+import { useActivityStore } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
 import { useUiStore } from '../store/ui.js';
 import { useProvidersStore } from '../store/providers.js';
 import { useWorksStore } from '../store/works.js';
 import { fakeDictationDeps } from '../test-utils/dictation.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
-import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { lineFromText, xtermMock } from '../test-utils/xterm-mock.js';
 import { TerminalSurface } from './TerminalSurface.js';
 import { useDictationStore } from '../voice/dictation-store.js';
@@ -180,7 +190,7 @@ describe('TerminalSurface', () => {
       });
       bridge.setLocated(key, '/wt/s-01/src/a.ts', { ...located, root: { workKey: key, spec: { kind: 'worktree', sessionId: ref.sessionId } } });
       const link = await linkUnderPointer('at src/a.ts:3', key);
-      expect(bridge.locateCalls).toEqual([{ workKey: key, absPaths: ['/wt/s-01/src/a.ts'] }]);
+      expect(bridge.locateCalls).toEqual([{ workKey: key, absPaths: ['/wt/s-01/src/a.ts'], options: { external: true } }]);
       expect(link.text).toBe('src/a.ts:3');
     });
 
@@ -785,5 +795,247 @@ describe('TerminalSurface — диктовка (спека 3.3)', () => {
     await useDictationStore.getState().toggle(id);
     await waitFor(() => expect(sent).toEqual([{ ref, text: 'hello from voice', submit: false }]));
     dispose();
+  });
+});
+
+it('keeps one shared Kimi session usable in Chat and Terminal despite an old ownership marker', async () => {
+  const session = makeSession(ref.sessionId, 'Kimi', { provider: 'kimi', kimiTerminal: {
+    archive: 'aeb8f1a3-87b2-41fc-819b-6aa010f1a2ec', cwd: ref.projectPath, home: '/tmp/kimi',
+  } });
+  const generation = 'd80a727e-a2f5-417d-ab51-ede75ef33549';
+  const key = workKey(ref.projectPath, ref.workId);
+  const tab = { id: 'terminal:s-01', kind: 'terminal' as const, sessionId: ref.sessionId, view: 'chat' as const };
+  const sendDeps = { bridge, session: () => session, openSession: () => {} };
+  function Views() {
+    const current = useLayoutStore((state) => {
+      const layout = state.layouts[key];
+      const match = layout === undefined ? null : findTab(layout, tab.id);
+      return match?.group.tabs[match.index];
+    });
+    if (current?.kind !== 'terminal') throw new Error('Expected the session tab');
+    return <>
+      <TerminalBody workKey={key} tab={current} session={session} sessionRef={ref} active bridge={bridge} sendDeps={sendDeps} />
+      {current.view === 'terminal' ? <TerminalSurface bridge={bridge} sessionRef={ref} tabId={tab.id}
+        groupId="g-1" visible fontFamily="Menlo" fontSize={13} /> : null}
+    </>;
+  }
+  const previousActivity = useActivityStore.getState();
+  const previousProviders = useProvidersStore.getState();
+  const previousLayout = useLayoutStore.getState();
+  try {
+    useWorksStore.setState({ entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [session] })] });
+    useLayoutStore.getState().drop(key);
+    useLayoutStore.getState().hydrate(key, openTab(emptyLayout(), tab));
+    useActivityStore.setState({ byRef: activityMap([makeActivity(ref, 'working')]), loaded: true });
+    useProvidersStore.setState({ providers: [{ id: 'kimi', label: 'Kimi Code', available: true, version: null, limits: null }], loaded: true });
+    // A migrating host may list the legacy methods too. Shared mode must take precedence.
+    bridge.emitStatus({ state: 'connected', hostVersion: 'shared', methods: [...REQUIRED_METHODS, 'feed.snapshot', 'feed.subscribe',
+      'feed.unsubscribe', 'kimi.getControl', 'kimi.setControl'], features: ['kimi-native-terminal', 'kimi-shared-terminal', 'kimi-pty-generation'] });
+    bridge.setHandler('kimi.getControl', () => ({ owner: 'terminal' }));
+    bridge.setHandler('pty.attach', () => ({ snapshot: 'Native screen', cols: 80, rows: 24, generation }));
+    bridge.setHandler('pty.send', () => ({ inserted: true, submitted: true, reason: null }));
+
+    render(<Views />);
+    const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: S.chat.composer.kimiLabel });
+    fireEvent.change(field, { target: { value: 'queued follow-up' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(bridge.calls.filter(({ method }) => method === 'pty.send')).toEqual([]);
+    fireEvent.change(field, { target: { value: 'unsent draft' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
+
+    expect(screen.getByTestId('terminal-surface-pad').hidden).toBe(false);
+    expect(screen.queryByText('Kimi Terminal has control')).toBeNull();
+    expect(screen.queryByRole('button', { name: /take control|return to chat/i })).toBeNull();
+    await waitFor(() => expect(xtermMock.terminals[0]?.writes).toContain('Native screen'));
+    act(() => xtermMock.terminals[0]?.onDataHandler?.('x'));
+    expect(bridge.notified).toContainEqual({ method: 'pty.input', params: { ref, data: 'x', generation } });
+
+    // Complete the turn while Terminal is on screen. The Chat outbox still drains through pty.send.
+    act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(ref, 'idle')]) }));
+    await waitFor(() => expect(bridge.calls.filter(({ method }) => method === 'pty.send')).toEqual([
+      { method: 'pty.send', params: { ref, text: 'queued follow-up', submit: true, requestedAt: expect.any(Number) } },
+    ]));
+    fireEvent.click(screen.getByRole('radio', { name: 'Chat' }));
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: S.chat.composer.kimiLabel }).value).toBe('unsent draft');
+    expect(bridge.calls.filter(({ method }) => method === 'kimi.getControl' || method === 'kimi.setControl')).toEqual([]);
+  } finally {
+    cleanup();
+    chatOutbox.resetForTests();
+    resetChatUiStoreForTests();
+    useFeedStore.setState({ feeds: {} });
+    useActivityStore.setState(previousActivity);
+    useProvidersStore.setState(previousProviders);
+    useLayoutStore.setState(previousLayout);
+  }
+});
+
+it('gates Kimi takeover on host capability and never transfers ownership when the Terminal mounts', async () => {
+  resetChatUiStoreForTests();
+  useWorksStore.setState({ entries: [makeWork(ref.workId, {
+    projectPath: ref.projectPath, sessions: [makeSession(ref.sessionId, 'Kimi', { provider: 'kimi' })],
+  })] });
+  bridge.setHandler('kimi.getControl', () => ({ owner: 'chat', canTakeover: true }));
+  bridge.setHandler('kimi.setControl', () => {
+    bridge.emit('kimi.control', { ref, control: { owner: 'terminal' } });
+    return { owner: 'terminal' };
+  });
+  act(() => bridge.emitStatus({ state: 'connected', hostVersion: 'old', methods: ['pty.attach', 'pty.detach'] }));
+  renderSurface();
+  expect(screen.queryByRole('button', { name: 'Take control in Terminal' })).toBeNull();
+  expect(bridge.calls.some(({ method }) => method === 'kimi.getControl')).toBe(false);
+  act(() => bridge.emitStatus({ state: 'connected', hostVersion: 'new',
+    methods: ['pty.attach', 'pty.detach', 'kimi.getControl', 'kimi.setControl'], features: ['kimi-native-terminal'] }));
+  const takeover = await screen.findByRole('button', { name: 'Take control in Terminal' });
+  expect(bridge.calls.some(({ method }) => method === 'kimi.setControl')).toBe(false);
+  act(() => useChatUiStore.getState().setDraft(refKey(ref), 'retained draft'));
+  fireEvent.click(takeover);
+  expect((await screen.findByRole('alert')).textContent).toMatch(/clear your Chat draft/);
+  expect(bridge.calls.some(({ method }) => method === 'kimi.setControl')).toBe(false);
+  const sessionKey = refKey(ref);
+  act(() => {
+    useChatUiStore.getState().setDraft(sessionKey, '');
+    useChatUiStore.getState().updatePromptEchoes(sessionKey, () => [
+      { id: 'send', state: 'queued', text: 'queued follow-up', afterId: null, since: 0 },
+    ]);
+  });
+  fireEvent.click(takeover);
+  expect(screen.getByRole('alert').textContent).toMatch(/clear your Chat draft/);
+  expect(bridge.calls.some(({ method }) => method === 'kimi.setControl')).toBe(false);
+  act(() => useChatUiStore.getState().updatePromptEchoes(sessionKey, () => [
+    { id: 'send', state: 'confirmed', promptId: 'prompt' },
+  ]));
+  fireEvent.click(takeover);
+  expect(await screen.findByText('Kimi Terminal has control')).toBeDefined();
+  expect(bridge.calls.filter(({ method }) => method === 'kimi.setControl')).toHaveLength(1);
+});
+
+it('offers explicit native reopen after a failed handback without consuming a saved Chat draft', async () => {
+  resetChatUiStoreForTests();
+  useWorksStore.setState({ entries: [makeWork(ref.workId, {
+    projectPath: ref.projectPath, sessions: [makeSession(ref.sessionId, 'Kimi', { provider: 'kimi', lifecycle: 'sleeping' })],
+  })] });
+  bridge.setHandler('kimi.getControl', () => ({ owner: 'stopped', detail: 'Replay exceeds the limit' }));
+  bridge.setHandler('kimi.setControl', () => {
+    bridge.emit('kimi.control', { ref, control: { owner: 'terminal' } });
+    return { owner: 'terminal' };
+  });
+  act(() => bridge.emitStatus({ state: 'connected', hostVersion: 'new',
+    methods: ['pty.attach', 'pty.detach', 'kimi.getControl', 'kimi.setControl'], features: ['kimi-native-terminal'] }));
+  renderSurface();
+  expect(await screen.findByText('Replay exceeds the limit')).toBeDefined();
+  act(() => useChatUiStore.getState().setDraft(refKey(ref), 'retained draft'));
+  expect(bridge.calls.some(({ method }) => method === 'kimi.setControl')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Reopen Terminal' }));
+  expect(await screen.findByText('Kimi Terminal has control')).toBeDefined();
+  expect(bridge.calls).toContainEqual({ method: 'kimi.setControl', params: { ref, target: 'terminal' } });
+  expect(useChatUiStore.getState().drafts[refKey(ref)]).toBe('retained draft');
+  resetChatUiStoreForTests();
+});
+
+// Карточка Backlog доски над терминалом (задача 8): терминал — цель броска, только если карточку можно отправить в эту
+// сессию; иначе он выключен и не отбирает бросок у других целей (`layoutCollision` отдаёт терминалу приоритет). Файл
+// на это не смотрит. Настоящий `DndContext` с порогом 4 px, как в окне; «под указателем» задаёт `collisionDetection`
+// теста — jsdom прямоугольников не считает, а выключенные droppable dnd-kit в него не передаёт. Тащимый предмет тест кладёт
+// в стор жеста (`layout/drag-store.ts`) своими обработчиками, как `AppShell`: терминал узнаёт по нему, что в руке карточка.
+describe('TerminalSurface — карточка доски над терминалом (задача 8)', () => {
+  const key = workKey(ref.projectPath, ref.workId);
+  const terminalId = dndId.terminal(key, 'terminal:s-01');
+  const CARD: DragItem = { kind: 'card', projectPath: ref.projectPath, id: 'b-001', index: 0, title: 'Task' };
+  const FILE: DragItem = { kind: 'file', root: { workKey: key, spec: { kind: 'project' } }, path: 'src/a.ts' };
+
+  /** Указатель всегда над терминалом: он получает бросок, если его droppable включён. */
+  const overTerminal: CollisionDetection = ({ droppableContainers }) => {
+    const hit = droppableContainers.find((container) => container.id === terminalId);
+    return hit === undefined ? [] : [{ id: hit.id, data: { droppableContainer: hit, value: 1 } }];
+  };
+
+  function Source({ item }: { item: DragItem }): JSX.Element {
+    const data: DragSourceData = { item };
+    const { setNodeRef, listeners } = useDraggable({ id: 'drag-source', data });
+    return <div ref={setNodeRef} {...listeners} data-drag-source="" />;
+  }
+
+  function Stage({ item, onEnd }: { item: DragItem; onEnd: (event: DragEndEvent) => void }): JSX.Element {
+    const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+    return (
+      <DndContext
+        sensors={sensors}
+        collisionDetection={overTerminal}
+        onDragStart={(event: DragStartEvent) => {
+          useDragStore.getState().setItem(dragItemOf(event.active.data.current));
+        }}
+        onDragEnd={(event) => {
+          useDragStore.getState().setItem(null);
+          onEnd(event);
+        }}
+        onDragCancel={() => {
+          useDragStore.getState().setItem(null);
+        }}
+      >
+        <Source item={item} />
+        <TerminalSurface bridge={bridge} sessionRef={ref} tabId="terminal:s-01" groupId="g-1" visible fontFamily="Menlo" fontSize={13} />
+      </DndContext>
+    );
+  }
+
+  /** Тащит `item` за порог, держит над терминалом и отпускает; результат — id цели, на которой кончился бросок (`null` — мимо). */
+  async function dropOnTerminal(item: DragItem): Promise<unknown> {
+    const ended = vi.fn();
+    render(<Stage item={item} onEnd={ended} />);
+    const source = document.querySelector<HTMLElement>('[data-drag-source]');
+    if (source === null) throw new Error('тащимого нет');
+    fireEvent.pointerDown(source, { isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(document, { isPrimary: true, clientX: 30, clientY: 10 });
+    await act(async () => {});
+    // Droppable пересчитывается после старта перетаскивания — движение ещё раз даёт dnd-kit обновить столкновения.
+    fireEvent.pointerMove(document, { isPrimary: true, clientX: 32, clientY: 10 });
+    await act(async () => {});
+    fireEvent.pointerUp(document, { isPrimary: true, clientX: 32, clientY: 10 });
+    await act(async () => {});
+    return (ended.mock.calls.at(-1)?.[0] as DragEndEvent | undefined)?.over?.id ?? null;
+  }
+
+  const putSession = (patch: Parameters<typeof makeSession>[2] = {}): void =>
+    useWorksStore.setState({
+      entries: [makeWork(ref.workId, { projectPath: ref.projectPath, sessions: [makeSession(ref.sessionId, 'один', patch)] })],
+      branches: {},
+      loading: false,
+      error: null,
+    });
+  /** Доска знает проект `path` с одной карточкой Backlog b-001. */
+  const putBoard = (path: string): void => {
+    const item = { id: 'b-001', title: 'Task', details: '', checked: false, section: null };
+    const snapshot = { projectPath: path, sharedProjectPath: path, version: 'v1', items: [item] } as unknown as BacklogSnapshot;
+    useBoardStore.setState({ slots: new Map([[path, { snapshot, live: true }]]), inboxPath: null });
+  };
+
+  beforeEach(() => {
+    putBoard(ref.projectPath);
+    useDragStore.setState({ item: null });
+  });
+  afterEach(() => {
+    useBoardStore.setState({ slots: new Map(), inboxPath: null });
+    useDragStore.setState({ item: null });
+  });
+
+  it('карточка проекта сессии, сессия живая — терминал принимает бросок', async () => {
+    putSession();
+    expect(await dropOnTerminal(CARD)).toBe(terminalId);
+  });
+
+  it('закрытая сессия — терминал под карточкой выключен, бросок идёт мимо него', async () => {
+    putSession({ lifecycle: 'closed' });
+    expect(await dropOnTerminal(CARD)).toBeNull();
+  });
+
+  it('карточка другого проекта — терминал выключен', async () => {
+    putSession();
+    putBoard('/tmp/elsewhere');
+    expect(await dropOnTerminal({ ...CARD, projectPath: '/tmp/elsewhere' })).toBeNull();
+  });
+
+  it('файл над терминалом закрытой сессии — терминал включён, как и раньше', async () => {
+    putSession({ lifecycle: 'closed' });
+    expect(await dropOnTerminal(FILE)).toBe(terminalId);
   });
 });

@@ -5,9 +5,10 @@ import path from 'node:path';
 import { CLAUDE_MODELS, CODEX_MODELS, GLM_MODELS, LEGACY_EFFORTS, effortLabel, type EffortOption, type ModelOption } from './provider-models.js';
 import { accountProviderEntry, customProviderEntry, customProvidersFile, isAccountRecord, isCustomProviderId, isManagedProviderId, readCustomProviders, type CustomAccountRecord, type CustomEndpointRecord, type CustomProviderRecord } from './custom-providers.js';
 import { readSecret, type SecretId } from './secrets.js';
+import { isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
 import { parseVersion } from './work/channel.js';
 import type { Provider } from './session-index.js';
-import { overrideValue } from './work/find-binary.js';
+import { binaryOverride, expectedRunnerBinary, overrideMessage, overrideValue, resolveRunnerBinary } from './work/find-binary.js';
 import { parleyHome } from './work/store.js';
 import type { WorkProvider } from './work/types.js';
 
@@ -16,9 +17,14 @@ import type { WorkProvider } from './work/types.js';
  * подстановка `{mcpConfig}`. `json-file` — путь к JSON (`claude --mcp-config`),
  * `codex-override` — `-c`-переопределение инлайн-таблицей TOML (у codex флага
  * под файл конфига нет, MCP-серверы живут в `~/.codex/config.toml`).
+ * `qwen-system-settings` — сервер лежит в системном файле настроек сессии (`QWEN_CODE_SYSTEM_SETTINGS_PATH`,
+ * `work/qwen-settings-file.ts`): подстановки `{mcpConfig}` у Qwen Code нет, сервер доходит через окружение.
+ * `opencode-server` — OpenCode 2.x: сервер `parley` лежит в `OPENCODE_CONFIG_CONTENT` процесса `opencode serve`, которым
+ * владеет хост (`work/opencode-config.ts`, спека 2026-11-12, 4.2–4.3); TUI получает только адрес сервера и пароль.
+ * `kimi-native` — постоянная запись stdio, полномочия выдаются только окружению конкретного запуска.
  * `undefined` — провайдер MCP не принимает, координация ему недоступна.
  */
-export type McpConfigKind = 'json-file' | 'codex-override';
+export type McpConfigKind = 'json-file' | 'codex-override' | 'qwen-system-settings' | 'opencode-server' | 'kimi-native';
 
 /**
  * Чем запись карты связывается с сессией в логах провайдера: id задан снаружи
@@ -27,7 +33,7 @@ export type McpConfigKind = 'json-file' | 'codex-override';
  */
 export type SessionLink = 'session-id' | 'cwd+time';
 
-export type ProviderFamily = 'claude';
+export type ProviderFamily = 'claude' | 'codex' | 'qwen' | 'opencode';
 
 export interface RunnerConfig {
   /** Trusted built-in nonsensitive process environment; never settings.env or a key. */
@@ -144,9 +150,11 @@ export function ownsHookToken(entry: ProviderEntry): boolean {
   return entry.id === 'glm' || isManagedEntry(entry);
 }
 
+type BuiltinProvider = Provider | 'kimi';
+
 /** Запись встроенного реестра: id из закрытого списка, всё остальное как у `ProviderEntry`. */
-export interface ProviderInfo extends Omit<ProviderEntry, 'id'> {
-  id: Provider;
+export interface ProviderInfo<Id extends BuiltinProvider = BuiltinProvider> extends Omit<ProviderEntry, 'id'> {
+  id: Id;
 }
 
 /**
@@ -160,6 +168,8 @@ export interface ProviderInfo extends Omit<ProviderEntry, 'id'> {
  * - `tui.notifications` (`approval-requested`, `agent-turn-complete`), способ `osc9` и условие
  *   `always` — те же события уведомлениями терминала; по умолчанию они молчат, пока терминал «в фокусе»,
  *   а для Codex в pty хоста фокус всегда «есть»;
+ * - `check_for_update_on_startup=false` — Codex не показывает на старте выбор «Update available», который
+ *   блокирует сессию, запущенную с телефона; личный конфиг человека не трогается;
  * - `notify` человека не подменяется: конец хода Codex — OSC 9 и журнал (`task_complete`), спека 2026-10-07, 5.5;
  * - `skills.include_instructions` — родной каталог скиллов (`{skillCatalog}`): значение есть только при включённом
  *   навигаторе и подтверждённом пути загрузки, иначе пара выпадает и каталог остаётся полным.
@@ -193,6 +203,8 @@ const CODEX_CONFIG_FLAGS: readonly string[] = [
   'tui.notification_method="osc9"',
   '-c',
   'tui.notification_condition="always"',
+  '-c',
+  'check_for_update_on_startup=false',
   '-c',
   '{skillCatalog}',
   '{codexHooks}',
@@ -252,7 +264,7 @@ const CODEX_ASSISTANT_RESUME_ARGS = [
  * specs/runners.md), поэтому в списке сессий он не появляется, но запустить
  * его в правой панели можно тем же PTY-менеджером.
  */
-export const PROVIDERS: Readonly<Record<Provider, ProviderInfo>> = {
+export const PROVIDERS: Readonly<Record<BuiltinProvider, ProviderInfo>> = {
   claude: {
     id: 'claude',
     family: 'claude',
@@ -297,6 +309,9 @@ export const PROVIDERS: Readonly<Record<Provider, ProviderInfo>> = {
         '{agent}',
         '--disallowedTools',
         '{disallowedTools}',
+        // `--disallowedTools` вариадический: без `--` промпт стал бы ещё одним правилом запрета.
+        // `--` ставится только при непустых `{disallowedTools}` и `{prompt}`.
+        '--',
         '{prompt}',
       ],
       resumeArgs: [
@@ -323,7 +338,9 @@ export const PROVIDERS: Readonly<Record<Provider, ProviderInfo>> = {
         '{disallowedTools}',
         // Указатель на письма, которыми хост поднимает спящую сессию (спека окна
         // 7.2): первым ходом возобновлённой сессии. Ручной подъём идёт без него —
-        // пустая подстановка просто выпадает.
+        // пустая подстановка просто выпадает. `--` не даёт вариадическому
+        // `--disallowedTools` съесть промпт и ставится только при обоих значениях.
+        '--',
         '{prompt}',
       ],
       // `-p <промпт>` — один ответ без интерактива: им считается дозаказ резюме.
@@ -335,6 +352,7 @@ export const PROVIDERS: Readonly<Record<Provider, ProviderInfo>> = {
   },
   codex: {
     id: 'codex',
+    family: 'codex',
     label: 'Codex',
     mark: 'Cx',
     hasHistory: true,
@@ -397,6 +415,8 @@ export const PROVIDERS: Readonly<Record<Provider, ProviderInfo>> = {
         ANTHROPIC_DEFAULT_HAIKU_MODEL: 'glm-5.3-flash[1m]',
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: '1000000',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        // Z.ai не даёт серверных проверок режима auto: без флага Claude Code держит первое действие на уведомлении о шлюзе.
+        CLAUDE_CODE_AUTO_MODE_SERVER: '0',
         API_TIMEOUT_MS: '3000000',
       },
       args: [
@@ -418,6 +438,9 @@ export const PROVIDERS: Readonly<Record<Provider, ProviderInfo>> = {
         // «Только чтение» роли — как у claude: GLM — тот же Claude Code, флаг ему знаком.
         '--disallowedTools',
         '{disallowedTools}',
+        // `--disallowedTools` вариадический: без `--` промпт стал бы ещё одним правилом запрета.
+        // `--` ставится только при непустых `{disallowedTools}` и `{prompt}`.
+        '--',
         '{prompt}',
       ],
       // Tier aliases suppress native restoration. Explicitly keep the configured launch model.
@@ -441,12 +464,83 @@ export const PROVIDERS: Readonly<Record<Provider, ProviderInfo>> = {
         // «Только чтение» роли — как у claude: GLM — тот же Claude Code, флаг ему знаком.
         '--disallowedTools',
         '{disallowedTools}',
+        // `--disallowedTools` вариадический: без `--` промпт стал бы ещё одним правилом запрета.
+        // `--` ставится только при непустых `{disallowedTools}` и `{prompt}`.
+        '--',
         '{prompt}',
       ],
       mcpConfig: 'json-file',
       assistantArgs: CLAUDE_ASSISTANT_ARGS,
       assistantResumeArgs: CLAUDE_ASSISTANT_RESUME_ARGS,
     },
+  },
+  // Qwen Code (spec 2026-11-11, 3.3): the official CLI in a pty. The Parley MCP server and hooks come from the
+  // per-session system settings file (`QWEN_CODE_SYSTEM_SETTINGS_PATH`, `work/qwen-settings-file.ts`); there is no
+  // `--settings` flag. `--yolo` is never used: the approval mode is `{approvalMode}`, always the start mode `auto` (DA1, spec 2026-11-12, 9.2). No `-i {prompt}` (spec 3.4
+  // amendment): Qwen sends that turn before its MCP discovery ends, so the first turn has no Parley tools; the brief
+  // goes out as `LaunchPlan.deferredPrompt`, typed once the session is ready. A positional prompt would be one-shot.
+  // No model catalog and no effort in v1.
+  qwen: {
+    id: 'qwen',
+    family: 'qwen',
+    label: 'Qwen Code',
+    mark: 'Qw',
+    hasHistory: true,
+    // `--session-id <uuid>` names the transcript and is used verbatim in hooks.
+    linkBy: 'session-id',
+    runner: {
+      command: 'qwen',
+      minVersion: '0.27.2',
+      args: [
+        '--session-id',
+        '{sessionUuid}',
+        '--approval-mode',
+        '{approvalMode}',
+        '--append-system-prompt',
+        '{systemPrompt}',
+        '-m',
+        '{model}',
+      ],
+      // `--resume` appends to the same transcript and keeps the id; the system prompt is not stored there.
+      resumeArgs: [
+        '--resume',
+        '{providerSessionId}',
+        '--approval-mode',
+        '{approvalMode}',
+        '--append-system-prompt',
+        '{systemPrompt}',
+        '-m',
+        '{model}',
+      ],
+      mcpConfig: 'qwen-system-settings',
+    },
+  },
+  // OpenCode 2.x (spec 2026-11-12, 4.1–4.2): the TUI attaches to a per-session `opencode serve` owned by the host
+  // (`host/src/opencode/server.ts`). `{serverUrl}` is the slot the host fills once that server answers; Parley names the
+  // session itself (`-s ses_<uuid>`, which creates it or continues it). No `{prompt}`: the brief goes through the server
+  // API. No model flag: the model goes into the server's config document. `{autoFlag}` is `--auto` for writable roles.
+  opencode: {
+    id: 'opencode',
+    family: 'opencode',
+    label: 'OpenCode',
+    mark: 'Oc',
+    hasHistory: true,
+    linkBy: 'session-id',
+    runner: {
+      command: 'opencode',
+      minVersion: '2.0.0',
+      args: ['--server', '{serverUrl}', '-s', '{sessionId}', '{autoFlag}'],
+      resumeArgs: ['--server', '{serverUrl}', '-s', '{providerSessionId}', '{autoFlag}'],
+      mcpConfig: 'opencode-server',
+    },
+  },
+  kimi: {
+    id: 'kimi',
+    label: 'Kimi Code',
+    mark: 'Ki',
+    hasHistory: false,
+    linkBy: 'cwd+time',
+    runner: { command: 'kimi', args: [], resumeArgs: ['--session', '{providerSessionId}'], mcpConfig: 'kimi-native' },
   },
 };
 
@@ -460,6 +554,48 @@ export function isClaudeCode(entry: ProviderEntry | WorkProvider): boolean {
 }
 
 /**
+ * Trusted family of a registry entry (or of a built-in / custom id). Custom endpoints and Claude accounts are
+ * 'claude'; a providers.json entry carries no `family`, so it is null.
+ */
+export function providerFamily(entry: ProviderEntry | WorkProvider): ProviderFamily | null {
+  if (typeof entry === 'string') {
+    const builtin = Object.values(PROVIDERS).find((provider) => provider.id === entry);
+    if (builtin !== undefined) return builtin.family ?? null;
+    return isCustomProviderId(entry) ? 'claude' : null;
+  }
+  return entry.family ?? null;
+}
+
+/**
+ * Exhaustive dispatch on the provider family. Every family has its own branch, so a new `ProviderFamily` member
+ * breaks the compile at every caller; a null or unrecognised family takes `neutral` (no Claude hooks, transcript,
+ * statusline or inline mail).
+ */
+export function byFamily<T>(
+  entry: ProviderEntry | WorkProvider,
+  branches: { claude: T; codex: T; qwen: T; opencode: T; neutral: T },
+): T {
+  const family = providerFamily(entry);
+  switch (family) {
+    case 'claude':
+      return branches.claude;
+    case 'codex':
+      return branches.codex;
+    case 'qwen':
+      return branches.qwen;
+    case 'opencode':
+      return branches.opencode;
+    case null:
+      return branches.neutral;
+    default: {
+      const unreachable: never = family;
+      void unreachable;
+      return branches.neutral;
+    }
+  }
+}
+
+/**
  * `CLAUDE_CONFIG_DIR`, под которым живёт процесс провайдера семейства Claude Code. У GLM хост срезает
  * переменную (`provider-env.ts`): его конфигурация — `~/.claude`, и значение из окружения хоста или ведущего
  * агента ему не принадлежит. Одно правило для запуска, каталога ролей и поиска скиллов.
@@ -469,8 +605,8 @@ export function claudeConfigDirFor(entry: ProviderEntry, env: NodeJS.ProcessEnv)
 }
 
 /** Провайдеры, чьи сессии попадают в список. */
-export function providersWithHistory(): ProviderInfo[] {
-  return Object.values(PROVIDERS).filter((provider) => provider.hasHistory);
+export function providersWithHistory(): ProviderInfo<Provider>[] {
+  return Object.values(PROVIDERS).filter((provider): provider is ProviderInfo<Provider> => provider.id !== 'kimi' && provider.hasHistory);
 }
 
 /**
@@ -522,11 +658,19 @@ export interface RunnerSubstitutions {
   effort?: EffortLevel;
   disallowedTools?: string;
   sandbox?: string;
+  /** `--approval-mode` Qwen Code: стартовый `auto` у каждой сессии (решение DA1); `yolo` — никогда. */
+  approvalMode?: string;
+  /** OpenCode: адрес сервера сессии — слот `OPENCODE_SERVER_URL_SLOT`, его заполняет хост, подняв сервер. */
+  serverUrl?: string;
+  /** OpenCode: `ses_<uuid>`, выданный Parley (`-s`). */
+  sessionId?: string;
+  /** OpenCode: `--auto` у пишущих ролей (спека 2026-11-12, 4.10); без значения — выпадает, своего флага перед ним нет. */
+  autoFlag?: string;
 }
 
 // `notify` остался в списке ради старых записей providers.json: значения нет, и пара `-c {notify}` выпадает.
 const PLACEHOLDER =
-  /^\{(sessionUuid|mcpConfig|settingsFile|systemPrompt|developerInstructions|prompt|providerSessionId|channel|agent|notify|skillCatalog|codexHooks|approvals|trust|model|effort|disallowedTools|sandbox|leanFlags)\}$/;
+  /^\{(sessionUuid|mcpConfig|settingsFile|systemPrompt|developerInstructions|prompt|providerSessionId|channel|agent|notify|skillCatalog|codexHooks|approvals|trust|model|effort|disallowedTools|sandbox|leanFlags|approvalMode|serverUrl|sessionId|autoFlag)\}$/;
 
 /**
  * Усилие можно подставить и внутрь строки шаблона (`model_reasoning_effort="{effort}"`):
@@ -566,6 +710,15 @@ export function substituteArgs(template: readonly string[], subs: RunnerSubstitu
   };
 
   for (const item of template) {
+    // `--` перед `{prompt}` нужен, только если ему есть что закрывать (вариадический `--disallowedTools`)
+    // и промпт задан; иначе он выпал бы в голый хвост запуска.
+    if (item === '--') {
+      if (subs.disallowedTools !== undefined && subs.prompt !== undefined) {
+        args.push(item);
+        fromTemplate.push(true);
+      }
+      continue;
+    }
     const match = PLACEHOLDER.exec(item);
     if (match === null) {
       if (!item.includes('{effort}')) {
@@ -594,8 +747,8 @@ export function substituteArgs(template: readonly string[], subs: RunnerSubstitu
       continue;
     }
     if (value === undefined) {
-      // У `{codexHooks}`, `{approvals}`, `{trust}` и `{leanFlags}` своего флага перед элементом нет — соседний флаг чужой.
-      if (!['codexHooks', 'approvals', 'trust', 'leanFlags'].includes(match[1]!)) dropWithFlag();
+      // У `{codexHooks}`, `{approvals}`, `{trust}`, `{leanFlags}` и `{autoFlag}` своего флага перед элементом нет — соседний флаг чужой.
+      if (!['codexHooks', 'approvals', 'trust', 'leanFlags', 'autoFlag'].includes(match[1]!)) dropWithFlag();
       continue;
     }
     args.push(value as string);
@@ -655,7 +808,9 @@ export function assistantCommand(
  * бы буквальный `--model={model}`.
  */
 export const supportsModel = (entry: ProviderEntry): boolean =>
-  (entry.runner.args ?? []).some((item) => item === '{model}');
+  // OpenCode's TUI has no model flag: the model goes into the server config document (`opencode-config.ts`, spec 2026-11-12, 4.3),
+  // Kimi also applies choices through ACP config rather than CLI flags. These routes accept a model.
+  entry.runner.mcpConfig === 'kimi-native' || entry.runner.mcpConfig === 'opencode-server' || (entry.runner.args ?? []).some((item) => item === '{model}');
 
 /**
  * Принимает ли провайдер усилие при запуске — по тому же правилу, что и модель, но `{effort}`
@@ -663,6 +818,7 @@ export const supportsModel = (entry: ProviderEntry): boolean =>
  * любой элемент с ним.
  */
 export const supportsEffort = (entry: ProviderEntry): boolean =>
+  (entry.runner.mcpConfig === 'kimi-native' && (entry.models ?? []).some((model) => (model.efforts?.length ?? 0) > 0)) ||
   (entry.runner.args ?? []).some((item) => item.includes('{effort}'));
 
 /**
@@ -674,7 +830,7 @@ export const supportsEffort = (entry: ProviderEntry): boolean =>
  */
 export function selectableModels(entry: ProviderEntry): ModelOption[] | null {
   const list = entry.models;
-  if (!supportsModel(entry) || list === undefined || list === null || list.length === 0) {
+  if (!supportsModel(entry) || list === undefined || list === null || (list.length === 0 && entry.runner.mcpConfig !== 'kimi-native')) {
     return null;
   }
   return list.map((model) =>
@@ -746,15 +902,21 @@ export async function commandInPath(
     if (dir === '') continue;
     if (await isExecutableFile(path.join(dir, binary))) return true;
   }
-  return false;
+  // Точный ожидаемый бинарь CLI из таблицы — тот же запасной путь, что у `resolveRunnerBinary`; не при подмене.
+  const expected = binary === command ? expectedRunnerBinary(command, env) : null;
+  return expected !== null && isExecutableFile(expected);
 }
 
 /** Local, bounded version-only probe; no session/config/authentication operation. */
-export function probeCliVersion(command: string, timeoutMs = 3000, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+export async function probeCliVersion(command: string, timeoutMs = 3000, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  // Тот же бинарь, что запускается (подмена, PATH, точный ожидаемый путь); не нашли — как раньше, по имени.
+  const binary = await resolveRunnerBinary(command, env).then((found) => found.path, () => commandBinary(command, env));
   return new Promise((resolve) => {
-    const child = execFile(commandBinary(command, env), ['--version'], {
+    const child = execFile(binary, ['--version'], {
       env, timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true,
     }, (error, stdout) => {
+      // OpenCode prints `opencode v2.2.7` (2.x) or a bare `1.19.5` (1.x): its own parser keeps unknown output out.
+      if (command === 'opencode') return resolve(error === null ? parseOpenCodeVersion(stdout) : null);
       const version = error === null ? parseVersion(stdout) : null;
       resolve(version === null ? null : version.join('.'));
     });
@@ -815,7 +977,7 @@ export async function providerReadiness(entry: ProviderEntry, options: ProviderR
     if (!supported) return { needs: 'cli', error: null, version };
   }
   // Вход — после CLI и версии: без подходящего `claude` проверять его не у кого (спека подписок 5.5).
-  if (entry.account !== undefined && options.signedIn !== true) return { needs: 'sign-in', error: null, version };
+  if ((entry.account !== undefined && options.signedIn !== true) || (entry.id === 'kimi' && options.signedIn === false)) return { needs: 'sign-in', error: null, version };
   if (entry.runner.secret !== undefined && entry.runner.keyOptional !== true && !(options.keyPresent ?? ((await readSecret(entry.runner.secret)) !== null))) {
     return { needs: 'key', error: null, version };
   }
@@ -823,14 +985,28 @@ export async function providerReadiness(entry: ProviderEntry, options: ProviderR
 }
 
 /** Safe refusal text shared by MCP and host; includes no credentials. */
-export function providerReadinessError(entry: ProviderEntry, readiness: ProviderReadiness): string | null {
+export function providerReadinessError(entry: ProviderEntry, readiness: ProviderReadiness, env: NodeJS.ProcessEnv = process.env): string | null {
   if (readiness.error !== null) return readiness.error;
   // Провайдер окна называется своим именем (`entry.label`: у аккаунта с пустой меткой стандартное уже посчитано).
-  const name = isManagedEntry(entry) ? entry.label : 'GLM';
+  const name = isManagedEntry(entry) || entry.family === 'qwen' ? entry.label : 'GLM';
+  // The CLI the version belongs to: Qwen Code has its own; every other versioned entry runs Claude Code.
+  const cli = entry.family === 'qwen' ? entry.runner.command : 'Claude Code';
+  if (readiness.needs === 'sign-in' && entry.id === 'kimi') return 'Kimi Code is not signed in. Run kimi login and try again.';
   if (readiness.needs === 'sign-in') return `${name} is not signed in: open Settings → Providers and press Sign in`;
-  if (readiness.needs === 'cli') return entry.runner.minVersion === undefined
-    ? `command ${entry.runner.command} is not in PATH — provider ${entry.id} is unavailable`
-    : `${name} requires Claude Code ${entry.runner.minVersion} or newer; install or update the CLI and check again`;
+  if (readiness.needs === 'cli') {
+    const override = binaryOverride(entry.runner.command, env);
+    const hint = override === undefined ? '' : overrideMessage(override.name, override.value);
+    // DO1: a 1.x OpenCode is found but never run; the card says what to do instead of a generic "newer required".
+    if (entry.family === 'opencode' && readiness.version !== null && isOpenCodeLegacy(readiness.version)) {
+      const message = `OpenCode 1.x found (${readiness.version}); Parley supports 2.x: install OpenCode 2 and check again`;
+      return hint ? `${message}. ${hint}` : message;
+    }
+    if (entry.runner.minVersion === undefined) {
+      return hint || `command ${entry.runner.command} is not in PATH — provider ${entry.id} is unavailable`;
+    }
+    const requirement = `${name} requires ${cli} ${entry.runner.minVersion} or newer`;
+    return hint ? `${requirement}. ${hint}` : `${requirement}; install or update the CLI and check again`;
+  }
   if (readiness.needs !== 'key') return null;
   return entry.custom === undefined
     ? 'GLM requires a saved Z.ai key in Providers'
@@ -850,6 +1026,28 @@ export function providersFile(): string {
  */
 export function codexModelsFile(): string {
   return path.join(parleyHome(), 'codex-models.json');
+}
+
+/**
+ * Каталог моделей Qwen Code, снятый хостом через `qwen --acp` (спека 2026-11-12, 8.4): файл Parley в доме, форма та же, что у
+ * `codexModelsFile`. Пишет его только хост, атомарно, после удачной пробы; `loadProviders` кладёт его модели в запись `qwen`.
+ */
+export function qwenModelsFile(): string {
+  return path.join(parleyHome(), 'qwen-models.json');
+}
+
+/**
+ * OpenCode model catalog taken by the host from `opencode models --standalone` (spec 2026-11-12, 4.7): a Parley file in the home,
+ * the same shape as `qwenModelsFile`. Only the host writes it, atomically, after a good probe; `loadProviders` puts its models into the
+ * `opencode` entry.
+ */
+export function opencodeModelsFile(): string {
+  return path.join(parleyHome(), 'opencode-models.json');
+}
+
+/** Sanitized Kimi CLI model metadata, shared by host, renderer and agent processes. */
+export function kimiModelsFile(): string {
+  return path.join(parleyHome(), 'kimi-models.json');
 }
 
 /**
@@ -991,7 +1189,7 @@ export function resolveModelEffort(
   if (!EFFORT_TOKEN.test(effort)) {
     return { error: `effort ${JSON.stringify(effort)} is not a level name${allowed}` };
   }
-  if (!supportsEffort(entry)) return { choice: resolved };
+  if (!supportsEffort(entry) && entry.runner.mcpConfig !== 'kimi-native') return { choice: resolved };
   const subject = kept ?? 'the default model';
   if (levels === null) return { error: `${subject} has no effort levels; omit effort` };
   if (!levels.some((level) => level.id === effort)) {
@@ -1034,7 +1232,7 @@ const isEffortOption = (value: unknown): value is EffortOption =>
  * запасной список. В запись ложатся только известные поля; подпись модели и описание уровня — не длиннее
  * `MODEL_LABEL_MAX` и `EFFORT_DESCRIPTION_MAX`, подпись уровня — `effortLabel(id)`, а не из файла.
  */
-async function readCodexModels(file: string): Promise<ModelOption[] | null> {
+async function readCodexModels(file: string, allowEmpty = false): Promise<ModelOption[] | null> {
   let data: unknown;
   try {
     data = JSON.parse(await readFile(file, 'utf8'));
@@ -1042,7 +1240,7 @@ async function readCodexModels(file: string): Promise<ModelOption[] | null> {
     return null;
   }
   const models = isRecord(data) ? data['models'] : undefined;
-  if (!isModelList(models) || models.length === 0) return null;
+  if (!isModelList(models) || (!allowEmpty && models.length === 0)) return null;
   const levelsValid = models.every(
     (model) =>
       model.efforts === undefined ||
@@ -1183,8 +1381,11 @@ export async function loadProviders(
   file = providersFile(),
   codexFile = codexModelsFile(),
   customFile = customProvidersFile(),
+  qwenFile = qwenModelsFile(),
+  opencodeFile = opencodeModelsFile(),
+  kimiFile = kimiModelsFile(),
 ): Promise<Record<WorkProvider, ProviderEntry>> {
-  const registry = await loadBaseProviders(file, codexFile);
+  const registry = await loadBaseProviders(file, codexFile, qwenFile, opencodeFile, kimiFile);
   // Свои провайдеры (спека 5.3) и аккаунты подписок (спека подписок 5.2) — после providers.json; занятый id
   // (встроенный или из файла) не перекрывают. Аккаунту нужна запись `claude` уже со всеми переопределениями.
   for (const record of await readCustomProviders(customFile)) {
@@ -1199,6 +1400,9 @@ export async function loadProviders(
 async function loadBaseProviders(
   file: string,
   codexFile: string,
+  qwenFile: string,
+  opencodeFile: string,
+  kimiFile: string,
 ): Promise<Record<WorkProvider, ProviderEntry>> {
   const registry: Record<WorkProvider, ProviderEntry> = Object.fromEntries(
     Object.values(PROVIDERS).map((entry) => [
@@ -1217,6 +1421,18 @@ async function loadBaseProviders(
   const codex = registry['codex'];
   const live = await readCodexModels(codexFile);
   if (codex !== undefined && live !== null) registry['codex'] = { ...codex, models: live };
+  // Каталог Qwen Code с ACP — тоже раньше `providers.json`; нет файла или он негоден — `models: null`, как раньше.
+  const qwen = registry['qwen'];
+  const qwenLive = await readCodexModels(qwenFile);
+  if (qwen !== undefined && qwenLive !== null) registry['qwen'] = { ...qwen, models: qwenLive };
+  // The OpenCode catalog (`opencode models`) is read the same way, before `providers.json`.
+  const opencode = registry['opencode'];
+  const opencodeLive = await readCodexModels(opencodeFile);
+  if (opencode !== undefined && opencodeLive !== null) registry['opencode'] = { ...opencode, models: opencodeLive };
+
+  const kimi = registry['kimi'];
+  const kimiLive = await readCodexModels(kimiFile, true);
+  if (kimi !== undefined && kimiLive !== null) registry['kimi'] = { ...kimi, models: kimiLive };
 
   let raw: string;
   try {

@@ -1,7 +1,7 @@
 /** Очередь запросов острова: снимок по переходу в «ждёт», повтор, порядок, собственное решение и «Answered elsewhere». */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FeedCard } from '@parley/core';
+import type { FeedCard, FeedPermissionCard } from '@parley/core';
 import { needReason } from '@parley/core/stuck';
 import { projectIslandActivity } from '../../main/island/activity-projection.js';
 import { activityMap, makeActivity, makeNeed, makeSession, makeWork } from '../test-utils/work-fixtures.js';
@@ -11,7 +11,7 @@ const PROJECT = '/tmp/proj';
 const ref = (sessionId: string) => ({ projectPath: PROJECT, workId: 'w-1', sessionId });
 const entries = [makeWork('w-1', { projectPath: PROJECT, sessions: [makeSession('s-01', 'a'), makeSession('s-02', 'b'), makeSession('s-03', 'c', { provider: 'codex' })] })];
 
-function permission(cardId: string, command = 'rm -rf build'): FeedCard {
+function permission(cardId: string, command = 'rm -rf build'): FeedPermissionCard {
   return {
     id: cardId, at: '2026-10-12T10:00:00.000Z', kind: 'permission', cardId, state: 'pending', toolUseId: null,
     toolName: 'Bash', toolInput: { command }, suggestions: [], notified: false,
@@ -78,6 +78,69 @@ describe('очередь запросов острова', () => {
     expect(useIslandRequests.getState().items.find((item) => item.ref.sessionId === 's-03')).toMatchObject({ card: null, inWindow: false });
     expect(snapshot).toHaveBeenCalledTimes(2);
     expect(snapshot).toHaveBeenCalledWith({ ref: ref('s-01'), scope: 'attention' });
+  });
+
+  it('хост знает pty.screenText — запись Codex без карточки ведёт в Chat (inWindow); без метода и по умолчанию — как раньше', async () => {
+    const { call } = bridge({});
+    useIslandRequests.getState().bind(call as never);
+    const blocked = activityMap([makeActivity(ref('s-03'), 'blocked')]);
+    useIslandRequests.getState().sync(entries, blocked, true);
+    expect(useIslandRequests.getState().items[0]).toMatchObject({ ref: ref('s-03'), card: null, inWindow: true });
+
+    // Метод пропал или появился в том же ожидании: ключ и since прежние, меняется только inWindow.
+    const first = useIslandRequests.getState().items[0]!;
+    useIslandRequests.getState().sync(entries, blocked, false);
+    expect(useIslandRequests.getState().items[0]).toMatchObject({ key: first.key, since: first.since, card: null, inWindow: false });
+    useIslandRequests.getState().sync(entries, blocked, true);
+    expect(useIslandRequests.getState().items[0]).toMatchObject({ key: first.key, since: first.since, inWindow: true });
+
+    useIslandRequests.getState().clear();
+    useIslandRequests.getState().sync(entries, blocked);
+    expect(useIslandRequests.getState().items[0]).toMatchObject({ card: null, inWindow: false });
+  });
+
+  it('запись с карточкой от pty.screenText не меняется: ни с флагом, ни при его переключении', async () => {
+    const { call } = bridge({ 's-01': [permission('c-1')] });
+    useIslandRequests.getState().bind(call as never);
+    const blocked = activityMap([makeActivity(ref('s-01'), 'blocked')]);
+    useIslandRequests.getState().sync(entries, blocked, true);
+    await flush();
+    const find = () => useIslandRequests.getState().items.find((item) => item.card !== null);
+    const first = find();
+    expect(first).toMatchObject({ card: { cardId: 'c-1' }, inWindow: true });
+    useIslandRequests.getState().sync(entries, blocked, false);
+    await flush();
+    expect(find()).toEqual(first);
+    useIslandRequests.getState().sync(entries, blocked, true);
+    await flush();
+    expect(find()).toEqual(first);
+  });
+
+  it('карточка по вопросу терминала Codex (via terminal) при decisions window: запись с кнопками, решение уходит feed.decide', async () => {
+    const rule = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: "Yes, and don't ask again for commands that start with `ls`" }] };
+    const terminal = { ...permission('t-1', 'ls'), via: 'terminal', suggestions: [rule] } as FeedCard;
+    const { call, decide } = bridge({ 's-03': [terminal] });
+    useIslandRequests.getState().bind(call as never);
+    useIslandRequests.getState().sync(entries, activityMap([makeActivity(ref('s-03'), 'blocked')]), true);
+    await flush();
+    const item = useIslandRequests.getState().items.find((candidate) => candidate.card?.cardId === 't-1');
+    expect(item).toMatchObject({ ref: ref('s-03'), inWindow: true, summary: 'Run: ls', card: { via: 'terminal' } });
+    const always = { kind: 'permission', behavior: 'allow', always: true } as const;
+    await useIslandRequests.getState().decide(item!.key, always);
+    expect(decide).toHaveBeenCalledWith({ ref: ref('s-03'), cardId: 't-1', decision: always });
+  });
+
+  it('вопрос терминала Codex (via terminal): запись в окне с картой вопроса', async () => {
+    const question = {
+      id: 'q-1', at: '2026-10-12T10:00:00.000Z', kind: 'question', cardId: 'q-1', state: 'pending', toolUseId: null, toolName: 'request_user_input',
+      toolInput: { question: 'Which color do you prefer?' }, via: 'terminal',
+      questions: [{ question: 'Which color do you prefer?', header: null, multiSelect: false, options: [{ label: 'Red', description: null }, { label: 'Blue', description: null }] }],
+    } as unknown as FeedCard;
+    const { call } = bridge({ 's-03': [question] });
+    useIslandRequests.getState().bind(call as never);
+    useIslandRequests.getState().sync(entries, activityMap([makeActivity(ref('s-03'), 'blocked')]), true);
+    await flush();
+    expect(useIslandRequests.getState().items.find((candidate) => candidate.card?.cardId === 'q-1')).toMatchObject({ inWindow: true, card: { kind: 'question', via: 'terminal' } });
   });
 
   // Спека подписок К16: причина «needs you» одна на окно, остров и Telegram — текст из ядра (`needReason`).
@@ -486,6 +549,51 @@ describe('очередь запросов острова', () => {
     late.resolve({ applied: true, state: 'allowed' });
     await deciding;
     expect(useIslandRequests.getState().items[0]?.summary).toBe('Run: new');
+  });
+
+  const once = { optionId: 'once', name: 'Allow once', kind: 'allow_once' } as const;
+  const reject = { optionId: 'reject', name: 'Reject', kind: 'reject_once' } as const;
+  const updates: Array<[string, Partial<FeedPermissionCard>]> = [
+    ['option ID', { permissionOptions: [{ ...once, optionId: 'new-id' }, reject] }],
+    ['option name', { permissionOptions: [{ ...once, name: 'Allow this request' }, reject] }],
+    ['option kind', { permissionOptions: [{ ...once, kind: 'allow_always' }, reject] }],
+    ['option order', { permissionOptions: [reject, once] }],
+    ['empty options', { permissionOptions: [] }],
+    ['preview', { permissionPreview: [{ type: 'text', text: 'Updated permission details' }] }],
+  ];
+
+  it.each(updates)('same Kimi cardId: a change to %s discards the old in-flight decision', async (_field, update) => {
+    const late = deferred<{ applied: boolean; state: string }>();
+    const first: FeedPermissionCard = {
+      ...permission('c-1'),
+      permissionOptions: [once, reject],
+      permissionPreview: [{ type: 'text', text: 'Original permission details' }],
+      truncated: true,
+    };
+    const cards = { 's-01': [first] };
+    const { call, decide } = bridge(cards, vi.fn(() => late.promise));
+    const state = useIslandRequests.getState;
+    const sync = () => state().sync(entries, activityMap([makeActivity(ref('s-01'), 'blocked')]));
+    state().bind(call as never);
+    sync();
+    await flush();
+    const item = state().items[0]!;
+    const applied = state().applied;
+    const decision = { kind: 'permission', behavior: 'allow', optionId: 'once' } as const;
+    const deciding = state().decide(item.key, decision);
+    await state().decide(item.key, { kind: 'permission', behavior: 'deny', optionId: 'reject' });
+    expect(decide.mock.calls).toEqual([[{ ref: ref('s-01'), cardId: 'c-1', decision }]]);
+
+    const updated = { ...first, ...update };
+    cards['s-01'] = [updated];
+    sync();
+    await flush();
+    expect(state().items[0]).toMatchObject({ key: item.key, deciding: false, note: null, card: updated });
+    expect(state().items[0]?.fingerprint).not.toBe(item.fingerprint);
+    late.resolve({ applied: true, state: 'allowed' });
+    await deciding;
+    expect(state().items[0]?.card).toEqual(updated);
+    expect(state().applied).toBe(applied);
   });
 
   it('bind отменяет снимок старого соединения и перечитывает ту же activity', async () => {

@@ -37,6 +37,10 @@ function patchAccount(
 ): ProviderInfo[] {
   let changed = false;
   const next = providers.map((provider) => {
+    if (provider.id === 'kimi' && id === 'kimi') {
+      changed = true;
+      return { ...provider, kimiAuth: { signingIn: patch.signingIn ?? provider.kimiAuth?.signingIn ?? false } };
+    }
     const custom = provider.custom;
     if (provider.id !== id || custom == null || (custom.kind !== 'claude-account' && custom.kind !== 'codex-account')) return provider;
     const keys = Object.keys(patch) as Array<keyof typeof patch>;
@@ -73,11 +77,11 @@ export interface ProvidersState {
    * Первый запрос и подписки на changed/limitsChanged; возвращает отписку — ответ,
    * пришедший позже неё, и события после неё в стор не попадают.
    */
-  init: (bridge: ParleyBridge) => () => void;
+  init: (bridge: Pick<ParleyBridge, 'call' | 'on'>) => () => void;
 }
 
 export const useProvidersStore = create<ProvidersState>((set) => {
-  let activeBridge: ParleyBridge | null = null;
+  let activeBridge: Pick<ParleyBridge, 'call' | 'on'> | null = null;
   let connection = 0;
   let request = 0;
   let refreshPromise: Promise<void> | null = null;

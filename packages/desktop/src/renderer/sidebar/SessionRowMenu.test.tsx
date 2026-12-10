@@ -16,6 +16,8 @@ import { emptyLayout, groups, LIMITS, openTab, splitGroup } from '../layout/tree
 import { useReviewStore, bindReviewToLayout } from '../review/store.js';
 import { encodeIpcError } from '../../shared/ipc-error.js';
 import { useHostStore } from '../store/host.js';
+import { useProvidersStore } from '../store/providers.js';
+import { useSwitchAgentStore } from '../store/switch-agent.js';
 import { useUiStore } from '../store/ui.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { makeSession } from '../test-utils/work-fixtures.js';
@@ -70,6 +72,17 @@ describe('SessionRowMenu — пункты', () => {
     renderMenu(makeSession('s-01', 'plan', { result: 'done' }));
     expect(screen.getByText('Stop')).toBeTruthy();
     expect(screen.queryByText('Resume')).toBeNull();
+  });
+
+  it('закрытая сессия: пункта Resume нет — хост закрытую не поднимает', () => {
+    renderMenu(makeSession('s-06', 'FAQ', { lifecycle: 'closed', closedAt: '2026-10-19T12:20:14.362Z' }));
+    expect(screen.getByText('Open')).toBeTruthy();
+    expect(screen.queryByText('Resume')).toBeNull();
+  });
+
+  it('спящая сессия: Resume есть', () => {
+    renderMenu(makeSession('s-05', 'Roman', { lifecycle: 'sleeping' }));
+    expect(screen.getByText('Resume')).toBeTruthy();
   });
 
   it('Stop — только после подтверждения; пункта «Create room with…» больше нет: комнату из сессий собирает бросок (диалог 1.6)', () => {
@@ -379,6 +392,22 @@ describe('SessionRowMenu — Return from room (участник развёрну
 });
 
 describe('SessionRowMenu — Resume', () => {
+  it('отказ роли после замены агента — тост с текстом хоста (спека 2026-11-12, 2.6)', async () => {
+    const message = 'Architect is a read-only role and does not run on Qwen Code. Continue @s02 on Codex again to keep the role; from there you can continue it on Qwen Code without the role.';
+    bridge.setHandler('sessions.resume', () => {
+      throw encodeIpcError({ code: 'conflict', message, data: { reason: 'role-change' } });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    renderMenu(makeSession('s-02', 'Bruno', { lifecycle: 'sleeping' }));
+    fireEvent.click(screen.getByText('Resume'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toast).toHaveBeenCalledWith(message);
+    warn.mockRestore();
+  });
+
   it('отказ бюджета — тост с причиной и настройкой, не «conflicting state»', async () => {
     bridge.setHandler('sessions.resume', () => {
       throw encodeIpcError({
@@ -398,5 +427,119 @@ describe('SessionRowMenu — Resume', () => {
       'Couldn\'t resume S02 Bruno: 6 of 6 sessions are already running in this room. Put one to sleep or raise "Running sessions, room" in Settings.',
     );
     warn.mockRestore();
+  });
+});
+
+describe('SessionRowMenu — Continue on another provider…', () => {
+  const hostWith = (methods: string[]): void => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods } });
+  };
+  afterEach(() => {
+    useHostStore.setState({ status: { state: 'connecting' } });
+    useProvidersStore.setState({ providers: [], loaded: false });
+  });
+
+  it('есть у незакрытой сессии при sessions.switchAgent у хоста; без подсветки, пока всё в порядке', () => {
+    hostWith(['sessions.switchAgent']);
+    renderMenu(makeSession('s-01', 'plan'));
+    const item = screen.getByText('Continue on another provider…');
+    expect(item.getAttribute('data-highlight')).toBeNull();
+    fireEvent.click(item);
+    expect(useSwitchAgentStore.getState().ref).toEqual({ projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' });
+    useSwitchAgentStore.setState({ ref: null });
+  });
+
+  it('нет у старого хоста, закрытой сессии и сессии движка autonomous', () => {
+    renderMenu(makeSession('s-01', 'plan'));
+    expect(screen.queryByText('Continue on another provider…')).toBeNull();
+    cleanup();
+    hostWith(['sessions.switchAgent']);
+    renderMenu(makeSession('s-01', 'plan', { lifecycle: 'closed' }));
+    expect(screen.queryByText('Continue on another provider…')).toBeNull();
+    cleanup();
+    renderMenu(makeSession('s-01', 'plan', { workspace: { kind: 'clone', path: '/tmp/ws' } } as never));
+    expect(screen.queryByText('Continue on another provider…')).toBeNull();
+  });
+
+  it('подсвечен при stuck limit/sign-in и при провайдере, которого нет в списке; approval не подсвечивает', () => {
+    hostWith(['sessions.switchAgent']);
+    const need = (kind: string) => ({ stuck: { kind, since: '2026-10-30T10:00:00.000Z', detail: null, resetsAt: null, window: null, account: null } }) as never;
+    renderMenu(makeSession('s-01', 'plan', need('limit')));
+    expect(screen.getByText('Continue on another provider…').getAttribute('data-highlight')).toBe('true');
+    cleanup();
+    renderMenu(makeSession('s-01', 'plan', need('sign-in')));
+    expect(screen.getByText('Continue on another provider…').getAttribute('data-highlight')).toBe('true');
+    cleanup();
+    renderMenu(makeSession('s-01', 'plan', need('approval')));
+    expect(screen.getByText('Continue on another provider…').getAttribute('data-highlight')).toBeNull();
+    cleanup();
+    useProvidersStore.setState({ providers: [{ id: 'codex' }] as never, loaded: true });
+    renderMenu(makeSession('s-01', 'plan'));
+    expect(screen.getByText('Continue on another provider…').getAttribute('data-highlight')).toBe('true');
+  });
+});
+
+describe('SessionRowMenu — Keep awake (спека сна агентов, 4.1)', () => {
+  const hostWith = (methods: string[]): void => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods } });
+  };
+  const ref = { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' };
+  const item = (): HTMLElement => screen.getByRole('menuitemcheckbox', { name: 'Keep awake' });
+
+  beforeEach(() => {
+    hostWith(['sessions.setKeepAwake']);
+    bridge.setHandler('sessions.setKeepAwake', ({ keepAwake }) => ({ keepAwake }));
+  });
+  afterEach(() => useHostStore.setState({ status: { state: 'connecting' } }));
+
+  it('отмечен, когда keepAwake: true; без флага не отмечен', () => {
+    renderMenu(makeSession('s-01', 'plan', { keepAwake: true }));
+    expect(item().getAttribute('aria-checked')).toBe('true');
+    cleanup();
+
+    renderMenu(makeSession('s-01', 'plan'));
+    expect(item().getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('клик по отмеченному снимает флаг: sessions.setKeepAwake с false, без подтверждения', () => {
+    renderMenu(makeSession('s-01', 'plan', { keepAwake: true }));
+    fireEvent.click(item());
+    expect(bridge.calls).toEqual([{ method: 'sessions.setKeepAwake', params: { ref, keepAwake: false } }]);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('клик по неотмеченному ставит флаг: sessions.setKeepAwake с true', () => {
+    renderMenu(makeSession('s-01', 'plan'));
+    fireEvent.click(item());
+    expect(bridge.calls).toEqual([{ method: 'sessions.setKeepAwake', params: { ref, keepAwake: true } }]);
+  });
+
+  it('отказ хоста — только в консоль, без тоста', async () => {
+    bridge.setHandler('sessions.setKeepAwake', () => {
+      throw encodeIpcError({ code: 'conflict', message: 'session s-01 is closed' });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    renderMenu(makeSession('s-01', 'plan'));
+    fireEvent.click(item());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(warn).toHaveBeenCalledWith('[parley] sessions.setKeepAwake', expect.anything());
+    expect(toast).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('у хоста без sessions.setKeepAwake и у закрытой сессии пункта нет, остальные на месте', () => {
+    hostWith([]);
+    renderMenu(makeSession('s-01', 'plan', { keepAwake: true }));
+    expect(screen.queryByText('Keep awake')).toBeNull();
+    expect(screen.getByText('Open')).toBeTruthy();
+    cleanup();
+
+    hostWith(['sessions.setKeepAwake']);
+    renderMenu(makeSession('s-01', 'plan', { lifecycle: 'closed', keepAwake: true }));
+    expect(screen.queryByText('Keep awake')).toBeNull();
+    expect(screen.getByText('Open')).toBeTruthy();
   });
 });

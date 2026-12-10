@@ -13,7 +13,8 @@ import {
 } from './map.js';
 import { defaultSessionName, NEW_LABEL } from './names.js';
 import { roomLead } from './rooms.js';
-import { HUMAN, type Room, type SessionLifecycle, type WindowWorkMap, type WorkMap } from './types.js';
+import { memberState, swarmProgress, type WorkSwarm } from './swarms.js';
+import { HUMAN, type AutoSleep, type QueuedLaunch, type Room, type SessionLifecycle, type WindowWorkMap, type WorkMap, type WorkSession } from './types.js';
 import { mapLetterTx } from './letter-store.js';
 const lt = (map: Parameters<typeof mapLetterTx>[0]) => mapLetterTx(map).letters;
 
@@ -392,9 +393,173 @@ describe('transitionSession', () => {
   });
 });
 
+describe('transitionSession: сон по решению хоста', () => {
+  const T = '2026-10-31T10:00:00.000Z';
+  const T2 = '2026-10-31T10:05:00.000Z';
+  const mark = (): AutoSleep => ({ reason: 'idle', at: T, waitTarget: 's-07' });
+
+  /** Карта с одной сессией `s-01` в заданном состоянии процесса и с заданными полями сна. */
+  const mapWith = (lifecycle: SessionLifecycle, fields: Partial<WorkSession> = {}): WorkMap => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'claude', label: 'план', task: 't' });
+    session.lifecycle = lifecycle;
+    Object.assign(session, fields);
+    return map;
+  };
+
+  it('отметка превращается в autoSleep при уходе в sleeping', () => {
+    const map = mapWith('active', { autoSleepPending: mark() });
+    const session = transitionSession(map, 's-01', 'sleeping', { at: T2, exitCode: 0 });
+
+    expect(session.autoSleep).toEqual({ reason: 'idle', at: T, waitTarget: 's-07' });
+    expect(session.autoSleepPending).toBeUndefined();
+    expect('autoSleepPending' in session).toBe(false);
+    expect(session.history.at(-1)).toEqual({ event: 'sleeping', at: T2, exitCode: 0, reason: 'idle' });
+  });
+
+  it('причина записи history берётся из отметки', () => {
+    const map = mapWith('active', { autoSleepPending: { reason: 'swarm-done', at: T, waitTarget: null } });
+    const session = transitionSession(map, 's-01', 'sleeping', { at: T2, exitCode: 0 });
+
+    expect(session.autoSleep).toEqual({ reason: 'swarm-done', at: T, waitTarget: null });
+    expect(session.history.at(-1)).toEqual({ event: 'sleeping', at: T2, exitCode: 0, reason: 'swarm-done' });
+  });
+
+  it('без отметки sleeping не ставит autoSleep и reason', () => {
+    const map = mapWith('active');
+    const session = transitionSession(map, 's-01', 'sleeping', { at: T2, exitCode: 0 });
+
+    expect(session.autoSleep).toBeUndefined();
+    expect(session.autoSleepPending).toBeUndefined();
+    expect(session.history.at(-1)).toEqual({ event: 'sleeping', at: T2, exitCode: 0 });
+    expect(session.history.at(-1)).not.toHaveProperty('reason');
+  });
+
+  it('active снимает autoSleep и отметку: ключи уходят, null не пишется', () => {
+    const map = mapWith('sleeping', { autoSleep: mark(), autoSleepPending: mark() });
+    const session = transitionSession(map, 's-01', 'active', { at: T2 });
+
+    expect(session.autoSleep).toBeUndefined();
+    expect(session.autoSleepPending).toBeUndefined();
+    expect('autoSleep' in session).toBe(false);
+    expect('autoSleepPending' in session).toBe(false);
+    expect(session.history.at(-1)).toEqual({ event: 'active', at: T2 });
+  });
+
+  it('closed снимает autoSleep и отметку: ключи уходят, null не пишется', () => {
+    // Закрыли спящую (есть autoSleep) и закрыли посреди остановки (есть только отметка): оба ключа уходят.
+    for (const [lifecycle, fields] of [
+      ['sleeping', { autoSleep: mark() }],
+      ['active', { autoSleepPending: mark() }],
+    ] as const) {
+      const session = transitionSession(mapWith(lifecycle, fields), 's-01', 'closed', { at: T2 });
+
+      expect(session.autoSleep, lifecycle).toBeUndefined();
+      expect(session.autoSleepPending, lifecycle).toBeUndefined();
+      expect('autoSleep' in session, lifecycle).toBe(false);
+      expect('autoSleepPending' in session, lifecycle).toBe(false);
+    }
+  });
+
+  it('обычные переходы сессии, которая не спала, ключей сна не заводят', () => {
+    // Запуск и закрытие без сна: карта не обрастает парой пустых ключей на каждой сессии.
+    for (const to of ['active', 'closed'] as const) {
+      const session = transitionSession(mapWith('pending'), 's-01', to, { at: T2 });
+
+      expect('autoSleep' in session, to).toBe(false);
+      expect('autoSleepPending' in session, to).toBe(false);
+    }
+  });
+});
+
+describe('transitionSession: wakeBlocked', () => {
+  const T2 = '2026-11-10T10:05:00.000Z';
+  const mapWith = (lifecycle: SessionLifecycle, withBlocked = true): WorkMap => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'claude', label: 'план', task: 't' });
+    session.lifecycle = lifecycle;
+    if (withBlocked) session.wakeBlocked = { since: '2026-11-10T10:00:00.000Z', reason: 'launch failed' };
+    return map;
+  };
+
+  it('active и closed снимают wakeBlocked: ключ уходит, null не пишется', () => {
+    for (const [from, to] of [['sleeping', 'active'], ['pending', 'active'], ['sleeping', 'closed'], ['active', 'closed']] as const) {
+      const session = transitionSession(mapWith(from), 's-01', to, { at: T2 });
+      expect('wakeBlocked' in session, `${from} → ${to}`).toBe(false);
+    }
+  });
+
+  it('active → sleeping поле не трогает', () => {
+    const session = transitionSession(mapWith('active'), 's-01', 'sleeping', { at: T2, exitCode: 0 });
+    expect(session.wakeBlocked).toEqual({ since: '2026-11-10T10:00:00.000Z', reason: 'launch failed' });
+  });
+
+  it('обычные переходы сессии без поля ключа не заводят', () => {
+    const session = transitionSession(mapWith('sleeping', false), 's-01', 'active', { at: T2 });
+    expect('wakeBlocked' in session).toBe(false);
+  });
+});
+
+describe('transitionSession: запись очереди машины', () => {
+  const T = '2026-10-31T10:00:00.000Z';
+  const T2 = '2026-10-31T10:05:00.000Z';
+  const queued = (): QueuedLaunch => ({
+    class: 'agent',
+    mode: 'launch',
+    by: 's-02',
+    at: T,
+    reason: 'machine-limit',
+    live: 18,
+    limit: 18,
+  });
+
+  /** Карта с одной сессией `s-01` в заданном состоянии процесса; запись очереди есть, если её просят. */
+  const mapWith = (lifecycle: SessionLifecycle, withQueued = true): WorkMap => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'claude', label: 'план', task: 't' });
+    session.lifecycle = lifecycle;
+    if (withQueued) session.queued = queued();
+    return map;
+  };
+
+  it('active снимает queued: ключ уходит, null не пишется', () => {
+    // Отложенный первый запуск (pending) и отложенный подъём спящей (sleeping) начинаются одним переходом.
+    for (const lifecycle of ['pending', 'sleeping'] as const) {
+      const session = transitionSession(mapWith(lifecycle), 's-01', 'active', { at: T2 });
+
+      expect(session.queued, lifecycle).toBeUndefined();
+      expect('queued' in session, lifecycle).toBe(false);
+    }
+  });
+
+  it('closed снимает queued: ключ уходит, null не пишется', () => {
+    for (const lifecycle of ['pending', 'sleeping', 'active'] as const) {
+      const session = transitionSession(mapWith(lifecycle), 's-01', 'closed', { at: T2 });
+
+      expect(session.queued, lifecycle).toBeUndefined();
+      expect('queued' in session, lifecycle).toBe(false);
+    }
+  });
+
+  it('active → sleeping запись очереди не трогает', () => {
+    const session = transitionSession(mapWith('active'), 's-01', 'sleeping', { at: T2, exitCode: 0 });
+
+    expect(session.queued).toEqual(queued());
+  });
+
+  it('обычные переходы сессии, которую не ставили в очередь, ключа queued не заводят', () => {
+    for (const [from, to] of [['pending', 'active'], ['active', 'sleeping'], ['sleeping', 'active'], ['active', 'closed']] as const) {
+      const session = transitionSession(mapWith(from, false), 's-01', to, { at: T2 });
+
+      expect('queued' in session, `${from} → ${to}`).toBe(false);
+    }
+  });
+});
+
 describe('parseMap', () => {
   const planMap = (mode: 'verified' | 'autonomous') => ({
     ...emptyMap(),
+    swarms: [],
     rooms: [{
       id: 'r-01', title: 'Комната', creator: HUMAN, ownerId: null, members: [],
       lead: null, mode, proposal: null, recipe: null, archivedAt: null,
@@ -620,7 +785,7 @@ describe('parseMap', () => {
 
   it('читает карту нужной формы', () => {
     const map = emptyMap();
-    expect(parseMap(JSON.stringify(map), 'map.json')).toEqual({ ...map, plans: [] });
+    expect(parseMap(JSON.stringify(map), 'map.json')).toEqual({ ...map, plans: [], swarms: [] });
   });
 
   it('карта v1 поднимается до v2 поле в поле (три сессии и пять писем, как в w-0010)', () => {
@@ -775,6 +940,7 @@ describe('parseMap', () => {
       work: v1.work,
       rooms: [],
       plans: [],
+      swarms: [],
       sessions: [
         {
           ...strip(s1),
@@ -1325,6 +1491,31 @@ describe('removeSession', () => {
     expect(addSession(parsed, { provider: 'claude', label: 'ещё', task: 't' }).id).toBe('s-04');
   });
 
+  it('createdBy пишется только при создании агентом и ничего не наследует; удаление создателя ставит null', () => {
+    const map = emptyMap();
+    const lead = addSession(map, { provider: 'claude', label: 'лид', task: 't' });
+    const peer = addSession(map, { provider: 'claude', label: 'исполнитель', task: 't', createdBy: lead.id });
+
+    expect(lead).not.toHaveProperty('createdBy');
+    expect(peer).toMatchObject({ createdBy: lead.id, parent: null, contextFrom: [] });
+    expect(parseMap(JSON.stringify(map), 'map.json').sessions[1]?.createdBy).toBe(lead.id);
+
+    removeSession(map, lt(map), lead.id);
+    expect(map.sessions[0]?.createdBy).toBeNull();
+  });
+
+  it('карта без createdBy читается как раньше, битое значение отбрасывается', () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: 'старая', task: 't' });
+    addSession(map, { provider: 'claude', label: 'битая', task: 't' });
+    const raw = JSON.parse(JSON.stringify(map)) as { sessions: Array<Record<string, unknown>> };
+    raw.sessions[1]!['createdBy'] = 42;
+
+    const parsed = parseMap(JSON.stringify(raw), 'map.json');
+    expect(parsed.sessions.map((session) => session.createdBy ?? null)).toEqual([null, null]);
+    expect(parsed.sessions[1]).not.toHaveProperty('createdBy');
+  });
+
   it('24: удаление несуществующего id — ошибка, карта не меняется', () => {
     const map = tree();
 
@@ -1420,4 +1611,247 @@ it('parses engine artifact workspaces without clone branch metadata', () => {
   const map = emptyMap();
   Object.assign(addSession(map, { provider: 'codex', label: 'Review', task: 'Review' }), { workspace: { kind: 'artifacts', path: '/engine/review/op-01' } });
   expect(parseMap(JSON.stringify(map)).sessions[0]?.workspace).toEqual({ kind: 'artifacts', path: '/engine/review/op-01' });
+});
+
+describe('рои в карте (спека роя v1, 2.1–2.2)', () => {
+  const AT = '2026-10-28T10:00:00.000Z';
+  const swarmOf = (patch: Partial<WorkSwarm> = {}): WorkSwarm => ({
+    id: 'sw-01', tag: 'Research', creator: { kind: 'human' }, objective: 'Audit', queen: 's-01',
+    members: [
+      { sessionId: 's-01', role: 'queen', n: 1, addedAt: AT, handedAt: null, slice: null, coverage: null },
+      { sessionId: 's-02', role: 'drone', n: 1, addedAt: AT, handedAt: null, slice: null, coverage: null },
+    ],
+    status: 'running', createdAt: AT, endedAt: null, result: null, failure: null, seenAt: null, expiredAt: null, announced: 0,
+    ...patch,
+  });
+  /** Карта с тремя сессиями, комнатой r-01 и роем в сыром виде, как он лежит в файле. */
+  const withSwarms = (...swarms: unknown[]): WindowWorkMap => {
+    const map = emptyMap();
+    for (const label of ['королева', 'трутень', 'создатель']) addSession(map, { provider: 'claude', label, task: 't' });
+    map.rooms.push({
+      id: 'r-01', title: 'Комната', creator: HUMAN, ownerId: null, members: [], lead: null, mode: 'free', proposal: null,
+      recipe: null, archivedAt: null, createdAt: AT,
+    } as Room);
+    (map as unknown as Record<string, unknown>)['swarms'] = swarms;
+    return map;
+  };
+  const read = (map: WindowWorkMap): WorkMap => parseMap(JSON.stringify(map), 'map.json');
+
+  it('карта без swarms читается: поле становится []', () => {
+    const map = emptyMap();
+    expect('swarms' in map).toBe(false);
+    expect(read(map).swarms).toEqual([]);
+  });
+
+  it('карта с роем читается без изменений, повторный разбор идемпотентен', () => {
+    const map = withSwarms(swarmOf({ creator: { kind: 'session', sessionId: 's-03' } }), swarmOf({ id: 'sw-02', creator: { kind: 'room', roomId: 'r-01' } }));
+    const parsed = read(map);
+    expect(parsed.swarms).toEqual(map.swarms);
+    expect(parseMap(JSON.stringify(parsed), 'again.json')).toEqual(parsed);
+  });
+
+  it.each([
+    ['не объект', 42],
+    ['без id', { ...swarmOf(), id: undefined }],
+    ['статус вне списка', { ...swarmOf(), status: 'paused' }],
+    ['без королевы среди участников', swarmOf({ queen: 's-09' })],
+    ['королева с неизвестной ролью', swarmOf({ members: [{ sessionId: 's-01', role: 'boss', n: 1, addedAt: AT, handedAt: null } as never] })],
+    ['участники не массив', { ...swarmOf(), members: 'x' }],
+    ['тег длиннее 24 знаков', swarmOf({ tag: 'x'.repeat(25) })],
+    ['тег с переводом строки', swarmOf({ tag: 'a\nb' })],
+  ])('битая запись роя (%s) убирается, карта и соседний рой читаются', (_name, broken) => {
+    const parsed = read(withSwarms(broken, swarmOf({ id: 'sw-02' })));
+    expect(parsed.swarms?.map((swarm) => swarm.id)).toEqual(['sw-02']);
+  });
+
+  it('swarms не массив читается как []', () => {
+    const map = withSwarms();
+    (map as unknown as Record<string, unknown>)['swarms'] = 'x';
+    expect(read(map).swarms).toEqual([]);
+  });
+
+  it('migrateSwarm: участник с неизвестной ролью отбрасывается, остальные остаются', () => {
+    const odd = { sessionId: 's-05', role: 'scout', n: 1, addedAt: AT, handedAt: null };
+    const parsed = read(withSwarms(swarmOf({ members: [...swarmOf().members, odd as never] })));
+    expect(parsed.swarms?.[0]?.members.map((m) => m.sessionId)).toEqual(['s-01', 's-02']);
+  });
+
+  it('migrateSwarm: создатель-сессия или комната, которых нет в карте, становится human; существующие остаются', () => {
+    const parsed = read(withSwarms(
+      swarmOf({ id: 'sw-01', creator: { kind: 'session', sessionId: 's-77' } }),
+      swarmOf({ id: 'sw-02', creator: { kind: 'room', roomId: 'r-77' } }),
+      { ...swarmOf({ id: 'sw-03' }), creator: undefined },
+      swarmOf({ id: 'sw-04', creator: { kind: 'session', sessionId: 's-03' } }),
+      swarmOf({ id: 'sw-05', creator: { kind: 'room', roomId: 'r-01' } }),
+    ));
+    expect(parsed.swarms?.map((swarm) => swarm.creator)).toEqual([
+      { kind: 'human' }, { kind: 'human' }, { kind: 'human' },
+      { kind: 'session', sessionId: 's-03' }, { kind: 'room', roomId: 'r-01' },
+    ]);
+  });
+
+  it('migrateSwarm: недостающие необязательные поля получают null', () => {
+    const raw = swarmOf() as unknown as Record<string, unknown>;
+    for (const key of ['endedAt', 'result', 'failure', 'seenAt', 'expiredAt']) delete raw[key];
+    const parsed = read(withSwarms(raw));
+    expect(parsed.swarms?.[0]).toMatchObject({ endedAt: null, result: null, failure: null, seenAt: null, expiredAt: null });
+  });
+
+  describe('срез, покрытие и announced (спека «видимые дыры», 3.1)', () => {
+    const drone = (patch: Record<string, unknown>): never => ({ sessionId: 's-02', role: 'drone', n: 1, addedAt: AT, handedAt: AT, ...patch }) as never;
+    const queen = (patch: Record<string, unknown> = {}): never => ({ sessionId: 's-01', role: 'queen', n: 1, addedAt: AT, handedAt: null, ...patch }) as never;
+    const readSwarm = (patch: Record<string, unknown>) => read(withSwarms({ ...swarmOf(), ...patch })).swarms![0]!;
+
+    it('верные значения сохраняются, срез без пробелов по краям', () => {
+      const parsed = readSwarm({ members: [queen(), drone({ slice: '  host/sessions ', coverage: 'partial' })], announced: 1 });
+      expect(parsed.members[1]).toMatchObject({ slice: 'host/sessions', coverage: 'partial' });
+      expect(parsed.announced).toBe(1);
+      expect(readSwarm({ members: [queen(), drone({ coverage: 'covered' })] }).members[1]?.coverage).toBe('covered');
+    });
+
+    it.each([
+      ['нет полей', {}],
+      ['срез не строка', { slice: 7, coverage: 'ok' }],
+      ['пустой срез, покрытие вне перечня', { slice: '   ', coverage: 'full' }],
+      ['срез с переводом строки', { slice: 'a\nb', coverage: null }],
+      ['срез с CR/LF по краям', { slice: '\r\nhost\r\n', coverage: null }],
+      ['срез с LF в конце', { slice: 'host\n', coverage: null }],
+      ['срез с CR в начале', { slice: '\rhost', coverage: null }],
+      ['срез длиннее 60', { slice: 'x'.repeat(61), coverage: 3 }],
+    ])('неверное и отсутствующее (%s) читается как null и null', (_name, patch) => {
+      const parsed = readSwarm({ members: [queen(), drone(patch)] });
+      expect(parsed.members[1]).toMatchObject({ slice: null, coverage: null });
+      expect(parsed.announced).toBe(0);
+    });
+
+    it('у королевы срез и покрытие всегда null', () => {
+      const parsed = readSwarm({ members: [queen({ slice: 'x', coverage: 'covered' }), drone({})] });
+      expect(parsed.members[0]).toMatchObject({ slice: null, coverage: null });
+    });
+
+    it.each([[3], [-1], [0.5], ['1'], [null], [undefined]])('announced = %j читается как 0, если он не целое от 0 до длины массива', (announced) => {
+      expect(readSwarm({ members: [queen(), drone({})], announced }).announced).toBe(0);
+    });
+
+    it('announced равный длине массива сохраняется', () => {
+      expect(readSwarm({ members: [queen(), drone({})], announced: 2 }).announced).toBe(2);
+    });
+
+    it('значения переживают запись и повторное чтение', () => {
+      const parsed = readSwarm({ members: [queen(), drone({ slice: 'host', coverage: 'partial' })], announced: 2 });
+      expect(read(withSwarms(parsed)).swarms![0]).toEqual(parsed);
+    });
+  });
+
+  describe('removeSession', () => {
+    const NOW = '2026-10-28T12:00:00.000Z';
+
+    it('(а) создатель-сессия удалена: рой переходит к человеку и продолжает идти', () => {
+      const map = read(withSwarms(swarmOf({ creator: { kind: 'session', sessionId: 's-03' } })));
+      removeSession(map, lt(map), 's-03', NOW);
+      expect(map.swarms?.[0]).toMatchObject({ creator: { kind: 'human' }, status: 'running', endedAt: null });
+    });
+
+    it('(б) участник удалён: запись остаётся, счётчик не прыгает; состояние — failed, а у сдавшего — handed', () => {
+      const map = read(withSwarms(swarmOf({
+        members: [
+          { sessionId: 's-01', role: 'queen', n: 1, addedAt: AT, handedAt: null },
+          { sessionId: 's-02', role: 'drone', n: 1, addedAt: AT, handedAt: AT },
+          { sessionId: 's-03', role: 'drone', n: 2, addedAt: AT, handedAt: null },
+        ],
+      })));
+      removeSession(map, lt(map), 's-02', NOW);
+      removeSession(map, lt(map), 's-03', NOW);
+      const swarm = map.swarms![0]!;
+      expect(swarm.members.map((m) => m.sessionId)).toEqual(['s-01', 's-02', 's-03']);
+      expect(swarmProgress(swarm)).toEqual({ handed: 1, total: 2 });
+      expect(memberState(swarm, swarm.members[1]!, undefined)).toBe('handed');
+      expect(memberState(swarm, swarm.members[2]!, undefined)).toBe('failed');
+      expect(swarm.status).toBe('running');
+    });
+
+    it('(в) королева удалена, рой идёт: cancelled, причина «queen deleted», endedAt ставится', () => {
+      for (const status of ['running', 'collecting'] as const) {
+        const map = read(withSwarms(swarmOf({ status })));
+        removeSession(map, lt(map), 's-01', NOW);
+        expect(map.swarms?.[0]).toMatchObject({ status: 'cancelled', failure: 'queen deleted', endedAt: NOW });
+      }
+    });
+
+    it('(в) королева удалена, рой уже закончился: итог и причина не перезаписываются', () => {
+      const done = swarmOf({ status: 'done', endedAt: AT, result: { summary: 'итог', at: AT, deliveredAt: null } });
+      const failed = swarmOf({ id: 'sw-02', status: 'failed', endedAt: AT, failure: 'budget' });
+      const map = read(withSwarms(done, failed));
+      removeSession(map, lt(map), 's-01', NOW);
+      expect(map.swarms).toEqual([done, failed]);
+    });
+
+    it('сессия вне роёв ничего в роях не меняет', () => {
+      const map = read(withSwarms(swarmOf()));
+      removeSession(map, lt(map), 's-03', NOW);
+      expect(map.swarms).toEqual([swarmOf()]);
+    });
+  });
+});
+
+describe('плечо опыта с пакетом состояния (Э-1)', () => {
+  const trial = { name: '2026-11', arm: 'control' as const, at: '2026-11-17T10:00:00.000Z', tag: '0123456789abcdef0123456789abcdef' };
+  const roundTrip = (value: unknown) => {
+    const map = emptyMap();
+    const session = addSession(map, { provider: 'claude', label: '', task: '' });
+    Object.assign(session, { trial: value });
+    return parseMap(JSON.stringify(map), 'map.json').sessions[0]!;
+  };
+
+  it('addSession кладёт назначение в запись; без входа поля нет вовсе', () => {
+    const map = emptyMap();
+    const plain = addSession(map, { provider: 'claude', label: '', task: '' });
+    const drawn = addSession(map, { provider: 'claude', label: '', task: '', trial });
+    expect(plain).not.toHaveProperty('trial');
+    expect(drawn.trial).toEqual(trial);
+    expect(drawn.history).toEqual([{ event: 'pending', at: expect.any(String) }]);
+  });
+
+  it('назначение переживает запись и чтение карты, оба плеча', () => {
+    for (const arm of ['packet', 'control'] as const) {
+      expect(roundTrip({ ...trial, arm }).trial).toEqual({ ...trial, arm });
+    }
+  });
+
+  it('запись с недопустимым значением не стирается: она становится явным состоянием «назначение повреждено», которое переживает запись и чтение карты', () => {
+    for (const bad of [
+      { ...trial, arm: 'both' },
+      { ...trial, arm: undefined },
+      { ...trial, name: '' },
+      { ...trial, name: 'Upper' },
+      { ...trial, name: 'a'.repeat(33) },
+      { ...trial, at: 'yesterday' },
+      { ...trial, at: 5 },
+      { ...trial, tag: undefined },
+      { ...trial, tag: 'abc' },
+      { ...trial, tag: '0123456789ABCDEF0123456789ABCDEF' },
+      'control',
+      null,
+      [],
+    ]) {
+      const read = roundTrip(bad);
+      expect(read.trial, JSON.stringify(bad)).toEqual({ damaged: true });
+      // Цикл запись-чтение: повреждённое состояние читается как оно само, а не как «плеча нет» и не как допустимое плечо.
+      const map = emptyMap();
+      map.sessions.push(read);
+      const again = parseMap(JSON.stringify(parseMap(JSON.stringify(map), 'map.json')), 'map.json').sessions[0]!;
+      expect(again.trial).toEqual({ damaged: true });
+    }
+    // Допустимое назначение повреждённым не становится.
+    expect(roundTrip(trial).trial).toEqual(trial);
+  });
+});
+
+it('rejects invalid Kimi launch preferences instead of falling back to provider settings', () => {
+  const map = emptyMap();
+  const session = addSession(map, { provider: 'kimi', label: 'Kimi', task: 'Task' });
+  const invalid = { ...map, sessions: [{ ...session, kimiPermissionMode: 'plan' }] };
+  const wrongProvider = { ...map, sessions: [{ ...session, provider: 'codex', kimiPermissionMode: 'auto' }] };
+  expect(() => parseMap(JSON.stringify(invalid), 'map.json')).toThrow();
+  expect(() => parseMap(JSON.stringify(wrongProvider), 'map.json')).toThrow();
 });

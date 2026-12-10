@@ -3,10 +3,11 @@ import { EFFORT_TOKEN_RE, PROTOCOL_VERSION } from './index.js';
 import type { EffortOption } from './index.js';
 import { METHODS, NOTIFICATIONS } from './methods.js';
 import type { Params, PermissionModeChoice, Result } from './methods.js';
+import type { RoleChange } from './consents.js';
 import type { CustomAccountInfo, CustomProviderInfo } from './custom-providers.js';
 import type { EventData } from './events.js';
 import type { FeedDecisions } from './feed.js';
-import type { Capabilities, FeedCardState, FeedDecision, FeedItem, ModelOption, ProviderCheck, ProviderCheckReason, ProviderLimits } from './types.js';
+import type { Capabilities, CliStatus, CliUpdate, FeedCardState, FeedDecision, FeedItem, ModelOption, ProviderCheck, ProviderCheckReason, ProviderLimits } from './types.js';
 import { PROVIDER_CHECK_REASONS } from './types.js';
 import * as protocolExports from './index.js';
 import { progressLine, progressResult, type ProgressResult } from './feed-progress.js';
@@ -156,11 +157,24 @@ describe('activity.seen', () => {
   });
 });
 
+describe('rooms.send', () => {
+  const base = { projectPath: '/p', workId: 'w-0001', roomId: 'r-01', to: [], text: 'hi', kind: 'note' };
+
+  it('replyTo необязателен: со строкой и без поля схема проходит, пустая строка — нет', () => {
+    expect(METHODS['rooms.send'].safeParse(base).success).toBe(true);
+    const parsed = METHODS['rooms.send'].safeParse({ ...base, replyTo: 'm-1' });
+    expect(parsed.success && parsed.data.replyTo).toBe('m-1');
+    expect(METHODS['rooms.send'].safeParse({ ...base, replyTo: '' }).success).toBe(false);
+  });
+});
+
 describe('pty.send', () => {
   const ref = { projectPath: '/p', workId: 'w-0001', sessionId: 's-01' };
 
   it('текст 1+ символов и submit; пустой текст и без submit — отвергаются на схеме', () => {
     expect(METHODS['pty.send'].safeParse({ ref, text: 'hi', submit: true }).success).toBe(true);
+    expect(METHODS['pty.send'].parse({ ref, text: 'hi', submit: true, intent: 'steer' }).intent).toBe('steer');
+    expect(METHODS['pty.send'].safeParse({ ref, text: 'hi', submit: true, intent: 'queue' }).success).toBe(false);
     expect(METHODS['pty.send'].safeParse({ ref, text: '', submit: true }).success).toBe(false);
     expect(METHODS['pty.send'].safeParse({ ref, text: 'hi' }).success).toBe(false);
   });
@@ -169,8 +183,28 @@ describe('pty.send', () => {
     expectTypeOf<Result<'pty.send'>>().toEqualTypeOf<{
       inserted: boolean;
       submitted: boolean;
+      steered?: true;
       reason: 'blocked' | 'busy' | 'no-paste-mode' | 'draft' | 'input' | 'restarted' | 'blocked-before-enter' | null;
     }>();
+  });
+});
+
+describe('pty.screenText', () => {
+  const ref = { projectPath: '/p', workId: 'w-0001', sessionId: 's-01' };
+
+  it('rows необязателен, а если есть — целое от 1 до 200; лишние ключи и пропуск ref отвергаются', () => {
+    expect(METHODS['pty.screenText'].safeParse({ ref }).success).toBe(true);
+    expect(METHODS['pty.screenText'].safeParse({ ref, rows: 1 }).success).toBe(true);
+    expect(METHODS['pty.screenText'].safeParse({ ref, rows: 200 }).success).toBe(true);
+    expect(METHODS['pty.screenText'].safeParse({ ref, rows: 0 }).success).toBe(false);
+    expect(METHODS['pty.screenText'].safeParse({ ref, rows: 201 }).success).toBe(false);
+    expect(METHODS['pty.screenText'].safeParse({ ref, rows: 2.5 }).success).toBe(false);
+    expect(METHODS['pty.screenText'].safeParse({ ref, rows: 24, extra: 1 }).success).toBe(false);
+    expect(METHODS['pty.screenText'].safeParse({ rows: 24 }).success).toBe(false);
+  });
+
+  it('результат — строки экрана', () => {
+    expectTypeOf<Result<'pty.screenText'>>().toEqualTypeOf<{ lines: string[] }>();
   });
 });
 
@@ -188,6 +222,14 @@ describe('ревью изменений (кусок 8.1)', () => {
     expect(METHODS['worktrees.mergeCheck'].safeParse({}).success).toBe(false);
     expect(METHODS['changes.project'].safeParse({ ref }).success).toBe(true);
     expect(METHODS['changes.project'].safeParse({ ref, patch: false }).success).toBe(true);
+  });
+
+  it('worktrees.version и changes.version — только ref, ответ { version: string }', () => {
+    for (const name of ['worktrees.version', 'changes.version'] as const) {
+      expect(METHODS[name].safeParse({ ref }).success).toBe(true);
+      expect(METHODS[name].safeParse({}).success).toBe(false);
+      expectTypeOf<Result<typeof name>>().toEqualTypeOf<{ version: string }>();
+    }
   });
 
   it('changes.commitProject: сообщение 1–10 000 символов', () => {
@@ -355,6 +397,72 @@ describe('комнаты: ведущий и решение (дизайн ком�
   });
 });
 
+describe('providers.skipUpdate и providers.list.update (спека 2026-11-02)', () => {
+  it('skipUpdate принимает {provider: строка} и отвечает {ok: true}', () => {
+    expect(METHODS['providers.skipUpdate'].safeParse({ provider: 'codex' }).success).toBe(true);
+    expect(METHODS['providers.skipUpdate'].safeParse({}).success).toBe(false);
+    expect(METHODS['providers.skipUpdate'].safeParse({ provider: 42 }).success).toBe(false);
+    expectTypeOf<Result<'providers.skipUpdate'>>().toEqualTypeOf<{ ok: true }>();
+  });
+
+  it('providers.update: {provider}, ответ busy или done с итогом', () => {
+    expect(METHODS['providers.update'].safeParse({ provider: 'codex' }).success).toBe(true);
+    expect(METHODS['providers.update'].safeParse({}).success).toBe(false);
+    const busy: Result<'providers.update'> = { state: 'busy' };
+    const finished: Result<'providers.update'> = {
+      state: 'done', ok: false, from: '0.162.0', to: null, output: 'EACCES', runningSessions: 2,
+      manualCommand: '/usr/local/bin/codex update', smoke: { ok: true, output: '' },
+    };
+    expect([busy.state, finished.state]).toEqual(['busy', 'done']);
+  });
+
+  it('providers.install: {provider}, ответ busy или done с итогом установки', () => {
+    expect(METHODS['providers.install'].safeParse({ provider: 'qwen' }).success).toBe(true);
+    expect(METHODS['providers.install'].parse({ provider: 'kimi', args: ['--evil'], url: 'https://x' })).toEqual({ provider: 'kimi' });
+    expect(METHODS['providers.install'].safeParse({}).success).toBe(false);
+    expect(METHODS['providers.install'].safeParse({ provider: 7 }).success).toBe(false);
+    // Лишние поля не проходят в обработчик: ни URL, ни аргументы из запроса.
+    expect(METHODS['providers.install'].parse({ provider: 'qwen', args: ['--evil'], url: 'https://x' })).toEqual({ provider: 'qwen' });
+    const busy: Result<'providers.install'> = { state: 'busy' };
+    const done: Result<'providers.install'> = {
+      state: 'done',
+      ok: false,
+      version: null,
+      output: 'tail',
+      error: 'The installer exited with code 1',
+      manualCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
+      pathNote: '/Users/x/.local/bin is not on your shell PATH; Parley finds qwen there',
+      smoke: { ok: false, output: '' },
+    };
+    expect([busy, done]).toHaveLength(2);
+  });
+
+  it('providers.checkUpdates: {provider}, ответ — cli; cli в providers.list необязателен и круговой обход схемы цел', () => {
+    expect(METHODS['providers.checkUpdates'].safeParse({ provider: 'qwen' }).success).toBe(true);
+    expect(METHODS['providers.checkUpdates'].safeParse({}).success).toBe(false);
+    expect(METHODS['providers.checkUpdates'].safeParse({ provider: 7 }).success).toBe(false);
+    const cli: CliStatus = { installed: null, latest: '0.28.0', method: null, checkedAt: '2026-11-11T00:00:00.000Z', state: 'missing', lastError: null };
+    const result: Result<'providers.checkUpdates'> = { cli };
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+    const list: Result<'providers.list'> = { providers: [{ id: 'qwen', label: 'Qwen', available: false, cli }] };
+    expect(list.providers[0]?.cli?.state).toBe('missing');
+    expectTypeOf<CliStatus['state']>().toEqualTypeOf<'missing' | 'up-to-date' | 'available' | 'skipped' | 'unknown'>();
+    expect(Object.keys(METHODS)).toContain('providers.checkUpdates');
+  });
+
+  it('update в providers.list необязателен (старый хост молчит) и может быть null', () => {
+    const update: CliUpdate = { latest: '0.166.0', method: 'standalone', checkedAt: '2026-11-02T00:00:00.000Z' };
+    const list: Result<'providers.list'> = {
+      providers: [
+        { id: 'codex', label: 'Codex', available: true, update },
+        { id: 'claude', label: 'Claude', available: true, update: null },
+        { id: 'glm', label: 'GLM', available: true },
+      ],
+    };
+    expect(list.providers[2]).not.toHaveProperty('update');
+  });
+});
+
 describe('модель, усилие и поля providers.list (дизайн комнат, 3.2)', () => {
   const create = { projectPath: '/p', workId: 'w-0001', provider: 'claude', label: '', task: '', parent: null };
   const parse = (extra: Record<string, unknown>) => METHODS['sessions.create'].safeParse({ ...create, ...extra });
@@ -435,6 +543,8 @@ describe('модель, усилие и поля providers.list (дизайн к
       limits?: ProviderLimits | null;
       check?: ProviderCheck | null;
       custom?: CustomProviderInfo | null;
+      update?: CliUpdate | null;
+      cli?: CliStatus;
     }>();
     // Хост до дизайна комнат отдаёт элементы без новых полей — тип обязан это допускать.
     const legacy: Result<'providers.list'> = { providers: [{ id: 'claude', label: 'Claude', available: true }] };
@@ -637,6 +747,30 @@ describe('sessions.setMode (план 2026-10-01, решение 4)', () => {
   });
 });
 
+describe('sessions.setKeepAwake (спека сна агентов, 4.1)', () => {
+  const ref = { projectPath: '/p', workId: 'w', sessionId: 's' };
+  const parse = (value: unknown) => METHODS['sessions.setKeepAwake'].safeParse(value);
+
+  it('принимает сессию и булево значение; без значения, с не-булевым и без сессии — отказ', () => {
+    for (const keepAwake of [true, false]) {
+      expect(parse({ ref, keepAwake }).success, String(keepAwake)).toBe(true);
+    }
+    expect(parse({ ref }).success).toBe(false);
+    for (const keepAwake of ['true', 1, 0, null]) {
+      expect(parse({ ref, keepAwake }).success, JSON.stringify(keepAwake)).toBe(false);
+    }
+    expect(parse({ keepAwake: true }).success).toBe(false);
+  });
+
+  it('параметры и результат: сессия и новое значение; ответ — значение, которое стоит в карте', () => {
+    expectTypeOf<Params<'sessions.setKeepAwake'>>().toEqualTypeOf<{
+      ref: { projectPath: string; workId: string; sessionId: string };
+      keepAwake: boolean;
+    }>();
+    expectTypeOf<Result<'sessions.setKeepAwake'>>().toEqualTypeOf<{ keepAwake: boolean }>();
+  });
+});
+
 describe('capabilities.list (живая проверка 2026-10-02: подсказки поля ввода)', () => {
   it('принимает проект и провайдера, отвергает пустые', () => {
     expect(METHODS['capabilities.list'].safeParse({ projectPath: '/p', provider: 'claude' }).success).toBe(true);
@@ -777,6 +911,15 @@ describe('вход в аккаунт подписки (спека подписо
     }
   });
 
+  it('signIn: регион входа Kimi необязателен, только mainland-cn или global', () => {
+    const parse = (region: unknown) => METHODS['providers.signIn'].safeParse({ provider: 'kimi', region });
+    expect(parse(undefined).success).toBe(true);
+    expect(parse('mainland-cn').success).toBe(true);
+    expect(parse('global').success).toBe(true);
+    expect(parse('kimi.com').success).toBe(false);
+    expect(parse(42).success).toBe(false);
+  });
+
   it('signInInput: данные не длиннее 4096', () => {
     const parse = (data: unknown) => METHODS['providers.signInInput'].safeParse({ provider: 'custom-claude-2', data });
     expect(parse('code-from-browser\r').success).toBe(true);
@@ -857,4 +1000,93 @@ it('accepts autonomous room creation and mode changes while rejecting unknown mo
   expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'discussion' }).success).toBe(true);
   expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'unknown' }).success).toBe(false);
   expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'unknown' }).success).toBe(false);
+});
+
+describe('swarms.* — рой из окна (спека роя v1, 6)', () => {
+  const work = { projectPath: '/p', workId: 'w-0001' };
+  const create = { ...work, tag: 'Research', objective: 'Audit the repo', provider: 'claude' };
+
+  it('swarms.create: тег 1–24 знака без перевода строки, задача до 4096; модель, effort и роль необязательны', () => {
+    expect(METHODS['swarms.create'].safeParse(create).success).toBe(true);
+    expect(METHODS['swarms.create'].safeParse({ ...create, tag: 'Аудит', model: 'opus', effort: 'high', role: null }).success).toBe(true);
+    expect(METHODS['swarms.create'].safeParse({ ...create, role: { source: 'builtin', name: 'researcher' } }).success).toBe(true);
+    for (const tag of ['', 'x'.repeat(25), 'a\nb', 'a\rb']) expect(METHODS['swarms.create'].safeParse({ ...create, tag }).success).toBe(false);
+    expect(METHODS['swarms.create'].safeParse({ ...create, tag: 'x'.repeat(24) }).success).toBe(true);
+    expect(METHODS['swarms.create'].safeParse({ ...create, objective: 'x'.repeat(4097) }).success).toBe(false);
+    expect(METHODS['swarms.create'].safeParse({ ...create, model: '-flag' }).success).toBe(false);
+    expect(METHODS['swarms.create'].safeParse({ ...work, tag: 'Research', objective: 'x' }).success).toBe(false);
+    expectTypeOf<Result<'swarms.create'>>().toEqualTypeOf<{ swarmId: string; queenSessionId: string }>();
+  });
+
+  it('swarms.cancel и swarms.seen: работа и id роя обязательны; ответ — ok', () => {
+    for (const method of ['swarms.cancel', 'swarms.seen'] as const) {
+      expect(METHODS[method].safeParse({ ...work, swarmId: 'sw-01' }).success).toBe(true);
+      expect(METHODS[method].safeParse(work).success).toBe(false);
+      expectTypeOf<Result<typeof method>>().toEqualTypeOf<{ ok: true }>();
+    }
+  });
+
+  it('виды уведомлений роя входят в NoticeKind', () => {
+    expectTypeOf<'swarm-done' | 'swarm-failed'>().toExtend<import('./types.js').NoticeKind>();
+  });
+});
+
+describe('очередь запусков машины в протоколе', () => {
+  it('уведомление о запуске сверх потолка входит в NoticeKind', () => {
+    expectTypeOf<'machine-over-limit'>().toExtend<import('./types.js').NoticeKind>();
+  });
+
+  it('запуск в очереди — причина, по которой письмо ещё не забрано (MailWait)', () => {
+    expectTypeOf<'queued'>().toExtend<import('./types.js').MailWait>();
+  });
+});
+
+describe('sessions.switchOptions / sessions.switchAgent', () => {
+  const ref = { projectPath: '/p', workId: 'w-1', sessionId: 's-01' };
+  const requestId = '3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b';
+  const parse = (v: unknown) => METHODS['sessions.switchAgent'].safeParse(v);
+  it('switchOptions принимает только ref', () => {
+    expect(METHODS['sessions.switchOptions'].safeParse({ ref }).success).toBe(true);
+    expect(METHODS['sessions.switchOptions'].safeParse({}).success).toBe(false);
+  });
+  it('валидные параметры разбираются; без carry — handover', () => {
+    const r = parse({ ref, requestId, provider: 'codex' });
+    expect(r.success && r.data.carry).toBe('handover');
+    const full = parse({ ref, requestId, provider: 'claude', model: null, effort: 'high', carry: 'transcript', force: true });
+    expect(full.success && full.data.carry).toBe('transcript');
+  });
+  it('roleChange is optional; bad shape is refused; switchOptions targets may carry a role change', () => {
+    expect(parse({ ref, requestId, provider: 'qwen', roleChange: { from: 'builtin:architect', to: null } }).success).toBe(true);
+    expect(parse({ ref, requestId, provider: 'qwen', roleChange: { from: '' , to: null } }).success).toBe(false);
+    expect(parse({ ref, requestId, provider: 'qwen', roleChange: { to: null } }).success).toBe(false);
+    expectTypeOf<Result<'sessions.switchOptions'>['targets'][number]['roleChange']>().toEqualTypeOf<RoleChange | null | undefined>();
+  });
+  it('кривой requestId, провайдер, carry и effort отклоняются', () => {
+    expect(parse({ ref, requestId: 'nope', provider: 'codex' }).success).toBe(false);
+    expect(parse({ ref, requestId, provider: '' }).success).toBe(false);
+    expect(parse({ ref, requestId, provider: 'codex', carry: 'x' }).success).toBe(false);
+    expect(parse({ ref, requestId, provider: 'codex', effort: 'High!' }).success).toBe(false);
+  });
+  it('результат switchAgent и тип лимитов цели', () => {
+    expectTypeOf<Result<'sessions.switchAgent'>['outcome']>().toEqualTypeOf<'started' | 'held' | 'queued'>();
+    expectTypeOf<Result<'sessions.switchOptions'>['targets'][number]['limits']>().toEqualTypeOf<ProviderLimits | null>();
+  });
+});
+
+describe('consents.decide: enabled для карточки project-mcp (спека 2026-11-02, 7)', () => {
+  it('enabled необязателен и должен быть списком непустых строк', () => {
+    const decide = METHODS['consents.decide'];
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow' }).success).toBe(true);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', enabled: [{ name: 'a', fingerprint: 'f1' }] }).success).toBe(true);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', enabled: [] }).success).toBe(true);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', revision: 2 }).success).toBe(true);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', revision: 0 }).success).toBe(false);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', revision: 1.5 }).success).toBe(false);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', revision: '2' }).success).toBe(false);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', enabled: 'a' }).success).toBe(false);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', enabled: ['a'] }).success).toBe(false);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', enabled: [{ name: 'a' }] }).success).toBe(false);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', enabled: [{ name: '', fingerprint: 'f' }] }).success).toBe(false);
+    expect(decide.safeParse({ id: 'c-01', decision: 'allow', enabled: Array.from({ length: 201 }, (_, i) => ({ name: `n${i}`, fingerprint: 'f' })) }).success).toBe(false);
+  });
 });

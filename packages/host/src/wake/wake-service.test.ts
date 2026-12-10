@@ -12,10 +12,13 @@ import {
   archiveRoom,
   createWork,
   DEFAULT_RESOURCE_LIMITS,
+  HUMAN,
   LIMIT_RETURN_TEXT,
+  PARLEY,
   readStoredMap,
   reserveAttempt,
   saveConfig,
+  sessionTag,
   setWorkStatus,
   settleAttempt,
   SYSTEM,
@@ -24,7 +27,7 @@ import {
   updateMap,
   workPaths,
 } from '@parley/core';
-import type { ProviderLimits, SessionActivity, SessionNeed } from '@parley/core';
+import type { ProviderLimits, SessionActivity, SessionNeed, WorkSession } from '@parley/core';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import { createActivityService } from '../activity/activity-service.js';
@@ -302,7 +305,7 @@ describe('WakeService', () => {
     expect(stream().split(expected)).toHaveLength(2);
   });
 
-  it('5: без хуков и с малым pointerTimeoutMs — pointer-timeout, повторного набора нет', async () => {
+  it('5: без хуков и с малым pointerTimeoutMs — pointer-timeout, повторный набор не раньше паузы', async () => {
     const { workId, sessionId } = await activeSession();
     const { stream } = await rig(sessionId, workId, {}, { pointerTimeoutMs: 300 });
 
@@ -899,6 +902,131 @@ describe('WakeService: подъём спящей письмом', () => {
     await waitFor(() => stream().includes(`echo: ${pointer(1)}`), 5000);
   }, 20_000);
 
+  it('5-pm: провайдера сессии нет в реестре — письмо ждёт provider-missing: ни запуска, ни слота часа, ни resume-failed, ни писем отправителям', async () => {
+    const { workId, target } = await sleepingPair();
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((s) => s.id === target);
+      if (session !== undefined) session.provider = 'custom-claude-2';
+    });
+    const ref = { projectPath: project, workId, sessionId: target };
+    const limiter = new ResumeLimiter(() => 6);
+    const launch = vi.fn();
+    const { sessions, activity } = await resumeRig({ limiter }, (real) => {
+      const spy = Object.create(real) as SessionsService;
+      spy.launch = launch;
+      return spy;
+    });
+
+    await sendLetter(workId, target);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'provider-missing', 5000);
+    await settle(300);
+
+    expect(launch).not.toHaveBeenCalled();
+    expect(sessions.live(ref)).toBe(false);
+    expect(notices('resume-failed')).toHaveLength(0);
+    expect(notices('resume-limit')).toHaveLength(0);
+    for (let i = 0; i < 6; i += 1) expect(limiter.tryTake(ref)).toBe(true);
+    const map = readStoredMap(project, workId);
+    expect(map.sessions.find((s) => s.id === target)?.lifecycle).toBe('sleeping');
+    expect(JSON.stringify(map)).not.toContain('did not resume');
+  }, 20_000);
+
+  it('5-sw: идёт замена агента — письмо не поднимает сессию, ожидание resuming; switched после замены — подъём (спека замены 6.3)', async () => {
+    const { workId, target } = await sleepingPair();
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((s) => s.id === target);
+      if (session !== undefined) session.switching = { id: 'sw-1', to: 'codex', since: new Date().toISOString() };
+    });
+    const ref = { projectPath: project, workId, sessionId: target };
+    const launch = vi.fn(async () => 'started' as const);
+    const { activity, wake } = await resumeRig({}, (real) => {
+      const spy = Object.create(real) as SessionsService;
+      spy.launch = launch;
+      return spy;
+    });
+
+    await sendLetter(workId, target);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'resuming', 5000);
+    await settle(300);
+    expect(launch).not.toHaveBeenCalled();
+    expect(notices('resume-failed')).toHaveLength(0);
+
+    // Замена кончилась (оркестратор снял `switching`): письмо поднимает сессию обычным путём.
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((s) => s.id === target);
+      if (session !== undefined) session.switching = null;
+    });
+    await waitFor(() => readStoredMap(project, workId).sessions.find((s) => s.id === target)?.switching === null, 5000);
+    await settle(200);
+    wake.switched(ref);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+    expect(launch).toHaveBeenCalledWith(ref, 'resume', expect.objectContaining({ by: 'wake' }));
+  }, 20_000);
+
+  it('5-sw2: после замены прежний «поднять нечем» не мешает следующему подъёму', async () => {
+    const { workId, target, providerSessionId } = await sleepingPair();
+    // Прежний агент без разговора у провайдера: подъёму письмом нечем — resumeUnavailable.
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((s) => s.id === target);
+      if (session !== undefined) session.providerSessionId = null;
+    });
+    const ref = { projectPath: project, workId, sessionId: target };
+    const launch = vi.fn(async () => 'started' as const);
+    const { activity, wake } = await resumeRig({}, (real) => {
+      const spy = Object.create(real) as SessionsService;
+      spy.launch = launch;
+      return spy;
+    });
+    await sendLetter(workId, target);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'sleeping', 5000);
+    await settle(200);
+    expect(launch).not.toHaveBeenCalled();
+
+    // Новый агент записан с разговором (как после замены): без `switched` удержание осталось бы до живого процесса.
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((s) => s.id === target);
+      if (session !== undefined) session.providerSessionId = providerSessionId;
+    });
+    await settle(300);
+    expect(launch).not.toHaveBeenCalled();
+    wake.switched(ref);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+  }, 20_000);
+
+  it('5-sw3: письмо поднимает сессию, ждущую нового агента после отказа замены (ревью №8) — подъём без указателя в argv', async () => {
+    const { workId, target, providerSessionId } = await sleepingPair();
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((s) => s.id === target);
+      if (session === undefined) return;
+      session.previousAgents = [{
+        provider: 'claude', model: null, effort: null, providerSessionId, startedAt: null, endedAt: new Date().toISOString(),
+        reason: 'limit', requestedBy: 'human', carried: 'handover',
+      }];
+      session.providerSessionId = null;
+    });
+    const ref = { projectPath: project, workId, sessionId: target };
+    const launch = vi.fn(async () => 'started' as const);
+    await resumeRig({}, (real) => {
+      const spy = Object.create(real) as SessionsService;
+      spy.launch = launch;
+      return spy;
+    });
+    await sendLetter(workId, target);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+    // `launch` сессий сам переведёт подъём в запуск с пакетом; указатель уйдёт после первого простоя, не в argv.
+    expect(launch).toHaveBeenCalledWith(ref, 'resume', { by: 'wake', launchClass: 'mail' });
+  }, 20_000);
+
+  it('5-pm2: битый providers.json не роняет хост (ревью №3): провайдер считается на месте, подъём отчитывается сбоем', async () => {
+    const { workId, target } = await sleepingPair();
+    await writeFile(path.join(home, 'providers.json'), '{ not json');
+    const ref = { projectPath: project, workId, sessionId: target };
+    const { activity } = await resumeRig();
+    await sendLetter(workId, target);
+    await waitFor(() => notices('resume-failed').length > 0, 8000);
+    expect(activity.get(ref)?.metrics?.mailWaiting).not.toBe('provider-missing');
+  }, 20_000);
+
   it('5: седьмой подъём за час — письмо ждёт, приходит resume-limit один раз', async () => {
     const { workId, target } = await sleepingPair();
     const ref = { projectPath: project, workId, sessionId: target };
@@ -1053,7 +1181,7 @@ describe('WakeService: подъём спящей письмом', () => {
     // Согласие пришло: `retry` заново считает письма спящей неуказанными — подъём с указателем на оба.
     second.retry(ref);
     await waitFor(() => launches.length > 0, 5000);
-    expect(launches).toEqual([{ mode: 'resume', options: { by: 'wake', prompt: pointer(2) } }]);
+    expect(launches).toEqual([{ mode: 'resume', options: { by: 'wake', prompt: pointer(2), launchClass: 'mail' } }]);
   }, 30_000);
 
   it('6: стаб выходит сразу — отправителю письмо от system, есть resume-failed', async () => {
@@ -1177,6 +1305,341 @@ describe('WakeService: подъём спящей письмом', () => {
     await readArgv(argsFile);
     await waitFor(() => sessions.live(ref), 5000);
   }, 20_000);
+});
+
+/**
+ * Очередь машины (спека сна агентов 4.2): `launch` подъёма ответил `queued` — потолок живых CLI полон либо память на
+ * пределе. Процесса нет, а сбоя нет: письма ждут слота, и подъём продолжит очередь (`retry`), а не каждое событие карты.
+ */
+describe('WakeService: подъём в очереди машины (спека сна агентов 4.2)', () => {
+  it.each([
+    ['retry', (wake: WakeService, ref: SessionRef) => wake.retry(ref)],
+    ['switched', (wake: WakeService, ref: SessionRef) => wake.switched(ref)],
+  ])('1: подъём в очереди — письма ждут без сбоя, новых попыток нет, счёт часа цел; %s начинает новую', async (_name, free) => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    const limiter = new ResumeLimiter(() => 6);
+    const launch = vi.fn<SessionsService['launch']>(async () => 'queued');
+    const { activity, wake } = await resumeRig({ limiter }, (real) => ({ ...real, launch }));
+
+    await sendLetter(workId, target, 'первое', sender);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'queued', 5000);
+    // Пока слота нет, новое письмо новой попытки не рождает: очередь держит запись, а не каждое событие карты.
+    await sendLetter(workId, target, 'второе', sender);
+    await settle(300);
+
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(activity.get(ref)?.metrics?.mailWaiting).toBe('queued');
+    expect(notices('resume-failed')).toEqual([]);
+    expect(notices('resume-limit')).toEqual([]);
+    const waiting = readStoredMap(project, workId);
+    expect(unreadFor(waiting, target)).toHaveLength(2);
+    expect(waiting.messages.some((m) => m.from === SYSTEM)).toBe(false);
+    // Очередь не расходует счёт часа: все шесть подъёмов ещё доступны.
+    for (let i = 0; i < 6; i += 1) expect(limiter.tryTake(ref)).toBe(true);
+    expect(limiter.tryTake(ref)).toBe(false);
+    limiter.release(ref);
+
+    // Слот освободился: очередь зовёт `retry` (после замены агента — `switched`), письма поднимают сессию обычным путём.
+    launch.mockImplementation(async () => 'started');
+    free(wake, ref);
+    await waitFor(() => launch.mock.calls.length === 2, 5000);
+    expect(launch.mock.calls[1]?.[2]).toEqual({ by: 'wake', prompt: pointer(2), launchClass: 'mail' });
+  }, 30_000);
+
+  it('2: класс запуска считается по всем будящим письмам: письмо человека и более новое письмо агента дают human', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    const launch = vi.fn<SessionsService['launch']>(async () => 'queued');
+    const { activity, wake } = await resumeRig({}, (real) => ({ ...real, launch }));
+
+    await sendLetter(workId, target, 'от человека', HUMAN);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'queued', 5000);
+
+    // Письмо агента пришло позже, но подъём уже стоит классом human: новой попытки нет, а когда очередь позовёт `retry`,
+    // пачка несёт оба письма, и среди них по-прежнему письмо человека.
+    await sendLetter(workId, target, 'от агента', sender);
+    await settle(300);
+    expect(launch).toHaveBeenCalledTimes(1);
+    wake.retry(ref);
+    await waitFor(() => launch.mock.calls.length === 2, 5000);
+    expect(launch.mock.calls[1]?.[2]).toEqual({ by: 'wake', prompt: pointer(2), launchClass: 'human' });
+  }, 30_000);
+
+  it('3: письмо одного человека — класс human, и сразу при первом подъёме', async () => {
+    const { workId, target } = await sleepingPair();
+    const launch = vi.fn<SessionsService['launch']>(async () => 'started');
+    await resumeRig({}, (real) => ({ ...real, launch }));
+
+    await sendLetter(workId, target, 'от человека', HUMAN);
+    await waitFor(() => launch.mock.calls.length === 1, 5000);
+    expect(launch.mock.calls[0]?.[2]).toEqual({ by: 'wake', prompt: pointer(1), launchClass: 'human' });
+  }, 20_000);
+
+  it('4: сессию подняли мимо очереди — письма не указаны, и живой процесс снимает очередь: после Stop новое письмо снова поднимает', async () => {
+    setEnv('STUB_READY_HOOK', '1');
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    const launch = vi.fn<SessionsService['launch']>(async () => 'queued');
+    const { activity, sessions, stream } = await resumeRig({}, (real) => ({ ...real, launch }));
+
+    await sendLetter(workId, target, 'пришло в очереди', sender);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'queued', 5000);
+
+    // Человек поднял сессию сам, мимо очереди: письма очередью не указаны, и будильник печатает указатель в живой процесс.
+    await sessions.launch(ref, 'resume', { by: 'human' });
+    await waitFor(() => stream().includes(`echo: ${pointer(1)}`), 8000);
+
+    // Stop человека: сессия снова спит, прежнее письмо считается указанным, а новое поднимает её — очередь не держит.
+    await sessions.stop(ref);
+    await settle(500);
+    await sendLetter(workId, target, 'пришло после Stop', sender);
+    await waitFor(() => launch.mock.calls.length === 2, 5000);
+  }, 30_000);
+
+  it('5: подъём стоит в очереди классом mail, и пришло письмо человека — новая попытка сразу, классом human, без retry', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    const launch = vi.fn<SessionsService['launch']>(async () => 'queued');
+    const { activity } = await resumeRig({}, (real) => ({ ...real, launch }));
+
+    await sendLetter(workId, target, 'от агента', sender);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'queued', 5000);
+    expect(launch.mock.calls[0]?.[2]).toEqual({ by: 'wake', prompt: pointer(1), launchClass: 'mail' });
+
+    // Письмо человека не ждёт `retry` в хвосте писем: класс выше, и очередь поднимет запись (`mergeQueued`).
+    await sendLetter(workId, target, 'от человека', HUMAN);
+    await waitFor(() => launch.mock.calls.length === 2, 5000);
+    expect(launch.mock.calls[1]?.[2]).toEqual({ by: 'wake', prompt: pointer(2), launchClass: 'human' });
+
+    // Очередь снова ответила `queued`: теперь подъём стоит классом human, и ещё письма новых попыток не рождают.
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'queued', 5000);
+    await sendLetter(workId, target, 'ещё от агента', sender);
+    await settle(300);
+    expect(launch).toHaveBeenCalledTimes(2);
+  }, 30_000);
+
+  it('6: подъём стоит в очереди классом human, и пришло ещё письмо человека — новой попытки нет', async () => {
+    const { workId, target } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    const launch = vi.fn<SessionsService['launch']>(async () => 'queued');
+    const { activity } = await resumeRig({}, (real) => ({ ...real, launch }));
+
+    await sendLetter(workId, target, 'от человека', HUMAN);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'queued', 5000);
+    expect(launch.mock.calls[0]?.[2]).toEqual({ by: 'wake', prompt: pointer(1), launchClass: 'human' });
+
+    // Класс уже высший: запись очереди держит место, и второе письмо человека новой попытки не просит.
+    await sendLetter(workId, target, 'ещё от человека', HUMAN);
+    await settle(300);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(activity.get(ref)?.metrics?.mailWaiting).toBe('queued');
+    expect(notices('resume-limit')).toEqual([]);
+  }, 20_000);
+
+  it('7: письмо человека, помеченное удалённым, класс не поднимает — подъём остаётся в очереди, новых попыток нет', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    let other = '';
+    await updateMap(project, workId, (map) => {
+      other = addSession(map, { provider: 'claude', label: 'третья', task: 'ждать' }).id;
+    });
+    const launch = vi.fn<SessionsService['launch']>(async () => 'queued');
+    const { activity } = await resumeRig({}, (real) => ({ ...real, launch }));
+
+    await sendLetter(workId, target, 'от агента', sender);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'queued', 5000);
+
+    // Письмо человека двоим, и второго адресата удаляют: письмо помечено `deleted` и у `target` остаётся непрочитанным,
+    // но будильник его не считает (`deliveryAction`) — значит, и класс запуска от него не растёт.
+    await updateMap(project, workId, (map, letters) => {
+      letters.add({ roomId: null, kind: 'note', from: HUMAN, to: [target, other], text: 'от человека двоим' });
+      letters.flagDeleted(other);
+    });
+    await settle(300);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(activity.get(ref)?.metrics?.mailWaiting).toBe('queued');
+  }, 20_000);
+});
+
+/**
+ * Сон агентов (спека 2026-10-30, 4.1): сессию, которую усыпил хост, письмо поднимает и после перезапуска хоста, и сверх
+ * `resumeRate`, не тратя слот часа; остановленную человеком будильник считает по-прежнему.
+ */
+describe('WakeService: усыплённая хостом сессия (сон агентов, 4.1)', () => {
+  /** Помечает спящую сессию усыплённой хостом: `autoSleep` лежит в карте так, как его оставляет `transitionSession`. */
+  async function sleptByHost(workId: string, sessionId: string): Promise<void> {
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((candidate) => candidate.id === sessionId);
+      if (session !== undefined) session.autoSleep = { reason: 'idle', at: new Date().toISOString(), waitTarget: null };
+    });
+  }
+  /** Сервис сессий, у которого `launch` — подделка: настоящий подъём не нужен, важно лишь, что будильник его потребовал. */
+  const withLaunch = (launch: SessionsService['launch']) => (real: SessionsService): SessionsService => {
+    const spy = Object.create(real) as SessionsService;
+    spy.launch = launch;
+    return spy;
+  };
+
+  it('10: после старта хоста письмо поднимает усыплённую хостом сессию', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    await sleptByHost(workId, target);
+    // Письмо легло, пока будильника не было: на старте он встречает его как лежавшее (`ensureKnown`).
+    await sendLetter(workId, target, 'проснись', sender);
+    const launch = vi.fn(async () => 'started' as const);
+    await resumeRig({}, withLaunch(launch));
+
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+    expect(launch).toHaveBeenCalledWith(ref, 'resume', { by: 'wake', prompt: pointer(1), launchClass: 'mail' });
+  }, 20_000);
+
+  it('11: после старта хоста остановленную человеком письмо не поднимает, как и раньше; новое письмо поднимает', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    await sendLetter(workId, target, 'лежало до старта', sender);
+    const launch = vi.fn(async () => 'started' as const);
+    await resumeRig({}, withLaunch(launch));
+
+    await settle(500);
+    expect(launch).not.toHaveBeenCalled();
+
+    // Контроль: стенд исправен, подъём не заперт навсегда.
+    await sendLetter(workId, target, 'новое', sender);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+  }, 20_000);
+
+  it('12: усыплённую хостом поднимают семь писем за час: лимитер на шесть не мешает, слот часа не берётся', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    await sleptByHost(workId, target);
+    const limiter = new ResumeLimiter(() => 6);
+    const launch = vi.fn(async () => 'started' as const);
+    await resumeRig({ limiter }, withLaunch(launch));
+
+    for (let i = 1; i <= 7; i += 1) {
+      await sendLetter(workId, target, `письмо ${i}`, sender);
+      await waitFor(() => launch.mock.calls.length === i, 5000);
+    }
+
+    expect(notices('resume-limit')).toEqual([]);
+    // Слот часа не взят ни разу: все шесть подъёмов по-прежнему доступны.
+    for (let i = 0; i < 6; i += 1) expect(limiter.tryTake(ref)).toBe(true);
+    expect(limiter.tryTake(ref)).toBe(false);
+  }, 30_000);
+
+  it('13: поднять нечем (нет id разговора) — у усыплённой хостом слот не взят, и чужой не возвращается', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    await updateMap(project, workId, (map) => {
+      const session = map.sessions.find((candidate) => candidate.id === target);
+      if (session !== undefined) session.providerSessionId = null;
+    });
+    await sleptByHost(workId, target);
+    // Пять подъёмов за этот час уже сделаны: возврат без своего слота вернул бы один из них.
+    const limiter = new ResumeLimiter(() => 6);
+    for (let i = 0; i < 5; i += 1) expect(limiter.tryTake(ref)).toBe(true);
+    const launch = vi.fn(async () => 'started' as const);
+    const { activity } = await resumeRig({ limiter }, withLaunch(launch));
+
+    await sendLetter(workId, target, 'проснись', sender);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'sleeping', 5000);
+    await settle(200);
+
+    expect(launch).not.toHaveBeenCalled();
+    // Пять взятых на месте: шестой есть, седьмого нет.
+    expect(limiter.tryTake(ref)).toBe(true);
+    expect(limiter.tryTake(ref)).toBe(false);
+  }, 20_000);
+
+  it('14: запуск удержан (held) — у усыплённой хостом слот не взят, и чужой не возвращается', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    await sleptByHost(workId, target);
+    const limiter = new ResumeLimiter(() => 6);
+    for (let i = 0; i < 5; i += 1) expect(limiter.tryTake(ref)).toBe(true);
+    const launch = vi.fn(async () => 'held' as const);
+    const { activity } = await resumeRig({ limiter }, withLaunch(launch));
+
+    await sendLetter(workId, target, 'проснись', sender);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'folder-trust', 5000);
+    await settle(200);
+
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(limiter.tryTake(ref)).toBe(true);
+    expect(limiter.tryTake(ref)).toBe(false);
+  }, 20_000);
+
+  /**
+   * Живая сессия получает письмо, и её процесс останавливают: настоящий `sessions.stop`, выход процесса и запись `sleeping` в карту.
+   * `mark` — хост уже поставил отметку «засыпает» (`autoSleepPending`), письмо ограда не выдаёт, и оно остаётся непрочитанным;
+   * иначе остановка — как кнопка Stop человека. `hooks` — хуки доходят, и будильник успевает напечатать указатель в умирающий
+   * процесс: письмо уже «указано», но агент его так и не прочёл.
+   */
+  async function stoppedWithLetter(options: { mark: boolean; hooks: boolean }) {
+    if (options.hooks) setEnv('STUB_READY_HOOK', '1');
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    const session = (): WorkSession | undefined => readStoredMap(project, workId).sessions.find((candidate) => candidate.id === target);
+    const launch = vi.fn(async () => 'started' as const);
+    const { sessions, stream } = await resumeRig({}, withLaunch(launch));
+    await sessions.launch(ref, 'resume', { by: 'human' });
+    await waitFor(() => sessions.live(ref) && stream().includes('STUB READY') && session()?.lifecycle === 'active', 5000);
+
+    if (options.mark) {
+      await updateMap(project, workId, (map) => {
+        const found = map.sessions.find((candidate) => candidate.id === target);
+        if (found !== undefined) found.autoSleepPending = { reason: 'idle', at: new Date().toISOString(), waitTarget: null };
+      });
+    }
+    await sendLetter(workId, target, 'пришло перед остановкой', sender);
+    if (options.hooks) await waitFor(() => stream().includes(`echo: ${pointer(1)}`), 5000);
+    else await settle(200);
+    // До остановки подъёма нет: живую письмо не поднимает.
+    expect(launch).not.toHaveBeenCalled();
+
+    await sessions.stop(ref);
+    return { launch, ref, workId, target, sender, session };
+  }
+
+  it('15: письмо пришло, пока стояла отметка «засыпает»: процесс вышел, карта стала sleeping и autoSleep — сессию поднимает указатель', async () => {
+    const { launch, ref, session } = await stoppedWithLetter({ mark: true, hooks: false });
+
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+    expect(launch).toHaveBeenCalledWith(ref, 'resume', { by: 'wake', prompt: pointer(1), launchClass: 'mail' });
+    expect(session()).toMatchObject({ lifecycle: 'sleeping', autoSleep: { reason: 'idle' } });
+    expect(session()).not.toHaveProperty('autoSleepPending');
+  }, 30_000);
+
+  it('16: то же, но указатель успел уйти в умирающий процесс: письмо снова указывается, сессию поднимает', async () => {
+    const { launch, ref, session } = await stoppedWithLetter({ mark: true, hooks: true });
+
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+    expect(launch).toHaveBeenCalledWith(ref, 'resume', { by: 'wake', prompt: pointer(1), launchClass: 'mail' });
+    expect(session()).toMatchObject({ lifecycle: 'sleeping', autoSleep: { reason: 'idle' } });
+  }, 30_000);
+
+  it('17: то же без отметки (Stop человека): письмо, лежавшее при выходе, сессию не поднимает, как и раньше; новое письмо поднимает', async () => {
+    const { launch, workId, target, sender, session } = await stoppedWithLetter({ mark: false, hooks: false });
+
+    await settle(500);
+    expect(launch).not.toHaveBeenCalled();
+    expect(session()?.lifecycle).toBe('sleeping');
+    expect(session()?.autoSleep ?? null).toBeNull();
+
+    // Контроль: стенд исправен, подъём не заперт навсегда.
+    await sendLetter(workId, target, 'новое', sender);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+  }, 30_000);
+
+  it('18: Stop человека после того, как указатель ушёл в процесс: письмо считается указанным, подъёма нет', async () => {
+    const { launch, workId, target, sender } = await stoppedWithLetter({ mark: false, hooks: true });
+
+    await settle(500);
+    expect(launch).not.toHaveBeenCalled();
+
+    await sendLetter(workId, target, 'новое', sender);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+  }, 30_000);
 });
 
 /** Работа с тремя живыми сессиями хоста; `events/` заведён, как при настоящем запуске. */
@@ -1316,7 +1779,14 @@ describe('WakeService: комнаты (3.5)', () => {
     const { workId, ids } = await trio();
     const [a, b, c] = ids;
     const roomId = await createHumanRoom({ projectPath: project, workId, title: 'Созвон', members: [a, b] });
-    const streams = await trioRig(workId, ids);
+    const streams = await trioRig(workId, ids, { pointerTimeoutMs: 300 });
+
+    // Новый процесс получает указатель на письма, ждавшие его: у приглашения в комнату свой указатель при старте.
+    // Стаб хода не начинает, указатель выходит по таймауту; приглашение так и не прочитано, поэтому следующий его считает.
+    const invitation = `echo: ${inRoom(1, roomId, 'Созвон')}`;
+    await waitFor(() => streams.get(a)?.().includes(invitation) === true, 3000);
+    await waitFor(() => streams.get(b)?.().includes(invitation) === true, 3000);
+    await settle(500);
 
     await sendHumanLetter({ projectPath: project, workId, roomId, to: [], text: 'всем', kind: 'decision' });
 
@@ -1444,6 +1914,7 @@ describe('возврат после сброса лимита', () => {
     tasks: [],
     waitingFor: null,
     heldByBackground: false,
+    runningBackground: [],
     turnEndedAt: null,
     turnBoundaryAt: null,
     lastEventAt: new Date(Date.now()).toISOString(),
@@ -1960,4 +2431,379 @@ describe('возврат после сброса лимита', () => {
     await rig.advance(CODEX_SUBMIT_DELAY_MS);
     expect(rig.written.at(-1)).toBe('\r');
   });
+});
+
+describe('WakeService: wake-blocked', () => {
+  const REASON = 'role-provider-mismatch';
+
+  /** Спящая `s-01`, отправитель `s-02` и ведущий `s-03` общей комнаты с адресатом; подъём всегда падает с `REASON`. */
+  async function blockedSetup(): Promise<{
+    workId: string;
+    target: string;
+    sender: string;
+    lead: string;
+    roomId: string;
+    ref: SessionRef;
+    launches: () => number;
+    rig: ResumeRig;
+  }> {
+    const { workId, target, sender } = await sleepingPair();
+    let lead = '';
+    let roomId = '';
+    await updateMap(project, workId, (map) => {
+      lead = addSession(map, { provider: 'claude', label: 'ведущий', task: 'вести' }).id;
+      roomId = addRoom(map, { title: 'Комната', creator: HUMAN, members: [target, lead], lead }).id;
+    });
+    let launched = 0;
+    const rig = await resumeRig({}, (real) => ({
+      ...real,
+      launch: async () => {
+        launched += 1;
+        throw new Error(REASON);
+      },
+    }));
+    return { workId, target, sender, lead, roomId, ref: { projectPath: project, workId, sessionId: target }, launches: () => launched, rig };
+  }
+
+  const parleyLetters = (workId: string) =>
+    readStoredMap(project, workId)
+      .messages.filter((m) => m.from === PARLEY)
+      .map((m) => ({ to: m.to, roomId: m.roomId, text: m.text }))
+      .sort((a, b) => String(a.to[0]).localeCompare(String(b.to[0])));
+
+  it('два сбоя подряд — поле, одно уведомление, по письму ведущему и отправителю; третье письмо не поднимает', async () => {
+    const { workId, target, sender, lead, roomId, ref, launches, rig } = await blockedSetup();
+
+    await sendLetter(workId, target, 'первое', sender);
+    await waitFor(() => notices('resume-failed').length === 1, 8000);
+    // Первый сбой — как раньше: письмо `system` отправителю и обычное уведомление, поля ещё нет.
+    expect(noticeTexts('resume-failed')).toEqual([`S01 did not resume: ${REASON}`]);
+    expect(readStoredMap(project, workId).sessions.find((s) => s.id === target)?.wakeBlocked ?? null).toBeNull();
+    expect(parleyLetters(workId)).toEqual([]);
+
+    await sendLetter(workId, target, 'второе', sender);
+    await waitFor(() => notices('resume-failed').length === 2, 8000);
+    await settle(300);
+
+    expect(launches()).toBe(2);
+    expect(readStoredMap(project, workId).sessions.find((s) => s.id === target)?.wakeBlocked?.reason).toBe(REASON);
+    expect(noticeTexts('resume-failed')[1]).toBe(
+      `S01 cannot be woken (${REASON}); messages to it are held. Resume it by hand or continue it on another provider.`,
+    );
+    expect(parleyLetters(workId)).toEqual([
+      { to: [sender], roomId: null, text: `@s01 cannot be woken (${REASON}); your message is held.` },
+      { to: [lead], roomId, text: `@s01 cannot be woken (${REASON}); messages to it are held.` },
+    ]);
+    expect(rig.activity.get(ref)?.metrics?.mailWaiting).toBe('wake-blocked');
+
+    // Третье письмо: ни подъёма, ни писем `parley`, ни уведомлений.
+    await sendLetter(workId, target, 'третье', sender);
+    await settle(500);
+    expect(launches()).toBe(2);
+    expect(parleyLetters(workId)).toHaveLength(2);
+    expect(notices('resume-failed')).toHaveLength(2);
+    expect(rig.activity.get(ref)?.metrics?.mailWaiting).toBe('wake-blocked');
+  }, 30_000);
+
+  it('старт процесса снимает: после active и сна новое письмо поднимает снова', async () => {
+    const { workId, target, sender, launches } = await blockedSetup();
+    await sendLetter(workId, target, 'первое', sender);
+    await waitFor(() => notices('resume-failed').length === 1, 8000);
+    await sendLetter(workId, target, 'второе', sender);
+    await waitFor(() => notices('resume-failed').length === 2, 8000);
+    expect(launches()).toBe(2);
+
+    await updateMap(project, workId, (map) => {
+      transitionSession(map, target, 'active');
+      transitionSession(map, target, 'sleeping');
+    });
+    expect(readStoredMap(project, workId).sessions.find((s) => s.id === target)?.wakeBlocked ?? null).toBeNull();
+
+    await sendLetter(workId, target, 'третье', sender);
+    await waitFor(() => launches() === 3, 8000);
+  }, 30_000);
+
+  it('перезапуск хоста — одна свежая попытка; её сбой не пишет писем и уведомлений, дальше подъёма нет', async () => {
+    const { workId, target, sender, ref, rig: first } = await blockedSetup();
+    await sendLetter(workId, target, 'первое', sender);
+    await waitFor(() => notices('resume-failed').length === 1, 8000);
+    await sendLetter(workId, target, 'второе', sender);
+    await waitFor(() => notices('resume-failed').length === 2, 8000);
+    await waitFor(() => first.works.entry(project, workId)?.map.sessions.find((s) => s.id === target)?.wakeBlocked != null, 5000);
+
+    // «Перезапуск»: прежнего будильника нет, новый стартует над той же картой с полем `wakeBlocked`.
+    first.wake.stop();
+    let launched = 0;
+    const second = createWakeService(
+      fakeHost(),
+      first.works,
+      first.activity,
+      first.pty,
+      {
+        launch: async () => {
+          launched += 1;
+          throw new Error(REASON);
+        },
+      },
+      { enterDelayMs: 30 },
+    );
+    stoppers.push(async () => second.stop());
+    second.start();
+    await settle(300);
+    expect(launched).toBe(0);
+
+    await sendLetter(workId, target, 'после перезапуска', sender);
+    await waitFor(() => launched === 1, 8000);
+    await settle(500);
+    expect(parleyLetters(workId)).toHaveLength(2);
+    expect(notices('resume-failed')).toHaveLength(2);
+    expect(readStoredMap(project, workId).sessions.find((s) => s.id === target)?.wakeBlocked?.reason).toBe(REASON);
+    expect(first.activity.get(ref)?.metrics?.mailWaiting).toBe('wake-blocked');
+
+    await sendLetter(workId, target, 'ещё одно', sender);
+    await settle(500);
+    expect(launched).toBe(1);
+    expect(parleyLetters(workId)).toHaveLength(2);
+    expect(notices('resume-failed')).toHaveLength(2);
+  }, 40_000);
+
+  it('перезапуск хоста: свежая попытка запускает процесс, он выходит без хуков — поле вернулось, писем и уведомлений не прибавилось', async () => {
+    const { workId, target, sender, ref, rig: first } = await blockedSetup();
+    await sendLetter(workId, target, 'первое', sender);
+    await waitFor(() => notices('resume-failed').length === 1, 8000);
+    await sendLetter(workId, target, 'второе', sender);
+    await waitFor(() => notices('resume-failed').length === 2, 8000);
+    await waitFor(() => first.works.entry(project, workId)?.map.sessions.find((s) => s.id === target)?.wakeBlocked != null, 5000);
+
+    // «Перезапуск»: новый будильник над той же картой, а подъём теперь настоящий — процесс стартует и выходит без хуков.
+    first.wake.stop();
+    setEnv('STUB_EXIT_AFTER_MS', '10');
+    const second = createWakeService(fakeHost(), first.works, first.activity, first.pty, first.sessions, { enterDelayMs: 30 });
+    stoppers.push(async () => second.stop());
+    second.start();
+    await settle(300);
+
+    const blockedLogs = (): number =>
+      logInfos.filter((entry) => entry.message === 'будильник: письма ждут' && entry.reason === 'wake-blocked').length;
+    const before = blockedLogs();
+    await sendLetter(workId, target, 'после перезапуска', sender);
+    // Сбой свежей попытки приходит ранним выходом; после него будильник снова публикует wake-blocked.
+    await waitFor(() => blockedLogs() > before, 10_000);
+    await settle(500);
+
+    expect(readStoredMap(project, workId).sessions.find((s) => s.id === target)?.wakeBlocked?.reason).toMatch(/^the process exited with code/);
+    expect(parleyLetters(workId)).toHaveLength(2);
+    expect(notices('resume-failed')).toHaveLength(2);
+    expect(first.activity.get(ref)?.metrics?.mailWaiting).toBe('wake-blocked');
+  }, 40_000);
+});
+
+describe('WakeService: повтор указателя', () => {
+  const journalOf = (workId: string, sessionId: string): string =>
+    path.join(workPaths(project, workId).events, `${sessionId}.jsonl`);
+  const hookLine = (name: string): string => `${JSON.stringify({ hook_event_name: name })}\n`;
+  const append = (file: string, text: string): Promise<void> => writeFile(file, text, { flag: 'a' });
+  /**
+   * Сколько раз стаб ответил эхом на указатель с `count` письмами: строка эха кончается указателем, а начаться может с
+   * оставшегося в поле текста — поэтому ищем указатель внутри строки `echo:`, а не сразу за ней.
+   */
+  const echoes = (stream: string, count: number): number =>
+    (stream.match(new RegExp(`echo: [^\\r\\n]*New messages \\(${count}\\)\\. Call check_inbox\\.`, 'g')) ?? []).length;
+  const storedBlock = (workId: string, sessionId: string) =>
+    readStoredMap(project, workId).sessions.find((candidate) => candidate.id === sessionId)?.wakeBlocked ?? null;
+
+  it('таймаут: повтор через паузу, после третьего — wake-blocked живой сессии, письма не печатаются', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { stream, ref, activity } = await rig(sessionId, workId, {}, { pointerTimeoutMs: 300, pointerRearmMs: [200, 400] });
+
+    await sendLetter(workId, sessionId);
+    await waitFor(() => storedBlock(workId, sessionId) !== null, 10_000);
+    // Дольше самой длинной паузы повтора: четвёртого указателя быть не должно.
+    await settle(800);
+
+    expect(storedBlock(workId, sessionId)?.reason).toBe('no turn after 3 message pointers');
+    expect(echoes(stream(), 1)).toBe(3);
+    // Три обычных уведомления о таймауте и одно — о блокировке тем же видом `pointer-timeout`.
+    expect(noticeTexts('pointer-timeout')).toEqual([
+      `session ${sessionId} did not start a turn after the pointer`,
+      `session ${sessionId} did not start a turn after the pointer`,
+      `session ${sessionId} did not start a turn after the pointer`,
+      `${sessionTag(sessionId)} cannot be woken (no turn after 3 message pointers); messages to it are held. Resume it by hand or continue it on another provider.`,
+    ]);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'wake-blocked', 3000);
+
+    // Новое письмо живую заблокированную сессию не тревожит.
+    await sendLetter(workId, sessionId, 'второе');
+    await settle(500);
+    expect(echoes(stream(), 2)).toBe(0);
+  }, 30_000);
+
+  it('живая wake-blocked снимается начавшимся ходом: поле убрано, ждавшие письма получают указатель после хода', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { stream, ref, activity } = await rig(sessionId, workId, {}, { pointerTimeoutMs: 150, pointerRearmMs: [100, 100] });
+
+    await sendLetter(workId, sessionId);
+    await waitFor(() => storedBlock(workId, sessionId) !== null, 10_000);
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'wake-blocked', 3000);
+    expect(echoes(stream(), 1)).toBe(3);
+
+    // Сессия ответила: ход начался.
+    await append(journalOf(workId, sessionId), hookLine('UserPromptSubmit'));
+    await waitFor(() => storedBlock(workId, sessionId) === null, 5000);
+    // Ход кончился, письмо так и не прочитано — один новый указатель на него.
+    await append(journalOf(workId, sessionId), hookLine('Stop'));
+    // Не меньше четырёх: без хода по новому указателю его таймаут снова повторит набор (так и задумано), точное число зависит от пауз.
+    await waitFor(() => echoes(stream(), 1) >= 4, 5000);
+  }, 30_000);
+
+  it('остановка будильника снимает таймер повтора: после паузы второго указателя нет', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { stream, wake } = await rig(sessionId, workId, {}, { pointerTimeoutMs: 150, pointerRearmMs: [400] });
+
+    await sendLetter(workId, sessionId);
+    await waitFor(() => noticeTexts('pointer-timeout').length === 1, 5000);
+    wake.stop();
+    await settle(700);
+
+    expect(echoes(stream(), 1)).toBe(1);
+  }, 30_000);
+
+  it('ввод человека: второго указателя нет, пока поле не отправлено; после хода указатель уходит один раз', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { stream, pty, ref, activity } = await rig(sessionId, workId, {}, { enterDelayMs: 300 });
+
+    await sendLetter(workId, sessionId);
+    await waitFor(() => stream().includes(pointer(1)), 3000);
+    pty.input(ref, 'X');
+    await waitFor(() => noticeTexts('pointer-cancelled').length === 1, 3000);
+
+    await sendLetter(workId, sessionId, 'второе');
+    await waitFor(() => activity.get(ref)?.metrics?.mailWaiting === 'draft', 3000);
+    // Человек отправил поле (черновика в трекере больше нет), но хода хост ещё не видел: наш текст всё ещё «в поле».
+    pty.input(ref, '\r');
+    await settle(700);
+    expect(activity.get(ref)?.metrics?.mailWaiting).toBe('draft');
+    expect(echoes(stream(), 2)).toBe(0);
+
+    await append(journalOf(workId, sessionId), hookLine('UserPromptSubmit'));
+    await waitFor(() => activity.get(ref)?.activity.activity === 'working', 3000);
+    await append(journalOf(workId, sessionId), hookLine('Stop'));
+    await waitFor(() => echoes(stream(), 2) === 1, 5000);
+    await settle(500);
+    expect(echoes(stream(), 2)).toBe(1);
+  }, 30_000);
+
+  it('диалог за паузу Enter: конец идущего хода поле не освобождает, ход после простоя — освобождает', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { stream, ref, activity } = await rig(sessionId, workId, {}, { enterDelayMs: 600 });
+    const journal = journalOf(workId, sessionId);
+
+    await sendLetter(workId, sessionId);
+    await waitFor(() => stream().includes(pointer(1)), 3000);
+    await append(journal, hookLine('PermissionRequest'));
+    await waitFor(() => noticeTexts('pointer-cancelled').length === 1, 3000);
+
+    await sendLetter(workId, sessionId, 'второе');
+    await settle(300);
+    expect(echoes(stream(), 2)).toBe(0);
+
+    // Идущий ход кончился: простой, но поле нашим текстом занято — не печатаем.
+    await append(journal, hookLine('Stop'));
+    await waitFor(() => ['idle', 'unseen'].includes(activity.get(ref)?.activity.activity ?? ''), 3000);
+    await settle(500);
+    expect(echoes(stream(), 2)).toBe(0);
+    expect(activity.get(ref)?.metrics?.mailWaiting).toBe('draft');
+
+    // Человек отправил поле — ход начался и кончился: письма снова свободны.
+    await append(journal, hookLine('UserPromptSubmit'));
+    await waitFor(() => activity.get(ref)?.activity.activity === 'working', 3000);
+    await append(journal, hookLine('Stop'));
+    await waitFor(() => echoes(stream(), 2) === 1, 5000);
+  }, 30_000);
+
+  it('Resume человека после старта хоста получает указатель на лежавшее письмо', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const ref = { projectPath: project, workId, sessionId: target };
+    await sendLetter(workId, target, 'лежало до старта', sender);
+    setEnv('STUB_READY_HOOK', '1');
+    const { sessions, stream } = await resumeRig();
+    // Будильник считает лежавшее письмо указанным (Stop человека сессию не поднимает) и не поднимает её.
+    await settle(300);
+    await sessions.launch(ref, 'resume', { by: 'human' });
+    await waitFor(() => stream().includes(`echo: ${pointer(1)}`), 15_000);
+  }, 30_000);
+
+  it('брошенное чтение страниц: один повторный указатель на остаток; прочтённого за ход нет — повтора нет', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { stream, ref, activity } = await rig(sessionId, workId, { STUB_HOOKS: '1', STUB_TURN_MS: '600' });
+
+    await updateMap(project, workId, (map, letters) => {
+      for (const text of ['один', 'два', 'три']) letters.add({ roomId: null, kind: 'note', from: 's-00', to: [sessionId], text });
+    });
+    await waitFor(() => stream().includes(pointer(3)), 5000);
+    await waitFor(() => activity.get(ref)?.activity.activity === 'working', 5000);
+    // Агент за ход прочитал первую страницу — одно письмо; два остались непрочитанными.
+    writeLetters(project, workId, (letters) => {
+      const first = letters.unreadFor(sessionId)[0];
+      if (first !== undefined) letters.markRead(sessionId, [first.id], new Date().toISOString());
+    });
+
+    // Ход кончился (эхо и Stop): остаток выходит из `pointed` один раз — один указатель на два письма.
+    await waitFor(() => echoes(stream(), 2) === 1, 8000);
+    // Ход по новому указателю кончился, ничего не прочитано: третьего указателя нет.
+    await waitFor(() => (stream().match(/echo: /g) ?? []).length === 2, 5000);
+    await settle(800);
+    expect(echoes(stream(), 3)).toBe(1);
+    expect(echoes(stream(), 2)).toBe(1);
+    expect((stream().match(/echo: /g) ?? []).length).toBe(2);
+  }, 30_000);
+
+  it('проигнорированный указатель не повторяется: за ход ничего не прочитано — второго указателя нет', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { stream } = await rig(sessionId, workId, { STUB_HOOKS: '1', STUB_TURN_MS: '300' });
+
+    await updateMap(project, workId, (map, letters) => {
+      for (const text of ['один', 'два', 'три']) letters.add({ roomId: null, kind: 'note', from: 's-00', to: [sessionId], text });
+    });
+    // Ход по указателю кончился эхом и Stop; писем никто не читал.
+    await waitFor(() => echoes(stream(), 3) === 1, 5000);
+    await settle(1200);
+
+    expect((stream().match(/echo: /g) ?? []).length).toBe(1);
+  }, 30_000);
+});
+
+describe('WakeService: черновик держит почту', () => {
+  const draftNotice = (sessionId: string): string =>
+    `Mail for ${sessionTag(sessionId)} is waiting: unsent text in its terminal blocks delivery.`;
+
+  it('черновик дольше срока — одно уведомление, отправителю ничего', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { ref, pty } = await rig(sessionId, workId, {}, { draftNoticeMs: 200 });
+
+    pty.input(ref, 'пр');
+    await sendLetter(workId, sessionId);
+    await waitFor(() => noticeTexts('pointer-cancelled').length === 1, 3000);
+    expect(noticeTexts('pointer-cancelled')).toEqual([draftNotice(sessionId)]);
+
+    // Повтор не чаще часа: дольше срока второго уведомления нет.
+    await settle(600);
+    expect(noticeTexts('pointer-cancelled')).toEqual([draftNotice(sessionId)]);
+    const map = readStoredMap(project, workId);
+    expect(map.messages.some((m) => m.from === SYSTEM || m.from === PARLEY)).toBe(false);
+  }, 30_000);
+
+  it('черновик отправлен до срока — уведомления нет', async () => {
+    const { workId, sessionId } = await activeSession();
+    const { ref, pty, stream } = await rig(sessionId, workId, {}, { draftNoticeMs: 600 });
+
+    pty.input(ref, 'пр');
+    await sendLetter(workId, sessionId);
+    await settle(100);
+    pty.input(ref, '\r');
+    await waitFor(() => stream().includes(pointer(1)), 3000);
+
+    await settle(800);
+    expect(noticeTexts('pointer-cancelled')).toEqual([]);
+  }, 30_000);
 });

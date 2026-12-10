@@ -12,6 +12,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { WindowWorkEntry, WorkSession } from '@parley/core';
 import { App } from './App.js';
 import { createFakeBridge, type FakeBridge } from './test-utils/fake-bridge.js';
+import { worksSyncLifecycle } from './test-utils/works-sync-lifecycle.js';
 import { bufferKey, initialBuffer } from './files/buffer.js';
 import { useFilesStore } from './files/store.js';
 import { EMPTY_HISTORY } from './layout/history.js';
@@ -24,7 +25,7 @@ import { useNoticesStore } from './store/notices.js';
 import { useProvidersStore } from './store/providers.js';
 import { useUiStore } from './store/ui.js';
 import { useWorksStore } from './store/works.js';
-import { refKey, type SessionRef } from '@parley/protocol';
+import { refKey, WORKS_SYNC_FEATURE, type SessionRef } from '@parley/protocol';
 import { DEFAULT_UI } from '../shared/ui-types.js';
 import type { Activity } from '@parley/core';
 import { REQUIRED_METHODS } from './lib/capabilities.js';
@@ -91,7 +92,52 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, '', '/');
   vi.unstubAllGlobals();
+});
+
+describe('App opt-in sync recovery lifetime', () => {
+  it.each(['default', 'old-host'])('preserves the legacy works lifetime for %s', async mode => {
+    window.history.replaceState({}, '', mode === 'old-host' ? '/?worksSync=1' : '/');
+    const main = worksSyncLifecycle(bridge);
+    const connected = mode === 'old-host'
+      ? { state: 'connected' as const, hostVersion: 'old', methods: [], features: [] }
+      : { state: 'connected' as const, hostVersion: 'new', methods: ['works.sync', 'works.mailState'], features: [WORKS_SYNC_FEATURE] };
+    if (mode === 'old-host') bridge.emitStatus(connected);
+    const { unmount } = render(<App />);
+    await act(async () => {});
+    expect(main.subscriptions).toBe(0);
+    expect(bridge.calls.filter(call => call.method === 'works.list')).toHaveLength(1);
+    await act(async () => { bridge.emitStatus({ state: 'disconnected', reason: 'closed' }); });
+    await act(async () => { bridge.emitStatus(connected); });
+    expect(bridge.calls.filter(call => call.method === 'works.list')).toHaveLength(2);
+    unmount();
+    bridge.emitStatus(connected);
+    expect(bridge.calls.filter(call => call.method === 'works.list')).toHaveLength(2);
+  });
+
+  it('keeps committed data and Retry alive after failed automatic recovery, then disposes on unmount', async () => {
+    window.history.replaceState({}, '', '/?worksSync=1');
+    const main = worksSyncLifecycle(bridge);
+    const { unmount } = render(<App />);
+    await act(async () => { await main.reset(); });
+    expect(useWorksStore.getState().entries).toHaveLength(1);
+    await act(async () => { main.failAutomaticRecovery(); });
+    expect(main.automaticAttempts).toBe(1);
+    expect(useWorksStore.getState().mailRepairFailed).toBe(true);
+    expect(useWorksStore.getState().entries).toHaveLength(1);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.common.retry })); });
+    expect(main.explicitAttempts).toBe(1);
+    expect(main.subscriptions).toBe(1);
+    expect(main.unsubscribes).toBe(0);
+    expect(useWorksStore.getState().ready).toBe(true);
+    expect(useWorksStore.getState().mailRepairFailed).toBe(false);
+    expect(useWorksStore.getState().entries[0]?.map.compact?.unread.letters).toBe(3);
+    unmount();
+    expect(main.unsubscribes).toBe(1);
+    useWorksStore.getState().retrySync();
+    expect(main.explicitAttempts).toBe(1);
+  });
 });
 
 describe('App — корневая обёртка окна (раунд исправлений 1, находка B№3)', () => {
@@ -155,10 +201,8 @@ describe('App — провайдеры строки статуса (Organic, 1.1
     expect(screen.getByText('2.2.0')).toBeTruthy();
   });
 
-  it('отказ providers.list — окно живёт, три кнопки подключения приглушены и без выдуманных данных', async () => {
-    const handler = vi.fn(() => {
-      throw new Error('нет метода');
-    });
+  it('отказ providers.list — окно живёт, неподключённые провайдеры не показаны', async () => {
+    const handler = vi.fn(() => { throw new Error('нет метода'); });
     bridge.setHandler('providers.list', handler);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { container } = render(<App />);
@@ -166,22 +210,8 @@ describe('App — провайдеры строки статуса (Organic, 1.1
     expect(handler).toHaveBeenCalledTimes(1);
     expect(useProvidersStore.getState().loaded).toBe(true);
     expect(useProvidersStore.getState().providers).toEqual([]);
-    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button[data-provider-segment]')];
-    expect(buttons.map((button) => button.dataset.providerSegment)).toEqual(['claude', 'codex', 'glm']);
-    for (const [index, name] of ['Claude Code', 'Codex', 'GLM'].entries()) {
-      const button = screen.getByRole('button', { name: `${name} — not connected. Click to connect` });
-      expect(button).toBe(buttons[index]);
-      expect(button.className).toContain('opacity-50');
-      expect(button.getAttribute('title')).toBe(button.getAttribute('aria-label'));
-      expect(button.getAttribute('type')).toBe('button');
-      expect((button as HTMLButtonElement).disabled).toBe(false);
-      expect(button.querySelector('.font-mono')).toBeNull();
-      expect(button.querySelector('[data-limits]')).toBeNull();
-      expect(button.textContent).not.toContain('not found');
-    }
+    expect(container.querySelectorAll('[data-provider-segment]')).toHaveLength(0);
     expect(screen.getByText('Host 0.0.0-test')).toBeTruthy();
-    fireEvent.click(buttons[0]!);
-    expect(screen.getByRole('dialog', { name: 'Claude Code' })).toBeTruthy();
   });
 });
 
@@ -549,14 +579,14 @@ describe('App — тост о новой версии (V6 плана релиз�
     render(<App />);
     await settle();
 
-    act(() => bridge.emitUpdate(update));
+    act(() => bridge.emitUpdateState({ phase: 'available', ...update, canInstall: false }));
 
     expect(toast).toHaveBeenCalledTimes(1);
     expect(toast).toHaveBeenCalledWith('Parley 0.2.0 is available', expect.objectContaining({ id: 'update-available' }));
   });
 
   it('релиз, найденный до подключения, показывается после него — а пока хост не подключён, подписки нет', async () => {
-    bridge.setPendingUpdate(update);
+    bridge.setUpdateState({ phase: 'available', ...update, canInstall: false });
     bridge.emitStatus({ state: 'connecting' });
     render(<App />);
     await settle();
@@ -573,7 +603,7 @@ describe('App — тост о новой версии (V6 плана релиз�
     render(<App />);
     await settle();
 
-    act(() => bridge.emitUpdate(update));
+    act(() => bridge.emitUpdateState({ phase: 'available', ...update, canInstall: false }));
 
     expect(toast).not.toHaveBeenCalled();
   });
@@ -581,7 +611,7 @@ describe('App — тост о новой версии (V6 плана релиз�
   it('смахнутый тост записывает версию в ui.json; новое подключение её уже не показывает', async () => {
     render(<App />);
     await settle();
-    act(() => bridge.emitUpdate(update));
+    act(() => bridge.emitUpdateState({ phase: 'available', ...update, canInstall: false }));
     const options = vi.mocked(toast).mock.calls[0]?.[1] as unknown as { onDismiss: () => void };
 
     act(() => options.onDismiss());
@@ -589,7 +619,7 @@ describe('App — тост о новой версии (V6 плана релиз�
     expect((await bridge.app.loadUi()).dismissedUpdate).toBe('0.2.0');
 
     vi.mocked(toast).mockClear();
-    bridge.setPendingUpdate(update);
+    bridge.setUpdateState({ phase: 'available', ...update, canInstall: false });
     act(() => bridge.emitStatus({ state: 'disconnected', reason: 'Connection to host closed' }));
     act(() => bridge.emitStatus({ state: 'connected', hostVersion: '0.0.0-test', methods: [...REQUIRED_METHODS] }));
     await settle();
@@ -602,7 +632,7 @@ describe('App — тост о новой версии (V6 плана релиз�
   it('«Later» версию в ui.json не записывает; новое подключение тост показывает снова', async () => {
     render(<App />);
     await settle();
-    act(() => bridge.emitUpdate(update));
+    act(() => bridge.emitUpdateState({ phase: 'available', ...update, canInstall: false }));
     const options = vi.mocked(toast).mock.calls[0]?.[1] as unknown as { cancel: { onClick: () => void } };
 
     act(() => options.cancel.onClick());
@@ -610,7 +640,7 @@ describe('App — тост о новой версии (V6 плана релиз�
     expect((await bridge.app.loadUi()).dismissedUpdate).toBeNull();
 
     vi.mocked(toast).mockClear();
-    bridge.setPendingUpdate(update);
+    bridge.setUpdateState({ phase: 'available', ...update, canInstall: false });
     act(() => bridge.emitStatus({ state: 'disconnected', reason: 'Connection to host closed' }));
     act(() => bridge.emitStatus({ state: 'connected', hostVersion: '0.0.0-test', methods: [...REQUIRED_METHODS] }));
     await settle();

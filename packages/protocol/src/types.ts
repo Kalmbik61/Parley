@@ -1,4 +1,4 @@
-import type { AgentPlan, ContextFill, Message, UsageSummary, WindowWorkEntry } from '@parley/core';
+import type { AgentPlan, ContextFill, MachineCapacity, Message, QueuedLaunch, UsageSummary, WindowWorkEntry } from '@parley/core';
 
 /**
  * Лимиты подписки провайдера (спека комнат Organic, 3.5): пятичасовое и недельное окна и время, когда
@@ -35,6 +35,32 @@ export const PROVIDER_CHECK_REASONS = [
   'network',
   'unsupported_response',
 ] as const;
+/**
+ * Новая версия CLI провайдера (`providers.list.update`, спека 2026-11-02): `method` — способ установки
+ * (`standalone`, `npm`, `brew`, `native`, `unknown`), `checkedAt` — ISO-время последнего запроса источника.
+ */
+export interface CliUpdate {
+  latest: string;
+  method: string;
+  checkedAt: string;
+}
+
+/**
+ * Состояние CLI провайдера в `providers.list.cli` (спека Qwen, §4.4): видно всегда, не только когда есть новая версия.
+ * `method` — способ установки (`null`, пока CLI не установлен); `checkedAt` — ISO-время последней проверки источника
+ * (`null` — не проверяли); `lastError` — почему последняя проверка не удалась (`offline`, `http 503`, `parse`).
+ */
+export interface CliStatus {
+  installed: string | null;
+  latest: string | null;
+  method: string | null;
+  checkedAt: string | null;
+  state: 'missing' | 'up-to-date' | 'available' | 'skipped' | 'unknown';
+  lastError: string | null;
+  /** Когда проверка в последний раз удалась; `checkedAt` — последняя попытка, в том числе неудачная. Старый хост поля не шлёт. */
+  lastSuccessAt?: string | null;
+}
+
 export type ProviderCheckReason = (typeof PROVIDER_CHECK_REASONS)[number];
 
 /**
@@ -113,7 +139,10 @@ export interface LiveTask {
  * - `resume-limit` — исчерпан лимит подъёмов в час;
  * - `pending` — сессия ещё не запускалась;
  * - `folder-trust` — запуск Codex удержан до согласия человека на папку проекта (спека 2026-10-21, 4.2);
- * - `settling` — письма несрочные (заметка всем без упоминания): указатель ждёт тишины в комнате.
+ * - `settling` — письма несрочные (заметка всем без упоминания): указатель ждёт тишины в комнате;
+ * - `provider-missing` — провайдера сессии больше нет в реестре: она ждёт, пока человек продолжит её на другом;
+ * - `queued` — запуск сессии стоит в очереди машины: потолок живых CLI полон или память на пределе (спека ёмкости, 4.2);
+ * - `wake-blocked` — два подъёма подряд не удались: будильник сессию больше не поднимает, письма ждут человека.
  */
 export type MailWait =
   | 'busy'
@@ -128,7 +157,10 @@ export type MailWait =
   | 'resume-limit'
   | 'pending'
   | 'folder-trust'
-  | 'settling';
+  | 'settling'
+  | 'provider-missing'
+  | 'queued'
+  | 'wake-blocked';
 
 /**
  * Сжатие контекста сессии (спека 2026-10-15, 5.6): просьба ждёт, пока агент освободится; идёт; закончено, а новой
@@ -137,6 +169,24 @@ export type MailWait =
 export type CompactionPhase = 'pending' | 'running' | 'compacted';
 
 /** Живые цифры сессии для строки статуса и списка — `null`, пока их не видно. */
+/**
+ * Отрезок расхода сессии (спека передачи сессии 5.9): от замены агента до следующей — смена провайдера, аккаунта или
+ * модели. Итог сессии (`LiveMetrics.usage`) — сумма отрезков без двойного счёта прежнего расхода в форке.
+ */
+export interface UsageSegment {
+  provider: string;
+  /** Имя провайдера для людей; удалённый из реестра — его id. */
+  providerLabel: string;
+  model: string | null;
+  /** Начало отрезка; `null` — неизвестно. */
+  from: string | null;
+  /** Конец отрезка; `null` — текущий. */
+  to: string | null;
+  usage: UsageSummary;
+  /** Стоимость по логу провайдера (цена по прайсу, не счёт подписки); `null` — лог её не сообщает. */
+  costUsd: number | null;
+}
+
 export interface LiveMetrics {
   /** План агента; `null` — плана нет. Поля нет у хоста более ранней версии. */
   plan?: AgentPlan | null;
@@ -146,6 +196,8 @@ export interface LiveMetrics {
    * показывает `tokensIn`/`tokensOut` как раньше. Это токены, а не деньги и не доля лимита подписки.
    */
   usage?: UsageSummary;
+  /** Расход по отрезкам, старые первыми, текущий последним (спека передачи сессии 5.9). Нет поля — хост старее или сессию не переводили. */
+  usageSegments?: UsageSegment[];
   /** Вход без кэша; `null` — не известен. */
   tokensIn: number | null;
   tokensOut: number | null;
@@ -175,6 +227,22 @@ export interface LiveMetrics {
   context?: ContextFill | null;
   /** Сжатие контекста (спека 5.6); `null` — ничего. Поля нет у хоста более ранней версии. */
   compaction?: CompactionPhase | null;
+  /**
+   * Письма, которые сессия ещё не забрала, старые первыми: очередь Chat показывает их серыми, пока будильник их держит
+   * (ход, сжатие). Пусто — таких нет. Поля нет у хоста более ранней версии: очередь писем не показывает.
+   */
+  pendingLetters?: PendingLetter[];
+}
+
+/** Незабранное письмо для очереди Chat: только чтобы показать, действий над ним у окна нет. */
+export interface PendingLetter {
+  id: string;
+  /** Id сессии, `human` или `system`. */
+  from: string;
+  /** Комната письма; `null` — прямое письмо. */
+  roomId: string | null;
+  /** Начало текста: длинное хост сокращает с «…». */
+  text: string;
 }
 
 /** Виды уведомлений хоста, для которых не нужен отдельный запрос-ответ. */
@@ -190,23 +258,28 @@ export type NoticeKind =
   | 'parley-md-created'
   | 'parley-md-unreadable'
   | 'parley-md-truncated'
+  | 'global-parley-md-unreadable'
+  | 'global-parley-md-truncated'
   | 'provider-override-gap'
   | 'role-missing'
   | 'memory-truncated'
   | 'memory-unreadable'
+  // Git-репозиторий проекта не удалось проверить: общее состояние проекта (память, бэклог) пропущено.
+  | 'project-context-unavailable'
   | 'plan-effect-failed'
   | 'role-truncated'
   | 'recipe-playbook-truncated'
   | 'pointer-timeout'
   | 'pointer-cancelled'
   | 'resume-failed'
+  | 'kimi-history-partial'
   | 'resume-limit'
   | 'trust-wait'
   // Codex не показал ни `Ready`, ни `Working` за срок после запуска: он на экране входа или доверия к папке,
   // и его проходит человек в терминале Codex. Сессия при этом «нужен ты» (`blocked`), а уведомление называет причину.
   | 'startup-wait'
-  // Вызов code mode Codex (`exec`/`wait`) без вывода дольше своего ожидания и запаса: он ждёт одобрения, которого никто
-  // не видит (в окне Codex в терминале). Сессия «нужен ты» (`blocked`), а уведомление называет причину.
+  // Вызов code mode Codex (`exec`/`wait`) без вывода дольше своего ожидания и запаса или ход завершён с
+  // незавершённой ячейкой. Это диагностическое уведомление; активность и `need` определяют события провайдера.
   | 'codex-call-wait'
   // Скилл `parley` не поставлен в проект: путь уже есть, а создал его не харнесс (или по дороге лежит
   // симлинк). Файл остаётся как есть; окно показывает короткую строку, подробности — в `host.log`.
@@ -219,7 +292,23 @@ export type NoticeKind =
   // подряд (спека застрявших 4.5, 6.3). Окно даёт ему то же уведомление со звуком, что и «нужно действие».
   | 'limit-return-blocked'
   // `codexWriteApprovals = auto`, а Codex старше версии с `approvals_reviewer`: запуск идёт как `terminal` (спека 2026-10-21, 5.2).
-  | 'codex-auto-unsupported';
+  | 'codex-auto-unsupported'
+  // Рой закончил (спека роя v1, 3.3): `ref` — королева, `text` — «Рой sw-NN [тег] готов, 3/5, 4:12» и итог. Для роя, заведённого
+  // человеком или не нашедшим живого адресата-агента; создателю-агенту итог идёт письмом.
+  | 'swarm-done'
+  | 'swarm-failed'
+  // Запуск человека пошёл сверх потолка машины (спека ёмкости, 4.2, «Классы запусков»): `ref` — запущенная сессия.
+  | 'machine-over-limit'
+  // Зависимости не склонированы в новую копию: корень копий на другом томе или не на APFS (раз на проект за запуск хоста).
+  | 'deps-clone-unavailable'
+  // Склонированные зависимости не совпали с lock-файлом копии: агент ставит их сам (раз на проект за запуск хоста).
+  | 'deps-clone-mismatch'
+  // Яд unload_tools Kimi Code 2.8.1 (аудит 2026-11-26): история починена при остановленном процессе, сессия
+  // возобновляется; `text` называет удалённые объявления и резервную копию wire.
+  | 'kimi-unload-repaired'
+  // Автоматическая починка яда unload_tools остановлена: живой процесс, изменившийся wire, предел попыток или
+  // повтор того же инструмента. Резервная копия (если создана) остаётся рядом с wire; сессия ждёт человека.
+  | 'kimi-unload-blocked';
 
 export interface HostNotice {
   kind: NoticeKind;
@@ -245,6 +334,8 @@ export interface SendResult {
   inserted: boolean;
   submitted: boolean;
   reason: SendReason | null;
+  /** The host wrote the provider's native steering key, not a confirmation from the provider. */
+  steered?: true;
 }
 
 /**
@@ -278,9 +369,14 @@ export type ErrorCode =
  *   обновите окно (P35);
  * - `snapshot-too-large` (`internal`) — даже компактный снимок работ не влезает в кадр (тысячи сессий или комнат):
  *   хост его не шлёт, окну остаётся сказать об этом человеку (P35).
+ * - `role-change` (`conflict`) — первый запуск после замены агента отказан: роль read-only на новом провайдере не
+ *   работает (спека 2026-11-12, 2.6); `message` — английский текст хоста с выходом, окно показывает его как есть.
  * - `busy` (`conflict`) — смену модели или effort идущей сессии хост сейчас не делает: агент работает или ждёт
  *   человека, держат фоновые задачи, в поле ввода терминала черновик, ползунок `/effort` уже открыт или идёт
  *   другая смена той же сессии (нормалайзер модели и effort, 5.7–5.8).
+ * - `not-queen` — `swarm_add` вызвала не королева роя; `swarm-closed` — рой в терминальном состоянии; `swarm-member` —
+ *   сессия роя вызвала `create_session` / `create_swarm` или вошла в комнату (спека роя v1, 4);
+ * - `swarms`, `swarm-sessions`, `swarm-concurrent`, `swarm-total` — пороги роёв (`ResourceDeniedCode` в core, спека роя v1, 5).
  */
 export const HOST_ERROR_REASONS = {
   gitMissing: 'git-missing',
@@ -292,6 +388,14 @@ export const HOST_ERROR_REASONS = {
   clientUpgradeRequired: 'client-upgrade-required',
   snapshotTooLarge: 'snapshot-too-large',
   busy: 'busy',
+  roleChange: 'role-change',
+  notQueen: 'not-queen',
+  swarmClosed: 'swarm-closed',
+  swarmMember: 'swarm-member',
+  swarms: 'swarms',
+  swarmSessions: 'swarm-sessions',
+  swarmConcurrent: 'swarm-concurrent',
+  swarmTotal: 'swarm-total',
 } as const;
 
 export type HostErrorReason = (typeof HOST_ERROR_REASONS)[keyof typeof HOST_ERROR_REASONS];
@@ -405,6 +509,8 @@ export interface RoomsMailRoom {
 
 /** Событие `rooms.mail`: письма одной работы за пачку, только окнам с признаком `rooms-mail` (спека rooms.mail 6.3). */
 export interface RoomsMailEvent {
+  /** Только sync-клиентам: требуемая версия структурной карты этой работы, не глобальная ревизия sync и не последняя версия писем. */
+  requiredStructuralVersion?: number;
   projectPath: string;
   workId: string;
   /** Версия работы в базе после этой пачки и до неё (`works.version`). */
@@ -433,4 +539,10 @@ export interface RoomsMailEvent {
    * которых нет в карте. Старый хост поле не шлёт — окно читает отсутствие как пустой список.
    */
   callbackCandidates: Message[];
+}
+
+/** Снимок ёмкости машины для окна (спека 4.5): числа — те же, что у get_capacity; очередь — в порядке compareQueued. */
+export interface CapacitySnapshot {
+  machine: MachineCapacity;
+  queue: Array<{ ref: SessionRef; queued: QueuedLaunch }>;
 }

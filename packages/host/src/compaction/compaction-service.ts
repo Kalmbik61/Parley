@@ -6,7 +6,8 @@
  * в хвосте rollout после печати (опрос раз в 2 с, Codex), выход процесса или таймаут.
  */
 
-import { hookedSince, type RolloutRecord } from '@parley/core';
+import { hostText } from '../host-text.js';
+import { byFamily, hookedSince, type RolloutRecord } from '@parley/core';
 import { COMPACT_MAX_INSTRUCTIONS, refKey } from '@parley/protocol';
 import type { CompactResult, NoticeKind, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
@@ -35,13 +36,17 @@ const CONTROL = /[\x00-\x1f\x7f]+/g;
 /** Последний токен инструкции начинается с `@` или `/` (как `TRAILING_MENU_TOKEN` в pty/codex-input.ts). */
 const TRAILING_MENU_TOKEN = /(?:^|\s)[@/]\S*$/;
 
-/** Строка команды: Codex — голый `/compact` (спека 2.7); фокус — одна строка до 350 знаков, пусто — без фокуса. */
+/**
+ * Строка команды: Codex — голый `/compact` (спека 2.7); фокус — одна строка до 350 знаков, пусто — без фокуса. Qwen Code
+ * compacts with its own `/compress`, without a focus (spec 2026-11-11, 3.4).
+ */
 export function compactCommand(provider: string | null, instructions: string | null): string {
-  if (provider === 'codex' || instructions === null) return '/compact';
+  if (provider !== null && byFamily(provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false })) return '/compress';
+  if (instructions === null || (provider !== null && !byFamily(provider, { claude: true, codex: false, qwen: false, opencode: false, neutral: false }))) return '/compact';
   const line = stripEscapes(instructions).replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
   // Предел (спека 5.3): `/compact ` + 350 знаков кириллицы ≤ 709 байт — ниже порога «вставки» Claude Code.
   if (line.length > COMPACT_MAX_INSTRUCTIONS) {
-    throw new HostError('bad_request', `instructions are longer than ${COMPACT_MAX_INSTRUCTIONS} characters`);
+    throw new HostError('bad_request', hostText('instructionsTooLong', { limit: COMPACT_MAX_INSTRUCTIONS }));
   }
   if (line === '') return '/compact';
   // Хвостовой `@`/`/`-токен открывает меню автодополнения Claude Code, и оно забирает Enter: закрываем пробелом.
@@ -61,9 +66,9 @@ export interface CompactionService {
 }
 
 export interface CompactionDeps {
-  host: Pick<HostContext, 'log' | 'broadcast'>;
+  host: Pick<HostContext, 'log' | 'broadcast' | 'locale'>;
   pty: PtyManager;
-  activity: Pick<ActivityService, 'get' | 'onChange' | 'setCompaction' | 'logFile'>;
+  activity: Pick<ActivityService, 'get' | 'onChange' | 'setCompaction' | 'logFile' | 'qwenBlocked'>;
   exclusive: SwitchLock;
   wake: Pick<WakeService, 'inFlight' | 'enterDelayMs'>;
   timeoutMs?: number;
@@ -76,6 +81,10 @@ export interface CompactionDeps {
 interface Running {
   ref: SessionRef;
   codex: boolean;
+  /** Qwen Code: `/compress` ends with the first `idle_prompt` after its Enter (no PostCompact was observed). */
+  qwen: boolean;
+  /** When the command's Enter went out (ms); `null` — not yet. */
+  submittedAt: number | null;
   done(): void;
 }
 
@@ -102,6 +111,7 @@ export function createCompactionService(deps: CompactionDeps): CompactionService
   function ready(ref: SessionRef, handle: PtyHandle): boolean {
     const state = deps.activity.get(ref)?.activity.activity;
     if (state !== 'idle' && state !== 'unseen') return false;
+    if (deps.activity.qwenBlocked(ref)) return false;
     if (choiceInProgress(ref, { pty: deps.pty, switching: (target) => deps.exclusive.held(target) })) return false;
     if (handle.hasDraft()) return false;
     return !deps.wake.inFlight(ref);
@@ -160,23 +170,33 @@ export function createCompactionService(deps: CompactionDeps): CompactionService
     const settled = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const entry: Running = { ref, codex: handle.provider === 'codex', done: () => release() };
+    const entry: Running = {
+      ref,
+      codex: handle.provider === 'codex',
+      qwen: handle.provider !== null && byFamily(handle.provider, { claude: false, codex: false, qwen: true, opencode: false, neutral: false }),
+      submittedAt: null,
+      done: () => release(),
+    };
     running.set(key, entry);
     publish(ref, 'running');
 
     const run = async (): Promise<void> => {
       const attempt = typeAndSubmit({ pty: deps.pty, enterDelayMs: deps.wake.enterDelayMs }, ref, text, true, {
         hostDraft: true,
-        beforeEnter: () => deps.activity.get(ref)?.activity.activity !== 'blocked',
+        beforeEnter: () => {
+          if (deps.activity.get(ref)?.activity.activity === 'blocked' || deps.activity.qwenBlocked(ref)) return false;
+          entry.submittedAt = Date.now();
+          return true;
+        },
         ...(entry.codex ? { delayMs: CODEX_SUBMIT_DELAY_MS, submitKey: () => KEY_ENTER } : {}),
       });
       const outcome = await attempt.done;
       if (outcome !== 'submitted') {
-        notice('compact-failed', ref, `compaction of ${ref.sessionId} was not sent (${outcome})`);
+        notice('compact-failed', ref, hostText('compactSendFailed', { sessionId: ref.sessionId, outcome }).in(deps.host.locale?.()));
         return;
       }
       const timer = setTimeout(() => {
-        notice('compact-failed', ref, `compaction of ${ref.sessionId} did not report back`);
+        notice('compact-failed', ref, hostText('compactNoResponse', { sessionId: ref.sessionId }).in(deps.host.locale?.()));
         release();
       }, entry.codex ? codexTimeoutMs : timeoutMs);
       const stopPolling = entry.codex ? await pollCodex(entry) : () => undefined;
@@ -211,7 +231,7 @@ export function createCompactionService(deps: CompactionDeps): CompactionService
     if (handle === undefined) {
       pending.delete(key);
       publish(ref, null);
-      notice('compact-cancelled', ref, `${ref.sessionId} stopped — compaction cancelled`);
+      notice('compact-cancelled', ref, hostText('compactCancelled', { sessionId: ref.sessionId }).in(deps.host.locale?.()));
       return false;
     }
     if (!ready(ref, handle)) return false;
@@ -241,7 +261,18 @@ export function createCompactionService(deps: CompactionDeps): CompactionService
     },
     holds: (ref) => pending.has(refKey(ref)) || running.has(refKey(ref)),
     onHook(ref, body) {
-      if (body['hook_event_name'] === 'PostCompact') finish(ref, new Date().toISOString());
+      if (body['hook_event_name'] === 'PostCompact') {
+        finish(ref, new Date().toISOString());
+        return;
+      }
+      // Qwen: `/compress` fires PreCompact and then `idle_prompt` (qwen 0.27.2, mock lab). Only an `idle_prompt` stamped
+      // after the command's Enter ends it: one from the turn before may still be on its way.
+      const entry = running.get(refKey(ref));
+      if (entry?.qwen !== true || entry.submittedAt === null) return;
+      if (body['hook_event_name'] !== 'Notification' || body['notification_type'] !== 'idle_prompt') return;
+      const stamped = typeof body['timestamp'] === 'string' ? Date.parse(body['timestamp']) : Number.NaN;
+      if (Number.isNaN(stamped) || stamped < entry.submittedAt) return;
+      finish(ref, new Date().toISOString());
     },
     start() {
       unsubscribe.push(
@@ -258,7 +289,7 @@ export function createCompactionService(deps: CompactionDeps): CompactionService
           const key = refKey(ref);
           if (pending.delete(key)) {
             publish(ref, null);
-            notice('compact-cancelled', ref, `${ref.sessionId} stopped — compaction cancelled`);
+            notice('compact-cancelled', ref, hostText('compactCancelled', { sessionId: ref.sessionId }).in(deps.host.locale?.()));
           }
           running.get(key)?.done();
         }),
