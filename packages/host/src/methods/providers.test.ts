@@ -633,18 +633,18 @@ describe('providers.list: agentModes — готовность режимов а�
     }
   });
 
-  it('session: в списке Claude готов; Kimi не поддерживает роль независимо от готовности', async () => {
+  it('session: в списке Claude готов, Kimi получает подсказку для сессии', async () => {
     process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
-    extraEnv.push('PARLEY_CLAUDE_BIN');
+    process.env['PARLEY_KIMI_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN', 'PARLEY_KIMI_BIN');
     await boot();
     const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
     const rowOf = (id: string) => providers.find((p) => p.id === id);
     expect(rowOf('claude')?.agentModes?.session).toEqual({ ok: true });
-    expect(rowOf('kimi')?.agentModes?.session?.ok).toBe(false);
-    expect(rowOf('kimi')?.agentModes?.session).toHaveProperty('reason');
+    expect(rowOf('kimi')?.agentModes?.session).toEqual({ ok: true, hint: 'Instructions ride with every message' });
   });
 
-  it('session: доставка роли разрешает Codex/Qwen/OpenCode/Grok/GLM при готовности; Kimi — нет', async () => {
+  it('session: доставка роли разрешает Codex/Qwen/OpenCode/Grok/GLM и Kimi при готовности', async () => {
     const registry = await loadProviders();
     for (const id of ['claude', 'glm'] as const) {
       const entry = registry[id]!;
@@ -660,8 +660,7 @@ describe('providers.list: agentModes — готовность режимов а�
     }
     const kimi = registry['kimi']!;
     const kimiResult = await agentModesFor(kimi, { ready: async () => null, version: () => MIN });
-    expect(kimiResult.session.ok).toBe(false);
-    expect(kimiResult.session).toHaveProperty('reason');
+    expect(kimiResult.session).toEqual({ ok: true, hint: 'Instructions ride with every message' });
   });
 
   it('session отдаёт ok:false по обычной готовности, не доходя до роли', async () => {

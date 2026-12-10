@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
   BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
-  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
+  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, RoleChoiceError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
   transitionSession,
 } from '@parley/core';
 import type { BoardItem, DispatchRow, ResourceLimits, WorkMap } from '@parley/core';
@@ -644,6 +644,18 @@ describe('board dispatcher: corrections C1–C8', () => {
     expect(t.sessions.create).toHaveBeenCalledTimes(1);
     expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail: 'The workspace is archived.', retries: 0 });
     expect(t.notices).toMatchObject([{ text: 'Card b-012 stopped: Failed: The workspace is archived..' }]);
+  });
+
+  it.each(['create', 'launch'] as const)('отказ роли при %s завершает первую попытку с причиной', async stage => {
+    const t = setup();
+    t.hooks[stage] = async () => { throw new RoleChoiceError('role-permissions-unavailable'); };
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.create).toHaveBeenCalledTimes(1);
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail: 'role-permissions-unavailable', attempts: 1, retries: 0 });
   });
 
   it('C4: clear снимает причину и detail', async () => {

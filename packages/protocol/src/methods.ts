@@ -561,7 +561,7 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
        */
       agentModes?: {
         reads: { ok: true } | { ok: false; reason: string };
-        session: { ok: true } | { ok: false; reason: string };
+        session: { ok: true; hint?: string } | { ok: false; reason: string };
         own: { ok: true } | { ok: false; reason: string };
       };
       /** Версия CLI из пробы на старте хоста; `null` — не узнали. */

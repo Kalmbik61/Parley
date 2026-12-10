@@ -611,15 +611,16 @@ async function plan(
   ) {
     subs.codexHooks = codexHookFlags(options.codexHookCommand);
   }
-  const hasSystemLayer = template.includes('{systemPrompt}');
-  const hasDeveloperLayer = template.includes('{developerInstructions}');
+  const kimiRole = kimi && role.role?.source === 'parley';
+  const hasSystemLayer = !kimiRole && template.includes('{systemPrompt}');
+  const hasDeveloperLayer = !kimiRole && template.includes('{developerInstructions}');
   // OpenCode has no prompt flag: the layer goes to a per-session file that the server config lists as `instructions`
   // (spec 2026-11-12, §4.6 amendment; observed on 2.2.7: the file reaches the model's system prompt).
   const hasInstructionsLayer = opencode;
   if (options.layer?.role?.trim()) {
     const deliverable = nativeClaudeRole
       ? role.nativeAgent !== null && template.includes('{agent}')
-      : hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer || grok;
+      : hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer || grok || kimiRole;
     if (!deliverable) throw new Error('role-delivery-unavailable: this runner cannot deliver the required role.');
   }
   if (entry.id === 'codex' && !hasDeveloperLayer) {
@@ -773,7 +774,7 @@ async function plan(
     }) };
   }
 
-  const kimiInstructions = kimi ? buildSessionLayer({ guidance: '', ...fileRules }).text : '';
+  const kimiInstructions = kimi ? buildSessionLayer({ guidance: '', role: role.roleText, ...fileRules }).text : '';
   const kimiNative: LaunchPlan['kimiNative'] = kimi ? {
     ...(!resuming && session.kimiPermissionMode !== undefined ? { permissionMode: session.kimiPermissionMode } : {}),
     mcpEnv: mcpConfig(params).mcpServers[MCP_SERVER_NAME]?.env ?? {},

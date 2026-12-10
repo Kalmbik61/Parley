@@ -21,7 +21,7 @@ import {
   ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, isRoomArchived, liveLead,
   recipeBrief, recipeKey, recordTag, runVerdict,
-  ResourceDeniedError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
+  ResourceDeniedError, RoleChoiceError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
   startText,
 } from '@parley/core';
 import type {
@@ -315,6 +315,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   function retryOutcome(row: DispatchRow, error: unknown, code: 'provider-unavailable' | 'start-failed'): Outcome {
     const retries = row.retries + 1;
     const cause = firstLine(message(error)) || 'the start failed';
+    if (error instanceof RoleChoiceError) {
+      return { state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })) };
+    }
     if (retries >= BOARD_RETRIES_MAX) {
       return {
         state: 'failed', reason: 'retries-used', detail: code, patch: { retries },

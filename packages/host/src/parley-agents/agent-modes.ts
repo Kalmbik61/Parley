@@ -5,7 +5,7 @@ import { hostText } from '../host-text.js';
 import { agentRunReason } from './run-ready.js';
 
 export type AgentModeStatus =
-  | { ok: true }
+  | { ok: true; hint?: string }
   | { ok: false; reason: string };
 
 export interface AgentModes {
@@ -23,7 +23,10 @@ export interface AgentModeCheckDeps {
 
 function parleyWritableRole(provider: string): ResolvedRoleChoice {
   return {
-    role: null,
+    role: {
+      source: 'parley', id: 'parley:agent', name: 'Agent', description: '', provider: 'claude',
+      prompt: 'parley-agent', readOnly: false, tools: [],
+    },
     provider,
     model: null,
     effort: null,
@@ -52,7 +55,7 @@ async function sessionModeStatus(entry: ProviderEntry, notReady: string | null):
   if (notReady !== null) return { ok: false, reason: notReady };
   try {
     assertRoleDelivery(entry, parleyWritableRole(entry.id));
-    return { ok: true };
+    return entry.runner.mcpConfig === 'kimi-native' ? { ok: true, hint: 'Instructions ride with every message' } : { ok: true };
   } catch (error) {
     if (error instanceof RoleChoiceError) return { ok: false, reason: roleChoiceErrorText(error.code) };
     throw error;

@@ -551,7 +551,7 @@ describe('модель, усилие и поля providers.list (дизайн к
       cli?: CliStatus;
       agentModes?: {
         reads: { ok: true } | { ok: false; reason: string };
-        session: { ok: true } | { ok: false; reason: string };
+        session: { ok: true; hint?: string } | { ok: false; reason: string };
         own: { ok: true } | { ok: false; reason: string };
       };
     }>();
