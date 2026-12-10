@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { proposeAgent } from '@parley/core';
+import { createToolRunner, proposeAgent } from '@parley/core';
+import type { WorksSnapshot } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
@@ -20,6 +22,7 @@ import { makeTempHome, makeTempProject } from './tmp.js';
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubAgent = path.resolve(dirname, 'stub-claude-337.mjs');
+const stubRun = path.resolve(dirname, 'stub-agent-run.mjs');
 const shots = path.resolve(dirname, '../test-results/parley-agents');
 const auditShots = path.resolve(dirname, '../test-results/parley-agents-audit');
 let project = '';
@@ -100,6 +103,104 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await stopHost(home);
     await rm(home, { recursive: true, force: true });
     await rm(project, { recursive: true, force: true });
+  });
+
+  async function openDraftStart(claudeBin: string): Promise<{ electronApp: ElectronApplication; window: Page; workId: string }> {
+    const env = {
+      ...process.env,
+      PARLEY_HOME: home,
+      PARLEY_TERMINAL_RENDERER: 'dom',
+      PARLEY_CLAUDE_BIN: claudeBin,
+      PARLEY_CODEX_BIN: '',
+      PARLEY_GLM_BIN: '',
+      PARLEY_QWEN_BIN: '',
+      PARLEY_OPENCODE_BIN: '',
+      PARLEY_GROK_BIN: '',
+      PARLEY_KIMI_BIN: '',
+      // Для пробы черновика нужна версия Claude. Остальные CLI отключены.
+      PARLEY_SKIP_VERSION_PROBE: claudeBin === stubRun ? '' : '1',
+      STUB_AGENT_RUN_FORM: 'finish',
+    };
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Agent drafts', goal: '' });
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    await workCard.click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+    await window.locator('[data-new-agent]').click();
+    await expect(window.locator('[data-agent-start]')).toBeVisible();
+    return { electronApp, window, workId };
+  }
+
+  test('Try it показывает итог пробы в форме несохранённого агента', async () => {
+    test.setTimeout(180_000);
+    // Заглушка читает README через настоящий read_file, которому нужен отслеживаемый файл.
+    await writeFile(path.join(project, 'README.md'), '# Demo project\n');
+    const git = { cwd: project, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } };
+    execFileSync('git', ['init', '--quiet', '--template='], git);
+    execFileSync('git', ['add', '--', 'README.md'], git);
+
+    const { electronApp, window } = await openDraftStart(stubRun);
+    await window.locator('[data-blank-agent]').click();
+    const form = window.locator('[data-agent-form="new"]');
+    await form.getByLabel('Name', { exact: true }).fill('README reviewer');
+    await form.getByLabel('Instructions', { exact: true }).fill('Read the README and explain what the project does.');
+    await form.getByRole('checkbox', { name: 'Files' }).check();
+
+    const panel = form.getByRole('complementary', { name: 'Try it' });
+    await panel.getByLabel('Task', { exact: true }).fill('Read the README and report what the project is.');
+    await panel.getByRole('button', { name: 'Try it', exact: true }).click({ timeout: 20_000 });
+    const status = panel.getByRole('status');
+    const summary = status.getByText('Read README.md: the project looks fine.', { exact: true });
+    await expect(summary).toBeVisible({ timeout: 60_000 });
+    await expect(status.getByText('done', { exact: true })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'New agent', exact: true })).toBeVisible();
+    expect(await exists(path.join(home, 'agents', 'readme-reviewer.md'))).toBe(false);
+    await status.scrollIntoViewIfNeeded();
+    await expect(summary).toBeInViewport({ ratio: 1 });
+    await snapAudit(electronApp, window, 'try-result');
+  });
+
+  test('Describe it находит предложение созданного builder и открывает его форму', async () => {
+    test.setTimeout(180_000);
+    const { electronApp, window, workId } = await openDraftStart(stubAgent);
+    const description = 'Write an agent that finds outdated instructions in the README.';
+    await window.getByLabel('What should the agent do?').fill(description);
+    await window.getByRole('button', { name: 'Write the agent', exact: true }).click({ timeout: 20_000 });
+    const waiting = window.getByRole('status').filter({ hasText: 'Waiting for the builder’s proposal…' });
+    await expect(waiting).toBeVisible({ timeout: 20_000 });
+    await waiting.scrollIntoViewIfNeeded();
+    await expect(waiting).toBeInViewport({ ratio: 1 });
+    await snapAudit(electronApp, window, 'builder-waiting');
+
+    const { entries } = await call<WorksSnapshot>(window, 'works.list', {});
+    const builder = entries.find(entry => entry.projectPath === project && entry.map.work.id === workId)
+      ?.map.sessions.find(session => session.label === 'Agent builder' && session.task.includes(description));
+    if (builder === undefined) throw new Error('The window did not create an Agent builder session for this description.');
+
+    const draft = {
+      stem: 'readme-checker',
+      name: 'README checker',
+      description: 'Finds outdated instructions in the README.',
+      tools: ['files'],
+      instructions: 'Read the README and list instructions that no longer match the project.',
+      why: 'The README needs a recurring check for outdated instructions.',
+    };
+    // Инструмент выводит by из контекста этой сессии, а не из аргументов предложения.
+    const runner = createToolRunner({ projectPath: project, workId, workDir: path.join(project, '.parley', 'works', workId), sessionId: builder.id, channel: false });
+    const proposal = await runner.call('propose_agent', draft, undefined);
+    expect(proposal.content).toEqual([expect.objectContaining({ type: 'text', text: expect.stringContaining('proposed: ') })]);
+
+    const form = window.locator('[data-agent-form="new"]');
+    await expect(form.getByRole('heading', { name: 'Proposed agent', exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(form.getByLabel('Name', { exact: true })).toHaveValue(draft.name);
+    await expect(form.getByLabel('Description (optional)')).toHaveValue(draft.description);
+    await expect(form.getByLabel('Instructions', { exact: true })).toHaveValue(draft.instructions);
+    expect(await exists(path.join(home, 'agents', `${draft.stem}.md`))).toBe(false);
   });
 
   test('список с неверным файлом, создание, правка и удаление агента через форму', async () => {
