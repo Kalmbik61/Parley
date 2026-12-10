@@ -478,6 +478,12 @@ const en = {
         failed: 'Could not save the schedule.',
       },
     },
+    tryPanel: {
+      title: 'Try it',
+      hint: 'Run the draft before saving. The run counts toward the daily time budget.',
+      start: 'Try it',
+      steps: 'See the steps',
+    },
     form: {
       titleNew: 'New agent',
       titleEdit: 'Edit agent',
@@ -1109,6 +1115,12 @@ const ru = {
         gone: 'Это расписание удалили. Вернитесь к списку.',
         failed: 'Не удалось сохранить расписание.',
       },
+    },
+    tryPanel: {
+      title: 'Пробный запуск',
+      hint: 'Попробуйте черновик до сохранения. Запуск учитывается в суточном лимите времени.',
+      start: 'Попробовать',
+      steps: 'Посмотреть шаги',
     },
     form: {
       titleNew: 'Новый агент',

@@ -5,6 +5,8 @@ import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
+import { useWorksStore } from '../store/works.js';
+import { makeWork } from '../test-utils/work-fixtures.js';
 import { AgentForm } from './AgentForm.js';
 import { AGENT_INSTRUCTIONS_MAX_BYTES } from './agent-draft.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
@@ -347,3 +349,62 @@ it('RTL: элементы формы не используют физическ�
 });
 
 const proposal = { id: 'p1', stem: 'night-owl', name: 'Night Owl', description: 'Reads logs', tools: ['git'] as const, instructions: 'Watch.\n', why: 'w', by: { workId: 'w-1', sessionId: 's-7' }, createdAt: '2026-12-08T10:00:00.000Z' };
+
+it('RTL: Try it только у Reads, имя и инструкции из одних пробелов не допускают запуск', () => {
+  const T = S.parleyAgents.tryPanel;
+  const entries = useWorksStore.getState().entries;
+  useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' })] });
+  setupProviders([provider('claude', 'Claude')]);
+  const bridge = createFakeBridge();
+  try {
+    render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    const button = () => screen.getByRole('button', { name: T.start }) as HTMLButtonElement;
+    const panel = () => screen.queryByRole('complementary', { name: T.title });
+    expect(panel()).not.toBeNull();
+    expect(button().disabled).toBe(true);
+    type(S.parleyAgents.runs.form.task, 'Look');
+    type(F.name, '   ');
+    type(F.instructions, 'Instructions');
+    expect(button().disabled).toBe(true);
+    type(F.name, 'Draft');
+    type(F.instructions, '   ');
+    expect(button().disabled).toBe(true);
+    type(F.instructions, 'Instructions');
+    expect(button().disabled).toBe(false);
+
+    fireEvent.click(screen.getByText(S.parleyAgents.modes.session));
+    expect(panel()).toBeNull();
+    fireEvent.click(screen.getByText(S.parleyAgents.modes.own));
+    expect(panel()).toBeNull();
+    fireEvent.click(screen.getByText(S.parleyAgents.modes.reads));
+    expect(panel()).not.toBeNull();
+    expect(bridge.calls).toEqual([]);
+  } finally {
+    cleanup();
+    useWorksStore.setState({ entries });
+  }
+});
+
+it('RTL: отказ пробного запуска остаётся в панели, черновик можно попробовать снова', async () => {
+  const T = S.parleyAgents.tryPanel;
+  const R = S.parleyAgents.runs;
+  const entries = useWorksStore.getState().entries;
+  useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' })] });
+  setupProviders([provider('claude', 'Claude')]);
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.runNow', () => { throw new Error('Transport failed'); });
+  try {
+    render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    type(F.name, 'Draft');
+    type(F.instructions, 'Instructions');
+    type(R.form.task, 'Look');
+    click(T.start);
+    expect((await screen.findByRole('alert')).textContent).toBe(R.form.failed);
+    expect((screen.getByRole('button', { name: T.start }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: T.steps })).toBeNull();
+    expect(bridge.calls.map(call => call.method)).toEqual(['agents.runNow']);
+  } finally {
+    cleanup();
+    useWorksStore.setState({ entries });
+  }
+});

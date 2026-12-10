@@ -85,9 +85,22 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   if (!supported) {
     return <div className="p-(--space-4) text-sm text-muted-foreground">{S.parleyAgents.unavailable}</div>;
   }
-  if (form !== null) return <AgentForm bridge={bridge} stem={form.stem} initial={form.initial} onClose={() => setForm(null)} />;
   if (start) return <AgentStart onBack={() => setStart(false)} onSelect={(initial) => { setForm({ stem: null, initial }); setStart(false); }} />;
-  if (proposalForm !== null) return <AgentForm bridge={bridge} stem={null} proposal={proposalForm} onClose={() => setProposalForm(null)} />;
+  if (form !== null || proposalForm !== null) {
+    const onOpenTryRun = canRun && showRuns && methods.has('agents.run')
+      ? (runId: string): void => { setSection('runs'); setOpenRun(runId); }
+      : undefined;
+    // Back из подробностей пробы возвращает ту же несохранённую форму.
+    return (
+      <>
+        <div className={openRun === null ? 'h-full min-h-0' : 'hidden'} hidden={openRun !== null}>
+          <AgentForm bridge={bridge} stem={form?.stem ?? null} initial={form?.initial} proposal={proposalForm ?? undefined}
+            onClose={() => { setForm(null); setProposalForm(null); }} onOpenTryRun={onOpenTryRun} />
+        </div>
+        {openRun !== null && <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />}
+      </>
+    );
+  }
   if (scheduleForm !== null) return <ScheduleForm bridge={bridge} id={scheduleForm === 'new' ? null : scheduleForm} agent={scheduleAgent ?? undefined} onClose={() => { setScheduleForm(null); setScheduleAgent(null); }} />;
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} onClose={() => setOpenRun(null)} />;

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { AgentColor, AgentMode, AgentSummary } from '@parley/protocol';
 import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
@@ -9,8 +9,13 @@ import { AgentsView } from './AgentsView.js';
 import { useHostStore } from '../store/host.js';
 import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
+import { useWorksStore } from '../store/works.js';
+import { makeWork } from '../test-utils/work-fixtures.js';
+import { chooseOption, installRadixSelectPolyfills } from '../test-utils/radix-select.js';
 import { makeDetail, makeProposal, makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+
+installRadixSelectPolyfills();
 
 const agent = (stem: string, patch: Partial<AgentSummary> = {}): AgentSummary => ({
   stem, id: `parley:${stem}`, name: `Name ${stem}`, description: `Desc ${stem}`, tools: [], hash: 'h',
@@ -486,4 +491,70 @@ it('русский каталог содержит разделы и строк�
   expect(collaborationStrings.ru.parleyAgents.sections.agents).toBe('Агенты');
   expect(collaborationStrings.ru.parleyAgents.card.run).toBe('Запустить');
   expect(collaborationStrings.ru.parleyAgents.modes.reads).toBe('Читает и отчитывается');
+});
+
+it('Try it запускает текущий черновик и показывает его итог; See the steps открывает тот же запуск, не теряя черновик', async () => {
+  const T = S.parleyAgents.tryPanel;
+  const F = S.parleyAgents.form;
+  const R = S.parleyAgents.runs;
+  const entries = useWorksStore.getState().entries;
+  useWorksStore.setState({
+    entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' }), makeWork('w-2', { projectPath: '/tmp/proj-b' })],
+  });
+  connectRuns(['agents.list', 'agents.runNow', 'agents.runs', 'agents.run']);
+  useProvidersStore.setState({ providers: [{ ...provider('claude', 'Claude'), agentRuns: true }] });
+  ready({});
+  const other = makeRun('other-draft', { agent: '(draft)', summary: 'Older result' });
+  const queued = makeRun('current-draft', { agent: '(draft)', state: 'queued' });
+  const done = makeDetail(queued.id, {
+    ...queued, state: 'done', startedAt: '2026-12-07T10:00:00.000Z', endedAt: '2026-12-07T10:00:48.000Z',
+    toolCalls: 1, summary: 'One finding', toolRefs: [{ tool: 'git_log', ok: true, at: 0 }],
+  });
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.runNow', () => ({ kind: 'run', runId: queued.id }));
+  bridge.setHandler('agents.runs', () => ({ runs: [other, queued] }));
+  bridge.setHandler('agents.run', ({ runId }) => ({ run: runId === done.id ? done : null }));
+  try {
+    render(<AgentsView bridge={bridge} />);
+    fireEvent.click(screen.getAllByRole('button', { name: S.parleyAgents.newAgent })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.agentStart.blankAgent }));
+    fireEvent.change(screen.getByLabelText(F.name), { target: { value: ' Commit watcher ' } });
+    fireEvent.change(screen.getByLabelText(F.instructions), { target: { value: 'Read the log.\n' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: F.git }));
+    const panel = within(screen.getByRole('complementary', { name: T.title }));
+    await chooseOption(panel.getByRole('combobox', { name: R.form.project }), 'proj-b');
+    fireEvent.change(panel.getByLabelText(R.form.task), { target: { value: 'Look since yesterday' } });
+    fireEvent.click(panel.getByRole('button', { name: T.start }));
+    await panel.findByText(R.states.queued!);
+    expect((panel.getByRole('button', { name: T.start }) as HTMLButtonElement).disabled).toBe(true);
+    expect(panel.queryByText(other.summary)).toBeNull();
+    expect(bridge.calls).toEqual([
+      { method: 'agents.runNow', params: {
+        draft: { name: 'Commit watcher', instructions: 'Read the log.\n', tools: ['git'] },
+        projectPath: '/tmp/proj-b', task: 'Look since yesterday', provider: 'claude',
+      } },
+      { method: 'agents.runs', params: {} },
+    ]);
+
+    act(() => ready({ runs: [other, done] }));
+    expect(panel.getByText(done.summary)).toBeTruthy();
+    expect(panel.getByText(R.states.done!)).toBeTruthy();
+    expect(panel.getByText(R.details.seconds(48))).toBeTruthy();
+    expect(panel.getByText(R.details.tools(1))).toBeTruthy();
+    expect(panel.queryByText('git_log')).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: T.steps }));
+    await screen.findByText('git_log');
+    expect(bridge.calls.filter(call => call.method === 'agents.run')).toEqual([
+      { method: 'agents.run', params: { runId: done.id } },
+    ]);
+    expect(useUiStore.getState().ui.agentsSection).toBe('runs');
+    fireEvent.click(screen.getByRole('button', { name: R.details.back }));
+    expect((screen.getByRole('textbox', { name: F.name }) as HTMLInputElement).value).toBe(' Commit watcher ');
+    expect(panel.getByText(done.summary)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: F.back }));
+    expect(screen.getByRole('button', { name: S.parleyAgents.sections.runs }).getAttribute('aria-pressed')).toBe('true');
+  } finally {
+    cleanup();
+    useWorksStore.setState({ entries });
+  }
 });
