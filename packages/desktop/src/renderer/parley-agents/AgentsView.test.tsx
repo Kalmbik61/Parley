@@ -281,6 +281,18 @@ it('хост с agents.runNow: Run в карточке открывает фор
   expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
 });
 
+it('Run на карточке Session открывает форму запуска через доску, а у Own кнопки нет', async () => {
+  connectRuns(['agents.list', 'agents.runNow']);
+  ready({ agents: [agent('a', { mode: 'session' }), agent('b', { mode: 'own' })] });
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [] }));
+  render(<AgentsView bridge={bridge} />);
+  expect(screen.queryByRole('button', { name: `${S.parleyAgents.card.run}: Name b` })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.card.run}: Name a` }));
+  expect(screen.getByText(S.parleyAgents.runs.form.sessionNote)).toBeTruthy();
+  await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
+});
+
 it('хост без agents.runNow: у карточки нет кнопки Run', () => {
   connectRuns(['agents.list']);
   ready({ agents: [agent('a')], runs: [makeRun('r1')] });

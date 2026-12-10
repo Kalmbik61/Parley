@@ -92,7 +92,7 @@ export function AgentCard({ agent, providerLabel, scheduleText, canRun, canSched
         </div>
       ) : (
         <div className="mt-auto flex min-w-0 flex-nowrap items-center gap-1">
-          {canRun && (
+          {canRun && (agent.mode === 'reads' || agent.mode === 'session') && (
             <Button type="button" size="sm" className="gap-1 px-2" aria-label={`${S.parleyAgents.card.run}: ${agent.name}`} disabled={locked} onClick={onRun}>
               <Play aria-hidden size={14} />
               {S.parleyAgents.card.run}

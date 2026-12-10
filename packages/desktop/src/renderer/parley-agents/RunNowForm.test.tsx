@@ -1,8 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Result } from '@parley/protocol';
+import { toast } from 'sonner';
+import type { AgentMode, Result } from '@parley/protocol';
 import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { S } from '../../shared/strings.js';
+import { workKey } from '../../shared/work-keys.js';
+import { useBoardStore } from '../board/board-store.js';
+import { tabId } from '../layout/ids.js';
+import { useLayoutStore } from '../layout/store.js';
+import { findTab } from '../layout/tree.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { chooseOption, installRadixSelectPolyfills } from '../test-utils/radix-select.js';
 import { makeWork } from '../test-utils/work-fixtures.js';
@@ -10,6 +16,8 @@ import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 import { RunNowForm } from './RunNowForm.js';
+
+vi.mock('sonner', () => ({ toast: vi.fn() }));
 
 installRadixSelectPolyfills();
 const F = S.parleyAgents.runs.form;
@@ -21,7 +29,14 @@ const PROVIDERS: Row[] = [
   row({ id: 'old', label: 'Old host provider' }),
 ];
 
-function setup(providers: Row[] = PROVIDERS) {
+const SESSION_PROVIDERS = [
+  row({ id: 'claude', label: 'Claude', agentRuns: true, agentModes: { session: { ok: false, reason: 'Session instructions unavailable.' } } }),
+  row({ id: 'codex', label: 'Codex', agentRuns: false, agentModes: { session: { ok: true } } }),
+  PROVIDERS[2]!,
+];
+
+function setup(providers: Row[] = PROVIDERS, mode: AgentMode = 'reads') {
+  useParleyAgentsStore.setState({ agents: [{ stem: 'a', id: 'parley:a', name: 'Night Watch', description: 'd', tools: [], hash: 'h', mode, color: 'teal' }] });
   const bridge = createFakeBridge();
   bridge.setHandler('providers.list', () => ({ providers }));
   bridge.setHandler('agents.runNow', () => ({ kind: 'run', runId: 'run-1' }));
@@ -36,7 +51,9 @@ const runNowCalls = (bridge: ReturnType<typeof createFakeBridge>) => bridge.call
 
 beforeEach(() => {
   resetParleyAgents();
-  useParleyAgentsStore.setState({ agents: [{ stem: 'a', id: 'parley:a', name: 'Night Watch', description: 'd', tools: [], hash: 'h' }] });
+  vi.mocked(toast).mockClear();
+  useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {} });
+  useBoardStore.getState().setFilter({ kind: 'all' });
   useWorksStore.setState({
     entries: [makeWork('w-1', { projectPath: '/tmp/proj-b' }), makeWork('w-2', { projectPath: '/tmp/proj-a' }), makeWork('w-3', { projectPath: '/tmp/proj-a' })],
   });
@@ -135,6 +152,7 @@ it('принятый хостом запуск: список запусков п
   fireEvent.click(start());
   await waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(bridge.calls.some(call => call.method === 'agents.runs')).toBe(true);
+  expect(toast).not.toHaveBeenCalled();
 });
 
 it('отказ хоста (конфликт) показан его словами, форма остаётся', async () => {
@@ -196,4 +214,82 @@ it('есть годный провайдер — ни одной из двух �
   await screen.findByRole('combobox', { name: F.provider });
   expect(screen.queryByText(F.noProviderCanRun)).toBeNull();
   expect(screen.queryByText(F.providersFailed)).toBeNull();
+});
+
+it('Session: активная работа по умолчанию, провайдер по agentModes, карточка и действие открытия доски', async () => {
+  useWorksStore.setState({ entries: [
+    makeWork('w-1', { projectPath: '/tmp/proj-a', status: 'archived' }),
+    makeWork('w-2', { projectPath: '/tmp/proj-a', title: 'First active workspace' }),
+    makeWork('w-3', { projectPath: '/tmp/proj-a', title: 'Second active workspace' }),
+  ] });
+  const { bridge, onClose } = setup(SESSION_PROVIDERS, 'session');
+  bridge.setHandler('agents.runNow', () => ({ kind: 'card', cardId: 'b-031', dispatchId: 'd-1' }));
+  const provider = await screen.findByRole('combobox', { name: F.provider });
+  expect(provider.textContent).toContain('Codex');
+  fireEvent.keyDown(provider, { key: 'ArrowDown' });
+  const claude = await screen.findByRole('option', { name: /Claude/ });
+  expect(claude.getAttribute('aria-disabled')).toBe('true');
+  expect(within(claude).getByText('Session instructions unavailable.')).toBeTruthy();
+  expect(screen.getByRole('option', { name: /Old host provider/ }).getAttribute('aria-disabled')).toBe('true');
+  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  expect(screen.getByRole('combobox', { name: F.workspace }).textContent).toContain('First active workspace');
+  expect(screen.getByText(F.sessionNote)).toBeTruthy();
+  task('Review the design');
+  fireEvent.click(start());
+
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(runNowCalls(bridge).map(call => call.params)).toEqual([{
+    stem: 'a', projectPath: '/tmp/proj-a', workId: 'w-2', task: 'Review the design', provider: 'codex', accept: ['run', 'card'],
+  }]);
+  expect(bridge.calls.some(call => call.method === 'agents.runs')).toBe(false);
+  expect(toast).toHaveBeenCalledTimes(1);
+  const [message, options] = vi.mocked(toast).mock.calls[0]!;
+  expect(message).toBe(F.cardCreated('b-031'));
+  expect(options?.action).toMatchObject({ label: F.openBoard });
+  const key = workKey('/tmp/proj-a', 'w-2');
+  useLayoutStore.getState().hydrate(key, null);
+  const action = options?.action as { onClick: () => void };
+  action.onClick();
+  expect(useLayoutStore.getState().activeWorkKey).toBe(key);
+  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
+  expect(useBoardStore.getState().filter).toEqual({ kind: 'project', path: '/tmp/proj-a' });
+});
+
+it('Session: New workspace создаёт Agents и даёт запустить до прихода снимка работ', async () => {
+  useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a', status: 'archived' })] });
+  const { bridge, onClose } = setup(SESSION_PROVIDERS, 'session');
+  bridge.setHandler('works.create', () => ({ workId: 'w-4' }));
+  bridge.setHandler('agents.runNow', () => ({ kind: 'card', cardId: 'b-031', dispatchId: 'd-1' }));
+  await screen.findByRole('combobox', { name: F.provider });
+  task('Review the design');
+  expect(start().disabled).toBe(true);
+  expect(bridge.calls.some(call => call.method === 'works.create')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: F.newWorkspace }));
+
+  await waitFor(() => expect(start().disabled).toBe(false));
+  expect(screen.getByRole('combobox', { name: F.workspace }).textContent).toContain('Agents');
+  expect(runNowCalls(bridge)).toHaveLength(0);
+  expect(bridge.calls.filter(call => call.method === 'works.create').map(call => call.params)).toEqual([
+    { projectPath: '/tmp/proj-a', title: 'Agents', goal: '' },
+  ]);
+  fireEvent.click(start());
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(runNowCalls(bridge)[0]!.params).toMatchObject({ projectPath: '/tmp/proj-a', workId: 'w-4' });
+});
+
+it('Session: смена работы и отказ already working on b-031 оставляют заполненную форму', async () => {
+  const message = 'This agent is already working on b-031.';
+  const { bridge, onClose } = setup(SESSION_PROVIDERS, 'session');
+  bridge.setHandler('agents.runNow', () => { throw { code: 'conflict', message }; });
+  await screen.findByRole('combobox', { name: F.provider });
+  await chooseOption(screen.getByRole('combobox', { name: F.workspace }), 'w-3');
+  task('Look');
+  fireEvent.click(start());
+
+  expect((await screen.findByRole('alert')).textContent).toBe(message);
+  expect(runNowCalls(bridge)[0]!.params).toMatchObject({ projectPath: '/tmp/proj-a', workId: 'w-3' });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalled();
+  expect(screen.getByLabelText(F.task)).toHaveProperty('value', 'Look');
+  expect(start().disabled).toBe(false);
 });
