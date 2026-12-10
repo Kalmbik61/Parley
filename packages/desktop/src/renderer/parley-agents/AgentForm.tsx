@@ -251,25 +251,27 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)" data-agent-form={editing ? 'edit' : 'new'}>
       {heading}
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-sm">
-        <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor={fid('name')} className="text-xs text-muted-foreground">{F.name}</label>
-          <Input id={fid('name')} value={draft.name} disabled={locked} onChange={(event) => patch({ name: event.target.value })} />
-        </div>
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <span className="text-xs text-muted-foreground">{F.color}</span>
-          <div className="flex min-w-0 flex-wrap gap-2" role="group" aria-label={F.color}>
-            {COLORS.map((color) => (
-              <button
-                key={color}
-                type="button"
-                aria-label={F.colors[color]}
-                aria-pressed={draft.color === color}
-                disabled={locked}
-                onClick={() => patch({ color })}
-                className={`h-7 w-7 rounded-full transition-all ${draft.color === color ? 'ring-2 ring-offset-2 ring-ring' : 'hover:scale-105'}`}
-                style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[color]})` }}
-              />
-            ))}
+        <div className="flex min-w-0 flex-col gap-3 min-[520px]:flex-row min-[520px]:items-start">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <label htmlFor={fid('name')} className="text-xs text-muted-foreground">{F.name}</label>
+            <Input id={fid('name')} value={draft.name} disabled={locked} onChange={(event) => patch({ name: event.target.value })} />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <span className="text-xs text-muted-foreground">{F.color}</span>
+            <div className="flex min-w-0 flex-wrap gap-2" role="group" aria-label={F.color}>
+              {COLORS.map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  aria-label={F.colors[color]}
+                  aria-pressed={draft.color === color}
+                  disabled={locked}
+                  onClick={() => patch({ color })}
+                  className={`h-7 w-7 shrink-0 rounded-full transition-all ${draft.color === color ? 'ring-2 ring-offset-2 ring-ring' : 'hover:scale-105'}`}
+                  style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[color]})` }}
+                />
+              ))}
+            </div>
           </div>
         </div>
         {showModeCards && (
@@ -296,22 +298,6 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
           </fieldset>
         )}
         <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor={fid('description')} className="text-xs text-muted-foreground">{F.description}</label>
-          <Input id={fid('description')} value={draft.description} disabled={locked} onChange={(event) => patch({ description: event.target.value })} />
-        </div>
-        {showReadsTools && (
-          <fieldset className="flex min-w-0 flex-col gap-1.5">
-            <legend className="text-xs text-muted-foreground">{F.whatItMayRead}</legend>
-            <p className="text-xs text-muted-foreground">{F.whatItMayReadHint}</p>
-            {TOOL_IDS.map((tool) => (
-              <label key={tool} className="flex items-start gap-2 text-xs">
-                <Checkbox aria-label={F[tool]} checked={draft.tools.includes(tool)} disabled={locked} onCheckedChange={(on) => toggleTool(tool, on === true)} />
-                <span className="flex min-w-0 flex-col"><span className="text-sm">{F[tool]}</span><span className="text-muted-foreground">{F[`${tool}Hint` as const]}</span></span>
-              </label>
-            ))}
-          </fieldset>
-        )}
-        <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor={fid('instructions')} className="text-xs text-muted-foreground">{F.instructions}</label>
           <Textarea id={fid('instructions')} className="min-h-[120px]" value={draft.instructions} disabled={locked} spellCheck={false}
             onChange={(event) => patch({ instructions: event.target.value })} />
@@ -320,36 +306,56 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose }: AgentFor
             <span className={instructionsBytes > AGENT_INSTRUCTIONS_MAX_BYTES ? 'text-destructive' : undefined}>{F.bytesCounter(instructionsBytes, AGENT_INSTRUCTIONS_MAX_BYTES)}</span>
           </div>
         </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">{F.runsOn}</span>
-          {!providersLoaded ? (
-            <p className="text-sm text-muted-foreground">{S.parleyAgents.runs.form.providerLoading}</p>
-          ) : (
-            <>
-              {okForMode.length > 0 ? (
-                <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => patch({ provider })} disabled={locked}>
-                  <SelectTrigger aria-label={F.runsOn}>
-                    <SelectValue placeholder={F.providerDefault} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {okForMode.map((provider) => (
-                      <SelectItem key={provider.id} value={provider.id}>{provider.label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <p className="text-xs text-muted-foreground">{F.noProvider}</p>
-              )}
-              {unreadyForMode.length > 0 && (
-                <div className="space-y-1 text-xs text-muted-foreground">
-                  {unreadyForMode.map((provider) => {
-                    const state = provider.agentModes![draft.mode!];
-                    return state.ok === false ? <p key={provider.id}>{F.providerReason(provider.label, state.reason)}</p> : null;
-                  })}
-                </div>
-              )}
-            </>
-          )}
+        {showReadsTools && (
+          <fieldset className="flex min-w-0 flex-col gap-1.5">
+            <legend className="text-xs text-muted-foreground">{F.whatItMayRead}</legend>
+            <p className="text-xs text-muted-foreground">{F.whatItMayReadHint}</p>
+            <div className="grid grid-cols-1 gap-2 min-[520px]:grid-cols-2">
+              {TOOL_IDS.map((tool) => (
+                <label key={tool} className="flex items-start gap-2 rounded-xl border border-border bg-card p-3 text-xs transition-colors hover:bg-accent has-[[data-state=checked]]:border-ring has-[[data-state=checked]]:bg-accent">
+                  <Checkbox aria-label={F[tool]} checked={draft.tools.includes(tool)} disabled={locked} onCheckedChange={(on) => toggleTool(tool, on === true)} />
+                  <span className="flex min-w-0 flex-col"><span className="text-sm font-medium">{F[tool]}</span><span className="text-muted-foreground">{F[`${tool}Hint` as const]}</span></span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        <div className="grid grid-cols-1 gap-3 min-[520px]:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{F.runsOn}</span>
+            {!providersLoaded ? (
+              <p className="text-sm text-muted-foreground">{S.parleyAgents.runs.form.providerLoading}</p>
+            ) : (
+              <>
+                {okForMode.length > 0 ? (
+                  <Select {...(draft.provider !== undefined ? { value: draft.provider } : {})} onValueChange={(provider) => patch({ provider })} disabled={locked}>
+                    <SelectTrigger aria-label={F.runsOn}>
+                      <SelectValue placeholder={F.providerDefault} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {okForMode.map((provider) => (
+                        <SelectItem key={provider.id} value={provider.id}>{provider.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <p className="text-xs text-muted-foreground">{F.noProvider}</p>
+                )}
+                {unreadyForMode.length > 0 && (
+                  <div className="space-y-1 text-xs text-muted-foreground">
+                    {unreadyForMode.map((provider) => {
+                      const state = provider.agentModes![draft.mode!];
+                      return state.ok === false ? <p key={provider.id}>{F.providerReason(provider.label, state.reason)}</p> : null;
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor={fid('description')} className="text-xs text-muted-foreground">{F.description}</label>
+            <Input id={fid('description')} value={draft.description} disabled={locked} onChange={(event) => patch({ description: event.target.value })} />
+          </div>
         </div>
         <div className="flex min-w-0 flex-col gap-1">
           <span className="text-xs text-muted-foreground">{F.advanced}</span>

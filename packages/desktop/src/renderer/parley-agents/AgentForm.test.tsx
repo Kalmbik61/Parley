@@ -104,6 +104,20 @@ it('один готовый режим не рисует карточки реж
   expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
 });
 
+it('RTL: поля следуют порядку макета v2: Name, Instructions, What it may read, Runs on, Description', () => {
+  setupProviders([provider('claude', 'Claude')]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  const name = screen.getByLabelText(F.name);
+  const instructions = screen.getByLabelText(F.instructions);
+  const whatItMayRead = screen.getByText(F.whatItMayRead);
+  const runsOn = screen.getByText(F.runsOn);
+  const description = screen.getByLabelText(F.description);
+  expect(name.compareDocumentPosition(instructions) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(instructions.compareDocumentPosition(whatItMayRead) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(whatItMayRead.compareDocumentPosition(runsOn) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(runsOn.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
 it('провайдер по умолчанию: сохранённый приоритетнее окна, иначе lastProvider', () => {
   useUiStore.setState({ ui: { ...DEFAULT_UI, lastProvider: 'kimi' } });
   setupProviders([
