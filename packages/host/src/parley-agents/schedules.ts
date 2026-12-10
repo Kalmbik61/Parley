@@ -13,6 +13,7 @@
  * окно их показывает, а починить строку может только правка, которая их проверяет.
  */
 
+import { scheduleWhenSchema, type ScheduleExpiryDays, type ScheduleKind, type ScheduleWhen } from '@parley/protocol';
 import type { DatabaseSync } from 'node:sqlite';
 import { RUN_MINUTES_MAX } from './runs.js';
 import { PAUSE_REASONS, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_STATES, type AgentSchedule, type PauseReason, type ScheduleState } from './schedule-rules.js';
@@ -21,6 +22,8 @@ export interface ScheduleStore {
   /** Все расписания по порядку создания. */
   list(): AgentSchedule[];
   get(id: string): AgentSchedule | null;
+  /** Статус работы по составному ключу проекта и работы, не только по её номеру. */
+  workStatus(projectPath: string, workId: string): string | null;
   /** Бросает, если расписание с таким `id` уже есть. */
   insert(schedule: AgentSchedule): void;
   /** Меняет только названные поля (кроме `id`); `updatedAt` без явного значения ставится по часам хранилища. Расписания нет — ничего не делает. */
@@ -38,6 +41,13 @@ interface Raw {
   provider: string;
   model: string | null;
   every_minutes: number;
+  when_json: string | null;
+  name: string | null;
+  kind: ScheduleKind;
+  column_key: string | null;
+  work_id: string | null;
+  expires_days: ScheduleExpiryDays;
+  start_without_me: number;
   max_minutes: number;
   state: string;
   pause_reason: string | null;
@@ -57,6 +67,13 @@ const COLUMNS = {
   provider: 'provider',
   model: 'model',
   everyMinutes: 'every_minutes',
+  when: 'when_json',
+  name: 'name',
+  kind: 'kind',
+  columnKey: 'column_key',
+  workId: 'work_id',
+  expiresDays: 'expires_days',
+  startWithoutMe: 'start_without_me',
   maxMinutes: 'max_minutes',
   state: 'state',
   pauseReason: 'pause_reason',
@@ -73,13 +90,28 @@ const isPauseReason = (value: string): value is PauseReason => (PAUSE_REASONS as
 const isWithin = (value: unknown, min: number, max: number): boolean => Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 
 /** Числа расписания, с которыми правила справятся; строка с другими читается как `paused` (см. шапку), а возобновление такой строки отказывает. */
-export const hasUsableNumbers = (everyMinutes: unknown, maxMinutes: unknown): boolean =>
-  isWithin(everyMinutes, SCHEDULE_EVERY_MIN, SCHEDULE_EVERY_MAX) && isWithin(maxMinutes, 1, RUN_MINUTES_MAX);
+export const hasUsableNumbers = (kind: ScheduleKind, everyMinutes: unknown, maxMinutes: unknown): boolean =>
+  (kind === 'column' ? everyMinutes === 0 : isWithin(everyMinutes, SCHEDULE_EVERY_MIN, SCHEDULE_EVERY_MAX))
+  && isWithin(maxMinutes, 1, RUN_MINUTES_MAX);
+
+function whenFromRaw(row: Raw): ScheduleWhen | null {
+  if (row.kind === 'column') return null;
+  if (row.when_json === null) return { every: row.every_minutes };
+  try {
+    const parsed = scheduleWhenSchema.safeParse(JSON.parse(row.when_json));
+    if (!parsed.success || ('every' in parsed.data && parsed.data.every !== row.every_minutes)) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
 
 function fromRaw(row: Raw): AgentSchedule {
   const knownState = isState(row.state);
   const knownReason = row.pause_reason === null || isPauseReason(row.pause_reason);
-  const usableNumbers = hasUsableNumbers(row.every_minutes, row.max_minutes);
+  const when = whenFromRaw(row);
+  const usableNumbers = hasUsableNumbers(row.kind, row.every_minutes, row.max_minutes);
+  const usableTiming = row.kind === 'column' || (row.kind === 'timer' && when !== null);
   return {
     id: row.id,
     agent: row.agent,
@@ -89,9 +121,16 @@ function fromRaw(row: Raw): AgentSchedule {
     provider: row.provider,
     model: row.model,
     everyMinutes: row.every_minutes,
+    when,
+    name: row.name,
+    kind: row.kind,
+    columnKey: row.column_key,
+    workId: row.work_id,
+    expiresDays: row.expires_days,
+    startWithoutMe: row.start_without_me === 1,
     maxMinutes: row.max_minutes,
     // неизвестное значение или числа, негодные правилам, — расписание на паузе, а не падение хоста
-    state: knownState && knownReason && usableNumbers ? (row.state as ScheduleState) : 'paused',
+    state: knownState && knownReason && usableNumbers && usableTiming ? (row.state as ScheduleState) : 'paused',
     pauseReason: row.pause_reason !== null && isPauseReason(row.pause_reason) ? row.pause_reason : null,
     nextDueAt: row.next_due_at,
     expiresAt: row.expires_at,
@@ -112,9 +151,13 @@ export function createScheduleStore(db: DatabaseSync, now: () => number = Date.n
       return rows.map(fromRaw);
     },
     get,
+    workStatus(projectPath, workId) {
+      const row = db.prepare('SELECT status FROM works WHERE project_path = ? AND id = ?').get(projectPath, workId);
+      return typeof row?.['status'] === 'string' ? row['status'] : null;
+    },
     insert(schedule) {
       db.prepare(
-        `INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, model, every_minutes, max_minutes, state, pause_reason, next_due_at, expires_at, failures, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, model, every_minutes, max_minutes, state, pause_reason, next_due_at, expires_at, failures, created_at, updated_at, when_json, name, kind, column_key, work_id, expires_days, start_without_me) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         schedule.id,
         schedule.agent,
@@ -132,16 +175,23 @@ export function createScheduleStore(db: DatabaseSync, now: () => number = Date.n
         schedule.failures,
         schedule.createdAt,
         schedule.updatedAt,
+        schedule.when === null ? null : JSON.stringify(schedule.when),
+        schedule.name,
+        schedule.kind,
+        schedule.columnKey,
+        schedule.workId,
+        schedule.expiresDays,
+        Number(schedule.startWithoutMe),
       );
     },
     update(id, patch) {
       const sets: string[] = [];
       const values: Array<string | number | null> = [];
-      for (const [field, column] of Object.entries(COLUMNS)) {
-        const value = (patch as Record<string, string | number | null | undefined>)[field];
+      for (const field of Object.keys(COLUMNS) as Array<keyof typeof COLUMNS>) {
+        const value = patch[field];
         if (value === undefined || field === 'updatedAt') continue;
-        sets.push(`${column} = ?`);
-        values.push(value);
+        sets.push(`${COLUMNS[field]} = ?`);
+        values.push(typeof value === 'object' && value !== null ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : value);
       }
       sets.push('updated_at = ?');
       values.push(patch.updatedAt ?? new Date(now()).toISOString());

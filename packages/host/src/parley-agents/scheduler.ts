@@ -127,7 +127,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     let soonest = Number.POSITIVE_INFINITY;
     try {
       for (const schedule of store.list()) {
-        if (schedule.state !== 'active') continue;
+        if (schedule.kind !== 'timer' || schedule.state !== 'active') continue;
         const due = Date.parse(schedule.nextDueAt);
         if (due > at && due < soonest) soonest = due;
       }
@@ -157,9 +157,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   /** Срок этого расписания уходит вперёд от текущего момента; исключение здесь только в журнал. */
   function moveDue(schedule: AgentSchedule): void {
-    if (stopped) return;
+    if (stopped || schedule.kind !== 'timer' || schedule.when === null) return;
     try {
-      store.update(schedule.id, { nextDueAt: nextDue(now(), schedule.everyMinutes) });
+      store.update(schedule.id, { nextDueAt: nextDue(schedule.when, now()) });
     } catch (error) {
       log(`agent scheduler: could not move the due time of schedule ${schedule.id}: ${message(error)}`);
     }
@@ -177,9 +177,18 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     }
   }
 
+  function pauseArchived(schedule: AgentSchedule): boolean {
+    if (schedule.state !== 'active' || schedule.workId === null || store.workStatus(schedule.projectPath, schedule.workId) !== 'archived') return false;
+    const reason = 'workspace-archived';
+    store.update(schedule.id, { state: 'paused', pauseReason: reason });
+    safeChanged();
+    safeNotify({ ...schedule, state: 'paused', pauseReason: reason }, reason, schedule.name ?? schedule.agent);
+    return true;
+  }
+
   async function step(id: string): Promise<void> {
     const listed = store.get(id);
-    if (listed === null) return;
+    if (listed === null || listed.kind !== 'timer') return;
     let wrote = false;
     try {
       // Ожидания тика — чтение файла агента и семейство провайдера; после них всё синхронно, поэтому снимок расписания не успевает устареть.
@@ -192,7 +201,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       // после них, а не по `active`, который был до.
       const alive = runs.alive(listed.id);
       const schedule = store.get(id);
-      if (schedule === null) return; // удалили, пока читали файл агента
+      if (schedule === null || schedule.kind !== 'timer' || schedule.when === null || pauseArchived(schedule)) return;
       const agentHash = parsed !== null && parsed.status === 'valid' ? parsed.agent.hash : null;
       const agentName = parsed !== null && parsed.status === 'valid' ? parsed.agent.name : schedule.agent;
       const at = now();
@@ -207,6 +216,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         limits: deps.limits.get(schedule.provider),
         pressure: deps.pressure.current().level,
       });
+      // Здесь старый запуск только для reads. Полные сессии пойдут через диспетчер в задаче 10.2.
+      if ((decision.kind === 'run' || decision.kind === 'skip') && parsed?.status === 'valid' && parsed.agent.mode !== 'reads') {
+        moveDue(schedule);
+        safeChanged();
+        return;
+      }
       switch (decision.kind) {
         case 'wait':
           return;
@@ -220,7 +235,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         }
         case 'skip': {
           // Срок уходит вперёд раньше всего, что может упасть дальше: исключение не заставит расписание сработать снова через минуту.
-          store.update(schedule.id, { nextDueAt: nextDue(at, schedule.everyMinutes) });
+          store.update(schedule.id, { nextDueAt: nextDue(schedule.when, at) });
           wrote = true;
           // Серия одинаковых пропусков пишется один раз: иначе 96 пропусков в сутки вытеснят настоящие запуски из списка.
           const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
@@ -229,7 +244,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           return;
         }
         case 'run': {
-          store.update(schedule.id, { nextDueAt: nextDue(at, schedule.everyMinutes) });
+          store.update(schedule.id, { nextDueAt: nextDue(schedule.when, at) });
           wrote = true;
           runs.submit(runInput(schedule));
           safeChanged();
@@ -251,7 +266,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       const at = now();
       const due = store
         .list()
-        .filter((schedule) => schedule.state === 'active' && Date.parse(schedule.nextDueAt) <= at)
+        .filter((schedule) => schedule.state === 'active' && !pauseArchived(schedule)
+          && schedule.kind === 'timer' && Date.parse(schedule.nextDueAt) <= at)
         .sort((a, b) => Date.parse(a.nextDueAt) - Date.parse(b.nextDueAt));
       for (const schedule of due) {
         if (stopped) break;

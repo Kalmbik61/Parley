@@ -6,6 +6,7 @@
  */
 
 import type { MemoryPressure, ProviderLimits } from '@parley/core';
+import type { ScheduleExpiryDays, ScheduleKind, ScheduleWhen } from '@parley/protocol';
 import type { RunFailure } from './run-executor.js';
 import type { RunState } from './runs.js';
 
@@ -28,7 +29,7 @@ const MINUTE_MS = 60_000;
 export const SCHEDULE_STATES = ['active', 'paused'] as const;
 export type ScheduleState = (typeof SCHEDULE_STATES)[number];
 
-export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape'] as const;
+export const PAUSE_REASONS = ['human', 'failures', 'needs-human', 'expired', 'agent-changed', 'agent-missing', 'tool-escape', 'workspace-archived'] as const;
 export type PauseReason = (typeof PAUSE_REASONS)[number];
 
 export const SKIP_REASONS = ['previous-run-alive', 'memory', 'daily-budget', 'limit-near'] as const;
@@ -45,12 +46,19 @@ export interface AgentSchedule {
   provider: string;
   model: string | null;
   everyMinutes: number;
+  when: ScheduleWhen | null;
+  name: string | null;
+  kind: ScheduleKind;
+  columnKey: string | null;
+  workId: string | null;
+  expiresDays: ScheduleExpiryDays;
+  startWithoutMe: boolean;
   maxMinutes: number;
   state: ScheduleState;
   pauseReason: PauseReason | null;
-  /** ISO 8601. */
+  /** ISO 8601, пусто у правила колонки. */
   nextDueAt: string;
-  /** ISO 8601. */
+  /** ISO 8601, пусто у правила колонки. */
   expiresAt: string;
   failures: number;
   createdAt: string;
@@ -88,7 +96,7 @@ export interface TickInput {
 export function tickDecision(input: TickInput): TickDecision {
   const { schedule, now } = input;
   // 1. не активно или срок не настал; сравнение с отрицанием, чтобы нечитаемая дата тоже давала `wait`
-  if (schedule.state !== 'active' || !(Date.parse(schedule.nextDueAt) <= now)) return { kind: 'wait' };
+  if (schedule.kind === 'column' || schedule.state !== 'active' || !(Date.parse(schedule.nextDueAt) <= now)) return { kind: 'wait' };
   // 2. срок действия вышел (отрицание: нечитаемая дата — тоже «вышел»); раньше пропусков, поэтому истёкшее расписание с живым запуском встаёт на паузу
   if (!(now < Date.parse(schedule.expiresAt))) return { kind: 'pause', reason: 'expired' };
   // 3. файл агента пропал или изменился
@@ -114,12 +122,43 @@ function limitsNear(limits: ProviderLimits | null, now: number): boolean {
   return [limits.fiveHour, limits.week].some((window) => window !== null && window.usedPercent >= LIMIT_NEAR_PERCENT);
 }
 
-/**
- * Следующий срок: `now + интервал`. Пропущенные периоды (сон машины, долгая очередь) сливаются в один запуск, потому что срок
- * считается от текущего момента, а не от прошлого срока.
- */
-export function nextDue(now: number, everyMinutes: number): string {
-  return new Date(now + everyMinutes * MINUTE_MS).toISOString();
+/** Следующий срок строго после now. Пропущенные интервалы не догоняем. */
+export function nextDue(when: ScheduleWhen, now: number): string {
+  if ('every' in when) return new Date(now + when.every * MINUTE_MS).toISOString();
+
+  const hours = Number(when.at.slice(0, 2));
+  const minutes = Number(when.at.slice(3));
+  const local = new Date(now);
+  // UTC здесь только календарный счётчик дней, чтобы местный переход не пропустил дату.
+  const day = new Date(0);
+  day.setUTCFullYear(local.getFullYear(), local.getMonth(), local.getDate());
+  for (let i = 0; i <= 7; i += 1) {
+    if (when.days.includes(day.getUTCDay() || 7)) {
+      // Date выбирает первое вхождение при повторе и сдвигает время вперёд на длину разрыва.
+      const due = new Date(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hours, minutes);
+      if (due.getDate() !== day.getUTCDate() || due.getHours() !== hours || due.getMinutes() !== minutes) {
+        // При разрыве нам нужна граница перевода, а не сдвинутая на размер разрыва минута.
+        const offset = due.getTimezoneOffset();
+        while (new Date(due.getTime() - MINUTE_MS).getTimezoneOffset() === offset) {
+          due.setTime(due.getTime() - MINUTE_MS);
+        }
+      }
+      if (due.getTime() > now) return due.toISOString();
+    }
+    day.setUTCDate(day.getUTCDate() + 1);
+  }
+  throw new RangeError('No next date for this schedule');
+}
+
+export function nextRuns(when: ScheduleWhen | null, now: number, count = 3): string[] {
+  if (when === null) return [];
+  const runs: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const due = nextDue(when, now);
+    runs.push(due);
+    now = Date.parse(due);
+  }
+  return runs;
 }
 
 /** Что конец запуска делает с расписанием: новый счётчик сбоев подряд и пауза (или `null`). */

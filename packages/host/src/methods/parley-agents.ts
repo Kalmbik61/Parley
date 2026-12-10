@@ -17,12 +17,13 @@ import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 import { DRAFT_AGENT_FILE, RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
-import { DRAFT_AGENT, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
+import { AGENT_RUNS_KEEP, DRAFT_AGENT, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { AgentRun, AgentRuns } from '../parley-agents/runs.js';
 import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules.js';
 import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
+import { dispatchViewOf } from './board-dispatch.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -55,7 +56,7 @@ export interface AgentRunMethodDeps {
   /** Чтение общей ленты напрямую из Side DB, независимо от лимита `agents.runs`. */
   activity?: {
     db: DatabaseSync;
-    dispatch: Pick<DispatchStore, 'listAgentActivity' | 'scheduleName'>;
+    dispatch: Pick<DispatchStore, 'listAgentActivity' | 'scheduleName' | 'listSchedule'>;
     now?(): number;
   };
   /** Проект есть в снимке работ хоста (тот же признак, что у проверок телефона). */
@@ -82,7 +83,8 @@ const PAUSE_SENTENCE: Record<PauseReason, string> = {
   human: 'it was paused by you',
   failures: `it failed ${SCHEDULE_FAILURES_MAX} times with no successful run in between`,
   'needs-human': 'the agent asked for your attention',
-  expired: `it has been running for ${SCHEDULE_EXPIRY_DAYS} days and stops until you resume it`,
+  expired: 'its schedule period ended and it stops until you resume it',
+  'workspace-archived': 'its workspace is archived',
   'agent-changed': 'the agent file changed after the schedule was saved',
   'agent-missing': 'the agent file is missing or invalid',
   'tool-escape': "something outside the agent's tools ran during a run, so schedules on the same CLI are paused",
@@ -373,6 +375,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   async function checkRunTarget(
     params: ({ stem: string } | { draftText: string }) & { projectPath: string; provider: string; model?: string | null | undefined; task: string },
     acceptedReplies?: readonly string[],
+    forSchedule = false,
   ): Promise<{ agent: ParleyAgent; task: string }> {
     const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
     const parsed = 'draftText' in params
@@ -385,7 +388,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (sessionRun && !(acceptedReplies.includes('run') && acceptedReplies.includes('card'))) {
       throw new HostError('bad_request', 'Update Parley to run this agent');
     }
-    if (!sessionRun && !(AGENT_MODES_READY as readonly string[]).includes(parsed.agent.mode)) throw new HostError('bad_request', hostText('agentModeNotReady'));
+    if (!forSchedule && !sessionRun && !(AGENT_MODES_READY as readonly string[]).includes(parsed.agent.mode)) throw new HostError('bad_request', hostText('agentModeNotReady'));
     const entry = await providerEntry(params.provider);
     // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
     const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);
@@ -476,6 +479,26 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const now = scheduleDeps.now ?? Date.now;
   const iso = (ms: number): string => new Date(ms).toISOString();
 
+  const dispatch = methodDeps.activity?.dispatch;
+  if (dispatch !== undefined) {
+    const history: Handler<'agents.scheduleHistory'> = async (params, request) => ({
+      ...await listRuns(params, request),
+      dispatches: dispatch.listSchedule(params.scheduleId, params.limit ?? AGENT_RUNS_KEEP).map((row) => dispatchViewOf(row)),
+    });
+    withRuns['agents.scheduleHistory'] = history as AnyHandler;
+  }
+
+  function checkScheduleWork(agent: ParleyAgent, projectPath: string, workId: string | null, kind: AgentSchedule['kind']): PauseReason | null {
+    if (workId === null) {
+      if (agent.mode !== 'reads' || kind === 'column') throw new HostError('bad_request', hostText('activeTargetWorkspace'));
+      return null;
+    }
+    const status = store.workStatus(projectPath, workId);
+    if (status === 'archived') return 'workspace-archived';
+    if (status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
+    return null;
+  }
+
   /** Каждая правка: планировщик пересчитывает таймер, окно перечитывает список. */
   const changed = (request: RequestInfo): void => {
     scheduleDeps.rearm();
@@ -502,21 +525,30 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   // Задание расписания идёт теми же проверками и в том же порядке, что `agents.runNow`; затем границы интервала, расписание для правки и предел числа.
   const saveSchedule: Handler<'agents.saveSchedule'> = async (params, request) => {
-    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task });
-    if (!Number.isInteger(params.everyMinutes) || params.everyMinutes < SCHEDULE_EVERY_MIN || params.everyMinutes > SCHEDULE_EVERY_MAX) {
+    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task }, undefined, true);
+    const kind = params.kind ?? 'timer';
+    const when = kind === 'column' ? null : params.when ?? { every: params.everyMinutes ?? 0 };
+    const everyMinutes = when === null ? 0 : 'every' in when ? when.every : 1440;
+    if (!hasUsableNumbers(kind, everyMinutes, RUN_MINUTES_DEFAULT)) {
       throw new HostError('bad_request', hostText('scheduleEveryRange', { min: SCHEDULE_EVERY_MIN, max: SCHEDULE_EVERY_MAX }));
     }
     // Дальше — без `await`: число расписаний и запись не расходятся с другим запросом.
     const existing = params.id === null ? null : store.get(params.id);
     if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
-    if (existing === null && store.list().length >= SCHEDULES_MAX) throw new HostError('conflict', hostText('schedulesLimit', { max: SCHEDULES_MAX }));
+    const workId = params.workId ?? null;
+    const pauseReason = checkScheduleWork(agent, params.projectPath, workId, kind);
+    if (kind === 'timer' && existing?.kind !== 'timer' && store.list().filter((row) => row.kind === 'timer').length >= SCHEDULES_MAX) throw new HostError('conflict', hostText('schedulesLimit', { max: SCHEDULES_MAX }));
     const at = now();
+    const expiresDays = params.expiresDays ?? SCHEDULE_EXPIRY_DAYS;
     const schedule: AgentSchedule = {
       id: existing?.id ?? randomUUID(), agent: params.agent, agentHash: agent.hash, projectPath: params.projectPath, task,
-      provider: params.provider, model: params.model, everyMinutes: params.everyMinutes, maxMinutes: RUN_MINUTES_DEFAULT,
-      state: 'active', pauseReason: null,
-      // Первый запуск — через один интервал после сохранения (П6), а не в момент сохранения.
-      nextDueAt: nextDue(at, params.everyMinutes), expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000),
+      provider: params.provider, model: params.model, everyMinutes, maxMinutes: RUN_MINUTES_DEFAULT,
+      kind, when, name: params.name || null, columnKey: params.columnKey ?? null, workId,
+      expiresDays, startWithoutMe: params.startWithoutMe ?? false,
+      state: pauseReason === null ? 'active' : 'paused', pauseReason,
+      // У правил колонок нет следующего времени или срока действия. Старые столбцы требуют TEXT NOT NULL.
+      nextDueAt: when === null ? '' : nextDue(when, at),
+      expiresAt: when === null ? '' : iso(at + expiresDays * 24 * 60 * 60_000),
       failures: 0, createdAt: existing?.createdAt ?? iso(at), updatedAt: iso(at),
     };
     if (existing === null) store.insert(schedule);
@@ -545,18 +577,20 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
     // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
-    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task });
+    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task }, undefined, true);
     // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
     const fresh = store.get(id);
     if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));
     // Строка с интервалом или пределом запуска, негодными правилам, читается хранилищем как пауза, сколько ни пиши `active`: отказ вместо немого «успеха».
     // Ни записи, ни `rearm`, ни события; починить строку может только правка (`saveSchedule` с `id`), которая числа проверяет.
-    if (!hasUsableNumbers(fresh.everyMinutes, fresh.maxMinutes)) throw new HostError('bad_request', hostText('scheduleUnusableValues'));
+    if (!hasUsableNumbers(fresh.kind, fresh.everyMinutes, fresh.maxMinutes) || (fresh.kind === 'timer' && fresh.when === null)) throw new HostError('bad_request', hostText('scheduleUnusableValues'));
+    const pauseReason = checkScheduleWork(agent, fresh.projectPath, fresh.workId, fresh.kind);
     const at = now();
     store.update(id, {
-      state: 'active', pauseReason: null, failures: 0, agentHash: agent.hash, nextDueAt: nextDue(at, fresh.everyMinutes),
+      state: pauseReason === null ? 'active' : 'paused', pauseReason, failures: 0, agentHash: agent.hash,
+      nextDueAt: fresh.when === null ? '' : nextDue(fresh.when, at),
       // Человек сказал, что расписание нужно: срок действия продлевается всегда, а не только у истёкшего.
-      expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000),
+      expiresAt: fresh.kind === 'column' ? '' : iso(at + fresh.expiresDays * 24 * 60 * 60_000),
     });
     changed(request);
     return { ok: true as const };

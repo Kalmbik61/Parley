@@ -472,6 +472,20 @@ export const MIGRATIONS: readonly MigrationStep[] = [
       );
     `),
   },
+  // 22: правила времени и колонок (Agents v2, задача 10.1).
+  {
+    version: 22,
+    up: (db) => db.exec(`
+      ALTER TABLE agent_schedules ADD COLUMN when_json TEXT;
+      ALTER TABLE agent_schedules ADD COLUMN name TEXT;
+      ALTER TABLE agent_schedules ADD COLUMN kind TEXT NOT NULL DEFAULT 'timer' CHECK (kind IN ('timer', 'column'));
+      ALTER TABLE agent_schedules ADD COLUMN column_key TEXT;
+      ALTER TABLE agent_schedules ADD COLUMN work_id TEXT;
+      ALTER TABLE agent_schedules ADD COLUMN expires_days INTEGER NOT NULL DEFAULT 7 CHECK (expires_days IN (7, 30));
+      ALTER TABLE agent_schedules ADD COLUMN start_without_me INTEGER NOT NULL DEFAULT 0 CHECK (start_without_me IN (0, 1));
+      CREATE INDEX IF NOT EXISTS board_dispatch_schedule ON board_dispatch (schedule_id, created_at);
+    `),
+  },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

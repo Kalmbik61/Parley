@@ -23,6 +23,8 @@ export interface DispatchStore {
   listProject(cardProjectPath: string): DispatchRow[];
   /** Записи своих агентов по всем проектам. */
   listAgentActivity(): DispatchRow[];
+  /** История только одного расписания, новые записи сверху. */
+  listSchedule(scheduleId: string, limit: number): DispatchRow[];
   listByState(states: readonly DispatchState[]): DispatchRow[];
   noteStart(rowId: string, workId: string, attempt: number, at: string): void;
   startsSince(workId: string, sinceIso: string): number;
@@ -231,6 +233,9 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
           json_extract(target_json, '$.kind') = 'role' AND json_extract(target_json, '$.role') GLOB 'parley:*'
         END
         ORDER BY rowid DESC`);
+    },
+    listSchedule(scheduleId, limit) {
+      return many('SELECT * FROM board_dispatch WHERE schedule_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?', scheduleId, limit);
     },
     listByState(states) {
       if (states.length === 0) return [];

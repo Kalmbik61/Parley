@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MemoryPressure, ProviderLimits } from '@parley/core';
 import {
   LIMIT_NEAR_PERCENT,
@@ -7,6 +7,7 @@ import {
   SCHEDULE_FAILURES_MAX,
   afterRun,
   nextDue,
+  nextRuns,
   tickDecision,
   type AgentSchedule,
   type TickInput,
@@ -27,6 +28,13 @@ const schedule = (patch: Partial<AgentSchedule> = {}): AgentSchedule => ({
   provider: 'claude',
   model: null,
   everyMinutes: 60,
+  when: { every: patch.everyMinutes ?? 60 },
+  name: null,
+  kind: 'timer',
+  columnKey: null,
+  workId: null,
+  expiresDays: 7,
+  startWithoutMe: false,
   maxMinutes: 10,
   state: 'active',
   pauseReason: null,
@@ -165,14 +173,58 @@ describe('tickDecision', () => {
 
 describe('nextDue', () => {
   it('срок — now плюс интервал в формате ISO', () => {
-    expect(nextDue(NOW, 15)).toBe(iso(NOW + 15 * MINUTE));
-    expect(nextDue(NOW, 10_080)).toBe(iso(NOW + 7 * 24 * 60 * MINUTE));
+    expect(nextDue({ every: 15 }, NOW)).toBe(iso(NOW + 15 * MINUTE));
+    expect(nextDue({ every: 10_080 }, NOW)).toBe(iso(NOW + 7 * 24 * 60 * MINUTE));
   });
 
   it('пропущенные периоды сливаются: срок от текущего момента, а не от прошлого срока', () => {
     // расписание проспало три интервала: следующий срок один, через интервал от now
     const overdue = schedule({ everyMinutes: 30, nextDueAt: iso(NOW - 3 * 30 * MINUTE) });
-    expect(nextDue(NOW, overdue.everyMinutes)).toBe(iso(NOW + 30 * MINUTE));
+    expect(nextDue({ every: overdue.everyMinutes }, NOW)).toBe(iso(NOW + 30 * MINUTE));
+  });
+
+  function inZone(zone: string, check: () => void): void {
+    vi.stubEnv('TZ', zone);
+    try { check(); } finally { vi.unstubAllEnvs(); }
+  }
+
+  it('ISO-дни: будни пропускают выходные, понедельники — всю оставшуюся неделю', () => {
+    inZone('Europe/Berlin', () => {
+      const friday = Date.parse('2026-12-04T08:30:00Z');
+      expect(nextRuns({ at: '09:00', days: [1, 2, 3, 4, 5] }, friday, 3)).toEqual([
+        '2026-12-07T08:00:00.000Z', '2026-12-08T08:00:00.000Z', '2026-12-09T08:00:00.000Z',
+      ]);
+      const monday = Date.parse('2026-12-07T08:00:00Z');
+      expect(nextRuns({ at: '09:00', days: [1] }, monday, 3)).toEqual([
+        '2026-12-14T08:00:00.000Z', '2026-12-21T08:00:00.000Z', '2026-12-28T08:00:00.000Z',
+      ]);
+    });
+  });
+
+  it('полночь относится к новому местному дню, а не к дате UTC', () => {
+    inZone('Europe/Berlin', () => {
+      expect(nextDue({ at: '00:00', days: [1] }, Date.parse('2026-12-06T22:59:00Z'))).toBe('2026-12-06T23:00:00.000Z');
+    });
+  });
+
+  it('при переводе вперёд выбирает первую минуту после разрыва, а не 03:30', () => {
+    inZone('America/New_York', () => {
+      expect(nextRuns({ at: '02:30', days: [7] }, Date.parse('2026-03-08T06:59:00Z'), 3)).toEqual([
+        '2026-03-08T07:00:00.000Z', '2026-03-15T06:30:00.000Z', '2026-03-22T06:30:00.000Z',
+      ]);
+    });
+  });
+
+  it('при переводе назад выбирает первое вхождение и не возвращает второе', () => {
+    inZone('America/New_York', () => {
+      const when = { at: '01:30', days: [7] };
+      expect(nextDue(when, Date.parse('2026-11-01T05:29:00Z'))).toBe('2026-11-01T05:30:00.000Z');
+      expect(nextDue(when, Date.parse('2026-11-01T06:00:00Z'))).toBe('2026-11-08T06:30:00.000Z');
+    });
+  });
+
+  it('у правила колонки нет предстоящих запусков по времени', () => {
+    expect(nextRuns(null, NOW, 3)).toEqual([]);
   });
 });
 

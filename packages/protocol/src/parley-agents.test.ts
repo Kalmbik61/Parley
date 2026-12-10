@@ -91,3 +91,32 @@ describe('agents.activity schema', () => {
     expect(schema.safeParse({ state: 'needs_human' }).success).toBe(false);
   });
 });
+
+describe('agents schedule wire compatibility', () => {
+  const target = { id: null, agent: 'reviewer', projectPath: '/project', task: 'Check', provider: 'claude', model: null };
+  const save = METHODS['agents.saveSchedule'];
+
+  it('accepts a legacy interval, a local timer and a column rule', () => {
+    expect(save.safeParse({ ...target, everyMinutes: 30 }).success).toBe(true);
+    expect(save.safeParse({ ...target, when: { at: '00:00', days: [1, 7] }, expiresDays: 30, workId: 'w-1' }).success).toBe(true);
+    expect(save.safeParse({ ...target, kind: 'column', columnKey: 'review', workId: 'w-1' }).success).toBe(true);
+  });
+
+  it('rejects invalid local times, ISO days and inconsistent schedule inputs', () => {
+    for (const when of [{ at: '24:00', days: [1] }, { at: '09:60', days: [1] }, { at: '09:00', days: [0] }, { at: '09:00', days: [] }]) {
+      expect(save.safeParse({ ...target, when }).success).toBe(false);
+    }
+    expect(save.safeParse(target).success).toBe(false);
+    expect(save.safeParse({ ...target, kind: 'column', workId: 'w-1' }).success).toBe(false);
+    expect(save.safeParse({ ...target, kind: 'column', columnKey: 'review', when: { every: 30 } }).success).toBe(false);
+    expect(save.safeParse({ ...target, everyMinutes: 30, expiresDays: 14 }).success).toBe(false);
+  });
+
+  it('requires a schedule id and bounds the optional history limit', () => {
+    const history = METHODS['agents.scheduleHistory'];
+    expect(history.safeParse({ scheduleId: 'schedule' }).success).toBe(true);
+    expect(history.safeParse({ scheduleId: 'schedule', limit: 200 }).success).toBe(true);
+    expect(history.safeParse({ scheduleId: 'schedule', limit: 201 }).success).toBe(false);
+    expect(history.safeParse({}).success).toBe(false);
+  });
+});

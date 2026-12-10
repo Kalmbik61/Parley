@@ -547,7 +547,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
   const MINUTE = 60_000;
   const DAY = 24 * 60 * MINUTE;
   const iso = (ms: number): string => new Date(ms).toISOString();
-  type ScheduleMethod = 'agents.schedules' | 'agents.saveSchedule' | 'agents.setSchedule' | 'agents.deleteSchedule' | 'agents.runNow';
+  type ScheduleMethod = 'agents.schedules' | 'agents.scheduleHistory' | 'agents.runs' | 'agents.saveSchedule' | 'agents.setSchedule' | 'agents.deleteSchedule' | 'agents.runNow';
   const reviewerText = (instructions = 'Read the diff.\n') => agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions });
 
   function setup() {
@@ -567,7 +567,14 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const ready = vi.fn<(entry: ProviderEntry) => Promise<string | null>>(async () => gate.notReady);
     const providers = vi.fn(async () => registry);
     const rearm = vi.fn();
-    const methods = createParleyAgentsHandlers(home, { runs, providers, ready, projectKnown: (projectPath) => projectPath === PROJECT, schedules: { store, rearm, now: () => clock.at } });
+    const dispatch = createDispatchStore(db, () => clock.at);
+    const methods = createParleyAgentsHandlers(home, {
+      runs, providers, ready, projectKnown: (projectPath) => projectPath === PROJECT, activity: { db, dispatch },
+      schedules: { store, rearm, now: () => clock.at },
+    });
+    const addWork = (id: string, projectPath = PROJECT, status = 'active') => db.prepare(`
+      INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES (?, ?, 'Work', ?, ?, '{}', '{}')
+    `).run(projectPath, id, status, iso(clock.at));
     const run = async <M extends ScheduleMethod>(method: M, params: Params<M>): Promise<Result<M>> => {
       const parsed = METHODS[method].parse(params) as Params<M>;
       return (methods[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
@@ -577,7 +584,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       scheduleId, agent: 'reviewer', expectedHash: scheduleId === null ? null : 'hash', projectPath: PROJECT, task: 'Check the diff',
       provider: 'claude', model: null, trigger: scheduleId === null ? 'manual' : 'schedule', maxMinutes: 10, ...over,
     });
-    return { clock, db, runs, store, gate, registry, ready, providers, rearm, methods, run, fakes, execute, submitFor };
+    return { clock, db, runs, store, dispatch, addWork, gate, registry, ready, providers, rearm, methods, run, fakes, execute, submitFor };
   }
   const seed = async (stem = 'reviewer', text = reviewerText()) => {
     await mkdir(dir(), { recursive: true });
@@ -595,7 +602,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
   it('без хранилища расписаний методов расписаний нет, методы запусков остаются', () => {
     const runs = createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() });
     const methods = createParleyAgentsHandlers(home, { runs, providers: async () => ({}), ready: async () => null, projectKnown: () => true });
-    for (const name of ['agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule']) expect(methods).not.toHaveProperty(name);
+    for (const name of ['agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.scheduleHistory']) expect(methods).not.toHaveProperty(name);
     expect(methods).toHaveProperty('agents.runNow');
     expect(pauseReasonsMatchProtocol).toBe(true);
   });
@@ -614,13 +621,99 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(parleyAgentsMethodSchemas['agents.deleteSchedule'].safeParse({ id: '' }).success).toBe(false);
   });
 
-  it('saveSchedule отклоняет агента с режимом вне modesReady, как runNow', async () => {
+  it('требует работу для session, own и колонок, сохраняет только работу того же проекта', async () => {
     const t = setup();
-    await seed('agent-own', agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode: 'own' }));
-    await expect(t.run('agents.saveSchedule', sched({ agent: 'agent-own' }))).rejects.toMatchObject({ code: 'bad_request', message: "This agent's mode comes with a later update" });
-    expect(t.store.list()).toEqual([]);
-    expect(t.runs.list({})).toEqual([]);
-    expect(t.rearm).not.toHaveBeenCalled();
+    await seed();
+    t.addWork('w-1');
+    t.addWork('w-2', '/elsewhere');
+    for (const mode of ['session', 'own'] as const) {
+      const agent = `agent-${mode}`;
+      await seed(agent, agentFileText({ name: 'Full agent', description: 'Full agent', tools: [], instructions: 'Do it.', mode }));
+      await expect(t.run('agents.saveSchedule', sched({ agent }))).rejects.toMatchObject({ code: 'bad_request' });
+      await expect(t.run('agents.saveSchedule', sched({ agent, workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
+      const { id } = await t.run('agents.saveSchedule', sched({ agent, workId: 'w-1' }));
+      expect(t.store.get(id)?.workId).toBe('w-1');
+    }
+    await expect(t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review' }))).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review', workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
+    expect((await t.run('agents.schedules', {})).schedules.map(({ workId }) => workId)).toEqual(['w-1', 'w-1']);
+  });
+
+  it('сохраняет when, имя, Start without me и 30 дней, при Resume продлевает на тот же срок', async () => {
+    const t = setup();
+    await seed();
+    t.addWork('w-1');
+    const when = { at: '09:00', days: [1, 2, 3, 4, 5] };
+    const { id } = await t.run('agents.saveSchedule', sched({
+      kind: 'timer', when, workId: 'w-1', name: '  Morning check  ', startWithoutMe: true, expiresDays: 30,
+    }));
+    expect((await t.run('agents.schedules', {})).schedules[0]).toMatchObject({
+      id, kind: 'timer', when, workId: 'w-1', name: 'Morning check', startWithoutMe: true, expiresDays: 30, everyMinutes: 1440,
+      nextDueAt: nextDue(when, T0), expiresAt: iso(T0 + 30 * DAY),
+    });
+    t.clock.at += DAY;
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: iso(t.clock.at + 30 * DAY), nextDueAt: nextDue(when, t.clock.at) });
+  });
+
+  it('лимит 20 считается только для таймеров, включая правку колонки в таймер', async () => {
+    const t = setup();
+    await seed();
+    t.addWork('w-1');
+    for (let i = 0; i < SCHEDULES_MAX; i += 1) await t.run('agents.saveSchedule', sched());
+    const { id } = await t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review', workId: 'w-1', expiresDays: 30 }));
+    expect(t.store.get(id)).toMatchObject({ state: 'active', kind: 'column', columnKey: 'review', workId: 'w-1', everyMinutes: 0, when: null, expiresAt: '', nextDueAt: '' });
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: '', nextDueAt: '' });
+    await expect(t.run('agents.saveSchedule', sched())).rejects.toMatchObject({ code: 'conflict' });
+    await expect(t.run('agents.saveSchedule', sched({ id }))).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.store.get(id)?.kind).toBe('column');
+  });
+
+  it('сохранение и возобновление в архиве оставляют расписание на паузе', async () => {
+    const t = setup();
+    await seed();
+    t.addWork('w-1', PROJECT, 'archived');
+    const { id } = await t.run('agents.saveSchedule', sched({ workId: 'w-1' }));
+    expect(t.store.get(id)).toMatchObject({ workId: 'w-1', state: 'paused', pauseReason: 'workspace-archived' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'workspace-archived' });
+  });
+
+  it('scheduleHistory возвращает только историю своего расписания, оба вида и новые записи первыми', async () => {
+    const t = setup();
+    await seed();
+    expect(t.methods).toHaveProperty('agents.scheduleHistory');
+    const first = (await t.run('agents.saveSchedule', sched())).id;
+    const second = (await t.run('agents.saveSchedule', sched())).id;
+    const record = (scheduleId: string, trigger: DispatchRow['trigger']) => {
+      t.clock.at += MINUTE;
+      const row = t.dispatch.insert({
+        scheduleId, cardProjectPath: PROJECT, workProjectPath: PROJECT, cardId: 'b-001', workId: 'w-1', trigger,
+        target: { kind: 'role', role: 'parley:reviewer' }, provider: 'claude', model: null, worktree: false, prompt: '',
+        state: 'waiting', reason: null, detail: '', startAt: iso(t.clock.at), attempts: 0, retries: 0, returnTo: null,
+        returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: null,
+      });
+      return { dispatch: row.id, run: t.submitFor(scheduleId).id };
+    };
+    const old = record(first, 'schedule');
+    const other = record(second, 'schedule');
+    const recent = record(first, 'rule:review');
+    const history = await t.run('agents.scheduleHistory', { scheduleId: first });
+    expect(history.runs).toEqual((await t.run('agents.runs', { scheduleId: first })).runs);
+    expect(history.runs.map(({ id }) => id)).toEqual([recent.run, old.run]);
+    expect(history.dispatches.map(({ id, trigger }) => ({ id, trigger }))).toEqual([
+      { id: recent.dispatch, trigger: 'rule:review' }, { id: old.dispatch, trigger: 'schedule' },
+    ]);
+    expect(history.dispatches[0]).not.toHaveProperty('returnTries');
+    expect(await t.run('agents.scheduleHistory', { scheduleId: second })).toMatchObject({
+      runs: [{ id: other.run }], dispatches: [{ id: other.dispatch }],
+    });
+    expect(await t.run('agents.scheduleHistory', { scheduleId: first, limit: 1 })).toEqual({
+      runs: history.runs.slice(0, 1), dispatches: history.dispatches.slice(0, 1),
+    });
   });
 
   it('saveSchedule отказывает теми же проверками и в том же порядке, что agents.runNow; отказ ничего не меняет', async () => {
@@ -690,8 +783,9 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.store.list()).toHaveLength(1);
     expect(t.store.get(id)).toEqual({
       id, agent: 'reviewer', agentHash: await hashOf(), projectPath: PROJECT, task: 'Check the diff', provider: 'claude', model: 'opus',
+      when: { every: 45 }, name: null, kind: 'timer', columnKey: null, workId: null, expiresDays: 7, startWithoutMe: false,
       everyMinutes: 45, maxMinutes: RUN_MINUTES_DEFAULT, state: 'active', pauseReason: null,
-      nextDueAt: nextDue(T0, 45), expiresAt: iso(T0 + SCHEDULE_EXPIRY_DAYS * DAY), failures: 0, createdAt: iso(T0), updatedAt: iso(T0),
+      nextDueAt: nextDue({ every: 45 }, T0), expiresAt: iso(T0 + SCHEDULE_EXPIRY_DAYS * DAY), failures: 0, createdAt: iso(T0), updatedAt: iso(T0),
     });
     // Первый запуск не в момент сохранения: через интервал (П6).
     expect(Date.parse(t.store.get(id)?.nextDueAt ?? '')).toBe(T0 + 45 * MINUTE);
@@ -717,7 +811,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.store.list()).toHaveLength(1);
     expect(t.store.get(id)).toMatchObject({
       id, task: 'Another task', everyMinutes: 60, state: 'active', pauseReason: null, failures: 0, createdAt: iso(T0),
-      updatedAt: iso(t.clock.at), nextDueAt: nextDue(t.clock.at, 60), expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY),
+      updatedAt: iso(t.clock.at), nextDueAt: nextDue({ every: 60 }, t.clock.at), expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY),
     });
     expect(t.rearm).toHaveBeenCalledTimes(1);
     expect(changedBroadcasts()).toEqual([['agents.changed', { what: 'schedules' }]]);
@@ -954,7 +1048,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
 
     expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
     expect(t.store.get(id)).toMatchObject({
-      state: 'active', pauseReason: null, failures: 0, agentHash: newHash, nextDueAt: nextDue(t.clock.at, 20),
+      state: 'active', pauseReason: null, failures: 0, agentHash: newHash, nextDueAt: nextDue({ every: 20 }, t.clock.at),
       // срок действия ещё не вышел (7 дней от T0), но возобновление всё равно продлевает его от сейчас
       expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY),
     });
@@ -966,7 +1060,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     t.store.update(id, { state: 'paused', pauseReason: 'expired' });
     t.clock.at = T0 + 9 * DAY;
     await t.run('agents.setSchedule', { id, state: 'active' });
-    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY), nextDueAt: nextDue(t.clock.at, 20) });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY), nextDueAt: nextDue({ every: 20 }, t.clock.at) });
   });
 
   it('возобновление отказывает, если файла агента нет, он неверен или провайдер не может запускать агентов: расписание остаётся на паузе как было', async () => {
@@ -1103,7 +1197,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(scheduleNoticeText('Build watcher', 'agent-changed')).toBe('Schedule for "Build watcher" is paused: the agent file changed after the schedule was saved.');
     expect(scheduleNoticeText('Build watcher', 'agent-missing')).toBe('Schedule for "Build watcher" is paused: the agent file is missing or invalid.');
     expect(scheduleNoticeText('Build watcher', 'needs-human')).toBe('Schedule for "Build watcher" is paused: the agent asked for your attention.');
-    expect(scheduleNoticeText('Build watcher', 'expired')).toBe('Schedule for "Build watcher" is paused: it has been running for 7 days and stops until you resume it.');
+    expect(scheduleNoticeText('Build watcher', 'expired')).toBe('Schedule for "Build watcher" is paused: its schedule period ended and it stops until you resume it.');
     expect(scheduleNoticeText('Build watcher', 'human')).toBe('Schedule for "Build watcher" is paused: it was paused by you.');
     // Тревога потока: что-то вне инструментов агента, а не «агент сделал»; запуск мог остановить и хук, и чужой сервер MCP самого CLI.
     const escape = scheduleNoticeText('Build watcher', 'tool-escape');

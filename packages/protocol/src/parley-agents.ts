@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod';
+import type { DispatchView } from './board-dispatch.js';
 import type { SessionRef } from './types.js';
 
 // Копия пределов `core/src/parley-agents/file.ts`; совпадение сверяет тест хоста.
@@ -16,6 +17,14 @@ const mode = z.enum(AGENT_MODES).optional();
 const color = z.enum(AGENT_COLORS).optional();
 const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
 const activityState = z.enum(['queued', 'running', 'waits', 'done', 'nothing', 'failed', 'cancelled']);
+
+export const scheduleWhenSchema = z.union([
+  z.strictObject({ every: z.number() }),
+  z.strictObject({ at: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/), days: z.array(z.number().int().min(1).max(7)).min(1).max(7) }),
+]);
+export type ScheduleWhen = z.infer<typeof scheduleWhenSchema>;
+export type ScheduleKind = 'timer' | 'column';
+export type ScheduleExpiryDays = 7 | 30;
 
 export const parleyAgentsMethodSchemas = {
   'agents.list': z.object({}),
@@ -75,6 +84,7 @@ export const parleyAgentsMethodSchemas = {
     }),
   ]),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
+  'agents.scheduleHistory': z.object({ scheduleId: z.string().min(1), limit: z.number().int().min(1).max(200).optional() }),
   'agents.activity': z.object({ state: activityState.optional(), limit: z.number().int().min(1).max(200).optional() }),
   'agents.run': z.object({ runId: z.string().min(1) }),
   'agents.runSteps': z.object({ runId: z.string().min(1), afterSeq: z.number().int().nonnegative().optional() }),
@@ -88,8 +98,18 @@ export const parleyAgentsMethodSchemas = {
     task: z.string(),
     provider: z.string().min(1),
     model: z.string().min(1).nullable(),
-    everyMinutes: z.number(),
-  }),
+    // everyMinutes остаётся входом для окон до Agents v2.
+    everyMinutes: z.number().optional(),
+    when: scheduleWhenSchema.nullable().optional(),
+    name: z.string().trim().max(80).nullable().optional(),
+    kind: z.enum(['timer', 'column']).optional(),
+    columnKey: z.string().min(1).nullable().optional(),
+    workId: z.string().regex(/^w-\d+$/).max(128).nullable().optional(),
+    expiresDays: z.union([z.literal(7), z.literal(30)]).optional(),
+    startWithoutMe: z.boolean().optional(),
+  }).refine((params) => params.kind === 'column'
+    ? params.columnKey != null && params.when == null
+    : params.columnKey == null && (params.when != null || params.everyMinutes !== undefined)),
   'agents.setSchedule': z.object({ id: z.string().min(1), state: z.enum(['active', 'paused']) }),
   'agents.deleteSchedule': z.object({ id: z.string().min(1) }),
 } as const;
@@ -175,7 +195,7 @@ export interface AgentRunDetail extends AgentRunView {
 }
 
 /** Причина паузы расписания; копия `PAUSE_REASONS` хоста, совпадение сверяет тест хоста. */
-export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape';
+export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived';
 
 /** Расписание автономных запусков агента и то, что окну нужно рядом с ним. */
 export interface ScheduleView {
@@ -188,6 +208,13 @@ export interface ScheduleView {
   provider: string;
   model: string | null;
   everyMinutes: number;
+  when: ScheduleWhen | null;
+  name: string | null;
+  kind: ScheduleKind;
+  columnKey: string | null;
+  workId: string | null;
+  expiresDays: ScheduleExpiryDays;
+  startWithoutMe: boolean;
   maxMinutes: number;
   state: 'active' | 'paused';
   pauseReason: SchedulePauseReason | null;
@@ -217,6 +244,7 @@ export interface ParleyAgentsMethodResults {
   'agents.dismissProposal': { ok: true };
   'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
   'agents.runs': { runs: AgentRunView[] };
+  'agents.scheduleHistory': { runs: AgentRunView[]; dispatches: DispatchView[] };
   'agents.activity': {
     items: AgentActivityItem[];
     /** По всем записям, начатым за последние сутки, независимо от фильтра и лимита. */

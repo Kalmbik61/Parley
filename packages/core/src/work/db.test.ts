@@ -71,9 +71,9 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 21', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 22', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(21);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(22);
     expect(existsSync(home)).toBe(false);
 
     workDb();
@@ -81,6 +81,25 @@ describe('workDb', () => {
     expect(existsSync(path.join(home, 'parley.db'))).toBe(true);
     expect(pragma('journal_mode')).toBe('wal');
     expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
+  });
+
+  it('шаг 22 оставляет старое расписание таймером без привязки к работе', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 21));
+      db.prepare(`
+        INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+        VALUES ('legacy', 'reviewer', 'hash', '/project', 'Check', 'claude', 45, 10, 'active', '', '', '', '')
+      `).run();
+      runMigrations(db);
+      expect(version(db)).toBe(22);
+      expect(db.prepare('SELECT * FROM agent_schedules WHERE id = ?').get('legacy')).toMatchObject({
+        when_json: null, name: null, kind: 'timer', column_key: null, work_id: null, expires_days: 7, start_without_me: 0,
+        every_minutes: 45, state: 'active',
+      });
+    } finally {
+      db.close();
+    }
   });
 
   it('шаг 4 создаёт таблицы Assistant Core: idempotency_key уникален, состояния ограничены', () => {
@@ -564,6 +583,7 @@ describe('реестр миграций', () => {
       'board_dispatch',
       'board_dispatch_card',
       'board_dispatch_clock',
+      'board_dispatch_schedule',
       'board_dispatch_starts',
       'board_dispatch_starts_work',
       'board_dispatch_state',
@@ -727,7 +747,7 @@ describe('реестр миграций', () => {
         insertRun(db, 'r2');
         expect(tables(db)).not.toContain('agent_run_steps');
         runMigrations(db);
-        expect(version(db)).toBe(21);
+        expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
         const steps = createRunStepsStore(db);
         steps.beginTool('r1', 'read_file');
         steps.addNote('r1', 'note');
