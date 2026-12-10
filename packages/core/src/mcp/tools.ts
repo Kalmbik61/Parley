@@ -72,7 +72,7 @@ import {
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
 import { CREATE_SESSION_TOOL, SESSION_CREATION_UNAVAILABLE, createSession } from './session-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
-import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireCallback, requireOpenRoom } from '../work/rooms.js';
+import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireCallback, requireOpenRoom, returnMember } from '../work/rooms.js';
 import { reportedStatus } from '../work/session-state.js';
 import { stuckHint, stuckWarning } from '../work/stuck.js';
 import { SharedStateError, inspectSharedIgnore, readMap, readWorksIndex, sharedProjectPaths, updateMap, workVersionKey } from '../work/store.js';
@@ -530,6 +530,21 @@ export const TOOLS: Tool[] = [
         session: { type: 'string' },
       },
       required: ['room', 'session'],
+    },
+  },
+  {
+    name: 'return_from_room',
+    annotations: WRITES,
+    description:
+      'Return a session from the room: the live lead may return any member, and a member may return itself. A closed caller is refused; a closed member may be returned. The feed shows "@s04 left the room".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room: { type: 'string' },
+        session: { type: 'string' },
+      },
+      required: ['room', 'session'],
+      additionalProperties: false,
     },
   },
   {
@@ -1213,6 +1228,31 @@ async function addToRoom(
   return { messageId };
 }
 
+async function returnFromRoom(
+  context: McpContext,
+  sessionId: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const roomId = stringArg(args, 'room');
+  const target = stringArg(args, 'session');
+
+  let messageId = '';
+  await updateMap(context.projectPath, context.workId, (current, letters) => {
+    const caller = requireSession(current, sessionId);
+    if (caller.lifecycle === 'closed') {
+      throw new Error(`session ${sessionId} is closed: it cannot return a member`);
+    }
+    const room = requireOpenRoom(current, roomId);
+    if (target !== sessionId && liveLead(current, room) !== sessionId) {
+      throw new Error(
+        `session ${sessionId} cannot return ${target} from room ${roomId}: only the live lead or the member itself can`,
+      );
+    }
+    messageId = returnMember(current, letters, roomId, target).id;
+  });
+  return { messageId };
+}
+
 async function archiveOwnedRoom(
   context: McpContext,
   sessionId: string,
@@ -1483,6 +1523,7 @@ async function dispatch(
   if (name === 'check_inbox') return checkInbox(context, sessionId);
   if (name === 'create_room') return createRoom(context, sessionId, args);
   if (name === 'add_to_room') return addToRoom(context, sessionId, args);
+  if (name === 'return_from_room') return returnFromRoom(context, sessionId, args);
   if (name === 'archive_room') return archiveOwnedRoom(context, sessionId, args);
   if (name === 'read_room') return readRoom(context, sessionId, args);
   if (name === 'propose_decision') return proposeDecision(context, sessionId, args, signal);

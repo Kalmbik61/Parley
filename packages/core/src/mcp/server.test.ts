@@ -244,6 +244,7 @@ describe('список инструментов', () => {
       'read_room',
       'remember',
       'report',
+      'return_from_room',
       'search_history',
       'send_message',
       'set_room_mode',
@@ -311,6 +312,18 @@ describe('список инструментов', () => {
     expect(add?.description).toMatch(/One room per session/);
     expect(add?.description).toContain('@s04 joined the room');
     expect(add?.description).toMatch(/gets no message/);
+  });
+
+  it('return_from_room: room и session обязательны, описание — про ведущего, самовозврат и закрытого адресата', async () => {
+    const client = await connect('s-01');
+    const { tools } = await client.listTools();
+    const ret = tools.find((tool) => tool.name === 'return_from_room');
+
+    expect(ret?.inputSchema.required).toEqual(['room', 'session']);
+    expect(Object.keys(ret?.inputSchema.properties ?? {}).sort()).toEqual(['room', 'session']);
+    expect(ret?.description).toMatch(/live lead/);
+    expect(ret?.description).toMatch(/return itself/);
+    expect(ret?.description).toContain('@s04 left the room');
   });
 
 
@@ -1502,6 +1515,119 @@ describe('add_to_room', () => {
     const refused = await call(lead, 'add_to_room', { room: 'r-01', session: 's-04' });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain('s-01');
+    expect(await rawMap()).toBe(before);
+  });
+});
+
+describe('return_from_room', () => {
+  /**
+   * Комната r-01 «комната»: s-01 — вызывающий и ведущий, s-02 — участник, s-03 — заведена,
+   * но в комнату не входит. s-04 заведена для проверки отказа постороннему.
+   */
+  async function setup(): Promise<{ lead: Client; member: Client; stranger: Client }> {
+    const lead = await connect('s-01');
+    await addHistoricalSession(lead, { provider: 'claude', label: 'бэк', task: 'делать' }); // s-02
+    await addHistoricalSession(lead, { provider: 'claude', label: 'ревью', task: 'делать' }); // s-03
+    await addHistoricalSession(lead, { provider: 'claude', label: 'сторонний', task: 'делать' }); // s-04
+    await callOk(lead, 'create_room', { title: 'комната', members: ['s-01', 's-02'], lead: 's-01' });
+    const member = await connect('s-02');
+    const stranger = await connect('s-04');
+    await callOk(member, 'check_inbox');
+    return { lead, member, stranger };
+  }
+
+  const rawMap = (): number | undefined => workVersion(project, workId);
+
+  it('ведущий возвращает участника: сессия уходит из комнаты, в ленте — системная строка', async () => {
+    const { lead } = await setup();
+
+    const result = await callOk(lead, 'return_from_room', { room: 'r-01', session: 's-02' });
+
+    const map = await readMapFile();
+    expect(map.rooms[0]?.members).toEqual(['s-01']);
+    const line = map.messages.at(-1);
+    expect(result).toEqual({ messageId: line?.id });
+    expect(line).toMatchObject({
+      roomId: 'r-01',
+      from: 'system',
+      to: [HUMAN],
+      text: '@s02 left the room',
+    });
+  });
+
+  it('участник возвращает самого себя: сессия уходит из комнаты', async () => {
+    const { member } = await setup();
+
+    await callOk(member, 'return_from_room', { room: 'r-01', session: 's-02' });
+
+    expect((await readMapFile()).rooms[0]?.members).toEqual(['s-01']);
+  });
+
+  it('участник не возвращает другого участника: ошибка, карта не меняется', async () => {
+    await setup();
+    const s02AsCaller = await connect('s-02');
+    const before = await rawMap();
+
+    const refused = await call(s02AsCaller, 'return_from_room', { room: 'r-01', session: 's-01' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/cannot return s-01/);
+    expect(await rawMap()).toBe(before);
+  });
+
+  it('посторонний не возвращает участника: ошибка, карта не меняется', async () => {
+    const { stranger } = await setup();
+    const before = await rawMap();
+
+    const refused = await call(stranger, 'return_from_room', { room: 'r-01', session: 's-02' });
+    expect(refused.isError).toBe(true);
+    expect(await rawMap()).toBe(before);
+  });
+
+  it('закрытый вызывающий не возвращает: ошибка, карта не меняется', async () => {
+    const { lead } = await setup();
+    await callOk(await connect('s-01'), 'close_session', { target: 's-01' });
+    const before = await rawMap();
+
+    const refused = await call(lead, 'return_from_room', { room: 'r-01', session: 's-02' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('is closed');
+    expect(await rawMap()).toBe(before);
+  });
+
+  it('закрытого участника можно вернуть: сессия уходит из комнаты', async () => {
+    const { lead } = await setup();
+    await callOk(await connect('s-02'), 'close_session', { target: 's-02' });
+
+    await callOk(lead, 'return_from_room', { room: 'r-01', session: 's-02' });
+
+    expect((await readMapFile()).rooms[0]?.members).toEqual(['s-01']);
+  });
+
+  it('архивная комната — ошибка, карта не меняется', async () => {
+    const { lead } = await setup();
+    await updateMap(project, workId, (map, letters) => {
+      archiveRoom(map, letters, 'r-01');
+    });
+    const before = await rawMap();
+
+    const refused = await call(lead, 'return_from_room', { room: 'r-01', session: 's-02' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/archived/);
+    expect(await rawMap()).toBe(before);
+  });
+
+  it('неизвестная комната, сессия или не участник — ошибка, карта не меняется', async () => {
+    const { lead } = await setup();
+    const before = await rawMap();
+
+    for (const args of [
+      { room: 'r-09', session: 's-02' },
+      { room: 'r-01', session: 's-99' },
+      { room: 'r-01', session: 's-03' },
+    ]) {
+      const refused = await call(lead, 'return_from_room', args);
+      expect(refused.isError, JSON.stringify(args)).toBe(true);
+    }
     expect(await rawMap()).toBe(before);
   });
 });

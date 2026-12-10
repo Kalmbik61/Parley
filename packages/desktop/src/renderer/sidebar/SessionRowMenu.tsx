@@ -10,6 +10,8 @@
  *
  * «Make lead» — у участника развёрнутой комнаты, не ведущего (`★`) и не закрытого, когда хост знает `rooms.setLead`:
  * сразу, без подтверждения, — смена ведущего обратима тем же пунктом у другого участника.
+ * «Return from room» — у любого участника развёрнутой открытой комнаты, когда хост знает `rooms.returnMember`:
+ * сразу, без подтверждения; успех обрабатывает снимок карты, ошибка — тостом.
  *
  * «Rename» — первым пунктом, когда хост знает `sessions.rename`: поле на месте ярлыка открывает строка (`SessionInlineRename`),
  * меню лишь зовёт `onRename`. Закрытую сессию тоже можно переименовать.
@@ -73,6 +75,7 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
 
   const canRename = useHostSupports('sessions.rename');
   const canSetLead = useHostSupports('rooms.setLead');
+  const canReturnMember = useHostSupports('rooms.returnMember');
   const status = liveStatus(session);
   const closed = session.lifecycle === 'closed';
   const label = sessionRowLabel(session.id, session.label);
@@ -133,6 +136,13 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
     });
   };
 
+  const returnFromRoom = (roomId: string): void => {
+    bridge.call('rooms.returnMember', { projectPath, workId, roomId, sessionId: session.id }).catch((error: unknown) => {
+      console.warn('[parley] rooms.returnMember', error);
+      toast(errorText(decodeIpcError(error).code, S.errors.actions.returnFromRoom));
+    });
+  };
+
   const worktree = session.worktree;
   // Подтверждение открыто пунктом меню, которого уже нет: фокус — строке (раунд 2).
   const focusRow = (event: Event): void => focusSidebarItem(event, { workKey, sessionId: session.id });
@@ -175,6 +185,11 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
           ) : null}
           {room !== undefined && !room.lead && !closed && canSetLead ? (
             <ContextMenuItem onSelect={() => makeLead(room.id)}>{S.sidebar.sessionMenu.makeLead}</ContextMenuItem>
+          ) : null}
+          {room !== undefined && canReturnMember ? (
+            <ContextMenuItem data-session-action="return-from-room" onSelect={() => returnFromRoom(room.id)}>
+              {S.sidebar.sessionMenu.returnFromRoom}
+            </ContextMenuItem>
           ) : null}
           <ContextMenuItem onSelect={openChanges}>{S.sidebar.sessionMenu.changes}</ContextMenuItem>
           {worktree !== null ? (

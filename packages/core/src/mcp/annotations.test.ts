@@ -50,6 +50,7 @@ const TABLE: Record<string, Hints> = {
   send_message: WRITE,
   create_room: WRITE,
   add_to_room: WRITE,
+  return_from_room: WRITE,
   archive_room: WRITE,
   attempt_status: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   attempt_submit: WRITE,

@@ -36,6 +36,7 @@ import {
   renameRoom,
   reopenRoom,
   requireOpenRoom,
+  returnMember,
   RoomRuleError,
   setRoomLead,
   setRoomOwner,
@@ -219,6 +220,26 @@ export async function addRoomMember(input: Params<'rooms.addMember'>): Promise<s
   await updateMap(projectPath, workId, (map, letters) => {
     try {
       messageId = addMember(map, letters, roomId, sessionId).id;
+    } catch (error) {
+      throw asHostError(error);
+    }
+  });
+  return messageId;
+}
+
+/**
+ * Человек возвращает сессию из комнаты (`rooms.returnMember`): снимается запись только этой
+ * комнаты, в ленту ложится «@s04 left the room». Возвращает id этой строки. Правила — в core
+ * (`returnMember`): неизвестной комнаты, архивной комнаты, неизвестной сессии или не участника
+ * — отказ `bad_request`. Закрытую сессию можно вернуть.
+ */
+export async function returnRoomMember(input: Params<'rooms.returnMember'>): Promise<string> {
+  const { projectPath, workId, roomId, sessionId } = input;
+  assertWork(projectPath, workId);
+  let messageId = '';
+  await updateMap(projectPath, workId, (map, letters) => {
+    try {
+      messageId = returnMember(map, letters, roomId, sessionId).id;
     } catch (error) {
       throw asHostError(error);
     }

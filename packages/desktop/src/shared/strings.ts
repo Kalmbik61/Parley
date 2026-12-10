@@ -610,6 +610,8 @@ export const S = {
       deleteConfirmTitle: (label: string): string => `Delete "${label}"?`,
       /** Участник развёрнутой комнаты, не ведущий и не закрытый: `rooms.setLead`. */
       makeLead: 'Make lead',
+      /** Ведущий или закрытый участник развёрнутой открытой комнаты: `rooms.returnMember`. */
+      returnFromRoom: 'Return from room',
     },
     /** Меню строки комнаты по правой кнопке — `sidebar/RoomRowMenu.tsx`. */
     roomMenu: {
@@ -2354,6 +2356,7 @@ export const S = {
       archiveRoom: 'archive room',
       reopenRoom: 'reopen room',
       makeLead: 'change the room lead',
+      returnFromRoom: 'return the session from the room',
       revealWorkspace: 'reveal workspace in Finder',
       openFile: 'open file',
       createParleyMd: 'create PARLEY.md',
