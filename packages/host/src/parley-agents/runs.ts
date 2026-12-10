@@ -23,9 +23,63 @@ import { lstat, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
-import type { RunUsage } from '@parley/core';
+import { createRunStepsStore, type RunUsage } from '@parley/core';
 import type { RunHandle, RunRequest, RunResult } from './run-executor.js';
 import type { RunRecord } from './run-tokens.js';
+
+export function createRunJournal(db: DatabaseSync, changed: (runId: string) => void, log: (line: string) => void) {
+  const scrubTokens = (text: string): string => text.replace(/run_[a-f0-9]{64}/g, '[redacted]');
+  const store = createRunStepsStore(db);
+  const cooling = new Map<string, { dirty: boolean; timer: NodeJS.Timeout }>();
+
+  let stopped = false;
+
+  function notify(runId: string): void {
+    if (stopped) return;
+    const current = cooling.get(runId);
+    if (current) {
+      current.dirty = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const dirty = cooling.get(runId)?.dirty;
+      cooling.delete(runId);
+      if (dirty) notify(runId);
+    }, 1000);
+    cooling.set(runId, { dirty: false, timer });
+    changed(runId);
+  }
+
+  function write<T>(runId: string, operation: () => T): T | null {
+    try {
+      const result = operation();
+      if (result !== null) notify(runId);
+      return result;
+    } catch {
+      log(`Could not record a step for agent run ${runId}.`);
+      return null;
+    }
+  }
+
+  return {
+    beginTool: (id: string, tool: string, args?: unknown) => write(id, () => {
+      // Итог finish и результат чтения могут повторить токен. Чистим только копию для журнала.
+      const json = JSON.stringify(args);
+      const input = json?.includes('run_') ? JSON.parse(scrubTokens(json)) : args;
+      return store.beginTool(id, tool, input);
+    }),
+    endTool: (id: string, seq: number, ok: boolean, output: string) => write(id, () => store.endTool(id, seq, ok, scrubTokens(output))),
+    addNote: (id: string, note: string) => write(id, () => store.addNote(id, note)),
+    listSteps: store.listSteps,
+    stop() {
+      stopped = true;
+      for (const { timer } of cooling.values()) clearTimeout(timer);
+      cooling.clear();
+    },
+  };
+}
+
+export type RunJournal = ReturnType<typeof createRunJournal>;
 
 export const AGENT_RUNS_CONCURRENT = 1;
 /** Общий ключ пробных запусков, недопустимый как stem сохранённого агента. */

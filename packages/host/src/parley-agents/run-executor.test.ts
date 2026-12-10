@@ -102,7 +102,7 @@ interface Options {
 function setup(options: Options = {}) {
   const real = createRunTokens(() => 7);
   const issued: string[] = [];
-  const tokens: RunTokens = { ...real, issue: (admission) => { const token = real.issue(admission); issued.push(token); return token; } };
+  const tokens: RunTokens = { ...real, issue: (...args) => { const token = real.issue(...args); issued.push(token); return token; } };
   const specs: TurnSpec[] = [];
   const logs: string[] = [];
   const started = vi.fn();
@@ -154,6 +154,24 @@ async function expectClean(s: ReturnType<typeof setup>, runId = 'run-1'): Promis
   expect(s.tokens.peek(runId)).toEqual({ calls: 0, toolRefs: [], finish: null });
   expect(await readdir(path.join(home, 'agents')).then((names) => names.includes('runs') ? readdir(path.join(home, 'agents', 'runs')) : [])).toEqual([]);
 }
+
+it('собирает одну очищенную заметку между вызовами и сохраняет остаток в конце хода', async () => {
+  const addNote = vi.fn(() => 1);
+  const call = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__parley-agent__read_file', input: {} }] } };
+  const s = setup({
+    deps: { journal: { addNote } },
+    during(ctx) {
+      ctx.feed(INIT, call, DELTA('Read ' + ctx.token.slice(0, 12)), DELTA(ctx.token.slice(12)), call);
+      expect(addNote.mock.calls).toEqual([['run-1', 'Read [redacted]']]);
+      ctx.feed(DELTA('Before HTTP'));
+      ctx.tokens.flushNote('run-1');
+      ctx.feed(call, DELTA('Finished'), RESULT_OK);
+      finishWith()(ctx);
+    },
+  });
+  expect(stateOf(await s.execute(request()).done)).toBe('done');
+  expect(addNote.mock.calls).toEqual([['run-1', 'Read [redacted]'], ['run-1', 'Before HTTP'], ['run-1', 'Finished']]);
+});
 
 describe('исполнитель запуска: шаги 1–2 не запускают процесс', () => {
   it('агента нет — agent-missing', async () => {
@@ -844,7 +862,7 @@ describe('исполнитель запуска: подготовка не ви�
     let cancel: () => void = () => {};
     const real = createRunTokens(() => 7);
     const issued: string[] = [];
-    const tokens: RunTokens = { ...real, issue: (admission) => { const token = real.issue(admission); issued.push(token); cancel(); return token; } };
+    const tokens: RunTokens = { ...real, issue: (...args) => { const token = real.issue(...args); issued.push(token); cancel(); return token; } };
     const s = setup({ deps: { tokens } });
     const handle = s.execute(request());
     cancel = handle.cancel;

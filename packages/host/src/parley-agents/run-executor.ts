@@ -38,6 +38,7 @@ import {
 import { runTurn, type TurnHandle, type TurnSpec } from '../assistant/turn.js';
 import { agentRunBlockText } from './run-ready.js';
 import type { RunRecord, RunTokens } from './run-tokens.js';
+import type { RunJournal } from './runs.js';
 
 export const RUN_MINUTES_DEFAULT = 10;
 /** Как часто настенные часы сверяются с пределом минут. */
@@ -107,6 +108,7 @@ export interface RunExecutorDeps {
   launchEnv(entry: ProviderEntry): Promise<NodeJS.ProcessEnv>;
   binary(command: string): Promise<string>;
   tokens: RunTokens;
+  journal?: Pick<RunJournal, 'addNote'>;
   /** База маршрута запуска (`<origin>/agent-run`); `null` — сервер хуков ещё не поднят. */
   endpointUrl(): string | null;
   /** Очередь запоминает pid; зовётся один раз после старта процесса. */
@@ -165,6 +167,11 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
 
     // Токен нигде не печатается; на случай, если CLI повторит его в stderr, из текстов он вырезается.
     const scrub = (text: string): string => (token === '' ? text : text.split(token).join('[redacted]'));
+    let note = '';
+    const flushNote = (): void => {
+      if (note.trim()) deps.journal?.addNote(request.runId, scrub(note));
+      note = '';
+    };
     const setStop = (next: Stop): void => {
       if (stop !== null) return;
       stop = next;
@@ -298,7 +305,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
 
         // 4. Токен с допуском выдаётся как можно позже: сразу перед записью конфига MCP (0600) в папку запуска (0700) и стартом процесса.
         // Промпт идёт в аргумент, файла для него нет.
-        token = deps.tokens.issue({ runId: request.runId, agent: request.agent, projectPath: request.projectPath, tools });
+        token = deps.tokens.issue({ runId: request.runId, agent: request.agent, projectPath: request.projectPath, tools }, flushNote);
         halt();
         await guardFile(writeFile(mcpFile, agentRunMcpJson({ url, token }), { mode: 0o600 }));
         await guardFile(chmod(mcpFile, 0o600));
@@ -327,8 +334,14 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         const onEvent = (event: AssistantStreamEvent): void => {
           if (stop !== null) return;
           if (event.type === 'session') seen.providerSessionId = event.id;
-          else if (event.type === 'text') seen.text = (seen.text + event.delta).slice(-TEXT_KEEP);
-          else if (event.type === 'error' && seen.error === null) seen.error = event.message;
+          else if (event.type === 'text') {
+            seen.text = (seen.text + event.delta).slice(-TEXT_KEEP);
+            // Журнал хранит первый КиБ; запас оставляет токен целым для scrub на границе префикса.
+            if (note.length < TEXT_KEEP) note += event.delta.slice(0, TEXT_KEEP - note.length);
+          } else if (event.type === 'tool' || event.type === 'done' || event.type === 'error') {
+            flushNote();
+          }
+          if (event.type === 'error' && seen.error === null) seen.error = event.message;
         };
 
         // 6. Старт. Остановка, пришедшая после последнего await, процесс не стартует.
@@ -342,7 +355,7 @@ export function createRunExecutor(deps: RunExecutorDeps): (request: RunRequest) 
         } catch (error) {
           deps.log?.(`Agent run ${request.runId}: could not record the process id: ${scrub((error as Error).message)}`);
         }
-        const end = await handle.done;
+        const end = await handle.done.finally(flushNote);
 
         // Токен отзывается до чтения записей: итог после конца процесса уже не изменится.
         deps.tokens.revoke(request.runId);

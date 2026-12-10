@@ -9,7 +9,7 @@ import { connect } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../test/helpers.js';
-import { agentColor, agentFileText, agentsDir, processStartedAt, readGlobalParleyMd, workDb } from '@parley/core';
+import { agentColor, agentFileText, agentsDir, createRunStepsStore, processStartedAt, readGlobalParleyMd, workDb } from '@parley/core';
 import type { Params } from '@parley/protocol';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { HostAlreadyRunning, SocketPathTooLong, startHost } from './host.js';
@@ -38,6 +38,29 @@ afterEach(async () => {
 });
 
 describe('startHost', () => {
+  it('serves the run step cursor through the local RPC connection', async () => {
+    const running = await startHost({ home: await tempTrackedHome() });
+    hosts.push(running);
+    const client = connectRaw(running.paths.socket);
+    try {
+      await waitConnected(client.socket);
+      await hello(client, await readFile(running.paths.token, 'utf8'));
+      const db = workDb();
+      db.prepare(`INSERT INTO agent_runs
+        (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+        VALUES ('cursor-run', 'reader', '', '/project', 'read', 'claude', 'manual', 'running', 10, ?)`).run(new Date().toISOString());
+      const journal = createRunStepsStore(db);
+      const cursor = journal.addNote('cursor-run', 'Reading');
+      const seq = journal.beginTool('cursor-run', 'read_file', { path: 'file' });
+      client.send({ id: 101, method: 'agents.runSteps', params: { runId: 'cursor-run', afterSeq: cursor } });
+      let response = await client.next();
+      while (response.id !== 101) response = await client.next();
+      expect(response.result).toMatchObject({ steps: [{ seq, tool: 'read_file', ok: null, input: '{"path":"file"}' }] });
+    } finally {
+      client.close();
+    }
+  });
+
   it('does not advertise Grok Chat or register its RPC methods', async () => {
     const home = await tempTrackedHome();
     hosts.push(await startHost({ home }));

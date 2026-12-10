@@ -16,6 +16,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AGENT_RUN_TOOL_NAMES } from '@parley/core';
+import type { RunJournal } from './runs.js';
 import type { Log } from '../log.js';
 import { RUN_TOOL_CALLS_MAX, type RunAdmission, type RunFinish, type RunTokens } from './run-tokens.js';
 
@@ -31,6 +32,7 @@ export type RunToolReply = { status: number; body: { text: string } | { error: s
 export interface RunEndpointOptions {
   log: Log;
   tokens: RunTokens;
+  journal?: Pick<RunJournal, 'beginTool' | 'endTool'>;
   /** Исполняет инструмент (не `finish`) для вызывающего запуска; допуск проверен приёмником. */
   tool(name: string, args: Record<string, unknown>, caller: RunAdmission): Promise<RunToolReply>;
 }
@@ -104,10 +106,22 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
       reply(res, 409, { error: 'The run has already finished.' });
       return;
     }
-    // 5. Ранний отказ по пределу вызовов, без чтения тела; `finish` разрешён и после него. Окончательный счёт — `reserve` в п. 8.
-    if (!isFinish && tokens.peek(caller.runId).calls >= RUN_TOOL_CALLS_MAX) {
+    const begin = (args?: Record<string, unknown>) => {
+      tokens.flushNote(caller.runId);
+      return options.journal?.beginTool(caller.runId, name, args);
+    };
+    const end = (seq: number | null | undefined, ok: boolean, output: string): void => {
+      if (seq != null) options.journal?.endTool(caller.runId, seq, ok, output);
+    };
+    const limit = (): void => {
+      const seq = begin();
       log.warn('вызов инструмента запуска агента отклонён', { status: 429, reason: 'calls', runId: caller.runId });
       reply(res, 429, { error: 'Tool call limit reached. Call finish now.' });
+      end(seq, false, 'limit');
+    };
+    // 5. Ранний отказ по пределу вызовов, без чтения тела; `finish` разрешён и после него. Окончательный счёт — `reserve` в п. 8.
+    if (!isFinish && tokens.peek(caller.runId).calls >= RUN_TOOL_CALLS_MAX) {
+      limit();
       return;
     }
     // 6. Тело: не больше 1 МиБ и объект JSON.
@@ -150,28 +164,33 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
       }
       // 7. `finish` — на самом маршруте, исполнителю он не уходит.
       if (isFinish) {
+        const seq = begin(args);
+        const finishReply = (status: number, body: RunToolReply['body']): void => {
+          reply(res, status, body);
+          end(seq, status === 200, 'text' in body ? body.text : body.error);
+        };
         const finish = asFinish(args);
         if (finish === null) {
           log.warn('вызов инструмента запуска агента отклонён', { status: 400, reason: 'finish-fields', runId: caller.runId });
-          reply(res, 400, { error: `finish needs outcome (done, nothing or needs_human) and a summary of up to ${FINISH_SUMMARY_MAX} characters.` });
+          finishReply(400, { error: `finish needs outcome (done, nothing or needs_human) and a summary of up to ${FINISH_SUMMARY_MAX} characters.` });
           return;
         }
         if (!tokens.recordFinish(caller.runId, finish)) {
-          reply(res, 409, { error: 'The run has already finished.' });
+          finishReply(409, { error: 'The run has already finished.' });
           return;
         }
         log.info('инструмент запуска агента', { runId: caller.runId, tool: name, status: 200 });
-        reply(res, 200, { text: 'Recorded. End your turn now.' });
+        finishReply(200, { text: 'Recorded. End your turn now.' });
         return;
       }
       // 8. Остальное — исполнителю. Вызов резервируется синхронно, прямо перед исполнением: параллельные вызовы на
       // границе предела не проходят вместе. Отказ по телу вызов не тратит, потому что тело уже разобрано выше.
       if (!tokens.reserve(caller.runId)) {
-        log.warn('вызов инструмента запуска агента отклонён', { status: 429, reason: 'calls', runId: caller.runId });
-        reply(res, 429, { error: 'Tool call limit reached. Call finish now.' });
+        limit();
         return;
       }
       // Исход пишет хост, а не модель.
+      const seq = begin(args);
       void options
         .tool(name, args, caller)
         .catch((): RunToolReply => ({ status: 500, body: { error: 'The tool failed.' } }))
@@ -179,6 +198,7 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
           tokens.recordTool(caller.runId, name, result.status >= 200 && result.status < 300);
           log.info('инструмент запуска агента', { runId: caller.runId, tool: name, status: result.status });
           reply(res, result.status, result.body);
+          end(seq, result.status >= 200 && result.status < 300, 'text' in result.body ? result.body.text : result.body.error);
         });
     });
   }

@@ -74,6 +74,7 @@ export const parleyAgentsMethodSchemas = {
   ]),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
   'agents.run': z.object({ runId: z.string().min(1) }),
+  'agents.runSteps': z.object({ runId: z.string().min(1), afterSeq: z.number().int().nonnegative().optional() }),
   'agents.cancelRun': z.object({ runId: z.string().min(1) }),
   'agents.schedules': z.object({}),
   // Границы интервала, длину задания, модель, провайдера и предел числа расписаний проверяет обработчик своими ошибками: пределы живут в хосте.
@@ -198,6 +199,16 @@ export interface ParleyAgentsMethodResults {
   'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
   'agents.runs': { runs: AgentRunView[] };
   'agents.run': { run: AgentRunDetail | null };
+  'agents.runSteps': { steps: Array<{
+    seq: number;
+    kind: 'tool' | 'note';
+    tool: string | null;
+    ok: boolean | null;
+    input: string | null;
+    output: string | null;
+    startedAt: number;
+    durationMs: number | null;
+  }> };
   'agents.cancelRun': { ok: boolean };
   /**
    * Бюджет автономных запусков на машину. `spentMinutes` — только потраченное за последние 24 часа; `reservedMinutes` — уже обещанное
@@ -211,5 +222,5 @@ export interface ParleyAgentsMethodResults {
 
 /** Что изменилось: файлы агентов, их запуски или расписания. */
 export interface ParleyAgentsEvents {
-  'agents.changed': { what: 'agents' | 'runs' | 'schedules' };
+  'agents.changed': { what: 'agents' | 'runs' | 'schedules' } | { what: 'run-steps'; runId: string };
 }

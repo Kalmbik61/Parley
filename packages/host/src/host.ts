@@ -74,7 +74,7 @@ import {
 } from '@parley/core';
 import { createTelegramService } from './telegram/service.js';
 import { createHostContext } from './context.js';
-import type { HostContext, RequestInfo } from './context.js';
+import type { Handler, HostContext, RequestInfo } from './context.js';
 import { createHostServer } from './server.js';
 import { HostError } from './errors.js';
 import { createLog } from './log.js';
@@ -145,7 +145,7 @@ import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
 import { agentModesFor } from './parley-agents/agent-modes.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
-import { createAgentRuns } from './parley-agents/runs.js';
+import { createAgentRuns, createRunJournal } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
 import { scheduleNotice } from './methods/parley-agents.js';
 import { createBoardDispatcher } from './board/dispatcher.js';
@@ -633,6 +633,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Токены job помощника (план голоса, T1): у каждого job свой токен MCP, токен разговора ему не отдаётся.
   const assistantJobTokens = createJobTokens();
   // Токены и маршрут инструментов автономных запусков агентов (план агентов, 2.3); файловые инструменты и git — `run-tools.ts` (задача 2.4).
+  const runJournal = createRunJournal(
+    sideDb,
+    (runId) => handle.context.broadcast('agents.changed', { what: 'run-steps', runId }),
+    (line) => log.warn(line),
+  );
+  handle.context.onShutdown(async () => runJournal.stop());
   const agentRunTokens = createRunTokens();
   // Очередь запусков строится позже (нужны база, готовность провайдеров и сервер хуков); остановка встаёт в очередь хуков раньше закрытия сервера.
   // eslint-disable-next-line prefer-const -- поздняя привязка: хук остановки читает её раньше присваивания
@@ -643,6 +649,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const agentRunEndpoint = createRunEndpoint({
     log,
     tokens: agentRunTokens,
+    journal: runJournal,
     tool: createRunTools(),
   });
   const assistantEndpoint = createAssistantEndpoint({
@@ -1307,6 +1314,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         launchEnv: assistantLaunchEnv,
         binary: (command) => findRunnerBinary(command, process.env),
         tokens: agentRunTokens,
+        journal: runJournal,
         // Адрес маршрута запуска на сервере хуков; пока сервер не поднят — `null`, а не угаданный адрес.
         endpointUrl: () => {
           const origin = hookServer.origin();
@@ -1681,6 +1689,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     profiler,
     log: handle.context.log,
   });
+  const runSteps: Handler<'agents.runSteps'> = async ({ runId, afterSeq }) => ({ steps: runJournal.listSteps(runId, afterSeq) });
+  handlers.methods['agents.runSteps'] = runSteps;
   // `providers.list` не читает ни параметры, ни запрос: заглушки только для типа обработчика.
   const providersListHandler = handlers.methods['providers.list'];
   if (providersListHandler !== undefined) {
