@@ -10,6 +10,8 @@ The assistant speaks in a neural voice and its swarm becomes a face while it tal
 
 ### Added
 
+- **A lead can answer you in a discussion.** In a discussion room the lead sends one `callback` message. While you have not opened it, the room row shows an "Answer for you" icon, and opening the room lands on that message.
+- **Return a session from a room.** "Return from room" on a participant, and the `return_from_room` tool, take a session out of that room. It can be added back the same way as before.
 - **The assistant speaks.** With "Speak answers" on (Settings → Assistant), answers are spoken by Qwen3-TTS 0.6B CustomVoice, run on your Mac by speech.cpp: speech is synthesized locally, and no text or audio leaves your Mac for the voice.
   - Five voices: Serena (the default), Ryan, Aiden, Vivian and Ono Anna. Settings lists them with gender, languages and licence. The assistant speaks of itself in the gender of the voice; when you switch to a voice of another gender mid-conversation, its next answer follows.
   - The weights (one 1214 MB file for all five voices) are downloaded only when you press Download in Settings → Assistant, checked against their sha256, and can be cancelled or deleted, like the Whisper models. After a download, "Preparing voice…" shows until the voice is ready.
