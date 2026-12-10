@@ -580,6 +580,16 @@ const en = {
     moveProject: 'Move to project',
     cantMove: 'The card could not be moved. It may be part of a plan or changed meanwhile.',
     dispatch: {
+      assignAgent: 'Assign an agent',
+      agentStartsIn: (time: string): string => `Starts in ${time}`,
+      agentNextTry: (time: string): string => `Next try in ${time}`,
+      agentWorking: 'Working',
+      agentWaiting: 'Waits for you',
+      agentDone: 'Done',
+      agentCancelled: 'Cancelled',
+      agentElapsed: (seconds: number): string => seconds < 60 ? `${seconds} sec`
+        : seconds < 3600 ? `${Math.floor(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.floor(seconds / 60) % 60} min`,
+      agentStep: { read: 'reading files', edit: 'editing files', execute: 'running a command', search: 'searching', delegate: 'delegating', other: '' },
       startsIn: (time: string, role: string, provider: string): string => `Starts in ${time} · ${role} · ${provider}`,
       nextTry: (time: string, role: string, provider: string): string => `Next try in ${time} · ${role} · ${provider}`,
       starting: 'Starting…',
@@ -1186,6 +1196,16 @@ const ru = {
     moveProject: "Переместить в проект",
     cantMove: "Не удалось переместить карточку. Возможно, она входит в план или успела измениться.",
     dispatch: {
+      assignAgent: 'Назначить агента',
+      agentStartsIn: (time: string): string => `Старт через ${time}`,
+      agentNextTry: (time: string): string => `Повтор через ${time}`,
+      agentWorking: 'Работает',
+      agentWaiting: 'Ждёт вас',
+      agentDone: 'Готово',
+      agentCancelled: 'Отменено',
+      agentElapsed: (seconds: number): string => seconds < 60 ? `${seconds} с`
+        : seconds < 3600 ? `${Math.floor(seconds / 60)} мин` : `${Math.floor(seconds / 3600)} ч ${Math.floor(seconds / 60) % 60} мин`,
+      agentStep: { read: 'читает файлы', edit: 'правит файлы', execute: 'выполняет команду', search: 'ищет', delegate: 'делегирует', other: '' },
       startsIn: (time: string, role: string, provider: string): string => `Старт через ${time} · ${role} · ${provider}`,
       nextTry: (time: string, role: string, provider: string): string => `Следующая попытка через ${time} · ${role} · ${provider}`,
       starting: "Запускается…",

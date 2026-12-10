@@ -5,7 +5,7 @@ import type { DispatchView } from '@parley/protocol';
 import { describe, expect, it } from 'vitest';
 import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { ATTEMPTS_MAX, RETRIES_MAX, cardDispatch, countdown, dispatchHistory, dispatchLine, roleName, waitLine } from './dispatch-text.js';
+import { ATTEMPTS_MAX, RETRIES_MAX, cardAgentOutcome, cardDispatch, countdown, countdownProgress, dispatchHistory, dispatchLine, roleName, waitLine } from './dispatch-text.js';
 
 const NOW = new Date('2026-12-08T10:00:00Z');
 const row = (patch: Partial<DispatchView> = {}): DispatchView => ({
@@ -116,5 +116,62 @@ describe('dispatchHistory', () => {
       'Attempt 1 started: b-012 · Executor · bd7-1 · 1m ago',
       'Attempt 1 failed: the session was closed before it handed in the card · 1m ago',
     ]);
+  });
+});
+
+describe('строка агента', () => {
+  const agent = { stem: 'mira', name: 'Mira', color: 'teal', mode: 'session' } as const;
+  const agentRow = (patch: Partial<DispatchView> = {}): DispatchView => row({ agent, ...patch });
+  const running = agentRow({ state: 'running', startAt: '2026-12-08T09:54:00Z', runRef: 'w-01/s-01' });
+  const map = makeWork('w-01', { sessions: [makeSession('s-01', 'Mira')] }).map;
+
+  it.each([
+    ['read', 'reading files'], ['edit', 'editing files'], ['execute', 'running a command'],
+    ['search', 'searching'], ['delegate', 'delegating'], ['other', ''], [null, ''],
+  ] as const)('показывает только известный тип текущего шага (%s)', (category, label) => {
+    expect(dispatchLine(running, NOW, map, null, { category }))
+      .toBe(label === '' ? 'Working · 6 min' : `Working · 6 min · ${label}`);
+  });
+
+  it('берёт начало работы из сессии, а не из запланированного срока', () => {
+    const started = makeWork('w-01', { sessions: [makeSession('s-01', 'Mira', { startedAt: '2026-12-08T09:59:00Z' })] }).map;
+    expect(dispatchLine(running, NOW, started)).toBe('Working · 1 min');
+  });
+
+  it('показывает только detail живой потребности и не сохраняет хвост шага', () => {
+    expect(dispatchLine(running, NOW, map, 'asks', { needDetail: 'pnpm install', category: 'execute' })).toBe('Waits for you · pnpm install');
+    expect(dispatchLine(running, NOW, map, 'asks', { needDetail: null })).toBe('Waits for you');
+    expect(dispatchLine(running, NOW, map, 'consent')).toBe('Waits for you');
+    expect(dispatchLine(agentRow({ state: 'needs-you', reason: 'silent' }), NOW, null)).toBe('Waits for you');
+    expect(dispatchLine(agentRow({ state: 'needs-you' }), NOW, map, null, { needDetail: 'Pick a provider' })).toBe('Waits for you · Pick a provider');
+  });
+
+  it('ограничивает полосу отсчёта началом и сроком', () => {
+    const waiting = agentRow({ startAt: '2026-12-08T10:02:00Z', createdAt: '2026-12-08T09:58:00Z' });
+    expect(countdownProgress(waiting, NOW)).toBe(50);
+    expect(countdownProgress(waiting, new Date('2026-12-08T09:57:00Z'))).toBe(0);
+    expect(countdownProgress(waiting, new Date(waiting.startAt))).toBe(100);
+  });
+
+  it('не показывает старый итог агента после более новой записи обычной роли', () => {
+    const done = agentRow({ state: 'done' });
+    expect(cardAgentOutcome([done], done.cardId)).toBe(done);
+    expect(cardAgentOutcome([done, row({ state: 'done', updatedAt: NOW.toISOString() })], done.cardId)).toBeNull();
+    expect(cardAgentOutcome([done], 'b-999')).toBeNull();
+  });
+
+  it('сохраняет очередь и показывает отсчёт, старт и итог', () => {
+    const pending = makeWork('w-01', { sessions: [makeSession('s-01', 'Mira', { lifecycle: 'pending' })] }).map;
+    expect(dispatchLine(running, NOW, pending)).toBe('Queued: the machine is at its limit');
+    expect(dispatchLine(agentRow(), NOW, null)).toBe('Starts in 1:58');
+    expect(dispatchLine(agentRow({ reason: 'limit-work' }), NOW, null)).toBe('Next try in 1:58');
+    expect(dispatchLine(agentRow({ state: 'starting' }), NOW, null)).toBe('Starting…');
+    const reported = makeWork('w-01', { sessions: [makeSession('s-01', 'Mira', { result: 'done', summary: 'Updated the docs' })] }).map;
+    expect(dispatchLine({ ...running, state: 'done' }, NOW, reported)).toBe('Done · Updated the docs');
+    expect(dispatchLine(agentRow({ state: 'done' }), NOW, null)).toBe('Done');
+    expect(dispatchLine(agentRow({ state: 'failed', reason: 'room-archived' }), NOW, null)).toBe('Failed: the room was archived');
+    expect(dispatchLine(agentRow({ state: 'returning', reason: 'return-failed' }), NOW, null)).toContain('move it back by hand.');
+    expect(dispatchLine(agentRow({ state: 'expired', reason: 'overdue' }), NOW, null)).toContain('Not started:');
+    expect(dispatchLine(agentRow({ state: 'cancelled' }), NOW, null)).toBe('Cancelled');
   });
 });

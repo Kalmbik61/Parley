@@ -1,6 +1,6 @@
 /** Строки диспетчера на карточке: чистые функции от записи и времени; тексты — каталог `S.board.dispatch`. */
 import type { DispatchReason, WindowWorkMap } from '@parley/core';
-import type { DispatchView } from '@parley/protocol';
+import type { DispatchView, ProgressLine } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 
@@ -9,6 +9,14 @@ export const ATTEMPTS_MAX = 3;
 export const RETRIES_MAX = 5;
 const LIVE = new Set<DispatchView['state']>(['waiting', 'starting', 'running', 'needs-you', 'returning']);
 const ENDED = new Set<DispatchView['state']>(['failed', 'expired', 'cancelled']);
+
+/** Итог, только если последняя завершённая запись карточки принадлежит агенту. */
+export function cardAgentOutcome(rows: readonly DispatchView[], cardId: string | null): DispatchView | null {
+  const latest = rows.reduce<DispatchView | null>((best, row) =>
+    row.cardId === cardId && (ENDED.has(row.state) || row.state === 'done') &&
+      (best === null || row.updatedAt > best.updatedAt) ? row : best, null);
+  return latest?.agent != null ? latest : null;
+}
 
 /** Живая запись карточки и последняя законченная с причиной (для строки «Failed…»). */
 export function cardDispatch(rows: readonly DispatchView[], cardId: string | null): { alive: DispatchView | null; last: DispatchView | null } {
@@ -27,11 +35,19 @@ export function roleName(row: DispatchView): string {
   return name === '' ? raw : name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-const providerName = (id: string): string => (id === '' ? id : id.charAt(0).toUpperCase() + id.slice(1));
+export const providerName = (id: string): string => (id === '' ? id : id.charAt(0).toUpperCase() + id.slice(1));
 
 export function countdown(startAt: string, now: Date): string {
   const seconds = Math.max(0, Math.ceil((Date.parse(startAt) - now.getTime()) / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+export function countdownProgress(row: DispatchView, now: Date): number {
+  const end = Date.parse(row.startAt);
+  const start = Date.parse(row.reason === null ? row.createdAt : row.updatedAt);
+  if (!Number.isFinite(end) || !Number.isFinite(start)) return 0;
+  if (now.getTime() >= end) return 100;
+  return end <= start ? 0 : Math.min(100, Math.max(0, Math.round(100 * (now.getTime() - start) / (end - start))));
 }
 
 function reasonText(row: DispatchView): string {
@@ -63,17 +79,42 @@ export type RunWait = 'asks' | 'consent' | 'plan' | 'decision' | null;
 /** Номер попытки для строки: у записи без начатых попыток («Not started») суффикса нет. */
 const attempt = (row: DispatchView): string => (row.attempts > 0 ? ` · ${S.board.dispatch.attemptOf(row.attempts, ATTEMPTS_MAX)}` : '');
 
-/** Строка карточки под её колонкой; пустая — нечего сказать. `map` нужна, чтобы узнать, что сессия ещё ждёт слота машины. */
-export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | null, wait: RunWait = null): string {
+export function dispatchSession(row: DispatchView, map: WindowWorkMap | null) {
+  if (row.runRef === null || map === null) return undefined;
+  const [workId, sessionId, extra] = row.runRef.split('/');
+  return workId === map.work.id && extra === undefined ? map.sessions.find(session => session.id === sessionId) : undefined;
+}
+
+interface AgentLive {
+  needDetail?: string | null;
+  category?: ProgressLine['category'] | null;
+}
+
+const withDetail = (line: string, detail: string | null | undefined): string =>
+  detail == null || detail.trim() === '' ? line : `${line} · ${detail.trim()}`;
+
+/** Строка карточки под её колонкой; пустая — нечего сказать. */
+export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | null, wait: RunWait = null, live: AgentLive = {}): string {
+  const agent = row.agent != null;
+  const strings = S.board.dispatch;
+  const session = dispatchSession(row, map);
   switch (row.state) {
     case 'waiting': {
       // Запись ждёт с причиной, а срок впереди: хост уже не стартует, а пробует снова — «Next try in», не «Starts in».
       const retry = row.reason !== null && Date.parse(row.startAt) > now.getTime();
+      if (agent) return (retry ? strings.agentNextTry : strings.agentStartsIn)(countdown(row.startAt, now));
       return (retry ? S.board.dispatch.nextTry : S.board.dispatch.startsIn)(countdown(row.startAt, now), roleName(row), providerName(row.provider));
     }
     case 'starting': return S.board.dispatch.starting;
     case 'running': {
-      const session = row.runRef === null || map === null ? undefined : map.sessions.find(item => item.id === row.runRef!.slice(row.runRef!.lastIndexOf('/') + 1));
+      if (agent) {
+        if (wait !== null) return withDetail(strings.agentWaiting, live.needDetail);
+        if (session?.lifecycle === 'pending') return strings.queued;
+        const start = Date.parse(session?.startedAt ?? row.startAt);
+        const working = withDetail(strings.agentWorking,
+          Number.isFinite(start) ? strings.agentElapsed(Math.max(0, Math.floor((now.getTime() - start) / 1000))) : null);
+        return withDetail(working, live.category == null ? null : strings.agentStep[live.category]);
+      }
       if (wait === 'asks') return S.board.dispatch.waitsFor(S.board.dispatch.asksYou);
       if (wait === 'consent') return S.board.dispatch.waitsFor(S.board.dispatch.needsConsent);
       if (wait === 'plan') return S.board.dispatch.waitsFor(S.board.dispatch.roomPlan);
@@ -81,6 +122,7 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       return session?.lifecycle === 'pending' ? S.board.dispatch.queued : S.board.dispatch.fromBoard(row.attempts, ATTEMPTS_MAX);
     }
     case 'needs-you':
+      if (agent) return withDetail(strings.agentWaiting, live.needDetail);
       if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
       return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
     case 'returning': return S.board.dispatch.failed(`${reasonText(row)}. ${S.board.dispatch.returnFailed}`);
@@ -92,8 +134,8 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (row.reason === 'room-archived') return S.board.dispatch.failed(reasonText(row));
       return `${S.board.dispatch.failed(reasonText(row))}${attempt(row)}`;
     case 'expired': return S.board.dispatch.notStarted(reasonText(row));
-    case 'cancelled': return S.board.dispatch.cancelled(reasonText(row));
-    case 'done': return '';
+    case 'cancelled': return agent && row.reason === null ? strings.agentCancelled : strings.cancelled(reasonText(row));
+    case 'done': return agent ? withDetail(strings.agentDone, session?.summary) : '';
   }
 }
 

@@ -1,8 +1,8 @@
 import type { AgentColor, AgentSummary } from '@parley/protocol';
 
 export interface AgentAvatarProps {
-  agent: AgentSummary;
-  size?: 'md' | 'sm';
+  agent: Pick<AgentSummary, 'name' | 'color'>;
+  size?: 'md' | 'sm' | 'xs';
 }
 
 const COLOR_INDEX: Record<AgentColor, number> = {
@@ -23,10 +23,10 @@ function initials(name: string): string {
 }
 
 export function AgentAvatar({ agent, size = 'md' }: AgentAvatarProps): JSX.Element {
-  const sizeClasses = size === 'sm' ? 'h-8 w-8 text-xs' : 'h-10 w-10 text-sm';
+  const sizeClasses = size === 'xs' ? 'size-6 text-[10px]' : size === 'sm' ? 'h-8 w-8 text-xs' : 'h-10 w-10 text-sm';
   return (
     <span
-      className={`flex shrink-0 items-center justify-center rounded-xl font-semibold text-white ${sizeClasses}`}
+      className={`flex shrink-0 items-center justify-center font-semibold text-white ${size === 'xs' ? 'rounded-md' : 'rounded-xl'} ${sizeClasses}`}
       style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[agent.color]})` }}
       aria-hidden
     >
