@@ -1616,6 +1616,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       runs: agentRuns,
       providers: () => loadProviders(),
       ready: agentRunReady,
+      activity: { db: sideDb, dispatch: dispatchStore },
       session: {
         dispatcher: boardDispatcher,
         readiness: async entry => (await agentModesFor(entry, {

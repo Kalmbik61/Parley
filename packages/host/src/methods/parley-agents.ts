@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import {
   AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
-  listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal,
+  listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
-import type { ParleyAgent, ProviderEntry } from '@parley/core';
-import type { AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
+import type { DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@parley/core';
+import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
 import type { AnyHandler, Handler, RequestInfo } from '../context.js';
 import { knownMap } from '../backlog/take-card.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
+import type { DispatchStore } from '../board/dispatch-store.js';
 import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
@@ -49,6 +51,12 @@ export interface AgentRunMethodDeps {
   session?: {
     dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'delegate'>;
     readiness(entry: ProviderEntry): Promise<AgentModeStatus>;
+  };
+  /** Чтение общей ленты напрямую из Side DB, независимо от лимита `agents.runs`. */
+  activity?: {
+    db: DatabaseSync;
+    dispatch: Pick<DispatchStore, 'listAgentActivity' | 'scheduleName'>;
+    now?(): number;
   };
   /** Проект есть в снимке работ хоста (тот же признак, что у проверок телефона). */
   projectKnown(projectPath: string): boolean;
@@ -97,6 +105,99 @@ const runView = (run: AgentRun): AgentRunView => ({
   createdAt: run.createdAt, startedAt: run.startedAt, endedAt: run.endedAt,
 });
 const runDetail = (run: AgentRun): AgentRunDetail => ({ ...runView(run), toolRefs: run.toolRefs.map((ref) => ({ ...ref })) });
+
+type ActivityRun = Pick<AgentRun, 'id' | 'agent' | 'task' | 'trigger' | 'scheduleId' | 'state' | 'reason' | 'startedAt' | 'endedAt' | 'createdAt'>;
+
+function runActivityState({ state, reason }: ActivityRun): AgentActivityState | null {
+  switch (state) {
+    case 'queued': case 'running': case 'done': case 'nothing': case 'failed': return state;
+    case 'needs_human': return 'waits';
+    case 'interrupted': return reason === 'cancelled' ? 'cancelled' : 'failed';
+    default: return null; // В том числе пропуск расписания: фактического запуска нет.
+  }
+}
+
+const CARD_ACTIVITY_STATE: Record<DispatchState, AgentActivityState> = {
+  waiting: 'queued', starting: 'running', running: 'running', 'needs-you': 'waits', returning: 'running',
+  done: 'done', failed: 'failed', cancelled: 'cancelled', expired: 'failed',
+};
+
+function cardActivitySource(trigger: DispatchRow['trigger']): AgentActivityItem['source'] {
+  switch (trigger) {
+    case 'run': return { kind: 'run' };
+    case 'schedule': return { kind: 'schedule' };
+    case 'rule:in-progress': return { kind: 'rule', name: 'In progress' };
+    case 'rule:review': return { kind: 'rule', name: 'Review' };
+    default: return { kind: 'card' };
+  }
+}
+
+function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunMethodDeps['activity']>): Handler<'agents.activity'> {
+  const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, schedule_id AS scheduleId,
+    started_at AS startedAt, ended_at AS endedAt, created_at AS createdAt
+    FROM agent_runs WHERE state <> 'skipped' ORDER BY rowid DESC`);
+
+  return async ({ state, limit = 50 }) => {
+    const stamp = now();
+    const since = new Date(stamp - RUN_SPENT_WINDOW_MS).toISOString();
+    const until = new Date(stamp).toISOString();
+    const counters = { running: 0, waits: 0, failed: 0 };
+    const entries: Array<{ item: AgentActivityItem; cardProjectPath?: string; scheduleId: string | null | undefined }> = [];
+    const add = (item: AgentActivityItem, scheduleId: string | null | undefined, cardProjectPath?: string) => {
+      if ((item.state === 'running' || item.state === 'waits' || item.state === 'failed') &&
+          item.startedAt >= since && item.startedAt <= until) counters[item.state] += 1;
+      if (state === undefined || state === item.state) {
+        entries.push({ item, scheduleId, ...(cardProjectPath === undefined ? {} : { cardProjectPath }) });
+      }
+    };
+
+    for (const run of listRuns.all() as unknown as ActivityRun[]) {
+      const mapped = runActivityState(run);
+      if (mapped === null) continue;
+      add({
+        kind: 'run', id: run.id, agent: run.agent === DRAFT_AGENT ? '(draft)' : run.agent, title: run.task,
+        source: { kind: run.trigger === 'schedule' ? 'schedule' : 'run' },
+        state: mapped, startedAt: run.startedAt ?? run.createdAt,
+        ...(run.endedAt === null ? {} : { endedAt: run.endedAt }),
+      }, run.scheduleId);
+    }
+
+    for (const row of dispatch.listAgentActivity()) {
+      if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) continue;
+      const sessionId = row.runRef?.match(/^[^/]+\/(s-\d+)$/)?.[1];
+      add({
+        kind: 'card', id: row.id, agent: row.target.role.slice('parley:'.length), title: row.cardId,
+        source: cardActivitySource(row.trigger), state: CARD_ACTIVITY_STATE[row.state],
+        // До первой попытки startAt — время, назначенное диспетчером, а не начало запуска.
+        startedAt: row.attempts === 0 ? row.createdAt : row.startAt,
+        ...(row.doneAt === null ? {} : { endedAt: row.doneAt }),
+        cardId: row.cardId,
+        ...(sessionId === undefined ? {} : { sessionRef: { projectPath: row.workProjectPath, workId: row.workId, sessionId } }),
+      }, row.scheduleId, row.cardProjectPath);
+    }
+
+    const selected = entries.sort((a, b) => b.item.startedAt.localeCompare(a.item.startedAt)).slice(0, limit);
+    // Читаем доску только для карточек из выдачи, один раз на проект.
+    const cards = new Map<string, ReturnType<typeof readBoardItems>>();
+    const items = await Promise.all(selected.map(async ({ item, scheduleId, cardProjectPath }) => {
+      if (item.source.kind === 'schedule' && scheduleId != null) {
+        const name = dispatch.scheduleName(scheduleId);
+        if (name !== null) item.source.name = name;
+      }
+      if (cardProjectPath !== undefined) {
+        let pending = cards.get(cardProjectPath);
+        if (pending === undefined) {
+          pending = readBoardItems(cardProjectPath);
+          cards.set(cardProjectPath, pending);
+        }
+        const board = await pending.catch(() => null);
+        item.title = board?.items.find(card => card.id === item.cardId)?.title ?? item.title;
+      }
+      return item;
+    }));
+    return { items, counters };
+  };
+}
 
 /** Методы `agents.*` (задача 1.4): файлы `<дом>/agents/<stem>.md` — папка 0700, файлы 0600, запись через временный файл. */
 export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMethodDeps): Record<string, AnyHandler> {
@@ -368,6 +469,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   };
   const cancelRun: Handler<'agents.cancelRun'> = async ({ runId }) => ({ ok: runs.cancel(runId) });
   const withRuns: Record<string, AnyHandler> = { ...handlers, 'agents.runNow': runNow as AnyHandler, 'agents.runs': listRuns as AnyHandler, 'agents.run': getRun as AnyHandler, 'agents.cancelRun': cancelRun as AnyHandler };
+  if (methodDeps.activity !== undefined) withRuns['agents.activity'] = activityHandler(methodDeps.activity) as AnyHandler;
   const scheduleDeps = methodDeps.schedules;
   if (scheduleDeps === undefined) return withRuns;
   const { store } = scheduleDeps;

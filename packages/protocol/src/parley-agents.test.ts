@@ -79,3 +79,15 @@ describe('agents.list exposes modesReady', () => {
     expectTypeOf<Result<'agents.list'>>().toHaveProperty('modesReady');
   });
 });
+
+describe('agents.activity schema', () => {
+  it('accepts the activity states and optional limit through 200', () => {
+    const schema = METHODS['agents.activity'];
+    expect(schema.parse({})).toEqual({});
+    for (const state of ['queued', 'running', 'waits', 'done', 'nothing', 'failed', 'cancelled']) {
+      expect(schema.parse({ state, limit: 200 })).toEqual({ state, limit: 200 });
+    }
+    for (const limit of [0, 1.5, 201]) expect(schema.safeParse({ limit }).success).toBe(false);
+    expect(schema.safeParse({ state: 'needs_human' }).success).toBe(false);
+  });
+});

@@ -21,6 +21,8 @@ export interface DispatchStore {
   aliveFor(cardProjectPath: string, cardId: string, trigger: DispatchTrigger): DispatchRow | null;
   /** Живые и последние 20 завершённых на карточку. */
   listProject(cardProjectPath: string): DispatchRow[];
+  /** Записи своих агентов по всем проектам. */
+  listAgentActivity(): DispatchRow[];
   listByState(states: readonly DispatchState[]): DispatchRow[];
   noteStart(rowId: string, workId: string, attempt: number, at: string): void;
   startsSince(workId: string, sinceIso: string): number;
@@ -222,6 +224,13 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
         finishedSeen.set(r.cardId, n);
         return n <= BOARD_FINISHED_PER_CARD;
       });
+    },
+    listAgentActivity() {
+      return many(`SELECT * FROM board_dispatch
+        WHERE CASE WHEN json_valid(target_json) THEN
+          json_extract(target_json, '$.kind') = 'role' AND json_extract(target_json, '$.role') GLOB 'parley:*'
+        END
+        ORDER BY rowid DESC`);
     },
     listByState(states) {
       if (states.length === 0) return [];

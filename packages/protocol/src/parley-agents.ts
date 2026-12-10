@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod';
+import type { SessionRef } from './types.js';
 
 // Копия пределов `core/src/parley-agents/file.ts`; совпадение сверяет тест хоста.
 const AGENT_MODES = ['reads', 'session', 'own'] as const;
@@ -14,6 +15,7 @@ const stem = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 const mode = z.enum(AGENT_MODES).optional();
 const color = z.enum(AGENT_COLORS).optional();
 const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
+const activityState = z.enum(['queued', 'running', 'waits', 'done', 'nothing', 'failed', 'cancelled']);
 
 export const parleyAgentsMethodSchemas = {
   'agents.list': z.object({}),
@@ -73,6 +75,7 @@ export const parleyAgentsMethodSchemas = {
     }),
   ]),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
+  'agents.activity': z.object({ state: activityState.optional(), limit: z.number().int().min(1).max(200).optional() }),
   'agents.run': z.object({ runId: z.string().min(1) }),
   'agents.runSteps': z.object({ runId: z.string().min(1), afterSeq: z.number().int().nonnegative().optional() }),
   'agents.cancelRun': z.object({ runId: z.string().min(1) }),
@@ -150,6 +153,22 @@ export interface AgentRunView {
   endedAt: string | null;
 }
 
+export type AgentActivityState = z.infer<typeof activityState>;
+
+export interface AgentActivityItem {
+  kind: 'run' | 'card';
+  id: string;
+  /** Stem агента или `(draft)` для пробного запуска. */
+  agent: string;
+  title: string;
+  source: { kind: 'run' | 'schedule' | 'card' | 'rule'; name?: string };
+  state: AgentActivityState;
+  startedAt: string;
+  endedAt?: string;
+  cardId?: string;
+  sessionRef?: SessionRef;
+}
+
 /** Подробности запуска: запись и список вызовов инструментов (имя, исход, время). */
 export interface AgentRunDetail extends AgentRunView {
   toolRefs: Array<{ tool: string; ok: boolean; at: number }>;
@@ -198,6 +217,11 @@ export interface ParleyAgentsMethodResults {
   'agents.dismissProposal': { ok: true };
   'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
   'agents.runs': { runs: AgentRunView[] };
+  'agents.activity': {
+    items: AgentActivityItem[];
+    /** По всем записям, начатым за последние сутки, независимо от фильтра и лимита. */
+    counters: { running: number; waits: number; failed: number };
+  };
   'agents.run': { run: AgentRunDetail | null };
   'agents.runSteps': { steps: Array<{
     seq: number;

@@ -1,13 +1,14 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
-import type { AgentColor } from '@parley/core';
+import { addBacklogItem, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { METHODS, parleyAgentsMethodSchemas } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
 import type { Params, Result } from '@parley/protocol';
 import { removeHome, tempHome } from '../../test/helpers.js';
+import { createDispatchStore } from '../board/dispatch-store.js';
 import type { RequestInfo } from '../context.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
@@ -255,7 +256,7 @@ describe('agents.* хоста', () => {
     for (const value of ['a', 'A_b-1', 'x'.repeat(64), 'x'.repeat(65), '', '-a', '_a', 'a.b', 'a/b', 'а']) {
       expect(accepts(value), value).toBe(AGENT_FILE_STEM.test(value));
     }
-    for (const name of ['agents.list', 'agents.get', 'agents.create', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
+    for (const name of ['agents.list', 'agents.get', 'agents.create', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.activity', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
   });
 });
 
@@ -1204,5 +1205,114 @@ describe('agents.proposals, agents.acceptProposal, agents.dismissProposal', () =
     expect(broadcast).not.toHaveBeenCalled();
     await expect(call('agents.dismissProposal', { id })).rejects.toMatchObject({ code: 'not_found' });
     await expect(call('agents.acceptProposal', { id: 'ap-99' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('agents.activity', () => {
+  const now = Date.UTC(2026, 11, 10, 12);
+  const at = (offset: number) => new Date(now + offset).toISOString();
+
+  function fixture() {
+    const db = openMemoryDb();
+    const dispatch = createDispatchStore(db, () => now);
+    const setup = createParleyAgentsHandlers(home, {
+      runs: createAgentRuns({ db, home, execute: () => { throw new Error('Unexpected execution'); } }),
+      providers: async () => ({}), ready: async () => null, projectKnown: () => true,
+      activity: { db, dispatch, now: () => now },
+    });
+    const insertRun = db.prepare(`INSERT INTO agent_runs
+      (id, schedule_id, agent, agent_hash, project_path, task, provider, trigger, state, reason, max_minutes, created_at, started_at, ended_at)
+      VALUES (?, ?, ?, 'hash', ?, ?, 'claude', ?, ?, ?, 5, ?, ?, ?)`);
+    const run = (id: string, state: string, offset: number, over: { reason?: string; agent?: string; scheduleId?: string } = {}) => {
+      const started = state === 'queued' ? null : at(offset);
+      const ended = state === 'queued' || state === 'running' ? null : at(offset + 1);
+      insertRun.run(id, over.scheduleId ?? null, over.agent ?? 'reviewer', home, `Check ${id}`,
+        over.scheduleId ? 'schedule' : 'manual', state, over.reason ?? null, at(offset - 1), started, ended);
+    };
+    const card = (over: Partial<Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt'>> = {}) => dispatch.insert({
+      cardProjectPath: home, workProjectPath: home, cardId: 'b-missing', workId: 'w-1', trigger: 'delegate',
+      target: { kind: 'role', role: 'parley:reviewer' }, provider: 'claude', model: null, worktree: false, prompt: '',
+      state: 'needs-you', reason: null, detail: '', startAt: at(-30), attempts: 1, retries: 0, returnTo: null,
+      returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: null,
+      ...over,
+    }).id;
+    const activity = async (params: Params<'agents.activity'> = {}) =>
+      (setup['agents.activity'] as unknown as (p: Params<'agents.activity'>, r: RequestInfo) => Promise<Result<'agents.activity'>>)(
+        METHODS['agents.activity'].parse(params), request(),
+      );
+    return { db, run, card, activity };
+  }
+
+  it('объединяет два вида записей, нормализует состояния и показывает черновик', async () => {
+    const t = fixture();
+    const backlog = await addBacklogItem(home, { title: 'Review card' });
+    const waitingCard = t.card({ cardId: backlog.id, runRef: 'w-1/s-2', trigger: 'rule:review' });
+    const scheduledCard = t.card({ state: 'waiting', attempts: 0, trigger: 'schedule', scheduleId: 'sc-old', startAt: at(60_000) });
+    const runStates = [
+      ['queued', 'queued'], ['running', 'running'], ['needs_human', 'waits'], ['done', 'done'],
+      ['nothing', 'nothing'], ['failed', 'failed'], ['interrupted', 'cancelled'],
+    ] as const;
+    for (const [state] of runStates) t.run(state, state, -50, { reason: 'cancelled' });
+    t.run('restart', 'interrupted', -50, { reason: 'host-restart' });
+    t.run('draft', 'needs_human', -20, { agent: '~draft' });
+    t.run('scheduled', 'done', -10, { scheduleId: 'sc-old' });
+    t.run('skip', 'skipped', -5);
+    const cardStates = [
+      ['waiting', 'queued'], ['starting', 'running'], ['running', 'running'], ['returning', 'running'],
+      ['done', 'done'], ['failed', 'failed'], ['cancelled', 'cancelled'], ['expired', 'failed'],
+    ] as const;
+    const cards = cardStates.map(([state], i) => t.card({
+      state, startAt: at(-100 - i), ...(state === 'done' ? { doneAt: at(-80), trigger: 'run' } : {}),
+    }));
+    t.card({ target: { kind: 'role', role: 'builtin:executor' } });
+    t.card({ target: { kind: 'recipe', recipeId: 'parley:reviewer' } });
+
+    const { items } = await t.activity();
+    const states = Object.fromEntries(items.map(({ id, state }) => [id, state]));
+    expect(states).toEqual({
+      ...Object.fromEntries(runStates), draft: 'waits', scheduled: 'done', restart: 'failed', [waitingCard]: 'waits', [scheduledCard]: 'queued',
+      ...Object.fromEntries(cards.map((id, i) => [id, cardStates[i]![1]])),
+    });
+    expect(items.map(item => item.startedAt)).toEqual(items.map(item => item.startedAt).sort().reverse());
+    expect(items.find(item => item.id === waitingCard)).toEqual({
+      kind: 'card', id: waitingCard, agent: 'reviewer', title: 'Review card', source: { kind: 'rule', name: 'Review' },
+      state: 'waits', startedAt: at(-30), cardId: backlog.id, sessionRef: { projectPath: home, workId: 'w-1', sessionId: 's-2' },
+    });
+    expect(items.find(item => item.id === 'draft')).toEqual({
+      kind: 'run', id: 'draft', agent: '(draft)', title: 'Check draft', source: { kind: 'run' }, state: 'waits',
+      startedAt: at(-20), endedAt: at(-19),
+    });
+    expect(items.find(item => item.id === 'scheduled')?.source).toEqual({ kind: 'schedule' });
+    expect(items.find(item => item.id === 'queued')?.startedAt).toBe(at(-51));
+    expect(items.find(item => item.id === scheduledCard)).toMatchObject({ startedAt: at(0), source: { kind: 'schedule' } });
+    expect(items.find(item => item.id === cards[4])).toMatchObject({
+      title: 'b-missing', source: { kind: 'run' }, endedAt: at(-80),
+    });
+    expect(items.find(item => item.id === cards[0])?.source).toEqual({ kind: 'card' });
+    t.db.close();
+  });
+
+  it('фильтрует до лимита и считает последние сутки по обеим историям независимо от выдачи', async () => {
+    const t = fixture();
+    const day = RUN_SPENT_WINDOW_MS;
+    t.run('boundary', 'needs_human', -day);
+    t.run('outside', 'running', -day - 1);
+    t.run('failed-run', 'failed', -500);
+    const failedCard = t.card({ state: 'failed', startAt: at(-400), doneAt: at(-390) });
+    t.card({ state: 'failed', startAt: at(-day - 1) });
+    t.card({ state: 'running', startAt: at(-300) });
+    t.card();
+    for (let i = 1; i <= 205; i++) t.run(`done-${i}`, 'done', -i);
+
+    const counts = { running: 1, waits: 2, failed: 2 };
+    const limited = await t.activity({ limit: 200 });
+    expect(limited.items).toHaveLength(200);
+    expect(limited.items[0]?.id).toBe('done-1');
+    expect(limited.counters).toEqual(counts);
+    const filtered = await t.activity({ state: 'failed', limit: 1 });
+    expect(filtered.items).toEqual([expect.objectContaining({ id: failedCard, state: 'failed' })]);
+    expect(filtered.counters).toEqual(counts);
+    expect((await t.activity({ state: 'waits' })).items.map(item => item.kind)).toEqual(['card', 'run']);
+    t.db.close();
   });
 });

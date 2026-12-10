@@ -86,6 +86,21 @@ describe('dispatch store', () => {
     for (const id of [a.id, b.id]) expect(store.get(id)).toMatchObject({ state: 'cancelled', reason: 'start-failed' });
   });
 
+  it('lists only Parley role records across projects, ignoring malformed targets', () => {
+    const db = openMemoryDb();
+    const store = createDispatchStore(db, clock);
+    const target = { kind: 'role', role: 'parley:reviewer' } as const;
+    const first = store.insert(base({ target }));
+    const second = store.insert(base({ target, cardProjectPath: '/other', state: 'done' }));
+    store.insert(base({ target: { kind: 'recipe', recipeId: 'parley:reviewer' } }));
+    store.insert(base({ target: { kind: 'role', role: 'Parley:reviewer' } }));
+    const malformed = store.insert(base({ target }));
+    db.prepare("UPDATE board_dispatch SET target_json = '{oops' WHERE id = ?").run(malformed.id);
+
+    expect(store.listAgentActivity().map(row => row.id)).toEqual([second.id, first.id]);
+    db.close();
+  });
+
   it('prune keeps alive rows and the newest finished per card', () => {
     const db = openMemoryDb();
     const store = createDispatchStore(db, clock);
