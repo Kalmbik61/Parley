@@ -1,7 +1,6 @@
-import { FEED_PROGRESS_RETRY_AFTER_MAX_MS, progressResult, refKey, type ProgressLine, type SessionRef } from '@parley/protocol';
+import { FEED_PROGRESS_RETRY_AFTER_MAX_MS, progressResult, refKey, type ProgressResult, type SessionRef } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 
-type Category = ProgressLine['category'] | null;
 type Priority = 'card' | 'panel';
 interface Watcher {
   ref: SessionRef;
@@ -9,13 +8,13 @@ interface Watcher {
   generation: number;
   priority: Priority;
   activity: string | null;
-  category: Category;
-  onChange(category: Category): void;
+  result: ProgressResult | null;
+  onChange(result: ProgressResult | null): void;
 }
 interface Snapshot {
   generation: number;
   readActivity: string | null;
-  category: Category;
+  result: ProgressResult | null;
   attemptedAt: number;
 }
 
@@ -46,11 +45,11 @@ export function createDispatchProgressReader(call: (ref: SessionRef) => Promise<
   function publish(queue: Map<string, Watcher>): void {
     for (const watcher of watchers) {
       const snapshot = snapshots.get(watcher.key);
-      const category = watcher.activity !== null && queue.get(watcher.key)?.generation === watcher.generation &&
-        snapshot?.generation === watcher.generation ? snapshot.category : null;
-      if (watcher.category !== category) {
-        watcher.category = category;
-        watcher.onChange(category);
+      const result = watcher.activity !== null && queue.get(watcher.key)?.generation === watcher.generation &&
+        snapshot?.generation === watcher.generation ? snapshot.result : null;
+      if (watcher.result !== result) {
+        watcher.result = result;
+        watcher.onChange(result);
       }
     }
   }
@@ -84,31 +83,31 @@ export function createDispatchProgressReader(call: (ref: SessionRef) => Promise<
     const saved = snapshots.get(key);
     const snapshot: Snapshot = saved?.generation === generation
       ? saved
-      : { generation, readActivity: null, category: null, attemptedAt: now };
+      : { generation, readActivity: null, result: null, attemptedAt: now };
     snapshot.attemptedAt = now;
     snapshots.set(key, snapshot);
     flight = true;
     connectionReadyAt = now + CONNECTION_INTERVAL_MS;
     void (async () => {
-      let category: Category = null;
+      let result: ProgressResult | null = null;
       let retry = false;
       try {
         const response = progressResult.safeParse(await call(ref));
-        if (response.success) category = response.data.current?.category ?? null;
+        if (response.success) result = response.data;
       } catch (error) {
         const info = decodeIpcError(error);
         const after = info.data?.retryAfterMs;
         if (info.code === 'conflict' && info.data?.reason === 'island-progress-rate-limit' &&
             typeof after === 'number' && Number.isFinite(after) && after >= 0 && after <= FEED_PROGRESS_RETRY_AFTER_MAX_MS) {
-          // Quota is shared across sessions. No stale category, and both deadlines still apply.
+          // Quota is shared across sessions. No stale progress, and both deadlines still apply.
           connectionReadyAt = Math.max(connectionReadyAt, Date.now() + after);
           retry = true;
         }
       } finally {
         const current = selected().get(key);
-        if (retry) snapshot.category = null;
+        if (retry) snapshot.result = null;
         else if (current?.generation === generation && current.activity === activity) {
-          snapshot.category = category;
+          snapshot.result = result;
           snapshot.readActivity = activity;
         }
         flight = false;
@@ -118,9 +117,9 @@ export function createDispatchProgressReader(call: (ref: SessionRef) => Promise<
   }
 
   return {
-    // A hidden/inactive card supplies null. A future open panel can use the same reader with priority 'panel'.
+    // A hidden/inactive card supplies null. An open panel shares the reader with priority 'panel'.
     watch(ref: SessionRef, generation: number, onChange: Watcher['onChange'], priority: Priority = 'card') {
-      const watcher: Watcher = { ref, key: refKey(ref), generation, priority, onChange, activity: null, category: null };
+      const watcher: Watcher = { ref, key: refKey(ref), generation, priority, onChange, activity: null, result: null };
       watchers.add(watcher);
       return {
         update(activity: string | null): void {

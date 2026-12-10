@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BacklogSnapshot, DispatchView } from '@parley/protocol';
+import type { BacklogSnapshot, DispatchView, ProgressResult } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { CardDialog } from './CardDialog.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
@@ -8,7 +8,9 @@ import { useBoardStore } from './board-store.js';
 
 import { useDispatchStore } from './dispatch-store.js';
 import { useWorksStore } from '../store/works.js';
-import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { useActivityStore } from '../store/activity.js';
+import { useHostStore } from '../store/host.js';
+import { activityMap, makeActivity, makeNeed, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 
 const focus = vi.hoisted(() => ({ applyFocusTarget: vi.fn(() => true), buildFocusTargetDeps: vi.fn() }));
 vi.mock('../attention/focus-target.js', () => focus);
@@ -17,7 +19,7 @@ vi.mock('./board-actions.js', () => actions);
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('sonner', () => ({ toast }));
 
-const bridge = { call: vi.fn(), on: vi.fn() };
+let bridge = { call: vi.fn(), on: vi.fn() };
 const snap = (path: string, items: Partial<BacklogRow>[]): BacklogSnapshot => ({
   projectPath: path, sharedProjectPath: path, version: 'v1', file: { relativePath: '.parley/backlog.md', exists: true }, rule: 'problems',
   diagnostics: [], suggestions: [],
@@ -33,9 +35,11 @@ const titleField = (): Element | null => document.querySelector('[data-card-fiel
 beforeEach(() => {
   Object.values(actions).forEach(fn => fn.mockClear());
   toast.mockClear();
-  bridge.call.mockReset();
+  bridge = { call: vi.fn(), on: vi.fn() };
   focus.applyFocusTarget.mockClear();
   useWorksStore.setState({ entries: [] });
+  useActivityStore.setState({ byRef: {} });
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods: ['feed.progress', 'sessions.close'] }, connections: 1 });
   useDispatchStore.setState({ supported: true, rows: new Map() });
   useBoardStore.setState({ supported: true, inboxPath: '/inbox', filter: { kind: 'all' },
     slots: new Map([['/p', { snapshot: snap('/p', [{}]), live: true }], ['/q', { snapshot: snap('/q', []), live: true }], ['/inbox', { snapshot: snap('/inbox', []), live: true }]]) });
@@ -210,6 +214,121 @@ describe('Card side panel', () => {
       ['board.dispatch.delegate', { projectPath: '/p', workProjectPath: '/p', workId: 'w-01', cardId: 'b-001',
         target: { kind: 'role', role: 'parley:replacer' }, provider: 'claude', model: null, worktree: false }],
     ]);
+  });
+
+  const runRef = { projectPath: '/work', workId: 'w-01', sessionId: 's-01' };
+  const stepAt = '2026-12-08T10:00:00.000Z';
+  const progress: ProgressResult = {
+    revision: 1, availability: 'available', truncated: false,
+    current: { id: '4', at: stepAt, category: 'delegate', status: 'running' },
+    recent: [
+      { id: '1', at: stepAt, category: 'execute', status: 'done' },
+      { id: '2', at: stepAt, category: 'edit', status: 'failed' },
+      { id: '3', at: stepAt, category: 'search', status: 'rejected' },
+      { id: '4', at: stepAt, category: 'delegate', status: 'running' },
+    ],
+  };
+
+  function putRun(state: 'running' | 'needs-you' = 'running') {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/work', sessions: [makeSession('s-01', 'Run')] })] });
+    putDispatch({ agent, state, workProjectPath: '/work', runRef: 'w-01/s-01' });
+  }
+
+  it('показывает после истории только завершённые шаги, обновляет их по активности и не выводит текст команды', async () => {
+    vi.useFakeTimers();
+    try {
+      putRun();
+      const command = 'echo private-token';
+      const publishActivity = (lastEventAt: string) => useActivityStore.setState({
+        byRef: activityMap([makeActivity(runRef, 'working', { lastEventAt })]),
+      });
+      publishActivity(stepAt);
+      const updated: ProgressResult = {
+        ...progress, revision: 2, current: null,
+        recent: Array.from({ length: 20 }, (_, index) => ({
+          id: String(index), at: stepAt, category: 'read', status: 'done',
+        })),
+      };
+      bridge.call.mockResolvedValueOnce(progress).mockResolvedValueOnce(updated).mockResolvedValueOnce({
+        ...updated, revision: 3, recent: [{ ...updated.recent[0], command }, ...updated.recent.slice(1)],
+      });
+      render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      const run = screen.getByText(S.island.progress.category.execute).closest('li')!;
+      expect(run.textContent).toContain(S.island.progress.status.done);
+      expect(run.querySelector('time')?.dateTime).toBe(stepAt);
+      expect(screen.getByText(S.island.progress.category.edit).closest('li')?.textContent).toContain(S.island.progress.status.failed);
+      expect(screen.getByText(S.island.progress.category.search).closest('li')?.textContent).toContain(S.island.progress.status.rejected);
+      expect(screen.queryByText(S.island.progress.category.delegate)).toBeNull();
+      const history = screen.getByText(/Delegated to Executor/);
+      expect(history.compareDocumentPosition(run) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      act(() => publishActivity('2026-12-08T10:00:01.000Z'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getAllByText(S.island.progress.category.read)).toHaveLength(20);
+      expect(screen.queryByText(S.island.progress.category.execute)).toBeNull();
+
+      act(() => publishActivity('2026-12-08T10:00:02.000Z'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(bridge.call.mock.calls).toEqual(Array.from({ length: 3 }, () => ['feed.progress', { ref: runRef }]));
+      expect(screen.getByText(S.board.noStepsYet)).toBeTruthy();
+      expect(screen.queryByText(command, { exact: false })).toBeNull();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('заменяет шаги строкой No steps yet при unavailable, отдельно показывает вопрос', async () => {
+    vi.useFakeTimers();
+    try {
+      putRun('needs-you');
+      const detail = 'Which layout should I use?';
+      useActivityStore.setState({ byRef: activityMap([makeActivity(runRef, 'blocked', {
+        need: makeNeed('question', { detail }),
+      })]) });
+      bridge.call.mockResolvedValueOnce(progress).mockResolvedValueOnce({
+        revision: 2, availability: 'unavailable', current: null, recent: [], truncated: false,
+      });
+      render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText(S.island.progress.category.execute)).toBeTruthy();
+      expect(screen.getAllByText(S.board.dispatch.waitsFor(detail))).toHaveLength(1);
+      act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(runRef, 'idle', { lastEventAt: stepAt })]) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText(S.board.noStepsYet)).toBeTruthy();
+      expect(screen.queryByText(S.island.progress.category.execute)).toBeNull();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['waiting', 'starting'] as const)('Stop отменяет запись в состоянии %s', async state => {
+    putDispatch({ agent, state });
+    bridge.call.mockResolvedValue([]);
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.stopRun })); });
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.cancel', { rowId: 'bd7' });
+    expect(bridge.call).not.toHaveBeenCalledWith('sessions.close', expect.anything());
+    expect(screen.queryByText(S.board.stopRunConfirm)).toBeNull();
+  });
+
+  it.each(['running', 'needs-you'] as const)('Stop закрывает только сессию записи в состоянии %s после подтверждения', async state => {
+    putRun(state);
+    bridge.call.mockResolvedValue({ ok: true });
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.stopRun }));
+    expect(screen.getByText(S.board.stopRunConfirm)).toBeTruthy();
+    expect(bridge.call).not.toHaveBeenCalledWith('sessions.close', expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: S.board.cancel }));
+    expect(screen.queryByText(S.board.stopRunConfirm)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: S.board.stopRun }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.stopRun })); });
+    expect(bridge.call).toHaveBeenCalledWith('sessions.close', { ref: runRef });
+    expect(bridge.call).not.toHaveBeenCalledWith('board.dispatch.cancel', expect.anything());
+    expect(actions.moveCard).not.toHaveBeenCalled();
   });
 
   it.each(['Escape', 'outside'] as const)('закрывает панель через %s', async how => {

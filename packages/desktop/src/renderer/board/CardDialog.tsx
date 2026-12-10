@@ -1,28 +1,33 @@
 /** Открытая карточка поверх доски: детали, назначение, действия и история. */
+import { sessionNeed } from '@parley/core/attention';
+import { refKey } from '@parley/protocol';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { S } from '../../shared/strings.js';
 import { Badge } from '../ui/badge.js';
 import { AgentAvatar } from '../parley-agents/AgentAvatar.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { useWorksStore } from '../store/works.js';
-import { useActivityStore } from '../store/activity.js';
+import { activityFor, useActivityStore } from '../store/activity.js';
 import { useConsentsStore } from '../store/consents.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { Input } from '../ui/input.js';
 import { Textarea } from '../ui/textarea.js';
+import { useHostSupports } from '../lib/capabilities.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { deleteCard, editCard, ensureId, moveCard, moveCardToProject } from './board-actions.js';
 import { cardKey } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardProjects, useBoardStore } from './board-store.js';
-import { useDispatchStore } from './dispatch-store.js';
+import { dispatchAction, useDispatchStore } from './dispatch-store.js';
 import { agentRun, runWait } from './dispatch-live.js';
 import { cardAgentOutcome, cardDispatch, countdownProgress, dispatchHistory, dispatchLine, dispatchSession, providerName, roleName } from './dispatch-text.js';
 import { useSecondTick } from './dispatch-tick.js';
-import { useDispatchProgress } from './use-dispatch-progress.js';
+import { useDispatchProgressResult } from './use-dispatch-progress.js';
+import { CardActivity } from './CardActivity.js';
 import { DelegateDialog } from './DelegateDialog.js';
 import type { FocusTarget } from '../../shared/bridge.js';
 import type { BoardBridge } from './board-store.js';
@@ -42,7 +47,8 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
   const [editing, setEditing] = useState<{ title: string; details: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [changingAgent, setChangingAgent] = useState(false);
-  const reset = (): void => { setEditing(null); setConfirmDelete(false); setChangingAgent(false); };
+  const [confirmStop, setConfirmStop] = useState<string | null>(null);
+  const reset = (): void => { setEditing(null); setConfirmDelete(false); setChangingAgent(false); setConfirmStop(null); };
   // Правка и подтверждение удаления принадлежат своей карточке: другая (или никакая) их не наследует.
   const key = card === null ? null : cardKey(card);
   const [shownKey, setShownKey] = useState(key);
@@ -59,14 +65,26 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
   const session = dispatch === null ? undefined : dispatchSession(dispatch, map);
   const wait = runWait(alive, entries, activity, consents);
   const run = agentRun(alive, map, activity);
-  const category = useDispatchProgress(bridge, panel, run?.ref ?? null, wait === null ? run?.stamp ?? null : null, 'panel');
+  const dispatchRef = dispatch !== null && session !== undefined
+    ? { projectPath: dispatch.workProjectPath, workId: dispatch.workId, sessionId: session.id } : null;
+  const live = dispatchRef === null ? null : activityFor(activity, dispatchRef)?.activity ?? null;
+  const needDetail = session === undefined ? null : sessionNeed(session, live)?.detail ?? null;
+  // Совпадает с ключом активности карточки, но панель читает историю и вне состояния working.
+  const stamp = session === undefined ? null : JSON.stringify([session.startedAtProcess, live?.lastEventAt, live?.turnBoundaryAt]);
+  const progress = useDispatchProgressResult(bridge, panel, dispatchRef, stamp, 'panel');
+  const category = wait === null && run?.stamp != null ? progress?.current?.category ?? null : null;
   const ticking = alive?.state === 'waiting' || (agent != null && alive?.state === 'running' && wait === null);
   const tick = useSecondTick(ticking);
   const now = ticking ? tick : new Date();
-  const line = dispatch === null ? '' : dispatchLine(dispatch, now, map, wait, { needDetail: run?.needDetail ?? null, category });
-  const sessionFocus: FocusTarget | null = session !== undefined && session.lifecycle !== 'closed' && map?.work.status === 'active' && dispatch !== null
-    ? { kind: 'session', ref: { projectPath: dispatch.workProjectPath, workId: dispatch.workId, sessionId: session.id } }
+  const line = dispatch === null ? '' : dispatchLine(dispatch, now, map, wait, { category });
+  const sessionFocus: FocusTarget | null = dispatchRef !== null && session?.lifecycle !== 'closed' && map?.work.status === 'active'
+    ? { kind: 'session', ref: dispatchRef }
     : dispatch === null && target !== null && !target.gone && target.focus.kind === 'session' ? target.focus : null;
+  const canCloseSession = useHostSupports('sessions.close');
+  const closeRef = canCloseSession && session?.lifecycle !== 'closed' &&
+    (alive?.state === 'running' || alive?.state === 'needs-you') ? dispatchRef : null;
+  const stopKey = closeRef === null ? null : JSON.stringify([alive?.id, refKey(closeRef)]);
+  const cancelRun = alive?.state === 'waiting' || alive?.state === 'starting' ? alive : null;
   const canAssign = dispatchSupported && card !== null && !card.project.inbox && (
     agent != null || (card.state === 'backlog' && dispatch === null)
   );
@@ -144,21 +162,41 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
                       )}
                     </div>
                   )}
-                  {sessionFocus !== null && (
-                    <Button type="button" size="sm" className="self-start" onClick={() => {
-                      if (applyFocusTarget(sessionFocus, buildFocusTargetDeps())) close();
-                    }}>{S.board.openSession}</Button>
+                  {(sessionFocus !== null || cancelRun !== null || closeRef !== null) && (
+                    <div className="flex flex-wrap gap-2">
+                      {sessionFocus !== null && (
+                        <Button type="button" size="sm" onClick={() => {
+                          if (applyFocusTarget(sessionFocus, buildFocusTargetDeps())) close();
+                        }}>{S.board.openSession}</Button>
+                      )}
+                      {cancelRun !== null && (
+                        <Button type="button" variant="outline" size="sm"
+                          onClick={() => { void dispatchAction(bridge, 'board.dispatch.cancel', cancelRun, card.project.projectPath); }}>
+                          {S.board.stopRun}
+                        </Button>
+                      )}
+                      {stopKey !== null && confirmStop !== stopKey && (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setConfirmStop(stopKey)}>
+                          {S.board.stopRun}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {closeRef !== null && confirmStop === stopKey && (
+                    <>
+                      <p className="text-sm">{S.board.stopRunConfirm}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button type="button" variant="outline" size="sm" onClick={() => setConfirmStop(null)}>{S.board.cancel}</Button>
+                        <Button type="button" variant="destructive" size="sm" onClick={() => {
+                          setConfirmStop(null);
+                          void bridge.call('sessions.close', { ref: closeRef }).catch(() => toast(S.board.changed));
+                        }}>{S.board.stopRun}</Button>
+                      </div>
+                    </>
                   )}
                 </div>
               )}
-              {history.length > 0 && (
-                <div className="flex shrink-0 flex-col gap-2">
-                  <h3 className="text-xs font-medium uppercase text-muted-foreground">{S.board.activity}</h3>
-                  <ul className="flex flex-col gap-0.5 text-sm">
-                    {history.map((line, index) => <li key={index} className="[overflow-wrap:anywhere]">{line}</li>)}
-                  </ul>
-                </div>
-              )}
+              <CardActivity history={history} progress={progress} hasSession={dispatchRef !== null} needDetail={needDetail} />
               {card.state === 'backlog' && (
                 <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">{S.board.moveProject}
                   <select value="" data-card-field="project" className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"

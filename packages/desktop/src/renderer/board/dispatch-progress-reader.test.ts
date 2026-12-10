@@ -33,7 +33,7 @@ describe('читатель feed.progress окна', () => {
     first.update('a');
     await advance(0);
     expect(call.mock.calls).toEqual([[ref(1)]]);
-    expect(first.change).toHaveBeenLastCalledWith('read');
+    expect(first.change).toHaveBeenLastCalledWith(result);
     first.update('a');
     await advance(20_000);
     expect(call).toHaveBeenCalledTimes(1);
@@ -56,8 +56,8 @@ describe('читатель feed.progress окна', () => {
     expect(call.mock.calls).toEqual([[ref(1)]]);
     finish(result);
     await advance(1);
-    expect(first.change).not.toHaveBeenCalledWith('read');
-    expect(second.change).toHaveBeenLastCalledWith('read');
+    expect(first.change).not.toHaveBeenCalledWith(result);
+    expect(second.change).toHaveBeenLastCalledWith(result);
   });
 
   it('читает не больше шести, ставит панель первой и не дублирует сессию', async () => {
@@ -66,9 +66,9 @@ describe('читатель feed.progress окна', () => {
     const panel = watch(7, 'a', 'panel');
     await advance(2000);
     expect(call.mock.calls.map(([target]) => target.sessionId)).toEqual(['s-7', 's-1', 's-2', 's-3', 's-4', 's-5']);
-    expect(panel.change).toHaveBeenLastCalledWith('read');
-    expect(cards[6]?.change).toHaveBeenLastCalledWith('read');
-    expect(cards[5]?.change).not.toHaveBeenCalledWith('read');
+    expect(panel.change).toHaveBeenLastCalledWith(result);
+    expect(cards[6]?.change).toHaveBeenLastCalledWith(result);
+    expect(cards[5]?.change).not.toHaveBeenCalledWith(result);
     panel.dispose();
     await advance(1000);
     expect(call.mock.calls.at(-1)).toEqual([ref(6)]);
@@ -97,7 +97,7 @@ describe('читатель feed.progress окна', () => {
     const first = watch(1);
     const second = watch(2, null);
     await advance(0);
-    expect(first.change).toHaveBeenLastCalledWith('read');
+    expect(first.change).toHaveBeenLastCalledWith(result);
     await advance(10_000);
     let reject!: (reason: unknown) => void;
     call.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
@@ -113,14 +113,14 @@ describe('читатель feed.progress окна', () => {
     expect(call.mock.calls.at(-1)).toEqual([ref(2)]);
     await advance(9550);
     expect(call.mock.calls.at(-1)).toEqual([ref(1)]);
-    expect(first.change).toHaveBeenLastCalledWith('read');
+    expect(first.change).toHaveBeenLastCalledWith(result);
   });
 
   it('не показывает шаг при пустом current, недоступном или некорректном ответе', async () => {
     const { call, watch } = setup();
     const first = watch(1);
     await advance(0);
-    expect(first.change).toHaveBeenLastCalledWith('read');
+    expect(first.change).toHaveBeenLastCalledWith(result);
     for (const response of [
       { ...result, revision: 2, current: null, recent: [] },
       { ...result, revision: 3, availability: 'unavailable', current: null, recent: [] },
@@ -129,7 +129,7 @@ describe('читатель feed.progress окна', () => {
       call.mockResolvedValueOnce(response);
       first.update(String(response.revision));
       await advance(10_000);
-      expect(first.change).toHaveBeenLastCalledWith(null);
+      expect(first.change).toHaveBeenLastCalledWith(response.revision === 4 ? null : response);
     }
   });
 
@@ -143,10 +143,10 @@ describe('читатель feed.progress окна', () => {
     const second = watch(1, 'a', 'card', 2);
     finish(result);
     await advance(9999);
-    expect(second.change).not.toHaveBeenCalledWith('read');
+    expect(second.change).not.toHaveBeenCalledWith(result);
     expect(call).toHaveBeenCalledTimes(1);
     await advance(1);
     expect(call).toHaveBeenCalledTimes(2);
-    expect(second.change).toHaveBeenLastCalledWith('read');
+    expect(second.change).toHaveBeenLastCalledWith(result);
   });
 });

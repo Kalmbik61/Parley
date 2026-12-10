@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { ProgressLine, SessionRef } from '@parley/protocol';
+import type { ProgressLine, ProgressResult, SessionRef } from '@parley/protocol';
 import { useHostStore } from '../store/host.js';
 import type { BoardBridge } from './board-store.js';
 import { createDispatchProgressReader } from './dispatch-progress-reader.js';
@@ -21,18 +21,28 @@ export function useDispatchProgress(
   activity: string | null,
   priority: 'card' | 'panel' = 'card',
 ): ProgressLine['category'] | null {
+  return useDispatchProgressResult(bridge, node, ref, activity, priority)?.current?.category ?? null;
+}
+
+export function useDispatchProgressResult(
+  bridge: BoardBridge,
+  node: RefObject<HTMLElement>,
+  ref: SessionRef | null,
+  activity: string | null,
+  priority: 'card' | 'panel',
+): ProgressResult | null {
   const generation = useHostStore(state => ref !== null && state.status.state === 'connected' &&
     state.status.methods?.includes('feed.progress') === true ? state.connections : null);
   const { projectPath, workId, sessionId } = ref ?? {};
   const scope = useMemo(() => generation === null || projectPath === undefined || workId === undefined || sessionId === undefined
     ? null : { ref: { projectPath, workId, sessionId }, generation }, [generation, projectPath, workId, sessionId]);
-  const [latest, setLatest] = useState<{ scope: typeof scope; category: ProgressLine['category'] | null } | null>(null);
+  const [latest, setLatest] = useState<{ scope: typeof scope; result: ProgressResult | null } | null>(null);
   const update = useRef<((stamp: string | null) => void) | null>(null);
 
   useEffect(() => {
     const el = node.current;
     if (scope === null || el === null || (priority === 'card' && typeof IntersectionObserver === 'undefined')) return;
-    const watcher = readerFor(bridge).watch(scope.ref, scope.generation, category => setLatest({ scope, category }), priority);
+    const watcher = readerFor(bridge).watch(scope.ref, scope.generation, result => setLatest({ scope, result }), priority);
     let visible = priority === 'panel';
     let stamp: string | null = null;
     const observer = priority === 'panel' ? null : new IntersectionObserver(entries => {
@@ -54,5 +64,5 @@ export function useDispatchProgress(
   }, [bridge, node, priority, scope]);
 
   useEffect(() => { update.current?.(activity); }, [activity, bridge, priority, scope]);
-  return activity !== null && latest !== null && latest.scope === scope ? latest.category : null;
+  return activity !== null && latest !== null && latest.scope === scope ? latest.result : null;
 }
