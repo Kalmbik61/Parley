@@ -117,7 +117,7 @@ async function planIdsOf(sharedDir: string): Promise<Set<string>> {
 /** Which methods change a card the dispatcher may be waiting on or running (the window's moves, edits, takes, transfers). */
 const CARD_METHODS = new Set<BacklogMethodName>(['backlog.move', 'backlog.remove', 'backlog.transfer', 'backlog.take', 'backlog.update']);
 
-export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pick<BoardDispatcher, 'cardChanged'>): BacklogHandlers {
+export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pick<BoardDispatcher, 'cardChanged'> & Partial<Pick<BoardDispatcher, 'startRule'>>): BacklogHandlers {
   const validate = <M extends BacklogMethodName>(method: M, params: BacklogMethodParams<M>): BacklogMethodParams<M> => {
     const parsed = backlogMethodSchemas[method].safeParse(params);
     if (!parsed.success) throw new HostError('bad_request', hostText('invalidBacklog'));
@@ -165,8 +165,13 @@ export function createBacklogHandlers(service?: BacklogService, dispatcher?: Pic
       { expectedVersion: input.version })).diagnostics),
     'backlog.remove': params => run('backlog.remove', params, async input =>
       (await removeBacklogItem(input.projectPath, input.id ?? input.index!, { expectedVersion: input.version })).diagnostics),
-    'backlog.move': params => run('backlog.move', params, async input =>
-      (await boardMove(input.projectPath, input.id, input.to, { expectedVersion: input.version })).diagnostics),
+    'backlog.move': params => run('backlog.move', params, async input => {
+      const move = await boardMove(input.projectPath, input.id, input.to, { expectedVersion: input.version });
+      if (dispatcher?.startRule && input.to === 'review' && (move.from === 'in-progress' || move.from === 'review')) {
+        await dispatcher.startRule(input.id, input.projectPath, move.from);
+      }
+      return move.diagnostics;
+    }),
     'backlog.transfer': async params => {
       try {
         const input = validate('backlog.transfer', params);

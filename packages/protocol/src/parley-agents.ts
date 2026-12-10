@@ -103,7 +103,7 @@ export const parleyAgentsMethodSchemas = {
     when: scheduleWhenSchema.nullable().optional(),
     name: z.string().trim().max(80).nullable().optional(),
     kind: z.enum(['timer', 'column']).optional(),
-    columnKey: z.string().min(1).nullable().optional(),
+    columnKey: z.enum(['in-progress', 'review']).nullable().optional(),
     workId: z.string().regex(/^w-\d+$/).max(128).nullable().optional(),
     expiresDays: z.union([z.literal(7), z.literal(30)]).optional(),
     startWithoutMe: z.boolean().optional(),

@@ -647,7 +647,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       expect(t.store.get(id)?.workId).toBe('w-1');
     }
     await expect(t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review' }))).rejects.toMatchObject({ code: 'bad_request' });
-    await expect(t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review', workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
+    await expect(t.run('agents.saveSchedule', sched({ kind: 'column', agent: 'agent-session', columnKey: 'review', workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
     expect((await t.run('agents.schedules', {})).schedules.map(({ workId }) => workId)).toEqual(['w-1']);
   });
 
@@ -674,12 +674,18 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     await seed();
     t.addWork('w-1');
     for (let i = 0; i < SCHEDULES_MAX; i += 1) await t.run('agents.saveSchedule', sched());
-    const { id } = await t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review', workId: 'w-1', expiresDays: 30 }));
+    const rule = sched({ kind: 'column', columnKey: 'review', workId: 'w-1', expiresDays: 30 });
+    await expect(t.run('agents.saveSchedule', rule)).rejects.toThrow('session agent');
+    await seed('reviewer', agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: [], instructions: 'Review.', mode: 'session' }));
+    const { id } = await t.run('agents.saveSchedule', rule);
+    await expect(t.run('agents.saveSchedule', rule)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(t.run('agents.saveSchedule', { ...rule, id })).resolves.toEqual({ id });
     expect(t.store.get(id)).toMatchObject({ state: 'active', kind: 'column', columnKey: 'review', workId: 'w-1', everyMinutes: 0, when: null, expiresAt: '', nextDueAt: '' });
     await t.run('agents.setSchedule', { id, state: 'paused' });
     await t.run('agents.setSchedule', { id, state: 'active' });
     expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: '', nextDueAt: '' });
     await expect(t.run('agents.saveSchedule', sched())).rejects.toMatchObject({ code: 'conflict' });
+    await seed();
     await expect(t.run('agents.saveSchedule', sched({ id }))).rejects.toMatchObject({ code: 'conflict' });
     expect(t.store.get(id)?.kind).toBe('column');
   });

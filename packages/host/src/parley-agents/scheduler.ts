@@ -203,7 +203,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   function dispatchChanged(row: Pick<DispatchRow, 'trigger' | 'scheduleId' | 'state'>): void {
-    if (stopped || row.trigger !== 'schedule' || !row.scheduleId) return;
+    if (stopped || !row.scheduleId) return;
+    if (row.trigger === 'rule:review' || row.trigger === 'rule:in-progress') {
+      safeChanged();
+      return;
+    }
+    if (row.trigger !== 'schedule') return;
     const schedule = store.get(row.scheduleId);
     if (!schedule) return;
     if (schedule.state === 'active' && (row.state === 'failed' || row.state === 'needs-you')) {

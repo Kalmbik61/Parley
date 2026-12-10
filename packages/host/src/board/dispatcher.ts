@@ -15,6 +15,10 @@
  * `BOARD_START_SPACING_MS`, ожидание `BOARD_WAIT_MAX_MS`, ждущих `BOARD_WAITING_MAX`, возвраты `BOARD_RETURN_TRIES_MAX`.
  */
 
+import { isDeepStrictEqual } from 'node:util';
+import { parseTaken } from '@parley/core/board-card';
+import type { AgentSchedule } from '../parley-agents/schedule-rules.js';
+import type { ScheduleStore } from '../parley-agents/schedules.js';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
@@ -22,10 +26,10 @@ import {
   BOARD_START_SPACING_MS, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS, catchUp, isRoomArchived, liveLead,
   recipeBrief, recipeKey, recordTag, runVerdict,
   ResourceDeniedError, RoleChoiceError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
-  startText,
+  boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
 } from '@parley/core';
 import type {
-  BoardItem, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, ResourceLimits, WorkMap,
+  ParsedAgent, BoardItem, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, ResourceLimits, WorkMap,
 } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
@@ -40,6 +44,7 @@ import { observeRun, runRoomId, runSessionId, summaryHash } from './observe.js';
 import type { SessionLive } from '../activity/activity-service.js';
 
 export interface BoardDispatcher {
+  startRule(cardId: string, projectPath?: string, from?: 'in-progress' | 'review'): Promise<DispatchRow | null>;
   checkAgentRun(workId: string, role: string): void;
   delegate(input: {
     cardProjectPath: string; workProjectPath: string; cardId: string; workId: string; target: DispatchTarget;
@@ -75,6 +80,11 @@ export interface BoardDispatcher {
 
 export interface BoardDispatcherDeps {
   store: DispatchStore;
+  rules?: {
+    schedules: Pick<ScheduleStore, 'list' | 'get' | 'update' | 'workStatus'>;
+    readAgent(stem: string): Promise<ParsedAgent | null>;
+    changed(): void;
+  };
   sessions: Pick<SessionsService, 'create' | 'launch' | 'close'>;
   take: typeof takeCard;
   readCards(cardProjectPath: string): Promise<BoardItem[]>;
@@ -173,7 +183,11 @@ function recipeLabel(cardId: string, name: string, rowId: string, attempt: numbe
   return `${label.slice(0, ROOM_TITLE_MAX - tail.length).trimEnd()}${tail}`;
 }
 
-const cardText = (row: DispatchRow, card: BoardItem) =>
+function canStartOn(trigger: DispatchTrigger, card: BoardItem | undefined): card is BoardItem {
+  return trigger === 'rule:review' ? card?.state === 'review' : card?.state === 'backlog' && card.taken === undefined;
+}
+
+const cardText = (row: Pick<DispatchRow, 'cardId' | 'cardProjectPath'>, card: BoardItem) =>
   ({ id: row.cardId, title: card.title, details: card.details, project: path.basename(row.cardProjectPath) });
 
 export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatcher {
@@ -250,7 +264,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    * закрыта — возвращать нечего (`true`). Чтение или перенос упали — `false`: запись уйдёт в `returning`.
    */
   async function returnCard(row: DispatchRow): Promise<boolean> {
-    if (row.runRef === null) return true;
+    if (row.trigger === 'rule:review' || row.runRef === null) return true;
     try {
       return await deps.returnCard(row.cardProjectPath, row.cardId, row.runRef);
     } catch (error) {
@@ -349,6 +363,29 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     }
   }
 
+  async function ruleAgent(rules: NonNullable<BoardDispatcherDeps['rules']>, rule: AgentSchedule) {
+    const parsed = await rules.readAgent(rule.agent);
+    if (!isDeepStrictEqual(rule, rules.schedules.get(rule.id))) throw new HostError('conflict', hostText('scheduleEdited'));
+    if (parsed?.status === 'valid' && parsed.agent.hash === rule.agentHash && parsed.agent.mode === 'session') return parsed.agent;
+    rules.schedules.update(rule.id, { state: 'paused', pauseReason: parsed ? 'agent-changed' : 'agent-missing' });
+    rules.changed();
+    return null;
+  }
+
+  async function rulePrompt(rule: AgentSchedule, row: Pick<DispatchRow, 'cardId' | 'cardProjectPath'>, card: BoardItem) {
+    const contents = cardText(row, card);
+    if (rule.columnKey !== 'review') return [rule.task, boardCardMessage(contents)].join('\n\n');
+    const taken = card.taken && parseTaken(card.taken);
+    let handedIn = null;
+    if (taken && taken.kind === 'session') {
+      const owner = store.listProject(row.cardProjectPath).find(candidate => candidate.cardId === row.cardId && candidate.runRef === card.taken);
+      const map = await deps.readMap(owner?.workProjectPath ?? rule.projectPath, taken.workId).catch(() => null);
+      const author = map?.sessions.find(session => session.id === taken.targetId);
+      if (author?.summary) handedIn = { label: author.label, summary: author.summary };
+    }
+    return reviewTask(contents, rule.task, handedIn);
+  }
+
   // ---- старт ----
 
   /** Шаги 2–7 спеки («Старт»); запись уже `starting`, строка `board_dispatch_starts` уже есть. */
@@ -367,7 +404,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         workId: row.workId,
         provider: row.provider,
         label: row.label ?? '',
-        task: startText(cardText(row, card), attempt, row.id, row.trigger, scheduleName),
+        task: row.trigger === 'rule:review' || row.trigger === 'rule:in-progress'
+          ? `Started by a column rule (${recordTag(row.id, attempt)}).\n\n${row.prompt}`
+          : startText(cardText(row, card), attempt, row.id, row.trigger, scheduleName),
         parent: null,
         launchBy: 'board',
         deferLaunch: true,
@@ -414,10 +453,14 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     const sessionId = session.sessionId;
     // 4. Карточка ещё раз, затем взятие.
     let mayBeTaken = taken;
-    if (!taken) {
+    if (!taken || withRef.trigger === 'rule:review') {
       try {
         const fresh = (await deps.readCards(withRef.cardProjectPath)).find((item) => item.id === withRef.cardId);
-        if (fresh === undefined || fresh.state !== 'backlog' || fresh.taken !== undefined) {
+        if (!canStartOn(withRef.trigger, fresh)) {
+          if (withRef.trigger === 'rule:review') {
+            await settle(withRef, session, false, { state: 'cancelled', reason: 'card-gone' });
+            return;
+          }
           await settle(withRef, session, false, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(withRef.cardId, hostText('boardTakenElsewhere')) });
           return;
         }
@@ -425,8 +468,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           await settle(withRef, session, false, { state: 'cancelled', reason: null });
           return;
         }
-        mayBeTaken = true;
-        await deps.take({ projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, sessionId } });
+        if (withRef.trigger !== 'rule:review') {
+          mayBeTaken = true;
+          await deps.take({ projectPath: withRef.cardProjectPath, id: withRef.cardId, target: { projectPath: withRef.workProjectPath, workId: withRef.workId, sessionId } });
+        }
       } catch (error) {
         if (mayBeTaken && isTakeLost(error)) {
           await settle(withRef, session, true, { state: 'failed', reason: 'taken-elsewhere', notice: stopText(withRef.cardId, hostText('boardTakenElsewhere')) });
@@ -457,6 +502,18 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return;
     }
 
+    if (withRef.trigger === 'rule:review') {
+      try {
+        const card = (await deps.readCards(withRef.cardProjectPath)).find(item => item.id === withRef.cardId);
+        if (!canStartOn(withRef.trigger, card)) {
+          await settle(withRef, session, false, { state: 'cancelled', reason: 'card-gone' });
+          return;
+        }
+      } catch (error) {
+        await settle(withRef, session, false, retryOutcome(withRef, error, 'start-failed'));
+        return;
+      }
+    }
     // S4: отмена между взятием и подъёмом — процесс не поднимаем, чтобы тут же его закрыть.
     if (store.get(withRef.id)?.state !== 'starting') {
       await settle(withRef, session, true, { state: 'cancelled', reason: null });
@@ -665,9 +722,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    * `undefined` — карту не прочитать (старта нет, запись ждёт). Список конечен: живые записи и последние 20 завершённых
    * на карточку (`listProject`); своя прежняя попытка тоже считается.
    */
-  async function openPreviousRun(row: DispatchRow, ownMap: WorkMap): Promise<string | null | undefined> {
+  async function openPreviousRun(row: DispatchRow, ownMap: WorkMap, handedInBy?: string): Promise<string | null | undefined> {
     const maps = new Map<string, WorkMap>([[`${row.workProjectPath}\u0000${row.workId}`, ownMap]]);
     for (const earlier of store.listProject(row.cardProjectPath)) {
+      // Проверяющий читает отчёт автора и не забирает у него карточку.
+      if (handedInBy && earlier.runRef === handedInBy) continue;
       const sessionId = earlier.cardId === row.cardId ? runSessionId(earlier) : null;
       // Решение 3: комната прежнего запуска, ещё не в архиве, держит карточку так же, как открытая сессия.
       const roomId = earlier.cardId === row.cardId ? runRoomId(earlier) : null;
@@ -712,7 +771,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return;
     }
     const card = cards.find((item) => item.id === row.cardId);
-    if (card === undefined || card.state !== 'backlog' || card.taken !== undefined) {
+    if (!canStartOn(row.trigger, card)) {
       write(row.id, { state: 'cancelled', reason: 'card-gone' }, { state: 'waiting' });
       return;
     }
@@ -727,7 +786,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       return;
     }
     // S1: прежняя сессия этой карточки ещё открыта (человек забрал карточку, но сессию не закрыл) — вторую не стартуем.
-    const previous = await openPreviousRun(row, map);
+    const previous = await openPreviousRun(row, map, row.trigger === 'rule:review' ? card.taken : undefined);
     if (previous === undefined) return;
     if (previous !== null) {
       waitWith('previous-run-open', previous);
@@ -783,7 +842,22 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
     // 1. starting, попытка, метка; строка часового предела — на каждый create, повтор той же попытки тоже.
     const label = target.kind === 'role' ? sessionLabel(row.cardId, title, row.id, attempt) : recipeLabel(row.cardId, title, row.id, attempt);
-    const begun = write(row.id, { state: 'starting', attempts: attempt, retries, label, runRef: null, reason: null, detail: '' }, { state: 'waiting' });
+    let prompt = row.prompt;
+    if (deps.rules && (row.trigger === 'rule:review' || row.trigger === 'rule:in-progress')) {
+      const rule = row.scheduleId && deps.rules.schedules.get(row.scheduleId);
+      if (!rule || rule.projectPath !== row.workProjectPath || rule.model !== row.model || rule.provider !== row.provider
+        || rule.state !== 'active' || rule.kind !== 'column' || rule.workId !== row.workId
+        || 'rule:' + rule.columnKey !== row.trigger || target.kind !== 'role' || target.role !== 'parley:' + rule.agent) {
+        write(row.id, { state: 'cancelled', reason: null }, { state: 'waiting' });
+        return;
+      }
+      prompt = await rulePrompt(rule, row, card);
+      if (!await ruleAgent(deps.rules, rule) || store.capturing(row.cardProjectPath, row.cardId)) {
+        write(row.id, { state: 'cancelled', reason: null }, { state: 'waiting' });
+        return;
+      }
+    }
+    const begun = write(row.id, { state: 'starting', prompt, attempts: attempt, retries, label, runRef: null, reason: null, detail: '' }, { state: 'waiting' });
     if (begun === null) return;
     own.add(row.id);
     if (target.kind === 'recipe') {
@@ -1155,10 +1229,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     for (const row of rows) {
       if (row.state === 'waiting') {
         // C5: ход самого человека — не `card-gone`; ту причину пишет только тик, заметив перемену сам.
-        if (card === undefined || card.state !== 'backlog' || card.taken !== undefined) {
+        if (!canStartOn(row.trigger, card)) {
           write(row.id, { state: 'cancelled', reason: null }, { state: 'waiting' });
         }
-      } else if (card?.taken !== row.runRef) {
+      } else if (row.trigger !== 'rule:review' && card?.taken !== row.runRef) {
         // Человек вернул или переотправил карточку: запись снимается, карточка не двигается.
         write(row.id, { state: 'cancelled', reason: null }, { state: row.state });
       }
@@ -1178,8 +1252,55 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     checkWaiting(workId);
   }
 
-  return {
+  const dispatcher: BoardDispatcher = {
     checkAgentRun,
+    async startRule(cardId, projectPath, from) {
+      const rules = deps.rules;
+      if (!rules) return null;
+      const schedules = rules.schedules.list().filter(schedule => schedule.kind === 'column' && schedule.state === 'active'
+        && (!projectPath || schedule.projectPath === projectPath) && (!from || schedule.columnKey === 'review'));
+      const candidates = [];
+      for (const ruleProject of new Set(schedules.map(schedule => schedule.projectPath))) {
+        const card = (await deps.readCards(ruleProject)).find(item => item.id === cardId);
+        if (!card) continue;
+        const column = card.state === 'review' ? 'review' : card.state === 'backlog' ? 'in-progress' : null;
+        const rule = schedules.find(schedule => schedule.projectPath === ruleProject && schedule.columnKey === column);
+        if (rule && column) candidates.push({ rule, card, column });
+      }
+      if (candidates.length === 0) return null;
+      if (candidates.length > 1) throw new HostError('conflict', 'Select the project for this card');
+      const { rule, card, column } = candidates[0]!;
+      const cardProjectPath = (await sharedProjectPaths(rule.projectPath)).context.projectPath;
+      const reviewAt = card.review;
+      if (from === 'review' && reviewAt) {
+        const existing = store.listProject(cardProjectPath).find(row => row.cardId === cardId
+          && row.trigger === 'rule:review' && row.scheduleId === rule.id && row.createdAt >= reviewAt);
+        if (existing) return existing;
+      }
+      const { workId } = rule;
+      if (!workId) throw new HostError('bad_request', hostText('activeTargetWorkspace'));
+      const checkCurrent = () => {
+        if (!isDeepStrictEqual(rule, rules.schedules.get(rule.id))) throw new HostError('conflict', hostText('scheduleEdited'));
+        if (rules.schedules.workStatus(rule.projectPath, workId) !== 'active') throw new HostError('conflict', hostText('activeTargetWorkspace'));
+      };
+      const agent = await ruleAgent(rules, rule);
+      if (!agent) return null;
+      const trigger = column === 'review' ? 'rule:review' : 'rule:in-progress';
+      const prompt = await rulePrompt(rule, { cardId, cardProjectPath }, card);
+      const dispatch = dispatcher.delegate({
+        cardId, cardProjectPath, workProjectPath: rule.projectPath, workId,
+        trigger, scheduleId: rule.id, prompt,
+        target: { kind: 'role', role: agent.id }, provider: rule.provider, model: rule.model,
+        worktree: await isGitRepo(rule.projectPath), beforeInsert: checkCurrent,
+      });
+      if (!from) return dispatch;
+      // Второй явный ход может успеть сюда до вставки первого. Вставка проверяет aliveFor синхронно.
+      return dispatch.catch(error => {
+        const existing = store.aliveFor(cardProjectPath, cardId, trigger);
+        if (existing) return existing;
+        throw error;
+      });
+    },
     async delegate(input) {
       const trigger = input.trigger ?? 'delegate';
       const target = input.target;
@@ -1198,7 +1319,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }
       const card = (await deps.readCards(input.cardProjectPath)).find((item) => item.id === input.cardId);
       if (card === undefined || card.id === null) throw new HostError('not_found', hostText('boardCardGone'));
-      if (card.state !== 'backlog' || card.taken !== undefined) throw new HostError('conflict', hostText('boardCardNotFree'));
+      if (!canStartOn(trigger, card)) throw new HostError('conflict', hostText('boardCardNotFree'));
+      if ((trigger === 'rule:review' || trigger === 'rule:in-progress') && store.capturing(input.cardProjectPath, input.cardId)) {
+        throw new HostError('conflict', hostText('boardCardBusy'));
+      }
       if (store.aliveFor(input.cardProjectPath, input.cardId, trigger) !== null) throw new HostError('conflict', hostText('boardCardBusy'));
       if (trigger === 'run' && target.kind === 'role') checkAgentRun(input.workId, target.role);
       else checkWaiting(input.workId);
@@ -1314,4 +1438,5 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       timer = null;
     },
   };
+  return dispatcher;
 }

@@ -1339,6 +1339,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const dispatchStore = createDispatchStore(sideDb);
   const boardDispatcher = createBoardDispatcher({
     store: dispatchStore,
+    rules: {
+      schedules: agentSchedules,
+      readAgent: stem => readParleyAgent(stem, agentRunsHome),
+      changed: () => handle.context.broadcast('agents.changed', { what: 'schedules' }),
+    },
     sessions: sessionsService,
     take: takeCard,
     readCards: async (projectPath) => (await readBoardItems(projectPath)).items,

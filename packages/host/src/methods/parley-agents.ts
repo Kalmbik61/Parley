@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
+  RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
   listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
@@ -423,7 +423,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
     const mode = parsed.agent.mode;
     const available = (AGENT_MODES_READY as readonly string[]).includes(mode);
-    const sessionRun = mode !== 'reads' && available && (acceptedReplies !== undefined || scheduleKind === 'timer');
+    if (scheduleKind === 'column' && mode !== 'session') throw new HostError('bad_request', 'Column rules require a session agent');
+    const sessionRun = mode !== 'reads' && available && (acceptedReplies !== undefined || scheduleKind !== undefined);
     if (sessionRun && acceptedReplies !== undefined && !(acceptedReplies.includes('run') && acceptedReplies.includes('card'))) {
       throw new HostError('bad_request', 'Update Parley to run this agent');
     }
@@ -441,7 +442,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       if (notReady !== null) throw new HostError('bad_request', notReady);
     }
     const task = params.task.trim();
-    if (task.length < 1 || task.length > AGENT_RUN_TASK_MAX) throw new HostError('bad_request', hostText('agentRunTaskLength', { max: AGENT_RUN_TASK_MAX }));
+    const max = scheduleKind === 'column' ? RULE_PROMPT_MAX : AGENT_RUN_TASK_MAX;
+    if (task.length < 1 || task.length > max) throw new HostError('bad_request', hostText('agentRunTaskLength', { max }));
     if (agentRunTaskHasNul(task)) throw new HostError('bad_request', hostText('agentRunTaskNul'));
     return { agent: parsed.agent, task };
   }
@@ -551,6 +553,10 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     // Дальше — без `await`: число расписаний и запись не расходятся с другим запросом.
     const existing = params.id === null ? null : store.get(params.id);
     if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    if (kind === 'column' && store.list().some(row => row.kind === kind && row.projectPath === params.projectPath
+      && row.columnKey === params.columnKey && row.id !== params.id)) {
+      throw new HostError('conflict', 'This column already has a rule');
+    }
     const workId = params.workId ?? null;
     if (agent.mode !== 'reads' && kind === 'timer' && !sessionTimingAllowed(when, params.startWithoutMe === true)) {
       throw new HostError('bad_request', hostText('scheduleSessionTiming'));

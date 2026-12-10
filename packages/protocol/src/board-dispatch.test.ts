@@ -18,6 +18,8 @@ describe('board.dispatch schemas', () => {
   const s = boardDispatchMethodSchemas;
   it('accepts well-formed params', () => {
     expect(BOARD_DISPATCH_FEATURE).toBe('board-dispatch');
+    expect(s['board.dispatch.startRule'].safeParse({ cardId: 'b-001' }).success).toBe(true);
+    expect(s['board.dispatch.startRule'].safeParse({ cardId: 'bd1' }).success).toBe(false);
     expect(s['board.dispatch.list'].safeParse({ projectPath: '/p' }).success).toBe(true);
     expect(s['board.dispatch.delegate'].safeParse(delegate).success).toBe(true);
     for (const m of ['cancel', 'startNow', 'retry', 'keepWaiting', 'clear'] as const) {
@@ -40,7 +42,7 @@ describe('board.dispatch schemas', () => {
 });
 
 describe('DispatchView', () => {
-  it.each(['delegate', 'run', 'schedule'])('accepts %s as a dispatch trigger', (trigger) => {
+  it.each(['delegate', 'run', 'schedule', 'rule:review', 'rule:in-progress'])('accepts %s as a dispatch trigger', (trigger) => {
     expect(dispatchView.parse({ ...view, trigger }).trigger).toBe(trigger);
   });
   it('parses a record and refuses internal fields', () => {

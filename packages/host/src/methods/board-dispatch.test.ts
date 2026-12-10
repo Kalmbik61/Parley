@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, createWork, openMemoryDb, readBoardItems, updateBacklogItem } from '@parley/core';
+import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, boardTake, createWork, markBoardReview, openMemoryDb, readBoardItems, readParleyAgent, updateBacklogItem } from '@parley/core';
 import { METHODS, dispatchView } from '@parley/protocol';
 import type { BoardDispatchMethodName, BoardDispatchMethodResults, Params, Result } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
@@ -12,6 +12,7 @@ import { createBoardDispatcher } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import { createParleyAgentsHandlers, dispatchAgentCard } from './parley-agents.js';
 import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
+import { createScheduleStore } from '../parley-agents/schedules.js';
 import { createAgentRuns } from '../parley-agents/runs.js';
 import { createBacklogHandlers } from './backlog.js';
 import { createBoardDispatchHandlers } from './board-dispatch.js';
@@ -32,14 +33,19 @@ afterEach(async () => {
 });
 
 function build(cardChangedThrows = false) {
-  const store = createDispatchStore(openMemoryDb());
+  const db = openMemoryDb();
+  const store = createDispatchStore(db);
+  const schedules = createScheduleStore(db);
+  const readAgent = (stem: string) => readParleyAgent(stem, process.env['PARLEY_HOME']);
+  const rules = { schedules, readAgent, changed: vi.fn() };
+  const readMap = vi.fn();
   const dispatcher = createBoardDispatcher({
-    store,
+    store, rules,
     sessions: { create: vi.fn(), launch: vi.fn(), close: vi.fn() } as never,
     take: vi.fn(),
     readCards: async (p) => (await readBoardItems(p)).items,
     returnCard: async () => true,
-    readMap: vi.fn(),
+    readMap,
     markReview: vi.fn(),
     limits: vi.fn(),
     roleTitle: async () => 'Executor',
@@ -56,7 +62,7 @@ function build(cardChangedThrows = false) {
   };
   const methods = createBoardDispatchHandlers({ dispatcher, get: (id) => store.get(id) }) as DispatchHandlers;
   const backlog = createBacklogHandlers(undefined, guarded);
-  return { store, dispatcher, methods, backlog, changed };
+  return { db, store, dispatcher, methods, backlog, changed, schedules, rules, readMap };
 }
 
 /** Handlers of the method table, each with its real result type; `[]` access stays `| undefined` for the tests' `!`. */
@@ -142,6 +148,97 @@ describe('board.dispatch methods', () => {
     await vi.waitFor(() => expect(store.get(view.id)?.state).toBe('cancelled'));
   });
 
+  async function columnRule(column: 'in-progress' | 'review') {
+    const t = await setup();
+    const home = process.env['PARLEY_HOME']!;
+    const file = path.join(agentsDir(home), 'reviewer.md');
+    await mkdir(agentsDir(home), { recursive: true });
+    const source = agentFileText({ name: 'Reviewer', description: 'Reviews', instructions: 'Review.', tools: [], mode: 'session' });
+    await writeFile(file, source);
+    const parsed = await t.rules.readAgent('reviewer');
+    if (parsed?.status !== 'valid') throw new Error('invalid fixture');
+    const at = new Date().toISOString();
+    t.db.prepare("INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES (?, ?, 'Work', 'active', ?, '{}', '{}')")
+      .run(project, t.workId, at);
+    t.schedules.insert({
+      id: 'rule', kind: 'column', columnKey: column, workId: t.workId, projectPath: project,
+      agent: 'reviewer', agentHash: parsed.agent.hash, task: 'Inspect the diff.', provider: 'claude', model: null,
+      state: 'active', pauseReason: null, when: null, name: null, nextDueAt: '', expiresAt: '', expiresDays: 7,
+      everyMinutes: 0, startWithoutMe: false, maxMinutes: 10, failures: 0, createdAt: at, updatedAt: at,
+    });
+    const taken = 'w-9999/s-01';
+    t.readMap.mockResolvedValue({ sessions: [{ id: 's-01', label: 'Author', summary: 'Fixed the parser.' }] });
+    if (column === 'review') await boardTake(project, t.cardId, taken);
+    const version = (await t.backlog['backlog.get']({ projectPath: project })).version;
+    const move = (to: 'review' | 'in-progress') => t.backlog['backlog.move']({ projectPath: project, id: t.cardId, version, to });
+    const report = () => markBoardReview(project, [t.cardId], [taken]);
+    return { ...t, file, source, move, report };
+  }
+
+  it.each(['human first', 'report first', 'concurrent'])('creates one review record for the human move and report (%s)', async order => {
+    const t = await columnRule('review');
+    if (order === 'concurrent') await Promise.all([t.report(), t.move('review')]);
+    if (order === 'human first') { await t.move('review'); await t.report(); }
+    if (order === 'report first') {
+      await t.report();
+      t.dispatcher.cardChanged(project, t.cardId);
+      expect(t.store.listProject(project)).toEqual([]);
+      await t.move('review');
+    }
+    await t.move('review');
+    expect(t.store.listSchedule('rule', 10)).toMatchObject([{
+      workId: t.workId, trigger: 'rule:review', state: 'waiting', prompt: expect.stringContaining('Handed in by Author: Fixed the parser.'),
+    }]);
+    expect(t.readMap).toHaveBeenCalledWith(project, 'w-9999');
+    await t.move('in-progress');
+    await vi.waitFor(() => expect(t.store.listSchedule('rule', 10)).toMatchObject([{ state: 'cancelled' }]));
+  });
+
+  it.each(['in-progress', 'review'] as const)('starts the configured %s rule by card id and retains its workspace', async column => {
+    const t = await columnRule(column);
+    if (column === 'review') await t.report();
+    const row = await t.methods['board.dispatch.startRule']!({ cardId: t.cardId });
+    expect(row).toMatchObject({ cardId: t.cardId, workId: t.workId, trigger: 'rule:' + column, state: 'waiting' });
+    const home = process.env['PARLEY_HOME']!;
+    const methods = createParleyAgentsHandlers(home, {
+      runs: createAgentRuns({ db: t.db, home, execute: vi.fn() }), providers: async () => ({}), ready: async () => null,
+      projectKnown: p => p === project, activity: { db: t.db, dispatch: t.store }, schedules: { store: t.schedules, rearm: vi.fn() },
+    });
+    const history = methods['agents.scheduleHistory'] as unknown as (params: Params<'agents.scheduleHistory'>) => Promise<Result<'agents.scheduleHistory'>>;
+    expect(await history({ scheduleId: 'rule' })).toMatchObject({ dispatches: [{ id: row.id, trigger: 'rule:' + column }] });
+    expect(t.store.listSchedule('rule', 2)).toMatchObject([{ id: row.id, scheduleId: 'rule' }]);
+    await expect(t.methods['board.dispatch.startRule']!({ cardId: t.cardId })).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('a return from Review never runs the In progress rule', async () => {
+    const t = await columnRule('in-progress');
+    await boardTake(project, t.cardId, 'w-9999/s-01');
+    await t.report();
+    const before = await t.backlog['backlog.get']({ projectPath: project });
+    await t.backlog['backlog.move']({ projectPath: project, id: t.cardId, version: before.version, to: 'in-progress' });
+    expect(t.store.listSchedule('rule', 10)).toEqual([]);
+  });
+
+  it('pauses a changed rule before enqueueing', async () => {
+    const t = await columnRule('in-progress');
+    await writeFile(t.file, t.source + '\nNew instructions.');
+    await expect(t.methods['board.dispatch.startRule']!({ cardId: t.cardId })).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.schedules.get('rule')).toMatchObject({ state: 'paused', pauseReason: 'agent-changed' });
+    expect(t.store.listSchedule('rule', 2)).toEqual([]);
+    expect(t.rules.changed).toHaveBeenCalledOnce();
+  });
+
+  it('refuses the review button while an own run is capturing', async () => {
+    const t = await columnRule('in-progress');
+    const row = await t.methods['board.dispatch.delegate']!(t.params);
+    t.db.prepare("UPDATE board_dispatch SET state = 'capturing' WHERE id = ?").run(row.id);
+    t.schedules.update('rule', { columnKey: 'review' });
+    await boardTake(project, t.cardId, 'w-9999/s-01');
+    await t.report();
+    await expect(t.methods['board.dispatch.startRule']!({ cardId: t.cardId })).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.store.listSchedule('rule', 2)).toEqual([]);
+  });
+
   it('a failing cardChanged never changes the answer of the backlog method', async () => {
     const { backlog, params } = await setup(build(true));
     const snapshot = await backlog['backlog.move']({ projectPath: project, id: params.cardId, to: 'done', version: (await backlog['backlog.get']({ projectPath: project })).version });
@@ -149,7 +246,7 @@ describe('board.dispatch methods', () => {
   });
 
   it('the phone gets neither the methods nor the change event', () => {
-    for (const name of ['board.dispatch.list', 'board.dispatch.delegate', 'board.dispatch.cancel', 'board.dispatch.startNow', 'board.dispatch.retry', 'board.dispatch.keepWaiting', 'board.dispatch.clear']) expect(isRemoteForbidden(name), name).toBe(true);
+    for (const name of ['board.dispatch.list', 'board.dispatch.delegate', 'board.dispatch.cancel', 'board.dispatch.startRule', 'board.dispatch.startNow', 'board.dispatch.retry', 'board.dispatch.keepWaiting', 'board.dispatch.clear']) expect(isRemoteForbidden(name), name).toBe(true);
     expect(remoteMayReceive({ event: 'board.dispatch.changed', data: { projectPath: project } })).toBe(false);
   });
 });

@@ -69,6 +69,7 @@ export const boardDispatchMethodSchemas = {
     provider: z.string().min(1).max(128), model: z.string().max(512).nullable(), worktree: z.boolean(),
   }),
   'board.dispatch.cancel': z.strictObject({ rowId }),
+  'board.dispatch.startRule': z.strictObject({ cardId, projectPath: project.optional() }),
   'board.dispatch.startNow': z.strictObject({ rowId }),
   'board.dispatch.retry': z.strictObject({ rowId }),
   'board.dispatch.keepWaiting': z.strictObject({ rowId }),
@@ -80,6 +81,7 @@ export type BoardDispatchMethodResults = {
   'board.dispatch.list': DispatchView[];
   'board.dispatch.delegate': DispatchView;
   'board.dispatch.cancel': DispatchView;
+  'board.dispatch.startRule': DispatchView;
   'board.dispatch.startNow': DispatchView;
   'board.dispatch.retry': DispatchView;
   'board.dispatch.keepWaiting': DispatchView;

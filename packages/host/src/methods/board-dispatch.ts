@@ -13,7 +13,7 @@ type LookupAgent = (stem: string) => NonNullable<DispatchView['agent']> | null;
 
 export interface BoardDispatchMethodDeps {
   lookupAgent?: LookupAgent;
-  dispatcher: Pick<BoardDispatcher, 'delegate' | 'cancel' | 'startNow' | 'retry' | 'keepWaiting' | 'clear' | 'list'>;
+  dispatcher: Pick<BoardDispatcher, 'delegate' | 'startRule' | 'cancel' | 'startNow' | 'retry' | 'keepWaiting' | 'clear' | 'list'>;
   /** Запись по номеру: нужна только `retry`, чтобы отличить «попытки кончились» от «записи нет». */
   get(rowId: string): DispatchRow | null;
   log?(line: string): void;
@@ -79,6 +79,13 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     }), deps.lookupAgent);
   };
 
+  const startRule: Handler<'board.dispatch.startRule'> = async ({ cardId, projectPath }) => {
+    if (projectPath !== undefined) absolute(projectPath);
+    const row = await dispatcher.startRule(cardId, projectPath);
+    if (!row) throw new HostError('conflict', 'No active column rule for this card');
+    return dispatchViewOf(row, deps.lookupAgent);
+  };
+
   const retry: Handler<'board.dispatch.retry'> = async ({ rowId }) => {
     const row = await dispatcher.retry(rowId);
     if (row === null) {
@@ -95,6 +102,7 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     'board.dispatch.delegate': delegate as AnyHandler,
     'board.dispatch.cancel': (async ({ rowId }) => answer(dispatcher.cancel(rowId))) as Handler<'board.dispatch.cancel'> as AnyHandler,
     'board.dispatch.startNow': (async ({ rowId }) => answer(dispatcher.startNow(rowId))) as Handler<'board.dispatch.startNow'> as AnyHandler,
+    'board.dispatch.startRule': startRule as AnyHandler,
     'board.dispatch.retry': retry as AnyHandler,
     'board.dispatch.keepWaiting': (async ({ rowId }) => answer(dispatcher.keepWaiting(rowId))) as Handler<'board.dispatch.keepWaiting'> as AnyHandler,
     'board.dispatch.clear': (async ({ rowId }) => answer(dispatcher.clear(rowId))) as Handler<'board.dispatch.clear'> as AnyHandler,

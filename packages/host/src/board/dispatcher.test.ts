@@ -203,6 +203,47 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
   };
 }
 
+describe('column review lifecycle', () => {
+  it('keeps the review waiting through reconcile, launches without taking and leaves the card when the reviewer closes', async () => {
+    const t = setup();
+    Object.assign(t.card(), { state: 'review', taken: WORK + '/s-014' });
+    const row = await t.delegate({ trigger: 'rule:review', scheduleId: 'review', prompt: 'Review the diff' });
+    t.dispatcher.cardChanged(CARD_PROJECT, row.cardId);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(t.row(row.id).state).toBe('waiting');
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.created[0]?.task).toContain('Review the diff');
+    expect(t.row(row.id).state).toBe('running');
+    t.dispatcher.cardChanged(CARD_PROJECT, row.cardId);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(t.row(row.id).state).toBe('running');
+    transitionSession(t.work, 's-900', 'closed');
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'session-closed' });
+    expect(t.card()).toMatchObject({ state: 'review', taken: WORK + '/s-014' });
+    expect(t.take).not.toHaveBeenCalled();
+    expect(t.returnCard).not.toHaveBeenCalled();
+  });
+
+  it.each(['countdown', 'create', 'pre-launch'])('cancels a review when the card leaves during %s', async phase => {
+    const t = setup();
+    Object.assign(t.card(), { state: 'review', taken: WORK + '/s-014' });
+    const row = await t.delegate({ trigger: 'rule:review', scheduleId: 'review' });
+    if (phase === 'countdown') t.card().state = 'in-progress';
+    if (phase === 'create') t.hooks.create = async () => { t.card().state = 'in-progress'; };
+    if (phase === 'pre-launch') t.hooks.onReadMap = () => {
+      if (t.created.length) t.card().state = 'in-progress';
+    };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id).state).toBe('cancelled');
+    expect(t.sessions.launch).not.toHaveBeenCalled();
+    expect(t.take).not.toHaveBeenCalled();
+    expect(t.returnCard).not.toHaveBeenCalled();
+  });
+});
+
 describe('board dispatcher: delegate and start', () => {
   it('Delegate → через 120 с create с launchBy и deferLaunch, затем взятие, затем launch; запись running', async () => {
     const t = setup();

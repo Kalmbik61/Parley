@@ -17,6 +17,7 @@ export interface DispatchStore {
   /** `null` — строки нет или её состояние уже другое (при `expect`): тогда ничего не записано. */
   update(id: string, patch: Partial<DispatchRow>, expect?: { state: DispatchState }): DispatchRow | null;
   get(id: string): DispatchRow | null;
+  capturing(projectPath: string, cardId: string): boolean;
   scheduleName(id: string): string | null;
   aliveFor(cardProjectPath: string, cardId: string, trigger: DispatchTrigger): DispatchRow | null;
   /** Живые и последние 20 завершённых на карточку. */
@@ -204,6 +205,9 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       return result.changes === 0 ? null : get(id);
     },
     get,
+    capturing(projectPath, cardId) {
+      return db.prepare("SELECT 1 FROM board_dispatch WHERE card_project_path = ? AND card_id = ? AND state = 'capturing' LIMIT 1").get(projectPath, cardId) !== undefined;
+    },
     scheduleName(id) {
       // В 0.43 у расписания ещё нет колонки name.
       const row = db.prepare('SELECT * FROM agent_schedules WHERE id = ?').get(id);

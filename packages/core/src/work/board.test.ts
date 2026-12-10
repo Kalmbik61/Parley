@@ -35,7 +35,8 @@ describe('boardTake', () => {
     await addBacklogItem(project, { title: 'One' });
     await boardTake(project, 'b-001', WHO);
     vi.setSystemTime(new Date(LATER));
-    await boardMove(project, 'b-001', 'review');
+    expect((await boardMove(project, 'b-001', 'review')).from).toBe('in-progress');
+    expect((await boardMove(project, 'b-001', 'review')).from).toBe('review');
     expect((await metaOf(project, 'b-001'))?.review).toBe(LATER);
     await boardTake(project, 'b-001', WHO);
     expect(await metaOf(project, 'b-001')).toEqual({ created: T, sent: LATER });
