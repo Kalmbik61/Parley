@@ -14,7 +14,7 @@ const FORBIDDEN: Array<[string, RegExp]> = [
 
 describe('qwen fixtures', () => {
   it('has the fixture files', () => {
-    expect(files.sort()).toEqual(['hook-payloads.jsonl', 'session-main.jsonl', 'session-resume.jsonl']);
+    expect(files.sort()).toEqual(['synthetic-main.jsonl', 'synthetic-resume.jsonl']);
   });
 
   for (const file of files) {
@@ -26,8 +26,8 @@ describe('qwen fixtures', () => {
   }
 
   it('keeps the memory snapshot record with placeholder text', () => {
-    const recs = readFileSync(join(dir, 'session-main.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const recs = readFileSync(join(dir, 'synthetic-main.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const snap = recs.find((r) => r.subtype === 'memory_catalog_snapshot');
-    expect(snap.message.parts[0].text).toBe('[memory snapshot omitted]');
+    expect(snap.message.parts[0].text).toBe('[synthetic snapshot]');
   });
 });

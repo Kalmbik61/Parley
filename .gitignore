@@ -20,3 +20,6 @@ test-results/
 **/.omc/state/
 # Снимок релизов для сайта: его пишет workflow Pages (см. site/README.md), в git он не нужен.
 site/releases.json
+
+# Local OpenCode lab recordings are not repository fixtures.
+tools/opencode-mock-lab/recorded/

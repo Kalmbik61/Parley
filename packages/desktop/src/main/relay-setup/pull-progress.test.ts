@@ -8,8 +8,6 @@ import type { RelayPullProgress } from '../../shared/relay-setup-types.js';
 import { shQuote } from './input.js';
 import { createPullProgress, describeProgress, engineApiQuery, pullCommand } from './pull-progress.js';
 
-const fixture = (name: string): string[] => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8').split('\n');
-
 function collect(stepMs: number) {
   let clock = 0;
   const events: RelayPullProgress[] = [];
@@ -38,20 +36,31 @@ describe('engineApiQuery', () => {
 });
 
 describe('createPullProgress: Engine API lines', () => {
-  it('follows layers and bytes of a real stream and logs a summary instead of the JSON lines', () => {
+  it('follows layers and bytes of a synthetic stream and logs a summary instead of the JSON lines', () => {
     const { parser, events, log } = collect(300);
-    for (const line of fixture('engine-pull-busybox.ndjson')) parser.feed(line);
+    const lines = [
+      { status: 'Pulling from library/example' },
+      { status: 'Pulling fs layer', id: 'aaaaaaaaaaaa' },
+      { status: 'Downloading', id: 'aaaaaaaaaaaa', progressDetail: { current: 10, total: 100 } },
+      { status: 'Downloading', id: 'aaaaaaaaaaaa', progressDetail: { current: 50, total: 100 } },
+      { status: 'Download complete', id: 'aaaaaaaaaaaa' },
+      { status: 'Extracting', id: 'aaaaaaaaaaaa', progressDetail: { current: 1, units: 's' } },
+      { status: 'Pull complete', id: 'aaaaaaaaaaaa' },
+      { status: 'Digest: sha256:' + 'a'.repeat(64) },
+      { status: 'Status: Downloaded newer image for example:latest' },
+    ];
+    for (const line of lines) parser.feed(JSON.stringify(line));
     parser.finish();
-    expect(events.find((p) => p.bytesDone === 1048576)).toEqual({ layersDone: 0, layersTotal: 1, bytesDone: 1048576, bytesTotal: 1896265 });
-    expect(events.at(-1)).toEqual({ layersDone: 1, layersTotal: 1, bytesDone: 1896265, bytesTotal: 1896265 });
-    expect(log.some((l) => l.startsWith('Status: Downloaded newer image for busybox'))).toBe(true);
+    expect(events.find((p) => p.bytesDone === 50)).toEqual({ layersDone: 0, layersTotal: 1, bytesDone: 50, bytesTotal: 100 });
+    expect(events.at(-1)).toEqual({ layersDone: 1, layersTotal: 1, bytesDone: 100, bytesTotal: 100 });
+    expect(log.some((l) => l.startsWith('Status: Downloaded newer image for example'))).toBe(true);
     expect(log.join('\n')).not.toContain('{');
   });
 
   it('an extraction unit is not a byte count', () => {
     const { parser, events } = collect(300);
-    parser.feed('{"status":"Pulling fs layer","progressDetail":{},"id":"821d9dafb26d"}');
-    parser.feed('{"status":"Extracting","progressDetail":{"current":1,"units":"s"},"id":"821d9dafb26d"}');
+    parser.feed('{"status":"Pulling fs layer","progressDetail":{},"id":"aaaaaaaaaaaa"}');
+    parser.feed('{"status":"Extracting","progressDetail":{"current":1,"units":"s"},"id":"aaaaaaaaaaaa"}');
     expect(events.at(-1)).toMatchObject({ bytesDone: null, bytesTotal: null });
   });
 
@@ -64,7 +73,7 @@ describe('createPullProgress: Engine API lines', () => {
 
   it('unknown statuses, unknown fields and broken lines are tolerated', () => {
     const { parser, events, log } = collect(300);
-    for (const line of ['', '{"status":"Brand new status","id":"821d9dafb26d","extra":[1]}', '{"status":', '[1,2]', '{"x":1}', '42']) parser.feed(line);
+    for (const line of ['', '{"status":"Brand new status","id":"aaaaaaaaaaaa","extra":[1]}', '{"status":', '[1,2]', '{"x":1}', '42']) parser.feed(line);
     parser.finish();
     expect(events).toEqual([]);
     expect(log).toEqual(['{"status":', '[1,2]', '42']);
@@ -72,8 +81,8 @@ describe('createPullProgress: Engine API lines', () => {
 
   it('events come at most 4 times per second; the last state is flushed by finish', () => {
     const { parser, events } = collect(10);
-    parser.feed('{"status":"Pulling fs layer","id":"821d9dafb26d"}');
-    for (let i = 1; i <= 20; i += 1) parser.feed(`{"status":"Downloading","progressDetail":{"current":${i},"total":100},"id":"821d9dafb26d"}`);
+    parser.feed('{"status":"Pulling fs layer","id":"aaaaaaaaaaaa"}');
+    for (let i = 1; i <= 20; i += 1) parser.feed(`{"status":"Downloading","progressDetail":{"current":${i},"total":100},"id":"aaaaaaaaaaaa"}`);
     expect(events.length).toBeLessThanOrEqual(2);
     parser.finish();
     expect(events.at(-1)?.bytesDone).toBe(20);
@@ -81,8 +90,8 @@ describe('createPullProgress: Engine API lines', () => {
 
   it('logs every 10 % and not on every line', () => {
     const { parser, log } = collect(300);
-    parser.feed('{"status":"Pulling fs layer","id":"821d9dafb26d"}');
-    for (let i = 1; i <= 100; i += 1) parser.feed(`{"status":"Downloading","progressDetail":{"current":${i},"total":100},"id":"821d9dafb26d"}`);
+    parser.feed('{"status":"Pulling fs layer","id":"aaaaaaaaaaaa"}');
+    for (let i = 1; i <= 100; i += 1) parser.feed(`{"status":"Downloading","progressDetail":{"current":${i},"total":100},"id":"aaaaaaaaaaaa"}`);
     parser.finish();
     const summaries = log.filter((l) => l.startsWith('downloading:'));
     expect(summaries.length).toBeGreaterThanOrEqual(9);
@@ -91,13 +100,24 @@ describe('createPullProgress: Engine API lines', () => {
 });
 
 describe('createPullProgress: docker pull output', () => {
-  it('counts layers from the output of a real pull (no bytes)', () => {
+  it('counts layers from synthetic pull output (no bytes)', () => {
     const { parser, events, log } = collect(300);
-    for (const line of fixture('docker-pull-output.txt')) parser.feed(line);
+    const lines = [
+      'latest: Pulling from library/example',
+      'aaaaaaaaaaaa: Pulling fs layer',
+      'bbbbbbbbbbbb: Pulling fs layer',
+      'aaaaaaaaaaaa: Download complete',
+      'bbbbbbbbbbbb: Already exists',
+      'aaaaaaaaaaaa: Extracting [====>] 50 B/100 B',
+      'aaaaaaaaaaaa: Pull complete',
+      'Digest: sha256:' + 'a'.repeat(64),
+      'Status: Downloaded newer image for example:latest',
+    ];
+    for (const line of lines) parser.feed(line);
     parser.finish();
-    expect(events.at(-1)).toEqual({ layersDone: 8, layersTotal: 8, bytesDone: null, bytesTotal: null });
+    expect(events.at(-1)).toEqual({ layersDone: 2, layersTotal: 2, bytesDone: null, bytesTotal: null });
     expect(events.find((p) => p.layersDone === 2)).toBeDefined();
-    expect(log.at(-1)).toMatch(/^Status: Downloaded newer image for ghcr\.io\/kalmbik61\/parley-relay@sha256:/);
+    expect(log.at(-1)).toBe('Status: Downloaded newer image for example:latest');
     expect(log.some((l) => l.includes('Pull complete'))).toBe(false);
   });
 

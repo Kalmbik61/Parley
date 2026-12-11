@@ -11,8 +11,8 @@ import { createLogIndex } from '../activity/log-index.js';
 import { createFeedService } from './feed-service.js';
 import type { FeedService } from './feed-service.js';
 
-const FIXTURE = path.resolve(import.meta.dirname, '../../../core/src/feed/qwen/__fixtures__/session-main.jsonl');
-const ID = '66666666-6666-4666-8666-666666666666';
+const FIXTURE = path.resolve(import.meta.dirname, '../../../core/src/feed/qwen/__fixtures__/synthetic-main.jsonl');
+const ID = '00000000-0000-4000-8000-000000000001';
 const questionScreen = ['? AskUserQuestion Ask user 1 questions ←', ' ▸ Colour  Submit', '', ' Which colour?', '',
   '   ❯ 1. Blue', '     2. Green', '     3. Type something...',
   ' ↑/↓: Navigate | Enter: Select | Esc: Cancel', ' Waiting for user confirmation...'];
@@ -281,10 +281,10 @@ describe('feed of a Qwen Code session', () => {
 
   it('the snapshot is built from the transcript: prompts, text, tools with the inner MCP name and a failed call', async () => {
     const snapshot = await service.snapshot(REF);
-    expect(kinds(snapshot.items, 'prompt').map((i) => (i.kind === 'prompt' ? i.text : ''))).toEqual(['mcpflow', 'shellflow']);
+    expect(kinds(snapshot.items, 'prompt').map((i) => (i.kind === 'prompt' ? i.text : ''))).toEqual(['Check tools', 'Check shell']);
     const tools = snapshot.items.filter((i) => i.kind === 'tool');
-    expect(tools.find((t) => t.kind === 'tool' && t.toolUseId === 'call_1')).toMatchObject({ name: 'mcp__parley__echo', status: 'done' });
-    expect(tools.find((t) => t.kind === 'tool' && t.toolUseId === 'call_e1')).toMatchObject({ status: 'failed' });
+    expect(tools.find((t) => t.kind === 'tool' && t.toolUseId === 'call-1')).toMatchObject({ name: 'mcp__parley__echo', status: 'done' });
+    expect(tools.find((t) => t.kind === 'tool' && t.toolUseId === 'call-e1')).toMatchObject({ status: 'failed' });
     expect(snapshot.decisions).toBe('terminal');
   });
 
@@ -418,7 +418,7 @@ describe('feed of a Qwen Code session', () => {
     const client = fakeClient();
     service.subscribe(REF, client);
     await service.snapshot(REF);
-    const line = `${JSON.stringify({ uuid: 'zz1', sessionId: ID, timestamp: '2026-11-11T14:00:00.000Z', type: 'assistant', model: 'm', message: { parts: [{ text: 'appended answer' }] } })}\n`;
+    const line = `${JSON.stringify({ uuid: 'zz1', sessionId: ID, timestamp: '2030-01-01T14:00:00.000Z', type: 'assistant', model: 'm', message: { parts: [{ text: 'appended answer' }] } })}\n`;
     await appendFile(file, line);
     service.onHook(hookRequest({ hook_event_name: 'Stop', session_id: ID }));
     await vi.waitFor(async () => {
@@ -458,7 +458,7 @@ describe('feed of a Qwen Code session', () => {
     fakes.emitExit(REF);
     fakes.emitStart(REF);
     const line = (n: number, type: string, parts: unknown[]): string =>
-      `${JSON.stringify({ uuid: `r${n}`, sessionId: ID, timestamp: `2026-11-11T15:00:0${n}.000Z`, type, provenance: type === 'user' ? 'real_user' : 'assistant_output', model: 'm', message: { parts } })}\n`;
+      `${JSON.stringify({ uuid: `r${n}`, sessionId: ID, timestamp: `2030-01-01T15:00:0${n}.000Z`, type, provenance: type === 'user' ? 'real_user' : 'assistant_output', model: 'm', message: { parts } })}\n`;
     await appendFile(file, line(1, 'user', [{ text: 'after resume' }]) + line(2, 'assistant', [{ text: 'resumed answer' }]));
     service.onHook(hookRequest({ hook_event_name: 'SessionStart', session_id: ID, source: 'resume' }));
     await vi.waitFor(async () => {
@@ -475,7 +475,7 @@ describe('feed of a Qwen Code session', () => {
 
   it('the Stop hook closes the open turn, and it stays closed on a reseed and a later poll', async () => {
     expect(turnActive((await service.snapshot(REF)).items)).toBe(true);
-    service.onHook(hookRequest({ hook_event_name: 'Stop', session_id: ID, timestamp: '2026-11-11T13:30:00.000Z' }));
+    service.onHook(hookRequest({ hook_event_name: 'Stop', session_id: ID, timestamp: '2030-01-01T13:30:00.000Z' }));
     await vi.waitFor(async () => {
       expect(turnActive((await service.snapshot(REF)).items)).toBe(false);
     });
@@ -489,9 +489,9 @@ describe('feed of a Qwen Code session', () => {
 
   it('a new prompt after the Stop opens a new turn', async () => {
     await service.snapshot(REF);
-    service.onHook(hookRequest({ hook_event_name: 'Stop', session_id: ID, timestamp: '2026-11-11T13:30:00.000Z' }));
+    service.onHook(hookRequest({ hook_event_name: 'Stop', session_id: ID, timestamp: '2030-01-01T13:30:00.000Z' }));
     await vi.waitFor(async () => expect(turnActive((await service.snapshot(REF)).items)).toBe(false));
-    const user = `${JSON.stringify({ uuid: 'np1', sessionId: ID, timestamp: '2026-11-11T14:00:00.000Z', type: 'user', provenance: 'real_user', message: { parts: [{ text: 'again' }] } })}\n`;
+    const user = `${JSON.stringify({ uuid: 'np1', sessionId: ID, timestamp: '2030-01-01T14:00:00.000Z', type: 'user', provenance: 'real_user', message: { parts: [{ text: 'again' }] } })}\n`;
     await appendFile(file, user);
     service.onHook(hookRequest({ hook_event_name: 'UserPromptSubmit', session_id: ID }));
     await vi.waitFor(async () => expect(turnActive((await service.snapshot(REF)).items)).toBe(true));

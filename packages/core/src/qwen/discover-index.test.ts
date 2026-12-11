@@ -8,8 +8,8 @@ import { defaultQwenRoot, discoverQwenSessions, isQwenTranscriptPath, qwenLogId 
 import { buildQwenIndex, extendQwenSessionIndex, indexQwenSession } from './index-session.js';
 
 const FIXTURES = path.resolve(import.meta.dirname, '../feed/qwen/__fixtures__');
-const MAIN_ID = '66666666-6666-4666-8666-666666666666';
-const RESUME_ID = '44444444-4444-4444-8444-444444444444';
+const MAIN_ID = '00000000-0000-4000-8000-000000000001';
+const RESUME_ID = '00000000-0000-4000-8000-000000000002';
 
 let root = '';
 beforeEach(async () => {
@@ -45,26 +45,26 @@ describe('qwen history root', () => {
 
 describe('discovery and index from the fixtures', () => {
   it('lists the sessions without decoding the directory name', async () => {
-    const file = await place('session-main.jsonl', MAIN_ID, 'any-lossy-name');
+    const file = await place('synthetic-main.jsonl', MAIN_ID, 'any-lossy-name');
     expect(await discoverQwenSessions(root)).toEqual([{ file, id: MAIN_ID }]);
     expect(await discoverQwenSessions(path.join(root, 'missing'))).toEqual([]);
   });
 
   it('indexes session-main: cwd and id from the records, title from the first real prompt, tools by inner name', async () => {
-    const file = await place('session-main.jsonl', MAIN_ID);
+    const file = await place('synthetic-main.jsonl', MAIN_ID);
     const index = await indexQwenSession(file);
     expect(index).toMatchObject({
-      provider: 'qwen', id: MAIN_ID, cwd: '/work/project', project: 'project', title: 'mcpflow',
-      titleSource: 'first-text', primaryModel: 'mock-model', tokens: null, version: '0.27.2',
+      provider: 'qwen', id: MAIN_ID, cwd: '/work/project', project: 'project', title: 'Check tools',
+      titleSource: 'first-text', primaryModel: 'test-model', tokens: null, version: '0.1.0',
     });
     expect(index.tools).toMatchObject({ tool_search: 1, mcp__parley__echo: 2, run_shell_command: 1 });
-    expect(index.recordTypes).toMatchObject({ user: 2, assistant: 6, tool_result: 4, system: 16 });
-    expect(index.lastUserRecordAt).toBe('2026-11-11T13:14:39.901Z');
+    expect(index.recordTypes).toMatchObject({ user: 2, assistant: 6, tool_result: 4, system: 3 });
+    expect(index.lastUserRecordAt).toBe('2030-01-01T00:00:09.000Z');
   });
 
   it('builds the all-sessions list entry for a fixture session', async () => {
-    await place('session-main.jsonl', MAIN_ID);
-    await place('session-resume.jsonl', RESUME_ID);
+    await place('synthetic-main.jsonl', MAIN_ID);
+    await place('synthetic-resume.jsonl', RESUME_ID);
     const all = await buildQwenIndex(root);
     expect(all.map((s) => s.provider)).toEqual(['qwen', 'qwen']);
     expect(all.map((s) => s.id).sort()).toEqual([MAIN_ID, RESUME_ID].sort());
@@ -73,7 +73,7 @@ describe('discovery and index from the fixtures', () => {
 
 describe('incremental reading', () => {
   const line = (n: number): string =>
-    `${JSON.stringify({ uuid: `u${n}`, sessionId: MAIN_ID, timestamp: `2026-11-11T13:00:0${n}.000Z`, type: 'user', provenance: 'real_user', cwd: '/w', message: { parts: [{ text: `p${n}` }] } })}\n`;
+    `${JSON.stringify({ uuid: `u${n}`, sessionId: MAIN_ID, timestamp: `2030-01-01T13:00:0${n}.000Z`, type: 'user', provenance: 'real_user', cwd: '/w', message: { parts: [{ text: `p${n}` }] } })}\n`;
 
   it('append, a partial last line, and truncation', async () => {
     const dir = path.join(root, 'p', 'chats');
@@ -93,7 +93,7 @@ describe('incremental reading', () => {
     const done = await extendQwenSessionIndex(partial.state, file);
     expect(done.index.records).toBe(2);
     expect(done.index.malformedLines).toBe(0);
-    expect(done.index.lastUserRecordAt).toBe('2026-11-11T13:00:02.000Z');
+    expect(done.index.lastUserRecordAt).toBe('2030-01-01T13:00:02.000Z');
 
     await truncate(file, 0);
     await appendFile(file, line(3));
@@ -103,7 +103,7 @@ describe('incremental reading', () => {
   });
 
   it('the indexer keeps qwen and codex states apart', async () => {
-    const file = await place('session-main.jsonl', MAIN_ID);
+    const file = await place('synthetic-main.jsonl', MAIN_ID);
     const indexer = createSessionIndexer();
     expect((await indexer.qwen(file)).provider).toBe('qwen');
   });
@@ -121,7 +121,7 @@ describe('transcript binding', () => {
 
   it('refuses another id, a foreign path, a missing cwd and a relative path', () => {
     expect(qwenBindingCandidate(body({ session_id: 'other' }), MAIN_ID, root)).toBeNull();
-    expect(qwenBindingCandidate(body({ transcript_path: path.join(root, 'p', 'chats', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl') }), MAIN_ID, root)).toBeNull();
+    expect(qwenBindingCandidate(body({ transcript_path: path.join(root, 'p', 'chats', '00000000-0000-4000-8000-000000000003.jsonl') }), MAIN_ID, root)).toBeNull();
     expect(qwenBindingCandidate(body({ transcript_path: '/etc/passwd' }), MAIN_ID, root)).toBeNull();
     expect(qwenBindingCandidate(body({ cwd: '' }), MAIN_ID, root)).toBeNull();
     expect(qwenBindingCandidate(body({ transcript_path: 'chats/x.jsonl' }), MAIN_ID, root)).toBeNull();
@@ -139,13 +139,13 @@ describe('transcript binding', () => {
 
 describe('qwen in the summary transcript', () => {
   it('readTranscript gives human and agent replies, without thinking, tools or system records', async () => {
-    await place('session-main.jsonl', MAIN_ID);
+    await place('synthetic-main.jsonl', MAIN_ID);
     const { readTranscript } = await import('../work/summary.js');
     const text = await readTranscript('qwen', MAIN_ID, { qwenRoot: root });
-    expect(text).toContain('human: mcpflow');
-    expect(text).toContain('agent: Hello from mock');
+    expect(text).toContain('human: Check tools');
+    expect(text).toContain('agent: Tools checked');
     expect(text).not.toContain('thinking about it');
     expect(text).not.toContain('memory snapshot');
-    expect(await readTranscript('qwen', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { qwenRoot: root })).toBeNull();
+    expect(await readTranscript('qwen', '00000000-0000-4000-8000-000000000003', { qwenRoot: root })).toBeNull();
   });
 });

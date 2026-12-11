@@ -4,8 +4,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { watchSessions, qwenSource, type SessionChange } from '../watch.js';
 
-const FIXTURE = path.resolve(import.meta.dirname, '../feed/qwen/__fixtures__/session-main.jsonl');
-const ID = '66666666-6666-4666-8666-666666666666';
+const FIXTURE = path.resolve(import.meta.dirname, '../feed/qwen/__fixtures__/synthetic-main.jsonl');
+const ID = '00000000-0000-4000-8000-000000000001';
 
 let root = '';
 beforeEach(async () => {
@@ -47,7 +47,7 @@ describe('qwenSource', () => {
       await until(() => changes.some((c) => c.kind === 'updated' && c.session.provider === 'qwen'), created);
       const first = changes.filter((c) => c.kind === 'updated').at(-1);
       const before = first?.kind === 'updated' ? first.session.records : 0;
-      const line = `${JSON.stringify({ uuid: 'zz', sessionId: ID, timestamp: '2026-11-11T14:00:00.000Z', type: 'user', provenance: 'real_user', cwd: '/work/project', message: { parts: [{ text: 'more' }] } })}\n`;
+      const line = `${JSON.stringify({ uuid: 'zz', sessionId: ID, timestamp: '2030-01-01T14:00:00.000Z', type: 'user', provenance: 'real_user', cwd: '/work/project', message: { parts: [{ text: 'more' }] } })}\n`;
       const append = (): Promise<void> => appendFile(file, line);
       await append();
       await until(() => changes.some((c) => c.kind === 'updated' && c.session.records > before), undefined);
