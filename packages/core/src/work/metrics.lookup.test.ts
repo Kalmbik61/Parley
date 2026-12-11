@@ -1,8 +1,8 @@
 import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_1, writeClaudeSessions } from '../../test/claude-sessions.js';
 
 /** Каждый `readdir` под наблюдением: тесты считают, сколько каталогов истории обошёл поиск лога. */
 const readdirs = vi.hoisted(() => ({ paths: [] as string[] }));
@@ -18,20 +18,25 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 const { readSessionMetrics } = await import('./metrics.js');
 
-const FIXTURES = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-  '..',
-  'test',
-  'fixtures',
-  'projects',
-);
-const SESSION_1_FILE = path.join(FIXTURES, '-Users-dev-project-1', 'session-1.jsonl');
-const SESSION_2_FILE = path.join(FIXTURES, '-Users-dev-project-2', 'session-2.jsonl');
-/** Числа фикстуры `session-1`: те же, что в metrics.test.ts. */
-const SESSION_1_DURATION_MS = 1_034_246;
+/** Три выдуманные сессии Claude во временном каталоге (`test/claude-sessions.ts`). */
+let FIXTURES = '';
+let SESSION_1_FILE = '';
+let SESSION_2_FILE = '';
+/** Длительность `session-1`: те же числа, что в metrics.test.ts. */
+const SESSION_1_DURATION_MS = SESSION_1.durationMs;
 
-const THREAD = '019ce3d5-584a-7be2-922e-b8185a8d7c19';
+beforeAll(async () => {
+  FIXTURES = await mkdtemp(path.join(tmpdir(), 'parley-claude-sessions-'));
+  await writeClaudeSessions(FIXTURES);
+  SESSION_1_FILE = path.join(FIXTURES, '-work-project-1', 'session-1.jsonl');
+  SESSION_2_FILE = path.join(FIXTURES, '-work-project-2', 'session-2.jsonl');
+});
+
+afterAll(async () => {
+  await rm(FIXTURES, { recursive: true, force: true });
+});
+
+const THREAD = '00000000-0000-7000-8000-000000000001';
 
 let claudeRoot = '';
 let codexRoot = '';
@@ -155,7 +160,7 @@ describe('известный путь лога', () => {
 
   it('Codex: откатанный тред (суффикс _rollout в имени) узнаётся по id треда', async () => {
     const known = await codexRollout('2026-03-12', THREAD);
-    const renamed = path.join(path.dirname(known), `rollout-2026-03-12T10-00-00-${THREAD}_11111111-1111-4111-8111-111111111111.jsonl`);
+    const renamed = path.join(path.dirname(known), `rollout-2026-03-12T10-00-00-${THREAD}_00000000-0000-4000-8000-0000000000aa.jsonl`);
     await copyFile(known, renamed);
     readdirs.paths = [];
 

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { writeClaudeSessions } from '../test/claude-sessions.js';
 import type { SchemaReportResult } from './schema-report.js';
 
 const run = promisify(execFile);
@@ -13,7 +14,17 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, 'cli.ts');
 /** Загрузчик tsx для `node --import`: тот же приём, что в `work/store.test.ts`. */
 const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
-const FIXTURES = path.join(here, '..', 'test', 'fixtures', 'projects');
+/** Три выдуманные сессии Claude во временном каталоге (`test/claude-sessions.ts`). */
+let FIXTURES = '';
+
+beforeAll(async () => {
+  FIXTURES = await mkdtemp(path.join(tmpdir(), 'parley-cli-sessions-'));
+  await writeClaudeSessions(FIXTURES);
+});
+
+afterAll(async () => {
+  await rm(FIXTURES, { recursive: true, force: true });
+});
 
 /**
  * Запускаем исходник через tsx: тест проверяет контракт, а не артефакт сборки. Напрямую через node, а не
@@ -78,11 +89,11 @@ describe('parley-core CLI', () => {
   }, 60_000);
 
   it('session отдаёт сессию с подсессиями', async () => {
-    const { stdout, code } = await cli('session', 's000001', '--root', FIXTURES);
+    const { stdout, code } = await cli('session', 'session-1', '--root', FIXTURES);
     expect(code).toBe(0);
 
     const tree = JSON.parse(stdout);
-    expect(tree.session.id).toBe('s000001');
+    expect(tree.session.id).toBe('session-1');
     expect(tree.subsessions).toHaveLength(1);
   }, 60_000);
 
@@ -106,7 +117,8 @@ describe('parley-core schema', () => {
     expect(code).toBe(0);
 
     const result = JSON.parse(stdout) as SchemaReportResult;
-    expect(result.files).toBeGreaterThan(3);
+    // Три файла сессий и пять файлов подсессий (один подагент и четыре агента workflow); journal.jsonl не в счёте.
+    expect(result.files).toBe(8);
     expect(result.records).toBeGreaterThan(100);
     expect(result.report['user']?.count).toBeGreaterThan(0);
     // Мапы с путями схлопнуты: в именах полей путей быть не должно.

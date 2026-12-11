@@ -1,30 +1,30 @@
 import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { SESSION_1 as SESSION_1_NUMBERS, writeClaudeSessions } from '../../test/claude-sessions.js';
 import { PROVIDERS } from '../providers.js';
 import { addSession, transitionSession } from './map.js';
 import { finishSession, linkProviderSession, readSessionMetrics, silenceMs, sleepSessions } from './metrics.js';
 import { createWork, readMap, updateMap, workVersion } from './store.js';
 
-/** Фикстуры Claude — реальные сессии из ~/.claude/projects, обезличенные. */
-const FIXTURES = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-  '..',
-  'test',
-  'fixtures',
-  'projects',
-);
+/** Три выдуманные сессии Claude во временном каталоге (`test/claude-sessions.ts`). */
+let FIXTURES = '';
 
-/** Числа фикстуры `session-1`: посчитаны индексом, проверены в fixtures.test.ts. */
-const SESSION_1 = {
-  durationMs: 1_034_246,
-  tokens: { input: 18, output: 8258, cacheRead: 813_692, cacheWrite: 73_416 },
-  toolCalls: { Bash: 4, Agent: 1, ToolSearch: 1, SendMessage: 1 },
-  lastRecordAt: '2026-08-26T13:07:35.508Z',
-};
+beforeAll(async () => {
+  FIXTURES = await mkdtemp(path.join(tmpdir(), 'parley-claude-sessions-'));
+  await writeClaudeSessions(FIXTURES);
+});
+
+afterAll(async () => {
+  await rm(FIXTURES, { recursive: true, force: true });
+});
+
+/**
+ * Числа `session-1`: восемь ответов модели, каждый из двух записей с общим id (учитывается один раз), семь вызовов
+ * инструментов, 24 записи с шагом 15 с — вывод из примера в `test/claude-sessions.ts`.
+ */
+const SESSION_1 = SESSION_1_NUMBERS;
 
 let home = '';
 let project = '';
@@ -111,13 +111,13 @@ describe('readSessionMetrics', () => {
   });
 
   it('считает метрики сессии Codex через её адаптер', async () => {
-    await writeRollout('2026-03-12', '019ce3d5-584a-7be2-922e-b8185a8d7c19', {
-      cwd: '/Users/dev/проект',
+    await writeRollout('2026-03-12', '00000000-0000-7000-8000-000000000001', {
+      cwd: '/home/dev/проект',
       at: '2026-03-12T10:00:00.000Z',
       tools: ['shell', 'shell', 'apply_patch'],
     });
 
-    const found = await readSessionMetrics('codex', '019ce3d5-584a-7be2-922e-b8185a8d7c19', {
+    const found = await readSessionMetrics('codex', '00000000-0000-7000-8000-000000000001', {
       codexRoot,
     });
 
@@ -187,17 +187,17 @@ describe('linkProviderSession', () => {
 
   it('находит сессию Codex по cwd и времени запуска', async () => {
     await writeRollout('2026-03-12', 'чужой-каталог', {
-      cwd: '/Users/dev/другой',
+      cwd: '/home/dev/другой',
       at: '2026-03-12T10:00:01.000Z',
     });
     await writeRollout('2026-03-12', 'наша-сессия', {
-      cwd: '/Users/dev/проект',
+      cwd: '/home/dev/проект',
       at: '2026-03-12T10:00:02.000Z',
     });
 
     const id = await linkProviderSession(
       PROVIDERS.codex,
-      { cwd: '/Users/dev/проект', startedAt: START },
+      { cwd: '/home/dev/проект', startedAt: START },
       { codexRoot },
     );
 
@@ -206,13 +206,13 @@ describe('linkProviderSession', () => {
 
   it('сессия того же каталога, начавшаяся до запуска, — не наша', async () => {
     await writeRollout('2026-03-12', 'старая', {
-      cwd: '/Users/dev/проект',
+      cwd: '/home/dev/проект',
       at: '2026-03-12T09:00:00.000Z',
     });
 
     const id = await linkProviderSession(
       PROVIDERS.codex,
-      { cwd: '/Users/dev/проект', startedAt: START },
+      { cwd: '/home/dev/проект', startedAt: START },
       { codexRoot },
     );
 
@@ -221,17 +221,17 @@ describe('linkProviderSession', () => {
 
   it('из нескольких подходящих берёт ближайшую к запуску', async () => {
     await writeRollout('2026-03-12', 'вторая', {
-      cwd: '/Users/dev/проект',
+      cwd: '/home/dev/проект',
       at: '2026-03-12T10:05:00.000Z',
     });
     await writeRollout('2026-03-12', 'первая', {
-      cwd: '/Users/dev/проект',
+      cwd: '/home/dev/проект',
       at: '2026-03-12T10:00:03.000Z',
     });
 
     const id = await linkProviderSession(
       PROVIDERS.codex,
-      { cwd: '/Users/dev/проект', startedAt: START },
+      { cwd: '/home/dev/проект', startedAt: START },
       { codexRoot },
     );
 
@@ -241,7 +241,7 @@ describe('linkProviderSession', () => {
   it('провайдер задаёт id снаружи (claude) — привязка не нужна, null', async () => {
     const id = await linkProviderSession(
       PROVIDERS.claude,
-      { cwd: '/Users/dev/project', startedAt: '2026-08-26T12:00:00.000Z' },
+      { cwd: '/home/dev/project', startedAt: '2026-08-26T12:00:00.000Z' },
       { claudeRoot: FIXTURES },
     );
 
@@ -250,7 +250,7 @@ describe('linkProviderSession', () => {
 
   it('файл, не тронутый после запуска, кандидатом не считается', async () => {
     await writeRollout('2026-03-12', 'подделка', {
-      cwd: '/Users/dev/проект',
+      cwd: '/home/dev/проект',
       at: '2026-03-12T10:00:02.000Z',
     });
     // Логи провайдера читаются десятками мегабайт: разбирать те, что не менялись
@@ -266,7 +266,7 @@ describe('linkProviderSession', () => {
 
     const id = await linkProviderSession(
       PROVIDERS.codex,
-      { cwd: '/Users/dev/проект', startedAt: START },
+      { cwd: '/home/dev/проект', startedAt: START },
       { codexRoot },
     );
 
@@ -276,7 +276,7 @@ describe('linkProviderSession', () => {
   it('GLM with externally assigned session id needs no cwd/time linking', async () => {
     const id = await linkProviderSession(
       PROVIDERS.glm,
-      { cwd: '/Users/dev/проект', startedAt: START },
+      { cwd: '/home/dev/проект', startedAt: START },
       { codexRoot },
     );
 
@@ -309,7 +309,7 @@ async function workWithActiveSession(providerSessionId: string | null): Promise<
       label: 'план',
       task: 'Составить план',
     });
-    transitionSession(current, session.id, 'active', { at: '2026-08-26T12:50:00.000Z' });
+    transitionSession(current, session.id, 'active', { at: '2030-01-01T00:00:00.000Z' });
     session.providerSessionId = providerSessionId;
   });
   return map.work.id;
@@ -321,13 +321,13 @@ describe('finishSession', () => {
 
     await finishSession(project, workId, 's-01', 'sleeping', {
       claudeRoot: FIXTURES,
-      at: '2026-08-26T13:10:00.000Z',
+      at: '2030-01-01T00:10:00.000Z',
       exitCode: 0,
     });
 
     const [session] = (await readMap(project, workId)).sessions;
     expect(session?.lifecycle).toBe('sleeping');
-    expect(session?.endedAt).toBe('2026-08-26T13:10:00.000Z');
+    expect(session?.endedAt).toBe('2030-01-01T00:10:00.000Z');
     expect(session?.metrics).toEqual({
       durationMs: SESSION_1.durationMs,
       tokens: SESSION_1.tokens,
@@ -349,7 +349,7 @@ describe('finishSession', () => {
     expect(session?.metrics?.usage?.output).toBeGreaterThan(SESSION_1.tokens.output);
     expect(session?.history.at(-1)).toEqual({
       event: 'sleeping',
-      at: '2026-08-26T13:10:00.000Z',
+      at: '2030-01-01T00:10:00.000Z',
       exitCode: 0,
     });
   });
@@ -369,19 +369,19 @@ describe('finishSession', () => {
   it('снимок при отчёте несёт эпоху запуска процесса: по возобновлении его не примут за цифры нового запуска', async () => {
     const workId = await workWithActiveSession('session-1');
     await updateMap(project, workId, (current) => {
-      current.sessions[0]!.startedAtProcess = '2026-08-26T12:50:01.000Z';
+      current.sessions[0]!.startedAtProcess = '2030-01-01T00:00:01.000Z';
     });
 
     await finishSession(project, workId, 's-01', 'done', { claudeRoot: FIXTURES });
 
     const [session] = (await readMap(project, workId)).sessions;
     // Отчёт снимает цифры посреди работы: сессия идёт и пишет дальше, период не закрыт.
-    expect(session?.metrics?.usage).toMatchObject({ binding: 'session-1', epoch: '2026-08-26T12:50:01.000Z', closed: false });
+    expect(session?.metrics?.usage).toMatchObject({ binding: 'session-1', epoch: '2030-01-01T00:00:01.000Z', closed: false });
   });
 
   it('Codex: ненаблюдаемая запись в кэш в снимке — null, а не измеренный ноль', async () => {
-    await writeRollout('2026-03-12', '019ce3d5-584a-7be2-922e-b8185a8d7c19', {
-      cwd: '/Users/dev/проект',
+    await writeRollout('2026-03-12', '00000000-0000-7000-8000-000000000001', {
+      cwd: '/home/dev/проект',
       at: '2026-03-12T10:00:00.000Z',
       tools: [],
     });
@@ -389,7 +389,7 @@ describe('finishSession', () => {
     await updateMap(project, map.work.id, (current) => {
       const session = addSession(current, { provider: 'codex', label: 'план', task: 'Составить план' });
       transitionSession(current, session.id, 'active', { at: '2026-03-12T10:00:00.000Z' });
-      session.providerSessionId = '019ce3d5-584a-7be2-922e-b8185a8d7c19';
+      session.providerSessionId = '00000000-0000-7000-8000-000000000001';
     });
 
     await finishSession(project, map.work.id, 's-01', 'done', { codexRoot });
@@ -429,7 +429,7 @@ describe('finishSession', () => {
     // Корень истории пуст: без известного пути лог не найти.
     await finishSession(project, workId, 's-01', 'sleeping', {
       claudeRoot,
-      logFileOf: () => path.join(FIXTURES, '-Users-dev-project-1', 'session-1.jsonl'),
+      logFileOf: () => path.join(FIXTURES, '-work-project-1', 'session-1.jsonl'),
     });
 
     const [session] = (await readMap(project, workId)).sessions;
@@ -457,7 +457,7 @@ describe('finishSession', () => {
 
     const slept = await sleepSessions(project, workId, ['s-01'], {
       claudeRoot,
-      logFileOf: () => path.join(FIXTURES, '-Users-dev-project-1', 'session-1.jsonl'),
+      logFileOf: () => path.join(FIXTURES, '-work-project-1', 'session-1.jsonl'),
     });
 
     expect(slept).toEqual(['s-01']);

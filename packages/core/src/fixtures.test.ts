@@ -1,24 +1,26 @@
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CWD, VERSION, writeClaudeSessions } from '../test/claude-sessions.js';
 import { discoverSessions } from './discover.js';
 import { buildIndex, buildSessionTree } from './session-tree.js';
 import type { TokenTotals } from './counters.js';
 
 /**
- * Фикстуры — реальные сессии, прогнанные через tools/make-fixtures.mjs: структура
- * записей сохранена целиком, содержимое заменено заглушками. Пересобрать:
- * `node tools/make-fixtures.mjs <session-id> ...`
+ * Сессии строит `test/claude-sessions.ts` во временном каталоге: маленькие выдуманные записи
+ * в раскладке `~/.claude/projects`, а не записи настоящих сессий.
  */
-const FIXTURES = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-  'test',
-  'fixtures',
-  'projects',
-);
+let FIXTURES = '';
+
+beforeAll(async () => {
+  FIXTURES = await mkdtemp(path.join(tmpdir(), 'parley-claude-sessions-'));
+  await writeClaudeSessions(FIXTURES);
+});
+
+afterAll(async () => {
+  await rm(FIXTURES, { recursive: true, force: true });
+});
 
 /**
  * Независимый от индекса подсчёт usage по файлу: наивно (по каждой записи) и
@@ -59,7 +61,7 @@ async function sumUsage(
   return { perRecord, perMessage };
 }
 
-describe('реальные сессии (анонимизированные фикстуры)', () => {
+describe('сессии в раскладке ~/.claude/projects (синтетические)', () => {
   it('находит ровно три сессии, журнал workflow сессией не считается', async () => {
     const sessions = await discoverSessions(FIXTURES);
     expect(sessions).toHaveLength(3);
@@ -74,13 +76,13 @@ describe('реальные сессии (анонимизированные фи
       expect(session.title).not.toBeNull();
       expect(session.titleSource).not.toBeNull();
       expect(session.primaryModel).not.toBeNull();
-      expect(session.records).toBeGreaterThan(100);
+      expect(session.records).toBeGreaterThan(20);
       expect(session.durationMs).toBeGreaterThan(0);
-      expect(session.cwd).toBe('/Users/dev/project');
-      expect(session.version).toMatch(/^2\.1\./);
+      expect(session.cwd).toBe(CWD);
+      expect(session.version).toBe(VERSION);
       expect(session.malformedLines).toBe(0);
       expect(session.provider).toBe('claude');
-      // Все четыре счётчика приходят из message.usage реальных записей.
+      // Все четыре счётчика приходят из message.usage записей.
       expect(session.tokens).not.toBeNull();
       expect(session.tokens!.output).toBeGreaterThan(0);
       expect(session.tokens!.cacheRead).toBeGreaterThan(0);
@@ -97,7 +99,7 @@ describe('реальные сессии (анонимизированные фи
     for (const session of index) {
       const { perRecord, perMessage } = await sumUsage(session.file);
       expect(session.tokens).toEqual(perMessage);
-      // В каждом настоящем логе ответ разложен на записи по блокам content
+      // В каждом логе ответ разложен на записи по блокам content
       // с одним message.id — сумма по записям заведомо больше правильной.
       expect(perRecord.output).toBeGreaterThan(perMessage.output);
       expect(perRecord.cacheRead).toBeGreaterThan(perMessage.cacheRead);
@@ -114,7 +116,9 @@ describe('реальные сессии (анонимизированные фи
     expect(subsessions[0]?.taskSource).toBe('meta');
     expect(subsessions[0]?.workflowRunId).toBeNull();
     expect(subsessions[0]?.models).toContain('claude-opus-5');
-    expect(subsessions[0]?.records).toBeGreaterThan(0);
+    expect(subsessions[0]?.task).toBe('Diagnose audio');
+    expect(subsessions[0]?.toolUseId).toBe('call-3');
+    expect(subsessions[0]?.records).toBe(9);
   });
 
   it('сессия с workflow: четыре агента, journal.jsonl в подсессии не попал', async () => {
@@ -127,8 +131,14 @@ describe('реальные сессии (анонимизированные фи
       expect(subsession.agentType).toBe('workflow-subagent');
       // У workflow-агентов meta пустая, поэтому задача — первая реплика.
       expect(subsession.taskSource).toBe('first-text');
-      expect(subsession.workflowRunId).toMatch(/^wf_/);
+      expect(subsession.workflowRunId).toBe('wf_run1');
     }
+    expect(subsessions.map((subsession) => subsession.task).sort()).toEqual([
+      'Review module a1',
+      'Review module a2',
+      'Review module a3',
+      'Review module a4',
+    ]);
     expect(subsessions.every((s) => !s.file.endsWith('journal.jsonl'))).toBe(true);
   });
 
