@@ -67,8 +67,8 @@ describe('grokMenu', () => {
   const fingerprint = expect.any(String);
 
   it('reads the question dialog with the digit of every option', () => {
-    expect(grokMenu(frame('question-dialog'))).toEqual({ kind: 'question', question: 'Which color do you prefer?', fingerprint,
-      options: [{ key: '1', name: 'Red   Prefer red.' }, { key: '2', name: 'Blue  Prefer blue.' }] });
+    expect(grokMenu(frame('question-dialog'))).toEqual({ kind: 'question', question: 'Which color?', fingerprint,
+      options: [{ key: '1', name: 'Red   The red one.' }, { key: '2', name: 'Blue  The blue one.' }] });
   });
 
   it('reads the permission dialog: the command and the keyed rows Parley offers', () => {

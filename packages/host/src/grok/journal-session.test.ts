@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createSender } from '../pty/send.js';
-import { grokJournal } from '../../test/grok-journals.js';
+import { grokJournal, INTERACTION_TIMES as T } from '../../test/grok-journals.js';
 import { grokScreen } from '../../test/grok-screens.js';
 import { createGrokJournalSessions } from './journal-session.js';
 
@@ -24,7 +24,8 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
+// Some tests stamp the events with the real clock, so the conversation starts an hour ago.
+function harness(startedAt = Date.now() - 3_600_000) {
   const listeners = new Map<string, Array<(ref: SessionRef) => void>>();
   const emit = (event: string) => { for (const listener of listeners.get(event) ?? []) listener(ref); };
   const terminal = { pid: 7, provider: 'grok', grokTerminal: true as const, startedAt, draft: false, submitted: 0,
@@ -78,9 +79,9 @@ function harness(startedAt = Date.parse('2026-12-05T19:00:00.000Z')) {
 }
 
 const pause = (ms = 450) => new Promise(resolve => setTimeout(resolve, ms));
-const event = (type: string, extra: Record<string, unknown> = {}, ts = '2026-12-05T19:30:00.000Z') =>
+const event = (type: string, extra: Record<string, unknown> = {}, ts = '2030-01-01T19:30:00.000Z') =>
   JSON.stringify({ ts, type, ...extra });
-const update = (sessionUpdate: string, extra: Record<string, unknown>, ts = '2026-12-05T19:30:01.000Z') => JSON.stringify({
+const update = (sessionUpdate: string, extra: Record<string, unknown>, ts = '2030-01-01T19:30:01.000Z') => JSON.stringify({
   timestamp_us: Date.parse(ts) * 1000, method: 'session/update', params: { sessionId: ID, update: { sessionUpdate, ...extra } },
 });
 const call = (kind: string, name: string, ts?: string) =>
@@ -88,7 +89,7 @@ const call = (kind: string, name: string, ts?: string) =>
 
 describe('activity of a native Grok conversation', () => {
   it('follows the interactions: working, blocked on the question, the plan and the real permission, free after turns', async () => {
-    const h = harness(Date.parse('2026-12-05T19:37:00.000Z'));
+    const h = harness(Date.parse(T.started));
     const journal = grokJournal('interactions', ID);
     const records = (['updates', 'events'] as const).flatMap(file => journal[file]
       .map(line => {
@@ -97,7 +98,7 @@ describe('activity of a native Grok conversation', () => {
       }));
     let written = 0;
     const upTo = async (time: string) => {
-      const limit = Date.parse(`2026-12-05T${time}Z`);
+      const limit = Date.parse(`2030-01-01T${time}.000Z`);
       const next = records.filter(record => record.at <= limit && record.at > written);
       written = limit;
       const events = next.filter(r => r.file === 'events').map(r => r.line);
@@ -109,7 +110,7 @@ describe('activity of a native Grok conversation', () => {
       await h.write(next.filter(r => r.file === 'updates').map(r => r.line));
     };
     h.start();
-    await upTo('19:37:01.000');
+    await upTo(T.first);
     await vi.waitFor(() => expect(h.activity).toEqual(['ready']));
     const check = async (time: string, activity: string, dialog?: string) => {
       await upTo(time);
@@ -119,19 +120,19 @@ describe('activity of a native Grok conversation', () => {
       await pause();
       expect(now()).toEqual([time, activity, dialog]);
     };
-    await check('19:37:15.400', 'working'); // an auto-allowed write
-    await check('19:37:20.000', 'ended');
-    await check('19:37:41.500', 'blocked', 'question'); // its own permission pair is closed already
-    await check('19:38:27.000', 'blocked', 'question');
-    await check('19:38:28.300', 'working');
-    await check('19:38:30.000', 'ended');
-    await check('19:39:05.000', 'blocked', 'plan');
-    await check('19:39:21.100', 'working');
-    await check('19:39:22.255', 'working'); // an auto-allowed write again
-    await check('19:39:30.000', 'ended');
-    await check('19:40:16.500', 'blocked', 'permission'); // a real prompt
-    await check('19:40:33.000', 'working');
-    await check('19:40:40.000', 'ended');
+    await check(T.working, 'working'); // an auto-allowed write
+    await check(T.ended, 'ended');
+    await check(T.question, 'blocked', 'question'); // its own permission pair is closed already
+    await check(T.questionOpen, 'blocked', 'question');
+    await check(T.answered, 'working');
+    await check(T.questionEnded, 'ended');
+    await check(T.plan, 'blocked', 'plan');
+    await check(T.planApproved, 'working');
+    await check(T.writing, 'working'); // an auto-allowed write again
+    await check(T.planEnded, 'ended');
+    await check(T.permission, 'blocked', 'permission'); // a real prompt
+    await check(T.permissionAllowed, 'working');
+    await check(T.permissionEnded, 'ended');
     expect(h.activity).toEqual(['ready', 'working', 'ended', 'working', 'blocked', 'working', 'ended',
       'working', 'blocked', 'working', 'ended', 'working', 'blocked', 'working', 'ended']);
   }, 20_000);
@@ -139,12 +140,12 @@ describe('activity of a native Grok conversation', () => {
   it('names the waiting dialog and drops it with the end of the turn', async () => {
     const h = harness();
     h.start();
-    await h.write([call('execute', 'run_terminal_command')], [event('turn_started'), event('permission_requested', { tool_name: 'run_terminal_command' }, '2026-12-05T19:30:02.000Z')]);
+    await h.write([call('execute', 'run_terminal_command')], [event('turn_started'), event('permission_requested', { tool_name: 'run_terminal_command' }, '2030-01-01T19:30:02.000Z')]);
     await vi.waitFor(() => expect(h.activity.at(-1)).toBe('blocked'), { timeout: 3000 });
     expect(h.sessions.state(ref)).toEqual({ turnOpen: true, parley: false, dialog: {
-      kind: 'permission', toolName: 'run_terminal_command', toolCallId: 'call-run_terminal_command', since: '2026-12-05T19:30:02.000Z',
+      kind: 'permission', toolName: 'run_terminal_command', toolCallId: 'call-run_terminal_command', since: '2030-01-01T19:30:02.000Z',
     } });
-    await h.write([], [event('turn_ended', { outcome: 'cancelled' }, '2026-12-05T19:30:05.000Z')]);
+    await h.write([], [event('turn_ended', { outcome: 'cancelled' }, '2030-01-01T19:30:05.000Z')]);
     await vi.waitFor(() => expect(h.activity.at(-1)).toBe('ended'));
     expect(h.sessions.state(ref)).toEqual({ turnOpen: false, parley: false, dialog: undefined });
     expect(h.activity).toEqual(['ready', 'working', 'blocked', 'ended']);
@@ -153,21 +154,21 @@ describe('activity of a native Grok conversation', () => {
   it('does not take a call of a finished turn read after its end for a waiting dialog', async () => {
     const h = harness();
     h.start();
-    await h.write([], [event('turn_started'), event('turn_ended', {}, '2026-12-05T19:30:09.000Z')]);
+    await h.write([], [event('turn_started'), event('turn_ended', {}, '2030-01-01T19:30:09.000Z')]);
     await pause(200);
-    await h.write([call('ask_user', 'ask_user_question', '2026-12-05T19:30:03.000Z')]);
+    await h.write([call('ask_user', 'ask_user_question', '2030-01-01T19:30:03.000Z')]);
     await pause(200);
     expect(h.sessions.state(ref)?.dialog).toBeUndefined();
   });
 
   it('ignores the records of an earlier process and says nothing after the exit', async () => {
-    const h = harness(Date.parse('2026-12-05T19:45:00.000Z'));
+    const h = harness(Date.parse('2030-01-01T19:45:00.000Z'));
     await h.write([call('ask_user', 'ask_user_question')], [event('mcp_server_connected', { server_name: 'parley' }), event('turn_started')]);
     h.start();
     await pause();
     expect(h.sessions.state(ref)).toEqual({ turnOpen: false, parley: false, dialog: undefined });
     expect(h.activity).toEqual(['ready']);
-    await h.write([], [event('turn_started', {}, '2026-12-05T19:46:00.000Z')]);
+    await h.write([], [event('turn_started', {}, '2030-01-01T19:46:00.000Z')]);
     h.exit();
     await pause(100);
     expect(h.activity).toEqual(['ready']);
@@ -199,7 +200,7 @@ describe('grokReady', () => {
     await vi.waitFor(() => expect(h.readyChanged).toHaveBeenCalledTimes(1));
     await h.writeEvents([event('turn_started')]);
     await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(false));
-    await h.write([update('agent_message_chunk', { content: { type: 'text', text: 'hi' } })], [event('turn_ended', {}, '2026-12-05T19:30:05.000Z')]);
+    await h.write([update('agent_message_chunk', { content: { type: 'text', text: 'hi' } })], [event('turn_ended', {}, '2030-01-01T19:30:05.000Z')]);
     await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(true));
   });
 
@@ -229,7 +230,7 @@ describe('grokReady', () => {
     await vi.waitFor(() => expect(h.sessions.ready(ref)).toBe(false));
     await pause(200);
     h.readyChanged.mockClear();
-    await h.write([], [event('turn_ended', {}, '2026-12-05T19:30:05.000Z')]);
+    await h.write([], [event('turn_ended', {}, '2030-01-01T19:30:05.000Z')]);
     await vi.waitFor(() => expect(h.readyChanged).toHaveBeenCalledTimes(1));
     expect(h.sessions.ready(ref)).toBe(true);
   });
@@ -326,14 +327,14 @@ describe('interrupt of a native Grok TUI', () => {
   it('lets Ctrl+C go once per turn, outside a turn never, and once more in the next turn', async () => {
     const h = await ready();
     expect(h.sessions.interrupt(ref)).toBe(false);
-    await h.write([], [event('turn_started', {}, '2026-12-05T19:30:01.000Z')]);
+    await h.write([], [event('turn_started', {}, '2030-01-01T19:30:01.000Z')]);
     await turnOpen(h, true);
     expect(h.sessions.interrupt(ref)).toBe(true);
     expect(h.sessions.interrupt(ref)).toBe(false);
-    await h.write([], [event('turn_ended', { outcome: 'cancelled' }, '2026-12-05T19:30:03.000Z')]);
+    await h.write([], [event('turn_ended', { outcome: 'cancelled' }, '2030-01-01T19:30:03.000Z')]);
     await turnOpen(h, false);
     expect(h.sessions.interrupt(ref)).toBe(false);
-    await h.write([], [event('turn_started', {}, '2026-12-05T19:30:05.000Z')]);
+    await h.write([], [event('turn_started', {}, '2030-01-01T19:30:05.000Z')]);
     await turnOpen(h, true);
     expect(h.sessions.interrupt(ref)).toBe(true);
     expect(h.sessions.interrupt(ref)).toBe(false);
@@ -341,7 +342,7 @@ describe('interrupt of a native Grok TUI', () => {
 
   it('forgets the turn with the process: the next process gets its Ctrl+C', async () => {
     const h = await ready();
-    await h.write([], [event('turn_started', {}, '2026-12-05T19:30:01.000Z')]);
+    await h.write([], [event('turn_started', {}, '2030-01-01T19:30:01.000Z')]);
     await turnOpen(h, true);
     expect(h.sessions.interrupt(ref)).toBe(true);
     h.exit();
@@ -527,7 +528,7 @@ describe('pty.send into a native Grok TUI', () => {
     await vi.waitFor(() => expect(h.sessions.state(ref)?.turnOpen).toBe(true));
     expect(await h.send({ ref, text: 'hello', submit: true })).toEqual(nothing('busy'));
     await h.write([call('execute', 'run_terminal_command')],
-      [event('permission_requested', { tool_name: 'run_terminal_command' }, '2026-12-05T19:30:02.000Z')]);
+      [event('permission_requested', { tool_name: 'run_terminal_command' }, '2030-01-01T19:30:02.000Z')]);
     await vi.waitFor(() => expect(h.sessions.state(ref)?.dialog?.kind).toBe('permission'));
     expect(await h.send({ ref, text: 'hello', submit: true })).toEqual(nothing('blocked'));
     expect(h.terminal.writes).toEqual([]);

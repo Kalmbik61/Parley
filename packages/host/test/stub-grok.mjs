@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Deterministic Grok CLI for Desktop E2E: the native TUI with its journal, and the ACP peer of the Windows runtime,
-// whose envelopes mirror tools/grok-mock-lab/fixtures.
+// whose envelopes mirror the wire shapes in tools/grok-mock-lab/README.md.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

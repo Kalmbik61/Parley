@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { grokJournal } from '../../test/grok-journals.js';
 import { createGrokJournal, findGrokConversation, type GrokJournalBatch } from './journal.js';
 
-const sessionId = '11111111-1111-4111-8111-111111111111';
+const sessionId = '00000000-0000-4000-8000-000000000011';
 const cwd = '/synthetic/project (one)!';
 let home: string;
 
@@ -14,7 +14,7 @@ afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
 const dirOf = (name: string) => path.join(home, 'sessions', name, sessionId);
 const line = (text: string, method = 'session/update', id = sessionId) => JSON.stringify({
-  timestamp: 1_796_499_356, timestamp_us: 1_796_499_356_493_000, method,
+  timestamp: 1_893_456_000, timestamp_us: 1_893_456_000_000_000, method,
   params: { sessionId: id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
     _meta: { eventId: `${id}-${text}` } },
 }) + '\n';
@@ -64,10 +64,10 @@ describe('createGrokJournal', () => {
     expect(texts(await batchOf(journal))).toEqual(['one']);
     expect((await batchOf(journal)).updates).toEqual([]);
     await appendFile(updates(), second.subarray(cut));
-    await writeFile(events(), '{"ts":"2026-12-05T19:35:56.237Z","type":"turn_started","turn_number":0}\n');
+    await writeFile(events(), '{"ts":"2030-01-01T00:00:00.000Z","type":"turn_started","turn_number":0}\n');
     const batch = await batchOf(journal);
     expect(texts(batch)).toEqual(['Привет']);
-    expect(batch.updates[0]).toMatchObject({ at: '2026-12-05T19:35:56.493Z',
+    expect(batch.updates[0]).toMatchObject({ at: '2030-01-01T00:00:00.000Z',
       frame: { sessionId, phase: 'history', meta: { eventId: `${sessionId}-Привет` } } });
     expect(batch.events).toEqual([expect.objectContaining({ type: 'turn_started', turn_number: 0 })]);
   });
@@ -77,7 +77,7 @@ describe('createGrokJournal', () => {
     const journal = createGrokJournal({ home, cwd, sessionId });
     await mkdir(dir(), { recursive: true });
     expect(await journal.read()).toBe('missing');
-    await writeFile(events(), '{"ts":"2026-12-05T19:35:56.237Z","type":"mcp_server_connected","server_name":"parley"}\n');
+    await writeFile(events(), '{"ts":"2030-01-01T00:00:00.000Z","type":"mcp_server_connected","server_name":"parley"}\n');
     const first = await batchOf(journal);
     expect(first.updates).toEqual([]);
     expect(first.events).toEqual([expect.objectContaining({ type: 'mcp_server_connected' })]);

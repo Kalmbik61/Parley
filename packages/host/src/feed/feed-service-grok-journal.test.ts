@@ -39,7 +39,7 @@ function secondProcess(file: 'updates.jsonl' | 'events.jsonl'): string {
     return [2, 3].map(turn => event('turn_started', { turn_number: turn }) + event('turn_ended', { outcome: 'completed' })).join('');
   }
   const row = (ms: number, sessionUpdate: string, extra: Record<string, unknown>, meta: Record<string, unknown>) =>
-    JSON.stringify({ timestamp_us: 1_796_499_400_000_000 + ms * 1000, method: 'session/update',
+    JSON.stringify({ timestamp_us: 1_893_456_400_000_000 + ms * 1000, method: 'session/update',
       params: { sessionId: IDS.resumed, update: { sessionUpdate, ...extra }, _meta: meta } }) + '\n';
   const earlier = (n: number) => ({ eventId: `${IDS.resumed}-${n}` });
   const chunk = { promptId: 'second-process', chunkId: 1 };
@@ -115,29 +115,29 @@ it('loads two turns with exact prompts, texts and tool rows', async () => {
   await copy('two-turns');
   const list = await items(service(IDS['two-turns']).feed);
   expect(of(list, 'prompt').map(item => item.text)).toEqual([
-    'Reply with exactly the text PROBE-ONE and nothing else.',
-    'Run the shell command `echo probe-two` and report its output.',
+    'Say alpha.',
+    'Run `echo beta` and show the output.',
   ]);
   expect(of(list, 'text').map(item => item.text)).toEqual([
-    'PROBE-ONE', "I'll run that command and report the output.", expect.stringContaining('probe-two'),
+    'alpha', "I'll run it.", expect.stringContaining('beta'),
   ]);
   expect(of(list, 'text').every(item => !item.streaming)).toBe(true);
-  expect(of(list, 'tool')).toEqual([expect.objectContaining({ status: 'done', name: 'Execute `echo probe-two`' })]);
+  expect(of(list, 'tool')).toEqual([expect.objectContaining({ status: 'done', name: 'Execute `echo beta`' })]);
   expect(of(list, 'turn')).toHaveLength(2);
   expect(of(list, 'turn').some(item => item.interrupted)).toBe(false);
   expect(list.map(item => item.kind)).toEqual(['prompt', 'text', 'turn', 'prompt', 'text', 'tool', 'text', 'turn']);
-  expect(list[0]!.at).toBe('2026-12-05T19:35:56.493Z');
+  expect(list[0]!.at).toBe('2030-01-01T00:00:02.000Z');
 });
 
 it('loads the interactions with the written file as a diff and every turn closed', async () => {
   await copy('interactions');
   const list = await items(service(IDS.interactions).feed);
   expect(of(list, 'prompt').map(item => item.text)[0]).toBe(
-    'Create a file named probe.txt in the current directory containing the single line hello. Use your file writing tool, not the shell.');
+    'Create hello.txt with one line.');
   expect(of(list, 'prompt')).toHaveLength(4);
   expect(of(list, 'turn')).toHaveLength(4);
   expect(of(list, 'tool').some(item => item.status === 'running')).toBe(false);
-  const write = of(list, 'tool').find(item => item.name === 'Write `/work/project/probe.txt`');
+  const write = of(list, 'tool').find(item => item.name === 'Write `/work/project/hello.txt`');
   expect(write?.patch?.flatMap(hunk => hunk.lines)).toContain('+hello');
   expect(of(list, 'text').map(item => item.text)).toEqual(expect.arrayContaining(['Blue', 'HTTP/2 200']));
 });
@@ -145,7 +145,7 @@ it('loads the interactions with the written file as a diff and every turn closed
 it('marks the cancelled turn of the paste as interrupted and keeps the pasted newline', async () => {
   await copy('paste-cancel');
   const list = await items(service(IDS['paste-cancel']).feed);
-  expect(of(list, 'prompt')[0]!.text).toBe('Reply with exactly: LINE-A\nthen on a second line: LINE-B');
+  expect(of(list, 'prompt')[0]!.text).toBe('Say hi\nthen bye');
   expect(of(list, 'turn').map(item => item.interrupted === true)).toEqual([false, true]);
 });
 
@@ -153,16 +153,16 @@ it('keeps every record of a resumed conversation although its event ids repeat',
   await copy('resumed');
   const list = await items(service(IDS.resumed).feed);
   expect(of(list, 'prompt').map(item => item.text)).toEqual([
-    'Reply with exactly the text PROBE-ONE and nothing else.',
-    'Run the shell command `echo probe-two` and report its output.',
+    'Say alpha.',
+    'Run `echo beta` and show the output.',
     'third prompt', 'fourth prompt',
   ]);
   expect(of(list, 'text').map(item => item.text)).toEqual([
-    'PROBE-ONE', "I'll run that command and report the output.", expect.stringContaining('probe-two'),
+    'alpha', "I'll run it.", expect.stringContaining('beta'),
     'third answer', 'third tail', 'fourth answer',
   ]);
   expect(of(list, 'tool').map(item => [item.name, item.status])).toEqual([
-    ['Execute `echo probe-two`', 'done'], ['Execute `echo resumed`', 'done'],
+    ['Execute `echo beta`', 'done'], ['Execute `echo resumed`', 'done'],
   ]);
   expect(of(list, 'turn').map(item => item.interrupted === true)).toEqual([false, false, false, false]);
 });
@@ -214,7 +214,7 @@ it.each(Object.keys(IDS) as Name[])('feeds %s in pieces with the same result as 
 
 it('replaces a cached history with the journal of the resumed process, without duplicates', async () => {
   const id = IDS['two-turns'];
-  const stale: FeedItem[] = [{ kind: 'prompt', id: 'grok:prompt:40', at: '2026-12-05T10:00:00.000Z', text: 'from the cache', images: 0 }];
+  const stale: FeedItem[] = [{ kind: 'prompt', id: 'grok:prompt:40', at: '2030-01-01T10:00:00.000Z', text: 'from the cache', images: 0 }];
   await writeGrokFeed(ref(), id, stale);
   const session = live(id);
   expect((await items(session.feed)).map(item => item.id)).toContain('grok:prompt:40');
@@ -232,19 +232,19 @@ it('replaces a cached history with the journal of the resumed process, without d
 it('keeps the cache when there is no journal, and stays empty without both', async () => {
   const id = IDS['two-turns'];
   expect(await items(service(id).feed)).toEqual([]);
-  await writeGrokFeed(ref(), id, [{ kind: 'prompt', id: 'grok:prompt:1', at: '2026-12-05T10:00:00.000Z', text: 'cached', images: 0 }]);
+  await writeGrokFeed(ref(), id, [{ kind: 'prompt', id: 'grok:prompt:1', at: '2030-01-01T10:00:00.000Z', text: 'cached', images: 0 }]);
   await mkdir(dirOf(id), { recursive: true });
   expect(of(await items(service(id).feed), 'prompt').map(item => item.text)).toEqual(['cached']);
 });
 
 const update = (sessionUpdate: string, extra: Record<string, unknown> = {}, ms = 1000) => JSON.stringify({
-  timestamp_us: 1_796_499_000_000_000 + ms * 1000, method: 'session/update',
+  timestamp_us: 1_893_456_000_000_000 + ms * 1000, method: 'session/update',
   params: { sessionId: IDS['two-turns'], update: { sessionUpdate, ...extra }, _meta: { eventId: `${sessionUpdate}-${ms}` } },
 }) + '\n';
 const prompt = (text: string, promptIndex: number, ms: number) =>
   update('user_message_chunk', { content: { type: 'text', text }, _meta: { promptIndex } }, ms);
 const answer = (text: string, ms: number) => update('agent_message_chunk', { content: { type: 'text', text } }, ms);
-const event = (type: string, extra: Record<string, unknown>) => JSON.stringify({ ts: '2026-12-05T19:30:09.000Z', type, ...extra }) + '\n';
+const event = (type: string, extra: Record<string, unknown>) => JSON.stringify({ ts: '2030-01-01T00:00:09.000Z', type, ...extra }) + '\n';
 
 it('skips unknown update kinds without errors', async () => {
   const unknown = ['hook_execution', 'agent_thought_chunk', 'plan', 'background_tasks', 'subagent_spawned', 'brand_new_kind']
@@ -348,7 +348,7 @@ it('closes a turn the TUI abandoned as interrupted and ignores the records writt
   const id = IDS['two-turns'];
   const view = grokScreen('prompt-restored-after-interrupt');
   const stamp = new Date().toISOString();
-  await writeJournal(id, update('user_message_chunk', { content: { type: 'text', text: 'Count to 300' }, _meta: { promptIndex: 2 } }, 1) ,
+  await writeJournal(id, update('user_message_chunk', { content: { type: 'text', text: 'Count slowly' }, _meta: { promptIndex: 2 } }, 1) ,
     JSON.stringify({ ts: stamp, type: 'turn_started', turn_number: 2 }) + '\n');
   const session = live(id, view);
   session.start();

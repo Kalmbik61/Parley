@@ -37,7 +37,7 @@ The custom run configures `[model.lab]` with `base_url`, `api_backend =
 [official settings reference](https://docs.x.ai/build/settings/reference#modelid).
 The probe writes test files and CLI logs under disposable scratch. The
 script asserts expected outcomes and emits frames to stdout even on a failed run
-for diagnosis. Use captures from successful runs as fixtures.
+for diagnosis. Do not commit captures as fixtures; write small synthetic examples in the tests.
 
 Fixtures use a JSONL envelope with `connection`, `direction` (`to-cli` or
 `from-cli`) and the existing JSON-RPC `message`. Scratch paths, the vendor build path, binary-side UUIDs, hostname, time fields and the loopback port are normalized. Model labels,
@@ -92,12 +92,11 @@ live-update and input-handoff smoke succeeds.
 
 ## Observed wire shapes
 
-[`clean-macos-arm64.jsonl`](fixtures/clean-macos-arm64.jsonl) has the complete
-18-frame keyless exchange. The recording of the scripted-inference run is not
-kept in the repository; `packages/host/src/feed/feed-service-grok.test.ts`
-rebuilds the same sequence of frames by hand. The table lists what the run
-showed. Its restart was a new process using the same disposable home and
-session ID.
+No recording of the CLI is kept in the repository.
+`packages/host/src/feed/feed-service-grok.test.ts` builds a sequence of frames
+by hand in the shape the table below describes. The table lists what a run with
+scripted inference showed. Its restart was a new process using the same
+disposable home and session ID.
 
 | Scenario | Observed with the local model |
 | --- | --- |
