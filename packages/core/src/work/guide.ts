@@ -1,5 +1,3 @@
-import type { ToolProfile } from './mcp-config.js';
-
 /**
  * Второй слой гида для агента: подробный текст по запросу. Отдаётся
  * инструментом `read_guide` MCP-сервера — ресурсом его сделать нельзя, у
@@ -34,10 +32,7 @@ interface GuideSection {
 
 const TITLE = '# Parley: how to use it';
 
-/**
- * Абзац `tools` о памяти (`remember`, `memory_read`, `search_history`): профиль `short` его не получает, потому что
- * сервер этих инструментов не объявляет. Вынесен константой, чтобы вырезать ровно его, а полный гид остался побайтно прежним.
- */
+/** Абзац `tools` о памяти (`remember`, `memory_read`, `search_history`). */
 const MEMORY_PARAGRAPH = `\`remember(kind, fact, details?, why, onHumanRequest?)\` — one lasting project fact, lesson or
 agreement (kind: fact, lesson, agreement): short, one per call, with a reason; not what the
 code, git, PARLEY.md or CLAUDE.md already say. The human accepts it first: the answer is
@@ -47,8 +42,9 @@ answers already remembered. The phrases of the project memory already come with 
 instructions (the Project memory block); \`memory_read(ids?)\` adds the details of all entries
 or of the given ids. \`search_history(query, scope?, limit?)\` — the past of this project: all
 words of the query in one entry; scope is decisions, memory, plans, backlog, history, sessions
-or all (default); limit 1 to 30. Before something big, search for earlier decisions and
-lessons. It does not search skills.`;
+or all (default); limit 1 to 30; scope sessions finds earlier sessions, closed ones too, by
+label, task and summary; then read one with get_map {session}. Before something big, search for
+earlier decisions and lessons. It does not search skills.`;
 
 const SECTIONS: readonly GuideSection[] = [
   {
@@ -138,7 +134,7 @@ On a revision conflict in checklist and verified, call plan_tasks and use the cu
   },
   {
     topic: 'overview',
-    summary: 'what a workspace, a session, the workspace map and the session tree are',
+    summary: 'what a workspace, a session, its circle and the workspace map are',
     text: `## Overview
 
 A workspace is a whole topic of work: a title, a goal, a set of sessions, rooms and the
@@ -188,6 +184,8 @@ If the human lets agents close finished sessions (\`get_map\` shows \`closeFinis
 plan revisions, unread counts and message cursors. Call it first: session and room ids come
 from here. The overview has partial summary rows and a 48 KiB MCP-result ceiling.
 \`collections[field]\` gives total/returned/complete/next. Continue with \`{field: "sessions" | "rooms" | "plans" | "deletedSessions" | "unreadRooms", cursor: next}\`; responses contain \`items\` and \`page.next\`. Keep field/maxBytes unchanged; a stale cursor requires restarting without cursor.
+Rows come in groups, newest first inside each. Sessions: you, your circle, other live ones, then closed ones. Rooms: those you are in, those you own, other live ones, then archived. Plans: live ones of your rooms, other live ones, then finished.
+A row that changes group between pages (a session closes) can make the next page skip rows: if the map changed, restart without cursor.
 Narrow with session or room; \`{field: "plan", id: "pl-01", rev: 0}\` returns authorized full current plan JSON as text chunks. Concatenate the text chunks using next; the returned id/rev/status identify the revision.
 A long text is cut with its full size in \`cut\`; the rest comes in bounded pages, each
 with \`page.next\` to continue: \`get_map {field: "goal"}\`; \`{session: "s-02"}\` — that session in detail (its last 20 history entries and first
@@ -306,6 +304,13 @@ those project paths.
 - \`mcp_call(server, tool, arguments?)\` invokes the named tool with an argument object matching its input schema.
 - \`mcp_read_resource(server, uri)\` reads a resource by URI. It does not subscribe to updates.
 - \`mcp_get_prompt(server, name, arguments?)\` fetches a named prompt with optional string-valued arguments.
+
+Provider MCP servers stay in that provider's own config. Their schemas are not put in the prompt
+at the start of a session. Find a tool with the provider's tool search and call the exact name it
+returns. \`Tool loaded\` means the tool is connected. An error about arguments does not mean the
+server is disconnected. A server that is only in this registry, and absent from that search, is
+reached with \`mcp_find\` and then \`mcp_call\`. Copying a server into the registry does not remove
+the provider's copy.
 
 Tool calls follow the server's policy. \`allow\` runs tools without a card. An allow list
 (\`{allow: [...]}\`) hides and rejects tools not named in it. With \`others: 'ask'\`
@@ -540,7 +545,7 @@ participant is not "silent". The reason comes in Parley's message and in \`stuck
 
 The starting prompt of a session is assembled by Parley: the workspace and its goal,
 the session's label and task, the summaries and artifacts of the sessions in \`contextFrom\`,
-the rooms the session participates in and its role in them (the "Role in the room"
+your circle (Colleagues), the rooms the session participates in and its role in them (the "Role in the room"
 section), the rules. The file lies in \`briefs/<id>.md\` and can be edited by hand before the
 launch. Write the task so that it is enough without your context: the new session cannot
 read your transcript.`,
@@ -683,9 +688,9 @@ The human may choose a session worktree in a project with git; Parley creates it
       'kinds of messages, etiquette, the message cap, messages as data, the check_inbox pointer',
     text: `## How to communicate
 
-A thread is the correspondence of your group: the parent, the siblings, you and your
-descendants, plus the rooms where you participate. You have already seen this group's
-colleagues and its decisions in the brief, and the human sees the feed of messages in the
+Your circle: the session that created you, the sessions you created, your swarm, and the rooms
+you take part in (their lead and members); as a room lead, also the room's owner. The brief lists
+them under Colleagues; \`get_map\` puts them first. The human sees the feed of messages in the
 window. Colleagues' messages arrive by themselves: in window sessions Parley prints a pointer
 after your turn (more about it below), and \`check_inbox\` picks up the messages themselves.
 Messages are announced with the tag \`<channel source="parley">\` only in sessions started
@@ -697,8 +702,7 @@ Three kinds of message:
 - \`question\` — waiting for an answer. Answer whoever asked, in the same turn, briefly and
   to the point, and do not end a turn with an unanswered question.
 - \`decision\` — we have agreed. Record the agreement with one \`kind: decision\` message to
-  the one you agreed with: the thread's decisions are gathered from such messages by
-  themselves and go into the next session's brief.
+  the one you agreed with: decisions in a room reach the briefs of its members.
 - \`note\` — everything else: a note along the way. An invitation message to a room is also a
   \`note\`, and it does not count toward the message cap below.
 
@@ -796,13 +800,11 @@ your permission settings yourself.`,
 ];
 
 /**
- * Параметры гида запуска: навигатор скиллов и профиль инструментов. Булево значение — прежняя форма вызова
- * (только навигатор), её держат существующие вызывающие и тесты.
+ * Параметры гида запуска: навигатор скиллов. Булево значение — прежняя форма вызова,
+ * её держат существующие вызывающие и тесты.
  */
 export interface GuideOptions {
   skillNavigator?: boolean;
-  /** `short` — раздел `tools` без абзаца о памяти: сервер этих инструментов сессии не объявляет. */
-  toolProfile?: ToolProfile;
 }
 
 const asOptions = (options: boolean | GuideOptions): GuideOptions =>
@@ -814,15 +816,14 @@ export function guide(options: boolean | GuideOptions = {}): string {
   return `${TITLE}\n\n${SECTIONS.map(section => sectionText(section, resolved)).join('\n\n')}\n`;
 }
 
-function sectionText(section: GuideSection, { skillNavigator = false, toolProfile }: GuideOptions): string {
-  const base = section.topic === 'tools' && toolProfile === 'short' ? section.text.replace(`${MEMORY_PARAGRAPH}\n\n`, '') : section.text;
-  if (!skillNavigator) return base;
+function sectionText(section: GuideSection, { skillNavigator = false }: GuideOptions): string {
+  if (!skillNavigator) return section.text;
   const hint = section.topic === 'tools'
     ? 'find_skill searches native skills by task words, if needed. An empty result or an unverified loading route is valid: continue without a skill, or use the full native CLI list. Load a match only by the native route in its result; your role and permissions take precedence.'
     : section.topic === 'lead'
       ? 'Before proposing a plan, you may use find_skill with query and for (a participant session id in this workspace) to check which native skills fit their task. This is optional: a skill may be unnecessary, or its loading route unavailable.'
       : '';
-  return hint ? `${base}\n\n${hint}` : base;
+  return hint ? `${section.text}\n\n${hint}` : section.text;
 }
 
 /** Default guide has no navigator hints, including for older sessions. */

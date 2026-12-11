@@ -1,6 +1,8 @@
 /** Shared view of the native Codex asynchronous question queue as displayed by the TUI. */
 const QUEUE = '• Queued follow-up inputs';
 const FOOTER = /^enter submit\s+⌃\] skip\s+⇧→ (?:main prompt|prev question)(?:\s+⇧← next question)?$/u;
+/** Codex 0.174 may frame the main composer with rule rows above and below it. */
+const RULE = /^─+$/u;
 const squash = (text: string): string => text.replace(/\s+/gu, ' ').trim();
 
 export interface CodexFollowUpEditor {
@@ -22,7 +24,7 @@ export function readCodexFollowUpScreen(lines: readonly string[]): 'collapsed' |
   while (rows[0] === '') rows.shift();
   if (/^\? \d+ questions?(?:\s*[·•].*)?$/u.test(rows[0] ?? '') && rows[1] === '⇧← to answer') {
     // Only the main composer and its status/footer may follow a collapsed queue.
-    const tail = rows.slice(2).filter(Boolean);
+    const tail = rows.slice(2).filter(line => line !== '' && !RULE.test(line));
     if (tail[0]?.startsWith('›') && tail.length <= 3 && !tail.some(line => /enter to confirm|enter submit|esc to cancel/i.test(line))) return 'collapsed';
     return null;
   }

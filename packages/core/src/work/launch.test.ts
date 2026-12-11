@@ -10,7 +10,6 @@ import { parseTomlAssignment, type TomlValue } from '../../test/toml-mini.js';
 import type { SkillCatalog } from '../skills/catalog.js';
 import { claudeSkillRoute, codexSkillRoute } from './skill-reduction.js';
 import {
-  type LaunchOptions,
   applyAutoTitle,
   autoTitleOf,
   createNewSession,
@@ -31,7 +30,9 @@ import {
 } from './launch.js';
 import { writeBrief } from './brief.js';
 import { applyAgentSwitch } from './agent-switch.js';
-import { BROWSER_PRIORITY_RULE } from './guidance.js';
+import { BROWSER_PRIORITY_RULE, stableGuidance } from './guidance.js';
+import { contextFromEnv } from '../mcp/context.js';
+import { createToolRunner } from '../mcp/tools.js';
 import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from '../custom-providers.js';
 import { PROVIDERS } from '../providers.js';
 import { agentFileText } from '../parley-agents/file.js';
@@ -2783,6 +2784,8 @@ describe('ограниченный стартовый контекст (P34)', (
     const first = await planResume(project, workId, session, { prompt: 'INBOX POINTER' });
     const prompt = first.args.at(-1) ?? '';
     expect(prompt).toMatch(/^Your brief changed \(revision [0-9a-f]{12} is outdated\)[^\n]*get_map[^\n]*\n\nINBOX POINTER$/);
+    // Уведомление называет изменившийся раздел (спека 2026-12-11, Р4).
+    expect(prompt).toContain('is outdated): Task changed. Call get_map for the current state before continuing.');
     expect(prompt).not.toContain('новая задача');
     expect(await readFile(file, 'utf8')).toContain('новая задача');
     expect(await readFile(file, 'utf8')).not.toBe(before);
@@ -2887,48 +2890,6 @@ describe('GLM launch plans', () => {
     expect(plan.args).not.toContain('--resume');
     expect(plan.args[plan.args.indexOf('--session-id') + 1]).toBe('glm-conversation');
     expect(plan.providerSessionId).toBe('glm-conversation');
-  });
-});
-
-describe('отключение дубликатов MCP из плана хоста (T6.2)', () => {
-  async function launchWith(provider: string, providerMcp: NonNullable<LaunchOptions['providerMcp']>) {
-    const { workId, sessionId } = await pending(provider);
-    return planNew(project, workId, await sessionOf(workId, sessionId), { providerMcp });
-  }
-
-  it('Codex: передаёт отключение только дубликата даже без {leanFlags}', async () => {
-    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
-      codex: { args: ['-c', '{mcpConfig}', '{trust}', '{approvals}', '{prompt}'] },
-    }));
-    const { args } = await launchWith('codex', { kind: 'codex', disabled: ['duplicate'] });
-    expect(args.filter((arg) => arg.endsWith('.enabled=false'))).toEqual(['mcp_servers.duplicate.enabled=false']);
-    expect(args[args.indexOf('mcp_servers.duplicate.enabled=false') - 1]).toBe('-c');
-  });
-
-  it('Qwen: добавляет только дубликат к системному списку исключений', async () => {
-    const file = path.join(home, 'qwen-system.json');
-    setEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', file);
-    await writeFile(file, JSON.stringify({ mcp: { excluded: ['admin'] }, mcpServers: { other: { command: 'other' } } }));
-    const { env } = await launchWith('qwen', { kind: 'qwen', disabled: ['duplicate', 'admin'] });
-    const settings = JSON.parse(await readFile(env.QWEN_CODE_SYSTEM_SETTINGS_PATH!, 'utf8'));
-    expect(settings.mcp.excluded).toEqual(['admin', 'duplicate']);
-    expect(settings.mcpServers).toMatchObject({ other: { command: 'other' }, parley: { command: expect.any(String) } });
-  });
-
-  it('OpenCode: кладёт в оверлей только дубликат и parley', async () => {
-    const plan = await launchWith('opencode', { kind: 'opencode', disabled: ['duplicate'] });
-    const { mcp } = JSON.parse(plan.opencodeServer!.env.OPENCODE_CONFIG_CONTENT!);
-    expect(mcp).toEqual({ duplicate: { enabled: false }, parley: expect.objectContaining({ type: 'local' }) });
-  });
-
-  it('Claude: передаёт strict при пустом списке оставшихся серверов даже без {leanFlags}', async () => {
-    await writeFile(path.join(home, 'providers.json'), JSON.stringify({
-      claude: { args: ['--mcp-config', '{mcpConfig}', '{prompt}'] },
-    }));
-    const { args } = await launchWith('claude', { kind: 'claude', servers: {} });
-    expect(args.filter((arg) => arg === '--strict-mcp-config')).toHaveLength(1);
-    const config = JSON.parse(await readFile(args[args.indexOf('--mcp-config') + 1]!, 'utf8'));
-    expect(Object.keys(config.mcpServers)).toEqual(['parley']);
   });
 });
 
@@ -3252,7 +3213,7 @@ describe('предостережение о ссылках своего пров
   });
 });
 
-describe('Codex: политика одобрений, доверие к папке и короткий набор инструментов (спека 2026-10-21)', () => {
+describe('Codex: политика одобрений, доверие к папке и инструменты (спека 2026-10-21)', () => {
   const hookOptions = { hookUrl: 'http://127.0.0.1:41234/hooks', codexHookCommand: '/home/me/.parley/bin/parley-codex-hook' };
   const codexLayer = (args: string[]): string => {
     const arg = args.find((value) => value.startsWith('developer_instructions='));
@@ -3441,7 +3402,7 @@ describe('Codex: политика одобрений, доверие к папк
     expect(table[project1]).toEqual({ trust_level: 'trusted' });
   });
 
-  it('у Claude и GLM нет ни политики, ни доверия, ни профиля инструментов, ни примеров', async () => {
+  it('у Claude и GLM нет ни политики, ни доверия, ни примеров', async () => {
     setEnv('PARLEY_CODEX_WRITE_APPROVALS', 'parley');
     for (const provider of ['claude', 'glm']) {
       const { workId, sessionId } = await pending('claude');
@@ -3453,27 +3414,45 @@ describe('Codex: политика одобрений, доверие к папк
       expect(joined, provider).not.toContain('projects=');
       expect(joined, provider).not.toContain('tools.mcp__parley__');
       expect(joined, provider).toContain('Memory: remember');
-      const file = plan.args[plan.args.indexOf('--mcp-config') + 1] as string;
-      expect(JSON.parse(await readFile(file, 'utf8')).mcpServers.parley.env, provider).not.toHaveProperty('PARLEY_TOOL_PROFILE');
     }
   });
 
-  it.each(planners)('короткий набор (%s): PARLEY_TOOL_PROFILE=short в сервере, примеры вызовов в слое, без фразы о памяти', async (_name, planner) => {
+  it.each(planners)('Codex без профиля инструментов (%s): ни в аргументах, ни в MCP-конфиге; примеры вызовов и фраза о памяти в слое', async (_name, planner) => {
     const { workId, session } = await codexWith('executor');
     const plan = await planner(project, workId, session);
+    expect(plan.args.join('\n')).not.toContain('TOOL_PROFILE');
     const server = parseTomlAssignment(plan.args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
-    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
-    expect(server.env.HARNAS_TOOL_PROFILE).toBe('short');
+    expect(Object.keys(server.env).filter((key) => key.includes('TOOL_PROFILE'))).toEqual([]);
     const layer = codexLayer(plan.args);
     expect(layer).toContain('tools.mcp__parley__report(');
-    expect(layer).not.toContain('Memory: remember');
+    expect(layer).toContain('Memory: remember');
     expect(layer).toContain('then end the turn; without it the result goes nowhere.');
+  });
+
+  it('стабильная часть вставки, инструменты и гид у Codex те же, что у Claude с теми же опциями', async () => {
+    const codex = await codexWith('executor');
+    const codexPlan = await planLaunch(project, codex.workId, codex.session);
+    const codexServer = parseTomlAssignment(codexPlan.args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
+    const claudeId = await createPendingSession(project, codex.workId, { provider: 'claude', label: '', task: 'x', role: { source: 'builtin', name: 'executor' } });
+    const claudePlan = await planLaunch(project, codex.workId, await sessionOf(codex.workId, claudeId));
+    const claudeFile = claudePlan.args[claudePlan.args.indexOf('--mcp-config') + 1] as string;
+    const claudeEnv = JSON.parse(await readFile(claudeFile, 'utf8')).mcpServers.parley.env as Record<string, string>;
+    const stable = stableGuidance();
+    expect(codexLayer(codexPlan.args)).toContain(stable);
+    expect(claudePlan.args.join('\n')).toContain(stable);
+
+    const declared = async (env: Record<string, string>) => {
+      const runner = createToolRunner(contextFromEnv(env));
+      return { tools: await runner.list(), guide: (await runner.call('read_guide', {}, undefined)).content };
+    };
+    const forCodex = await declared(codexServer.env);
+    expect(forCodex).toEqual(await declared(claudeEnv));
+    expect(forCodex.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['remember', 'memory_read', 'search_history']));
   });
 
   it.each(planners)('start_recipe скрыт (%s): Codex с запрещённой ролью — обе переменные в -c', async (_name, planner) => {
     const { workId, session } = await codexWith('executor');
     const server = parseTomlAssignment((await planner(project, workId, session)).args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
-    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
     expect(server.env.PARLEY_RECIPE_TOOL).toBe('off');
     expect(server.env.HARNAS_RECIPE_TOOL).toBe('off');
     const allowed = await codexWith('planner');

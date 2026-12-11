@@ -68,7 +68,6 @@ import type { MemoryKind } from '../work/project-memory.js';
 import { readProjectPreferences } from '../work/project-preferences.js';
 import { finishSession } from '../work/metrics.js';
 import { REPORT_UPDATE_WINDOW_MS, isReportLetterAbout, reportLetterText, reportRecipients, type ReportRecipient } from '../work/task-giver.js';
-import { SHORT_PROFILE_HIDDEN_TOOLS } from '../work/mcp-config.js';
 import { PROPOSAL_TEXT_MAX } from '../work/proposals.js';
 import {
   assertMessageBudget,
@@ -888,9 +887,9 @@ export function sessionMcpExtraToolNames({ recipeHidden = false }: { recipeHidde
   return agentChannelTools(BROWSER_TOOLS, true, recipeHidden).map(tool => tool.name);
 }
 
-/** Имена инструментов, которые сервер объявляет этой сессии: каталог, профиль, навигатор навыков и канал агента — как у `ListTools`. */
+/** Имена инструментов, которые сервер объявляет этой сессии: каталог, навигатор навыков и канал агента — как у `ListTools`. */
 function declaredToolNames(context: McpContext): string[] {
-  const names = TOOLS.filter((tool) => toolDeclaredInProfile(context, tool)).map((tool) => tool.name);
+  const names = TOOLS.map((tool) => tool.name);
   if (context.skillNavigator === true) names.push(FIND_SKILL.name);
   const channel = context.agent === undefined && context.hasAgentChannel !== true ? [] : agentChannelTools(BROWSER_TOOLS, context.sessionId !== null, context.recipeTool === 'off');
   return [...names, ...channel.map((tool) => tool.name)];
@@ -1821,7 +1820,7 @@ export function boundedGuide(text: string, what: string, limit = READ_GUIDE_MAX_
 
 function readGuide(context: McpContext, args: Record<string, unknown>): string {
   const raw = args['topic'];
-  const options = { skillNavigator: context.skillNavigator === true, ...(context.toolProfile === undefined ? {} : { toolProfile: context.toolProfile }) };
+  const options = { skillNavigator: context.skillNavigator === true };
   if (raw === undefined || raw === '') return boundedGuide(guide(options), 'The whole guide');
   if (typeof raw !== 'string') throw new Error('argument topic: expected a string');
   const text = guideTopic(raw.trim().toLowerCase(), options);
@@ -2410,20 +2409,15 @@ export async function staleAgent(context: McpContext): Promise<boolean> {
   return current !== null && current !== context.agentRevision;
 }
 
-const toolDeclaredInProfile = (context: McpContext, tool: Tool): boolean =>
-  context.toolProfile !== 'short' || !(SHORT_PROFILE_HIDDEN_TOOLS as readonly string[]).includes(tool.name);
-
 export function createToolRunner(context: McpContext): ToolRunner {
   const navigator = context.skillNavigator === true ? skillNavigator(context) : null;
-  // Профиль `short` (Codex): три инструмента памяти не объявляются; вызов такого имени уходит в обычный разбор, как и любое неизвестное.
-  const declaredInProfile = (tool: Tool): boolean => toolDeclaredInProfile(context, tool);
   // Тред Codex привязывается один раз за жизнь исполнителя — с первого вызова, где `_meta.threadId` есть.
   const revision = context.nativeContextRevision;
   const launchRevision = typeof revision === 'string' && THREAD_ID.test(revision) && revision === revision.toLowerCase() ? revision : null;
   const threadBinding: CodexBindingState = { rawBound: false, proofBound: launchRevision === null, root: null, launchRevision };
   return {
     async list() {
-      return [...TOOLS.filter(declaredInProfile), ...(navigator ? [await navigator.list()] : [])];
+      return [...TOOLS, ...(navigator ? [await navigator.list()] : [])];
     },
     async call(name, args, meta, signal): Promise<CallToolResult> {
       if (name === 'find_skill' && navigator === null)

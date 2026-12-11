@@ -71,7 +71,10 @@ import { createWork, deleteSessionFiles, parleyHome, readMap, SharedStateError, 
 import { withTrialAssignment, type TrialProtocolOptions } from './trial-ledger.js';
 import type { KimiPermissionMode, LaunchedBy, WorkMap, WorkSession } from './types.js';
 
-/** Отключение дубликатов MCP уже рассчитано хостом (§4.8). */
+/**
+ * Расчёт дубликатов реестра (`mcp-discovery/launch-plan.ts`). Запуск сессии его не применяет:
+ * отключение копии провайдера убирало сервер из поиска инструментов.
+ */
 export type ProviderMcpLaunchPlan =
   | { kind: 'claude'; servers: Readonly<Record<string, Record<string, unknown>>> }
   | { kind: 'codex' | 'qwen' | 'opencode'; disabled: readonly string[] };
@@ -85,7 +88,6 @@ export interface LaunchOptions {
    * `HARNAS_CHANNEL`) в конфиге MCP. Панель берёт значение из настроек и пробы версии (4.4).
    */
   channel?: boolean;
-  providerMcp?: ProviderMcpLaunchPlan;
   /**
    * Первый ход возобновлённой сессии — указатель на письма, которыми хост
    * поднимает спящую (спецификация окна 7.2). Только в `resume` и только если в
@@ -400,10 +402,9 @@ async function plan(
   // `{mcpConfig}`, системный файл настроек Qwen Code — окружением процесса, без подстановки.
   const opencode = entry.runner.mcpConfig === 'opencode-server';
   const kimi = entry.runner.mcpConfig === 'kimi-native';
-  const providerMcp = options.providerMcp;
-  const strictRegistry = isClaudeCode(entry) && entry.runner.mcpConfig === 'json-file'
-    && providerMcp?.kind === 'claude';
-  const mcpRoute = strictRegistry || entry.runner.mcpConfig === 'qwen-system-settings' || opencode || kimi || grok
+  // Реестр не подменяет серверы провайдера: их схемы не грузятся на старте, а ищутся средством поиска CLI.
+  // Сервер, которого в этом поиске нет, вызывается через mcp_find и mcp_call.
+  const mcpRoute = entry.runner.mcpConfig === 'qwen-system-settings' || opencode || kimi || grok
     || (entry.runner.mcpConfig !== undefined && template.includes('{mcpConfig}'));
 
   // Доверие к папке — только Codex, только то, что выдал хост (`options.trust`), и только если шаблон несёт `{trust}`:
@@ -485,8 +486,6 @@ async function plan(
     skillListReduced: skillList !== undefined,
     nativeContextRevision,
     ...(agentRevision === undefined ? {} : { agentRevision }),
-    // Короткий набор инструментов — только у Codex: Claude читает файл `--mcp-config` (он ниже, без профиля).
-    ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
     // Роли и происхождение, которым хост откажет в start_recipe, не получают инструмент в списке (скрытие — не граница прав).
     ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
     env: process.env,
@@ -505,18 +504,16 @@ async function plan(
           ...(agentRevision === undefined ? {} : { agentRevision }),
           ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
           ...(options.agent === undefined ? {} : { agent: options.agent }),
-        }, strictRegistry && !lean ? providerMcp.servers : undefined)
+        })
       : null;
   const mcp = mcpConfigValue(entry.runner.mcpConfig, params, file ?? '');
 
   const subs: RunnerSubstitutions = {};
   if (mcp !== undefined) subs.mcpConfig = mcp;
-  // Lean по-прежнему не подключает сторонние MCP. Реестр добавляет к нему только новые имена дубликатов.
-  const registryFlags = strictRegistry ? (template.includes('--strict-mcp-config') ? [] : CLAUDE_LEAN_FLAGS)
-    : entry.id === 'codex' && providerMcp?.kind === 'codex' ? codexLeanFlags(providerMcp.disabled) : [];
+  // Lean по-прежнему не подключает сторонние MCP. Обычный запуск их не выключает.
   if (lean && mcpRoute && mcp !== undefined) {
     // Запись в providers.json заменяет шаблон целиком: без `{leanFlags}` флаги lean не дойдут.
-    if (!strictRegistry && (isClaudeCode(entry) || entry.id === 'codex') && !template.includes('{leanFlags}')) {
+    if ((isClaudeCode(entry) || entry.id === 'codex') && !template.includes('{leanFlags}')) {
       diagnostics.push({
         code: 'provider-override-gap',
         message: `Custom ${entry.id} runner has no {leanFlags}; add this placeholder so lean sessions can leave out other MCP servers. Those servers stay connected.`,
@@ -525,12 +522,8 @@ async function plan(
     else if (entry.id === 'codex') {
       const codexHome = process.env.CODEX_HOME ? path.resolve(cwd, process.env.CODEX_HOME) : path.join(process.env.HOME ?? homedir(), '.codex');
       const ids = await readCodexMcpServerIds(codexHome);
-      if (providerMcp?.kind === 'codex') ids.push(...providerMcp.disabled);
       subs.leanFlags = codexLeanFlags(ids);
     }
-  }
-  if (registryFlags.length > 0 && subs.leanFlags === undefined && template.includes('{leanFlags}')) {
-    subs.leanFlags = registryFlags;
   }
   if (channel) subs.channel = CHANNEL_VALUE;
   // Роль сессии ставится при каждом запуске, включая `resume`: агент Claude
@@ -590,7 +583,6 @@ async function plan(
   if (entry.runner.mcpConfig === 'qwen-system-settings') {
     const written = await writeQwenSettings(projectPath, workId, session.id, {
       mcp: params,
-      ...(providerMcp?.kind === 'qwen' ? { excludeMcpServers: providerMcp.disabled } : {}),
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       ...(options.agent !== undefined ? { allowBrowser: true } : {}),
     });
@@ -682,7 +674,6 @@ async function plan(
       nativeClaudeRole,
       guidance: systemGuidance(map, session.id, {
         skillNavigator: skillNavigator && !nativeClaudeRole && mcpRoute,
-        ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
         ...(skillList === undefined ? {} : { skillList }),
         // Цель стоит в брифе, который уйдёт тем же запуском (системным слоем или первым сообщением): дважды не нужна.
         omitGoal: brief !== null || (!resuming && mode !== 'new' && !quiet),
@@ -733,7 +724,8 @@ async function plan(
     if (!quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
-        notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): the task, rooms, roles or decisions were amended. Call get_map for the current state before continuing.`;
+        const what = loaded.changed?.length ? `${loaded.changed.join(', ')} changed` : 'the task, rooms, roles or decisions were amended';
+        notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): ${what}. Call get_map for the current state before continuing.`;
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');
@@ -767,7 +759,6 @@ async function plan(
     if (launch.autoFlag !== undefined) subs.autoFlag = launch.autoFlag;
     opencodeServer = { env: opencodeServerEnv({
       mcp: params,
-      ...(providerMcp?.kind === 'opencode' ? { disableMcpServers: providerMcp.disabled } : {}),
       readOnly: launch.readOnly,
       ...(subs.model === undefined ? {} : { model: subs.model }),
       ...(instructionsFile === undefined ? {} : { instructions: [instructionsFile] }),
@@ -790,9 +781,6 @@ async function plan(
   } : undefined;
   const { command, args } = grok ? { command: entry.runner.command, args: [...GROK_ACP_ARGS] }
     : resuming ? resumeCommand(entry, subs) : startCommand(entry, subs);
-  // Шаблон без подстановки lean всё равно получает обязательный оверлей реестра.
-  if (!template.includes('{leanFlags}')) args.unshift(...registryFlags);
-  if (strictRegistry && !template.includes('{mcpConfig}') && file !== null) args.unshift('--mcp-config', file);
   if (kimi) {
     if (resuming) providerSessionId = subs.providerSessionId ?? null;
     else {

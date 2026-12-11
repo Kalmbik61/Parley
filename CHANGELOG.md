@@ -12,6 +12,19 @@ All notable changes to Parley are documented in this file.
 - **Agents can propose an agent for you.** Any session can propose an agent of yours with the new propose_agent tool — ask it for one in your own words. The proposal waits in the Agents tab, where you read its instructions and choose Add, Edit & add or Dismiss; nothing is created without you. The built-in parley-agent-builder skill tells sessions how to write a narrow agent.
 - **Session agents can work on board cards.** Choose Run in the Agents tab to create a card and start the agent immediately, or choose Assign an agent on an existing board card to start after a two-minute countdown. The board and card panel show which agent is assigned and how the run is progressing. Choose Open as session in the Agents tab to open the new-session dialog with the agent's role and provider already selected.
 - **Calendar schedules and board rules for agents.** Schedule an agent for specific days and a local time, and preview its next three runs. Scheduled session agents create board cards in the workspace you saved with the schedule, including when you choose Run now. A column rule lets you start a session agent on a card entering In progress or Review. Moving a card to Review yourself starts the reviewer, while an agent's report leaves you a button to start it. Open History from a schedule or rule's menu to see its past runs and board dispatches.
+- **search_history finds earlier sessions by label and task.** It used to search only a session's report, so a session without one could not be found; closed sessions are included, and each session hit says its state.
+
+### Changed
+
+- **Codex sessions get the full Parley tool set.** They now have `search_history`, `remember` and `memory_read` like other agents; the shorter tool profile is gone.
+
+### Fixed
+
+- **Codex questions can be answered from Chat and Telegram again.** Codex 0.174 draws lines around its input box, and Parley no longer mistakes that screen for one without a question, so the answer is typed into the question instead of failing with "The agent is not ready for the answer yet — try again". When you send Codex an ordinary message instead of answering, Codex drops its open questions; their cards now close as answered in the terminal instead of waiting until the end of the turn.
+- **A server copied into the MCP registry stays available in the provider's tool search.** Parley no longer starts Claude with `--strict-mcp-config`, and no longer disables the same server in Codex, Qwen or OpenCode, when the registry has a matching entry. Tool schemas are still not loaded at the start of a session: the provider's tool search loads one tool, and a server that exists only in the registry is found with `mcp_find` and called with `mcp_call`.
+- **A session's brief names only the sessions it works with.** Colleagues used to list every session in the work, starting with the oldest closed ones. It now lists the session that created it, the sessions it created, its swarm, the owner of a room it leads, and its rooms with their members.
+- **Resuming a session no longer reports a changed brief when only unrelated sessions changed; a real change names the changed sections.** The notice now says, for example, "Colleagues, Recent decisions changed". After the update, a resumed session may get it once because the brief's format changed.
+- **get_map starts with your own work.** Sessions come as you, your circle, other open sessions, then closed ones, newest first in each group; live rooms and plans come before archived and finished ones.
 
 ## 0.43.0
 
