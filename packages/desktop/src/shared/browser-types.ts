@@ -350,4 +350,19 @@ export interface BrowserApi {
   onPagesChanged(listener: (snapshot: ServicePagesSnapshot) => void): () => void;
   /** Состояние страницы изменилось (`browser:page-state`). */
   onPageState(listener: (state: ServicePageState) => void): () => void;
+  /**
+   * Команды человека страницам сервиса: main принимает их только от главного окна и только при включённом пути.
+   * `ownerKey` — ключ панели (`session:<id>` или `room:<id>`).
+   */
+  pageOpen(workKey: string, ownerKey: string, page: { id: string; url: string; viewport?: ViewportSpec }): Promise<HumanResult>;
+  pageClose(workKey: string, pageId: string): Promise<HumanResult>;
+  pageCommand(workKey: string, pageId: string, command: PageCommand): Promise<HumanResult>;
+  /** Окно показывает страницу в области этого размера. */
+  pagePresent(workKey: string, pageId: string, size: { width: number; height: number }): Promise<HumanResult>;
+  pageUnpresent(workKey: string, pageId: string): Promise<void>;
+  /** Человек занят на странице Select или Annotate. */
+  pageBusy(workKey: string, pageId: string, busy: boolean): Promise<void>;
+  panelPaused(workKey: string, ownerKey: string, paused: boolean): Promise<void>;
+  /** Хозяин панели исчез: панель и её страницы убираются. */
+  panelDrop(workKey: string, ownerKey: string): Promise<void>;
 }

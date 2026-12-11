@@ -43,6 +43,7 @@ import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages } from './browser/service-pages.js';
 import { createPageHost, electronShell } from './browser/page-host.js';
 import { createPageFeed, type PageFeed } from './browser/page-feed.js';
+import { createHumanPages } from './browser/human-pages.js';
 import { desktopPagesPath, openPageStore } from './browser/page-store.js';
 import { createAgentWindow } from './browser/agent-window.js';
 import { createTypingClock } from './browser/human-typing.js';
@@ -522,7 +523,8 @@ if (!gotLock) {
         if (contents !== null && !contents.isDestroyed()) contents.send(channel, payload);
       };
       feed.subscribe({ pages: (snapshot) => send('browser:pages-changed', snapshot), state: (state) => send('browser:page-state', state) });
-      return { store, host, pages, feed };
+      const human = createHumanPages({ store, pages, basicAuth, emulation });
+      return { store, host, pages, feed, human };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -1210,7 +1212,24 @@ if (!gotLock) {
         agent: ops,
         basicAuth,
         clientCert,
-        ...(service === null ? {} : { pages: { feed: service.feed, mainWindow: mainContents } }),
+        ...(service === null
+          ? {}
+          : {
+              pages: {
+                feed: service.feed,
+                human: service.human,
+                mainWindow: mainContents,
+                isPage: (id: number) => service.pages.recordOf(id) !== null,
+                removeWork: (workKey: string) => {
+                  service.store.removeWork(workKey);
+                  service.pages.prune();
+                },
+                retainWorks: (workKeys: string[]) => {
+                  service.store.retainWorks(workKeys);
+                  service.pages.prune();
+                },
+              },
+            }),
       },
       saveDropImage: async () => {
         if (fakeDrops) return saveImage({ png: FAKE_DROP_PNG, dir: dropsDir() });

@@ -9,7 +9,7 @@ import type { FeedCard, FeedItem } from '@parley/core';
 import type { AboutInfo, UpdateCheckResult } from '../shared/bridge.js';
 import { decodeIpcError, type IpcErrorInfo } from '../shared/ipc-error.js';
 import type { DevtoolsSnapshot, ResponseBody, ViewportSpec } from '../shared/browser-devtools.js';
-import type { ServicePageState, ServicePagesSnapshot } from '../shared/browser-types.js';
+import type { HumanResult, ServicePageState, ServicePagesSnapshot } from '../shared/browser-types.js';
 import { ISLAND_EVENTS } from '../shared/island.js';
 import { workKey } from '../shared/work-keys.js';
 import { DEFAULT_UI } from '../shared/ui-types.js';
@@ -21,6 +21,7 @@ import type { UiStore } from './ui-store.js';
 import { createNotesStore, type NotesStore } from './notes-store.js';
 import type { NotesFile } from '../shared/notes-types.js';
 import { bindWorksSyncWindow, forwardHostToPages, forwardHostToWindow, isFocusTarget, parseAgentRegistration, registerIpc, withIpcError, type RegisterIpcOptions } from './ipc.js';
+import type { HumanPages } from './browser/human-pages.js';
 import { createRootsRegistry, FilesDeniedError, type RootsRegistry } from './roots.js';
 import type { TtsState } from './assistant/tts.js';
 
@@ -141,6 +142,31 @@ function fakeBrowserContents(
     getZoomLevel: vi.fn().mockReturnValue(1),
     setZoomLevel: vi.fn(),
   });
+}
+
+/** Страницы сервиса моста: действия человека и реестр подменены — мост проверяет отправителя и аргументы. */
+function fakeServicePages() {
+  return {
+    feed: {
+      pagesOf: vi.fn<(workKey: string) => ServicePagesSnapshot>((workKey) => ({ workKey, panels: {} })),
+      stateOf: vi.fn<(workKey: string, pageId: string) => ServicePageState | null>(() => null),
+    },
+    // Ответы разные, чтобы было видно: канал отдаёт ответ именно своего метода.
+    human: {
+      open: vi.fn<HumanPages['open']>(() => ({ ok: false, reason: 'limit' })),
+      close: vi.fn<HumanPages['close']>(() => ({ ok: false, reason: 'unknown' })),
+      command: vi.fn<HumanPages['command']>(async () => ({ ok: false, reason: 'bad-url' })),
+      present: vi.fn<HumanPages['present']>(async () => ({ ok: false, reason: 'not-loaded', message: 'busy' })),
+      unpresent: vi.fn<HumanPages['unpresent']>(),
+      busy: vi.fn<HumanPages['busy']>(),
+      panelPaused: vi.fn<HumanPages['panelPaused']>(),
+      panelDrop: vi.fn<HumanPages['panelDrop']>(),
+    },
+    mainWindow: (): WebContents | null => null,
+    isPage: vi.fn<(webContentsId: number) => boolean>(() => false),
+    removeWork: vi.fn<(workKey: string) => void>(),
+    retainWorks: vi.fn<(workKeys: string[]) => void>(),
+  };
 }
 
 function setup(
@@ -2479,12 +2505,13 @@ describe('страницы сервиса: каналы чтения (план 2
       pagesOf: vi.fn<(workKey: string) => ServicePagesSnapshot>(() => snapshot),
       stateOf: vi.fn((_workKey: string, pageId: string): ServicePageState | null => (pageId === state.pageId ? state : null)),
     };
-    const { ipcMain } = setup({ pages: { feed, mainWindow: () => current as WebContents | null } });
+    const pages = fakeServicePages();
+    const { ipcMain } = setup({ pages: { ...pages, feed, mainWindow: () => current as WebContents | null } });
     const call = (sender: unknown, channel: string, ...args: unknown[]) => ipcMain.invokeWithEvent(channel, { sender }, ...args);
     const setMainWindow = (next: unknown): void => {
       current = next;
     };
-    return { feed, main, call, setMainWindow };
+    return { feed, human: pages.human, main, call, setMainWindow };
   }
 
   it('главное окно получает снимок ленты и состояние страницы с ждущим запросом пароля', async () => {
@@ -2543,6 +2570,286 @@ describe('страницы сервиса: каналы чтения (план 2
     // Ровно 200 знаков — годный id, но такой страницы нет.
     for (const pageId of ['bp-zzzzzz', `bp-${'x'.repeat(197)}`]) {
       expect(await failureOf(call(main, 'browser:page-state-of', '/p w-1', pageId))).toEqual(refusal('unknown browser page'));
+    }
+  });
+
+  describe('команды окна (задача 2.1d)', () => {
+    const W = '/p w-1';
+    const P = 'bp-aaaaaa';
+    const url = 'http://127.0.0.1:5173/';
+    const session = { kind: 'session', sessionId: 's-02' };
+    const room = { kind: 'room', roomId: 'r-01' };
+
+    const channels: Array<{ channel: string; args: unknown[]; method: keyof HumanPages; called: unknown[]; answer: HumanResult | undefined }> = [
+      { channel: 'browser:page-open', args: [W, 'session:s-02', { id: P, url }], method: 'open', called: [W, session, { id: P, url }], answer: { ok: false, reason: 'limit' } },
+      { channel: 'browser:page-close', args: [W, P], method: 'close', called: [W, P], answer: { ok: false, reason: 'unknown' } },
+      { channel: 'browser:page-command', args: [W, P, { kind: 'back' }], method: 'command', called: [W, P, { kind: 'back' }], answer: { ok: false, reason: 'bad-url' } },
+      {
+        channel: 'browser:page-present',
+        args: [W, P, { width: 400.4, height: 899.5 }],
+        method: 'present',
+        called: [W, P, { width: 400, height: 900 }],
+        answer: { ok: false, reason: 'not-loaded', message: 'busy' },
+      },
+      { channel: 'browser:page-unpresent', args: [W, P], method: 'unpresent', called: [W, P], answer: undefined },
+      { channel: 'browser:page-busy', args: [W, P, true], method: 'busy', called: [W, P, true], answer: undefined },
+      { channel: 'browser:panel-paused', args: [W, 'room:r-01', false], method: 'panelPaused', called: [W, room, false], answer: undefined },
+      { channel: 'browser:panel-drop', args: [W, 'session:s-02'], method: 'panelDrop', called: [W, session], answer: undefined },
+    ];
+
+    it.each(channels)('$channel: от главного окна зовёт human.$method и отдаёт его ответ', async ({ channel, args, method, called, answer }) => {
+      const { human, main, call } = pagesSetup();
+      expect(await call(main, channel, ...args)).toEqual(answer);
+      expect(human[method].mock.calls).toEqual([called]);
+    });
+
+    it.each(channels)('$channel: другой отправитель и окна нет — bad_request, human.$method не вызван', async ({ channel, args, method }) => {
+      const { human, main, call, setMainWindow } = pagesSetup();
+      expect(await failureOf(call({ id: 1 }, channel, ...args))).toEqual(refusal('not the main window'));
+      setMainWindow(null);
+      expect(await failureOf(call(main, channel, ...args))).toEqual(refusal('not the main window'));
+      expect(human[method]).not.toHaveBeenCalled();
+    });
+
+    it.each(channels)('$channel: путь выключен — bad_request', async ({ channel, args }) => {
+      const { ipcMain } = setup();
+      expect(await failureOf(ipcMain.invokeWithEvent(channel, { sender: { id: 1 } }, ...args))).toEqual(refusal('service pages are off'));
+    });
+
+    it.each(channels)('$channel: негодный workKey — bad_request до human', async ({ channel, args, method }) => {
+      const { human, main, call } = pagesSetup();
+      for (const workKey of ['', '__proto__', 'x'.repeat(4097), 42, null]) {
+        expect(await failureOf(call(main, channel, workKey, ...args.slice(1))), String(workKey)).toEqual(refusal('invalid work key'));
+      }
+      expect(human[method]).not.toHaveBeenCalled();
+    });
+
+    it('негодный pageId — bad_request на каждом канале страницы', async () => {
+      const { human, main, call } = pagesSetup();
+      for (const pageId of ['', 'browser:abc123', `bp-${'x'.repeat(198)}`, 42, null, undefined]) {
+        for (const [channel, ...rest] of [
+          ['browser:page-close'],
+          ['browser:page-command', { kind: 'back' }],
+          ['browser:page-present', { width: 400, height: 900 }],
+          ['browser:page-unpresent'],
+          ['browser:page-busy', true],
+        ] as const) {
+          expect(await failureOf(call(main, channel, W, pageId, ...rest)), `${channel} ${String(pageId)}`).toEqual(refusal('invalid page id'));
+        }
+      }
+      for (const method of Object.values(human)) expect(method).not.toHaveBeenCalled();
+    });
+
+    it('негодный ключ хозяина — bad_request на каждом канале панели и открытия', async () => {
+      const { human, main, call } = pagesSetup();
+      for (const ownerKey of ['', 's-02', 'session:', 'room:', 'tab:s-02', `session:${'x'.repeat(193)}`, 42, null, session]) {
+        for (const [channel, ...rest] of [['browser:page-open', { id: P, url }], ['browser:panel-paused', true], ['browser:panel-drop']] as const) {
+          expect(await failureOf(call(main, channel, W, ownerKey, ...rest)), `${channel} ${String(ownerKey)}`).toEqual(refusal('invalid owner key'));
+        }
+      }
+      for (const method of Object.values(human)) expect(method).not.toHaveBeenCalled();
+    });
+
+    it('page-open: негодная страница — bad_request; пустой адрес годен; в human уходит новый объект из своих полей', async () => {
+      const { human, main, call } = pagesSetup();
+      const bad = [
+        null,
+        'bp-aaaaaa',
+        {},
+        { url },
+        { id: 'browser:abc123', url },
+        { id: `bp-${'x'.repeat(198)}`, url },
+        { id: P },
+        { id: P, url: 42 },
+        { id: P, url: 'x'.repeat(8193) },
+        { id: P, url, viewport: null },
+        { id: P, url, viewport: { width: 0, height: 900, mobile: false, dpr: 1 } },
+      ];
+      for (const page of bad) {
+        expect(await failureOf(call(main, 'browser:page-open', W, 'session:s-02', page)), JSON.stringify(page)).toEqual(refusal('invalid page'));
+      }
+      expect(human.open).not.toHaveBeenCalled();
+
+      await call(main, 'browser:page-open', W, 'session:s-02', { id: P, url: '' });
+      const sent = { id: P, url, viewport: { width: 800, height: 600, mobile: false, dpr: 2, extra: 1 }, openedBy: 'agent' };
+      await call(main, 'browser:page-open', W, 'session:s-02', sent);
+      expect(human.open.mock.calls.map(([, , page]) => page)).toStrictEqual([
+        { id: P, url: '' },
+        { id: P, url, viewport: { width: 800, height: 600, mobile: false, dpr: 2 } },
+      ]);
+      expect(human.open.mock.calls[1]?.[2]).not.toBe(sent);
+    });
+
+    it('page-command: неизвестный kind, navigate без url и негодный viewport — bad_request до human', async () => {
+      const { human, main, call } = pagesSetup();
+      const bad = [
+        null,
+        'back',
+        [],
+        {},
+        { kind: 'close' },
+        { kind: 'navigate' },
+        { kind: 'navigate', url: 42 },
+        { kind: 'navigate', url: 'x'.repeat(8193) },
+        { kind: 'viewport' },
+        { kind: 'viewport', viewport: { preset: 'нет такого', rotated: false, dpr: 1 } },
+      ];
+      for (const command of bad) {
+        expect(await failureOf(call(main, 'browser:page-command', W, P, command)), JSON.stringify(command)).toEqual(refusal('invalid page command'));
+      }
+      expect(human.command).not.toHaveBeenCalled();
+    });
+
+    it('page-command: в human уходит новый объект только из полей своего вида', async () => {
+      const { human, main, call } = pagesSetup();
+      const sent = [
+        { kind: 'navigate', url, viewport: null, extra: 1 },
+        { kind: 'back', url },
+        { kind: 'forward', url },
+        { kind: 'reload', hard: true },
+        { kind: 'stop', extra: 1 },
+        { kind: 'viewport', viewport: null, url },
+        { kind: 'viewport', viewport: { width: 800, height: 600, mobile: true, dpr: 2, extra: 1 } },
+      ];
+      for (const command of sent) await call(main, 'browser:page-command', W, P, command);
+      const received = human.command.mock.calls.map(([, , command]) => command);
+      expect(received).toStrictEqual([
+        { kind: 'navigate', url },
+        { kind: 'back' },
+        { kind: 'forward' },
+        { kind: 'reload' },
+        { kind: 'stop' },
+        { kind: 'viewport', viewport: null },
+        { kind: 'viewport', viewport: { width: 800, height: 600, mobile: true, dpr: 2 } },
+      ]);
+      received.forEach((command, index) => expect(command).not.toBe(sent[index]));
+    });
+
+    it('page-present: размер 0, округляющийся в 0, Infinity и мусор — bad_request', async () => {
+      const { human, main, call } = pagesSetup();
+      const bad = [
+        null,
+        {},
+        { width: 0, height: 900 },
+        { width: 400, height: 0 },
+        { width: 0.4, height: 900 },
+        { width: Number.POSITIVE_INFINITY, height: 900 },
+        { width: 400, height: Number.NaN },
+        { width: -400, height: 900 },
+        { width: 100_001, height: 900 },
+        { width: '400', height: 900 },
+      ];
+      for (const size of bad) {
+        expect(await failureOf(call(main, 'browser:page-present', W, P, size)), JSON.stringify(size)).toEqual(refusal('invalid page size'));
+      }
+      expect(human.present).not.toHaveBeenCalled();
+    });
+
+    it('page-busy и panel-paused принимают только boolean', async () => {
+      const { human, main, call } = pagesSetup();
+      for (const flag of [undefined, null, 0, 1, 'true']) {
+        expect(await failureOf(call(main, 'browser:page-busy', W, P, flag)), String(flag)).toEqual(refusal('invalid busy flag'));
+        expect(await failureOf(call(main, 'browser:panel-paused', W, 'session:s-02', flag)), String(flag)).toEqual(refusal('invalid paused flag'));
+      }
+      expect(human.busy).not.toHaveBeenCalled();
+      expect(human.panelPaused).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('страницы сервиса: гость моста и раскладки (задача 2.1d)', () => {
+  const codeOf = async (promise: unknown): Promise<string> => {
+    try {
+      await promise;
+    } catch (error) {
+      return decodeIpcError(error).code;
+    }
+    return 'resolved';
+  };
+
+  it('open-devtools и find принимают страницу сервиса; главное окно, чужая сессия и уничтоженный гость — bad_request', async () => {
+    // Страница сервиса по `getType()` — `window`: пускает её только реестр.
+    const window = fakeBrowserContents(1, 'window');
+    const page = fakeBrowserContents(20, 'window');
+    const foreignPage = fakeBrowserContents(21, 'window', otherSession);
+    const deadPage = fakeBrowserContents(22, 'window');
+    deadPage.isDestroyed.mockReturnValue(true);
+    const foreignGuest = fakeBrowserContents(8, 'webview', otherSession);
+    const pages = fakeServicePages();
+    pages.isPage.mockImplementation((id) => [20, 21, 22].includes(id));
+    const { ipcMain } = setup({
+      pages,
+      webContents: new Map<number, unknown>([[1, window], [8, foreignGuest], [20, page], [21, foreignPage], [22, deadPage]]),
+    });
+
+    for (const id of [1, 8, 21, 22, 404]) {
+      expect(await codeOf(ipcMain.invoke('browser:open-devtools', id)), String(id)).toBe('bad_request');
+      expect(await codeOf(ipcMain.invoke('browser:find', id, 'abc', true)), String(id)).toBe('bad_request');
+    }
+    for (const contents of [window, foreignGuest, foreignPage, deadPage]) {
+      expect(contents.openDevTools).not.toHaveBeenCalled();
+      expect(contents.findInPage).not.toHaveBeenCalled();
+    }
+
+    await ipcMain.invoke('browser:open-devtools', 20);
+    expect(page.openDevTools).toHaveBeenCalledTimes(1);
+    const found = ipcMain.invoke('browser:find', 20, 'abc', true) as Promise<unknown>;
+    page.emit('found-in-page', {}, { requestId: 1, matches: 2, activeMatchOrdinal: 1, finalUpdate: true });
+    expect(await found).toEqual({ matches: 2, active: 1 });
+  });
+
+  it('без страниц сервиса тот же webContents — не гость', async () => {
+    const page = fakeBrowserContents(20, 'window');
+    const { ipcMain } = setup({ webContents: new Map<number, unknown>([[20, page]]) });
+    expect(await codeOf(ipcMain.invoke('browser:open-devtools', 20))).toBe('bad_request');
+    expect(page.openDevTools).not.toHaveBeenCalled();
+  });
+
+  it('app:remove-layout и app:retain-layouts зовут removeWork и retainWorks после раскладки', async () => {
+    const pages = fakeServicePages();
+    const { ipcMain, layoutStore } = setup({ pages });
+    await ipcMain.invoke('app:remove-layout', 'w-01');
+    expect(layoutStore.remove).toHaveBeenCalledWith('w-01');
+    expect(pages.removeWork.mock.calls).toEqual([['w-01']]);
+
+    await ipcMain.invoke('app:retain-layouts', ['w-01', 'w-02']);
+    expect(layoutStore.retain).toHaveBeenCalledWith(['w-01', 'w-02']);
+    expect(pages.retainWorks.mock.calls).toEqual([[['w-01', 'w-02']]]);
+  });
+
+  it('негодный ключ или отказ раскладки — страницы не трогаются', async () => {
+    const pages = fakeServicePages();
+    const { ipcMain, layoutStore } = setup({ pages });
+    await expect(ipcMain.invoke('app:remove-layout', '__proto__')).rejects.toThrow();
+    await expect(ipcMain.invoke('app:retain-layouts', ['w-01', 1])).rejects.toThrow();
+    vi.mocked(layoutStore.remove).mockRejectedValueOnce(new Error('disk'));
+    vi.mocked(layoutStore.retain).mockRejectedValueOnce(new Error('disk'));
+    await expect(ipcMain.invoke('app:remove-layout', 'w-01')).rejects.toThrow();
+    await expect(ipcMain.invoke('app:retain-layouts', ['w-01'])).rejects.toThrow();
+    expect(pages.removeWork).not.toHaveBeenCalled();
+    expect(pages.retainWorks).not.toHaveBeenCalled();
+  });
+
+  it('отказ removeWork и retainWorks ответ канала не меняет и пишется в журнал', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const pages = fakeServicePages();
+      const failure = new Error('pages');
+      pages.removeWork.mockImplementation(() => {
+        throw failure;
+      });
+      pages.retainWorks.mockImplementation(() => {
+        throw failure;
+      });
+      const { ipcMain } = setup({ pages });
+      await expect(ipcMain.invoke('app:remove-layout', 'w-01')).resolves.toBeUndefined();
+      await expect(ipcMain.invoke('app:retain-layouts', ['w-01'])).resolves.toBeUndefined();
+      expect(warn.mock.calls).toEqual([
+        ['[parley] failed to forget browser pages', failure],
+        ['[parley] failed to forget browser pages', failure],
+      ]);
+    } finally {
+      warn.mockRestore();
     }
   });
 });

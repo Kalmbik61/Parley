@@ -19,6 +19,8 @@ import type {
   BrowserFavicon,
   BrowserOpenTab,
   ContextInput,
+  HumanResult,
+  PageCommand,
   PickResult,
   SavedContext,
   ServicePageState,
@@ -575,6 +577,18 @@ const bridge = {
       browserPageStateListeners.add(listener);
       return () => browserPageStateListeners.delete(listener);
     },
+    pageOpen: (workKey: string, ownerKey: string, page: { id: string; url: string; viewport?: ViewportSpec }) =>
+      ipcRenderer.invoke('browser:page-open', workKey, ownerKey, page) as Promise<HumanResult>,
+    pageClose: (workKey: string, pageId: string) => ipcRenderer.invoke('browser:page-close', workKey, pageId) as Promise<HumanResult>,
+    pageCommand: (workKey: string, pageId: string, command: PageCommand) =>
+      ipcRenderer.invoke('browser:page-command', workKey, pageId, command) as Promise<HumanResult>,
+    pagePresent: (workKey: string, pageId: string, size: { width: number; height: number }) =>
+      ipcRenderer.invoke('browser:page-present', workKey, pageId, size) as Promise<HumanResult>,
+    pageUnpresent: (workKey: string, pageId: string) => ipcRenderer.invoke('browser:page-unpresent', workKey, pageId) as Promise<void>,
+    pageBusy: (workKey: string, pageId: string, busy: boolean) => ipcRenderer.invoke('browser:page-busy', workKey, pageId, busy) as Promise<void>,
+    panelPaused: (workKey: string, ownerKey: string, paused: boolean) =>
+      ipcRenderer.invoke('browser:panel-paused', workKey, ownerKey, paused) as Promise<void>,
+    panelDrop: (workKey: string, ownerKey: string) => ipcRenderer.invoke('browser:panel-drop', workKey, ownerKey) as Promise<void>,
   },
   voice: {
     listModels: () => ipcRenderer.invoke('voice:list-models') as Promise<VoiceModelId[]>,

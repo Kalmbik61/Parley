@@ -9,7 +9,8 @@ import type { AboutInfo, AppNote, UpdateCheckResult, CloseAnswer, DiagnosticsSav
 import { splitUrlCredentials } from '../shared/basic-auth.js';
 import { encodeIpcError } from '../shared/ipc-error.js';
 import { DEVTOOLS_LIMITS, isViewportSpec, type DevtoolsSnapshot } from '../shared/browser-devtools.js';
-import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, SavedContext } from '../shared/browser-types.js';
+import { ownerOfKey, parseViewport } from '../shared/browser-panels.js';
+import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, PageCommand, SavedContext } from '../shared/browser-types.js';
 import type { BrowserOwner } from '../shared/layout-types.js';
 import type { Appearance, UiFile } from '../shared/ui-types.js';
 import { DropTooLargeError, importDropImage } from './drops.js';
@@ -36,6 +37,7 @@ import type { ClientCert } from './browser/client-cert.js';
 import { parseContextInput } from './browser/context-files.js';
 import type { createDesignMode } from './browser/design-mode.js';
 import type { Emulation } from './browser/emulation.js';
+import type { HumanPages } from './browser/human-pages.js';
 import type { Inspector } from './browser/inspector.js';
 import type { PageFeed } from './browser/page-feed.js';
 import { ControlCallError } from './remote-control.js';
@@ -335,8 +337,20 @@ export interface RegisterIpcOptions {
     basicAuth: Pick<BasicAuth, 'remember' | 'claimPage' | 'answer'>;
     /** Клиентский сертификат гостей (main/browser/client-cert.ts): ответ окна на запрос выбора. */
     clientCert: Pick<ClientCert, 'answer' | 'clear'>;
-    /** Страницы сервиса (main/browser/page-feed.ts): чтение — только главному окну. Поля нет — путь выключен. */
-    pages?: { feed: Pick<PageFeed, 'pagesOf' | 'stateOf'>; mainWindow(): WebContents | null };
+    /** Страницы сервиса: чтение и команды — только главному окну. Поля нет — путь выключен. */
+    pages?: {
+      /** Чтение (main/browser/page-feed.ts). */
+      feed: Pick<PageFeed, 'pagesOf' | 'stateOf'>;
+      /** Действия человека (main/browser/human-pages.ts). */
+      human: HumanPages;
+      mainWindow(): WebContents | null;
+      /** Гость — страница сервиса из реестра: такого мост `browser:*` пускает наравне с `<webview>`. */
+      isPage(webContentsId: number): boolean;
+      /** Работа удалена вместе с раскладкой: её страницы забываются. */
+      removeWork(workKey: string): void;
+      /** Остаются страницы только этих работ. */
+      retainWorks(workKeys: string[]): void;
+    };
   };
 }
 
@@ -357,11 +371,57 @@ function viewportArea(value: unknown): { width: number; height: number } | null 
   const side = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MAX_AREA;
   return side(value.width) && side(value.height) ? { width: value.width, height: value.height } : null;
 }
+
+/** Id страницы панели и ключ хозяина из окна — не длиннее, знаков. */
+const MAX_PAGE_KEY = 200;
+
+function isServicePageId(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('bp-') && value.length <= MAX_PAGE_KEY;
+}
+
+function isAddress(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_AUTH_URL;
+}
+
+/** Новая страница человека: объект только из проверенных полей; мусор — null. */
+function parseNewPage(value: unknown): Parameters<HumanPages['open']>[2] | null {
+  if (!isRecord(value) || !isServicePageId(value.id) || !isAddress(value.url)) return null;
+  if (value.viewport === undefined) return { id: value.id, url: value.url };
+  const viewport = parseViewport(value.viewport);
+  return viewport === null ? null : { id: value.id, url: value.url, viewport };
+}
+
+/** Команда человека странице: новый объект из полей своего вида; неизвестный вид и мусор — null. */
+function parsePageCommand(value: unknown): PageCommand | null {
+  if (!isRecord(value)) return null;
+  switch (value.kind) {
+    case 'navigate':
+      return isAddress(value.url) ? { kind: 'navigate', url: value.url } : null;
+    case 'back':
+    case 'forward':
+    case 'reload':
+    case 'stop':
+      return { kind: value.kind };
+    case 'viewport': {
+      if (value.viewport === null) return { kind: 'viewport', viewport: null };
+      const viewport = parseViewport(value.viewport);
+      return viewport === null ? null : { kind: 'viewport', viewport };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Место показанной страницы в целых пикселях: границы представления дробных не берут. Округлилось в ноль — null. */
+function pageArea(value: unknown): { width: number; height: number } | null {
+  const area = viewportArea(value);
+  return area === null ? null : viewportArea({ width: Math.round(area.width), height: Math.round(area.height) });
+}
 /** Ответ browser.find — не дольше 2 с (план): found-in-page с finalUpdate может не прийти. */
 const FIND_TIMEOUT_MS = 2000;
 
 /**
- * Гость моста `browser:*`: целый id, живой, тип `webview`, раздел — наша сессия. Иначе
+ * Гость моста `browser:*`: целый id, живой, тип `webview` или страница сервиса из реестра, раздел — наша сессия. Иначе
  * `bad_request`: DevTools главного окна и гостя чужого раздела рендерер не откроет.
  */
 function browserGuest(browser: RegisterIpcOptions['browser'], id: unknown): WebContents {
@@ -369,7 +429,7 @@ function browserGuest(browser: RegisterIpcOptions['browser'], id: unknown): WebC
   if (
     contents === null ||
     contents.isDestroyed() ||
-    contents.getType() !== 'webview' ||
+    (contents.getType() !== 'webview' && browser.pages?.isPage(contents.id) !== true) ||
     contents.session !== (browser.session as unknown)
   ) {
     throw new HostError('bad_request', `not a browser guest: ${String(id)}`);
@@ -628,11 +688,22 @@ export function registerIpc(options: RegisterIpcOptions): void {
     }),
   );
 
+  /** Страницы сервиса уходят вслед за раскладкой. Их отказ — только в журнал: раскладка уже убрана. */
+  const forgetPages = (forget: (pages: NonNullable<RegisterIpcOptions['browser']['pages']>) => void): void => {
+    if (browser.pages === undefined) return;
+    try {
+      forget(browser.pages);
+    } catch (error) {
+      console.warn('[parley] failed to forget browser pages', error);
+    }
+  };
+
   ipcMain.handle(
     'app:remove-layout',
     withIpcError(async (_event, workKey: unknown) => {
       if (!isValidWorkKey(workKey)) throw new Error(`invalid layout key: ${String(workKey)}`);
-      return layoutStore.remove(workKey);
+      await layoutStore.remove(workKey);
+      forgetPages((pages) => pages.removeWork(workKey));
     }),
   );
 
@@ -646,7 +717,8 @@ export function registerIpc(options: RegisterIpcOptions): void {
       if (!Array.isArray(workKeys) || !workKeys.every(isValidWorkKey)) {
         throw new Error(`invalid layout key list: ${String(workKeys)}`);
       }
-      return layoutStore.retain(workKeys);
+      await layoutStore.retain(workKeys);
+      forgetPages((pages) => pages.retainWorks(workKeys));
     }),
   );
 
@@ -1154,15 +1226,25 @@ export function registerIpc(options: RegisterIpcOptions): void {
     }),
   );
 
-  // Страницы сервиса (план 2026-12-11-browser-service-pages, задача 2.1b): только чтение и только текущему главному окну.
-  // Окно спрашивается на каждый вызов: оно пересоздаётся на activate.
+  // Страницы сервиса (план 2026-12-11-browser-service-pages, задачи 2.1b и 2.1d): чтение и команды — только текущему
+  // главному окну. Окно спрашивается на каждый вызов: оно пересоздаётся на activate.
   const fromMainWindow = (rawEvent: unknown): boolean =>
     browser.pages !== undefined && (rawEvent as { sender: unknown }).sender === browser.pages.mainWindow();
-  const pageFeed = (rawEvent: unknown, workKey: unknown): { feed: Pick<PageFeed, 'pagesOf' | 'stateOf'>; workKey: string } => {
+  /** Общая проверка канала: путь включён, отправитель — главное окно, ключ работы годный. */
+  const servicePages = (rawEvent: unknown, workKey: unknown): { pages: NonNullable<RegisterIpcOptions['browser']['pages']>; workKey: string } => {
     if (browser.pages === undefined) throw new HostError('bad_request', 'service pages are off');
     if (!fromMainWindow(rawEvent)) throw new HostError('bad_request', 'not the main window');
     if (!isValidWorkKey(workKey)) throw new HostError('bad_request', 'invalid work key');
-    return { feed: browser.pages.feed, workKey };
+    return { pages: browser.pages, workKey };
+  };
+  const checkedPageId = (value: unknown): string => {
+    if (!isServicePageId(value)) throw new HostError('bad_request', 'invalid page id');
+    return value;
+  };
+  const checkedOwner = (value: unknown): BrowserOwner => {
+    const owner = typeof value === 'string' && value.length <= MAX_PAGE_KEY ? ownerOfKey(value) : null;
+    if (owner === null) throw new HostError('bad_request', 'invalid owner key');
+    return owner;
   };
 
   ipcMain.handle('browser:service-pages', withIpcError(async (event) => fromMainWindow(event)));
@@ -1170,21 +1252,96 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(
     'browser:pages-of',
     withIpcError(async (event, rawWorkKey: unknown) => {
-      const { feed, workKey } = pageFeed(event, rawWorkKey);
-      return feed.pagesOf(workKey);
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      return pages.feed.pagesOf(workKey);
     }),
   );
 
   ipcMain.handle(
     'browser:page-state-of',
     withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
-      const { feed, workKey } = pageFeed(event, rawWorkKey);
-      if (typeof pageId !== 'string' || !pageId.startsWith('bp-') || pageId.length > 200) {
-        throw new HostError('bad_request', 'invalid page id');
-      }
-      const state = feed.stateOf(workKey, pageId);
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const state = pages.feed.stateOf(workKey, checkedPageId(pageId));
       if (state === null) throw new HostError('bad_request', 'unknown browser page');
       return state;
+    }),
+  );
+
+  // Команды человека. В `human` уходят значения, собранные из проверенных полей, а не объекты окна.
+  ipcMain.handle(
+    'browser:page-open',
+    withIpcError(async (event, rawWorkKey: unknown, ownerKey: unknown, rawPage: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const owner = checkedOwner(ownerKey);
+      const page = parseNewPage(rawPage);
+      if (page === null) throw new HostError('bad_request', 'invalid page');
+      return pages.human.open(workKey, owner, page);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-close',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      return pages.human.close(workKey, checkedPageId(pageId));
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-command',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, rawCommand: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      const command = parsePageCommand(rawCommand);
+      if (command === null) throw new HostError('bad_request', 'invalid page command');
+      return pages.human.command(workKey, id, command);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-present',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, rawSize: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      const size = pageArea(rawSize);
+      if (size === null) throw new HostError('bad_request', 'invalid page size');
+      return pages.human.present(workKey, id, size);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-unpresent',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      pages.human.unpresent(workKey, checkedPageId(pageId));
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-busy',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, busy: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      if (typeof busy !== 'boolean') throw new HostError('bad_request', 'invalid busy flag');
+      pages.human.busy(workKey, id, busy);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:panel-paused',
+    withIpcError(async (event, rawWorkKey: unknown, ownerKey: unknown, paused: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const owner = checkedOwner(ownerKey);
+      if (typeof paused !== 'boolean') throw new HostError('bad_request', 'invalid paused flag');
+      pages.human.panelPaused(workKey, owner, paused);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:panel-drop',
+    withIpcError(async (event, rawWorkKey: unknown, ownerKey: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      pages.human.panelDrop(workKey, checkedOwner(ownerKey));
     }),
   );
 

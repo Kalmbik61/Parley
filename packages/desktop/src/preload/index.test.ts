@@ -233,6 +233,30 @@ describe('preload: последний статус и тема', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-state-of', '/p w-1', 'bp-aaaaaa');
   });
 
+  it('browser: команды страницам сервиса зовут свои каналы с аргументами (задача 2.1d)', async () => {
+    const bridge = await loadPreload();
+    const { ipcRenderer } = await import('electron');
+    const W = '/p w-1';
+    const P = 'bp-aaaaaa';
+    const page = { id: P, url: 'http://127.0.0.1:5173/' };
+    await bridge.browser.pageOpen(W, 'session:s-02', page);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-open', W, 'session:s-02', page);
+    await bridge.browser.pageClose(W, P);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-close', W, P);
+    await bridge.browser.pageCommand(W, P, { kind: 'reload' });
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-command', W, P, { kind: 'reload' });
+    await bridge.browser.pagePresent(W, P, { width: 400, height: 900 });
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-present', W, P, { width: 400, height: 900 });
+    await bridge.browser.pageUnpresent(W, P);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-unpresent', W, P);
+    await bridge.browser.pageBusy(W, P, true);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-busy', W, P, true);
+    await bridge.browser.panelPaused(W, 'room:r-01', false);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:panel-paused', W, 'room:r-01', false);
+    await bridge.browser.panelDrop(W, 'room:r-01');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:panel-drop', W, 'room:r-01');
+  });
+
   it('browser.onPagesChanged и onPageState: события main приходят подписчикам, отписка снимает их (задача 2.1b)', async () => {
     const bridge = await loadPreload();
     const pages = vi.fn();
