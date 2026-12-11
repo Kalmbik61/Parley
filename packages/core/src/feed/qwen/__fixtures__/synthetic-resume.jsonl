@@ -1,0 +1,5 @@
+{"uuid":"record-0","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2030-01-01T00:00:00.000Z","type":"user","cwd":"/work/project","provenance":"real_user","message":{"parts":[{"text":"Run shell"}]}}
+{"uuid":"record-1","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2030-01-01T00:00:01.000Z","type":"assistant","model":"test-model","message":{"parts":[{"functionCall":{"id":"call-resume","name":"run_shell_command","args":{"command":"echo hi"}}}]}}
+{"uuid":"record-2","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2030-01-01T00:00:02.000Z","type":"tool_result","message":{"parts":[{"functionResponse":{"id":"call-resume","response":{"output":"hi"}}}]},"toolCallResult":{"callId":"call-resume","status":"success"}}
+{"uuid":"record-3","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2030-01-01T00:00:03.000Z","type":"user","provenance":"real_user","message":{"parts":[{"text":"Continue"}]}}
+{"uuid":"record-4","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2030-01-01T00:00:04.000Z","type":"assistant","model":"test-model","message":{"parts":[{"text":"Continued"}]}}

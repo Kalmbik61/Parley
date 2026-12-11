@@ -68,42 +68,39 @@ describe('opencode events: robustness', () => {
   });
 });
 
-describe('opencode events: recording of the mock lab', () => {
-  const recorded = readFileSync(join(dir, 'lab-events.sse.txt'), 'utf8')
-    .split('\n')
-    .filter((l) => l.startsWith('data: '))
-    .map((l) => JSON.parse(l.slice(6)) as unknown);
-  const runFor = (id: string): ReturnType<typeof run> => {
-    let state = emptyOpencodeBridgeState();
-    const records: OpencodeJournalRecord[] = [];
-    const usage: OpencodeUsageFact[] = [];
-    for (const event of recorded) {
-      const mapped = mapOpencodeEvent(event, id, state);
-      state = mapped.state;
-      records.push(...mapped.records);
-      if (mapped.usage !== null) usage.push(mapped.usage);
-    }
-    return { records, usage, state };
-  };
+describe('opencode events: synthetic lifecycle', () => {
+  const event = (type: string, data: Record<string, unknown> = {}) =>
+    ({ type, created: Date.parse('2030-01-01T00:00:00.000Z'), data: { sessionID: SID, ...data } });
 
   it('maps the full turn: start, prompt, tools with names, permission, stop; usage as facts', () => {
-    const { records, usage, state } = runFor('ses_labfull0001');
-    const names = records.map((r) => r.hook_event_name);
-    expect(names[0]).toBe('SessionStart');
-    expect(names[1]).toBe('UserPromptSubmit');
-    expect(names.at(-1)).toBe('Stop');
-    expect(names).toContain('Notification');
+    const { records, usage, state } = run([
+      event('session.created'),
+      event('session.inbox.enqueued', { item: { type: 'user', payload: { text: 'Check tools' } } }),
+      ...['shell', 'execute'].flatMap((name, i) => [
+        event('session.tool.input.started', { id: `call-${i}`, name }),
+        event('session.tool.called', { id: `call-${i}`, input: { code: 'test' } }),
+        event('permission.asked', { action: name }),
+        event('session.tool.success', { id: `call-${i}` }),
+      ]),
+      event('session.usage.updated', { tokens: { input: 10, output: 5 }, cost: 0.1 }),
+      event('session.execution.succeeded'),
+    ]);
+    expect(records.map((r) => r.hook_event_name)).toEqual([
+      'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Notification', 'PostToolUse',
+      'PreToolUse', 'Notification', 'PostToolUse', 'Stop',
+    ]);
     expect(records.filter((r) => r.hook_event_name === 'PreToolUse').map((r) => r.tool_name)).toEqual(['shell', 'execute']);
-    expect(records.filter((r) => r.hook_event_name === 'PostToolUse').every((r) => r.tool_name !== undefined && r.tool_name !== 'tool')).toBe(true);
-    expect(usage.length).toBeGreaterThan(0);
+    expect(records.filter((r) => r.hook_event_name === 'PostToolUse').map((r) => r.tool_name)).toEqual(['shell', 'execute']);
+    expect(usage).toEqual([{ sessionId: SID, at: '2030-01-01T00:00:00.000Z', inputTokens: 10, outputTokens: 5, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0.1 }]);
     expect(state.toolNames).toEqual({});
   });
 
-  it('maps the failed path to StopFailure', () => {
-    const failed = recorded.flatMap((e) => (e as { data?: { sessionID?: string } }).data?.sessionID ?? []).filter((id, i, all) => all.indexOf(id) === i && id.startsWith('ses_labfail'));
-    const all = failed.flatMap((id) => runFor(id).records);
-    expect(all.filter((r) => r.hook_event_name === 'StopFailure')).toEqual([
-      expect.objectContaining({ error: 'provider.invalid-request', error_details: 'mock model failure' }),
+  it('maps the failed path to StopFailure, ignoring other sessions and intermediate step failures', () => {
+    const { records } = run([
+      event('session.execution.failed', { sessionID: 'sess-other', error: { type: 'foreign' } }),
+      event('session.step.failed', { error: { type: 'provider.invalid-request' } }),
+      event('session.execution.failed', { error: { type: 'provider.invalid-request', message: 'Test model failure' } }),
     ]);
+    expect(records).toEqual([expect.objectContaining({ hook_event_name: 'StopFailure', error: 'provider.invalid-request', error_details: 'Test model failure' })]);
   });
 });

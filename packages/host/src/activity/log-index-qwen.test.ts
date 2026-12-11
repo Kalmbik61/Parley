@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { WorkSession } from '@parley/core';
 import { createLogIndex, type LogIndex } from './log-index.js';
 
-const FIXTURE = path.resolve(import.meta.dirname, '../../../core/src/feed/qwen/__fixtures__/session-main.jsonl');
-const ID = '66666666-6666-4666-8666-666666666666';
+const FIXTURE = path.resolve(import.meta.dirname, '../../../core/src/feed/qwen/__fixtures__/synthetic-main.jsonl');
+const ID = '00000000-0000-4000-8000-000000000001';
 const CWD = '/work/project';
 
 let claudeRoot = '';
@@ -33,7 +33,7 @@ const index = (root = qwenRoot): LogIndex => {
 
 const session = (over: Partial<WorkSession> = {}): WorkSession => ({
   id: 's-01', provider: 'qwen', label: 'q', task: '', parent: null, contextFrom: [], lifecycle: 'active', result: null,
-  resultAt: null, closedAt: null, history: [], startedAt: '2026-11-11T13:00:00.000Z', endedAt: null, pid: null,
+  resultAt: null, closedAt: null, history: [], startedAt: '2030-01-01T13:00:00.000Z', endedAt: null, pid: null,
   startedAtProcess: null, launchedBy: null, providerSessionId: ID, metrics: null, summary: null, summarySource: null,
   artifacts: [], agent: null, ...over,
 });
@@ -64,18 +64,18 @@ describe('log index: Qwen Code', () => {
     await place();
     const idx = index();
     await idx.start();
-    expect(idx.index(session())).toMatchObject({ provider: 'qwen', id: ID, cwd: CWD, title: 'mcpflow' });
-    expect(idx.log(session())?.lastUserRecordAt).toBe('2026-11-11T13:14:39.901Z');
+    expect(idx.index(session())).toMatchObject({ provider: 'qwen', id: ID, cwd: CWD, title: 'Check tools' });
+    expect(idx.log(session())?.lastUserRecordAt).toBe('2030-01-01T00:00:09.000Z');
   });
 
   it('the same native id under Claude, Codex and Qwen does not clash', async () => {
     await place();
     const dir = path.join(claudeRoot, '-proj');
     await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, `${ID}.jsonl`), `${JSON.stringify({ type: 'assistant', sessionId: ID, timestamp: '2026-11-11T12:00:00.000Z', message: { role: 'assistant' } })}\n`);
-    const cdir = path.join(codexRoot, '2026', '11', '11');
+    await writeFile(path.join(dir, `${ID}.jsonl`), `${JSON.stringify({ type: 'assistant', sessionId: ID, timestamp: '2030-01-01T12:00:00.000Z', message: { role: 'assistant' } })}\n`);
+    const cdir = path.join(codexRoot, '2030', '01', '01');
     await mkdir(cdir, { recursive: true });
-    await writeFile(path.join(cdir, `rollout-2026-11-11T12-00-01-${ID}.jsonl`), `${JSON.stringify({ type: 'session_meta', timestamp: '2026-11-11T12:00:01.000Z', payload: { id: ID, cwd: '/codex', source: 'cli' } })}\n`);
+    await writeFile(path.join(cdir, `rollout-2030-01-01T12-00-01-${ID}.jsonl`), `${JSON.stringify({ type: 'session_meta', timestamp: '2030-01-01T12:00:01.000Z', payload: { id: ID, cwd: '/codex', source: 'cli' } })}\n`);
     const idx = index();
     await idx.start();
     expect(idx.index(session({ provider: 'qwen' }))?.provider).toBe('qwen');
@@ -93,20 +93,20 @@ describe('log index: Qwen Code', () => {
     await create();
     await waitFor(() => idx.index(session()) !== undefined, create);
     const before = idx.index(session())?.records ?? 0;
-    const line = `${JSON.stringify({ uuid: 'zz', sessionId: ID, timestamp: '2026-11-11T14:00:00.000Z', type: 'user', provenance: 'real_user', cwd: CWD, message: { parts: [{ text: 'more' }] } })}\n`;
+    const line = `${JSON.stringify({ uuid: 'zz', sessionId: ID, timestamp: '2030-01-01T14:00:00.000Z', type: 'user', provenance: 'real_user', cwd: CWD, message: { parts: [{ text: 'more' }] } })}\n`;
     await appendFile(file, line);
     await waitFor(() => (idx.index(session())?.records ?? 0) > before, () => Promise.resolve());
   }, 40_000);
 
   it('finds two bound UUIDs in one cwd when a populated history root appears after start', async () => {
-    const idB = '77777777-7777-4777-8777-777777777777';
+    const idB = '00000000-0000-4000-8000-000000000004';
     const home = path.join(qwenRoot, 'cold-home');
     const root = path.join(home, 'projects');
     const stagedHome = path.join(qwenRoot, 'staged-home');
     const relativeChats = path.join('projects', '-work-project', 'chats');
     const chats = path.join(stagedHome, relativeChats);
     const entry = (id: string, title: string): string => JSON.stringify({
-      uuid: title, sessionId: id, timestamp: '2026-11-11T14:00:00.000Z', type: 'user',
+      uuid: title, sessionId: id, timestamp: '2030-01-01T14:00:00.000Z', type: 'user',
       provenance: 'real_user', cwd: CWD, message: { parts: [{ text: title }] },
     }) + '\n';
     await mkdir(chats, { recursive: true });
@@ -150,7 +150,7 @@ describe('log index: Qwen Code', () => {
     const file = await place();
     const idx = index();
     await idx.start();
-    await appendFile(file, `${JSON.stringify({ uuid: 'yy', sessionId: ID, timestamp: '2026-11-11T14:00:00.000Z', type: 'assistant', cwd: CWD, model: 'm2', message: { parts: [{ text: 'x' }] } })}\n`);
+    await appendFile(file, `${JSON.stringify({ uuid: 'yy', sessionId: ID, timestamp: '2030-01-01T14:00:00.000Z', type: 'assistant', cwd: CWD, model: 'm2', message: { parts: [{ text: 'x' }] } })}\n`);
     await idx.reindex(file);
     expect(idx.index(session())).toMatchObject({ provider: 'qwen', primaryModel: expect.any(String) });
     expect(idx.index(session())?.models).toHaveProperty('m2');

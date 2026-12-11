@@ -1,11 +1,10 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { activityOf } from './activity.js';
 import { eventRecordOf, openEvents } from './events.js';
 
-const FIXTURE = path.resolve(import.meta.dirname, '../feed/qwen/__fixtures__/hook-payloads.jsonl');
 const AT = '2026-11-11T13:20:00.000Z';
 const NOW = Date.parse('2026-11-11T13:20:10.000Z');
 
@@ -77,8 +76,13 @@ describe('replay of a qwen journal', () => {
     expect(result.waitingFor).toBe('s-03');
   });
 
-  it('the recorded fixture: the empty prompt ends neither the turn nor the idle after Stop', async () => {
-    const raw = (await readFile(FIXTURE, 'utf8')).split('\n').filter((l) => l.trim() !== '');
+  it('the empty tool follow-up does not restart the turn', async () => {
+    const raw = [
+      { hook_event_name: 'SessionStart', source: 'startup' }, ups('Check tools'),
+      { hook_event_name: 'PreToolUse', tool_name: 'run_shell_command', tool_use_id: 'call-1' },
+      { hook_event_name: 'PostToolUse', tool_name: 'run_shell_command', tool_use_id: 'call-1' },
+      ups(''), { hook_event_name: 'Stop' },
+    ].map((record) => JSON.stringify(record));
     const upIdx = raw.findIndex((l) => l.includes('"UserPromptSubmit"') && l.includes('"prompt":""'));
     expect(upIdx).toBeGreaterThan(0);
     await writeFile(path.join(dir, 'f.jsonl'), raw.slice(0, upIdx + 1).join('\n') + '\n');

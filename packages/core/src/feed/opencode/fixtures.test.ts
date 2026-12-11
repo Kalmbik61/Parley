@@ -7,9 +7,9 @@ const dir = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__');
 const FORBIDDEN = /\/Users\/|\/private\/|\/tmp\/|\/var\/folders\/|(?<!\/lab\/work)\/home\/|[A-Za-z]:\\\\|@privaterelay|password/i;
 
 describe('opencode fixtures', () => {
-  it('has the files and a README with the re-check list', () => {
-    expect(readdirSync(dir).sort()).toEqual(['README.md', 'events-more.jsonl', 'events-turn.jsonl', 'lab-events.sse.txt', 'lab-execute-error.json', 'lab-model-error.json', 'lab-turn.json', 'messages-mail.json', 'messages-main.json']);
-    expect(readFileSync(join(dir, 'README.md'), 'utf8')).toContain('To re-check against a runnable 2.2.7');
+  it('has the synthetic files and their README', () => {
+    expect(readdirSync(dir).sort()).toEqual(['README.md', 'events-more.jsonl', 'events-turn.jsonl', 'messages-mail.json', 'messages-main.json']);
+    expect(readFileSync(join(dir, 'README.md'), 'utf8')).toContain('Handwritten synthetic examples');
   });
   for (const file of readdirSync(dir).filter((f) => f !== 'README.md')) {
     it(`${file}: valid JSON without paths or user data`, () => {
