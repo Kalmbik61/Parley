@@ -11,7 +11,7 @@ import { useLayoutStore } from '../../layout/store.js';
 import { emptyLayout, PANEL_LIMITS } from '../../layout/tree.js';
 import { createFakeBridge, type FakeBridge } from '../../test-utils/fake-bridge.js';
 import { useBrowserStore } from '../store.js';
-import { resetServiceFeed, startServiceFeed, useServicePages } from './service-feed.js';
+import { resetServiceFeed, startServiceFeed, tabStateOf, useServicePages } from './service-feed.js';
 import { servicePath, wantedPages } from './service-path.js';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -290,5 +290,21 @@ describe('остановка', () => {
     await settle();
     expect(panelNow()?.pages.map((page) => page.id)).toEqual(['bp-aaaaaa']);
     expect(useServicePages.getState().states).toEqual({});
+  });
+});
+
+describe('tabStateOf', () => {
+  it('пустой заголовок — null, ошибка загрузки — loadFailed, остальные поля как есть', () => {
+    expect(tabStateOf(pageState(WORK, 'bp-aaaaaa', { title: '', webContentsId: 42, favicon: 'data:image/png;base64,AA', loading: true, canGoBack: true, canGoForward: true, crashed: true }))).toEqual({
+      title: null,
+      favicon: 'data:image/png;base64,AA',
+      loading: true,
+      canGoBack: true,
+      canGoForward: true,
+      crashed: true,
+      webContentsId: 42,
+      loadFailed: false,
+    });
+    expect(tabStateOf(pageState(WORK, 'bp-aaaaaa', { loadError: { code: -105, description: 'x', url: 'http://localhost:3000/' } }))).toMatchObject({ title: 'Title', loadFailed: true });
   });
 });

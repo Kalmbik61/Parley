@@ -11,7 +11,7 @@ import type { ParleyBridge } from '../../../shared/bridge.js';
 import type { AgentActivity, ServicePagesSnapshot, ServicePageState } from '../../../shared/browser-types.js';
 import { withServicePanels } from '../../layout/panels.js';
 import { useLayoutStore } from '../../layout/store.js';
-import { useBrowserStore } from '../store.js';
+import { useBrowserStore, type BrowserTabState } from '../store.js';
 import { agentOpenedPage } from './actions.js';
 import { setServicePath, wantedPages } from './service-path.js';
 
@@ -44,10 +44,9 @@ function forgetPage(pageId: string): void {
   useBrowserStore.getState().remove(pageId);
 }
 
-function applyState(workKey: string, state: ServicePageState): void {
-  if (!asked.has(workKey) || !pageIdsOf(snapshots.get(workKey)).has(state.pageId)) return;
-  useServicePages.setState((current) => ({ states: { ...current.states, [state.pageId]: state } }));
-  useBrowserStore.getState().update(state.pageId, {
+/** Поля состояния страницы сервиса, которые окно держит в записи вкладок (`useBrowserStore`). */
+export function tabStateOf(state: ServicePageState): Partial<BrowserTabState> {
+  return {
     title: state.title === '' ? null : state.title,
     favicon: state.favicon,
     loading: state.loading,
@@ -56,7 +55,13 @@ function applyState(workKey: string, state: ServicePageState): void {
     crashed: state.crashed,
     webContentsId: state.webContentsId,
     loadFailed: state.loadError !== null,
-  });
+  };
+}
+
+function applyState(workKey: string, state: ServicePageState): void {
+  if (!asked.has(workKey) || !pageIdsOf(snapshots.get(workKey)).has(state.pageId)) return;
+  useServicePages.setState((current) => ({ states: { ...current.states, [state.pageId]: state } }));
+  useBrowserStore.getState().update(state.pageId, tabStateOf(state));
 }
 
 function applySnapshot(bridge: ParleyBridge, snapshot: ServicePagesSnapshot): void {

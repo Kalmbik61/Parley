@@ -75,12 +75,15 @@ import { useDevtoolsFeed } from './devtools/use-devtools-feed.js';
 import { FindBar } from './FindBar.js';
 import { applyAgentActivity, createFocusLender, isLendingFocus, useAgentActivity } from './agent-activity.js';
 import { reportAgentPage } from './panel/agent-registry.js';
-import { moveTabToPanel, pausePanel } from './panel/actions.js';
+import { focusPanelPage, moveTabToPanel, pausePanel } from './panel/actions.js';
 import { MoveToMenu } from './panel/MoveToMenu.js';
+import { tabStateOf, useServicePages } from './panel/service-feed.js';
+import { useServicePath } from './panel/service-path.js';
+import { MirrorPage, type PageView } from './MirrorPage.js';
 import { fitArea, panelHeight, STAGE, stageBox, type FieldSize } from './stage.js';
 import { clearAddressFocus, toggleBrowserMode, useBrowserStore, wantsAddressFocus, type BrowserTabState } from './store.js';
 import { layoutUrl } from './url.js';
-import { useViewport } from './use-viewport.js';
+import { useViewport, type AppliedViewport } from './use-viewport.js';
 
 /** Методы `<webview>` Electron, которые зовёт окно; до `dom-ready` они бросают. */
 interface WebviewElement extends HTMLElement {
@@ -181,11 +184,25 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
   const tabId = place.kind === 'tab' ? place.tabId : place.pageId;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef<WebviewElement | null>(null);
+  // Страница панели на пути страниц сервиса живёт в main: поверхность показывает её зеркало и ведёт командами.
+  const service = useServicePath();
+  const mirrored = place.kind === 'panel' && service !== null;
+  // Ручка страницы: у вкладки это сам `<webview>`, у зеркала — `MirrorPage`. Слушатели `<webview>` держат сам узел.
+  const viewRef = useRef<PageView | null>(null);
+  const webviewRef = useRef<WebviewElement | null>(null);
   const readyRef = useRef(false);
   // Адрес вкладки уже открывали после захвата (спайк 0.1): повторные dom-ready страницы его не открывают.
   const firstPageRef = useRef(false);
   const state = useBrowserStore((store) => store.tabs[tabId]) ?? IDLE;
+  // Состояние страницы сервиса из ленты; не зеркало — нейтральное `undefined`.
+  const serviceState = useServicePages((store) => (mirrored ? store.states[tabId] : undefined));
+  const serviceStateRef = useRef(serviceState);
+  serviceStateRef.current = serviceState;
+  // Запись окна стирается при размонтировании поверхности, а лента повторно её не пишет: поверхность пишет её сама.
+  useEffect(() => {
+    if (!mirrored || serviceState === undefined) return;
+    useBrowserStore.getState().update(tabId, tabStateOf(serviceState));
+  }, [mirrored, tabId, serviceState]);
   const pageContext = usePageContext({
     bridge,
     workKey,
@@ -361,6 +378,14 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
     currentAuthIdRef.current = null;
     setAuthRequest(null);
   }, [state.webContentsId]);
+  // Страница сервиса: события `browser:auth-request` у неё нет, запрос лежит в её состоянии. Эффект стоит после сброса по гостю.
+  const serviceAuthId = serviceState?.authRequest?.requestId;
+  useEffect(() => {
+    if (!mirrored) return;
+    const request = serviceStateRef.current?.authRequest ?? null;
+    currentAuthIdRef.current = request === null ? null : request.requestId;
+    setAuthRequest(request);
+  }, [mirrored, serviceAuthId, state.webContentsId]);
   // Ответ не дошёл до main (мост отказал): запрос остаётся с ошибкой — иначе вызов Chromium висел бы, а человек не видел бы формы.
   const [authFailed, setAuthFailed] = useState(false);
   useEffect(() => {
@@ -412,6 +437,13 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
     currentCertIdRef.current = null;
     setCertRequest(null);
   }, [state.webContentsId]);
+  const serviceCertId = serviceState?.certRequest?.requestId;
+  useEffect(() => {
+    if (!mirrored) return;
+    const request = serviceStateRef.current?.certRequest ?? null;
+    currentCertIdRef.current = request === null ? null : request.requestId;
+    setCertRequest(request);
+  }, [mirrored, serviceCertId, state.webContentsId]);
   const [certFailed, setCertFailed] = useState(false);
   useEffect(() => {
     setCertFailed(false);
@@ -473,13 +505,22 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
 
   // Журнал гостя: снимок на dom-ready и при открытии панели, дальше — пачки своего гостя (Фокус ревью 4).
   useDevtoolsFeed(bridge, tabId, state.webContentsId, devtools.open);
-  const { applied, failed: viewportFailed, retry: retryViewport } = useViewport({
+  // У зеркала эмуляцию размера ставит main: хуку нейтральный гость, а `applied` считается на месте по рамке поля.
+  const { applied: emulated, failed: emulatedFailed, retry: retryViewport } = useViewport({
     bridge,
-    webContentsId: state.webContentsId,
+    webContentsId: mirrored ? null : state.webContentsId,
     viewport,
     field,
     captureLost: devtools.capture === 'unavailable',
   });
+  let mirrorApplied: AppliedViewport | null = null;
+  if (viewport !== null && field !== null) {
+    const size = viewportSize(viewport);
+    const area = fitArea(field);
+    mirrorApplied = { spec: viewport, scale: Math.min(1, area.width / size.width, area.height / size.height) };
+  }
+  const applied = mirrored ? mirrorApplied : emulated;
+  const viewportFailed = mirrored ? false : emulatedFailed;
   const stage = applied === null || field === null ? null : stageBox(field, applied.spec, applied.scale);
   // Касания включаются с новым документом (спайк 0.3): мобильный размер на странице без них — подсказка «Reload».
   // `docMobile` — как была настроена эмуляция в момент, когда открылся документ вкладки; null — документа ещё нет
@@ -509,13 +550,14 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
   }, [visible]);
 
   const setView = useCallback((node: HTMLElement | null) => {
-    viewRef.current = node as WebviewElement | null;
+    webviewRef.current = node as WebviewElement | null;
+    viewRef.current = webviewRef.current;
   }, []);
 
-  // События `<webview>` React не знает — только `addEventListener`.
+  // События `<webview>` React не знает — только `addEventListener`. Зеркалу они не нужны: страницу ведёт main.
   useEffect(() => {
-    const view = viewRef.current;
-    if (src === null || view === null) return;
+    const view = webviewRef.current;
+    if (mirrored || src === null || view === null) return;
     readyRef.current = false;
     const update = (patch: Partial<BrowserTabState>): void => useBrowserStore.getState().update(tabId, patch);
     const history = (): void => {
@@ -623,7 +665,7 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
     return () => {
       for (const [type, listener] of Object.entries(listeners)) view.removeEventListener(type, listener);
     };
-  }, [bridge, src, tabId, workKey, patchPage]);
+  }, [bridge, src, tabId, workKey, patchPage, mirrored]);
 
   // Favicon качает main (CSP окна внешних картинок не пускает) и шлёт всем вкладкам окна; своя — по id гостя.
   useEffect(
@@ -645,9 +687,10 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
   const lenderRef = useRef<ReturnType<typeof createFocusLender> | null>(null);
   useEffect(() => {
     const id = state.webContentsId;
-    if (id === null) return undefined;
+    // У зеркала фокус не одалживается: ввод агента идёт мимо окна.
+    if (mirrored || id === null) return undefined;
     const lender = createFocusLender({
-      view: () => viewRef.current,
+      view: () => webviewRef.current,
       webContentsId: id,
       ready: (requestId, ok) => {
         bridge.browser.agentFocusReady(requestId, ok).catch((error: unknown) => console.warn('[parley] agentFocusReady failed', error));
@@ -658,7 +701,7 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
       lender.dispose();
       if (lenderRef.current === lender) lenderRef.current = null;
     };
-  }, [bridge, state.webContentsId]);
+  }, [bridge, state.webContentsId, mirrored]);
   // Агент поставил размер страницы (`browser:agent-resize`): он ложится в раскладку, как выбор человека.
   const setViewportRef = useRef<(next: ViewportSpec | null) => void>(() => undefined);
   useEffect(
@@ -676,6 +719,8 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
         const own = useBrowserStore.getState().tabs[tabId]?.webContentsId ?? null;
         if (own === null || event.webContentsId !== own) return;
         applyAgentActivity(event);
+        // У зеркала нет ни размера снимка, ни одалживания фокуса: страница в main.
+        if (mirrored) return;
         if (event.phase === 'end') {
           setAgentCapture(null);
           lenderRef.current?.restore(event.focus?.id);
@@ -684,7 +729,7 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
           if (event.focus !== undefined) lenderRef.current?.borrow(event.focus.id);
         }
       }),
-    [bridge, tabId],
+    [bridge, tabId, mirrored],
   );
 
   useEffect(() => {
@@ -719,8 +764,26 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
 
   useEffect(() => () => useBrowserStore.getState().remove(tabId), [tabId]);
 
+  // Человек занят на странице сервиса (Select или Annotate): main отвечает агенту `human_busy`. Шлётся только смена; ушёл
+  // занятым — снимается при размонтировании.
+  const humanBusy = state.mode !== 'off';
+  const busySentRef = useRef(false);
+  useEffect(() => {
+    if (!mirrored || humanBusy === busySentRef.current) return;
+    busySentRef.current = humanBusy;
+    service.browser.pageBusy(workKey, tabId, humanBusy).catch((error: unknown) => console.warn('[parley] pageBusy failed', error));
+  }, [mirrored, service, workKey, tabId, humanBusy]);
+  useEffect(() => {
+    if (!mirrored) return;
+    return () => {
+      if (!busySentRef.current) return;
+      busySentRef.current = false;
+      service.browser.pageBusy(workKey, tabId, false).catch((error: unknown) => console.warn('[parley] pageBusy failed', error));
+    };
+  }, [mirrored, service, workKey, tabId]);
+
   /** Метод живой страницы; до `dom-ready` Electron бросает — это не повод ронять окно. */
-  const onPage = (action: (view: WebviewElement) => unknown): void => {
+  const onPage = (action: (view: PageView) => unknown): void => {
     const view = viewRef.current;
     if (view === null) return;
     try {
@@ -732,6 +795,11 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
   };
 
   const navigate = (next: string): void => {
+    // Зеркало: адрес уходит как набран — пару `user:pass@` разбирает main, раскладку ведёт он же.
+    if (mirrored) {
+      onPage((view) => view.loadURL(next));
+      return;
+    }
     // `user:pass@` из адреса: грузится и пишется в раскладку адрес без пары, пара уходит в память main (basic-auth).
     const { url: clean, credentials } = splitUrlCredentials(next);
     const id = state.webContentsId;
@@ -779,6 +847,17 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
 
   // Размер вьюпорта (спека 2026-10-07, 4.2) — в раскладку: он переживает перезапуск; эмуляцию ставит useViewport.
   const setViewport = (next: ViewportSpec | null): void => {
+    // Зеркало: размер ставит main командой, новый размер вернётся снимком — раскладку не правим, `retryViewport` не нужен.
+    if (mirrored) {
+      if (sameViewport(next, viewport)) return;
+      service.browser.pageCommand(workKey, tabId, { kind: 'viewport', viewport: next }).then(
+        (result) => {
+          if (!result.ok) console.warn('[parley] viewport command refused', result);
+        },
+        (error: unknown) => console.warn('[parley] viewport command failed', error),
+      );
+      return;
+    }
     // Повторный выбор того же пресета не меняет ни раскладку, ни эмуляцию — если прошлая попытка удалась.
     // После отказа тот же выбор (в том числе Fit) шлёт команды заново.
     if (sameViewport(next, viewport)) {
@@ -834,7 +913,26 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
     if (state.webContentsId !== null) bridge.browser.agentStop(state.webContentsId).catch((error: unknown) => console.warn('[parley] agentStop failed', error));
   };
 
-  const live = src !== null && state.webContentsId !== null;
+  // Действия окна, которые зеркало забирает себе вместо корня поверхности (оно останавливает эти нажатия).
+  const onMirrorAction = (id: ActionId, repeat: boolean): void => {
+    if (id === 'browser.find') {
+      useBrowserStore.getState().update(tabId, { findOpen: true });
+    } else if (id === 'browser.zoomIn' || id === 'browser.zoomOut' || id === 'browser.zoomReset') {
+      const guest = state.webContentsId;
+      if (guest === null) return;
+      const step = id === 'browser.zoomIn' ? 1 : id === 'browser.zoomOut' ? -1 : 0;
+      bridge.browser.zoom(guest, step).catch((error: unknown) => console.warn('[parley] zoom failed', error));
+    } else if (id === 'browser.select' || id === 'browser.annotate') {
+      // Как в корне: удержанная клавиша шлёт автоповтор, режим переключает только первое нажатие.
+      if (!repeat) toggleBrowserMode(tabId, id === 'browser.select' ? 'select' : 'annotate');
+    } else if (id === 'browser.console') {
+      useDevtoolsStore.getState().show(tabId, 'console');
+    } else if (id === 'browser.devtools') {
+      useDevtoolsStore.getState().toggle(tabId);
+    }
+  };
+
+  const live = mirrored ? state.webContentsId !== null : src !== null && state.webContentsId !== null;
   const panel = panelHeight(devtoolsHeight, rootHeight);
   const commitPanelHeight = (height: number): void => {
     // Клик по ручке без сдвига не должен превращать 40 % по умолчанию в сохранённое число.
@@ -915,7 +1013,19 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
         data-agent-acting={place.kind === 'panel' && agent.acting !== null ? 'true' : undefined}
         className={cn('relative min-h-0 flex-1 overflow-hidden', stage !== null && 'bg-muted', place.kind === 'panel' && agent.acting !== null && 'ring-2 ring-inset ring-primary')}
       >
-        {src === null ? (
+        {mirrored ? (
+          // Страница сервиса живёт в main: на месте `<webview>` и заглушки — зеркало, в том числе у страницы без адреса.
+          <MirrorPage
+            ref={viewRef}
+            bridge={service}
+            workKey={workKey}
+            pageId={place.pageId}
+            visible={visible}
+            stage={stage}
+            onAction={onMirrorAction}
+            onFocus={() => focusPanelPage(place.pageId)}
+          />
+        ) : src === null ? (
           <div data-testid="browser-placeholder" className="h-full w-full bg-background" />
         ) : (
           // Белая подложка: гость прозрачен, и страница без своего фона легла бы на тёмную тему окна. При эмуляции —
@@ -939,11 +1049,15 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
           </div>
         ) : null}
         {place.kind === 'panel' && agent.dot !== null ? (
-          // Точка клика агента: рисует окно поверх `<webview>`, не скрипт в госте. Точка уже в пикселях `<webview>`.
+          // Точка клика агента: рисует окно поверх `<webview>`, не скрипт в госте. Точка уже в пикселях `<webview>`; у зеркала —
+          // в пикселях страницы, и рамка её уменьшает по `scale`.
           <div
             data-testid="agent-dot"
             className="pointer-events-none absolute z-10 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-background"
-            style={{ left: (stage?.left ?? 0) + agent.dot.x, top: (stage?.top ?? 0) + agent.dot.y }}
+            style={{
+              left: (stage?.left ?? 0) + agent.dot.x * (mirrored ? (applied?.scale ?? 1) : 1),
+              top: (stage?.top ?? 0) + agent.dot.y * (mirrored ? (applied?.scale ?? 1) : 1),
+            }}
           />
         ) : null}
         {stage === null ? null : (
