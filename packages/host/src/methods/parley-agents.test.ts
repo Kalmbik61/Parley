@@ -391,7 +391,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     const t = setup();
     for (const mode of ['session', 'own'] as const) {
       await seed(`agent-${mode}`, agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode }));
-      await expect(t.run('agents.runNow', now({ stem: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: mode === 'session' ? 'Update Parley to run this agent' : "This agent's mode comes with a later update" });
+      await expect(t.run('agents.runNow', now({ stem: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: 'Update Parley to run this agent' });
     }
     expect(t.providers).not.toHaveBeenCalled();
     expect(t.runs.list({})).toEqual([]);

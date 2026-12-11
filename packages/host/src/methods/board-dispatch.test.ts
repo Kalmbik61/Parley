@@ -1,9 +1,12 @@
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, boardTake, createWork, markBoardReview, openMemoryDb, readBoardItems, readParleyAgent, updateBacklogItem } from '@parley/core';
 import { METHODS, dispatchView } from '@parley/protocol';
+import type { ProviderEntry } from '@parley/core';
 import type { BoardDispatchMethodName, BoardDispatchMethodResults, Params, Result } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
 import { createDispatchStore } from '../board/dispatch-store.js';
@@ -11,7 +14,7 @@ import { remoteMayReceive } from '../client.js';
 import { createBoardDispatcher } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import { createParleyAgentsHandlers, dispatchAgentCard } from './parley-agents.js';
-import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
+import { agentModesFor, type AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
 import { createAgentRuns } from '../parley-agents/runs.js';
 import { createBacklogHandlers } from './backlog.js';
@@ -405,5 +408,60 @@ describe('agents.runNow session cards', () => {
     const { items } = await t.snapshot();
     expect(items.map(item => item.title)).toEqual(edited ? ['Human edit'] : []);
     expect(t.store.listProject(project)).toEqual([]);
+  });
+});
+
+describe('agents.runNow own cards (задача 11.2 плана agents v2)', () => {
+  async function ownRun() {
+    const board = build();
+    const home = process.env['PARLEY_HOME']!;
+    const work = await createWork(project, { title: 'Work' });
+    await promisify(execFile)('git', ['init', '-q', project]);
+    await mkdir(agentsDir(home), { recursive: true });
+    for (const [stem, mode] of [['fixer', 'own'], ['reviewer', 'session']] as const) {
+      await writeFile(path.join(agentsDir(home), `${stem}.md`), agentFileText({ name: stem, description: stem, instructions: 'Do it.', tools: [], mode }));
+    }
+    const custom = { ...PROVIDERS.claude, id: 'custom-claude-2', label: 'Second account', runner: { ...PROVIDERS.claude.runner, configDir: '/x' } };
+    const registry: Record<string, ProviderEntry> = { claude: PROVIDERS.claude, glm: PROVIDERS.glm, 'custom-claude-2': custom };
+    const readiness = vi.fn(async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') =>
+      (await agentModesFor(entry, { ready: async () => null, version: () => '2.1.345' }))[mode]);
+    const handlers = createParleyAgentsHandlers(home, {
+      runs: createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() }),
+      providers: async () => registry, ready: async () => null, projectKnown: p => p === project,
+      session: { readiness, dispatcher: board.dispatcher },
+    });
+    const run = (over: Partial<Params<'agents.runNow'>> = {}) => {
+      const input = METHODS['agents.runNow'].parse({
+        stem: 'fixer', workId: work.work.id, projectPath: project, provider: 'claude', accept: ['run', 'card'], task: 'Fix the bug', ...over,
+      });
+      return (handlers['agents.runNow'] as unknown as (p: Params<'agents.runNow'>) => Promise<Result<'agents.runNow'>>)(input);
+    };
+    const snapshot = () => board.backlog['backlog.get']({ projectPath: project });
+    return { ...board, readiness, run, snapshot };
+  }
+
+  it('Run агента own — карточка и запись диспетчера без worktree даже в хранилище git', async () => {
+    const t = await ownRun();
+    const card = await t.run();
+    if (card.kind !== 'card') throw new Error('Expected a card');
+    expect(t.readiness).toHaveBeenCalledWith(PROVIDERS.claude, 'own');
+    expect(t.store.get(card.dispatchId)).toMatchObject({ target: { kind: 'role', role: 'parley:fixer' }, worktree: false, state: 'waiting' });
+    // Агент session в том же проекте по-прежнему получает worktree: правило касается только own.
+    const session = await t.run({ stem: 'reviewer' });
+    if (session.kind !== 'card') throw new Error('Expected a card');
+    expect(t.store.get(session.dispatchId)).toMatchObject({ worktree: true });
+  });
+
+  it.each(['glm', 'custom-claude-2'])('%s для агента own — отказ до карточки', async provider => {
+    const t = await ownRun();
+    await expect(t.run({ provider })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('cannot work in a separate copy') });
+    expect((await t.snapshot()).file.exists).toBe(false);
+    expect(t.store.listProject(project)).toEqual([]);
+  });
+
+  it('без accept run и card — отказ, как у session', async () => {
+    const t = await ownRun();
+    await expect(t.run({ accept: [] })).rejects.toMatchObject({ code: 'bad_request' });
+    expect((await t.snapshot()).file.exists).toBe(false);
   });
 });

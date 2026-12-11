@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addSession,
   addRoom,
+  agentFileText,
+  agentsDir,
   applyAgentSwitch,
   buildRoleCatalog,
   codexModelsFile,
@@ -3923,5 +3925,90 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     } finally {
       await service.stopAll();
     }
+  });
+});
+
+
+describe('сессия доски для агента own (задача 11.2 плана agents v2)', () => {
+  const versions = (claude: string | null): ProviderVersions => ({ ready: Promise.resolve(), get: () => claude, fresh: async () => claude });
+
+  async function setup(version: string | null = '2.1.345') {
+    vi.stubEnv('PARLEY_HOME', await mkdtemp(path.join(tmpdir(), 'parley-own-home-')));
+    const dir = agentsDir();
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'fixer.md'), agentFileText({ name: 'Fixer', description: 'Fixes', tools: [], instructions: 'Fix the bug.', mode: 'own' }));
+    await writeFile(path.join(dir, 'helper.md'), agentFileText({ name: 'Helper', description: 'Helps', tools: [], instructions: 'Help.', mode: 'session' }));
+    const work = await createWork(project, { title: 'Own', goal: '' });
+    const clone = path.join(workPaths(project, work.work.id).dir, 'agent-copies', 'bd-001', '1', 'clone');
+    await mkdir(path.join(clone, '.parley-tmp'), { recursive: true });
+    const pty = createPtyManager(fakeHost());
+    const spawn = vi.spyOn(pty, 'start');
+    const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity(), { providerVersions: versions(version) });
+    const input = {
+      projectPath: project, workId: work.work.id, provider: 'claude', label: 'b-001 · Fixer', task: 'Fix the bug', parent: null,
+      launchBy: 'board' as const, deferLaunch: true, role: { source: 'parley' as const, name: 'fixer' }, worktree: false,
+      workspace: { kind: 'clone' as const, path: clone, branch: 'agent/b-001-1', sha: 'a'.repeat(40) },
+    };
+    return { work, clone, spawn, service, input };
+  }
+  const sessionsOf = async (workId: string) => (await readMap(project, workId)).sessions;
+
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('копию доска даёт только агенту own; агент own без копии и с worktree — отказ; карта пуста', async () => {
+    const { work, service, input } = await setup();
+    const withoutCopy = { ...input, workspace: undefined };
+    await expect(service.create({ ...input, role: { source: 'parley', name: 'helper' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may assign an autonomous workspace.' });
+    await expect(service.create({ ...input, role: { source: 'builtin', name: 'executor' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may assign an autonomous workspace.' });
+    await expect(service.create(withoutCopy)).rejects.toMatchObject({ code: 'bad_request', message: 'An agent that works on its own starts only in a separate copy of the project.' });
+    await expect(service.create({ ...input, worktree: true })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(service.create({ ...input, workspace: { kind: 'artifacts', path: input.workspace.path } })).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await sessionsOf(work.work.id)).toHaveLength(0);
+  });
+
+  it.each([
+    ['2.1.344', 'Update the Claude CLI to 2.1.345 or newer to work in a separate copy.'],
+    [null, 'Parley could not read the Claude CLI version.'],
+  ])('версия CLI %s — отказ до карты', async (version, text) => {
+    const { work, service, input } = await setup(version);
+    await expect(service.create(input)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining(text) });
+    expect(await sessionsOf(work.work.id)).toHaveLength(0);
+  });
+
+  it('GLM и claude со своими аргументами в providers.json — отказ до карты', async () => {
+    const { work, service, input } = await setup();
+    await expect(service.create({ ...input, provider: 'glm' })).rejects.toMatchObject({ code: 'bad_request' });
+    await writeFile(path.join(process.env.PARLEY_HOME!, 'providers.json'), JSON.stringify({ claude: { args: ['--mcp-config', '{mcpConfig}', '{prompt}'] } }));
+    await expect(service.create(input)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('custom command or custom arguments') });
+    expect(await sessionsOf(work.work.id)).toHaveLength(0);
+  });
+
+  it('запуск: копия как cwd, аргументы own, окружение по списку; продолжение и повторный запуск — отказ', async () => {
+    const { work, clone, spawn, service, input } = await setup();
+    for (const [name, value] of Object.entries({ SSH_AUTH_SOCK: '/tmp/agent.sock', GIT_ASKPASS: '/bin/askpass', GH_TOKEN: 'gh', GITHUB_TOKEN: 'gh2', CLAUDE_CONFIG_DIR: '/x/.claude', PARLEY_AGENT_TOKEN: 'agent', NPM_TOKEN: 'npm' })) vi.stubEnv(name, value);
+    try {
+      const ref = await service.create(input);
+      const session = (await sessionsOf(work.work.id)).find(row => row.id === ref.sessionId)!;
+      expect(session).toMatchObject({ origin: 'board', workspace: input.workspace, worktree: null });
+      await service.launch(ref, 'launch', { by: 'board' });
+      const options = spawn.mock.calls.at(-1)![1];
+      expect(options.cwd).toBe(clone);
+      const at = (flag: string) => options.args[options.args.indexOf(flag) + 1];
+      expect(at('--setting-sources')).toBe('');
+      expect(at('--tools')).toBe('Read,Write,Edit,NotebookEdit,Bash,ToolSearch');
+      expect(options.args).toContain('--strict-mcp-config');
+      expect(at('--permission-mode')).toBe('auto');
+      const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
+      expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
+      expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)']));
+      expect(settings).not.toHaveProperty('enabledMcpjsonServers');
+      const env = options.env!;
+      for (const name of ['SSH_AUTH_SOCK', 'GIT_ASKPASS', 'GH_TOKEN', 'GITHUB_TOKEN', 'CLAUDE_CONFIG_DIR', 'PARLEY_AGENT_TOKEN', 'NPM_TOKEN']) expect(env, name).not.toHaveProperty(name);
+      expect(env).toMatchObject({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', TMPDIR: path.join(clone, '.parley-tmp'), PATH: process.env.PATH, PARLEY_SESSION_ID: ref.sessionId });
+      await service.stop(ref);
+      await expect(service.launch(ref, 'resume', { by: 'human' })).rejects.toMatchObject({ code: 'conflict', message: 'A session that worked in a separate copy cannot be continued or woken.' });
+      await expect(service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'conflict' });
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally { await service.stopAll(); }
   });
 });
