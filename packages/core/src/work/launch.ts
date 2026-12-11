@@ -486,8 +486,6 @@ async function plan(
     skillListReduced: skillList !== undefined,
     nativeContextRevision,
     ...(agentRevision === undefined ? {} : { agentRevision }),
-    // Короткий набор инструментов — только у Codex: Claude читает файл `--mcp-config` (он ниже, без профиля).
-    ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
     // Роли и происхождение, которым хост откажет в start_recipe, не получают инструмент в списке (скрытие — не граница прав).
     ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
     env: process.env,
@@ -675,7 +673,6 @@ async function plan(
       nativeClaudeRole,
       guidance: systemGuidance(map, session.id, {
         skillNavigator: skillNavigator && !nativeClaudeRole && mcpRoute,
-        ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
         ...(skillList === undefined ? {} : { skillList }),
         // Цель стоит в брифе, который уйдёт тем же запуском (системным слоем или первым сообщением): дважды не нужна.
         omitGoal: brief !== null || (!resuming && mode !== 'new' && !quiet),
@@ -726,7 +723,8 @@ async function plan(
     if (!quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
-        notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): the task, rooms, roles or decisions were amended. Call get_map for the current state before continuing.`;
+        const what = loaded.changed?.length ? `${loaded.changed.join(', ')} changed` : 'the task, rooms, roles or decisions were amended';
+        notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): ${what}. Call get_map for the current state before continuing.`;
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');

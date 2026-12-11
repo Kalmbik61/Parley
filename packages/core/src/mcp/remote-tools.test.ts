@@ -157,7 +157,7 @@ describe('createRemoteToolRunner: инструменты агента через
     const { agent, seen } = await fakeHost((_req, res, entry) =>
       reply(res, 200, entry.body['op'] === 'list' ? ok({ tools: [{ name: 'get_map', inputSchema: { type: 'object' } }] }) : ok(TOOL_OK)));
     const threadId = '019a0c2e-5d3f-7b11-9c44-8e2f6a1b3c4d';
-    const runner = createRemoteToolRunner(agent, { toolProfile: 'short' });
+    const runner = createRemoteToolRunner(agent, { skillNavigator: true });
 
     expect((await runner.list()).map((tool) => tool.name)).toEqual(['get_map']);
     await runner.call('get_map', {}, { threadId });
@@ -165,8 +165,8 @@ describe('createRemoteToolRunner: инструменты агента через
     expect(seen.map((r) => r.url)).toEqual(['/agent/tools', '/agent/tools']);
     expect(seen.map((r) => r.method)).toEqual(['POST', 'POST']);
     expect(seen[0]!.authorization).toBe(`Bearer ${agent.token}`);
-    expect(seen[0]!.body).toEqual({ op: 'list', launch: { toolProfile: 'short' } });
-    expect(seen[1]!.body).toMatchObject({ op: 'call', name: 'get_map', args: {}, launch: { toolProfile: 'short' }, meta: { threadId } });
+    expect(seen[0]!.body).toEqual({ op: 'list', launch: { skillNavigator: true } });
+    expect(seen[1]!.body).toMatchObject({ op: 'call', name: 'get_map', args: {}, launch: { skillNavigator: true }, meta: { threadId } });
     expect(seen[1]!.body['callId']).toMatch(/^[0-9a-f-]{36}$/);
   });
 
@@ -175,7 +175,7 @@ describe('createRemoteToolRunner: инструменты агента через
       reply(res, 200, entry.body['op'] === 'list'
         ? ok({ tools: [{ name: 'archive_room', inputSchema: { type: 'object', properties: { room: { type: 'string' } }, required: ['room'] } }] })
         : ok({ content: [{ type: 'text', text: JSON.stringify({ roomId: 'r-01', alreadyArchived: false }) }] })));
-    const runner = createRemoteToolRunner(agent, { toolProfile: 'short' });
+    const runner = createRemoteToolRunner(agent, { skillNavigator: true });
 
     expect((await runner.list()).map((tool) => tool.name)).toEqual(['archive_room']);
     const result = await runner.call('archive_room', { room: 'r-01' }, { threadId: '019a0c2e-5d3f-7b11-9c44-8e2f6a1b3c4d' });
@@ -691,9 +691,9 @@ describe('строки диагностики в stderr процесса MCP (с
 describe('launchOf: снимок запуска из контекста сервера', () => {
   const base = { projectPath: '/p', workId: 'w-0001', workDir: '/p/.parley/works/w-0001', sessionId: 's-01', channel: false };
 
-  it('берёт только четыре поля запуска; чужих полей и пустых значений нет', () => {
-    expect(launchOf({ ...base, skillNavigator: true, skillListReduced: true, nativeContextRevision: 'r1', toolProfile: 'short', agent: { url: 'http://127.0.0.1:1/agent/browser', token: TOKEN }, pollMs: 40 }))
-      .toEqual({ skillNavigator: true, skillListReduced: true, nativeContextRevision: 'r1', toolProfile: 'short' });
+  it('берёт только поля запуска; чужих полей и пустых значений нет', () => {
+    expect(launchOf({ ...base, skillNavigator: true, skillListReduced: true, nativeContextRevision: 'r1', agent: { url: 'http://127.0.0.1:1/agent/browser', token: TOKEN }, pollMs: 40 }))
+      .toEqual({ skillNavigator: true, skillListReduced: true, nativeContextRevision: 'r1' });
     expect(launchOf(base)).toEqual({});
     expect(launchOf({ ...base, skillNavigator: false })).toEqual({ skillNavigator: false });
   });

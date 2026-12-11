@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { addMessage, addSession, removeSession } from './map.js';
 import { recipientsOf } from './letters.js';
 import { addRoom, archiveRoom, canReadRoom } from './rooms.js';
-import { agentDecisions, agentLetterVisible, agentThreadOf, decisionsOf, participantLabel, recentDecisions, sessionTag, threadMembersOf, threadOf } from './thread.js';
+import { agentDecisions, agentLetterVisible, agentThreadOf, decisionsOf, participantLabel, recentDecisions, sessionTag, threadOf } from './thread.js';
 import { HUMAN, type Message, type MessageKind, type WorkMap } from './types.js';
 import { mapLetterTx } from './letter-store.js';
 const lt = (map: Parameters<typeof mapLetterTx>[0]) => mapLetterTx(map).letters;
@@ -271,6 +271,5 @@ describe('agentLetterVisible', () => {
     for (const session of map.sessions) {
       expect(ids(agentDecisions(map, letters, session.id))).toEqual(ids(decisionsOf(agentThreadOf(map, session.id))));
     }
-    expect(threadMembersOf(map, 's-02')).toEqual(threadOf(map, 's-02').members);
   });
 });
