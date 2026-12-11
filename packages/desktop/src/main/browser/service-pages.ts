@@ -93,6 +93,8 @@ export interface ServicePages extends PageRegistry {
   unload(workKey: string, pageId: string): void;
   /** Убирает гостей страниц, которых больше нет в хранилище; с `keep` — ещё и гостей хозяев, для которых он отвечает `false` (записи остаются). */
   prune(keep?: (workKey: string, owner: BrowserOwner) => boolean): void;
+  /** Запись страницы из хранилища — тот же объект, что получают операции агента; страницы нет — `null`. Гостя не создаёт. */
+  record(workKey: string, pageId: string): PageRecord | null;
   /** Запись страницы с этим гостем; нет — `null`. */
   recordOf(webContentsId: number): PageRecord | null;
   /** Состояние страницы; только чтение: гостя не создаёт. Страницы нет в хранилище — `null`. */
@@ -549,6 +551,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       if (entry !== undefined) drop(entry);
     },
     prune,
+    record: (workKey, pageId) => find(workKey, pageId)?.record ?? null,
     recordOf,
     stateOf(workKey, pageId) {
       const stored = store.page(workKey, pageId);

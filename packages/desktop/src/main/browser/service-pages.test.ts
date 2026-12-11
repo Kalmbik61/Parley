@@ -886,6 +886,22 @@ describe('реестр сервиса: подготовка гостя и раз
     expect(host.guests[0]!.loadURL).not.toHaveBeenCalled();
   });
 
+  it('record: тот же объект, что получает операция агента; гостя не создаёт; страницы нет — null', () => {
+    const { pages, host } = setup();
+    const page = added();
+
+    // Первым спрашивает человек: операция агента получает уже заведённую им запись.
+    const record = pages.record(WORK, page.id);
+    expect(record).not.toBeNull();
+    expect(recordOf(pages, page)).toBe(record);
+    expect(pages.record(WORK, page.id)).toBe(record);
+    expect(host.create).not.toHaveBeenCalled();
+
+    expect(pages.record(WORK, 'bp-000000')).toBeNull();
+    store.remove(WORK, page.id);
+    expect(pages.record(WORK, page.id)).toBeNull();
+  });
+
   it('recordOf: запись страницы с этим гостем; чужой id и выгруженный гость — null', async () => {
     const { pages } = setup();
     const { page, record } = await opened(pages);

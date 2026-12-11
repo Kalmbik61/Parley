@@ -248,6 +248,18 @@ export interface ServicePageState {
   certRequest: BrowserCertRequest | null;
 }
 
+/** Команда человека странице сервиса; `viewport: null` снимает размер. */
+export type PageCommand =
+  | { kind: 'navigate'; url: string }
+  | { kind: 'back' }
+  | { kind: 'forward' }
+  | { kind: 'reload' }
+  | { kind: 'stop' }
+  | { kind: 'viewport'; viewport: ViewportSpec | null };
+
+/** Отказ действию человека: `unknown` — страницы нет в хранилище; остальное — текст причины для окна. */
+export type HumanResult = { ok: true } | { ok: false; reason: 'unknown' | 'limit' | 'bad-id' | 'bad-url' | 'not-loaded'; message?: string };
+
 // Интерфейс растёт вместе с мостом: pickStart и pickCancel — с 9.3a.
 export interface BrowserApi {
   /** null — выбор отменён: Esc, pickCancel, навигация главного фрейма, падение или закрытие страницы. */
