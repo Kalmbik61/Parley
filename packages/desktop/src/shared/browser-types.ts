@@ -376,9 +376,10 @@ export interface BrowserApi {
 }
 
 /** Кадр зеркала страницы сервиса (`browser:page-frame`). Следующий кадр main шлёт после `browser:page-frame-ack` с этим `seq`. */
+export interface PageFrame { workKey: string; pageId: string; seq: number; jpeg: Uint8Array }
+
 /** Файл, который человек скачал со страницы сервиса в папку загрузок (`browser:download-saved`). */
 export interface SavedDownload { name: string; path: string }
-export interface PageFrame { workKey: string; pageId: string; seq: number; jpeg: Uint8Array }
 
 /** Ввод человека на зеркале страницы. `fx`, `fy` — доли кадра. `modifiers`: Alt 1, Control 2, Meta 4, Shift 8. */
 export type PageInputEvent =
