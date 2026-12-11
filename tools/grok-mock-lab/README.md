@@ -120,9 +120,9 @@ not a new run against a Claude account. All 147 baseline tests passed across `pa
 | Scenario | Claude Code baseline | Grok evidence |
 | --- | --- | --- |
 | Two turns and reopen | Transcript reducer preserves separate user turns and tool identity rather than duplicating them on replay. | See custom model run and fresh-process resume. Validate Parley replay and dedup separately. |
-| Permission denied and allowed | `p2-permissions` holds a matching tool card and applies a decision to the pending hook. | See `session/request_permission`, dynamic option IDs and the two scratch file outcomes. |
-| Structured question | `p4-questions-plan` captures `AskUserQuestion`, options and answers, including a decision made elsewhere. | Use the native reverse request, not its mirrored tool card. |
-| Plan preview and mode | `p4-questions-plan` captures `ExitPlanMode` plan text separately from a regular permission. | Treat progress, the approval request and current-mode updates independently. |
+| Permission denied and allowed | Synthetic Claude hook examples hold a matching tool card and apply a decision to the pending hook. | See `session/request_permission`, dynamic option IDs and the two scratch file outcomes. |
+| Structured question | Synthetic Claude hook examples capture `AskUserQuestion`, options and answers, including a decision made elsewhere. | Use the native reverse request, not its mirrored tool card. |
+| Plan preview and mode | Synthetic Claude hook examples capture `ExitPlanMode` plan text separately from a regular permission. | Treat progress, the approval request and current-mode updates independently. |
 | First-turn MCP and room addressing | Claude mail fixtures cover inline mail and public/actor identity. `packages/desktop/e2e/room-decision.spec.ts` defines the room proposal contract separately. | Local MCP is a fixed marker, not the Parley room tool. Verify Parley actor identity, one delivery and room privacy independently. |
 | Cancel or late click | Pending-hook tests exercise per-request settlement and expiry. | The model cancellation is observed in ACP. Stale clicks, competing views and exact-once decisions are Parley's responsibility. |
 

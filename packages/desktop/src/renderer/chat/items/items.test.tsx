@@ -1,6 +1,5 @@
 /**
- * Элементы ленты вида «Chat» (план 2026-10-01, Task 3, п. 2) на настоящих фикстурах core: события хуков
- * проб разведки (`*.events.jsonl`) прогоняются через `applyHookEvent`, журналы — через
+ * Элементы ленты вида «Chat» (план 2026-10-01, Task 3, п. 2) на синтетических примерах: события хуков прогоняются через `applyHookEvent`, журналы — через
  * `feedFromTranscript` (модуль ленты core — по пути исходников, см. импорт). Плюс крайние случаи Review Focus 2: длинная команда и путь, результат 64 КБ,
  * дифф на 5 000 строк, агент с длинным описанием и 50 вложенными вызовами.
  */
@@ -39,14 +38,9 @@ function jsonl(name: string): Array<Record<string, unknown>> {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-/** Поток событий пробы через редьюсер core — как его соберёт хост из HTTP-хуков. */
-function replay(probe: string): FeedState {
-  let state = emptyFeedState();
-  for (const line of jsonl(`${probe}.events.jsonl`)) {
-    if (line['ev'] === undefined) continue;
-    state = applyHookEvent(state, line['ev'], new Date(line['t'] as number).toISOString()).state;
-  }
-  return state;
+/** Небольшой поток под конкретный вид строки ленты. */
+function replay(events: Record<string, unknown>[]): FeedState {
+  return events.reduce((state, event) => applyHookEvent(state, event, AT).state, emptyFeedState());
 }
 
 const transcript = (name: string): FeedState => feedFromTranscript(jsonl(`${name}.jsonl`));
@@ -110,9 +104,9 @@ afterEach(() => {
   if (originalOffsetHeight !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
 });
 
-describe('лента на фикстурах core', () => {
-  it('p1: промпт, текст ответа Markdown и черта конца хода', () => {
-    const { items } = replay('p1-stream');
+describe('лента на синтетических примерах', () => {
+  it('промпт, текст ответа Markdown и черта конца хода', () => {
+    const { items } = replay([{ hook_event_name: 'UserPromptSubmit', prompt: 'Say hello' }, { hook_event_name: 'Stop', last_assistant_message: '**Hello**' }]);
     renderFeed(items);
     // Число строк каждого вида — столько же, сколько элементов этого вида в ленте пробы.
     const count = (kind: FeedItem['kind']): number => items.filter((item) => item.kind === kind).length;
@@ -125,8 +119,8 @@ describe('лента на фикстурах core', () => {
     expect(screen.queryByTestId('chat-streaming')).toBeNull();
   });
 
-  it('p2: вызов Bash и снятая карточка разрешения — «Answered in the terminal», без кнопок решения', () => {
-    const { items } = replay('p2-permissions');
+  it('вызов Bash и снятая карточка разрешения — «Answered in the terminal», без кнопок решения', () => {
+    const { items } = replay([{ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'ls' } }, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'call-1', tool_input: { command: 'ls' }, tool_response: 'file.txt' }]);
     renderFeed(items);
     // Лента виртуальная: сверяем строки, что в DOM, с их элементами по `data-feed-id`.
     const rendered = new Set([...document.querySelectorAll('[data-feed-id]')].map((row) => row.getAttribute('data-feed-id')));
@@ -142,8 +136,8 @@ describe('лента на фикстурах core', () => {
     expect(screen.queryByRole('button', { name: /allow|deny/i })).toBeNull();
   });
 
-  it('p4: карточки вопроса и плана — вид и сводка (вопрос)', () => {
-    const { items } = replay('p4-questions-plan');
+  it('карточки вопроса и плана — вид и сводка (вопрос)', () => {
+    const { items } = replay([{ hook_event_name: 'PreToolUse', tool_use_id: 'q1', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Color?', header: 'Color', options: [{ label: 'Blue', description: 'Blue' }], multiSelect: false }] } }, { hook_event_name: 'PreToolUse', tool_use_id: 'plan-1', tool_name: 'ExitPlanMode', tool_input: { plan: 'Create a file.' } }]);
     renderFeed(items);
     const kinds = screen.getAllByTestId('chat-card').map((card) => card.getAttribute('data-card-kind'));
     expect(kinds).toContain('question');
@@ -151,7 +145,7 @@ describe('лента на фикстурах core', () => {
   });
 
   it('p5b журнал: вызов Edit с диффом -beta/+gamma, номера строк и цвета ревью', () => {
-    const { items } = transcript('transcript-p5b-write');
+    const { items } = transcript('synthetic-write');
     renderFeed(items, 'off');
     const edits = screen.getAllByTestId('chat-tool').filter((row) => row.querySelector('[data-tool-name]')?.textContent === 'Edit');
     expect(edits).toHaveLength(1);
@@ -169,8 +163,8 @@ describe('лента на фикстурах core', () => {
     expect(added.textContent).toMatch(/^2/);
   });
 
-  it('p6b: карточка агента Explore, «agent reported» — служебная строка, а не промпт', () => {
-    const { items } = replay('p6b-subagents');
+  it('карточка агента Explore, «agent reported» — служебная строка, а не промпт', () => {
+    const { items } = replay([{ hook_event_name: 'PreToolUse', tool_use_id: 'call-1', tool_name: 'Agent', tool_input: { description: 'List project files', subagent_type: 'Explore' } }, { hook_event_name: 'PostToolUse', tool_use_id: 'call-1', tool_name: 'Agent', tool_input: {}, tool_response: { agentId: 'agent-1', status: 'completed', content: [{ type: 'text', text: 'Found file.txt' }] } }, { hook_event_name: 'UserPromptSubmit', prompt: '<task-notification><task-id>agent-1</task-id><status>completed</status><summary>Files listed</summary></task-notification>' }]);
     renderFeed(items, 'off');
     const card = screen.getByTestId('chat-agent');
     expect(card.textContent).toContain('List project files');
@@ -212,7 +206,7 @@ describe('лента на фикстурах core', () => {
       { id: 'n3', at: AT, kind: 'notice', notice: { type: 'model-switch', from: 'a', to: 'b', source: 'user' } },
       { id: 'n4', at: AT, kind: 'notice', notice: { type: 'session-end', reason: 'exit' } },
       { id: 'e', at: AT, kind: 'error', error: 'rate_limit', message: 'Too many requests' },
-      { id: 'u', at: AT, kind: 'turn', durationMs: 4648 },
+      { id: 'u', at: AT, kind: 'turn', durationMs: 1000 },
     ]);
     expect(screen.getByTestId('chat-prompt').textContent).toBe(`look${S.chat.images(2)}`);
     expect(screen.getAllByTestId('chat-notice').map((row) => row.textContent)).toEqual([
@@ -654,7 +648,7 @@ describe('AgentItem', () => {
 
   it('«Show transcript» зовёт feed.snapshot с agentId и рисует ленту субагента; второе нажатие сворачивает', async () => {
     renderAgent(agent({ status: 'done' }), true);
-    const sub = transcript('transcript-p6b-agent-ad2fe21e96ffde3ba');
+    const sub = transcript('synthetic-agent');
     bridge.setHandler('feed.snapshot', () => ({ items: [...sub.items], revision: 0, schemaVersion: 1 }));
     fireEvent.click(screen.getByRole('button', { name: S.chat.showTranscript }));
     expect(bridge.calls).toContainEqual({ method: 'feed.snapshot', params: { ref: REF, agentId: 'ag1' } });

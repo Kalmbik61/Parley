@@ -14,7 +14,7 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * — несуществующий путь (проба даёт null): настоящие CLI в E2E не запускаются никогда.
  *
  * Хост хуков ленты стабу не пишет, поэтому лента берётся севом из журнала: в корень истории прогона
- * (`PARLEY_CLAUDE_PROJECTS_DIR`) кладётся настоящий журнал пробы p5b с `providerSessionId` сессии,
+ * (`PARLEY_CLAUDE_PROJECTS_DIR`) кладётся синтетический журнал правок с `providerSessionId` сессии,
  * индекс логов хоста подхватывает его наблюдателем, и снимок ленты сеет из него промпты, вызовы
  * `Write`/`Edit` с диффом и текст ответа.
  *
@@ -29,9 +29,9 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubAgent = path.resolve(dirname, 'stub-echo-agent.mjs');
 const stubCodex = path.resolve(dirname, 'stub-codex-agent.mjs');
-const transcript = path.resolve(dirname, '../../core/src/feed/fixtures/transcript-p5b-write.jsonl');
-/** `sessionId` записей журнала пробы p5b. */
-const TRANSCRIPT_SESSION_ID = 'a879774d-1db9-4645-af69-cab9e03df081';
+const transcript = path.resolve(dirname, '../../core/src/feed/fixtures/synthetic-write.jsonl');
+/** Выдуманный `sessionId` синтетического журнала. */
+const TRANSCRIPT_SESSION_ID = 'sess-1';
 const shots = path.resolve(dirname, '../../../.omc/reviews/shots');
 
 interface Ref {
@@ -144,7 +144,7 @@ test.describe('вид Chat вкладки сессии (план 2026-10-01, Tas
     if (historyRoot === undefined) throw new Error('нет PARLEY_CLAUDE_PROJECTS_DIR — global-setup не отработал');
     const dir = path.join(historyRoot, `-e2e-chat-${ref.sessionId}-${Date.now()}`);
     await mkdir(dir, { recursive: true });
-    // Индекс логов узнаёт сессию по `sessionId` записей, а не по имени файла: id пробы заменяется на свой.
+    // Индекс логов узнаёт сессию по `sessionId` записей, а не по имени файла: выдуманный id заменяется на свой.
     const records = (await readFile(transcript, 'utf8')).replaceAll(TRANSCRIPT_SESSION_ID, providerSessionId);
     await writeFile(path.join(dir, `${providerSessionId}.jsonl`), records);
     // Индекс логов хоста узнаёт журнал наблюдателем; пока не узнал — снимок пуст и сев повторится.
@@ -162,8 +162,8 @@ test.describe('вид Chat вкладки сессии (план 2026-10-01, Tas
     await expect(window.getByRole('radio', { name: 'Chat' })).toBeEnabled();
     await expect(window.getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
     await expect(window.locator('.xterm')).toHaveCount(0);
-    await expect(chat.getByTestId('chat-prompt').first()).toContainText('notes.txt');
-    await expect(chat.getByTestId('chat-text').first()).toContainText('done');
+    await expect(chat.getByTestId('chat-prompt').first()).toContainText('Write a two-line file');
+    await expect(chat.getByTestId('chat-text').first()).toContainText('Updated the file.');
     const edit = chat.getByTestId('chat-tool').filter({ hasText: 'Edit' });
     await expect(edit).toHaveCount(1);
     // Журнал кончается `/exit` без конца хода: хода нет — ни Stop, ни Queue, кнопка — Send.

@@ -96,15 +96,6 @@ const display = (messageId: string, index: number, delta: string, final = false)
   final,
 });
 
-/** События пробы как есть, без ответов стенда. */
-function probe(name: string): Record<string, unknown>[] {
-  return readFileSync(path.join(FIXTURES, `${name}.events.jsonl`), 'utf8')
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line) as { ev?: Record<string, unknown> })
-    .flatMap((line) => (line.ev === undefined ? [] : [line.ev]));
-}
-
 const QUESTIONS = [
   {
     question: 'Which fruit?',
@@ -238,7 +229,7 @@ describe('feed.progress source, quota and lifecycle', () => {
   async function cold(readRecords?: FeedServiceOptions['readRecords']) {
     const root = await tempRoot();
     const file = path.join(root, 'log.jsonl');
-    await copyFile(path.join(FIXTURES, 'transcript-p5b-write.jsonl'), file);
+    await copyFile(path.join(FIXTURES, 'synthetic-write.jsonl'), file);
     fakes.setLogFile(file);
     start({ roots: () => [root], ...(readRecords === undefined ? {} : { readRecords }) });
     return file;
@@ -626,7 +617,7 @@ describe('feed.progress source, quota and lifecycle', () => {
     const stamp = provenance();
     const root = await tempRoot();
     const file = path.join(root, 'log.jsonl');
-    await copyFile(path.join(FIXTURES, 'transcript-p5b-write.jsonl'), file);
+    await copyFile(path.join(FIXTURES, 'synthetic-write.jsonl'), file);
     start({ roots: () => [root] });
     service.noteMode(REF, 'plan');
     fakes.setProcess({ pid: 2 });
@@ -1646,10 +1637,18 @@ describe('удержание хуков и решения', () => {
     });
   });
 
-  it('проба p4 целиком: вопросы и план удержаны, PostToolUse снимает их {}, прочее — {} сразу', () => {
+  it('синтетический поток: вопросы и план удержаны, PostToolUse снимает их {}, прочее — {} сразу', () => {
     start();
     const held: Array<{ event: unknown; request: ReturnType<typeof hookRequest> }> = [];
-    for (const body of probe('p4-questions-plan')) {
+    for (const body of [
+      prompt('Pick a fruit and review a plan.'),
+      pre('q1', 'AskUserQuestion', { questions: QUESTIONS }),
+      post('q1', 'AskUserQuestion', { questions: QUESTIONS }, { answers: { 'Which fruit?': 'Pear' } }),
+      pre('q2', 'AskUserQuestion', { questions: QUESTIONS }),
+      post('q2', 'AskUserQuestion', { questions: QUESTIONS }, { answers: { 'Which fruit?': 'Pear' } }),
+      permission('ExitPlanMode', PLAN),
+      post('plan-1', 'ExitPlanMode', PLAN, {}),
+    ]) {
       const request = send({ ...body, session_id: SESSION });
       if (request.responses.length === 0) held.push({ event: body['hook_event_name'], request });
     }
@@ -1862,19 +1861,19 @@ describe('удержание хуков и решения', () => {
 });
 
 describe('сев из журнала', () => {
-  /** Корень истории Claude с журналом сессии и журналом субагента p6b. */
+  /** Корень истории Claude с журналом сессии и синтетическим журналом субагента. */
   async function history(): Promise<{ root: string; session: string }> {
     const dir = await tempRoot();
     const root = path.join(dir, 'projects');
     const session = path.join(root, '-proj', 'sess.jsonl');
     await mkdir(path.join(root, '-proj', 'sess', 'subagents'), { recursive: true });
-    await copyFile(path.join(FIXTURES, 'transcript-p6b-subagents.jsonl'), session);
+    await copyFile(path.join(FIXTURES, 'synthetic-agents.jsonl'), session);
     await copyFile(
-      path.join(FIXTURES, 'transcript-p6b-agent-ad2fe21e96ffde3ba.jsonl'),
-      path.join(root, '-proj', 'sess', 'subagents', 'agent-ad2fe21e96ffde3ba.jsonl'),
+      path.join(FIXTURES, 'synthetic-agent.jsonl'),
+      path.join(root, '-proj', 'sess', 'subagents', 'agent-agent-1.jsonl'),
     );
     await copyFile(
-      path.join(FIXTURES, 'transcript-p5b-write.jsonl'),
+      path.join(FIXTURES, 'synthetic-write.jsonl'),
       path.join(root, '-proj', 'write.jsonl'),
     );
     return { root, session };
@@ -1909,7 +1908,7 @@ describe('сев из журнала', () => {
 
     const snapshot = await service.snapshot(REF);
     expect(snapshot.items.length).toBeGreaterThan(0);
-    const agent = await service.snapshot(REF, 'ad2fe21e96ffde3ba');
+    const agent = await service.snapshot(REF, 'agent-1');
     expect(agent.items.length).toBeGreaterThan(0);
     expect(reader.files).toHaveLength(2);
   });
@@ -1918,14 +1917,14 @@ describe('сев из журнала', () => {
     const { root, session } = await history();
     const mailLog = path.join(FIXTURES, 'mail', 'claude-tools.transcript.jsonl');
     await copyFile(mailLog, session);
-    await copyFile(mailLog, path.join(root, '-proj', 'sess', 'subagents', 'agent-ad2fe21e96ffde3ba.jsonl'));
+    await copyFile(mailLog, path.join(root, '-proj', 'sess', 'subagents', 'agent-agent-1.jsonl'));
     fakes.setSessions([{ ref: REF, provider: 'glm' }]);
     fakes.setLogFile(session);
     start({ roots: () => [root] });
 
     const main = await service.snapshot(REF, undefined, undefined, fakeClient(undefined, { features: [FEED_MAIL_FEATURE] }));
     expect(main.items.filter((item) => item.kind === 'mail').map((item) => item.id)).toEqual(['mail:m-9001', 'mail:m-9003', 'mail:m-9010']);
-    const agent = await service.snapshot(REF, 'ad2fe21e96ffde3ba');
+    const agent = await service.snapshot(REF, 'agent-1');
     expect(agent.items.some((item) => item.kind === 'tool' && item.toolUseId === 'toolu_mail_check')).toBe(true);
     expect(agent.items.some((item) => item.kind === 'mail')).toBe(false);
   });
@@ -2166,9 +2165,9 @@ describe('сев из журнала', () => {
 
     await expect(service.snapshot(REF)).resolves.toMatchObject({ items: [], revision: 0 });
 
-    // Вне корней лежит настоящий журнал — и всё равно не читается.
+    // Вне корней лежит синтетический журнал — и всё равно не читается.
     const foreign = path.join(outside, 'x.jsonl');
-    await copyFile(path.join(FIXTURES, 'transcript-p5b-write.jsonl'), foreign);
+    await copyFile(path.join(FIXTURES, 'synthetic-write.jsonl'), foreign);
     fakes.setLogFile(foreign);
     await service.stop();
     start({ roots: () => [root], readRecords: reader.read });
@@ -2374,7 +2373,7 @@ describe('сев из журнала', () => {
     fakes.setLogFile(session);
     start({ roots: () => [root] });
 
-    const snapshot = await service.snapshot(REF, 'ad2fe21e96ffde3ba');
+    const snapshot = await service.snapshot(REF, 'agent-1');
     expect(snapshot.revision).toBe(0);
     expect(ofKind(snapshot.items, 'tool').length).toBeGreaterThan(0);
   });
@@ -2385,7 +2384,7 @@ describe('сев из журнала', () => {
     fakes.setLogFile(session);
     start({ roots: () => [path.join(root, 'elsewhere')], readRecords: reader.read });
 
-    await expect(service.snapshot(REF, 'ad2fe21e96ffde3ba')).rejects.toMatchObject({
+    await expect(service.snapshot(REF, 'agent-1')).rejects.toMatchObject({
       code: 'not_found',
     });
     service = createFeedService(fakes.deps, { roots: () => [root], readRecords: reader.read });
@@ -2399,13 +2398,13 @@ describe('сев из журнала', () => {
     fakes.setLogFile(session);
     const full = await createFeedService(fakes.deps, { roots: () => [root] }).snapshot(
       REF,
-      'ad2fe21e96ffde3ba',
+      'agent-1',
     );
     const last = full.items.at(-1) as FeedItem;
     const limit = Buffer.byteLength(JSON.stringify(last)) + 10;
     start({ roots: () => [root], maxBytes: limit });
 
-    const cut = await service.snapshot(REF, 'ad2fe21e96ffde3ba');
+    const cut = await service.snapshot(REF, 'agent-1');
     const bytes = cut.items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0);
     expect(bytes).toBeLessThanOrEqual(limit);
     expect(cut.items.length).toBeLessThan(full.items.length);
@@ -2592,7 +2591,7 @@ describe('режим разрешений (план 2026-10-01, решение 4
     const root = path.join(dir, 'projects');
     await mkdir(path.join(root, '-proj'), { recursive: true });
     const file = path.join(root, '-proj', 'write.jsonl');
-    await copyFile(path.join(FIXTURES, 'transcript-p5b-write.jsonl'), file);
+    await copyFile(path.join(FIXTURES, 'synthetic-write.jsonl'), file);
     fakes.setLogFile(file);
     start({
       roots: () => [root],
@@ -3871,7 +3870,7 @@ describe('выгрузка лент (решение 5)', () => {
     const root = path.join(await tempRoot(), 'projects');
     await mkdir(path.join(root, '-proj'), { recursive: true });
     const file = path.join(root, '-proj', 'write.jsonl');
-    await copyFile(path.join(FIXTURES, 'transcript-p5b-write.jsonl'), file);
+    await copyFile(path.join(FIXTURES, 'synthetic-write.jsonl'), file);
     fakes.setLogFile(file);
     fakes.setProcess(null);
     const reads: string[] = [];
