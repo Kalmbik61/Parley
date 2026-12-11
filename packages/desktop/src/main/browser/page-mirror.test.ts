@@ -324,3 +324,81 @@ describe('отказы', () => {
     expect(h.mirror.running(ID)).toBe(true);
   });
 });
+
+describe('вызовы одного гостя идут по очереди (доработка Д1)', () => {
+  it('два start других размеров подряд без await: команды по порядку, один поток, одно подтверждение на кадр', async () => {
+    const h = setup();
+    await h.mirror.start(ID, SIZE, h.sink);
+    h.calls.length = 0;
+    const sinkB = vi.fn();
+    const sinkC = vi.fn();
+    const b = h.mirror.start(ID, { width: 300, height: 600, dpr: 1 }, sinkB);
+    const c = h.mirror.start(ID, { width: 200, height: 500, dpr: 1 }, sinkC);
+    await Promise.all([b, c]);
+    expect(h.calls.map((x) => [x.method, x.params?.maxWidth])).toEqual([
+      ['Page.stopScreencast', undefined],
+      ['Page.startScreencast', 300],
+      ['Page.stopScreencast', undefined],
+      ['Page.startScreencast', 200],
+    ]);
+    expect(h.listenerCount()).toBe(1);
+    h.frame('a', 1);
+    await h.advance(0);
+    expect(sinkC).toHaveBeenCalledTimes(1);
+    expect(sinkB).not.toHaveBeenCalled();
+    expect(h.sink).not.toHaveBeenCalled();
+    expect(h.methods('Page.screencastFrameAck')).toHaveLength(1);
+    await h.mirror.stop(ID);
+    expect(h.listenerCount()).toBe(0);
+    h.frame('b', 2);
+    expect(sinkC).toHaveBeenCalledTimes(1);
+  });
+
+  it('stop при start, ждущем ответ startScreencast: stopScreencast уходит после ответа старта, потока нет', async () => {
+    let release!: (value: unknown) => void;
+    const h = setup((m) => (m === 'Page.startScreencast' ? new Promise((r) => (release = r)) : Promise.resolve({})));
+    const started = h.mirror.start(ID, SIZE, h.sink);
+    const stopped = h.mirror.stop(ID);
+    await h.advance(0);
+    expect(h.calls.map((x) => x.method)).toEqual(['Page.startScreencast']);
+    release({});
+    await Promise.all([started, stopped]);
+    expect(h.calls.map((x) => x.method)).toEqual(['Page.startScreencast', 'Page.stopScreencast']);
+    expect(h.mirror.running(ID)).toBe(false);
+    expect(h.listenerCount()).toBe(0);
+  });
+
+  it('отказ первого start не мешает следующему start того же размера: он запускает поток сам', async () => {
+    let first = true;
+    const h = setup(async (m) => {
+      if (m === 'Page.startScreencast' && first) {
+        first = false;
+        throw new Error('no page');
+      }
+      return {};
+    });
+    const a = h.mirror.start(ID, SIZE, h.sink);
+    const next = vi.fn();
+    const b = h.mirror.start(ID, SIZE, next);
+    await expect(a).rejects.toThrow('no page');
+    await b;
+    expect(h.methods('Page.startScreencast')).toHaveLength(2);
+    expect(h.mirror.running(ID)).toBe(true);
+    h.frame('a', 1);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(h.sink).not.toHaveBeenCalled();
+  });
+
+  it('вызовы двух разных гостей идут одновременно', async () => {
+    const releases: Array<(value: unknown) => void> = [];
+    const h = setup((m) => (m === 'Page.startScreencast' ? new Promise((r) => releases.push(r)) : Promise.resolve({})));
+    const a = h.mirror.start(ID, SIZE, h.sink);
+    const b = h.mirror.start(ID + 1, SIZE, vi.fn());
+    await h.advance(0);
+    expect(h.methods('Page.startScreencast')).toHaveLength(2);
+    releases.forEach((r) => r({}));
+    await Promise.all([a, b]);
+    expect(h.mirror.running(ID)).toBe(true);
+    expect(h.mirror.running(ID + 1)).toBe(true);
+  });
+});

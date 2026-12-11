@@ -145,49 +145,70 @@ export function createPageMirror(deps: {
     if (stream) void teardown(stream, false);
   });
 
+  /** Хвост очереди вызовов гостя: следующий вызов начинается, когда предыдущий закончился (успехом или отказом). */
+  const queues = new Map<number, Promise<void>>();
+  const enqueue = <T>(id: number, task: () => Promise<T>): Promise<T> => {
+    const run = (queues.get(id) ?? Promise.resolve()).then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    queues.set(id, tail);
+    void tail.then(() => {
+      if (queues.get(id) === tail) queues.delete(id);
+    });
+    return run;
+  };
+
+  const doStart = async (contentsId: number, size: MirrorSize, sink: (jpeg: Buffer) => void): Promise<void> => {
+    const width = Math.round(size.width * size.dpr);
+    const height = Math.round(size.height * size.dpr);
+    const existing = streams.get(contentsId);
+    if (existing) {
+      if (existing.width === width && existing.height === height) {
+        existing.sink = sink;
+        return;
+      }
+      await teardown(existing, true);
+    }
+    const stream: Stream = {
+      id: contentsId,
+      width,
+      height,
+      sink,
+      stopped: false,
+      nextAck: 0,
+      quietUntil: 0,
+      lastShot: null,
+      ackTimers: new Set(),
+      catchUpTimer: null,
+      unsubscribe: () => undefined,
+    };
+    stream.unsubscribe = inspector.onEvent(contentsId, 'Page.screencastFrame', (params) => onFrame(stream, params));
+    streams.set(contentsId, stream);
+    try {
+      await inspector.send(contentsId, 'Page.startScreencast', {
+        format: 'jpeg',
+        quality: MIRROR.quality,
+        maxWidth: width,
+        maxHeight: height,
+        everyNthFrame: 1,
+      });
+    } catch (error) {
+      await teardown(stream, false);
+      throw error;
+    }
+  };
+
   return {
-    async start(contentsId, size, sink) {
-      const width = Math.round(size.width * size.dpr);
-      const height = Math.round(size.height * size.dpr);
-      const existing = streams.get(contentsId);
-      if (existing) {
-        if (existing.width === width && existing.height === height) {
-          existing.sink = sink;
-          return;
-        }
-        await teardown(existing, true);
-      }
-      const stream: Stream = {
-        id: contentsId,
-        width,
-        height,
-        sink,
-        stopped: false,
-        nextAck: 0,
-        quietUntil: 0,
-        lastShot: null,
-        ackTimers: new Set(),
-        catchUpTimer: null,
-        unsubscribe: () => undefined,
-      };
-      stream.unsubscribe = inspector.onEvent(contentsId, 'Page.screencastFrame', (params) => onFrame(stream, params));
-      streams.set(contentsId, stream);
-      try {
-        await inspector.send(contentsId, 'Page.startScreencast', {
-          format: 'jpeg',
-          quality: MIRROR.quality,
-          maxWidth: width,
-          maxHeight: height,
-          everyNthFrame: 1,
-        });
-      } catch (error) {
-        await teardown(stream, false);
-        throw error;
-      }
+    start(contentsId, size, sink) {
+      return enqueue(contentsId, () => doStart(contentsId, size, sink));
     },
-    async stop(contentsId) {
-      const stream = streams.get(contentsId);
-      if (stream) await teardown(stream, true);
+    stop(contentsId) {
+      return enqueue(contentsId, async () => {
+        const stream = streams.get(contentsId);
+        if (stream) await teardown(stream, true);
+      });
     },
     running(contentsId) {
       return streams.has(contentsId);
