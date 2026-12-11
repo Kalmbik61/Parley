@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { HostPaths } from '@parley/host';
-import { ASSISTANT_ACTIONS_FEATURE, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, COMPACT_WORKS_FEATURE, encodeLine, LineDecoder, PROTOCOL_VERSION, ROOMS_MAIL_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE } from '@parley/protocol';
+import { ASSISTANT_ACTIONS_FEATURE, BROWSER_AGENT_CANCEL_FEATURE, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, COMPACT_WORKS_FEATURE, encodeLine, LineDecoder, PROTOCOL_VERSION, ROOMS_MAIL_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../shared/strings.js';
 import { answerBrowserAgentOps, HostConnection, realProcesses } from './host-connection.js';
@@ -738,14 +738,14 @@ describe('операции агента над браузером (этап B2, 
     data: { opId, ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-02' }, label: 'S02', op: 'open', args: { url: 'http://localhost:5173/' } },
   });
 
-  it('hello заявляет compact-works, rooms-mail, browser-agent, browser-agent:<op> на каждую операцию и assistant-actions', async () => {
+  it('hello заявляет compact-works, rooms-mail, browser-agent, browser-agent:<op> на каждую операцию, browser-agent-cancel и assistant-actions', async () => {
     await writeToken(paths);
     const received: unknown[] = [];
     const server = await startFakeServer(paths, { received });
     const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000 });
     await connection.connect();
     const hello = received.find((message) => (message as { method?: string }).method === 'hello') as { params: { features: string[] } };
-    expect(hello.params.features).toEqual([COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE]);
+    expect(hello.params.features).toEqual([COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE]);
     connection.close();
     server.close();
   });
@@ -770,6 +770,32 @@ describe('операции агента над браузером (этап B2, 
       ]),
     );
     await vi.waitFor(() => expect(connection.recentCalls().filter((call) => call.error === 'pending')).toEqual([]));
+    connection.close();
+    server.close();
+  });
+
+  it('browser.agentOpCancel зовёт cancel с opId; мусор в data пропущен; без cancel ничего не ломается', async () => {
+    await writeToken(paths);
+    const server = await startFakeServer(paths, {
+      afterHello: [
+        { event: 'browser.agentOpCancel', data: { opId: 'op-1' } },
+        { event: 'browser.agentOpCancel', data: { opId: 7 } },
+        { event: 'browser.agentOpCancel', data: null },
+        { event: 'browser.agentOpCancel', data: 'op-2' },
+      ],
+    });
+    const connection = new HostConnection({ paths, env: process.env, spawn: vi.fn(), connectTimeoutMs: 1000 });
+    const run = vi.fn(async () => ({ ok: true as const, result: null }));
+    const cancel = vi.fn();
+    answerBrowserAgentOps(connection, run, cancel);
+    // Подписчик без cancel: те же события не должны его уронить.
+    answerBrowserAgentOps(connection, run);
+    await connection.connect();
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith('op-1');
+    expect(run).not.toHaveBeenCalled();
     connection.close();
     server.close();
   });

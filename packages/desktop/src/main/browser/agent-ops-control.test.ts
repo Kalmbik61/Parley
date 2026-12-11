@@ -285,6 +285,56 @@ describe('занятость, Stop, пауза и выключатель (Фок
     expect(codeOf(result)).toBe('access_denied');
     expect(messageOf(result)).toContain('paused by the human');
   });
+
+  it('cancel: операция, ждущая очереди за другой, не начинает задачу; первая идёт до конца; отмена неизвестного и закончившегося opId ничего не делает', async () => {
+    const ctx = pageSetup();
+    const reason = new AgentOpError('timeout', 'The agent cancelled the request.');
+    const runOp = (opId: string): Promise<unknown> =>
+      ctx.runner.run({ ...request(), opId }, 't1', async () => {
+        ctx.ran += 1;
+        if (opId === 'op-a') {
+          ctx.gate = new Promise<void>((resolve) => { ctx.release = resolve; });
+          await ctx.gate;
+        }
+        return `done ${opId}`;
+      });
+    const first = runOp('op-a');
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    const release = ctx.release;
+    const queued = runOp('op-b');
+    const queuedOutcome = queued.then(() => null, (error: unknown) => error);
+    ctx.runner.cancel('op-unknown', reason);
+    ctx.runner.cancel('op-b', reason);
+    release();
+    await expect(first).resolves.toBe('done op-a');
+    expect(await queuedOutcome).toMatchObject({ code: 'timeout', message: 'The agent cancelled the request.' });
+    // Задача отменённой операции так и не началась.
+    expect(ctx.ran).toBe(1);
+    // Закончившаяся операция: отмена ничего не находит и следующая операция страницы работает.
+    ctx.runner.cancel('op-a', reason);
+    ctx.runner.cancel('op-b', reason);
+    await expect(runOp('op-c')).resolves.toBe('done op-c');
+    expect(ctx.ran).toBe(2);
+  });
+
+  it('cancel: идущая операция получает причину отмены, следующая операция той же страницы работает', async () => {
+    const ctx = pageSetup();
+    const pending = ctx.page('t1', { hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    ctx.runner.cancel('op-1', new AgentOpError('timeout', 'The agent cancelled the request.'));
+    await expect(pending).rejects.toMatchObject({ code: 'timeout', message: 'The agent cancelled the request.' });
+    expect(() => ctx.lastGuard!.check()).toThrow(expect.objectContaining({ code: 'timeout' }));
+    await expect(ctx.page('t1', {})).resolves.toBe('done');
+    expect(ctx.ran).toBe(2);
+  });
+
+  it('cancel: запись opId убирается и на отказе задачи — отмена после неё ничего не оживляет', async () => {
+    const ctx = pageSetup();
+    const reason = new AgentOpError('timeout', 'The agent cancelled the request.');
+    await expect(ctx.runner.run(request(), 't1', async () => { throw new Error('boom'); })).rejects.toBeDefined();
+    ctx.runner.cancel('op-1', reason);
+    await expect(ctx.page('t1', {})).resolves.toBe('done');
+  });
 });
 
 
@@ -727,6 +777,29 @@ describe('action через createAgentOps (задача 17)', () => {
     release();
     expect(codeOf(result)).toBe('human_busy');
     expect(messageOf(result)).toBe('The human used the mouse or keyboard on this page while you were acting on it. Your action may be partly done: check the page, wait a moment and retry.');
+  });
+
+  it('cancel: отмена идущего type останавливает ввод до следующего шага; ответ — timeout с текстом отмены', async () => {
+    const holder = { ops: null as ReturnType<typeof setup>['ops'] | null };
+    const ctx = setup({ requestFocus: (_c, id) => { queueMicrotask(() => holder.ops?.focusReady(id, true)); return true; } });
+    holder.ops = ctx.ops;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Input.insertText') await gate;
+      return {};
+    });
+    const pending = ctx.run('action', { tab: 't1', action: 'type', text: 'Ann', submit: true });
+    await vi.waitFor(() => expect(inputCalls(ctx)).toContain('Input.insertText'));
+    ctx.ops.cancel('op-1');
+    const result = await pending;
+    expect(codeOf(result)).toBe('timeout');
+    expect(messageOf(result)).toBe('The agent cancelled the request.');
+    const before = inputCalls(ctx);
+    release();
+    // Задача снята с ожидания, но её хвост ещё может пробежать: после ввода текста новых шагов быть не должно.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(inputCalls(ctx)).toEqual(before);
   });
 
   it('humanInput: идущее чтение (snapshot) дорабатывает; ввод человека на другой странице action не трогает', async () => {

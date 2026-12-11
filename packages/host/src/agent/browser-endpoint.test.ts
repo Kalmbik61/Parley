@@ -5,8 +5,8 @@
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS } from '@parley/protocol';
-import type { BrowserAgentOpEvent, EventMessage, ResponseMessage, SessionRef } from '@parley/protocol';
+import { BROWSER_AGENT_CANCEL_FEATURE, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS } from '@parley/protocol';
+import type { BrowserAgentOpCancel, BrowserAgentOpEvent, EventMessage, ResponseMessage, SessionRef } from '@parley/protocol';
 import { silentLog } from '../../test/feed-fakes.js';
 import type { Client } from '../client.js';
 import { createBrowserEndpoint } from './browser-endpoint.js';
@@ -95,6 +95,36 @@ async function nextOp(client: FakeClient, index = 0): Promise<BrowserAgentOpEven
     const op = ops[index];
     if (op !== undefined) return op.data as BrowserAgentOpEvent;
     if (Date.now() > deadline) throw new Error('операция до окна не дошла');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+/** Запрос агента, который можно оборвать: возвращает `abort` — клиент закрывает соединение, как отменивший вызов MCP-клиент. */
+function postAbortable(url: string, body: unknown, token: string): { abort(): void } {
+  const target = new URL(url);
+  const payload = JSON.stringify(body);
+  const req = request({
+    host: target.hostname,
+    port: target.port,
+    path: target.pathname,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)), Authorization: `Bearer ${token}` },
+    agent: false,
+  });
+  req.on('error', () => {});
+  req.end(payload);
+  return { abort: () => req.destroy() };
+}
+
+/** События отмены, ушедшие окну. */
+const cancels = (client: FakeClient): EventMessage[] =>
+  client.sent.filter((message): message is EventMessage => 'event' in message && message.event === 'browser.agentOpCancel');
+
+/** Ждёт условие до 2 с: хост закрывает операцию по `close` соединения, а не синхронно с `abort`. */
+async function until(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('условие не выполнилось');
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
@@ -296,6 +326,58 @@ describe('сроки и уход окна (Фокус ревью, п. 4)', () =>
     await nextOp(window);
     endpoint.close();
     expect(json(await reply)).toMatchObject({ ok: false, error: { code: 'window_not_connected' } });
+  });
+});
+
+describe('отмена операции у клиента (задача 3.1)', () => {
+  it('обрыв запроса посреди операции — клиенту с возможностью уходит browser.agentOpCancel с тем же opId', async () => {
+    const window = fakeWindow([BROWSER_AGENT_FEATURE, BROWSER_AGENT_CANCEL_FEATURE]);
+    const { endpoint, url, token } = await boot([window]);
+    const request = postAbortable(url, { op: 'open', args: { url: PAGE } }, token);
+    const op = await nextOp(window);
+    request.abort();
+    await until(() => cancels(window).length === 1);
+    expect(cancels(window)[0]?.data as BrowserAgentOpCancel).toEqual({ opId: op.opId });
+    // Операция закрыта: поздний ответ окна не принят.
+    expect(endpoint.resolve(op.opId, OPENED, window)).toBe(false);
+  });
+
+  it('клиент без возможности отмены не получает ничего, кроме самой операции', async () => {
+    const window = fakeWindow();
+    const { url, token, log } = await boot([window]);
+    const request = postAbortable(url, { op: 'open', args: { url: PAGE } }, token);
+    await nextOp(window);
+    request.abort();
+    // Запись в журнал — признак того, что хост закрыл операцию.
+    await until(() => vi.mocked(log.info).mock.calls.length > 0);
+    expect(cancels(window)).toEqual([]);
+  });
+
+  it('срок хоста — отмена ушла', async () => {
+    const window = fakeWindow([BROWSER_AGENT_FEATURE, BROWSER_AGENT_CANCEL_FEATURE]);
+    const { url, token } = await boot([window], 50);
+    const reply = post(url, { op: 'open', args: { url: PAGE } }, token);
+    const op = await nextOp(window);
+    expect(json(await reply)).toMatchObject({ ok: false, error: { code: 'timeout' } });
+    expect(cancels(window).map((message) => message.data)).toEqual([{ opId: op.opId }]);
+  });
+
+  it('ответ окна, уход окна и остановка хоста отмену не шлют', async () => {
+    const window = fakeWindow([BROWSER_AGENT_FEATURE, BROWSER_AGENT_CANCEL_FEATURE]);
+    const { endpoint, url, token } = await boot([window]);
+    const answered = post(url, { op: 'open', args: { url: PAGE } }, token);
+    const first = await nextOp(window, 0);
+    expect(endpoint.resolve(first.opId, OPENED, window)).toBe(true);
+    await answered;
+    const dropped = post(url, { op: 'open', args: { url: PAGE } }, token);
+    await nextOp(window, 1);
+    endpoint.dropClient(window);
+    await dropped;
+    const closed = post(url, { op: 'open', args: { url: PAGE } }, token);
+    await nextOp(window, 2);
+    endpoint.close();
+    await closed;
+    expect(cancels(window)).toEqual([]);
   });
 });
 

@@ -320,6 +320,7 @@ if (!gotLock) {
       agentOps === null
         ? { ok: false, error: { code: 'window_not_connected', message: nativeWindowStrings[appI18n.locale].windowStarting } }
         : agentOps.run(event),
+      (opId) => agentOps?.cancel(opId),
     );
 
     try {

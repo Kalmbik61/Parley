@@ -161,6 +161,8 @@ export interface AgentOps {
   focusReady(id: string, ok: boolean): void;
   /** Общий выключатель «Let agents use the browser» изменился: при `false` оборвать идущие операции. */
   accessChanged(allowed: boolean): void;
+  /** Хост закрыл операцию сам (обрыв запроса агента, срок хоста; событие `browser.agentOpCancel`): обрыв как у Stop, в том числе у операции, что ещё ждёт очереди страницы. Неизвестный и закончившийся `opId` — ничего. */
+  cancel(opId: string): void;
   /** Человек нажал кнопку мыши, клавишу или покрутил колесо на странице: идущие на ней операции агента с вводом обрываются `human_busy`. */
   humanInput(workKey: string, pageId: string): void;
   /** Пауза панели страниц сервиса (канал `browser:panel-paused` с `paused: true`): идущие операции этой панели обрываются `access_denied` с текстом `PAUSED`, другие панели идут дальше. */
@@ -236,6 +238,8 @@ export interface PageRunner {
   stopPage(workKey: string, pageId: string, reason: AgentOpError): void;
   /** Общий выключатель: `false` обрывает все идущие операции. */
   accessChanged(allowed: boolean): void;
+  /** Обрыв операции по `opId` с этой причиной — идущей и ждущей очереди страницы; неизвестный `opId` — ничего. */
+  cancel(opId: string, reason: AgentOpError): void;
 }
 
 const ownerKey = (owner: BrowserOwner): string => (owner.kind === 'session' ? `session:${owner.sessionId}` : `room:${owner.roomId}`);
@@ -275,6 +279,8 @@ export function createPageRunner(deps: {
   let allowed = true;
   /** Идущие операции: свой обрыв у каждой, ключ панели — работа и хозяин. */
   const running = new Set<{ panel: string; page: string; input: boolean; abort(reason: AgentOpError): void }>();
+  /** Обрыв операции по `opId` для отмены от хоста: живёт с постановки в очередь до конца вызова `run`, на любом исходе. У операции может быть несколько вызовов `run`. */
+  const cancellable = new Map<string, Set<AbortController>>();
 
   /** Страница по id агента: выключатель и доступ (`pageOf`). */
   function accessible(request: BrowserAgentOpEvent, agentId: string): PageRecord {
@@ -349,13 +355,19 @@ export function createPageRunner(deps: {
   async function run<T>(request: BrowserAgentOpEvent, agentId: string, task: (contents: WebContents, record: PageRecord, guard: InputGuard) => Promise<T>, use: PageUse = {}): Promise<T> {
     const deadline = Date.now() + opTimeoutMs;
     const first = revival === undefined ? checked(request, agentId, use).record : accessible(request, agentId);
+    // Обрыв операции создаётся до очереди: отмена от хоста должна достать и операцию, что ещё ждёт своей очереди.
+    const control = new AbortController();
+    const own = cancellable.get(request.opId) ?? new Set<AbortController>();
+    own.add(control);
+    cancellable.set(request.opId, own);
     return queue.run(`${first.workKey}\n${first.pageId}`, deadline, async (queueSignal) => {
       // Пока операция ждала, человек мог выключить доступ, поставить панель на паузу или занять страницу.
       if (!(await deps.agentsAllowed())) throw new AgentOpError('access_denied', AGENTS_OFF);
       const found = revival === undefined ? checked(request, agentId, use) : { record: accessible(request, agentId), contents: null };
       const { record } = found;
       queueSignal.throwIfAborted();
-      const control = new AbortController();
+      // Отмена от хоста, пришедшая, пока операция ждала очереди: задача не начинается.
+      control.signal.throwIfAborted();
       const signal = AbortSignal.any([queueSignal, control.signal]);
       const entry = { panel: `${record.workKey}\n${ownerKey(record.owner)}`, page: pageKey(record.workKey, record.pageId), input: use.input === true, abort: (reason: AgentOpError): void => control.abort(reason) };
       running.add(entry);
@@ -442,6 +454,10 @@ export function createPageRunner(deps: {
           revival?.finished(record);
         }
       }
+    }).finally(() => {
+      // Запись живёт, пока идёт вызов: отмена после конца операции ничего не находит, реестр не растёт.
+      own.delete(control);
+      if (own.size === 0 && cancellable.get(request.opId) === own) cancellable.delete(request.opId);
     });
   }
 
@@ -464,6 +480,9 @@ export function createPageRunner(deps: {
       if (next) return;
       const reason = new AgentOpError('access_denied', AGENTS_OFF);
       for (const entry of [...running]) entry.abort(reason);
+    },
+    cancel(opId, reason) {
+      for (const control of [...(cancellable.get(opId) ?? [])]) control.abort(reason);
     },
   };
 }
@@ -986,6 +1005,10 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     },
     pausePanel(workKey, owner) {
       runner.stopPanel(workKey, owner, new AgentOpError('access_denied', PAUSED));
+    },
+    cancel(opId) {
+      // Текст тот же, что у хоста в ответе агенту.
+      runner.cancel(opId, new AgentOpError('timeout', 'The agent cancelled the request.'));
     },
   };
 }

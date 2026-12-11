@@ -15,6 +15,9 @@ import type { SessionRef } from './types.js';
 /** Возможность окна в `hello.features`: оно исполняет операции агента над своим браузером. */
 export const BROWSER_AGENT_FEATURE = 'browser-agent';
 
+/** Клиент принимает отмену операции (`browser.agentOpCancel`). Имя не начинается с `browser-agent:` — так названы возможности отдельных операций. */
+export const BROWSER_AGENT_CANCEL_FEATURE = 'browser-agent-cancel';
+
 /**
  * Операции канала — по инструменту `browser_<op>` на каждую. Список растёт по этапам (порядок — индекс плана):
  * C ставит свои четыре чтения перед `open`, D дописывает управление после.
@@ -203,6 +206,11 @@ export interface BrowserAgentOpEvent {
   owners: BrowserAgentOwner[];
   op: BrowserAgentOp;
   args: unknown;
+}
+
+/** Событие хоста `browser.agentOpCancel`: ответа на операцию больше никто не ждёт. */
+export interface BrowserAgentOpCancel {
+  opId: string;
 }
 
 export type BrowserAgentResult =
