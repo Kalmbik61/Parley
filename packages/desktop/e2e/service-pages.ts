@@ -78,3 +78,37 @@ export async function mirrorPixel(panel: Locator, x: number, y: number): Promise
     [x, y] as const,
   );
 }
+
+/** JS в изолированном мире `worldId` страницы сервиса с адресом `url`: там живут скрипты Select и Annotate. Страницы нет — `null`. */
+export async function servicePageWorldEval<T>(app: ElectronApplication, url: string, worldId: number, code: string): Promise<T | null> {
+  return app.evaluate(
+    async ({ webContents, session }, [u, world, source, partition]) => {
+      const shared = session.fromPartition(partition as string);
+      const page = webContents.getAllWebContents().find((item) => item.getType() !== 'webview' && item.session === shared && item.getURL() === u);
+      return page === undefined ? null : ((await page.executeJavaScriptInIsolatedWorld(world as number, [{ code: source as string }])) as unknown);
+    },
+    [url, worldId, code, PARTITION] as const,
+  ) as Promise<T | null>;
+}
+
+/** Уровень масштаба Chromium и состояние DevTools страницы сервиса с адресом `url`; страницы нет — `null`. */
+export async function servicePageState(app: ElectronApplication, url: string): Promise<{ zoom: number; devtools: boolean } | null> {
+  return app.evaluate(
+    ({ webContents, session }, [u, partition]) => {
+      const shared = session.fromPartition(partition as string);
+      const page = webContents.getAllWebContents().find((item) => item.getType() !== 'webview' && item.session === shared && item.getURL() === u);
+      return page === undefined ? null : { zoom: page.getZoomLevel(), devtools: page.isDevToolsOpened() };
+    },
+    [url, PARTITION] as const,
+  );
+}
+
+/** Закрывает DevTools всех страниц сервиса: их окно не должно остаться на экране после теста. */
+export async function closeServiceDevTools(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ webContents, session }, partition) => {
+    const shared = session.fromPartition(partition);
+    for (const page of webContents.getAllWebContents()) {
+      if (page.getType() !== 'webview' && page.session === shared && page.isDevToolsOpened()) page.closeDevTools();
+    }
+  }, PARTITION);
+}
