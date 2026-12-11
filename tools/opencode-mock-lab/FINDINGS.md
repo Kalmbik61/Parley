@@ -19,8 +19,8 @@ locally, ignored by git and not stored in the repository. `oc` below is the 2.2.
    password in clear to `XDG_CONFIG_HOME/opencode/service.json` (`{"password": "..."}`). That service survives the command. The
    host must always pass `--standalone` (or `--server`) for CLI reads.
 3. **`debug config` without a server: works with `--standalone`.** It prints a JSON array of config sources in merge order. A
-   config injected with `OPENCODE_CONFIG_CONTENT` appears as `{"type":"document","info":{"mcp":{"servers":{"parley":{...}}}}}`
-  ; a user file `XDG_CONFIG_HOME/opencode/opencode.json` appears as
+   config injected with `OPENCODE_CONFIG_CONTENT` appears as `{"type":"document","info":{"mcp":{"servers":{"parley":{...}}}}}`;
+   a user file `XDG_CONFIG_HOME/opencode/opencode.json` appears as
    `{"type":"document","path":".../opencode.json","info":{...}}`; the default is only
    `{"type":"directory","path":".../cfg/opencode"}`. Both shapes are normalised (`mcp.servers.parley`). So the "does the human
    already define an MCP server named `parley`" check can run before launch, without a server: look for `info.mcp.servers.parley`
@@ -39,7 +39,8 @@ locally, ignored by git and not stored in the repository. `oc` below is the 2.2.
    (12 `opencode/*-free` lines signed out and offline; 34 lines with the stored Anthropic credential:
    `anthropic/claude-haiku-4-5` … `anthropic/claude-sonnet-5-5`). **Variants come from the API**, not the CLI:
    `GET /api/model` lists models with `"variants":[{"id":"none|minimal|low|medium|high|max","settings":{"reasoningEffort":"…"}}]` for
-   reasoning models and `"variants":[]` for others (head only). So effort = variant ids of the model.
+   reasoning models and `"variants":[]` for others. Only the response head was captured. So effort = variant ids of the
+   model.
 6. **The `execute` tool part** in `GET /api/session/{id}/message` (assistant message `content` item):
    ```json
    {"type":"tool","id":"call_…","name":"execute","executed":false,
@@ -66,8 +67,8 @@ locally, ignored by git and not stored in the repository. `oc` below is the 2.2.
 9. **`/inbox` list with one queued prompt.** While `ses_labqueue001` was busy with a 4 s turn, a second prompt returned
    `{"data":{"id":"msg_…","sessionID":"ses_labqueue001","time":{"created":…},"type":"user","payload":{"text":"second queued prompt"},"delivery":"steer"}}`;
    `GET /api/session/ses_labqueue001/inbox` →
-   `{"data":[{"id":"msg_…","sessionID":"…","time":{"created":…},"type":"user","payload":{"text":"second queued prompt"},"delivery":"steer"}]}`
-  . The running prompt is not in the list; the list holds only queued items, array under `data`. Event:
+   `{"data":[{"id":"msg_…","sessionID":"…","time":{"created":…},"type":"user","payload":{"text":"second queued prompt"},"delivery":"steer"}]}`.
+   The running prompt is not in the list; the list holds only queued items, array under `data`. Event:
    `session.inbox.enqueued`, later `session.inbox.delivered`.
 10. **`/health` and `/doc`.** Both return `HTTP 200`, `content-type: text/html`, without auth: the web UI page
     (`<!doctype html><html lang="en" style="background-color: var(--v2-background-bg-deep, #fafafa)">…`), with the same CSP

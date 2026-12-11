@@ -273,20 +273,6 @@ describe('exposure (O5 criteria 8–9)', () => {
     }
   });
 
-  it('synthetic /health and /doc HTML bodies carry no session id, password, working directory or user name', () => {
-    const bodies = [
-      'HTTP 200 text/html\n<!doctype html><html><body>Service ready</body></html>',
-      'HTTP 200 text/html\n<!doctype html><html><body>API documentation</body></html>',
-    ];
-    for (const body of bodies) {
-      expect(body).toMatch(/<!doctype html>/i);
-      expect(body).not.toMatch(/ses_[A-Za-z0-9]/);
-      expect(body).not.toMatch(/OPENCODE_SERVER_PASSWORD|password/i);
-      expect(body).not.toContain(userInfo().username);
-      expect(body).not.toMatch(/\/Users\/|\/home\//);
-    }
-  });
-
   it('the password never reaches the log or the run file over a full start, crash and stop cycle', async () => {
     const sup = supervisor();
     const first = await sup.start(ref, request({ STUB_OPENCODE_SERVE_MODE: 'crash-after=150' }));
