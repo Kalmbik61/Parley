@@ -402,3 +402,38 @@ describe('вызовы одного гостя идут по очереди (д�
     expect(h.mirror.running(ID + 1)).toBe(true);
   });
 });
+
+describe('совпавший снимок снимает ожидающий таймер снимка (доработка Д2)', () => {
+  it('кадры за время съёмки ставят таймер; ответ, равный предыдущему снимку, его снимает: больше снимков нет, получателю ничего', async () => {
+    let shots = 0;
+    let release!: (value: unknown) => void;
+    const h = setup((m) => {
+      if (m !== 'Page.captureScreenshot') return Promise.resolve({});
+      shots += 1;
+      return shots === 1 ? Promise.resolve({ data: b64('same') }) : new Promise((r) => (release = r));
+    });
+    await h.mirror.start(ID, SIZE, h.sink);
+    // Первая пачка: добирающий снимок отдан получателю.
+    h.frame('a', 1);
+    await h.advance(10);
+    h.frame('b', 2);
+    await h.advance(MIRROR.catchUpMs);
+    expect(shots).toBe(1);
+    expect(h.sink.mock.calls.filter((c) => (c[0] as Buffer).toString() === 'same')).toHaveLength(1);
+    // Вторая пачка: снимок запрошен, ответа нет, приходит ещё кадр с отложенным подтверждением — таймер поставлен.
+    await h.advance(100);
+    h.frame('c', 3);
+    await h.advance(10);
+    h.frame('d', 4);
+    await h.advance(MIRROR.catchUpMs);
+    expect(shots).toBe(2);
+    h.frame('e', 5);
+    await h.advance(5);
+    h.frame('f', 6);
+    h.sink.mockClear();
+    release({ data: b64('same') });
+    await h.advance(MIRROR.catchUpMs * 3);
+    expect(shots).toBe(2);
+    expect(h.sink).not.toHaveBeenCalled();
+  });
+});

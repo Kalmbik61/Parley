@@ -95,6 +95,9 @@ export function createPageMirror(deps: {
       const data = result?.data;
       if (typeof data !== 'string') return;
       if (data === stream.lastShot) {
+        // Совпавший снимок снимает и ожидающий таймер снимка (прототип пробы): цепочка обрывается.
+        if (stream.catchUpTimer) clearTimeout(stream.catchUpTimer);
+        stream.catchUpTimer = null;
         stream.quietUntil = now() + MIRROR.quietMs;
         return;
       }
