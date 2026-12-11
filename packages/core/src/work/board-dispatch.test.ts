@@ -3,9 +3,11 @@ import {
   ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BRIEF_MAX, BOARD_LEASE_IDLE_MS, BOARD_OVERDUE_MAX_MS,
   BOARD_REPORT_GRACE_MS, BOARD_RETURN_TRIES_MAX, BOARD_RETRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
-  aliveRunsList, aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
-  type DispatchRow, type RunObservation, type StartGate,
+  RULE_PROMPT_MAX, aliveRunsList, aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, reviewTask, ruleOnMove,
+  runVerdict, sessionLabel, startDecision, startText,
+  type ColumnRule, type DispatchRow, type RunObservation, type StartGate,
 } from './board-dispatch.js';
+import { boardCardMessage } from './board-card.js';
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -46,6 +48,46 @@ describe('числа', () => {
   });
 });
 
+describe('ruleOnMove', () => {
+  const rule: ColumnRule = {
+    column: 'review', target: { kind: 'role', role: 'builtin:executor' },
+    provider: 'claude', prompt: 'Review the work.', worktree: false,
+  };
+
+  it('ход агента только предлагает запуск', () => {
+    expect(ruleOnMove(rule, { from: 'in-progress', to: 'review', by: 'agent' })).toEqual({ start: false, offer: true });
+  });
+
+  it('ход человека в колонку с правилом запускает его', () => {
+    expect(ruleOnMove(rule, { from: 'in-progress', to: 'review', by: 'human' })).toEqual({ start: true });
+  });
+
+  it('без подходящего правила или смены колонки ничего не происходит', () => {
+    expect(ruleOnMove(null, { from: 'in-progress', to: 'review', by: 'human' })).toEqual({ start: false, offer: false });
+    expect(ruleOnMove(rule, { from: 'review', to: 'done', by: 'agent' })).toEqual({ start: false, offer: false });
+    expect(ruleOnMove(rule, { from: 'review', to: 'review', by: 'human' })).toEqual({ start: false, offer: false });
+  });
+});
+
+describe('reviewTask', () => {
+  const card = { id: 'b-012', title: 'Card', details: 'Details', project: 'Project' };
+  const prompt = 'Review the work.';
+
+  it('складывает правило, карточку и первые 2000 знаков отчёта', () => {
+    const report = 'r'.repeat(2000);
+    expect(RULE_PROMPT_MAX).toBe(4096);
+    expect(reviewTask(card, prompt, { label: 'Executor', summary: report + 'tail' })).toBe(
+      `${prompt}\n\n${boardCardMessage(card)}\n\nHanded in by Executor: ${report}`,
+    );
+    expect(reviewTask(card, prompt, null)).toBe(`${prompt}\n\n${boardCardMessage(card)}`);
+  });
+
+  it('обрезает весь текст до 8000 знаков', () => {
+    const longCard = { ...card, details: 'd'.repeat(9000) };
+    expect(reviewTask(longCard, prompt, null)).toBe(`${prompt}\n\n${boardCardMessage(longCard)}`.slice(0, 8000));
+  });
+});
+
 describe('startDecision', () => {
   it('всё свободно — старт', () => {
     expect(startDecision(row({ attempts: 0 }), gate())).toEqual({ start: true });
@@ -70,6 +112,14 @@ describe('startDecision', () => {
 });
 
 describe('runVerdict', () => {
+  it.each(['delegate', 'run', 'schedule'] as const)('%s: карточка определяет отмену, сдачу и возврат', (trigger) => {
+    const r = row({ trigger });
+    expect(runVerdict(r, obs({ takenByRun: false }), NOW)).toEqual({ kind: 'cancelled' });
+    expect(runVerdict(r, obs({ card: 'review' }), NOW)).toEqual({ kind: 'done' });
+    expect(runVerdict(r, obs({}, { lifecycle: 'closed' }), NOW)).toEqual({
+      kind: 'dead', reason: 'session-closed', returnCard: true,
+    });
+  });
   it('1: карточку увели — cancelled, кроме rule:review', () => {
     expect(runVerdict(row(), obs({ takenByRun: false }), NOW)).toEqual({ kind: 'cancelled' });
     expect(runVerdict(row({ trigger: 'rule:in-progress' }), obs({ takenByRun: false }), NOW)).toEqual({ kind: 'cancelled' });
@@ -202,6 +252,12 @@ describe('тексты', () => {
     expect(blank).toBe('');
     expect(rest.join('\n')).toContain('Board card b-012 (my_harnas): Update zod');
     expect(startText(card, 2, 'bd7').split('\n')[0]).toContain('attempt 2 of 3, board record bd7-2).');
+  });
+  it('startText: источник запуска из Agents и расписания', () => {
+    expect(startText(card, 1, 'bd7', 'run').split('\n')[0])
+      .toBe('Started from the Agents tab (attempt 1 of 3, board record bd7-1).');
+    expect(startText(card, 1, 'bd7', 'schedule', 'Daily review').split('\n')[0])
+      .toBe('Started by the schedule Daily review (attempt 1 of 3, board record bd7-1).');
   });
   it('recipeBrief: короткий — как есть; длинный — 3900 знаков и хвост, не больше 4096', () => {
     expect(recipeBrief(card)).toContain('Update zod');

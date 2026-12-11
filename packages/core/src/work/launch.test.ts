@@ -2068,16 +2068,26 @@ describe('current role delivery on every session mode', () => {
     // Модель и усилие роль не задаёт и в карту их не пишет.
     expect(Object.hasOwn((await sessionOf(created.work.id, sessionId)), 'model')).toBe(false);
   });
-  it('Kimi: роль Parley отказывает той же ошибкой, что и встроенная роль', async () => {
+  it('Kimi доставляет роль Parley с правилами проекта при запуске и при resume', async () => {
     await parleyAgent('watcher');
-    const created = await createWork(project, { title: 'Roles', goal: '' });
-    const refusal = async (role: { source: 'builtin' | 'parley'; name: string }): Promise<string> => {
-      const id = await createPendingSession(project, created.work.id, { provider: 'kimi', label: '', task: '', role });
-      try { await planLaunch(project, created.work.id, await sessionOf(created.work.id, id)); return 'accepted'; } catch (error) { return (error as Error).message; }
-    };
-    const builtin = await refusal({ source: 'builtin', name: 'executor' });
-    expect(builtin).toContain('role-');
-    expect(await refusal({ source: 'parley', name: 'watcher' })).toBe(builtin);
+    await writeFile(path.join(project, 'PARLEY.md'), 'Project rule.');
+    const { work } = await createWork(project, { title: 'Roles', goal: '' });
+    const id = await createPendingSession(project, work.id, { provider: 'kimi', label: '', task: '', role: { source: 'parley', name: 'watcher' } });
+    const session = await sessionOf(work.id, id);
+    const launch = await planLaunch(project, work.id, session);
+    const resume = await planResume(project, work.id, { ...session, providerSessionId: 'native-id' });
+    for (const plan of [launch, resume]) {
+      expect(plan.kimiNative?.instructions).toContain('Your role in this workspace: Watcher (parley:watcher).\nWatch the build and report.');
+      expect(plan.kimiNative?.instructions).toContain('Project rule.');
+    }
+    expect(launch.args).toEqual([]);
+    expect(resume.args).toEqual(['--session', 'native-id']);
+  });
+  it('Kimi отказывает запуску со встроенной ролью', async () => {
+    const { work } = await createWork(project, { title: 'Roles', goal: '' });
+    const id = await createPendingSession(project, work.id, { provider: 'kimi', label: '', task: '', role: { source: 'builtin', name: 'executor' } });
+    const session = await sessionOf(work.id, id);
+    await expect(planLaunch(project, work.id, session)).rejects.toThrow('role-permissions-unavailable');
   });
   it('GLM: «только чтение» встроенной роли и текст роли доходят при запуске и при resume', async () => {
     const created = await createWork(project, { title: 'Roles', goal: '' });

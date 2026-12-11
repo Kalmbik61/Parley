@@ -1,17 +1,25 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BacklogSnapshot } from '@parley/protocol';
+import type { BacklogSnapshot, DispatchView, ProgressResult } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { CardDialog } from './CardDialog.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 
-const actions = vi.hoisted(() => ({ editCard: vi.fn(async () => undefined), deleteCard: vi.fn(async () => undefined), moveCardToProject: vi.fn(async () => undefined) }));
+import { useDispatchStore } from './dispatch-store.js';
+import { useWorksStore } from '../store/works.js';
+import { useActivityStore } from '../store/activity.js';
+import { useHostStore } from '../store/host.js';
+import { activityMap, makeActivity, makeNeed, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+
+const focus = vi.hoisted(() => ({ applyFocusTarget: vi.fn(() => true), buildFocusTargetDeps: vi.fn() }));
+vi.mock('../attention/focus-target.js', () => focus);
+const actions = vi.hoisted(() => ({ ensureId: vi.fn(async () => ({ id: 'b-001', version: 'v1' })), moveCard: vi.fn(async () => undefined), editCard: vi.fn(async () => undefined), deleteCard: vi.fn(async () => undefined), moveCardToProject: vi.fn(async () => undefined) }));
 vi.mock('./board-actions.js', () => actions);
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('sonner', () => ({ toast }));
 
-const bridge = { call: vi.fn(), on: vi.fn() };
+let bridge = { call: vi.fn(), on: vi.fn() };
 const snap = (path: string, items: Partial<BacklogRow>[]): BacklogSnapshot => ({
   projectPath: path, sharedProjectPath: path, version: 'v1', file: { relativePath: '.parley/backlog.md', exists: true }, rule: 'problems',
   diagnostics: [], suggestions: [],
@@ -27,7 +35,12 @@ const titleField = (): Element | null => document.querySelector('[data-card-fiel
 beforeEach(() => {
   Object.values(actions).forEach(fn => fn.mockClear());
   toast.mockClear();
-  bridge.call.mockReset();
+  bridge = { call: vi.fn(), on: vi.fn() };
+  focus.applyFocusTarget.mockClear();
+  useWorksStore.setState({ entries: [] });
+  useActivityStore.setState({ byRef: {} });
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods: ['feed.progress', 'sessions.close'] }, connections: 1 });
+  useDispatchStore.setState({ supported: true, rows: new Map() });
   useBoardStore.setState({ supported: true, inboxPath: '/inbox', filter: { kind: 'all' },
     slots: new Map([['/p', { snapshot: snap('/p', [{}]), live: true }], ['/q', { snapshot: snap('/q', []), live: true }], ['/inbox', { snapshot: snap('/inbox', []), live: true }]]) });
 });
@@ -112,5 +125,314 @@ describe('CardDialog', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith(S.board.cantMove));
     expect(toast).not.toHaveBeenCalledWith(S.board.changed);
     expect(bridge.call).toHaveBeenCalledWith('backlog.transfer', { projectPath: '/p', id: 'b-001', version: 'v1', toProjectPath: '/q' });
+  });
+});
+
+const agent = { stem: 'ui-fixer', name: 'UI fixer', color: 'teal', mode: 'session' } as const;
+
+function putDispatch(patch: Partial<DispatchView>): void {
+  const now = new Date().toISOString();
+  const record: DispatchView = {
+    id: 'bd7', cardProjectPath: '/p', workProjectPath: '/p', cardId: 'b-001', workId: 'w-01',
+    trigger: 'delegate', target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null,
+    worktree: false, prompt: '', state: 'waiting', reason: null, detail: '', attempts: 0,
+    startAt: new Date(Date.now() + 60_000).toISOString(), createdAt: now, updatedAt: now,
+    label: null, runRef: null, lastSeenAt: null, doneAt: null, ...patch,
+  };
+  useDispatchStore.setState({ rows: new Map([['/p', [record, { ...record, id: 'bd8', cardId: 'b-002',
+    target: { kind: 'role', role: 'builtin:planner' }, agent: null }]]]) });
+}
+
+describe('Card side panel', () => {
+  it('показывает карточку, агента и историю; открывает сессию и возвращает карточку в Backlog', () => {
+    const ref = { projectPath: '/p', workId: 'w-01', sessionId: 's-01' };
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'UI fixer')] })] });
+    putDispatch({ agent, state: 'running', target: { kind: 'role', role: 'parley:ui-fixer' }, attempts: 1, label: 'S01', runRef: 'w-01/s-01' });
+    const activeCard = { ...card(), state: 'in-progress' } as const;
+    const onClose = vi.fn();
+    render(<CardDialog bridge={bridge} card={activeCard} target={null} onClose={onClose} />);
+    expect(screen.getByRole('dialog', { name: 'Item 1' })).toBeTruthy();
+    expect(screen.getByText('b-001')).toBeTruthy();
+    expect(screen.getByText(S.board.columns.inProgress)).toBeTruthy();
+    expect(screen.getByText('Old details')).toBeTruthy();
+    expect(screen.getByText(agent.name)).toBeTruthy();
+    expect(screen.getByText('Claude · Works in a session')).toBeTruthy();
+    expect(screen.getByText(/^Working/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: S.board.activity })).toBeTruthy();
+    expect(screen.getByText(/Attempt 1 started: S01/)).toBeTruthy();
+    expect(screen.queryByText(/Delegated to Planner/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: S.board.openSession }));
+    expect(focus.applyFocusTarget).toHaveBeenCalledWith({ kind: 'session', ref }, undefined);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: S.board.backToBacklog }));
+    expect(actions.moveCard).toHaveBeenCalledWith(bridge, activeCard, 'backlog');
+  });
+
+  it('показывает обычную роль и её историю без аватара агента', () => {
+    putDispatch({ agent: null });
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    expect(screen.getByText(/Starts in .*Executor.*Claude/)).toBeTruthy();
+    expect(screen.getByText(/Delegated to Executor/)).toBeTruthy();
+    expect(document.querySelector('[data-board-agent]')).toBeNull();
+    expect(screen.queryByRole('button', { name: S.board.changeAgent })).toBeNull();
+  });
+
+  it('запись без сессии обновляет отсчёт и не предлагает открыть сессию', () => {
+    vi.useFakeTimers();
+    try {
+      putDispatch({ agent, target: { kind: 'role', role: 'parley:ui-fixer' } });
+      render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+      expect(screen.getByText('Starts in 1:00')).toBeTruthy();
+      expect(screen.getByRole('progressbar')).toBeTruthy();
+      act(() => vi.advanceTimersByTime(2000));
+      expect(screen.getByText('Starts in 0:58')).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('Change agent заменяет назначение только после подтверждения', async () => {
+    putDispatch({ agent });
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p' })] });
+    const answers: Record<string, unknown> = {
+      'providers.list': { providers: [{ id: 'claude', label: 'Claude', available: true, agentModes: { session: { ok: true } } }] },
+      'agents.list': { agents: [{ ...agent, id: 'parley:replacer', stem: 'replacer', name: 'Replacement', provider: 'claude' }], modesReady: ['session'] },
+      'worktrees.available': { available: false },
+      'board.dispatch.list': [],
+    };
+    bridge.call.mockImplementation(async (method: string) => answers[method]);
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    expect(screen.getByRole('dialog', { name: S.board.dispatch.delegateTitle })).toBeTruthy();
+    expect(bridge.call).not.toHaveBeenCalledWith('board.dispatch.cancel', expect.anything());
+    fireEvent.click(await screen.findByRole('button', { name: /Replacement/ }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.dispatch.delegateGo })); });
+    const writes = bridge.call.mock.calls.filter(([method]) => method === 'board.dispatch.cancel' || method === 'board.dispatch.delegate');
+    expect(writes).toEqual([
+      ['board.dispatch.cancel', { rowId: 'bd7' }],
+      ['board.dispatch.delegate', { projectPath: '/p', workProjectPath: '/p', workId: 'w-01', cardId: 'b-001',
+        target: { kind: 'role', role: 'parley:replacer' }, provider: 'claude', model: null, worktree: false }],
+    ]);
+  });
+
+  const runRef = { projectPath: '/work', workId: 'w-01', sessionId: 's-01' };
+
+  /** Работающий запуск карточки `/p` и всё, что спрашивает форма замены агента. */
+  function setUpChange(state: 'waiting' | 'running' | 'needs-you') {
+    const work = makeWork('w-01', { projectPath: '/work', sessions: [makeSession('s-01', 'Run')] });
+    useWorksStore.setState({ entries: [work, makeWork('w-02', { projectPath: '/p' })] });
+    putDispatch({ agent, state, workProjectPath: '/work', ...(state === 'waiting' ? {} : { runRef: 'w-01/s-01' }) });
+    const taken = { ...snap('/p', [{ state: 'in-progress' }]), version: 'v2' };
+    const answers: Record<string, unknown> = {
+      'providers.list': { providers: [{ id: 'claude', label: 'Claude', available: true, agentModes: { session: { ok: true } } }] },
+      'agents.list': { agents: [{ ...agent, id: 'parley:replacer', stem: 'replacer', name: 'Replacement', provider: 'claude' }], modesReady: ['session'] },
+      'worktrees.available': { available: false },
+      'board.dispatch.list': [],
+      'sessions.close': { ok: true },
+      'backlog.get': taken,
+      'backlog.move': { ...snap('/p', [{ state: 'backlog' }]), version: 'v3' },
+    };
+    bridge.call.mockImplementation(async (method: string) => answers[method]);
+    return answers;
+  }
+  const writes = () => bridge.call.mock.calls.filter(([method]) =>
+    ['sessions.close', 'board.dispatch.cancel', 'backlog.move', 'board.dispatch.delegate'].includes(method as string));
+  async function delegateReplacement() {
+    fireEvent.click(await screen.findByRole('button', { name: /Replacement/ }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.dispatch.delegateGo })); });
+  }
+  const delegated = ['board.dispatch.delegate', { projectPath: '/p', workProjectPath: '/p', workId: 'w-02', cardId: 'b-001',
+    target: { kind: 'role', role: 'parley:replacer' }, provider: 'claude', model: null, worktree: false }];
+
+  it.each(['running', 'needs-you'] as const)('Change agent в состоянии %s спрашивает, закрывает сессию записи и только потом назначает', async state => {
+    setUpChange(state);
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'in-progress' }} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    expect(screen.getByText(S.board.stopRunConfirm)).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: S.board.dispatch.delegateTitle })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: S.board.cancel }));
+    expect(screen.queryByText(S.board.stopRunConfirm)).toBeNull();
+    expect(writes()).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    expect(screen.getByRole('dialog', { name: S.board.dispatch.delegateTitle })).toBeTruthy();
+    // Прежний агент работает, пока человек выбирает замену.
+    expect(writes()).toEqual([]);
+    await delegateReplacement();
+    expect(writes()).toEqual([
+      ['sessions.close', { ref: runRef }],
+      ['backlog.move', { projectPath: '/p', id: 'b-001', version: 'v2', to: 'backlog' }],
+      delegated,
+    ]);
+  });
+
+  it('Change agent не двигает карточку, которую хост уже вернул после закрытия сессии', async () => {
+    const answers = setUpChange('running');
+    answers['backlog.get'] = { ...snap('/p', [{ state: 'backlog' }]), version: 'v2' };
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'in-progress' }} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    await delegateReplacement();
+    expect(writes()).toEqual([['sessions.close', { ref: runRef }], delegated]);
+  });
+
+  it('Change agent: сессия не закрылась — новый агент не назначается', async () => {
+    const answers = setUpChange('running');
+    bridge.call.mockImplementation(async (method: string) => {
+      if (method === 'sessions.close') throw new Error('no');
+      return answers[method];
+    });
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'in-progress' }} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    await delegateReplacement();
+    expect(writes()).toEqual([['sessions.close', { ref: runRef }]]);
+    expect(toast).toHaveBeenCalledWith(S.board.failed);
+  });
+
+  it('Change agent: запуск начался, пока выбирали замену, — сначала вопрос об остановке', async () => {
+    const answers = setUpChange('waiting');
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(await screen.findByRole('button', { name: /Replacement/ }));
+    act(() => putDispatch({ agent, state: 'running', workProjectPath: '/work', runRef: 'w-01/s-01' }));
+    // Перечитывание списка после отказа отдаёт ту же работающую запись.
+    answers['board.dispatch.list'] = useDispatchStore.getState().rows.get('/p');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.dispatch.delegateGo })); });
+    expect(writes()).toEqual([]);
+    expect(screen.queryByRole('dialog', { name: S.board.dispatch.delegateTitle })).toBeNull();
+    expect(screen.getByText(S.board.stopRunConfirm)).toBeTruthy();
+  });
+  const stepAt = '2026-12-08T10:00:00.000Z';
+  const progress: ProgressResult = {
+    revision: 1, availability: 'available', truncated: false,
+    current: { id: '4', at: stepAt, category: 'delegate', status: 'running' },
+    recent: [
+      { id: '1', at: stepAt, category: 'execute', status: 'done' },
+      { id: '2', at: stepAt, category: 'edit', status: 'failed' },
+      { id: '3', at: stepAt, category: 'search', status: 'rejected' },
+      { id: '4', at: stepAt, category: 'delegate', status: 'running' },
+    ],
+  };
+
+  function putRun(state: 'running' | 'needs-you' = 'running') {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/work', sessions: [makeSession('s-01', 'Run')] })] });
+    putDispatch({ agent, state, workProjectPath: '/work', runRef: 'w-01/s-01' });
+  }
+
+  it('показывает после истории только завершённые шаги, обновляет их по активности и не выводит текст команды', async () => {
+    vi.useFakeTimers();
+    try {
+      putRun();
+      const command = 'echo private-token';
+      const publishActivity = (lastEventAt: string) => useActivityStore.setState({
+        byRef: activityMap([makeActivity(runRef, 'working', { lastEventAt })]),
+      });
+      publishActivity(stepAt);
+      const updated: ProgressResult = {
+        ...progress, revision: 2, current: null,
+        recent: Array.from({ length: 20 }, (_, index) => ({
+          id: String(index), at: stepAt, category: 'read', status: 'done',
+        })),
+      };
+      bridge.call.mockResolvedValueOnce(progress).mockResolvedValueOnce(updated).mockResolvedValueOnce({
+        ...updated, revision: 3, recent: [{ ...updated.recent[0], command }, ...updated.recent.slice(1)],
+      });
+      render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      const run = screen.getByText(S.island.progress.category.execute).closest('li')!;
+      expect(run.textContent).toContain(S.island.progress.status.done);
+      expect(run.querySelector('time')?.dateTime).toBe(stepAt);
+      expect(screen.getByText(S.island.progress.category.edit).closest('li')?.textContent).toContain(S.island.progress.status.failed);
+      expect(screen.getByText(S.island.progress.category.search).closest('li')?.textContent).toContain(S.island.progress.status.rejected);
+      expect(screen.queryByText(S.island.progress.category.delegate)).toBeNull();
+      const history = screen.getByText(/Delegated to Executor/);
+      expect(history.compareDocumentPosition(run) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      act(() => publishActivity('2026-12-08T10:00:01.000Z'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getAllByText(S.island.progress.category.read)).toHaveLength(20);
+      expect(screen.queryByText(S.island.progress.category.execute)).toBeNull();
+
+      act(() => publishActivity('2026-12-08T10:00:02.000Z'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(bridge.call.mock.calls).toEqual(Array.from({ length: 3 }, () => ['feed.progress', { ref: runRef }]));
+      expect(screen.getByText(S.board.noStepsYet)).toBeTruthy();
+      expect(screen.queryByText(command, { exact: false })).toBeNull();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('заменяет шаги строкой No steps yet при unavailable, отдельно показывает вопрос', async () => {
+    vi.useFakeTimers();
+    try {
+      putRun('needs-you');
+      const detail = 'Which layout should I use?';
+      useActivityStore.setState({ byRef: activityMap([makeActivity(runRef, 'blocked', {
+        need: makeNeed('question', { detail }),
+      })]) });
+      bridge.call.mockResolvedValueOnce(progress).mockResolvedValueOnce({
+        revision: 2, availability: 'unavailable', current: null, recent: [], truncated: false,
+      });
+      render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText(S.island.progress.category.execute)).toBeTruthy();
+      expect(screen.getAllByText(S.board.dispatch.waitsFor(detail))).toHaveLength(1);
+      act(() => useActivityStore.setState({ byRef: activityMap([makeActivity(runRef, 'idle', { lastEventAt: stepAt })]) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText(S.board.noStepsYet)).toBeTruthy();
+      expect(screen.queryByText(S.island.progress.category.execute)).toBeNull();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['waiting', 'starting'] as const)('Stop отменяет запись в состоянии %s', async state => {
+    putDispatch({ agent, state });
+    bridge.call.mockResolvedValue([]);
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.stopRun })); });
+    expect(bridge.call).toHaveBeenCalledWith('board.dispatch.cancel', { rowId: 'bd7' });
+    expect(bridge.call).not.toHaveBeenCalledWith('sessions.close', expect.anything());
+    expect(screen.queryByText(S.board.stopRunConfirm)).toBeNull();
+  });
+
+  it.each(['running', 'needs-you'] as const)('Stop закрывает только сессию записи в состоянии %s после подтверждения', async state => {
+    putRun(state);
+    bridge.call.mockResolvedValue({ ok: true });
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.stopRun }));
+    expect(screen.getByText(S.board.stopRunConfirm)).toBeTruthy();
+    expect(bridge.call).not.toHaveBeenCalledWith('sessions.close', expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: S.board.cancel }));
+    expect(screen.queryByText(S.board.stopRunConfirm)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: S.board.stopRun }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.stopRun })); });
+    expect(bridge.call).toHaveBeenCalledWith('sessions.close', { ref: runRef });
+    expect(bridge.call).not.toHaveBeenCalledWith('board.dispatch.cancel', expect.anything());
+    expect(actions.moveCard).not.toHaveBeenCalled();
+  });
+
+  it.each(['Escape', 'outside'] as const)('закрывает панель через %s', async how => {
+    const onClose = vi.fn();
+    const view = render(<CardDialog bridge={bridge} card={card()} target={null} onClose={onClose} />);
+    const dialog = screen.getByRole('dialog');
+    if (how === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' });
+    else {
+      // Radix подключает обработчик pointerdown вне слоя после события открытия, а закрывает по следующему за ним click.
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      const overlay = document.querySelector('[data-card-panel-overlay]')!;
+      fireEvent.pointerDown(overlay);
+      fireEvent.click(overlay);
+    }
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.rerender(<CardDialog bridge={bridge} card={null} target={null} onClose={onClose} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

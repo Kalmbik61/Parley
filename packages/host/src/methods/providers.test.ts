@@ -12,6 +12,7 @@ import { hostPaths } from '../paths.js';
 import { VERSION_NULL_TTL_MS } from '../providers/versions.js';
 import type { ProviderVersions } from '../providers/versions.js';
 import { agentRunBlockText } from '../parley-agents/run-ready.js';
+import { agentModesFor } from '../parley-agents/agent-modes.js';
 import { createProvidersList } from './providers.js';
 
 let hosts: RunningHost[] = [];
@@ -610,6 +611,85 @@ describe('providers.list: agentRuns — автономный запуск раз
     expect(row).toMatchObject({ needs: 'sign-in', agentRuns: false });
     expect(row?.agentRunsReason).toBe(providerReadinessError(registry['custom-claude-2']!, { needs: 'sign-in', error: null, version: '2.1.306' }));
     expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('providers.list: agentModes — готовность режимов агента (задача 6.3)', () => {
+  const MIN = AGENT_RUN_MIN_VERSIONS['claude'] as string;
+  const cli = (version: string | null): ProviderVersions => ({ ready: Promise.resolve(), get: (command) => (command === 'claude' ? version : null), fresh: async (command) => (command === 'claude' ? version : null) });
+
+  it('у каждой строки есть agentModes; reads совпадает с agentRuns', async () => {
+    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN');
+    await boot();
+    const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
+    for (const row of providers) {
+      expect(row.agentModes, row.id).toBeDefined();
+      expect(row.agentModes?.reads.ok, row.id).toBe(row.agentRuns);
+      if (row.agentRuns === false) {
+        expect(row.agentModes?.reads, row.id).toEqual({ ok: false as const, reason: row.agentRunsReason });
+      }
+      expect(row.agentModes?.own).toEqual({ ok: false, reason: expect.stringContaining('Works on its own') });
+    }
+  });
+
+  it('session: в списке Claude готов, Kimi получает подсказку для сессии', async () => {
+    process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
+    process.env['PARLEY_KIMI_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN', 'PARLEY_KIMI_BIN');
+    await boot();
+    const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
+    const rowOf = (id: string) => providers.find((p) => p.id === id);
+    expect(rowOf('claude')?.agentModes?.session).toEqual({ ok: true });
+    expect(rowOf('kimi')?.agentModes?.session).toEqual({ ok: true, hint: 'Instructions ride with every message' });
+  });
+
+  it('session: доставка роли разрешает Codex/Qwen/OpenCode/Grok/GLM и Kimi при готовности', async () => {
+    const registry = await loadProviders();
+    for (const id of ['claude', 'glm'] as const) {
+      const entry = registry[id]!;
+      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN });
+      expect(result.reads, id).toEqual({ ok: true });
+      expect(result.session, id).toEqual({ ok: true });
+    }
+    for (const id of ['codex', 'qwen', 'grok', 'opencode'] as const) {
+      const entry = registry[id]!;
+      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN });
+      expect(result.session, id).toEqual({ ok: true });
+      expect(result.reads.ok, id).toBe(false); // reads остаётся unsupported
+    }
+    const kimi = registry['kimi']!;
+    const kimiResult = await agentModesFor(kimi, { ready: async () => null, version: () => MIN });
+    expect(kimiResult.session).toEqual({ ok: true, hint: 'Instructions ride with every message' });
+  });
+
+  it('подсказка Kimi и отказ режима own приходят на языке клиента', async () => {
+    const registry = await loadProviders();
+    const result = await agentModesFor(registry['kimi']!, { ready: async () => null, version: () => MIN, locale: 'ru' });
+    expect(result.session).toEqual({ ok: true, hint: 'Инструкции передаются с каждым сообщением' });
+    expect(result.own).toMatchObject({ ok: false, reason: expect.stringContaining('Самостоятельная работа') });
+  });
+
+  it('session отдаёт ok:false по обычной готовности, не доходя до роли', async () => {
+    const registry = await loadProviders();
+    const claude = registry['claude']!;
+    const result = await agentModesFor(claude, {
+      ready: async () => 'Provider is not signed in',
+      version: () => MIN,
+    });
+    expect(result.session).toEqual({ ok: false, reason: 'Provider is not signed in' });
+  });
+
+  it('agentModesFor не бросает RoleChoiceError: причина возвращается текстом', async () => {
+    const registry = await loadProviders();
+    const entry = registry['claude']!;
+    const result = await agentModesFor(entry, {
+      ready: async () => null,
+      version: () => MIN,
+    });
+    expect(result.reads).toEqual({ ok: true });
+    expect(result.session).toEqual({ ok: true });
+    expect(result.own.ok).toBe(false);
   });
 });
 

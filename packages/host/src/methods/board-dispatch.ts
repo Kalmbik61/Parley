@@ -9,24 +9,31 @@ import { knownMap } from '../backlog/take-card.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 
+type LookupAgent = (stem: string) => NonNullable<DispatchView['agent']> | null;
+
 export interface BoardDispatchMethodDeps {
-  dispatcher: Pick<BoardDispatcher, 'delegate' | 'cancel' | 'startNow' | 'retry' | 'keepWaiting' | 'clear' | 'list'>;
+  lookupAgent?: LookupAgent;
+  dispatcher: Pick<BoardDispatcher, 'delegate' | 'startRule' | 'cancel' | 'startNow' | 'retry' | 'keepWaiting' | 'clear' | 'list'>;
   /** Запись по номеру: нужна только `retry`, чтобы отличить «попытки кончились» от «записи нет». */
   get(rowId: string): DispatchRow | null;
   log?(line: string): void;
 }
 
 /** Явный список полей: внутренние счётчики наружу не уходят, а ответ проверяется той же схемой, что видит окно. */
-function viewInput(row: DispatchRow): unknown {
+function viewInput(row: DispatchRow, lookupAgent?: LookupAgent): unknown {
+  const role = row.target.kind === 'role' ? row.target.role : '';
+  const prefix = 'parley:';
   return {
     id: row.id, cardProjectPath: row.cardProjectPath, workProjectPath: row.workProjectPath, cardId: row.cardId, workId: row.workId,
     trigger: row.trigger, target: row.target, provider: row.provider, model: row.model, worktree: row.worktree, prompt: row.prompt,
     state: row.state, reason: row.reason, detail: row.detail, startAt: row.startAt, attempts: row.attempts, label: row.label,
+    ...(role.startsWith(prefix) ? { agent: lookupAgent?.(role.slice(prefix.length)) ?? null } : {}),
     runRef: row.runRef, lastSeenAt: row.lastSeenAt, doneAt: row.doneAt, createdAt: row.createdAt, updatedAt: row.updatedAt,
   };
 }
 
-export const dispatchViewOf = (row: DispatchRow): DispatchView => dispatchView.parse(viewInput(row));
+export const dispatchViewOf = (row: DispatchRow, lookupAgent?: LookupAgent): DispatchView =>
+  dispatchView.parse(viewInput(row, lookupAgent));
 
 function absolute(projectPath: string): void {
   if (!path.isAbsolute(projectPath) || projectPath.includes('\0')) throw new HostError('bad_request', hostText('absoluteProjectPath'));
@@ -46,13 +53,13 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
   const { dispatcher } = deps;
   const answer = (row: DispatchRow | null): DispatchView => {
     if (row === null) throw new HostError('not_found', hostText('boardRecordGone'));
-    return dispatchViewOf(row);
+    return dispatchViewOf(row, deps.lookupAgent);
   };
 
   const list: Handler<'board.dispatch.list'> = async ({ projectPath }) =>
     // Одна запись, не прошедшая схему, не прячет остальные: её пропускают и называют в журнале.
     dispatcher.list(await canonical(projectPath)).flatMap((row) => {
-      const parsed = dispatchView.safeParse(viewInput(row));
+      const parsed = dispatchView.safeParse(viewInput(row, deps.lookupAgent));
       if (parsed.success) return [parsed.data];
       deps.log?.(`board dispatch: record ${row.id} does not fit the window schema and is left out of the list`);
       return [];
@@ -69,7 +76,14 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     return dispatchViewOf(await dispatcher.delegate({
       cardProjectPath, workProjectPath: params.workProjectPath, cardId: params.cardId, workId: params.workId,
       target: params.target, provider: params.provider, model: params.model, worktree: params.worktree,
-    }));
+    }), deps.lookupAgent);
+  };
+
+  const startRule: Handler<'board.dispatch.startRule'> = async ({ cardId, projectPath }) => {
+    if (projectPath !== undefined) absolute(projectPath);
+    const row = await dispatcher.startRule(cardId, projectPath);
+    if (!row) throw new HostError('conflict', hostText('boardNoColumnRule'));
+    return dispatchViewOf(row, deps.lookupAgent);
   };
 
   const retry: Handler<'board.dispatch.retry'> = async ({ rowId }) => {
@@ -88,6 +102,7 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     'board.dispatch.delegate': delegate as AnyHandler,
     'board.dispatch.cancel': (async ({ rowId }) => answer(dispatcher.cancel(rowId))) as Handler<'board.dispatch.cancel'> as AnyHandler,
     'board.dispatch.startNow': (async ({ rowId }) => answer(dispatcher.startNow(rowId))) as Handler<'board.dispatch.startNow'> as AnyHandler,
+    'board.dispatch.startRule': startRule as AnyHandler,
     'board.dispatch.retry': retry as AnyHandler,
     'board.dispatch.keepWaiting': (async ({ rowId }) => answer(dispatcher.keepWaiting(rowId))) as Handler<'board.dispatch.keepWaiting'> as AnyHandler,
     'board.dispatch.clear': (async ({ rowId }) => answer(dispatcher.clear(rowId))) as Handler<'board.dispatch.clear'> as AnyHandler,

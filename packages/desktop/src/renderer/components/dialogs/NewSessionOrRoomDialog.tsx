@@ -150,6 +150,7 @@ function projectName(projectPath: string): string {
 const keyOf = (entry: WindowWorkEntry): string => workKey(entry.projectPath, entry.map.work.id);
 
 export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = null, onCreated, onOpenChange }: NewSessionOrRoomDialogProps): JSX.Element {
+  const preset = useUiStore((state) => state.dialogs.newSession.preset);
   const entries = useWorksStore((state) => state.entries);
   const activeWorkKey = useLayoutStore((state) => state.activeWorkKey);
 
@@ -208,13 +209,16 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   // открытого): форма начинается заново, и запуск прежней, если он ещё идёт, больше не нужен.
   useEffect(() => {
     if (launchRef.current !== null) launchRef.current.cancelled = true;
-  }, [open, room, work, backlog]);
+  }, [open, room, work, backlog, preset]);
 
   // Каждое открытие — с чистой формой и составом по умолчанию: один агент, а «New room» — два. Сброс — до отрисовки
   // (`useLayoutEffect`): в `useEffect` он шёл после неё, и диалог успевал показаться с названием и агентами прошлого открытия.
   useLayoutEffect(() => {
     if (!open) return;
     resetAgents(room ? 2 : 1);
+    if (preset !== undefined) {
+      updateAgent(1, { role: preset.role, provider: preset.provider ?? null, providerTouched: preset.provider !== undefined });
+    }
     setLeadKey(1);
     setInRoom(true);
     setName(''); setTask(backlog?.task ?? ''); setCreatedTarget(null);
@@ -229,7 +233,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     setError(null);
     setBusy(false);
     setProviderCard(null);
-  }, [open, room, work, backlog]);
+  }, [open, room, work, backlog, preset]);
 
   const { providers, providersLoading, providersError, providersRef, providersReady, reloadProviders, defaultId } = useDialogProviders(open, bridge, setAgents);
 

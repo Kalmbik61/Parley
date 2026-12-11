@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { DispatchReason, DispatchState, DispatchTarget, DispatchTrigger } from '@parley/core';
+import { parleyAgentsMethodSchemas } from './parley-agents.js';
 
 /** Local `hello` feature flag: the host exposes the board dispatcher. Never in the remote `hello`. */
 export const BOARD_DISPATCH_FEATURE = 'board-dispatch';
@@ -22,11 +23,19 @@ export const dispatchReason = z.enum([
   'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed',
   'previous-run-open',
 ]);
-export const dispatchTrigger = z.enum(['delegate', 'rule:in-progress', 'rule:review']);
+export const dispatchTrigger = z.enum(['delegate', 'run', 'schedule', 'rule:in-progress', 'rule:review']);
 export const dispatchTarget = z.union([
   z.strictObject({ kind: z.literal('role'), role: z.string().min(1).max(512) }),
   z.strictObject({ kind: z.literal('recipe'), recipeId: z.string().min(1).max(512) }),
 ]);
+
+const agentFields = parleyAgentsMethodSchemas['agents.save'].shape;
+const dispatchAgent = z.strictObject({
+  stem: agentFields.stem,
+  name: agentFields.name,
+  color: agentFields.color.unwrap(),
+  mode: agentFields.mode.unwrap(),
+});
 
 /** A dispatcher record as the window sees it: no internal counters (`retries`, `ackAt`, `returnTo`, `returnTries`, `seenResult`, `seenSummaryHash`). */
 export const dispatchView = z.strictObject({
@@ -35,6 +44,7 @@ export const dispatchView = z.strictObject({
   worktree: z.boolean(), prompt: text, state: dispatchState, reason: dispatchReason.nullable(), detail: text,
   startAt: iso, attempts: z.number().int().min(0), label: z.string().max(4096).nullable(), runRef: z.string().max(512).nullable(),
   lastSeenAt: iso.nullable(), doneAt: iso.nullable(), createdAt: iso, updatedAt: iso,
+  agent: dispatchAgent.nullable().optional(),
 });
 export type DispatchView = z.infer<typeof dispatchView>;
 
@@ -59,6 +69,7 @@ export const boardDispatchMethodSchemas = {
     provider: z.string().min(1).max(128), model: z.string().max(512).nullable(), worktree: z.boolean(),
   }),
   'board.dispatch.cancel': z.strictObject({ rowId }),
+  'board.dispatch.startRule': z.strictObject({ cardId, projectPath: project.optional() }),
   'board.dispatch.startNow': z.strictObject({ rowId }),
   'board.dispatch.retry': z.strictObject({ rowId }),
   'board.dispatch.keepWaiting': z.strictObject({ rowId }),
@@ -70,6 +81,7 @@ export type BoardDispatchMethodResults = {
   'board.dispatch.list': DispatchView[];
   'board.dispatch.delegate': DispatchView;
   'board.dispatch.cancel': DispatchView;
+  'board.dispatch.startRule': DispatchView;
   'board.dispatch.startNow': DispatchView;
   'board.dispatch.retry': DispatchView;
   'board.dispatch.keepWaiting': DispatchView;

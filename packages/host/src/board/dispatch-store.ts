@@ -17,9 +17,15 @@ export interface DispatchStore {
   /** `null` — строки нет или её состояние уже другое (при `expect`): тогда ничего не записано. */
   update(id: string, patch: Partial<DispatchRow>, expect?: { state: DispatchState }): DispatchRow | null;
   get(id: string): DispatchRow | null;
+  capturing(projectPath: string, cardId: string): boolean;
+  scheduleName(id: string): string | null;
   aliveFor(cardProjectPath: string, cardId: string, trigger: DispatchTrigger): DispatchRow | null;
   /** Живые и последние 20 завершённых на карточку. */
   listProject(cardProjectPath: string): DispatchRow[];
+  /** Записи своих агентов по всем проектам. */
+  listAgentActivity(): DispatchRow[];
+  /** История только одного расписания, новые записи сверху. */
+  listSchedule(scheduleId: string, limit: number): DispatchRow[];
   listByState(states: readonly DispatchState[]): DispatchRow[];
   noteStart(rowId: string, workId: string, attempt: number, at: string): void;
   startsSince(workId: string, sinceIso: string): number;
@@ -40,6 +46,7 @@ interface Raw {
   card_id: string;
   work_id: string;
   trigger: string;
+  schedule_id: string | null;
   target_json: string;
   provider: string;
   model: string | null;
@@ -74,6 +81,7 @@ const COLUMNS = {
   cardId: 'card_id',
   workId: 'work_id',
   trigger: 'trigger',
+  scheduleId: 'schedule_id',
   target: 'target_json',
   provider: 'provider',
   model: 'model',
@@ -126,6 +134,7 @@ function fromRaw(row: Raw): DispatchRow {
     cardId: row.card_id,
     workId: row.work_id,
     trigger: row.trigger as DispatchTrigger,
+    scheduleId: row.schedule_id,
     target: (broken ? { kind: 'role', role: '' } : target) as DispatchTarget,
     provider: row.provider,
     model: row.model,
@@ -157,6 +166,9 @@ const ALIVE_LIST = [...ALIVE_STATES];
 export function createDispatchStore(db: DatabaseSync, now: () => number = Date.now): DispatchStore {
   // база с уже поднятым `user_version`, но без таблиц (шаг пропущен другой веткой): `IF NOT EXISTS` страхует
   db.exec(SCHEMA_BOARD_DISPATCH);
+  // Версия могла прийти из другой ветки и пропустить не только таблицу, но и новую колонку.
+  const hasScheduleId = db.prepare('PRAGMA table_info(board_dispatch)').all().some((column) => column['name'] === 'schedule_id');
+  if (!hasScheduleId) db.exec('ALTER TABLE board_dispatch ADD COLUMN schedule_id TEXT');
   const iso = (): string => new Date(now()).toISOString();
   const get = (id: string): DispatchRow | null => {
     const row = db.prepare('SELECT * FROM board_dispatch WHERE id = ?').get(id) as unknown as Raw | undefined;
@@ -168,7 +180,7 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
   return {
     insert(row) {
       const at = iso();
-      const full: Record<string, unknown> = { ...row, createdAt: at, updatedAt: at };
+      const full: Record<string, unknown> = { ...row, scheduleId: row.scheduleId ?? null, createdAt: at, updatedAt: at };
       const fields = Object.keys(COLUMNS) as (keyof typeof COLUMNS)[];
       const sql = `INSERT INTO board_dispatch (id, ${fields.map((f) => COLUMNS[f]).join(', ')})
         SELECT 'bd' || (COALESCE(MAX(CAST(SUBSTR(id, 3) AS INTEGER)), 0) + 1), ${placeholders(fields.length)} FROM board_dispatch
@@ -193,6 +205,14 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       return result.changes === 0 ? null : get(id);
     },
     get,
+    capturing(projectPath, cardId) {
+      return db.prepare("SELECT 1 FROM board_dispatch WHERE card_project_path = ? AND card_id = ? AND state = 'capturing' LIMIT 1").get(projectPath, cardId) !== undefined;
+    },
+    scheduleName(id) {
+      // В 0.43 у расписания ещё нет колонки name.
+      const row = db.prepare('SELECT * FROM agent_schedules WHERE id = ?').get(id);
+      return typeof row?.['name'] === 'string' ? row['name'].trim() || null : null;
+    },
     aliveFor(cardProjectPath, cardId, trigger) {
       return (
         many(
@@ -210,6 +230,16 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
         finishedSeen.set(r.cardId, n);
         return n <= BOARD_FINISHED_PER_CARD;
       });
+    },
+    listAgentActivity() {
+      return many(`SELECT * FROM board_dispatch
+        WHERE CASE WHEN json_valid(target_json) THEN
+          json_extract(target_json, '$.kind') = 'role' AND json_extract(target_json, '$.role') GLOB 'parley:*'
+        END
+        ORDER BY rowid DESC`);
+    },
+    listSchedule(scheduleId, limit) {
+      return many('SELECT * FROM board_dispatch WHERE schedule_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?', scheduleId, limit);
     },
     listByState(states) {
       if (states.length === 0) return [];

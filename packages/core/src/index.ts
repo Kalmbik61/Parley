@@ -340,23 +340,33 @@ export {
 export type { RecipeStartRefusal } from './recipes/start-rules.js';
 export type { LaunchProviderInfo, RecipeLaunchRow } from './recipes/launch-rows.js';
 export {
+  AGENT_COLORS,
+  AGENT_DESCRIPTION_MAX,
   AGENT_DOCUMENT_MAX_BYTES,
   AGENT_FILE_STEM,
   AGENT_INSTRUCTIONS_MAX_BYTES,
+  AGENT_MODES,
+  AGENT_PROVIDER_MAX,
   AGENT_TOOL_GROUPS,
   AGENTS_MAX,
+  agentColor,
   agentFileText,
   parseAgentFile,
 } from './parley-agents/file.js';
-export type { AgentFileCode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
+export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
+export { AGENT_MODES_READY } from './parley-agents/modes.js';
 export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
+export { agentStemExhausted, agentStemFromName } from './parley-agents/stem.js';
+export type { AgentStemExhaustedError } from './parley-agents/stem.js';
 export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';
 export { RUN_GONE, RUN_UNREACHABLE, agentRunServerFromEnv, createAgentRunServer } from './parley-agents/run-server.js';
 export type { AgentRunServerOptions } from './parley-agents/run-server.js';
 export { agentRunMcpJson, agentRunPrompt } from './parley-agents/run-launch.js';
 export type { AgentRunMcpParams, AgentRunPromptInput } from './parley-agents/run-launch.js';
+export { createRunStepsStore } from './parley-agents/run-steps.js';
+export type { AgentRunStep } from './parley-agents/run-steps.js';
 export { runUsage, streamAlarm, streamStart, turnLimitHit } from './parley-agents/stream-guard.js';
 export type { RunUsage, StreamAlarm } from './parley-agents/stream-guard.js';
 export type {
@@ -456,7 +466,7 @@ export { ensureStateDir, isDirectorySync, stateDir } from './work/state-dir.js';
 export { isStaleHostLock, parseHostLock, readHostLock, socketIsAlive } from './host-lock.js';
 export type { HostLock } from './host-lock.js';
 export { MIGRATION_RECORD, migrateHome, migrateProjects, rewriteArtifactRefs } from './migrate.js';
-export { SCHEMA_BOARD_DISPATCH, closeWorkDb, openMemoryDb, workDb } from './work/db.js';
+export { SCHEMA_BOARD_DISPATCH, closeWorkDb, ensureAgentScheduleSchema, openMemoryDb, workDb } from './work/db.js';
 export { migrateMapsToDb } from './work/migrate-to-db.js';
 export type { MapMigrationResult } from './work/migrate-to-db.js';
 export type {
@@ -1119,7 +1129,7 @@ export {
   ALIVE_STATES, BOARD_ATTEMPTS_MAX, BOARD_BRIEF_MAX, BOARD_LEASE_IDLE_MS, BOARD_OVERDUE_MAX_MS, BOARD_REPORT_GRACE_MS,
   BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS, BOARD_START_SPACING_MS,
   BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
-  aliveRunsList, aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
+  aliveRunsList, aliveRunsText, catchUp, reviewTask, RULE_PROMPT_MAX, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
 } from './work/board-dispatch.js';
 export type {
   CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, RunObservation, RunVerdict, StartGate,

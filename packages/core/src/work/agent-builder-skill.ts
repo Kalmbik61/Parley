@@ -23,9 +23,9 @@ description: ${JSON.stringify(DESCRIPTION)}
 
 ## What a Parley agent is
 
-A Parley agent is a reusable description kept as a file in the Parley home. The human can use it as the role of a session, run it once with "Run now", or run it on a schedule.
+A Parley agent is a reusable description kept as a file in the Parley home. Each agent has a mode, which the human chooses in the form: Reads and reports, Works in a session, or Works on its own.
 
-A run is not a session. It has no terminal and no human to ask. It sees only the tools of its groups, it has a time limit (10 minutes unless the run says otherwise, 60 at most) and it ends with one written result. A run does not change files or run commands: it reads and reports.
+A Reads-and-reports run is not a session. It has no terminal and no human to ask. It sees only the tools of its groups, it has a time limit (10 minutes unless the run says otherwise, 60 at most) and it ends with one written result. A Reads-and-reports run does not change files or run commands: it reads and reports.
 
 ## The file
 
@@ -33,7 +33,8 @@ A file \`<stem>.md\` in the agents folder of the Parley home: front matter, then
 - \`<stem>\`: letters, digits, \`_\` and \`-\`, starts with a letter or digit, up to 64 characters.
 - \`name\`: one line, up to 80 characters.
 - \`description\`: one line, up to 300 characters; says what the agent does and when to use it.
-- \`tools\`: a list of tool groups; may be empty. No other keys are allowed.
+- \`tools\`: a list of tool groups; may be empty.
+- The form writes \`mode\`, \`color\` and \`provider\`. No other front matter keys are allowed.
 - The body is the instruction: not empty, up to 30 KB. The whole file is up to 64 KB.
 
 \`\`\`
@@ -48,7 +49,7 @@ Job: report commits of the last 24 hours that change files under src/api.
 
 ## Tool groups
 
-An agent gets only the groups it lists, and always \`finish\`. All tools are read-only and see tracked files of the project.
+A Reads-and-reports run gets only the groups the agent lists, and always \`finish\`. All tools are read-only and see tracked files of the project.
 - \`files\`: \`read_file\` (numbered lines, optional window), \`list_files\` (tracked files, optionally under one folder), \`search_files\` (extended regular expression, hits as path:line:text).
 - \`git\`: \`git_log\` (recent commits, optionally by path and since a date), \`git_show\` (one commit with its patch).
 - \`finish\`: ends the run. Call it once, last. Its \`outcome\` is one of \`done\`, \`nothing\`, \`needs_human\`; its \`summary\` is up to 2000 characters and is all the human sees.
@@ -63,14 +64,14 @@ The agent starts with nothing but its instruction. Write it so that a stranger c
 3. What counts as nothing to do, in terms the agent can check. Then it finishes with \`nothing\` and one line, without padding.
 4. When to stop and ask for the human: a missing file, a conflict, a finding it cannot judge. It finishes with \`needs_human\` and says what it needs. A schedule pauses after that, so use it for real blockers only.
 5. What the result contains: findings first, each with its source (path:line or commit hash), then what was not read. Keep it short.
-6. The limits: it cannot write, run commands or reach the network; it must not promise any of that.
+6. The limits: a Reads-and-reports run cannot write, run commands or reach the network; do not promise any of that for this mode.
 
 A run can also end as \`failed\` (the time limit, the turn limit, no result, a provider refusal) or \`interrupted\` (the human cancelled). Do not write instructions that depend on those.
 
 ## Propose it
 
-Call \`propose_agent\` with:
-- \`stem\`, \`name\`, \`description\`, \`tools\`, \`instructions\`: the file as above;
+The proposal describes the work the agent should do. Leave the mode, color and provider to the human in the form. Call \`propose_agent\` with:
+- \`stem\`, \`name\`, \`description\`, \`tools\`, \`instructions\`: the job and its tool groups, without form-owned keys;
 - \`why\`: one or two sentences for the human on why this agent is useful (up to 1000 characters).
 
 The answers:

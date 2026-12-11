@@ -1,12 +1,14 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import { addBacklogItem, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { METHODS, parleyAgentsMethodSchemas } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
 import type { Params, Result } from '@parley/protocol';
 import { removeHome, tempHome } from '../../test/helpers.js';
+import { createDispatchStore } from '../board/dispatch-store.js';
 import type { RequestInfo } from '../context.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
@@ -28,14 +30,15 @@ beforeEach(async () => {
 afterEach(async () => { await removeHome(home); });
 
 const request = (): RequestInfo => ({ client: {} as RequestInfo['client'], host: { broadcast } as unknown as RequestInfo['host'] });
-async function call<M extends 'agents.list' | 'agents.get' | 'agents.save' | 'agents.delete' | 'agents.proposals' | 'agents.acceptProposal' | 'agents.dismissProposal'>(method: M, params: Params<M>): Promise<Result<M>> {
+async function call<M extends 'agents.list' | 'agents.get' | 'agents.create' | 'agents.save' | 'agents.delete' | 'agents.proposals' | 'agents.acceptProposal' | 'agents.dismissProposal'>(method: M, params: Params<M>): Promise<Result<M>> {
   // Параметры проходят ту же схему, что и на проводе: ошибка параметров бросается до обработчика.
   const parsed = METHODS[method].parse(params) as Params<M>;
   return (handlers[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
 }
 const dir = () => path.join(home, 'agents');
 const save = (over: Partial<Params<'agents.save'>> = {}): Params<'agents.save'> => ({
-  stem: 'reviewer', name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions: 'Read the diff.\n', replace: false, ...over,
+  stem: 'reviewer', name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions: 'Read the diff.\n',
+  mode: undefined, color: undefined, provider: undefined, replace: false, ...over,
 });
 
 describe('agents.* хоста', () => {
@@ -109,7 +112,52 @@ describe('agents.* хоста', () => {
   });
 
   it('list без папки — пусто', async () => {
-    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [] });
+    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [], modesReady: ['reads', 'session'] });
+  });
+
+  it('list возвращает modesReady из core', async () => {
+    await call('agents.save', save());
+    const listed = await call('agents.list', {});
+    expect(listed.modesReady).toEqual(['reads', 'session']);
+  });
+
+  it('save с mode, color и provider записывает их; list и get возвращают', async () => {
+    const stem = 'session-agent';
+    const explicitColor = AGENT_COLORS.find((c) => c !== agentColor(stem)) as AgentColor;
+    await call('agents.save', save({
+      stem, name: 'Session agent', mode: 'session', color: explicitColor, provider: 'qwen',
+    }));
+    const file = path.join(dir(), `${stem}.md`);
+    const content = await readFile(file, 'utf8');
+    expect(content).toContain('mode: session');
+    expect(content).toContain(`color: ${explicitColor}`);
+    expect(content).toContain('provider: "qwen"');
+    const listed = (await call('agents.list', {})).agents.find((a) => a.stem === stem);
+    expect(listed).toMatchObject({ mode: 'session', color: explicitColor, provider: 'qwen' });
+    const got = await call('agents.get', { stem });
+    expect(got.agent).toMatchObject({ mode: 'session', color: explicitColor, provider: 'qwen' });
+  });
+
+  it('save с цветом, равным детерминированному, не добавляет ключ color', async () => {
+    const stem = 'default-color';
+    const defaultColor = agentColor(stem);
+    await call('agents.save', save({ stem, name: 'Default color', color: defaultColor }));
+    const content = await readFile(path.join(dir(), `${stem}.md`), 'utf8');
+    expect(content).not.toContain('color:');
+    const got = await call('agents.get', { stem });
+    expect(got.agent?.color).toBe(defaultColor);
+  });
+
+  it('save без mode, color и provider даёт reads, детерминированный цвет и нет ключа provider', async () => {
+    await call('agents.save', save({ stem: 'legacy', name: 'Legacy' }));
+    const content = await readFile(path.join(dir(), 'legacy.md'), 'utf8');
+    expect(content).not.toContain('mode:');
+    expect(content).not.toContain('color:');
+    expect(content).not.toContain('provider:');
+    const got = await call('agents.get', { stem: 'legacy' });
+    expect(got.agent).toMatchObject({ mode: 'reads' });
+    expect(got.agent?.color).toBeDefined();
+    expect(got.agent).not.toHaveProperty('provider');
   });
 
   it('два save подряд не теряют запись', async () => {
@@ -137,12 +185,78 @@ describe('agents.* хоста', () => {
     expect((await stat(path.join(dir(), 'folder.md'))).isDirectory()).toBe(true);
   });
 
+  const create = (over: Partial<Params<'agents.create'>> = {}): Params<'agents.create'> => ({
+    name: 'Commit watcher', description: 'Watches commits', tools: ['files'], instructions: 'Watch commits.\n', ...over,
+  });
+
+  it('create выводит stem из имени, пишет файл и шлёт agents.changed', async () => {
+    expect(await call('agents.create', create())).toEqual({ stem: 'commit-watcher' });
+    expect(await readFile(path.join(dir(), 'commit-watcher.md'), 'utf8')).toBe(agentFileText({
+      stem: 'commit-watcher', name: 'Commit watcher', description: 'Watches commits', tools: ['files'], instructions: 'Watch commits.\n',
+    }));
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledWith('agents.changed', { what: 'agents' });
+  });
+
+  it('create с кириллическим именем транслитерирует stem', async () => {
+    expect(await call('agents.create', create({ name: 'Ревьюер кода' }))).toEqual({ stem: 'revyuer-koda' });
+    expect(await readdir(dir())).toEqual(['revyuer-koda.md']);
+  });
+
+  it('create без description берёт первую строку инструкций, обрезанную до 300', async () => {
+    const instructions = 'First meaningful line.\nSecond line.\n';
+    expect(await call('agents.create', create({ description: undefined, instructions }))).toEqual({ stem: 'commit-watcher' });
+    const got = await call('agents.get', { stem: 'commit-watcher' });
+    expect(got.agent?.description).toBe('First meaningful line.');
+  });
+
+  it('create сохраняет mode, color и provider', async () => {
+    const explicitColor = AGENT_COLORS.find((c) => c !== agentColor('commit-watcher')) as AgentColor;
+    await call('agents.create', create({ mode: 'session', color: explicitColor, provider: 'qwen' }));
+    const got = await call('agents.get', { stem: 'commit-watcher' });
+    expect(got.agent).toMatchObject({ mode: 'session', color: explicitColor, provider: 'qwen' });
+    const content = await readFile(path.join(dir(), 'commit-watcher.md'), 'utf8');
+    expect(content).toContain('mode: session');
+    expect(content).toContain(`color: ${explicitColor}`);
+    expect(content).toContain('provider: "qwen"');
+  });
+
+  it('create при занятом имени берёт следующий свободный суффикс', async () => {
+    await call('agents.save', save({ stem: 'commit-watcher' }));
+    broadcast.mockClear();
+    expect(await call('agents.create', create())).toEqual({ stem: 'commit-watcher-2' });
+    expect(await readdir(dir())).toEqual(['commit-watcher-2.md', 'commit-watcher.md']);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('create при исчерпании имён бросает conflict, не пишет файл', async () => {
+    for (let i = 1; i <= 99; i += 1) {
+      await call('agents.save', save({ stem: `commit-watcher${i === 1 ? '' : `-${i}`}`, name: `Watcher ${i}` }));
+    }
+    broadcast.mockClear();
+    await expect(call('agents.create', create())).rejects.toMatchObject({ code: 'conflict' });
+    expect((await readdir(dir())).length).toBe(99);
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('save переименовывает агента, не меняя stem', async () => {
+    await call('agents.create', create({ name: 'Commit watcher' }));
+    broadcast.mockClear();
+    expect(await call('agents.save', {
+      stem: 'commit-watcher', name: 'Commit Watcher Renamed', description: 'Still watches', tools: ['files'],
+      instructions: 'Watch commits.\n', mode: undefined, color: undefined, provider: undefined, replace: true,
+    })).toEqual({ status: 'saved', id: 'parley:commit-watcher' });
+    const got = await call('agents.get', { stem: 'commit-watcher' });
+    expect(got.agent?.name).toBe('Commit Watcher Renamed');
+    expect(got.agent?.stem).toBe('commit-watcher');
+  });
+
   it('образец имени в протоколе совпадает с образцом core; телефону agents.* закрыт', () => {
     const accepts = (value: string) => parleyAgentsMethodSchemas['agents.get'].safeParse({ stem: value }).success;
     for (const value of ['a', 'A_b-1', 'x'.repeat(64), 'x'.repeat(65), '', '-a', '_a', 'a.b', 'a/b', 'а']) {
       expect(accepts(value), value).toBe(AGENT_FILE_STEM.test(value));
     }
-    for (const name of ['agents.list', 'agents.get', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
+    for (const name of ['agents.list', 'agents.get', 'agents.create', 'agents.save', 'agents.delete', 'agents.runNow', 'agents.runs', 'agents.activity', 'agents.run', 'agents.cancelRun', 'agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.proposals', 'agents.acceptProposal', 'agents.dismissProposal']) expect(isRemoteForbidden(name), name).toBe(true);
   });
 });
 
@@ -158,7 +272,8 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
       fakes.push({ request, end: (result) => resolve(result) });
       return { cancel: () => resolve(result({ state: 'interrupted', summary: 'The run was cancelled.' })), done };
     });
-    const runs = createAgentRuns({ db: openMemoryDb(), home, execute });
+    const clock = { at: Date.UTC(2026, 11, 10) };
+    const runs = createAgentRuns({ db: openMemoryDb(), home, execute, now: () => clock.at });
     const ready = vi.fn<(entry: ProviderEntry) => Promise<string | null>>(async () => over.ready ?? null);
     const providers = vi.fn(async () => ({ claude: PROVIDERS.claude }));
     const projectKnown = vi.fn((projectPath: string) => projectPath === PROJECT);
@@ -167,7 +282,12 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
       const parsed = METHODS[method].parse(params) as Params<M>;
       return (methods[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
     };
-    return { runs, execute, fakes, ready, providers, projectKnown, run };
+    const runReads = async (params: Params<'agents.runNow'>) => {
+      const reply = await run('agents.runNow', params);
+      if (reply.kind !== 'run') throw new Error('Expected a reads run');
+      return reply;
+    };
+    return { runs, execute, fakes, ready, providers, projectKnown, methods, run, runReads, clock };
   }
   const result = (end: RunResult['end'], extra: Partial<RunResult> = {}): RunResult =>
     ({ end, agentHash: 'hash', calls: 0, toolRefs: [], usage: null, providerSessionId: null, ...extra });
@@ -175,8 +295,75 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     await mkdir(dir(), { recursive: true });
     await writeFile(path.join(dir(), `${stem}.md`), text, 'utf8');
   };
-  const now = (over: Partial<Params<'agents.runNow'>> = {}): Params<'agents.runNow'> =>
+  type SavedRunParams = Extract<Params<'agents.runNow'>, { stem: string }>;
+  const now = (over: Partial<SavedRunParams> = {}): SavedRunParams =>
     ({ stem: 'reviewer', projectPath: PROJECT, task: 'Check the diff', provider: 'claude', ...over });
+  const draftNow = (name = 'Reviewer') => ({
+    draft: { name, tools: ['files' as const], instructions: 'Only look at the README.' },
+    projectPath: PROJECT, task: 'Check the diff', provider: 'claude',
+  });
+
+  it('неверный черновик отклоняется до проверок цели и записи в очередь', async () => {
+    const t = setup();
+    const blank = draftNow('   ');
+    const duplicate = draftNow();
+    duplicate.draft.tools.push('files');
+    for (const params of [blank, duplicate]) {
+      await expect(t.run('agents.runNow', params)).rejects.toMatchObject({ code: 'bad_request' });
+    }
+    expect(t.projectKnown).not.toHaveBeenCalled();
+    expect(t.runs.list({})).toEqual([]);
+    expect(t.execute).not.toHaveBeenCalled();
+  });
+
+  it('черновик уходит исполнителю как текст из записи, не меняет каталог и отображается как (draft)', async () => {
+    const t = setup();
+    await seed();
+    const file = path.join(dir(), 'reviewer.md');
+    const original = await readFile(file, 'utf8');
+    const { runId } = await t.runReads(draftNow());
+    expect(t.runs.get(runId)).toMatchObject({ agent: '~draft', trigger: 'manual', scheduleId: null });
+    expect(t.fakes[0]?.request).toMatchObject({
+      agent: '~draft',
+      draftText: agentFileText({ ...draftNow().draft, description: 'Draft run' }),
+    });
+    expect(await readdir(dir())).toEqual(['reviewer.md']);
+    expect(await readFile(file, 'utf8')).toBe(original);
+    const { runs } = await t.run('agents.runs', {});
+    expect(runs).toEqual([expect.objectContaining({ id: runId, agent: '(draft)' })]);
+    expect(runs[0]).not.toHaveProperty('draftText');
+    const { run } = await t.run('agents.run', { runId });
+    expect(run?.agent).toBe('(draft)');
+    expect(run).not.toHaveProperty('draftText');
+    const russian = { client: { name: 'desktop' }, host: { locale: () => 'ru' } } as unknown as RequestInfo;
+    const list = t.methods['agents.runs'] as unknown as (p: Params<'agents.runs'>, r: RequestInfo) => Promise<Result<'agents.runs'>>;
+    expect((await list({}, russian)).runs[0]?.agent).toBe('(черновик)');
+  });
+
+  it('один черновик на все имена и проекты: в очереди и при исполнении, но после конца доступен снова', async () => {
+    const t = setup();
+    t.projectKnown.mockReturnValue(true);
+    await seed();
+    const manual = await t.runReads(now());
+    const first = await t.runReads(draftNow());
+    const other = { ...draftNow('Other'), projectPath: '/projects/beta' };
+    expect(t.runs.get(first.runId)?.state).toBe('queued');
+    await expect(t.run('agents.runNow', other)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(t.run('agents.runNow', now())).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.runs.list({})).toHaveLength(2);
+    expect(t.runs.reservedMinutes()).toBe(2 * RUN_MINUTES_DEFAULT);
+
+    t.fakes[0]!.end(result({ state: 'done', summary: 'manual' }));
+    await vi.waitFor(() => expect(t.runs.get(first.runId)?.state).toBe('running'));
+    expect(t.runs.get(manual.runId)?.state).toBe('done');
+    await expect(t.run('agents.runNow', other)).rejects.toMatchObject({ code: 'conflict' });
+
+    t.clock.at += 2 * 60_000;
+    t.fakes[1]!.end(result({ state: 'done', summary: 'draft' }));
+    await vi.waitFor(() => expect(t.runs.get(first.runId)?.state).toBe('done'));
+    expect(t.runs.spentMinutes(t.clock.at - RUN_SPENT_WINDOW_MS)).toBe(2);
+    expect((await t.runReads(other)).runId).not.toBe(first.runId);
+  });
 
   it('без зависимостей запусков методов запусков нет', () => {
     for (const name of ['agents.runNow', 'agents.runs', 'agents.run', 'agents.cancelRun']) expect(handlers).not.toHaveProperty(name);
@@ -196,6 +383,17 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.ready).not.toHaveBeenCalled();
     await expect(t.run('agents.runNow', now({ task: '  ' }))).rejects.toMatchObject({ code: 'bad_request', message: 'The task must be 1 to 2000 characters' });
     expect(t.ready).toHaveBeenCalledTimes(1);
+    expect(t.runs.list({})).toEqual([]);
+    expect(t.execute).not.toHaveBeenCalled();
+  });
+
+  it('own и session без согласования формата отклоняются до провайдера и без записи', async () => {
+    const t = setup();
+    for (const mode of ['session', 'own'] as const) {
+      await seed(`agent-${mode}`, agentFileText({ name: 'Future agent', description: 'Future', tools: ['files'], instructions: 'Do it.\n', mode }));
+      await expect(t.run('agents.runNow', now({ stem: `agent-${mode}` }))).rejects.toMatchObject({ code: 'bad_request', message: mode === 'session' ? 'Update Parley to run this agent' : "This agent's mode comes with a later update" });
+    }
+    expect(t.providers).not.toHaveBeenCalled();
     expect(t.runs.list({})).toEqual([]);
     expect(t.execute).not.toHaveBeenCalled();
   });
@@ -221,10 +419,10 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.runs.list({})).toEqual([]);
     expect(t.execute).not.toHaveBeenCalled();
     // Модель из списка `providers.list` (то же `selectableModels`): в записи именно она.
-    const listed = await t.run('agents.runNow', now({ model: 'opus' }));
+    const listed = await t.runReads(now({ model: 'opus' }));
     expect(t.runs.get(listed.runId)?.model).toBe('opus');
     // Без модели — по умолчанию провайдера: `null`.
-    const bare = await t.run('agents.runNow', now({ stem: 'other' }));
+    const bare = await t.runReads(now({ stem: 'other' }));
     expect(t.runs.get(bare.runId)?.model).toBeNull();
   });
 
@@ -234,7 +432,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     await expect(t.run('agents.runNow', now({ task: '' }))).rejects.toMatchObject({ code: 'bad_request' });
     await expect(t.run('agents.runNow', now({ task: 'x'.repeat(AGENT_RUN_TASK_MAX + 1) }))).rejects.toMatchObject({ code: 'bad_request' });
     expect(t.runs.list({})).toEqual([]);
-    const edge = await t.run('agents.runNow', now({ task: ` ${'x'.repeat(AGENT_RUN_TASK_MAX)} ` }));
+    const edge = await t.runReads(now({ task: ` ${'x'.repeat(AGENT_RUN_TASK_MAX)} ` }));
     expect(t.runs.get(edge.runId)?.task).toBe('x'.repeat(AGENT_RUN_TASK_MAX));
   });
 
@@ -255,7 +453,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     const t = setup();
     await seed();
     const submit = vi.spyOn(t.runs, 'submit');
-    const { runId } = await t.run('agents.runNow', now({ task: '  Check the diff  ', model: 'sonnet' }));
+    const { runId } = await t.runReads(now({ task: '  Check the diff  ', model: 'sonnet' }));
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledWith({
       scheduleId: null, agent: 'reviewer', expectedHash: null, projectPath: PROJECT, task: 'Check the diff',
@@ -267,7 +465,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(t.fakes[0]?.request).toMatchObject({ runId, expectedHash: null, maxMinutes: RUN_MINUTES_DEFAULT });
     // Без модели в записи `null`.
     await seed('other');
-    const second = await t.run('agents.runNow', now({ stem: 'other' }));
+    const second = await t.runReads(now({ stem: 'other' }));
     expect(t.runs.get(second.runId)?.model).toBeNull();
   });
 
@@ -275,23 +473,23 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     const t = setup();
     await seed();
     await seed('other');
-    const first = await t.run('agents.runNow', now());
+    const first = await t.runReads(now());
     await expect(t.run('agents.runNow', now())).rejects.toMatchObject({ code: 'conflict', message: 'This agent already has a manual run that is queued or going' });
     // Другой агент не мешает: его запись ждёт в очереди.
-    const queued = await t.run('agents.runNow', now({ stem: 'other' }));
+    const queued = await t.runReads(now({ stem: 'other' }));
     expect(t.runs.get(queued.runId)?.state).toBe('queued');
     await expect(t.run('agents.runNow', now({ stem: 'other' }))).rejects.toMatchObject({ code: 'conflict' });
     expect(t.runs.list({})).toHaveLength(2);
     t.fakes[0]?.end(result({ state: 'done', summary: 'ok' }));
     await vi.waitFor(() => expect(t.runs.get(first.runId)?.state).toBe('done'));
-    const again = await t.run('agents.runNow', now());
+    const again = await t.runReads(now());
     expect(again.runId).not.toBe(first.runId);
   });
 
   it('runs не отдаёт toolRefs и лишних полей; run отдаёт toolRefs; обе — только то, что есть в записи', async () => {
     const t = setup();
     await seed();
-    const { runId } = await t.run('agents.runNow', now());
+    const { runId } = await t.runReads(now());
     t.fakes[0]?.end(result({ state: 'done', summary: 'All good' }, {
       calls: 2, toolRefs: [{ tool: 'read_file', ok: true, at: 5 }, { tool: 'finish', ok: true, at: 9 }],
       usage: { inputTokens: 10, outputTokens: 20, costUsd: 0.5 },
@@ -324,7 +522,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
   it('cancelRun отдаёт то, что вернула очередь: идущий — true и interrupted, чужой id и уже конченный — false', async () => {
     const t = setup();
     await seed();
-    const { runId } = await t.run('agents.runNow', now());
+    const { runId } = await t.runReads(now());
     expect(await t.run('agents.cancelRun', { runId })).toEqual({ ok: true });
     await vi.waitFor(() => expect(t.runs.get(runId)?.state).toBe('interrupted'));
     expect(await t.run('agents.cancelRun', { runId })).toEqual({ ok: false });
@@ -338,6 +536,9 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     expect(schema.safeParse(now({ projectPath: '' })).success).toBe(false);
     expect(schema.safeParse(now({ provider: '' })).success).toBe(false);
     expect(schema.safeParse(now({ model: '' })).success).toBe(false);
+    expect(schema.safeParse(draftNow()).success).toBe(true);
+    expect(schema.safeParse({ ...draftNow(), stem: 'reviewer' }).success).toBe(false);
+    expect(schema.safeParse({ ...draftNow(), draft: { ...draftNow().draft, mode: 'session' } }).success).toBe(false);
     expect(parleyAgentsMethodSchemas['agents.run'].safeParse({ runId: '' }).success).toBe(false);
     expect(parleyAgentsMethodSchemas['agents.cancelRun'].safeParse({}).success).toBe(false);
   });
@@ -349,7 +550,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
   const MINUTE = 60_000;
   const DAY = 24 * 60 * MINUTE;
   const iso = (ms: number): string => new Date(ms).toISOString();
-  type ScheduleMethod = 'agents.schedules' | 'agents.saveSchedule' | 'agents.setSchedule' | 'agents.deleteSchedule' | 'agents.runNow';
+  type ScheduleMethod = 'agents.schedules' | 'agents.scheduleHistory' | 'agents.runs' | 'agents.saveSchedule' | 'agents.setSchedule' | 'agents.deleteSchedule' | 'agents.runNow';
   const reviewerText = (instructions = 'Read the diff.\n') => agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: ['files'], instructions });
 
   function setup() {
@@ -369,7 +570,15 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const ready = vi.fn<(entry: ProviderEntry) => Promise<string | null>>(async () => gate.notReady);
     const providers = vi.fn(async () => registry);
     const rearm = vi.fn();
-    const methods = createParleyAgentsHandlers(home, { runs, providers, ready, projectKnown: (projectPath) => projectPath === PROJECT, schedules: { store, rearm, now: () => clock.at } });
+    const dispatch = createDispatchStore(db, () => clock.at);
+    const methods = createParleyAgentsHandlers(home, {
+      runs, providers, ready, projectKnown: (projectPath) => projectPath === PROJECT, activity: { db, dispatch },
+      session: { readiness: async () => ({ ok: true }), dispatcher: { checkAgentRun: vi.fn(), checkWaiting: vi.fn(), delegate: vi.fn() } },
+      schedules: { store, rearm, now: () => clock.at },
+    });
+    const addWork = (id: string, projectPath = PROJECT, status = 'active') => db.prepare(`
+      INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES (?, ?, 'Work', ?, ?, '{}', '{}')
+    `).run(projectPath, id, status, iso(clock.at));
     const run = async <M extends ScheduleMethod>(method: M, params: Params<M>): Promise<Result<M>> => {
       const parsed = METHODS[method].parse(params) as Params<M>;
       return (methods[method] as unknown as (p: Params<M>, r: RequestInfo) => Promise<Result<M>>)(parsed, request());
@@ -379,7 +588,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       scheduleId, agent: 'reviewer', expectedHash: scheduleId === null ? null : 'hash', projectPath: PROJECT, task: 'Check the diff',
       provider: 'claude', model: null, trigger: scheduleId === null ? 'manual' : 'schedule', maxMinutes: 10, ...over,
     });
-    return { clock, db, runs, store, gate, registry, ready, providers, rearm, methods, run, fakes, execute, submitFor };
+    return { clock, db, runs, store, dispatch, addWork, gate, registry, ready, providers, rearm, methods, run, fakes, execute, submitFor };
   }
   const seed = async (stem = 'reviewer', text = reviewerText()) => {
     await mkdir(dir(), { recursive: true });
@@ -397,7 +606,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
   it('без хранилища расписаний методов расписаний нет, методы запусков остаются', () => {
     const runs = createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() });
     const methods = createParleyAgentsHandlers(home, { runs, providers: async () => ({}), ready: async () => null, projectKnown: () => true });
-    for (const name of ['agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule']) expect(methods).not.toHaveProperty(name);
+    for (const name of ['agents.schedules', 'agents.saveSchedule', 'agents.setSchedule', 'agents.deleteSchedule', 'agents.scheduleHistory']) expect(methods).not.toHaveProperty(name);
     expect(methods).toHaveProperty('agents.runNow');
     expect(pauseReasonsMatchProtocol).toBe(true);
   });
@@ -414,6 +623,128 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(set.safeParse({ id: 'a', state: 'running' }).success).toBe(false);
     expect(set.safeParse({ id: '', state: 'paused' }).success).toBe(false);
     expect(parleyAgentsMethodSchemas['agents.deleteSchedule'].safeParse({ id: '' }).success).toBe(false);
+  });
+
+  it('требует работу для session, own и колонок, сохраняет только работу того же проекта', async () => {
+    const t = setup();
+    await seed();
+    t.addWork('w-1');
+    t.addWork('w-2', '/elsewhere');
+    for (const mode of ['session', 'own'] as const) {
+      const agent = `agent-${mode}`;
+      await seed(agent, agentFileText({ name: 'Full agent', description: 'Full agent', tools: [], instructions: 'Do it.', mode }));
+      const timing = { agent, everyMinutes: 1440, startWithoutMe: true };
+      if (mode === 'own') {
+        await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1' }))).rejects.toThrow('later update');
+        continue;
+      }
+      await expect(t.run('agents.saveSchedule', sched(timing))).rejects.toMatchObject({ code: 'bad_request' });
+      await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
+      await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1', startWithoutMe: false }))).rejects.toThrow('Start without me');
+      await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1', everyMinutes: 30 }))).rejects.toThrow('once a day');
+      const { id } = await t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1' }));
+      await t.run('agents.setSchedule', { id, state: 'paused' });
+      t.store.update(id, { everyMinutes: 30, when: { every: 30 } });
+      await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('once a day');
+      expect(t.store.get(id)?.state).toBe('paused');
+      expect(t.store.get(id)?.workId).toBe('w-1');
+    }
+    await expect(t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review' }))).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(t.run('agents.saveSchedule', sched({ kind: 'column', agent: 'agent-session', columnKey: 'review', workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
+    expect((await t.run('agents.schedules', {})).schedules.map(({ workId }) => workId)).toEqual(['w-1']);
+  });
+
+  it('сохраняет when, имя, Start without me и 30 дней, при Resume продлевает на тот же срок', async () => {
+    const t = setup();
+    await seed();
+    t.addWork('w-1');
+    const when = { at: '09:00', days: [1, 2, 3, 4, 5] };
+    const { id } = await t.run('agents.saveSchedule', sched({
+      kind: 'timer', when, workId: 'w-1', name: '  Morning check  ', startWithoutMe: true, expiresDays: 30,
+    }));
+    expect((await t.run('agents.schedules', {})).schedules[0]).toMatchObject({
+      id, kind: 'timer', when, workId: 'w-1', name: 'Morning check', startWithoutMe: true, expiresDays: 30, everyMinutes: 1440,
+      nextDueAt: nextDue(when, T0), expiresAt: iso(T0 + 30 * DAY),
+    });
+    t.clock.at += DAY;
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: iso(t.clock.at + 30 * DAY), nextDueAt: nextDue(when, t.clock.at) });
+  });
+
+  it('лимит 20 считается только для таймеров, включая правку колонки в таймер', async () => {
+    const t = setup();
+    await seed();
+    t.addWork('w-1');
+    for (let i = 0; i < SCHEDULES_MAX; i += 1) await t.run('agents.saveSchedule', sched());
+    const rule = sched({ kind: 'column', columnKey: 'review', workId: 'w-1', expiresDays: 30 });
+    await expect(t.run('agents.saveSchedule', rule)).rejects.toThrow('session agent');
+    await seed('reviewer', agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: [], instructions: 'Review.', mode: 'session' }));
+    const { id } = await t.run('agents.saveSchedule', rule);
+    await expect(t.run('agents.saveSchedule', rule)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(t.run('agents.saveSchedule', { ...rule, id })).resolves.toEqual({ id });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', kind: 'column', columnKey: 'review', workId: 'w-1', everyMinutes: 0, when: null, expiresAt: '', nextDueAt: '' });
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: '', nextDueAt: '' });
+    // Агент теперь session: таймер с частотой и согласием, годными для session, доходит до проверки предела.
+    await expect(t.run('agents.saveSchedule', sched({ everyMinutes: 1440, startWithoutMe: true, workId: 'w-1' })))
+      .rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(String(SCHEDULES_MAX)) });
+    await seed();
+    await expect(t.run('agents.saveSchedule', sched({ id }))).rejects.toMatchObject({ code: 'conflict' });
+    expect(t.store.get(id)?.kind).toBe('column');
+  });
+
+  it('сохранение и возобновление в архиве оставляют расписание на паузе', async () => {
+    const t = setup();
+    await seed();
+    t.addWork('w-1', PROJECT, 'archived');
+    const { id } = await t.run('agents.saveSchedule', sched({ workId: 'w-1' }));
+    expect(t.store.get(id)).toMatchObject({ workId: 'w-1', state: 'paused', pauseReason: 'workspace-archived' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'workspace-archived' });
+  });
+
+  it('scheduleHistory возвращает только историю своего расписания, оба вида и новые записи первыми', async () => {
+    const t = setup();
+    await seed();
+    expect(t.methods).toHaveProperty('agents.scheduleHistory');
+    const first = (await t.run('agents.saveSchedule', sched())).id;
+    const second = (await t.run('agents.saveSchedule', sched())).id;
+    const record = (scheduleId: string, trigger: DispatchRow['trigger']) => {
+      t.clock.at += MINUTE;
+      const row = t.dispatch.insert({
+        scheduleId, cardProjectPath: PROJECT, workProjectPath: PROJECT, cardId: 'b-001', workId: 'w-1', trigger,
+        target: { kind: 'role', role: 'parley:reviewer' }, provider: 'claude', model: null, worktree: false, prompt: '',
+        state: 'waiting', reason: null, detail: '', startAt: iso(t.clock.at), attempts: 0, retries: 0, returnTo: null,
+        returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: null,
+      });
+      return { dispatch: row.id, run: t.submitFor(scheduleId).id };
+    };
+    const old = record(first, 'schedule');
+    const other = record(second, 'schedule');
+    const recent = record(first, 'rule:review');
+    const history = await t.run('agents.scheduleHistory', { scheduleId: first });
+    expect(history.runs).toEqual((await t.run('agents.runs', { scheduleId: first })).runs);
+    expect(history.runs.map(({ id }) => id)).toEqual([recent.run, old.run]);
+    expect(history.dispatches.map(({ id, trigger }) => ({ id, trigger }))).toEqual([
+      { id: recent.dispatch, trigger: 'rule:review' }, { id: old.dispatch, trigger: 'schedule' },
+    ]);
+    expect(history.dispatches[0]).not.toHaveProperty('returnTries');
+    expect(await t.run('agents.scheduleHistory', { scheduleId: second })).toMatchObject({
+      runs: [{ id: other.run }], dispatches: [{ id: other.dispatch }],
+    });
+    expect(await t.run('agents.scheduleHistory', { scheduleId: first, limit: 1 })).toEqual({
+      runs: history.runs.slice(0, 1), dispatches: history.dispatches.slice(0, 1),
+    });
+    t.dispatch.update(recent.dispatch, { state: 'done' });
+    const { schedules } = await t.run('agents.schedules', {});
+    expect(schedules.find(row => row.id === first)).toMatchObject({
+      lastDispatch: { id: recent.dispatch, state: 'done' }, aliveDispatchId: old.dispatch, lastRun: { id: recent.run },
+    });
+    expect(schedules.find(row => row.id === second)).toMatchObject({
+      lastDispatch: { id: other.dispatch }, aliveDispatchId: other.dispatch,
+    });
   });
 
   it('saveSchedule отказывает теми же проверками и в том же порядке, что agents.runNow; отказ ничего не меняет', async () => {
@@ -483,8 +814,9 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.store.list()).toHaveLength(1);
     expect(t.store.get(id)).toEqual({
       id, agent: 'reviewer', agentHash: await hashOf(), projectPath: PROJECT, task: 'Check the diff', provider: 'claude', model: 'opus',
+      when: { every: 45 }, name: null, kind: 'timer', columnKey: null, workId: null, expiresDays: 7, startWithoutMe: false,
       everyMinutes: 45, maxMinutes: RUN_MINUTES_DEFAULT, state: 'active', pauseReason: null,
-      nextDueAt: nextDue(T0, 45), expiresAt: iso(T0 + SCHEDULE_EXPIRY_DAYS * DAY), failures: 0, createdAt: iso(T0), updatedAt: iso(T0),
+      nextDueAt: nextDue({ every: 45 }, T0), expiresAt: iso(T0 + SCHEDULE_EXPIRY_DAYS * DAY), failures: 0, createdAt: iso(T0), updatedAt: iso(T0),
     });
     // Первый запуск не в момент сохранения: через интервал (П6).
     expect(Date.parse(t.store.get(id)?.nextDueAt ?? '')).toBe(T0 + 45 * MINUTE);
@@ -510,7 +842,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.store.list()).toHaveLength(1);
     expect(t.store.get(id)).toMatchObject({
       id, task: 'Another task', everyMinutes: 60, state: 'active', pauseReason: null, failures: 0, createdAt: iso(T0),
-      updatedAt: iso(t.clock.at), nextDueAt: nextDue(t.clock.at, 60), expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY),
+      updatedAt: iso(t.clock.at), nextDueAt: nextDue({ every: 60 }, t.clock.at), expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY),
     });
     expect(t.rearm).toHaveBeenCalledTimes(1);
     expect(changedBroadcasts()).toEqual([['agents.changed', { what: 'schedules' }]]);
@@ -732,6 +1064,33 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(changedBroadcasts()).toEqual([]);
   });
 
+  it('возобновление session-таймера после agent-changed принимает новый файл после проверки режима, готовности и частоты', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    const sessionText = (instructions: string, mode: 'session' | 'own' = 'session') =>
+      agentFileText({ name: 'Releaser', description: 'Releases', tools: [], instructions, mode });
+    await seed('releaser', sessionText('Prepare the release.\n'));
+    const { id } = await t.run('agents.saveSchedule', sched({ agent: 'releaser', everyMinutes: 1440, startWithoutMe: true, workId: 'w-1' }));
+    const pause = () => t.store.update(id, { state: 'paused', pauseReason: 'agent-changed' });
+
+    await seed('releaser', sessionText('Prepare the release and the notes.\n'));
+    pause();
+    expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, agentHash: await hashOf('releaser') });
+
+    // Новый файл с режимом, который расписание запустить не может, — отказ, расписание на паузе.
+    await seed('releaser', sessionText('Own it.\n', 'own'));
+    pause();
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('later update');
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'agent-changed' });
+
+    // Частота чаще раза в день — отказ и с новым файлом.
+    await seed('releaser', sessionText('Prepare the release again.\n'));
+    t.store.update(id, { everyMinutes: 30, when: { every: 30 } });
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('once a day');
+    expect(t.store.get(id)?.state).toBe('paused');
+  });
+
   it('возобновление перечитывает хеш, обнуляет счётчик, снимает причину, переносит срок и всегда продлевает срок действия: и неистёкший, и истёкший', async () => {
     const t = setup();
     await seed();
@@ -747,7 +1106,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
 
     expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
     expect(t.store.get(id)).toMatchObject({
-      state: 'active', pauseReason: null, failures: 0, agentHash: newHash, nextDueAt: nextDue(t.clock.at, 20),
+      state: 'active', pauseReason: null, failures: 0, agentHash: newHash, nextDueAt: nextDue({ every: 20 }, t.clock.at),
       // срок действия ещё не вышел (7 дней от T0), но возобновление всё равно продлевает его от сейчас
       expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY),
     });
@@ -759,7 +1118,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     t.store.update(id, { state: 'paused', pauseReason: 'expired' });
     t.clock.at = T0 + 9 * DAY;
     await t.run('agents.setSchedule', { id, state: 'active' });
-    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY), nextDueAt: nextDue(t.clock.at, 20) });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, expiresAt: iso(t.clock.at + SCHEDULE_EXPIRY_DAYS * DAY), nextDueAt: nextDue({ every: 20 }, t.clock.at) });
   });
 
   it('возобновление отказывает, если файла агента нет, он неверен или провайдер не может запускать агентов: расписание остаётся на паузе как было', async () => {
@@ -896,7 +1255,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(scheduleNoticeText('Build watcher', 'agent-changed')).toBe('Schedule for "Build watcher" is paused: the agent file changed after the schedule was saved.');
     expect(scheduleNoticeText('Build watcher', 'agent-missing')).toBe('Schedule for "Build watcher" is paused: the agent file is missing or invalid.');
     expect(scheduleNoticeText('Build watcher', 'needs-human')).toBe('Schedule for "Build watcher" is paused: the agent asked for your attention.');
-    expect(scheduleNoticeText('Build watcher', 'expired')).toBe('Schedule for "Build watcher" is paused: it has been running for 7 days and stops until you resume it.');
+    expect(scheduleNoticeText('Build watcher', 'expired')).toBe('Schedule for "Build watcher" is paused: its schedule period ended and it stops until you resume it.');
     expect(scheduleNoticeText('Build watcher', 'human')).toBe('Schedule for "Build watcher" is paused: it was paused by you.');
     // Тревога потока: что-то вне инструментов агента, а не «агент сделал»; запуск мог остановить и хук, и чужой сервер MCP самого CLI.
     const escape = scheduleNoticeText('Build watcher', 'tool-escape');
@@ -948,13 +1307,37 @@ describe('agents.proposals, agents.acceptProposal, agents.dismissProposal', () =
     expect(await listAgentProposals(home)).toEqual([]);
   });
 
-  it('занятое имя даёт exists, предложение остаётся', async () => {
+  it('accept с edit сохраняет mode, color и provider', async () => {
+    const id = await propose();
+    expect(await call('agents.acceptProposal', {
+      id, edit: { mode: 'session', color: 'olive', provider: 'claude' },
+    })).toEqual({ status: 'saved', id: 'parley:helper' });
+    const got = await call('agents.get', { stem: 'helper' });
+    expect(got.agent).toMatchObject({ mode: 'session', color: 'olive', provider: 'claude' });
+    const content = await readFile(path.join(dir(), 'helper.md'), 'utf8');
+    expect(content).toContain('mode: session');
+    expect(content).toContain('color: olive');
+    expect(content).toContain('provider: "claude"');
+  });
+
+  it('accept без edit создаёт агента reads с автоматическим цветом', async () => {
+    const id = await propose('plain');
+    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'saved', id: 'parley:plain' });
+    const got = await call('agents.get', { stem: 'plain' });
+    expect(got.agent).toMatchObject({ mode: 'reads' });
+    expect(got.agent?.color).toBeDefined();
+    expect(got.agent).not.toHaveProperty('provider');
+  });
+
+  it('занятое имя принимается под следующим свободным суффиксом, предложение снято и событие приходит', async () => {
     const id = await propose();
     await call('agents.save', save({ stem: 'helper' }));
     broadcast.mockClear();
-    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'exists' });
-    expect(await listAgentProposals(home)).toHaveLength(1);
-    expect(broadcast).not.toHaveBeenCalled();
+    expect(await call('agents.acceptProposal', { id })).toEqual({ status: 'saved', id: 'parley:helper-2' });
+    expect(await readFile(path.join(dir(), 'helper-2.md'), 'utf8')).toBe(agentFileText({ name: 'Helper', description: 'Helps', tools: ['files'], instructions: 'Help.\n' }));
+    expect(await listAgentProposals(home)).toEqual([]);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledWith('agents.changed', { what: 'agents' });
   });
 
   it('негодная правка — bad_request, ничего не записано и не снято', async () => {
@@ -974,5 +1357,114 @@ describe('agents.proposals, agents.acceptProposal, agents.dismissProposal', () =
     expect(broadcast).not.toHaveBeenCalled();
     await expect(call('agents.dismissProposal', { id })).rejects.toMatchObject({ code: 'not_found' });
     await expect(call('agents.acceptProposal', { id: 'ap-99' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('agents.activity', () => {
+  const now = Date.UTC(2026, 11, 10, 12);
+  const at = (offset: number) => new Date(now + offset).toISOString();
+
+  function fixture() {
+    const db = openMemoryDb();
+    const dispatch = createDispatchStore(db, () => now);
+    const setup = createParleyAgentsHandlers(home, {
+      runs: createAgentRuns({ db, home, execute: () => { throw new Error('Unexpected execution'); } }),
+      providers: async () => ({}), ready: async () => null, projectKnown: () => true,
+      activity: { db, dispatch, now: () => now },
+    });
+    const insertRun = db.prepare(`INSERT INTO agent_runs
+      (id, schedule_id, agent, agent_hash, project_path, task, provider, trigger, state, reason, max_minutes, created_at, started_at, ended_at)
+      VALUES (?, ?, ?, 'hash', ?, ?, 'claude', ?, ?, ?, 5, ?, ?, ?)`);
+    const run = (id: string, state: string, offset: number, over: { reason?: string; agent?: string; scheduleId?: string } = {}) => {
+      const started = state === 'queued' ? null : at(offset);
+      const ended = state === 'queued' || state === 'running' ? null : at(offset + 1);
+      insertRun.run(id, over.scheduleId ?? null, over.agent ?? 'reviewer', home, `Check ${id}`,
+        over.scheduleId ? 'schedule' : 'manual', state, over.reason ?? null, at(offset - 1), started, ended);
+    };
+    const card = (over: Partial<Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt'>> = {}) => dispatch.insert({
+      cardProjectPath: home, workProjectPath: home, cardId: 'b-missing', workId: 'w-1', trigger: 'delegate',
+      target: { kind: 'role', role: 'parley:reviewer' }, provider: 'claude', model: null, worktree: false, prompt: '',
+      state: 'needs-you', reason: null, detail: '', startAt: at(-30), attempts: 1, retries: 0, returnTo: null,
+      returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: null, lastSeenAt: null, ackAt: null, doneAt: null,
+      ...over,
+    }).id;
+    const activity = async (params: Params<'agents.activity'> = {}) =>
+      (setup['agents.activity'] as unknown as (p: Params<'agents.activity'>, r: RequestInfo) => Promise<Result<'agents.activity'>>)(
+        METHODS['agents.activity'].parse(params), request(),
+      );
+    return { db, run, card, activity };
+  }
+
+  it('объединяет два вида записей, нормализует состояния и показывает черновик', async () => {
+    const t = fixture();
+    const backlog = await addBacklogItem(home, { title: 'Review card' });
+    const waitingCard = t.card({ cardId: backlog.id, runRef: 'w-1/s-2', trigger: 'rule:review' });
+    const scheduledCard = t.card({ state: 'waiting', attempts: 0, trigger: 'schedule', scheduleId: 'sc-old', startAt: at(60_000) });
+    const runStates = [
+      ['queued', 'queued'], ['running', 'running'], ['needs_human', 'waits'], ['done', 'done'],
+      ['nothing', 'nothing'], ['failed', 'failed'], ['interrupted', 'cancelled'],
+    ] as const;
+    for (const [state] of runStates) t.run(state, state, -50, { reason: 'cancelled' });
+    t.run('restart', 'interrupted', -50, { reason: 'host-restart' });
+    t.run('draft', 'needs_human', -20, { agent: '~draft' });
+    t.run('scheduled', 'done', -10, { scheduleId: 'sc-old' });
+    t.run('skip', 'skipped', -5);
+    const cardStates = [
+      ['waiting', 'queued'], ['starting', 'running'], ['running', 'running'], ['returning', 'running'],
+      ['done', 'done'], ['failed', 'failed'], ['cancelled', 'cancelled'], ['expired', 'failed'],
+    ] as const;
+    const cards = cardStates.map(([state], i) => t.card({
+      state, startAt: at(-100 - i), ...(state === 'done' ? { doneAt: at(-80), trigger: 'run' } : {}),
+    }));
+    t.card({ target: { kind: 'role', role: 'builtin:executor' } });
+    t.card({ target: { kind: 'recipe', recipeId: 'parley:reviewer' } });
+
+    const { items } = await t.activity();
+    const states = Object.fromEntries(items.map(({ id, state }) => [id, state]));
+    expect(states).toEqual({
+      ...Object.fromEntries(runStates), draft: 'waits', scheduled: 'done', restart: 'failed', [waitingCard]: 'waits', [scheduledCard]: 'queued',
+      ...Object.fromEntries(cards.map((id, i) => [id, cardStates[i]![1]])),
+    });
+    expect(items.map(item => item.startedAt)).toEqual(items.map(item => item.startedAt).sort().reverse());
+    expect(items.find(item => item.id === waitingCard)).toEqual({
+      kind: 'card', id: waitingCard, agent: 'reviewer', title: 'Review card', source: { kind: 'rule', name: 'Review' },
+      state: 'waits', startedAt: at(-30), cardId: backlog.id, sessionRef: { projectPath: home, workId: 'w-1', sessionId: 's-2' },
+    });
+    expect(items.find(item => item.id === 'draft')).toEqual({
+      kind: 'run', id: 'draft', agent: '(draft)', title: 'Check draft', source: { kind: 'run' }, state: 'waits',
+      startedAt: at(-20), endedAt: at(-19),
+    });
+    expect(items.find(item => item.id === 'scheduled')?.source).toEqual({ kind: 'schedule' });
+    expect(items.find(item => item.id === 'queued')?.startedAt).toBe(at(-51));
+    expect(items.find(item => item.id === scheduledCard)).toMatchObject({ startedAt: at(0), source: { kind: 'schedule' } });
+    expect(items.find(item => item.id === cards[4])).toMatchObject({
+      title: 'b-missing', source: { kind: 'run' }, endedAt: at(-80),
+    });
+    expect(items.find(item => item.id === cards[0])?.source).toEqual({ kind: 'card' });
+    t.db.close();
+  });
+
+  it('фильтрует до лимита и считает последние сутки по обеим историям независимо от выдачи', async () => {
+    const t = fixture();
+    const day = RUN_SPENT_WINDOW_MS;
+    t.run('boundary', 'needs_human', -day);
+    t.run('outside', 'running', -day - 1);
+    t.run('failed-run', 'failed', -500);
+    const failedCard = t.card({ state: 'failed', startAt: at(-400), doneAt: at(-390) });
+    t.card({ state: 'failed', startAt: at(-day - 1) });
+    t.card({ state: 'running', startAt: at(-300) });
+    t.card();
+    for (let i = 1; i <= 205; i++) t.run(`done-${i}`, 'done', -i);
+
+    const counts = { running: 1, waits: 2, failed: 2 };
+    const limited = await t.activity({ limit: 200 });
+    expect(limited.items).toHaveLength(200);
+    expect(limited.items[0]?.id).toBe('done-1');
+    expect(limited.counters).toEqual(counts);
+    const filtered = await t.activity({ state: 'failed', limit: 1 });
+    expect(filtered.items).toEqual([expect.objectContaining({ id: failedCard, state: 'failed' })]);
+    expect(filtered.counters).toEqual(counts);
+    expect((await t.activity({ state: 'waits' })).items.map(item => item.kind)).toEqual(['card', 'run']);
+    t.db.close();
   });
 });

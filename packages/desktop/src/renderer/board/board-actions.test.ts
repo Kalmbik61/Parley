@@ -47,6 +47,13 @@ describe('board-actions', () => {
     expect(useBoardStore.getState().slots.get('/p')!.snapshot!.version).toBe('v2');
   });
 
+  it('requests the In progress rule for a backlog card without moving it', async () => {
+    const snapshot = snap('v1', [{}]);
+    seed(snapshot);
+    await moveCard(bridge, { ...cardOf(snapshot), state: 'backlog' }, 'in-progress');
+    expect(call.mock.calls).toEqual([['board.dispatch.startRule', { projectPath: '/p', cardId: 'b-001' }]]);
+  });
+
   it('Return шлёт письмо сессии без комнаты, затем move in-progress', async () => {
     const s = snap('v1', [{ taken: 'w-01/s-01' }]);
     seed(s);
@@ -55,6 +62,7 @@ describe('board-actions', () => {
     expect(call.mock.calls[0]![0]).toBe('rooms.send');
     expect(call.mock.calls[0]![1]).toMatchObject({ projectPath: '/p', workId: 'w-01', roomId: null, to: ['s-01'], kind: 'note' });
     expect(call.mock.calls[0]![1].text).toContain('fix it');
+    expect(call).toHaveBeenCalledTimes(2);
     expect(call.mock.calls[1]).toEqual(['backlog.move', { projectPath: '/p', id: 'b-001', version: 'v1', to: 'in-progress' }]);
   });
 

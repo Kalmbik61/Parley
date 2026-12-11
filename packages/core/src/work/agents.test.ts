@@ -465,7 +465,7 @@ describe('роль Parley (агент из папки agents)', () => {
 
   it('prepareSessionRole: роль принимается на любом провайдере без role-provider-mismatch и несёт текст агента', async () => {
     await writeAgent('watcher');
-    for (const [entry, provider] of [[PROVIDERS.claude, 'claude'], [PROVIDERS.codex, 'codex'], [PROVIDERS.qwen, 'qwen'], [OPENCODE_FAMILY_ENTRY, 'opencode']] as const) {
+    for (const [entry, provider] of [[PROVIDERS.claude, 'claude'], [PROVIDERS.codex, 'codex'], [PROVIDERS.qwen, 'qwen'], [PROVIDERS.kimi, 'kimi'], [OPENCODE_FAMILY_ENTRY, 'opencode']] as const) {
       for (const mode of ['create', 'existing'] as const) {
         const resolved = await prepareSessionRole(project, entry, { roleId: 'parley:watcher', provider, mode });
         expect(resolved, `${provider} ${mode}`).toMatchObject({ provider, model: null, nativeAgent: null, readOnly: false, warnings: [] });
@@ -479,14 +479,12 @@ describe('роль Parley (агент из папки agents)', () => {
     expect((await prepareSessionRole(project, PROVIDERS.claude, { roleId: 'parley:gone', provider: 'claude', mode: 'existing' })).warnings).toEqual([{ code: 'role-missing', roleId: 'parley:gone' }]);
   });
 
-  it('Kimi отказывает роли Parley той же ошибкой, что и встроенной', async () => {
+  it('Kimi по-прежнему отказывает встроенной роли и не обещает песочницу для роли Parley', async () => {
     await writeAgent('watcher');
-    const refusal = async (id: string): Promise<string> => {
-      try { await prepareSessionRole(project, PROVIDERS.kimi, { roleId: id, provider: 'kimi', mode: 'create' }); return 'accepted'; }
-      catch (error) { return (error as Error).message; }
-    };
-    expect(await refusal('builtin:executor')).toBe('role-permissions-unavailable');
-    expect(await refusal('parley:watcher')).toBe(await refusal('builtin:executor'));
+    await expect(prepareSessionRole(project, PROVIDERS.kimi, { roleId: 'builtin:executor', provider: 'kimi', mode: 'create' })).rejects.toThrow('role-permissions-unavailable');
+    await expect(prepareSessionRole(project, PROVIDERS.kimi, {
+      roleId: 'parley:watcher', provider: 'kimi', mode: 'existing', requiredPermissions: { readOnly: true },
+    })).rejects.toThrow('role-permissions-unavailable');
   });
 
   it('roleForProvider: роль Parley не привязана к провайдеру, как встроенная', async () => {

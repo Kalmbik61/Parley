@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { proposeAgent } from '@parley/core';
+import { createToolRunner, proposeAgent } from '@parley/core';
+import type { WorksSnapshot } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
@@ -11,19 +13,23 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * Вкладка «Agents» глазами человека (план 2026-12-07, задача 1.10) в окне 800×500.
  *
  * В доме лежат верный и неверный файл агента. Сценарий: пункт «Agents» слева открывает вкладку, виден агент и строка
- * неверного файла с причиной; через форму создан второй агент, его файл появился в доме; агент правится (файл меняется)
- * и удаляется после подтверждения (файла нет). Снимки — в `test-results/parley-agents/` (не коммитятся), по две темы.
- * Шаг 3а — блок 1Б: оба агента видны среди ролей диалога «New session or room», снимок `dialog-roles`.
+ * неверного файла с причиной; через стартовый экран созданы два агента (по шаблону и пустой), их файлы появились в доме;
+ * агент правится (файл меняется, основа имени файла — нет) и удаляется после подтверждения (файла нет). Снимки — в
+ * `test-results/parley-agents/` (не коммитятся), по две темы. Шаг 3а — блок 1Б: агенты видны среди ролей диалога
+ * «New session or room», снимок `dialog-roles`.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
-const stubAgent = path.resolve(dirname, 'stub-echo-agent.mjs');
+const stubAgent = path.resolve(dirname, 'stub-claude-337.mjs');
+const stubRun = path.resolve(dirname, 'stub-agent-run.mjs');
 const shots = path.resolve(dirname, '../test-results/parley-agents');
+const auditShots = path.resolve(dirname, '../test-results/parley-agents-audit');
 let project = '';
 
 const VALID_FILE = `---\nname: Code reviewer\ndescription: Reads a diff and lists the risks.\ntools: [files, git]\n---\nReview the change and list the risks.\n`;
 const BROKEN_FILE = 'No header here, only text.\n';
+const SESSION_FILE = `---\nname: Release helper\ndescription: Prepares a release checklist.\nmode: session\nprovider: claude\ncolor: teal\n---\nInspect the project and prepare a checklist.\n`;
 
 async function call<T>(window: Page, method: string, params: unknown): Promise<T> {
   return window.evaluate(
@@ -51,11 +57,28 @@ async function snapBoth(app: ElectronApplication, window: Page, name: string): P
   await setTheme(app, window, 'light');
 }
 
+/** Аудит-снимок в отдельной папке, которую beforeEach второго теста не чистит. */
+async function snapAudit(app: ElectronApplication, window: Page, name: string): Promise<void> {
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(app, window, theme);
+    await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
+    await window.screenshot({ path: path.join(auditShots, `${name}-${theme}.png`) });
+  }
+  await setTheme(app, window, 'light');
+}
+
 async function setWindow(app: ElectronApplication, width: number, height: number): Promise<void> {
   await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, ...size }), { width, height });
 }
 
 const exists = (file: string): Promise<boolean> => access(file).then(() => true, () => false);
+
+/** Открыть меню карточки агента и выбрать пункт. */
+async function openAgentMenu(window: Page, stem: string, itemName: string): Promise<void> {
+  const card = window.locator(`[data-agent="${stem}"]`);
+  await card.locator('[data-agent-menu]').click();
+  await window.getByRole('menuitem', { name: itemName }).click();
+}
 
 test.describe('вкладка Agents в окне 800×500 (сквозная приёмка)', () => {
   let home: string;
@@ -69,6 +92,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     process.env.PARLEY_HOME = home;
     await rm(shots, { recursive: true, force: true });
     await mkdir(shots, { recursive: true });
+    await mkdir(auditShots, { recursive: true });
   });
 
   test.afterEach(async () => {
@@ -79,6 +103,104 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await stopHost(home);
     await rm(home, { recursive: true, force: true });
     await rm(project, { recursive: true, force: true });
+  });
+
+  async function openDraftStart(claudeBin: string): Promise<{ electronApp: ElectronApplication; window: Page; workId: string }> {
+    const env = {
+      ...process.env,
+      PARLEY_HOME: home,
+      PARLEY_TERMINAL_RENDERER: 'dom',
+      PARLEY_CLAUDE_BIN: claudeBin,
+      PARLEY_CODEX_BIN: '',
+      PARLEY_GLM_BIN: '',
+      PARLEY_QWEN_BIN: '',
+      PARLEY_OPENCODE_BIN: '',
+      PARLEY_GROK_BIN: '',
+      PARLEY_KIMI_BIN: '',
+      // Для пробы черновика нужна версия Claude. Остальные CLI отключены.
+      PARLEY_SKIP_VERSION_PROBE: claudeBin === stubRun ? '' : '1',
+      STUB_AGENT_RUN_FORM: 'finish',
+    };
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Agent drafts', goal: '' });
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    await workCard.click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+    await window.locator('[data-new-agent]').click();
+    await expect(window.locator('[data-agent-start]')).toBeVisible();
+    return { electronApp, window, workId };
+  }
+
+  test('Try it показывает итог пробы в форме несохранённого агента', async () => {
+    test.setTimeout(180_000);
+    // Заглушка читает README через настоящий read_file, которому нужен отслеживаемый файл.
+    await writeFile(path.join(project, 'README.md'), '# Demo project\n');
+    const git = { cwd: project, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } };
+    execFileSync('git', ['init', '--quiet', '--template='], git);
+    execFileSync('git', ['add', '--', 'README.md'], git);
+
+    const { electronApp, window } = await openDraftStart(stubRun);
+    await window.locator('[data-blank-agent]').click();
+    const form = window.locator('[data-agent-form="new"]');
+    await form.getByLabel('Name', { exact: true }).fill('README reviewer');
+    await form.getByLabel('Instructions', { exact: true }).fill('Read the README and explain what the project does.');
+    await form.getByRole('checkbox', { name: 'Files' }).check();
+
+    const panel = form.getByRole('complementary', { name: 'Try it' });
+    await panel.getByLabel('Task', { exact: true }).fill('Read the README and report what the project is.');
+    await panel.getByRole('button', { name: 'Try it', exact: true }).click({ timeout: 20_000 });
+    const status = panel.getByRole('status');
+    const summary = status.getByText('Read README.md: the project looks fine.', { exact: true });
+    await expect(summary).toBeVisible({ timeout: 60_000 });
+    await expect(status.getByText('done', { exact: true })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'New agent', exact: true })).toBeVisible();
+    expect(await exists(path.join(home, 'agents', 'readme-reviewer.md'))).toBe(false);
+    await status.scrollIntoViewIfNeeded();
+    await expect(summary).toBeInViewport({ ratio: 1 });
+    await snapAudit(electronApp, window, 'try-result');
+  });
+
+  test('Describe it находит предложение созданного builder и открывает его форму', async () => {
+    test.setTimeout(180_000);
+    const { electronApp, window, workId } = await openDraftStart(stubAgent);
+    const description = 'Write an agent that finds outdated instructions in the README.';
+    await window.getByLabel('What should the agent do?').fill(description);
+    await window.getByRole('button', { name: 'Write the agent', exact: true }).click({ timeout: 20_000 });
+    const waiting = window.getByRole('status').filter({ hasText: 'Waiting for the builder’s proposal…' });
+    await expect(waiting).toBeVisible({ timeout: 20_000 });
+    await waiting.scrollIntoViewIfNeeded();
+    await expect(waiting).toBeInViewport({ ratio: 1 });
+    await snapAudit(electronApp, window, 'builder-waiting');
+
+    const { entries } = await call<WorksSnapshot>(window, 'works.list', {});
+    const builder = entries.find(entry => entry.projectPath === project && entry.map.work.id === workId)
+      ?.map.sessions.find(session => session.label === 'Agent builder' && session.task.includes(description));
+    if (builder === undefined) throw new Error('The window did not create an Agent builder session for this description.');
+
+    const draft = {
+      stem: 'readme-checker',
+      name: 'README checker',
+      description: 'Finds outdated instructions in the README.',
+      tools: ['files'],
+      instructions: 'Read the README and list instructions that no longer match the project.',
+      why: 'The README needs a recurring check for outdated instructions.',
+    };
+    // Инструмент выводит by из контекста этой сессии, а не из аргументов предложения.
+    const runner = createToolRunner({ projectPath: project, workId, workDir: path.join(project, '.parley', 'works', workId), sessionId: builder.id, channel: false });
+    const proposal = await runner.call('propose_agent', draft, undefined);
+    expect(proposal.content).toEqual([expect.objectContaining({ type: 'text', text: expect.stringContaining('proposed: ') })]);
+
+    const form = window.locator('[data-agent-form="new"]');
+    await expect(form.getByRole('heading', { name: 'Proposed agent', exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(form.getByLabel('Name', { exact: true })).toHaveValue(draft.name);
+    await expect(form.getByLabel('Description (optional)')).toHaveValue(draft.description);
+    await expect(form.getByLabel('Instructions', { exact: true })).toHaveValue(draft.instructions);
+    expect(await exists(path.join(home, 'agents', `${draft.stem}.md`))).toBe(false);
   });
 
   test('список с неверным файлом, создание, правка и удаление агента через форму', async () => {
@@ -111,82 +233,196 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(reviewer).toBeVisible({ timeout: 20_000 });
     await expect(reviewer).toContainText('Code reviewer');
     await expect(reviewer).toContainText('Reads a diff and lists the risks.');
-    await expect(reviewer).toContainText('Files');
-    await expect(reviewer).toContainText('Git history');
     await expect(window.getByRole('heading', { name: 'Files that could not be read' })).toBeVisible();
     await expect(window.locator('[data-invalid="missing-frontmatter"]')).toHaveText('broken.md — the header between --- lines is missing');
-    await expect(window.getByRole('heading', { name: 'All agents' })).toBeVisible();
     await snapBoth(electronApp, window, 'list');
 
-    // ── 3. Второй агент через форму: файл появляется в доме ───────────────────────────────────────────────────
-    await window.getByRole('button', { name: 'New agent', exact: true }).click();
+    // ── 3. Новый агент открывает AgentStart; готовы режимы reads и session, шаблона режима own (Bug fixer) нет ──
+    await window.locator('[data-new-agent]').click();
+    await expect(window.locator('[data-agent-start]')).toBeVisible();
+    await expect(window.locator('[data-template]')).toHaveCount(5);
+    await expect(window.locator('[data-template="code-reviewer"]')).toBeVisible();
+    await expect(window.locator('[data-template="bug-fixer"]')).toHaveCount(0);
+    await snapAudit(electronApp, window, 'start');
+    // Над примерами блок «Describe it», и при 800×500 «Blank agent» — под прокруткой: до кнопки можно докрутить, она видна целиком.
+    await window.locator('[data-blank-agent]').scrollIntoViewIfNeeded();
+    // Не ratio: 1 — в конце прокрутки дробный пиксель даёт 0.997.
+    await expect(window.locator('[data-blank-agent]')).toBeInViewport({ ratio: 0.99 });
+
+    // ── 3а. Создание по шаблону Commit watcher: файл появляется в доме ────────────────────────────────────────
+    await window.locator('[data-template="commit-watcher"]').click();
     const form = window.locator('[data-agent-form="new"]');
     await expect(form).toBeVisible();
-    await form.getByLabel('Name', { exact: true }).fill('Doc writer');
-    // Имя файла следует за именем, пока его не правили руками.
-    await expect(form.getByLabel('File name', { exact: true })).toHaveValue('doc-writer');
-    await form.getByLabel('Description', { exact: true }).fill('Keeps the docs in step with the code.');
-    await form.getByRole('checkbox', { name: 'Git history' }).click();
-    await form.getByLabel('Instructions', { exact: true }).fill('Compare the docs with the code and fix the drift.');
-    await snapBoth(electronApp, window, 'form-new');
+    await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Commit watcher');
+    await expect(form.getByLabel('File name', { exact: true })).toHaveCount(0);
+    await form.getByLabel('Description (optional)').fill('Watches commits and warns about risky changes.');
+    await form.getByRole('checkbox', { name: 'Files' }).click();
+    await form.getByLabel('Instructions', { exact: true }).fill('Read every commit and flag risky changes.');
+    // Кадр формы — с начала: поля Name и Colour видимы.
+    await form.locator('.overflow-y-auto').evaluate((el) => { el.scrollTop = 0; });
+    await expect(form.getByLabel('Name', { exact: true })).toBeInViewport({ ratio: 1 });
+    await snapAudit(electronApp, window, 'form');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
-    const created = path.join(agentsDir, 'doc-writer.md');
+    const created = path.join(agentsDir, 'commit-watcher.md');
     await expect.poll(() => exists(created), { timeout: 20_000 }).toBe(true);
     const createdText = await readFile(created, 'utf8');
-    expect(createdText).toContain('name: "Doc writer"');
+    expect(createdText).toContain('name: "Commit watcher"');
     expect(createdText).toContain('tools: ["git"]');
-    expect(createdText).toContain('Compare the docs with the code and fix the drift.');
-    const writer = window.locator('[data-agent="doc-writer"]');
-    await expect(writer).toBeVisible({ timeout: 20_000 });
-    await expect(window.locator('[data-agent]')).toHaveCount(2);
+    expect(createdText).toContain('Read every commit and flag risky changes.');
+    const watcher = window.locator('[data-agent="commit-watcher"]');
+    await expect(watcher).toBeVisible({ timeout: 20_000 });
 
-    // ── 3а. Оба агента — в списке ролей диалога новой сессии (блок 1Б); ничего не создаётся ──────────────────
+    // ── 3б. Пустой агент: имя «Ревьюер кода» порождает revyuer-koda.md ────────────────────────────────────────
+    await window.locator('[data-new-agent]').click();
+    await expect(window.locator('[data-agent-start]')).toBeVisible();
+    await window.locator('[data-blank-agent]').click();
+    const blankForm = window.locator('[data-agent-form="new"]');
+    await expect(blankForm).toBeVisible();
+    await expect(blankForm.getByLabel('File name', { exact: true })).toHaveCount(0);
+    await blankForm.getByLabel('Name', { exact: true }).fill('Ревьюер кода');
+    await blankForm.getByLabel('Description (optional)').fill('Reviews code changes.');
+    await blankForm.getByLabel('Instructions', { exact: true }).fill('Review the change and list the risks.');
+    await blankForm.getByRole('button', { name: 'Save', exact: true }).click();
+    const cyrillic = path.join(agentsDir, 'revyuer-koda.md');
+    await expect.poll(() => exists(cyrillic), { timeout: 20_000 }).toBe(true);
+    const cyrillicText = await readFile(cyrillic, 'utf8');
+    expect(cyrillicText).toContain('name: "Ревьюер кода"');
+    await expect(window.locator('[data-agent="revyuer-koda"]')).toBeVisible({ timeout: 20_000 });
+    await expect(window.locator('[data-agent]')).toHaveCount(3);
+    await snapAudit(electronApp, window, 'gallery');
+
+    // ── 3в. Поиск и фильтр галереи ───────────────────────────────────────────────────────────────────────────
+    const search = window.getByLabel('Search agents…');
+    await search.fill('Commit');
+    await expect(window.locator('[data-agent="commit-watcher"]')).toBeVisible();
+    await expect(window.locator('[data-agent="reviewer"]')).toHaveCount(0);
+    await expect(window.locator('[data-agent="revyuer-koda"]')).toHaveCount(0);
+    await search.fill('');
+    await expect(window.locator('[data-agent]')).toHaveCount(3);
+
+    await window.getByRole('button', { name: 'Scheduled (0)' }).click();
+    await expect(window.getByText('No agents match.')).toBeVisible();
+    await expect(window.locator('[data-agent]')).toHaveCount(0);
+    await window.getByRole('button', { name: 'All (3)' }).click();
+    await expect(window.locator('[data-agent]')).toHaveCount(3);
+
+    // ── 3г. Все агенты — в списке ролей диалога новой сессии (блок 1Б); ничего не создаётся ──────────────────
     await workCard.getByRole('button', { name: 'New session or room' }).click();
     const sessionDialog = window.getByRole('dialog', { name: 'New session' });
     await expect(sessionDialog).toBeVisible();
     await sessionDialog.locator('[data-agent-row]').first().getByRole('combobox', { name: 'Role' }).click();
     await expect(window.getByRole('option', { name: 'Code reviewer · Parley' })).toBeVisible({ timeout: 20_000 });
-    await expect(window.getByRole('option', { name: 'Doc writer · Parley' })).toBeVisible();
-    // В окне 800×500 список ролей виден лишь сверху: `toBeVisible` верно и для строки за краем списка, поэтому оба
-    // пункта Parley подводятся в видимую часть. Список — по id: `parley:doc-writer`, затем `parley:reviewer` (он последний).
+    await expect(window.getByRole('option', { name: 'Commit watcher · Parley' })).toBeVisible();
+    await expect(window.getByRole('option', { name: 'Ревьюер кода · Parley' })).toBeVisible();
     await window.getByRole('option', { name: 'Code reviewer · Parley' }).scrollIntoViewIfNeeded();
-    await window.getByRole('option', { name: 'Doc writer · Parley' }).scrollIntoViewIfNeeded();
+    await window.getByRole('option', { name: 'Commit watcher · Parley' }).scrollIntoViewIfNeeded();
+    await window.getByRole('option', { name: 'Ревьюер кода · Parley' }).scrollIntoViewIfNeeded();
     await expect(window.getByRole('option', { name: 'Code reviewer · Parley' })).toBeInViewport({ ratio: 1 });
-    await expect(window.getByRole('option', { name: 'Doc writer · Parley' })).toBeInViewport({ ratio: 1 });
+    await expect(window.getByRole('option', { name: 'Commit watcher · Parley' })).toBeInViewport({ ratio: 1 });
+    await expect(window.getByRole('option', { name: 'Ревьюер кода · Parley' })).toBeInViewport({ ratio: 1 });
     await snapBoth(electronApp, window, 'dialog-roles');
     await window.keyboard.press('Escape');
     await expect(window.getByRole('option')).toHaveCount(0);
     await window.keyboard.press('Escape');
     await expect(window.getByRole('dialog')).toHaveCount(0);
 
-    // ── 4. Правка: файл меняется, имя файла остаётся ──────────────────────────────────────────────────────────
-    await writer.getByRole('button', { name: 'Edit: Doc writer' }).click();
+    // ── 4. Правка: имя и описание меняются, основа имени файла — нет ──────────────────────────────────────────
+    await openAgentMenu(window, 'commit-watcher', 'Edit: Commit watcher');
     const edit = window.locator('[data-agent-form="edit"]');
     await expect(edit).toBeVisible();
-    await expect(edit.getByLabel('File name', { exact: true })).toBeDisabled();
-    await expect(edit.getByLabel('Description', { exact: true })).toHaveValue('Keeps the docs in step with the code.');
-    await edit.getByLabel('Description', { exact: true }).fill('Keeps the README and the guides current.');
+    await expect(edit.getByLabel('File name', { exact: true })).toHaveCount(0);
+    await expect(edit.getByLabel('Description (optional)')).toHaveValue('Watches commits and warns about risky changes.');
+    await edit.getByLabel('Name', { exact: true }).fill('Commit watcher Pro');
+    await edit.getByLabel('Description (optional)').fill('Watches commits and flags risky changes before they land.');
     await edit.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect.poll(() => readFile(created, 'utf8'), { timeout: 20_000 }).toContain('description: "Keeps the README and the guides current."');
-    await expect(window.locator('[data-agent="doc-writer"]')).toContainText('Keeps the README and the guides current.');
+    await expect.poll(() => readFile(created, 'utf8'), { timeout: 20_000 }).toContain('name: "Commit watcher Pro"');
+    await expect.poll(() => readFile(created, 'utf8'), { timeout: 20_000 }).toContain('description: "Watches commits and flags risky changes before they land."');
+    await expect(window.locator('[data-agent="commit-watcher"]')).toContainText('Commit watcher Pro');
+    await expect(window.locator('[data-agent="commit-watcher"]')).toContainText('Watches commits and flags risky changes before they land.');
 
     // ── 5. Удаление после подтверждения: файла нет, строки нет ───────────────────────────────────────────────
-    await window.locator('[data-agent="doc-writer"]').getByRole('button', { name: 'Edit: Doc writer' }).click();
+    await openAgentMenu(window, 'commit-watcher', 'Edit: Commit watcher Pro');
     await expect(window.locator('[data-agent-form="edit"]')).toBeVisible();
     await window.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(window.getByText('Delete the agent “Doc writer” (doc-writer.md)?')).toBeVisible();
+    await expect(window.getByText('Delete the agent “Commit watcher Pro” (commit-watcher.md)? Its file is removed from the Parley folder.')).toBeVisible();
     await snapBoth(electronApp, window, 'delete-confirm');
     await window.getByRole('button', { name: 'Delete agent', exact: true }).click();
     await expect.poll(() => exists(created), { timeout: 20_000 }).toBe(false);
-    await expect(window.locator('[data-agent="doc-writer"]')).toHaveCount(0, { timeout: 20_000 });
+    await expect(window.locator('[data-agent="commit-watcher"]')).toHaveCount(0, { timeout: 20_000 });
     await expect(window.locator('[data-agent="reviewer"]')).toBeVisible();
+    await expect(window.locator('[data-agent="revyuer-koda"]')).toBeVisible();
     // Чужие файлы не тронуты.
     expect(await exists(path.join(agentsDir, 'reviewer.md'))).toBe(true);
     expect(await exists(path.join(agentsDir, 'broken.md'))).toBe(true);
-
+    expect(await exists(path.join(agentsDir, 'revyuer-koda.md'))).toBe(true);
   });
 
-  test('предложения агентов: Add, Edit & add, картинки в обеих темах', async () => {
+  test('Session-агент: Run из Agents, отсчёт на другой карточке и панель доски', async () => {
+    test.setTimeout(180_000);
+    const agentsDir = path.join(home, 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    await writeFile(path.join(agentsDir, 'release-helper.md'), SESSION_FILE);
+    // Правила проекта уже есть: без них первая сессия кладёт PARLEY.md, и его тост закрывает тост «Open board».
+    await writeFile(path.join(project, 'PARLEY.md'), 'E2E project rules.\n');
+
+    const env = {
+      ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubAgent, PARLEY_KIMI_BIN: '', PARLEY_TERMINAL_RENDERER: 'dom',
+    };
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+
+    const runTask = 'Prepare the release checklist';
+    const backlogTask = 'Review the upgrade notes';
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Release preparation', goal: '' });
+    await call(window, 'backlog.add', { projectPath: project, title: backlogTask });
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    await workCard.click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+
+    const agent = window.locator('[data-agent="release-helper"]');
+    await expect(agent.getByRole('button', { name: 'Open as session', exact: true })).toBeVisible({ timeout: 20_000 });
+    await agent.getByRole('button', { name: 'Run: Release helper', exact: true }).click();
+    const run = window.locator('[data-run-now-form="release-helper"]');
+    await expect(run.getByRole('combobox', { name: 'Provider' })).toContainText('Claude', { timeout: 20_000 });
+    await run.getByLabel('Task', { exact: true }).fill(runTask);
+    await run.getByRole('button', { name: 'Run now', exact: true }).click();
+    await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 20_000 });
+
+    const running = window.locator('section[aria-label="In progress"] [data-board-card]').filter({ hasText: runTask });
+    await expect(running.locator('[data-board-agent]')).toContainText('Release helper', { timeout: 30_000 });
+    await expect(running.locator('[data-board-agent]')).toContainText('Claude · Works in a session');
+    await expect(running.locator('[data-board-dispatch="running"]')).toBeVisible({ timeout: 30_000 });
+
+    const backlog = window.locator('section[aria-label="Backlog"] [data-board-card]').filter({ hasText: backlogTask });
+    await backlog.getByRole('button', { name: 'Assign an agent', exact: true }).click();
+    const delegate = window.getByRole('dialog', { name: 'Delegate the card' });
+    const choice = delegate.getByRole('group', { name: 'Your agents' }).getByRole('button', { name: /Release helper/ });
+    await choice.click({ timeout: 20_000 });
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+    await expect(delegate.locator('[data-delegate-field="provider"]')).toHaveValue('claude', { timeout: 20_000 });
+    await snapAudit(electronApp, window, 'session-agent-delegate');
+    await delegate.getByRole('button', { name: 'Delegate', exact: true }).click();
+    await expect(delegate).toHaveCount(0, { timeout: 20_000 });
+
+    const countdown = /^Starts in \d+:\d{2}$/;
+    await expect(backlog.locator('[data-board-dispatch="waiting"]')).toHaveText(countdown, { timeout: 20_000 });
+    await expect(backlog.locator('[data-board-agent]')).toContainText('Release helper');
+    await running.scrollIntoViewIfNeeded();
+    await snapAudit(electronApp, window, 'session-agent-board');
+
+    await backlog.getByRole('button', { name: backlogTask, exact: true }).click();
+    const panel = window.getByRole('dialog', { name: backlogTask });
+    await expect(panel.locator('[data-board-agent]')).toContainText('Release helper');
+    await expect(panel.locator('[data-board-dispatch="waiting"]')).toHaveText(countdown);
+    await expect(panel.getByRole('progressbar')).toBeVisible();
+    await snapAudit(electronApp, window, 'session-agent-card-panel');
+  });
+
+  test('предложения агентов: Dismiss и Review через форму', async () => {
     test.setTimeout(180_000);
     const agentsDir = path.join(home, 'agents');
     // Предложения кладутся в дом через `proposeAgent` до старта окна (`by: null` — не из сессии).
@@ -216,59 +452,44 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
     await expect(window.locator('[role="tab"][data-tab-id="agents"]')).toHaveAttribute('data-active', 'true');
 
-    // ── 1. Блок и две карточки ────────────────────────────────────────────────────────────────────────────────
+    // ── 1. Блок и две строки ──────────────────────────────────────────────────────────────────────────────────
     const block = window.getByRole('region', { name: 'Proposed by agents' });
     await expect(block).toBeVisible({ timeout: 20_000 });
-    const cardOne = block.locator('[data-proposal]').filter({ hasText: 'Release notes' });
-    const cardTwo = block.locator('[data-proposal]').filter({ hasText: 'Dependency checker' });
+    const rowOne = block.locator('[data-proposal]').filter({ hasText: 'Release notes' });
+    const rowTwo = block.locator('[data-proposal]').filter({ hasText: 'Dependency checker' });
     await expect(block.locator('[data-proposal]')).toHaveCount(2);
-    await expect(cardOne).toContainText('release-notes.md');
-    await expect(cardOne).toContainText('Drafts release notes from the merged pull requests');
-    await expect(cardOne).toContainText('Why: The release notes are written by hand');
-    await expect(cardTwo).toContainText('dep-checker.md');
-    await expect(cardTwo).toContainText('Looks for outdated dependencies.');
-    await expect(cardTwo).toContainText('Why: Outdated packages pile up unnoticed.');
-    // Снимок `proposal`: инструкции закрыты, первая карточка целиком.
-    await cardOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).scrollIntoViewIfNeeded();
+    await expect(rowOne).toContainText('Release notes');
+    await expect(rowOne).toContainText('Drafts release notes from the merged pull requests');
+    await expect(rowTwo).toContainText('Dependency checker');
+    await expect(rowTwo).toContainText('Looks for outdated dependencies.');
     await snapBoth(electronApp, window, 'proposal');
-    // Снимок `proposal-open`: инструкции раскрыты, кнопки карточки подводятся в кадр, если помещаются.
-    await cardOne.locator('summary').click();
-    await expect(cardOne.locator('pre')).toContainText('Group them by area.');
-    await cardOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).scrollIntoViewIfNeeded();
-    await snapBoth(electronApp, window, 'proposal-open');
 
-    // ── 2. «Add» на первой карточке ───────────────────────────────────────────────────────────────────────────
-    await cardOne.getByRole('button', { name: 'Add: Release notes', exact: true }).click();
-    await expect(window.locator('[data-proposal]').filter({ hasText: 'Release notes' })).toHaveCount(0, { timeout: 20_000 });
-    await expect(window.locator('[data-agent="release-notes"]')).toBeVisible({ timeout: 20_000 });
-    const added = path.join(agentsDir, 'release-notes.md');
-    await expect.poll(() => exists(added), { timeout: 20_000 }).toBe(true);
-    const addedText = await readFile(added, 'utf8');
-    expect(addedText).toContain('name: "Release notes"');
-    expect(addedText).toContain('List the merged pull requests.\nGroup them by area.\nWrite one plain sentence for each.');
-    const afterAdd = await call<{ proposals: { stem: string }[] }>(window, 'agents.proposals', {});
-    expect(afterAdd.proposals.map(row => row.stem)).toEqual(['dep-checker']);
+    // ── 2. «Dismiss» на первой строке ──────────────────────────────────────────────────────────────────────────
+    await rowOne.getByRole('button', { name: 'Dismiss: Release notes', exact: true }).click();
+    await expect(block.locator('[data-proposal]').filter({ hasText: 'Release notes' })).toHaveCount(0, { timeout: 20_000 });
+    await expect(block.locator('[data-proposal]')).toHaveCount(1);
+    const afterDismiss = await call<{ proposals: { stem: string }[] }>(window, 'agents.proposals', {});
+    expect(afterDismiss.proposals.map(row => row.stem)).toEqual(['dep-checker']);
 
-    // ── 3. «Edit & add» на второй: форма с полями предложения, правка имени файла и описания ─────────────────
-    await window.locator('[data-proposal]').filter({ hasText: 'Dependency checker' }).getByRole('button', { name: 'Edit & add: Dependency checker', exact: true }).click();
+    // ── 3. «Review» на второй: форма с полями предложения, правка описания, сохранение добавляет агента ────────
+    await rowTwo.getByRole('button', { name: 'Review: Dependency checker', exact: true }).click();
     const form = window.locator('[data-agent-form]');
     await expect(form).toBeVisible();
     await expect(window.getByRole('heading', { name: 'Proposed agent', exact: true })).toBeVisible();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Dependency checker');
-    await expect(form.getByLabel('File name', { exact: true })).toHaveValue('dep-checker');
-    await expect(form.getByLabel('Description', { exact: true })).toHaveValue('Looks for outdated dependencies.');
+    await expect(form.getByLabel('File name', { exact: true })).toHaveCount(0);
+    await expect(form.getByLabel('Description (optional)')).toHaveValue('Looks for outdated dependencies.');
     await expect(form.getByLabel('Instructions', { exact: true })).toHaveValue('Read the lock file and list the outdated packages.');
     await snapBoth(electronApp, window, 'proposal-form');
-    await form.getByLabel('File name', { exact: true }).fill('deps');
-    await form.getByLabel('Description', { exact: true }).fill('Lists outdated packages from the lock file.');
+    await form.getByLabel('Description (optional)').fill('Lists outdated packages from the lock file.');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0, { timeout: 20_000 });
-    await expect(window.locator('[data-agent="deps"]')).toBeVisible({ timeout: 20_000 });
-    await expect(window.locator('[data-agent="deps"]')).toContainText('Lists outdated packages from the lock file.');
-    await expect.poll(() => exists(path.join(agentsDir, 'deps.md')), { timeout: 20_000 }).toBe(true);
-    expect(await exists(path.join(agentsDir, 'dep-checker.md'))).toBe(false);
+    await expect(window.locator('[data-agent="dep-checker"]')).toBeVisible({ timeout: 20_000 });
+    await expect(window.locator('[data-agent="dep-checker"]')).toContainText('Lists outdated packages from the lock file.');
+    await expect.poll(() => exists(path.join(agentsDir, 'dep-checker.md')), { timeout: 20_000 }).toBe(true);
+    expect(await exists(path.join(agentsDir, 'deps.md'))).toBe(false);
     await expect(window.getByRole('region', { name: 'Proposed by agents' })).toHaveCount(0);
-    const afterEdit = await call<{ proposals: unknown[] }>(window, 'agents.proposals', {});
-    expect(afterEdit.proposals).toEqual([]);
+    const afterReview = await call<{ proposals: unknown[] }>(window, 'agents.proposals', {});
+    expect(afterReview.proposals).toEqual([]);
   });
 });
