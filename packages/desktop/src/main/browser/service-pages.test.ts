@@ -40,13 +40,18 @@ function deferred(): { promise: Promise<void>; resolve: () => void; reject: (err
   return { promise, resolve, reject };
 }
 
-/** Подставной гость: событиями управляет тест, загрузки записываются. `loading` — ответ `isLoading()`. */
+/** Подставной гость: событиями управляет тест, загрузки записываются. `loading` — ответ `isLoading()`, `url` — `getURL()`. */
 function fakeGuest(id: number, load: () => Promise<void>, loading: boolean) {
   let destroyed = false;
   let crashed = false;
   const emitter = new EventEmitter();
   return Object.assign(emitter, {
     id,
+    /** По умолчанию — адрес с документом; пустой адрес ставит тест. */
+    url: `${SITE}/a`,
+    getURL(): string {
+      return this.url;
+    },
     loadURL: vi.fn<(url: string) => Promise<void>>(() => load()),
     isLoading: () => loading,
     isDestroyed: () => destroyed,
@@ -1133,3 +1138,113 @@ describe('реестр сервиса: гость без документа не
   });
 });
 
+describe('реестр сервиса: страница ждёт человека (задача 1.7)', () => {
+  /** Ожидание пароля или сертификата, как его отдаёт `humanWait`. */
+  function fakeHuman() {
+    const pending = new Set<number>();
+    const listeners = new Map<number, () => void>();
+    return {
+      pending,
+      listeners,
+      isPending: (id: number) => pending.has(id),
+      onPending: (id: number, listener: () => void) => {
+        listeners.set(id, listener);
+        return () => void listeners.delete(id);
+      },
+      start(id: number): void {
+        pending.add(id);
+        listeners.get(id)?.();
+      },
+    };
+  }
+
+  const never = (): Promise<void> => new Promise<void>(() => undefined);
+
+  it.each<[string, (human: ReturnType<typeof fakeHuman>) => void]>([
+    ['подписчик оповещён прямо из loadURL', (human) => human.start(100)],
+    ['страница уже ждёт сразу после loadURL', (human) => void human.pending.add(100)],
+  ])('оживление кончается сразу, а не по сроку loadMs: %s', async (_name, begin) => {
+    const human = fakeHuman();
+    const { pages, host } = setup({ humanWait: human, loadMs: 600_000 });
+    host.loading = true;
+    host.load = () => {
+      begin(human);
+      return never();
+    };
+    const record = recordOf(pages, added());
+
+    await pages.ensureLive(record, signal());
+    expect(pages.live(record)).toBe(host.guests[0]);
+    expect(pages.takeReloaded(record)).toBe(true);
+    expect(human.listeners.size).toBe(0);
+  });
+
+  it('пароль спросили во время загрузки — оживление кончается этим, подписка снята', async () => {
+    const human = fakeHuman();
+    const { pages, host } = setup({ humanWait: human, loadMs: 600_000 });
+    host.loading = true;
+    host.load = never;
+    const record = recordOf(pages, added());
+    let done = false;
+    const answer = pages.ensureLive(record, signal()).then(() => {
+      done = true;
+    });
+    await vi.waitFor(() => expect(host.guests[0]?.loadURL).toHaveBeenCalled());
+    expect(done).toBe(false);
+
+    human.start(100);
+    await answer;
+    expect(human.listeners.size).toBe(0);
+    // Гость, ждущий человека, грузится: конец операции его не убирает.
+    pages.finished(record);
+    expect(pages.live(record)).toBe(host.guests[0]);
+  });
+
+  it.each(['about:blank', ''])('finished убирает гостя, чей переход не дал документа (адрес «%s», загрузки нет)', async (url) => {
+    const { pages, host } = setup();
+    const record = recordOf(pages, added());
+    await pages.ensureLive(record, signal(), 'blank');
+    host.guests[0]!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    host.guests[0]!.url = url;
+
+    pages.finished(record);
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(pages.live(record)).toBeNull();
+    expect(record.webContentsId).toBeNull();
+  });
+
+  it.each([
+    ['ещё грузится на пустом адресе', true, 'about:blank'],
+    ['ушёл на адрес', false, `${SITE}/b`],
+  ])('finished не трогает гостя, который %s', async (_name, loading, url) => {
+    const { pages, host } = setup();
+    host.loading = loading;
+    const record = recordOf(pages, added());
+    await pages.ensureLive(record, signal(), 'blank');
+    host.guests[0]!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    host.guests[0]!.url = url;
+
+    pages.finished(record);
+    expect(pages.live(record)).toBe(host.guests[0]);
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it('finished не обрывает идущее оживление, гость которого ещё не получил адрес', async () => {
+    const held = deferred();
+    const set = vi.fn(() => held.promise.then(() => ({ scale: 1 })));
+    const { pages, host } = setup({ emulation: { set } });
+    const result = store.add(WORK, SESSION, { url: `${SITE}/a`, viewport: { width: 800, height: 600, mobile: false, dpr: 1 } });
+    if (!result.ok) throw new Error(`страница не добавлена: ${result.reason}`);
+    const record = recordOf(pages, result.page);
+    const answer = pages.ensureLive(record, signal());
+    await vi.waitFor(() => expect(set).toHaveBeenCalled());
+    host.guests[0]!.url = 'about:blank';
+
+    // Операция, ждавшая это оживление, оборвалась и кончилась.
+    pages.finished(record);
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+    held.resolve();
+    await answer;
+    expect(host.guests[0]!.loadURL.mock.calls).toEqual([[`${SITE}/a`]]);
+  });
+});

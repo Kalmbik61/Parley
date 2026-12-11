@@ -285,3 +285,131 @@ describe('createBasicAuth', () => {
     expect(auth.isPending(5)).toBe(false);
   });
 });
+
+describe('createBasicAuth: страница сервиса (hostless) ждёт человека', () => {
+  const MAIN = { name: 'главное окно' } as unknown as WebContents;
+
+  /** Страница сервиса. Окно-хозяин у подставного гостя оставлено: так видно, что ему ничего не уходит. */
+  function servicePage(mainWindow: (() => WebContents | null) | undefined = () => MAIN) {
+    let n = 0;
+    const auth = createBasicAuth({ newId: () => `r${++n}`, ...(mainWindow === undefined ? {} : { mainWindow }) });
+    const page = fake();
+    auth.attach(page.contents, { hostless: true });
+    return { auth, emitter: page.contents as unknown as EventEmitter, ...page };
+  }
+
+  const BODY = { requestId: 'r1', webContentsId: 5, host: '127.0.0.1:8080', realm: 'Stand', isProxy: false, retry: false };
+
+  it('без пары: callback не зовётся, вкладка ждёт, подписчики оповещены, тело отдаёт requestOf, окну ничего не шлётся', () => {
+    const { auth, host, login } = servicePage();
+    const seen = vi.fn();
+    auth.onPending(5, seen);
+    expect(auth.requestOf(5)).toBeNull();
+
+    const callback = login();
+    expect(callback).not.toHaveBeenCalled();
+    expect(auth.isPending(5)).toBe(true);
+    expect(seen).toHaveBeenCalledOnce();
+    expect(auth.requestOf(5)).toStrictEqual(BODY);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it('окна-хозяина нет вовсе — запрос всё равно ждёт', () => {
+    const auth = createBasicAuth();
+    const { contents, login } = fake();
+    (contents as unknown as { hostWebContents: unknown }).hostWebContents = null;
+    auth.attach(contents, { hostless: true });
+    expect(login()).not.toHaveBeenCalled();
+    expect(auth.isPending(5)).toBe(true);
+  });
+
+  it('ответ главного окна доходит до callback; запрос снят', () => {
+    const { auth, host, login } = servicePage();
+    const callback = login();
+    auth.answer('r1', CREDS, MAIN);
+    expect(callback.mock.calls).toEqual([['admin', 'pw']]);
+    expect(auth.isPending(5)).toBe(false);
+    expect(auth.requestOf(5)).toBeNull();
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it('отмена главного окна — callback() без аргументов', () => {
+    const { auth, login } = servicePage();
+    const callback = login();
+    auth.answer('r1', null, MAIN);
+    expect(callback.mock.calls).toEqual([[]]);
+  });
+
+  it('чужой отправитель — в том числе окно из hostWebContents — ответ не даёт', () => {
+    const { auth, host, login } = servicePage();
+    const callback = login();
+    auth.answer('r1', CREDS, {} as WebContents);
+    auth.answer('r1', CREDS, host as unknown as WebContents);
+    expect(callback).not.toHaveBeenCalled();
+    expect(auth.isPending(5)).toBe(true);
+  });
+
+  it.each([
+    ['зависимости mainWindow нет', undefined],
+    ['главного окна сейчас нет', () => null],
+  ])('%s — ответ не принимается ни от кого', (_name, mainWindow) => {
+    let n = 0;
+    const auth = createBasicAuth({ newId: () => `r${++n}`, ...(mainWindow === undefined ? {} : { mainWindow }) });
+    const { contents, host, login } = fake();
+    auth.attach(contents, { hostless: true });
+    const callback = login();
+    auth.answer('r1', CREDS, MAIN);
+    auth.answer('r1', CREDS, host as unknown as WebContents);
+    auth.answer('r1', CREDS, null as unknown as WebContents);
+    expect(callback).not.toHaveBeenCalled();
+    expect(auth.isPending(5)).toBe(true);
+  });
+
+  it('главное окно не отвечает на запрос гостя <webview>: его принимает только окно-хозяин', () => {
+    const auth = createBasicAuth({ newId: () => 'r1', mainWindow: () => MAIN });
+    const { contents, login } = fake();
+    auth.attach(contents);
+    const callback = login();
+    auth.answer('r1', CREDS, MAIN);
+    expect(callback).not.toHaveBeenCalled();
+    expect(auth.isPending(5)).toBe(true);
+  });
+
+  it('пара из адреса (remember) отвечает ждущему запросу, окну ничего не шлётся', () => {
+    const { auth, host, login } = servicePage();
+    const callback = login();
+    auth.remember(5, ORIGIN, CREDS);
+    expect(callback.mock.calls).toEqual([['admin', 'pw']]);
+    expect(auth.isPending(5)).toBe(false);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it('неверная пара из адреса: повторный вызов ждёт человека с retry', () => {
+    const { auth, login } = servicePage();
+    auth.remember(5, ORIGIN, CREDS);
+    expect(login().mock.calls).toEqual([['admin', 'pw']]);
+    expect(login()).not.toHaveBeenCalled();
+    expect(auth.requestOf(5)).toStrictEqual({ ...BODY, retry: true });
+  });
+
+  it.each([
+    ['уход со страницы', (emitter: EventEmitter) => emitter.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })],
+    ['уничтожение гостя', (emitter: EventEmitter) => emitter.emit('destroyed')],
+  ])('%s отменяет запрос, окну ничего не шлётся', (_name, leave) => {
+    const { auth, host, emitter, login } = servicePage();
+    const callback = login();
+    leave(emitter);
+    expect(callback.mock.calls).toEqual([[]]);
+    expect(auth.isPending(5)).toBe(false);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it('второй вызов, пока первый ждёт, отменяется; первый ждёт дальше', () => {
+    const { auth, login } = servicePage();
+    const first = login();
+    const second = login();
+    expect(second.mock.calls).toEqual([[]]);
+    expect(first).not.toHaveBeenCalled();
+    expect(auth.isPending(5)).toBe(true);
+  });
+});

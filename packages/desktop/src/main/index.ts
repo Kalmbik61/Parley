@@ -39,7 +39,7 @@ import { createAgentScripts } from './browser/agent-evaluate.js';
 import { createAgentStorage } from './browser/agent-storage.js';
 import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent-ops.js';
 import { createWindowAgentOps } from './browser/window-pages.js';
-import { createServiceAgentOps } from './browser/service-ops.js';
+import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages } from './browser/service-pages.js';
 import { createPageHost, electronShell } from './browser/page-host.js';
 import { desktopPagesPath, openPageStore } from './browser/page-store.js';
@@ -55,7 +55,7 @@ import guestDomScript from './browser/guest-dom.js?raw';
 import guestPickScript from './browser/guest-pick.js?raw';
 import { installBrowserGuard, promptDownload } from './browser/guard.js';
 import { createBasicAuth } from './browser/basic-auth.js';
-import { createCertChoiceStore, createClientCert } from './browser/client-cert.js';
+import { createCertChoiceStore, createClientCert, humanWait } from './browser/client-cert.js';
 import { createInspector, forwardBatches } from './browser/inspector.js';
 import { saveDiagnostics } from './diagnostics/bundle.js';
 import { AGENT_SHOT_MAX_AGE_MS, AGENT_SHOT_PREFIX, cleanupDrops, cleanupDropsTree, DropTooLargeError, dropsDir, MAX_DROP_IMAGE_BYTES, saveImage } from './drops.js';
@@ -475,7 +475,9 @@ if (!gotLock) {
     const inspector = createInspector({ fromId: (id) => webContents.fromId(id) ?? null });
     forwardBatches(inspector, (id) => webContents.fromId(id) ?? null);
     // HTTP basic-auth гостей: пара из адреса — только память; запрос логина идёт окну-хозяину гостя (страж подписывает гостя).
-    const basicAuth = createBasicAuth();
+    // Запросы страниц сервиса окну-хозяину не уходят (его нет): отвечать на них вправе только главное окно.
+    const mainContents = () => mainWindow?.webContents ?? null;
+    const basicAuth = createBasicAuth({ mainWindow: mainContents });
     // Клиентский сертификат гостей (SSO с mTLS): выбирает человек в слое над вкладкой; с галочкой выбор лежит в файле
     // (отпечаток по `хост:порт`), без неё его помнит сам Chromium до выхода. Страж подписывает гостя и передаёт модулю событие.
     const certChoices = createCertChoiceStore({ file: path.join(parleyHome(), 'desktop', 'browser-client-certs.json') });
@@ -484,6 +486,7 @@ if (!gotLock) {
       isGuest: (contents) => contents.getType() === 'webview' && contents.session === browserSession,
       store: certChoices,
       log: (line) => console.info('[parley] client certificate', JSON.stringify(line)),
+      mainWindow: mainContents,
     });
     const typing = createTypingClock();
     const emulation = createEmulation({ inspector });
@@ -503,13 +506,15 @@ if (!gotLock) {
           return null;
         })
       : null;
+    // Окно операции агента, скачивания агента и тишина клавиатуры человека (15b): до стража, он их читает. Окно операции —
+    // и до страниц сервиса: по нему решается, добавить ли страницу по `window.open`.
+    const agentWindow = createAgentWindow();
     const serviceOf = (store: NonNullable<typeof pageStore>) => {
       const host = createPageHost({ shell: electronShell, inspector, basicAuth, clientCert, fetchFavicon: pageFavicon });
-      return { store, host, pages: createServicePages({ store, host, emulation, basicAuth }) };
+      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }) });
+      return { store, host, pages };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
-    // Окно операции агента, скачивания агента и тишина клавиатуры человека (15b): до стража, он их читает.
-    const agentWindow = createAgentWindow();
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
     // Снимок элемента Design Mode (кусок 9.3a) — в drops/, как скриншоты из буфера (5.4). Создаётся до
     // стража: загрузка из гостя снимает его выбор (fix-9b).

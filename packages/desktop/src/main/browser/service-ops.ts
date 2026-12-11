@@ -33,6 +33,7 @@ import {
 } from './agent-ops.js';
 import { noPage, type PageRecord } from './agent-pages.js';
 import { clipUrl, urlForAgent } from './agent-url.js';
+import type { AgentWindow } from './agent-window.js';
 import { BASIC_AUTH_HINT } from './basic-auth.js';
 import { CLIENT_CERT_HINT, humanWait } from './client-cert.js';
 import type { Emulation } from './emulation.js';
@@ -42,6 +43,11 @@ import { PAGES_BUSY, pageSize, type ServicePages } from './service-pages.js';
 
 /** Заметка агенту: страницу открыли, а человеку она сейчас не показана. */
 export const BACKGROUND_NOTE = 'Opened in the background: the human sees this page only after opening the browser panel.';
+
+/** Заметка агенту: страница открыла новую (`window.open`, ссылка в новом окне). */
+export const popupOpened = (id: string): string => `The page opened a new page: ${id}. It loads when you first use it.`;
+/** Заметка агенту: странице некуда открыть новую. */
+export const POPUP_NO_ROOM = `The page tried to open a new page, but this browser panel already has ${AGENT_LIMITS.panelPages} pages.`;
 
 /** Шаг опроса размера страницы, мс. */
 const SIZE_POLL_MS = 50;
@@ -273,6 +279,21 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
       };
     },
     window: null,
+  };
+}
+
+/**
+ * Просьба страницы об окне (`ServicePagesDeps.popup`; решение Р15). Пока идёт операция агента на странице (и хвост после
+ * неё), в ту же панель добавляется страница агента — без гостя: его поднимет первая операция на ней. Вне операции просьба
+ * отбрасывается: фоновые страницы новых страниц не плодят. Панель, показанная человеку, — задача 2.3.
+ */
+export function servicePopup(deps: { store: Pick<PageStore, 'add'>; agentWindow: Pick<AgentWindow, 'activeFor' | 'note'> }): (record: PageRecord, url: string) => void {
+  return (record, url) => {
+    const id = record.webContentsId;
+    if (id === null || deps.agentWindow.activeFor(id) === null) return;
+    const added = deps.store.add(record.workKey, record.owner, { url, openedBy: 'agent' });
+    if (added.ok) deps.agentWindow.note(id, popupOpened(added.page.agentId));
+    else if (added.reason === 'limit') deps.agentWindow.note(id, POPUP_NO_ROOM);
   };
 }
 

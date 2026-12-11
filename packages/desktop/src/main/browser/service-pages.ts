@@ -57,6 +57,8 @@ export interface ServicePagesDeps {
   emulation?: Pick<Emulation, 'set'>;
   /** Пара, ждавшая страницу (`holdForPage`), привязывается к новому гостю до загрузки адреса. */
   basicAuth?: Pick<BasicAuth, 'claimPage'>;
+  /** Гость начал ждать человека (пароль, сертификат) — загрузку адреса дальше не ждём. */
+  humanWait?: Pick<BasicAuth, 'isPending' | 'onPending'> | undefined;
 }
 
 export interface ServicePages extends PageRegistry {
@@ -72,7 +74,7 @@ export interface ServicePages extends PageRegistry {
   takeReloaded(record: PageRecord): boolean;
   /** Операция агента на странице: аренда `PAGE_LEASE_MS` считается от неё, время запоминается и у панели. */
   touch(record: PageRecord): void;
-  /** Операция на странице кончилась: то же, что `touch`, и гость без документа (переход так и не начался) убирается. */
+  /** Операция на странице кончилась: то же, что `touch`, и гость без документа (переход не начался или документа не дал) убирается. */
   finished(record: PageRecord): void;
   /** Время последней операции агента на панели (отметка у хозяина, Р10); не было — `null`. */
   agentAt(workKey: string, owner: BrowserOwner): number | null;
@@ -110,14 +112,16 @@ interface Entry {
 /**
  * Грузит адрес и ждёт, пока страница перестанет грузиться, не дольше `ms`. Отказ `loadURL` — тоже ответ: гость на месте.
  * Но самого ответа мало: страница, прыгнувшая во время загрузки на ссылку приложения, получает ERR_ABORTED, пока её
- * ресурсы ещё идут (замер в Electron 44.4.5), — тогда ждём `did-stop-loading`.
+ * ресурсы ещё идут (замер в Electron 44.4.5), — тогда ждём `did-stop-loading`. Страница, ждущая пароль или сертификат
+ * (`human`), сама грузиться не кончит: ожидание кончается сразу, чтобы агент узнал об этом, а не ждал весь срок.
  */
-function loadAddress(contents: WebContents, url: string, ms: number, stop: AbortSignal): Promise<void> {
+function loadAddress(contents: WebContents, url: string, ms: number, stop: AbortSignal, human?: ServicePagesDeps['humanWait']): Promise<void> {
   return new Promise((resolve) => {
     let finished = false;
     const finish = (): void => {
       finished = true;
       clearTimeout(timer);
+      unsubscribe?.();
       stop.removeEventListener('abort', finish);
       contents.removeListener('did-stop-loading', finish);
       resolve();
@@ -131,7 +135,9 @@ function loadAddress(contents: WebContents, url: string, ms: number, stop: Abort
       if (contents.isDestroyed() || !contents.isLoading()) finish();
       else contents.once('did-stop-loading', finish);
     };
+    const unsubscribe = human?.onPending(contents.id, finish);
     void (async () => contents.loadURL(url))().then(answered, answered);
+    if (human?.isPending(contents.id) === true) finish();
   });
 }
 
@@ -321,7 +327,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       }
     }
     if (!blank) {
-      await loadAddress(guest.contents, page.url, loadMs, stop);
+      await loadAddress(guest.contents, page.url, loadMs, stop, deps.humanWait);
       if (stop.aborted || removed()) {
         // У отменённого оживления гостя уже забрали, а на странице может идти следующее.
         if (entry.guest === guest) drop(entry);
@@ -395,6 +401,17 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     }
   }
 
+  /**
+   * Переход начался, но документа не дал (стал скачиванием): гость ничего не грузит и стоит на пустом адресе. Идущее
+   * оживление не в счёт: оно переживает обрыв ждавшей его операции, а его гость мог ещё не получить адрес.
+   */
+  function leftWithoutDocument(entry: Entry): boolean {
+    const contents = entry.guest?.contents;
+    if (entry.loading !== null || contents === undefined || contents.isDestroyed() || contents.isLoading()) return false;
+    const url = contents.getURL();
+    return url === '' || url === 'about:blank';
+  }
+
   function touch(record: PageRecord): void {
     const at = now();
     agentTimes.set(panelKey(record.workKey, record.owner), at);
@@ -448,8 +465,9 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     finished(record) {
       touch(record);
       const entry = stateOf(record);
-      // Гость без адреса, так и не начавший переход: страница снова без гостя, а не открыта на about:blank.
-      if (entry?.blank === true) drop(entry);
+      // Гость без адреса, так и не начавший переход, и гость, чей переход не дал документа: страница снова без гостя, а не
+      // открыта на about:blank.
+      if (entry !== undefined && (entry.blank || leftWithoutDocument(entry))) drop(entry);
     },
     agentAt: (workKey, owner) => agentTimes.get(panelKey(workKey, owner)) ?? null,
     setShown(workKey, pageId, shown) {

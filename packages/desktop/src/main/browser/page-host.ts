@@ -85,8 +85,9 @@ export function createPageHost(deps: PageHostDeps): PageHost {
         deps.inspector.attach(contents);
         await deps.inspector.ready(id);
         stillAlive();
-        deps.basicAuth?.attach(contents);
-        deps.clientCert?.attach(contents);
+        // Окна-хозяина у страницы нет: пароль и сертификат ждут человека, а не получают отказ.
+        deps.basicAuth?.attach(contents, { hostless: true });
+        deps.clientCert?.attach(contents, { hostless: true });
         await deps.inspector.send(id, 'Emulation.setFocusEmulationEnabled', { enabled: true });
         stillAlive();
       };

@@ -209,8 +209,8 @@ describe('создание страницы сервиса', () => {
       `send 7 ${FOCUS}`,
     ]);
     expect(t.inspector.attach).toHaveBeenCalledWith(t.guest);
-    expect(t.basicAuth.attach).toHaveBeenCalledWith(t.guest);
-    expect(t.clientCert.attach).toHaveBeenCalledWith(t.guest);
+    expect(t.basicAuth.attach).toHaveBeenCalledWith(t.guest, { hostless: true });
+    expect(t.clientCert.attach).toHaveBeenCalledWith(t.guest, { hostless: true });
     expect(t.inspector.send.mock.calls).toEqual([[7, FOCUS, { enabled: true }]]);
     expect(page.contents).toBe(t.guest);
     // Целевой адрес create не грузит.

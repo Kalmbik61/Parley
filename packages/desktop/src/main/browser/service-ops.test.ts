@@ -13,6 +13,7 @@ import type { BrowserAgentOpEvent, BrowserAgentOwner, BrowserAgentResult } from 
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey } from '../../shared/work-keys.js';
 import type { InputGuard } from './agent-input.js';
+import type { PageRecord } from './agent-pages.js';
 import { PAGE_RELOADED_NOTE, type AgentOpsDeps } from './agent-ops.js';
 import { createAgentWindow } from './agent-window.js';
 import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
@@ -21,7 +22,7 @@ import { createEmulation } from './emulation.js';
 import type { Inspector } from './inspector.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
-import { BACKGROUND_NOTE, createServiceAgentOps, createServicePort } from './service-ops.js';
+import { BACKGROUND_NOTE, createServiceAgentOps, createServicePort, POPUP_NO_ROOM, popupOpened, servicePopup } from './service-ops.js';
 import { createServicePages, PAGES_BUSY, pageCrashed, pageEmpty } from './service-pages.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
@@ -1110,3 +1111,88 @@ describe('navigate на странице без гостя, упавшей и п
   });
 });
 
+describe('новое окно страницы (задача 1.7)', () => {
+  const POPUP = `${SITE}/popup`;
+
+  function popups() {
+    const tails: Array<() => void> = [];
+    const agentWindow = createAgentWindow({
+      setTimer: (fn) => {
+        tails.push(fn);
+        return () => undefined;
+      },
+    });
+    const opener = added(PAGE, { openedBy: 'agent' });
+    const record: PageRecord = {
+      agentId: opener.agentId,
+      webContentsId: 100,
+      workKey: WORK,
+      owner: OWN,
+      pageId: opener.id,
+      visible: false,
+      lastUrl: PAGE,
+      lastTitle: '',
+      humanBusy: false,
+      seen: true,
+    };
+    const begin = (): (() => void) => agentWindow.begin({ pageKey: 'key', webContentsId: 100, workKey: WORK, sessionId: 's-02', agentId: opener.agentId });
+    return { popup: servicePopup({ store, agentWindow }), agentWindow, record, begin, tails };
+  }
+
+  it('тексты', () => {
+    expect(popupOpened('t2')).toBe('The page opened a new page: t2. It loads when you first use it.');
+    expect(POPUP_NO_ROOM).toBe('The page tried to open a new page, but this browser panel already has 5 pages.');
+  });
+
+  it('вне операции агента просьба отбрасывается, и после хвоста операции — тоже', () => {
+    const { popup, record, begin, tails } = popups();
+    popup(record, POPUP);
+    const end = begin();
+    end();
+    tails[0]!();
+    popup(record, POPUP);
+    expect(stored()).toHaveLength(1);
+  });
+
+  it('у страницы без гостя просьба отбрасывается', () => {
+    const { popup, record, begin } = popups();
+    begin();
+    popup({ ...record, webContentsId: null }, POPUP);
+    expect(stored()).toHaveLength(1);
+  });
+
+  it.each([
+    ['во время операции агента', false],
+    ['в хвосте операции', true],
+  ])('%s: в той же панели — страница агента, агенту заметка с её id', (_name, ended) => {
+    const { popup, agentWindow, record, begin } = popups();
+    const end = begin();
+    if (ended) end();
+
+    popup(record, POPUP);
+    expect(stored()).toStrictEqual([
+      expect.objectContaining({ agentId: 't1' }),
+      { id: expect.stringMatching(/^bp-/), agentId: 't2', url: POPUP, openedBy: 'agent' },
+    ]);
+    expect(agentWindow.take('key')).toEqual([popupOpened('t2')]);
+  });
+
+  it('панель полна: записи нет, агенту заметка', () => {
+    const { popup, agentWindow, record, begin } = popups();
+    for (let i = 0; i < 4; i += 1) added(`${SITE}/${i}`);
+    begin();
+
+    popup(record, POPUP);
+    expect(stored()).toHaveLength(AGENT_LIMITS.panelPages);
+    expect(agentWindow.take('key')).toEqual([POPUP_NO_ROOM]);
+  });
+
+  it('другой отказ хранилища — ни записи, ни заметки', () => {
+    const { popup, agentWindow, record, begin } = popups();
+    begin();
+
+    popup(record, 'file:///etc/hosts');
+    expect(stored()).toHaveLength(1);
+    expect(agentWindow.take('key')).toEqual([]);
+  });
+});
