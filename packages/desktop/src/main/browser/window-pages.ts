@@ -202,6 +202,7 @@ export function createWindowPages(deps: WindowPagesDeps): PagesPort {
 
   return {
     registry,
+    revival: null,
     typing: deps.typing,
     focusReturned: focus.focusReturned,
     focus: focus.borrow,

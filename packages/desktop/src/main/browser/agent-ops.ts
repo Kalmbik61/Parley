@@ -55,9 +55,21 @@ export { AgentOpError } from './agent-errors.js';
 export { captureSpec } from './agent-capture.js';
 export type { LayoutMetrics } from './agent-pages.js';
 
+/** Оживление страницы без гостя — для владельца, который может загрузить её по требованию (`ServicePages`). */
+export interface PageRevival {
+  /** Гость страницы жив. Зовётся в очереди страницы, в счёт срока операции; отказ — отказ операции. */
+  ensureLive(record: PageRecord, signal: AbortSignal): Promise<void>;
+  /** «Страница загружена заново»: истина один раз. */
+  takeReloaded(record: PageRecord): boolean;
+  /** Операция агента на странице началась или закончилась. */
+  touch(record: PageRecord): void;
+}
+
 /** Владелец страниц для исполнителя: окно (`createWindowPages`) или, позже, сервис main. Живёт в `agent-ops.ts`. */
 export interface PagesPort {
   registry: PageRegistry;
+  /** Оживление страницы внутри операции; `null` — страницу без гостя владелец поднять не может (окно). */
+  revival: PageRevival | null;
   /** Тишина клавиатуры человека и гашение его нажатий; `null` — владельцу не нужны. */
   typing: Pick<TypingClock, 'idleFor' | 'lend'> | null;
   /** Ждёт, пока фокус вернётся человеку после операции; `null` — ждать нечего. */
@@ -149,6 +161,9 @@ export const NOT_MOUNTED_NOTE = "The workspace is not open in Parley's window, s
 /** Отказ при выключенном общем «Let agents use the browser». */
 const AGENTS_OFF = `The human turned off agent access to the browser (Settings → Browser → ${S.settings.letAgentsUseBrowser}).`;
 
+/** Заметка агенту первой строкой ответа: перед этой операцией страницу пришлось загрузить заново. */
+export const PAGE_RELOADED_NOTE = 'The page was loaded again: its earlier state (form input, scroll position, element refs) is gone.';
+
 /** Пауза панели: общий текст для `pageOf`, `registerTab` и Stop. */
 export const PAUSED = 'The human paused agents in this browser panel (paused by the human).';
 const STOPPED = 'Stopped by the human: agents are paused in this browser panel (paused by the human).';
@@ -169,6 +184,8 @@ export interface PageUse {
   changes?: boolean;
   window?: boolean;
   seen?: boolean;
+  /** Страницу создал этот же вызов (`open`): заметка «загружена заново» не нужна. */
+  created?: boolean;
 }
 
 /** 15b: окно операции (перехват выбора файла, скачивания, подавление `browser:focus`); в 15a его нет. */
@@ -186,6 +203,16 @@ export interface PageRunner {
 
 const ownerKey = (owner: BrowserOwner): string => (owner.kind === 'session' ? `session:${owner.sessionId}` : `room:${owner.roomId}`);
 
+/** Отказ оборванной операции: причина обрыва (Stop, пауза, выключатель, нажатие человека); без неё это срок очереди. */
+const abortFailure = (signal: AbortSignal): AgentOpError =>
+  signal.reason instanceof AgentOpError ? signal.reason : new AgentOpError('timeout', 'The operation was cancelled: it took too long.');
+
+/** Ответ операции с заметкой о перезагрузке первой. Ответ — всегда объект, но поле `notes` есть не у всех типов протокола. */
+function withReloadedNote<T>(result: T): T {
+  const answer = result as T & { notes?: string[] };
+  return { ...answer, notes: [PAGE_RELOADED_NOTE, ...(answer.notes ?? [])] };
+}
+
 export function createPageRunner(deps: {
   registry: PageRegistry;
   agentsAllowed(): Promise<boolean>;
@@ -199,8 +226,10 @@ export function createPageRunner(deps: {
   typing?: Pick<TypingClock, 'idleFor' | 'lend'>;
   /** Ждёт, пока окно подтвердит возврат фокуса человеку по `end` с этим id (`FocusBorrower.focusReturned`); без него одолжение снимается сразу. */
   focusReturned?(id: string): Promise<void>;
+  /** Оживление страницы без гостя внутри операции; без него такая страница отклоняется сразу, до очереди. */
+  revival?: PageRevival;
 }): PageRunner {
-  const { registry } = deps;
+  const { registry, revival } = deps;
   const opTimeoutMs = deps.opTimeoutMs ?? AGENT_LIMITS.opMs - 2_000;
   const queue = createPageQueue();
   /** Синхронный флаг выключателя для `guard.check()`; `agentsAllowed` читает файл настроек и асинхронен. */
@@ -208,23 +237,53 @@ export function createPageRunner(deps: {
   /** Идущие операции: свой обрыв у каждой, ключ панели — работа и хозяин. */
   const running = new Set<{ panel: string; abort(reason: AgentOpError): void }>();
 
-  /** Страница по id агента: выключатель, доступ (`pageOf`), состояние гостя. */
-  function checked(request: BrowserAgentOpEvent, agentId: string, use: PageUse): { record: PageRecord; contents: WebContents } {
+  /** Страница по id агента: выключатель и доступ (`pageOf`). */
+  function accessible(request: BrowserAgentOpEvent, agentId: string): PageRecord {
     // Синхронный флаг: чтение файла настроек, начатое до сохранения, может отдать `true` уже после выключения (финальная рецензия m6).
     if (!allowed) throw new AgentOpError('access_denied', AGENTS_OFF);
-    const record = registry.pageOf(request, agentId);
+    return registry.pageOf(request, agentId);
+  }
+
+  /** Гость доступной страницы и его состояние. */
+  function guestOf(record: PageRecord, agentId: string, use: PageUse): WebContents {
     const contents = registry.live(record);
     if (contents === null) throw new AgentOpError('tab_not_loaded', `Page ${agentId} is not loaded: its panel or workspace is not open in the window.`);
     if (contents.isCrashed()) throw new AgentOpError('tab_not_loaded', `The page ${agentId} crashed.`);
     if (use.seen === true && !record.seen) throw new AgentOpError('tab_hidden', `Page ${agentId} has not been shown to the human yet: ask the human to show the page.`);
     if (use.changes === true && record.humanBusy) throw new AgentOpError('human_busy', HUMAN_BUSY);
-    return { record, contents };
+    return contents;
+  }
+
+  /** Страница по id агента: выключатель, доступ (`pageOf`), состояние гостя. */
+  function checked(request: BrowserAgentOpEvent, agentId: string, use: PageUse): { record: PageRecord; contents: WebContents } {
+    const record = accessible(request, agentId);
+    return { record, contents: guestOf(record, agentId, use) };
+  }
+
+  /**
+   * Гость страницы под `revival`: оживление наперегонки с обрывом (Stop, пауза, выключатель, срок очереди), затем те же
+   * проверки гостя. Оживление на странице ничего не делает от имени агента, поэтому, в отличие от задачи, и срок очереди
+   * отпускает её сразу.
+   */
+  async function revivedGuest(record: PageRecord, agentId: string, use: PageUse, signal: AbortSignal): Promise<WebContents> {
+    const aborted = new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    try {
+      // `race` остаётся подписан на оживление и после обрыва: его поздний отказ не будет необработанным.
+      await Promise.race([revival?.ensureLive(record, signal), aborted]);
+      // Обрыв мог прийти между концом оживления и этой строкой, а подписка задачи на уже оборванный сигнал не сработает.
+      signal.throwIfAborted();
+    } catch (error) {
+      throw signal.aborted ? abortFailure(signal) : error;
+    }
+    return guestOf(record, agentId, use);
   }
 
   /** Ошибка не `AgentOpError` внутри страницы: оборвали — причина обрыва; записи нет — `no_tab`; гость уничтожен или упал — `tab_not_loaded`; иначе `unsupported`. */
   function pageFailure(record: PageRecord, contents: WebContents, signal: AbortSignal, error: unknown): AgentOpError {
     if (error instanceof AgentOpError) return error;
-    if (signal.aborted) return signal.reason instanceof AgentOpError ? signal.reason : new AgentOpError('timeout', 'The operation was cancelled: it took too long.');
+    if (signal.aborted) return abortFailure(signal);
     const message = error instanceof Error ? error.message : String(error);
     if (registry.fresh(record) === undefined) return new AgentOpError('no_tab', `Page ${record.agentId} was closed during the operation: call browser_tabs.`);
     let gone = false;
@@ -241,19 +300,29 @@ export function createPageRunner(deps: {
    * Операция на странице в её очереди. Срок — с постановки (`deadline`), а не со старта: в очереди ждут до `opTimeoutMs`.
    * Проверки — сразу (быстрый отказ) и ещё раз перед запуском; `activity end` — в `finally` самой задачи, по её настоящему концу.
    * Stop, пауза панели и выключатель обрывают идущую задачу: она получает `guard.signal`, а результат отбрасывается.
+   * С `revival` гостя до очереди может не быть: сначала проверяется только доступ, а гость поднимается уже внутри операции.
    */
   async function run<T>(request: BrowserAgentOpEvent, agentId: string, task: (contents: WebContents, record: PageRecord, guard: InputGuard) => Promise<T>, use: PageUse = {}): Promise<T> {
     const deadline = Date.now() + opTimeoutMs;
-    const first = checked(request, agentId, use);
-    return queue.run(`${first.record.workKey}\n${first.record.pageId}`, deadline, async (queueSignal) => {
+    const first = revival === undefined ? checked(request, agentId, use).record : accessible(request, agentId);
+    return queue.run(`${first.workKey}\n${first.pageId}`, deadline, async (queueSignal) => {
       // Пока операция ждала, человек мог выключить доступ, поставить панель на паузу или занять страницу.
       if (!(await deps.agentsAllowed())) throw new AgentOpError('access_denied', AGENTS_OFF);
-      const { record, contents } = checked(request, agentId, use);
+      const found = revival === undefined ? checked(request, agentId, use) : { record: accessible(request, agentId), contents: null };
+      const { record } = found;
       queueSignal.throwIfAborted();
       const control = new AbortController();
       const signal = AbortSignal.any([queueSignal, control.signal]);
       const entry = { panel: `${record.workKey}\n${ownerKey(record.owner)}`, abort: (reason: AgentOpError): void => control.abort(reason) };
       running.add(entry);
+      // Гостя ещё нет — поднимаем его, уже числясь в идущих: Stop, пауза и выключатель обрывают и загрузку. Всё, чему нужен
+      // гость (окно операции, `activity`, фокус), начинается ниже.
+      const contents =
+        found.contents ??
+        (await revivedGuest(record, agentId, use, signal).catch((error: unknown) => {
+          running.delete(entry);
+          throw error;
+        }));
       // Одолженный фокус (D1) и аренда клавиатуры окна (B1): держатся до конца операции, пока окно не вернуло фокус человеку.
       // Тип — приведением: присваивает его замыкание `lendFocus`, иначе TS сузит переменную до `null` в `finally`.
       let lent = null as { unlend(): void; release(): void } | null;
@@ -286,10 +355,14 @@ export function createPageRunner(deps: {
         const aborted = new Promise<never>((_resolve, reject) => {
           control.signal.addEventListener('abort', () => reject(control.signal.reason), { once: true });
         });
+        revival?.touch(record);
         // Незавершённая задача после обрыва не должна оставить необработанный отказ.
         const working = task(contents, record, guard);
         working.catch(() => undefined);
-        return await Promise.race([working, aborted]);
+        const result = await Promise.race([working, aborted]);
+        // Признак перезагрузки забирает только ответ, который дойдёт до агента: после срока очереди он уже получил `timeout`.
+        if (revival === undefined || signal.aborted || !revival.takeReloaded(record) || use.created === true) return result;
+        return withReloadedNote(result);
       } catch (error) {
         throw pageFailure(record, contents, signal, error);
       } finally {
@@ -314,6 +387,7 @@ export function createPageRunner(deps: {
         } finally {
           if (returned === null) free();
           else void returned.then(free, free);
+          revival?.touch(record);
         }
       }
     });
@@ -650,6 +724,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     window: createWindowHooks({ agentWindow: deps.agentWindow, inspector: deps.inspector }),
     ...(pages.typing === null ? {} : { typing: pages.typing }),
     ...(pages.focusReturned === null ? {} : { focusReturned: pages.focusReturned }),
+    ...(pages.revival === null ? {} : { revival: pages.revival }),
     ...(deps.opTimeoutMs === undefined ? {} : { opTimeoutMs: deps.opTimeoutMs }),
   });
   const reads = createAgentReads({ inspector: deps.inspector });
