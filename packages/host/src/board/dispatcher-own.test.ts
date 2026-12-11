@@ -370,6 +370,26 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(await exists(path.join(w.copies, row.id))).toBe(false);
   });
 
+  it('запись ушла из capturing другим путём во время захвата (done не записан) — копия всё равно удалена', async () => {
+    const w = await world();
+    const run = dispatcherOf(w, {
+      ownCopy: {
+        publish: async (input) => {
+          const published = await publishBranch(input);
+          // Отмена человеком посреди захвата: условная запись `done` проиграет.
+          w.store.update(input.recordId, { state: 'cancelled', reason: null }, { state: 'capturing' });
+          return published;
+        },
+      },
+    });
+    const { row, clone, ref } = await startOwn(w, run);
+    await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled', branch: null });
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
   it('branch-exists: ветка уже есть — она не сдвинута, коммит сохранён под refs/parley/…, запись done с этим именем', async () => {
     const w = await world();
     const run = dispatcherOf(w);

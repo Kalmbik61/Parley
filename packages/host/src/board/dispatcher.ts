@@ -480,12 +480,14 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         return;
       }
       // Сначала итог, потом копия: сбой хоста между ними оставит `done` с веткой и копию не-живой записи — её уберёт
-      // `ownLeftovers` или `sweepCopies`. В обратном порядке повтор `capturing` упал бы на пустой копии.
-      const finished = write(row.id, {
+      // `ownLeftovers` или `sweepCopies`. В обратном порядке повтор `capturing` упал бы на пустой копии. Копия
+      // удаляется и тогда, когда условная запись проиграла: из `capturing` запись уходит только в не-живые состояния,
+      // а другой путь, пока запись в `ownBusy`, копию не трогает.
+      write(row.id, {
         state: 'done', reason: exists ? 'branch-exists' : null, detail: commit === null ? OWN_NOTHING_CHANGED : '',
         branch, filesChanged: files, retries: 0,
       }, { state: 'capturing' });
-      if (finished !== null) await dropCopy(row);
+      await dropCopy(row);
     } finally {
       ownBusy.delete(row.id);
     }
