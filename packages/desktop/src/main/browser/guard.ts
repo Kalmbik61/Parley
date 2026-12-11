@@ -127,9 +127,15 @@ export function guardPage(
   contents.on('will-navigate', checkNavigation);
   contents.on('will-redirect', checkNavigation);
   contents.on('will-frame-navigate', checkNavigation);
-  // Программная навигация (`src`, `loadURL`) will-navigate не вызывает — её останавливает stop().
+  // `did-start-navigation` приходит раньше `will-navigate` и `will-frame-navigate`, а `stop()` прямо внутри него роняет
+  // браузерный процесс Electron 44 (SIGTRAP). Здесь останавливается только программная навигация главного кадра (`src`,
+  // `loadURL` — у неё нет инициатора, и `will-*` на неё не приходят), и уже после обработчика. Переходы самой страницы
+  // отменяют `will-*`: `stop()` на отказ любому кадру оборвал бы и остальную загрузку страницы.
   contents.on('did-start-navigation', (details) => {
-    if (navigationVerdict(details.url, details.isMainFrame ? 'main' : 'sub') === 'deny') contents.stop();
+    if (!details.isMainFrame || details.initiator != null || navigationVerdict(details.url, 'main') !== 'deny') return;
+    setImmediate(() => {
+      if (!contents.isDestroyed()) contents.stop();
+    });
   });
 
   // Иначе масштаб общий на origin и живёт дольше вкладки, вопреки спеке 12.4.

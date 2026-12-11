@@ -177,6 +177,9 @@ describe('клетка страницы сервиса', () => {
     }
     expect(t.guest.stop).not.toHaveBeenCalled();
     t.guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true }));
+    // Не внутри обработчика: синхронный stop() роняет Electron 44.
+    expect(t.guest.stop).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
     expect(t.guest.stop).toHaveBeenCalledTimes(1);
   });
 
