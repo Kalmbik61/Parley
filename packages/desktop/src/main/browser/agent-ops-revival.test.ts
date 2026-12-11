@@ -55,6 +55,9 @@ function setup(options: { opTimeoutMs?: number } = {}) {
     touch: vi.fn<(record: PageRecord) => void>(() => {
       log.push('touch');
     }),
+    finished: vi.fn<(record: PageRecord) => void>(() => {
+      log.push('finished');
+    }),
   };
   const begin = vi.fn(() => {
     log.push('window begin');
@@ -136,18 +139,18 @@ describe('страница без гостя поднимается внутри
     await expect(ctx.run({}, async () => ({ tab: 't1', notes: ['first', 'second'] }))).resolves.toEqual({ tab: 't1', notes: [PAGE_RELOADED_NOTE, 'first', 'second'] });
   });
 
-  it('touch — до оживления и после задачи; окно операции и activity — только после того, как гость есть', async () => {
+  it('touch — до оживления, finished — после задачи; окно операции и activity — только после того, как гость есть', async () => {
     const ctx = setup();
     await ctx.run({ window: true });
-    expect(ctx.log).toEqual(['touch', 'ensureLive', 'window begin', 'activity start 7', 'task', 'window end', 'activity end 7', 'touch']);
-    expect(ctx.revival.touch).toHaveBeenNthCalledWith(1, ctx.record);
-    expect(ctx.revival.touch).toHaveBeenNthCalledWith(2, ctx.record);
+    expect(ctx.log).toEqual(['touch', 'ensureLive', 'window begin', 'activity start 7', 'task', 'window end', 'activity end 7', 'finished']);
+    expect(ctx.revival.touch.mock.calls).toEqual([[ctx.record]]);
+    expect(ctx.revival.finished.mock.calls).toEqual([[ctx.record]]);
   });
 
-  it('задача отказала — touch всё равно после неё', async () => {
+  it('задача отказала — finished всё равно после неё', async () => {
     const ctx = setup();
     await expect(ctx.run({}, async () => { ctx.log.push('task'); throw new AgentOpError('stale_ref', 'Stale.'); })).rejects.toMatchObject({ code: 'stale_ref' });
-    expect(ctx.log).toEqual(['touch', 'ensureLive', 'activity start 7', 'task', 'activity end 7', 'touch']);
+    expect(ctx.log).toEqual(['touch', 'ensureLive', 'activity start 7', 'task', 'activity end 7', 'finished']);
   });
 
   it('created: заметки нет, а признак забран', async () => {
@@ -239,7 +242,7 @@ describe('обрыв и отказы во время оживления', () => 
     await answer;
     expect(revival.signal?.aborted).toBe(true);
     expect(revival.signal?.reason).toBe(reason);
-    expect(ctx.log).toEqual(['touch', 'ensureLive']);
+    expect(ctx.log).toEqual(['touch', 'ensureLive', 'finished']);
     expect(ctx.revival.takeReloaded).not.toHaveBeenCalled();
     expect(ctx.task).not.toHaveBeenCalled();
     // Поздний отказ брошенного оживления не становится необработанным (vitest уронил бы прогон).
@@ -272,7 +275,7 @@ describe('обрыв и отказы во время оживления', () => 
     ctx.runner.stopPanel(WORK, OWN, reason);
     await answer;
     expect(ctx.task).not.toHaveBeenCalled();
-    expect(ctx.log).toEqual(['touch', 'ensureLive']);
+    expect(ctx.log).toEqual(['touch', 'ensureLive', 'finished']);
   });
 
   it('ensureLive не отвечает — timeout по сроку операции; очередь страницы свободна', async () => {
@@ -291,7 +294,7 @@ describe('обрыв и отказы во время оживления', () => 
     await vi.advanceTimersByTimeAsync(0);
   });
 
-  it('отказ ensureLive с AgentOpError доходит как есть; touch один — до оживления, признак не трогается', async () => {
+  it('отказ ensureLive с AgentOpError доходит как есть; touch — до оживления, finished — после отказа, признак не трогается', async () => {
     const ctx = setup();
     const error = new AgentOpError('tab_not_loaded', 'All browser pages are in use.');
     ctx.revival.ensureLive.mockImplementationOnce(async () => {
@@ -299,7 +302,7 @@ describe('обрыв и отказы во время оживления', () => 
       throw error;
     });
     await expect(ctx.run({ window: true })).rejects.toBe(error);
-    expect(ctx.log).toEqual(['touch', 'ensureLive']);
+    expect(ctx.log).toEqual(['touch', 'ensureLive', 'finished']);
     expect(ctx.revival.takeReloaded).not.toHaveBeenCalled();
     await expect(ctx.run()).resolves.toBeDefined();
   });
@@ -309,7 +312,7 @@ describe('обрыв и отказы во время оживления', () => 
     ctx.revival.ensureLive.mockResolvedValueOnce(undefined);
     await expect(ctx.run()).rejects.toMatchObject({ code: 'tab_not_loaded', message: 'Page t1 is not loaded: its panel or workspace is not open in the window.' });
     expect(ctx.task).not.toHaveBeenCalled();
-    expect(ctx.log).toEqual(['touch']);
+    expect(ctx.log).toEqual(['touch', 'finished']);
   });
 
   it('после ensureLive гость упал — tab_not_loaded с прежним текстом', async () => {

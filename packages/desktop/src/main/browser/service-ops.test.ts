@@ -1010,6 +1010,8 @@ describe('navigate на странице без гостя, упавшей и п
     await expect(run('navigate', { tab: 't1', url: `${SITE}/b` })).resolves.toStrictEqual(navigated(`${SITE}/b`));
     expect(host.create).toHaveBeenCalledTimes(1);
     expect(host.guests[0]!.loadURL.mock.calls).toEqual([[`${SITE}/b`]]);
+    // Переход начался — гость остаётся за страницей.
+    expect(host.destroys[0]).not.toHaveBeenCalled();
   });
 
   it('путь от / на странице без гостя считается от её адреса', async () => {
@@ -1059,14 +1061,51 @@ describe('navigate на странице без гостя, упавшей и п
     expect(host.guests[0]!.loadURL.mock.calls).toEqual([[PAGE]]);
   });
 
-  it('несостоявшийся переход: следующая операция заменяет гостя без документа гостем с адресом и говорит о перезагрузке', async () => {
+  /** Страница без гостя после отказавшего перехода: гостя не осталось, `tabs` показывает её прежней. */
+  async function expectNoGuest(ctx: ReturnType<typeof setup>): Promise<void> {
+    expect(ctx.host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(ctx.host.guests[0]!.loadURL).not.toHaveBeenCalled();
+    expect(ctx.pages.live(ctx.pages.pageOf(ctx.request('tabs'), 't1'))).toBeNull();
+    await expect(ctx.run('tabs')).resolves.toMatchObject({ ok: true, result: { tabs: [{ id: 't1', url: PAGE, loaded: false }] } });
+  }
+
+  it('негодный адрес — bad_request, гостя без документа не остаётся и место под живую страницу свободно', async () => {
+    const ctx = setup({ livePages: 1 });
+    added();
+
+    await expect(ctx.run('navigate', { tab: 't1', url: 'ftp://example.test/' })).resolves.toMatchObject({ ok: false, error: { code: 'bad_request' } });
+    await expectNoGuest(ctx);
+    await expect(ctx.open(`${SITE}/b`)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('guard.check отказал до начала перехода — гостя тоже не остаётся', async () => {
+    const ctx = setup();
+    const page = added();
+    const answers = ctx.send.getMockImplementation()!;
+    // Окно операции открывается после проверок гостя и до задачи: человек занимает страницу в этот момент.
+    ctx.send.mockImplementation((id, method, params) => {
+      if (method === 'Page.setInterceptFileChooserDialog') ctx.pages.setHumanBusy(WORK, page.id, true);
+      return answers(id, method, params);
+    });
+
+    await expect(ctx.run('navigate', { tab: 't1', url: `${SITE}/b` })).resolves.toMatchObject({ ok: false, error: { code: 'human_busy' } });
+    await expectNoGuest(ctx);
+  });
+
+  it('отказ проверки гостя после его создания (страницу занял человек) — гостя не остаётся', async () => {
+    const ctx = setup();
+    ctx.pages.setHumanBusy(WORK, added().id, true);
+
+    await expect(ctx.run('navigate', { tab: 't1', url: `${SITE}/b` })).resolves.toMatchObject({ ok: false, error: { code: 'human_busy' } });
+    await expectNoGuest(ctx);
+  });
+
+  it('после отказавшего перехода следующая операция поднимает страницу с адресом и говорит о перезагрузке', async () => {
     const { run, host } = setup();
     added();
-    await expect(run('navigate', { tab: 't1', url: 'file:///etc/hosts' })).resolves.toMatchObject({ ok: false, error: { code: 'bad_request' } });
-    expect(host.guests[0]!.loadURL).not.toHaveBeenCalled();
+    await run('navigate', { tab: 't1', url: 'ftp://example.test/' });
 
     await expect(run('resize', { tab: 't1', width: 800, height: 600 })).resolves.toMatchObject({ ok: true, result: { notes: [PAGE_RELOADED_NOTE] } });
-    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
     expect(host.guests[1]!.loadURL.mock.calls).toEqual([[PAGE]]);
   });
 });

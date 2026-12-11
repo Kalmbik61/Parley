@@ -67,8 +67,10 @@ export interface PageRevival {
   ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void>;
   /** «Страница загружена заново»: истина один раз. */
   takeReloaded(record: PageRecord): boolean;
-  /** Операция агента на странице началась или закончилась. */
+  /** Операция агента на странице началась. */
   touch(record: PageRecord): void;
+  /** Операция на странице кончилась, чем бы ни кончилась: отмечает время, как `touch`, и убирает гостя, оставшегося без документа. */
+  finished(record: PageRecord): void;
 }
 
 /** Владелец страниц для исполнителя: окно (`createWindowPages`) или сервис main (`createServicePort`). Живёт в `agent-ops.ts`. */
@@ -345,6 +347,8 @@ export function createPageRunner(deps: {
         found.contents ??
         (await revivedGuest(record, agentId, use, signal).catch((error: unknown) => {
           running.delete(entry);
+          // Гость мог уже появиться, а операция отказала до задачи (`human_busy`, Stop сразу после создания).
+          revival?.finished(record);
           throw error;
         }));
       // Одолженный фокус (D1) и аренда клавиатуры окна (B1): держатся до конца операции, пока окно не вернуло фокус человеку.
@@ -410,7 +414,7 @@ export function createPageRunner(deps: {
         } finally {
           if (returned === null) free();
           else void returned.then(free, free);
-          revival?.touch(record);
+          revival?.finished(record);
         }
       }
     });

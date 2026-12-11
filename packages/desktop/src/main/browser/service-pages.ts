@@ -64,13 +64,16 @@ export interface ServicePages extends PageRegistry {
    * Готовит гостя странице: без гостя — создаёт его и ждёт загрузку её адреса; живой гость с документом — без действий.
    * Гость без документа (остался от несостоявшегося перехода) заменяется гостем с адресом. Упавшая страница и страница
    * без адреса — отказ `tab_not_loaded`. Переход: `restart: 'address'` заменяет и упавшего гостя; `'blank'` даёт гостя
-   * без адреса (его загрузит сам переход) и годного не трогает.
+   * без адреса (его загрузит сам переход) и годного не трогает. Оживление с адресом переживает обрыв `signal`, а
+   * создание гостя без адреса — нет: он нужен только этой операции.
    */
   ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void>;
   /** «Загружена заново»: истина один раз после оживления, затем ложь. */
   takeReloaded(record: PageRecord): boolean;
   /** Операция агента на странице: аренда `PAGE_LEASE_MS` считается от неё, время запоминается и у панели. */
   touch(record: PageRecord): void;
+  /** Операция на странице кончилась: то же, что `touch`, и гость без документа (переход так и не начался) убирается. */
+  finished(record: PageRecord): void;
   /** Время последней операции агента на панели (отметка у хозяина, Р10); не было — `null`. */
   agentAt(workKey: string, owner: BrowserOwner): number | null;
   /** Окно показывает страницу в панели (каналы — задача 2.1). */
@@ -379,7 +382,24 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       return ensureLive(record, signal, restart);
     }
     const loading = prepare(entry, stored.page, restart);
-    if (loading !== null) await raceSignal(loading.done, signal);
+    if (loading === null) return;
+    if (restart !== 'blank') return raceSignal(loading.done, signal);
+    const cancel = (): void => {
+      if (entry.loading === loading) drop(entry);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await raceSignal(loading.done, signal);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  function touch(record: PageRecord): void {
+    const at = now();
+    agentTimes.set(panelKey(record.workKey, record.owner), at);
+    const entry = stateOf(record);
+    if (entry !== undefined) entry.usedAt = at;
   }
 
   return {
@@ -424,11 +444,12 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       entry.reloaded = false;
       return true;
     },
-    touch(record) {
-      const at = now();
-      agentTimes.set(panelKey(record.workKey, record.owner), at);
+    touch,
+    finished(record) {
+      touch(record);
       const entry = stateOf(record);
-      if (entry !== undefined) entry.usedAt = at;
+      // Гость без адреса, так и не начавший переход: страница снова без гостя, а не открыта на about:blank.
+      if (entry?.blank === true) drop(entry);
     },
     agentAt: (workKey, owner) => agentTimes.get(panelKey(workKey, owner)) ?? null,
     setShown(workKey, pageId, shown) {

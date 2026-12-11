@@ -1048,3 +1048,88 @@ describe('реестр сервиса: состояние страницы и п
   });
 });
 
+describe('реестр сервиса: гость без документа не переживает свою операцию (доработка 1.6b)', () => {
+  it('finished убирает гостя без документа: страница снова без гостя, место свободно, время операции отмечено', async () => {
+    const { pages, host, clock } = setup({ livePages: 1 });
+    const page = added();
+    const record = recordOf(pages, page);
+    await pages.ensureLive(record, signal(), 'blank');
+
+    pages.finished(record);
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(pages.live(record)).toBeNull();
+    expect(record.webContentsId).toBeNull();
+    expect(pages.agentAt(WORK, SESSION)).toBe(clock.now);
+    // Аренды нет у того, чего нет: другой странице место находится сразу.
+    await opened(pages);
+    expect(host.create).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['с адресом', undefined],
+    ['без адреса, переход которого начался', 'blank' as const],
+  ])('finished не трогает гостя %s', async (_name, restart) => {
+    const { pages, host } = setup();
+    const record = recordOf(pages, added());
+    await pages.ensureLive(record, signal(), restart);
+    host.guests[0]!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+
+    pages.finished(record);
+    expect(pages.live(record)).toBe(host.guests[0]);
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it('обрыв, пока фабрика создаёт гостя без адреса, — гостя нет и после её ответа; следующая операция работает', async () => {
+    const { pages, host } = setup();
+    const factory = deferred();
+    const create = host.create.getMockImplementation()!;
+    host.create.mockImplementationOnce(async (options) => {
+      await factory.promise;
+      return create(options);
+    });
+    const record = recordOf(pages, added());
+    const control = new AbortController();
+    const reason = new Error('stopped');
+    const answer = expect(pages.ensureLive(record, control.signal, 'blank')).rejects.toBe(reason);
+
+    control.abort(reason);
+    await answer;
+    factory.resolve();
+    await vi.waitFor(() => expect(host.destroys[0]).toHaveBeenCalledTimes(1));
+    expect(pages.live(record)).toBeNull();
+    expect(record.webContentsId).toBeNull();
+
+    await pages.ensureLive(record, signal());
+    expect(pages.live(record)).toBe(host.guests[1]);
+  });
+
+  it('обрыв, пока гостю без адреса ставится эмуляция, — гость уничтожен сразу', async () => {
+    const held = deferred();
+    const set = vi.fn(() => held.promise.then(() => ({ scale: 1 })));
+    const { pages, host } = setup({ emulation: { set } });
+    const result = store.add(WORK, SESSION, { url: `${SITE}/a`, viewport: { width: 800, height: 600, mobile: false, dpr: 1 } });
+    if (!result.ok) throw new Error(`страница не добавлена: ${result.reason}`);
+    const record = recordOf(pages, result.page);
+    const control = new AbortController();
+    const reason = new Error('stopped');
+    const answer = expect(pages.ensureLive(record, control.signal, 'blank')).rejects.toBe(reason);
+    await vi.waitFor(() => expect(set).toHaveBeenCalled());
+
+    control.abort(reason);
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(pages.live(record)).toBeNull();
+    await answer;
+    held.resolve();
+  });
+
+  it('обрыв после того, как гость без адреса создан, его не убирает: это дело finished', async () => {
+    const { pages, host } = setup();
+    const record = recordOf(pages, added());
+    const control = new AbortController();
+    await pages.ensureLive(record, control.signal, 'blank');
+
+    control.abort(new Error('stopped'));
+    expect(pages.live(record)).toBe(host.guests[0]);
+  });
+});
+
