@@ -4,21 +4,8 @@
  * делает Orca (`src/shared/window-shortcut-policy.ts`). Подключится к `<webview>` в 9.1.
  */
 import type { Event, Input, WebContents } from 'electron';
-import { ACTIONS, matchesAccelerator } from '../shared/keybindings.js';
-import type { ActionDef, ActionId, KeyLike } from '../shared/keybindings.js';
-
-/**
- * ⌘⇧↑↓ таблица 9.6 отдаёт полю ввода, а main не знает, в поле ли фокус страницы: остаются
- * ей. ⌃Tab/⌃⇧Tab — тоже (решение сверки 9): цикл MRU кончается отпусканием ⌃, а keyUp из
- * гостя окну не пересылается — цикл остался бы открытым. Роли «Правки» (⌘C…) в реестре не
- * живут и так не трогаются.
- */
-const KEPT_BY_PAGE = new Set<ActionId>(['work.prev', 'work.next', 'tab.mruNext', 'tab.mruPrev']);
-
-const FORWARDED: readonly ActionDef[] = ACTIONS.filter(
-  (action) =>
-    action.keys !== null && (action.when === 'always' || action.when === 'browser') && !KEPT_BY_PAGE.has(action.id),
-);
+import { FORWARDED_FROM_PAGE, matchesAccelerator } from '../shared/keybindings.js';
+import type { ActionId, KeyLike } from '../shared/keybindings.js';
 
 /**
  * before-input-event гостя: Input Electron → KeyLike, только keyDown. Сочетания с when 'always' и
@@ -39,7 +26,7 @@ export function forwardGuestShortcuts(
       shiftKey: input.shift,
       isComposing: input.isComposing,
     };
-    const action = FORWARDED.find((candidate) => matchesAccelerator(candidate.keys as string, key));
+    const action = FORWARDED_FROM_PAGE.find((candidate) => matchesAccelerator(candidate.keys as string, key));
     if (action === undefined) return;
     event.preventDefault();
     // Автоповтор гасится и у неповторяемых — иначе страница получила бы удержанный ⌘N.

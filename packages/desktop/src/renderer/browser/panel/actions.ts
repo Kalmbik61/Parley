@@ -12,6 +12,7 @@
  */
 
 import { toast } from 'sonner';
+import { withoutFragment } from '../../../shared/browser-panels.js';
 import type { AgentOpenTab, AgentOpenTabResult } from '../../../shared/browser-types.js';
 import type { BrowserOwner } from '../../../shared/layout-types.js';
 import { S } from '../../../shared/strings.js';
@@ -99,17 +100,6 @@ export type OpenAgentPageResult =
   /** `reused` — страница с этим адресом (без #фрагмента) в панели уже была: новая не открывалась. */
   | { ok: true; pageId: string; opened: boolean; reused: boolean }
   | { ok: false; reason: 'no-work' | 'bad-url' | 'limit' };
-
-/** Адрес без #фрагмента: по нему `browser_open` узнаёт уже открытую страницу (спека браузера 5.1). */
-function withoutFragment(url: string): string {
-  try {
-    const parsed = new URL(url);
-    parsed.hash = '';
-    return parsed.href;
-  } catch {
-    return url;
-  }
-}
 
 /**
  * `browser_open` агента (спека браузера 5.1, 5.2): страница с тем же адресом без #фрагмента в панели хозяина уже есть — она
