@@ -22,7 +22,8 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const AUTHOR = { name: 'Parley agent', email: 'agent@parley.local' };
 
 export type OwnCopyErrorCode =
-  | 'bad-input' | 'not-a-git-repository' | 'no-commit' | 'reserved-path' | 'copy-exists' | 'hardlink' | 'outside-copies';
+  | 'bad-input' | 'not-a-git-repository' | 'no-commit' | 'reserved-path' | 'copy-exists' | 'hardlink' | 'outside-copies'
+  | 'nested-repository';
 export class OwnCopyError extends Error {
   constructor(readonly code: OwnCopyErrorCode, message: string) {
     super(message);
@@ -54,13 +55,15 @@ function checkObjectId(value: string, name: string) {
 
 /**
  * Git хоста: частный HOME, без глобальной и системной настройки, без хуков, fsmonitor, подписи и фонового обслуживания
- * (`autonomous-engine.ts:240-248`). Переменные git родителя не наследуются: окружение собрано с нуля.
+ * (`autonomous-engine.ts:240-248`). Подмодули не опрашиваются и не обходятся, транспорт `file` — только по прямому
+ * вызову хоста, не из подмодулей. Переменные git родителя не наследуются: окружение собрано с нуля.
  */
 function hostGit(gitDir: string, run: GitRunner) {
   const home = path.join(path.dirname(gitDir), 'git-home');
   return (args: string[], extra: NodeJS.ProcessEnv = {}) => run([
     '-c', `core.hooksPath=${path.join(home, 'empty-hooks')}`, '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false',
-    '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args,
+    '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+    '-c', 'diff.ignoreSubmodules=all', '-c', 'submodule.recurse=false', '-c', 'protocol.file.allow=user', ...args,
   ], {
     PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
@@ -103,6 +106,34 @@ async function assertNoHardlinks(dir: string, top = dir): Promise<void> {
   }
 }
 
+/**
+ * Вложенный репозиторий в копии — выход из песочницы: на папке с `.git` (папка, gitfile или ссылка) `git add` захвата
+ * спрашивает её состояние у git с её конфигурацией, и её `filter.*.clean` исполняется хостом (Б1 проверки этапа 11). Обход без перехода по ссылкам; `.git` ищется `lstat` у самой ОС, а не сравнением имён, — так,
+ * как его найдёт git: без учёта регистра на macOS (`.GIT`) и с нормализацией Unicode. Корень пропускается (там `.git`
+ * агента, его хост не читает), его `.git` не обходится; папки исключений захвата обходятся, как и остальные.
+ */
+async function assertNoNestedRepositories(top: string): Promise<void> {
+  const rootGit = await fs.lstat(path.join(top, '.git')).catch((error: unknown) => {
+    if (errnoCode(error) === 'ENOENT') return null;
+    throw error;
+  });
+  const walk = async (dir: string): Promise<void> => {
+    if (dir !== top && await exists(path.join(dir, '.git'))) {
+      throw new OwnCopyError('nested-repository', `The copy has a nested git repository: ${path.relative(top, dir)}`);
+    }
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const child = path.join(dir, entry.name);
+      if (dir === top && rootGit !== null) {
+        const stat = await fs.lstat(child);
+        if (stat.ino === rootGit.ino && stat.dev === rootGit.dev) continue;
+      }
+      await walk(child);
+    }
+  };
+  await walk(top);
+}
+
 /** Голое `engine.git` с коммитом HEAD проекта и клон из него без жёстких ссылок, отсоединённый на этом коммите. */
 export async function makeCopy(
   input: { projectPath: string; root: string; recordId: string; attempt: number }, run: GitRunner = runGit,
@@ -140,7 +171,8 @@ export async function makeCopy(
 
 /**
  * Коммит из рабочего дерева копии поверх `base` или `null`, если дерево не изменилось. Только `engine.git` и временный
- * индекс: конфигурация, хуки и фильтры из `.git` копии не читаются. Символическая ссылка берётся как ссылка.
+ * индекс: конфигурация, хуки и фильтры из `.git` копии не читаются. Вложенный репозиторий — отказ до любого git
+ * (`nested-repository`). Символическая ссылка берётся как ссылка.
  * С одной и той же `date` тот же tree даёт тот же коммит — захват можно повторить после сбоя.
  */
 export async function captureCopy(
@@ -148,6 +180,7 @@ export async function captureCopy(
 ): Promise<string | null> {
   checkObjectId(input.base, 'base');
   if (!input.message.trim()) throw new OwnCopyError('bad-input', 'The capture message is empty.');
+  await assertNoNestedRepositories(input.clonePath);
   const git = hostGit(input.gitDir, run);
   const index = path.join(path.dirname(input.gitDir), `capture-${randomUUID()}.index`);
   const env = { GIT_INDEX_FILE: index, GIT_WORK_TREE: input.clonePath };
