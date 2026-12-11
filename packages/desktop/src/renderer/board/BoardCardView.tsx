@@ -33,6 +33,8 @@ import type { ConsentCard, DispatchView } from '@parley/protocol';
 
 const NO_ACTIVITY: ActivityByRef = {};
 const NO_CONSENTS: readonly ConsentCard[] = [];
+/** Состояния записи `own`, в которых её сессию закрыл сам захват или остановка (Р10): «сессия закрыта» тогда — штатный итог. */
+const OWN_SESSION_ENDED: ReadonlySet<DispatchView['state']> = new Set<DispatchView['state']>(['capturing', 'done', 'failed', 'cancelled']);
 
 export interface BoardCardViewProps {
   bridge: BoardBridge;
@@ -82,6 +84,8 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
   // Review у записи `own`: пока хост собирает изменения, кнопок нет; после — только Accept: сессия закрыта, копия удалена (Р10).
   const capturing = alive?.state === 'capturing';
   const ownCard = dispatch?.agent?.mode === 'own';
+  // Запись `own` закрывает сессию сама: строку «The session or room is closed.» она не показывает.
+  const ownSessionEnded = ownCard && dispatch !== null && OWN_SESSION_ENDED.has(dispatch.state);
   const ended = agentOutcome ?? last;
   const retryRow = ended !== null && ended.state !== 'done' && (ended.state !== 'cancelled' || ended.reason !== null) ? ended : null;
   const returnFailed = retryRow !== null && retryRow.reason === 'return-failed' && state === 'in-progress' ? retryRow : null;
@@ -130,7 +134,7 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
         {item.section !== null && <span className="min-w-0 truncate text-[11px] text-muted-foreground">{item.section}</span>}
       </div>
       {/* Цель не нашлась (сессии или комнаты уже нет в работах) — та же пометка, что у закрытой. */}
-      {showTarget && (target !== null || item.taken !== undefined) && (
+      {showTarget && (target !== null || item.taken !== undefined) && !(gone && ownSessionEnded) && (
         <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           {target === null || target.gone ? (
             <span className="min-w-0 truncate">{S.board.targetGone}</span>

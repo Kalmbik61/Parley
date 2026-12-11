@@ -310,6 +310,22 @@ describe('BoardCardView · диспетчер', () => {
     expect(screen.getByRole('button', { name: 'S01' })).toBeTruthy();
   });
 
+  it('own (11.6): «сессия закрыта» не показывается у записи own в capturing и done; у session и у живой own — как было', () => {
+    for (const state of ['capturing', 'done'] as const) {
+      put([record({ agent: fixer, state, runRef: 'w-01/s-01', attempts: 1, branch: state === 'done' ? 'agent/b-001-1' : null, filesChanged: state === 'done' ? 1 : null })]);
+      render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);
+      expect(screen.queryByText(S.board.targetGone)).toBeNull();
+      cleanup();
+    }
+    put([record({ agent: fixer, state: 'running', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(S.board.targetGone)).toBeTruthy();
+    cleanup();
+    put([record({ agent: mira, state: 'done', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(S.board.targetGone)).toBeTruthy();
+  });
+
   it('own (11.5): в Review во время capturing нет Accept и Return; после done — только Accept, Back to backlog в меню', () => {
     put([record({ agent: fixer, state: 'capturing', runRef: 'w-01/s-01', attempts: 1 })]);
     render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);

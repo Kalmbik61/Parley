@@ -211,6 +211,8 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     await expect(branchLine).toBeVisible({ timeout: 30_000 });
     await expect(branchLine.locator('[data-board-branch-name]')).toHaveText(branch);
     await expect(branchLine).toContainText('1 file changed');
+    // Сессию записи own закрыл захват: строки «сессия закрыта» на карточке нет.
+    await expect(reviewCard.getByText('The session or room is closed.')).toHaveCount(0);
     await reviewCard.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'own-review-card');
 
