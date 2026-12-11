@@ -29,6 +29,7 @@ import type {
   BrowserFavicon,
   BrowserOpenTab,
   ContextInput,
+  PageFrame,
   PickResult,
   SavedContext,
   ServicePagesSnapshot,
@@ -255,6 +256,8 @@ export interface FakeBridge extends ParleyBridge {
   emitPagesChanged(snapshot: ServicePagesSnapshot): void;
   /** Состояние страницы сервиса: событие `browser:page-state` слушателям `browser.onPageState`. */
   emitPageState(state: ServicePageState): void;
+  /** Кадр зеркала страницы сервиса: событие `browser:page-frame` слушателям `browser.onPageFrame`. */
+  emitPageFrame(frame: PageFrame): void;
   /** Агент поменял размер страницы: событие `browser:agent-resize` слушателям `browser.onAgentResize` (этап D). */
   emitAgentResize(e: AgentResize): void;
   /** Страница просит логин и пароль: событие `browser:auth-request` слушателям `browser.onAuthRequest` (basic-auth). */
@@ -414,6 +417,7 @@ export function createFakeBridge(): FakeBridge {
   const agentActivityListeners = new Set<(e: AgentActivity) => void>();
   const pagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
   const pageStateListeners = new Set<(state: ServicePageState) => void>();
+  const pageFrameListeners = new Set<(frame: PageFrame) => void>();
   const agentResizeListeners = new Set<(e: AgentResize) => void>();
   const authRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
   const authCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
@@ -642,6 +646,9 @@ export function createFakeBridge(): FakeBridge {
     },
     emitPageState: (state) => {
       for (const listener of pageStateListeners) listener(state);
+    },
+    emitPageFrame: (frame) => {
+      for (const listener of pageFrameListeners) listener(frame);
     },
     emitAuthRequest: (e) => {
       for (const listener of authRequestListeners) listener(e);
@@ -902,13 +909,30 @@ export function createFakeBridge(): FakeBridge {
       },
       pageOpen: async () => ({ ok: false, reason: 'unknown' }),
       pageClose: async () => ({ ok: false, reason: 'unknown' }),
-      pageCommand: async () => ({ ok: false, reason: 'unknown' }),
-      pagePresent: async () => ({ ok: false, reason: 'unknown' }),
-      pageUnpresent: async () => {},
-      pageBusy: async () => {},
-      onPageFrame: () => () => {},
-      pageFrameAck: async () => {},
-      pageInput: async () => {},
+      pageCommand: async (workKey, pageId, command) => {
+        browserCalls.push({ method: 'pageCommand', args: [workKey, pageId, command] });
+        return { ok: false, reason: 'unknown' };
+      },
+      pagePresent: async (workKey, pageId, size) => {
+        browserCalls.push({ method: 'pagePresent', args: [workKey, pageId, size] });
+        return { ok: false, reason: 'unknown' };
+      },
+      pageUnpresent: async (workKey, pageId) => {
+        browserCalls.push({ method: 'pageUnpresent', args: [workKey, pageId] });
+      },
+      pageBusy: async (workKey, pageId, busy) => {
+        browserCalls.push({ method: 'pageBusy', args: [workKey, pageId, busy] });
+      },
+      onPageFrame: (listener) => {
+        pageFrameListeners.add(listener);
+        return () => pageFrameListeners.delete(listener);
+      },
+      pageFrameAck: async (workKey, pageId, seq) => {
+        browserCalls.push({ method: 'pageFrameAck', args: [workKey, pageId, seq] });
+      },
+      pageInput: async (workKey, pageId, events) => {
+        browserCalls.push({ method: 'pageInput', args: [workKey, pageId, events] });
+      },
       panelPaused: async () => {},
       panelDrop: async () => {},
     },
