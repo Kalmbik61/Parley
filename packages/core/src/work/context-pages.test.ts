@@ -286,6 +286,74 @@ describe('бюджет агентской карты', () => {
     expect(seen).toEqual(walk(49152));
   });
 
+  /** Девять комнат всех четырёх групп; вызывающая — s-01. */
+  function rankedRooms(): WindowWorkMap {
+    const map = emptyMap();
+    for (let i = 0; i < 2; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з' });
+    for (let i = 0; i < 9; i += 1) addRoom(map, { title: 'комната', creator: HUMAN, members: ['s-02'] });
+    const room = (id: string) => map.rooms.find((item) => item.id === id)!;
+    // Участник: r-01, r-04. Владелец: r-02, r-05. Прочие: r-03, r-06. Архив: своя по участию r-07, своя по владению r-08, чужая r-09.
+    for (const id of ['r-01', 'r-04', 'r-07']) room(id).members = ['s-01', 's-02'];
+    for (const id of ['r-02', 'r-05', 'r-08']) room(id).ownerId = 's-01';
+    // Участие старше владения: комната, где вызывающий и участник, и владелец, стоит в первой группе.
+    room('r-01').ownerId = 's-01';
+    for (const id of ['r-07', 'r-08', 'r-09']) room(id).archivedAt = '2026-10-08T12:00:00.000Z';
+    return map;
+  }
+
+  /** Планы в комнатах `rankedRooms`: r-01 и r-04 — свои по участию, r-02 — только по владению, r-03 — чужая. */
+  function rankedPlans(): WindowWorkMap {
+    const map = rankedRooms();
+    const rows = [
+      ['pl-01', 'r-01', 'proposed'], ['pl-02', 'r-03', 'active'], ['pl-03', 'r-01', 'completed'], ['pl-04', 'r-04', 'active'],
+      ['pl-05', 'r-02', 'completing'], ['pl-06', 'r-03', 'cancelled'], ['pl-07', 'r-01', 'completing'], ['pl-08', 'r-03', 'proposed'],
+      ['pl-09', 'r-04', 'cancelled'], ['pl-10', 'r-03', 'completed'],
+    ] as const;
+    map.plans = rows.map(([id, roomId, status]) => ({ id, roomId, status, rev: 0, mode: 'checklist', goal: 'ц', items: [], backlog: [],
+      acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null }));
+    return map;
+  }
+
+  it('порядок комнат: участие, владение, прочие неархивные, все архивные; внутри группы новые первыми', () => {
+    const map = rankedRooms();
+    const letters = mapLetterReader(map);
+    const expected = ['r-04', 'r-01', 'r-05', 'r-02', 'r-06', 'r-03', 'r-09', 'r-08', 'r-07'];
+    expect(topologyListPage(map, 's-01', letters, { field: 'rooms' }).items.map((row) => row.id)).toEqual(expected);
+    expect(mapOverview(map, 's-01', letters).map.rooms.map((row) => row.id)).toEqual(expected);
+    // Без вызывающей сессии своих комнат нет, и комнаты без владельца (ownerId: null) не считаются её комнатами.
+    expect(topologyListPage(map, null, letters, { field: 'rooms' }).items.map((row) => row.id))
+      .toEqual(['r-06', 'r-05', 'r-04', 'r-03', 'r-02', 'r-01', 'r-09', 'r-08', 'r-07']);
+  });
+
+  it('порядок планов: живые своих комнат, прочие живые, завершённые и отменённые; внутри группы новые первыми', () => {
+    const map = rankedPlans();
+    const letters = mapLetterReader(map);
+    // Владение без участия своей комнату плана не делает: pl-05 стоит среди прочих живых.
+    const expected = ['pl-07', 'pl-04', 'pl-01', 'pl-08', 'pl-05', 'pl-02', 'pl-10', 'pl-09', 'pl-06', 'pl-03'];
+    expect(topologyListPage(map, 's-01', letters, { field: 'plans' }).items.map((row) => row.id)).toEqual(expected);
+    expect(mapOverview(map, 's-01', letters).map.plans.map((row) => row.id)).toEqual(expected);
+    expect(topologyListPage(map, null, letters, { field: 'plans' }).items.map((row) => row.id))
+      .toEqual(['pl-08', 'pl-07', 'pl-05', 'pl-04', 'pl-02', 'pl-01', 'pl-10', 'pl-09', 'pl-06', 'pl-03']);
+  });
+
+  it.each(['rooms', 'plans'] as const)('обход %s курсором на неизменной карте отдаёт каждую строку один раз в порядке полного списка', (field) => {
+    const map = rankedPlans();
+    const letters = mapLetterReader(map);
+    const full = topologyListPage(map, 's-01', letters, { field }).items.map((row) => row.id);
+    const seen: unknown[] = [];
+    let pages = 0;
+    let cursor: string | undefined;
+    do {
+      const page = topologyListPage(map, 's-01', letters, { field, maxBytes: 2048, ...(cursor ? { cursor } : {}) });
+      seen.push(...page.items.map((row) => row.id));
+      cursor = page.page.next ?? undefined;
+      pages += 1;
+    } while (cursor);
+    expect(pages).toBeGreaterThan(1);
+    expect(seen).toEqual(full);
+    expect(new Set(seen).size).toBe(field === 'rooms' ? 9 : 10);
+  });
+
   it('note обзора называет порядок строк', () => {
     const map = emptyMap();
     expect(mapOverview(map, null, mapLetterReader(map)).map.note).toContain(
