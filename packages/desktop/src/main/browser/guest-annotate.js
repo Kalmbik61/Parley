@@ -26,7 +26,9 @@
 //   внутрь вьюпорта (у цели вплотную к краю иначе слой обрезал бы его); скрытый display:none элемент — пропавший;
 // - под курсором, как у Select, — рамка элемента, который получит метку по клику (с лёгкой заливкой, чтобы не спутать
 //   с поставленной меткой). Ухода курсора с <webview> гость не видит — Chromium не шлёт ему ни mouseout, ни mouseleave
-//   (проба Electron 44): рамку снимает main вызовом unhover(), увидев мышь у окна Parley (annotate.ts).
+//   (проба Electron 44): рамку снимает main вызовом unhover(), увидев мышь у окна Parley (annotate.ts). У страницы
+//   сервиса окна-хозяина нет и main ухода не видит, зато зеркало шлёт движение в точку вне кадра, и страница получает
+//   mouseleave у <html>: на ней уход приходит событием (onLeave), как и вызов unhover — снимает рамку.
 (() => {
   if (globalThis.__parleyAnnotate === undefined) {
     // Помощники DOM — guest-dom.js в той же строке перед этим файлом (задача 2).
@@ -365,6 +367,16 @@
       if (pick !== null) settle(pick);
     }
 
+    /**
+     * Курсор ушёл с кадра страницы сервиса: mouseleave у <html> от человека (зеркало шлёт движение вне кадра). Внутренние
+     * элементы и события страницы пропускаются; при зажатой кнопке (идёт жест) событие жест не ломает.
+     */
+    function onLeave(event) {
+      if (!event.isTrusted || event.target !== document.documentElement || down !== null) return;
+      leftAt = event.timeStamp;
+      hideHover();
+    }
+
     /** Прокрутка под неподвижным курсором: под ним уже другое место страницы. */
     function onScroll() {
       if (hoverAt !== null) showHover();
@@ -386,6 +398,7 @@
       window.addEventListener('mouseup', onUp, true);
       window.addEventListener('scroll', onScroll, true);
       window.addEventListener('keydown', onKey, true);
+      document.documentElement.addEventListener('mouseleave', onLeave, true);
     }
 
     function disarm() {
@@ -397,6 +410,7 @@
       window.removeEventListener('mouseup', onUp, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('keydown', onKey, true);
+      document.documentElement.removeEventListener('mouseleave', onLeave, true);
       down = null;
       dragging = false;
       box.style.display = 'none';

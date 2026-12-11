@@ -356,6 +356,39 @@ describe('MirrorPage: мышь', () => {
     expect(last[0]).toMatchObject({ kind: 'mouse', type: 'move', fx: 1.5, buttons: 1 });
   });
 
+  it('уход указателя с канваса без кнопки — сразу пачка с одним move вне кадра, кадра окна не ждёт', () => {
+    const { canvas } = shownSetup();
+    fireEvent.mouseLeave(canvas, { clientX: 520, clientY: 200, button: 0, buttons: 0 });
+    // Доля по рамке 400 × 300 со сдвигом (100, 50): (520 − 100) / 400 = 1,05 — вне 0…1.
+    expect(inputsOf()).toEqual([[{ kind: 'mouse', type: 'move', fx: 1.05, fy: 0.5, button: 0, buttons: 0, clickCount: 0, modifiers: 0 }]]);
+    expect(rafQueue).toHaveLength(0);
+  });
+
+  it('уход указателя после движения над канвасом — в пачке только move из точки ухода', () => {
+    const { canvas } = shownSetup();
+    fireEvent.mouseMove(canvas, { clientX: 300, clientY: 200, button: 0, buttons: 0 });
+    fireEvent.mouseLeave(canvas, { clientX: 90, clientY: 200, button: 0, buttons: 0 });
+    expect(inputsOf()).toEqual([[{ kind: 'mouse', type: 'move', fx: -0.025, fy: 0.5, button: 0, buttons: 0, clickCount: 0, modifiers: 0 }]]);
+  });
+
+  it('при зажатой кнопке уход с канваса ничего не шлёт: протяжку ведут слушатели окна, отпускание вне канваса — up', () => {
+    const { canvas } = shownSetup();
+    fireEvent.mouseDown(canvas, { clientX: 300, clientY: 200, button: 0, buttons: 1, detail: 1 });
+    fireEvent.mouseLeave(canvas, { clientX: 520, clientY: 200, button: 0, buttons: 1 });
+    expect(inputsOf()).toHaveLength(1);
+    expect(rafQueue).toHaveLength(0);
+    fireEvent.mouseUp(document.body, { clientX: 520, clientY: 200, button: 0, buttons: 0, detail: 1 });
+    const batches = inputsOf();
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toEqual([{ kind: 'mouse', type: 'up', fx: 1.05, fy: 0.5, button: 0, buttons: 0, clickCount: 1, modifiers: 0 }]);
+  });
+
+  it('невидимая страница при уходе указателя ввода не шлёт', () => {
+    const { canvas } = setup({ visible: false });
+    fireEvent.mouseLeave(canvas, { clientX: 520, clientY: 200, button: 0, buttons: 0 });
+    expect(inputsOf()).toEqual([]);
+  });
+
   it('contextmenu погашен и ничего не шлёт', () => {
     const { canvas } = shownSetup();
     expect(fireEvent.contextMenu(canvas, { clientX: 300, clientY: 200, button: 2 })).toBe(false);

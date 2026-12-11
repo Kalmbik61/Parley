@@ -256,6 +256,15 @@ export const MirrorPage = forwardRef<PageView, MirrorPageProps>(function MirrorP
     sendMouse('move', event);
   };
 
+  // Указатель ушёл с зеркала: страница узнаёт об этом движением в точку вне кадра (доля вне 0…1), иначе её `:hover` и
+  // рамка Annotate остаются. Пока кнопка зажата, протяжку ведут слушатели окна — они же донесут и точку за краем.
+  const onMouseLeave = (event: ReactMouseEvent<HTMLCanvasElement>): void => {
+    if (dragCleanupRef.current !== null || event.buttons !== 0) return;
+    sendMouse('move', event);
+    // Движение ждало бы кадра окна, а курсор уже в другом месте окна: уходит сразу.
+    flush();
+  };
+
   // Колесо: слушатель с `passive: false`, иначе `preventDefault` не работает.
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -360,6 +369,7 @@ export const MirrorPage = forwardRef<PageView, MirrorPageProps>(function MirrorP
         className="h-full w-full"
         onMouseDown={onMouseDown}
         onMouseMove={onMouseMove}
+        onMouseLeave={onMouseLeave}
         onContextMenu={(event) => event.preventDefault()}
       />
       <textarea

@@ -282,6 +282,88 @@ describe('guest-annotate.js в jsdom (спека браузера 4.7; слой 
     await picking;
   });
 
+  /** Доверенный mouseleave с заданным временем: timeStamp у события только для чтения, тест подставляет его сам. */
+  function leave(target: EventTarget, timeStamp?: number, init: MouseEventInit = {}): MouseEvent {
+    const event = new MouseEvent('mouseleave', { bubbles: false, cancelable: false, ...init });
+    if (timeStamp !== undefined) Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+    dispatchTrusted(target, event);
+    return event;
+  }
+
+  it('страница сервиса: доверенный mouseleave у html снимает рамку под курсором; следующее движение возвращает её', async () => {
+    const picking = runScript();
+    dispatchTrusted(button, mouse('mousemove', { clientX: 100, clientY: 80 }));
+    expect(hoverBox()).not.toBeNull();
+    leave(document.documentElement);
+    expect(hoverBox()).toBeNull();
+    // Точки курсора больше нет: прокрутка рамку не возвращает.
+    window.dispatchEvent(new Event('scroll'));
+    expect(hoverBox()).toBeNull();
+    // В jsdom timeStamp идёт с шагом в миллисекунду: движение «после» ухода получает время явно.
+    const after = mouse('mousemove', { clientX: 101, clientY: 80 });
+    Object.defineProperty(after, 'timeStamp', { value: Date.now() + 60_000 });
+    dispatchTrusted(button, after);
+    expect(hoverBox()).not.toBeNull();
+    controller().cancel();
+    await picking;
+  });
+
+  it('страница сервиса: движение со временем не позже ухода рамку не возвращает, позже — возвращает', async () => {
+    const picking = runScript();
+    dispatchTrusted(button, mouse('mousemove', { clientX: 100, clientY: 80 }));
+    const movedAt = Date.now() + 60_000;
+    leave(document.documentElement, movedAt);
+    expect(hoverBox()).toBeNull();
+    const late = mouse('mousemove', { clientX: 101, clientY: 80 });
+    Object.defineProperty(late, 'timeStamp', { value: movedAt });
+    dispatchTrusted(button, late);
+    expect(hoverBox()).toBeNull();
+    const fresh = mouse('mousemove', { clientX: 102, clientY: 80 });
+    Object.defineProperty(fresh, 'timeStamp', { value: movedAt + 1 });
+    dispatchTrusted(button, fresh);
+    expect(hoverBox()).not.toBeNull();
+    controller().cancel();
+    await picking;
+  });
+
+  it('страница сервиса: недоверенный mouseleave и mouseleave внутреннего элемента рамку не трогают', async () => {
+    const picking = runScript();
+    dispatchTrusted(button, mouse('mousemove', { clientX: 100, clientY: 80 }));
+    expect(hoverBox()).not.toBeNull();
+    // Событие страницы (не доверенное) у html.
+    document.documentElement.dispatchEvent(new MouseEvent('mouseleave'));
+    expect(hoverBox()).not.toBeNull();
+    // Доверенное, но у внутреннего элемента: у такого события всплытие включено, цель — не html.
+    leave(button, undefined, { bubbles: true });
+    leave(document.body, undefined, { bubbles: true });
+    expect(hoverBox()).not.toBeNull();
+    controller().cancel();
+    await picking;
+  });
+
+  it('страница сервиса: mouseleave во время протяжки области жест не ломает', async () => {
+    const picking = runScript();
+    dispatchTrusted(button, mouse('mousedown', { clientX: 20, clientY: 20 }));
+    dispatchTrusted(button, mouse('mousemove', { clientX: 90, clientY: 70 }));
+    leave(document.documentElement);
+    dispatchTrusted(button, mouse('mouseup', { clientX: 90, clientY: 70 }));
+    expect(await picking).toMatchObject({ kind: 'region', rect: { x: 20, y: 20, width: 70, height: 50 } });
+  });
+
+  it('страница сервиса: после disarm слушателя mouseleave нет', async () => {
+    const add = vi.spyOn(document.documentElement, 'addEventListener');
+    const remove = vi.spyOn(document.documentElement, 'removeEventListener');
+    const picking = runScript();
+    const added = add.mock.calls.find((call) => call[0] === 'mouseleave');
+    expect(added).toBeDefined();
+    controller().cancel();
+    await picking;
+    expect(remove.mock.calls.some((call) => call[0] === 'mouseleave' && call[1] === added?.[1])).toBe(true);
+    // Режим выключен: уход курсора скрипту безразличен, рамка уже снята и не появляется.
+    leave(document.documentElement);
+    expect(hoverBox()).toBeNull();
+  });
+
   it('новое ожидание не верит старой точке курсора (он мог уйти в редактор окна без слежки main): прокрутка до первого движения рамку не рисует', async () => {
     const first = runScript();
     dispatchTrusted(button, mouse('mousemove', { clientX: 40, clientY: 40 }));
