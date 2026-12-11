@@ -7,7 +7,7 @@ import { relativeTimeAgo } from '../lib/relative-time.js';
 /** Копии `ATTEMPTS_MAX` и `BOARD_RETRIES_MAX` ядра: окно не тянет корень `@parley/core`; тест сверяет значения. */
 export const ATTEMPTS_MAX = 3;
 export const RETRIES_MAX = 5;
-const LIVE = new Set<DispatchView['state']>(['waiting', 'starting', 'running', 'needs-you', 'returning']);
+const LIVE = new Set<DispatchView['state']>(['waiting', 'starting', 'running', 'needs-you', 'returning', 'capturing']);
 const ENDED = new Set<DispatchView['state']>(['failed', 'expired', 'cancelled']);
 
 /** Итог, только если последняя завершённая запись карточки принадлежит агенту. */
@@ -54,7 +54,7 @@ function reasonText(row: DispatchView): string {
   const reason: DispatchReason | null = row.reason;
   if (reason === null) return row.detail;
   if (reason === 'limit-alive' || reason === 'previous-run-open') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
-  if (reason === 'reported-failed') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
+  if (reason === 'reported-failed' || reason === 'capture-failed') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
   return S.board.dispatch.reason[reason];
 }
 
@@ -126,6 +126,8 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
       return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
     case 'returning': return S.board.dispatch.failed(`${reasonText(row)}. ${S.board.dispatch.returnFailed}`);
+    // Агент `own` сдал работу: хост собирает копию в ветку (задача 11.4); строку ветки покажет 11.5.
+    case 'capturing': return strings.capturing;
     case 'failed':
       if (row.reason === 'return-failed') return S.board.dispatch.failed(`${row.detail === '' ? '' : `${returnCause(row.detail)}. `}${S.board.dispatch.returnFailed}`);
       if (row.reason === 'retries-used') return `${S.board.dispatch.failedAfterTries(RETRIES_MAX, retriesCause(row))}${attempt(row)}`;

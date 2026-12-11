@@ -31,6 +31,19 @@ describe('dispatchLine', () => {
     expect(dispatchLine(row({ reason: 'limit-work', startAt: future }), NOW, null)).toBe('Next try in 9:59 · Executor · Claude');
     expect(dispatchLine(row({ reason: 'limit-work', startAt: new Date(NOW.getTime() - 5_000).toISOString() }), NOW, null)).toBe('Starts in 0:00 · Executor · Claude');
   });
+  it('агент own (задача 11.4): capturing — сбор изменений, причины остановки — свои фразы', () => {
+    expect(dispatchLine(row({ state: 'capturing', attempts: 1 }), NOW, null)).toBe('Collecting the changes…');
+    expect(cardDispatch([row({ state: 'capturing' })], 'b-012').alive?.state).toBe('capturing');
+    expect(dispatchLine(row({ state: 'failed', reason: 'asked-approval', attempts: 1 }), NOW, null)).toBe('Failed: the agent asked for an approval · attempt 1 of 3');
+    expect(dispatchLine(row({ state: 'failed', reason: 'time-limit', attempts: 1 }), NOW, null)).toBe('Failed: the attempt ran out of its 60 minutes · attempt 1 of 3');
+    expect(dispatchLine(row({ state: 'failed', reason: 'capture-failed', detail: 'fatal: bad object', attempts: 1 }), NOW, null))
+      .toBe('Failed: the changes could not be collected: fatal: bad object · attempt 1 of 3');
+    const ru = collaborationStrings.ru.board.dispatch;
+    expect(ru.capturing).toBe('Собираю изменения…');
+    for (const reason of ['asked-approval', 'asked-question', 'sign-in', 'limit', 'time-limit', 'capture-failed', 'branch-exists', 'interrupted'] as const) {
+      expect(ru.reason[reason]).not.toBe(collaborationStrings.en.board.dispatch.reason[reason]);
+    }
+  });
   it('срок прошёл — 0:00', () => {
     expect(countdown('2026-12-08T09:00:00Z', NOW)).toBe('0:00');
   });
@@ -87,7 +100,8 @@ describe('dispatchLine', () => {
   it('каждая причина ядра есть в каталогах en и ru', () => {
     const reasons: DispatchReason[] = ['limit-hour', 'limit-alive', 'limit-work', 'spacing', 'start-failed', 'provider-unavailable', 'role-missing', 'recipe-gone',
       'taken-elsewhere', 'card-gone', 'work-unavailable', 'session-closed', 'room-archived', 'reported-failed', 'cannot-wake', 'silent', 'room-no-lead',
-      'plan-cancelled', 'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed', 'previous-run-open'];
+      'plan-cancelled', 'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed', 'previous-run-open',
+      'asked-approval', 'asked-question', 'sign-in', 'limit', 'time-limit', 'capture-failed', 'branch-exists', 'interrupted'];
     for (const locale of ['en', 'ru'] as const) {
       const block = collaborationStrings[locale].board.dispatch.reason as Record<string, string>;
       expect(Object.keys(block).sort()).toEqual([...reasons].sort());
