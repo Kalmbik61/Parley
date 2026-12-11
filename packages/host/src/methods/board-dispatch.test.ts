@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -223,6 +223,33 @@ describe('board.dispatch methods', () => {
     expect(t.lines).toEqual([expect.stringContaining(`the column rule of card ${t.cardId} did not start`)]);
     expect(t.notices).toEqual([{ cardId: t.cardId, text: expect.stringContaining(`The column rule did not start on card ${t.cardId}`) }]);
     expect(t.store.listSchedule('rule', 10)).toEqual([]);
+  });
+
+  it('finds the Review rule and its one-per-column check under another path of the same project', async () => {
+    const t = await columnRule('review');
+    const links = await mkdtemp(path.join(tmpdir(), 'parley-board-alias-'));
+    try {
+      const alias = path.join(links, 'app');
+      await symlink(project, alias);
+      // Работа правила записана под тем путём, где правило сохранили.
+      t.db.prepare("INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES (?, ?, 'Work', 'active', ?, '{}', '{}')")
+        .run(alias, t.workId, new Date().toISOString());
+      t.schedules.update('rule', { projectPath: alias });
+      const home = process.env['PARLEY_HOME']!;
+      const methods = createParleyAgentsHandlers(home, {
+        runs: createAgentRuns({ db: t.db, home, execute: vi.fn() }), providers: async () => ({ claude: PROVIDERS.claude }), ready: async () => null,
+        projectKnown: p => p === project || p === alias, session: { readiness: async () => ({ ok: true }), dispatcher: t.dispatcher },
+        schedules: { store: t.schedules, rearm: vi.fn() },
+      });
+      const save = methods['agents.saveSchedule'] as unknown as (params: Params<'agents.saveSchedule'>, request: unknown) => Promise<Result<'agents.saveSchedule'>>;
+      const second = METHODS['agents.saveSchedule'].parse({
+        id: null, kind: 'column', columnKey: 'review', agent: 'reviewer', projectPath: project, workId: t.workId,
+        task: 'Inspect again.', provider: 'claude', model: null,
+      });
+      await expect(save(second, { host: { broadcast: vi.fn() } })).rejects.toMatchObject({ code: 'conflict', message: 'This column already has a rule' });
+      await t.move('review');
+      expect(t.store.listSchedule('rule', 10)).toMatchObject([{ trigger: 'rule:review', cardId: t.cardId, workProjectPath: alias, state: 'waiting' }]);
+    } finally { await rm(links, { recursive: true, force: true }); }
   });
 
   it('a return from Review never runs the In progress rule', async () => {

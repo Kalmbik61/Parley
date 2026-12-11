@@ -12,6 +12,7 @@ import type { DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@pa
 import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
 import type { AnyHandler, Handler, RequestInfo } from '../context.js';
 import { knownMap } from '../backlog/take-card.js';
+import { projectKey } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { DispatchStore } from '../board/dispatch-store.js';
 import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
@@ -552,11 +553,18 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (!hasUsableNumbers(kind, everyMinutes, RUN_MINUTES_DEFAULT)) {
       throw new HostError('bad_request', hostText('scheduleEveryRange', { min: SCHEDULE_EVERY_MIN, max: SCHEDULE_EVERY_MAX }));
     }
+    // Одно правило на колонку проекта — по всем его путям, как доска (worktree и основная копия — один проект). Пути читаются до
+    // проверки; правило, сохранённое между чтением и проверкой, сравнивается по строгому пути.
+    const ruleKeys = new Map<string, string>();
+    if (kind === 'column') {
+      for (const row of store.list()) if (row.kind === 'column' && !ruleKeys.has(row.projectPath)) ruleKeys.set(row.projectPath, await projectKey(row.projectPath));
+    }
+    const ruleKey = kind === 'column' ? await projectKey(params.projectPath) : null;
     // Дальше — без `await`: число расписаний и запись не расходятся с другим запросом.
     const existing = params.id === null ? null : store.get(params.id);
     if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
-    if (kind === 'column' && store.list().some(row => row.kind === kind && row.projectPath === params.projectPath
-      && row.columnKey === params.columnKey && row.id !== params.id)) {
+    if (kind === 'column' && store.list().some(row => row.kind === kind && row.columnKey === params.columnKey && row.id !== params.id
+      && (row.projectPath === params.projectPath || ruleKeys.get(row.projectPath) === ruleKey))) {
       throw new HostError('conflict', 'This column already has a rule');
     }
     const workId = params.workId ?? null;

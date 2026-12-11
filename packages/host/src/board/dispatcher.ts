@@ -158,6 +158,18 @@ const isTakeLost = (error: unknown): boolean =>
   (error instanceof SharedStateError && (error.code === 'backlog-conflict' || error.code === 'backlog-invalid')) ||
   (error instanceof HostError && (error.code === 'conflict' || error.code === 'not_found'));
 
+/**
+ * Общий путь проекта, как у доски (`sharedProjectPath` снимка): worktree и основная копия — один проект. Путь, чей контекст не
+ * определяется, остаётся собой.
+ */
+export async function projectKey(projectPath: string): Promise<string> {
+  try {
+    return (await sharedProjectPaths(projectPath)).context.projectPath;
+  } catch {
+    return projectPath;
+  }
+}
+
 function isInbox(projectPath: string): boolean {
   const inbox = boardInboxPath();
   if (path.resolve(projectPath) === path.resolve(inbox)) return true;
@@ -1281,14 +1293,20 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     async startRule(cardId, projectPath, from) {
       const rules = deps.rules;
       if (!rules) return null;
-      const schedules = rules.schedules.list().filter(schedule => schedule.kind === 'column' && schedule.state === 'active'
-        && (!projectPath || schedule.projectPath === projectPath) && (!from || schedule.columnKey === 'review'));
+      // Правило ищется по всем путям проекта, как доска показывает его чип: путь окна может быть worktree или другим написанием.
+      const wanted = projectPath ? await projectKey(projectPath) : null;
+      const keyed = [];
+      for (const schedule of rules.schedules.list()) {
+        if (schedule.kind !== 'column' || schedule.state !== 'active' || (from && schedule.columnKey !== 'review')) continue;
+        const key = await projectKey(schedule.projectPath);
+        if (wanted === null || key === wanted) keyed.push({ schedule, key });
+      }
       const candidates = [];
-      for (const ruleProject of new Set(schedules.map(schedule => schedule.projectPath))) {
-        const card = (await deps.readCards(ruleProject)).find(item => item.id === cardId);
+      for (const key of new Set(keyed.map(row => row.key))) {
+        const card = (await deps.readCards(key)).find(item => item.id === cardId);
         if (!card) continue;
         const column = card.state === 'review' ? 'review' : card.state === 'backlog' ? 'in-progress' : null;
-        const rule = schedules.find(schedule => schedule.projectPath === ruleProject && schedule.columnKey === column);
+        const rule = keyed.find(row => row.key === key && row.schedule.columnKey === column)?.schedule;
         if (rule && column) candidates.push({ rule, card, column });
       }
       if (candidates.length === 0) return null;
