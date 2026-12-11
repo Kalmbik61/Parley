@@ -1,4 +1,3 @@
-import type { ToolProfile } from './mcp-config.js';
 
 /**
  * Второй слой гида для агента: подробный текст по запросу. Отдаётся
@@ -34,10 +33,7 @@ interface GuideSection {
 
 const TITLE = '# Parley: how to use it';
 
-/**
- * Абзац `tools` о памяти (`remember`, `memory_read`, `search_history`): профиль `short` его не получает, потому что
- * сервер этих инструментов не объявляет. Вынесен константой, чтобы вырезать ровно его, а полный гид остался побайтно прежним.
- */
+/** Абзац `tools` о памяти (`remember`, `memory_read`, `search_history`). */
 const MEMORY_PARAGRAPH = `\`remember(kind, fact, details?, why, onHumanRequest?)\` — one lasting project fact, lesson or
 agreement (kind: fact, lesson, agreement): short, one per call, with a reason; not what the
 code, git, PARLEY.md or CLAUDE.md already say. The human accepts it first: the answer is
@@ -803,13 +799,11 @@ your permission settings yourself.`,
 ];
 
 /**
- * Параметры гида запуска: навигатор скиллов и профиль инструментов. Булево значение — прежняя форма вызова
- * (только навигатор), её держат существующие вызывающие и тесты.
+ * Параметры гида запуска: навигатор скиллов. Булево значение — прежняя форма вызова,
+ * её держат существующие вызывающие и тесты.
  */
 export interface GuideOptions {
   skillNavigator?: boolean;
-  /** `short` — раздел `tools` без абзаца о памяти: сервер этих инструментов сессии не объявляет. */
-  toolProfile?: ToolProfile;
 }
 
 const asOptions = (options: boolean | GuideOptions): GuideOptions =>
@@ -821,8 +815,8 @@ export function guide(options: boolean | GuideOptions = {}): string {
   return `${TITLE}\n\n${SECTIONS.map(section => sectionText(section, resolved)).join('\n\n')}\n`;
 }
 
-function sectionText(section: GuideSection, { skillNavigator = false, toolProfile }: GuideOptions): string {
-  const base = section.topic === 'tools' && toolProfile === 'short' ? section.text.replace(`${MEMORY_PARAGRAPH}\n\n`, '') : section.text;
+function sectionText(section: GuideSection, { skillNavigator = false }: GuideOptions): string {
+  const base = section.text;
   if (!skillNavigator) return base;
   const hint = section.topic === 'tools'
     ? 'find_skill searches native skills by task words, if needed. An empty result or an unverified loading route is valid: continue without a skill, or use the full native CLI list. Load a match only by the native route in its result; your role and permissions take precedence.'

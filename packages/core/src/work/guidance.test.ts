@@ -781,7 +781,6 @@ describe('бюджет вставки в байтах (P34)', () => {
       { skillNavigator: true },
       { skillNavigator: true, skillList: 'names' as const },
       { skillNavigator: true, skillList: 'removed' as const },
-      { toolProfile: 'short' as const },
     ];
     const texts: Array<[string, string]> = [
       ...sets.map((option): [string, string] => [`вставка ${JSON.stringify(option)}`, stableGuidance(option)]),
@@ -801,13 +800,12 @@ describe('бюджет вставки в байтах (P34)', () => {
     }
   });
 
-  it('правило тишины и одного ожидания укладывается в бюджет для всех наборов опций: {}, навигатор (без списка, names, removed) и short', () => {
+  it('правило тишины и одного ожидания укладывается в бюджет для всех наборов опций: {} и навигатор (без списка, names, removed)', () => {
     const sets = [
       {},
       { skillNavigator: true },
       { skillNavigator: true, skillList: 'names' as const },
       { skillNavigator: true, skillList: 'removed' as const },
-      { toolProfile: 'short' as const },
     ];
     for (const option of sets) {
       const stable = stableGuidance(option);
@@ -945,21 +943,7 @@ it('uses personal plans for quiet progress and reserves owner pings for material
   expect(text).toContain('only about blockers, changed agreements or cross-room dependencies, not routine steps');
 });
 
-describe('профиль short, примеры для Codex и правило остановки', () => {
-  it('short profile drops the memory sentence and keeps the budget', () => {
-    const full = stableGuidance();
-    const short = stableGuidance({ toolProfile: 'short' });
-    expect(full).toContain('Memory: remember');
-    expect(short).not.toContain('Memory: remember');
-    expect(short).not.toContain('search_history');
-    expect(short).not.toContain('memory_read');
-    expect(short).toContain('backlog_list');
-    expect(guidanceBudgetProblems(short, short)).toEqual([]);
-    // Выпадает только эта фраза: остальное побайтно как у полной вставки.
-    expect(full.replace(' Memory: remember one lasting project fact or lesson (the human accepts it); before a big choice, search_history and memory_read.', '')).toBe(short);
-    expect(systemGuidance(mapOf('T', 'G'), 's-01', { toolProfile: 'short' })).not.toContain('search_history');
-  });
-
+describe('примеры для Codex и правило остановки', () => {
   it('CODEX_TOOL_EXAMPLES names real tools and real argument keys', () => {
     const calls = [...CODEX_TOOL_EXAMPLES.matchAll(/tools\.mcp__parley__(\w+)\((\{[^)]*\})?/g)];
     expect(calls.map((m) => m[1])).toEqual(['get_map', 'send_message', 'check_inbox', 'wait_for', 'wait_for', 'report']);
@@ -982,7 +966,6 @@ describe('профиль short, примеры для Codex и правило о
 
   it('stable guidance ends the report line with the stop rule', () => {
     expect(stableGuidance()).toMatch(/Call report before finishing, then end the turn; without it the result goes nowhere\.$/m);
-    expect(stableGuidance({ toolProfile: 'short' })).toMatch(/Call report before finishing, then end the turn; without it the result goes nowhere\.$/m);
   });
 
   it('ни один текст агенту не держит прежнее правило сдачи', () => {

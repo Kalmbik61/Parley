@@ -30,7 +30,9 @@ import {
 } from './launch.js';
 import { writeBrief } from './brief.js';
 import { applyAgentSwitch } from './agent-switch.js';
-import { BROWSER_PRIORITY_RULE } from './guidance.js';
+import { BROWSER_PRIORITY_RULE, stableGuidance } from './guidance.js';
+import { contextFromEnv } from '../mcp/context.js';
+import { createToolRunner } from '../mcp/tools.js';
 import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from '../custom-providers.js';
 import { PROVIDERS } from '../providers.js';
 import { agentFileText } from '../parley-agents/file.js';
@@ -3201,7 +3203,7 @@ describe('предостережение о ссылках своего пров
   });
 });
 
-describe('Codex: политика одобрений, доверие к папке и короткий набор инструментов (спека 2026-10-21)', () => {
+describe('Codex: политика одобрений, доверие к папке и инструменты (спека 2026-10-21)', () => {
   const hookOptions = { hookUrl: 'http://127.0.0.1:41234/hooks', codexHookCommand: '/home/me/.parley/bin/parley-codex-hook' };
   const codexLayer = (args: string[]): string => {
     const arg = args.find((value) => value.startsWith('developer_instructions='));
@@ -3390,7 +3392,7 @@ describe('Codex: политика одобрений, доверие к папк
     expect(table[project1]).toEqual({ trust_level: 'trusted' });
   });
 
-  it('у Claude и GLM нет ни политики, ни доверия, ни профиля инструментов, ни примеров', async () => {
+  it('у Claude и GLM нет ни политики, ни доверия, ни примеров', async () => {
     setEnv('PARLEY_CODEX_WRITE_APPROVALS', 'parley');
     for (const provider of ['claude', 'glm']) {
       const { workId, sessionId } = await pending('claude');
@@ -3402,27 +3404,45 @@ describe('Codex: политика одобрений, доверие к папк
       expect(joined, provider).not.toContain('projects=');
       expect(joined, provider).not.toContain('tools.mcp__parley__');
       expect(joined, provider).toContain('Memory: remember');
-      const file = plan.args[plan.args.indexOf('--mcp-config') + 1] as string;
-      expect(JSON.parse(await readFile(file, 'utf8')).mcpServers.parley.env, provider).not.toHaveProperty('PARLEY_TOOL_PROFILE');
     }
   });
 
-  it.each(planners)('короткий набор (%s): PARLEY_TOOL_PROFILE=short в сервере, примеры вызовов в слое, без фразы о памяти', async (_name, planner) => {
+  it.each(planners)('Codex без профиля инструментов (%s): ни в аргументах, ни в MCP-конфиге; примеры вызовов и фраза о памяти в слое', async (_name, planner) => {
     const { workId, session } = await codexWith('executor');
     const plan = await planner(project, workId, session);
+    expect(plan.args.join('\n')).not.toContain('TOOL_PROFILE');
     const server = parseTomlAssignment(plan.args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
-    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
-    expect(server.env.HARNAS_TOOL_PROFILE).toBe('short');
+    expect(Object.keys(server.env).filter((key) => key.includes('TOOL_PROFILE'))).toEqual([]);
     const layer = codexLayer(plan.args);
     expect(layer).toContain('tools.mcp__parley__report(');
-    expect(layer).not.toContain('Memory: remember');
+    expect(layer).toContain('Memory: remember');
     expect(layer).toContain('then end the turn; without it the result goes nowhere.');
+  });
+
+  it('стабильная часть вставки, инструменты и гид у Codex те же, что у Claude с теми же опциями', async () => {
+    const codex = await codexWith('executor');
+    const codexPlan = await planLaunch(project, codex.workId, codex.session);
+    const codexServer = parseTomlAssignment(codexPlan.args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
+    const claudeId = await createPendingSession(project, codex.workId, { provider: 'claude', label: '', task: 'x', role: { source: 'builtin', name: 'executor' } });
+    const claudePlan = await planLaunch(project, codex.workId, await sessionOf(codex.workId, claudeId));
+    const claudeFile = claudePlan.args[claudePlan.args.indexOf('--mcp-config') + 1] as string;
+    const claudeEnv = JSON.parse(await readFile(claudeFile, 'utf8')).mcpServers.parley.env as Record<string, string>;
+    const stable = stableGuidance();
+    expect(codexLayer(codexPlan.args)).toContain(stable);
+    expect(claudePlan.args.join('\n')).toContain(stable);
+
+    const declared = async (env: Record<string, string>) => {
+      const runner = createToolRunner(contextFromEnv(env));
+      return { tools: await runner.list(), guide: (await runner.call('read_guide', {}, undefined)).content };
+    };
+    const forCodex = await declared(codexServer.env);
+    expect(forCodex).toEqual(await declared(claudeEnv));
+    expect(forCodex.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['remember', 'memory_read', 'search_history']));
   });
 
   it.each(planners)('start_recipe скрыт (%s): Codex с запрещённой ролью — обе переменные в -c', async (_name, planner) => {
     const { workId, session } = await codexWith('executor');
     const server = parseTomlAssignment((await planner(project, workId, session)).args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
-    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
     expect(server.env.PARLEY_RECIPE_TOOL).toBe('off');
     expect(server.env.HARNAS_RECIPE_TOOL).toBe('off');
     const allowed = await codexWith('planner');
