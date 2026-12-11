@@ -178,7 +178,7 @@ export type AgentActivityState = z.infer<typeof activityState>;
 export interface AgentActivityItem {
   kind: 'run' | 'card';
   id: string;
-  /** Stem агента или `(draft)` для пробного запуска. */
+  /** Stem агента или метка черновика на языке клиента (`(draft)`) для пробного запуска. */
   agent: string;
   title: string;
   source: { kind: 'run' | 'schedule' | 'card' | 'rule'; name?: string };

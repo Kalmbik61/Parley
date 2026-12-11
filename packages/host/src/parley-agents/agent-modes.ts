@@ -1,7 +1,8 @@
 import { assertRoleDelivery, RoleChoiceError } from '@parley/core';
 import type { ProviderEntry, ResolvedRoleChoice } from '@parley/core';
+import type { AppLocale } from '@parley/core/i18n';
 
-import { hostText } from '../host-text.js';
+import { hostText, type HostText } from '../host-text.js';
 import { agentRunReason } from './run-ready.js';
 
 export type AgentModeStatus =
@@ -19,6 +20,8 @@ export interface AgentModeCheckDeps {
   ready(entry: ProviderEntry): Promise<string | null>;
   /** Версия CLI из кэша хоста; `null` — не узнали. */
   version(command: string): string | null;
+  /** Язык подсказки и причин отказа; без него — английский. */
+  locale?: AppLocale | undefined;
 }
 
 function parleyWritableRole(provider: string): ResolvedRoleChoice {
@@ -38,26 +41,26 @@ function parleyWritableRole(provider: string): ResolvedRoleChoice {
   };
 }
 
-function roleChoiceErrorText(code: RoleChoiceError['code']): string {
+function roleChoiceErrorText(code: RoleChoiceError['code']): HostText {
   switch (code) {
     case 'role-permissions-unavailable':
-      return hostText('agentRolePermissionsUnavailable').english;
+      return hostText('agentRolePermissionsUnavailable');
     case 'role-missing':
-      return hostText('agentRoleMissing').english;
+      return hostText('agentRoleMissing');
     case 'role-provider-mismatch':
-      return hostText('agentRoleProviderMismatch').english;
+      return hostText('agentRoleProviderMismatch');
     case 'role-context-unverified':
-      return hostText('agentRoleContextUnverified').english;
+      return hostText('agentRoleContextUnverified');
   }
 }
 
-async function sessionModeStatus(entry: ProviderEntry, notReady: string | null): Promise<AgentModeStatus> {
+async function sessionModeStatus(entry: ProviderEntry, notReady: string | null, locale: AppLocale | undefined): Promise<AgentModeStatus> {
   if (notReady !== null) return { ok: false, reason: notReady };
   try {
     assertRoleDelivery(entry, parleyWritableRole(entry.id));
-    return entry.runner.mcpConfig === 'kimi-native' ? { ok: true, hint: 'Instructions ride with every message' } : { ok: true };
+    return entry.runner.mcpConfig === 'kimi-native' ? { ok: true, hint: hostText('agentKimiInstructionsHint').in(locale) } : { ok: true };
   } catch (error) {
-    if (error instanceof RoleChoiceError) return { ok: false, reason: roleChoiceErrorText(error.code) };
+    if (error instanceof RoleChoiceError) return { ok: false, reason: roleChoiceErrorText(error.code).in(locale) };
     throw error;
   }
 }
@@ -67,11 +70,11 @@ export async function agentModesFor(entry: ProviderEntry, deps: AgentModeCheckDe
   const version = deps.version(entry.runner.command);
   const [readsReason, session] = await Promise.all([
     agentRunReason(entry, notReady, version),
-    sessionModeStatus(entry, notReady),
+    sessionModeStatus(entry, notReady, deps.locale),
   ]);
   return {
     reads: readsReason === null ? { ok: true } : { ok: false, reason: readsReason },
     session,
-    own: { ok: false, reason: hostText('agentOwnModeNotReady', { provider: entry.label }).english },
+    own: { ok: false, reason: hostText('agentOwnModeNotReady', { provider: entry.label }).in(deps.locale) },
   };
 }

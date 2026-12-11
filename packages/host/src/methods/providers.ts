@@ -18,7 +18,7 @@ import {
 import type { KimiAuth } from '../providers/kimi-auth.js';
 import type { CliInstallTool, ProviderEntry, SecretId } from '@parley/core';
 import type { CustomProviderInfo } from '@parley/protocol';
-import type { Handler } from '../context.js';
+import { requestLocale, type Handler } from '../context.js';
 import { HostError } from '../errors.js';
 import type { GlmCheckService } from '../limits/glm-check.js';
 import type { LimitsService } from '../limits/limits-service.js';
@@ -119,7 +119,7 @@ export function createProvidersList(
   kimiCatalog?: Pick<import('../providers/kimi-catalog.js').KimiCatalog, 'refreshIfStale'>,
   installer?: Pick<CliInstaller, 'current'>,
 ): Handler<'providers.list'> {
-  return async () => {
+  return async (_params, request) => {
     catalog?.refreshIfStale();
     qwenCatalog?.refreshIfStale();
     opencodeCatalog?.refreshIfStale();
@@ -213,7 +213,7 @@ export function createProvidersList(
         // Флаг решает `agentRunReason` по готовности и версии, что у списка уже есть: ничего нового не ждёт. Список читает кэш входа,
         // а `agents.runNow` спрашивает вход заново, поэтому флаг может на миг отставать — окончательный ответ даёт `runNow`.
         const reason = agentRunReason(entry, agentRunNotReady, version);
-        const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, version: () => version });
+        const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, version: () => version, locale: requestLocale(request) });
         return {
           ...item,
           version,

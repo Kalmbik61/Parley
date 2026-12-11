@@ -1369,6 +1369,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       return entry !== undefined && entry.status === 'valid' ? entry.recipe.name : null;
     },
     archiveRoom: (projectPath, workId, roomId) => archiveHumanRoom({ projectPath, workId, roomId, stopSessions: false }, sessionsService),
+    agentName: (stem) => agentCatalog.lookup(stem)?.name ?? null,
     activityOf: (ref) => activityService.get(ref),
     lastLetterFrom,
     heldOf: (ref) => consentsService.heldFor(ref),
@@ -1380,6 +1381,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   const sessionModeReady = async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') => (await agentModesFor(entry, {
     ready: sessionReady, version: command => providerVersions.get(command),
+    // Причина уходит в отказ `agents.runNow` и расписаний, а их зовёт окно.
+    locale: handle.context.locale?.(),
   }))[mode];
   agentScheduler = createScheduler({
     store: agentSchedules,

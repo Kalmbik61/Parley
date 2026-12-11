@@ -9,8 +9,9 @@ import {
   listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
 import type { DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@parley/core';
+import type { AppLocale } from '@parley/core/i18n';
 import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
-import type { AnyHandler, Handler, RequestInfo } from '../context.js';
+import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
 import { knownMap } from '../backlog/take-card.js';
 import { projectKey } from '../board/dispatcher.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
@@ -138,15 +139,19 @@ export const scheduleNotice = (agentName: string, reason: PauseReason, at: Date 
   kind: 'agent-schedule-paused', ref: null, text: scheduleNoticeText(agentName, reason), at: at.toISOString(),
 });
 
+/** Пробный запуск по черновику показывается меткой на языке клиента, остальные — своим `stem`. */
+const agentLabel = (agent: string, locale: AppLocale | undefined): string =>
+  agent === DRAFT_AGENT ? hostText('agentDraftLabel').in(locale) : agent;
+
 /** Явный список полей: новое поле записи наружу само не уйдёт, а `toolRefs` в списке не бывает никогда. */
-const runView = (run: AgentRun): AgentRunView => ({
-  id: run.id, scheduleId: run.scheduleId, agent: run.agent === DRAFT_AGENT ? '(draft)' : run.agent,
+const runView = (run: AgentRun, locale: AppLocale | undefined): AgentRunView => ({
+  id: run.id, scheduleId: run.scheduleId, agent: agentLabel(run.agent, locale),
   agentHash: run.agentHash, projectPath: run.projectPath, task: run.task,
   provider: run.provider, model: run.model, trigger: run.trigger, state: run.state, reason: run.reason, summary: run.summary,
   toolCalls: run.toolCalls, usage: run.usage === null ? null : { ...run.usage }, maxMinutes: run.maxMinutes,
   createdAt: run.createdAt, startedAt: run.startedAt, endedAt: run.endedAt,
 });
-const runDetail = (run: AgentRun): AgentRunDetail => ({ ...runView(run), toolRefs: run.toolRefs.map((ref) => ({ ...ref })) });
+const runDetail = (run: AgentRun, locale: AppLocale | undefined): AgentRunDetail => ({ ...runView(run, locale), toolRefs: run.toolRefs.map((ref) => ({ ...ref })) });
 
 type ActivityRun = Pick<AgentRun, 'id' | 'agent' | 'task' | 'trigger' | 'scheduleId' | 'state' | 'reason' | 'startedAt' | 'endedAt' | 'createdAt'>;
 
@@ -179,7 +184,8 @@ function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunM
     started_at AS startedAt, ended_at AS endedAt, created_at AS createdAt
     FROM agent_runs WHERE state <> 'skipped' ORDER BY rowid DESC`);
 
-  return async ({ state, limit = 50 }) => {
+  return async ({ state, limit = 50 }, request) => {
+    const locale = requestLocale(request);
     const stamp = now();
     const since = new Date(stamp - RUN_SPENT_WINDOW_MS).toISOString();
     const until = new Date(stamp).toISOString();
@@ -197,7 +203,7 @@ function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunM
       const mapped = runActivityState(run);
       if (mapped === null) continue;
       add({
-        kind: 'run', id: run.id, agent: run.agent === DRAFT_AGENT ? '(draft)' : run.agent, title: run.task,
+        kind: 'run', id: run.id, agent: agentLabel(run.agent, locale), title: run.task,
         source: { kind: run.trigger === 'schedule' ? 'schedule' : 'run' },
         state: mapped, startedAt: run.startedAt ?? run.createdAt,
         ...(run.endedAt === null ? {} : { endedAt: run.endedAt }),
@@ -426,10 +432,10 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
     const mode = parsed.agent.mode;
     const available = (AGENT_MODES_READY as readonly string[]).includes(mode);
-    if (scheduleKind === 'column' && mode !== 'session') throw new HostError('bad_request', 'Column rules require a session agent');
+    if (scheduleKind === 'column' && mode !== 'session') throw new HostError('bad_request', hostText('scheduleColumnNeedsSession'));
     const sessionRun = mode !== 'reads' && available && (acceptedReplies !== undefined || scheduleKind !== undefined);
     if (sessionRun && acceptedReplies !== undefined && !(acceptedReplies.includes('run') && acceptedReplies.includes('card'))) {
-      throw new HostError('bad_request', 'Update Parley to run this agent');
+      throw new HostError('bad_request', hostText('agentUpdateToRun'));
     }
     if ((scheduleKind === undefined || scheduleKind === 'timer') && !available) throw new HostError('bad_request', hostText('agentModeNotReady'));
     const entry = await providerEntry(params.provider);
@@ -481,12 +487,13 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     return submitManual(params.stem, params, task);
   };
-  const listRuns: Handler<'agents.runs'> = async (params) => ({
-    runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) }).map(runView),
+  const listRuns: Handler<'agents.runs'> = async (params, request) => ({
+    runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) })
+      .map((run) => runView(run, requestLocale(request))),
   });
-  const getRun: Handler<'agents.run'> = async ({ runId }) => {
+  const getRun: Handler<'agents.run'> = async ({ runId }, request) => {
     const run = runs.get(runId);
-    return { run: run === null ? null : runDetail(run) };
+    return { run: run === null ? null : runDetail(run, requestLocale(request)) };
   };
   const cancelRun: Handler<'agents.cancelRun'> = async ({ runId }) => ({ ok: runs.cancel(runId) });
   const withRuns: Record<string, AnyHandler> = { ...handlers, 'agents.runNow': runNow as AnyHandler, 'agents.runs': listRuns as AnyHandler, 'agents.run': getRun as AnyHandler, 'agents.cancelRun': cancelRun as AnyHandler };
@@ -528,7 +535,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return queued.length === 0 ? 0 : runs.cancelMany(queued);
   };
 
-  const schedulesList: Handler<'agents.schedules'> = async () => {
+  const schedulesList: Handler<'agents.schedules'> = async (_params, request) => {
     const names = new Map((await listParleyAgents(home)).agents.map((agent) => [agent.stem, agent.name]));
     const aliveCards = new Map(dispatch?.listByState([...ALIVE_STATES]).map(row => [row.scheduleId, row.id] as const));
     const at = now();
@@ -538,7 +545,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       const aliveRunId = runs.alive(schedule.id) ? (runs.list({ scheduleId: schedule.id, limit: 200 }).find((run) => run.state === 'queued' || run.state === 'running')?.id ?? null) : null;
       const card = dispatch?.listSchedule(schedule.id, 1)[0];
       const aliveDispatchId = aliveCards.get(schedule.id);
-      return { ...schedule, ...(card && { lastDispatch: dispatchViewOf(card) }), ...(aliveDispatchId && { aliveDispatchId }), agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null || aliveDispatchId !== undefined, aliveRunId, lastRun: last === undefined ? null : runView(last) };
+      return { ...schedule, ...(card && { lastDispatch: dispatchViewOf(card) }), ...(aliveDispatchId && { aliveDispatchId }), agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null || aliveDispatchId !== undefined, aliveRunId, lastRun: last === undefined ? null : runView(last, requestLocale(request)) };
     });
     // Потраченное и обещанное отдельно: их сумму видит планировщик, а потраченное само не падает, когда ждущий запуск кончается рано.
     return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS), reservedMinutes: runs.reservedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };
@@ -565,7 +572,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
     if (kind === 'column' && store.list().some(row => row.kind === kind && row.columnKey === params.columnKey && row.id !== params.id
       && (row.projectPath === params.projectPath || ruleKeys.get(row.projectPath) === ruleKey))) {
-      throw new HostError('conflict', 'This column already has a rule');
+      throw new HostError('conflict', hostText('scheduleColumnTaken'));
     }
     const workId = params.workId ?? null;
     if (agent.mode !== 'reads' && kind === 'timer' && !sessionTimingAllowed(when, params.startWithoutMe === true)) {

@@ -330,7 +330,7 @@ describe('agents.runNow session cards', () => {
     const [conflict] = outcomes.filter(row => row.status === 'rejected');
     const card = success?.value;
     if (card?.kind !== 'card') throw new Error('Expected a card');
-    expect(conflict?.reason).toMatchObject({ code: 'conflict', message: expect.stringContaining(card.cardId) });
+    expect(conflict?.reason).toMatchObject({ code: 'conflict', message: `reviewer is already working on ${card.cardId}` });
     expect(t.store.get(card.dispatchId)).toMatchObject({
       cardId: card.cardId, trigger: 'run', state: 'waiting', target: { kind: 'role', role: 'parley:reviewer' },
       worktree: false, provider: 'claude', model: 'sonnet', workId: t.params.workId,

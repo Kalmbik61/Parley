@@ -82,7 +82,7 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
   const startRule: Handler<'board.dispatch.startRule'> = async ({ cardId, projectPath }) => {
     if (projectPath !== undefined) absolute(projectPath);
     const row = await dispatcher.startRule(cardId, projectPath);
-    if (!row) throw new HostError('conflict', 'No active column rule for this card');
+    if (!row) throw new HostError('conflict', hostText('boardNoColumnRule'));
     return dispatchViewOf(row, deps.lookupAgent);
   };
 

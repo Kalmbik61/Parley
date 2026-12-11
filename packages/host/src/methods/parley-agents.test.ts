@@ -287,7 +287,7 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
       if (reply.kind !== 'run') throw new Error('Expected a reads run');
       return reply;
     };
-    return { runs, execute, fakes, ready, providers, projectKnown, run, runReads, clock };
+    return { runs, execute, fakes, ready, providers, projectKnown, methods, run, runReads, clock };
   }
   const result = (end: RunResult['end'], extra: Partial<RunResult> = {}): RunResult =>
     ({ end, agentHash: 'hash', calls: 0, toolRefs: [], usage: null, providerSessionId: null, ...extra });
@@ -335,6 +335,9 @@ describe('agents.runNow, agents.runs, agents.run, agents.cancelRun', () => {
     const { run } = await t.run('agents.run', { runId });
     expect(run?.agent).toBe('(draft)');
     expect(run).not.toHaveProperty('draftText');
+    const russian = { client: { name: 'desktop' }, host: { locale: () => 'ru' } } as unknown as RequestInfo;
+    const list = t.methods['agents.runs'] as unknown as (p: Params<'agents.runs'>, r: RequestInfo) => Promise<Result<'agents.runs'>>;
+    expect((await list({}, russian)).runs[0]?.agent).toBe('(черновик)');
   });
 
   it('один черновик на все имена и проекты: в очереди и при исполнении, но после конца доступен снова', async () => {

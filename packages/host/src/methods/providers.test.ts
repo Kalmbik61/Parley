@@ -663,6 +663,13 @@ describe('providers.list: agentModes — готовность режимов а�
     expect(kimiResult.session).toEqual({ ok: true, hint: 'Instructions ride with every message' });
   });
 
+  it('подсказка Kimi и отказ режима own приходят на языке клиента', async () => {
+    const registry = await loadProviders();
+    const result = await agentModesFor(registry['kimi']!, { ready: async () => null, version: () => MIN, locale: 'ru' });
+    expect(result.session).toEqual({ ok: true, hint: 'Инструкции передаются с каждым сообщением' });
+    expect(result.own).toMatchObject({ ok: false, reason: expect.stringContaining('Самостоятельная работа') });
+  });
+
   it('session отдаёт ok:false по обычной готовности, не доходя до роли', async () => {
     const registry = await loadProviders();
     const claude = registry['claude']!;

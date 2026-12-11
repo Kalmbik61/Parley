@@ -98,6 +98,8 @@ export interface BoardDispatcherDeps {
   readMap(workProjectPath: string, workId: string): Promise<WorkMap>;
   limits(): Promise<ResourceLimits>;
   roleTitle(workProjectPath: string, role: string): Promise<string | null>;
+  /** Имя агента Parley по `stem` для отказа второму Run; нет — в тексте остаётся `stem`. */
+  agentName?(stem: string): string | null;
   /** Этап 2: `RecipeStarter.start` — тот же экземпляр, что у `/agent/recipes`. */
   startRecipe(input: StartRecipeInput): Promise<StartRecipeResult>;
   /** Имя рецепта из каталога хоста (как `recipes.list`); нет такого или он битый — `null`. */
@@ -189,8 +191,24 @@ const failedAfterTries = (cause: HostText): HostText => ({
   english: hostText('boardFailedAfterTries', { max: BOARD_RETRIES_MAX, cause: cause.english }).english,
   in: (locale) => hostText('boardFailedAfterTries', { max: BOARD_RETRIES_MAX, cause: cause.in(locale) }).in(locale),
 });
+const startFailed = (cause: HostText): HostText => ({
+  english: hostText('boardStartFailed', { cause: cause.english }).english,
+  in: (locale) => hostText('boardStartFailed', { cause: cause.in(locale) }).in(locale),
+});
+const ruleFailed = (cardId: string, cause: HostText): HostText => ({
+  english: hostText('boardRuleFailed', { card: cardId, cause: cause.english }).english,
+  in: (locale) => hostText('boardRuleFailed', { card: cardId, cause: cause.in(locale) }).in(locale),
+});
 /** Причина из внешней ошибки — строка как есть, без перевода. */
 const plain = (text: string): HostText => ({ english: text, in: () => text });
+
+/** Код отказа роли → фраза для человека: сам код (`role-permissions-unavailable`) ему ничего не говорит. */
+const ROLE_REFUSAL = {
+  'role-missing': 'roleRefusedMissing',
+  'role-provider-mismatch': 'roleRefusedProvider',
+  'role-permissions-unavailable': 'roleRefusedPermissions',
+  'role-context-unverified': 'roleRefusedContext',
+} as const satisfies Record<RoleChoiceError['code'], string>;
 
 /** Решение 12: метка записи рецепта — название комнаты; режется имя рецепта, хвост `· <запись>-<попытка>` цел. */
 function recipeLabel(cardId: string, name: string, rowId: string, attempt: number): string {
@@ -349,10 +367,11 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
    */
   function retryOutcome(row: DispatchRow, error: unknown, code: 'provider-unavailable' | 'start-failed'): Outcome {
     const retries = row.retries + 1;
-    const cause = firstLine(message(error)) || 'the start failed';
     if (error instanceof RoleChoiceError) {
-      return { state: 'failed', reason: 'start-failed', detail: cause, notice: stopText(row.cardId, hostText('boardStartFailed', { cause })) };
+      const why = hostText(ROLE_REFUSAL[error.code]);
+      return { state: 'failed', reason: 'start-failed', detail: why.english, notice: stopText(row.cardId, startFailed(why)) };
     }
+    const cause = firstLine(message(error)) || 'the start failed';
     if (retries >= BOARD_RETRIES_MAX) {
       return {
         state: 'failed', reason: 'retries-used', detail: code, patch: { retries },
@@ -1283,7 +1302,10 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   function checkAgentRun(workId: string, role: string): void {
     const live = store.listByState([...ALIVE_STATES]).find(row =>
       row.trigger === 'run' && row.target.kind === 'role' && row.target.role === role);
-    if (live) throw new HostError('conflict', `This agent already has a run on card ${live.cardId}`);
+    if (live) {
+      const stem = role.replace(/^parley:/, '');
+      throw new HostError('conflict', hostText('agentAlreadyWorking', { agent: deps.agentName?.(stem) ?? stem, card: live.cardId }));
+    }
     checkWaiting(workId);
   }
 
@@ -1310,7 +1332,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         if (rule && column) candidates.push({ rule, card, column });
       }
       if (candidates.length === 0) return null;
-      if (candidates.length > 1) throw new HostError('conflict', 'Select the project for this card');
+      if (candidates.length > 1) throw new HostError('conflict', hostText('boardRuleProjectAmbiguous'));
       const { rule, card, column } = candidates[0]!;
       const cardProjectPath = (await sharedProjectPaths(rule.projectPath)).context.projectPath;
       const reviewAt = card.review;
@@ -1347,10 +1369,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       try {
         await dispatcher.startRule(cardId, projectPath, from);
       } catch (error) {
-        const cause = firstLine(message(error)) || 'the start failed';
-        log(`board dispatcher: the column rule of card ${cardId} did not start: ${cause}`);
+        const line = firstLine(message(error));
+        const cause: HostText = line === '' ? hostText('boardStartFailedNoCause')
+          : error instanceof HostError ? { english: line, in: (locale) => firstLine(error.displayMessage(locale)) }
+          : plain(line);
+        log(`board dispatcher: the column rule of card ${cardId} did not start: ${cause.english}`);
         try {
-          deps.notify({ cardId, text: hostText('boardRuleFailed', { card: cardId, cause }) });
+          deps.notify({ cardId, text: ruleFailed(cardId, cause) });
         } catch (notifyError) {
           log(`board dispatcher: could not notify about card ${cardId}: ${message(notifyError)}`);
         }

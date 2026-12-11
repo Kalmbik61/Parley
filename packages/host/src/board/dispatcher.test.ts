@@ -165,6 +165,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     },
     returnCard,
     heldOf: (ref) => held.has(ref.sessionId),
+    agentName: (stem) => (stem === 'reviewer' ? 'Code reviewer' : null),
     readMap: async () => {
       hooks.onReadMap();
       if (hooks.mapGate !== null) await hooks.mapGate;
@@ -698,7 +699,28 @@ describe('board dispatcher: corrections C1–C8', () => {
     t.advance(BOARD_START_DELAY_MS);
     await t.dispatcher.tick();
     expect(t.sessions.create).toHaveBeenCalledTimes(1);
-    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail: 'role-permissions-unavailable', attempts: 1, retries: 0 });
+    expect(t.row(row.id)).toMatchObject({
+      state: 'failed', reason: 'start-failed', detail: 'This role needs permissions (such as read-only) that this provider cannot enforce yet', attempts: 1, retries: 0,
+    });
+    expect(t.notices).toMatchObject([{
+      text: 'Card b-012 stopped: Failed: This role needs permissions (such as read-only) that this provider cannot enforce yet.',
+      ru: 'Карточка b-012 остановлена: Не удалось: Роли нужны ограничения прав (например, «только для чтения»), которые этот провайдер пока не умеет соблюдать.',
+    }]);
+  });
+
+  it.each([
+    ['reviewer', 'Code reviewer'],
+    ['unlisted', 'unlisted'],
+  ])('второй Run агента %s называет его и карточку на языке клиента', async (stem, name) => {
+    const t = setup();
+    const role = `parley:${stem}`;
+    t.store.insert({
+      ...t.row((await t.delegate()).id), id: undefined as never, cardId: 'b-031', trigger: 'run', target: { kind: 'role', role },
+    });
+    let refusal: unknown;
+    try { t.dispatcher.checkAgentRun(WORK, role); } catch (error) { refusal = error; }
+    expect(refusal).toMatchObject({ code: 'conflict', message: `${name} is already working on b-031` });
+    expect((refusal as HostError).displayMessage('ru')).toBe(`Агент ${name} уже работает над карточкой b-031`);
   });
 
   it('C4: clear снимает причину и detail', async () => {
