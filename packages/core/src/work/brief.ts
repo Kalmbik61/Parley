@@ -78,10 +78,14 @@ function tieMarks(map: WorkMap, sessionId: string, mateId: string, ties: CircleT
     if (tie === 'creator') return ['created you'];
     if (tie === 'created') return ['created by you'];
     if (tie === 'swarm') {
-      const queen = map.swarms?.some(
-        (swarm) => swarm.endedAt === null && swarm.queen === mateId && swarm.members.some((member) => member.sessionId === sessionId),
+      const running = (map.swarms ?? []).filter((swarm) => swarm.endedAt === null);
+      const isMemberOf = (swarm: (typeof running)[number], id: string): boolean => swarm.members.some((member) => member.sessionId === id);
+      if (running.some((swarm) => swarm.queen === mateId && isMemberOf(swarm, sessionId))) return ['swarm queen'];
+      // Королева видит и создателя своего роя: участником он не является.
+      const creator = running.some(
+        (swarm) => swarm.queen === sessionId && swarm.creator.kind === 'session' && swarm.creator.sessionId === mateId && !isMemberOf(swarm, mateId),
       );
-      return [queen ? 'swarm queen' : 'swarm member'];
+      return [creator ? 'swarm creator' : 'swarm member'];
     }
     if (tie === 'owner') {
       const owned = map.rooms.filter(

@@ -295,6 +295,34 @@ describe('бриф: круг сессии (спека 2026-12-11, Р2)', () => {
     expect(buildBrief(map, 's-01')).toContain('- s-02 — сессия 1 (swarm member)\n');
   });
 
+  it('создатель роя в брифе королевы помечен создателем, а не участником', () => {
+    const map = loners(3);
+    map.swarms = [{
+      id: 'sw-01',
+      tag: 'Research',
+      creator: { kind: 'session', sessionId: 's-03' },
+      objective: 'Осмотреться',
+      queen: 's-01',
+      members: [
+        { sessionId: 's-01', role: 'queen', n: 1, addedAt: AT, handedAt: null },
+        { sessionId: 's-02', role: 'drone', n: 1, addedAt: AT, handedAt: null },
+      ],
+      status: 'running',
+      createdAt: AT,
+      endedAt: null,
+      result: null,
+      failure: null,
+      seenAt: null,
+      expiredAt: null,
+    }];
+
+    expect(buildBrief(map, 's-01')).toContain('- s-03 — сессия 2 (swarm creator)\n');
+    expect(buildBrief(map, 's-01')).toContain('- s-02 — сессия 1 (swarm member)\n');
+    // Создатель роя, создавший и королеву, несёт обе пометки.
+    map.sessions[0]!.createdBy = 's-03';
+    expect(buildBrief(map, 's-01')).toContain('- s-03 — сессия 2 (created you, swarm creator)\n');
+  });
+
   it('ведущему названы владельцы комнат; участнику той же комнаты — нет', () => {
     const map = loners(3);
     addRoom(map, { title: 'Бэкенд', creator: 'human', ownerId: 's-01', members: ['s-02', 's-03'], lead: 's-02' });
