@@ -5,11 +5,9 @@
  *
  * Агент называет только адрес: работу вкладки задаёт хост по токену сессии (`ref` события), а не аргументы. Открыть можно
  * любой http(s) (`openableTarget`), до окна он доходит без учётных данных (пара `user:pass@` остаётся в памяти main, `basic-auth.ts`); читать и действовать можно на любом сайте
- * (решение владельца 2026-10-20: проверка «только loopback» снята), доступ решают хозяин, пауза панели и выключатель. Раскладка — дело окна:
- * место вкладки, предел страниц панели, повтор уже открытой страницы и тост решает рендерер (`renderer/browser/agent-open.ts`), main
- * просит его событием `browser:agent-open-tab`, ждёт ответ не дольше `AGENT_LIMITS.openMs` и переводит его в ответ агенту.
- * Страницы панелей main знает по реестру (`registerTab`, наполняет окно): по нему работает `tabs` (этап C), доступ к странице
- * решает хозяин из `owners` и пауза панели (`pageOf`). `open` просит окно поставить вкладку, ждёт её регистрации и загрузки (задача 18).
+ * (решение владельца 2026-10-20: проверка «только loopback» снята), доступ решают хозяин, пауза панели и выключатель.
+ * Страницами владеет `PagesPort`: исполнитель не знает, кто их ставит и показывает (страницы окна — `createWindowPages`).
+ * По реестру владельца работает `tabs` (этап C), доступ к странице решает хозяин из `owners` и пауза панели (`pageOf`).
  *
  * Чей браузер получает страницу, решает `ownerOf` по правилу спеки 5.1 и по `owners` события — хозяевам, которых хост
  * вложил по карте работы (3.7, 3.10); хозяин вне списка — `access_denied`. Выбранный хозяин уходит окну в `AgentOpenTab`.
@@ -22,9 +20,9 @@ import path from 'node:path';
 import type { DownloadItem, WebContents } from 'electron';
 import { AGENT_LIMITS, browserAgentArgs } from '@parley/protocol';
 import type { BrowserAgentArgs, BrowserAgentCloseResult, BrowserAgentErrorCode, BrowserAgentDownloadsResult, BrowserAgentNavigateResult, BrowserAgentOpEvent, BrowserAgentOpenResult, BrowserAgentResizeResult, BrowserAgentResult } from '@parley/protocol';
-import { presetSpec, viewportSize } from '../../shared/browser-devtools.js';
+import { presetSpec } from '../../shared/browser-devtools.js';
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
-import type { AgentActivity, AgentOpenTab, AgentOpenTabResult, AgentPageRegistration, AgentResize } from '../../shared/browser-types.js';
+import type { AgentActivity, AgentOpenTabResult, AgentPageRegistration } from '../../shared/browser-types.js';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { S } from '../../shared/strings.js';
 import { splitUrlCredentials, type BasicCredentials } from '../../shared/basic-auth.js';
@@ -39,17 +37,17 @@ import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
 import { CLIENT_CERT_HINT, humanWait, type ClientCert } from './client-cert.js';
 import type { TypingClock } from './human-typing.js';
 import { createAgentCapture } from './agent-capture.js';
-import { createAgentActions, settleLoad, sleep, withNavigation } from './agent-actions.js';
+import { createAgentActions, withNavigation } from './agent-actions.js';
 import { createAgentDom } from './agent-dom.js';
 import { createAgentSettle } from './agent-settle.js';
 import type { AgentCaptureDeps } from './agent-capture.js';
-import { createPageRegistry, listTabs } from './agent-pages.js';
+import { listTabs } from './agent-pages.js';
 import type { PageRecord, PageRegistry } from './agent-pages.js';
 import { createAgentInput } from './agent-input.js';
 import type { InputGuard } from './agent-input.js';
 import { createPageQueue } from './agent-queue.js';
 import { createAgentReads } from './agent-reads.js';
-import { clipUrl, urlForAgent } from './agent-url.js';
+import { urlForAgent } from './agent-url.js';
 import type { Emulation } from './emulation.js';
 import type { Inspector } from './inspector.js';
 
@@ -57,7 +55,32 @@ export { AgentOpError } from './agent-errors.js';
 export { captureSpec } from './agent-capture.js';
 export type { LayoutMetrics } from './agent-pages.js';
 
+/** Владелец страниц для исполнителя: окно (`createWindowPages`) или, позже, сервис main. Живёт в `agent-ops.ts`. */
+export interface PagesPort {
+  registry: PageRegistry;
+  /** Тишина клавиатуры человека и гашение его нажатий; `null` — владельцу не нужны. */
+  typing: Pick<TypingClock, 'idleFor' | 'lend'> | null;
+  /** Ждёт, пока фокус вернётся человеку после операции; `null` — ждать нечего. */
+  focusReturned: ((id: string) => Promise<void>) | null;
+  /** Шаг перед вводом в страницу (сейчас — одолжить фокус окна). */
+  focus(agentId: string): (contents: WebContents, guard: InputGuard) => Promise<void>;
+  open(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>, run: PageRunner['run']): Promise<BrowserAgentOpenResult>;
+  close(request: BrowserAgentOpEvent, contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'close'>): Promise<BrowserAgentCloseResult>;
+  resize(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'resize'>, guard: InputGuard): Promise<BrowserAgentResizeResult>;
+  /** Ставит поверхность страницы в размер снимка. */
+  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void>;
+  /** Ответы окна; у владельца без окна — `null`. */
+  window: {
+    openTabResult(requestId: string, result: AgentOpenTabResult): void;
+    registerTab(e: AgentPageRegistration): void;
+    captureReady(id: string): void;
+    focusReady(id: string, ok: boolean): void;
+  } | null;
+}
+
 export interface AgentOpsDeps {
+  /** Владелец страниц: реестр, фокус, открытие, закрытие, размер и поверхность снимка. */
+  pages: PagesPort;
   /**
    * HTTP basic-auth вкладок (`main/browser/basic-auth.ts`): пара из `user:pass@` адреса агента ложится сюда (только память),
    * а вкладка, ждущая логин человека, отвечает агенту подсказкой, а не ожиданием загрузки. Нет — как раньше, без учётных данных.
@@ -67,12 +90,6 @@ export interface AgentOpsDeps {
   clientCert?: Pick<ClientCert, 'isPending' | 'onPending'>;
   /** «Let agents use the browser» (`UiFile.browser.agentsAllowed`): читается на каждую операцию. */
   agentsAllowed(): Promise<boolean>;
-  /** Просит окно открыть вкладку (`browser:agent-open-tab`); `false` — окно не готово слушать. */
-  openTab(e: AgentOpenTab): boolean;
-  /** Сколько ждать ответа окна; по умолчанию `AGENT_LIMITS.openMs`. Тестам — меньше. */
-  openMs?: number;
-  /** Гость-страница по id её WebContents; `null` — такого нет. */
-  fromId(id: number): WebContents | null;
   inspector: Pick<Inspector, 'snapshot' | 'send' | 'responseBody' | 'onEvent'>;
   emulation: Pick<Emulation, 'current' | 'withTemporary' | 'fitOf'>;
   /** PNG снимка — в `drops/` (`main/drops.ts#saveImage`); `null` — не сохранился. */
@@ -91,8 +108,6 @@ export interface AgentOpsDeps {
   windowHeight?: AgentCaptureDeps['windowHeight'];
   /** DPR экрана окна гостя, см. `AgentCaptureDeps.screenDpr`. */
   screenDpr?: AgentCaptureDeps['screenDpr'];
-  /** Сколько ждать подтверждения окна, что `<webview>` стоит в размере снимка; по умолчанию `AGENT_LIMITS.captureReadyMs`. Тестам — меньше. */
-  captureReadyMs?: number;
   /** Скрипты агента в мире страницы (11): единственный вход `Inspector.sendAgentScript`. */
   scripts: AgentScripts;
   /** Куки и хранилище страницы агента (12). */
@@ -101,18 +116,6 @@ export interface AgentOpsDeps {
   downloads: Pick<AgentDownloads, 'list' | 'dirOf'>;
   /** Окно операции агента (15b): скачивания и выбор файла в нём принадлежат агенту. */
   agentWindow: AgentWindow;
-  /** Тишина клавиатуры человека (15b, рецензия M3). */
-  typing: TypingClock;
-  /** Просит окно поставить фокус на `<webview>` (событие `browser:agent-activity` с `focus`); `false` — окна нет. Только шлёт событие. */
-  requestFocus?(contents: WebContents, id: string): boolean;
-  /** Сколько ждать тишины клавиатуры и ответа окна о фокусе; по умолчанию `AGENT_LIMITS.focusMs`. Тестам — меньше. */
-  focusMs?: number;
-  /** Просит окно поставить размер вкладки (`browser:agent-resize`); `false` — окна нет. Ответа нет: размер видно по `emulation.current`. */
-  resize(e: AgentResize): boolean;
-  /** Шаг ожидания регистрации страницы `open` и размера `resize`; по умолчанию `AGENT_LIMITS.pollMs`. Тестам — меньше. */
-  pollMs?: number;
-  /** Сколько ждать, пока окно поставит размер; по умолчанию `AGENT_LIMITS.resizeMs`. Тестам — меньше. */
-  resizeMs?: number;
   /** Домашняя папка для проверки секретных мест при загрузке файла; по умолчанию `os.homedir()`. Тестам — своя. */
   uploadHome?: string;
 }
@@ -147,7 +150,7 @@ export const NOT_MOUNTED_NOTE = "The workspace is not open in Parley's window, s
 const AGENTS_OFF = `The human turned off agent access to the browser (Settings → Browser → ${S.settings.letAgentsUseBrowser}).`;
 
 /** Пауза панели: общий текст для `pageOf`, `registerTab` и Stop. */
-const PAUSED = 'The human paused agents in this browser panel (paused by the human).';
+export const PAUSED = 'The human paused agents in this browser panel (paused by the human).';
 const STOPPED = 'Stopped by the human: agents are paused in this browser panel (paused by the human).';
 const HUMAN_TYPING = "The human is typing in Parley's window: retry in a moment.";
 const HUMAN_BUSY = 'The human is selecting or annotating on this page: retry in a moment.';
@@ -602,17 +605,17 @@ export function agentViewport(args: BrowserAgentArgs<'resize'>, current: Viewpor
 }
 
 /** Один и тот же размер: `current` отдаёт спеку как есть, но порядок полей не гарантирован. */
-function sameViewport(a: ViewportSpec | null, b: ViewportSpec | null): boolean {
+export function sameViewport(a: ViewportSpec | null, b: ViewportSpec | null): boolean {
   if (a === null || b === null) return a === b;
   if ('preset' in a || 'preset' in b) return 'preset' in a && 'preset' in b && a.preset === b.preset && a.rotated === b.rotated && a.dpr === b.dpr;
   return a.width === b.width && a.height === b.height && a.mobile === b.mobile && a.dpr === b.dpr;
 }
 
 /** Заголовок страницы для ответа: маска и не длиннее 200 знаков (как в `tabs`). */
-const titleForAgent = (title: string): string => redactSecretsInText(redactUrlsInText(title)).slice(0, 200);
+export const titleForAgent = (title: string): string => redactSecretsInText(redactUrlsInText(title)).slice(0, 200);
 
 /** Заметка агенту: окно ответило, но страница ещё не появилась в реестре. */
-const NOT_STARTED_NOTE = 'The page has not started yet; call browser_tabs in a moment.';
+export const NOT_STARTED_NOTE = 'The page has not started yet; call browser_tabs in a moment.';
 
 /**
  * Хозяин для `open` (спека 5.1): с `room` — браузер этой комнаты, если она в `owners`; с `own` — браузер чата сессии;
@@ -638,118 +641,21 @@ export function ownerOf(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'op
 }
 
 export function createAgentOps(deps: AgentOpsDeps): AgentOps {
-  const openMs = deps.openMs ?? AGENT_LIMITS.openMs;
-  const pollMs = deps.pollMs ?? AGENT_LIMITS.pollMs;
-  const resizeMs = deps.resizeMs ?? AGENT_LIMITS.resizeMs;
-  /** Ждущие ответа окна: id просьбы → продолжение. */
-  const pendingOpens = new Map<string, (result: AgentOpenTabResult | 'no_window' | 'timeout') => void>();
-  const registry = createPageRegistry({ fromId: deps.fromId });
-  const focus = createFocusBorrower({ typing: deps.typing, ...(deps.requestFocus === undefined ? {} : { requestFocus: deps.requestFocus }), ...(deps.focusMs === undefined ? {} : { focusMs: deps.focusMs }) });
+  const { pages } = deps;
+  const { registry } = pages;
   const runner = createPageRunner({
     registry,
     agentsAllowed: deps.agentsAllowed,
     activity: deps.activity,
     window: createWindowHooks({ agentWindow: deps.agentWindow, inspector: deps.inspector }),
-    typing: deps.typing,
-    focusReturned: focus.focusReturned,
+    ...(pages.typing === null ? {} : { typing: pages.typing }),
+    ...(pages.focusReturned === null ? {} : { focusReturned: pages.focusReturned }),
     ...(deps.opTimeoutMs === undefined ? {} : { opTimeoutMs: deps.opTimeoutMs }),
   });
   const reads = createAgentReads({ inspector: deps.inspector });
   const dom = createAgentDom({ inspector: deps.inspector });
   const settle = createAgentSettle({ inspector: deps.inspector });
-  const capture = createAgentCapture({ inspector: deps.inspector, emulation: deps.emulation, registry, dom, saveImage: deps.saveImage, image: deps.image, activity: deps.activity, inGuest: deps.inGuest, ...(deps.captureReadyMs === undefined ? {} : { captureReadyMs: deps.captureReadyMs }), ...(deps.guestCallMs === undefined ? {} : { guestCallMs: deps.guestCallMs }), ...(deps.windowHeight === undefined ? {} : { windowHeight: deps.windowHeight }), ...(deps.screenDpr === undefined ? {} : { screenDpr: deps.screenDpr }) });
-
-  function askWindow(event: AgentOpenTab): Promise<AgentOpenTabResult | 'no_window' | 'timeout'> {
-    return new Promise((resolve) => {
-      const done = (result: AgentOpenTabResult | 'no_window' | 'timeout'): void => {
-        clearTimeout(timer);
-        pendingOpens.delete(event.requestId);
-        resolve(result);
-      };
-      const timer = setTimeout(() => done('timeout'), openMs);
-      pendingOpens.set(event.requestId, done);
-      let sent = false;
-      try {
-        sent = deps.openTab(event);
-      } catch {
-        // Окно закрыто посреди вызова — как будто его нет.
-      }
-      if (!sent) done('no_window');
-    });
-  }
-
-  async function openOf(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>): Promise<BrowserAgentOpenResult> {
-    const target = openableTarget(args.url);
-    if (target === null) {
-      throw new AgentOpError('bad_request', 'Only http(s) pages can be opened: pass an absolute URL such as https://example.com/ or http://localhost:5173/.');
-    }
-    const url = target.href;
-    const owner = ownerOf(request, args);
-    const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
-    // Человек приостановил агентов в этой панели: страницу в ней не открываем, как не работаем с уже открытыми (спека 4.8, S5).
-    if (registry.isPaused(workKey, owner)) throw new AgentOpError('access_denied', PAUSED);
-    const answer = await askWindow({ requestId: randomUUID(), workKey, url, sessionId: request.ref.sessionId, session: request.label, owner });
-    if (answer === 'no_window') throw new AgentOpError('window_not_connected', "Parley's window is not ready: ask the human to open it.");
-    if (answer === 'timeout') throw new AgentOpError('timeout', `The window did not place the tab within ${Math.round(openMs / 1000)} s.`);
-    if ('error' in answer) {
-      throw answer.error === 'limit'
-        ? new AgentOpError('bad_request', `This browser panel already has ${AGENT_LIMITS.panelPages} pages, the most Parley allows. Close one of your pages with browser_close, or ask the human to close one.`)
-        : new AgentOpError('window_not_connected', "Parley's window does not know this workspace yet: try again in a moment.");
-    }
-    if ('closed' in answer) throw new AgentOpError('unsupported', 'The window answered the open request as a close.');
-    const agentId = registry.agentIdFor(workKey, answer.tabId);
-    const base = { tab: agentId, owner, url: clipUrl(url), reused: answer.reused };
-    // Пара из адреса — только в память main и только после проверок доступа и ответа окна: за логической страницей (`answer.tabId`),
-    // окно отдаёт её гостю при монтировании, до первой загрузки (`claimCredentials`). Уже смонтированной странице, которую
-    // переиспользует `open`, пара привязывается ниже, к её гостю (и отвечает ждущему вызову человека).
-    const origin = new URL(url).origin;
-    if (target.credentials !== null && !(answer.reused && answer.mounted)) deps.basicAuth?.holdForPage(answer.tabId, origin, target.credentials);
-    if (!answer.mounted) return { ...base, loaded: false, title: '', notes: [NOT_MOUNTED_NOTE] };
-    // Страницу регистрирует окно, когда `<webview>` готов: ждём запись не дольше `openMs`, дальше — загрузку через runner.
-    const until = Date.now() + openMs;
-    while (!registered(request, agentId)) {
-      const left = until - Date.now();
-      if (left <= 0) return { ...base, loaded: false, title: '', notes: [NOT_STARTED_NOTE] };
-      await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, left)));
-    }
-    return runner.run(request, agentId, async (contents, record, guard) => {
-      if (target.credentials !== null && answer.reused) deps.basicAuth?.remember(contents.id, origin, target.credentials);
-      const loaded = await settleLoad(contents, AGENT_LIMITS.loadMs, guard.signal, humanWait(deps.basicAuth, deps.clientCert));
-      const notes = deps.agentWindow.take(`${record.workKey}\n${record.pageId}`);
-      const hints = [
-        ...(deps.basicAuth?.isPending(contents.id) === true ? [BASIC_AUTH_HINT] : []),
-        ...(deps.clientCert?.isPending(contents.id) === true ? [CLIENT_CERT_HINT] : []),
-      ];
-      return { ...base, loaded, title: titleForAgent(contents.getTitle()), notes: [...hints, ...notes] };
-    }, { window: true });
-  }
-
-  /**
-   * `close`: окно закрывает страницу как крестик человека (тот же канал, что `open`, `closePage`); решает окно — у него раскладка
-   * и признак «открыта агентом». Доступ, паузу и `human_busy` проверил `runner.run` до этого.
-   */
-  async function closeOf(request: BrowserAgentOpEvent, contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'close'>): Promise<BrowserAgentCloseResult> {
-    const url = urlForAgent(contents.getURL());
-    const answer = await askWindow({ requestId: randomUUID(), workKey: record.workKey, url: '', sessionId: request.ref.sessionId, session: request.label, owner: record.owner, closePage: record.pageId });
-    if (answer === 'no_window') throw new AgentOpError('window_not_connected', "Parley's window is not ready: ask the human to open it.");
-    if (answer === 'timeout') throw new AgentOpError('timeout', `The window did not close the page within ${Math.round(openMs / 1000)} s.`);
-    if ('error' in answer) {
-      if (answer.error === 'not_agent') throw new AgentOpError('access_denied', `Page ${args.tab} was opened by the human, not by an agent: only the human can close it. Close pages that you opened with browser_open.`);
-      if (answer.error === 'no_page') throw new AgentOpError('no_tab', `Page ${args.tab} is already closed: call browser_tabs.`);
-      throw new AgentOpError('window_not_connected', "Parley's window does not know this workspace yet: try again in a moment.");
-    }
-    return { tab: args.tab, url, done: `Closed ${args.tab}.` };
-  }
-
-  /** Страница агента уже в реестре и у неё есть живой гость. Пауза и чужой хозяин — отказ, как у прочих операций. */
-  function registered(request: BrowserAgentOpEvent, agentId: string): boolean {
-    try {
-      return registry.live(registry.pageOf(request, agentId)) !== null;
-    } catch (error) {
-      if (error instanceof AgentOpError && error.code === 'no_tab') return false;
-      throw error;
-    }
-  }
+  const capture = createAgentCapture({ inspector: deps.inspector, emulation: deps.emulation, registry, dom, saveImage: deps.saveImage, image: deps.image, surface: pages.surface, inGuest: deps.inGuest, ...(deps.guestCallMs === undefined ? {} : { guestCallMs: deps.guestCallMs }), ...(deps.windowHeight === undefined ? {} : { windowHeight: deps.windowHeight }), ...(deps.screenDpr === undefined ? {} : { screenDpr: deps.screenDpr }) });
 
   /** `navigate`: переход методом `webContents`; загрузку ждёт `withNavigation` до `loadMs`. */
   async function navigateOf(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'navigate'>, guard: InputGuard): Promise<BrowserAgentNavigateResult> {
@@ -795,22 +701,6 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     };
   }
 
-  /** `resize`: просит окно, ждёт, пока размер встанет (`emulation.current`), не дольше `resizeMs`. */
-  async function resizeOf(contents: WebContents, args: BrowserAgentArgs<'resize'>, guard: InputGuard): Promise<BrowserAgentResizeResult> {
-    const id = contents.id;
-    const spec = agentViewport(args, deps.emulation.current(id));
-    guard.check();
-    if (!deps.resize({ webContentsId: id, viewport: spec })) throw new AgentOpError('window_not_connected', "Parley's window is not ready: ask the human to open it.");
-    const until = Date.now() + resizeMs;
-    while (!sameViewport(deps.emulation.current(id), spec)) {
-      const left = until - Date.now();
-      if (left <= 0) throw new AgentOpError('timeout', `Parley's window did not apply the size within ${Math.round(resizeMs / 1000)} s.`);
-      await sleep(Math.min(pollMs, left), guard.signal);
-    }
-    const size = spec === null ? null : viewportSize(spec);
-    return { tab: args.tab, url: urlForAgent(contents.getURL()), viewport: size === null ? null : { width: size.width, height: size.height, emulated: true } };
-  }
-
   return {
     async run(request) {
       const schema = ARGS[request.op];
@@ -829,7 +719,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
       try {
         switch (request.op) {
           case 'open':
-            return ok(await openOf(request, parsed.data as BrowserAgentArgs<'open'>));
+            return ok(await pages.open(request, parsed.data as BrowserAgentArgs<'open'>, runner.run));
           case 'tabs':
             return ok(await listTabs(registry, deps, request));
           case 'console': {
@@ -861,7 +751,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
             // Ввод агента: одалживание фокуса знает страницу (`borrow(agentId)`), поэтому ввод и действия — на вызов.
             const actions = createAgentActions({
               inspector: deps.inspector,
-              input: createAgentInput({ inspector: deps.inspector, borrowFocus: focus.borrow(args.tab) }),
+              input: createAgentInput({ inspector: deps.inspector, borrowFocus: pages.focus(args.tab) }),
               dom,
               emulation: deps.emulation,
               window: deps.agentWindow,
@@ -879,7 +769,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
           }
           case 'resize': {
             const args = parsed.data as BrowserAgentArgs<'resize'>;
-            return ok(await runner.run(request, args.tab, (contents, _record, guard) => resizeOf(contents, args, guard), { changes: true }));
+            return ok(await runner.run(request, args.tab, (contents, record, guard) => pages.resize(contents, record, args, guard), { changes: true }));
           }
           case 'evaluate': {
             const args = parsed.data as BrowserAgentArgs<'evaluate'>;
@@ -899,7 +789,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
           }
           case 'close': {
             const args = parsed.data as BrowserAgentArgs<'close'>;
-            return ok(await runner.run(request, args.tab, (contents, record) => closeOf(request, contents, record, args), { changes: true }));
+            return ok(await runner.run(request, args.tab, (contents, record) => pages.close(request, contents, record, args), { changes: true }));
           }
           case 'downloads': {
             // Без страницы, как `tabs`: список и папка сессии запроса.
@@ -916,24 +806,22 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
       }
     },
     openTabResult(requestId, result) {
-      pendingOpens.get(requestId)?.(result);
+      pages.window?.openTabResult(requestId, result);
     },
     registerTab(e) {
-      registry.register(e);
-      // Страница закрыта: пара, ждавшая её монтирования, не нужна (basic-auth).
-      if (e.kind === 'gone') deps.basicAuth?.dropPage(e.pageId);
+      pages.window?.registerTab(e);
       // «Pause agents» посреди операции: идущие операции панели обрываются, как при Stop.
       if (e.kind === 'paused' && e.paused) runner.stopPanel(e.workKey, e.owner, new AgentOpError('access_denied', PAUSED));
     },
     captureReady(id) {
-      capture.captureReady(id);
+      pages.window?.captureReady(id);
     },
     stop(webContentsId) {
       const record = registry.pauseFor(webContentsId);
       if (record !== null) runner.stopPanel(record.workKey, record.owner, new AgentOpError('access_denied', STOPPED));
     },
     focusReady(id, ok) {
-      focus.focusReady(id, ok);
+      pages.window?.focusReady(id, ok);
     },
     accessChanged(allowed) {
       runner.accessChanged(allowed);

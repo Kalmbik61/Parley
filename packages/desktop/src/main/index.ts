@@ -37,7 +37,8 @@ import { assistantGender, type UiFile } from '../shared/ui-types.js';
 import { createAgentDownloads } from './browser/agent-downloads.js';
 import { createAgentScripts } from './browser/agent-evaluate.js';
 import { createAgentStorage } from './browser/agent-storage.js';
-import { createAgentOps, routeDownload, type AgentOps } from './browser/agent-ops.js';
+import { routeDownload, type AgentOps } from './browser/agent-ops.js';
+import { createWindowAgentOps } from './browser/window-pages.js';
 import { createAgentWindow } from './browser/agent-window.js';
 import { createTypingClock } from './browser/human-typing.js';
 import { createAnnotate } from './browser/annotate.js';
@@ -917,7 +918,7 @@ if (!gotLock) {
     // страница ещё грузится (прелоад не подписан) или которое закрыто, просьбу не получит: агенту сразу window_not_connected.
     // `loadedWindows` тут не годится: первый же `<webview>` даёт окну `did-start-loading` (а `did-finish-load` — нет), и признак
     // снимался бы насовсем; главный кадр окна от гостей не зависит.
-    const ops = createAgentOps({
+    const ops = createWindowAgentOps({
       basicAuth,
       clientCert,
       scripts: createAgentScripts({ inspector }),

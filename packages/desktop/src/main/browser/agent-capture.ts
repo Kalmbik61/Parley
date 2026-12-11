@@ -7,13 +7,11 @@
  * страницы, окно ставит `<webview>` в размер снимка и подтверждает это (`captureReady`); main снимает только после подтверждения.
  * fullPage не растит поверхность: страница прокручивается вьюпортом, полосы склеиваются.
  */
-import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import type { BrowserAgentArgs, BrowserAgentOpEvent, BrowserAgentScreenshotResult } from '@parley/protocol';
 import { VIEWPORT_PRESETS, viewportSize } from '../../shared/browser-devtools.js';
 import type { ViewportPreset, ViewportSpec } from '../../shared/browser-devtools.js';
-import type { AgentActivity } from '../../shared/browser-types.js';
 import { AgentOpError } from './agent-errors.js';
 import type { AgentDom } from './agent-dom.js';
 import { urlForAgent } from './agent-url.js';
@@ -80,7 +78,8 @@ export interface AgentCaptureDeps {
   };
   /** Ссылки `eN` и рамка узла: снимок элемента (`ref`). */
   dom: Pick<AgentDom, 'nodeOf' | 'boxOf'>;
-  activity(e: AgentActivity): void;
+  /** Ставит поверхность страницы в размер снимка (`PagesPort.surface`). */
+  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void>;
   /**
    * Код main в мире гостя, изолированном от скриптов страницы (прокрутка fullPage): ответ — значение последнего выражения.
    * `Runtime.evaluate` инспектора закрыт навсегда (список `CDP_ALLOWED`), и этот путь не нарушает запрета: код здесь только
@@ -91,21 +90,14 @@ export interface AgentCaptureDeps {
   windowHeight?(contents: WebContents): number | null;
   /** Сколько ждать один вызов `inGuest` и `screenDpr`; по умолчанию 2 с. Тестам — меньше. */
   guestCallMs?: number;
-  /** Сколько ждать подтверждения окна; по умолчанию `AGENT_LIMITS.captureReadyMs`. Тестам — меньше. */
-  captureReadyMs?: number;
 }
 
 export interface AgentCapture {
   screenshotOf(contents: WebContents, record: PageRecord, request: BrowserAgentOpEvent, args: BrowserAgentArgs<'screenshot'>, signal: AbortSignal): Promise<BrowserAgentScreenshotResult>;
-  /** Окно подтверждает поверхность снимка (`browser:agent-capture-ready`); чужой и поздний id молча игнорируется. */
-  captureReady(id: string): void;
 }
 
 export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
-  const readyMs = deps.captureReadyMs ?? AGENT_LIMITS.captureReadyMs;
   const guestCallMs = deps.guestCallMs ?? GUEST_CALL_MS;
-  /** Ждущие подтверждения окна: id поверхности → продолжение. */
-  const pendingSurfaces = new Map<string, () => void>();
 
   /**
    * Вызов в госте или окне с потолком: отказ по сроку или по отмене операции (если `signal` задан). Задача в очереди
@@ -136,23 +128,6 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
         },
       );
       if (signal?.aborted === true) onAbort();
-    });
-  }
-
-  /** Просит окно поставить `<webview>` в размер снимка и ждёт подтверждения не дольше `readyMs`. */
-  function prepareSurface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void> {
-    const id = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pendingSurfaces.delete(id);
-        reject(new AgentOpError('timeout', `Parley's window did not prepare the page for the screenshot within ${Math.round(readyMs / 1000)} s.`));
-      }, readyMs);
-      pendingSurfaces.set(id, () => {
-        clearTimeout(timer);
-        pendingSurfaces.delete(id);
-        resolve();
-      });
-      deps.activity({ webContentsId: contents.id, session: request.label, op: request.op, phase: 'start', capture: { ...view, id } });
     });
   }
 
@@ -195,7 +170,7 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
     let surfaced = false;
     const ensureSurface = async (): Promise<void> => {
       if (surfaced) return;
-      await prepareSurface(contents, request, view);
+      await deps.surface(contents, request, view);
       surfaced = true;
     };
 
@@ -351,8 +326,5 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
 
   return {
     screenshotOf,
-    captureReady(id) {
-      pendingSurfaces.get(id)?.();
-    },
   };
 }

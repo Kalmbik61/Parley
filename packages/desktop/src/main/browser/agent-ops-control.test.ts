@@ -15,7 +15,8 @@ import type { BrowserAgentDownload, BrowserAgentDownloadsResult, BrowserAgentNav
 import { createAgentStorage } from './agent-storage.js';
 import { createAgentWindow } from './agent-window.js';
 import { createTypingClock } from './human-typing.js';
-import { agentViewport, createAgentOps, createFocusBorrower, createPageRunner, createWindowHooks, NOT_MOUNTED_NOTE, resolveAgentUrl, routeDownload, AgentOpError, type PageUse } from './agent-ops.js';
+import { agentViewport, createFocusBorrower, createPageRunner, createWindowHooks, NOT_MOUNTED_NOTE, resolveAgentUrl, routeDownload, AgentOpError, type PageUse } from './agent-ops.js';
+import { createWindowAgentOps as createAgentOps } from './window-pages.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const WORK = workKey(REF.projectPath, REF.workId);
