@@ -77,8 +77,6 @@ export const MirrorPage = forwardRef<PageView, MirrorPageProps>(function MirrorP
   const live = useRef(props);
   live.current = props;
   const mountedRef = useRef(false);
-  /** Номер последнего нарисованного кадра; у показанной страницы счётчик main растёт с 1. */
-  const lastDrawnRef = useRef(0);
 
   // --- Отправка ввода -------------------------------------------------------------------------------------------
   const queueRef = useRef<PageInputEvent[]>([]);
@@ -136,16 +134,11 @@ export const MirrorPage = forwardRef<PageView, MirrorPageProps>(function MirrorP
   // --- Кадры: подписка стоит раньше первого `pagePresent` (первый кадр main шлёт один раз) ---------------------------
   useEffect(() => {
     let active = true;
-    lastDrawnRef.current = 0;
     const ack = (seq: number): void => {
       if (active) bridge.browser.pageFrameAck(workKey, pageId, seq).catch(warn('pageFrameAck'));
     };
     const draw = async (seq: number, jpeg: Uint8Array): Promise<void> => {
       if (!active) return;
-      if (seq <= lastDrawnRef.current) {
-        ack(seq);
-        return;
-      }
       let bitmap: ImageBitmap;
       try {
         bitmap = await createImageBitmap(new Blob([jpeg as BlobPart], { type: 'image/jpeg' }));
@@ -165,12 +158,12 @@ export const MirrorPage = forwardRef<PageView, MirrorPageProps>(function MirrorP
         if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
         if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
         context.drawImage(bitmap, 0, 0);
-        lastDrawnRef.current = seq;
       }
       bitmap.close();
       ack(seq);
     };
-    // Кадры рисуются по одному в порядке прихода.
+    // Кадры идут одним упорядоченным каналом и рисуются по одному в порядке прихода: номера не сравниваются (main
+    // начинает счёт заново при каждом новом показе, запоздавший кадр прежнего показа не должен глушить новые).
     let chain: Promise<void> = Promise.resolve();
     const unsubscribe = bridge.browser.onPageFrame((frame) => {
       if (frame.workKey !== workKey || frame.pageId !== pageId) return;
@@ -218,7 +211,6 @@ export const MirrorPage = forwardRef<PageView, MirrorPageProps>(function MirrorP
       clearTimeout(timer);
       dropQueue();
       if (shown) {
-        lastDrawnRef.current = 0;
         bridge.browser.pageUnpresent(workKey, pageId).catch(warn('pageUnpresent'));
       }
     };

@@ -255,17 +255,29 @@ describe('MirrorPage: кадры', () => {
     expect(decode).toHaveBeenCalledTimes(1);
   });
 
-  it('кадр с номером не больше нарисованного не рисуется, но подтверждается', async () => {
+  it('кадры 5 и 1 (новый показ после скрытия) оба рисуются по порядку и подтверждаются своими номерами', async () => {
     shownSetup();
-    act(() => bridge.emitPageFrame(frame(5)));
-    await waitFor(() => expect(callsOf('pageFrameAck')).toHaveLength(1));
     act(() => {
       bridge.emitPageFrame(frame(5));
-      bridge.emitPageFrame(frame(4));
+      bridge.emitPageFrame(frame(1));
     });
-    await waitFor(() => expect(callsOf('pageFrameAck')).toHaveLength(3));
-    expect(callsOf('pageFrameAck').map((call) => call.args[2])).toEqual([5, 5, 4]);
+    await waitFor(() => expect(callsOf('pageFrameAck')).toHaveLength(2));
+    expect(callsOf('pageFrameAck').map((call) => call.args[2])).toEqual([5, 1]);
+    expect(drawImage).toHaveBeenCalledTimes(2);
+  });
+
+  it('запоздавший кадр после скрытия рисуется и подтверждается и не глушит следующий кадр с меньшим номером', async () => {
+    const { rerenderWith } = shownSetup();
+    rerenderWith({ visible: false });
+    act(() => bridge.emitPageFrame(frame(57)));
+    await waitFor(() => expect(callsOf('pageFrameAck')).toHaveLength(1));
     expect(drawImage).toHaveBeenCalledTimes(1);
+    rerenderWith({ visible: true });
+    resize(400, 600);
+    act(() => bridge.emitPageFrame(frame(1)));
+    await waitFor(() => expect(callsOf('pageFrameAck')).toHaveLength(2));
+    expect(callsOf('pageFrameAck').map((call) => call.args[2])).toEqual([57, 1]);
+    expect(drawImage).toHaveBeenCalledTimes(2);
   });
 
   it('кадры рисуются по одному в порядке прихода', async () => {
