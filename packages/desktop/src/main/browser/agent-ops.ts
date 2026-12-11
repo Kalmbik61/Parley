@@ -266,6 +266,9 @@ export function createPageRunner(deps: {
    * отпускает её сразу.
    */
   async function revivedGuest(record: PageRecord, agentId: string, use: PageUse, signal: AbortSignal): Promise<WebContents> {
+    // До `ensureLive` и без `await` между ними: живая страница с истёкшей арендой отвечает сразу, и параллельное оживление
+    // другой страницы успело бы выгрузить её как самую давнюю.
+    revival?.touch(record);
     const aborted = new Promise<never>((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
@@ -355,7 +358,6 @@ export function createPageRunner(deps: {
         const aborted = new Promise<never>((_resolve, reject) => {
           control.signal.addEventListener('abort', () => reject(control.signal.reason), { once: true });
         });
-        revival?.touch(record);
         // Незавершённая задача после обрыва не должна оставить необработанный отказ.
         const working = task(contents, record, guard);
         working.catch(() => undefined);
