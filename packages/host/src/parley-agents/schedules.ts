@@ -13,6 +13,7 @@
  * окно их показывает, а починить строку может только правка, которая их проверяет.
  */
 
+import { ensureAgentScheduleSchema } from '@parley/core';
 import { scheduleWhenSchema, type ScheduleExpiryDays, type ScheduleKind, type ScheduleWhen } from '@parley/protocol';
 import type { DatabaseSync } from 'node:sqlite';
 import { RUN_MINUTES_MAX } from './runs.js';
@@ -141,6 +142,8 @@ function fromRaw(row: Raw): AgentSchedule {
 }
 
 export function createScheduleStore(db: DatabaseSync, now: () => number = Date.now): ScheduleStore {
+  // база с уже поднятым `user_version`, но без столбцов (шаг пропущен другой веткой): досоздаём
+  ensureAgentScheduleSchema(db);
   const get = (id: string): AgentSchedule | null => {
     const row = db.prepare('SELECT * FROM agent_schedules WHERE id = ?').get(id) as unknown as Raw | undefined;
     return row === undefined ? null : fromRaw(row);

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { SCHEMA_AGENT_RUN_STEPS } from '../work/db.js';
 
 const INPUT_BYTES = 1024;
 const OUTPUT_BYTES = 2048;
@@ -33,6 +34,8 @@ function utf8Prefix(text: string, maxBytes: number): string {
 }
 
 export function createRunStepsStore(db: DatabaseSync, now: () => number = Date.now) {
+  // база с уже поднятым `user_version`, но без таблицы (шаг пропущен другой веткой): `IF NOT EXISTS` страхует
+  db.exec(SCHEMA_AGENT_RUN_STEPS);
   // Номер, лимит заметок и вставка — один write statement под замком SQLite, общий для всех соединений.
   const insert = db.prepare(`
     INSERT INTO agent_run_steps (run_id, seq, kind, tool, input, output, started_at)

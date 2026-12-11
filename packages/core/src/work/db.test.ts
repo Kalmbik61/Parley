@@ -83,25 +83,6 @@ describe('workDb', () => {
     expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
   });
 
-  it('шаг 22 оставляет старое расписание таймером без привязки к работе', () => {
-    const db = open(':memory:');
-    try {
-      runMigrations(db, MIGRATIONS.slice(0, 21));
-      db.prepare(`
-        INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
-        VALUES ('legacy', 'reviewer', 'hash', '/project', 'Check', 'claude', 45, 10, 'active', '', '', '', '')
-      `).run();
-      runMigrations(db);
-      expect(version(db)).toBe(22);
-      expect(db.prepare('SELECT * FROM agent_schedules WHERE id = ?').get('legacy')).toMatchObject({
-        when_json: null, name: null, kind: 'timer', column_key: null, work_id: null, expires_days: 7, start_without_me: 0,
-        every_minutes: 45, state: 'active',
-      });
-    } finally {
-      db.close();
-    }
-  });
-
   it('шаг 4 создаёт таблицы Assistant Core: idempotency_key уникален, состояния ограничены', () => {
     const db = workDb();
     const names = db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'assistant_%' AND type = 'table' ORDER BY name`).all().map((row) => row['name']);
@@ -539,12 +520,18 @@ describe('реестр миграций', () => {
   });
 
   it('шаг 17 создаёт agent_runs, agent_schedules и индекс agent_runs_schedule; повтор шага на готовой базе не падает', () => {
+    const only17 = open(':memory:');
+    try {
+      runMigrations(only17, MIGRATIONS.slice(0, 17));
+      const names = only17
+        .prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`)
+        .all()
+        .map((row) => String(row['name']));
+      expect(names).toEqual(['agent_runs', 'agent_runs_schedule', 'agent_schedules']);
+    } finally {
+      only17.close();
+    }
     const db = workDb();
-    const names = db
-      .prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`)
-      .all()
-      .map((row) => String(row['name']));
-    expect(names).toEqual(['agent_runs', 'agent_runs_schedule', 'agent_schedules']);
     const index = db.prepare(`PRAGMA index_info('agent_runs_schedule')`).all().map((row) => String(row['name']));
     expect(index).toEqual(['schedule_id', 'created_at']);
     const step = MIGRATIONS[16]!;
@@ -636,7 +623,32 @@ describe('реестр миграций', () => {
     );
   });
 
-  it('база 0.43 (схема 18) сохраняет запись Delegate при добавлении schedule_id', () => {
+  it('шаг 22 оставляет старое расписание таймером без привязки к работе', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 21));
+      db.prepare(`
+        INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+        VALUES ('legacy', 'reviewer', 'hash', '/project', 'Check', 'claude', 45, 10, 'active', '', '', '', '')
+      `).run();
+      runMigrations(db);
+      expect(version(db)).toBe(22);
+      expect(db.prepare('SELECT * FROM agent_schedules WHERE id = ?').get('legacy')).toMatchObject({
+        when_json: null, name: null, kind: 'timer', column_key: null, work_id: null, expires_days: 7, start_without_me: 0,
+        every_minutes: 45, state: 'active',
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('свежая база содержит agent_runs.draft_text', () => {
+    expect(workDb().prepare('PRAGMA table_info(agent_runs)').all()).toContainEqual(
+      expect.objectContaining({ name: 'draft_text', type: 'TEXT', notnull: 0 }),
+    );
+  });
+
+  it('база 0.43 (схема 18) поднимается до последней: строки запусков, расписаний и доски целы; повтор шагов 19–22 не падает', () => {
     const db = open(':memory:');
     try {
       runMigrations(db, MIGRATIONS.slice(0, 18));
@@ -648,11 +660,19 @@ describe('реестр миграций', () => {
         worktree, state, start_at, created_at, updated_at
       ) VALUES ('bd1', '/p', '/p', 'b-001', 'w-0001', 'delegate', '{}', 'claude', 0, 'waiting',
         '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')`);
+      db.exec(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+        VALUES ('r1', 'reviewer', 'hash', '/p', 'task', 'claude', 'manual', 'done', 10, '2026-12-08T00:00:00Z')`);
+      db.exec(`INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+        VALUES ('s1', 'reviewer', 'hash', '/p', 'Check', 'claude', 45, 10, 'active', '', '', '', '')`);
       runMigrations(db);
       expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
-      expect(db.prepare('SELECT id, trigger, schedule_id FROM board_dispatch').get())
-        .toEqual({ id: 'bd1', trigger: 'delegate', schedule_id: null });
-      expect(() => MIGRATIONS[18]!.up(db)).not.toThrow();
+      expect(db.prepare('SELECT id, trigger, schedule_id FROM board_dispatch').all())
+        .toEqual([{ id: 'bd1', trigger: 'delegate', schedule_id: null }]);
+      expect(db.prepare('SELECT id, task, state, draft_text FROM agent_runs').all())
+        .toEqual([{ id: 'r1', task: 'task', state: 'done', draft_text: null }]);
+      expect(db.prepare('SELECT id, task, kind, work_id, every_minutes FROM agent_schedules').all())
+        .toEqual([{ id: 's1', task: 'Check', kind: 'timer', work_id: null, every_minutes: 45 }]);
+      for (const step of MIGRATIONS.slice(18, 22)) expect(() => step.up(db), `шаг ${step.version}`).not.toThrow();
     } finally {
       db.close();
     }
@@ -736,6 +756,17 @@ describe('реестр миграций', () => {
       expect(steps.beginTool('r1', 'list_files')).toBe(51);
       expect(steps.listSteps('r1').filter((step) => step.kind === 'note')).toHaveLength(50);
       expect(steps.addNote('r2', 'другой запуск')).toBe(1);
+    });
+
+    it('база с user_version 22 без agent_run_steps: хранилище создаёт таблицу при открытии, шаг пишется', () => {
+      workDb().exec('DROP TABLE agent_run_steps');
+      closeWorkDb();
+      const db = workDb();
+      expect(pragma('user_version')).toBe(22);
+      insertRun(db, 'r1');
+      const steps = createRunStepsStore(db);
+      expect(steps.addNote('r1', 'written')).toBe(1);
+      expect(steps.listSteps('r1')).toEqual([expect.objectContaining({ output: 'written' })]);
     });
 
     it('шаг 21 сохраняет запуски версии 20 и удаляет только шаги удалённого запуска', () => {

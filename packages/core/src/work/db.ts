@@ -308,6 +308,39 @@ CREATE TABLE IF NOT EXISTS agent_schedules (
 );
 `;
 
+/** Шаги запуска агента. Экспортируется: хранилище шагов выполняет её же при открытии (страховка от пропущенного шага). */
+export const SCHEMA_AGENT_RUN_STEPS = `
+CREATE TABLE IF NOT EXISTS agent_run_steps (
+  run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('tool', 'note')),
+  tool TEXT,
+  ok INTEGER,
+  input TEXT,
+  output TEXT,
+  started_at INTEGER NOT NULL,
+  duration_ms INTEGER,
+  PRIMARY KEY (run_id, seq)
+);`;
+
+/** Столбцы расписаний, которых нет в `SCHEMA_AGENT_RUNS`: правила времени и колонок. */
+const AGENT_SCHEDULE_COLUMNS = [
+  ['when_json', 'TEXT'],
+  ['name', 'TEXT'],
+  ['kind', "TEXT NOT NULL DEFAULT 'timer' CHECK (kind IN ('timer', 'column'))"],
+  ['column_key', 'TEXT'],
+  ['work_id', 'TEXT'],
+  ['expires_days', 'INTEGER NOT NULL DEFAULT 7 CHECK (expires_days IN (7, 30))'],
+  ['start_without_me', 'INTEGER NOT NULL DEFAULT 0 CHECK (start_without_me IN (0, 1))'],
+] as const;
+
+/** Таблица расписаний со всеми столбцами, повторяемо: её зовут шаг 22 и открытие хранилища расписаний. */
+export function ensureAgentScheduleSchema(db: DatabaseSync): void {
+  db.exec(SCHEMA_AGENT_RUNS);
+  const have = new Set(db.prepare('PRAGMA table_info(agent_schedules)').all().map((column) => column['name']));
+  for (const [name, type] of AGENT_SCHEDULE_COLUMNS) if (!have.has(name)) db.exec(`ALTER TABLE agent_schedules ADD COLUMN ${name} ${type}`);
+}
+
 /** Записи диспетчера доски (план доски, задача 1.2): состояния — перечисления в коде хоста, не CHECK. Экспортируется: хранилище выполняет её же при открытии (страховка от пропущенного шага). */
 export const SCHEMA_BOARD_DISPATCH = `
 CREATE TABLE IF NOT EXISTS board_dispatch (
@@ -455,36 +488,14 @@ export const MIGRATIONS: readonly MigrationStep[] = [
     },
   },
   // 21: живые шаги и заметки запуска (Agents v2, задача 9.1).
-  {
-    version: 21,
-    up: (db) => db.exec(`
-      CREATE TABLE IF NOT EXISTS agent_run_steps (
-        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
-        seq INTEGER NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('tool', 'note')),
-        tool TEXT,
-        ok INTEGER,
-        input TEXT,
-        output TEXT,
-        started_at INTEGER NOT NULL,
-        duration_ms INTEGER,
-        PRIMARY KEY (run_id, seq)
-      );
-    `),
-  },
+  { version: 21, up: (db) => db.exec(SCHEMA_AGENT_RUN_STEPS) },
   // 22: правила времени и колонок (Agents v2, задача 10.1).
   {
     version: 22,
-    up: (db) => db.exec(`
-      ALTER TABLE agent_schedules ADD COLUMN when_json TEXT;
-      ALTER TABLE agent_schedules ADD COLUMN name TEXT;
-      ALTER TABLE agent_schedules ADD COLUMN kind TEXT NOT NULL DEFAULT 'timer' CHECK (kind IN ('timer', 'column'));
-      ALTER TABLE agent_schedules ADD COLUMN column_key TEXT;
-      ALTER TABLE agent_schedules ADD COLUMN work_id TEXT;
-      ALTER TABLE agent_schedules ADD COLUMN expires_days INTEGER NOT NULL DEFAULT 7 CHECK (expires_days IN (7, 30));
-      ALTER TABLE agent_schedules ADD COLUMN start_without_me INTEGER NOT NULL DEFAULT 0 CHECK (start_without_me IN (0, 1));
-      CREATE INDEX IF NOT EXISTS board_dispatch_schedule ON board_dispatch (schedule_id, created_at);
-    `),
+    up: (db) => {
+      ensureAgentScheduleSchema(db);
+      db.exec('CREATE INDEX IF NOT EXISTS board_dispatch_schedule ON board_dispatch (schedule_id, created_at)');
+    },
   },
 ];
 

@@ -7,9 +7,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { connect } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../test/helpers.js';
-import { agentColor, agentFileText, agentsDir, createRunStepsStore, processStartedAt, readGlobalParleyMd, workDb } from '@parley/core';
+import { agentColor, agentFileText, agentsDir, closeWorkDb, createRunStepsStore, processStartedAt, readGlobalParleyMd, workDb } from '@parley/core';
 import type { Params } from '@parley/protocol';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { HostAlreadyRunning, SocketPathTooLong, startHost } from './host.js';
@@ -59,6 +59,55 @@ describe('startHost', () => {
     } finally {
       client.close();
     }
+  });
+
+  /** База нового дома со всеми шагами схемы, испорченная до запуска хоста. */
+  async function homeWithDb(sql: string): Promise<string> {
+    const home = await tempTrackedHome();
+    vi.stubEnv('PARLEY_HOME', home);
+    try {
+      workDb().exec(sql);
+      closeWorkDb();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    return home;
+  }
+
+  async function runSteps(running: RunningHost, runId: string): Promise<unknown> {
+    const client = connectRaw(running.paths.socket);
+    try {
+      await waitConnected(client.socket);
+      await hello(client, await readFile(running.paths.token, 'utf8'));
+      client.send({ id: 101, method: 'agents.runSteps', params: { runId } });
+      let response = await client.next();
+      while (response.id !== 101) response = await client.next();
+      return response.result;
+    } finally {
+      client.close();
+    }
+  }
+
+  it('creates the missing run step table in a database already at schema 22', async () => {
+    const home = await homeWithDb('DROP TABLE agent_run_steps');
+    const running = await startHost({ home });
+    hosts.push(running);
+
+    expect(workDb().prepare(`SELECT name FROM sqlite_master WHERE name = 'agent_run_steps'`).all()).toHaveLength(1);
+    workDb().prepare(`INSERT INTO agent_runs
+      (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+      VALUES ('gap-run', 'reader', '', '/project', 'read', 'claude', 'manual', 'running', 10, ?)`).run(new Date().toISOString());
+    createRunStepsStore(workDb()).addNote('gap-run', 'Reading');
+    expect(await runSteps(running, 'gap-run')).toMatchObject({ steps: [{ output: 'Reading' }] });
+  });
+
+  it('starts without the run step journal when it cannot be opened', async () => {
+    const home = await homeWithDb('DROP TABLE agent_run_steps; CREATE TABLE agent_run_steps (unrelated TEXT)');
+    const running = await startHost({ home });
+    hosts.push(running);
+
+    expect(await runSteps(running, 'any-run')).toEqual({ steps: [] });
+    expect(await readFile(running.paths.log, 'utf8')).toContain('Could not open the agent run step journal');
   });
 
   it('does not advertise Grok Chat or register its RPC methods', async () => {

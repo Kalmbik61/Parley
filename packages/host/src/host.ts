@@ -146,7 +146,7 @@ import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
 import { agentModesFor } from './parley-agents/agent-modes.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
-import { createAgentRuns, createRunJournal } from './parley-agents/runs.js';
+import { createAgentRuns, createRunJournal, type RunJournal } from './parley-agents/runs.js';
 import type { AgentRuns } from './parley-agents/runs.js';
 import { dispatchAgentCard, scheduleNotice } from './methods/parley-agents.js';
 import { createBoardDispatcher } from './board/dispatcher.js';
@@ -634,11 +634,19 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Токены job помощника (план голоса, T1): у каждого job свой токен MCP, токен разговора ему не отдаётся.
   const assistantJobTokens = createJobTokens();
   // Токены и маршрут инструментов автономных запусков агентов (план агентов, 2.3); файловые инструменты и git — `run-tools.ts` (задача 2.4).
-  const runJournal = createRunJournal(
-    sideDb,
-    (runId) => handle.context.broadcast('agents.changed', { what: 'run-steps', runId }),
-    (line) => log.warn(line),
-  );
+  // Журнал шагов — подробности запуска, а не сам запуск: если он не открылся, хост работает без него.
+  const runJournal = ((): RunJournal => {
+    try {
+      return createRunJournal(
+        sideDb,
+        (runId) => handle.context.broadcast('agents.changed', { what: 'run-steps', runId }),
+        (line) => log.warn(line),
+      );
+    } catch (error) {
+      log.error('Could not open the agent run step journal. Steps are not recorded.', { error: String(error) });
+      return { beginTool: () => null, endTool: () => null, addNote: () => null, listSteps: () => [], stop: () => {} };
+    }
+  })();
   handle.context.onShutdown(async () => runJournal.stop());
   const agentRunTokens = createRunTokens();
   // Очередь запусков строится позже (нужны база, готовность провайдеров и сервер хуков); остановка встаёт в очередь хуков раньше закрытия сервера.

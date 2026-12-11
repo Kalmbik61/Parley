@@ -65,6 +65,23 @@ describe('createScheduleStore', () => {
     });
   });
 
+  it('открытие досоздаёт столбцы шага 22 в базе, где версия поднята без них', () => {
+    const db = openMemoryDb();
+    const added = ['when_json', 'name', 'kind', 'column_key', 'work_id', 'expires_days', 'start_without_me'];
+    for (const column of added) db.exec(`ALTER TABLE agent_schedules DROP COLUMN ${column}`);
+    db.prepare(`
+      INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+      VALUES ('old', 'watcher', 'hash', '/work/project', 'Check', 'claude', 60, 10, 'active', ?, ?, ?, ?)
+    `).run(iso(T0), iso(T0), iso(T0), iso(T0));
+
+    const store = createScheduleStore(db);
+
+    expect(store.get('old')).toMatchObject({ state: 'active', kind: 'timer', workId: null, everyMinutes: 60 });
+    store.insert(schedule({ name: 'Nightly' }));
+    expect(store.get('sch-1')).toMatchObject({ name: 'Nightly' });
+    expect(() => createScheduleStore(db)).not.toThrow();
+  });
+
   it('не запускает таймер с битым when_json вместо подмены расписания на интервал', () => {
     const { db, store } = setup();
     store.insert(schedule());
