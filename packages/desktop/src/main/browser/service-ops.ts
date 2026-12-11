@@ -4,7 +4,7 @@
  *
  * Список страниц — в хранилище main (`page-store.ts`), гостей держит реестр (`service-pages.ts`). Гостя страницы без него
  * поднимает исполнитель внутри операции (`revival`), а не этот файл. Окно, клавиатура человека и фокус окна здесь не
- * участвуют: перед вводом странице только включается эмуляция фокуса.
+ * участвуют: перед вводом странице только включается эмуляция фокуса, а новый документ сначала рисует кадр.
  */
 import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
@@ -49,6 +49,10 @@ const SIZE_POLL_MS = 50;
 const SIZE_CALL_MS = 500;
 /** Размер окна документа. Именно окна, а не вёрстки: та у́же на полосу прокрутки, которую страница вправе нарисовать любой. */
 const SIZE_CODE = '[innerWidth, innerHeight]';
+/** Сколько ждать кадр нового документа перед вводом, мс: и таймером внутри страницы, и сам вызов в main. */
+const FRAME_MS = 500;
+/** Два кадра страницы или `FRAME_MS`, если она их не рисует. */
+const FRAME_CODE = `new Promise((done) => { setTimeout(done, ${FRAME_MS}); requestAnimationFrame(() => requestAnimationFrame(() => done())); })`;
 
 export interface ServicePortDeps extends Pick<AgentOpsDeps, 'basicAuth' | 'clientCert' | 'agentWindow' | 'inGuest'> {
   store: PageStore;
@@ -101,6 +105,46 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     } finally {
       settled.abort();
     }
+  }
+
+  /** По гостю: номер его нынешнего документа и номер того, что уже отрисовал кадр. */
+  const frames = new WeakMap<WebContents, { document: number; drawn: number }>();
+
+  function framesOf(contents: WebContents): { document: number; drawn: number } {
+    const known = frames.get(contents);
+    if (known !== undefined) return known;
+    const state = { document: 0, drawn: -1 };
+    frames.set(contents, state);
+    // `did-navigate` бывает только у главного кадра: новый документ ещё ничего не рисовал.
+    contents.on('did-navigate', () => {
+      state.document += 1;
+    });
+    return state;
+  }
+
+  /**
+   * Перед вводом в новый документ ждёт, пока он отрисует кадр: клавиша на неотрисованной странице теряется молча
+   * (Поправка 1). Отказ и молчание страницы — не отказ операции: ввод идёт дальше. Ожидание одно на документ, чем бы оно
+   * ни кончилось: молчащая страница не должна задерживать каждую команду.
+   */
+  async function awaitFrame(contents: WebContents): Promise<void> {
+    const state = framesOf(contents);
+    const { document } = state;
+    if (state.drawn === document) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const silence = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, FRAME_MS);
+        timer.unref();
+      });
+      await Promise.race([deps.inGuest(contents, FRAME_CODE), silence]);
+    } catch {
+      // Страница отказала — см. выше.
+    } finally {
+      clearTimeout(timer);
+    }
+    // Документ мог смениться за время ожидания — тогда отметка достаётся прежнему и ничего не значит.
+    state.drawn = document;
   }
 
   /** Новая страница агента в панели хозяина. */
@@ -199,6 +243,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     focus: () => async (contents) => {
       await deps.inspector.send(contents.id, 'Emulation.setFocusEmulationEnabled', { enabled: true });
     },
+    ready: awaitFrame,
     open: openOf,
     async close(request, args, runner) {
       const record = await runner.access(request, args.tab);

@@ -5,6 +5,9 @@
  *
  * Своей копии списка здесь нет. У реестра на страницу — один объект `PageRecord` (исполнитель держит его всю операцию)
  * и то, чего нет в файле: гость, идущее оживление и время последнего обращения.
+ *
+ * Упавшего гостя заменяет только переход агента (задача 1.6b, `PageRestart`): прочие операции получают отказ, а не
+ * молча перезагруженную страницу.
  */
 import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
@@ -13,6 +16,7 @@ import { ownerKey, ownerOfKey } from '../../shared/browser-panels.js';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey as workKeyOf } from '../../shared/work-keys.js';
 import { AgentOpError } from './agent-errors.js';
+import type { PageRestart } from './agent-ops.js';
 import { accessiblePage, byAgentId, entitled, noPage, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
 import type { BasicAuth } from './basic-auth.js';
 import type { Emulation } from './emulation.js';
@@ -26,6 +30,10 @@ export const PAGE_LEASE_MS = 600_000;
 /** Размер ни разу не показанной страницы (Р7). */
 export const DEFAULT_PAGE_SIZE = { width: 400, height: 900 };
 export const PAGES_BUSY = 'All browser pages Parley can keep loaded are in use. Close pages you opened with browser_close, or retry later.';
+/** Отказ операции на упавшей странице: поднимает её только переход. */
+export const pageCrashed = (id: string): string => `Page ${id} crashed: load it again with browser_navigate (reload: true, or a url), or close it with browser_close.`;
+/** Отказ операции на странице без гостя, у которой нет и адреса. */
+export const pageEmpty = (id: string): string => `Page ${id} has no address yet: give it one with browser_navigate (url).`;
 
 /** Размер страницы без временного размера снимка: `viewport`, иначе последний размер показанной области, иначе `DEFAULT_PAGE_SIZE` (Р7). */
 export function pageSize(page: Pick<StoredPage, 'viewport' | 'size'>): { width: number; height: number } {
@@ -52,8 +60,13 @@ export interface ServicePagesDeps {
 }
 
 export interface ServicePages extends PageRegistry {
-  /** У страницы без гостя создаёт его и ждёт загрузку её адреса. Живая, упавшая и пустая (без адреса) страницы — без действий. */
-  ensureLive(record: PageRecord, signal: AbortSignal): Promise<void>;
+  /**
+   * Готовит гостя странице: без гостя — создаёт его и ждёт загрузку её адреса; живой гость с документом — без действий.
+   * Гость без документа (остался от несостоявшегося перехода) заменяется гостем с адресом. Упавшая страница и страница
+   * без адреса — отказ `tab_not_loaded`. Переход: `restart: 'address'` заменяет и упавшего гостя; `'blank'` даёт гостя
+   * без адреса (его загрузит сам переход) и годного не трогает.
+   */
+  ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void>;
   /** «Загружена заново»: истина один раз после оживления, затем ложь. */
   takeReloaded(record: PageRecord): boolean;
   /** Операция агента на странице: аренда `PAGE_LEASE_MS` считается от неё, время запоминается и у панели. */
@@ -85,6 +98,8 @@ interface Entry {
   guest: ServicePage | null;
   loading: Loading | null;
   reloaded: boolean;
+  /** «Документа нет»: гость создан без адреса, и переход главного кадра ещё не начинался. */
+  blank: boolean;
   /** Последнее обращение: оживление, операция агента, показ или скрытие в окне. От него считается аренда. */
   usedAt: number;
 }
@@ -141,6 +156,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   function drop(entry: Entry): void {
     const { guest } = entry;
     entry.guest = null;
+    entry.blank = false;
     entry.record.webContentsId = null;
     entry.loading?.stop.abort();
     entry.loading = null;
@@ -177,6 +193,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       guest: null,
       loading: null,
       reloaded: false,
+      blank: false,
       usedAt: 0,
     };
     entries.set(key, entry);
@@ -241,6 +258,9 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     contents.once('destroyed', () => {
       if (current()) drop(entry);
     });
+    contents.on('did-start-navigation', (details) => {
+      if (current() && details.isMainFrame && !details.isSameDocument) entry.blank = false;
+    });
     // `did-navigate` бывает только у главного кадра.
     contents.on('did-navigate', (_event, url) => navigated(url));
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
@@ -251,8 +271,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     });
   }
 
-  /** Создаёт гостя и грузит адрес страницы. `stop` — оживление отменили (`drop`). */
-  async function load(entry: Entry, page: StoredPage, stop: AbortSignal): Promise<void> {
+  /** Создаёт гостя и грузит адрес страницы (`blank` — не грузит). `stop` — оживление отменили (`drop`). */
+  async function load(entry: Entry, page: StoredPage, blank: boolean, stop: AbortSignal): Promise<void> {
     const { record } = entry;
     const removed = (): boolean => store.page(record.workKey, record.pageId) === null;
     /** Пока шаг ждал, страницу убрали из хранилища, выгрузили или гость умер. */
@@ -280,6 +300,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       throw lost();
     }
     entry.guest = guest;
+    entry.blank = blank;
     record.webContentsId = guest.contents.id;
     watch(entry, guest);
     // Оба шага — до адреса: пара нужна уже первому запросу, а размер — первой вёрстке.
@@ -296,27 +317,69 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
         throw lost();
       }
     }
-    await loadAddress(guest.contents, page.url, loadMs, stop);
-    if (stop.aborted || removed()) {
-      // У отменённого оживления гостя уже забрали, а на странице может идти следующее.
-      if (entry.guest === guest) drop(entry);
-      throw lost();
+    if (!blank) {
+      await loadAddress(guest.contents, page.url, loadMs, stop);
+      if (stop.aborted || removed()) {
+        // У отменённого оживления гостя уже забрали, а на странице может идти следующее.
+        if (entry.guest === guest) drop(entry);
+        throw lost();
+      }
     }
-    entry.reloaded = true;
+    // Гость без адреса — не «загружена заново»: страницу сейчас уведёт на новый адрес сам агент.
+    entry.reloaded = !blank;
     entry.usedAt = now();
   }
 
-  function revive(entry: Entry, page: StoredPage): Loading {
+  function revive(entry: Entry, page: StoredPage, blank: boolean): Loading {
     const stop = new AbortController();
     const loading: Loading = { stop, done: Promise.resolve() };
     // До первого await: страница уже занимает место, а следующий вызов ждёт это же оживление.
     entry.loading = loading;
-    loading.done = load(entry, page, stop.signal).finally(() => {
+    loading.done = load(entry, page, blank, stop.signal).finally(() => {
       if (entry.loading === loading) entry.loading = null;
     });
     // Все ждущие могли уйти по своим сигналам.
     loading.done.catch(() => undefined);
     return loading;
+  }
+
+  /**
+   * Гость страницы, у которой оживление не идёт: `null` — годится нынешний, иначе начатое оживление нового.
+   * Отказывает упавшей странице без перехода и странице без адреса, которой гость нужен с адресом.
+   */
+  function prepare(entry: Entry, page: StoredPage, restart: PageRestart | undefined): Loading | null {
+    const contents = entry.guest?.contents;
+    if (contents !== undefined && !contents.isDestroyed()) {
+      if (contents.isCrashed()) {
+        if (restart === undefined) throw new AgentOpError('tab_not_loaded', pageCrashed(page.agentId));
+      } else if (!entry.blank || restart === 'blank') {
+        return null;
+      }
+    }
+    // Гостя нет, он упал, уничтожен (а `destroyed` ещё не пришло) или остался без документа.
+    drop(entry);
+    // Без гостя адрес страницы — тот, что в хранилище.
+    entry.record.lastUrl = page.url;
+    const blank = restart === 'blank';
+    if (!blank && page.url === '') throw new AgentOpError('tab_not_loaded', pageEmpty(page.agentId));
+    makeRoom();
+    return revive(entry, page, blank);
+  }
+
+  async function ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void> {
+    signal.throwIfAborted();
+    const stored = store.page(record.workKey, record.pageId);
+    if (stored === null || stored.page.agentId !== record.agentId) throw noPage(record.agentId);
+    const entry = entryOf(record.workKey, stored.owner, stored.page);
+    // Идущее оживление — раньше проверки гостя: гость появляется до того, как адрес загрузился.
+    const other = entry.loading;
+    if (other !== null) {
+      await raceSignal(other.done, signal);
+      // Чужое оживление кончилось: годится ли его гость этой операции, решается заново.
+      return ensureLive(record, signal, restart);
+    }
+    const loading = prepare(entry, stored.page, restart);
+    if (loading !== null) await raceSignal(loading.done, signal);
   }
 
   return {
@@ -354,24 +417,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       return { records, known: true };
     },
 
-    async ensureLive(record, signal) {
-      signal.throwIfAborted();
-      const stored = store.page(record.workKey, record.pageId);
-      if (stored === null || stored.page.agentId !== record.agentId) throw noPage(record.agentId);
-      const entry = entryOf(record.workKey, stored.owner, stored.page);
-      // Идущее оживление — раньше проверки гостя: гость появляется до того, как адрес загрузился.
-      let { loading } = entry;
-      if (loading === null) {
-        // Упавший гость — тоже гость: о падении скажет исполнитель.
-        if (entry.guest !== null && !entry.guest.contents.isDestroyed()) return;
-        if (stored.page.url === '') return;
-        // Уничтоженный гость, чьё `destroyed` ещё не пришло.
-        drop(entry);
-        makeRoom();
-        loading = revive(entry, stored.page);
-      }
-      await raceSignal(loading.done, signal);
-    },
+    ensureLive,
     takeReloaded(record) {
       const entry = stateOf(record);
       if (entry === undefined || !entry.reloaded) return false;

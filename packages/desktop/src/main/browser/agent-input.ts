@@ -9,6 +9,9 @@
  * `Emulation.setFocusEmulationEnabled` (без неё страница видит `blur` после возврата фокуса). «Одолжено» помнится по
  * `AbortSignal` операции. Без `borrowFocus` (тесты, будущий путь без фокуса) ничего этого не делается.
  *
+ * Странице сервиса перед каждой командой нужен ещё `ready`: ввод в документ, не отрисовавший ни кадра, пропадает молча
+ * (план 2026-12-11-browser-service-pages, Поправка 1). Окно его не задаёт.
+ *
  * Перед каждым шагом — `guard.check()` (Stop, пауза, выключатель, `human_busy`) и `signal.throwIfAborted()`; после
  * одалживания фокуса и перед каждой командой — `guard.keyboardQuiet()` (человек печатает: его нажатие ушло бы в страницу). Обрыв посреди жеста не оставляет страницу с зажатой кнопкой или клавишей: после `mousePressed`
  * уходит один `mouseReleased`, после `keyDown` — один `keyUp`, мимо `guard`.
@@ -121,6 +124,8 @@ export function createAgentInput(deps: {
   inspector: Pick<Inspector, 'send'>;
   /** Бросает `tab_hidden` (окно не поставило фокус), `human_busy` (человек печатает) или `timeout` (клавиатуру держит другая операция); одолжив фокус, зовёт `guard.lendFocus`. */
   borrowFocus?(contents: WebContents, guard: InputGuard): Promise<void>;
+  /** Ждёт, пока документ страницы отрисует кадр; не отказывает. Зовётся перед каждой командой, кроме отпускания мимо guard. */
+  ready?(contents: WebContents): Promise<void>;
 }): AgentInput {
   /** Операции, которым фокус уже одолжен (ключ — signal операции). */
   const focused = new WeakSet<AbortSignal>();
@@ -145,6 +150,12 @@ export function createAgentInput(deps: {
     guard.check();
     guard.signal.throwIfAborted();
     await ensureFocus(contents, guard);
+    if (deps.ready !== undefined) {
+      await deps.ready(contents);
+      // За время ожидания мог прийти Stop, пауза или выключатель.
+      guard.check();
+      guard.signal.throwIfAborted();
+    }
     guard.keyboardQuiet?.();
     await send(contents, method, params);
   }

@@ -55,10 +55,16 @@ export { AgentOpError } from './agent-errors.js';
 export { captureSpec } from './agent-capture.js';
 export type { LayoutMetrics } from './agent-pages.js';
 
+/**
+ * Операция — переход: упавшего гостя владелец заменяет новым. `'blank'` — переход на новый адрес, и прежний адрес гостю
+ * не грузят; `'address'` — переход по самой странице (назад, вперёд, перезагрузка), гостю нужен её адрес.
+ */
+export type PageRestart = 'address' | 'blank';
+
 /** Оживление страницы без гостя — для владельца, который может загрузить её по требованию (`ServicePages`). */
 export interface PageRevival {
   /** Гость страницы жив. Зовётся в очереди страницы, в счёт срока операции; отказ — отказ операции. */
-  ensureLive(record: PageRecord, signal: AbortSignal): Promise<void>;
+  ensureLive(record: PageRecord, signal: AbortSignal, restart?: PageRestart): Promise<void>;
   /** «Страница загружена заново»: истина один раз. */
   takeReloaded(record: PageRecord): boolean;
   /** Операция агента на странице началась или закончилась. */
@@ -76,6 +82,8 @@ export interface PagesPort {
   focusReturned: ((id: string) => Promise<void>) | null;
   /** Шаг перед вводом в страницу: окно одалживает фокус, сервис включает странице эмуляцию фокуса. */
   focus(agentId: string): (contents: WebContents, guard: InputGuard) => Promise<void>;
+  /** Документ страницы отрисовал кадр — зовётся перед каждой командой ввода и не отказывает; `null` — владельцу не нужно. */
+  ready: ((contents: WebContents) => Promise<void>) | null;
   open(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>, run: PageRunner['run']): Promise<BrowserAgentOpenResult>;
   /** Закрытие решает владелец: порт окна — внутри `runner.run`; порт сервиса страницу без гостя закрывает, не загружая её. */
   close(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'close'>, runner: Pick<PageRunner, 'run' | 'access'>): Promise<BrowserAgentCloseResult>;
@@ -193,6 +201,8 @@ export interface PageUse {
   seen?: boolean;
   /** Страницу создал этот же вызов (`open`): заметка «загружена заново» не нужна. */
   created?: boolean;
+  /** Переход (`navigate`), см. `PageRestart`. Без `revival` поле ни на что не влияет. */
+  restart?: PageRestart;
 }
 
 /** 15b: окно операции (перехват выбора файла, скачивания, подавление `browser:focus`); в 15a его нет. */
@@ -282,8 +292,10 @@ export function createPageRunner(deps: {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
     try {
+      // Не переход — третьего аргумента нет совсем.
+      const restart: [restart?: PageRestart] = use.restart === undefined ? [] : [use.restart];
       // `race` остаётся подписан на оживление и после обрыва: его поздний отказ не будет необработанным.
-      await Promise.race([revival?.ensureLive(record, signal), aborted]);
+      await Promise.race([revival?.ensureLive(record, signal, ...restart), aborted]);
       // Обрыв мог прийти между концом оживления и этой строкой, а подписка задачи на уже оборванный сигнал не сработает.
       signal.throwIfAborted();
     } catch (error) {
@@ -749,7 +761,12 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
 
   /** `navigate`: переход методом `webContents`; загрузку ждёт `withNavigation` до `loadMs`. */
   async function navigateOf(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'navigate'>, guard: InputGuard): Promise<BrowserAgentNavigateResult> {
-    const resolved = args.url === undefined ? null : resolveAgentTarget(args.url, contents.getURL());
+    /** От чего считать путь с `/`. Гость, поднятый под этот переход, документа ещё не имеет: тогда — от адреса страницы. */
+    const base = (): string => {
+      const url = contents.getURL();
+      return pages.revival !== null && (url === '' || url === 'about:blank') ? record.lastUrl : url;
+    };
+    const resolved = args.url === undefined ? null : resolveAgentTarget(args.url, base());
     const target = resolved?.href ?? null;
     if (args.url !== undefined && target === null) {
       throw new AgentOpError('bad_request', 'Only http(s) pages can be opened: pass an absolute URL such as https://example.com/, or a path starting with / on the current site.');
@@ -841,7 +858,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
             // Ввод агента: одалживание фокуса знает страницу (`borrow(agentId)`), поэтому ввод и действия — на вызов.
             const actions = createAgentActions({
               inspector: deps.inspector,
-              input: createAgentInput({ inspector: deps.inspector, borrowFocus: pages.focus(args.tab) }),
+              input: createAgentInput({ inspector: deps.inspector, borrowFocus: pages.focus(args.tab), ...(pages.ready === null ? {} : { ready: pages.ready }) }),
               dom,
               emulation: deps.emulation,
               window: deps.agentWindow,
@@ -855,7 +872,8 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
           }
           case 'navigate': {
             const args = parsed.data as BrowserAgentArgs<'navigate'>;
-            return ok(await runner.run(request, args.tab, (contents, record, guard) => navigateOf(contents, record, args, guard), { changes: true, window: true }));
+            const restart: PageRestart = args.url === undefined ? 'address' : 'blank';
+            return ok(await runner.run(request, args.tab, (contents, record, guard) => navigateOf(contents, record, args, guard), { changes: true, window: true, restart }));
           }
           case 'resize': {
             const args = parsed.data as BrowserAgentArgs<'resize'>;

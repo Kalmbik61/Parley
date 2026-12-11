@@ -22,7 +22,7 @@ import type { Inspector } from './inspector.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
 import { BACKGROUND_NOTE, createServiceAgentOps, createServicePort } from './service-ops.js';
-import { createServicePages, PAGES_BUSY } from './service-pages.js';
+import { createServicePages, PAGES_BUSY, pageCrashed, pageEmpty } from './service-pages.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const WORK = workKey(REF.projectPath, REF.workId);
@@ -60,8 +60,12 @@ function fakeGuest(id: number, log: string[], behaviour: { loading: boolean; zoo
     loadURL: vi.fn((next: string): Promise<void> => {
       url = next;
       log.push(`loadURL ${next}`);
+      emitter.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
       return behaviour.load();
     }),
+    reload: vi.fn(),
+    reloadIgnoringCache: vi.fn(),
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false, goBack: vi.fn(), goForward: vi.fn() },
     isLoading: () => loading,
     finishLoading: () => {
       loading = false;
@@ -879,3 +883,191 @@ describe('tabs и ввод', () => {
     expect(lendFocus).not.toHaveBeenCalled();
   });
 });
+
+describe('ввод на странице сервиса: первый ввод в документ ждёт кадр (задача 1.6b)', () => {
+  const PRESS = { tab: 't1', action: 'press', key: 'Enter' };
+  const OK = { ok: true };
+
+  /** Открытая страница; в `log` кадр записывается строкой `frame`. */
+  async function opened() {
+    const ctx = setup();
+    await ctx.open();
+    ctx.inGuest.mockImplementation(async () => {
+      ctx.log.push('frame');
+      return undefined;
+    });
+    ctx.log.length = 0;
+    return ctx;
+  }
+
+  /** Что дошло до страницы из ввода и ожидания кадра. */
+  const inputSteps = (log: string[]): string[] => log.filter((line) => line === 'frame' || line.startsWith('send Input.'));
+
+  it('первый ввод ждёт кадр один раз и до первой команды Input, второй — не ждёт; после did-navigate — снова ждёт', async () => {
+    const { run, log, inGuest, host } = await opened();
+
+    await expect(run('action', PRESS)).resolves.toMatchObject(OK);
+    expect(inputSteps(log)).toEqual(['frame', 'send Input.dispatchKeyEvent', 'send Input.dispatchKeyEvent']);
+    expect(inGuest.mock.calls).toEqual([[host.guests[0], expect.stringContaining('requestAnimationFrame(() => requestAnimationFrame(')]]);
+
+    await expect(run('action', PRESS)).resolves.toMatchObject(OK);
+    expect(inGuest).toHaveBeenCalledTimes(1);
+
+    host.guests[0]!.emit('did-navigate', {}, PAGE, 200, 'OK');
+    log.length = 0;
+    await expect(run('action', PRESS)).resolves.toMatchObject(OK);
+    expect(inputSteps(log)).toEqual(['frame', 'send Input.dispatchKeyEvent', 'send Input.dispatchKeyEvent']);
+  });
+
+  it('каждая операция ввода включает эмуляцию фокуса до первой команды Input', async () => {
+    const { run, log } = await opened();
+
+    for (let i = 0; i < 2; i += 1) {
+      log.length = 0;
+      await expect(run('action', PRESS)).resolves.toMatchObject(OK);
+      expect(log.indexOf('send Emulation.setFocusEmulationEnabled')).toBeGreaterThan(-1);
+      expect(log.indexOf('send Emulation.setFocusEmulationEnabled')).toBeLessThan(log.indexOf('send Input.dispatchKeyEvent'));
+    }
+  });
+
+  it('документ сменился за время ожидания — отметка не ставится, следующая команда ждёт снова', async () => {
+    const { run, inGuest, host } = await opened();
+    inGuest.mockImplementationOnce(async () => {
+      host.guests[0]!.emit('did-navigate', {}, PAGE, 200, 'OK');
+      return undefined;
+    });
+
+    await expect(run('action', PRESS)).resolves.toMatchObject(OK);
+    // keyDown ждал прежний документ, keyUp — уже новый.
+    expect(inGuest).toHaveBeenCalledTimes(2);
+  });
+
+  it('inGuest отказывает — ввод проходит, операция не отказывает', async () => {
+    const { run, inGuest, log } = await opened();
+    inGuest.mockRejectedValue(new Error('Script failed to execute'));
+
+    await expect(run('action', PRESS)).resolves.toMatchObject(OK);
+    expect(inputSteps(log)).toEqual(['send Input.dispatchKeyEvent', 'send Input.dispatchKeyEvent']);
+    expect(inGuest).toHaveBeenCalledTimes(1);
+  });
+
+  it('inGuest молчит — ввод проходит через 500 мс, и вторая команда уже не ждёт', async () => {
+    const { run, inGuest, log } = await opened();
+    inGuest.mockImplementation(() => new Promise<never>(() => {}));
+    vi.useFakeTimers();
+    const answer = run('action', PRESS);
+
+    await vi.advanceTimersByTimeAsync(499);
+    expect(inputSteps(log)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(inputSteps(log)).toEqual(['send Input.dispatchKeyEvent', 'send Input.dispatchKeyEvent']);
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.settleMs);
+    await expect(answer).resolves.toMatchObject(OK);
+  });
+
+  it('действие на странице, которую человек ни разу не видел, проходит', async () => {
+    const { run, log } = setup();
+    added();
+
+    await expect(run('action', PRESS)).resolves.toMatchObject({ ok: true, result: { tab: 't1' } });
+    expect(log).toContain('send Input.dispatchKeyEvent');
+  });
+
+  it('два ввода в две страницы идут одновременно: вторая не ждёт первую и не получает human_busy', async () => {
+    const { open, run, send } = setup();
+    await open();
+    await open(`${SITE}/b`);
+    const answers = send.getMockImplementation()!;
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    send.mockImplementation(async (id, method, params) => {
+      if (id === 100 && method === 'Input.dispatchKeyEvent') await held;
+      return answers(id, method, params);
+    });
+    let firstDone = false;
+    const first = run('action', PRESS).then((result) => {
+      firstDone = true;
+      return result;
+    });
+    await vi.waitFor(() => expect(send.mock.calls.some(([id, method]) => id === 100 && method === 'Input.dispatchKeyEvent')).toBe(true));
+
+    await expect(run('action', { ...PRESS, tab: 't2' })).resolves.toMatchObject(OK);
+    expect(firstDone).toBe(false);
+    release();
+    await expect(first).resolves.toMatchObject(OK);
+  });
+});
+
+describe('navigate на странице без гостя, упавшей и пустой (задача 1.6b)', () => {
+  const navigated = (url: string, notes: string[] = []): unknown => ({ ok: true, result: { tab: 't1', url, title: 'Settings', loaded: true, notes } });
+
+  it('url на странице без гостя: прежний адрес не грузится, заметки «загружена заново» нет', async () => {
+    const { run, host } = setup();
+    added();
+
+    await expect(run('navigate', { tab: 't1', url: `${SITE}/b` })).resolves.toStrictEqual(navigated(`${SITE}/b`));
+    expect(host.create).toHaveBeenCalledTimes(1);
+    expect(host.guests[0]!.loadURL.mock.calls).toEqual([[`${SITE}/b`]]);
+  });
+
+  it('путь от / на странице без гостя считается от её адреса', async () => {
+    const { run, host } = setup();
+    added();
+
+    await expect(run('navigate', { tab: 't1', url: '/b?x=1' })).resolves.toStrictEqual(navigated(`${SITE}/b?x=1`));
+    expect(host.guests[0]!.loadURL.mock.calls).toEqual([[`${SITE}/b?x=1`]]);
+  });
+
+  it('reload поднимает упавшую страницу: новый гость с её адресом, заметка о перезагрузке', async () => {
+    const { open, run, host } = setup();
+    await open();
+    host.guests[0]!.crash();
+
+    await expect(run('navigate', { tab: 't1', reload: true })).resolves.toStrictEqual(navigated(PAGE, [PAGE_RELOADED_NOTE]));
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.guests[1]!.loadURL.mock.calls).toEqual([[PAGE]]);
+    expect(host.guests[1]!.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('url на упавшей странице: новый гость грузит только новый адрес', async () => {
+    const { open, run, host } = setup();
+    await open();
+    host.guests[0]!.crash();
+
+    await expect(run('navigate', { tab: 't1', url: `${SITE}/b` })).resolves.toStrictEqual(navigated(`${SITE}/b`));
+    expect(host.guests[1]!.loadURL.mock.calls).toEqual([[`${SITE}/b`]]);
+  });
+
+  it('snapshot на упавшей странице — tab_not_loaded с советом перейти', async () => {
+    const { open, run, host } = setup();
+    await open();
+    host.guests[0]!.crash();
+
+    await expect(run('snapshot', { tab: 't1' })).resolves.toEqual(refusal('tab_not_loaded', pageCrashed('t1')));
+    expect(host.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('пустая страница: snapshot — tab_not_loaded со своим текстом, navigate с url проходит', async () => {
+    const { run, host } = setup();
+    added('');
+
+    await expect(run('snapshot', { tab: 't1' })).resolves.toEqual(refusal('tab_not_loaded', pageEmpty('t1')));
+    expect(host.create).not.toHaveBeenCalled();
+    await expect(run('navigate', { tab: 't1', url: PAGE })).resolves.toStrictEqual(navigated(PAGE));
+    expect(host.guests[0]!.loadURL.mock.calls).toEqual([[PAGE]]);
+  });
+
+  it('несостоявшийся переход: следующая операция заменяет гостя без документа гостем с адресом и говорит о перезагрузке', async () => {
+    const { run, host } = setup();
+    added();
+    await expect(run('navigate', { tab: 't1', url: 'file:///etc/hosts' })).resolves.toMatchObject({ ok: false, error: { code: 'bad_request' } });
+    expect(host.guests[0]!.loadURL).not.toHaveBeenCalled();
+
+    await expect(run('resize', { tab: 't1', width: 800, height: 600 })).resolves.toMatchObject({ ok: true, result: { notes: [PAGE_RELOADED_NOTE] } });
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.guests[1]!.loadURL.mock.calls).toEqual([[PAGE]]);
+  });
+});
+

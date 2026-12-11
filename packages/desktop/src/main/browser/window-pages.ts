@@ -208,6 +208,7 @@ export function createWindowPages(deps: WindowPagesDeps): PagesPort {
     typing: deps.typing,
     focusReturned: focus.focusReturned,
     focus: focus.borrow,
+    ready: null,
     open: openOf,
     close: (request, args, runner) => runner.run(request, args.tab, (contents, record) => closeOf(request, contents, record, args), { changes: true }),
     resize: (contents, _record, args, guard) => resizeOf(contents, args, guard),

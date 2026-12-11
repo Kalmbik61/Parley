@@ -9,7 +9,7 @@ import type { AgentActivity } from '../../shared/browser-types.js';
 import { workKey } from '../../shared/work-keys.js';
 import { accessiblePage, type PageRecord, type PageRegistry } from './agent-pages.js';
 import { createAgentWindow } from './agent-window.js';
-import { AgentOpError, createAgentOps, createPageRunner, PAGE_RELOADED_NOTE, type PagesPort, type PageUse } from './agent-ops.js';
+import { AgentOpError, createAgentOps, createPageRunner, PAGE_RELOADED_NOTE, type PageRevival, type PagesPort, type PageUse } from './agent-ops.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const WORK = workKey(REF.projectPath, REF.workId);
@@ -43,7 +43,7 @@ function setup(options: { opTimeoutMs?: number } = {}) {
     state.reloaded = true;
   };
   const revival = {
-    ensureLive: vi.fn<(record: PageRecord, signal: AbortSignal) => Promise<void>>(async () => {
+    ensureLive: vi.fn<PageRevival['ensureLive']>(async () => {
       log.push('ensureLive');
       load();
     }),
@@ -119,6 +119,16 @@ describe('страница без гостя поднимается внутри
     expect(ctx.task).toHaveBeenCalledWith(ctx.guest, ctx.record, expect.anything());
 
     await expect(ctx.run()).resolves.toEqual({ tab: 't1' });
+  });
+
+  it('переход передаёт оживлению свой restart; прочие операции — без третьего аргумента', async () => {
+    const ctx = setup();
+    await ctx.run({ restart: 'blank' });
+    expect(ctx.revival.ensureLive.mock.lastCall).toEqual([ctx.record, expect.any(AbortSignal), 'blank']);
+    await ctx.run({ restart: 'address' });
+    expect(ctx.revival.ensureLive.mock.lastCall).toEqual([ctx.record, expect.any(AbortSignal), 'address']);
+    await ctx.run({ changes: true });
+    expect(ctx.revival.ensureLive.mock.lastCall).toHaveLength(2);
   });
 
   it('заметка идёт первой, прежние заметки ответа — следом', async () => {
@@ -331,6 +341,7 @@ describe('createAgentOps', () => {
       revival: ctx.revival,
       typing: null,
       focusReturned: null,
+      ready: null,
       close,
     } as unknown as PagesPort;
     const ops = createAgentOps({ pages, agentsAllowed: async () => true, activity: () => undefined, agentWindow: createAgentWindow(), inspector: {} as never } as unknown as Parameters<typeof createAgentOps>[0]);

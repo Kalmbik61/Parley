@@ -3,6 +3,7 @@ import type { WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentOpError } from './agent-errors.js';
 import { createAgentInput, inputPoint, keySpec, modifierMask, viewPoint, type MouseStep } from './agent-input.js';
+import type { Inspector } from './inspector.js';
 
 describe('точка ввода и клавиши (этап 0, 0.4; спайк D, В6)', () => {
   it('inputPoint: без эмуляции — как есть; эмуляция — × scale; мобильная — × scale ÷ zoom', () => {
@@ -171,5 +172,79 @@ describe('AgentInput (Фокус ревью 1)', () => {
     expect(zoomed.x).toBeCloseTo(240);
     expect(zoomed.y).toBeCloseTo(276);
     expect(viewPoint({ x: 200, y: 230 }, { scale: 0.6, mobile: true }, 2)).toEqual({ x: 120, y: 138 }); // мобильная: масштаб страницы на раскладку не влияет
+  });
+});
+
+describe('AgentInput с ready: документ страницы сервиса рисует кадр до ввода (задача 1.6b)', () => {
+  function setup() {
+    const order: string[] = [];
+    const inspector = {
+      send: vi.fn(async (_id: number, method: string, params?: Record<string, unknown>) => {
+        order.push(typeof params?.type === 'string' ? params.type : method);
+        return {};
+      }),
+    };
+    const ready = vi.fn<(contents: WebContents) => Promise<void>>(async () => {
+      order.push('ready');
+    });
+    const input = createAgentInput({
+      inspector: inspector as unknown as Pick<Inspector, 'send'>,
+      borrowFocus: async () => {
+        order.push('borrow');
+      },
+      ready,
+    });
+    const controller = new AbortController();
+    const guard = {
+      signal: controller.signal,
+      check: vi.fn(() => controller.signal.throwIfAborted()),
+      keyboardQuiet: vi.fn(() => {
+        order.push('quiet');
+      }),
+    };
+    const contents = { id: 7 } as unknown as WebContents;
+    return { order, ready, input, controller, guard, contents };
+  }
+
+  it('зовётся после шага фокуса и перед каждой командой Input, раньше проверки тишины', async () => {
+    const { order, input, guard, contents, ready } = setup();
+    await input.text(contents, 'Ann', guard);
+    await input.key(contents, keySpec('Enter')!, 0, guard);
+    await input.mouse(contents, [{ type: 'mouseMoved', x: 1, y: 2 }], 0, guard);
+    expect(order).toEqual([
+      'borrow', 'Emulation.setFocusEmulationEnabled',
+      'ready', 'quiet', 'Input.insertText',
+      'ready', 'quiet', 'keyDown',
+      'ready', 'quiet', 'keyUp',
+      'ready', 'quiet', 'mouseMoved',
+    ]);
+    expect(ready).toHaveBeenCalledWith(contents);
+  });
+
+  it('Stop пришёл, пока страница рисовала кадр, — guard.check после ожидания обрывает ввод', async () => {
+    const { order, input, controller, guard, contents, ready } = setup();
+    ready.mockImplementationOnce(async () => {
+      controller.abort(new AgentOpError('access_denied', 'Stopped by the human (paused by the human).'));
+    });
+    await expect(input.text(contents, 'Ann', guard)).rejects.toMatchObject({ code: 'access_denied' });
+    expect(order).toEqual(['borrow', 'Emulation.setFocusEmulationEnabled']);
+  });
+
+  it.each([
+    ['кнопки', 'mousePressed', 'mouseReleased'],
+    ['клавиши', 'keyDown', 'keyUp'],
+  ])('отпускание %s мимо guard кадра не ждёт', async (name, down, up) => {
+    const { order, input, controller, guard, contents, ready } = setup();
+    ready.mockImplementation(async () => {
+      if (order.includes(down)) controller.abort(new AgentOpError('access_denied', 'Stopped by the human.'));
+    });
+    const gesture =
+      name === 'клавиши'
+        ? input.key(contents, keySpec('b')!, 0, guard)
+        : input.mouse(contents, [{ type: 'mousePressed', x: 1, y: 2, button: 'left', clickCount: 1 }, { type: 'mouseReleased', x: 1, y: 2, button: 'left', clickCount: 1 }], 0, guard);
+    await expect(gesture).rejects.toMatchObject({ code: 'access_denied' });
+    expect(order.filter((step) => step === up)).toHaveLength(1);
+    // Два вызова — перед нажатием и перед отпусканием по guard; третьего, ради отпускания мимо него, нет.
+    expect(ready).toHaveBeenCalledTimes(2);
   });
 });

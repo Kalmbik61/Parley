@@ -15,7 +15,8 @@ import { workKey } from '../../shared/work-keys.js';
 import type { PageRecord } from './agent-pages.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
-import { createServicePages, DEFAULT_PAGE_SIZE, PAGE_LEASE_MS, PAGES_BUSY, pageSize, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
+import type { PageRestart } from './agent-ops.js';
+import { createServicePages, DEFAULT_PAGE_SIZE, PAGE_LEASE_MS, PAGES_BUSY, pageCrashed, pageEmpty, pageSize, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
 
 const SESSION: BrowserOwner = { kind: 'session', sessionId: 's-01' };
 const OTHER: BrowserOwner = { kind: 'session', sessionId: 's-02' };
@@ -278,23 +279,21 @@ describe('реестр сервиса: оживление', () => {
     expect(host.guests[0]!.loadURL).toHaveBeenCalledTimes(1);
   });
 
-  it('живая и упавшая страницы — без действий', async () => {
+  it('живая страница — без действий', async () => {
     const { pages, host } = setup();
     const { record } = await opened(pages);
 
-    await pages.ensureLive(record, signal());
-    host.guests[0]!.crash();
     await pages.ensureLive(record, signal());
     expect(host.create).toHaveBeenCalledTimes(1);
     expect(host.destroys[0]).not.toHaveBeenCalled();
     expect(host.guests[0]!.loadURL).toHaveBeenCalledTimes(1);
   });
 
-  it('страница без адреса — без создания и без признака «загружена заново»', async () => {
+  it('страница без адреса — отказ без создания и без признака «загружена заново»', async () => {
     const { pages, host } = setup();
     const record = recordOf(pages, added(SESSION, ''));
 
-    await pages.ensureLive(record, signal());
+    await expect(pages.ensureLive(record, signal())).rejects.toMatchObject({ code: 'tab_not_loaded', message: pageEmpty('t1') });
     expect(host.create).not.toHaveBeenCalled();
     expect(pages.takeReloaded(record)).toBe(false);
   });
@@ -903,3 +902,149 @@ describe('реестр сервиса: подготовка гостя и раз
     expect(guest.resize).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('реестр сервиса: состояние страницы и переход (задача 1.6b)', () => {
+  const URL_A = `${SITE}/a`;
+  const START = { isMainFrame: true, isSameDocument: false };
+
+  type State = 'гость жив, документ есть' | 'гость жив, документа нет' | 'гость упал' | 'гостя нет, адрес есть' | 'гостя нет, адреса нет';
+  type Outcome = 'выход' | 'гость с адресом' | 'гость без адреса' | 'отказ: упала' | 'отказ: пустая';
+
+  /** Страница `t1` в нужном состоянии; признак «загружена заново» уже забран. */
+  async function inState(state: State) {
+    const ctx = setup();
+    const record = recordOf(ctx.pages, added(SESSION, state === 'гостя нет, адреса нет' ? '' : URL_A));
+    if (state === 'гость жив, документ есть' || state === 'гость упал') await ctx.pages.ensureLive(record, signal());
+    if (state === 'гость жив, документа нет') await ctx.pages.ensureLive(record, signal(), 'blank');
+    if (state === 'гость упал') ctx.host.guests[0]!.crash();
+    ctx.pages.takeReloaded(record);
+    return { ...ctx, record };
+  }
+
+  it.each<[State, PageRestart | undefined, Outcome]>([
+    ['гость жив, документ есть', undefined, 'выход'],
+    ['гость жив, документ есть', 'address', 'выход'],
+    ['гость жив, документ есть', 'blank', 'выход'],
+    ['гость жив, документа нет', undefined, 'гость с адресом'],
+    ['гость жив, документа нет', 'address', 'гость с адресом'],
+    ['гость жив, документа нет', 'blank', 'выход'],
+    ['гость упал', undefined, 'отказ: упала'],
+    ['гость упал', 'address', 'гость с адресом'],
+    ['гость упал', 'blank', 'гость без адреса'],
+    ['гостя нет, адрес есть', undefined, 'гость с адресом'],
+    ['гостя нет, адрес есть', 'address', 'гость с адресом'],
+    ['гостя нет, адрес есть', 'blank', 'гость без адреса'],
+    ['гостя нет, адреса нет', undefined, 'отказ: пустая'],
+    ['гостя нет, адреса нет', 'address', 'отказ: пустая'],
+    ['гостя нет, адреса нет', 'blank', 'гость без адреса'],
+  ])('%s, restart %s — %s', async (state, restart, outcome) => {
+    const { pages, host, record } = await inState(state);
+    const before = host.guests.length;
+    const previous = pages.live(record);
+    const answer = pages.ensureLive(record, signal(), restart);
+
+    if (outcome === 'отказ: упала' || outcome === 'отказ: пустая') {
+      await expect(answer).rejects.toMatchObject({ code: 'tab_not_loaded', message: outcome === 'отказ: упала' ? pageCrashed('t1') : pageEmpty('t1') });
+      expect(host.guests).toHaveLength(before);
+      expect(pages.live(record)).toBe(previous);
+      return;
+    }
+    await answer;
+    if (outcome === 'выход') {
+      expect(host.guests).toHaveLength(before);
+      expect(pages.live(record)).toBe(previous);
+      expect(pages.takeReloaded(record)).toBe(false);
+      return;
+    }
+    expect(host.guests).toHaveLength(before + 1);
+    const guest = host.guests[before]!;
+    expect(pages.live(record)).toBe(guest);
+    expect(record.webContentsId).toBe(guest.id);
+    // Прежний гость, если был, уничтожен.
+    if (before > 0) expect(host.destroys[before - 1]).toHaveBeenCalledTimes(1);
+    expect(guest.loadURL.mock.calls).toEqual(outcome === 'гость с адресом' ? [[URL_A]] : []);
+    expect(pages.takeReloaded(record)).toBe(outcome === 'гость с адресом');
+  });
+
+  it('тексты отказов', () => {
+    expect(pageCrashed('t3')).toBe('Page t3 crashed: load it again with browser_navigate (reload: true, or a url), or close it with browser_close.');
+    expect(pageEmpty('t3')).toBe('Page t3 has no address yet: give it one with browser_navigate (url).');
+  });
+
+  it('гость без адреса создаётся как обычный — пара и эмуляция viewport, — но адрес не грузится', async () => {
+    const claimPage = vi.fn();
+    const set = vi.fn(async () => ({ scale: 1 }));
+    const { pages, host } = setup({ basicAuth: { claimPage }, emulation: { set } });
+    const viewport = { width: 800, height: 600, mobile: false, dpr: 1 } as const;
+    const result = store.add(WORK, SESSION, { url: URL_A, viewport });
+    if (!result.ok) throw new Error(`страница не добавлена: ${result.reason}`);
+
+    await pages.ensureLive(recordOf(pages, result.page), signal(), 'blank');
+    expect(host.create.mock.calls[0]![0].size).toEqual({ width: 800, height: 600 });
+    expect(claimPage.mock.calls).toEqual([[100, result.page.id]]);
+    expect(set.mock.calls).toEqual([[100, viewport, { width: 800, height: 600 }]]);
+    expect(host.guests[0]!.loadURL).not.toHaveBeenCalled();
+  });
+
+  it('гостю без адреса тоже нужно место: все в аренде — PAGES_BUSY', async () => {
+    const { pages, host } = setup({ livePages: 1 });
+    await opened(pages);
+    const record = recordOf(pages, added());
+
+    await expect(pages.ensureLive(record, signal(), 'blank')).rejects.toMatchObject({ code: 'tab_not_loaded', message: PAGES_BUSY });
+    expect(host.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('начало перехода главного кадра снимает «документа нет»: следующая операция гостя не трогает', async () => {
+    const { pages, host, record } = await inState('гость жив, документа нет');
+
+    host.guests[0]!.emit('did-start-navigation', START);
+    await pages.ensureLive(record, signal());
+    expect(host.create).toHaveBeenCalledTimes(1);
+    expect(pages.live(record)).toBe(host.guests[0]);
+  });
+
+  it.each([
+    ['дочернего кадра', { isMainFrame: false, isSameDocument: false }],
+    ['внутри документа', { isMainFrame: true, isSameDocument: true }],
+  ])('переход %s документа гостю не даёт: гостя заменяет гость с адресом и даёт «загружена заново»', async (_name, details) => {
+    const { pages, host, record } = await inState('гость жив, документа нет');
+
+    host.guests[0]!.emit('did-start-navigation', details);
+    await pages.ensureLive(record, signal());
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.guests[1]!.loadURL.mock.calls).toEqual([[URL_A]]);
+    expect(pages.takeReloaded(record)).toBe(true);
+  });
+
+  it('гость без адреса не оставляет прежнего, не забранного признака «загружена заново»', async () => {
+    const { pages, host } = setup();
+    const { record } = await opened(pages);
+    host.guests[0]!.crash();
+
+    await pages.ensureLive(record, signal(), 'blank');
+    expect(pages.takeReloaded(record)).toBe(false);
+  });
+
+  it.each<[string, PageRestart | undefined, number]>([
+    ['переход получает нового гостя', 'address', 2],
+    ['прочая операция — отказ', undefined, 1],
+  ])('идёт чужое оживление, и его гость упал: после него состояние смотрят заново — %s', async (_name, restart, creates) => {
+    const { pages, host } = setup();
+    const load = deferred();
+    host.load = () => load.promise;
+    const record = recordOf(pages, added());
+    const first = pages.ensureLive(record, signal());
+    await vi.waitFor(() => expect(pages.live(record)).not.toBeNull());
+    const second = pages.ensureLive(record, signal(), restart);
+    const answered = restart === undefined ? expect(second).rejects.toMatchObject({ message: pageCrashed('t1') }) : expect(second).resolves.toBeUndefined();
+
+    host.guests[0]!.crash();
+    host.load = () => Promise.resolve();
+    load.resolve();
+    await first;
+    await answered;
+    expect(host.create).toHaveBeenCalledTimes(creates);
+  });
+});
+
