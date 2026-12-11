@@ -81,7 +81,7 @@ it('Duplicate открывает форму нового агента с коп�
   });
   const bridge = createFakeBridge();
   bridge.setHandler('agents.get', () => ({ agent: { ...agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] }), instructions: 'Body' } }));
-  bridge.setHandler('agents.create', ({ name }) => ({ stem: 'alpha-copy' }));
+  bridge.setHandler('agents.create', () => ({ stem: 'alpha-copy' }));
   render(<AgentsView bridge={bridge} />);
   fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Alpha` }), { pointerType: 'mouse', button: 0, isPrimary: true });
   fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.duplicate}: Alpha` }));

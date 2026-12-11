@@ -62,7 +62,7 @@ describe('скилл parley-agent-builder: тело', () => {
       expect(body, mode).toContain(mode);
     }
     expect(body).toContain('The proposal describes the work the agent should do.');
-    expect(body).toContain('The form writes \`mode\`, \`color\` and \`provider\`. No other front matter keys are allowed.');
+    expect(body).toContain('The form writes `mode`, `color` and `provider`. No other front matter keys are allowed.');
   });
 
   it('ограничение на изменение файлов относится только к Reads-and-reports', () => {

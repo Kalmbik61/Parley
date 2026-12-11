@@ -125,8 +125,8 @@ function setup() {
   const changed = vi.fn();
 
   const cards = {
-    ready: vi.fn(async (_provider: string) => true),
-    alive: vi.fn((_id: string) => false),
+    ready: vi.fn<(provider: string) => Promise<boolean>>(async () => true),
+    alive: vi.fn<(id: string) => boolean>(() => false),
     start: vi.fn(async (_schedule: AgentSchedule, _agentId: string, beforeInsert: () => void) => beforeInsert()),
   };
   const scheduler = createScheduler({
