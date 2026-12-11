@@ -310,6 +310,26 @@ describe('BoardCardView · диспетчер', () => {
     expect(screen.getByRole('button', { name: 'S01' })).toBeTruthy();
   });
 
+  it('own (11.5): в Review во время capturing нет Accept и Return; после done — только Accept, Back to backlog в меню', () => {
+    put([record({ agent: fixer, state: 'capturing', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(S.board.dispatch.capturing)).toBeTruthy();
+    expect(names()).toEqual([]);
+    cleanup();
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', attempts: 1, branch: 'agent/b-001-1', filesChanged: 2 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['accept']);
+    openMenu();
+    expect(names()).toEqual(['accept', 'backlog']);
+    fireEvent.click(screen.getByText(S.board.accept));
+    expect(actions.moveCard).toHaveBeenCalledWith(bridge, expect.anything(), 'done');
+    cleanup();
+    // Агент `session` в Review сохраняет Return.
+    put([record({ agent: mira, state: 'done', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['accept', 'return']);
+  });
+
   it('пунктирная кнопка без записи открывает существующий Delegate', async () => {
     put([]);
     bridge.call.mockResolvedValue({ providers: [], agents: [], roles: [], entries: [] });

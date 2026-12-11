@@ -79,6 +79,9 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
   const branch = ownResult(agentOutcome);
   // Живая запись `own` сессию не открывает: цель карточки видна, но не ведёт в сессию (Р10).
   const ownLive = isOwnLive(alive);
+  // Review у записи `own`: пока хост собирает изменения, кнопок нет; после — только Accept: сессия закрыта, копия удалена (Р10).
+  const capturing = alive?.state === 'capturing';
+  const ownCard = dispatch?.agent?.mode === 'own';
   const ended = agentOutcome ?? last;
   const retryRow = ended !== null && ended.state !== 'done' && (ended.state !== 'cancelled' || ended.reason !== null) ? ended : null;
   const returnFailed = retryRow !== null && retryRow.reason === 'return-failed' && state === 'in-progress' ? retryRow : null;
@@ -221,14 +224,16 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
           <Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button>
         </div>
       )}
-      {state === 'review' && !returning && (
+      {state === 'review' && !returning && !capturing && (
         <div className="flex flex-wrap gap-1.5">
           {rule !== undefined && reviewRun === undefined && (
             <Button type="button" size="sm" variant="outline" data-card-action="start-rule" onClick={startRule}>{S.board.ruleStart(rule.agent)}</Button>
           )}
           <Button type="button" size="sm" data-card-action="accept" onClick={() => { void moveCard(bridge, card, 'done'); }}>{S.board.accept}</Button>
-          <Button type="button" size="sm" variant="outline" data-card-action="return" disabled={returnDisabled}
-            {...(returnDisabled ? { title: S.board.targetGone } : null)} onClick={() => setReturning(true)}>{S.board.return}</Button>
+          {!ownCard && (
+            <Button type="button" size="sm" variant="outline" data-card-action="return" disabled={returnDisabled}
+              {...(returnDisabled ? { title: S.board.targetGone } : null)} onClick={() => setReturning(true)}>{S.board.return}</Button>
+          )}
         </div>
       )}
       {state === 'review' && returning && taken !== null && (
