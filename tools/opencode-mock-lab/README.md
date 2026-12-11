@@ -11,18 +11,18 @@ Never run it with the real `HOME`; every script below sets a throwaway one.
 | `mcp.mjs` | stdio MCP server `parley` with `check_inbox` (`{"messages":[…]}`) and `wait_for` (`{"state":"message","messages":[…]}` or `{"state":"running"}`); one invented letter, delivered once. Logs to `MCP_LOG`. |
 | `env.sh` | The throwaway environment: `HOME`, `XDG_*` under `<dir>/home`, auto-update and model fetch off, server password. |
 | `run.sh` | Starts the mock and `opencode serve --port 0` (config injected with `OPENCODE_CONFIG_CONTENT`; `EXTRA_CONFIG` merges more). `run.sh <dir> tui` runs the TUI with `--server` (needs `PORT=<serve port>` and a terminal). |
-| `record.mjs`, `sanitize.mjs`, `record.sh` | Drive the server, the CLI items and an orphaned `serve`, then write `recorded/`. |
+| `record.mjs`, `sanitize.mjs`, `record.sh` | Drive the server, the CLI items and an orphaned `serve`, then write the local, git-ignored `recorded/` directory. |
 | `ptyrun.py` | Types lines into a pty (the API key prompt of `auth login`). |
 | `record-tools.mjs` | Prints the model's tool list for one `permissions` list (the read-only check, `packages/core/src/work/__fixtures__/opencode-read-only-tools.json`). |
 | `FINDINGS.md` | The answers to the open items of the design, with commands and excerpts. |
 
-## Reproduce the fixtures
+## Inspect local recordings
 
 ```sh
 OPENCODE=/path/to/opencode-2.2.7 tools/opencode-mock-lab/record.sh "$(mktemp -d)"
 ```
 
-This rewrites `recorded/`. Check afterwards that no process is left: `ps aux | grep -E 'opencode|mock.mjs'`.
+This creates or rewrites `recorded/` locally; the directory is ignored by git and must not be committed. Tests use handwritten synthetic examples. Check afterwards that no process is left: `ps aux | grep -E 'opencode|mock.mjs'`.
 CLI commands without `--standalone` or `--server` start a detached background service; the lab always passes `--standalone`.
 
 ## By hand
