@@ -238,6 +238,28 @@ describe('занятость, Stop, пауза и выключатель (Фок
     await expect(ctx.page('t1', {})).resolves.toBeDefined();
   });
 
+  it('stopPage: идущая операция с input на странице обрывается данной причиной; без input и на другой странице — идут дальше', async () => {
+    const ctx = pageSetup({ pages: ['t1', 't2'] });
+    const reason = new AgentOpError('human_busy', 'The human used the mouse or keyboard on this page.');
+    const typed = ctx.page('t1', { input: true, hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    const other = ctx.page('t2', { input: true, hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(2));
+    const otherRelease = ctx.release;
+    // Страница t2 — не та, что у человека: её операция с input дорабатывает.
+    ctx.runner.stopPage(WORK, 'bp-aaaaaa', reason);
+    await expect(typed).rejects.toMatchObject({ code: 'human_busy', message: reason.message });
+    otherRelease();
+    await expect(other).resolves.toBe('done');
+    // Операция без input на той же странице обрыв не видит.
+    const read = ctx.page('t1', { hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(3));
+    const readRelease = ctx.release;
+    ctx.runner.stopPage(WORK, 'bp-aaaaaa', reason);
+    readRelease();
+    await expect(read).resolves.toBe('done');
+  });
+
   it('выключатель выключен, а чтение файла настроек ещё отдаёт true (гонка с сохранением): операция не стартует — access_denied, task не вызван (финальная рецензия m6)', async () => {
     const ctx = pageSetup();
     ctx.runner.accessChanged(false);
@@ -672,6 +694,44 @@ describe('action через createAgentOps (задача 17)', () => {
     expect(messageOf(result)).toContain('The human started typing while you held the keyboard; nothing of theirs reached the page.');
     expect(holder.prevented).toBe(1);
     expect(inputCalls(ctx)).toEqual([]);
+  });
+
+  it('humanInput: идущий action (type) получает human_busy с текстом HUMAN_INPUT, ввод человека приходит посреди операции', async () => {
+    const holder = { ops: null as ReturnType<typeof setup>['ops'] | null };
+    const ctx = setup({ requestFocus: (_c, id) => { queueMicrotask(() => holder.ops?.focusReady(id, true)); return true; } });
+    holder.ops = ctx.ops;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Input.insertText') await gate;
+      return {};
+    });
+    const pending = ctx.run('action', { tab: 't1', action: 'type', text: 'Ann' });
+    await vi.waitFor(() => expect(inputCalls(ctx)).toContain('Input.insertText'));
+    ctx.ops.humanInput(WORK, 'bp-aaaaaa');
+    const result = await pending;
+    release();
+    expect(codeOf(result)).toBe('human_busy');
+    expect(messageOf(result)).toBe('The human used the mouse or keyboard on this page while you were acting on it. Your action may be partly done: check the page, wait a moment and retry.');
+  });
+
+  it('humanInput: идущее чтение (snapshot) дорабатывает; ввод человека на другой странице action не трогает', async () => {
+    const ctx = setup();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Accessibility.getFullAXTree') {
+        await gate;
+        return { nodes: AX_NODES };
+      }
+      return {};
+    });
+    const pending = ctx.run('snapshot', { tab: 't1' });
+    await vi.waitFor(() => expect(ctx.inspector.send).toHaveBeenCalledWith(7, 'Accessibility.getFullAXTree'));
+    ctx.ops.humanInput(WORK, 'bp-aaaaaa');
+    ctx.ops.humanInput(WORK, 'bp-bbbbbb');
+    release();
+    expect(codeOf(await pending)).toBe('ok');
   });
 
   it('две операции ввода на разных страницах одновременно (финальная рецензия B1): одалживания не пересекаются, ввод каждой — в свою страницу, фокус человека вернулся в Chat', async () => {

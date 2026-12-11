@@ -366,3 +366,10 @@ export interface BrowserApi {
   /** Хозяин панели исчез: панель и её страницы убираются. */
   panelDrop(workKey: string, ownerKey: string): Promise<void>;
 }
+
+/** Ввод человека на зеркале страницы. `fx`, `fy` — доли кадра. `modifiers`: Alt 1, Control 2, Meta 4, Shift 8. */
+export type PageInputEvent =
+  | { kind: 'mouse'; type: 'move' | 'down' | 'up'; fx: number; fy: number; button: 0 | 1 | 2; buttons: number; clickCount: number; modifiers: number }
+  | { kind: 'wheel'; fx: number; fy: number; dx: number; dy: number; modifiers: number }
+  | { kind: 'key'; type: 'down' | 'up'; key: string; code: string; keyCode: number; modifiers: number }
+  | { kind: 'text'; text: string };

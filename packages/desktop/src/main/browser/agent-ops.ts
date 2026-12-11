@@ -41,7 +41,7 @@ import { createAgentActions, withNavigation } from './agent-actions.js';
 import { createAgentDom } from './agent-dom.js';
 import { createAgentSettle } from './agent-settle.js';
 import type { AgentCaptureDeps } from './agent-capture.js';
-import { listTabs, pageEmpty } from './agent-pages.js';
+import { listTabs, pageEmpty, pageKey } from './agent-pages.js';
 import type { PageRecord, PageRegistry } from './agent-pages.js';
 import { createAgentInput } from './agent-input.js';
 import type { InputGuard } from './agent-input.js';
@@ -159,6 +159,8 @@ export interface AgentOps {
   focusReady(id: string, ok: boolean): void;
   /** Общий выключатель «Let agents use the browser» изменился: при `false` оборвать идущие операции. */
   accessChanged(allowed: boolean): void;
+  /** Человек нажал кнопку мыши, клавишу или покрутил колесо на странице: идущие на ней операции агента с вводом обрываются `human_busy`. */
+  humanInput(workKey: string, pageId: string): void;
 }
 
 /** Схема аргументов по имени операции: хост другой версии может прислать незнакомую. */
@@ -196,6 +198,8 @@ const HUMAN_KEY = 'The human started typing while you held the keyboard; nothing
  */
 const FOCUS_RETURN_MS = 300;
 /** B1: клавиатуру окна держит операция ввода другой страницы (другой агент или параллельный вызов того же). */
+/** Человек нажал кнопку мыши, клавишу или покрутил колесо на странице, пока агент действовал на ней. */
+const HUMAN_INPUT = 'The human used the mouse or keyboard on this page while you were acting on it. Your action may be partly done: check the page, wait a moment and retry.';
 const KEYBOARD_BUSY = "Another agent is using the keyboard in Parley's window: retry in a moment.";
 
 /** Что операции нужно от страницы: `changes` — меняет страницу (отказ при `human_busy`), `window` — открывает окно операции, `seen` — нужна страница, которую человек видел. */
@@ -209,6 +213,8 @@ export interface PageUse {
   restart?: PageRestart;
   /** Операция допустима на странице, ждущей человека: ей не нужен ответ самой страницы. */
   whileWaiting?: boolean;
+  /** Операция шлёт ввод: действие человека на этой странице её обрывает (`stopPage`). */
+  input?: boolean;
 }
 
 /** 15b: окно операции (перехват выбора файла, скачивания, подавление `browser:focus`); в 15a его нет. */
@@ -222,6 +228,8 @@ export interface PageRunner {
   access(request: BrowserAgentOpEvent, agentId: string): Promise<PageRecord>;
   /** Обрыв операций всех страниц панели с этой причиной (Stop, пауза панели). */
   stopPanel(workKey: string, owner: BrowserOwner, reason: AgentOpError): void;
+  /** Обрыв идущих операций этой страницы с признаком `input`; остальные операции страницы и других страниц не трогает. */
+  stopPage(workKey: string, pageId: string, reason: AgentOpError): void;
   /** Общий выключатель: `false` обрывает все идущие операции. */
   accessChanged(allowed: boolean): void;
 }
@@ -262,7 +270,7 @@ export function createPageRunner(deps: {
   /** Синхронный флаг выключателя для `guard.check()`; `agentsAllowed` читает файл настроек и асинхронен. */
   let allowed = true;
   /** Идущие операции: свой обрыв у каждой, ключ панели — работа и хозяин. */
-  const running = new Set<{ panel: string; abort(reason: AgentOpError): void }>();
+  const running = new Set<{ panel: string; page: string; input: boolean; abort(reason: AgentOpError): void }>();
 
   /** Страница по id агента: выключатель и доступ (`pageOf`). */
   function accessible(request: BrowserAgentOpEvent, agentId: string): PageRecord {
@@ -345,7 +353,7 @@ export function createPageRunner(deps: {
       queueSignal.throwIfAborted();
       const control = new AbortController();
       const signal = AbortSignal.any([queueSignal, control.signal]);
-      const entry = { panel: `${record.workKey}\n${ownerKey(record.owner)}`, abort: (reason: AgentOpError): void => control.abort(reason) };
+      const entry = { panel: `${record.workKey}\n${ownerKey(record.owner)}`, page: pageKey(record.workKey, record.pageId), input: use.input === true, abort: (reason: AgentOpError): void => control.abort(reason) };
       running.add(entry);
       // Гостя ещё нет — поднимаем его, уже числясь в идущих: Stop, пауза и выключатель обрывают и загрузку. Всё, чему нужен
       // гость (окно операции, `activity`, фокус), начинается ниже.
@@ -442,6 +450,10 @@ export function createPageRunner(deps: {
     stopPanel(workKey, owner, reason) {
       const panel = `${workKey}\n${ownerKey(owner)}`;
       for (const entry of [...running]) if (entry.panel === panel) entry.abort(reason);
+    },
+    stopPage(workKey, pageId, reason) {
+      const page = pageKey(workKey, pageId);
+      for (const entry of [...running]) if (entry.input && entry.page === page) entry.abort(reason);
     },
     accessChanged(next) {
       allowed = next;
@@ -896,7 +908,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
               ...(deps.clientCert === undefined ? {} : { clientCert: deps.clientCert }),
               ...(deps.uploadHome === undefined ? {} : { home: deps.uploadHome }),
             });
-            return ok(await runner.run(request, args.tab, (contents, record, guard) => actions.actionOf(contents, record, request, args, guard), { changes: true, window: true, seen: true }));
+            return ok(await runner.run(request, args.tab, (contents, record, guard) => actions.actionOf(contents, record, request, args, guard), { changes: true, window: true, seen: true, input: true }));
           }
           case 'navigate': {
             const args = parsed.data as BrowserAgentArgs<'navigate'>;
@@ -961,6 +973,9 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     },
     accessChanged(allowed) {
       runner.accessChanged(allowed);
+    },
+    humanInput(workKey, pageId) {
+      runner.stopPage(workKey, pageId, new AgentOpError('human_busy', HUMAN_INPUT));
     },
   };
 }
