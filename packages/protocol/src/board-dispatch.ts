@@ -13,7 +13,7 @@ const text = z.string().max(65536);
 const iso = z.string().max(128);
 
 export const dispatchState = z.enum([
-  'waiting', 'starting', 'running', 'needs-you', 'returning', 'done', 'failed', 'cancelled', 'expired',
+  'waiting', 'starting', 'running', 'needs-you', 'returning', 'capturing', 'done', 'failed', 'cancelled', 'expired',
 ]);
 export const dispatchReason = z.enum([
   'limit-hour', 'limit-alive', 'limit-work', 'spacing',
@@ -22,6 +22,7 @@ export const dispatchReason = z.enum([
   'reported-failed', 'cannot-wake', 'silent', 'room-no-lead', 'plan-cancelled',
   'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed',
   'previous-run-open',
+  'asked-approval', 'asked-question', 'sign-in', 'limit', 'time-limit', 'capture-failed', 'branch-exists', 'interrupted',
 ]);
 export const dispatchTrigger = z.enum(['delegate', 'run', 'schedule', 'rule:in-progress', 'rule:review']);
 export const dispatchTarget = z.union([
@@ -37,7 +38,11 @@ const dispatchAgent = z.strictObject({
   mode: agentFields.mode.unwrap(),
 });
 
-/** A dispatcher record as the window sees it: no internal counters (`retries`, `ackAt`, `returnTo`, `returnTries`, `seenResult`, `seenSummaryHash`). */
+/**
+ * A dispatcher record as the window sees it: no internal counters (`retries`, `ackAt`, `returnTo`, `returnTries`, `seenResult`,
+ * `seenSummaryHash`) and no copy internals (`copyPath`, `copyBase`, `captureAt`). `branch` and `filesChanged` are the result of an
+ * `own` agent: the branch in the project (or the `refs/parley/…` ref when the branch already existed) and the changed file count.
+ */
 export const dispatchView = z.strictObject({
   id: rowId, cardProjectPath: project, workProjectPath: project, cardId, workId,
   trigger: dispatchTrigger, target: dispatchTarget, provider: z.string().max(128), model: z.string().max(512).nullable(),
@@ -45,6 +50,7 @@ export const dispatchView = z.strictObject({
   startAt: iso, attempts: z.number().int().min(0), label: z.string().max(4096).nullable(), runRef: z.string().max(512).nullable(),
   lastSeenAt: iso.nullable(), doneAt: iso.nullable(), createdAt: iso, updatedAt: iso,
   agent: dispatchAgent.nullable().optional(),
+  branch: z.string().max(4096).nullable().optional(), filesChanged: z.number().int().min(0).nullable().optional(),
 });
 export type DispatchView = z.infer<typeof dispatchView>;
 
