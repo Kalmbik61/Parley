@@ -57,9 +57,9 @@ describe('buildOpencodeConfig', () => {
     expect(buildOpencodeConfig({ mcp, model: 'mock/mock-1' })).toMatchObject({ model: 'mock/mock-1', permissions: opencodePermissions(false) });
   });
 
-  it('puts the session channel and tool profile into the MCP environment', () => {
-    const env = buildOpencodeConfig({ mcp: { ...mcp, channel: true, toolProfile: 'short' } }).mcp['parley']!.environment;
-    expect(env).toMatchObject({ PARLEY_CHANNEL: '1', PARLEY_TOOL_PROFILE: 'short' });
+  it('puts the session channel into the MCP environment', () => {
+    const env = buildOpencodeConfig({ mcp: { ...mcp, channel: true } }).mcp['parley']!.environment;
+    expect(env).toMatchObject({ PARLEY_CHANNEL: '1' });
   });
 
   it('default launch is the absolute node and the absolute MCP entry (no relative path)', () => {

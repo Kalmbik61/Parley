@@ -102,7 +102,7 @@ interface Options {
 function setup(options: Options = {}) {
   const real = createRunTokens(() => 7);
   const issued: string[] = [];
-  const tokens: RunTokens = { ...real, issue: (admission) => { const token = real.issue(admission); issued.push(token); return token; } };
+  const tokens: RunTokens = { ...real, issue: (...args) => { const token = real.issue(...args); issued.push(token); return token; } };
   const specs: TurnSpec[] = [];
   const logs: string[] = [];
   const started = vi.fn();
@@ -154,6 +154,24 @@ async function expectClean(s: ReturnType<typeof setup>, runId = 'run-1'): Promis
   expect(s.tokens.peek(runId)).toEqual({ calls: 0, toolRefs: [], finish: null });
   expect(await readdir(path.join(home, 'agents')).then((names) => names.includes('runs') ? readdir(path.join(home, 'agents', 'runs')) : [])).toEqual([]);
 }
+
+it('собирает одну очищенную заметку между вызовами и сохраняет остаток в конце хода', async () => {
+  const addNote = vi.fn(() => 1);
+  const call = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__parley-agent__read_file', input: {} }] } };
+  const s = setup({
+    deps: { journal: { addNote } },
+    during(ctx) {
+      ctx.feed(INIT, call, DELTA('Read ' + ctx.token.slice(0, 12)), DELTA(ctx.token.slice(12)), call);
+      expect(addNote.mock.calls).toEqual([['run-1', 'Read [redacted]']]);
+      ctx.feed(DELTA('Before HTTP'));
+      ctx.tokens.flushNote('run-1');
+      ctx.feed(call, DELTA('Finished'), RESULT_OK);
+      finishWith()(ctx);
+    },
+  });
+  expect(stateOf(await s.execute(request()).done)).toBe('done');
+  expect(addNote.mock.calls).toEqual([['run-1', 'Read [redacted]'], ['run-1', 'Before HTTP'], ['run-1', 'Finished']]);
+});
 
 describe('исполнитель запуска: шаги 1–2 не запускают процесс', () => {
   it('агента нет — agent-missing', async () => {
@@ -281,6 +299,28 @@ describe('исполнитель запуска: версию CLI держит �
 });
 
 describe('исполнитель запуска: допуск, папки, аргументы, окружение', () => {
+  it('использует имя, инструкции и инструменты из снимка черновика без файла агента', async () => {
+    await rm(path.join(home, 'agents', 'reviewer.md'));
+    const draft = { ...AGENT, name: 'Trial reviewer', instructions: 'Inspect only the README.', tools: [] };
+    const task = 'Check the docs';
+    let admission: unknown;
+    const s = setup({ during: (ctx) => {
+      admission = ctx.tokens.admissionOf(ctx.token);
+      ctx.tokens.recordFinish('run-1', { outcome: 'done', summary: 'Draft checked.' });
+    } });
+    const result = await s.execute(request({ agent: '~draft', draftText: agentFileText(draft), task })).done;
+    expect(result.end.state).toBe('done');
+    const tools = runToolNames(draft.tools);
+    const expected = agentRunCommand(entry, {
+      prompt: `Task: ${task}`,
+      mcpConfig: path.join(runDir(), 'mcp.json'),
+      systemPrompt: agentRunPrompt({ ...draft, task, project: '/work/app', tools }),
+    })!;
+    expect(s.specs[0]?.args).toEqual(expected.args);
+    expect(admission).toMatchObject({ agent: '~draft', tools });
+    expect((await readdir(path.join(home, 'agents'))).filter((file) => file.endsWith('.md'))).toEqual([]);
+  });
+
   it('допуск — имена инструментов групп агента и finish; токен из mcp.json действует во время запуска', async () => {
     let seen: unknown = null;
     const s = setup({ during: (ctx) => { seen = ctx.tokens.admissionOf(ctx.token); }, end: { ok: true } });
@@ -822,7 +862,7 @@ describe('исполнитель запуска: подготовка не ви�
     let cancel: () => void = () => {};
     const real = createRunTokens(() => 7);
     const issued: string[] = [];
-    const tokens: RunTokens = { ...real, issue: (admission) => { const token = real.issue(admission); issued.push(token); cancel(); return token; } };
+    const tokens: RunTokens = { ...real, issue: (...args) => { const token = real.issue(...args); issued.push(token); cancel(); return token; } };
     const s = setup({ deps: { tokens } });
     const handle = s.execute(request());
     cancel = handle.cancel;

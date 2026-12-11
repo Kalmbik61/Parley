@@ -6,11 +6,12 @@ import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { useBoardStore } from './board-store.js';
+import { useHostStore } from '../store/host.js';
 import { useActivityStore } from '../store/activity.js';
 import { useConsentsStore } from '../store/consents.js';
 import { useDispatchStore } from './dispatch-store.js';
 import type { DispatchView } from '@parley/protocol';
-import { activityMap, makeActivity, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { activityMap, makeActivity, makeNeed, makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { BoardCardView } from './BoardCardView.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
 import type { BacklogState } from '@parley/protocol';
@@ -206,6 +207,210 @@ describe('BoardCardView · диспетчер', () => {
   });
   const put = (rows: DispatchView[], supported = true): void => { useDispatchStore.setState({ supported, rows: new Map([['/p', rows]]) }); };
 
+  const mira = { stem: 'mira', name: 'Mira North', color: 'teal', mode: 'session' } as const;
+
+  it('показывает ошибку текущего запуска правила под карточкой Review', () => {
+    const review = '2026-12-01T00:00:00.000Z';
+    put([record({ trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Provider unavailable', createdAt: review })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { review })} target={null} onOpen={vi.fn()} rule={{ agent: 'Reviewer', projectPath: '/p' }} /></ul>);
+    expect(screen.getByText('Review run failed: Provider unavailable')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start Reviewer' })).toBeNull();
+  });
+
+  it('не принимает запись исполнения или предыдущего визита в Review за текущий запуск проверки', () => {
+    const review = '2026-12-01T00:00:00.000Z';
+    put([
+      record({ trigger: 'rule:in-progress', state: 'done' }),
+      record({ id: 'bd8', trigger: 'rule:review', state: 'failed', createdAt: '2026-11-30T00:00:00.000Z' }),
+    ]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { review })} target={null} onOpen={vi.fn()} rule={{ agent: 'Reviewer', projectPath: '/p' }} /></ul>);
+    expect(screen.getByRole('button', { name: 'Start Reviewer' })).toBeTruthy();
+    expect(screen.queryByText(/^Review run failed:/)).toBeNull();
+  });
+
+  it('показывает аватар, имя, провайдер, режим и полосу отсчёта', () => {
+    vi.useFakeTimers();
+    try {
+      put([record({ agent: mira })]);
+      render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+      const identity = screen.getByText('Mira North').parentElement!.parentElement!;
+      expect(within(identity).getByText('MN')).toBeTruthy();
+      expect(within(identity).getByText('Claude · Works in a session')).toBeTruthy();
+      expect(screen.getByText('Starts in 1:58')).toBeTruthy();
+      const bar = screen.getByRole('progressbar') as HTMLProgressElement;
+      const before = bar.value;
+      act(() => { vi.advanceTimersByTime(2000); });
+      expect(screen.getByText('Starts in 1:56')).toBeTruthy();
+      expect(bar.value).toBeGreaterThan(before);
+    } finally { cleanup(); vi.useRealTimers(); }
+  });
+
+  it('показывает итог агента в Review, пока сессия есть в карте работы', () => {
+    act(() => { useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [
+      makeSession('s-01', 'Mira North', { result: 'done', summary: 'Updated the docs' }),
+    ] })] }); });
+    put([record({ agent: mira, state: 'done', runRef: 'w-01/s-01' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText('Mira North')).toBeTruthy();
+    expect(screen.getByText('Done · Updated the docs')).toBeTruthy();
+    expect(names()).toEqual(['accept', 'return']);
+  });
+
+  const fixer = { stem: 'bug-fixer', name: 'Bug fixer', color: 'olive', mode: 'own' } as const;
+  const session: TargetInfo = { label: 'S01', word: '', gone: false, focus: { kind: 'session', ref: { projectPath: '/p', workId: 'w-01', sessionId: 's-01' } } };
+
+  it('own (11.5): итог — строка ветки с числом файлов и копированием имени; длинное имя обрезается с подсказкой', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const name = 'agent/b-001-1';
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', branch: name, filesChanged: 3 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    const line = document.querySelector('[data-board-branch="branch"]')!;
+    expect(line.textContent).toBe(`${S.board.dispatch.branch}${name}3 files changed`);
+    const code = line.querySelector('[data-board-branch-name]')!;
+    expect(code.className).toContain('truncate');
+    expect(code.getAttribute('title')).toBe(name);
+    fireEvent.click(within(line as HTMLElement).getByRole('button', { name: S.board.dispatch.copyName }));
+    expect(writeText).toHaveBeenCalledWith(name);
+    expect(await within(line as HTMLElement).findByRole('button', { name: S.board.dispatch.copied })).toBeTruthy();
+  });
+
+  it('own (11.5): ветка уже была — ссылка refs/parley/… с подписью; ничего не изменилось — Nothing changed; 1 файл — единственное число', () => {
+    const ref = 'refs/parley/agent-copies/bd7-1';
+    put([record({ agent: fixer, state: 'done', reason: 'branch-exists', branch: ref, filesChanged: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review')} target={null} onOpen={vi.fn()} /></ul>);
+    const kept = document.querySelector('[data-board-branch="kept"]')!;
+    expect(kept.textContent).toContain(`${S.board.dispatch.branchKept}${ref}`);
+    expect(kept.textContent).toContain('1 file changed');
+    expect(kept.textContent).toContain(S.board.dispatch.branchKeptHint);
+    cleanup();
+    put([record({ agent: fixer, state: 'done', detail: 'Nothing changed', branch: null, filesChanged: 0 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-branch="nothing"]')!.textContent).toBe(S.board.dispatch.nothingChanged);
+    cleanup();
+    // Итог агента `session` строки ветки не имеет.
+    put([record({ agent: mira, state: 'done', branch: 'agent/b-001-1', filesChanged: 2 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-branch]')).toBeNull();
+  });
+
+  it('own: захват пропустил вложенные репозитории — строка итога называет их число; без пропусков строки нет', () => {
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', branch: 'agent/b-001-1', filesChanged: 1, detail: 'Skipped 2 nested git repositories' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="done"]')!.textContent).toBe(`${S.board.dispatch.agentDone} · ${S.board.dispatch.skippedRepositories(2)}`);
+    cleanup();
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', branch: 'agent/b-001-1', filesChanged: 1, detail: '' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="done"]')!.textContent).toBe(S.board.dispatch.agentDone);
+  });
+
+  it('own (11.5): capturing — «Collecting the changes…»; живая запись own не ведёт в сессию, session ведёт', () => {
+    put([record({ agent: fixer, state: 'capturing', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="capturing"]')!.textContent).toBe(S.board.dispatch.capturing);
+    expect(screen.queryByRole('button', { name: 'S01' })).toBeNull();
+    expect(document.querySelector('[data-board-target="own"]')!.textContent).toBe('S01');
+    cleanup();
+    put([record({ agent: fixer, state: 'running', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
+    expect(screen.queryByRole('button', { name: 'S01' })).toBeNull();
+    cleanup();
+    put([record({ agent: mira, state: 'running', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByRole('button', { name: 'S01' })).toBeTruthy();
+  });
+
+  it('own (11.6): «сессия закрыта» не показывается у записи own в capturing и done; у session и у живой own — как было', () => {
+    for (const state of ['capturing', 'done'] as const) {
+      put([record({ agent: fixer, state, runRef: 'w-01/s-01', attempts: 1, branch: state === 'done' ? 'agent/b-001-1' : null, filesChanged: state === 'done' ? 1 : null })]);
+      render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);
+      expect(screen.queryByText(S.board.targetGone)).toBeNull();
+      cleanup();
+    }
+    put([record({ agent: fixer, state: 'running', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(S.board.targetGone)).toBeTruthy();
+    cleanup();
+    put([record({ agent: mira, state: 'done', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(S.board.targetGone)).toBeTruthy();
+  });
+
+  it('own (11.5): в Review во время capturing нет Accept и Return; после done — только Accept, Back to backlog в меню', () => {
+    put([record({ agent: fixer, state: 'capturing', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByText(S.board.dispatch.capturing)).toBeTruthy();
+    expect(names()).toEqual([]);
+    cleanup();
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', attempts: 1, branch: 'agent/b-001-1', filesChanged: 2 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['accept']);
+    openMenu();
+    expect(names()).toEqual(['accept', 'backlog']);
+    fireEvent.click(screen.getByText(S.board.accept));
+    expect(actions.moveCard).toHaveBeenCalledWith(bridge, expect.anything(), 'done');
+    cleanup();
+    // Агент `session` в Review сохраняет Return.
+    put([record({ agent: mira, state: 'done', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(names()).toEqual(['accept', 'return']);
+  });
+
+  it('пунктирная кнопка без записи открывает существующий Delegate', async () => {
+    put([]);
+    bridge.call.mockResolvedValue({ providers: [], agents: [], roles: [], entries: [] });
+    render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
+    const assign = screen.getByRole('button', { name: 'Assign an agent' });
+    expect(assign.className).toContain('border-dashed');
+    await act(async () => { fireEvent.click(assign); });
+    expect(screen.getByText(S.board.dispatch.delegateTitle)).toBeTruthy();
+  });
+
+  it('добавляет текущий шаг только после появления карточки и показывает detail из активности', async () => {
+    vi.useFakeTimers();
+    const host = useHostStore.getState();
+    const ref = { projectPath: '/p', workId: 'w-01', sessionId: 's-01' };
+    let visible!: (show: boolean) => void;
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element): void {
+        visible = show => this.callback([{ target, isIntersecting: show } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+      disconnect(): void {}
+    });
+    const at = new Date().toISOString();
+    const current = { id: 'opaque', at, category: 'execute', status: 'running' };
+    bridge.call.mockResolvedValue({ revision: 1, availability: 'available', current, recent: [current], truncated: false });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['feed.progress'] }, connections: 1 });
+    useActivityStore.setState({ byRef: activityMap([makeActivity(ref, 'working', { lastEventAt: at })]) });
+    put([record({ agent: mira, state: 'running', runRef: 'w-01/s-01', startAt: at })]);
+    try {
+      render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText('Working · 0 sec')).toBeTruthy();
+      expect(bridge.call).not.toHaveBeenCalled();
+      act(() => { visible(true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(bridge.call).toHaveBeenCalledTimes(1);
+      expect(bridge.call).toHaveBeenCalledWith('feed.progress', { ref });
+      expect(screen.getByText('Working · 0 sec · running a command')).toBeTruthy();
+      act(() => { useActivityStore.setState({ byRef: activityMap([makeActivity(ref, 'blocked', {
+        need: makeNeed('approval', { detail: 'pnpm install' }),
+      })]) }); });
+      expect(screen.getByText('Waits for you · pnpm install')).toBeTruthy();
+      act(() => { useActivityStore.setState({ byRef: activityMap([makeActivity(ref, 'blocked')]) }); });
+      expect(screen.getByText('Waits for you')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+      expect(bridge.call).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      useHostStore.setState(host);
+      useActivityStore.setState({ byRef: {} });
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('без флага записи не видны, карточка как сегодня', () => {
     put([record()], false);
     render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
@@ -218,6 +423,8 @@ describe('BoardCardView · диспетчер', () => {
     render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
     expect(names()).toEqual(['dispatch-start-now', 'dispatch-cancel']);
     expect(screen.getByText(/^Starts in 1:\d\d · Executor · Claude$/)).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(document.querySelector('[data-board-agent]')).toBeNull();
     fireEvent.click(screen.getByText(S.board.dispatch.startNow));
     expect(bridge.call).toHaveBeenCalledWith('board.dispatch.startNow', { rowId: 'bd7' });
     fireEvent.click(screen.getByText(S.board.dispatch.cancel));

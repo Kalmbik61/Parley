@@ -167,6 +167,7 @@ describe('request_agent_switch MCP', () => {
     }
     const tool = (await (await connect(url)).listTools()).tools.find((item) => item.name === 'request_agent_switch');
     expect(tool).toMatchObject({ inputSchema: { required: ['session', 'provider', 'reason'], additionalProperties: false } });
+    expect(tool?.description).toContain('Only the creator, a live lead or the owner of a room it takes part in, or the session itself may ask.');
     expect(tool?.inputSchema.properties).not.toHaveProperty('workId');
   });
 
@@ -179,8 +180,8 @@ describe('request_agent_switch MCP', () => {
 
   it('passes the host refusal through and explains a missing host connection', async () => {
     const client = await connect(await startEndpoint());
-    answer.body = { ok: false, error: { code: 'forbidden', message: 'only the parent may ask' } };
-    expect(await callSwitch(client)).toEqual({ isError: true, text: 'forbidden: only the parent may ask' });
+    answer.body = { ok: false, error: { code: 'forbidden', message: 'only the creator may ask' } };
+    expect(await callSwitch(client)).toEqual({ isError: true, text: 'forbidden: only the creator may ask' });
     const result = await callSwitch(await connect());
     expect(result.isError).toBe(true);
     expect(result.text).toContain('host connection');

@@ -1,12 +1,14 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { BRIEF_MAX_BYTES, CONTEXT_LIMITS, ContextBudgetError, assertWithinBudget, inlineOrRef, textHash } from './context-budget.js';
+import { BRIEF_MAX_BYTES, CONTEXT_LIMITS, ContextBudgetError, assertWithinBudget, inlineOrRef, markedExcerpt, textHash } from './context-budget.js';
+import { sessionCircle, type CircleTie } from './circle.js';
+import { isOwnSession, OWN_BRIEF_RULES } from './own-session.js';
 import { describeSeed } from './worktree-seed.js';
 import { storeLetterReads, type LetterReads } from './letter-store.js';
 import { isMember, isRoomArchived, liveLead } from './rooms.js';
 import { ensureStateDir } from './state-dir.js';
 import { readMap, workPaths } from './store.js';
-import { agentDecisions, participantLabel, sessionMention, threadMembersOf } from './thread.js';
+import { agentDecisions, participantLabel, sessionMention } from './thread.js';
 import { HUMAN, type WorkMap, type WorkSession } from './types.js';
 
 /**
@@ -17,7 +19,7 @@ import { HUMAN, type WorkMap, type WorkSession } from './types.js';
 const RULES =
   'Call `get_map` first. Answer a `question` with `send_message` and do not end a turn with one unanswered; do not answer a `note` or a `decision`; mark an agreement with one `kind: decision` message. Before finishing you must call `report`: it notifies your room lead, room owner or task giver; without it the result goes nowhere. Details: `read_guide`.';
 
-/** Сколько решений треда, коллег и источников контекста бриф называет сам; остальное — по ссылке на `get_map`. */
+/** Сколько последних решений, коллег и источников контекста бриф называет сам; остальное — по ссылке на `get_map`. */
 const MAX_DECISIONS = 5;
 const MAX_COLLEAGUES = 12;
 const MAX_SOURCES = 5;
@@ -68,6 +70,34 @@ export const discussionMemberRole = (mention: string): string =>
 const clock = (at: string): string =>
   new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
+/** Связи круга, которые бриф называет отдельной строкой сессии (спека 2026-12-11, Р2): остальные видны в составе комнат. */
+const LINE_TIES: ReadonlySet<CircleTie> = new Set(['creator', 'created', 'swarm', 'owner']);
+
+/** Пометки связей коллеги в порядке `ties`; статуса среди них нет: он меняется чаще брифа. */
+function tieMarks(map: WorkMap, sessionId: string, mateId: string, ties: CircleTie[]): string[] {
+  return ties.flatMap((tie) => {
+    if (tie === 'creator') return ['created you'];
+    if (tie === 'created') return ['created by you'];
+    if (tie === 'swarm') {
+      const running = (map.swarms ?? []).filter((swarm) => swarm.endedAt === null);
+      const isMemberOf = (swarm: (typeof running)[number], id: string): boolean => swarm.members.some((member) => member.sessionId === id);
+      if (running.some((swarm) => swarm.queen === mateId && isMemberOf(swarm, sessionId))) return ['swarm queen'];
+      // Королева видит и создателя своего роя: участником он не является.
+      const creator = running.some(
+        (swarm) => swarm.queen === sessionId && swarm.creator.kind === 'session' && swarm.creator.sessionId === mateId && !isMemberOf(swarm, mateId),
+      );
+      return [creator ? 'swarm creator' : 'swarm member'];
+    }
+    if (tie === 'owner') {
+      const owned = map.rooms.filter(
+        (room) => !isRoomArchived(room) && room.ownerId === mateId && isMember(room, sessionId) && liveLead(map, room) === sessionId,
+      );
+      return [`owner of ${owned.map((room) => room.id).join(', ')}`];
+    }
+    return [];
+  });
+}
+
 function sessionOf(map: WorkMap, sessionId: string): WorkSession {
   const session = map.sessions.find((candidate) => candidate.id === sessionId);
   if (session === undefined) throw new Error(`session ${sessionId} is not in the map`);
@@ -85,12 +115,28 @@ export function briefRevisions(text: string): { recorded: string | null; actual:
 }
 
 /**
+ * Собственные заголовки `## ` брифа и имена их разделов в уведомлении о смене брифа (спека 2026-12-11, Р4).
+ * Новый раздел в `buildBrief` добавляется и сюда. `Thread decisions` — прежнее имя раздела решений.
+ */
+const SECTION_NAMES = new Map([
+  ['Your session:', 'Task'],
+  ['Context', 'Context'],
+  ['Owned rooms', 'Owned rooms'],
+  ['Colleagues', 'Colleagues'],
+  ['Role in the room', 'Role in the room'],
+  ['Recent decisions', 'Recent decisions'],
+  ['Thread decisions', 'Recent decisions'],
+  ['Rules', 'Rules'],
+]);
+
+/**
  * Стартовый промпт сессии. Нарочно короткий: содержимое артефактов сюда не
  * копируется, только пути — план агент прочитает сам, если он ему нужен. Живое состояние (статусы коллег,
  * вся история решений) в бриф не входит: оно меняется чаще брифа, а читается через `get_map`.
  */
 export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads): string {
   const session = sessionOf(map, sessionId);
+  if (isOwnSession(session)) return ownBrief(map, session);
   const lines: string[] = [
     `# Workspace ${map.work.id} — ${field('title', map.work.title, CONTEXT_LIMITS.title, 'get_map {field: "title"}')}`,
     '',
@@ -147,10 +193,11 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
     }
   }
 
-  // Знакомство с коллегами и уже принятыми решениями треда (спецификация 5.2):
-  // без них сессия не знает, кому писать, и переспрашивает то, о чём в её
-  // группе договорились до неё. Пустые разделы не печатаются.
-  const colleagues = threadMembersOf(map, session.id).filter((id) => id !== session.id);
+  // Знакомство с коллегами и уже принятыми решениями (спецификация 5.2):
+  // без них сессия не знает, кому писать, и переспрашивает то, о чём
+  // договорились до неё. Коллеги — только круг сессии (спека 2026-12-11, Р2):
+  // посторонняя сессия бриф и его ревизию не меняет. Пустые разделы не печатаются.
+  const colleagues = sessionCircle(map, session.id).filter((member) => member.ties.some((tie) => LINE_TIES.has(tie)));
   // Комнаты, где сессия участник (этап 3, раздел 6.3): без них сессия узнаёт
   // о своих комнатах только из ответа `create_room`, а на резюме сессии в
   // брифе комната появляется у всех остальных участников.
@@ -168,17 +215,16 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   }
   if (colleagues.length > 0 || rooms.length > 0) {
     lines.push('## Colleagues', '');
-    for (const id of colleagues.slice(0, MAX_COLLEAGUES)) {
+    for (const { id, ties } of colleagues.slice(0, MAX_COLLEAGUES)) {
       const mate = sessionOf(map, id);
-      // Пометки в одних скобках: «(parent, agent planner)» (спецификация 5.2).
+      // Пометки в одних скобках: «(created you, agent planner)» (спецификация 5.2).
       // Роль коллеги видна сразу — с планировщиком и с ревьюером говорят
       // по-разному, а лезть за этим в карту незачем.
       const marks = [
-        ...(id === session.parent ? ['parent'] : []),
+        ...tieMarks(map, session.id, id, ties),
         ...((mate.role == null && mate.agent == null) ? [] : [`agent ${mate.role ? `${mate.role.source}:${mate.role.name}` : mate.agent}`]),
       ];
-      const mark = marks.length === 0 ? '' : ` (${marks.join(', ')})`;
-      lines.push(`- ${mate.id} — ${field('label', mate.label, CONTEXT_LIMITS.label, `get_map {session: "${mate.id}"}`)}${mark}`);
+      lines.push(`- ${mate.id} — ${field('label', mate.label, CONTEXT_LIMITS.label, `get_map {session: "${mate.id}"}`)} (${marks.join(', ')})`);
     }
     if (colleagues.length > MAX_COLLEAGUES) {
       lines.push(`- … and ${colleagues.length - MAX_COLLEAGUES} more: get_map {field: "sessions"}`);
@@ -224,7 +270,7 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
     );
   }
 
-  // Решения треда — последние несколько со ссылкой на сообщение: полная история и текст, не влезший в бюджет,
+  // Решения своих комнат и личной переписки — последние несколько со ссылкой на сообщение: полная история и текст, не влезший в бюджет,
   // читаются через `get_map`, а не едут в каждом брифе.
   const decisions = agentDecisions(map, letters, session.id);
   const shown = decisions.slice(-MAX_DECISIONS);
@@ -234,7 +280,7 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
       total > shown.length
         ? ` (the last ${shown.length} of ${total}; earlier ones: get_map {field: "messages", kind: "decision"}; add room for a room)`
         : '';
-    lines.push(`## Thread decisions${note}`, '');
+    lines.push(`## Recent decisions${note}`, '');
     for (const decision of shown) {
       const who = participantLabel(map, decision.from);
       const text = field('decision', decision.text, CONTEXT_LIMITS.decision, `get_map {field: "message", id: "${decision.id}"}`);
@@ -251,12 +297,55 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   return text;
 }
 
+/**
+ * Бриф сессии `own` (задача 11.4 плана agents v2): задача, копия и свои правила. Ссылок на `get_map`, коллег, комнат и
+ * решений нет — ей доступны только `report`, `check_inbox` и `wait_for`; длинное поле обрезается с пометкой, а не
+ * отсылается к карте.
+ */
+function ownBrief(map: WorkMap, session: WorkSession): string {
+  const cut = (text: string, maxBytes: number): string => markedExcerpt(text, maxBytes).text;
+  const lines: string[] = [`# Workspace ${map.work.id} — ${cut(map.work.title, CONTEXT_LIMITS.title)}`, ''];
+  lines.push(`## Your session: ${session.id} — ${cut(session.label, CONTEXT_LIMITS.label)}`, '');
+  if (session.task !== '') lines.push(`Task: ${cut(session.task, CONTEXT_LIMITS.task)}`, '');
+  lines.push(`Copy: a separate copy of the project at ${session.workspace!.kind === 'clone' ? session.workspace!.sha : ''}; Parley captures this folder into a branch after report(done); do not commit, do not touch git, do not write outside this folder. Use .parley-tmp inside this copy as your only temporary directory; it and the root folders .omc, .omx, .claude, .codex and .agents are not captured. Folder: \`${session.workspace!.path}\`.`, '');
+  lines.push('## Rules', '', OWN_BRIEF_RULES, '');
+  const revision = textHash(lines.join('\n'));
+  const text = [lines[0] as string, `Brief revision: ${revision}`, ...lines.slice(1)].join('\n');
+  assertWithinBudget('brief', text, BRIEF_MAX_BYTES);
+  return text;
+}
+
 export interface BriefLoad {
   text: string;
   /** Ревизия файла до обновления; `null` — файла не было или в нём нет ревизии. */
   previous: string | null;
   /** Файл переписан под текущую карту: поменялись задача, комнаты, роли, решения или контекст. */
   refreshed: boolean;
+  /** Имена изменившихся разделов (спека 2026-12-11, Р4); поле есть только при `refreshed: true`. */
+  changed?: string[];
+}
+
+/** Разделы брифа по именам (`SECTION_NAMES`); всё до первого своего заголовка — `Workspace`. */
+function briefSections(text: string): Map<string, string> {
+  const sections = new Map<string, string>();
+  let name = 'Workspace';
+  for (const part of text.replace(REVISION_LINE, '').split(/^(?=## )/m)) {
+    const heading = /^## (.*)/.exec(part)?.[1];
+    if (heading !== undefined) {
+      const key = heading.startsWith('Your session:') ? 'Your session:' : (heading.split(' (')[0] as string);
+      // Чужой `## ` — из текста задачи, цели или резюме — остаётся частью текущего раздела.
+      name = SECTION_NAMES.get(key) ?? name;
+    }
+    sections.set(name, (sections.get(name) ?? '') + part);
+  }
+  return sections;
+}
+
+/** Имена разделов, которые появились, исчезли или изменились: сначала по порядку нового брифа, затем исчезнувшие. */
+export function briefSectionChanges(stored: string, fresh: string): string[] {
+  const before = briefSections(stored);
+  const after = briefSections(fresh);
+  return [...new Set([...after.keys(), ...before.keys()])].filter((name) => before.get(name) !== after.get(name));
 }
 
 /**
@@ -269,7 +358,7 @@ export function reconcileBrief(stored: string, fresh: string | null): BriefLoad 
   const keep: BriefLoad = { text: stored, previous: own.recorded, refreshed: false };
   if (fresh === null || own.recorded === null || own.recorded !== own.actual) return keep;
   if (briefRevisions(fresh).recorded === own.recorded) return keep;
-  return { text: fresh, previous: own.recorded, refreshed: true };
+  return { text: fresh, previous: own.recorded, refreshed: true, changed: briefSectionChanges(stored, fresh) };
 }
 
 /**

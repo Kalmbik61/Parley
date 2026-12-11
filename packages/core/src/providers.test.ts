@@ -16,6 +16,12 @@ import {
   agentRunBlock,
   agentRunCommand,
   agentRunEnv,
+  OWN_CLAUDE_TOOLS,
+  OWN_COPY_MIN_VERSIONS,
+  OWN_COPY_PROVIDERS,
+  OWN_ENV_ALLOW,
+  ownCopyBlock,
+  ownCopyEnv,
   assistantCommand,
   codexModelsFile,
   commandInPath,
@@ -2195,5 +2201,57 @@ describe('запуск агента без человека: шаблоны и �
     expect(match).not.toBeNull();
     expect(AGENT_RUN_ENV_DROP.source).toBe(match![1]!.slice(1, -1));
     expect(AGENT_RUN_ENV_DROP.flags).toBe('');
+  });
+
+  describe('режим own (задача 11.2 плана agents v2)', () => {
+    it('допущен только claude по id, версия из записи 2026-12-11', () => {
+      expect([...OWN_COPY_PROVIDERS]).toEqual(['claude']);
+      expect(OWN_COPY_MIN_VERSIONS).toEqual({ claude: '2.1.345' });
+      expect([...OWN_CLAUDE_TOOLS]).toEqual(['Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'ToolSearch']);
+    });
+
+    it('GLM, свой endpoint, аккаунт Claude и прочие провайдеры — unsupported при любой версии', async () => {
+      await writeCustomProviders([endpoint, account], customProvidersFile());
+      const registry = await loadProviders();
+      for (const id of ['glm', 'custom-local', 'custom-claude-2', 'codex', 'qwen', 'opencode', 'grok', 'kimi']) {
+        expect(ownCopyBlock(registry[id]!, '99.0.0'), id).toBe('unsupported');
+      }
+    });
+
+    it('claude со своей командой или аргументами в providers.json, со своим окружением записи — custom-command', async () => {
+      for (const override of [{ command: '/opt/claude/bin/claude' }, { args: ['{prompt}'] }, { resumeArgs: ['--resume', '{providerSessionId}'] }]) {
+        await write({ claude: override });
+        expect(ownCopyBlock((await loadProviders())['claude']!, '9.0.0'), JSON.stringify(override)).toBe('custom-command');
+      }
+      const withEnv = { ...PROVIDERS.claude, runner: { ...PROVIDERS.claude.runner, env: { X: '1' } } };
+      expect(ownCopyBlock(withEnv, '9.0.0')).toBe('custom-command');
+    });
+
+    it('версия: неизвестная, старая, равная и новая', () => {
+      expect(ownCopyBlock(PROVIDERS.claude, null)).toBe('version-unknown');
+      expect(ownCopyBlock(PROVIDERS.claude, 'no digits')).toBe('version-unknown');
+      expect(ownCopyBlock(PROVIDERS.claude, '2.1.344 (Claude Code)')).toBe('version-old');
+      expect(ownCopyBlock(PROVIDERS.claude, '2.1.341')).toBe('version-old');
+      expect(ownCopyBlock(PROVIDERS.claude, '2.1.345 (Claude Code)')).toBeNull();
+      expect(ownCopyBlock(PROVIDERS.claude, '2.2.0')).toBeNull();
+    });
+
+    it('окружение: только разрешённые переменные хоста, переменные запуска и git без чужой настройки', () => {
+      const host: NodeJS.ProcessEnv = {
+        PATH: '/usr/bin', HOME: '/Users/u', LANG: 'en_US.UTF-8', TERM: 'xterm-256color', ANTHROPIC_API_KEY: 'k',
+        CLAUDE_CODE_OAUTH_TOKEN: 'oauth', SSH_AUTH_SOCK: '/tmp/agent.sock', GIT_ASKPASS: '/bin/askpass', GH_TOKEN: 'gh', GITHUB_TOKEN: 'gh2',
+        CLAUDE_CONFIG_DIR: '/Users/u/.claude', PARLEY_AGENT_TOKEN: 'agent', PARLEY_HOOK_TOKEN: 'host-hook',
+        AWS_SECRET_ACCESS_KEY: 'aws', NPM_TOKEN: 'npm', GIT_CONFIG_GLOBAL: '/Users/u/.gitconfig',
+      };
+      const snapshot = { ...host };
+      const env = ownCopyEnv(host, { PARLEY_SESSION_ID: 's-1', TMPDIR: '/copy/.parley-tmp', GIT_TERMINAL_PROMPT: '1' });
+      expect(env).toEqual({
+        PATH: '/usr/bin', HOME: '/Users/u', LANG: 'en_US.UTF-8', TERM: 'xterm-256color',
+        PARLEY_SESSION_ID: 's-1', TMPDIR: '/copy/.parley-tmp',
+        GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+      });
+      expect(host).toEqual(snapshot);
+      for (const name of OWN_ENV_ALLOW) expect(name).not.toMatch(/^(SSH_|GIT_|ANTHROPIC_|CLAUDE_|PARLEY_|HARNAS_)|TOKEN|KEY/);
+    });
   });
 });

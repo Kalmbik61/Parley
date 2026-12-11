@@ -555,6 +555,15 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
       agentRuns?: boolean;
       /** Почему `agentRuns` ложно: предложение для человека, что сделать. Есть ровно тогда, когда `agentRuns` равно `false`. */
       agentRunsReason?: string;
+      /**
+       * Готовность провайдера к режимам агента: `reads`, `session`, `own`. Новое поле выдаётся всегда; старый хост его не знает,
+       * и окно тогда считает готовым только `reads`.
+       */
+      agentModes?: {
+        reads: { ok: true } | { ok: false; reason: string };
+        session: { ok: true; hint?: string } | { ok: false; reason: string };
+        own: { ok: true } | { ok: false; reason: string };
+      };
       /** Версия CLI из пробы на старте хоста; `null` — не узнали. */
       version?: string | null;
       /**

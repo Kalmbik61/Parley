@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
-  AGENT_DOCUMENT_MAX_BYTES, AGENT_INSTRUCTIONS_MAX_BYTES, agentFileText, parseAgentFile,
-  type AgentFileCode,
+  AGENT_COLORS, AGENT_DOCUMENT_MAX_BYTES, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_MODES, AGENT_PROVIDER_MAX,
+  agentColor, agentFileText, parseAgentFile,
+  type AgentColor, type AgentFileCode,
 } from './file.js';
 
 const doc = (header: string, body = 'Do the work.\n') => `---\n${header}\n---\n${body}`;
@@ -97,4 +99,88 @@ it('круг: agentFileText → parseAgentFile возвращает те же п
     if (parsed.status !== 'valid') return;
     expect({ name: parsed.agent.name, description: parsed.agent.description, tools: parsed.agent.tools, instructions: parsed.agent.instructions }).toEqual(input);
   }
+});
+
+it('файл v1 разбирается в mode: reads, детерминированный цвет и прежний хеш', () => {
+  const text = doc(base, 'Line one.\n');
+  const parsed = parseAgentFile('watcher.md', text);
+  expect(parsed.status).toBe('valid');
+  if (parsed.status !== 'valid') return;
+  expect(parsed.agent.mode).toBe('reads');
+  expect(parsed.agent.color).toBe(agentColor('watcher'));
+  expect(parsed.agent.provider).toBeUndefined();
+  expect(parsed.agent.hash).toBe(createHash('sha256').update(text).digest('hex'));
+});
+
+it('неизвестные mode и color дают invalid-schema', () => {
+  expect(code('a.md', doc(`${base}\nmode: auto`))).toBe('invalid-schema');
+  expect(code('a.md', doc(`${base}\ncolor: cyan`))).toBe('invalid-schema');
+  expect(code('a.md', doc(`${base}\nmode: 1`))).toBe('invalid-schema');
+});
+
+it('провайдер: неизвестный id валиден; многострочный или длинный — нет', () => {
+  expect(code('a.md', doc(`${base}\nprovider: unknown-provider`))).toBe('valid');
+  const parsed = parseAgentFile('a.md', doc(`${base}\nprovider: unknown-provider`));
+  expect(parsed.status === 'valid' && parsed.agent.provider).toBe('unknown-provider');
+  expect(code('a.md', doc(`${base}\nprovider: |\n  line1\n  line2`))).toBe('invalid-schema');
+  expect(code('a.md', doc(`${base}\nprovider: ${'x'.repeat(AGENT_PROVIDER_MAX + 1)}`))).toBe('invalid-schema');
+  expect(code('a.md', doc(`${base}\nprovider: ""`))).toBe('invalid-schema');
+  expect(code('a.md', doc(`${base}\nprovider: "${'\u0007'}"`))).toBe('invalid-schema');
+});
+
+it('круг: agentFileText → parseAgentFile для reads, session и own сохраняет режим, цвет и провайдера', () => {
+  for (const mode of AGENT_MODES) {
+    for (const color of AGENT_COLORS) {
+      const text = agentFileText({ name: 'A', description: 'B', tools: ['files'], instructions: 'Do it.\n', mode, color, provider: 'qwen' });
+      const parsed = parseAgentFile('a.md', text);
+      expect(parsed.status).toBe('valid');
+      if (parsed.status !== 'valid') return;
+      expect(parsed.agent.mode).toBe(mode);
+      expect(parsed.agent.color).toBe(color);
+      expect(parsed.agent.provider).toBe('qwen');
+    }
+  }
+});
+
+it('reads без цвета и провайдера сериализуется байт в байт как в v1', () => {
+  const v1 = agentFileText({ name: 'Watcher', description: 'Watches', tools: ['files'], instructions: 'Do it.\n' });
+  const expected = '---\nname: "Watcher"\ndescription: "Watches"\ntools: ["files"]\n---\nDo it.\n';
+  expect(v1).toBe(expected);
+  const parsed = parseAgentFile('watcher.md', v1);
+  expect(parsed.status).toBe('valid');
+  if (parsed.status !== 'valid') return;
+  expect(parsed.agent.mode).toBe('reads');
+  expect(parsed.agent.color).toBe(agentColor('watcher'));
+  expect(parsed.agent.provider).toBeUndefined();
+});
+
+it('agentFileText(parsed.agent) для v1 возвращает исходный текст байт в байт', () => {
+  const v1 = '---\nname: "Watcher"\ndescription: "Watches"\ntools: ["files"]\n---\nDo it.\n';
+  const parsed = parseAgentFile('watcher.md', v1);
+  expect(parsed.status).toBe('valid');
+  if (parsed.status !== 'valid') return;
+  expect(agentFileText(parsed.agent)).toBe(v1);
+});
+
+it('цвет, совпадающий с детерминированным по stem, не добавляет ключ', () => {
+  const stem = 'explicit-default';
+  const defaultColor = agentColor(stem);
+  const withDefault = agentFileText({ stem, name: 'A', description: 'B', tools: ['files'], instructions: 'Do it.\n', color: defaultColor });
+  const withoutColor = agentFileText({ stem, name: 'A', description: 'B', tools: ['files'], instructions: 'Do it.\n' });
+  expect(withDefault).toBe(withoutColor);
+  expect(withDefault).not.toContain('color:');
+});
+
+it('цвет, отличный от детерминированного по stem, добавляет ключ', () => {
+  const defaultColor = agentColor('different');
+  const otherColor = AGENT_COLORS.find((c) => c !== defaultColor) as AgentColor;
+  const text = agentFileText({ stem: 'different', name: 'A', description: 'B', tools: ['files'], instructions: 'Do it.\n', color: otherColor });
+  expect(text).toContain(`color: ${otherColor}`);
+});
+
+it('agentColor детерминирован и покрывает все шесть цветов', () => {
+  const colors = new Set<string>();
+  for (let i = 0; i < 100; i += 1) colors.add(agentColor(`agent-${i}`));
+  expect(colors.size).toBe(AGENT_COLORS.length);
+  expect(agentColor('same')).toBe(agentColor('same'));
 });

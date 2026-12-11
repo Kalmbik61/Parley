@@ -140,8 +140,8 @@ describe('get_map {field: "packet"}', () => {
     expect(extra.text).toContain('accepts only room');
   });
 
-  it('имена инструментов в пакете — тот же список, что отдаёт сервер: с каналом агента, без него и в профиле short', async () => {
-    const cases: Array<Partial<McpContext>> = [{}, { agent: AGENT }, { toolProfile: 'short' }, { agent: AGENT, toolProfile: 'short', skillNavigator: true }];
+  it('имена инструментов в пакете — тот же список, что отдаёт сервер: с каналом агента, без него и с навигатором', async () => {
+    const cases: Array<Partial<McpContext>> = [{}, { agent: AGENT }, { skillNavigator: true }, { agent: AGENT, skillNavigator: true }];
     for (const extra of cases) {
       const listed = (await (await connect('s-01', extra)).listTools()).tools.map((tool) => tool.name);
       const result = await getMap('s-01', { field: 'packet' }, extra);
