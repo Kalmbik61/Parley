@@ -222,6 +222,35 @@ describe('preload: последний статус и тема', () => {
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('browser:agent-focus-ready', 'f-1', true);
   });
 
+  it('browser.servicePages, pagesOf и pageStateOf зовут свои каналы с аргументами (задача 2.1b)', async () => {
+    const bridge = await loadPreload();
+    const { ipcRenderer } = await import('electron');
+    await bridge.browser.servicePages();
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:service-pages');
+    await bridge.browser.pagesOf('/p w-1');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:pages-of', '/p w-1');
+    await bridge.browser.pageStateOf('/p w-1', 'bp-aaaaaa');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-state-of', '/p w-1', 'bp-aaaaaa');
+  });
+
+  it('browser.onPagesChanged и onPageState: события main приходят подписчикам, отписка снимает их (задача 2.1b)', async () => {
+    const bridge = await loadPreload();
+    const pages = vi.fn();
+    const state = vi.fn();
+    const offPages = bridge.browser.onPagesChanged(pages);
+    const offState = bridge.browser.onPageState(state);
+    const snapshot = { workKey: '/p w-1', panels: {} };
+    const page = { workKey: '/p w-1', pageId: 'bp-aaaaaa' };
+    emit('browser:pages-changed', snapshot);
+    emit('browser:page-state', page);
+    offPages();
+    offState();
+    emit('browser:pages-changed', snapshot);
+    emit('browser:page-state', page);
+    expect(pages.mock.calls).toEqual([[snapshot]]);
+    expect(state.mock.calls).toEqual([[page]]);
+  });
+
   it('browser.onAgentResize: событие browser:agent-resize приходит подписчику, отписка снимает его (этап D)', async () => {
     const bridge = await loadPreload();
     const listener = vi.fn();

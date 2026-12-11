@@ -328,4 +328,14 @@ export interface BrowserApi {
   certResponse(requestId: string, answer: { fingerprint: string; remember: boolean } | null): Promise<void>;
   /** Окно ответило на `focus` события активности (`browser:agent-focus-ready`); `ok` — фокус на `<webview>`, видимость не требуется. */
   agentFocusReady(id: string, ok: boolean): Promise<void>;
+  /** Страницы панелей живут в main (`browser:service-pages`). `false` — путь выключен или спрашивает не главное окно. */
+  servicePages(): Promise<boolean>;
+  /** Панели работы, как их хранит main (`browser:pages-of`). */
+  pagesOf(workKey: string): Promise<ServicePagesSnapshot>;
+  /** Состояние одной страницы (`browser:page-state-of`); неизвестная страница — отказ. */
+  pageStateOf(workKey: string, pageId: string): Promise<ServicePageState>;
+  /** Панели работы изменились (`browser:pages-changed`): приходит новый снимок целиком. */
+  onPagesChanged(listener: (snapshot: ServicePagesSnapshot) => void): () => void;
+  /** Состояние страницы изменилось (`browser:page-state`). */
+  onPageState(listener: (state: ServicePageState) => void): () => void;
 }

@@ -42,6 +42,7 @@ import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages } from './browser/service-pages.js';
 import { createPageHost, electronShell } from './browser/page-host.js';
+import { createPageFeed, type PageFeed } from './browser/page-feed.js';
 import { desktopPagesPath, openPageStore } from './browser/page-store.js';
 import { createAgentWindow } from './browser/agent-window.js';
 import { createTypingClock } from './browser/human-typing.js';
@@ -511,8 +512,17 @@ if (!gotLock) {
     const agentWindow = createAgentWindow();
     const serviceOf = (store: NonNullable<typeof pageStore>) => {
       const host = createPageHost({ shell: electronShell, inspector, basicAuth, clientCert, fetchFavicon: pageFavicon });
-      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }) });
-      return { store, host, pages };
+      // Лента создаётся после реестра: замыкание `changed` читает её при вызове.
+      let feed: PageFeed | null = null;
+      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record) });
+      feed = createPageFeed({ store, pages, basicAuth, clientCert });
+      // События — только текущему главному окну. Окна нет — событие пропадает: окно спросит снимок при создании.
+      const send = (channel: string, payload: unknown): void => {
+        const contents = mainContents();
+        if (contents !== null && !contents.isDestroyed()) contents.send(channel, payload);
+      };
+      feed.subscribe({ pages: (snapshot) => send('browser:pages-changed', snapshot), state: (state) => send('browser:page-state', state) });
+      return { store, host, pages, feed };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -1200,6 +1210,7 @@ if (!gotLock) {
         agent: ops,
         basicAuth,
         clientCert,
+        ...(service === null ? {} : { pages: { feed: service.feed, mainWindow: mainContents } }),
       },
       saveDropImage: async () => {
         if (fakeDrops) return saveImage({ png: FAKE_DROP_PNG, dir: dropsDir() });

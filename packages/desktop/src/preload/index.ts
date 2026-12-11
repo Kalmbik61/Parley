@@ -21,6 +21,8 @@ import type {
   ContextInput,
   PickResult,
   SavedContext,
+  ServicePageState,
+  ServicePagesSnapshot,
 } from '../shared/browser-types.js';
 import type { AssistantShortcutStatus, SessionVisibilityReport, TtsEngineState } from '../shared/island.js';
 import type { ActionId } from '../shared/keybindings.js';
@@ -73,6 +75,8 @@ const browserAuthRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
 const browserAuthCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
 const browserCertRequestListeners = new Set<(e: BrowserCertRequest) => void>();
 const browserCertCancelListeners = new Set<(e: BrowserCertCancel) => void>();
+const browserPagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
+const browserPageStateListeners = new Set<(state: ServicePageState) => void>();
 const windowFocusListeners = new Set<(focused: boolean) => void>();
 const updateListeners = new Set<(state: UpdateState) => void>();
 const voiceProgressListeners = new Set<(progress: DownloadProgress) => void>();
@@ -179,6 +183,14 @@ ipcRenderer.on('browser:cert-request', (_event, e: BrowserCertRequest) => {
 
 ipcRenderer.on('browser:cert-cancel', (_event, e: BrowserCertCancel) => {
   for (const listener of browserCertCancelListeners) listener(e);
+});
+
+ipcRenderer.on('browser:pages-changed', (_event, snapshot: ServicePagesSnapshot) => {
+  for (const listener of browserPagesChangedListeners) listener(snapshot);
+});
+
+ipcRenderer.on('browser:page-state', (_event, state: ServicePageState) => {
+  for (const listener of browserPageStateListeners) listener(state);
 });
 
 ipcRenderer.on('app:window-focus', (_event, focused: boolean) => {
@@ -551,6 +563,18 @@ const bridge = {
       ipcRenderer.invoke('browser:cert-response', requestId, answer === null ? null : answer.fingerprint, answer?.remember === true) as Promise<void>,
     agentStop: (webContentsId: number) => ipcRenderer.invoke('browser:agent-stop', webContentsId) as Promise<void>,
     agentFocusReady: (id: string, ok: boolean) => ipcRenderer.invoke('browser:agent-focus-ready', id, ok) as Promise<void>,
+    servicePages: () => ipcRenderer.invoke('browser:service-pages') as Promise<boolean>,
+    pagesOf: (workKey: string) => ipcRenderer.invoke('browser:pages-of', workKey) as Promise<ServicePagesSnapshot>,
+    pageStateOf: (workKey: string, pageId: string) =>
+      ipcRenderer.invoke('browser:page-state-of', workKey, pageId) as Promise<ServicePageState>,
+    onPagesChanged: (listener: (snapshot: ServicePagesSnapshot) => void) => {
+      browserPagesChangedListeners.add(listener);
+      return () => browserPagesChangedListeners.delete(listener);
+    },
+    onPageState: (listener: (state: ServicePageState) => void) => {
+      browserPageStateListeners.add(listener);
+      return () => browserPageStateListeners.delete(listener);
+    },
   },
   voice: {
     listModels: () => ipcRenderer.invoke('voice:list-models') as Promise<VoiceModelId[]>,

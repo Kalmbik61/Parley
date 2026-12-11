@@ -872,6 +872,14 @@ export function createFakeBridge(): FakeBridge {
       agentFocusReady: async (id, ok) => {
         browserCalls.push({ method: 'agentFocusReady', args: [id, ok] });
       },
+      // Страницы сервиса: окно их ещё не читает — заглушки выключенного пути.
+      servicePages: async () => false,
+      pagesOf: async (workKey) => ({ workKey, panels: {} }),
+      pageStateOf: async () => {
+        throw new Error('unknown browser page');
+      },
+      onPagesChanged: () => () => {},
+      onPageState: () => () => {},
     },
     files: {
       stat: async (root, paths) => paths.map((path) => fileStats.get(`${rootKey(root)}\n${path}`) ?? null),

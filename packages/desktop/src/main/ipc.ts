@@ -37,6 +37,7 @@ import { parseContextInput } from './browser/context-files.js';
 import type { createDesignMode } from './browser/design-mode.js';
 import type { Emulation } from './browser/emulation.js';
 import type { Inspector } from './browser/inspector.js';
+import type { PageFeed } from './browser/page-feed.js';
 import { ControlCallError } from './remote-control.js';
 import type { DesktopWorksSync } from './works-sync.js';
 
@@ -334,6 +335,8 @@ export interface RegisterIpcOptions {
     basicAuth: Pick<BasicAuth, 'remember' | 'claimPage' | 'answer'>;
     /** Клиентский сертификат гостей (main/browser/client-cert.ts): ответ окна на запрос выбора. */
     clientCert: Pick<ClientCert, 'answer' | 'clear'>;
+    /** Страницы сервиса (main/browser/page-feed.ts): чтение — только главному окну. Поля нет — путь выключен. */
+    pages?: { feed: Pick<PageFeed, 'pagesOf' | 'stateOf'>; mainWindow(): WebContents | null };
   };
 }
 
@@ -1148,6 +1151,40 @@ export function registerIpc(options: RegisterIpcOptions): void {
       const size = viewportArea(area);
       if (viewport === undefined || size === null) throw new HostError('bad_request', 'invalid viewport');
       return browser.emulation.set(guest.id, viewport, size);
+    }),
+  );
+
+  // Страницы сервиса (план 2026-12-11-browser-service-pages, задача 2.1b): только чтение и только текущему главному окну.
+  // Окно спрашивается на каждый вызов: оно пересоздаётся на activate.
+  const fromMainWindow = (rawEvent: unknown): boolean =>
+    browser.pages !== undefined && (rawEvent as { sender: unknown }).sender === browser.pages.mainWindow();
+  const pageFeed = (rawEvent: unknown, workKey: unknown): { feed: Pick<PageFeed, 'pagesOf' | 'stateOf'>; workKey: string } => {
+    if (browser.pages === undefined) throw new HostError('bad_request', 'service pages are off');
+    if (!fromMainWindow(rawEvent)) throw new HostError('bad_request', 'not the main window');
+    if (!isValidWorkKey(workKey)) throw new HostError('bad_request', 'invalid work key');
+    return { feed: browser.pages.feed, workKey };
+  };
+
+  ipcMain.handle('browser:service-pages', withIpcError(async (event) => fromMainWindow(event)));
+
+  ipcMain.handle(
+    'browser:pages-of',
+    withIpcError(async (event, rawWorkKey: unknown) => {
+      const { feed, workKey } = pageFeed(event, rawWorkKey);
+      return feed.pagesOf(workKey);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-state-of',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
+      const { feed, workKey } = pageFeed(event, rawWorkKey);
+      if (typeof pageId !== 'string' || !pageId.startsWith('bp-') || pageId.length > 200) {
+        throw new HostError('bad_request', 'invalid page id');
+      }
+      const state = feed.stateOf(workKey, pageId);
+      if (state === null) throw new HostError('bad_request', 'unknown browser page');
+      return state;
     }),
   );
 

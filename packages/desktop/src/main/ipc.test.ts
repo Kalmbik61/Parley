@@ -9,6 +9,7 @@ import type { FeedCard, FeedItem } from '@parley/core';
 import type { AboutInfo, UpdateCheckResult } from '../shared/bridge.js';
 import { decodeIpcError, type IpcErrorInfo } from '../shared/ipc-error.js';
 import type { DevtoolsSnapshot, ResponseBody, ViewportSpec } from '../shared/browser-devtools.js';
+import type { ServicePageState, ServicePagesSnapshot } from '../shared/browser-types.js';
 import { ISLAND_EVENTS } from '../shared/island.js';
 import { workKey } from '../shared/work-keys.js';
 import { DEFAULT_UI } from '../shared/ui-types.js';
@@ -159,6 +160,7 @@ function setup(
     reportSessionVisibility?: (event: { sender?: unknown; senderFrame?: unknown }, value: unknown) => void;
     islandShortcut?: () => { accelerator: string | null; ok: boolean };
     suspendIslandShortcut?: (on: boolean) => void;
+    pages?: RegisterIpcOptions['browser']['pages'];
   } = {},
 ): {
   tts: ReturnType<typeof fakeTts>;
@@ -302,6 +304,7 @@ function setup(
       emulation,
       agent: agentOps,
       clientCert,
+      ...(overrides.pages === undefined ? {} : { pages: overrides.pages }),
     },
   });
 
@@ -2434,5 +2437,112 @@ describe('реестр страниц агента: humanBusy (этап D)', () 
     expect(parseAgentRegistration({ ...page, humanBusy: true })).toMatchObject({ kind: 'page', humanBusy: true });
     expect(parseAgentRegistration(page)).toMatchObject({ kind: 'page', humanBusy: false });
     expect(parseAgentRegistration({ ...page, humanBusy: 'yes' })).toBeNull();
+  });
+});
+
+describe('страницы сервиса: каналы чтения (план 2026-12-11-browser-service-pages, задача 2.1b)', () => {
+  const failureOf = async (promise: unknown): Promise<{ code: string; message: string } | 'resolved'> => {
+    try {
+      await promise;
+    } catch (error) {
+      const { code, message } = decodeIpcError(error);
+      return { code, message };
+    }
+    return 'resolved';
+  };
+  const refusal = (message: string) => ({ code: 'bad_request', message });
+
+  const snapshot: ServicePagesSnapshot = {
+    workKey: '/p w-1',
+    panels: { 'session:s-02': { paused: false, agentAt: null, pages: [{ id: 'bp-aaaaaa', agentId: 't1', url: 'http://127.0.0.1:5173/' }] } },
+  };
+  const state: ServicePageState = {
+    workKey: '/p w-1',
+    pageId: 'bp-aaaaaa',
+    webContentsId: 7,
+    url: 'http://127.0.0.1:5173/',
+    title: '',
+    loading: true,
+    canGoBack: false,
+    canGoForward: false,
+    crashed: false,
+    loadError: null,
+    favicon: null,
+    authRequest: { requestId: 'r1', webContentsId: 7, host: '127.0.0.1:5173', realm: 'dev', isProxy: false, retry: false },
+    certRequest: null,
+  };
+
+  function pagesSetup() {
+    const main = { id: 1 };
+    let current: unknown = main;
+    const feed = {
+      pagesOf: vi.fn<(workKey: string) => ServicePagesSnapshot>(() => snapshot),
+      stateOf: vi.fn((_workKey: string, pageId: string): ServicePageState | null => (pageId === state.pageId ? state : null)),
+    };
+    const { ipcMain } = setup({ pages: { feed, mainWindow: () => current as WebContents | null } });
+    const call = (sender: unknown, channel: string, ...args: unknown[]) => ipcMain.invokeWithEvent(channel, { sender }, ...args);
+    const setMainWindow = (next: unknown): void => {
+      current = next;
+    };
+    return { feed, main, call, setMainWindow };
+  }
+
+  it('главное окно получает снимок ленты и состояние страницы с ждущим запросом пароля', async () => {
+    const { feed, main, call } = pagesSetup();
+    expect(await call(main, 'browser:service-pages')).toBe(true);
+    expect(await call(main, 'browser:pages-of', '/p w-1')).toEqual(snapshot);
+    expect(feed.pagesOf).toHaveBeenCalledWith('/p w-1');
+    expect(await call(main, 'browser:page-state-of', '/p w-1', 'bp-aaaaaa')).toEqual(state);
+    expect(feed.stateOf).toHaveBeenCalledWith('/p w-1', 'bp-aaaaaa');
+  });
+
+  it('другой отправитель: service-pages — false, чтение — bad_request, лента не спрошена', async () => {
+    const { feed, call } = pagesSetup();
+    const other = { id: 1 };
+    expect(await call(other, 'browser:service-pages')).toBe(false);
+    expect(await failureOf(call(other, 'browser:pages-of', '/p w-1'))).toEqual(refusal('not the main window'));
+    expect(await failureOf(call(other, 'browser:page-state-of', '/p w-1', 'bp-aaaaaa'))).toEqual(refusal('not the main window'));
+    expect(feed.pagesOf).not.toHaveBeenCalled();
+    expect(feed.stateOf).not.toHaveBeenCalled();
+  });
+
+  it('главное окно сменилось — принимается новое, прежнее отклоняется; окна нет — отклоняются все', async () => {
+    const { main, call, setMainWindow } = pagesSetup();
+    const next = { id: 2 };
+    setMainWindow(next);
+    expect(await call(next, 'browser:service-pages')).toBe(true);
+    expect(await call(next, 'browser:pages-of', '/p w-1')).toEqual(snapshot);
+    expect(await call(main, 'browser:service-pages')).toBe(false);
+    expect(await failureOf(call(main, 'browser:pages-of', '/p w-1'))).toEqual(refusal('not the main window'));
+
+    setMainWindow(null);
+    expect(await call(next, 'browser:service-pages')).toBe(false);
+    expect(await failureOf(call(next, 'browser:page-state-of', '/p w-1', 'bp-aaaaaa'))).toEqual(refusal('not the main window'));
+  });
+
+  it('путь выключен: service-pages — false, чтение — bad_request', async () => {
+    const { ipcMain } = setup();
+    const call = (channel: string, ...args: unknown[]) => ipcMain.invokeWithEvent(channel, { sender: { id: 1 } }, ...args);
+    expect(await call('browser:service-pages')).toBe(false);
+    expect(await failureOf(call('browser:pages-of', '/p w-1'))).toEqual(refusal('service pages are off'));
+    expect(await failureOf(call('browser:page-state-of', '/p w-1', 'bp-aaaaaa'))).toEqual(refusal('service pages are off'));
+  });
+
+  it('негодный workKey или pageId — bad_request до ленты; неизвестная страница — bad_request', async () => {
+    const { feed, main, call } = pagesSetup();
+    for (const workKey of ['', '__proto__', 'x'.repeat(4097), 42, null, undefined]) {
+      expect(await failureOf(call(main, 'browser:pages-of', workKey)), String(workKey)).toEqual(refusal('invalid work key'));
+      expect(await failureOf(call(main, 'browser:page-state-of', workKey, 'bp-aaaaaa')), String(workKey)).toEqual(refusal('invalid work key'));
+    }
+    for (const pageId of ['', 'browser:abc123', `bp-${'x'.repeat(198)}`, 42, null, undefined]) {
+      expect(await failureOf(call(main, 'browser:page-state-of', '/p w-1', pageId)), String(pageId)).toEqual(refusal('invalid page id'));
+    }
+    expect(feed.pagesOf).not.toHaveBeenCalled();
+    expect(feed.stateOf).not.toHaveBeenCalled();
+
+    // Ровно 200 знаков — годный id, но такой страницы нет.
+    for (const pageId of ['bp-zzzzzz', `bp-${'x'.repeat(197)}`]) {
+      expect(await failureOf(call(main, 'browser:page-state-of', '/p w-1', pageId))).toEqual(refusal('unknown browser page'));
+    }
   });
 });
