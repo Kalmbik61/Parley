@@ -94,7 +94,7 @@ B после A; C после B; D параллельно с C; E после C (C
 - Файлы: `packages/core/src/work/launch.ts` (ветки `own`), `packages/host/src/sessions/sessions-service.ts` (рядом с
   `ownCopyEnv`), `packages/host/src/pty/pty-process.ts`, `packages/host/src/agents-copy/own-copy.ts` (папка `state`,
   проверка ветки на секреты), `packages/core/src/mcp/server.ts`; путь Kimi ACP (`host/src/kimi/acp.ts`).
-- Что: команда `own` общей песочницы оборачивается в `sandbox-exec … sh -c 'preflight && exec <cli>'`; папка `state`
+- Что: команда `own` общей песочницы оборачивается в `sandbox-exec … sh -c '<preflight> && exec "$@"' sh <cli> <args…>` (аргументы позиционно, Р10); папка `state`
   создаётся и удаляется вместе с копией; `HOME` и дома CLI — в `state`, инструменты разработки — на чтение (Р4); сервер
   MCP — только канал к хосту, без запасного и без `loadConfig()` (Р8); хуки, пишущие в файлы (`events/*.jsonl`, хук
   Qwen, мост пакета, statusline), у запусков общей песочницы заменены запросами к хосту (Р8); перед публикацией ветки —
