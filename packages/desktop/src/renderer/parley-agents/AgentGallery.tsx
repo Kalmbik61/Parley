@@ -9,7 +9,7 @@ import { Input } from '../ui/input.js';
 import { AgentCard } from './AgentCard.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { useParleyAgentsStore } from './agents-store.js';
-import { everyText } from './schedule-text.js';
+import { scheduleWhenText } from './schedule-text.js';
 
 export interface AgentGalleryProps {
   bridge: ParleyBridge;
@@ -53,7 +53,7 @@ function providerLabel(providers: ProviderInfo[], agent: AgentSummary): string {
 function scheduleText(schedules: ScheduleView[], stem: string): string {
   const schedule = schedules.find((s) => s.agent === stem);
   if (schedule === undefined) return S.parleyAgents.card.noSchedule;
-  return everyText(schedule.everyMinutes);
+  return scheduleWhenText(schedule);
 }
 
 export function AgentGallery({ bridge, agents, schedules, providers, canRun, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {

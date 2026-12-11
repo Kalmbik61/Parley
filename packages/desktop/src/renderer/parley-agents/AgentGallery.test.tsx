@@ -59,6 +59,17 @@ afterEach(() => {
   useUiStore.getState().closeNewSessionDialog();
 });
 
+it('строка расписания на карточке — как в разделе Schedules: правило колонки и дни со временем', () => {
+  mount({ schedules: [
+    { ...schedule('s1', 'a'), kind: 'column', when: null, columnKey: 'review', everyMinutes: 0 },
+    { ...schedule('s2', 'b'), when: { at: '09:00', days: [1, 2, 3, 4, 5] }, everyMinutes: 1440 },
+  ] });
+  const L = S.parleyAgents.schedules;
+  const card = (stem: string) => within(screen.getByRole('heading', { name: `Name ${stem}` }).closest('article')!);
+  expect(card('a').getByText(L.entersColumn(S.board.columns.review))).toBeTruthy();
+  expect(card('b').getByText(L.atTime(L.form.presets.weekdays, '09:00'))).toBeTruthy();
+});
+
 it('Open as session передаёт роль и провайдера только с карточки session-агента', () => {
   mount({ agents: [agent('reviewer', { mode: 'session', provider: 'codex' }), agent('reader'), agent('fixer', { mode: 'own' })] });
   const buttons = screen.getAllByRole('button', { name: new RegExp(S.parleyAgents.card.openAsSession) });
