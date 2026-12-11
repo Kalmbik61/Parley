@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import { PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
 import type { AgentColor, AgentMode, AgentSummary } from '@parley/protocol';
 import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
@@ -15,6 +16,13 @@ import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { chooseOption, installRadixSelectPolyfills } from '../test-utils/radix-select.js';
 import { makeDetail, makeProposal, makeRun, makeSchedule } from './fixtures.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
+import { workKey } from '../../shared/work-keys.js';
+import { useBoardStore } from '../board/board-store.js';
+import { tabId } from '../layout/ids.js';
+import { useLayoutStore } from '../layout/store.js';
+import { findTab } from '../layout/tree.js';
+
+vi.mock('sonner', () => ({ toast: vi.fn() }));
 
 installRadixSelectPolyfills();
 
@@ -287,16 +295,59 @@ it('хост с agents.runNow: Run в карточке открывает фор
   expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy();
 });
 
-it('Run на карточке Session открывает форму запуска через доску, а у Own кнопки нет', async () => {
+it('Run на карточке Session открывает форму запуска через доску', async () => {
   connectRuns(['agents.list', 'agents.runNow']);
-  ready({ agents: [agent('a', { mode: 'session' }), agent('b', { mode: 'own' })] });
+  ready({ agents: [agent('a', { mode: 'session' })] });
   const bridge = createFakeBridge();
   bridge.setHandler('providers.list', () => ({ providers: [] }));
   render(<AgentsView bridge={bridge} />);
-  expect(screen.queryByRole('button', { name: `${S.parleyAgents.card.run}: Name b` })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.card.run}: Name a` }));
   expect(screen.getByText(S.parleyAgents.runs.form.sessionNote)).toBeTruthy();
+  expect(screen.queryByText(S.board.dispatch.ownCopy)).toBeNull();
   await screen.findByRole('combobox', { name: S.parleyAgents.runs.form.provider });
+});
+
+it('Run агента Own (11.5): форма 7.9 с подписью об отдельной копии, agents.runNow с workId и accept, ответ ведёт на доску', async () => {
+  vi.mocked(toast).mockClear();
+  connectRuns(['agents.list', 'agents.runNow']);
+  ready({ agents: [agent('fixer', { mode: 'own', provider: 'claude' })], modesReady: ['reads', 'session', 'own'] });
+  useWorksStore.setState({ entries: [makeWork('w-2', { projectPath: '/tmp/proj-a', title: 'Agents' })] });
+  useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {} });
+  const ok = { ok: true } as const;
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: [
+    { id: 'claude', label: 'Claude', available: true, agentModes: { reads: ok, session: ok, own: ok } },
+    { id: 'qwen', label: 'Qwen', available: true, agentModes: { reads: ok, session: ok, own: { ok: false, reason: 'Qwen cannot work on its own.' } } },
+  ] }));
+  bridge.setHandler('agents.runNow', () => ({ kind: 'card', cardId: 'b-014', dispatchId: 'd-1' }));
+  render(<AgentsView bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: `${S.parleyAgents.card.run}: Name fixer` }));
+  const F = S.parleyAgents.runs.form;
+  expect(screen.getByRole('heading', { name: F.title('Name fixer') })).toBeTruthy();
+  expect(screen.getByText(S.board.dispatch.ownCopy)).toBeTruthy();
+  const providerField = await screen.findByRole('combobox', { name: F.provider });
+  expect(providerField.textContent).toContain('Claude');
+  fireEvent.keyDown(providerField, { key: 'ArrowDown' });
+  const qwen = await screen.findByRole('option', { name: /Qwen/ });
+  expect(qwen.getAttribute('aria-disabled')).toBe('true');
+  expect(within(qwen).getByText('Qwen cannot work on its own.')).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  fireEvent.change(screen.getByLabelText(F.task), { target: { value: 'Fix the flaky test' } });
+  fireEvent.click(screen.getByRole('button', { name: F.start }));
+
+  await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.runNow')).toHaveLength(1));
+  expect(bridge.calls.find(call => call.method === 'agents.runNow')!.params).toEqual({
+    stem: 'fixer', projectPath: '/tmp/proj-a', workId: 'w-2', task: 'Fix the flaky test', provider: 'claude', accept: ['run', 'card'],
+  });
+  await waitFor(() => expect(screen.getByRole('heading', { name: S.parleyAgents.title })).toBeTruthy());
+  const [message, options] = vi.mocked(toast).mock.calls[0]!;
+  expect(message).toBe(F.cardCreated('b-014'));
+  const key = workKey('/tmp/proj-a', 'w-2');
+  useLayoutStore.getState().hydrate(key, null);
+  (options?.action as { onClick: () => void }).onClick();
+  expect(useLayoutStore.getState().activeWorkKey).toBe(key);
+  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
+  expect(useBoardStore.getState().filter).toEqual({ kind: 'project', path: '/tmp/proj-a' });
 });
 
 it('хост без agents.runNow: у карточки нет кнопки Run', () => {

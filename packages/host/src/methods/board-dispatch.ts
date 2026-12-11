@@ -29,6 +29,8 @@ function viewInput(row: DispatchRow, lookupAgent?: LookupAgent): unknown {
     state: row.state, reason: row.reason, detail: row.detail, startAt: row.startAt, attempts: row.attempts, label: row.label,
     ...(role.startsWith(prefix) ? { agent: lookupAgent?.(role.slice(prefix.length)) ?? null } : {}),
     runRef: row.runRef, lastSeenAt: row.lastSeenAt, doneAt: row.doneAt, createdAt: row.createdAt, updatedAt: row.updatedAt,
+    // Итог агента `own` (задача 11.4): ветка и число файлов; путь копии, `base` и начало захвата — внутренние.
+    branch: row.branch, filesChanged: row.filesChanged,
   };
 }
 

@@ -1,5 +1,5 @@
 /**
- * «Run now»: автономный запуск Reads или немедленный запуск Session через карточку доски.
+ * «Run now»: автономный запуск Reads или немедленный запуск Session и Own через карточку доски.
  * Поля проекта и провайдера общие с формой расписания; отказ хоста показан его же словами.
  */
 import { useState } from 'react';
@@ -25,8 +25,10 @@ export function RunNowForm({ bridge, stem, onClose }: RunNowFormProps): JSX.Elem
   const F = S.parleyAgents.runs.form;
   const agent = useParleyAgentsStore(s => s.agents.find(a => a.stem === stem));
   const agentName = agent?.name ?? stem;
-  const session = agent?.mode === 'session';
-  const target = useRunTarget(bridge, undefined, session ? { preferredProvider: agent?.provider } : undefined);
+  // Session и Own идут через карточку (Р4); Own — в отдельной копии проекта (Р10), провайдер — по `agentModes.own`.
+  const own = agent?.mode === 'own';
+  const session = agent?.mode === 'session' || own;
+  const target = useRunTarget(bridge, undefined, session ? { preferredProvider: agent?.provider, ...(own ? { kind: 'own' as const } : {}) } : undefined);
   const [task, setTask] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +67,7 @@ export function RunNowForm({ bridge, stem, onClose }: RunNowFormProps): JSX.Elem
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-sm">
         <RunTargetFields target={target} busy={busy} workspace={workspaceField} />
         <TaskField value={task} disabled={busy} onChange={setTask} hint={session ? F.sessionNote : F.taskHint} />
+        {own && <p className="text-xs text-muted-foreground" data-run-own-copy="">{S.board.dispatch.ownCopy}</p>}
       </div>
       <div className="flex min-w-0 shrink-0 flex-col gap-2">
         {error !== null && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}

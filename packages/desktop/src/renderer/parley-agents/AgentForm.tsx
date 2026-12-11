@@ -269,6 +269,8 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
     const modeState = provider.agentModes[draft.mode!];
     return modeState.ok === false;
   });
+  // `own` выбирается только при допущенном провайдере (Р10); сохранённый агент `own` остаётся выбранным, но выбрать заново нельзя.
+  const ownBlocked = providersLoaded && okProviders(providers, 'own').length === 0;
   const advancedPath = editing && dir !== null && stem !== null ? `${dir}/${stem}.md` : null;
 
   return (
@@ -305,21 +307,35 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
               <div className="grid grid-cols-1 min-[480px]:grid-cols-3 gap-2" role="group" aria-label={F.mode}>
                 {MODES.filter((mode) => modesReady.includes(mode)).map((mode) => {
                   const selected = draft.mode === mode;
+                  const blocked = mode === 'own' && ownBlocked;
                   return (
                     <button
                       key={mode}
                       type="button"
                       aria-pressed={selected}
-                      disabled={locked}
+                      disabled={locked || (blocked && !selected)}
+                      data-agent-mode={mode}
                       onClick={() => setMode(mode)}
                       className={`flex min-w-0 flex-col gap-0.5 rounded-xl border p-2.5 text-start transition-colors ${selected ? 'border-ring bg-accent' : 'border-border bg-card hover:bg-accent'}`}
                     >
                       <span className="text-sm font-medium">{S.parleyAgents.modes[mode]}</span>
-                      <span className="text-xs text-muted-foreground">{F.modeHint[mode]}</span>
+                      <span className="text-xs text-muted-foreground">{blocked ? F.ownUnavailable : F.modeHint[mode]}</span>
                     </button>
                   );
                 })}
               </div>
+              {/* Выбран другой режим: причины отказа `own` видны здесь, у выбранного `own` — под Runs on. */}
+              {ownBlocked && modesReady.includes('own') && draft.mode !== 'own' && (
+                <div className="space-y-1 text-xs text-muted-foreground" data-agent-own-reasons="">
+                  {providers.map((provider) => {
+                    const state = provider.agentModes?.own;
+                    // Та же причина уже стоит под Runs on у выбранного режима — второй раз её не повторяем.
+                    const shown = provider.agentModes?.[draft.mode!];
+                    if (state === undefined || state.ok || (shown?.ok === false && shown.reason === state.reason)) return null;
+                    return <p key={provider.id} className="break-words">{F.providerReason(provider.label, state.reason)}</p>;
+                  })}
+                </div>
+              )}
             </fieldset>
           )}
           <div className="flex min-w-0 flex-col gap-1">

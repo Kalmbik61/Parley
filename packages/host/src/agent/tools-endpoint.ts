@@ -66,8 +66,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Снимок запуска из тела запроса. Берутся только четыре известных поля нужных типов: остальное (чужие поля, которыми
- * запрос мог бы подменить сессию или канал) в контекст исполнителя не попадает. Так же без отказа отбрасывается
- * `launch.toolProfile`: его присылают MCP-серверы сессий, запущенных до снятия профиля инструментов.
+ * запрос мог бы подменить сессию или канал) в контекст исполнителя не попадает. `launch.toolProfile` берётся только
+ * точным `own`; любое другое значение без отказа отбрасывается: прежний `short` присылают MCP-серверы сессий, запущенных
+ * до снятия короткого профиля. Границу `own` держит запись сессии на хосте, а не это поле.
  */
 function parseLaunch(value: unknown): ToolLaunch {
   if (!isRecord(value)) throw new BadRequest('launch must be an object.');
@@ -84,6 +85,7 @@ function parseLaunch(value: unknown): ToolLaunch {
     if (typeof revision !== 'string') throw new BadRequest(`launch.${key} must be a string.`);
     launch[key] = revision;
   }
+  if (value['toolProfile'] === 'own') launch.toolProfile = 'own';
   return launch;
 }
 

@@ -8,6 +8,8 @@ import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
+import { isOwnSessionRef, refuseOwnSessions } from './agent/own-guard.js';
+import type { IncomingMessage } from 'node:http';
 import { createToolsEndpoint } from './agent/tools-endpoint.js';
 import { randomBytes } from 'node:crypto';
 import { mkdir, chmod, link, rename, rm, writeFile } from 'node:fs/promises';
@@ -731,8 +733,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   // Строки провайдеров для `get_map {field: "providers"}` — те же, что у `/agent/providers`: ходить к себе по HTTP
   // незачем; `wait_for` будит изменение работ службы, а не `fs.watch`; `list_roles` берёт общий кэш каталога. Токен
   // тот же, что у остальных маршрутов агента.
-  const toolContextFor = (ref: SessionRef, launch: ToolLaunch): Promise<McpContext> =>
-    hostToolContext(ref, launch, {
+  // Сессия `own` (задача 11.3 плана agents v2): профиль `own` по её записи, а не по снимку запуска из окружения процесса MCP.
+  // Отказывает ей исполнитель инструментов по той же записи; профиль здесь только сужает список, который видит хост.
+  const toolContextFor = async (ref: SessionRef, launch: ToolLaunch): Promise<McpContext> =>
+    hostToolContext(ref, await isOwnSessionRef(ref) ? { ...launch, toolProfile: 'own' } : launch, {
       // Канал агента — по регистрации хоста: от него зависят имена инструментов канала, которые пакет комнаты называет сессии.
       agentChannel: (agentRef) => browserEndpoint.isRegistered(agentRef),
       providerRows: listProviderRows,
@@ -842,12 +846,26 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     origin: () => hookServer.origin(),
     onSignedIn: (serverId) => toolsEndpoint.mcpServerChanged(serverId),
   });
+  // Маршруты канала агента, кроме `/agent/tools`, сессии `own` закрыты по её записи (задача 11.3): `/agent/tools` несёт
+  // нужные ей `report`, `check_inbox` и `wait_for`, а остальное там отказывает исполнитель инструментов по той же записи.
+  const ownGuard = { authenticate: (req: IncomingMessage) => browserEndpoint.authenticate(req), isOwn: isOwnSessionRef };
   const hookServer = createHookServer({
     log,
     onHook: dispatchHook,
     guarded: { [PACKET_PATH]: (request) => packetEndpoint.handle(request) },
     getRoutes: { [MCP_OAUTH_CALLBACK_PATH]: (req, res) => mcpOAuth.handleCallback(req, res) },
-    routes: { [AGENT_ATTEMPTS_PATH]: (req, res) => attemptsEndpoint.handle(req, res), [AGENT_SESSIONS_PATH]: (req, res) => sessionEndpoint.handle(req, res), [AGENT_SWITCH_PATH]: (req, res) => switchEndpoint.handle(req, res), [AGENT_SWARMS_PATH]: (req, res) => swarmEndpoint.handle(req, res), [AGENT_RECIPES_PATH]: (req, res) => recipeEndpoint.handle(req, res), [AGENT_PROVIDERS_PATH]: (req, res) => providersEndpoint.handle(req, res), [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res), [AGENT_BROWSER_PATH]: (req, res) => browserEndpoint.handle(req, res), ...assistantEndpoint.routes(), ...agentRunEndpoint.routes() },
+    routes: {
+      [AGENT_ATTEMPTS_PATH]: refuseOwnSessions((req, res) => attemptsEndpoint.handle(req, res), ownGuard),
+      [AGENT_SESSIONS_PATH]: refuseOwnSessions((req, res) => sessionEndpoint.handle(req, res), ownGuard),
+      [AGENT_SWITCH_PATH]: refuseOwnSessions((req, res) => switchEndpoint.handle(req, res), ownGuard),
+      [AGENT_SWARMS_PATH]: refuseOwnSessions((req, res) => swarmEndpoint.handle(req, res), ownGuard),
+      [AGENT_RECIPES_PATH]: refuseOwnSessions((req, res) => recipeEndpoint.handle(req, res), ownGuard),
+      [AGENT_PROVIDERS_PATH]: refuseOwnSessions((req, res) => providersEndpoint.handle(req, res), ownGuard),
+      [AGENT_TOOLS_PATH]: (req, res) => toolsEndpoint.handle(req, res),
+      [AGENT_BROWSER_PATH]: refuseOwnSessions((req, res) => browserEndpoint.handle(req, res), ownGuard),
+      ...assistantEndpoint.routes(),
+      ...agentRunEndpoint.routes(),
+    },
   });
 
   // Версии CLI пробуются один раз на старте, пока остальное поднимается; `providers.list` их ждёт, а
@@ -1371,6 +1389,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     archiveRoom: (projectPath, workId, roomId) => archiveHumanRoom({ projectPath, workId, roomId, stopSessions: false }, sessionsService),
     agentName: (stem) => agentCatalog.lookup(stem)?.name ?? null,
     activityOf: (ref) => activityService.get(ref),
+    // Агент `own` (задача 11.4): старт через отдельную копию. Тот же файл агента, что читает проверка `sessions.create`.
+    ownAgent: async (role) => {
+      if (!role.startsWith('parley:')) return false;
+      const parsed = await readParleyAgent(role.slice('parley:'.length));
+      return parsed?.status === 'valid' && parsed.agent.mode === 'own';
+    },
     lastLetterFrom,
     heldOf: (ref) => consentsService.heldFor(ref),
     notify: ({ text }) =>

@@ -367,3 +367,42 @@ it('правка правила колонки сохраняет выбранн
     id: 'rule', kind: 'column', workId: 'w-3', columnKey: 'in-progress', when: null, task: 'Check the card',
   }));
 });
+
+function addOwn(): void {
+  const agents = useParleyAgentsStore.getState().agents;
+  useParleyAgentsStore.setState({ agents: [...agents, { ...agents[0]!, stem: 'fixer', id: 'parley:fixer', name: 'Bug fixer', mode: 'own' }] });
+}
+
+it('Р12 (11.5): правило колонки агента Own — только In progress', async () => {
+  addOwn();
+  const { bridge } = setup();
+  await ready();
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Bug fixer');
+  fireEvent.click(screen.getByRole('button', { name: L.column }));
+  const columnField = screen.getByRole('combobox', { name: L.columnKey });
+  expect(columnField.textContent).toContain(S.board.columns.inProgress);
+  fireEvent.keyDown(columnField, { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual([S.board.columns.inProgress]);
+  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  fireEvent.change(screen.getByLabelText(L.rulePrompt), { target: { value: 'Fix the card' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    agent: 'fixer', kind: 'column', columnKey: 'in-progress', when: null, provider: 'codex', task: 'Fix the card',
+  }));
+});
+
+it('Р12 (11.5): из меню колонки Own предлагается для In progress и не предлагается для Review', async () => {
+  addSession();
+  addOwn();
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: PROVIDERS }));
+  render(<ScheduleForm bridge={bridge} id={null} columnRule={{ projectPath: '/tmp/proj-a', column: 'review' }} onClose={() => {}} />);
+  await ready();
+  fireEvent.keyDown(screen.getByRole('combobox', { name: L.agent }), { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual(['Reviewer']);
+  cleanup();
+  render(<ScheduleForm bridge={bridge} id={null} columnRule={{ projectPath: '/tmp/proj-a', column: 'in-progress' }} onClose={() => {}} />);
+  await ready();
+  fireEvent.keyDown(screen.getByRole('combobox', { name: L.agent }), { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual(['Reviewer', 'Bug fixer']);
+});

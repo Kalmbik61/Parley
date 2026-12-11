@@ -9,11 +9,14 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
-import { ALIVE_STATES, BOARD_FINISHED_PER_CARD, SCHEMA_BOARD_DISPATCH } from '@parley/core';
+import { ALIVE_STATES, BOARD_FINISHED_PER_CARD, ensureBoardDispatchSchema } from '@parley/core';
 import type { DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger } from '@parley/core';
 
+/** Поля копии агента `own` (задача 11.4): новая запись их не знает, пишет их старт и захват. */
+type CopyFields = 'copyPath' | 'copyBase' | 'captureAt' | 'branch' | 'filesChanged';
+
 export interface DispatchStore {
-  insert(row: Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt'>): DispatchRow;
+  insert(row: Omit<DispatchRow, 'id' | 'createdAt' | 'updatedAt' | CopyFields> & Partial<Pick<DispatchRow, CopyFields>>): DispatchRow;
   /** `null` — строки нет или её состояние уже другое (при `expect`): тогда ничего не записано. */
   update(id: string, patch: Partial<DispatchRow>, expect?: { state: DispatchState }): DispatchRow | null;
   get(id: string): DispatchRow | null;
@@ -29,7 +32,7 @@ export interface DispatchStore {
   listByState(states: readonly DispatchState[]): DispatchRow[];
   noteStart(rowId: string, workId: string, attempt: number, at: string): void;
   startsSince(workId: string, sinceIso: string): number;
-  /** starting + running + needs-you + returning. */
+  /** starting + running + needs-you + returning + capturing. */
   aliveRuns(workId: string): { cardId: string; needsYou: boolean }[];
   tickedAt(): string | null;
   markTick(at: string): void;
@@ -69,6 +72,11 @@ interface Raw {
   done_at: string | null;
   created_at: string;
   updated_at: string;
+  copy_path: string | null;
+  copy_base: string | null;
+  capture_at: string | null;
+  branch: string | null;
+  files_changed: number | null;
 }
 
 const STATES: readonly string[] = [...ALIVE_STATES, 'done', 'failed', 'cancelled', 'expired'];
@@ -104,6 +112,11 @@ const COLUMNS = {
   doneAt: 'done_at',
   createdAt: 'created_at',
   updatedAt: 'updated_at',
+  copyPath: 'copy_path',
+  copyBase: 'copy_base',
+  captureAt: 'capture_at',
+  branch: 'branch',
+  filesChanged: 'files_changed',
 } as const satisfies Record<Exclude<keyof DispatchRow, 'id'>, string>;
 
 type Param = string | number | null;
@@ -157,6 +170,11 @@ function fromRaw(row: Raw): DispatchRow {
     doneAt: row.done_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    copyPath: row.copy_path ?? null,
+    copyBase: row.copy_base ?? null,
+    captureAt: row.capture_at ?? null,
+    branch: row.branch ?? null,
+    filesChanged: row.files_changed ?? null,
   };
 }
 
@@ -164,11 +182,9 @@ const placeholders = (n: number): string => Array.from({ length: n }, () => '?')
 const ALIVE_LIST = [...ALIVE_STATES];
 
 export function createDispatchStore(db: DatabaseSync, now: () => number = Date.now): DispatchStore {
-  // база с уже поднятым `user_version`, но без таблиц (шаг пропущен другой веткой): `IF NOT EXISTS` страхует
-  db.exec(SCHEMA_BOARD_DISPATCH);
-  // Версия могла прийти из другой ветки и пропустить не только таблицу, но и новую колонку.
-  const hasScheduleId = db.prepare('PRAGMA table_info(board_dispatch)').all().some((column) => column['name'] === 'schedule_id');
-  if (!hasScheduleId) db.exec('ALTER TABLE board_dispatch ADD COLUMN schedule_id TEXT');
+  // База с уже поднятым `user_version`, но без таблиц или новых столбцов (шаг пропущен другой веткой): тот же
+  // повторяемый шаг, что у миграции 23, — `IF NOT EXISTS` и проверка каждого столбца.
+  ensureBoardDispatchSchema(db);
   const iso = (): string => new Date(now()).toISOString();
   const get = (id: string): DispatchRow | null => {
     const row = db.prepare('SELECT * FROM board_dispatch WHERE id = ?').get(id) as unknown as Raw | undefined;
@@ -180,7 +196,10 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
   return {
     insert(row) {
       const at = iso();
-      const full: Record<string, unknown> = { ...row, scheduleId: row.scheduleId ?? null, createdAt: at, updatedAt: at };
+      const full: Record<string, unknown> = {
+        copyPath: null, copyBase: null, captureAt: null, branch: null, filesChanged: null,
+        ...row, scheduleId: row.scheduleId ?? null, createdAt: at, updatedAt: at,
+      };
       const fields = Object.keys(COLUMNS) as (keyof typeof COLUMNS)[];
       const sql = `INSERT INTO board_dispatch (id, ${fields.map((f) => COLUMNS[f]).join(', ')})
         SELECT 'bd' || (COALESCE(MAX(CAST(SUBSTR(id, 3) AS INTEGER)), 0) + 1), ${placeholders(fields.length)} FROM board_dispatch
@@ -254,7 +273,7 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
     },
     aliveRuns(workId) {
       return many(
-        `SELECT * FROM board_dispatch WHERE work_id = ? AND state IN ('starting', 'running', 'needs-you', 'returning') ORDER BY start_at, rowid`,
+        `SELECT * FROM board_dispatch WHERE work_id = ? AND state IN ('starting', 'running', 'needs-you', 'returning', 'capturing') ORDER BY start_at, rowid`,
         workId,
       ).map((r) => ({ cardId: r.cardId, needsYou: r.state === 'needs-you' }));
     },

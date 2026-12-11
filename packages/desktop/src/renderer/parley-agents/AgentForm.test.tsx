@@ -106,6 +106,56 @@ it('один готовый режим не рисует карточки реж
   expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
 });
 
+it('own (11.5): без допущенного провайдера не выбирается — подпись и причины хоста; с допущенным выбирается и сохраняется', async () => {
+  const noOwn = (id: string, label: string, reason: string) =>
+    provider(id, label, { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason } } });
+  setupProviders([noOwn('claude', 'Claude', 'Update Claude Code to 2.1.345 or newer.'), noOwn('qwen', 'Qwen', 'Qwen cannot work on its own.')]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  const own = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
+  expect(own.disabled).toBe(true);
+  expect(own.textContent).toContain(F.ownUnavailable);
+  expect(screen.getByText(F.providerReason('Claude', 'Update Claude Code to 2.1.345 or newer.'))).toBeTruthy();
+  expect(screen.getByText(F.providerReason('Qwen', 'Qwen cannot work on its own.'))).toBeTruthy();
+  fireEvent.click(own);
+  expect(own.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
+  cleanup();
+
+  setupProviders([provider('claude', 'Claude'), noOwn('qwen', 'Qwen', 'Qwen cannot work on its own.')]);
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.create', () => ({ stem: 'fixer' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
+  const ownAgain = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
+  expect(ownAgain.disabled).toBe(false);
+  expect(ownAgain.textContent).toContain(F.modeHint.own);
+  expect(document.querySelector('[data-agent-own-reasons]')).toBeNull();
+  fireEvent.click(ownAgain);
+  expect(ownAgain.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByText(F.whatItMayRead)).toBeNull();
+  expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Claude');
+  expect(screen.getByText(F.providerReason('Qwen', 'Qwen cannot work on its own.'))).toBeTruthy();
+  type(F.name, 'Bug fixer');
+  type(F.instructions, 'Fix it.\n');
+  click(F.save);
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(creates(bridge)[0]!.params).toMatchObject({ mode: 'own', provider: 'claude' });
+});
+
+it('own (11.5): сохранённый агент own остаётся выбранным, даже когда провайдер больше не допущен', async () => {
+  setupProviders([provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'Update Claude Code.' } } })]);
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', () => agentGet('fixer', { mode: 'own', tools: [] }));
+  render(<AgentForm bridge={bridge} stem="fixer" onClose={() => {}} />);
+  await waitFor(() => expect(document.querySelector('[data-agent-mode="own"]')?.getAttribute('aria-pressed')).toBe('true'));
+  const own = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
+  expect(own.disabled).toBe(false);
+  expect(screen.getByText(F.noProvider)).toBeTruthy();
+  expect(screen.getByText(F.providerReason('Claude', 'Update Claude Code.'))).toBeTruthy();
+  expect(document.querySelector('[data-agent-own-reasons]')).toBeNull();
+});
+
 it('RTL: поля следуют порядку макета v2: Name, Instructions, What it may read, Runs on, Description', () => {
   setupProviders([provider('claude', 'Claude')]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);

@@ -23,7 +23,8 @@ import type { BoardBridge } from './board-store.js';
 import { dispatchAction, useDispatchStore } from './dispatch-store.js';
 import { agentRun, runWait } from './dispatch-live.js';
 import { useSecondTick } from './dispatch-tick.js';
-import { ATTEMPTS_MAX, cardAgentOutcome, cardDispatch, countdownProgress, dispatchLine, providerName, waitLine } from './dispatch-text.js';
+import { ATTEMPTS_MAX, cardAgentOutcome, cardDispatch, countdownProgress, dispatchLine, isOwnLive, ownResult, providerName, waitLine } from './dispatch-text.js';
+import { BranchLine } from './BranchLine.js';
 import { useDispatchProgress } from './use-dispatch-progress.js';
 import { DelegateDialog } from './DelegateDialog.js';
 import { SendToMenu } from './SendToMenu.js';
@@ -32,6 +33,8 @@ import type { ConsentCard, DispatchView } from '@parley/protocol';
 
 const NO_ACTIVITY: ActivityByRef = {};
 const NO_CONSENTS: readonly ConsentCard[] = [];
+/** Состояния записи `own`, в которых её сессию закрыл сам захват или остановка (Р10): «сессия закрыта» тогда — штатный итог. */
+const OWN_SESSION_ENDED: ReadonlySet<DispatchView['state']> = new Set<DispatchView['state']>(['capturing', 'done', 'failed', 'cancelled']);
 
 export interface BoardCardViewProps {
   bridge: BoardBridge;
@@ -75,6 +78,14 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
   const category = useDispatchProgress(bridge, node, run?.ref ?? null, stamp);
   const now = useSecondTick(alive?.state === 'waiting' || (agent != null && alive?.state === 'running' && wait === null));
   const line = dispatch === null ? '' : dispatchLine(dispatch, now, map, wait, { needDetail: run?.needDetail ?? null, category });
+  const branch = ownResult(agentOutcome);
+  // Живая запись `own` сессию не открывает: цель карточки видна, но не ведёт в сессию (Р10).
+  const ownLive = isOwnLive(alive);
+  // Review у записи `own`: пока хост собирает изменения, кнопок нет; после — только Accept: сессия закрыта, копия удалена (Р10).
+  const capturing = alive?.state === 'capturing';
+  const ownCard = dispatch?.agent?.mode === 'own';
+  // Запись `own` закрывает сессию сама: строку «The session or room is closed.» она не показывает.
+  const ownSessionEnded = ownCard && dispatch !== null && OWN_SESSION_ENDED.has(dispatch.state);
   const ended = agentOutcome ?? last;
   const retryRow = ended !== null && ended.state !== 'done' && (ended.state !== 'cancelled' || ended.reason !== null) ? ended : null;
   const returnFailed = retryRow !== null && retryRow.reason === 'return-failed' && state === 'in-progress' ? retryRow : null;
@@ -123,10 +134,12 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
         {item.section !== null && <span className="min-w-0 truncate text-[11px] text-muted-foreground">{item.section}</span>}
       </div>
       {/* Цель не нашлась (сессии или комнаты уже нет в работах) — та же пометка, что у закрытой. */}
-      {showTarget && (target !== null || item.taken !== undefined) && (
+      {showTarget && (target !== null || item.taken !== undefined) && !(gone && ownSessionEnded) && (
         <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           {target === null || target.gone ? (
             <span className="min-w-0 truncate">{S.board.targetGone}</span>
+          ) : ownLive ? (
+            <span className="min-w-0 truncate" data-board-target="own">{target.label}</span>
           ) : (
             <>
               <button type="button" className="min-w-0 truncate text-left underline-offset-2 hover:underline" onClick={() => applyFocusTarget(target.focus, buildFocusTargetDeps())}>
@@ -173,6 +186,7 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
           {state === 'backlog' && waitLine(dispatch) !== '' && <span className="line-clamp-3 min-w-0 [overflow-wrap:anywhere]" title={waitLine(dispatch)}>{waitLine(dispatch)}</span>}
         </div>
       )}
+      {branch !== null && <BranchLine result={branch} />}
       {agentOutcome === null && returnFailed !== null && (
         <div className="line-clamp-3 min-w-0 [overflow-wrap:anywhere] text-xs text-muted-foreground" title={dispatchLine(returnFailed, now, null)} data-board-dispatch="return-failed">{dispatchLine(returnFailed, now, null)}</div>
       )}
@@ -214,14 +228,16 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
           <Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button>
         </div>
       )}
-      {state === 'review' && !returning && (
+      {state === 'review' && !returning && !capturing && (
         <div className="flex flex-wrap gap-1.5">
           {rule !== undefined && reviewRun === undefined && (
             <Button type="button" size="sm" variant="outline" data-card-action="start-rule" onClick={startRule}>{S.board.ruleStart(rule.agent)}</Button>
           )}
           <Button type="button" size="sm" data-card-action="accept" onClick={() => { void moveCard(bridge, card, 'done'); }}>{S.board.accept}</Button>
-          <Button type="button" size="sm" variant="outline" data-card-action="return" disabled={returnDisabled}
-            {...(returnDisabled ? { title: S.board.targetGone } : null)} onClick={() => setReturning(true)}>{S.board.return}</Button>
+          {!ownCard && (
+            <Button type="button" size="sm" variant="outline" data-card-action="return" disabled={returnDisabled}
+              {...(returnDisabled ? { title: S.board.targetGone } : null)} onClick={() => setReturning(true)}>{S.board.return}</Button>
+          )}
         </div>
       )}
       {state === 'review' && returning && taken !== null && (

@@ -25,7 +25,8 @@ import type { BoardCard } from './board-model.js';
 import { useBoardProjects, useBoardStore } from './board-store.js';
 import { dispatchAction, useDispatchStore } from './dispatch-store.js';
 import { agentRun, runWait } from './dispatch-live.js';
-import { cardAgentOutcome, cardDispatch, countdownProgress, dispatchHistory, dispatchLine, dispatchSession, providerName, roleName } from './dispatch-text.js';
+import { cardAgentOutcome, cardDispatch, countdownProgress, dispatchHistory, dispatchLine, dispatchSession, isOwnLive, ownResult, providerName, roleName } from './dispatch-text.js';
+import { BranchLine } from './BranchLine.js';
 import { useSecondTick } from './dispatch-tick.js';
 import { useDispatchProgressResult } from './use-dispatch-progress.js';
 import { CardActivity } from './CardActivity.js';
@@ -80,7 +81,9 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
   const tick = useSecondTick(ticking);
   const now = ticking ? tick : new Date();
   const line = dispatch === null ? '' : dispatchLine(dispatch, now, map, wait, { category });
-  const sessionFocus: FocusTarget | null = dispatchRef !== null && session?.lifecycle !== 'closed' && map?.work.status === 'active'
+  const branch = ownResult(dispatch);
+  // Живая запись `own`: только «Stop», без «Open session» — любой вопрос агента хост превращает в остановку (Р10).
+  const sessionFocus: FocusTarget | null = isOwnLive(alive) ? null : dispatchRef !== null && session?.lifecycle !== 'closed' && map?.work.status === 'active'
     ? { kind: 'session', ref: dispatchRef }
     : dispatch === null && target !== null && !target.gone && target.focus.kind === 'session' ? target.focus : null;
   const canCloseSession = useHostSupports('sessions.close');
@@ -168,6 +171,7 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
                       )}
                     </div>
                   )}
+                  {branch !== null && <BranchLine result={branch} />}
                   {(sessionFocus !== null || cancelRun !== null || closeRef !== null) && (
                     <div className="flex flex-wrap gap-2">
                       {sessionFocus !== null && (

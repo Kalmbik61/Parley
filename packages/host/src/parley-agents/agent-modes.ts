@@ -1,5 +1,5 @@
-import { assertRoleDelivery, RoleChoiceError } from '@parley/core';
-import type { ProviderEntry, ResolvedRoleChoice } from '@parley/core';
+import { assertRoleDelivery, OWN_COPY_MIN_VERSIONS, ownCopyBlock, RoleChoiceError } from '@parley/core';
+import type { OwnCopyBlock, ProviderEntry, ResolvedRoleChoice } from '@parley/core';
 import type { AppLocale } from '@parley/core/i18n';
 
 import { hostText, type HostText } from '../host-text.js';
@@ -65,6 +65,32 @@ async function sessionModeStatus(entry: ProviderEntry, notReady: string | null, 
   }
 }
 
+/** Текст отказа режима `own` по коду `ownCopyBlock`. */
+export function ownCopyBlockText(entry: ProviderEntry, block: OwnCopyBlock): HostText {
+  switch (block) {
+    case 'unsupported':
+      return hostText('agentOwnUnsupported', { provider: entry.label });
+    case 'custom-command':
+      return hostText('agentOwnCustomCommand', { provider: entry.label });
+    case 'version-unknown':
+      return hostText('agentOwnVersionUnknown', { provider: entry.label, command: entry.runner.command });
+    case 'version-old':
+      return hostText('agentOwnVersionOld', { provider: entry.label, version: OWN_COPY_MIN_VERSIONS[entry.id] ?? '' });
+  }
+}
+
+/**
+ * Режим `own` (задача 11.2 плана agents v2): сначала допуск провайдера, который не зависит от готовности (`unsupported`,
+ * `custom-command`), затем обычная готовность и доставка роли (как у `session`), затем версия CLI.
+ */
+function ownModeStatus(entry: ProviderEntry, session: AgentModeStatus, version: string | null, locale: AppLocale | undefined): AgentModeStatus {
+  const fixed = ownCopyBlock(entry, null);
+  if (fixed === 'unsupported' || fixed === 'custom-command') return { ok: false, reason: ownCopyBlockText(entry, fixed).in(locale) };
+  if (!session.ok) return session;
+  const block = ownCopyBlock(entry, version);
+  return block === null ? { ok: true } : { ok: false, reason: ownCopyBlockText(entry, block).in(locale) };
+}
+
 export async function agentModesFor(entry: ProviderEntry, deps: AgentModeCheckDeps): Promise<AgentModes> {
   const notReady = await deps.ready(entry);
   const version = deps.version(entry.runner.command);
@@ -75,6 +101,6 @@ export async function agentModesFor(entry: ProviderEntry, deps: AgentModeCheckDe
   return {
     reads: readsReason === null ? { ok: true } : { ok: false, reason: readsReason },
     session,
-    own: { ok: false, reason: hostText('agentOwnModeNotReady', { provider: entry.label }).in(deps.locale) },
+    own: ownModeStatus(entry, session, version, deps.locale),
   };
 }

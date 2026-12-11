@@ -7,8 +7,38 @@ import { relativeTimeAgo } from '../lib/relative-time.js';
 /** Копии `ATTEMPTS_MAX` и `BOARD_RETRIES_MAX` ядра: окно не тянет корень `@parley/core`; тест сверяет значения. */
 export const ATTEMPTS_MAX = 3;
 export const RETRIES_MAX = 5;
-const LIVE = new Set<DispatchView['state']>(['waiting', 'starting', 'running', 'needs-you', 'returning']);
+/**
+ * Копия `OWN_NOTHING_CHANGED` ядра: с неё начинается `detail` записи `own`, захват которой не нашёл изменений (дальше может
+ * идти число пропущенных вложенных репозиториев, `ownCaptureDetail`).
+ */
+export const OWN_NOTHING_CHANGED = 'Nothing changed';
+const LIVE = new Set<DispatchView['state']>(['waiting', 'starting', 'running', 'needs-you', 'returning', 'capturing']);
 const ENDED = new Set<DispatchView['state']>(['failed', 'expired', 'cancelled']);
+
+/**
+ * Живая запись агента `own` (Р10, «Любой вопрос — это остановка»): человек её не открывает — только «Stop». Иначе он ответил бы
+ * на вопрос, который хост ещё не успел превратить в остановку.
+ */
+export const isOwnLive = (row: DispatchView | null | undefined): boolean => row != null && row.agent?.mode === 'own' && LIVE.has(row.state);
+
+/** Итог `own` (задача 11.4): ветка в проекте, ссылка `refs/parley/…`, когда ветка уже была, или «ничего не изменилось». */
+export type OwnResult =
+  | { kind: 'branch' | 'kept'; name: string; files: number }
+  | { kind: 'nothing' };
+
+export function ownResult(row: DispatchView | null | undefined): OwnResult | null {
+  if (row == null || row.state !== 'done' || row.agent?.mode !== 'own') return null;
+  if (row.branch != null && row.branch !== '') {
+    return { kind: row.reason === 'branch-exists' ? 'kept' : 'branch', name: row.branch, files: row.filesChanged ?? 0 };
+  }
+  return row.detail.startsWith(OWN_NOTHING_CHANGED) ? { kind: 'nothing' } : null;
+}
+
+/** Число вложенных репозиториев, которые захват `own` не взял в ветку: его пишет в `detail` `ownCaptureDetail` ядра. */
+export function ownSkippedRepositories(row: DispatchView): number {
+  const match = row.agent?.mode === 'own' ? /Skipped (\d+) nested git repositor/.exec(row.detail) : null;
+  return match === null ? 0 : Number(match[1]);
+}
 
 /** Итог, только если последняя завершённая запись карточки принадлежит агенту. */
 export function cardAgentOutcome(rows: readonly DispatchView[], cardId: string | null): DispatchView | null {
@@ -54,7 +84,7 @@ function reasonText(row: DispatchView): string {
   const reason: DispatchReason | null = row.reason;
   if (reason === null) return row.detail;
   if (reason === 'limit-alive' || reason === 'previous-run-open') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
-  if (reason === 'reported-failed') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
+  if (reason === 'reported-failed' || reason === 'capture-failed') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
   return S.board.dispatch.reason[reason];
 }
 
@@ -126,6 +156,8 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
       return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
     case 'returning': return S.board.dispatch.failed(`${reasonText(row)}. ${S.board.dispatch.returnFailed}`);
+    // Агент `own` сдал работу: хост собирает копию в ветку (задача 11.4); строку ветки показывает `BranchLine`.
+    case 'capturing': return strings.capturing;
     case 'failed':
       if (row.reason === 'return-failed') return S.board.dispatch.failed(`${row.detail === '' ? '' : `${returnCause(row.detail)}. `}${S.board.dispatch.returnFailed}`);
       if (row.reason === 'retries-used') return `${S.board.dispatch.failedAfterTries(RETRIES_MAX, retriesCause(row))}${attempt(row)}`;
@@ -135,7 +167,12 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       return `${S.board.dispatch.failed(reasonText(row))}${attempt(row)}`;
     case 'expired': return S.board.dispatch.notStarted(reasonText(row));
     case 'cancelled': return agent && row.reason === null ? strings.agentCancelled : strings.cancelled(reasonText(row));
-    case 'done': return agent ? withDetail(strings.agentDone, session?.summary) : '';
+    case 'done': {
+      if (!agent) return '';
+      const done = withDetail(strings.agentDone, session?.summary);
+      const skipped = ownSkippedRepositories(row);
+      return skipped > 0 ? `${done} · ${strings.skippedRepositories(skipped)}` : done;
+    }
   }
 }
 

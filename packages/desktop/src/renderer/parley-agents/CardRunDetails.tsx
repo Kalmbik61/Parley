@@ -5,10 +5,11 @@ import { S } from '../../shared/strings.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { useBoardStore } from '../board/board-store.js';
 import { useDispatchStore } from '../board/dispatch-store.js';
-import { dispatchHistory } from '../board/dispatch-text.js';
+import { dispatchHistory, isOwnLive } from '../board/dispatch-text.js';
 import { isoMs } from '../lib/iso-time.js';
 import { useNow } from '../lib/use-now.js';
 import { Button } from '../ui/button.js';
+import { useParleyAgentsStore } from './agents-store.js';
 
 interface CardRunDetailsProps {
   item: AgentActivityItem;
@@ -39,7 +40,10 @@ export function CardRunDetails({ item, agentName, sourceLabel, onClose }: CardRu
     return ms === null ? value : new Intl.DateTimeFormat(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(ms);
   };
   const started = item.state !== 'queued' || (dispatch?.attempts ?? 0) > 0;
-  const sessionRef = item.sessionRef;
+  // Живая запись агента `own` сессию не открывает (Р10): ни по записи диспетчера, ни, пока её нет в окне, по режиму агента.
+  const ownMode = useParleyAgentsStore(s => s.agents.find(agent => agent.stem === item.agent)?.mode === 'own');
+  const ownLive = isOwnLive(dispatch) || (dispatch === undefined && ownMode && item.endedAt === undefined);
+  const sessionRef = ownLive ? undefined : item.sessionRef;
 
   return (
     <article className="flex h-full min-h-0 min-w-0 flex-col gap-3 p-(--space-3)" data-card-run-details={item.id}>

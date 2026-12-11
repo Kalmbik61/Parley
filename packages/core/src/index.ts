@@ -126,6 +126,13 @@ export {
   agentRunBlock,
   agentRunCommand,
   agentRunEnv,
+  OWN_CLAUDE_TOOLS,
+  OWN_COPY_MIN_VERSIONS,
+  OWN_COPY_PROVIDERS,
+  OWN_ENV_ALLOW,
+  OWN_GIT_ENV,
+  ownCopyBlock,
+  ownCopyEnv,
   codexModelsFile,
   qwenModelsFile,
   kimiModelsFile,
@@ -205,6 +212,7 @@ export type {
   ProviderFamily,
   ProviderInfo,
   AgentRunBlock,
+  OwnCopyBlock,
   AgentRunFamily,
   ProviderOverride,
   RunnerConfig,
@@ -466,7 +474,7 @@ export { ensureStateDir, isDirectorySync, stateDir } from './work/state-dir.js';
 export { isStaleHostLock, parseHostLock, readHostLock, socketIsAlive } from './host-lock.js';
 export type { HostLock } from './host-lock.js';
 export { MIGRATION_RECORD, migrateHome, migrateProjects, rewriteArtifactRefs } from './migrate.js';
-export { SCHEMA_BOARD_DISPATCH, closeWorkDb, ensureAgentScheduleSchema, openMemoryDb, workDb } from './work/db.js';
+export { SCHEMA_BOARD_DISPATCH, closeWorkDb, ensureAgentScheduleSchema, ensureBoardDispatchSchema, openMemoryDb, workDb } from './work/db.js';
 export { migrateMapsToDb } from './work/migrate-to-db.js';
 export type { MapMigrationResult } from './work/migrate-to-db.js';
 export type {
@@ -723,12 +731,14 @@ export {
   FEED_HOOK_EVENTS,
   HOOK_COMMAND,
   HOOK_EVENTS,
+  OWN_PARLEY_TOOLS,
   PACKET_BRIDGE_TIMEOUT_SEC,
   packetBridgeCommand,
   workSettings,
   workSettingsJson,
   writeWorkSettings,
 } from './work/settings-file.js';
+export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
 export type {
   HookCommand,
   HookEvent,
@@ -1130,6 +1140,7 @@ export {
   BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS, BOARD_START_SPACING_MS,
   BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
   aliveRunsList, aliveRunsText, catchUp, reviewTask, RULE_PROMPT_MAX, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
+  OWN_COPY_MAX_MINUTES, OWN_NOTHING_CHANGED, ownBranch, ownCaptureDetail, ownNeedReason,
 } from './work/board-dispatch.js';
 export type {
   CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, RunObservation, RunVerdict, StartGate,

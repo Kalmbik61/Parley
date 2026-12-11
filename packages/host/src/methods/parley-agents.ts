@@ -8,7 +8,7 @@ import {
   SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
   listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
 } from '@parley/core';
-import type { DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@parley/core';
+import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@parley/core';
 import type { AppLocale } from '@parley/core/i18n';
 import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
 import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
@@ -43,7 +43,7 @@ const summary = (agent: ParleyAgent): AgentSummary => ({
 
 export function dispatchAgentCard(
   dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>,
-  params: { workId?: string | null | undefined; projectPath: string; task: string; agentId: string; provider: string; model?: string | null | undefined },
+  params: { workId?: string | null | undefined; projectPath: string; task: string; agentId: string; provider: string; model?: string | null | undefined; mode?: AgentMode },
   source: { trigger: 'run'; start: 'now' } | { trigger: 'schedule'; start: 'countdown'; scheduleId: string; beforeInsert(): void },
 ) {
   const { workId, projectPath, task } = params;
@@ -56,7 +56,8 @@ export function dispatchAgentCard(
     // «Один живой Run на агента» — только для Run из окна; тик расписания пропускает лишь свою живую запись (`previous-card-open`).
     if (source.trigger === 'run') dispatcher.checkAgentRun(workId, params.agentId);
     else dispatcher.checkWaiting(workId);
-    const worktree = await isGitRepo(projectPath);
+    // Агент `own` работает в отдельной копии, которую назначит диспетчер, а не в worktree (задача 11.2 плана agents v2).
+    const worktree = params.mode === 'own' ? false : await isGitRepo(projectPath);
     if (source.trigger === 'schedule') source.beforeInsert();
     const card = await addBacklogItem(projectPath, { title: task.split(/[\r\n]/, 1)[0]!.slice(0, 120), details: task });
     try {
@@ -165,7 +166,7 @@ function runActivityState({ state, reason }: ActivityRun): AgentActivityState | 
 }
 
 const CARD_ACTIVITY_STATE: Record<DispatchState, AgentActivityState> = {
-  waiting: 'queued', starting: 'running', running: 'running', 'needs-you': 'waits', returning: 'running',
+  waiting: 'queued', starting: 'running', running: 'running', 'needs-you': 'waits', returning: 'running', capturing: 'running',
   done: 'done', failed: 'failed', cancelled: 'cancelled', expired: 'failed',
 };
 
@@ -422,6 +423,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     params: ({ stem: string } | { draftText: string }) & { projectPath: string; provider: string; model?: string | null | undefined; task: string },
     acceptedReplies?: readonly string[],
     scheduleKind?: AgentSchedule['kind'],
+    columnKey?: AgentSchedule['columnKey'] | undefined,
   ): Promise<{ agent: ParleyAgent; task: string }> {
     const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
     const parsed = 'draftText' in params
@@ -431,8 +433,11 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
     const mode = parsed.agent.mode;
-    const available = (AGENT_MODES_READY as readonly string[]).includes(mode);
-    if (scheduleKind === 'column' && mode !== 'session') throw new HostError('bad_request', hostText('scheduleColumnNeedsSession'));
+    // `own` у Run now допускает `agentModes.own` провайдера (ниже, `readiness`), ещё до списка готовых режимов окна; расписаниям — нет.
+    const available = (AGENT_MODES_READY as readonly string[]).includes(mode) || (mode === 'own' && acceptedReplies !== undefined);
+    // Р12: правило In progress — агент `session` или `own`; Review — только `session` (ветка `own` появляется лишь после захвата).
+    if (scheduleKind === 'column' && mode === 'own' && columnKey !== 'in-progress') throw new HostError('bad_request', hostText('scheduleColumnOwnInProgress'));
+    if (scheduleKind === 'column' && mode !== 'session' && mode !== 'own') throw new HostError('bad_request', hostText('scheduleColumnNeedsSession'));
     const sessionRun = mode !== 'reads' && available && (acceptedReplies !== undefined || scheduleKind !== undefined);
     if (sessionRun && acceptedReplies !== undefined && !(acceptedReplies.includes('run') && acceptedReplies.includes('card'))) {
       throw new HostError('bad_request', hostText('agentUpdateToRun'));
@@ -483,7 +488,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     const { agent, task } = await checkRunTarget(params, params.accept ?? []);
     if (agent.mode !== 'reads') {
-      return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task }, { trigger: 'run', start: 'now' });
+      return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
     }
     return submitManual(params.stem, params, task);
   };
@@ -553,7 +558,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   // Задание расписания идёт теми же проверками и в том же порядке, что `agents.runNow`; затем границы интервала, расписание для правки и предел числа.
   const saveSchedule: Handler<'agents.saveSchedule'> = async (params, request) => {
-    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task }, undefined, params.kind ?? 'timer');
+    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task }, undefined, params.kind ?? 'timer', params.columnKey);
     const kind = params.kind ?? 'timer';
     const when = kind === 'column' ? null : params.when ?? { every: params.everyMinutes ?? 0 };
     const everyMinutes = when === null ? 0 : 'every' in when ? when.every : 1440;
@@ -619,7 +624,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
     // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
-    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task }, undefined, existing.kind);
+    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task }, undefined, existing.kind, existing.columnKey);
     // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
     const fresh = store.get(id);
     if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));

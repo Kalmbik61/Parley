@@ -43,7 +43,9 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   const F = S.parleyAgents.schedules.form;
   const uid = useId();
   const allAgents = useParleyAgentsStore(s => s.agents);
-  const agents = columnRule === undefined ? allAgents : allAgents.filter(row => row.mode === 'session');
+  // Р12: правило In progress — агенты `session` и `own`, правило Review — только `session`.
+  const agents = columnRule === undefined ? allAgents
+    : allAgents.filter(row => row.mode === 'session' || (row.mode === 'own' && columnRule.column === 'in-progress'));
   const budget = useParleyAgentsStore(s => s.budget);
   const schedule = useParleyAgentsStore(s => id === null ? undefined : s.schedules.find(row => row.id === id));
   const initial = useRef(schedule).current;
@@ -53,11 +55,14 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   const mode = selectedAgent?.mode ?? 'reads';
   const card = mode !== 'reads';
   const [kindChoice, setKind] = useState<ScheduleKind>(initial?.kind ?? (columnRule === undefined ? 'timer' : 'column'));
-  // The column RPC currently accepts session agents only.
-  const kind = columnRule !== undefined ? 'column' : mode === 'session' ? kindChoice : 'timer';
+  // Правило колонки — у агентов `session` и `own`; у `own` только In progress (Р12).
+  const columnAgent = mode === 'session' || mode === 'own';
+  const kind = columnRule !== undefined ? 'column' : columnAgent ? kindChoice : 'timer';
+  const columns = mode === 'own' ? (['in-progress'] as const) : COLUMNS;
   const [name, setName] = useState(initial?.name ?? '');
   const [task, setTask] = useState(initial?.task ?? '');
-  const [column, setColumn] = useState<typeof COLUMNS[number]>(columnRule?.column ?? (initial?.columnKey === 'in-progress' ? 'in-progress' : 'review'));
+  const [columnChoice, setColumn] = useState<typeof COLUMNS[number]>(columnRule?.column ?? (initial?.columnKey === 'in-progress' ? 'in-progress' : 'review'));
+  const column = mode === 'own' ? 'in-progress' : columnChoice;
   const [preset, setPreset] = useState(() => initialPreset(initialWhen));
   const [at, setAt] = useState(initialWhen && 'at' in initialWhen ? initialWhen.at : '09:00');
   const [days, setDays] = useState<readonly number[]>(initialWhen && 'days' in initialWhen ? initialWhen.days : SCHEDULE_DAYS);
@@ -145,7 +150,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
             <fieldset className="flex flex-wrap gap-2 sm:col-span-2">
               <legend className="mb-1 text-xs text-muted-foreground">{F.starts}</legend>
               {pill(F.timer, kind === 'timer', () => setKind('timer'))}
-              {mode === 'session' && pill(F.column, kind === 'column', () => setKind('column'))}
+              {columnAgent && pill(F.column, kind === 'column', () => setKind('column'))}
             </fieldset>
           )}
           {kind === 'timer' ? (
@@ -200,7 +205,7 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
               <span className="text-xs text-muted-foreground">{F.columnKey}</span>
               <Select value={column} disabled={busy || columnRule !== undefined} onValueChange={value => setColumn(value as typeof column)}>
                 <SelectTrigger aria-label={F.columnKey}><SelectValue /></SelectTrigger>
-                <SelectContent>{COLUMNS.map(key => <SelectItem key={key} value={key}>{scheduleColumnText(key)}</SelectItem>)}</SelectContent>
+                <SelectContent>{columns.map(key => <SelectItem key={key} value={key}>{scheduleColumnText(key)}</SelectItem>)}</SelectContent>
               </Select>
             </div>
           )}

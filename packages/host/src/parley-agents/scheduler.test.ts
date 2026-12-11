@@ -242,8 +242,16 @@ describe('тик полной сессии', () => {
     expect(t.store.get('other')?.state).toBe('active');
   });
 
-  it.each(['own', 'provider', 'hash', 'frequency', 'consent'] as const)('проверяет перед запуском: %s', async invalid => {
-    const t = session(invalid === 'own' ? 'own' : 'session');
+  it('агент own готов (задача 11.5): тик создаёт карточку, как у session; провайдер проверяется в режиме own', async () => {
+    const t = session('own');
+    await t.scheduler.tick();
+    expect(t.cards.ready).toHaveBeenCalledWith('claude', 'own');
+    expect(t.cards.start).toHaveBeenCalledWith(expect.objectContaining({ workId: 'w-1', id: 'sch-1' }), 'parley:watcher', expect.any(Function));
+    expect(t.submitted).toEqual([]);
+  });
+
+  it.each(['provider', 'hash', 'frequency', 'consent'] as const)('проверяет перед запуском: %s', async invalid => {
+    const t = session();
     if (invalid === 'provider') t.cards.ready.mockResolvedValue(false);
     if (invalid === 'hash') t.store.update('sch-1', { agentHash: 'old' });
     if (invalid === 'frequency') t.store.update('sch-1', { when: { every: 30 }, everyMinutes: 30 });

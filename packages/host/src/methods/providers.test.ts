@@ -629,7 +629,23 @@ describe('providers.list: agentModes — готовность режимов а�
       if (row.agentRuns === false) {
         expect(row.agentModes?.reads, row.id).toEqual({ ok: false as const, reason: row.agentRunsReason });
       }
-      expect(row.agentModes?.own).toEqual({ ok: false, reason: expect.stringContaining('Works on its own') });
+      // Версия MIN ниже минимальной для own: даже Claude отказывает, прочие — потому что не допущены.
+      expect(row.agentModes?.own, row.id).toEqual({ ok: false, reason: expect.stringContaining(row.id === 'claude' ? 'or newer to work in a separate copy' : 'separate copy') });
+    }
+  });
+
+  it('own (задача 11.2): только claude на 2.1.345 и новее, после обычной готовности', async () => {
+    const registry = await loadProviders();
+    const claude = registry['claude']!;
+    const modes = (version: string | null, ready: string | null = null) => agentModesFor(claude, { ready: async () => ready, version: () => version });
+    expect((await modes('2.1.345')).own).toEqual({ ok: true });
+    expect((await modes('2.2.0')).own).toEqual({ ok: true });
+    expect((await modes('2.1.344')).own).toEqual({ ok: false, reason: 'Update the Claude CLI to 2.1.345 or newer to work in a separate copy.' });
+    expect((await modes(null)).own).toEqual({ ok: false, reason: expect.stringContaining('could not read the Claude CLI version') });
+    expect((await modes('2.1.345', 'Provider is not signed in')).own).toEqual({ ok: false, reason: 'Provider is not signed in' });
+    for (const id of ['glm', 'codex', 'kimi'] as const) {
+      const result = await agentModesFor(registry[id]!, { ready: async () => 'not ready', version: () => '9.0.0' });
+      expect(result.own, id).toEqual({ ok: false, reason: expect.stringContaining('cannot work in a separate copy of the project yet') });
     }
   });
 
@@ -667,7 +683,7 @@ describe('providers.list: agentModes — готовность режимов а�
     const registry = await loadProviders();
     const result = await agentModesFor(registry['kimi']!, { ready: async () => null, version: () => MIN, locale: 'ru' });
     expect(result.session).toEqual({ ok: true, hint: 'Инструкции передаются с каждым сообщением' });
-    expect(result.own).toMatchObject({ ok: false, reason: expect.stringContaining('Самостоятельная работа') });
+    expect(result.own).toMatchObject({ ok: false, reason: expect.stringContaining('пока не может работать в отдельной копии') });
   });
 
   it('session отдаёт ok:false по обычной готовности, не доходя до роли', async () => {
