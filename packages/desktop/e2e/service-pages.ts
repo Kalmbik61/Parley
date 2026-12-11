@@ -1,4 +1,4 @@
-import type { ElectronApplication } from '@playwright/test';
+import type { ElectronApplication, Locator } from '@playwright/test';
 
 /**
  * Помощник страниц сервиса для спеков (план 2026-12-11-browser-service-pages, задача 1.8a): страницы агента, которыми владеет
@@ -54,5 +54,27 @@ export async function crashServicePage(app: ElectronApplication, url: string): P
       return true;
     },
     [url, PARTITION] as const,
+  );
+}
+
+/**
+ * Цвет точки страницы на холсте зеркала панели (задача 2.8a): `[r, g, b, a]`. `x`, `y` — CSS-пиксели страницы; в пиксели холста
+ * они пересчитываются по отношению `width / clientWidth` (кадр может быть крупнее показанного размера). Чтение — `getImageData`
+ * в окне; холста ещё нет или точка вне него — `null`. Кадр — JPEG: сравнивать цвет с допуском.
+ */
+export async function mirrorPixel(panel: Locator, x: number, y: number): Promise<[number, number, number, number] | null> {
+  return panel.locator('[data-testid="mirror-canvas"]:visible').first().evaluate(
+    (canvas, [px, py]) => {
+      const el = canvas as HTMLCanvasElement;
+      if (el.clientWidth === 0 || el.width === 0) return null;
+      const scale = el.width / el.clientWidth;
+      const context = el.getContext('2d');
+      const cx = Math.round((px as number) * scale);
+      const cy = Math.round((py as number) * scale);
+      if (context === null || cx >= el.width || cy >= el.height) return null;
+      const data = context.getImageData(cx, cy, 1, 1).data;
+      return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0, data[3] ?? 0] as [number, number, number, number];
+    },
+    [x, y] as const,
   );
 }
