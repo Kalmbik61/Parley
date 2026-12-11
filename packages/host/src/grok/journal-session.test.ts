@@ -24,8 +24,8 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-// Some tests stamp the events with the real clock, so the conversation starts an hour ago.
-function harness(startedAt = Date.now() - 3_600_000) {
+// Some tests stamp the events with the real clock and others with 2030, so the conversation starts before both.
+function harness(startedAt = Date.parse('2020-01-01T00:00:00.000Z')) {
   const listeners = new Map<string, Array<(ref: SessionRef) => void>>();
   const emit = (event: string) => { for (const listener of listeners.get(event) ?? []) listener(ref); };
   const terminal = { pid: 7, provider: 'grok', grokTerminal: true as const, startedAt, draft: false, submitted: 0,
