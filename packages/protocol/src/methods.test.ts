@@ -549,6 +549,11 @@ describe('модель, усилие и поля providers.list (дизайн к
       custom?: CustomProviderInfo | null;
       update?: CliUpdate | null;
       cli?: CliStatus;
+      agentModes?: {
+        reads: { ok: true } | { ok: false; reason: string };
+        session: { ok: true; hint?: string } | { ok: false; reason: string };
+        own: { ok: true } | { ok: false; reason: string };
+      };
     }>();
     // Хост до дизайна комнат отдаёт элементы без новых полей — тип обязан это допускать.
     const legacy: Result<'providers.list'> = { providers: [{ id: 'claude', label: 'Claude', available: true }] };

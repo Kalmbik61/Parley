@@ -1,54 +1,86 @@
-/**
- * Подробности запуска: состояние и причина словами, итог целиком, длительность, расход (только если CLI его отдал) и
- * вызовы инструментов. Запись читается через `agents.run`; перечитывается, когда строка запуска в списке сменила состояние
- * или число вызовов (список обновляет `AgentsSync` по событию). У ждущего и идущего запуска есть «Cancel run».
- */
 import { useEffect, useState } from 'react';
 import type { AgentRunDetail } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { AgentStateDot } from '../components/AgentStateDot.js';
+import { isoMs } from '../lib/iso-time.js';
 import { formatTokens } from '../lib/metrics-line.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
 import { useNow } from '../lib/use-now.js';
+import { useHostStore } from '../store/host.js';
 import { useProvidersStore } from '../store/providers.js';
 import { Button } from '../ui/button.js';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.js';
+import { AgentAvatar } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { RunSteps, type RunStep } from './RunSteps.js';
 import { runCancellable, runDot, runDurationText, runReasonText, runStateText } from './run-text.js';
 
 export interface RunDetailsProps {
   bridge: ParleyBridge;
   runId: string;
   onClose: () => void;
+  initialTab?: 'result' | 'steps';
+  stepsAvailable?: boolean;
+  sourceLabel?: string | undefined;
 }
 
-export function RunDetails({ bridge, runId, onClose }: RunDetailsProps): JSX.Element {
-  const D = S.parleyAgents.runs.details;
-  const row = useParleyAgentsStore(s => s.runs.find(run => run.id === runId));
+export function RunDetails(props: RunDetailsProps): JSX.Element {
+  return <ReadRunDetails key={props.runId} {...props} />;
+}
+
+function ReadRunDetails({ bridge, runId, onClose, initialTab = 'result', stepsAvailable = false, sourceLabel }: RunDetailsProps): JSX.Element {
+  const R = S.parleyAgents.runs;
+  const D = R.details;
+  const row = useParleyAgentsStore(s => stepsAvailable ? undefined : s.runs.find(run => run.id === runId));
   const agents = useParleyAgentsStore(s => s.agents);
-  const agentName = (stem: string): string => agents.find(a => a.stem === stem)?.name ?? stem;
   const providers = useProvidersStore(s => s.providers);
+  const connections = useHostStore(s => s.connections);
   const [run, setRun] = useState<AgentRunDetail | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
-  const [cancelError, setCancelError] = useState(false);
-  const now = useNow(1000 * 30);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState(false);
+  const [steps, setSteps] = useState<RunStep[]>();
+  const [stepsFailed, setStepsFailed] = useState(false);
+  const now = useNow(1_000);
 
   const signature = row === undefined ? null : `${row.state}:${row.toolCalls}:${row.endedAt ?? ''}`;
   useEffect(() => {
-    let alive = true;
-    void bridge.call('agents.run', { runId }).then((result) => {
-      if (!alive) return;
-      setRun(result.run); setFailed(false);
-    }).catch((err: unknown) => {
-      console.warn('[parley] agents.run', err);
-      if (alive) setFailed(true);
-    });
-    return () => { alive = false; };
-  }, [bridge, runId, signature]);
+    let ticket = 0;
+    const read = (): void => {
+      const request = ++ticket;
+      void bridge.call('agents.run', { runId }).then(
+        ({ run: next }) => { if (request === ticket) { setRun(next); setFailed(false); } },
+        () => { if (request === ticket) setFailed(true); },
+      );
+    };
+    const unsubscribe = stepsAvailable ? bridge.on('agents.changed', event => {
+      if (event.what === 'runs') read();
+    }) : undefined;
+    read();
+    return () => { ticket++; unsubscribe?.(); };
+  }, [bridge, runId, signature, connections, stepsAvailable]);
 
-  const back = <div><Button type="button" size="sm" variant="outline" onClick={onClose}>{D.back}</Button></div>;
+  useEffect(() => {
+    if (!stepsAvailable) return;
+    let ticket = 0;
+    const read = (): void => {
+      const request = ++ticket;
+      // Уже видимый шаг может дописаться тем же seq, поэтому курсор последней строки здесь не годится.
+      void bridge.call('agents.runSteps', { runId }).then(
+        result => { if (request === ticket) { setSteps(result.steps); setStepsFailed(false); } },
+        () => { if (request === ticket) setStepsFailed(true); },
+      );
+    };
+    const unsubscribe = bridge.on('agents.changed', event => {
+      if (event.what === 'run-steps' && event.runId === runId) read();
+    });
+    read();
+    return () => { ticket++; unsubscribe(); };
+  }, [bridge, runId, connections, stepsAvailable]);
+
+  const back = <Button type="button" size="sm" variant="outline" className="self-start" onClick={onClose}>{D.back}</Button>;
   if (run === undefined || run === null) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
@@ -61,71 +93,99 @@ export function RunDetails({ bridge, runId, onClose }: RunDetailsProps): JSX.Ele
     );
   }
 
-  const cancel = async (): Promise<void> => {
-    setCancelling(true); setCancelError(false);
+  const stop = async (): Promise<void> => {
+    setStopping(true); setStopError(false);
     try {
-      await bridge.call('agents.cancelRun', { runId });
-    } catch (err: unknown) {
-      console.warn('[parley] agents.cancelRun', err);
-      setCancelError(true);
+      if (!(await bridge.call('agents.cancelRun', { runId })).ok) setStopError(true);
+    } catch {
+      setStopError(true);
     } finally {
-      setCancelling(false);
+      setStopping(false);
     }
   };
 
-  // Название провайдера — из того же списка, что у формы; нет в списке — id.
+  const agent = agents.find(entry => entry.stem === run.agent) ?? { name: run.agent, color: 'slate' as const };
   const providerLabel = providers.find(p => p.id === run.provider)?.label ?? run.provider;
+  const provider = run.model === null ? providerLabel : `${providerLabel} · ${run.model}`;
   const usage = run.usage;
-  const field = (label: string, value: string, extra?: string): JSX.Element => (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className={extra ?? 'break-words'}>{value}</dd>
-    </div>
-  );
+  const active = runCancellable(run.state);
+  const startedAt = run.startedAt === null ? null : isoMs(run.startedAt);
+  const endedAt = run.endedAt === null ? null : isoMs(run.endedAt);
+  const elapsedMs = startedAt === null ? 0 : Math.max(0, (endedAt ?? (active ? now.getTime() : startedAt)) - startedAt);
+  const stepCount = Math.max(run.toolCalls, steps?.filter(step => step.kind === 'tool').length ?? 0);
+  // Старые записи хранят только итог вызова, без входа, выхода и длительности.
+  const stepsLoading = stepsAvailable && steps === undefined && !stepsFailed;
+  const displayedSteps = stepsLoading ? [] : steps?.length ? steps : run.toolRefs.map((ref, seq): RunStep => ({
+    seq, kind: 'tool', tool: ref.tool, ok: ref.ok, startedAt: ref.at, durationMs: null, input: null, output: null,
+  }));
+  const duration = runDurationText(run, now.getTime());
+  const scroll = 'scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-6 text-sm [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]';
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)" data-run-details={run.id} data-run-state={run.state}>
-      <div className="flex min-w-0 shrink-0 items-center gap-2">
-        <AgentStateDot state={runDot(run.state)} lifecycle="closed" />
-        <h2 className="min-w-0 flex-1 truncate font-heading text-lg" title={agentName(run.agent)}>{agentName(run.agent)}</h2>
-        <span className="max-w-[50%] shrink truncate text-sm text-muted-foreground" title={runStateText(run)}>{runStateText(run)}</span>
-      </div>
-      <dl className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-6 text-sm [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]">
-        {run.reason !== null && run.reason !== '' && field(D.reason, runReasonText(run.reason))}
-        {field(D.summary, run.summary === '' ? D.noSummary : run.summary, run.summary === '' ? 'text-muted-foreground' : 'whitespace-pre-wrap break-words')}
-        {field(D.task, run.task, 'whitespace-pre-wrap break-words')}
-        {field(D.project, projectName(run.projectPath) + ` — ${run.projectPath}`)}
-        {field(D.provider, run.model === null ? providerLabel : `${providerLabel} · ${run.model}`)}
-        {field(D.created, relativeTime(run.createdAt, now))}
-        {field(D.duration, runDurationText(run, now.getTime()))}
-        {usage !== null && (usage.inputTokens !== null || usage.outputTokens !== null)
-          && field(D.tokens, D.tokensValue(usage.inputTokens === null ? '?' : formatTokens(usage.inputTokens), usage.outputTokens === null ? '?' : formatTokens(usage.outputTokens)))}
-        {usage !== null && usage.costUsd !== null && field(D.cost, D.costValue(usage.costUsd))}
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <dt className="text-xs text-muted-foreground">{D.tools(run.toolRefs.length)}</dt>
-          {run.toolRefs.length === 0 ? <dd className="text-muted-foreground">{D.noTools}</dd> : (
-            <dd>
-              <ul className="flex flex-col gap-0.5">
-                {run.toolRefs.map((ref, index) => (
-                  <li key={`${ref.at}:${index}`} className="flex min-w-0 items-center gap-2 text-xs" data-tool={ref.tool}>
-                    <span className="min-w-0 flex-1 truncate font-mono" title={ref.tool}>{ref.tool}</span>
-                    {!ref.ok && <span className="shrink-0 text-destructive">{D.toolFailed}</span>}
-                  </li>
-                ))}
-              </ul>
-            </dd>
-          )}
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 p-(--space-3)" data-run-details={run.id} data-run-state={run.state}>
+      <div className="flex min-w-0 shrink-0 items-start gap-2">
+        <AgentAvatar agent={agent} size="sm" />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate font-heading text-lg" title={agent.name}>{agent.name}</h2>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5">
+              <AgentStateDot state={runDot(run.state)} lifecycle="closed" />
+              {runStateText(run)}
+              {startedAt !== null && <span>· {duration}</span>}
+            </span>
+            <span>{D.progress(stepCount, Math.floor(elapsedMs / 60_000), run.maxMinutes)}</span>
+          </div>
         </div>
-      </dl>
-      <div className="flex min-w-0 shrink-0 flex-col gap-2">
-        {cancelError && <p role="alert" className="text-xs text-destructive">{D.cancelFailed}</p>}
-        <div className="flex flex-wrap items-center gap-2">
-          {runCancellable(run.state) && (
-            <Button type="button" size="sm" variant="outline" disabled={cancelling} onClick={() => void cancel()}>{cancelling ? D.cancelling : D.cancel}</Button>
-          )}
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>{D.back}</Button>
-        </div>
+        {active && <Button type="button" size="sm" variant="outline" disabled={stopping} onClick={() => void stop()}>
+          {stopping ? D.stopping : D.stop}
+        </Button>}
       </div>
+      {stopError && <p role="alert" className="text-xs text-destructive">{D.stopFailed}</p>}
+      <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span>{sourceLabel ?? R.activity.sources[run.trigger === 'schedule' ? 'schedule' : 'run']}</span>
+        <span title={run.projectPath}>{projectName(run.projectPath)}</span>
+        <span>{provider}</span>
+      </p>
+      <Tabs defaultValue={initialTab} className="flex min-h-0 flex-1 flex-col">
+        <TabsList aria-label={D.title} className="shrink-0 justify-start">
+          <TabsTrigger value="result">{D.tabs.result}</TabsTrigger>
+          <TabsTrigger value="steps">{D.tabs.steps}</TabsTrigger>
+          <TabsTrigger value="task">{D.tabs.task}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="result" className={scroll}>
+          <dl className="space-y-3">
+            {run.reason !== null && run.reason !== '' && <Field label={D.reason} value={runReasonText(run.reason)} />}
+            <Field label={D.summary} value={run.summary || D.noSummary} />
+            <Field label={D.duration} value={duration} />
+            {usage !== null && (usage.inputTokens !== null || usage.outputTokens !== null)
+              && <Field label={D.tokens} value={D.tokensValue(usage.inputTokens === null ? '?' : formatTokens(usage.inputTokens), usage.outputTokens === null ? '?' : formatTokens(usage.outputTokens))} />}
+            {usage !== null && usage.costUsd !== null && <Field label={D.cost} value={D.costValue(usage.costUsd)} />}
+          </dl>
+        </TabsContent>
+        <TabsContent value="steps" className={scroll}>
+          <RunSteps steps={displayedSteps} startedAt={startedAt} elapsedMs={elapsedMs}
+            live={run.state === 'running'} loading={stepsLoading} failed={stepsAvailable && stepsFailed} />
+        </TabsContent>
+        <TabsContent value="task" className={scroll}>
+          <dl className="space-y-3">
+            <Field label={D.task} value={run.task} />
+            <Field label={D.project} value={run.projectPath} />
+            <Field label={D.provider} value={provider} />
+            <Field label={D.created} value={relativeTime(run.createdAt, now)} />
+          </dl>
+        </TabsContent>
+      </Tabs>
+      {failed && <p role="alert" className="text-xs text-destructive">{D.error}</p>}
+      {back}
+    </div>
+  );
+}
+
+function Field({ label, value }: { label: string; value: string }): JSX.Element {
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="whitespace-pre-wrap break-words">{value}</dd>
     </div>
   );
 }

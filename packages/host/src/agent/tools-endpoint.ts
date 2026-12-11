@@ -65,8 +65,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * Снимок запуска из тела запроса. Берутся только пять известных полей нужных типов: остальное (чужие поля, которыми
- * запрос мог бы подменить сессию или канал) в контекст исполнителя не попадает.
+ * Снимок запуска из тела запроса. Берутся только четыре известных поля нужных типов: остальное (чужие поля, которыми
+ * запрос мог бы подменить сессию или канал) в контекст исполнителя не попадает. `launch.toolProfile` берётся только
+ * точным `own`; любое другое значение без отказа отбрасывается: прежний `short` присылают MCP-серверы сессий, запущенных
+ * до снятия короткого профиля. Границу `own` держит запись сессии на хосте, а не это поле.
  */
 function parseLaunch(value: unknown): ToolLaunch {
   if (!isRecord(value)) throw new BadRequest('launch must be an object.');
@@ -83,11 +85,7 @@ function parseLaunch(value: unknown): ToolLaunch {
     if (typeof revision !== 'string') throw new BadRequest(`launch.${key} must be a string.`);
     launch[key] = revision;
   }
-  const profile = value['toolProfile'];
-  if (profile !== undefined) {
-    if (profile !== 'short') throw new BadRequest('launch.toolProfile must be "short".');
-    launch.toolProfile = profile;
-  }
+  if (value['toolProfile'] === 'own') launch.toolProfile = 'own';
   return launch;
 }
 
@@ -189,7 +187,7 @@ export function createToolsEndpoint(options: {
 
   function toolsOf(ref: SessionRef, launch: ToolLaunch): SessionTools {
     const key = refKey(ref);
-    const launchKey = JSON.stringify([launch.skillNavigator, launch.skillListReduced, launch.nativeContextRevision, launch.agentRevision, launch.toolProfile]);
+    const launchKey = JSON.stringify([launch.skillNavigator, launch.skillListReduced, launch.nativeContextRevision, launch.agentRevision]);
     const known = sessions.get(key);
     if (known !== undefined && known.launchKey === launchKey) return known;
     const created: SessionTools = {

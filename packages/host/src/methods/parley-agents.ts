@@ -1,19 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, link, lstat, mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { agentFileText, agentsDir, listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readParleyAgent, takeAgentProposal } from '@parley/core';
-import type { ParleyAgent, ProviderEntry } from '@parley/core';
-import type { AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
-import type { AnyHandler, Handler, RequestInfo } from '../context.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
+  SharedStateError, addBacklogItem, isGitRepo, removeBacklogItem, sharedProjectPaths,
+  listAgentProposals, listParleyAgents, modelChoiceError, parseAgentFile, readBoardItems, readParleyAgent, takeAgentProposal,
+} from '@parley/core';
+import type { AgentMode, DispatchRow, DispatchState, ParleyAgent, ProviderEntry } from '@parley/core';
+import type { AppLocale } from '@parley/core/i18n';
+import type { AgentActivityItem, AgentActivityState, AgentDetail, AgentProposalView, AgentRunDetail, AgentRunView, AgentSummary, HostNotice, Params, Result, SchedulePauseReason, ScheduleView } from '@parley/protocol';
+import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
+import { knownMap } from '../backlog/take-card.js';
+import { projectKey } from '../board/dispatcher.js';
+import type { BoardDispatcher } from '../board/dispatcher.js';
+import type { DispatchStore } from '../board/dispatch-store.js';
+import type { AgentModeStatus } from '../parley-agents/agent-modes.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
-import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
-import { RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
+import { DRAFT_AGENT_FILE, RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
+import { AGENT_RUNS_KEEP, DRAFT_AGENT, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { AgentRun, AgentRuns } from '../parley-agents/runs.js';
-import { nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
+import { sessionTimingAllowed, nextDue, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULE_FAILURES_MAX, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import type { AgentSchedule, PauseReason } from '../parley-agents/schedule-rules.js';
 import { hasUsableNumbers } from '../parley-agents/schedules.js';
 import type { ScheduleStore } from '../parley-agents/schedules.js';
+import { dispatchViewOf } from './board-dispatch.js';
 
 /** Запись и удаление идут по одному: два `save` подряд не теряют друг друга, `exists` не гонится с записью. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -24,8 +37,46 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 }
 
 const summary = (agent: ParleyAgent): AgentSummary => ({
-  stem: agent.stem, id: agent.id, name: agent.name, description: agent.description, tools: [...agent.tools], hash: agent.hash,
+  stem: agent.stem, id: agent.id, name: agent.name, description: agent.description, tools: [...agent.tools],
+  mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}), hash: agent.hash,
 });
+
+export function dispatchAgentCard(
+  dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>,
+  params: { workId?: string | null | undefined; projectPath: string; task: string; agentId: string; provider: string; model?: string | null | undefined; mode?: AgentMode },
+  source: { trigger: 'run'; start: 'now' } | { trigger: 'schedule'; start: 'countdown'; scheduleId: string; beforeInsert(): void },
+) {
+  const { workId, projectPath, task } = params;
+  if (!workId) throw new HostError('bad_request', hostText('activeTargetWorkspace'));
+  if (!path.isAbsolute(projectPath) || projectPath.includes('\0')) throw new HostError('bad_request', hostText('absoluteProjectPath'));
+  return serialized(async () => {
+    const work = await knownMap(projectPath, workId).catch(() => null);
+    if (work?.map.work.status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
+    const cardProjectPath = (await sharedProjectPaths(projectPath)).context.projectPath;
+    // «Один живой Run на агента» — только для Run из окна; тик расписания пропускает лишь свою живую запись (`previous-card-open`).
+    if (source.trigger === 'run') dispatcher.checkAgentRun(workId, params.agentId);
+    else dispatcher.checkWaiting(workId);
+    // Агент `own` работает в отдельной копии, которую назначит диспетчер, а не в worktree (задача 11.2 плана agents v2).
+    const worktree = params.mode === 'own' ? false : await isGitRepo(projectPath);
+    if (source.trigger === 'schedule') source.beforeInsert();
+    const card = await addBacklogItem(projectPath, { title: task.split(/[\r\n]/, 1)[0]!.slice(0, 120), details: task });
+    try {
+      const row = await dispatcher.delegate({
+        cardProjectPath, workProjectPath: projectPath, workId, cardId: card.id, ...source,
+        target: { kind: 'role', role: params.agentId }, provider: params.provider, model: params.model ?? null, worktree,
+      });
+      return { kind: 'card' as const, cardId: card.id, dispatchId: row.id };
+    } catch (error) {
+      if (card.appendedVersion !== undefined) {
+        try { await removeBacklogItem(projectPath, card.id, { expectedVersion: card.appendedVersion }); }
+        catch (rollbackError) {
+          if (!(rollbackError instanceof SharedStateError && rollbackError.code === 'backlog-conflict')) throw rollbackError;
+        }
+      }
+      throw error;
+    }
+  });
+}
 
 /** Длина задания «Run now» после обрезки пробелов: 1–2000 знаков. */
 export const AGENT_RUN_TASK_MAX = 2000;
@@ -38,6 +89,16 @@ export interface AgentRunMethodDeps {
   providers(): Promise<Record<string, ProviderEntry>>;
   /** `agentRunReady`: причина отказа или `null`. */
   ready(entry: ProviderEntry): Promise<string | null>;
+  session?: {
+    dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>;
+    readiness(entry: ProviderEntry, mode?: 'session' | 'own'): Promise<AgentModeStatus>;
+  };
+  /** Чтение общей ленты напрямую из Side DB, независимо от лимита `agents.runs`. */
+  activity?: {
+    db: DatabaseSync;
+    dispatch: Pick<DispatchStore, 'listAgentActivity' | 'scheduleName' | 'listSchedule' | 'listByState'>;
+    now?(): number;
+  };
   /** Проект есть в снимке работ хоста (тот же признак, что у проверок телефона). */
   projectKnown(projectPath: string): boolean;
   /** Хранилище расписаний и планировщик (задача 4.4); без них методы расписаний не регистрируются. */
@@ -61,8 +122,11 @@ export const pauseReasonsMatchProtocol: SameUnion<PauseReason, SchedulePauseReas
 const PAUSE_SENTENCE: Record<PauseReason, string> = {
   human: 'it was paused by you',
   failures: `it failed ${SCHEDULE_FAILURES_MAX} times with no successful run in between`,
+  'dispatch-failed': 'the scheduled card could not run',
+  'needs-you': 'the scheduled card needs your attention',
   'needs-human': 'the agent asked for your attention',
-  expired: `it has been running for ${SCHEDULE_EXPIRY_DAYS} days and stops until you resume it`,
+  expired: 'its schedule period ended and it stops until you resume it',
+  'workspace-archived': 'its workspace is archived',
   'agent-changed': 'the agent file changed after the schedule was saved',
   'agent-missing': 'the agent file is missing or invalid',
   'tool-escape': "something outside the agent's tools ran during a run, so schedules on the same CLI are paused",
@@ -76,22 +140,146 @@ export const scheduleNotice = (agentName: string, reason: PauseReason, at: Date 
   kind: 'agent-schedule-paused', ref: null, text: scheduleNoticeText(agentName, reason), at: at.toISOString(),
 });
 
+/** Пробный запуск по черновику показывается меткой на языке клиента, остальные — своим `stem`. */
+const agentLabel = (agent: string, locale: AppLocale | undefined): string =>
+  agent === DRAFT_AGENT ? hostText('agentDraftLabel').in(locale) : agent;
+
 /** Явный список полей: новое поле записи наружу само не уйдёт, а `toolRefs` в списке не бывает никогда. */
-const runView = (run: AgentRun): AgentRunView => ({
-  id: run.id, scheduleId: run.scheduleId, agent: run.agent, agentHash: run.agentHash, projectPath: run.projectPath, task: run.task,
+const runView = (run: AgentRun, locale: AppLocale | undefined): AgentRunView => ({
+  id: run.id, scheduleId: run.scheduleId, agent: agentLabel(run.agent, locale),
+  agentHash: run.agentHash, projectPath: run.projectPath, task: run.task,
   provider: run.provider, model: run.model, trigger: run.trigger, state: run.state, reason: run.reason, summary: run.summary,
   toolCalls: run.toolCalls, usage: run.usage === null ? null : { ...run.usage }, maxMinutes: run.maxMinutes,
   createdAt: run.createdAt, startedAt: run.startedAt, endedAt: run.endedAt,
 });
-const runDetail = (run: AgentRun): AgentRunDetail => ({ ...runView(run), toolRefs: run.toolRefs.map((ref) => ({ ...ref })) });
+const runDetail = (run: AgentRun, locale: AppLocale | undefined): AgentRunDetail => ({ ...runView(run, locale), toolRefs: run.toolRefs.map((ref) => ({ ...ref })) });
+
+type ActivityRun = Pick<AgentRun, 'id' | 'agent' | 'task' | 'trigger' | 'scheduleId' | 'state' | 'reason' | 'startedAt' | 'endedAt' | 'createdAt'>;
+
+function runActivityState({ state, reason }: ActivityRun): AgentActivityState | null {
+  switch (state) {
+    case 'queued': case 'running': case 'done': case 'nothing': case 'failed': return state;
+    case 'needs_human': return 'waits';
+    case 'interrupted': return reason === 'cancelled' ? 'cancelled' : 'failed';
+    default: return null; // В том числе пропуск расписания: фактического запуска нет.
+  }
+}
+
+const CARD_ACTIVITY_STATE: Record<DispatchState, AgentActivityState> = {
+  waiting: 'queued', starting: 'running', running: 'running', 'needs-you': 'waits', returning: 'running', capturing: 'running',
+  done: 'done', failed: 'failed', cancelled: 'cancelled', expired: 'failed',
+};
+
+function cardActivitySource(trigger: DispatchRow['trigger']): AgentActivityItem['source'] {
+  switch (trigger) {
+    case 'run': return { kind: 'run' };
+    case 'schedule': return { kind: 'schedule' };
+    case 'rule:in-progress': return { kind: 'rule', name: 'In progress' };
+    case 'rule:review': return { kind: 'rule', name: 'Review' };
+    default: return { kind: 'card' };
+  }
+}
+
+function activityHandler({ db, dispatch, now = Date.now }: NonNullable<AgentRunMethodDeps['activity']>): Handler<'agents.activity'> {
+  const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, schedule_id AS scheduleId,
+    started_at AS startedAt, ended_at AS endedAt, created_at AS createdAt
+    FROM agent_runs WHERE state <> 'skipped' ORDER BY rowid DESC`);
+
+  return async ({ state, limit = 50 }, request) => {
+    const locale = requestLocale(request);
+    const stamp = now();
+    const since = new Date(stamp - RUN_SPENT_WINDOW_MS).toISOString();
+    const until = new Date(stamp).toISOString();
+    const counters = { running: 0, waits: 0, failed: 0 };
+    const entries: Array<{ item: AgentActivityItem; cardProjectPath?: string; scheduleId: string | null | undefined }> = [];
+    const add = (item: AgentActivityItem, scheduleId: string | null | undefined, cardProjectPath?: string) => {
+      if ((item.state === 'running' || item.state === 'waits' || item.state === 'failed') &&
+          item.startedAt >= since && item.startedAt <= until) counters[item.state] += 1;
+      if (state === undefined || state === item.state) {
+        entries.push({ item, scheduleId, ...(cardProjectPath === undefined ? {} : { cardProjectPath }) });
+      }
+    };
+
+    for (const run of listRuns.all() as unknown as ActivityRun[]) {
+      const mapped = runActivityState(run);
+      if (mapped === null) continue;
+      add({
+        kind: 'run', id: run.id, agent: agentLabel(run.agent, locale), title: run.task,
+        source: { kind: run.trigger === 'schedule' ? 'schedule' : 'run' },
+        state: mapped, startedAt: run.startedAt ?? run.createdAt,
+        ...(run.endedAt === null ? {} : { endedAt: run.endedAt }),
+      }, run.scheduleId);
+    }
+
+    for (const row of dispatch.listAgentActivity()) {
+      if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) continue;
+      const sessionId = row.runRef?.match(/^[^/]+\/(s-\d+)$/)?.[1];
+      add({
+        kind: 'card', id: row.id, agent: row.target.role.slice('parley:'.length), title: row.cardId,
+        source: cardActivitySource(row.trigger), state: CARD_ACTIVITY_STATE[row.state],
+        // До первой попытки startAt — время, назначенное диспетчером, а не начало запуска.
+        startedAt: row.attempts === 0 ? row.createdAt : row.startAt,
+        ...(row.doneAt === null ? {} : { endedAt: row.doneAt }),
+        cardId: row.cardId,
+        ...(sessionId === undefined ? {} : { sessionRef: { projectPath: row.workProjectPath, workId: row.workId, sessionId } }),
+      }, row.scheduleId, row.cardProjectPath);
+    }
+
+    const selected = entries.sort((a, b) => b.item.startedAt.localeCompare(a.item.startedAt)).slice(0, limit);
+    // Читаем доску только для карточек из выдачи, один раз на проект.
+    const cards = new Map<string, ReturnType<typeof readBoardItems>>();
+    const items = await Promise.all(selected.map(async ({ item, scheduleId, cardProjectPath }) => {
+      if (item.source.kind === 'schedule' && scheduleId != null) {
+        const name = dispatch.scheduleName(scheduleId);
+        if (name !== null) item.source.name = name;
+      }
+      if (cardProjectPath !== undefined) {
+        let pending = cards.get(cardProjectPath);
+        if (pending === undefined) {
+          pending = readBoardItems(cardProjectPath);
+          cards.set(cardProjectPath, pending);
+        }
+        const board = await pending.catch(() => null);
+        item.title = board?.items.find(card => card.id === item.cardId)?.title ?? item.title;
+      }
+      return item;
+    }));
+    return { items, counters };
+  };
+}
 
 /** Методы `agents.*` (задача 1.4): файлы `<дом>/agents/<stem>.md` — папка 0700, файлы 0600, запись через временный файл. */
 export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMethodDeps): Record<string, AnyHandler> {
   const dir = agentsDir(home);
 
+  const takenStems = async (): Promise<Set<string>> => {
+    const found = await listParleyAgents(home);
+    const taken = new Set<string>();
+    for (const agent of found.agents) taken.add(agent.stem);
+    for (const { file } of found.invalid) {
+      const stem = file.endsWith('.md') ? file.slice(0, -3) : null;
+      if (stem !== null && AGENT_FILE_STEM.test(stem)) taken.add(stem);
+    }
+    return taken;
+  };
+
+  const descriptionFromInstructions = (instructions: string): string => {
+    const line = instructions.split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0);
+    const base = line ?? 'No description';
+    return base.length > AGENT_DESCRIPTION_MAX ? base.slice(0, AGENT_DESCRIPTION_MAX) : base;
+  };
+
+  const nextFreeStem = (name: string, taken: Set<string>): string => {
+    try { return agentStemFromName(name, taken); }
+    catch (error) {
+      if (error instanceof agentStemExhausted) throw new HostError('conflict', hostText('agentStemExhausted', { name }));
+      throw error;
+    }
+  };
+
   const list: Handler<'agents.list'> = async () => {
     const found = await listParleyAgents(home);
-    return { dir, agents: found.agents.map(summary), invalid: found.invalid.map(({ file, code }) => ({ file, code })) };
+    return { dir, agents: found.agents.map(summary), invalid: found.invalid.map(({ file, code }) => ({ file, code })), modesReady: [...AGENT_MODES_READY] };
   };
 
   const get: Handler<'agents.get'> = async ({ stem }) => {
@@ -101,10 +289,32 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { agent: detail };
   };
 
+  const create: Handler<'agents.create'> = (params, request) =>
+    serialized(async () => {
+      const taken = await takenStems();
+      const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const stem = nextFreeStem(params.name, taken);
+        const result = await writeAgent({
+          stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
+          mode: params.mode, color: params.color, provider: params.provider, replace: false,
+        });
+        if (result.status === 'saved') {
+          request.host.broadcast('agents.changed', { what: 'agents' });
+          return { stem };
+        }
+        taken.add(stem);
+      }
+      throw new HostError('conflict', hostText('agentCreateConflict'));
+    });
+
   /** Тело `agents.save` и `agents.acceptProposal`: проверка и запись через временный файл; событие шлёт вызывающий. Вызывать внутри `serialized`. */
   async function writeAgent(params: Params<'agents.save'>): Promise<Result<'agents.save'>> {
     const file = path.join(dir, `${params.stem}.md`);
-    const text = agentFileText({ name: params.name, description: params.description, tools: params.tools, instructions: params.instructions });
+    const text = agentFileText({
+      stem: params.stem, name: params.name, description: params.description, tools: params.tools, instructions: params.instructions,
+      mode: params.mode, color: params.color, provider: params.provider,
+    });
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
     const parsed = parseAgentFile(`${params.stem}.md`, text);
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
@@ -151,18 +361,26 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     serialized(async () => {
       const proposal = (await listAgentProposals(home)).find((row) => row.id === id);
       if (proposal === undefined) throw new HostError('not_found', hostText('agentProposalNotFound', { id }));
-      // Поля правки заменяют поля предложения по одному; итог проверяет тот же путь, что и `agents.save`.
-      const result = await writeAgent({
-        stem: edit?.stem ?? proposal.stem, name: edit?.name ?? proposal.name, description: edit?.description ?? proposal.description,
-        tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions, replace: false,
-      });
-      // Файл записан, а снять предложение не вышло: агент есть, предложение остаётся, следующий accept ответит `exists`; файл не откатывается.
-      if (result.status === 'saved') {
-        await takeAgentProposal(id, home);
-        // Событие после снятия: окно, что перечитывает по нему, уже не увидит принятое предложение.
-        request.host.broadcast('agents.changed', { what: 'agents' });
+      const name = edit?.name ?? proposal.name;
+      const taken = await takenStems();
+      let stem = edit?.stem ?? proposal.stem;
+      if (taken.has(stem)) stem = nextFreeStem(name, taken);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const result = await writeAgent({
+          stem, name, description: edit?.description ?? proposal.description,
+          tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
+          mode: edit?.mode, color: edit?.color, provider: edit?.provider, replace: false,
+        });
+        if (result.status === 'saved') {
+          await takeAgentProposal(id, home);
+          // Событие после снятия: окно, что перечитывает по нему, уже не увидит принятое предложение.
+          request.host.broadcast('agents.changed', { what: 'agents' });
+          return { status: 'saved' as const, id: result.id };
+        }
+        taken.add(stem);
+        stem = nextFreeStem(name, taken);
       }
-      return result;
+      throw new HostError('conflict', hostText('agentCreateConflict'));
     });
 
   const dismissProposal: Handler<'agents.dismissProposal'> = ({ id }) =>
@@ -188,7 +406,8 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       return { ok: true as const };
     });
 
-  const handlers: Record<string, AnyHandler> = { 'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler,
+  const handlers: Record<string, AnyHandler> = {
+    'agents.list': list as AnyHandler, 'agents.get': get as AnyHandler, 'agents.create': create as AnyHandler, 'agents.save': save as AnyHandler, 'agents.delete': remove as AnyHandler,
     'agents.proposals': proposals as AnyHandler, 'agents.acceptProposal': acceptProposal as AnyHandler, 'agents.dismissProposal': dismissProposal as AnyHandler,
   };
   if (runMethods === undefined) return handlers;
@@ -200,19 +419,45 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
    * свойство реестра), модель, готовность, длина задания, NUL. Тем же порядком и теми же функциями идёт `agents.saveSchedule`: расписание
    * не принимает то, что «Run now» отказал бы. Процесс здесь не стартует и ничего не пишется.
    */
-  async function checkRunTarget(params: { stem: string; projectPath: string; provider: string; model?: string | null | undefined; task: string }): Promise<{ agent: ParleyAgent; task: string }> {
-    const parsed = await readParleyAgent(params.stem, home);
-    if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem: params.stem }));
+  async function checkRunTarget(
+    params: ({ stem: string } | { draftText: string }) & { projectPath: string; provider: string; model?: string | null | undefined; task: string },
+    acceptedReplies?: readonly string[],
+    scheduleKind?: AgentSchedule['kind'],
+    columnKey?: AgentSchedule['columnKey'] | undefined,
+  ): Promise<{ agent: ParleyAgent; task: string }> {
+    const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
+    const parsed = 'draftText' in params
+      ? parseAgentFile(DRAFT_AGENT_FILE, params.draftText)
+      : await readParleyAgent(stem, home);
+    if (parsed === null) throw new HostError('not_found', hostText('agentNotFound', { stem }));
     if (parsed.status !== 'valid') throw new HostError('bad_request', hostText('invalidAgentFile', { code: parsed.code }));
     if (!methodDeps.projectKnown(params.projectPath)) throw new HostError('bad_request', hostText('agentRunProjectUnknown'));
+    const mode = parsed.agent.mode;
+    // `own` у Run now допускает `agentModes.own` провайдера (ниже, `readiness`), ещё до списка готовых режимов окна; расписаниям — нет.
+    const available = (AGENT_MODES_READY as readonly string[]).includes(mode) || (mode === 'own' && acceptedReplies !== undefined);
+    // Р12: правило In progress — агент `session` или `own`; Review — только `session` (ветка `own` появляется лишь после захвата).
+    if (scheduleKind === 'column' && mode === 'own' && columnKey !== 'in-progress') throw new HostError('bad_request', hostText('scheduleColumnOwnInProgress'));
+    if (scheduleKind === 'column' && mode !== 'session' && mode !== 'own') throw new HostError('bad_request', hostText('scheduleColumnNeedsSession'));
+    const sessionRun = mode !== 'reads' && available && (acceptedReplies !== undefined || scheduleKind !== undefined);
+    if (sessionRun && acceptedReplies !== undefined && !(acceptedReplies.includes('run') && acceptedReplies.includes('card'))) {
+      throw new HostError('bad_request', hostText('agentUpdateToRun'));
+    }
+    if ((scheduleKind === undefined || scheduleKind === 'timer') && !available) throw new HostError('bad_request', hostText('agentModeNotReady'));
     const entry = await providerEntry(params.provider);
     // Модель, которой у провайдера нет, отказывает здесь, а не падает позже внутри исполнителя; без модели — по умолчанию провайдера.
     const modelError = params.model === undefined || params.model === null ? null : modelChoiceError(entry, params.model);
     if (modelError !== null) throw new HostError('bad_request', modelError);
-    const notReady = await methodDeps.ready(entry);
-    if (notReady !== null) throw new HostError('bad_request', notReady);
+    if (sessionRun) {
+      if (!methodDeps.session) throw new HostError('bad_request', hostText('agentModeNotReady'));
+      const status = await methodDeps.session.readiness(entry, mode);
+      if (!status.ok) throw new HostError('bad_request', status.reason);
+    } else {
+      const notReady = await methodDeps.ready(entry);
+      if (notReady !== null) throw new HostError('bad_request', notReady);
+    }
     const task = params.task.trim();
-    if (task.length < 1 || task.length > AGENT_RUN_TASK_MAX) throw new HostError('bad_request', hostText('agentRunTaskLength', { max: AGENT_RUN_TASK_MAX }));
+    const max = scheduleKind === 'column' ? RULE_PROMPT_MAX : AGENT_RUN_TASK_MAX;
+    if (task.length < 1 || task.length > max) throw new HostError('bad_request', hostText('agentRunTaskLength', { max }));
     if (agentRunTaskHasNul(task)) throw new HostError('bad_request', hostText('agentRunTaskNul'));
     return { agent: parsed.agent, task };
   }
@@ -224,30 +469,65 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return entry;
   }
 
-  const runNow: Handler<'agents.runNow'> = async (params) => {
-    const { task } = await checkRunTarget(params);
+  function submitManual(agent: string, params: { projectPath: string; provider: string; model?: string | undefined }, task: string, draftText?: string): { kind: 'run'; runId: string } {
     // Проверка и запись в очередь идут без `await` между ними: два запроса подряд не пройдут оба.
-    if (runs.aliveManual(params.stem)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
+    if (runs.aliveManual(agent)) throw new HostError('conflict', hostText('agentRunAlreadyActive'));
     const run = runs.submit({
-      scheduleId: null, agent: params.stem, expectedHash: null, projectPath: params.projectPath, task,
+      scheduleId: null, agent, expectedHash: null, projectPath: params.projectPath, task,
       provider: params.provider, model: params.model ?? null, trigger: 'manual', maxMinutes: RUN_MINUTES_DEFAULT,
+      ...(draftText === undefined ? {} : { draftText }),
     });
-    return { runId: run.id };
+    return { kind: 'run', runId: run.id };
+  }
+
+  const runNow: Handler<'agents.runNow'> = async (params) => {
+    if (params.draft !== undefined) {
+      const draftText = agentFileText({ ...params.draft, description: 'Draft run', mode: 'reads' });
+      const { task } = await checkRunTarget({ ...params, draftText });
+      return submitManual(DRAFT_AGENT, params, task, draftText);
+    }
+    const { agent, task } = await checkRunTarget(params, params.accept ?? []);
+    if (agent.mode !== 'reads') {
+      return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
+    }
+    return submitManual(params.stem, params, task);
   };
-  const listRuns: Handler<'agents.runs'> = async (params) => ({
-    runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) }).map(runView),
+  const listRuns: Handler<'agents.runs'> = async (params, request) => ({
+    runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) })
+      .map((run) => runView(run, requestLocale(request))),
   });
-  const getRun: Handler<'agents.run'> = async ({ runId }) => {
+  const getRun: Handler<'agents.run'> = async ({ runId }, request) => {
     const run = runs.get(runId);
-    return { run: run === null ? null : runDetail(run) };
+    return { run: run === null ? null : runDetail(run, requestLocale(request)) };
   };
   const cancelRun: Handler<'agents.cancelRun'> = async ({ runId }) => ({ ok: runs.cancel(runId) });
   const withRuns: Record<string, AnyHandler> = { ...handlers, 'agents.runNow': runNow as AnyHandler, 'agents.runs': listRuns as AnyHandler, 'agents.run': getRun as AnyHandler, 'agents.cancelRun': cancelRun as AnyHandler };
+  if (methodDeps.activity !== undefined) withRuns['agents.activity'] = activityHandler(methodDeps.activity) as AnyHandler;
   const scheduleDeps = methodDeps.schedules;
   if (scheduleDeps === undefined) return withRuns;
   const { store } = scheduleDeps;
   const now = scheduleDeps.now ?? Date.now;
   const iso = (ms: number): string => new Date(ms).toISOString();
+
+  const dispatch = methodDeps.activity?.dispatch;
+  if (dispatch !== undefined) {
+    const history: Handler<'agents.scheduleHistory'> = async (params, request) => ({
+      ...await listRuns(params, request),
+      dispatches: dispatch.listSchedule(params.scheduleId, params.limit ?? AGENT_RUNS_KEEP).map((row) => dispatchViewOf(row)),
+    });
+    withRuns['agents.scheduleHistory'] = history as AnyHandler;
+  }
+
+  function checkScheduleWork(agent: ParleyAgent, projectPath: string, workId: string | null, kind: AgentSchedule['kind']): PauseReason | null {
+    if (workId === null) {
+      if (agent.mode !== 'reads' || kind === 'column') throw new HostError('bad_request', hostText('activeTargetWorkspace'));
+      return null;
+    }
+    const status = store.workStatus(projectPath, workId);
+    if (status === 'archived') return 'workspace-archived';
+    if (status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
+    return null;
+  }
 
   /** Каждая правка: планировщик пересчитывает таймер, окно перечитывает список. */
   const changed = (request: RequestInfo): void => {
@@ -260,14 +540,17 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return queued.length === 0 ? 0 : runs.cancelMany(queued);
   };
 
-  const schedulesList: Handler<'agents.schedules'> = async () => {
+  const schedulesList: Handler<'agents.schedules'> = async (_params, request) => {
     const names = new Map((await listParleyAgents(home)).agents.map((agent) => [agent.stem, agent.name]));
+    const aliveCards = new Map(dispatch?.listByState([...ALIVE_STATES]).map(row => [row.scheduleId, row.id] as const));
     const at = now();
     const views = store.list().map((schedule): ScheduleView => {
       const last = runs.list({ scheduleId: schedule.id, limit: 1 })[0];
       // Живой запуск — не обязательно последняя запись: за ним могла лечь строка `skipped` (`previous-run-alive`). `alive` сначала дописывает ненаписанные концы.
       const aliveRunId = runs.alive(schedule.id) ? (runs.list({ scheduleId: schedule.id, limit: 200 }).find((run) => run.state === 'queued' || run.state === 'running')?.id ?? null) : null;
-      return { ...schedule, agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null, aliveRunId, lastRun: last === undefined ? null : runView(last) };
+      const card = dispatch?.listSchedule(schedule.id, 1)[0];
+      const aliveDispatchId = aliveCards.get(schedule.id);
+      return { ...schedule, ...(card && { lastDispatch: dispatchViewOf(card) }), ...(aliveDispatchId && { aliveDispatchId }), agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null || aliveDispatchId !== undefined, aliveRunId, lastRun: last === undefined ? null : runView(last, requestLocale(request)) };
     });
     // Потраченное и обещанное отдельно: их сумму видит планировщик, а потраченное само не падает, когда ждущий запуск кончается рано.
     return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS), reservedMinutes: runs.reservedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };
@@ -275,21 +558,44 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   // Задание расписания идёт теми же проверками и в том же порядке, что `agents.runNow`; затем границы интервала, расписание для правки и предел числа.
   const saveSchedule: Handler<'agents.saveSchedule'> = async (params, request) => {
-    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task });
-    if (!Number.isInteger(params.everyMinutes) || params.everyMinutes < SCHEDULE_EVERY_MIN || params.everyMinutes > SCHEDULE_EVERY_MAX) {
+    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task }, undefined, params.kind ?? 'timer', params.columnKey);
+    const kind = params.kind ?? 'timer';
+    const when = kind === 'column' ? null : params.when ?? { every: params.everyMinutes ?? 0 };
+    const everyMinutes = when === null ? 0 : 'every' in when ? when.every : 1440;
+    if (!hasUsableNumbers(kind, everyMinutes, RUN_MINUTES_DEFAULT)) {
       throw new HostError('bad_request', hostText('scheduleEveryRange', { min: SCHEDULE_EVERY_MIN, max: SCHEDULE_EVERY_MAX }));
     }
+    // Одно правило на колонку проекта — по всем его путям, как доска (worktree и основная копия — один проект). Пути читаются до
+    // проверки; правило, сохранённое между чтением и проверкой, сравнивается по строгому пути.
+    const ruleKeys = new Map<string, string>();
+    if (kind === 'column') {
+      for (const row of store.list()) if (row.kind === 'column' && !ruleKeys.has(row.projectPath)) ruleKeys.set(row.projectPath, await projectKey(row.projectPath));
+    }
+    const ruleKey = kind === 'column' ? await projectKey(params.projectPath) : null;
     // Дальше — без `await`: число расписаний и запись не расходятся с другим запросом.
     const existing = params.id === null ? null : store.get(params.id);
     if (params.id !== null && existing === null) throw new HostError('not_found', hostText('scheduleNotFound'));
-    if (existing === null && store.list().length >= SCHEDULES_MAX) throw new HostError('conflict', hostText('schedulesLimit', { max: SCHEDULES_MAX }));
+    if (kind === 'column' && store.list().some(row => row.kind === kind && row.columnKey === params.columnKey && row.id !== params.id
+      && (row.projectPath === params.projectPath || ruleKeys.get(row.projectPath) === ruleKey))) {
+      throw new HostError('conflict', hostText('scheduleColumnTaken'));
+    }
+    const workId = params.workId ?? null;
+    if (agent.mode !== 'reads' && kind === 'timer' && !sessionTimingAllowed(when, params.startWithoutMe === true)) {
+      throw new HostError('bad_request', hostText('scheduleSessionTiming'));
+    }
+    const pauseReason = checkScheduleWork(agent, params.projectPath, workId, kind);
+    if (kind === 'timer' && existing?.kind !== 'timer' && store.list().filter((row) => row.kind === 'timer').length >= SCHEDULES_MAX) throw new HostError('conflict', hostText('schedulesLimit', { max: SCHEDULES_MAX }));
     const at = now();
+    const expiresDays = params.expiresDays ?? SCHEDULE_EXPIRY_DAYS;
     const schedule: AgentSchedule = {
       id: existing?.id ?? randomUUID(), agent: params.agent, agentHash: agent.hash, projectPath: params.projectPath, task,
-      provider: params.provider, model: params.model, everyMinutes: params.everyMinutes, maxMinutes: RUN_MINUTES_DEFAULT,
-      state: 'active', pauseReason: null,
-      // Первый запуск — через один интервал после сохранения (П6), а не в момент сохранения.
-      nextDueAt: nextDue(at, params.everyMinutes), expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000),
+      provider: params.provider, model: params.model, everyMinutes, maxMinutes: RUN_MINUTES_DEFAULT,
+      kind, when, name: params.name || null, columnKey: params.columnKey ?? null, workId,
+      expiresDays, startWithoutMe: params.startWithoutMe ?? false,
+      state: pauseReason === null ? 'active' : 'paused', pauseReason,
+      // У правил колонок нет следующего времени или срока действия. Старые столбцы требуют TEXT NOT NULL.
+      nextDueAt: when === null ? '' : nextDue(when, at),
+      expiresAt: when === null ? '' : iso(at + expiresDays * 24 * 60 * 60_000),
       failures: 0, createdAt: existing?.createdAt ?? iso(at), updatedAt: iso(at),
     };
     if (existing === null) store.insert(schedule);
@@ -318,18 +624,26 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
     // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
-    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task });
+    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task }, undefined, existing.kind, existing.columnKey);
     // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
     const fresh = store.get(id);
     if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));
     // Строка с интервалом или пределом запуска, негодными правилам, читается хранилищем как пауза, сколько ни пиши `active`: отказ вместо немого «успеха».
     // Ни записи, ни `rearm`, ни события; починить строку может только правка (`saveSchedule` с `id`), которая числа проверяет.
-    if (!hasUsableNumbers(fresh.everyMinutes, fresh.maxMinutes)) throw new HostError('bad_request', hostText('scheduleUnusableValues'));
+    if (!hasUsableNumbers(fresh.kind, fresh.everyMinutes, fresh.maxMinutes) || (fresh.kind === 'timer' && fresh.when === null)) throw new HostError('bad_request', hostText('scheduleUnusableValues'));
+    if (!isDeepStrictEqual(existing, fresh)) throw new HostError('conflict', hostText('scheduleEdited'));
+    // Режим и готовность провайдера к нему проверил `checkRunTarget`, частоту — строка ниже; новый файл агента принимается, как у `reads`
+    // и как обещает текст паузы `agent-changed`.
+    if (fresh.kind === 'timer' && agent.mode !== 'reads' && !sessionTimingAllowed(fresh.when, fresh.startWithoutMe)) {
+      throw new HostError('bad_request', hostText('scheduleSessionTiming'));
+    }
+    const pauseReason = checkScheduleWork(agent, fresh.projectPath, fresh.workId, fresh.kind);
     const at = now();
     store.update(id, {
-      state: 'active', pauseReason: null, failures: 0, agentHash: agent.hash, nextDueAt: nextDue(at, fresh.everyMinutes),
+      state: pauseReason === null ? 'active' : 'paused', pauseReason, failures: 0, agentHash: agent.hash,
+      nextDueAt: fresh.when === null ? '' : nextDue(fresh.when, at),
       // Человек сказал, что расписание нужно: срок действия продлевается всегда, а не только у истёкшего.
-      expiresAt: iso(at + SCHEDULE_EXPIRY_DAYS * 24 * 60 * 60_000),
+      expiresAt: fresh.kind === 'column' ? '' : iso(at + fresh.expiresDays * 24 * 60 * 60_000),
     });
     changed(request);
     return { ok: true as const };

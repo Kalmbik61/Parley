@@ -14,9 +14,11 @@ import {
   SCHEMA_BOARD_DISPATCH,
   WORK_DB_SCHEMA_VERSION,
   closeWorkDb,
+  ensureBoardDispatchSchema,
   runMigrations,
   workDb,
 } from './db.js';
+import { createRunStepsStore } from '../parley-agents/run-steps.js';
 
 let root = '';
 let home = '';
@@ -70,16 +72,16 @@ describe('workDb', () => {
     expect(modes.every(([, mode]) => mode === 0o600)).toBe(true);
   });
 
-  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 18', () => {
+  it('создаёт parley.db в PARLEY_HOME с WAL и user_version = 23', () => {
     expect(WORK_DB_FILE).toBe('parley.db');
-    expect(WORK_DB_SCHEMA_VERSION).toBe(18);
+    expect(WORK_DB_SCHEMA_VERSION).toBe(23);
     expect(existsSync(home)).toBe(false);
 
     workDb();
 
     expect(existsSync(path.join(home, 'parley.db'))).toBe(true);
     expect(pragma('journal_mode')).toBe('wal');
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
   });
 
   it('шаг 4 создаёт таблицы Assistant Core: idempotency_key уникален, состояния ограничены', () => {
@@ -157,7 +159,7 @@ describe('workDb', () => {
     closeWorkDb();
 
     expect(indexColumns('messages_sender')).toEqual(['project_path', 'work_id', 'room_id', 'sender', 'seq']);
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
     expect(workDb().prepare('SELECT id, sender FROM messages').all()).toEqual([{ id: 'm-01', sender: 'human' }]);
     expect(workDb().prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
   });
@@ -191,7 +193,7 @@ describe('workDb', () => {
   it('база версии 1 (письма в entries) поднимается до 2 при открытии: письмо в таблице с кандидатом, строки message ушли, версия работы прежняя', () => {
     writeV1(goodLetter);
 
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
 
     const db = workDb();
     expect(db.prepare('SELECT seq, id, sender, recipients, body FROM messages').all()).toEqual([
@@ -218,7 +220,7 @@ describe('workDb', () => {
     check.prepare(`UPDATE entries SET json = ?`).run(goodLetter);
     check.close();
 
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
   });
 
   it('отдаёт один и тот же дескриптор, пока PARLEY_HOME не меняется', () => {
@@ -230,7 +232,7 @@ describe('workDb', () => {
     insertEntry('w-0001', 'a');
     closeWorkDb();
 
-    expect(pragma('user_version')).toBe(18);
+    expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
     const works = workDb().prepare('SELECT id FROM works').all();
     expect(works).toEqual([{ id: 'w-0001' }]);
     expect(countEntries()).toBe(1);
@@ -519,12 +521,18 @@ describe('реестр миграций', () => {
   });
 
   it('шаг 17 создаёт agent_runs, agent_schedules и индекс agent_runs_schedule; повтор шага на готовой базе не падает', () => {
+    const only17 = open(':memory:');
+    try {
+      runMigrations(only17, MIGRATIONS.slice(0, 17));
+      const names = only17
+        .prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`)
+        .all()
+        .map((row) => String(row['name']));
+      expect(names).toEqual(['agent_runs', 'agent_runs_schedule', 'agent_schedules']);
+    } finally {
+      only17.close();
+    }
     const db = workDb();
-    const names = db
-      .prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'agent_%' ORDER BY name`)
-      .all()
-      .map((row) => String(row['name']));
-    expect(names).toEqual(['agent_runs', 'agent_runs_schedule', 'agent_schedules']);
     const index = db.prepare(`PRAGMA index_info('agent_runs_schedule')`).all().map((row) => String(row['name']));
     expect(index).toEqual(['schedule_id', 'created_at']);
     const step = MIGRATIONS[16]!;
@@ -563,6 +571,7 @@ describe('реестр миграций', () => {
       'board_dispatch',
       'board_dispatch_card',
       'board_dispatch_clock',
+      'board_dispatch_schedule',
       'board_dispatch_starts',
       'board_dispatch_starts_work',
       'board_dispatch_state',
@@ -582,7 +591,7 @@ describe('реестр миграций', () => {
       db.prepare(
         `INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json) VALUES ('/p', 'w-0001', 'Work', 'active', '2026-12-07T00:00:00.000Z', '{}', '{}')`,
       ).run();
-      runMigrations(db);
+      runMigrations(db, MIGRATIONS.slice(0, 18));
       expect(version(db)).toBe(18);
       expect(tables(db)).toEqual(expect.arrayContaining(['board_dispatch', 'board_dispatch_starts', 'board_dispatch_clock']));
       expect(db.prepare('SELECT id FROM works').all()).toEqual([{ id: 'w-0001' }]);
@@ -598,7 +607,7 @@ describe('реестр миграций', () => {
     try {
       runMigrations(db, MIGRATIONS.slice(0, 17));
       db.exec('PRAGMA user_version = 18');
-      runMigrations(db);
+      runMigrations(db, MIGRATIONS.slice(0, 18));
       expect(tables(db)).not.toContain('board_dispatch');
       db.exec(SCHEMA_BOARD_DISPATCH);
       expect(tables(db)).toEqual(expect.arrayContaining(['board_dispatch', 'board_dispatch_starts', 'board_dispatch_clock']));
@@ -606,6 +615,208 @@ describe('реестр миграций', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('шаг 19 добавляет nullable schedule_id на пустой базе', () => {
+    const db = workDb();
+    expect(db.prepare('PRAGMA table_info(board_dispatch)').all()).toContainEqual(
+      expect.objectContaining({ name: 'schedule_id', type: 'TEXT', notnull: 0 }),
+    );
+  });
+
+  it('шаг 22 оставляет старое расписание таймером без привязки к работе', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 21));
+      db.prepare(`
+        INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+        VALUES ('legacy', 'reviewer', 'hash', '/project', 'Check', 'claude', 45, 10, 'active', '', '', '', '')
+      `).run();
+      runMigrations(db, MIGRATIONS.slice(0, 22));
+      expect(version(db)).toBe(22);
+      expect(db.prepare('SELECT * FROM agent_schedules WHERE id = ?').get('legacy')).toMatchObject({
+        when_json: null, name: null, kind: 'timer', column_key: null, work_id: null, expires_days: 7, start_without_me: 0,
+        every_minutes: 45, state: 'active',
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('свежая база содержит agent_runs.draft_text', () => {
+    expect(workDb().prepare('PRAGMA table_info(agent_runs)').all()).toContainEqual(
+      expect.objectContaining({ name: 'draft_text', type: 'TEXT', notnull: 0 }),
+    );
+  });
+
+  it('шаг 23 добавляет nullable столбцы копии own на пустой базе', () => {
+    const columns = workDb().prepare('PRAGMA table_info(board_dispatch)').all();
+    for (const [name, type] of [['copy_path', 'TEXT'], ['copy_base', 'TEXT'], ['capture_at', 'TEXT'], ['branch', 'TEXT'], ['files_changed', 'INTEGER']]) {
+      expect(columns).toContainEqual(expect.objectContaining({ name, type, notnull: 0 }));
+    }
+  });
+
+  it('шаг 23 повторяем: база с поднятой версией без столбцов получает их от ensureBoardDispatchSchema, второй прогон не падает', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 22));
+      db.exec('PRAGMA user_version = 23');
+      runMigrations(db);
+      const names = () => db.prepare('PRAGMA table_info(board_dispatch)').all().map((column) => column['name']);
+      expect(names()).not.toContain('copy_path');
+      ensureBoardDispatchSchema(db);
+      expect(names()).toEqual(expect.arrayContaining(['copy_path', 'copy_base', 'capture_at', 'branch', 'files_changed']));
+      expect(() => ensureBoardDispatchSchema(db)).not.toThrow();
+      expect(() => MIGRATIONS[22]!.up(db)).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('база 0.43 (схема 18) поднимается до последней: строки запусков, расписаний и доски целы; повтор шагов 19–23 не падает', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 18));
+      expect(version(db)).toBe(18);
+      expect(db.prepare('PRAGMA table_info(board_dispatch)').all().map((column) => column['name']))
+        .not.toContain('schedule_id');
+      db.exec(`INSERT INTO board_dispatch (
+        id, card_project_path, work_project_path, card_id, work_id, trigger, target_json, provider,
+        worktree, state, start_at, created_at, updated_at
+      ) VALUES ('bd1', '/p', '/p', 'b-001', 'w-0001', 'delegate', '{}', 'claude', 0, 'waiting',
+        '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z')`);
+      db.exec(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+        VALUES ('r1', 'reviewer', 'hash', '/p', 'task', 'claude', 'manual', 'done', 10, '2026-12-08T00:00:00Z')`);
+      db.exec(`INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+        VALUES ('s1', 'reviewer', 'hash', '/p', 'Check', 'claude', 45, 10, 'active', '', '', '', '')`);
+      runMigrations(db);
+      expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+      expect(db.prepare('SELECT id, trigger, schedule_id, copy_path, copy_base, capture_at, branch, files_changed FROM board_dispatch').all())
+        .toEqual([{ id: 'bd1', trigger: 'delegate', schedule_id: null, copy_path: null, copy_base: null, capture_at: null, branch: null, files_changed: null }]);
+      expect(db.prepare('SELECT id, task, state, draft_text FROM agent_runs').all())
+        .toEqual([{ id: 'r1', task: 'task', state: 'done', draft_text: null }]);
+      expect(db.prepare('SELECT id, task, kind, work_id, every_minutes FROM agent_schedules').all())
+        .toEqual([{ id: 's1', task: 'Check', kind: 'timer', work_id: null, every_minutes: 45 }]);
+      for (const step of MIGRATIONS.slice(18, 23)) expect(() => step.up(db), `шаг ${step.version}`).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('шаг 20 сохраняет прежние запуски и добавляет nullable draft_text', () => {
+    const db = open(':memory:');
+    try {
+      runMigrations(db, MIGRATIONS.slice(0, 19));
+      db.exec(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+        VALUES ('r1', 'reviewer', '', '/p', 'task', 'claude', 'manual', 'done', 10, '2026-12-08T00:00:00Z')`);
+      runMigrations(db, MIGRATIONS.slice(0, 20));
+      expect(version(db)).toBe(20);
+      expect(db.prepare('SELECT agent, draft_text FROM agent_runs WHERE id = ?').get('r1'))
+        .toEqual({ agent: 'reviewer', draft_text: null });
+      expect(() => MIGRATIONS[19]!.up(db)).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  describe('журнал шагов запуска', () => {
+    const insertRun = (db: ReturnType<typeof workDb>, id: string): void => {
+      db.prepare(`INSERT INTO agent_runs (id, agent, agent_hash, project_path, task, provider, trigger, state, max_minutes, created_at)
+        VALUES (?, 'reviewer', '', '/p', 'task', 'claude', 'manual', 'running', 10, '2026-12-08T00:00:00Z')`).run(id);
+    };
+
+    it('обрезает вход, выход и заметку по байтам UTF-8, не разрывая символ', () => {
+      const db = workDb();
+      insertRun(db, 'r1');
+      let now = 1000;
+      const steps = createRunStepsStore(db, () => now);
+      const input = 'a'.repeat(1014);
+      const output = 'b'.repeat(2045);
+      const note = 'c'.repeat(1020);
+      const seq = steps.beginTool('r1', 'read_file', { path: input + '🙂' });
+      expect(steps.listSteps('r1')).toEqual([{
+        seq: 1, kind: 'tool', tool: 'read_file', ok: null, input: '{"path":"' + input,
+        output: null, startedAt: 1000, durationMs: null,
+      }]);
+      now = 1035;
+      steps.endTool('r1', seq, false, output + '🙂');
+      steps.addNote('r1', note + '🙂x');
+      const [tool, storedNote] = steps.listSteps('r1');
+      expect(tool).toMatchObject({ seq: 1, ok: false, output, durationMs: 35 });
+      expect(storedNote).toMatchObject({ seq: 2, kind: 'note', output: note + '🙂' });
+      expect(Buffer.byteLength(storedNote!.output!, 'utf8')).toBe(1024);
+    });
+
+    it('выдаёт общий seq двум писателям и читает только шаги после курсора', () => {
+      const db = workDb();
+      insertRun(db, 'r1');
+      insertRun(db, 'r2');
+      const secondDb = open(path.join(home, WORK_DB_FILE));
+      try {
+        const first = createRunStepsStore(db);
+        const second = createRunStepsStore(secondDb);
+        expect(first.beginTool('r1', 'read_file', { path: 'one' })).toBe(1);
+        expect(second.addNote('r1', 'two')).toBe(2);
+        expect(first.beginTool('r1', 'list_files')).toBe(3);
+        expect(second.beginTool('r2', 'read_file')).toBe(1);
+        second.endTool('r1', 3, true, 'done');
+        expect(first.listSteps('r1').map((step) => step.seq)).toEqual([1, 2, 3]);
+        expect(second.listSteps('r1', 2)).toEqual([
+          expect.objectContaining({ seq: 3, tool: 'list_files', input: null, ok: true, output: 'done' }),
+        ]);
+        expect(first.listSteps('r1', 3)).toEqual([]);
+        expect(first.listSteps('r2').map((step) => step.seq)).toEqual([1]);
+      } finally {
+        secondDb.close();
+      }
+    });
+
+    it('ограничивает только заметки и не пропускает номер при отказе', () => {
+      const db = workDb();
+      insertRun(db, 'r1');
+      insertRun(db, 'r2');
+      const steps = createRunStepsStore(db);
+      for (let i = 1; i <= 50; i++) expect(steps.addNote('r1', String(i))).toBe(i);
+      expect(steps.addNote('r1', 'лишняя')).toBeNull();
+      expect(steps.beginTool('r1', 'list_files')).toBe(51);
+      expect(steps.listSteps('r1').filter((step) => step.kind === 'note')).toHaveLength(50);
+      expect(steps.addNote('r2', 'другой запуск')).toBe(1);
+    });
+
+    it('база с последней user_version без agent_run_steps: хранилище создаёт таблицу при открытии, шаг пишется', () => {
+      workDb().exec('DROP TABLE agent_run_steps');
+      closeWorkDb();
+      const db = workDb();
+      expect(pragma('user_version')).toBe(WORK_DB_SCHEMA_VERSION);
+      insertRun(db, 'r1');
+      const steps = createRunStepsStore(db);
+      expect(steps.addNote('r1', 'written')).toBe(1);
+      expect(steps.listSteps('r1')).toEqual([expect.objectContaining({ output: 'written' })]);
+    });
+
+    it('шаг 21 сохраняет запуски версии 20 и удаляет только шаги удалённого запуска', () => {
+      const db = open(':memory:');
+      try {
+        db.exec('PRAGMA foreign_keys = ON');
+        runMigrations(db, MIGRATIONS.slice(0, 20));
+        insertRun(db, 'r1');
+        insertRun(db, 'r2');
+        expect(tables(db)).not.toContain('agent_run_steps');
+        runMigrations(db);
+        expect(version(db)).toBe(WORK_DB_SCHEMA_VERSION);
+        const steps = createRunStepsStore(db);
+        steps.beginTool('r1', 'read_file');
+        steps.addNote('r1', 'note');
+        steps.addNote('r2', 'keep');
+        expect(steps.listSteps('r1')).toHaveLength(2);
+        db.prepare('DELETE FROM agent_runs WHERE id = ?').run('r1');
+        expect(steps.listSteps('r1')).toEqual([]);
+        expect(steps.listSteps('r2')).toEqual([expect.objectContaining({ output: 'keep' })]);
+        expect(() => steps.addNote('r1', 'orphan')).toThrow(/FOREIGN KEY/);
+      } finally {
+        db.close();
+      }
+    });
   });
 
   it('база версии 16 поднимается до последней: старые данные целы, таблицы запусков пусты', () => {

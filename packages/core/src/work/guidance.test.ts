@@ -781,7 +781,6 @@ describe('бюджет вставки в байтах (P34)', () => {
       { skillNavigator: true },
       { skillNavigator: true, skillList: 'names' as const },
       { skillNavigator: true, skillList: 'removed' as const },
-      { toolProfile: 'short' as const },
     ];
     const texts: Array<[string, string]> = [
       ...sets.map((option): [string, string] => [`вставка ${JSON.stringify(option)}`, stableGuidance(option)]),
@@ -801,18 +800,18 @@ describe('бюджет вставки в байтах (P34)', () => {
     }
   });
 
-  it('правило тишины и одного ожидания укладывается в бюджет для всех наборов опций: {}, навигатор (без списка, names, removed) и short', () => {
+  it('правило тишины и одного ожидания укладывается в бюджет для всех наборов опций: {} и навигатор (без списка, names, removed)', () => {
     const sets = [
       {},
       { skillNavigator: true },
       { skillNavigator: true, skillList: 'names' as const },
       { skillNavigator: true, skillList: 'removed' as const },
-      { toolProfile: 'short' as const },
     ];
     for (const option of sets) {
       const stable = stableGuidance(option);
       const text = systemGuidance(mapOf('Authorization', 'login by e-mail'), 's-03', option);
       expect(guidanceBudgetProblems(text, stable), JSON.stringify(option)).toEqual([]);
+      expect(stable.split('\n'), JSON.stringify(option)).toHaveLength(13);
       expect(text).toContain('silence means received');
       expect(text).toContain('wait_for("inbox", 1500)');
       expect(text).toContain('no Monitor, sleep or loops');
@@ -821,11 +820,16 @@ describe('бюджет вставки в байтах (P34)', () => {
 
   it('строка get_map не несёт каталог провайдеров: он приходит по field "providers" и описан в create_session', () => {
     const stable = stableGuidance();
-    expect(stable).toContain('get_map — call first: partial summaries;');
+    expect(stable).toContain('get_map — call first: you, your circle, live, then closed rows;');
     expect(stable).not.toContain('unread counts and providers');
-    expect(stable).toContain('collections give totals/next');
-    expect(stable).toContain('sessions|rooms|plans|deletedSessions|unreadRooms');
+    expect(stable).toContain('collections give totals/next and a cursor');
     expect(stable).toContain('{field:plan,id,rev}');
+  });
+
+  it('подсказка о памяти отправляет за прошлыми сессиями в search_history', () => {
+    for (const option of options) {
+      expect(stableGuidance(option), JSON.stringify(option)).toContain('before a big choice or for past sessions, search_history and memory_read.');
+    }
   });
 
   it('строка create_session отсылает слова человека о рецептах к start_recipe, а число строк прежнее', () => {
@@ -871,9 +875,9 @@ describe('бюджет вставки в байтах (P34)', () => {
   });
 
   it('длинная цель у потолка остаётся текстом, вставка в бюджете', () => {
-    // 3514, а не 4000: стабильная часть варианта removed — 4579 байт, строка сессии и перевод — ещё 84.
-    // 3514 оставляет 15 байт до потолка 8192. Цель короче лимита поля (4096) и остаётся текстом.
-    const goal = 'g'.repeat(3514);
+    // 3534, а не 4000: стабильная часть варианта removed — 4559 байт, строка сессии и перевод — ещё 84.
+    // 3534 оставляет 15 байт до потолка 8192. Цель короче лимита поля (4096) и остаётся текстом.
+    const goal = 'g'.repeat(3534);
     const text = systemGuidance(mapOf('Authorization', goal), 's-03', { skillNavigator: true, skillList: 'removed' });
     expect(text).toContain(`Workspace goal: ${goal}`);
     expect(guidanceBudgetProblems(text, stableGuidance({ skillNavigator: true, skillList: 'removed' }))).toEqual([]);
@@ -945,21 +949,7 @@ it('uses personal plans for quiet progress and reserves owner pings for material
   expect(text).toContain('only about blockers, changed agreements or cross-room dependencies, not routine steps');
 });
 
-describe('профиль short, примеры для Codex и правило остановки', () => {
-  it('short profile drops the memory sentence and keeps the budget', () => {
-    const full = stableGuidance();
-    const short = stableGuidance({ toolProfile: 'short' });
-    expect(full).toContain('Memory: remember');
-    expect(short).not.toContain('Memory: remember');
-    expect(short).not.toContain('search_history');
-    expect(short).not.toContain('memory_read');
-    expect(short).toContain('backlog_list');
-    expect(guidanceBudgetProblems(short, short)).toEqual([]);
-    // Выпадает только эта фраза: остальное побайтно как у полной вставки.
-    expect(full.replace(' Memory: remember one lasting project fact or lesson (the human accepts it); before a big choice, search_history and memory_read.', '')).toBe(short);
-    expect(systemGuidance(mapOf('T', 'G'), 's-01', { toolProfile: 'short' })).not.toContain('search_history');
-  });
-
+describe('примеры для Codex и правило остановки', () => {
   it('CODEX_TOOL_EXAMPLES names real tools and real argument keys', () => {
     const calls = [...CODEX_TOOL_EXAMPLES.matchAll(/tools\.mcp__parley__(\w+)\((\{[^)]*\})?/g)];
     expect(calls.map((m) => m[1])).toEqual(['get_map', 'send_message', 'check_inbox', 'wait_for', 'wait_for', 'report']);
@@ -982,7 +972,6 @@ describe('профиль short, примеры для Codex и правило о
 
   it('stable guidance ends the report line with the stop rule', () => {
     expect(stableGuidance()).toMatch(/Call report before finishing, then end the turn; without it the result goes nowhere\.$/m);
-    expect(stableGuidance({ toolProfile: 'short' })).toMatch(/Call report before finishing, then end the turn; without it the result goes nowhere\.$/m);
   });
 
   it('ни один текст агенту не держит прежнее правило сдачи', () => {

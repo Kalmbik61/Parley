@@ -325,7 +325,7 @@ describe('MCP реестр в инструментах сессии', () => {
 
   it('не открывает запись другого проекта или выключенный сервер даже при явном обращении', async () => {
     const { endpoint, ref, url, token } = await boot();
-    const runner = createRemoteToolRunner({ url, token }, { toolProfile: 'short' });
+    const runner = createRemoteToolRunner({ url, token }, {});
     await updateRegistry(() => [
       serverRecord({ id: 'other', projects: [path.join(project, 'other')] }),
       serverRecord({ id: 'disabled', enabled: false }),
@@ -782,11 +782,12 @@ describe('маршрут /agent/tools: инструменты агента в п
     expect(new Set(replies.map(textOf)).size).toBe(1);
   });
 
-  it('lists the profile tools without browser tools or create_session', async () => {
+  it('accepts launch.toolProfile from an older MCP server and lists the full set, without browser tools or create_session', async () => {
     const { post } = await boot();
-    const names = toolNames(await post({ op: 'list', launch: { toolProfile: 'short' } }));
-    expect(names).toContain('get_map');
-    expect(names).not.toContain('remember');
+    const reply = await post({ op: 'list', launch: { toolProfile: 'short' } });
+    expect(reply.ok).toBe(true);
+    const names = toolNames(reply);
+    expect(names).toEqual(expect.arrayContaining(['get_map', 'remember', 'memory_read', 'search_history']));
     expect(names).not.toContain('create_session');
     expect(names.filter((name) => name.startsWith('browser_'))).toEqual([]);
   });
@@ -1115,7 +1116,6 @@ describe('маршрут /agent/tools: инструменты агента в п
       { op: 'nope', launch: {} },
       { op: 'list' },
       { op: 'list', launch: [] },
-      { op: 'list', launch: { toolProfile: 'long' } },
       { op: 'list', launch: { skillNavigator: 'yes' } },
       { op: 'call', launch: {}, args: {}, callId: 'x' },
       { op: 'call', launch: {}, name: '', args: {}, callId: 'x' },
@@ -1140,7 +1140,6 @@ describe('маршрут /agent/tools: инструменты агента в п
       workDir: '/tmp',
       channel: true,
       agent: { url: 'http://127.0.0.1:1/agent/browser', token: 'a'.repeat(64) },
-      toolProfile: 'short',
     };
     const reply = await post({ op: 'call', launch: hostile, name: 'send_message', args: { to: 's-02', text: 'scoped' }, callId: randomUUID() });
     expect(reply.ok).toBe(true);
@@ -1151,11 +1150,11 @@ describe('маршрут /agent/tools: инструменты агента в п
     const { post, contextFor } = await boot();
     const list = (launch: ToolLaunch) => post({ op: 'list', launch });
     // Три первых запроса идут вместе: исполнитель создаётся один раз.
-    const replies = await Promise.all([list({ toolProfile: 'short' }), list({ toolProfile: 'short' }), list({ toolProfile: 'short' })]);
-    for (const reply of replies) expect(toolNames(reply)).not.toContain('remember');
+    const replies = await Promise.all([list({ skillNavigator: true }), list({ skillNavigator: true }), list({ skillNavigator: true })]);
+    for (const reply of replies) expect(toolNames(reply)).toContain('find_skill');
     expect(contextFor).toHaveBeenCalledTimes(1);
-    expect(contextFor).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 's-01' }), { toolProfile: 'short' });
-    expect(toolNames(await list({}))).toContain('remember');
+    expect(contextFor).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 's-01' }), { skillNavigator: true });
+    expect(toolNames(await list({}))).not.toContain('find_skill');
     expect(contextFor).toHaveBeenCalledTimes(2);
   });
 
@@ -1218,10 +1217,9 @@ describe('маршрут /agent/tools и настоящий удалённый �
   }
 
   it('list and call go through the host: the map is written by the host process', async () => {
-    const { runner } = await runnerOf({ toolProfile: 'short' });
+    const { runner } = await runnerOf();
     const names = (await runner.list()).map((tool) => tool.name);
     expect(names).toContain('get_map');
-    expect(names).not.toContain('remember');
     const result = await runner.call('send_message', { to: 's-02', text: 'via runner' }, undefined);
     expect(result.isError).not.toBe(true);
     expect((readStoredMap(project, workId)).messages.at(-1)).toMatchObject({ from: 's-01', to: ['s-02'], text: 'via runner' });
@@ -1354,7 +1352,7 @@ describe('hostToolContext', () => {
 
   it('builds the context of the host-side executor from the token scope, with no agent channel', async () => {
     const onWorksChange = vi.fn(() => () => {});
-    const context = await hostToolContext(scope(), { skillNavigator: true, toolProfile: 'short' }, { providerRows: noRows, onWorksChange });
+    const context = await hostToolContext(scope(), { skillNavigator: true }, { providerRows: noRows, onWorksChange });
     expect(context).toMatchObject({
       projectPath: project,
       workId,
@@ -1362,7 +1360,6 @@ describe('hostToolContext', () => {
       sessionId: 's-01',
       channel: false,
       skillNavigator: true,
-      toolProfile: 'short',
       messageRate: DEFAULT_CONFIG.messageRate,
       worktreeRoot: DEFAULT_CONFIG.worktreeRoot,
     });
