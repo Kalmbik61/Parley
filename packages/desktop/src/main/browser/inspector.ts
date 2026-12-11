@@ -105,6 +105,10 @@ export const CDP_ALLOWED: ReadonlySet<CdpMethod> = new Set<CdpMethod>([
   'DOMStorage.setDOMStorageItem',
   'DOMStorage.removeDOMStorageItem',
   'DOMStorage.clear',
+  // Зеркало страниц сервиса: поток кадров гостя (`page-mirror.ts`, проба 0.2).
+  'Page.startScreencast',
+  'Page.stopScreencast',
+  'Page.screencastFrameAck',
 ]);
 
 /**
