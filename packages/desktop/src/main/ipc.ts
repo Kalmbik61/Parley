@@ -333,7 +333,7 @@ export interface RegisterIpcOptions {
     /** Размер вьюпорта (спека 2026-10-07, 4.2): main/browser/emulation.ts#createEmulation. */
     emulation: Pick<Emulation, 'set'>;
     /** Ответы окна на просьбы агента (спека браузера 3.7, этап B2): main/browser/agent-ops.ts. */
-    agent: Pick<AgentOps, 'openTabResult' | 'registerTab' | 'captureReady' | 'stop' | 'focusReady'>;
+    agent: Pick<AgentOps, 'openTabResult' | 'registerTab' | 'captureReady' | 'stop' | 'focusReady' | 'pausePanel'>;
     /** HTTP basic-auth гостей (main/browser/basic-auth.ts): пара из адреса и ответ окна на запрос логина. */
     basicAuth: Pick<BasicAuth, 'remember' | 'claimPage' | 'answer'>;
     /** Клиентский сертификат гостей (main/browser/client-cert.ts): ответ окна на запрос выбора. */
@@ -1420,6 +1420,8 @@ export function registerIpc(options: RegisterIpcOptions): void {
       const owner = checkedOwner(ownerKey);
       if (typeof paused !== 'boolean') throw new HostError('bad_request', 'invalid paused flag');
       pages.human.panelPaused(workKey, owner, paused);
+      // Пауза посреди операции: идущие операции панели обрываются, как на пути окна; снятие паузы их не трогает.
+      if (paused) browser.agent.pausePanel(workKey, owner);
     }),
   );
 

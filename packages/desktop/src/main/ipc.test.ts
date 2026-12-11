@@ -110,7 +110,7 @@ const emulation = {
 /** Ответы окна на просьбы агента (этап B2): main/browser/agent-ops.ts подменён — мост проверяет только форму. */
 /** Модуль клиентского сертификата: мост проверяет только форму ответа окна и передаёт `sender`. */
 const clientCert = { answer: vi.fn(), clear: vi.fn(async () => undefined) };
-const agentOps = { openTabResult: vi.fn(), registerTab: vi.fn(), captureReady: vi.fn(), stop: vi.fn(), focusReady: vi.fn() };
+const agentOps = { openTabResult: vi.fn(), registerTab: vi.fn(), captureReady: vi.fn(), stop: vi.fn(), focusReady: vi.fn(), pausePanel: vi.fn() };
 
 /** Подставной webContents для моста `browser:*`: EventEmitter плюс то, что трогает мост. */
 function fakeBrowserContents(
@@ -2750,6 +2750,17 @@ describe('страницы сервиса: каналы чтения (план 2
         expect(await failureOf(call(main, 'browser:page-present', W, P, size)), JSON.stringify(size)).toEqual(refusal('invalid page size'));
       }
       expect(human.present).not.toHaveBeenCalled();
+    });
+
+    it('panel-paused: pausePanel зовётся только при paused: true и после human.panelPaused; при false — нет', async () => {
+      const { human, main, call } = pagesSetup();
+      agentOps.pausePanel.mockClear();
+      await call(main, 'browser:panel-paused', W, 'room:r-01', false);
+      expect(agentOps.pausePanel).not.toHaveBeenCalled();
+      await call(main, 'browser:panel-paused', W, 'room:r-01', true);
+      expect(agentOps.pausePanel.mock.calls).toEqual([[W, room]]);
+      expect(human.panelPaused.mock.calls).toEqual([[W, room, false], [W, room, true]]);
+      expect(human.panelPaused.mock.invocationCallOrder[1]).toBeLessThan(agentOps.pausePanel.mock.invocationCallOrder[0] ?? 0);
     });
 
     it('page-busy и panel-paused принимают только boolean', async () => {

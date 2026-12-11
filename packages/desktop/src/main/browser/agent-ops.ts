@@ -161,6 +161,8 @@ export interface AgentOps {
   accessChanged(allowed: boolean): void;
   /** Человек нажал кнопку мыши, клавишу или покрутил колесо на странице: идущие на ней операции агента с вводом обрываются `human_busy`. */
   humanInput(workKey: string, pageId: string): void;
+  /** Пауза панели страниц сервиса (канал `browser:panel-paused` с `paused: true`): идущие операции этой панели обрываются `access_denied` с текстом `PAUSED`, другие панели идут дальше. */
+  pausePanel(workKey: string, owner: BrowserOwner): void;
 }
 
 /** Схема аргументов по имени операции: хост другой версии может прислать незнакомую. */
@@ -976,6 +978,9 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     },
     humanInput(workKey, pageId) {
       runner.stopPage(workKey, pageId, new AgentOpError('human_busy', HUMAN_INPUT));
+    },
+    pausePanel(workKey, owner) {
+      runner.stopPanel(workKey, owner, new AgentOpError('access_denied', PAUSED));
     },
   };
 }

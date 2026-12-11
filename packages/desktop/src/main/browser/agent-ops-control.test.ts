@@ -15,7 +15,7 @@ import type { BrowserAgentDownload, BrowserAgentDownloadsResult, BrowserAgentNav
 import { createAgentStorage } from './agent-storage.js';
 import { createAgentWindow } from './agent-window.js';
 import { createTypingClock } from './human-typing.js';
-import { agentViewport, createFocusBorrower, createPageRunner, createWindowHooks, NOT_MOUNTED_NOTE, resolveAgentUrl, routeDownload, AgentOpError, type PageUse } from './agent-ops.js';
+import { agentViewport, createFocusBorrower, createPageRunner, createWindowHooks, NOT_MOUNTED_NOTE, resolveAgentUrl, routeDownload, AgentOpError, PAUSED, type PageUse } from './agent-ops.js';
 import { createWindowAgentOps as createAgentOps } from './window-pages.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
@@ -732,6 +732,33 @@ describe('action через createAgentOps (задача 17)', () => {
     ctx.ops.humanInput(WORK, 'bp-bbbbbb');
     release();
     expect(codeOf(await pending)).toBe('ok');
+  });
+
+  it('pausePanel: идущее чтение (snapshot) своей панели получает access_denied с текстом PAUSED, чтение другой панели дорабатывает', async () => {
+    const ctx = setup({ owners: [OWN, { kind: 'session', sessionId: 's-09' }] });
+    ctx.guests.set(8, fakeGuest(8));
+    ctx.registerForeign({ owner: { kind: 'session', sessionId: 's-09' }, pageId: 'bp-foreign' }); // t2 — панель другой сессии
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Accessibility.getFullAXTree') {
+        await gate;
+        return { nodes: AX_NODES };
+      }
+      return {};
+    });
+    const own = ctx.run('snapshot', { tab: 't1' });
+    const other = ctx.run('snapshot', { tab: 't2' });
+    await vi.waitFor(() => {
+      expect(ctx.inspector.send).toHaveBeenCalledWith(7, 'Accessibility.getFullAXTree');
+      expect(ctx.inspector.send).toHaveBeenCalledWith(8, 'Accessibility.getFullAXTree');
+    });
+    ctx.ops.pausePanel(WORK, OWN);
+    const stopped = await own;
+    expect(codeOf(stopped)).toBe('access_denied');
+    expect(messageOf(stopped)).toBe(PAUSED);
+    release();
+    expect(codeOf(await other)).toBe('ok');
   });
 
   it('две операции ввода на разных страницах одновременно (финальная рецензия B1): одалживания не пересекаются, ввод каждой — в свою страницу, фокус человека вернулся в Chat', async () => {
