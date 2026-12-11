@@ -1,4 +1,5 @@
 import { humanDecisionOutcome, plainHumanMention } from './attention.js';
+import { sessionCircle } from './circle.js';
 import { markedExcerpt, textHash } from './context-budget.js';
 import type { LetterQuery } from './letter-store.js';
 import { isRoomArchived } from './rooms.js';
@@ -1145,15 +1146,30 @@ function summaryText(value: string, max = 96): string {
   }
 }
 
-/** Номер id задаёт полный порядок; приоритет вызывающего/его комнаты сохраняется и при продолжении. */
+/**
+ * Сессии идут по рангу (спека 2026-12-11, Р5): вызывающая, незакрытые из её круга, прочие незакрытые, закрытые;
+ * внутри ранга новые первыми. Только картовый расчёт, поэтому порядок тот же и при продолжении по курсору.
+ */
+function orderSessions(map: WorkMap, caller: string | null): WorkSession[] {
+  const circle = new Set(caller === null ? [] : sessionCircle(map, caller).map((member) => member.id));
+  const rank = (s: WorkSession): number => {
+    if (s.id === caller) return 0;
+    if (s.lifecycle === 'closed') return 3;
+    return circle.has(s.id) ? 1 : 2;
+  };
+  return [...map.sessions].sort((a, b) => rank(a) - rank(b) || b.id.localeCompare(a.id, 'en', { numeric: true }));
+}
+
+/** Номер id задаёт полный порядок; у комнат и планов приоритет комнаты вызывающего сохраняется и при продолжении. */
 function topologyRows(map: WorkMap, caller: string | null, field: TopologyField, snapshot: TopologySnapshot): SummaryRow[] {
   const order = <T extends { id: string }>(rows: readonly T[], priority: (row: T) => boolean): T[] =>
     [...rows].sort((a, b) => Number(priority(b)) - Number(priority(a)) || a.id.localeCompare(b.id, 'en', { numeric: true }));
-  if (field === 'sessions') return order(map.sessions, (s) => s.id === caller).map((s) => ({
+  if (field === 'sessions') return orderSessions(map, caller).map((s) => ({
     id: s.id, label: summaryText(s.label), provider: summaryText(s.provider), lifecycle: s.lifecycle, result: s.result,
     ...(s.model === undefined ? {} : { model: s.model === null ? null : summaryText(s.model) }),
     ...(s.effort === undefined ? {} : { effort: s.effort === null ? null : summaryText(s.effort) }),
     status: agentStatus(s), parent: s.parent, role: s.role == null ? null : summaryText(s.role.name),
+    ...(typeof s.createdBy === 'string' ? { createdBy: s.createdBy } : {}),
     task: summaryText(s.task), summary: s.summary === null ? null : summaryText(s.summary),
     contextFromCount: s.contextFrom.length, historyCount: s.history.length, artifactCount: s.artifacts.length,
     stuck: s.stuck?.kind ?? null, hasWorktree: s.worktree != null,
@@ -1255,7 +1271,7 @@ export function mapOverview(map: WorkMap, caller: string | null, letters: Letter
         unreadForYou: { total: unread.total, direct: unread.byRoom[''] ?? 0, rooms: Object.fromEntries(pages.unreadRooms.items.map((r) => [r.id, r.count])) } },
       collections: Object.fromEntries(TOPOLOGY_FIELDS.map((field) => [field, pages[field].page])) as Record<TopologyField, PageInfo>,
       pages: TOPOLOGY_PAGES,
-      note: 'Partial summary rows. Continue sessions with get_map {field: "sessions", cursor: collections.sessions.next}; use rooms, plans, deletedSessions or unreadRooms for other collections. Omit cursor to restart. Narrow with {session}, {room}, or {field: "plan", id, rev}; long session fields use {session, field}.',
+      note: 'Rows come in this order: you, your circle, live rows, then closed or archived ones; newest first inside each group. Continue sessions with get_map {field: "sessions", cursor: collections.sessions.next}; use rooms, plans, deletedSessions or unreadRooms for other collections. Omit cursor to restart, also after the map changed. Narrow with {session}, {room}, or {field: "plan", id, rev}; long session fields use {session, field}.',
     },
   };
   if (mcpResultBytes(result) > TOPOLOGY_MAX_BYTES) throw new PageError('unknown-target', 'Map metadata exceeds the overview budget; request a collection or target directly.');

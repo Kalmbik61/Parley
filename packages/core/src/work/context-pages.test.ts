@@ -213,7 +213,8 @@ describe('бюджет агентской карты', () => {
     expect(first.page.next).not.toBeNull();
     const busy = { ...letters, channelStats: () => ({ 'r-99': { total: 5, latestId: 'm-05' } }) };
     const second = topologyListPage(map, 's-01', busy, { field: 'sessions', maxBytes: 2048, cursor: first.page.next! });
-    expect(second.items[0]!.id).toBe(`s-${String(first.items.length + 1).padStart(2, '0')}`);
+    // После вызывающей s-01 идут новые первыми: s-40, s-39, …; вторая страница продолжает этот ряд.
+    expect(second.items[0]!.id).toBe(`s-${String(41 - first.items.length).padStart(2, '0')}`);
   });
 
   it('курсор у конца списка, когда строки после якоря исчезли, даёт пустую завершённую страницу', () => {
@@ -221,10 +222,75 @@ describe('бюджет агентской карты', () => {
     for (let i = 0; i < 40; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
     const letters = mapLetterReader(map);
     const first = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048 });
-    map.sessions.length = first.items.length;
+    const served = new Set(first.items.map((item) => item.id));
+    map.sessions = map.sessions.filter((session) => served.has(session.id));
     const last = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048, cursor: first.page.next! });
     expect(last.items).toEqual([]);
     expect(last.page).toMatchObject({ returned: 0, complete: true, next: null, total: first.items.length });
+  });
+
+  it('порядок сессий: вызывающая, незакрытый круг, прочие незакрытые, закрытые; внутри группы новые первыми', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 101; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з' });
+    const session = (id: string) => map.sessions.find((item) => item.id === id)!;
+    // Круг s-05: создатель s-02, созданные s-99 и s-100, закрытая созданная s-101.
+    session('s-05').createdBy = 's-02';
+    for (const id of ['s-99', 's-100', 's-101']) session(id).createdBy = 's-05';
+    for (const id of ['s-101', 's-03']) session(id).lifecycle = 'closed';
+    const letters = mapLetterReader(map);
+    const ordered = topologyListPage(map, 's-05', letters, { field: 'sessions' }).items.map((row) => row.id);
+    const circle = ['s-100', 's-99', 's-02'];
+    const closed = ['s-101', 's-03'];
+    const others = map.sessions.map((item) => item.id).reverse().filter((id) => id !== 's-05' && !circle.includes(id as string) && !closed.includes(id as string));
+    expect(ordered).toEqual(['s-05', ...circle, ...others, ...closed]);
+    expect(mapOverview(map, 's-05', letters).map.sessions.slice(0, 4).map((row) => row.id)).toEqual(['s-05', ...circle]);
+    // Без вызывающей сессии круга нет: остаются незакрытые и закрытые.
+    const anonymous = topologyListPage(map, null, letters, { field: 'sessions' }).items.map((row) => row.id);
+    expect(anonymous.slice(0, 2)).toEqual(['s-100', 's-99']);
+    expect(anonymous.slice(-2)).toEqual(closed);
+  });
+
+  it('строка сессии несёт createdBy, только когда это строка', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 3; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з' });
+    map.sessions[1]!.createdBy = 's-01';
+    map.sessions[2]!.createdBy = null;
+    const rows = topologyListPage(map, 's-01', mapLetterReader(map), { field: 'sessions' }).items;
+    const row = (id: string) => rows.find((item) => item.id === id)!;
+    expect(row('s-02').createdBy).toBe('s-01');
+    expect(row('s-01')).not.toHaveProperty('createdBy');
+    expect(row('s-03')).not.toHaveProperty('createdBy');
+  });
+
+  it('обход sessions с кругом и закрытыми на неизменной карте отдаёт каждую строку один раз в порядке полного списка', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 90; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
+    map.sessions.forEach((session, i) => {
+      if (i % 3 === 0) session.lifecycle = 'closed';
+      if (i % 7 === 0) session.createdBy = 's-45';
+    });
+    const letters = mapLetterReader(map);
+    const walk = (maxBytes: number): unknown[] => {
+      const seen: unknown[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = topologyListPage(map, 's-45', letters, { field: 'sessions', maxBytes, ...(cursor ? { cursor } : {}) });
+        seen.push(...page.items.map((row) => row.id));
+        cursor = page.page.next ?? undefined;
+      } while (cursor);
+      return seen;
+    };
+    const seen = walk(2048);
+    expect(seen).toHaveLength(90);
+    expect(new Set(seen).size).toBe(90);
+    expect(seen).toEqual(walk(49152));
+  });
+
+  it('note обзора называет порядок строк', () => {
+    const map = emptyMap();
+    expect(mapOverview(map, null, mapLetterReader(map)).map.note).toContain(
+      'Rows come in this order: you, your circle, live rows, then closed or archived ones; newest first inside each group.',
+    );
   });
 
   it('курсор прежней сборки с хешем карты устаревает, а не продолжается с чужого места', () => {
