@@ -34,6 +34,12 @@ export function ownResult(row: DispatchView | null | undefined): OwnResult | nul
   return row.detail.startsWith(OWN_NOTHING_CHANGED) ? { kind: 'nothing' } : null;
 }
 
+/** Число вложенных репозиториев, которые захват `own` не взял в ветку: его пишет в `detail` `ownCaptureDetail` ядра. */
+export function ownSkippedRepositories(row: DispatchView): number {
+  const match = row.agent?.mode === 'own' ? /Skipped (\d+) nested git repositor/.exec(row.detail) : null;
+  return match === null ? 0 : Number(match[1]);
+}
+
 /** Итог, только если последняя завершённая запись карточки принадлежит агенту. */
 export function cardAgentOutcome(rows: readonly DispatchView[], cardId: string | null): DispatchView | null {
   const latest = rows.reduce<DispatchView | null>((best, row) =>
@@ -161,7 +167,12 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       return `${S.board.dispatch.failed(reasonText(row))}${attempt(row)}`;
     case 'expired': return S.board.dispatch.notStarted(reasonText(row));
     case 'cancelled': return agent && row.reason === null ? strings.agentCancelled : strings.cancelled(reasonText(row));
-    case 'done': return agent ? withDetail(strings.agentDone, session?.summary) : '';
+    case 'done': {
+      if (!agent) return '';
+      const done = withDetail(strings.agentDone, session?.summary);
+      const skipped = ownSkippedRepositories(row);
+      return skipped > 0 ? `${done} · ${strings.skippedRepositories(skipped)}` : done;
+    }
   }
 }
 

@@ -294,6 +294,16 @@ describe('BoardCardView · диспетчер', () => {
     expect(document.querySelector('[data-board-branch]')).toBeNull();
   });
 
+  it('own: захват пропустил вложенные репозитории — строка итога называет их число; без пропусков строки нет', () => {
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', branch: 'agent/b-001-1', filesChanged: 1, detail: 'Skipped 2 nested git repositories' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="done"]')!.textContent).toBe(`${S.board.dispatch.agentDone} · ${S.board.dispatch.skippedRepositories(2)}`);
+    cleanup();
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', branch: 'agent/b-001-1', filesChanged: 1, detail: '' })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="done"]')!.textContent).toBe(S.board.dispatch.agentDone);
+  });
+
   it('own (11.5): capturing — «Collecting the changes…»; живая запись own не ведёт в сессию, session ведёт', () => {
     put([record({ agent: fixer, state: 'capturing', runRef: 'w-01/s-01', attempts: 1 })]);
     render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);

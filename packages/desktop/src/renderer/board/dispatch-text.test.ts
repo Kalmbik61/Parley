@@ -5,7 +5,7 @@ import type { DispatchView } from '@parley/protocol';
 import { describe, expect, it } from 'vitest';
 import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { ATTEMPTS_MAX, OWN_NOTHING_CHANGED, RETRIES_MAX, cardAgentOutcome, isOwnLive, ownResult, cardDispatch, countdown, countdownProgress, dispatchHistory, dispatchLine, roleName, waitLine } from './dispatch-text.js';
+import { ATTEMPTS_MAX, OWN_NOTHING_CHANGED, RETRIES_MAX, cardAgentOutcome, isOwnLive, ownResult, ownSkippedRepositories, cardDispatch, countdown, countdownProgress, dispatchHistory, dispatchLine, roleName, waitLine } from './dispatch-text.js';
 
 const NOW = new Date('2026-12-08T10:00:00Z');
 const row = (patch: Partial<DispatchView> = {}): DispatchView => ({
@@ -34,6 +34,10 @@ describe('итог и живость записи own (11.5)', () => {
     expect(ownResult(row({ agent: own, state: 'done', detail: OWN_NOTHING_CHANGED, branch: null, filesChanged: 0 }))).toEqual({ kind: 'nothing' });
     // Без изменений, но с пропущенными вложенными репозиториями: строка ядра начинается с той же фразы.
     expect(ownResult(row({ agent: own, state: 'done', detail: ownCaptureDetail(false, 2), branch: null, filesChanged: 0 }))).toEqual({ kind: 'nothing' });
+    // Число пропущенных окно читает из строки ядра: формат `ownCaptureDetail` и разбор окна не разойдутся.
+    expect([ownCaptureDetail(true, 1), ownCaptureDetail(false, 3), ownCaptureDetail(true, 0)].map(detail => ownSkippedRepositories(row({ agent: own, state: 'done', detail }))))
+      .toEqual([1, 3, 0]);
+    expect(ownSkippedRepositories(row({ agent: session, state: 'done', detail: ownCaptureDetail(true, 2) }))).toBe(0);
     expect(ownResult(row({ agent: own, state: 'done' }))).toBeNull();
     expect(ownResult(row({ agent: own, state: 'capturing', branch: 'agent/b-012-1' }))).toBeNull();
     expect(ownResult(row({ agent: session, state: 'done', branch: 'agent/b-012-1', filesChanged: 3 }))).toBeNull();
