@@ -144,3 +144,27 @@ describe('live Codex 0.166 follow-up delivery', () => {
     expect(writes).toEqual(['\x1b[200~' + 'purple '.repeat(200) + '\x1b[201~']);
   });
 });
+
+describe('Codex 0.174 live follow-up queue with a framed composer', () => {
+  // Live 120x40 captures; the question text is replaced with neutral text, rows and frame are as captured.
+  const framed = (name: string): string[] => readFileSync(new URL(`../../../core/src/feed/codex/__fixtures__/prompts/follow-up-0.174-framed-${name}.txt`, import.meta.url), 'utf8').split('\n');
+  const asked: FeedQuestion = {
+    question: 'В этом каталоге нет примеров входных данных. Есть ли ссылка на тестовый набор, где можно запустить сборку и сформировать отчёт, и тестовый доступ к стенду для проверки результата? Если есть, пришлите их здесь. Остальные разделы проверяю параллельно.',
+    header: null, options: [], multiSelect: false,
+  };
+  const answer = 'создай тестовый набор прямо на стенде, доступ к стенду открыт';
+
+  it('opens the collapsed queue and submits the verified free-text answer', async () => {
+    // The typed frame lasted about 50 ms live; it is the captured open editor with the draft the live trace read.
+    const typed = framed('open-120x40').map(line => line === '  Type your answer' ? '  ' + answer : line);
+    const { io, writes } = scenario([framed('collapsed-120x40'), framed('open-120x40'), typed]);
+    expect(await submitCodexFollowUp(io, asked, answer, [asked])).toBe(true);
+    expect(writes).toEqual([shiftLeft, '\x1b[200~' + answer + '\x1b[201~', '\r']);
+  });
+
+  it('writes nothing once a plain message has dismissed the queue', async () => {
+    const { io, writes } = scenario([framed('dismissed-120x40')]);
+    expect(await submitCodexFollowUp(io, asked, answer, [asked])).toBe(false);
+    expect(writes).toEqual([]);
+  });
+});

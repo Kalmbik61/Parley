@@ -453,3 +453,41 @@ it('correlates captured 0.166 async replies; accepted:true alone does not answer
     { state: 'answered', answers: { 'Any shade details?': 'very light purple' } },
   ]);
 });
+
+describe('captured 0.174 async questions', () => {
+  // Records of two live 0.174 runs. Question and answer text is replaced with neutral text; ids, order and shape are as captured.
+  const first = 'В этом каталоге нет примеров входных данных. Есть ли ссылка на тестовый набор, где можно запустить сборку и сформировать отчёт, и тестовый доступ к стенду для проверки результата? Если есть, пришлите их здесь. Остальные разделы проверяю параллельно.';
+  const answer = 'создай тестовый набор прямо на стенде, доступ к стенду открыт';
+
+  it('records the answer delivered through the opened editor and keeps the next question pending', () => {
+    const native = records('codex-follow-up-0.174');
+    const { update } = applyCodexRecords(emptyFeedState(), native, emptyCodexCursor());
+    expect(ofKind(update.state.items, 'question').map(card => ({ state: card.state, answers: card.answers }))).toEqual([
+      { state: 'answered', answers: { [first]: answer } },
+      { state: 'pending', answers: undefined },
+    ]);
+  });
+
+  it('settles every queued question as answered elsewhere when a plain message dismisses the queue', () => {
+    const native = records('codex-follow-up-0.174-dismissed');
+    const plain = native.findIndex(record => record.type === 'response_item' && record.payload['type'] === 'message');
+    const asked = applyCodexRecords(emptyFeedState(), native.slice(0, plain), emptyCodexCursor());
+    expect(ofKind(asked.update.state.items, 'question').map(card => card.state)).toEqual(['pending', 'pending']);
+    const dismissed = applyCodexRecords(asked.update.state, native.slice(plain), asked.cursor);
+    expect(ofKind(dismissed.update.state.items, 'question').map(card => card.state)).toEqual(['elsewhere', 'elsewhere']);
+    expect(ofKind(dismissed.update.state.items, 'prompt').map(prompt => prompt.text)).toEqual([
+      'Probe note: plain message from the main composer. Continue the remaining steps exactly.',
+    ]);
+  });
+
+  it('still records a native reply that Codex writes after a plain message', () => {
+    const native = records('codex-follow-up-0.174');
+    const message = records('codex-follow-up-0.174-dismissed').find(record => record.type === 'event_msg' && record.payload['type'] === 'item_completed'
+      && (record.payload['item'] as { type?: unknown }).type === 'UserMessage')!;
+    const reply = native.findIndex(record => record.type === 'response_item' && record.payload['type'] === 'message');
+    // The plain message is moved between the question and its reply: a Codex version that keeps the queue would write both.
+    const mixed = [...native.slice(0, reply), { ...message, ordinal: (native[reply - 1]!.ordinal as number) + 1 }, ...native.slice(reply)];
+    const { update } = applyCodexRecords(emptyFeedState(), mixed, emptyCodexCursor());
+    expect(ofKind(update.state.items, 'question')[0]).toMatchObject({ state: 'answered', answers: { [first]: answer } });
+  });
+});

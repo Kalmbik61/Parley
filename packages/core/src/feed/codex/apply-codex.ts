@@ -11,7 +11,8 @@
  * `Reasoning` пропускается (thinking у Claude тоже не показывается); `ContextCompaction` — заметка `compact`; запись
  * `compacted` её не дублирует. Незнакомый тип элемента — пропуск и счётчик `skipped` для `host.log`.
  * Нативные async-вопросы из `response_item` и `item_completed` объединяются по questionItemId.
- * Ответы из диалога Codex снимают карточки по тому же id; оставшиеся вопросы истекают с концом хода.
+ * Ответы из диалога Codex снимают карточки по тому же id; обычное сообщение человека снимает все ждущие вопросы
+ * (Codex 0.174 убирает с ним очередь молча); оставшиеся вопросы истекают с концом хода.
  *
  * Картинки (план 2026-10-09): записи приходят после обхода картинок хоста (`stash.ts`), поэтому картинка `McpToolCall`
  * в `result.content` — блок со ссылкой, а не base64; сводку вызова собирает `toolResponseOf`. `ImageView` хост снабжает
@@ -185,6 +186,9 @@ function onItem(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, ag
       if (agentId !== null) return;
       const message = contentText(item['content']);
       if (onAsyncReply(draft, message, endAt)) return;
+      // Сообщение из главной строки ввода убирает очередь вопросов Codex без записи в журнал: ответить на них
+      // больше нельзя ни здесь, ни в терминале. Опоздавший точный ответ всё равно переведёт карточку в `answered`.
+      settleAsyncQuestions(draft, 'elsewhere', endAt);
       const { text } = limitText(message, FEED_TEXT_LIMIT);
       const prompt: FeedPrompt = { id: `prompt:${id}`, at: startAt, kind: 'prompt', text, images: imageCount(item['content']) };
       draft.put(prompt);
@@ -371,7 +375,7 @@ function onAsyncReply(draft: FeedDraft, text: string, at: string): boolean {
   for (const reply of replies as Array<{ questionItemId: string; answer: string }>) {
     const card = draft.get(reply.questionItemId);
     if (card?.kind !== 'question' || card.toolName !== ASYNC_QUESTION_TOOL
-      || (card.state !== 'pending' && card.state !== 'stale')) continue;
+      || (card.state !== 'pending' && card.state !== 'stale' && card.state !== 'elsewhere')) continue;
     // Codex может записать точный ответ уже в следующем ходе. Replay должен показать тот же результат.
     const question = card.questions[0];
     if (question === undefined) continue;
@@ -383,15 +387,17 @@ function onAsyncReply(draft: FeedDraft, text: string, at: string): boolean {
   return true;
 }
 
-function expireAsyncQuestions(draft: FeedDraft, at: string): void {
+function settleAsyncQuestions(draft: FeedDraft, state: 'stale' | 'elsewhere', at: string): void {
   for (const item of draft.items) {
     if (item.kind === 'question' && item.toolName === ASYNC_QUESTION_TOOL && item.state === 'pending') {
-      const settled = { ...item, state: 'stale' as const, settledAt: at };
+      const settled = { ...item, state, settledAt: at };
       delete settled.codexAnswerPending;
       draft.put(settled);
     }
   }
 }
+
+const expireAsyncQuestions = (draft: FeedDraft, at: string): void => settleAsyncQuestions(draft, 'stale', at);
 
 function applyRecord(draft: FeedDraft, record: RolloutRecord, cursor: CodexCursor, agentId: string | null, mail: boolean): void {
   if (record.type === 'turn_context') {
