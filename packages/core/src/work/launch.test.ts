@@ -306,13 +306,13 @@ describe('метки быстрой сессии и автозаголовок',
       map.work.title = polluted;
     });
     expect(isUntitledWork(polluted)).toBe(true);
-    await applyAutoTitle(project, created.workId, created.session.id, 'Orca мобильное приложение');
+    await applyAutoTitle(project, created.workId, created.session.id, 'Приложение для заметок');
     const healed = await readMap(project, created.workId);
-    expect(healed.sessions[0]?.label).toBe('Orca мобильное приложение');
-    expect(healed.work.title).toBe('Orca мобильное приложение');
+    expect(healed.sessions[0]?.label).toBe('Приложение для заметок');
+    expect(healed.work.title).toBe('Приложение для заметок');
   });
 
-  // Ярлык агента комнаты из карты пользователя (w-0043, сборка 0.7.0): автозаголовок взял указатель на письма.
+  // Ярлык агента комнаты, какой писали сборки до 0.7.0 включительно: автозаголовок взял указатель на письма.
   const POINTER = 'New messages (1) in r-01 "Second". Call check_inbox.';
 
   it('указатель на письма вместо ярлыка и заголовка работы — не имя (сборки до 0.7.0 включительно)', () => {

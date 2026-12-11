@@ -14,10 +14,10 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 function row(over: Partial<DispatchRow> = {}): DispatchRow {
   return {
-    id: 'bd7', cardProjectPath: '/p', workProjectPath: '/p', cardId: 'b-012', workId: 'w-0054', trigger: 'delegate',
+    id: 'bd7', cardProjectPath: '/p', workProjectPath: '/p', cardId: 'b-012', workId: 'w-0042', trigger: 'delegate',
     target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false, prompt: '',
     state: 'running', reason: null, detail: '', startAt: iso(NOW - 60_000), attempts: 1, retries: 0, returnTo: null,
-    returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: 'w-0054/s-900', lastSeenAt: iso(NOW - 1000),
+    returnTries: 0, seenResult: null, seenSummaryHash: null, label: null, runRef: 'w-0042/s-900', lastSeenAt: iso(NOW - 1000),
     ackAt: null, doneAt: null, createdAt: iso(NOW - 600_000), updatedAt: iso(NOW - 1000), ...over,
   };
 }

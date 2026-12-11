@@ -257,7 +257,7 @@ async function bootLinked(): Promise<void> {
   await service.start();
   await service.setToken(TOKEN);
   const link = await service.link();
-  push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'kalmbik' } })]);
+  push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'owner_user' } })]);
   await settle();
   journal.length = 0;
 }
@@ -450,11 +450,11 @@ describe('createTelegramService: привязка', () => {
     expect(link.code).toMatch(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){5}$/);
     expect(link.deepLink).toBe(`https://t.me/parley_bot?start=${link.code}`);
 
-    push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'kalmbik' } })]);
+    push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'owner_user' } })]);
     await settle();
     expect(calls('setMyCommands')[0]?.params.commands.map((c: any) => c.command)).toEqual(['status', 'new', 'help']);
     expect(sent()[0]?.params.text).toBe(T.linked('MacBook'));
-    expect(service.status().owner).toMatchObject({ username: 'kalmbik' });
+    expect(service.status().owner).toMatchObject({ username: 'owner_user' });
     expect(service.status().pendingLink).toBeNull();
     expect(host.hold).toHaveBeenCalledWith('telegram', true);
   });
@@ -1497,7 +1497,7 @@ describe('createTelegramService: финальное ревью', () => {
 /** Повторная привязка после unlink: токен остался, код нового /start. */
 async function bootRelink(): Promise<void> {
   const link = await service.link();
-  push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'kalmbik' } })]);
+  push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'owner_user' } })]);
   await settle();
 }
 

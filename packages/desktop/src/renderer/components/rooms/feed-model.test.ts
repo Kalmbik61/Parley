@@ -292,9 +292,9 @@ describe('buildRoomModel — чем занят участник (Parley 0.2.0)',
   });
 
   it('один субагент — «Subagent: описание»; без описания — тип агента; без обоих — просто «Subagent»', () => {
-    expect(doingOf({ tasks: [task('a', { description: 'Orca mobile app research' })] })).toEqual({
-      doing: 'Subagent: Orca mobile app research',
-      doingDetail: 'Subagent: Orca mobile app research',
+    expect(doingOf({ tasks: [task('a', { description: 'Sample app research' })] })).toEqual({
+      doing: 'Subagent: Sample app research',
+      doingDetail: 'Subagent: Sample app research',
     });
     expect(doingOf({ tasks: [task('a', { description: null })] }).doing).toBe(
       'Subagent: general-purpose',
@@ -306,13 +306,13 @@ describe('buildRoomModel — чем занят участник (Parley 0.2.0)',
 
   it('несколько — «N subagents: первое описание», а подсказка — весь список', () => {
     const tasks = [
-      task('a', { description: 'Orca mobile app research' }),
+      task('a', { description: 'Sample app research' }),
       task('b', { description: 'Docs lookup', background: false }),
       task('c', { description: null, agentType: null }),
     ];
     expect(doingOf({ tasks })).toEqual({
-      doing: '3 subagents: Orca mobile app research',
-      doingDetail: '3 subagents\n• Orca mobile app research\n• Docs lookup\n• Subagent',
+      doing: '3 subagents: Sample app research',
+      doingDetail: '3 subagents\n• Sample app research\n• Docs lookup\n• Subagent',
     });
   });
 

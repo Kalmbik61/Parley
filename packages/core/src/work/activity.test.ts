@@ -609,7 +609,7 @@ describe('activityOf: субагенты по id и фоновые задачи 
       startOf('b', { agentType: 'claude-code-guide' }),
       hook('Notification', {
         backgroundTasks: [
-          task('a', { agentType: 'general-purpose', description: 'Orca research' }),
+          task('a', { agentType: 'general-purpose', description: 'Sample research' }),
         ],
       }),
     ]);
@@ -618,7 +618,7 @@ describe('activityOf: субагенты по id и фоновые задачи 
       {
         id: 'a',
         agentType: 'general-purpose',
-        description: 'Orca research',
+        description: 'Sample research',
         background: true,
         transcriptPath: TRANSCRIPT,
       },

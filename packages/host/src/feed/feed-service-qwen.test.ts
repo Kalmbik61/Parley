@@ -358,10 +358,10 @@ describe('feed of a Qwen Code session', () => {
   });
 
   it('offers the native shell confirmation with scoped always-allow rows and applies the chosen row', async () => {
-    // Live qwen 0.27.2 exec dialog; auto mode asks the same when the classifier blocks a command.
+    // The qwen 0.27.2 exec dialog; auto mode asks the same when the classifier blocks a command.
     const shell = [
-      '? Shell touch /tmp/probe/file (Create an empty file as requested.) ←',
-      '   touch /tmp/probe/file',
+      '? Shell touch /work/project/file (Create an empty file as requested.) ←',
+      '   touch /work/project/file',
       " Allow execution of: 'touch'?",
       ' › 1. Yes, allow once',
       "   2. Always allow run 'touch *' commands in this project",

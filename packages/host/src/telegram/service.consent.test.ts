@@ -164,7 +164,7 @@ async function bootLinked(): Promise<void> {
   await service.start();
   await service.setToken(TOKEN);
   const link = await service.link();
-  push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'kalmbik' } })]);
+  push([textUpdate(`/start ${link.code}`, { from: { id: USER, username: 'owner_user' } })]);
   await settle();
   journal.length = 0;
 }

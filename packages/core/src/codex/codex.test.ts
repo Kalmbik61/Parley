@@ -108,10 +108,10 @@ describe('indexCodexSession', () => {
   describe('ошибка, которой кончился ход (task_complete.error)', () => {
     const AT = '2026-03-12T10:00:30.000Z';
     const LATER = '2026-03-12T10:01:00.000Z';
-    // Настоящая запись: `error` лежит в самом `task_complete` рядом с `last_agent_message`.
+    // Форма записи: `error` лежит в самом `task_complete` рядом с `last_agent_message`.
     const LIMIT = {
       message:
-        "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 7:27 PM.",
+        "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 7:00 PM.",
       codex_error_info: 'usage_limit_exceeded',
     };
     const turnEvent = (type: string, at: string, extra: Record<string, unknown> = {}): string =>
@@ -438,12 +438,12 @@ describe('indexCodexSession: вызов code mode без ответа (стор�
   const event = (at: string, type: string) => line({ timestamp: at, type: 'event_msg', payload: { type } });
   const CHECK_INBOX = 'text(await tools.mcp__parley__check_inbox({}));';
 
-  const AT = '2026-10-18T09:52:11.151Z';
+  const AT = '2030-01-02T10:00:00.000Z';
   const yielded = (id = '58', callId = 'call_exec', output: unknown = `Script running with cell ID ${id}\nWall time 31 seconds\nOutput:\n`) =>
     item(AT, { type: 'custom_tool_call_output', call_id: callId, output });
 
   it('s21: yielded exec survives repeated waits and a completed turn', async () => {
-    const file = await writeRollout('2026-10-18', 's21', meta() + event(AT, 'task_started') +
+    const file = await writeRollout('2030-01-02', 's21', meta() + event(AT, 'task_started') +
       exec(AT, 'text(await tools.exec_command({cmd:"git fetch"}));') + yielded() +
       wait(AT, '{"cell_id":"58","yield_time_ms":1000}') +
       item(AT, { type: 'function_call_output', call_id: 'call_wait', output: [{ type: 'input_text', text: 'Script running with cell ID 58\nOutput:\n' }] }) +
@@ -454,7 +454,7 @@ describe('indexCodexSession: вызов code mode без ответа (стор�
   });
 
   it('incremental reads retain pending cells and late results', async () => {
-    const file = await writeRollout('2026-10-18', 'incremental-cell', meta() +
+    const file = await writeRollout('2030-01-02', 'incremental-cell', meta() +
       exec(AT, CHECK_INBOX) + yielded() + wait(AT, '{"cell_id":"58"}'));
     const before = await extendCodexSessionIndex(null, file);
     expect(before.index.openCodeCall?.name).toBe('wait');
@@ -470,7 +470,7 @@ describe('indexCodexSession: вызов code mode без ответа (стор�
   });
 
   it.each(['Script completed\nOutput:\n', 'Script terminated'])('wait result %s clears only its own cell', async (output) => {
-    const file = await writeRollout('2026-10-18', 'cell-finished', meta() +
+    const file = await writeRollout('2030-01-02', 'cell-finished', meta() +
       exec(AT, CHECK_INBOX) + yielded() + exec(AT, CHECK_INBOX, 'second') + yielded('59', 'second') +
       wait(AT, '{"cell_id":"58"}') +
       item(AT, { type: 'function_call_output', call_id: 'call_wait', output: [{ type: 'input_text', text: output }] }));
@@ -478,7 +478,7 @@ describe('indexCodexSession: вызов code mode без ответа (стор�
   });
 
   it('does not mistake nested command output or unrelated tools for a yielded cell', async () => {
-    const file = await writeRollout('2026-10-18', 'fake-cell', meta() + exec(AT, CHECK_INBOX) +
+    const file = await writeRollout('2030-01-02', 'fake-cell', meta() + exec(AT, CHECK_INBOX) +
       yielded('58', 'call_exec', 'Script completed\nOutput:\nScript running with cell ID 58') +
       item(AT, { type: 'function_call', name: 'shell_command', call_id: 'shell', arguments: '{}' }) +
       yielded('59', 'shell'));
@@ -486,7 +486,7 @@ describe('indexCodexSession: вызов code mode без ответа (стор�
   });
 
   it('a wait result delivered after the turn ends still clears its cell', async () => {
-    const file = await writeRollout('2026-10-18', 'late-cell-result', meta() +
+    const file = await writeRollout('2030-01-02', 'late-cell-result', meta() +
       exec(AT, CHECK_INBOX) + yielded() + wait(AT, '{"cell_id":"58"}') + event(AT, 'task_complete') +
       item(AT, { type: 'function_call_output', call_id: 'call_wait', output: 'Script completed\nOutput:\n' }));
     const indexed = await indexCodexSession(file);
@@ -495,111 +495,111 @@ describe('indexCodexSession: вызов code mode без ответа (стор�
   });
 
   it('an explicit interruption dismisses the unfinished-cell alert', async () => {
-    const file = await writeRollout('2026-10-18', 'cell-interrupted', meta() + exec(AT, CHECK_INBOX) + yielded() +
+    const file = await writeRollout('2030-01-02', 'cell-interrupted', meta() + exec(AT, CHECK_INBOX) + yielded() +
       event(AT, 'turn_aborted') + event(AT, 'task_started') + event(AT, 'task_complete'));
     expect((await indexCodexSession(file)).pendingCodeCell).toBeUndefined();
   });
 
   it('exec без вывода — openCodeCall с временем вызова и ожиданием из прагмы // @exec', async () => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       'open-exec',
       meta() +
-        event('2026-10-15T22:06:34.521Z', 'task_started') +
-        exec('2026-10-15T22:06:37.780Z', `// @exec: {"yield_time_ms": 1000, "max_output_tokens": 6000}\n${CHECK_INBOX}`),
+        event('2030-01-01T10:05:00.000Z', 'task_started') +
+        exec('2030-01-01T10:09:00.000Z', `// @exec: {"yield_time_ms": 1000, "max_output_tokens": 6000}\n${CHECK_INBOX}`),
     );
     expect((await indexCodexSession(file)).openCodeCall).toEqual({
       name: 'exec',
-      at: '2026-10-15T22:06:37.780Z',
+      at: '2030-01-01T10:09:00.000Z',
       yieldMs: 1000,
     });
   });
 
   it('exec без прагмы — ожидание неизвестно (yieldMs null)', async () => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       'open-exec-default',
-      meta() + event('2026-10-15T22:06:34.521Z', 'task_started') + exec('2026-10-15T22:06:37.780Z', CHECK_INBOX),
+      meta() + event('2030-01-01T10:05:00.000Z', 'task_started') + exec('2030-01-01T10:09:00.000Z', CHECK_INBOX),
     );
     expect((await indexCodexSession(file)).openCodeCall).toEqual({
       name: 'exec',
-      at: '2026-10-15T22:06:37.780Z',
+      at: '2030-01-01T10:09:00.000Z',
       yieldMs: null,
     });
   });
 
   it('вывод с тем же call_id закрывает вызов', async () => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       'closed-exec',
       meta() +
-        event('2026-10-15T22:05:05.529Z', 'task_started') +
-        exec('2026-10-15T22:05:09.440Z', CHECK_INBOX) +
-        execOutput('2026-10-15T22:05:10.362Z'),
+        event('2030-01-01T10:02:00.000Z', 'task_started') +
+        exec('2030-01-01T10:03:00.000Z', CHECK_INBOX) +
+        execOutput('2030-01-01T10:04:00.000Z'),
     );
     expect((await indexCodexSession(file)).openCodeCall).toBeUndefined();
   });
 
   it('вывод чужого вызова не закрывает открытый', async () => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       'other-output',
       meta() +
-        event('2026-10-15T22:05:05.529Z', 'task_started') +
-        exec('2026-10-15T22:05:09.440Z', CHECK_INBOX, 'call_a') +
-        execOutput('2026-10-15T22:05:10.362Z', 'call_b'),
+        event('2030-01-01T10:02:00.000Z', 'task_started') +
+        exec('2030-01-01T10:03:00.000Z', CHECK_INBOX, 'call_a') +
+        execOutput('2030-01-01T10:04:00.000Z', 'call_b'),
     );
-    expect((await indexCodexSession(file)).openCodeCall).toMatchObject({ name: 'exec', at: '2026-10-15T22:05:09.440Z' });
+    expect((await indexCodexSession(file)).openCodeCall).toMatchObject({ name: 'exec', at: '2030-01-01T10:03:00.000Z' });
   });
 
   it('wait (function_call) без вывода — openCodeCall с yield_time_ms из arguments', async () => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       'open-wait',
       meta() +
-        event('2026-10-15T21:54:43.908Z', 'task_started') +
-        wait('2026-10-15T21:55:33.985Z', '{"cell_id":"38","yield_time_ms":20000,"max_tokens":3500}'),
+        event('2030-01-01T10:00:00.000Z', 'task_started') +
+        wait('2030-01-01T10:01:00.000Z', '{"cell_id":"38","yield_time_ms":20000,"max_tokens":3500}'),
     );
     expect((await indexCodexSession(file)).openCodeCall).toEqual({
       name: 'wait',
-      at: '2026-10-15T21:55:33.985Z',
+      at: '2030-01-01T10:01:00.000Z',
       yieldMs: 20000,
     });
   });
 
   it('из нескольких открытых — самый ранний', async () => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       'two-open',
       meta() +
-        event('2026-10-15T22:06:34.521Z', 'task_started') +
-        exec('2026-10-15T22:06:37.780Z', CHECK_INBOX, 'call_first') +
-        exec('2026-10-15T22:06:38.000Z', CHECK_INBOX, 'call_second'),
+        event('2030-01-01T10:05:00.000Z', 'task_started') +
+        exec('2030-01-01T10:09:00.000Z', CHECK_INBOX, 'call_first') +
+        exec('2030-01-01T10:10:00.000Z', CHECK_INBOX, 'call_second'),
     );
-    expect((await indexCodexSession(file)).openCodeCall).toMatchObject({ at: '2026-10-15T22:06:37.780Z' });
+    expect((await indexCodexSession(file)).openCodeCall).toMatchObject({ at: '2030-01-01T10:09:00.000Z' });
   });
 
   it.each(['task_complete', 'turn_aborted'])('%s снимает вызовы, оставшиеся открытыми в прошлом ходе', async (type) => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       `turn-end-${type}`,
       meta() +
-        event('2026-10-15T22:06:34.521Z', 'task_started') +
-        exec('2026-10-15T22:06:37.780Z', CHECK_INBOX) +
-        event('2026-10-16T06:35:17.818Z', type),
+        event('2030-01-01T10:05:00.000Z', 'task_started') +
+        exec('2030-01-01T10:09:00.000Z', CHECK_INBOX) +
+        event('2030-01-01T10:11:00.000Z', type),
     );
     expect((await indexCodexSession(file)).openCodeCall).toBeUndefined();
   });
 
   it('прочие вызовы не сторожатся: shell, MCP напрямую, apply_patch', async () => {
     const file = await writeRollout(
-      '2026-10-15',
+      '2030-01-01',
       'not-code-mode',
       meta() +
-        event('2026-10-15T22:06:34.521Z', 'task_started') +
-        item('2026-10-15T22:06:35.000Z', { type: 'function_call', name: 'shell_command', call_id: 'c1', arguments: '{}' }) +
-        item('2026-10-15T22:06:36.000Z', { type: 'function_call', name: 'mcp__parley__wait_for', call_id: 'c2', arguments: '{}' }) +
-        item('2026-10-15T22:06:37.000Z', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'c3', input: '*** Begin Patch' }),
+        event('2030-01-01T10:05:00.000Z', 'task_started') +
+        item('2030-01-01T10:06:00.000Z', { type: 'function_call', name: 'shell_command', call_id: 'c1', arguments: '{}' }) +
+        item('2030-01-01T10:07:00.000Z', { type: 'function_call', name: 'mcp__parley__wait_for', call_id: 'c2', arguments: '{}' }) +
+        item('2030-01-01T10:08:00.000Z', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'c3', input: '*** Begin Patch' }),
     );
     expect((await indexCodexSession(file)).openCodeCall).toBeUndefined();
   });

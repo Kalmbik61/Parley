@@ -373,8 +373,21 @@ describe('synthetic Codex rollout for scenario W', () => {
 });
 
 describe('Codex hooks review screen', () => {
-  const screen = readFileSync(new URL('./fixtures/codex-hooks-review-screen.txt', import.meta.url), 'utf8');
-  it('is recognised from the real screen text', () => {
+  // Synthetic screen: cursor moves drop the blanks of the unselected rows; lines keep trailing blanks and `\r`.
+  const screen = [
+    '  Hooks need review',
+    '  1 hook is new or changed.',
+    ' Hooks can run outside the sandbox after you trust them.',
+    ' ',
+    '› 1. Review hooks          ',
+    ' 2.Trustallandcontinue',
+    " 3.Continuewithouttrusting(hookswon'trun)",
+    ' ',
+    ' enter confirm · esc skip          ',
+    '',
+    '',
+  ].join('\r\n');
+  it('is recognised from the screen text', () => {
     expect(isHooksReview(screen)).toBe(true);
     expect(isHooksReview('Trust this folder?\n1. Trust and continue\nesc quit')).toBe(false);
     expect(isHooksReview(cleanScreen(screen))).toBe(true);

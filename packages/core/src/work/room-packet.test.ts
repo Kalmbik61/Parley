@@ -22,8 +22,8 @@ const plan = (roomId: string, over: Partial<RoomPlan> = {}): RoomPlan => ({
 });
 
 const decision = (n: number, over: Partial<DecisionJournalIntent> = {}): DecisionJournalIntent => ({
-  file: `2026-11-${String(10 + (n % 10)).padStart(2, '0')}-w-0054-r-01-p-${String(n).padStart(2, '0')}-rev-00.md`,
-  workId: 'w-0054', roomId: 'r-01', proposalId: `p-${String(n).padStart(2, '0')}`, rev: 0, messageId: `m-${900 + n}`,
+  file: `2026-11-${String(10 + (n % 10)).padStart(2, '0')}-w-0042-r-01-p-${String(n).padStart(2, '0')}-rev-00.md`,
+  workId: 'w-0042', roomId: 'r-01', proposalId: `p-${String(n).padStart(2, '0')}`, rev: 0, messageId: `m-${900 + n}`,
   acceptedAt: `2026-11-${String(10 + (n % 10)).padStart(2, '0')}T09:00:00.000Z`, kind: 'decision', snapshot: null, snapshotSha256: null,
   status: 'written', sha256: 'a'.repeat(64), bytes: 100, title: `Decision ${n}`, ...over,
 });
@@ -32,7 +32,7 @@ const decision = (n: number, over: Partial<DecisionJournalIntent> = {}): Decisio
 function fixture(): DecisionJournalMap & WindowWorkMap {
   const map: DecisionJournalMap & WindowWorkMap = {
     schemaVersion: 2,
-    work: { id: 'w-0054', title: 'Room packet', goal: '', status: 'active', createdAt: AT, updatedAt: AT },
+    work: { id: 'w-0042', title: 'Room packet', goal: '', status: 'active', createdAt: AT, updatedAt: AT },
     sessions: [], messages: [], rooms: [],
   };
   for (const label of ['lead', 'worker', 'checker', 'owner']) addSession(map, { provider: 'claude', label, task: 'fixture' }, AT);
@@ -62,7 +62,7 @@ describe('пакет состояния комнаты: разделы', () => {
 
     expect(sansRevision(packet(map, member('s-02')))).toBe([
       'Room state packet REV, r-01, 2026-11-17T10:00:00.000Z. Data from the Parley store; verify with get_map before acting on it.',
-      'Work w-0054 "Room packet"; room r-01 "Agents"; viewer: member s-02.',
+      'Work w-0042 "Room packet"; room r-01 "Agents"; viewer: member s-02.',
       '',
       '## Place',
       'You are s-02, participant of room r-01; lead: s-01; room mode: free.',
@@ -128,7 +128,7 @@ describe('пакет состояния комнаты: разделы', () => {
       map.decisionExports = Array.from({ length: 16 }, (_, index) => decision(index + 1, { workId, ...(index + 1 === 9 ? { title: 'я'.repeat(300) } : {}) }));
       return packet(map, member('s-02'));
     };
-    const inWorktree = build('w-0054', '/work/trees/w-0054-s-02');
+    const inWorktree = build('w-0042', '/work/trees/w-0042-s-02');
     const otherWork = build('w-0099', null);
     for (const text of [inWorktree, otherWork]) {
       expect(text).toContain(`[decision title is`);
@@ -178,7 +178,7 @@ describe('пакет состояния комнаты: что в него не 
 
   it('решение, принятое после переделок, стоит в истории один раз', () => {
     const map = fixture();
-    map.decisionExports = [decision(5, { rev: 0 }), decision(5, { rev: 2, file: '2026-11-15-w-0054-r-01-p-05-rev-02.md' })];
+    map.decisionExports = [decision(5, { rev: 0 }), decision(5, { rev: 2, file: '2026-11-15-w-0042-r-01-p-05-rev-02.md' })];
     const lines = packet(map, member('s-02')).split('\n').filter((line) => line.startsWith('- p-05'));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('rev 2');
@@ -314,7 +314,7 @@ describe('пакет состояния комнаты: проекция вла�
   it('владелец с участием в другой комнате получает разделы названной комнаты', () => {
     const map = fixture();
     addRoom(map, { title: 'Side', creator: 'human', members: ['s-04', 's-02'], lead: 's-04' }, AT);
-    map.decisionExports = [decision(1, { title: 'Agents decision' }), decision(2, { roomId: 'r-02', title: 'Side decision', file: '2026-11-11-w-0054-r-02-p-02-rev-00.md' })];
+    map.decisionExports = [decision(1, { title: 'Agents decision' }), decision(2, { roomId: 'r-02', title: 'Side decision', file: '2026-11-11-w-0042-r-02-p-02-rev-00.md' })];
     const text = packet(map, owner('s-04', 'r-01'));
     expect(text).toContain('room r-01 "Agents"');
     expect(text).toContain('Agents decision');
@@ -325,7 +325,7 @@ describe('пакет состояния комнаты: проекция вла�
   it('владелец двух комнат получает разделы именно названной', () => {
     const map = fixture();
     addRoom(map, { title: 'Second', creator: 'human', members: ['s-02'], lead: 's-02', ownerId: 's-04' }, AT);
-    map.decisionExports = [decision(1, { title: 'First decision' }), decision(2, { roomId: 'r-02', title: 'Second decision', file: '2026-11-11-w-0054-r-02-p-02-rev-00.md' })];
+    map.decisionExports = [decision(1, { title: 'First decision' }), decision(2, { roomId: 'r-02', title: 'Second decision', file: '2026-11-11-w-0042-r-02-p-02-rev-00.md' })];
     const second = packet(map, owner('s-04', 'r-02'));
     expect(second).toContain('room r-02 "Second"');
     expect(second).toContain('Second decision');

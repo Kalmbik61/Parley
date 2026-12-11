@@ -35,19 +35,19 @@ describe('Z.ai quota parsing', () => {
   });
 });
 
-describe('Z.ai credit windows (monitor API, сверено живым ответом 2026-10-05)', () => {
-  // Живой ответ monitor API на тарифе Lite (числа и времена сброса — как пришли, ключа нет).
-  const NOW = '2026-10-05T16:50:00.000Z';
-  const fiveHour = { type: 'CREDIT_LIMIT', unit: 3, number: 5, usage: 2000, currentValue: 1018, remaining: 981, percentage: 50, nextResetTime: 1791220767696 };
-  const week = { type: 'CREDIT_LIMIT', unit: 6, number: 1, usage: 10000, currentValue: 3092, remaining: 6907, percentage: 30, nextResetTime: 1791672337984 };
+describe('Z.ai credit windows (monitor API)', () => {
+  // Синтетический ответ в формате monitor API: тариф Lite, выдуманные числа и времена сброса.
+  const NOW = '2030-01-01T12:00:00.000Z';
+  const fiveHour = { type: 'CREDIT_LIMIT', unit: 3, number: 5, usage: 2000, currentValue: 1000, remaining: 1000, percentage: 50, nextResetTime: Date.parse('2030-01-01T13:00:00.000Z') };
+  const week = { type: 'CREDIT_LIMIT', unit: 6, number: 1, usage: 10000, currentValue: 3000, remaining: 7000, percentage: 30, nextResetTime: Date.parse('2030-01-06T00:00:00.000Z') };
   const live = (limits: unknown[]) => ({ code: 200, msg: 'Operation successful', data: { limits, level: 'lite' }, success: true });
 
   it('пятичасовое и недельное окна с временем сброса', () => {
     expect(zaiQuotaOf(live([fiveHour, week]), NOW)).toEqual({
       source: 'zai',
       at: NOW,
-      fiveHour: { usedPercent: 50, resetsAt: '2026-10-05T17:19:27.696Z' },
-      week: { usedPercent: 30, resetsAt: '2026-10-10T22:45:37.984Z' },
+      fiveHour: { usedPercent: 50, resetsAt: '2030-01-01T13:00:00.000Z' },
+      week: { usedPercent: 30, resetsAt: '2030-01-06T00:00:00.000Z' },
     });
   });
 
@@ -59,7 +59,7 @@ describe('Z.ai credit windows (monitor API, сверено живым ответ
   });
 
   it('пустое пятичасовое окно после сброса приходит без nextResetTime — 0 %, время сброса неизвестно', () => {
-    // Тот же ответ через 12 минут после сброса окна (живая проверка 2026-10-05).
+    // Тот же ответ вскоре после сброса окна.
     const idle = { type: 'CREDIT_LIMIT', unit: 3, number: 5, usage: 2000, currentValue: 0, remaining: 2000, percentage: 0 };
     expect(zaiQuotaOf(live([idle, week]), NOW)).toMatchObject({
       fiveHour: { usedPercent: 0, resetsAt: null }, week: { usedPercent: 30 },

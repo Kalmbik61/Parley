@@ -591,7 +591,7 @@ describe('WakeService: лид закончил ход и ждёт фоновых
     type: 'subagent',
     status: 'running',
     agent_type: 'general-purpose',
-    description: 'Orca research',
+    description: 'Sample research',
   };
 
   /** Лид закончил ход (Stop), а фоновый субагент работает: активность `working`, но агент у приглашения. */

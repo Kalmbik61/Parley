@@ -331,8 +331,8 @@ describe('CustomProviderPanel: сессии удаляемого провайд�
   const seed = (count: number): void =>
     useWorksStore.setState({
       entries: [
-        makeWork('w-0054', {
-          title: 'Улучшайзинг',
+        makeWork('w-0042', {
+          title: 'Песочница',
           sessions: Array.from({ length: count }, (_, i) => makeSession(`s-${i + 1}`, `agent ${i + 1}`, { provider: 'custom-kimi', lifecycle: 'sleeping' })),
         }),
       ],
@@ -365,7 +365,7 @@ describe('CustomProviderPanel: сессии удаляемого провайд�
   it('«Continue on…» зовёт открыватель диалога замены; закрытые и чужие сессии не считаются', () => {
     useWorksStore.setState({
       entries: [
-        makeWork('w-0054', {
+        makeWork('w-0042', {
           sessions: [
             makeSession('s-1', 'one', { provider: 'custom-kimi', lifecycle: 'sleeping' }),
             makeSession('s-2', 'gone', { provider: 'custom-kimi', lifecycle: 'closed' }),
@@ -377,7 +377,7 @@ describe('CustomProviderPanel: сессии удаляемого провайд�
     render(<CustomProviderPanel providerId="custom-kimi" onSaved={vi.fn()} onDeleted={vi.fn()} />);
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: S.customProviders.continueOn }));
-    expect(useSwitchAgentStore.getState().ref).toEqual({ projectPath: '/tmp/proj', workId: 'w-0054', sessionId: 's-1' });
+    expect(useSwitchAgentStore.getState().ref).toEqual({ projectPath: '/tmp/proj', workId: 'w-0042', sessionId: 's-1' });
   });
 });
 

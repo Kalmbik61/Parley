@@ -211,7 +211,7 @@ describe('findTranscript', () => {
 });
 
 /**
- * Вопрос доверия Codex 0.160.0 как в живом снимке пробной сессии: заголовок «Folder access», путь копии переносится по
+ * Вопрос доверия в форме Codex 0.160.0: заголовок «Folder access», путь копии переносится по
  * ширине экрана, в тексте вопроса и у невыделенных пунктов пробелы между словами потеряны (курсорные сдвиги вместо
  * пробелов), у выделенного пункта остались; маркер выделения `›`, подвал «enter continue · esc quit».
  * `selected` — выделенный пункт: «1. Trust and continue» (в Codex он выделен по умолчанию), «2. Quit» или никакой.
@@ -238,7 +238,7 @@ describe('экраны запуска Codex', () => {
     expect(classifyScreen(codexTrustScreen('none'), COPY, WORK_ROOT, 'codex')).toEqual({ kind: 'trust', selected: null, ours: true });
   });
 
-  it('снимок пробы 0.160.0 узнаётся и с пробелами, и без них; это вопрос доверия, а не обновление', () => {
+  it('экран 0.160.0 узнаётся и с пробелами, и без них; это вопрос доверия, а не обновление', () => {
     const screen = codexTrustScreen('yes');
     expect(screen).toContain('› 1. Trust and continue');
     expect(classifyScreen(screen, COPY, WORK_ROOT, 'codex')).toEqual({ kind: 'trust', selected: 'yes', ours: true });
@@ -276,8 +276,8 @@ describe('экраны запуска Codex', () => {
 });
 
 /**
- * Предложение обновиться у Codex 0.160.0 как в снимке пробной сессии: по умолчанию выделено «Update now»
- * (`npm install -g`), в подвале «esc skip». В настоящем снимке пробелы между словами теряются.
+ * Предложение обновиться в форме Codex 0.160.0: по умолчанию выделено «Update now»
+ * (`npm install -g`), в подвале «esc skip». На экране CLI пробелы между словами могут теряться.
  */
 const CODEX_UPDATE_SCREEN = [
   'Update available · 0.160.0 → 0.160.1',
@@ -289,7 +289,7 @@ const CODEX_UPDATE_SCREEN = [
 ].join('\n');
 
 describe('предложение обновления Codex: распознавание', () => {
-  it('экран из снимка, с пробелами и без, — update; у claude и glm тот же текст — other', () => {
+  it('экран обновления, с пробелами и без, — update; у claude и glm тот же текст — other', () => {
     expect(classifyScreen(CODEX_UPDATE_SCREEN, COPY, WORK_ROOT, 'codex')).toEqual({ kind: 'update' });
     expect(classifyScreen(CODEX_UPDATE_SCREEN.replace(/ /g, ''), COPY, WORK_ROOT, 'codex')).toEqual({ kind: 'update' });
     expect(classifyScreen(CODEX_UPDATE_SCREEN, COPY, WORK_ROOT)).toEqual({ kind: 'other' });

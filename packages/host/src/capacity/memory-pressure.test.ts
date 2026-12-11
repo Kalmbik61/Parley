@@ -8,8 +8,8 @@ import {
   type PressureReading,
 } from './memory-pressure.js';
 
-/** Настоящий вывод `sysctl -n vm.swapusage` на macOS, с переводом строки в конце. */
-const SWAP_LINE = 'total = 3072.00M  used = 2365.44M  free = 706.56M  (encrypted)\n';
+/** Строка в формате `sysctl -n vm.swapusage` на macOS, с переводом строки в конце. */
+const SWAP_LINE = 'total = 2048.00M  used = 1024.00M  free = 1024.00M  (encrypted)\n';
 
 const LEVEL_KEY = 'kern.memorystatus_vm_pressure_level';
 const SWAP_KEY = 'vm.swapusage';
@@ -72,8 +72,8 @@ describe('parseDarwinLevel', () => {
 });
 
 describe('parseDarwinSwap', () => {
-  it('настоящая строка: занято 2365.44M, это около 2.31 ГБ', () => {
-    expect(parseDarwinSwap(SWAP_LINE)).toBeCloseTo(2.31, 2);
+  it('строка sysctl: занято 1024.00M, это 1 ГБ', () => {
+    expect(parseDarwinSwap(SWAP_LINE)).toBeCloseTo(1, 2);
   });
 
   it('гигабайты берутся как есть', () => {
@@ -84,7 +84,7 @@ describe('parseDarwinSwap', () => {
     expect(parseDarwinSwap('total = 0.00M  used = 0.00M  free = 0.00M\n')).toBe(0);
   });
 
-  it.each(['', 'мусор', 'used = M', 'used = 12K', 'total = 3072.00M  free = 706.56M'])(
+  it.each(['', 'мусор', 'used = M', 'used = 12K', 'total = 2048.00M  free = 1024.00M'])(
     'нечитаемый вывод %j — null',
     (text) => {
       expect(parseDarwinSwap(text)).toBeNull();
@@ -168,7 +168,7 @@ describe('createPressureSensor: macOS', () => {
     const reading = await sensor.read();
 
     expect(reading.level).toBe('critical');
-    expect(reading.swapGb).toBeCloseTo(2.31, 2);
+    expect(reading.swapGb).toBeCloseTo(1, 2);
     expect(reading.at).toBe(1234);
     expect(sensor.current()).toEqual(reading);
     expect(listener).toHaveBeenCalledTimes(1);
@@ -230,7 +230,7 @@ describe('createPressureSensor: macOS', () => {
 
     expect(first).toMatchObject({ level: 'warn', swapGb: null });
     expect(second.level).toBe('unknown');
-    expect(second.swapGb).toBeCloseTo(2.31, 2);
+    expect(second.swapGb).toBeCloseTo(1, 2);
   });
 });
 

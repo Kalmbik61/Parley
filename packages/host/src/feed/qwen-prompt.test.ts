@@ -10,8 +10,8 @@ const feedback = ['', '\u25cf\ufe0e How is Qwen doing this session? (optional)',
 const russianFeedback = ['', '\u25cf Как дела у Qwen в этой сессии? (необязательно)', '', '1: Хорошо 2: Плохо 3: Нормально 0: Отклонить'];
 const review = [header, ' Colour ✓  Sizes  ▸ Submit', '', ' Your answers:', '   Colour: Green', '   Sizes: (not answered)',
   '', ' Ready to submit your answers?', '', '   ❯ 1. Submit answers', '     2. Cancel', nav, wait];
-// Live Qwen 0.27.2 / host headless-xterm capture at 190x30: TextInput's 50-column
-// viewport shows only this tail of the 107-character answer, with no cursor glyph.
+// As in Qwen 0.27.2 at 190x30: TextInput's 50-column viewport shows only the tail
+// of a long answer, with no cursor glyph.
 const longOther = 'abcdefghijklmnopqrstuvwxyz'.repeat(4) + 'END';
 const longOtherEcho = 'wxyzEND';
 
@@ -474,10 +474,10 @@ describe('native Qwen dialogs', () => {
   });
 
   describe('scoped always-allow permission rows', () => {
-    // Live qwen 0.27.2 shell confirmation (auto mode asks the same dialog when the classifier blocks).
+    // The qwen 0.27.2 shell confirmation (auto mode asks the same dialog when the classifier blocks).
     const shellPermission = [
-      '? Shell touch /tmp/probe/file (Create an empty file as requested.) ←',
-      '   touch /tmp/probe/file',
+      '? Shell touch /work/project/file (Create an empty file as requested.) ←',
+      '   touch /work/project/file',
       " Allow execution of: 'touch'?",
       ' › 1. Yes, allow once',
       "   2. Always allow run 'touch *' commands in this project",
@@ -524,13 +524,13 @@ describe('native Qwen dialogs', () => {
       expect(parse(lines)).toBeNull();
     });
 
-    // Live qwen dialog when the auto-mode classifier cannot decide: the second row leaves auto mode.
+    // The qwen dialog when the auto-mode classifier cannot decide: the second row leaves auto mode.
     const unclassified = [
-      "? Shell cd /tmp/probe && cat a.toml 2>/dev/null | head -40 (Read configs) ←",
+      "? Shell cd /work/project && cat a.toml 2>/dev/null | head -40 (Read settings) ←",
       '',
       "  ⚠ Auto Mode couldn't classify this action (Classifier stage 1 unavailable)",
       '',
-      '  cd /tmp/probe && cat a.toml 2>/dev/null | head -40',
+      '  cd /work/project && cat a.toml 2>/dev/null | head -40',
       '',
       " Allow execution of: 'cd, cat, head'?",
       '',
@@ -558,8 +558,8 @@ describe('native Qwen dialogs', () => {
 
     it('recognises a dialog whose long header wraps over two rows', () => {
       const lines = [
-        '? Shell cd /tmp/probe/.worktrees/mcp-t41/packages && cat kimi/*.toml opencode/*.toml',
-        '  grok/user/*/*.toml 2>/dev/null | head -40 (Read kimi/opencode/grok configs) ←',
+        '? Shell cd /work/project/packages/example && cat alpha/*.toml beta/*.toml',
+        '  gamma/user/*/*.toml 2>/dev/null | head -40 (Read the example settings) ←',
         ...unclassified.slice(1),
       ];
       const card = parse(lines)?.card;
@@ -570,22 +570,22 @@ describe('native Qwen dialogs', () => {
   });
 });
 
-// Live capture of qwen 0.27.2 at 150x20 (tools/qwen-mock-lab/ask-probe.mjs): the dialog header
-// scrolled out of the short panel; OSC 7501 reported blocked:kind=question.
+// Synthetic screen in the shape of qwen 0.27.2 at 150x20: the dialog header scrolled out
+// of the short panel; OSC 7501 reports blocked:kind=question.
 const clipped150x20 = [
-  '   Провайдер',
+  '   Drink',
   '',
-  '   В сессии какого провайдера терминал показал этот выбор (Trust/Approve Once…, Auto/Single Mode, отмена), а чат — нет?',
+  '   Which drink should the example run prepare, given that this question line is long enough to fill most of the panel?',
   '',
-  '   ❯ 1. Qwen Code',
-  '        Диалоги Qwen 0.27.2: «Yes, allow once / Always allow … in this project / for this user / No, suggest changes». Фикс s-696 сегодня есть, но',
-  '        не смержен в вашу сборку.',
-  '     2. Kimi Code',
-  '        Меню Kimi 2.8.1: «Approve once / Approve for this session / Reject …» и trust-экран. Распознаватель закреплён за формой 2.7.3.',
-  '     3. Codex',
-  '        Экраны Codex 0.166: одобрения команд/патчей, hooks/folder trust.',
-  '     4. Claude Code',
-  '        Промпты Claude Code (trust folder, permissions).',
+  '   ❯ 1. Tea',
+  '        A long description of the first option, long enough to wrap onto the next row of the panel, so that the parser',
+  '        has to read two rows.',
+  '     2. Coffee',
+  '        A second description that fits on one row.',
+  '     3. Cocoa',
+  '        A third description.',
+  '     4. Juice',
+  '        A fourth description.',
   '     5. Type something...',
   '',
   '',
@@ -602,14 +602,14 @@ describe('question header clipped by a short panel', () => {
     expect(parsed!.rows).toHaveLength(5);
     expect(parsed!.card.kind).toBe('question');
     expect(parsed!.card.toolName).toBe('AskUserQuestion');
-    expect(parsed!.card.questions[0]!.question).toContain('В сессии какого провайдера');
-    expect(parsed!.card.questions[0]!.options.map(option => option.label)).toEqual(['Qwen Code', 'Kimi Code', 'Codex', 'Claude Code']);
+    expect(parsed!.card.questions[0]!.question).toContain('Which drink should');
+    expect(parsed!.card.questions[0]!.options.map(option => option.label)).toEqual(['Tea', 'Coffee', 'Cocoa', 'Juice']);
   });
 
   it('answers the clipped card with the option number', async () => {
     const prompt = recogniseQwenPrompt(clipped150x20, 'question', 'card', '2026-11-27T00:00:00Z')!;
     const write = vi.fn();
-    expect(await answerQwenPrompt(prompt, { kind: 'question', answers: { [prompt.card.questions[0]!.question]: 'Kimi Code' } },
+    expect(await answerQwenPrompt(prompt, { kind: 'question', answers: { [prompt.card.questions[0]!.question]: 'Coffee' } },
       { current: () => true, screen: () => clipped150x20, write })).toBe(true);
     expect(write.mock.calls).toEqual([['2']]);
   });

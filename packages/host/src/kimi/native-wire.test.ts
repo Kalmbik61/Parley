@@ -112,10 +112,10 @@ it('projects only positively attributed human parts, closed blocks, and turn end
 });
 
 it('detects the 2.8.1 unload_tools poison and rejects lookalike failures', () => {
-  const tool = 'mcp__figma-dev-mode-mcp-server__add_code_connect_map';
+  const tool = 'mcp__example-server__example_tool';
   const error = { code: 'provider.api_error', name: 'APIStatusError', retryable: false,
-    details: { requestId: null, statusCode: 400, traceId: 'f6188d4db48049d065441bbad337ca65' },
-    message: `unload_tools at message position 168: tool "${tool}" is not declared or has already been unloaded` };
+    details: { requestId: null, statusCode: 400, traceId: '00000000000000000000000000000001' },
+    message: `unload_tools at message position 100: tool "${tool}" is not declared or has already been unloaded` };
   const row = { type: 'turn.ended', agentId: 'main', time: 12, reason: 'failed', error };
   expect(projectKimiWire(row)).toEqual({ kind: 'end', reason: 'failed', at: 12, poison: { tool } });
   // The real wire also carries other 400 provider.api_error failures: they must not match.
@@ -126,8 +126,8 @@ it('detects the 2.8.1 unload_tools poison and rejects lookalike failures', () =>
   expect(projectKimiWire({ ...row, error: { ...error, code: 'provider.other_error' } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
   expect(projectKimiWire({ ...row, error: { ...error, details: { ...error.details, statusCode: 500 } } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
   expect(projectKimiWire({ ...row, error: { ...error, details: { ...error.details, statusCode: '400' } } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
-  expect(projectKimiWire({ ...row, error: { ...error, message: `unload_tools at message position 168: tool "${tool}" is not declared` } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
-  expect(projectKimiWire({ ...row, error: { ...error, message: error.message.replace('position 168', 'position') } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
+  expect(projectKimiWire({ ...row, error: { ...error, message: `unload_tools at message position 100: tool "${tool}" is not declared` } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
+  expect(projectKimiWire({ ...row, error: { ...error, message: error.message.replace('position 100', 'position') } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
   expect(projectKimiWire({ ...row, error: { ...error, message: error.message.replace(tool, 'x'.repeat(513)) } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
   expect(projectKimiWire({ ...row, error: { ...error, message: undefined } })).toEqual({ kind: 'end', reason: 'failed', at: 12 });
   expect(projectKimiWire({ ...row, error: undefined })).toEqual({ kind: 'end', reason: 'failed', at: 12 });

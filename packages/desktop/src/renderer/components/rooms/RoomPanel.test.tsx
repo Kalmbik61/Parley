@@ -293,14 +293,14 @@ describe('RoomPanel — чем заняты участники (Parley 0.2.0)', 
 
   it('вторая строка карточки — чем занят участник, а не задача; подсказка — полный список', () => {
     const activity = withDoing({
-      's-01': { tasks: [liveTask('a', 'Orca mobile app research'), liveTask('b', 'Docs lookup')] },
+      's-01': { tasks: [liveTask('a', 'Sample app research'), liveTask('b', 'Docs lookup')] },
       's-02': { waitingFor: 's-03' },
     });
     renderPanel(entryOf(), { activity });
 
-    const first = within(card('s-01')).getByText('2 subagents: Orca mobile app research');
+    const first = within(card('s-01')).getByText('2 subagents: Sample app research');
     expect(first.getAttribute('title')).toBe(
-      '2 subagents\n• Orca mobile app research\n• Docs lookup',
+      '2 subagents\n• Sample app research\n• Docs lookup',
     );
     expect(first.className).toContain('truncate');
     expect(within(card('s-01')).queryByText('Спроектировать возвраты')).toBeNull();
@@ -318,14 +318,14 @@ describe('RoomPanel — чем заняты участники (Parley 0.2.0)', 
 
   it('живая строка над полем ввода: по строке на занятого участника, «S02 · Subagent: …»', () => {
     const activity = withDoing({
-      's-02': { tasks: [liveTask('a', 'Orca mobile app research')] },
+      's-02': { tasks: [liveTask('a', 'Sample app research')] },
       's-03': { waitingFor: 'inbox' },
     });
     renderPanel(entryOf(), { activity });
 
     const line = liveLine() as HTMLElement;
     expect(Array.from(line.children).map((row) => row.textContent)).toEqual([
-      'S02 · Subagent: Orca mobile app research',
+      'S02 · Subagent: Sample app research',
       'S03 · Waiting for messages',
     ]);
     // Над полем ввода: после ленты, перед Composer.
@@ -345,12 +345,12 @@ describe('RoomPanel — чем заняты участники (Parley 0.2.0)', 
   it('в ленту она не пишется: сообщений не прибавляется, текста в ленте нет', () => {
     const entry = entryOf({ messages: [message('m-1', { text: 'Задача' })] });
     renderPanel(entry, {
-      activity: withDoing({ 's-02': { tasks: [liveTask('a', 'Orca mobile app research')] } }),
+      activity: withDoing({ 's-02': { tasks: [liveTask('a', 'Sample app research')] } }),
     });
 
     expect(document.querySelectorAll('[data-message-id]')).toHaveLength(1);
-    expect(feed().textContent).not.toContain('Orca mobile app research');
-    expect(liveLine()?.textContent).toContain('Orca mobile app research');
+    expect(feed().textContent).not.toContain('Sample app research');
+    expect(liveLine()?.textContent).toContain('Sample app research');
   });
 
   it('появляется и исчезает вместе с данными хоста', () => {
@@ -372,7 +372,7 @@ describe('RoomPanel — чем заняты участники (Parley 0.2.0)', 
     const custom = sessions();
     custom[1] = makeSession('s-02', 'бэкенд', { lifecycle: 'closed' });
     renderPanel(entryOf({ sessions: custom }), {
-      activity: withDoing({ 's-02': { tasks: [liveTask('a', 'Orca mobile app research')] } }),
+      activity: withDoing({ 's-02': { tasks: [liveTask('a', 'Sample app research')] } }),
     });
 
     expect(liveLine()).toBeNull();
@@ -381,17 +381,17 @@ describe('RoomPanel — чем заняты участники (Parley 0.2.0)', 
   // Кусок 4b плана 2026-10-01: строка субагентов карточки — бейдж с поповером; клик по агенту ведёт на его карточку в ленте.
   it('поповер агентов у участника из metrics.tasks: строки по агентам; клик по строке — onOpenSession(сессия, агент)', () => {
     const activity = withDoing({
-      's-01': { subagents: 2, tasks: [liveTask('agent-1', 'Orca mobile app research'), liveTask('agent-2', 'Docs lookup', { agentType: 'Plan', background: false })] },
+      's-01': { subagents: 2, tasks: [liveTask('agent-1', 'Sample app research'), liveTask('agent-2', 'Docs lookup', { agentType: 'Plan', background: false })] },
     });
     const { initial } = renderPanel(entryOf(), { activity });
 
     const trigger = within(card('s-01')).getByTestId('agents-badge');
-    expect(trigger.textContent).toBe('2 subagents: Orca mobile app research');
+    expect(trigger.textContent).toBe('2 subagents: Sample app research');
     fireEvent.click(trigger);
     expect(initial.onOpenSession).not.toHaveBeenCalled();
     const rows = screen.getAllByTestId('agents-popover-row');
     expect(rows.map((row) => row.textContent)).toEqual([
-      'general-purposebackgroundOrca mobile app research',
+      'general-purposebackgroundSample app research',
       'PlanDocs lookup',
     ]);
     fireEvent.click(rows[1]!);

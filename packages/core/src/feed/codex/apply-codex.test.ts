@@ -109,12 +109,12 @@ describe('applyCodexRecords', () => {
 });
 
 describe('асинхронные вопросы Codex в Chat', () => {
-  const at = '2026-11-02T08:27:00.186Z';
+  const at = '2030-01-01T00:00:00.000Z';
   const record = (payload: Record<string, unknown>, type = 'response_item'): RolloutRecord => ({ ordinal: null, at, type, payload });
   const input = { questions: [
-    { title: 'Что не устроило в проверке?', options: ['Ошибки в ответах', 'Медленная работа'] },
+    { title: 'Какой цвет взять для примера?', options: ['Синий', 'Зелёный'] },
     null,
-    { title: 'Приведите один пример.' },
+    { title: 'Назовите свой вариант.' },
   ] };
   const id = (index: number) => JSON.stringify(['request_user_input_async', 'call-question', index]);
   const native = (type = 'function_call') => record({ type, name: 'request_user_input_async', call_id: 'call-question',
@@ -130,8 +130,8 @@ describe('асинхронные вопросы Codex в Chat', () => {
     expect(cards.map((card) => card.id)).toEqual([id(0), id(2)]);
     expect(cards[0]).toMatchObject({ cardId: id(0), at, state: 'pending', via: 'terminal', toolName: 'request_user_input_async',
       toolUseId: 'call-question', questions: [{ question: input.questions[0]?.title, header: null, multiSelect: false,
-        options: [{ label: 'Ошибки в ответах', description: null }, { label: 'Медленная работа', description: null }] }] });
-    expect(cards[1]?.questions).toEqual([{ question: 'Приведите один пример.', header: null, multiSelect: false, options: [] }]);
+        options: [{ label: 'Синий', description: null }, { label: 'Зелёный', description: null }] }] });
+    expect(cards[1]?.questions).toEqual([{ question: 'Назовите свой вариант.', header: null, multiSelect: false, options: [] }]);
     expect(ofKind(update.state.items, 'text')).toEqual([]);
   });
 
@@ -154,15 +154,15 @@ describe('асинхронные вопросы Codex в Chat', () => {
   });
 
   it('нативный ответ по точному ID обновляет карточки, скрывает оба конверта и не теряется при replay', () => {
-    const text = reply([answer(0, 'Медленная работа'), answer(2, 'Свой ответ')]);
+    const text = reply([answer(0, 'Зелёный'), answer(2, 'Свой ответ')]);
     const user = record({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
     const echoed = completed({ type: 'UserMessage', id: 'reply', content: text });
     const first = applyCodexRecords(emptyFeedState(), [native(), user], emptyCodexCursor());
     const again = applyCodexRecords(first.update.state, [echoed, modern(), native(), user], first.cursor);
     expect(again.update.state.items).toHaveLength(2);
     expect(ofKind(again.update.state.items, 'question').map((card) => [card.state, card.answers, card.settledAt])).toEqual([
-      ['answered', { 'Что не устроило в проверке?': 'Медленная работа' }, at],
-      ['answered', { 'Приведите один пример.': 'Свой ответ' }, at],
+      ['answered', { 'Какой цвет взять для примера?': 'Зелёный' }, at],
+      ['answered', { 'Назовите свой вариант.': 'Свой ответ' }, at],
     ]);
   });
 
@@ -235,12 +235,12 @@ describe('картинки в ленте Codex', () => {
     return { ...emptyFeedState(), items: [agent] };
   };
 
-  // Форма из живого журнала Codex: текст и картинка в `result.content`, поля `data` и `mimeType`.
+  // Форма записи Codex: текст и картинка в `result.content`, поля `data` и `mimeType`.
   const TEXT = { type: 'text', text: "Took a screenshot of the current page's viewport." };
   const IMAGE = { type: 'image', data: PNG, mimeType: 'image/png' };
   const screenshot = (content: unknown[], result: Record<string, unknown> = {}): Record<string, unknown> => ({
     type: 'McpToolCall',
-    id: 'exec-81e6',
+    id: 'exec-1',
     server: 'chrome-devtools',
     tool: 'take_screenshot',
     arguments: { pageId: 4 },
@@ -253,7 +253,7 @@ describe('картинки в ленте Codex', () => {
       const state = feedOf(hosted(completed(1, screenshot([TEXT, IMAGE]))));
       const [tool] = ofKind(state.items, 'tool');
 
-      expect(tool).toMatchObject({ name: 'mcp__chrome-devtools__take_screenshot', status: 'done', toolUseId: 'exec-81e6', input: { pageId: 4 } });
+      expect(tool).toMatchObject({ name: 'mcp__chrome-devtools__take_screenshot', status: 'done', toolUseId: 'exec-1', input: { pageId: 4 } });
       expect(tool?.response?.text).toBe("Took a screenshot of the current page's viewport.\n[image png, 53 KB]");
       expect(tool?.response?.images).toEqual([savedRef()]);
       expect(JSON.stringify(state)).not.toContain('iVBOR');

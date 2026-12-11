@@ -18,7 +18,7 @@ import { createBoardDispatcher } from './dispatcher.js';
 const T0 = Date.parse('2026-12-08T10:00:00.000Z');
 const CARD_PROJECT = '/projects/app';
 const WORK_PROJECT = '/projects/app';
-const WORK = 'w-0054';
+const WORK = 'w-0042';
 
 /** Отказ бюджета в `launch` — форма из задачи 1.5 (`refuseLaunch` в sessions-service.ts). */
 const budgetRefusal = (): HostError =>

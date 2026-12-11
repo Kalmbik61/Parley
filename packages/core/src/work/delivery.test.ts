@@ -218,7 +218,7 @@ describe('isPointerText', () => {
       expect(isPointerText(text), text).toBe(true);
       expect(isPointerText(oneLine(text)), text).toBe(true);
     }
-    // Ярлык из карты пользователя (w-0043, сборка 0.7.0).
+    // Ярлык, какой писали сборки до 0.7.0 включительно.
     expect(isPointerText('New messages (1) in r-01 "Second". Call check_inbox.')).toBe(true);
   });
 
@@ -586,7 +586,7 @@ describe('deliveryAction', () => {
     const task = {
       id: 'a1',
       agentType: 'general-purpose',
-      description: 'Orca research',
+      description: 'Sample research',
       background: true,
       transcriptPath: null,
     };

@@ -1011,7 +1011,7 @@ describe('createActivityService: субагенты и ожидание (Parley 
           agent_type: 'general-purpose',
           transcript_path: transcript(),
         }) +
-        hook('Stop', { background_tasks: [running('a1', 'Orca mobile app research')] }),
+        hook('Stop', { background_tasks: [running('a1', 'Sample app research')] }),
     );
     await waitFor(() => a.get(ref)?.activity.subagents === 1);
 
@@ -1022,7 +1022,7 @@ describe('createActivityService: субагенты и ожидание (Parley 
       {
         id: 'a1',
         agentType: 'general-purpose',
-        description: 'Orca mobile app research',
+        description: 'Sample app research',
         background: true,
       },
     ];

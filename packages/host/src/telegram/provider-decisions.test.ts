@@ -44,8 +44,8 @@ describe('решение из Telegram принимают настоящие ф�
   it('Qwen: x0 на экране подтверждения shell пишет цифру первой строки', async () => {
     const wait = '⠏ Waiting for user confirmation...';
     const screen = [
-      '? Shell touch /tmp/probe/file (Create an empty file as requested.) ←',
-      '   touch /tmp/probe/file',
+      '? Shell touch /work/project/file (Create an empty file as requested.) ←',
+      '   touch /work/project/file',
       " Allow execution of: 'touch'?",
       ' › 1. Yes, allow once',
       "   2. Always allow run 'touch *' commands in this project",

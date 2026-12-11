@@ -3385,8 +3385,8 @@ describe('хуки Codex', () => {
     await writeFile(
       file,
       [
-        { timestamp: '2026-10-15T22:05:05.000Z', ordinal: 0, type: 'session_meta', payload: { id: CODEX_SESSION, cwd: '/tmp/p', cli_version: '0.162.0', source: 'cli' } },
-        { timestamp: '2026-10-15T22:05:05.500Z', ordinal: 1, type: 'event_msg', payload: { type: 'task_started', turn_id: 'u1' } },
+        { timestamp: '2030-01-01T10:00:00.000Z', ordinal: 0, type: 'session_meta', payload: { id: CODEX_SESSION, cwd: '/tmp/p', cli_version: '0.162.0', source: 'cli' } },
+        { timestamp: '2030-01-01T10:00:01.000Z', ordinal: 1, type: 'event_msg', payload: { type: 'task_started', turn_id: 'u1' } },
       ]
         .map((row) => JSON.stringify(row))
         .join('\n') + '\n',

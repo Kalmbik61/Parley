@@ -381,14 +381,14 @@ describe('parseResetText: Codex', () => {
 });
 
 describe('parseResetText: GLM (Z.ai)', () => {
-  // Живая запись из журнала автора (2026-10-08T06:51:54Z, `isApiErrorMessage: true`, `error: "rate_limit"`).
-  // Номер запроса в хвосте начинается с 14:51:53 при записи в 06:51:54Z: Z.ai печатает пекинское время (UTC+8).
+  // Синтетическая строка в формате ошибки Z.ai (`isApiErrorMessage: true`, `error: "rate_limit"`).
+  // Номер запроса в хвосте начинается с местного времени записи: при 06:00:00Z это 14:00:00 — пекинское (UTC+8).
   const RECORD =
-    'API Error: Request rejected (429) · [1308][Usage limit reached for 5 hour. Your limit will reset at 2026-10-08 19:03:01][20261008145153…]';
-  const AT = new Date('2026-10-08T06:51:54.000Z');
-  const RESET = '2026-10-08T11:03:01.000Z'; // 19:03:01 по Пекину
+    'API Error: Request rejected (429) · [1308][Usage limit reached for 5 hour. Your limit will reset at 2030-01-15 19:00:00][20300115140000…]';
+  const AT = new Date('2030-01-15T06:00:00.000Z');
+  const RESET = '2030-01-15T11:00:00.000Z'; // 19:00:00 по Пекину
 
-  it('живая запись → 19:03:01 по Пекину, окно session', () => {
+  it('строка Z.ai → 19:00:00 по Пекину, окно session', () => {
     expect(parseResetText(RECORD, AT, MOSCOW)).toEqual({ resetsAt: RESET, window: 'session' });
   });
 
@@ -399,28 +399,28 @@ describe('parseResetText: GLM (Z.ai)', () => {
   });
 
   it('секунды сохраняются', () => {
-    const text = RECORD.replace('19:03:01', '19:03:59');
-    expect(parseResetText(text, AT, MOSCOW).resetsAt).toBe('2026-10-08T11:03:59.000Z');
+    const text = RECORD.replace('19:00:00', '19:00:59');
+    expect(parseResetText(text, AT, MOSCOW).resetsAt).toBe('2030-01-15T11:00:59.000Z');
   });
 
   it('время не позже записи возвращается как разобрано: это абсолютная дата', () => {
-    const later = new Date('2026-10-09T00:00:00.000Z');
+    const later = new Date('2030-01-16T00:00:00.000Z');
     expect(parseResetText(RECORD, later, MOSCOW).resetsAt).toBe(RESET);
   });
 
   it('окно называет только «Usage limit reached for 5 hour»: у прочих текстов окно null', () => {
     // Текст кода 1310 не подтверждён: проверяем лишь, что окно не выдумывается.
     const other =
-      'API Error: Request rejected (429) · [1310][Limit exhausted. Your limit will reset at 2026-10-12 00:00:00]';
+      'API Error: Request rejected (429) · [1310][Limit exhausted. Your limit will reset at 2030-01-18 00:00:00]';
     expect(parseResetText(other, AT, MOSCOW)).toEqual({
-      resetsAt: '2026-10-11T16:00:00.000Z',
+      resetsAt: '2030-01-17T16:00:00.000Z',
       window: null,
     });
   });
 
-  it('невозможная дата или время (2026-13-40 25:00:00, секунда 60, 30 февраля) → resetsAt null', () => {
-    for (const bad of ['2026-13-40 25:00:00', '2026-10-08 19:03:60', '2026-02-30 10:00:00']) {
-      const text = RECORD.replace('2026-10-08 19:03:01', bad);
+  it('невозможная дата или время (2030-13-40 25:00:00, секунда 60, 30 февраля) → resetsAt null', () => {
+    for (const bad of ['2030-13-40 25:00:00', '2030-01-15 19:00:60', '2030-02-30 10:00:00']) {
+      const text = RECORD.replace('2030-01-15 19:00:00', bad);
       expect(parseResetText(text, AT, MOSCOW), bad).toEqual({ resetsAt: null, window: 'session' });
     }
   });
