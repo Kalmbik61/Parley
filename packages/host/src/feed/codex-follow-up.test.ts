@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { FeedQuestion } from '@parley/core';
+import { codexScreen } from '../../../core/test/codex-screens.js';
 import { submitCodexFollowUp } from './codex-follow-up.js';
 
 const shiftLeft = '\x1b[1;2D';
@@ -97,9 +97,9 @@ describe('submitCodexFollowUp', () => {
   });
 });
 
-// Реальный завершённый ход 0.166.0: текст вопроса есть, редактора очереди нет.
-it('does not send a queued answer into the completed live probe composer', async () => {
-  const capture = readFileSync(new URL('../../../core/src/feed/codex/__fixtures__/prompts/question-probe-2026-12-04-shift-left-after-turn-120x40.txt', import.meta.url), 'utf8').split('\n');
+// Завершённый ход: текст вопроса есть, редактора очереди нет.
+it('does not send a queued answer into the completed turn composer', async () => {
+  const capture = codexScreen('follow-up-after-turn-120x40');
   const question: FeedQuestion = { ...choices, question: 'Which color do you prefer?',
     options: ['Red', 'Green', 'Blue'].map(label => ({ label, description: null })) };
   const { io, writes } = scenario([capture]);
@@ -107,12 +107,12 @@ it('does not send a queued answer into the completed live probe composer', async
   expect(writes).toEqual([]);
 });
 
-const live = (name: string): string[] => readFileSync(new URL(`../../../core/src/feed/codex/__fixtures__/prompts/follow-up-0.166-${name}.txt`, import.meta.url), 'utf8').split('\n');
+const live = (name: string): string[] => codexScreen(`follow-up-${name}`);
 const liveColor: FeedQuestion = { ...choices, question: 'Which color do you prefer?',
   options: ['red', 'green', 'blue'].map(label => ({ label, description: null })) };
 const liveShade: FeedQuestion = { ...plain, question: 'Any shade details?' };
 
-describe('live Codex 0.166 follow-up delivery', () => {
+describe('follow-up delivery on the two-question queue', () => {
   it('opens the queue, advances to the second question and submits its free text', async () => {
     const { io, writes } = scenario(['collapsed-80x24', 'open-80x24', 'free-80x24', 'free-typed-80x24'].map(live));
     expect(await submitCodexFollowUp(io, liveShade, 'very light purple', [liveColor, liveShade])).toBe(true);
@@ -125,7 +125,7 @@ describe('live Codex 0.166 follow-up delivery', () => {
     expect(writes).toEqual(['\x1b[1;2C', '2']);
   });
 
-  it('preserves the captured Other selection and short-draft submission sequence', async () => {
+  it('preserves the Other selection and short-draft submission sequence', async () => {
     const { io, writes } = scenario(['open-120x40', 'other-120x40', 'typed-120x40'].map(live));
     expect(await submitCodexFollowUp(io, liveColor, 'purple please', [liveColor, liveShade])).toBe(true);
     expect(writes).toEqual(['4', '\x1b[200~purple please\x1b[201~', '\r']);
@@ -145,17 +145,17 @@ describe('live Codex 0.166 follow-up delivery', () => {
   });
 });
 
-describe('Codex 0.174 live follow-up queue with a framed composer', () => {
-  // Live 120x40 captures; the question text is replaced with neutral text, rows and frame are as captured.
-  const framed = (name: string): string[] => readFileSync(new URL(`../../../core/src/feed/codex/__fixtures__/prompts/follow-up-0.174-framed-${name}.txt`, import.meta.url), 'utf8').split('\n');
+describe('follow-up queue with a framed composer', () => {
+  // Synthetic 120x40 screens: the composer sits between two rule rows.
+  const framed = (name: string): string[] => codexScreen(`follow-up-framed-${name}`);
   const asked: FeedQuestion = {
-    question: 'В этом каталоге нет примеров входных данных. Есть ли ссылка на тестовый набор, где можно запустить сборку и сформировать отчёт, и тестовый доступ к стенду для проверки результата? Если есть, пришлите их здесь. Остальные разделы проверяю параллельно.',
+    question: 'Is there a sample dataset we can use to run the build and produce the report, and test access to the stand to check the result? If there is, send them here. The other sections are checked in parallel.',
     header: null, options: [], multiSelect: false,
   };
-  const answer = 'создай тестовый набор прямо на стенде, доступ к стенду открыт';
+  const answer = 'create it on the stand, access is open';
 
   it('opens the collapsed queue and submits the verified free-text answer', async () => {
-    // The typed frame lasted about 50 ms live; it is the captured open editor with the draft the live trace read.
+    // The typed frame is the open editor with the draft in place of the placeholder.
     const typed = framed('open-120x40').map(line => line === '  Type your answer' ? '  ' + answer : line);
     const { io, writes } = scenario([framed('collapsed-120x40'), framed('open-120x40'), typed]);
     expect(await submitCodexFollowUp(io, asked, answer, [asked])).toBe(true);
