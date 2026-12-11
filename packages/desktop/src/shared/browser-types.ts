@@ -367,6 +367,9 @@ export interface BrowserApi {
   panelDrop(workKey: string, ownerKey: string): Promise<void>;
 }
 
+/** Кадр зеркала страницы сервиса (`browser:page-frame`). Следующий кадр main шлёт после `browser:page-frame-ack` с этим `seq`. */
+export interface PageFrame { workKey: string; pageId: string; seq: number; jpeg: Uint8Array }
+
 /** Ввод человека на зеркале страницы. `fx`, `fy` — доли кадра. `modifiers`: Alt 1, Control 2, Meta 4, Shift 8. */
 export type PageInputEvent =
   | { kind: 'mouse'; type: 'move' | 'down' | 'up'; fx: number; fy: number; button: 0 | 1 | 2; buttons: number; clickCount: number; modifiers: number }
