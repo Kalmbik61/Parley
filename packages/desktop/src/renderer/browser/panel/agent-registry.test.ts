@@ -13,6 +13,7 @@ import { emptyLayout, openTab } from '../../layout/tree.js';
 import { createFakeBridge, type FakeBridge } from '../../test-utils/fake-bridge.js';
 import { pausePanel } from './actions.js';
 import { reportAgentPage, resetAgentRegistry, startAgentRegistry } from './agent-registry.js';
+import { setServicePath } from './service-path.js';
 
 const WORK = '/tmp/proj w-01';
 const OWNER: BrowserOwner = { kind: 'session', sessionId: 's-01' };
@@ -149,5 +150,18 @@ describe('humanBusy страницы (этап D)', () => {
     reportAgentPage(bridge, WORK, OWNER, 'bp-aaaaaa', 7, true, false);
     expect(pageRegistrations()).toHaveLength(before + 2);
     expect(pageRegistrations().at(-1)).not.toHaveProperty('humanBusy');
+  });
+});
+
+describe('путь страниц сервиса', () => {
+  afterEach(() => setServicePath(null));
+
+  it('при включённом пути sync и reportAgentPage не зовут registerTab', () => {
+    // Подписка стартовала в beforeEach и уже отправила `hello`: считаем только то, что идёт после включения пути.
+    const before = registrations().length;
+    setServicePath(bridge);
+    hydrateWithPanel(['bp-aaaaaa']);
+    reportAgentPage(bridge, WORK, OWNER, 'bp-aaaaaa', 7, true);
+    expect(registrations()).toHaveLength(before);
   });
 });

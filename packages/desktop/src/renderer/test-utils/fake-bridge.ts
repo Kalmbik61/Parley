@@ -31,6 +31,8 @@ import type {
   ContextInput,
   PickResult,
   SavedContext,
+  ServicePagesSnapshot,
+  ServicePageState,
 } from '../../shared/browser-types.js';
 import { contextLabel } from '../../shared/context-markdown.js';
 import type { ActionId } from '../../shared/keybindings.js';
@@ -249,6 +251,10 @@ export interface FakeBridge extends ParleyBridge {
   emitAgentOpenTab(e: AgentOpenTab): void;
   /** Агент действует на странице: событие `browser:agent-activity` слушателям `browser.onAgentActivity` (этап C). */
   emitAgentActivity(e: AgentActivity): void;
+  /** Снимок панелей работы: событие `browser:pages-changed` слушателям `browser.onPagesChanged` (страницы сервиса). */
+  emitPagesChanged(snapshot: ServicePagesSnapshot): void;
+  /** Состояние страницы сервиса: событие `browser:page-state` слушателям `browser.onPageState`. */
+  emitPageState(state: ServicePageState): void;
   /** Агент поменял размер страницы: событие `browser:agent-resize` слушателям `browser.onAgentResize` (этап D). */
   emitAgentResize(e: AgentResize): void;
   /** Страница просит логин и пароль: событие `browser:auth-request` слушателям `browser.onAuthRequest` (basic-auth). */
@@ -406,6 +412,8 @@ export function createFakeBridge(): FakeBridge {
   const browserFocusListeners = new Set<(e: { webContentsId: number }) => void>();
   const agentOpenTabListeners = new Set<(e: AgentOpenTab) => void>();
   const agentActivityListeners = new Set<(e: AgentActivity) => void>();
+  const pagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
+  const pageStateListeners = new Set<(state: ServicePageState) => void>();
   const agentResizeListeners = new Set<(e: AgentResize) => void>();
   const authRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
   const authCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
@@ -628,6 +636,12 @@ export function createFakeBridge(): FakeBridge {
     },
     emitAgentActivity: (e) => {
       for (const listener of agentActivityListeners) listener(e);
+    },
+    emitPagesChanged: (snapshot) => {
+      for (const listener of pagesChangedListeners) listener(snapshot);
+    },
+    emitPageState: (state) => {
+      for (const listener of pageStateListeners) listener(state);
     },
     emitAuthRequest: (e) => {
       for (const listener of authRequestListeners) listener(e);
@@ -872,14 +886,20 @@ export function createFakeBridge(): FakeBridge {
       agentFocusReady: async (id, ok) => {
         browserCalls.push({ method: 'agentFocusReady', args: [id, ok] });
       },
-      // Страницы сервиса: окно их ещё не читает — заглушки выключенного пути.
+      // Страницы сервиса: ответы — заглушки выключенного пути, тесты подменяют их сами; события идут через emitPagesChanged / emitPageState.
       servicePages: async () => false,
       pagesOf: async (workKey) => ({ workKey, panels: {} }),
       pageStateOf: async () => {
         throw new Error('unknown browser page');
       },
-      onPagesChanged: () => () => {},
-      onPageState: () => () => {},
+      onPagesChanged: (listener) => {
+        pagesChangedListeners.add(listener);
+        return () => pagesChangedListeners.delete(listener);
+      },
+      onPageState: (listener) => {
+        pageStateListeners.add(listener);
+        return () => pageStateListeners.delete(listener);
+      },
       pageOpen: async () => ({ ok: false, reason: 'unknown' }),
       pageClose: async () => ({ ok: false, reason: 'unknown' }),
       pageCommand: async () => ({ ok: false, reason: 'unknown' }),

@@ -155,6 +155,26 @@ export function handleAgentOpenTab(event: AgentOpenTab): AgentOpenTabResult {
 }
 
 /**
+ * Агент открыл страницу (`browser_open`) на пути страниц сервиса: то же, что делает `handleAgentOpenTab`, но страница уже
+ * стоит в панели — её принёс снимок main. Страница становится активной, панель открывается, фокус клавиатуры, активная
+ * вкладка, группа и работа окна не меняются; вид хозяина не на экране — тост «… opened … Show».
+ */
+export function agentOpenedPage(workKey: string, pageId: string, session: string): void {
+  const layout = useLayoutStore.getState().layouts[workKey];
+  const owner = layout === undefined ? null : ownerOfPage(layout, pageId);
+  if (layout === undefined || owner === null) return;
+  run(workKey, (current) => setPanelOpen(activatePanelPage(current, owner, pageId), owner, true));
+  const key = panelRuntimeKey(workKey, owner);
+  const runtime = usePanelRuntime.getState();
+  runtime.touch(key);
+  if (runtime.hosts[key] !== undefined) return;
+  const url = panelOf(layout, owner)?.pages.find((page) => page.id === pageId)?.url ?? '';
+  toast(S.browser.panel.agentOpened(session, shortAddress(url)), {
+    action: { label: S.browser.panel.agentShow, onClick: () => showPanelPage(workKey, owner, pageId) },
+  });
+}
+
+/**
  * `browser_close` (тот же канал, `closePage`): закрывает страницу, которую открыл агент, как крестик человека на вкладке
  * страницы (`closePanelPage`: активной становится сосед, последняя уносит панель). Страница человека (нет `openedBy`) —
  * `not_agent`; такой страницы в панели нет — `no_page`. Фокус, активная вкладка и работа окна не меняются.

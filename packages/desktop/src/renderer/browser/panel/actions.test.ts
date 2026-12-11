@@ -6,13 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import type { BrowserOwner, WorkLayout } from '../../../shared/layout-types.js';
 import { EMPTY_HISTORY } from '../../layout/history.js';
-import { panelOf } from '../../layout/panels.js';
+import { activatePanelPage, addPanelPage, panelOf, setPanelOpen } from '../../layout/panels.js';
 import { useLayoutStore } from '../../layout/store.js';
 import { emptyLayout, findTab, groups, openTab, PANEL_LIMITS } from '../../layout/tree.js';
 import { wantsAddressFocus } from '../store.js';
 import { panelRuntimeKey, usePanelRuntime } from './runtime.js';
 import {
   activatePage,
+  agentOpenedPage,
   addBlankPage,
   closePage,
   closePanel,
@@ -386,5 +387,47 @@ describe('тост агента «Show» (спека браузера 5.1, 5.2)'
     usePanelRuntime.setState({ usedAt: {} });
     handleAgentOpenTab(event('http://localhost:5173/'));
     expect(usePanelRuntime.getState().usedAt[panelRuntimeKey(KEY, CHAT)]).toBeGreaterThan(0);
+  });
+});
+
+describe('agentOpenedPage — агент открыл страницу на пути страниц сервиса', () => {
+  /** Панель CHAT с двумя страницами: активна первая, панель закрыта; адрес второй — с путём и параметрами. */
+  function withPanel(): void {
+    let layout = baseLayout();
+    layout = addPanelPage(layout, CHAT, { id: 'bp-aaaaaa', url: 'http://localhost:3000/' }).layout;
+    layout = addPanelPage(layout, CHAT, { id: 'bp-bbbbbb', url: 'http://localhost:5173/app?x=1' }).layout;
+    setLayout(setPanelOpen(activatePanelPage(layout, CHAT, 'bp-aaaaaa'), CHAT, false));
+  }
+
+  afterEach(() => usePanelRuntime.getState().unmountHost(panelRuntimeKey(KEY, CHAT)));
+
+  it('страница активна, панель открыта; вид хозяина не на экране — тост с действием «Show»', () => {
+    withPanel();
+    const before = layoutNow();
+    agentOpenedPage(KEY, 'bp-bbbbbb', 'S01');
+    expect(panelNow()).toMatchObject({ open: true, active: 'bp-bbbbbb' });
+    expect(layoutNow().activeGroupId).toBe(before.activeGroupId);
+    expect(layoutNow().root).toEqual(before.root);
+    expect(toast).toHaveBeenCalledTimes(1);
+    const [text, options] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void } }];
+    expect(text).toBe('S01 opened localhost:5173');
+    expect(options.action.label).toBe('Show');
+  });
+
+  it('вид хозяина на экране — тоста нет', () => {
+    withPanel();
+    usePanelRuntime.getState().mountHost(panelRuntimeKey(KEY, CHAT), false);
+    agentOpenedPage(KEY, 'bp-bbbbbb', 'S01');
+    expect(panelNow()).toMatchObject({ open: true, active: 'bp-bbbbbb' });
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('неизвестная страница и неизвестная работа — ничего', () => {
+    withPanel();
+    const before = layoutNow();
+    agentOpenedPage(KEY, 'bp-nope00', 'S01');
+    agentOpenedPage('/tmp/other', 'bp-bbbbbb', 'S01');
+    expect(layoutNow()).toBe(before);
+    expect(toast).not.toHaveBeenCalled();
   });
 });
