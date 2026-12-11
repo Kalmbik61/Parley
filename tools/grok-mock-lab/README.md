@@ -90,12 +90,14 @@ sign-in Terminal and leave a shared live TUI unverified until the same-ID,
 live-update and input-handoff smoke succeeds.
 
 
-## Captured wire shapes
+## Observed wire shapes
 
 [`clean-macos-arm64.jsonl`](fixtures/clean-macos-arm64.jsonl) has the complete
-18-frame keyless exchange. [`custom-model-macos-arm64.jsonl`](fixtures/custom-model-macos-arm64.jsonl)
-has 258 frames from the real CLI with scripted inference. Its `restart`
-connection is a new process using the same disposable home and session ID.
+18-frame keyless exchange. The recording of the scripted-inference run is not
+kept in the repository; `packages/host/src/feed/feed-service-grok.test.ts`
+rebuilds the same sequence of frames by hand. The table lists what the run
+showed. Its restart was a new process using the same disposable home and
+session ID.
 
 | Scenario | Observed with the local model |
 | --- | --- |

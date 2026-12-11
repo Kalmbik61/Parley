@@ -1,5 +1,4 @@
 import { mkdtemp, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FeedDecision } from '@parley/core';
@@ -15,9 +14,20 @@ const ref: SessionRef = { projectPath: '/tmp/project', workId: 'w-01', sessionId
 const sessionId = 'session_00000000-0000-4000-8000-000000000001';
 const nextId = 'session_00000000-0000-4000-8000-000000000002';
 const poll = { interval: 20, timeout: 2_000 };
-// Stock Kimi Code 2.8.1 dialog/context rows; welcome banners and generated paths omitted.
-const captures: Record<string, string[]> = JSON.parse(readFileSync(
-  new URL('../../test/kimi-cache-hint-captures.json', import.meta.url), 'utf8'));
+// Rows of the stock Kimi Code 2.8.1 cache hint at a terminal width; a row longer than the width ends in `...`.
+const captures: Record<string, string[]> = Object.fromEntries([48, 64, 80, 110].map(width => {
+  const fit = (row: string) => row.length > width - 1 ? row.slice(0, width - 4) + '...' : row;
+  const rule = ' ' + '─'.repeat(width - 2);
+  const context = 'context: 1% (83/32k)';
+  return [width, [
+    ' ● Local reply.', '', rule,
+    '  This session has been idle for 1m and is ~83 tokens.', '  ↑↓ navigate · Enter select · Esc cancel', ' ',
+    `  ${cacheCost}`,
+    ...cacheChoices.map((label, i) => `   ${i === 0 ? '❯' : ' '} ${label}` +
+      (cacheDescriptions[i] ? ' '.repeat(24 - label.length) + cacheDescriptions[i] : '')),
+    ' ', rule, ' '.repeat(width - 1 - context.length) + context,
+  ].map(fit)];
+}));
 
 it.each([48, 64, 80, 110])('recognizes the stock %i-column cache hint with its visible title and full warning', width => {
   const title = width === 48 ? 'This session has been idle for 1m and is ~...'

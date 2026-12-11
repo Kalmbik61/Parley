@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { feedDecision, feedItem, type SessionRef } from '@parley/protocol';
@@ -10,7 +10,6 @@ import { createFeedService, type FeedService } from './feed-service.js';
 
 const run = 'test-generation';
 const sessionId = '<uuid-3>';
-const fixture = new URL('../../../../tools/grok-mock-lab/fixtures/custom-model-macos-arm64.jsonl', import.meta.url);
 const pending = async (feed: FeedService, ref: SessionRef) =>
   (await feed.snapshot(ref, undefined, 'attention')).items.filter((item): item is FeedCard =>
     'cardId' in item && item.state === 'pending');
@@ -74,10 +73,95 @@ it('projects one Terminal turn into the feed and ignores a repeated frame', asyn
   });
 });
 
-it('projects the real Grok fixture through feedService and settles each reverse request once', async () => {
+/**
+ * The wire of one session with a mock model, written by hand: nine turns that ask for an MCP tool, a rejected and an
+ * allowed write, two questions, two plan reviews (returned, then approved) and a cancelled turn.
+ */
+function wireFrames(): WireFrame[] {
+  const rows: WireFrame[] = [];
+  const toCli = (message: WireFrame['message']) => rows.push({ connection: 'custom', direction: 'to-cli', message });
+  const fromCli = (message: WireFrame['message']) => rows.push({ connection: 'custom', direction: 'from-cli', message });
+  let events = 0;
+  let reverse = 0;
+  let promptRpc = 10;
+  const update = (promptId: string, body: Record<string, unknown>) => fromCli({ method: 'session/update', params: {
+    sessionId, update: body, _meta: { eventId: `${sessionId}-${++events}`, promptId } } });
+  const reply = (promptId: string) => ['lab ', 'reply'].forEach(text =>
+    update(promptId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }));
+  const call = (promptId: string, toolCallId: string, title: string, rawInput: Record<string, unknown>) =>
+    update(promptId, { sessionUpdate: 'tool_call', toolCallId, title, rawInput });
+  const progress = (promptId: string, toolCallId: string, body: Record<string, unknown>) =>
+    update(promptId, { sessionUpdate: 'tool_call_update', toolCallId, ...body });
+  /** A reverse request of the CLI and the answer it gets. */
+  const ask = (method: string, params: Record<string, unknown>, answer: Record<string, unknown>) => {
+    const id = reverse++;
+    fromCli({ id, method, params: { sessionId, ...params } });
+    toCli({ id, result: answer });
+  };
+  const permission = (toolCall: Record<string, unknown>, optionId: string) => ask('session/request_permission', { toolCall, options: [
+    { optionId: 'allow-always', name: 'Always allow', kind: 'allow_always' },
+    { optionId: 'allow-once', name: 'Yes', kind: 'allow_once' },
+    { optionId: 'reject-once', name: 'No', kind: 'reject_once' },
+  ] }, { outcome: { outcome: 'selected', optionId } });
+  const turn = (text: string, body: (promptId: string) => void, stopReason = 'end_turn') => {
+    const id = promptRpc++;
+    const promptId = `prompt-${id}`;
+    toCli({ id, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text }] } });
+    body(promptId);
+    update(promptId, { sessionUpdate: 'turn_completed', prompt_id: promptId, stop_reason: stopReason });
+    fromCli({ id, result: { stopReason } });
+  };
+  const write = (name: string, content: string, accept: boolean) => (promptId: string) => {
+    const toolCall = { toolCallId: `call-${name}`, kind: 'edit', title: `Write \`${name}\``,
+      rawInput: { variant: 'Write', file_path: name, content } };
+    call(promptId, toolCall.toolCallId, 'write', { file_path: name, content });
+    progress(promptId, toolCall.toolCallId, { kind: 'edit', title: toolCall.title, rawInput: toolCall.rawInput,
+      content: [{ type: 'diff', path: name, oldText: '', newText: content }] });
+    permission(toolCall, accept ? 'allow-once' : 'reject-once');
+    progress(promptId, toolCall.toolCallId, accept ? { status: 'completed' } : { status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: 'User rejected the execution for tool `write`' } }] });
+    if (accept) reply(promptId);
+  };
+  const colors = [{ label: 'Blue', description: 'Blue color' }, { label: 'Red', description: 'Red color' }];
+  const choice = (name: string, answer: string) => (promptId: string) => {
+    const questions = [{ question: 'Which color?', options: colors, multiSelect: false }];
+    call(promptId, `call-${name}`, 'ask_user_question', { questions });
+    ask('_x.ai/ask_user_question', { toolCallId: `call-${name}`, questions, mode: 'default' },
+      { outcome: 'accepted', answers: { 'Which color?': answer }, annotations: {} });
+    progress(promptId, `call-${name}`, { status: 'completed' });
+    reply(promptId);
+  };
+  const plan = (name: string, planContent: string, answer: Record<string, unknown>) => (promptId: string) => {
+    call(promptId, `call-${name}`, 'exit_plan_mode', {});
+    ask('_x.ai/exit_plan_mode', { toolCallId: `call-${name}`, planContent }, answer);
+    progress(promptId, `call-${name}`, { status: 'completed' });
+    reply(promptId);
+  };
+
+  turn('lab:mcp', promptId => {
+    const toolCall = { toolCallId: 'call-mcp', kind: 'other', title: 'lab_mcp__lab_ping',
+      rawInput: { variant: 'UseTool', tool_name: 'lab_mcp__lab_ping', tool_input: {} } };
+    call(promptId, toolCall.toolCallId, 'use_tool', { tool_name: 'lab_mcp__lab_ping', tool_input: {} });
+    progress(promptId, toolCall.toolCallId, { kind: toolCall.kind, title: toolCall.title, rawInput: toolCall.rawInput });
+    permission(toolCall, 'allow-once');
+    progress(promptId, toolCall.toolCallId, { status: 'completed',
+      rawOutput: { type: 'MCP', tool_name: 'lab_ping', server_name: 'lab_mcp', output: { OkayOutput: 'lab-mcp-ok' } } });
+    reply(promptId);
+  });
+  turn('lab:second', reply);
+  turn('lab:deny', write('deny.txt', 'denied', false), 'cancelled');
+  turn('lab:allow', write('allow.txt', 'allowed', true));
+  turn('lab:choice', choice('choice', 'Blue'));
+  turn('lab:free', choice('free', 'Sea green'));
+  turn('lab:plan-draft', plan('plan-draft', '# Lab plan\n- Check lab.\n', { outcome: 'cancelled', feedback: 'Add a test step.' }));
+  turn('lab:plan-revised', plan('plan-revised', '# Lab plan\n- Check lab.\n- Add a test step.\n', { outcome: 'approved' }));
+  turn('lab:cancel', () => {}, 'cancelled');
+  return rows;
+}
+
+it('projects a Grok session wire through feedService and settles each reverse request once', async () => {
   await withProject(async ref => {
-    const frames = (await readFile(fixture, 'utf8')).trim().split('\n')
-      .map(line => JSON.parse(line) as WireFrame).filter(row => row.connection === 'custom');
+    const frames = wireFrames();
     const feed = createFeedService(fakeFeedDeps([{ ref, provider: 'grok', providerSessionId: sessionId }]).deps,
       { imagesDir: path.join(ref.projectPath, 'images') });
     const client = fakeClient();
@@ -278,7 +362,6 @@ it('falls back to cold ACP history once, rejects other session updates, and clos
   });
 });
 
-const recordedLoad = new URL('./fixtures/grok-load-macos-arm64.jsonl', import.meta.url);
 const firstContext = 'private FirstContext marker';
 function doneReplay(eventId: string, promptId: string): GrokSessionUpdate {
   return { phase: 'history', sessionId, meta: { eventId, isReplay: true },
@@ -296,22 +379,28 @@ function syntheticReplay(prompt: string, text: string, index: number): GrokSessi
   ];
 }
 
-// Signed Grok 1.0.92 session/load capture against the mock model. The two archived
-// prompts and the first external prompt intentionally have identical words.
-async function replayCapture() {
-  const rows = (await readFile(recordedLoad, 'utf8')).trim().split('\n')
-    .map(line => JSON.parse(line) as WireFrame);
-  const updates = rows.flatMap(({ message }) => message.params?.update === undefined ? [] : [{
-    phase: 'history', sessionId: message.params.sessionId, update: message.params.update, meta: message.params._meta,
-  } as GrokSessionUpdate]);
-  const result = rows.find(row => row.message.result !== undefined)?.message.result as
-    { _meta?: { 'x.ai/session/turnCount': number } } | undefined;
-  return { updates, count: result!._meta!['x.ai/session/turnCount'] };
+// A session/load replay of four archived turns, as Grok sends it. The two archived prompts and the first external
+// prompt intentionally have identical words.
+function replayCapture() {
+  const texts = [`${firstContext}\n\nlab:repeat`, 'lab:repeat', 'lab:repeat', 'lab:after-terminal'];
+  const updates = texts.flatMap((prompt, index): GrokSessionUpdate[] => {
+    const promptId = `prompt-${index}`;
+    const replay = (eventId: string) => ({ eventId, isReplay: true });
+    return [
+      { phase: 'history', sessionId, meta: replay(`${sessionId}-${index * 3}`),
+        update: { sessionUpdate: 'user_message_chunk', _meta: { modelId: 'lab', promptIndex: index }, content: { type: 'text', text: prompt } } },
+      { phase: 'history', sessionId, meta: { ...replay(`${sessionId}-${index * 3 + 1}`), promptId },
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'lab reply' } } },
+      { phase: 'history', sessionId, meta: replay(`${sessionId}-${index * 3 + 2}`),
+        update: { sessionUpdate: 'turn_completed', prompt_id: promptId, stop_reason: 'end_turn' } },
+    ];
+  });
+  return { updates, count: texts.length };
 }
 
 it.each(['explicit', 'indexed'] as const)('merges only the external suffix and preserves rich Chat rows across restart (%s)', async shape => {
   await withProject(async ref => {
-    const { updates: recorded, count } = await replayCapture();
+    const { updates: recorded, count } = replayCapture();
     const updates = shape === 'explicit' ? recorded : recorded.filter(update => update.update.sessionUpdate !== 'turn_completed');
     const registration = { ref, provider: 'grok', providerSessionId: sessionId };
     const fakes = fakeFeedDeps([{ ref, provider: 'grok' }]);
