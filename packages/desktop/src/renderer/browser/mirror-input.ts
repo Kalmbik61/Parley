@@ -113,6 +113,9 @@ export function keyDownDecision(event: KeyInput): KeyDecision {
   // 1. Составной ввод и мёртвые клавиши: страница их не получает, итог придёт событием `compositionend`.
   if (event.isComposing || event.key === 'Dead' || event.key === 'Process') return { kind: 'window' };
 
+  // Сама клавиша ⌘ странице не уходит ни вниз, ни вверх: у её keyup `metaKey` уже снят, и страница получила бы отпускание нажатой не ею клавиши. ⌘ она видит только битом `modifiers` сочетаний правки.
+  if (event.key === 'Meta') return { kind: 'window' };
+
   // 2. Действия окна, которые живут только у страницы (поиск, масштаб, DevTools…).
   for (const action of ACTIONS) {
     if (action.when === 'browser' && action.keys !== null && matchesAccelerator(action.keys, event)) {

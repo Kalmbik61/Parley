@@ -192,6 +192,11 @@ describe('keyDownDecision — окно', () => {
     expect(keyDownDecision(key({ key: 'Process', keyCode: 229 }))).toEqual({ kind: 'window' });
   });
 
+  it('сама клавиша ⌘ — окно; одинокий Shift по-прежнему странице', () => {
+    expect(keyDownDecision(key({ key: 'Meta', code: 'MetaLeft', keyCode: 91, metaKey: true }))).toEqual({ kind: 'window' });
+    expect(pageModifiers(keyDownDecision(key({ key: 'Shift', code: 'ShiftLeft', keyCode: 16, shiftKey: true })))).toBe(8);
+  });
+
   it('поля, которые main отклонил бы, — окно: длинный key, длинный code, чужой keyCode, пустой key', () => {
     expect(keyDownDecision(key({ key: 'x'.repeat(33) }))).toEqual({ kind: 'window' });
     expect(keyDownDecision(key({ code: 'x'.repeat(33) }))).toEqual({ kind: 'window' });
@@ -222,6 +227,10 @@ describe('keyUpInput', () => {
   it('для ⌘V и ⌘S — null', () => {
     expect(keyUpInput(key({ key: 'v', code: 'KeyV', metaKey: true }))).toBeNull();
     expect(keyUpInput(key({ key: 's', code: 'KeyS', metaKey: true }))).toBeNull();
+  });
+
+  it('отпускание самой клавиши ⌘ (metaKey уже снят) — null', () => {
+    expect(keyUpInput(key({ key: 'Meta', code: 'MetaLeft', keyCode: 91, metaKey: false }))).toBeNull();
   });
 
   it('для действия окна (⌘F) и составного ввода — null', () => {
