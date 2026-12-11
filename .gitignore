@@ -6,6 +6,8 @@ claude-export/
 .omc/sessions/
 .DS_Store
 files.zip
+# Local OpenCode lab recordings are not repository fixtures.
+tools/opencode-mock-lab/recorded/
 .parley/
 .harnas/
 packages/desktop/out/
@@ -20,6 +22,3 @@ test-results/
 **/.omc/state/
 # Снимок релизов для сайта: его пишет workflow Pages (см. site/README.md), в git он не нужен.
 site/releases.json
-
-# Local OpenCode lab recordings are not repository fixtures.
-tools/opencode-mock-lab/recorded/
