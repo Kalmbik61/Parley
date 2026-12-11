@@ -217,6 +217,94 @@ describe('Card side panel', () => {
   });
 
   const runRef = { projectPath: '/work', workId: 'w-01', sessionId: 's-01' };
+
+  /** Работающий запуск карточки `/p` и всё, что спрашивает форма замены агента. */
+  function setUpChange(state: 'waiting' | 'running' | 'needs-you') {
+    const work = makeWork('w-01', { projectPath: '/work', sessions: [makeSession('s-01', 'Run')] });
+    useWorksStore.setState({ entries: [work, makeWork('w-02', { projectPath: '/p' })] });
+    putDispatch({ agent, state, workProjectPath: '/work', ...(state === 'waiting' ? {} : { runRef: 'w-01/s-01' }) });
+    const taken = { ...snap('/p', [{ state: 'in-progress' }]), version: 'v2' };
+    const answers: Record<string, unknown> = {
+      'providers.list': { providers: [{ id: 'claude', label: 'Claude', available: true, agentModes: { session: { ok: true } } }] },
+      'agents.list': { agents: [{ ...agent, id: 'parley:replacer', stem: 'replacer', name: 'Replacement', provider: 'claude' }], modesReady: ['session'] },
+      'worktrees.available': { available: false },
+      'board.dispatch.list': [],
+      'sessions.close': { ok: true },
+      'backlog.get': taken,
+      'backlog.move': { ...snap('/p', [{ state: 'backlog' }]), version: 'v3' },
+    };
+    bridge.call.mockImplementation(async (method: string) => answers[method]);
+    return answers;
+  }
+  const writes = () => bridge.call.mock.calls.filter(([method]) =>
+    ['sessions.close', 'board.dispatch.cancel', 'backlog.move', 'board.dispatch.delegate'].includes(method as string));
+  async function delegateReplacement() {
+    fireEvent.click(await screen.findByRole('button', { name: /Replacement/ }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.dispatch.delegateGo })); });
+  }
+  const delegated = ['board.dispatch.delegate', { projectPath: '/p', workProjectPath: '/p', workId: 'w-02', cardId: 'b-001',
+    target: { kind: 'role', role: 'parley:replacer' }, provider: 'claude', model: null, worktree: false }];
+
+  it.each(['running', 'needs-you'] as const)('Change agent в состоянии %s спрашивает, закрывает сессию записи и только потом назначает', async state => {
+    setUpChange(state);
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'in-progress' }} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    expect(screen.getByText(S.board.stopRunConfirm)).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: S.board.dispatch.delegateTitle })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: S.board.cancel }));
+    expect(screen.queryByText(S.board.stopRunConfirm)).toBeNull();
+    expect(writes()).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    expect(screen.getByRole('dialog', { name: S.board.dispatch.delegateTitle })).toBeTruthy();
+    // Прежний агент работает, пока человек выбирает замену.
+    expect(writes()).toEqual([]);
+    await delegateReplacement();
+    expect(writes()).toEqual([
+      ['sessions.close', { ref: runRef }],
+      ['backlog.move', { projectPath: '/p', id: 'b-001', version: 'v2', to: 'backlog' }],
+      delegated,
+    ]);
+  });
+
+  it('Change agent не двигает карточку, которую хост уже вернул после закрытия сессии', async () => {
+    const answers = setUpChange('running');
+    answers['backlog.get'] = { ...snap('/p', [{ state: 'backlog' }]), version: 'v2' };
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'in-progress' }} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    await delegateReplacement();
+    expect(writes()).toEqual([['sessions.close', { ref: runRef }], delegated]);
+  });
+
+  it('Change agent: сессия не закрылась — новый агент не назначается', async () => {
+    const answers = setUpChange('running');
+    bridge.call.mockImplementation(async (method: string) => {
+      if (method === 'sessions.close') throw new Error('no');
+      return answers[method];
+    });
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'in-progress' }} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    await delegateReplacement();
+    expect(writes()).toEqual([['sessions.close', { ref: runRef }]]);
+    expect(toast).toHaveBeenCalledWith(S.board.failed);
+  });
+
+  it('Change agent: запуск начался, пока выбирали замену, — сначала вопрос об остановке', async () => {
+    const answers = setUpChange('waiting');
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: S.board.changeAgent }));
+    fireEvent.click(await screen.findByRole('button', { name: /Replacement/ }));
+    act(() => putDispatch({ agent, state: 'running', workProjectPath: '/work', runRef: 'w-01/s-01' }));
+    // Перечитывание списка после отказа отдаёт ту же работающую запись.
+    answers['board.dispatch.list'] = useDispatchStore.getState().rows.get('/p');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: S.board.dispatch.delegateGo })); });
+    expect(writes()).toEqual([]);
+    expect(screen.queryByRole('dialog', { name: S.board.dispatch.delegateTitle })).toBeNull();
+    expect(screen.getByText(S.board.stopRunConfirm)).toBeTruthy();
+  });
   const stepAt = '2026-12-08T10:00:00.000Z';
   const progress: ProgressResult = {
     revision: 1, availability: 'available', truncated: false,
@@ -337,9 +425,11 @@ describe('Card side panel', () => {
     const dialog = screen.getByRole('dialog');
     if (how === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' });
     else {
-      // Radix подключает обработчик pointerdown вне слоя после события открытия.
+      // Radix подключает обработчик pointerdown вне слоя после события открытия, а закрывает по следующему за ним click.
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-      fireEvent.pointerDown(document.querySelector('[data-card-panel-overlay]')!);
+      const overlay = document.querySelector('[data-card-panel-overlay]')!;
+      fireEvent.pointerDown(overlay);
+      fireEvent.click(overlay);
     }
     expect(onClose).toHaveBeenCalledTimes(1);
     view.rerender(<CardDialog bridge={bridge} card={null} target={null} onClose={onClose} />);

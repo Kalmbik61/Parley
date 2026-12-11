@@ -1,5 +1,6 @@
 /** Открытая карточка поверх доски: детали, назначение, действия и история. */
 import { sessionNeed } from '@parley/core/attention';
+import { backlogState } from '@parley/core/board-card';
 import { refKey } from '@parley/protocol';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
@@ -18,7 +19,7 @@ import { Input } from '../ui/input.js';
 import { Textarea } from '../ui/textarea.js';
 import { useHostSupports } from '../lib/capabilities.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
-import { deleteCard, editCard, ensureId, moveCard, moveCardToProject } from './board-actions.js';
+import { deleteCard, editCard, moveCard, moveCardToProject } from './board-actions.js';
 import { cardKey } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardProjects, useBoardStore } from './board-store.js';
@@ -46,9 +47,11 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
   const panel = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<{ title: string; details: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [changingAgent, setChangingAgent] = useState(false);
+  // `stopKey` — запуск, остановку которого человек подтвердил перед заменой агента; `null` — останавливать было нечего.
+  const [changingAgent, setChangingAgent] = useState<{ stopKey: string | null } | null>(null);
+  const [confirmChange, setConfirmChange] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState<string | null>(null);
-  const reset = (): void => { setEditing(null); setConfirmDelete(false); setChangingAgent(false); setConfirmStop(null); };
+  const reset = (): void => { setEditing(null); setConfirmDelete(false); setChangingAgent(null); setConfirmChange(null); setConfirmStop(null); };
   // Правка и подтверждение удаления принадлежат своей карточке: другая (или никакая) их не наследует.
   const key = card === null ? null : cardKey(card);
   const [shownKey, setShownKey] = useState(key);
@@ -81,9 +84,12 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
     ? { kind: 'session', ref: dispatchRef }
     : dispatch === null && target !== null && !target.gone && target.focus.kind === 'session' ? target.focus : null;
   const canCloseSession = useHostSupports('sessions.close');
-  const closeRef = canCloseSession && session?.lifecycle !== 'closed' &&
-    (alive?.state === 'running' || alive?.state === 'needs-you') ? dispatchRef : null;
+  const running = alive?.state === 'running' || alive?.state === 'needs-you';
+  const closeRef = canCloseSession && session?.lifecycle !== 'closed' && running ? dispatchRef : null;
   const stopKey = closeRef === null ? null : JSON.stringify([alive?.id, refKey(closeRef)]);
+  // Агент работает, а его сессию закрыть нечем (её нет в карте или хост не умеет): замена оставила бы двоих.
+  const unstoppable = running && closeRef === null && session?.lifecycle !== 'closed';
+  const askingChange = stopKey !== null && confirmChange === stopKey;
   const cancelRun = alive?.state === 'waiting' || alive?.state === 'starting' ? alive : null;
   const canAssign = dispatchSupported && card !== null && !card.project.inbox && (
     agent != null || (card.state === 'backlog' && dispatch === null)
@@ -216,13 +222,24 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
               )}
             </div>
             <DialogFooter className="flex-row flex-wrap justify-start sm:justify-start">
+              {askingChange ? (
+                <>
+                  <span className="w-full text-sm">{S.board.stopRunConfirm}</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setConfirmChange(null)}>{S.board.cancel}</Button>
+                  <Button type="button" variant="destructive" size="sm"
+                    onClick={() => { setConfirmChange(null); setChangingAgent({ stopKey }); }}>{S.board.changeAgent}</Button>
+                </>
+              ) : <>
               {!confirmDelete && card.state !== 'backlog' && (
                 <Button type="button" variant="outline" size="sm"
                   onClick={() => { void moveCard(bridge, card, 'backlog'); }}>{S.board.backToBacklog}</Button>
               )}
               {!confirmDelete && canAssign && (
-                <Button type="button" variant="outline" size="sm" disabled={alive?.state === 'returning'}
-                  onClick={() => setChangingAgent(true)}>
+                <Button type="button" variant="outline" size="sm" disabled={alive?.state === 'returning' || unstoppable}
+                  onClick={() => {
+                    if (stopKey === null) { setChangingAgent({ stopKey }); return; }
+                    setConfirmStop(null); setConfirmDelete(false); setConfirmChange(stopKey);
+                  }}>
                   {agent == null ? S.board.dispatch.assignAgent : S.board.changeAgent}
                 </Button>
               )}
@@ -240,17 +257,34 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
                   <Button type="button" variant="outline" size="sm" data-card-action="delete" onClick={() => setConfirmDelete(true)}>{S.board.delete}</Button>
                 </>
               )}
+              </>}
             </DialogFooter>
           </DialogPrimitive.Content>
-          {changingAgent && <DelegateDialog bridge={bridge} card={card} open onClose={() => setChangingAgent(false)}
+          {changingAgent !== null && <DelegateDialog bridge={bridge} card={card} open onClose={() => setChangingAgent(null)}
             agentsOnly
             beforeDelegate={async (cardId, version) => {
+              // Пока выбирали замену, запуск начался: без подтверждения его сессию не останавливаем.
+              if (unstoppable || (stopKey !== null && stopKey !== changingAgent.stopKey)) {
+                setChangingAgent(null);
+                setConfirmChange(stopKey);
+                throw { code: 'conflict', message: 'dispatch-started' };
+              }
+              const { projectPath } = card.project;
               // Не снимаем прежнее назначение, пока человек только выбирает замену.
               if (alive?.state === 'waiting' || alive?.state === 'starting') {
                 await bridge.call('board.dispatch.cancel', { rowId: alive.id });
               }
-              if (card.state !== 'backlog') {
-                const snapshot = await bridge.call('backlog.move', { projectPath: card.project.projectPath, id: cardId, version, to: 'backlog' });
+              let current = { state: card.state, version };
+              if (closeRef !== null) {
+                await bridge.call('sessions.close', { ref: closeRef });
+                // Хост мог уже сам вернуть карточку закрытой сессии: версия и колонка читаются заново.
+                const fresh = await bridge.call('backlog.get', { projectPath });
+                useBoardStore.getState().apply(fresh);
+                const row = fresh.items.find(entry => entry.id === cardId);
+                if (row !== undefined) current = { state: row.state ?? backlogState(row, { review: row.review }), version: fresh.version };
+              }
+              if (current.state !== 'backlog') {
+                const snapshot = await bridge.call('backlog.move', { projectPath, id: cardId, version: current.version, to: 'backlog' });
                 useBoardStore.getState().apply(snapshot);
               }
             }} />}
