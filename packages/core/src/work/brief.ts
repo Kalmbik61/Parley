@@ -1,12 +1,13 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { BRIEF_MAX_BYTES, CONTEXT_LIMITS, ContextBudgetError, assertWithinBudget, inlineOrRef, textHash } from './context-budget.js';
+import { sessionCircle, type CircleTie } from './circle.js';
 import { describeSeed } from './worktree-seed.js';
 import { storeLetterReads, type LetterReads } from './letter-store.js';
 import { isMember, isRoomArchived, liveLead } from './rooms.js';
 import { ensureStateDir } from './state-dir.js';
 import { readMap, workPaths } from './store.js';
-import { agentDecisions, participantLabel, sessionMention, threadMembersOf } from './thread.js';
+import { agentDecisions, participantLabel, sessionMention } from './thread.js';
 import { HUMAN, type WorkMap, type WorkSession } from './types.js';
 
 /**
@@ -17,7 +18,7 @@ import { HUMAN, type WorkMap, type WorkSession } from './types.js';
 const RULES =
   'Call `get_map` first. Answer a `question` with `send_message` and do not end a turn with one unanswered; do not answer a `note` or a `decision`; mark an agreement with one `kind: decision` message. Before finishing you must call `report`: it notifies your room lead, room owner or task giver; without it the result goes nowhere. Details: `read_guide`.';
 
-/** Сколько решений треда, коллег и источников контекста бриф называет сам; остальное — по ссылке на `get_map`. */
+/** Сколько последних решений, коллег и источников контекста бриф называет сам; остальное — по ссылке на `get_map`. */
 const MAX_DECISIONS = 5;
 const MAX_COLLEAGUES = 12;
 const MAX_SOURCES = 5;
@@ -67,6 +68,30 @@ export const discussionMemberRole = (mention: string): string =>
  */
 const clock = (at: string): string =>
   new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
+/** Связи круга, которые бриф называет отдельной строкой сессии (спека 2026-12-11, Р2): остальные видны в составе комнат. */
+const LINE_TIES: ReadonlySet<CircleTie> = new Set(['creator', 'created', 'swarm', 'owner']);
+
+/** Пометки связей коллеги в порядке `ties`; статуса среди них нет: он меняется чаще брифа. */
+function tieMarks(map: WorkMap, sessionId: string, mateId: string, ties: CircleTie[]): string[] {
+  return ties.flatMap((tie) => {
+    if (tie === 'creator') return ['created you'];
+    if (tie === 'created') return ['created by you'];
+    if (tie === 'swarm') {
+      const queen = map.swarms?.some(
+        (swarm) => swarm.endedAt === null && swarm.queen === mateId && swarm.members.some((member) => member.sessionId === sessionId),
+      );
+      return [queen ? 'swarm queen' : 'swarm member'];
+    }
+    if (tie === 'owner') {
+      const owned = map.rooms.filter(
+        (room) => !isRoomArchived(room) && room.ownerId === mateId && isMember(room, sessionId) && liveLead(map, room) === sessionId,
+      );
+      return [`owner of ${owned.map((room) => room.id).join(', ')}`];
+    }
+    return [];
+  });
+}
 
 function sessionOf(map: WorkMap, sessionId: string): WorkSession {
   const session = map.sessions.find((candidate) => candidate.id === sessionId);
@@ -147,10 +172,11 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
     }
   }
 
-  // Знакомство с коллегами и уже принятыми решениями треда (спецификация 5.2):
-  // без них сессия не знает, кому писать, и переспрашивает то, о чём в её
-  // группе договорились до неё. Пустые разделы не печатаются.
-  const colleagues = threadMembersOf(map, session.id).filter((id) => id !== session.id);
+  // Знакомство с коллегами и уже принятыми решениями (спецификация 5.2):
+  // без них сессия не знает, кому писать, и переспрашивает то, о чём
+  // договорились до неё. Коллеги — только круг сессии (спека 2026-12-11, Р2):
+  // посторонняя сессия бриф и его ревизию не меняет. Пустые разделы не печатаются.
+  const colleagues = sessionCircle(map, session.id).filter((member) => member.ties.some((tie) => LINE_TIES.has(tie)));
   // Комнаты, где сессия участник (этап 3, раздел 6.3): без них сессия узнаёт
   // о своих комнатах только из ответа `create_room`, а на резюме сессии в
   // брифе комната появляется у всех остальных участников.
@@ -168,17 +194,16 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
   }
   if (colleagues.length > 0 || rooms.length > 0) {
     lines.push('## Colleagues', '');
-    for (const id of colleagues.slice(0, MAX_COLLEAGUES)) {
+    for (const { id, ties } of colleagues.slice(0, MAX_COLLEAGUES)) {
       const mate = sessionOf(map, id);
-      // Пометки в одних скобках: «(parent, agent planner)» (спецификация 5.2).
+      // Пометки в одних скобках: «(created you, agent planner)» (спецификация 5.2).
       // Роль коллеги видна сразу — с планировщиком и с ревьюером говорят
       // по-разному, а лезть за этим в карту незачем.
       const marks = [
-        ...(id === session.parent ? ['parent'] : []),
+        ...tieMarks(map, session.id, id, ties),
         ...((mate.role == null && mate.agent == null) ? [] : [`agent ${mate.role ? `${mate.role.source}:${mate.role.name}` : mate.agent}`]),
       ];
-      const mark = marks.length === 0 ? '' : ` (${marks.join(', ')})`;
-      lines.push(`- ${mate.id} — ${field('label', mate.label, CONTEXT_LIMITS.label, `get_map {session: "${mate.id}"}`)}${mark}`);
+      lines.push(`- ${mate.id} — ${field('label', mate.label, CONTEXT_LIMITS.label, `get_map {session: "${mate.id}"}`)} (${marks.join(', ')})`);
     }
     if (colleagues.length > MAX_COLLEAGUES) {
       lines.push(`- … and ${colleagues.length - MAX_COLLEAGUES} more: get_map {field: "sessions"}`);
@@ -224,7 +249,7 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
     );
   }
 
-  // Решения треда — последние несколько со ссылкой на сообщение: полная история и текст, не влезший в бюджет,
+  // Решения своих комнат и личной переписки — последние несколько со ссылкой на сообщение: полная история и текст, не влезший в бюджет,
   // читаются через `get_map`, а не едут в каждом брифе.
   const decisions = agentDecisions(map, letters, session.id);
   const shown = decisions.slice(-MAX_DECISIONS);
@@ -234,7 +259,7 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
       total > shown.length
         ? ` (the last ${shown.length} of ${total}; earlier ones: get_map {field: "messages", kind: "decision"}; add room for a room)`
         : '';
-    lines.push(`## Thread decisions${note}`, '');
+    lines.push(`## Recent decisions${note}`, '');
     for (const decision of shown) {
       const who = participantLabel(map, decision.from);
       const text = field('decision', decision.text, CONTEXT_LIMITS.decision, `get_map {field: "message", id: "${decision.id}"}`);

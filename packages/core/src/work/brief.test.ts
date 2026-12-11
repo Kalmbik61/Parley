@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, briefRevisions, buildBrief as buildBriefOf, discussionMemberRole, loadBrief, memberRole, reconcileBrief, writeBrief } from './brief.js';
 import { BRIEF_MAX_BYTES, ContextBudgetError, contextBytes, textHash } from './context-budget.js';
 import { GUIDE_TOPICS, guideTopic } from './guide.js';
-import { addMessage, addSession } from './map.js';
+import { addMessage, addSession, removeSession } from './map.js';
 import { addRoom } from './rooms.js';
 import { createWork, readMap, updateMap, workPaths } from './store.js';
 import { mapLetterTx } from './letter-store.js';
@@ -45,11 +45,11 @@ function mapWithSessions(): WorkMap {
       provider: 'codex',
       label: 'бэкенд',
       task: 'Реализовать шаги 1–3 плана',
-      parent: null,
+      createdBy: 's-01',
       contextFrom: ['s-01'],
     },
     AT,
-  ).parent = 's-01';
+  );
   return map;
 }
 
@@ -110,7 +110,7 @@ describe('бриф сессии', () => {
 
     const brief = buildBrief(map, 's-02');
     expect(brief).not.toContain('Task:');
-    // Контекст родителя и правила — ради них бриф тихой сессии и собирается.
+    // Контекст источника и правила — ради них бриф тихой сессии и собирается.
     expect(brief).toContain('## Context');
     expect(brief).toContain('План готов: 5 шагов, миграции отдельно.');
     expect(brief).toContain('report');
@@ -136,14 +136,14 @@ describe('бриф сессии', () => {
   });
 });
 
-/** Тред родителя: у s-02 появляется брат-ревью и решение от s-01 (спецификация 5.2). */
+/** s-01 создала ещё и ревью s-03; у s-02 есть решение от s-01 (спецификация 5.2). */
 function mapWithThread(): WorkMap {
   const map = mapWithSessions();
   addSession(
     map,
-    { provider: 'claude', label: 'ревью', task: 'Проверить шаги 1–3', parent: null },
+    { provider: 'claude', label: 'ревью', task: 'Проверить шаги 1–3', createdBy: 's-01' },
     AT,
-  ).parent = 's-01';
+  );
   addMessage(
     map,
     { from: 's-01', to: ['s-02'], text: 'миграции отдельным PR', kind: 'decision' },
@@ -153,35 +153,35 @@ function mapWithThread(): WorkMap {
   return map;
 }
 
-describe('бриф: коллеги и решения треда', () => {
-  it('знакомит с участниками треда и помечает родителя', () => {
+describe('бриф: коллеги и решения', () => {
+  it('знакомит с создателем и помечает его; другая созданная им сессия — не коллега', () => {
     const brief = buildBrief(mapWithThread(), 's-02');
 
     expect(brief).toContain('## Colleagues');
-    expect(brief).toContain('- s-01 — план (parent)\n');
-    expect(brief).toContain('- s-03 — ревью\n');
+    expect(brief).toContain('- s-01 — план (created you)\n');
+    expect(brief).not.toContain('- s-03 —');
     // Статус живой и меняется чаще брифа: он в `get_map`, а не в ревизии брифа.
     expect(brief).not.toMatch(/: (done|pending|sleeping|active)\n/);
     // Сама сессия себе не коллега.
     expect(brief).not.toContain('- s-02 —');
   });
 
-  it('роль коллеги называется рядом с пометкой родителя', () => {
+  it('роль коллеги называется рядом с пометкой связи', () => {
     const map = mapWithThread();
     const plan = map.sessions[0];
     if (plan === undefined) throw new Error('нет сессии');
     plan.agent = 'planner';
 
-    const brief = buildBrief(map, 's-02');
-    expect(brief).toContain('- s-01 — план (parent, agent planner)\n');
-    // Без роли скобок не появляется: обычная сессия ничем не помечена.
-    expect(brief).toContain('- s-03 — ревью\n');
+    expect(buildBrief(map, 's-02')).toContain('- s-01 — план (created you, agent planner)\n');
+    // Без роли в скобках только связь.
+    expect(buildBrief(map, 's-01')).toContain('- s-03 — ревью (created by you)\n');
   });
 
-  it('несёт решения треда со временем и подписью, заметки и вопросы — нет', () => {
+  it('несёт решения со временем и подписью, заметки и вопросы — нет', () => {
     const brief = buildBrief(mapWithThread(), 's-02');
 
-    expect(brief).toContain('## Thread decisions');
+    expect(brief).toContain('## Recent decisions\n');
+    expect(brief).not.toContain('Thread decisions');
     expect(brief).toMatch(/- \d\d:\d\d план: "миграции отдельным PR"/);
     expect(brief).not.toContain('а где миграции?');
   });
@@ -193,14 +193,14 @@ describe('бриф: коллеги и решения треда', () => {
 
     const brief = buildBrief(map, 's-01');
     expect(brief).not.toContain('## Colleagues');
-    expect(brief).not.toContain('## Thread decisions');
+    expect(brief).not.toContain('## Recent decisions');
   });
 
   it('коллеги есть, решений нет — печатается только раздел коллег', () => {
     const brief = buildBrief(mapWithSessions(), 's-02');
 
     expect(brief).toContain('## Colleagues');
-    expect(brief).not.toContain('## Thread decisions');
+    expect(brief).not.toContain('## Recent decisions');
   });
 });
 
@@ -226,7 +226,7 @@ describe('бриф: комнаты', () => {
     expect(brief).toContain('human');
   });
 
-  it('нет ни треда, ни комнат — раздела «Коллеги» нет', () => {
+  it('нет ни связей, ни комнат — раздела «Коллеги» нет', () => {
     const map = mapWithSessions();
     map.sessions = map.sessions.slice(0, 1);
     map.messages = [];
@@ -235,10 +235,104 @@ describe('бриф: комнаты', () => {
     expect(brief).not.toContain('## Colleagues');
   });
 
-  it('комнат нет, но есть коллега по треду — раздел «Коллеги» есть, комнат в нём нет', () => {
+  it('комнат нет, но есть создатель — раздел «Коллеги» есть, комнат в нём нет', () => {
     const brief = buildBrief(mapWithSessions(), 's-02');
     expect(brief).toContain('## Colleagues');
     expect(brief).not.toMatch(/r-\d\d/);
+  });
+});
+
+describe('бриф: круг сессии (спека 2026-12-11, Р2)', () => {
+  /** Карта из `count` сессий-одиночек: ни `parent`, ни `createdBy`, ни комнат. */
+  function loners(count: number): WorkMap {
+    const map = mapWithSessions();
+    map.sessions = [];
+    // Счётчик id помнит сессии заготовки: без сброса первая одиночка не была бы s-01.
+    delete map.work.sessionSeq;
+    for (let at = 0; at < count; at += 1) addSession(map, { provider: 'claude', label: `сессия ${at}`, task: 'x' }, AT);
+    return map;
+  }
+
+  it('900 одиночек, 800 закрыты: у сессии без связей и комнат раздела «Коллеги» нет', () => {
+    const map = loners(900);
+    for (const session of map.sessions.slice(0, 800)) session.lifecycle = 'closed';
+
+    expect(buildBrief(map, 's-900')).not.toContain('## Colleagues');
+  });
+
+  it('у исполнителя — одна строка создателя и его комнаты; участники комнат строками не повторяются', () => {
+    const map = loners(5);
+    map.sessions[1]!.createdBy = 's-01';
+    addRoom(map, { title: 'Бэкенд', creator: 'human', members: ['s-02', 's-03', 's-04'], lead: 's-03' });
+
+    const brief = buildBrief(map, 's-02');
+    expect(brief).toContain('## Colleagues\n\n- s-01 — сессия 0 (created you)\n- r-01 "Бэкенд": сессия 2, сессия 3\n\n');
+    expect(brief).not.toMatch(/^- s-0[345] —/m);
+  });
+
+  it('участники роя помечены: королева у трутня, трутень у королевы', () => {
+    const map = loners(3);
+    map.swarms = [{
+      id: 'sw-01',
+      tag: 'Research',
+      creator: { kind: 'human' },
+      objective: 'Осмотреться',
+      queen: 's-01',
+      members: [
+        { sessionId: 's-01', role: 'queen', n: 1, addedAt: AT, handedAt: null },
+        { sessionId: 's-02', role: 'drone', n: 1, addedAt: AT, handedAt: null },
+      ],
+      status: 'running',
+      createdAt: AT,
+      endedAt: null,
+      result: null,
+      failure: null,
+      seenAt: null,
+      expiredAt: null,
+    }];
+
+    expect(buildBrief(map, 's-02')).toContain('- s-01 — сессия 0 (swarm queen)\n');
+    expect(buildBrief(map, 's-01')).toContain('- s-02 — сессия 1 (swarm member)\n');
+  });
+
+  it('ведущему названы владельцы комнат; участнику той же комнаты — нет', () => {
+    const map = loners(3);
+    addRoom(map, { title: 'Бэкенд', creator: 'human', ownerId: 's-01', members: ['s-02', 's-03'], lead: 's-02' });
+    addRoom(map, { title: 'Ревью', creator: 'human', ownerId: 's-01', members: ['s-02'], lead: 's-02' });
+
+    expect(buildBrief(map, 's-02')).toContain('- s-01 — сессия 0 (owner of r-01, r-02)\n');
+    expect(buildBrief(map, 's-03')).not.toContain('- s-01 —');
+  });
+
+  it('статуса в строках нет: закрытие связанной сессии бриф не меняет', () => {
+    const map = loners(3);
+    map.sessions[1]!.createdBy = 's-01';
+    map.sessions[2]!.createdBy = 's-02';
+    const before = buildBrief(map, 's-02');
+    expect(before).toContain('- s-01 — сессия 0 (created you)\n- s-03 — сессия 2 (created by you)\n\n');
+
+    for (const mate of [map.sessions[0]!, map.sessions[2]!]) {
+      mate.lifecycle = 'closed';
+      mate.result = 'done';
+    }
+    expect(buildBrief(map, 's-02')).toBe(before);
+  });
+
+  it('посторонняя сессия ревизию не двигает: добавили, закрыли, переименовали, удалили', () => {
+    const map = loners(2);
+    map.sessions[1]!.createdBy = 's-01';
+    const revision = (): string | null => briefRevisions(buildBrief(map, 's-02')).recorded;
+    const base = revision();
+
+    const stranger = addSession(map, { provider: 'claude', label: 'чужая', task: 'x' }, AT);
+    expect(revision()).toBe(base);
+    stranger.lifecycle = 'closed';
+    expect(revision()).toBe(base);
+    stranger.label = 'переименована';
+    expect(revision()).toBe(base);
+    removeSession(map, mapLetterTx({ ...map, messages: [] }).letters, stranger.id);
+    expect(map.sessions).toHaveLength(2);
+    expect(revision()).toBe(base);
   });
 });
 
@@ -772,7 +866,7 @@ describe('бриф: бюджет и ссылки вместо обрезания
     expect(buildBrief(map, 's-02')).toContain('[task is 12000 bytes');
   });
 
-  it('решения треда — последние пять со ссылкой на сообщение; длинный текст решения — ссылка, а не обрезок', () => {
+  it('решения — последние пять со ссылкой на сообщение; длинный текст решения — ссылка, а не обрезок', () => {
     const map = mapWithThread();
     for (let at = 0; at < 8; at += 1) {
       addMessage(map, { from: 's-01', to: ['s-02'], text: `решение ${at}`, kind: 'decision' }, `2026-09-02T13:0${at}:00.000Z`);
@@ -781,7 +875,7 @@ describe('бриф: бюджет и ссылки вместо обрезания
     addMessage(map, { from: 's-01', to: ['s-02'], text: long, kind: 'decision' }, '2026-09-02T14:00:00.000Z');
     const brief = buildBrief(map, 's-02');
 
-    expect(brief).toContain('## Thread decisions (the last 5 of 10; earlier ones: get_map {field: "messages", kind: "decision"}; add room for a room)');
+    expect(brief).toContain('## Recent decisions (the last 5 of 10; earlier ones: get_map {field: "messages", kind: "decision"}; add room for a room)');
     expect(brief.match(/^- \d\d:\d\d /gm)).toHaveLength(5);
     expect(brief).not.toContain('решение 0');
     expect(brief).toContain('решение 7');
@@ -805,14 +899,15 @@ describe('бриф: бюджет и ссылки вместо обрезания
     expect(brief).toContain('… and 2 more sources: get_map {session: "s-02", field: "contextFrom"}');
   });
 
-  it('коллеги сверх двенадцати — ссылка на get_map', () => {
+  it('у ведущего с 15 созданными сессиями — двенадцать строк и ссылка на get_map', () => {
+    // s-02 уже создана s-01, ещё четырнадцать — вместе пятнадцать.
     const map = mapWithSessions();
-    for (let at = 0; at < 15; at += 1) {
-      addSession(map, { provider: 'claude', label: `коллега ${at}`, task: 'x', parent: null }, AT).parent = 's-01';
+    for (let at = 0; at < 14; at += 1) {
+      addSession(map, { provider: 'claude', label: `коллега ${at}`, task: 'x', createdBy: 's-01' }, AT);
     }
-    const brief = buildBrief(map, 's-02');
-    expect(brief.match(/^- s-\d+ — /gm)).toHaveLength(12);
-    expect(brief).toContain('- … and 4 more: get_map {field: "sessions"}');
+    const brief = buildBrief(map, 's-01');
+    expect(brief.match(/^- s-\d+ — .* \(created by you\)$/gm)).toHaveLength(12);
+    expect(brief).toContain('- … and 3 more: get_map {field: "sessions"}');
   });
 
   it('сверх общего потолка — отказ, а не обрезанный бриф', () => {
