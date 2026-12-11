@@ -292,6 +292,17 @@ describe('preload: последний статус и тема', () => {
     expect(listener.mock.calls).toEqual([[frame]]);
   });
 
+  it('browser.onDownloadSaved: событие browser:download-saved приходит подписчику, отписка снимает его (задача 2.7b)', async () => {
+    const bridge = await loadPreload();
+    const listener = vi.fn();
+    const off = bridge.browser.onDownloadSaved(listener);
+    const saved = { name: 'report.pdf', path: '/tmp/Downloads/report.pdf' };
+    emit('browser:download-saved', saved);
+    off();
+    emit('browser:download-saved', saved);
+    expect(listener.mock.calls).toEqual([[saved]]);
+  });
+
   it('browser.onAgentResize: событие browser:agent-resize приходит подписчику, отписка снимает его (этап D)', async () => {
     const bridge = await loadPreload();
     const listener = vi.fn();

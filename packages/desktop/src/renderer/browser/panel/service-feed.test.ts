@@ -2,6 +2,7 @@
  * Лента страниц сервиса в окне (задача 2.3b): подставной мост, настоящие `useLayoutStore` и `useBrowserStore`. Путь
  * выключен — лента молчит; включён — снимки main ложатся в раскладку, состояния страниц — в сторы окна.
  */
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServicePagesSnapshot, ServicePageState } from '../../../shared/browser-types.js';
 import type { BrowserOwner, WorkLayout } from '../../../shared/layout-types.js';
@@ -290,6 +291,39 @@ describe('остановка', () => {
     await settle();
     expect(panelNow()?.pages.map((page) => page.id)).toEqual(['bp-aaaaaa']);
     expect(useServicePages.getState().states).toEqual({});
+  });
+});
+
+describe('путь включён: скачивание человека сохранено', () => {
+  const saved = { name: 'report.pdf', path: '/tmp/Downloads/report.pdf' };
+
+  it('событие даёт тост с именем файла', async () => {
+    vi.mocked(toast).mockClear();
+    enable();
+    setLayouts({ [WORK]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    bridge.emitDownloadSaved(saved);
+    expect(vi.mocked(toast).mock.calls).toEqual([['Saved report.pdf to Downloads']]);
+  });
+
+  it('путь выключен: подписки нет, тоста нет', async () => {
+    vi.mocked(toast).mockClear();
+    stop = startServiceFeed(bridge);
+    await settle();
+    bridge.emitDownloadSaved(saved);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('после остановки тоста нет', async () => {
+    vi.mocked(toast).mockClear();
+    enable();
+    setLayouts({ [WORK]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    stop();
+    bridge.emitDownloadSaved(saved);
+    expect(toast).not.toHaveBeenCalled();
   });
 });
 

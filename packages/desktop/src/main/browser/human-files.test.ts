@@ -1,5 +1,9 @@
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHumanFiles, HUMAN_ACT_MS } from './human-files.js';
+import { createHumanFiles, HUMAN_ACT_MS, routeHumanDownload } from './human-files.js';
 
 /** Обещание с ручным ответом. */
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: Error) => void } {
@@ -197,5 +201,80 @@ describe('выбор файла', () => {
 
     t.files.fileChooser(t.guest(), SINGLE);
     expect(t.pick).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('routeHumanDownload — скачивание страницы сервиса после действия человека', () => {
+  let dir = '';
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'human-download-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  /** Скачивание-пустышка: путь запоминается, `done` посылает тест. */
+  function download(name: string) {
+    const emitter = new EventEmitter();
+    const item = {
+      getFilename: () => name,
+      setSavePath: vi.fn<(file: string) => void>(),
+      once: (event: 'done', listener: (event: unknown, state: string) => void) => emitter.once(event, listener),
+    };
+    return { item, finish: (state: string) => emitter.emit('done', {}, state) };
+  }
+
+  function route(item: ReturnType<typeof download>['item'], files: { recent(id: number): boolean; forget(id: number): void }, saved = vi.fn()) {
+    return { routed: routeHumanDownload(item as never, { id: 7 }, { files, downloadsDir: dir, saved }), saved };
+  }
+
+  it('после действия человека путь — в папке загрузок, имя очищено, существующий `report.pdf` не затирается', async () => {
+    const t = setup();
+    t.files.acted(7);
+    const first = download('../evil/report.pdf');
+    expect(route(first.item, t.files).routed).toBe(true);
+    expect(first.item.setSavePath).toHaveBeenCalledWith(path.join(dir, 'report.pdf'));
+
+    await writeFile(path.join(dir, 'report.pdf'), 'x');
+    t.files.acted(7);
+    const second = download('report.pdf');
+    expect(route(second.item, t.files).routed).toBe(true);
+    expect(second.item.setSavePath).toHaveBeenCalledWith(path.join(dir, 'report (2).pdf'));
+  });
+
+  it('saved зван только по completed, с именем файла пути', () => {
+    const t = setup();
+    t.files.acted(7);
+    const done = download('a.txt');
+    const { saved } = route(done.item, t.files);
+    expect(saved).not.toHaveBeenCalled();
+    done.finish('completed');
+    expect(saved.mock.calls).toEqual([[{ name: 'a.txt', path: path.join(dir, 'a.txt') }]]);
+
+    t.files.acted(7);
+    const cancelled = download('b.txt');
+    const other = route(cancelled.item, t.files);
+    cancelled.finish('cancelled');
+    expect(other.saved).not.toHaveBeenCalled();
+  });
+
+  it('без действия человека — false, setSavePath и once не тронуты', () => {
+    const t = setup();
+    const item = download('a.txt');
+    const spyOnce = vi.spyOn(item.item, 'once');
+    expect(route(item.item, t.files).routed).toBe(false);
+    expect(item.item.setSavePath).not.toHaveBeenCalled();
+    expect(spyOnce).not.toHaveBeenCalled();
+  });
+
+  it('одно действие — одно скачивание: второе без нового действия — false', () => {
+    const t = setup();
+    t.files.acted(7);
+    expect(route(download('a.txt').item, t.files).routed).toBe(true);
+    const second = download('b.txt');
+    expect(route(second.item, t.files).routed).toBe(false);
+    expect(second.item.setSavePath).not.toHaveBeenCalled();
+    t.files.acted(7);
+    expect(route(download('c.txt').item, t.files).routed).toBe(true);
   });
 });

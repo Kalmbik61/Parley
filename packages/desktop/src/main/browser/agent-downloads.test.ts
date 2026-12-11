@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAgentDownloads } from './agent-downloads.js';
+import { createAgentDownloads, freeDownloadPath } from './agent-downloads.js';
 
 const OWNER = { workKey: '/a w-1', sessionId: 's-02', tab: 't1' };
 
@@ -118,5 +118,14 @@ describe('скачивания агента (Фокус ревью 7)', () => {
     await mkdir(dir, { recursive: true, mode: 0o755 });
     downloads.claim(asItem(item('a.txt')), OWNER);
     expect((await stat(dir)).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe('freeDownloadPath', () => {
+  it('имя очищено, занятое имя получает номер, пустое — download', async () => {
+    expect(freeDownloadPath(root, '../x/report.pdf')).toBe(path.join(root, 'report.pdf'));
+    await writeFile(path.join(root, 'report.pdf'), 'x');
+    expect(freeDownloadPath(root, 'report.pdf')).toBe(path.join(root, 'report (2).pdf'));
+    expect(freeDownloadPath(root, '')).toBe(path.join(root, 'download'));
   });
 });

@@ -25,6 +25,7 @@ import type {
   PageInputEvent,
   PickResult,
   SavedContext,
+  SavedDownload,
   ServicePageState,
   ServicePagesSnapshot,
 } from '../shared/browser-types.js';
@@ -82,6 +83,7 @@ const browserCertCancelListeners = new Set<(e: BrowserCertCancel) => void>();
 const browserPagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
 const browserPageStateListeners = new Set<(state: ServicePageState) => void>();
 const browserPageFrameListeners = new Set<(frame: PageFrame) => void>();
+const browserDownloadSavedListeners = new Set<(event: SavedDownload) => void>();
 const windowFocusListeners = new Set<(focused: boolean) => void>();
 const updateListeners = new Set<(state: UpdateState) => void>();
 const voiceProgressListeners = new Set<(progress: DownloadProgress) => void>();
@@ -200,6 +202,10 @@ ipcRenderer.on('browser:page-state', (_event, state: ServicePageState) => {
 
 ipcRenderer.on('browser:page-frame', (_event, frame: PageFrame) => {
   for (const listener of browserPageFrameListeners) listener(frame);
+});
+
+ipcRenderer.on('browser:download-saved', (_event, saved: SavedDownload) => {
+  for (const listener of browserDownloadSavedListeners) listener(saved);
 });
 
 ipcRenderer.on('app:window-focus', (_event, focused: boolean) => {
@@ -596,6 +602,10 @@ const bridge = {
     onPageFrame: (listener: (frame: PageFrame) => void) => {
       browserPageFrameListeners.add(listener);
       return () => browserPageFrameListeners.delete(listener);
+    },
+    onDownloadSaved: (listener: (event: SavedDownload) => void) => {
+      browserDownloadSavedListeners.add(listener);
+      return () => browserDownloadSavedListeners.delete(listener);
     },
     pageFrameAck: (workKey: string, pageId: string, seq: number) => ipcRenderer.invoke('browser:page-frame-ack', workKey, pageId, seq) as Promise<void>,
     pageInput: (workKey: string, pageId: string, events: PageInputEvent[]) => ipcRenderer.invoke('browser:page-input', workKey, pageId, events) as Promise<void>,

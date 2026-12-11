@@ -42,7 +42,7 @@ import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages, pageSize } from './browser/service-pages.js';
 import { createHumanInput } from './browser/agent-input.js';
-import { createHumanFiles } from './browser/human-files.js';
+import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
 import { createPageMirror } from './browser/page-mirror.js';
 import { createPagePresenter } from './browser/page-presenter.js';
 import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
@@ -601,7 +601,7 @@ if (!gotLock) {
           presenter.sync(state.workKey, state.pageId);
         },
       });
-      return { store, host, pages, feed, human, presenter };
+      return { store, host, pages, feed, human, presenter, humanFiles, send };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -648,10 +648,15 @@ if (!gotLock) {
         designMode.downloadStarted(source.id);
         // Скачивание в окне операции агента — в папку его сессии без диалога; остальные — диалог человека.
         if (routeDownload(item, source, { agentWindow, downloads: agentDownloads })) return;
-        // Диалог сохранения сделал бы скрытое окно страницы сервиса видимым, поэтому вне операции агента её загрузка
-        // отменяется. Скачивание после ввода человека — задача 1.7.
+        // Диалог сохранения сделал бы скрытое окно страницы сервиса видимым: вне операции агента её скачивание
+        // сохраняется в папку загрузок без диалога, если его начал человек (клик на зеркале), иначе отменяется.
         if (service?.host.isServicePage(source.id) === true) {
-          item.cancel();
+          const routed = routeHumanDownload(item, source, {
+            files: service.humanFiles,
+            downloadsDir: app.getPath('downloads'),
+            saved: (saved) => service.send('browser:download-saved', saved),
+          });
+          if (!routed) item.cancel();
           return;
         }
         if (!logDownloads) {

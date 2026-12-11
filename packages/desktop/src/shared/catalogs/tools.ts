@@ -385,6 +385,8 @@ const en = {
       moved: (name: string): string => `Moved to the browser of ${name}`,
       /** Тост, когда агент открыл страницу, а вид хозяина не на экране; «Show» переводит человека к ней. */
       agentOpened: (session: string, address: string): string => `${session} opened ${address}`,
+      /** Тост: скачивание, начатое человеком на странице сервиса, сохранено в папку загрузок. */
+      downloadSaved: (name: string): string => `Saved ${name} to Downloads`,
       agentShow: 'Show',
       /** Пункты «⋯» страницы панели: пауза агентов этого браузера (спека 4.8). */
       pauseAgents: 'Pause agents',
@@ -699,6 +701,7 @@ const ru = {
       resize: 'Изменить размер панели браузера', tooManyPages: 'На панели браузера может быть не более 5 страниц',
       moveTo: 'Перенести в браузер…', moved: (name) => `Перенесено в браузер «${name}»`,
       agentOpened: (session, address) => `Агент «${session}» открыл ${address}`,
+      downloadSaved: (name) => `Файл «${name}» сохранён в папку загрузок`,
       agentShow: 'Показать', pauseAgents: 'Приостановить агентов', resumeAgents: 'Возобновить агентов',
       agentCapture: (width, height) => `Снимок агента ${ruNumber(width)}×${ruNumber(height)}`,
       agentActing: (session) => `Агент «${session}» использует эту страницу`,

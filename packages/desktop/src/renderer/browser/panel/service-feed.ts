@@ -5,10 +5,12 @@
  * Путь выключен (`servicePages()` ответил `false` или отказал) — модуль не делает ничего: ни подписок, ни запросов.
  * Включён — `setServicePath(bridge)`, подписки на раскладки и события main. Остановка снимает подписки и забывает всё.
  */
+import { toast } from 'sonner';
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import type { AgentActivity, ServicePagesSnapshot, ServicePageState } from '../../../shared/browser-types.js';
+import { S } from '../../../shared/strings.js';
 import { withServicePanels } from '../../layout/panels.js';
 import { useLayoutStore } from '../../layout/store.js';
 import { useBrowserStore, type BrowserTabState } from '../store.js';
@@ -140,11 +142,14 @@ export function startServiceFeed(bridge: ParleyBridge): () => void {
       const offPages = bridge.browser.onPagesChanged((snapshot) => applySnapshot(bridge, snapshot));
       const offState = bridge.browser.onPageState((state) => applyState(state.workKey, state));
       const offActivity = bridge.browser.onAgentActivity(onActivity);
+      // Скачивание, начатое человеком на зеркале страницы, main сохранил без диалога: сообщаем, куда оно легло.
+      const offSaved = bridge.browser.onDownloadSaved((saved) => toast(S.browser.panel.downloadSaved(saved.name)));
       unsubscribe = () => {
         offLayouts();
         offPages();
         offState();
         offActivity();
+        offSaved();
       };
       syncWorks(bridge);
     },

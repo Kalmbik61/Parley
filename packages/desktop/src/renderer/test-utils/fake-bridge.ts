@@ -32,6 +32,7 @@ import type {
   PageFrame,
   PickResult,
   SavedContext,
+  SavedDownload,
   ServicePagesSnapshot,
   ServicePageState,
 } from '../../shared/browser-types.js';
@@ -258,6 +259,8 @@ export interface FakeBridge extends ParleyBridge {
   emitPageState(state: ServicePageState): void;
   /** Кадр зеркала страницы сервиса: событие `browser:page-frame` слушателям `browser.onPageFrame`. */
   emitPageFrame(frame: PageFrame): void;
+  /** Скачивание человека сохранено: событие `browser:download-saved` слушателям `browser.onDownloadSaved`. */
+  emitDownloadSaved(event: SavedDownload): void;
   /** Агент поменял размер страницы: событие `browser:agent-resize` слушателям `browser.onAgentResize` (этап D). */
   emitAgentResize(e: AgentResize): void;
   /** Страница просит логин и пароль: событие `browser:auth-request` слушателям `browser.onAuthRequest` (basic-auth). */
@@ -418,6 +421,7 @@ export function createFakeBridge(): FakeBridge {
   const pagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
   const pageStateListeners = new Set<(state: ServicePageState) => void>();
   const pageFrameListeners = new Set<(frame: PageFrame) => void>();
+  const downloadSavedListeners = new Set<(event: SavedDownload) => void>();
   const agentResizeListeners = new Set<(e: AgentResize) => void>();
   const authRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
   const authCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
@@ -649,6 +653,9 @@ export function createFakeBridge(): FakeBridge {
     },
     emitPageFrame: (frame) => {
       for (const listener of pageFrameListeners) listener(frame);
+    },
+    emitDownloadSaved: (event) => {
+      for (const listener of downloadSavedListeners) listener(event);
     },
     emitAuthRequest: (e) => {
       for (const listener of authRequestListeners) listener(e);
@@ -926,6 +933,10 @@ export function createFakeBridge(): FakeBridge {
       onPageFrame: (listener) => {
         pageFrameListeners.add(listener);
         return () => pageFrameListeners.delete(listener);
+      },
+      onDownloadSaved: (listener) => {
+        downloadSavedListeners.add(listener);
+        return () => downloadSavedListeners.delete(listener);
       },
       pageFrameAck: async (workKey, pageId, seq) => {
         browserCalls.push({ method: 'pageFrameAck', args: [workKey, pageId, seq] });

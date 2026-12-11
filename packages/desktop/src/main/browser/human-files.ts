@@ -6,7 +6,10 @@
  * человек действовал на этой странице, показывается системный выбор поверх главного окна, а файлы уходят полю
  * командой CDP. Сам диалог сюда приходит зависимостью `pick`: ни окон, ни Electron-диалогов этот файл не знает.
  */
-import type { WebContents } from 'electron';
+import path from 'node:path';
+import type { DownloadItem, WebContents } from 'electron';
+import type { SavedDownload } from '../../shared/browser-types.js';
+import { freeDownloadPath } from './agent-downloads.js';
 import type { Inspector } from './inspector.js';
 
 /** Сколько после ввода человека выбор файла и скачивание страницы считаются его действием. */
@@ -78,4 +81,25 @@ export function createHumanFiles(deps: {
       actedAt.delete(webContentsId);
     },
   };
+}
+
+/**
+ * Скачивание страницы сервиса сразу после действия человека — в папку загрузок без диалога (диалог показал бы скрытое
+ * окно страницы). `false` — человек не действовал: `item` не тронут, вызывающий отменяет скачивание.
+ * Одно действие человека — одно скачивание: `forget` сразу после выдачи пути, поэтому второе скачивание той же
+ * страницы без нового действия отменяется, и страница не пишет в папку загрузок сколько угодно файлов.
+ */
+export function routeHumanDownload(
+  item: Pick<DownloadItem, 'getFilename' | 'setSavePath' | 'once'>,
+  source: Pick<WebContents, 'id'>,
+  deps: { files: Pick<HumanFiles, 'recent' | 'forget'>; downloadsDir: string; saved(event: SavedDownload): void },
+): boolean {
+  if (!deps.files.recent(source.id)) return false;
+  const file = freeDownloadPath(deps.downloadsDir, item.getFilename());
+  item.setSavePath(file);
+  deps.files.forget(source.id);
+  item.once('done', (_event: unknown, state: string) => {
+    if (state === 'completed') deps.saved({ name: path.basename(file), path: file });
+  });
+  return true;
 }

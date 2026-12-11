@@ -364,6 +364,8 @@ export interface BrowserApi {
   pageBusy(workKey: string, pageId: string, busy: boolean): Promise<void>;
   /** Кадр зеркала показанной страницы (`browser:page-frame`); следующий придёт после `pageFrameAck`. */
   onPageFrame(listener: (frame: PageFrame) => void): () => void;
+  /** Скачивание, начатое человеком на странице сервиса, сохранено в папку загрузок (`browser:download-saved`). */
+  onDownloadSaved(listener: (event: SavedDownload) => void): () => void;
   /** Окно нарисовало кадр с этим номером (`browser:page-frame-ack`). */
   pageFrameAck(workKey: string, pageId: string, seq: number): Promise<void>;
   /** Ввод человека на зеркале страницы (`browser:page-input`): пачка до 64 событий. */
@@ -374,6 +376,8 @@ export interface BrowserApi {
 }
 
 /** Кадр зеркала страницы сервиса (`browser:page-frame`). Следующий кадр main шлёт после `browser:page-frame-ack` с этим `seq`. */
+/** Файл, который человек скачал со страницы сервиса в папку загрузок (`browser:download-saved`). */
+export interface SavedDownload { name: string; path: string }
 export interface PageFrame { workKey: string; pageId: string; seq: number; jpeg: Uint8Array }
 
 /** Ввод человека на зеркале страницы. `fx`, `fy` — доли кадра. `modifiers`: Alt 1, Control 2, Meta 4, Shift 8. */
