@@ -60,6 +60,8 @@ const asFinish = (args: Record<string, unknown>): RunFinish | null =>
 
 export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
   const { log, tokens } = options;
+  /** Запуски, чей последний шаг журнала — отказ по пределу: следующие такие отказы подряд шагов не пишут. */
+  const limited = new Set<string>();
 
   const authenticate = (header: string | undefined): RunAdmission | null => {
     const bearer = header?.startsWith('Bearer ') === true ? header.slice('Bearer '.length).trim() : '';
@@ -107,6 +109,7 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
       return;
     }
     const begin = (args?: Record<string, unknown>) => {
+      limited.delete(caller.runId);
       tokens.flushNote(caller.runId);
       return options.journal?.beginTool(caller.runId, name, args);
     };
@@ -114,10 +117,12 @@ export function createRunEndpoint(options: RunEndpointOptions): RunEndpoint {
       if (seq != null) options.journal?.endTool(caller.runId, seq, ok, output);
     };
     const limit = (): void => {
-      const seq = begin();
+      // Шаг «limit» пишется один на серию: иначе агент, повторяющий вызов, растил бы журнал без предела («step 215 of at most 200»).
+      const seq = limited.has(caller.runId) ? null : begin();
       log.warn('вызов инструмента запуска агента отклонён', { status: 429, reason: 'calls', runId: caller.runId });
       reply(res, 429, { error: 'Tool call limit reached. Call finish now.' });
       end(seq, false, 'limit');
+      limited.add(caller.runId);
     };
     // 5. Ранний отказ по пределу вызовов, без чтения тела; `finish` разрешён и после него. Окончательный счёт — `reserve` в п. 8.
     if (!isFinish && tokens.peek(caller.runId).calls >= RUN_TOOL_CALLS_MAX) {

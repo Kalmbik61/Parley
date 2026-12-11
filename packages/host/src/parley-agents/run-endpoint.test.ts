@@ -172,6 +172,10 @@ describe('приёмник инструментов запуска агента 
     expect(tool).not.toHaveBeenCalled();
     expect(journal.beginTool.mock.calls).toEqual([['run-a', 'read_file', undefined]]);
     expect(journal.endTool.mock.calls).toEqual([['run-a', 1, false, 'limit']]);
+    // Отказы по пределу подряд — тот же 429, но новых шагов журнала нет.
+    for (let i = 0; i < 3; i += 1) expect((await post('read_file', token, '{}')).status).toBe(429);
+    expect(journal.beginTool).toHaveBeenCalledTimes(1);
+    expect(journal.endTool).toHaveBeenCalledTimes(1);
     const finish = await post('finish', token, finishBody);
     expect(finish.status).toBe(200);
     expect(await finish.json()).toEqual({ text: 'Recorded. End your turn now.' });
