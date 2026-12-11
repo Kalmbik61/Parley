@@ -1,21 +1,20 @@
-import { readFileSync } from 'node:fs';
-import { appendFile, copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FeedCard, FeedDecision, FeedItem } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { grokJournal, INTERACTION_TIMES as T, PLAN_MD } from '../../test/grok-journals.js';
+import { grokScreen } from '../../test/grok-screens.js';
 import { fakeFeedDeps, REF, silentLog } from '../../test/feed-fakes.js';
 import { createGrokJournalSessions, type GrokJournalSessions } from '../grok/journal-session.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createFeedService, type FeedService } from './feed-service.js';
 
-const ID = '550e07a8-a977-4be6-aa4e-6ec59c56fd01';
-const cwd = '/tmp/grok-probe/project';
-const STARTED = Date.parse('2026-12-05T19:37:00.000Z');
-const fixture = (file: string) => new URL(`../grok/fixtures/${file}`, import.meta.url);
-const read = (file: string) => readFileSync(fixture(file), 'utf8');
-const screen = (name: string) => read(`screens/${name}.txt`).split('\n').map(line => line.trimEnd());
+const ID = '00000000-0000-4000-8000-000000000001';
+const cwd = '/work/project';
+const STARTED = Date.parse(T.started);
+const screen = grokScreen;
 const idle = screen('idle-after-turn');
 
 let root: string;
@@ -37,7 +36,7 @@ async function write(updates: string[], events: string[] = []) {
 }
 const plan = async () => {
   await mkdir(dir(), { recursive: true });
-  await copyFile(fixture('journals/interactions/plan.md'), path.join(dir(), 'plan.md'));
+  await writeFile(path.join(dir(), 'plan.md'), PLAN_MD);
 };
 
 /** The feed and the journal reading of a native Grok TUI whose screen and input the test drives. */
@@ -87,17 +86,18 @@ function live(options: { confirmMs?: number } = {}) {
   };
 }
 
-const records = (['updates', 'events'] as const).flatMap(file => read(`journals/interactions/${file}.jsonl`).trim().split('\n')
+const interactions = grokJournal('interactions', ID);
+const records = (['updates', 'events'] as const).flatMap(file => interactions[file]
   .map(line => {
     const row = JSON.parse(line) as { ts?: string; timestamp_us?: number };
     return { file, line, at: row.ts === undefined ? row.timestamp_us! / 1000 : Date.parse(row.ts) };
   }));
 
-/** Replays the recorded interactions up to a moment, events before updates. */
+/** Replays the interactions of the journal up to a moment, events before updates. */
 function player(session: ReturnType<typeof live>) {
   let written = 0;
   return async (time: string) => {
-    const limit = Date.parse(`2026-12-05T${time}Z`);
+    const limit = Date.parse(`2030-01-01T${time}.000Z`);
     const next = records.filter(record => record.at <= limit && record.at > written);
     written = limit;
     const events = next.filter(r => r.file === 'events').map(r => r.line);
@@ -108,14 +108,14 @@ function player(session: ReturnType<typeof live>) {
   };
 }
 
-const QUESTION = 'Which color do you prefer?';
+const QUESTION = 'Which color?';
 const MOMENTS = {
-  question: ['19:37:41.500', 'question-dialog'],
-  plan: ['19:39:05.000', 'plan-approval'],
-  permission: ['19:40:16.500', 'permission-dialog'],
+  question: [T.question, 'question-dialog'],
+  plan: [T.plan, 'plan-approval'],
+  permission: [T.permission, 'permission-dialog'],
 } as const;
 
-/** A live session standing at one of the recorded dialogs, with its answerable card. */
+/** A live session standing at one of the dialogs of the journal, with its answerable card. */
 async function at(kind: keyof typeof MOMENTS, options: { confirmMs?: number } = {}) {
   await plan();
   const session = live(options);
@@ -132,7 +132,7 @@ async function at(kind: keyof typeof MOMENTS, options: { confirmMs?: number } = 
 }
 
 describe('cards of a native Grok conversation', () => {
-  it('shows the recorded question, plan and permission while they wait and closes each with its journal receipt', async () => {
+  it('shows the question, plan and permission while they wait and closes each with its journal receipt', async () => {
     await plan();
     const session = live();
     session.start();
@@ -141,9 +141,9 @@ describe('cards of a native Grok conversation', () => {
     await upTo(MOMENTS.question[0]);
     const question = await session.pending('window');
     expect(question).toMatchObject({ kind: 'question', questions: [{ question: QUESTION, multiSelect: false,
-      options: [{ label: 'Red', description: 'Prefer red.' }, { label: 'Blue', description: 'Prefer blue.' }] }] });
+      options: [{ label: 'Red', description: 'The red one.' }, { label: 'Blue', description: 'The blue one.' }] }] });
     session.terminal.screen = idle;
-    await upTo('19:38:30.000');
+    await upTo(T.questionEnded);
     await vi.waitFor(async () => expect(await session.cards()).toEqual([expect.objectContaining(
       { cardId: question.cardId, state: 'answered', answers: { [QUESTION]: 'Blue' } })]), { timeout: 4000 });
     expect((await session.snapshot()).decisions).toBe('terminal');
@@ -151,11 +151,11 @@ describe('cards of a native Grok conversation', () => {
     session.terminal.screen = screen('plan-approval');
     await upTo(MOMENTS.plan[0]);
     const review = await session.pending('window');
-    expect(review).toMatchObject({ kind: 'plan', plan: expect.stringContaining('# Create b.txt'), review: { revision: 1 } });
+    expect(review).toMatchObject({ kind: 'plan', plan: expect.stringContaining('# Make b.txt'), review: { revision: 1 } });
     session.terminal.screen = idle;
-    await upTo('19:39:30.000');
+    await upTo(T.planEnded);
     await vi.waitFor(async () => expect((await session.cards()).at(-1)).toMatchObject(
-      { cardId: review.cardId, kind: 'plan', state: 'allowed', plan: expect.stringContaining('# Create b.txt') }), { timeout: 4000 });
+      { cardId: review.cardId, kind: 'plan', state: 'allowed', plan: expect.stringContaining('# Make b.txt') }), { timeout: 4000 });
 
     session.terminal.screen = screen('permission-dialog');
     await upTo(MOMENTS.permission[0]);
@@ -170,10 +170,10 @@ describe('cards of a native Grok conversation', () => {
       item.kind === 'tool' && item.toolUseId === permission.toolUseId);
     expect(call?.name).toBe('Execute `curl -sI https://example.com | head -1`');
     session.terminal.screen = idle;
-    await upTo('19:40:33.000');
+    await upTo(T.permissionAllowed);
     await vi.waitFor(async () => expect((await session.cards()).at(-1)).toMatchObject(
       { cardId: permission.cardId, state: 'allowed' }), { timeout: 4000 });
-    await upTo('19:40:40.000');
+    await upTo(T.permissionEnded);
     expect((await session.cards()).map(card => [card.kind, card.state])).toEqual(
       [['question', 'answered'], ['plan', 'allowed'], ['permission', 'allowed']]);
     expect(session.terminal.keys).toEqual([]);
@@ -262,7 +262,7 @@ describe('answers from Chat', () => {
   it('closes a refused permission by the journal', async () => {
     const session = await at('permission');
     await session.decide(session.card, { kind: 'permission', behavior: 'deny' });
-    await write([], [JSON.stringify({ ts: '2026-12-05T19:40:20.000Z', type: 'permission_resolved', tool_name: 'run_terminal_command', decision: 'reject' })]);
+    await write([], [JSON.stringify({ ts: '2030-01-01T00:03:05.000Z', type: 'permission_resolved', tool_name: 'run_terminal_command', decision: 'reject' })]);
     await vi.waitFor(async () => expect(await session.cards()).toContainEqual(
       expect.objectContaining({ cardId: session.card.cardId, state: 'denied' })), { timeout: 4000 });
     expect((await session.snapshot()).decisions).toBe('terminal');
@@ -270,7 +270,7 @@ describe('answers from Chat', () => {
 
   it('does not take an unknown resolution for a decision', async () => {
     const session = await at('permission');
-    await write([], [JSON.stringify({ ts: '2026-12-05T19:40:20.000Z', type: 'permission_resolved', tool_name: 'run_terminal_command', decision: 'something_new' })]);
+    await write([], [JSON.stringify({ ts: '2030-01-01T00:03:05.000Z', type: 'permission_resolved', tool_name: 'run_terminal_command', decision: 'something_new' })]);
     await vi.waitFor(async () => expect(await session.cards()).toContainEqual(
       expect.objectContaining({ cardId: session.card.cardId, state: 'elsewhere' })), { timeout: 4000 });
   });
@@ -279,10 +279,10 @@ describe('answers from Chat', () => {
     const session = live({ confirmMs: 300 });
     session.start();
     session.terminal.screen = screen('permission-dialog');
-    const line = (type: string, extra: Record<string, unknown> = {}) => JSON.stringify({ ts: '2026-12-05T19:40:16.000Z', type, ...extra });
+    const line = (type: string, extra: Record<string, unknown> = {}) => JSON.stringify({ ts: '2030-01-01T00:03:02.000Z', type, ...extra });
     await write([], [line('turn_started'), line('permission_requested', { tool_name: 'run_terminal_command' })]);
     const early = await session.pending('terminal');
-    await write(records.filter(r => r.file === 'updates' && r.line.includes('call-4fb36df5') && !r.line.includes('"completed"'))
+    await write(records.filter(r => r.file === 'updates' && r.line.includes('call-curl-1') && !r.line.includes('"completed"'))
       .map(r => r.line));
     const known = await vi.waitFor(() => session.pending('window'), { timeout: 4000 });
     expect((await session.cards()).filter(card => card.state === 'pending')).toHaveLength(1);
@@ -295,7 +295,7 @@ describe('answers from Chat', () => {
 
   it('closes a waiting card when the turn ends and when the process exits', async () => {
     const turn = await at('permission');
-    await write([], [JSON.stringify({ ts: '2026-12-05T19:40:21.000Z', type: 'turn_ended', outcome: 'cancelled' })]);
+    await write([], [JSON.stringify({ ts: '2030-01-01T00:03:06.000Z', type: 'turn_ended', outcome: 'cancelled' })]);
     await vi.waitFor(async () => expect((await turn.cards()).filter(card => card.state === 'pending')).toEqual([]), { timeout: 4000 });
     expect((await turn.decide(turn.card, { kind: 'permission', behavior: 'allow' })).applied).toBe(false);
     expect(turn.terminal.keys).toEqual([]);
@@ -312,14 +312,14 @@ describe('answers from Chat', () => {
 
 describe('forms Chat does not answer', () => {
   const event = (type: string, extra: Record<string, unknown> = {}) =>
-    JSON.stringify({ ts: '2026-12-05T19:37:30.000Z', type, ...extra });
+    JSON.stringify({ ts: '2030-01-01T00:00:30.000Z', type, ...extra });
   const update = (sessionUpdate: string, extra: Record<string, unknown>) => JSON.stringify({
-    timestamp_us: Date.parse('2026-12-05T19:37:31.000Z') * 1000, method: 'session/update',
+    timestamp_us: Date.parse('2030-01-01T00:00:31.000Z') * 1000, method: 'session/update',
     params: { sessionId: ID, update: { sessionUpdate, ...extra } },
   });
   const tool = (name: string, kind: string, rawInput: Record<string, unknown>) =>
     update('tool_call', { toolCallId: 'call-1', title: name, rawInput, _meta: { 'x.ai/tool': { name, kind } } });
-  const color = { question: QUESTION, options: [{ label: 'Red', description: 'Prefer red.' }, { label: 'Blue', description: 'Prefer blue.' }] };
+  const color = { question: QUESTION, options: [{ label: 'Red', description: 'The red one.' }, { label: 'Blue', description: 'The blue one.' }] };
   const questions = (...list: unknown[]) => tool('ask_user_question', 'ask_user', { questions: list });
   const command = tool('run_terminal_command', 'execute', { command: 'rm -rf build' });
 
@@ -351,10 +351,7 @@ describe('forms Chat does not answer', () => {
 // Grok 1.0.97 asks for a Parley tool with `Allow (Parley) Get Map?` (live check, finding 3): the permission is for
 // `use_tool`, the tool itself is named by the call.
 describe('permission of an MCP tool', () => {
-  const mcp = (file: 'updates' | 'events') => read(`journals/mcp-permission/${file}.jsonl`).trim()
-    .replaceAll('312d8d1f-4475-46a6-8fe4-b982a78f9904', ID).split('\n');
-  const updates = mcp('updates');
-  const events = mcp('events');
+  const { updates, events } = grokJournal('mcp-permission', ID);
   /** Up to the request: the call and `permission_requested`; the rest is what the answer brings. */
   const asked = events.findIndex(line => line.includes('permission_requested')) + 1;
   const options = [{ name: 'Always allow: (Parley) Get Map', kind: 'allow_always' }, { name: 'Yes', kind: 'allow_once' },

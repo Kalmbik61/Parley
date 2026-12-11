@@ -1,10 +1,11 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { grokJournal } from '../../test/grok-journals.js';
 import { createGrokJournal, findGrokConversation, type GrokJournalBatch } from './journal.js';
 
-const sessionId = '11111111-1111-4111-8111-111111111111';
+const sessionId = '00000000-0000-4000-8000-000000000011';
 const cwd = '/synthetic/project (one)!';
 let home: string;
 
@@ -13,7 +14,7 @@ afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
 const dirOf = (name: string) => path.join(home, 'sessions', name, sessionId);
 const line = (text: string, method = 'session/update', id = sessionId) => JSON.stringify({
-  timestamp: 1_796_499_356, timestamp_us: 1_796_499_356_493_000, method,
+  timestamp: 1_893_456_000, timestamp_us: 1_893_456_000_000_000, method,
   params: { sessionId: id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
     _meta: { eventId: `${id}-${text}` } },
 }) + '\n';
@@ -63,10 +64,10 @@ describe('createGrokJournal', () => {
     expect(texts(await batchOf(journal))).toEqual(['one']);
     expect((await batchOf(journal)).updates).toEqual([]);
     await appendFile(updates(), second.subarray(cut));
-    await writeFile(events(), '{"ts":"2026-12-05T19:35:56.237Z","type":"turn_started","turn_number":0}\n');
+    await writeFile(events(), '{"ts":"2030-01-01T00:00:00.000Z","type":"turn_started","turn_number":0}\n');
     const batch = await batchOf(journal);
     expect(texts(batch)).toEqual(['Привет']);
-    expect(batch.updates[0]).toMatchObject({ at: '2026-12-05T19:35:56.493Z',
+    expect(batch.updates[0]).toMatchObject({ at: '2030-01-01T00:00:00.000Z',
       frame: { sessionId, phase: 'history', meta: { eventId: `${sessionId}-Привет` } } });
     expect(batch.events).toEqual([expect.objectContaining({ type: 'turn_started', turn_number: 0 })]);
   });
@@ -76,7 +77,7 @@ describe('createGrokJournal', () => {
     const journal = createGrokJournal({ home, cwd, sessionId });
     await mkdir(dir(), { recursive: true });
     expect(await journal.read()).toBe('missing');
-    await writeFile(events(), '{"ts":"2026-12-05T19:35:56.237Z","type":"mcp_server_connected","server_name":"parley"}\n');
+    await writeFile(events(), '{"ts":"2030-01-01T00:00:00.000Z","type":"mcp_server_connected","server_name":"parley"}\n');
     const first = await batchOf(journal);
     expect(first.updates).toEqual([]);
     expect(first.events).toEqual([expect.objectContaining({ type: 'mcp_server_connected' })]);
@@ -120,14 +121,17 @@ describe('createGrokJournal', () => {
     expect(texts(await batchOf(createGrokJournal({ home, cwd, sessionId }, { seedMaxBytes })))).toEqual(['last']);
   });
 
-  it('reads a recorded journal whole', async () => {
-    const recorded = new URL('./fixtures/journals/two-turns/', import.meta.url);
-    const id = 'f3e932e2-0c8d-4120-ae5a-5159659e9ca8';
+  it('reads a journal of two turns whole', async () => {
+    const id = '00000000-0000-4000-8000-000000000002';
+    const rows = grokJournal('two-turns', id);
     const target = path.join(home, 'sessions', encodeURIComponent(cwd), id);
     await mkdir(target, { recursive: true });
-    for (const name of ['updates.jsonl', 'events.jsonl']) await writeFile(path.join(target, name), await readFile(new URL(name, recorded)));
+    await writeFile(path.join(target, 'updates.jsonl'), rows.updates.map(row => row + '\n').join(''));
+    await writeFile(path.join(target, 'events.jsonl'), rows.events.map(row => row + '\n').join(''));
     const batch = await batchOf(createGrokJournal({ home, cwd, sessionId: id }));
-    expect(batch.updates).toHaveLength(21);
-    expect(batch.events).toHaveLength(82);
+    expect(batch.updates).toHaveLength(rows.updates.length);
+    expect(batch.events).toHaveLength(rows.events.length);
+    expect(batch.updates.filter(({ frame }) => frame.update.sessionUpdate === 'turn_completed')).toHaveLength(2);
+    expect(batch.events.filter(event => event.type === 'turn_ended')).toHaveLength(2);
   });
 });

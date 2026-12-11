@@ -1,4 +1,4 @@
-/** Reading of the native Grok TUI screen (frames in `fixtures/screens`). */
+/** Reading of the native Grok TUI screen (its frames: `test/grok-screens.ts`). */
 
 const top = /^\s*╭─.*╮$/;
 const side = /^\s*│.*│$/;
