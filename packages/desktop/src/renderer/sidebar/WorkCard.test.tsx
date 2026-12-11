@@ -102,7 +102,7 @@ afterEach(() => {
 });
 
 describe('WorkCard (тест 3)', () => {
-  const entry = makeWork('w-01', { projectPath: '/Users/me/VoiceStudio', title: 'Редизайн окна' });
+  const entry = makeWork('w-01', { projectPath: '/Users/me/SampleStudio', title: 'Редизайн окна' });
 
   it('shows closed owner above owned rooms with connectors and expands member references without recursion', () => {
     const owner = makeSession('s-owner', 'Coordinator', { lifecycle: 'closed' });
@@ -136,7 +136,7 @@ describe('WorkCard (тест 3)', () => {
 
   it('на корне data-work-key', () => {
     renderCard(entry);
-    expect(card().getAttribute('data-work-key')).toBe(workKey('/Users/me/VoiceStudio', 'w-01'));
+    expect(card().getAttribute('data-work-key')).toBe(workKey('/Users/me/SampleStudio', 'w-01'));
   });
 
   it('полосы внимания слева нет: состояние несёт значок в строке заголовка', () => {
@@ -279,12 +279,12 @@ describe('WorkCard (тест 3)', () => {
 
   it('мета: имя папки · 3 sessions · ветка моноширинным; время события', () => {
     const three = makeWork('w-01', {
-      projectPath: '/Users/me/VoiceStudio',
+      projectPath: '/Users/me/SampleStudio',
       sessions: [makeSession('s-01', 'a'), makeSession('s-02', 'b'), makeSession('s-03', 'c')],
     });
     renderCard(three, { branch: 'main' });
     const meta = card().querySelector('[data-work-meta]');
-    expect(meta?.textContent).toContain('VoiceStudio');
+    expect(meta?.textContent).toContain('SampleStudio');
     expect(meta?.textContent).toContain('3 sessions');
     expect(meta?.className).toContain('pl-5');
     expect(meta?.className).toContain('text-[11px]');

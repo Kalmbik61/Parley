@@ -51,8 +51,8 @@ const site = entry('/u/site', 'w-1', 'Site', {
   sessions: [session('s-01', 'S01 Mark', { task: 'auth refactor' })],
   rooms: [],
 } as unknown as Partial<WorkMap>);
-// «Billing» в проекте scanum: S03 с ролью Reviewer, S05 с task про Safari, S09 закрыта; комната «Auth».
-const billing = entry('/u/scanum', 'w-2', 'Billing', {
+// «Billing» в проекте acorn: S03 с ролью Reviewer, S05 с task про Safari, S09 закрыта; комната «Auth».
+const billing = entry('/u/acorn', 'w-2', 'Billing', {
   sessions: [
     session('s-03', 'S03 Ruslan', { role: { source: 'builtin', name: 'Reviewer' } }),
     session('s-05', 'S05 Vera', { task: 'fix Safari login' }),
@@ -72,9 +72,9 @@ const manySrc = source([
 ]);
 
 describe('soundKey', () => {
-  it('«Сканум» и scanum звучат одинаково', () => {
-    expect(soundKey('Сканум')).toBe('skanum');
-    expect(soundKey('scanum')).toBe('skanum');
+  it('«Акорн» и acorn звучат одинаково', () => {
+    expect(soundKey('Акорн')).toBe('akorn');
+    expect(soundKey('acorn')).toBe('akorn');
     expect(soundKey('Парлей')).toBe(soundKey('Parley'));
     expect(soundKey('my-harnas')).toBe('miharnas');
   });
@@ -93,12 +93,12 @@ describe('soundKey', () => {
 
 describe('findText', () => {
   it('по имени проекта — работа', () => {
-    expect(findText(src, 'scanum', { includeClosed: false })).toMatch(
-      /^Work "Billing" \[work:[^\]]+\] \(project scanum\)$/m,
+    expect(findText(src, 'acorn', { includeClosed: false })).toMatch(
+      /^Work "Billing" \[work:[^\]]+\] \(project acorn\)$/m,
     );
   });
-  it('«Сканум» находит проект scanum по звучанию', () => {
-    expect(findText(src, 'Сканум', { includeClosed: false })).toContain('(project scanum)');
+  it('«Акорн» находит проект acorn по звучанию', () => {
+    expect(findText(src, 'Акорн', { includeClosed: false })).toContain('(project acorn)');
   });
   it('по роли и по задаче — сессия, с пометкой совпавшего поля', () => {
     expect(findText(src, 'reviewer', { includeClosed: false })).toMatch(
@@ -135,12 +135,12 @@ describe('findText', () => {
     ).toBe(true);
   });
   it('точное имя папки проекта у работы — тоже точное совпадение', () => {
-    const lines = findText(src, 'scanum', { includeClosed: false }).split('\n');
+    const lines = findText(src, 'acorn', { includeClosed: false }).split('\n');
     expect(lines[0]).toMatch(/^Work "Billing"/);
   });
   it('прямые совпадения есть — второй проход по звучанию не нужен', () => {
-    // «scanum» совпадает прямо с проектом; «Сканум» в полях нет, но и не нужен.
-    const text = findText(src, 'scanum', { includeClosed: false });
+    // «acorn» совпадает прямо с проектом; «Акорн» в полях нет, но и не нужен.
+    const text = findText(src, 'acorn', { includeClosed: false });
     expect(text.split('\n')).toHaveLength(1);
   });
   it('ничего не нашлось — Nothing found, даже по звучанию', () => {

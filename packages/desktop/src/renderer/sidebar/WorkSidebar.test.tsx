@@ -154,16 +154,16 @@ describe('WorkSidebar — состав (тест 5)', () => {
   });
 
   it('заголовок проекта: имя папки, число работ, полный путь в тултипе; клик сворачивает и разворачивает', () => {
-    setWorks([makeWork('w-1', { projectPath: '/Users/me/VoiceStudio' }), makeWork('w-2', { projectPath: '/Users/me/VoiceStudio' })]);
+    setWorks([makeWork('w-1', { projectPath: '/Users/me/SampleStudio' }), makeWork('w-2', { projectPath: '/Users/me/SampleStudio' })]);
     render(<Harness />);
-    const header = document.querySelector<HTMLElement>('[data-section-key="/Users/me/VoiceStudio"]');
+    const header = document.querySelector<HTMLElement>('[data-section-key="/Users/me/SampleStudio"]');
     if (header === null) throw new Error('заголовка нет');
-    expect(header.textContent).toContain('VoiceStudio');
+    expect(header.textContent).toContain('SampleStudio');
     expect(header.textContent).toContain('2');
-    expect(header.getAttribute('title')).toBe('/Users/me/VoiceStudio');
+    expect(header.getAttribute('title')).toBe('/Users/me/SampleStudio');
 
     fireEvent.click(header);
-    expect(useUiStore.getState().ui.collapsedProjects).toEqual(['/Users/me/VoiceStudio']);
+    expect(useUiStore.getState().ui.collapsedProjects).toEqual(['/Users/me/SampleStudio']);
     expect(cardKeys()).toEqual([]);
     fireEvent.click(header);
     expect(useUiStore.getState().ui.collapsedProjects).toEqual([]);

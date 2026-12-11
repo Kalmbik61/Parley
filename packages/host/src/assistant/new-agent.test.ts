@@ -24,28 +24,28 @@ const workId = (src: OverviewSource, title: string): string => {
   return found.id;
 };
 
-// «Billing» в проекте scanum, архивная работа «Old» в проекте legacy.
-const src = source([work('/u/scanum', 'w-1', 'Billing'), work('/u/legacy', 'w-2', 'Old', 'archived')]);
+// «Billing» в проекте acorn, архивная работа «Old» в проекте legacy.
+const src = source([work('/u/acorn', 'w-1', 'Billing'), work('/u/legacy', 'w-2', 'Old', 'archived')]);
 // Два проекта с одним именем папки в разных родительских.
-const dupSrc = source([work('/u/Desktop/scanum', 'w-1', 'Billing'), work('/u/work/scanum', 'w-2', 'Search')]);
+const dupSrc = source([work('/u/Desktop/acorn', 'w-1', 'Billing'), work('/u/work/acorn', 'w-2', 'Search')]);
 
 describe('resolveProject', () => {
   it('по имени папки, по пути, по id работы, архивные тоже', () => {
-    expect(resolveProject(src, 'scanum')).toEqual({ projectPath: '/u/scanum', label: 'scanum' });
-    expect(resolveProject(src, 'SCANUM')).toEqual({ projectPath: '/u/scanum', label: 'scanum' });
-    expect(resolveProject(src, '/u/scanum')).toEqual({ projectPath: '/u/scanum', label: 'scanum' });
-    expect(resolveProject(src, workId(src, 'Billing'))).toEqual({ projectPath: '/u/scanum', label: 'scanum' });
+    expect(resolveProject(src, 'acorn')).toEqual({ projectPath: '/u/acorn', label: 'acorn' });
+    expect(resolveProject(src, 'ACORN')).toEqual({ projectPath: '/u/acorn', label: 'acorn' });
+    expect(resolveProject(src, '/u/acorn')).toEqual({ projectPath: '/u/acorn', label: 'acorn' });
+    expect(resolveProject(src, workId(src, 'Billing'))).toEqual({ projectPath: '/u/acorn', label: 'acorn' });
     expect(resolveProject(src, 'legacy')).toEqual({ projectPath: '/u/legacy', label: 'legacy' });
     expect(resolveProject(src, workId(src, 'Old'))).toEqual({ projectPath: '/u/legacy', label: 'legacy' });
   });
   it('два проекта с одним именем — отказ с id работ и родительскими папками', () => {
-    expect(resolveProject(dupSrc, 'scanum')).toEqual({
-      error: expect.stringMatching(/^"scanum" matches several projects: scanum in ~\/Desktop \(work:[^)]+\), scanum in ~\/work \(work:[^)]+\)\. Name one by a work id\.$/),
+    expect(resolveProject(dupSrc, 'acorn')).toEqual({
+      error: expect.stringMatching(/^"acorn" matches several projects: acorn in ~\/Desktop \(work:[^)]+\), acorn in ~\/work \(work:[^)]+\)\. Name one by a work id\.$/),
     });
   });
   it('двойника можно назвать путём или id работы — подпись с родительской папкой', () => {
-    expect(resolveProject(dupSrc, '/u/work/scanum')).toEqual({ projectPath: '/u/work/scanum', label: 'scanum in ~/work' });
-    expect(resolveProject(dupSrc, workId(dupSrc, 'Billing'))).toEqual({ projectPath: '/u/Desktop/scanum', label: 'scanum in ~/Desktop' });
+    expect(resolveProject(dupSrc, '/u/work/acorn')).toEqual({ projectPath: '/u/work/acorn', label: 'acorn in ~/work' });
+    expect(resolveProject(dupSrc, workId(dupSrc, 'Billing'))).toEqual({ projectPath: '/u/Desktop/acorn', label: 'acorn in ~/Desktop' });
   });
   it('незнакомая папка — not a Parley project', () => {
     expect(resolveProject(src, 'nowhere')).toEqual({ error: '"nowhere" is not a Parley project; add it in Parley first.' });

@@ -13,7 +13,7 @@ describe('projectColor', () => {
   });
 
   it('детерминирован и даёт цвет из палитры', () => {
-    const path = '/Users/me/Projects/VoiceStudio';
+    const path = '/Users/me/Projects/SampleStudio';
     expect(projectColor(path)).toBe(projectColor(path));
     expect(PROJECT_COLORS).toContain(projectColor(path));
     expect(PROJECT_COLORS).toContain(projectColor(''));
