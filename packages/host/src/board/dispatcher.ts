@@ -1867,6 +1867,23 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         && runSessionId(candidate) === ref.sessionId);
       if (row === undefined) return;
       try {
+        // Сдано раньше события (`report(done)` или карточка в Review этим запуском), а тика ещё не было: как в `watchOwn`,
+        // сдача важнее `need` — захват, а не остановка с потерей работы. Не прочесть — прежняя остановка.
+        const submitted = await Promise.all([deps.readCards(row.cardProjectPath), deps.readMap(row.workProjectPath, row.workId)]).then(
+          ([cards, map]) => {
+            const card = cards.find((item) => item.id === row.cardId);
+            const reported = map.sessions.find((candidate) => candidate.id === ref.sessionId)?.result === 'done';
+            return reported || (card?.state === 'review' && row.runRef !== null && card.taken === row.runRef) ? { card } : null;
+          },
+          (error: unknown) => {
+            log(`board dispatcher: could not read the result of ${row.id} before a stop: ${message(error)}`);
+            return null;
+          },
+        );
+        if (submitted !== null) {
+          await beginCapture(row, submitted.card);
+          return;
+        }
         await stopOwn(row, ownNeedReason(kind));
       } catch (error) {
         log(`board dispatcher: could not stop ${row.id} after a question: ${message(error)}`);

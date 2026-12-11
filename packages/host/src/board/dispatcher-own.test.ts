@@ -248,6 +248,26 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(run.notices).toHaveLength(1);
   });
 
+  it.each([
+    ['итог done в записи сессии', 'result'], ['карточка в Review этим запуском', 'card'],
+  ] as const)('need после сдачи (%s), но до тика — захват и ветка, а не остановка', async (_name, submitted) => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, clone, ref } = await startOwn(w, run);
+    let listener: ((ref: SessionRef, value: SessionLive) => void) | undefined;
+    wireSigns({ activity: { onChange: (l) => { listener = l; return () => undefined; } }, dispatcher: run.dispatcher, watched: () => run.dispatcher.watched(), now: w.now });
+    await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
+    if (submitted === 'result') setResult(w.work, ref.sessionId, 'done', new Date(w.now()).toISOString());
+    else w.card().state = 'review';
+    // Сдал и упёрся в лимит до тика (≤60 с): событие `need` приходит раньше, чем тик увидит итог.
+    listener!(ref, blocked('limit'));
+    await vi.waitFor(() => expect(w.store.get(row.id)!.state).toBe('done'));
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', reason: null, branch: 'agent/b-012-1', filesChanged: 1 });
+    expect(await w.git('ls-tree', '-r', '--name-only', 'refs/heads/agent/b-012-1')).toBe('README.md\nfix.txt');
+    expect(w.card().state).toBe('review');
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
   it('need, который тик видит в активности (событие пропущено), тоже останавливает запись', async () => {
     const w = await world();
     const run = dispatcherOf(w);
@@ -419,6 +439,21 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     await run.dispatcher.tick();
     expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: 'capture-failed', detail: 'fatal: unable to write new index file' });
     expect(w.card().state).toBe('backlog');
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
+  it('вложенный репозиторий в копии — захват отказывает, failed: capture-failed с путём в detail, ветки нет', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, clone, ref } = await startOwn(w, run);
+    await fs.mkdir(path.join(clone, 'vendor', 'lib', '.git'), { recursive: true });
+    await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
+    reportDone(w, ref);
+    for (let tick = 0; tick < BOARD_RETRIES_MAX; tick += 1) await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({
+      state: 'failed', reason: 'capture-failed', detail: `The copy has a nested git repository: ${path.join('vendor', 'lib')}`,
+    });
+    expect(await w.git('branch', '--list', 'agent/*')).toBe('');
     expect(await exists(path.join(w.copies, row.id))).toBe(false);
   });
 
