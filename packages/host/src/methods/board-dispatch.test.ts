@@ -155,12 +155,12 @@ describe('board.dispatch methods', () => {
     await vi.waitFor(() => expect(store.get(view.id)?.state).toBe('cancelled'));
   });
 
-  async function columnRule(column: 'in-progress' | 'review') {
+  async function columnRule(column: 'in-progress' | 'review', mode: 'session' | 'own' = 'session') {
     const t = await setup();
     const home = process.env['PARLEY_HOME']!;
     const file = path.join(agentsDir(home), 'reviewer.md');
     await mkdir(agentsDir(home), { recursive: true });
-    const source = agentFileText({ name: 'Reviewer', description: 'Reviews', instructions: 'Review.', tools: [], mode: 'session' });
+    const source = agentFileText({ name: 'Reviewer', description: 'Reviews', instructions: 'Review.', tools: [], mode });
     await writeFile(file, source);
     const parsed = await t.rules.readAgent('reviewer');
     if (parsed?.status !== 'valid') throw new Error('invalid fixture');
@@ -262,6 +262,17 @@ describe('board.dispatch methods', () => {
     const before = await t.backlog['backlog.get']({ projectPath: project });
     await t.backlog['backlog.move']({ projectPath: project, id: t.cardId, version: before.version, to: 'in-progress' });
     expect(t.store.listSchedule('rule', 10)).toEqual([]);
+  });
+
+  it('Р12 (11.5): an own agent starts the In progress rule, while an own Review rule pauses before enqueueing', async () => {
+    const t = await columnRule('in-progress', 'own');
+    const row = await t.methods['board.dispatch.startRule']!({ cardId: t.cardId });
+    expect(row).toMatchObject({ cardId: t.cardId, trigger: 'rule:in-progress', state: 'waiting' });
+    const review = await columnRule('review', 'own');
+    await review.report();
+    await expect(review.methods['board.dispatch.startRule']!({ cardId: review.cardId })).rejects.toMatchObject({ code: 'conflict' });
+    expect(review.schedules.get('rule')).toMatchObject({ state: 'paused', pauseReason: 'agent-changed' });
+    expect(review.store.listSchedule('rule', 2)).toEqual([]);
   });
 
   it('pauses a changed rule before enqueueing', async () => {

@@ -700,7 +700,8 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   async function ruleAgent(rules: NonNullable<BoardDispatcherDeps['rules']>, rule: AgentSchedule) {
     const parsed = await rules.readAgent(rule.agent);
     if (!isDeepStrictEqual(rule, rules.schedules.get(rule.id))) throw new HostError('conflict', hostText('scheduleEdited'));
-    if (parsed?.status === 'valid' && parsed.agent.hash === rule.agentHash && parsed.agent.mode === 'session') return parsed.agent;
+    if (parsed?.status === 'valid' && parsed.agent.hash === rule.agentHash
+      && (parsed.agent.mode === 'session' || (parsed.agent.mode === 'own' && rule.columnKey === 'in-progress'))) return parsed.agent;
     rules.schedules.update(rule.id, { state: 'paused', pauseReason: parsed ? 'agent-changed' : 'agent-missing' });
     rules.changed();
     return null;

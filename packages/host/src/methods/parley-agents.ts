@@ -423,6 +423,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     params: ({ stem: string } | { draftText: string }) & { projectPath: string; provider: string; model?: string | null | undefined; task: string },
     acceptedReplies?: readonly string[],
     scheduleKind?: AgentSchedule['kind'],
+    columnKey?: AgentSchedule['columnKey'] | undefined,
   ): Promise<{ agent: ParleyAgent; task: string }> {
     const stem = 'stem' in params ? params.stem : DRAFT_AGENT;
     const parsed = 'draftText' in params
@@ -434,7 +435,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const mode = parsed.agent.mode;
     // `own` у Run now допускает `agentModes.own` провайдера (ниже, `readiness`), ещё до списка готовых режимов окна; расписаниям — нет.
     const available = (AGENT_MODES_READY as readonly string[]).includes(mode) || (mode === 'own' && acceptedReplies !== undefined);
-    if (scheduleKind === 'column' && mode !== 'session') throw new HostError('bad_request', hostText('scheduleColumnNeedsSession'));
+    // Р12: правило In progress — агент `session` или `own`; Review — только `session` (ветка `own` появляется лишь после захвата).
+    if (scheduleKind === 'column' && mode === 'own' && columnKey !== 'in-progress') throw new HostError('bad_request', hostText('scheduleColumnOwnInProgress'));
+    if (scheduleKind === 'column' && mode !== 'session' && mode !== 'own') throw new HostError('bad_request', hostText('scheduleColumnNeedsSession'));
     const sessionRun = mode !== 'reads' && available && (acceptedReplies !== undefined || scheduleKind !== undefined);
     if (sessionRun && acceptedReplies !== undefined && !(acceptedReplies.includes('run') && acceptedReplies.includes('card'))) {
       throw new HostError('bad_request', hostText('agentUpdateToRun'));
@@ -555,7 +558,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   // Задание расписания идёт теми же проверками и в том же порядке, что `agents.runNow`; затем границы интервала, расписание для правки и предел числа.
   const saveSchedule: Handler<'agents.saveSchedule'> = async (params, request) => {
-    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task }, undefined, params.kind ?? 'timer');
+    const { agent, task } = await checkRunTarget({ stem: params.agent, projectPath: params.projectPath, provider: params.provider, model: params.model, task: params.task }, undefined, params.kind ?? 'timer', params.columnKey);
     const kind = params.kind ?? 'timer';
     const when = kind === 'column' ? null : params.when ?? { every: params.everyMinutes ?? 0 };
     const everyMinutes = when === null ? 0 : 'every' in when ? when.every : 1440;
@@ -621,7 +624,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     }
     // Возобновление проходит те же проверки, что сохранение, по собственным полям расписания и в том же порядке: агент, проект, провайдер,
     // модель, готовность, задание. Отказ оставляет расписание на паузе как было.
-    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task }, undefined, existing.kind);
+    const { agent } = await checkRunTarget({ stem: existing.agent, projectPath: existing.projectPath, provider: existing.provider, model: existing.model, task: existing.task }, undefined, existing.kind, existing.columnKey);
     // Дальше — без `await`; расписание могли удалить, пока ждали файл и провайдера.
     const fresh = store.get(id);
     if (fresh === null) throw new HostError('not_found', hostText('scheduleNotFound'));

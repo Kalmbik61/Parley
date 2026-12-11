@@ -668,13 +668,31 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: iso(t.clock.at + 30 * DAY), nextDueAt: nextDue(when, t.clock.at) });
   });
 
+  it('Р12 (11.5): правило In progress принимает агента own, Review — нет; возобновление проверяет то же', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    await seed('fixer', agentFileText({ name: 'Bug fixer', description: 'Fixes', tools: [], instructions: 'Fix it.', mode: 'own' }));
+    const rule = (columnKey: 'in-progress' | 'review') => sched({ kind: 'column', agent: 'fixer', columnKey, workId: 'w-1', expiresDays: 30 });
+    await expect(t.run('agents.saveSchedule', rule('review'))).rejects.toMatchObject({
+      code: 'bad_request', message: 'An agent that works on its own can only take cards entering In progress',
+    });
+    const { id } = await t.run('agents.saveSchedule', rule('in-progress'));
+    expect(t.store.get(id)).toMatchObject({ state: 'active', kind: 'column', columnKey: 'in-progress', agent: 'fixer' });
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    t.store.update(id, { columnKey: 'review' });
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('only take cards entering In progress');
+    expect(t.store.get(id)?.state).toBe('paused');
+  });
+
   it('лимит 20 считается только для таймеров, включая правку колонки в таймер', async () => {
     const t = setup();
     await seed();
     t.addWork('w-1');
     for (let i = 0; i < SCHEDULES_MAX; i += 1) await t.run('agents.saveSchedule', sched());
     const rule = sched({ kind: 'column', columnKey: 'review', workId: 'w-1', expiresDays: 30 });
-    await expect(t.run('agents.saveSchedule', rule)).rejects.toThrow('session agent');
+    await expect(t.run('agents.saveSchedule', rule)).rejects.toThrow('works in a session or on its own');
     await seed('reviewer', agentFileText({ name: 'Reviewer', description: 'Reviews diffs', tools: [], instructions: 'Review.', mode: 'session' }));
     const { id } = await t.run('agents.saveSchedule', rule);
     await expect(t.run('agents.saveSchedule', rule)).rejects.toMatchObject({ code: 'conflict' });

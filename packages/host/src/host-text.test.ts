@@ -12,6 +12,7 @@ describe('host texts of agents v2 refusals and hints', () => {
     hostText('roleRefusedPermissions'),
     hostText('roleRefusedContext'),
     hostText('scheduleColumnNeedsSession'),
+    hostText('scheduleColumnOwnInProgress'),
     hostText('scheduleColumnTaken'),
     hostText('boardNoColumnRule'),
     hostText('boardRuleProjectAmbiguous'),
