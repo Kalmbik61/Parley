@@ -86,6 +86,8 @@ export interface PagesPort {
   focus(agentId: string): (contents: WebContents, guard: InputGuard) => Promise<void>;
   /** Документ страницы отрисовал кадр — зовётся перед каждой командой ввода и не отказывает; `null` — владельцу не нужно. */
   ready: ((contents: WebContents) => Promise<void>) | null;
+  /** Подсказка агенту, если гость ждёт человека (пароль, сертификат); не ждёт — `null`. `null` вместо функции — не проверять. */
+  waits: ((contents: WebContents) => string | null) | null;
   open(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>, run: PageRunner['run']): Promise<BrowserAgentOpenResult>;
   /** Закрытие решает владелец: порт окна — внутри `runner.run`; порт сервиса страницу без гостя закрывает, не загружая её. */
   close(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'close'>, runner: Pick<PageRunner, 'run' | 'access'>): Promise<BrowserAgentCloseResult>;
@@ -205,6 +207,8 @@ export interface PageUse {
   created?: boolean;
   /** Переход (`navigate`), см. `PageRestart`. Без `revival` поле ни на что не влияет. */
   restart?: PageRestart;
+  /** Операция допустима на странице, ждущей человека: ей не нужен ответ самой страницы. */
+  whileWaiting?: boolean;
 }
 
 /** 15b: окно операции (перехват выбора файла, скачивания, подавление `browser:focus`); в 15a его нет. */
@@ -249,6 +253,8 @@ export function createPageRunner(deps: {
   focusReturned?(id: string): Promise<void>;
   /** Оживление страницы без гостя внутри операции; без него такая страница отклоняется сразу, до очереди. */
   revival?: PageRevival;
+  /** См. `PagesPort.waits`: операция без `whileWaiting` на ждущей странице отказывает этой подсказкой сразу. */
+  waits?(contents: WebContents): string | null;
 }): PageRunner {
   const { registry, revival } = deps;
   const opTimeoutMs = deps.opTimeoutMs ?? AGENT_LIMITS.opMs - 2_000;
@@ -351,6 +357,13 @@ export function createPageRunner(deps: {
           revival?.finished(record);
           throw error;
         }));
+      // Страница ждёт человека: пока он не ответил, отладчик на команды в неё молчит, и операция только выждала бы срок.
+      const waiting = use.whileWaiting === true ? null : (deps.waits?.(contents) ?? null);
+      if (waiting !== null) {
+        running.delete(entry);
+        revival?.finished(record);
+        throw new AgentOpError('tab_not_loaded', waiting);
+      }
       // Одолженный фокус (D1) и аренда клавиатуры окна (B1): держатся до конца операции, пока окно не вернуло фокус человеку.
       // Тип — приведением: присваивает его замыкание `lendFocus`, иначе TS сузит переменную до `null` в `finally`.
       let lent = null as { unlend(): void; release(): void } | null;
@@ -756,6 +769,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     ...(pages.typing === null ? {} : { typing: pages.typing }),
     ...(pages.focusReturned === null ? {} : { focusReturned: pages.focusReturned }),
     ...(pages.revival === null ? {} : { revival: pages.revival }),
+    ...(pages.waits === null ? {} : { waits: pages.waits }),
     ...(deps.opTimeoutMs === undefined ? {} : { opTimeoutMs: deps.opTimeoutMs }),
   });
   const reads = createAgentReads({ inspector: deps.inspector });
@@ -765,11 +779,13 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
 
   /** `navigate`: переход методом `webContents`; загрузку ждёт `withNavigation` до `loadMs`. */
   async function navigateOf(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'navigate'>, guard: InputGuard): Promise<BrowserAgentNavigateResult> {
-    /** От чего считать путь с `/`. Гость, поднятый под этот переход, документа ещё не имеет: тогда — от адреса страницы. */
-    const base = (): string => {
+    /** Гость сервиса без документа: поднят под этот переход или его первая загрузка ждёт человека. */
+    const documentless = (): boolean => {
       const url = contents.getURL();
-      return pages.revival !== null && (url === '' || url === 'about:blank') ? record.lastUrl : url;
+      return pages.revival !== null && (url === '' || url === 'about:blank');
     };
+    /** От чего считать путь с `/`: у гостя без документа — от адреса страницы. */
+    const base = (): string => (documentless() ? record.lastUrl : contents.getURL());
     const resolved = args.url === undefined ? null : resolveAgentTarget(args.url, base());
     const target = resolved?.href ?? null;
     if (args.url !== undefined && target === null) {
@@ -780,10 +796,13 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     const history = contents.navigationHistory;
     const act = async (): Promise<void> => {
       guard.check();
-      if (target !== null) {
-        if (resolved?.credentials != null) deps.basicAuth?.remember(contents.id, new URL(target).origin, resolved.credentials);
+      // `reload` у гостя без документа перезагрузил бы пустую страницу и снял бы запрос пароля: грузим адрес страницы.
+      const reloading = args.url === undefined && args.back !== true && args.forward !== true;
+      const address = target ?? (reloading && documentless() && record.lastUrl !== '' ? record.lastUrl : null);
+      if (address !== null) {
+        if (resolved?.credentials != null) deps.basicAuth?.remember(contents.id, new URL(address).origin, resolved.credentials);
         // ERR_ABORTED — не ошибка: так отвечает переход, ставший скачиванием. Загрузку ждёт withNavigation, а не обещание.
-        contents.loadURL(target).catch((error: unknown) => {
+        contents.loadURL(address).catch((error: unknown) => {
           const text = error instanceof Error ? error.message : String(error);
           if (!/ERR_ABORTED/.test(text)) failure.text = text;
         });
@@ -877,7 +896,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
           case 'navigate': {
             const args = parsed.data as BrowserAgentArgs<'navigate'>;
             const restart: PageRestart = args.url === undefined ? 'address' : 'blank';
-            return ok(await runner.run(request, args.tab, (contents, record, guard) => navigateOf(contents, record, args, guard), { changes: true, window: true, restart }));
+            return ok(await runner.run(request, args.tab, (contents, record, guard) => navigateOf(contents, record, args, guard), { changes: true, window: true, restart, whileWaiting: true }));
           }
           case 'resize': {
             const args = parsed.data as BrowserAgentArgs<'resize'>;

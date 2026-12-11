@@ -1248,3 +1248,22 @@ describe('реестр сервиса: страница ждёт человек�
     expect(host.guests[0]!.loadURL.mock.calls).toEqual([[`${SITE}/a`]]);
   });
 });
+
+describe('реестр сервиса: гость без документа (доработка 1.7)', () => {
+  it('documentless: гость на пустом адресе — да; гость с адресом и страница без гостя — нет', async () => {
+    const { pages, host } = setup();
+    const page = added();
+    const record = recordOf(pages, page);
+    expect(pages.documentless?.(record)).toBe(false);
+
+    await pages.ensureLive(record, signal());
+    expect(pages.documentless?.(record)).toBe(false);
+    for (const url of ['about:blank', '']) {
+      host.guests[0]!.url = url;
+      expect(pages.documentless?.(record)).toBe(true);
+    }
+
+    pages.unload(WORK, page.id);
+    expect(pages.documentless?.(record)).toBe(false);
+  });
+});

@@ -51,6 +51,8 @@ export interface PageRegistry {
   pageOf(request: BrowserAgentOpEvent, agentId: string): PageRecord;
   /** Живой гость записи; `null` — гостя нет или он уничтожен. */
   live(record: PageRecord): WebContents | null;
+  /** Гость есть, но документа у него ещё нет. Нет метода — такого у владельца не бывает (окно). */
+  documentless?(record: PageRecord): boolean;
   /** Запись по ключу на сейчас: за время операции окно могло её обновить или убрать. */
   fresh(record: PageRecord): PageRecord | undefined;
   isPaused(workKey: string, owner: BrowserOwner): boolean;
@@ -210,7 +212,9 @@ export async function listTabs(registry: PageRegistry, deps: ListTabsDeps, reque
   const { records, known } = registry.listed(request);
   const tabs = await Promise.all(
     records.map(async (record): Promise<BrowserAgentTabInfo> => {
-      const contents = registry.live(record);
+      // Гость без документа (первая загрузка ждёт человека) — страница не загружена: показывать у него нечего, а отладчик
+      // до ответа сервера молчит.
+      const contents = registry.documentless?.(record) === true ? null : registry.live(record);
       const loaded = contents !== null && !contents.isCrashed();
       if (contents !== null) {
         record.lastUrl = contents.getURL();

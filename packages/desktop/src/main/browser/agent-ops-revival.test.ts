@@ -21,7 +21,7 @@ const request = (op = 'console', args: unknown = {}): BrowserAgentOpEvent => ({ 
 type Answer = { tab: string; notes?: string[] };
 
 /** Одна страница `t1` без гостя. `ensureLive` по умолчанию создаёт его и взводит «загружена заново», у живой — ничего. */
-function setup(options: { opTimeoutMs?: number } = {}) {
+function setup(options: { opTimeoutMs?: number; waits?: (contents: WebContents) => string | null } = {}) {
   const record: PageRecord = { agentId: 't1', webContentsId: null, workKey: WORK, owner: OWN, pageId: 'bp-aaaaaa', visible: false, lastUrl: 'http://localhost:5173/', lastTitle: '', humanBusy: false, seen: true };
   const state = { guest: null as WebContents | null, crashed: false, paused: false, reloaded: false, allowed: true };
   const guest = { id: 7, isDestroyed: () => false, isCrashed: () => state.crashed } as unknown as WebContents;
@@ -71,6 +71,7 @@ function setup(options: { opTimeoutMs?: number } = {}) {
     agentsAllowed: async () => state.allowed,
     activity: (e: AgentActivity) => log.push(`activity ${e.phase} ${e.webContentsId}`),
     window: { begin },
+    ...(options.waits === undefined ? {} : { waits: options.waits }),
     ...(options.opTimeoutMs === undefined ? {} : { opTimeoutMs: options.opTimeoutMs }),
   });
   const task = vi.fn<(contents: WebContents) => Promise<Answer>>(async () => {
@@ -345,10 +346,36 @@ describe('createAgentOps', () => {
       typing: null,
       focusReturned: null,
       ready: null,
+      waits: null,
       close,
     } as unknown as PagesPort;
     const ops = createAgentOps({ pages, agentsAllowed: async () => true, activity: () => undefined, agentWindow: createAgentWindow(), inspector: {} as never } as unknown as Parameters<typeof createAgentOps>[0]);
     await expect(ops.run(request('close', { tab: 't1' }))).resolves.toEqual({ ok: true, result: { tab: 't1', url: 'http://localhost:5173/', done: 'Closed t1.', notes: [PAGE_RELOADED_NOTE] } });
     expect(ctx.revival.ensureLive).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('страница, ждущая человека (доработка 1.7)', () => {
+  const HINT = 'The page waits for the human.';
+
+  it('операция без whileWaiting отказывает подсказкой сразу: ни задачи, ни окна операции, ни activity; finished зван, признак перезагрузки цел', async () => {
+    const waits = vi.fn<(contents: WebContents) => string | null>(() => HINT);
+    const ctx = setup({ waits });
+
+    await expect(ctx.run({ window: true, changes: true })).rejects.toMatchObject({ code: 'tab_not_loaded', message: HINT });
+    expect(waits).toHaveBeenCalledWith(ctx.guest);
+    expect(ctx.task).not.toHaveBeenCalled();
+    expect(ctx.log).toEqual(['touch', 'ensureLive', 'finished']);
+    expect(ctx.revival.takeReloaded).not.toHaveBeenCalled();
+
+    // Человек ответил: следующая операция идёт и несёт непрочитанную заметку о перезагрузке.
+    waits.mockReturnValue(null);
+    await expect(ctx.run()).resolves.toEqual({ tab: 't1', notes: [PAGE_RELOADED_NOTE] });
+  });
+
+  it('с whileWaiting задача идёт на ждущей странице', async () => {
+    const ctx = setup({ waits: () => HINT });
+    await expect(ctx.run({ whileWaiting: true })).resolves.toMatchObject({ tab: 't1' });
+    expect(ctx.task).toHaveBeenCalledTimes(1);
   });
 });

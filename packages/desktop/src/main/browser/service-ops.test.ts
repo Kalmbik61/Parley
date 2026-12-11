@@ -1196,3 +1196,82 @@ describe('новое окно страницы (задача 1.7)', () => {
     expect(agentWindow.take('key')).toEqual([]);
   });
 });
+
+describe('страница, ждущая человека (доработка 1.7)', () => {
+  it('waits порта: подсказка пароля, подсказка сертификата, иначе null; пароль — первым', () => {
+    const clientCert = { isPending: vi.fn(() => false), onPending: () => () => undefined };
+    const { deps, basicAuth } = setup({ clientCert });
+    const waits = createServicePort(deps).waits!;
+    const contents = { id: 100 } as WebContents;
+
+    expect(waits(contents)).toBeNull();
+    clientCert.isPending.mockReturnValue(true);
+    expect(waits(contents)).toBe(CLIENT_CERT_HINT);
+    basicAuth.isPending.mockReturnValue(true);
+    expect(waits(contents)).toBe(BASIC_AUTH_HINT);
+    expect(basicAuth.isPending).toHaveBeenLastCalledWith(100);
+  });
+
+  it('open страницы, ждущей пароль, отвечает loaded: false с подсказкой', async () => {
+    const { open, host, basicAuth } = setup({ loadMs: 10 });
+    host.loading = true;
+    basicAuth.isPending.mockReturnValue(true);
+
+    await expect(open()).resolves.toStrictEqual(openAnswer({ loaded: false, notes: [BACKGROUND_NOTE, BASIC_AUTH_HINT] }));
+  });
+
+  it.each<[BrowserAgentOpEvent['op'], Record<string, unknown>]>([
+    ['snapshot', {}],
+    ['screenshot', {}],
+    ['console', {}],
+    ['resize', { width: 800, height: 600 }],
+  ])('%s на ждущей странице — tab_not_loaded с подсказкой, страницу ни о чём не спрашивают', async (op, args) => {
+    const { open, run, send, basicAuth } = setup();
+    await open();
+    basicAuth.isPending.mockReturnValue(true);
+    send.mockClear();
+
+    await expect(run(op, { tab: 't1', ...args })).resolves.toEqual(refusal('tab_not_loaded', BASIC_AUTH_HINT));
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('close закрывает ждущую страницу', async () => {
+    const { open, run, host, basicAuth } = setup();
+    await open();
+    basicAuth.isPending.mockReturnValue(true);
+
+    await expect(run('close', { tab: 't1' })).resolves.toMatchObject({ ok: true, result: { done: 'Closed t1.' } });
+    expect(stored()).toEqual([]);
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+  });
+
+  /** Открытая страница, чей гость остался без документа: так выглядит первая загрузка, ждущая пароль. */
+  async function withoutDocument() {
+    const ctx = setup();
+    await ctx.open();
+    const guest = ctx.host.guests[0]!;
+    guest.getURL = () => 'about:blank';
+    ctx.send.mockClear();
+    return { ...ctx, guest };
+  }
+
+  it('tabs: гость без документа — страница не загружена, адрес из записи, запись не переписана, отладчик не спрошен', async () => {
+    const ctx = await withoutDocument();
+
+    await expect(ctx.run('tabs')).resolves.toMatchObject({ ok: true, result: { tabs: [{ id: 't1', url: PAGE, title: '', loaded: false, viewport: null, visible: false }] } });
+    expect(ctx.pages.pageOf(ctx.request('tabs'), 't1').lastUrl).toBe(PAGE);
+    expect(ctx.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['reload', { reload: true }],
+    ['reload с hard', { reload: true, hard: true }],
+  ])('navigate %s у гостя без документа грузит адрес страницы, а не перезагружает пустую', async (_name, args) => {
+    const { run, guest } = await withoutDocument();
+
+    await expect(run('navigate', { tab: 't1', ...args })).resolves.toMatchObject({ ok: true });
+    expect(guest.loadURL.mock.calls).toEqual([[PAGE], [PAGE]]);
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+  });
+});

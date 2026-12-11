@@ -200,7 +200,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
             ],
           };
         },
-        { window: true, created: !reused },
+        { window: true, created: !reused, whileWaiting: true },
       );
     } catch (error) {
       // Страницу, которую создал этот же вызов, агент не получил: в панели ей оставаться незачем. Кроме панели на паузе:
@@ -250,6 +250,10 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
       await deps.inspector.send(contents.id, 'Emulation.setFocusEmulationEnabled', { enabled: true });
     },
     ready: awaitFrame,
+    waits(contents) {
+      if (deps.basicAuth?.isPending(contents.id) === true) return BASIC_AUTH_HINT;
+      return deps.clientCert?.isPending(contents.id) === true ? CLIENT_CERT_HINT : null;
+    },
     open: openOf,
     async close(request, args, runner) {
       const record = await runner.access(request, args.tab);
@@ -257,7 +261,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
       // исполнитель не пустит.
       const guest = pages.live(record);
       if (guest === null || guest.isCrashed()) return closePage(record, args.tab, record.lastUrl);
-      return runner.run(request, args.tab, async (contents, found) => closePage(found, args.tab, contents.getURL()), { changes: true });
+      return runner.run(request, args.tab, async (contents, found) => closePage(found, args.tab, contents.getURL()), { changes: true, whileWaiting: true });
     },
     resize: resizeOf,
     async surface(contents, _request, view) {

@@ -758,6 +758,14 @@ describe('navigate, resize, open, снимок элемента (задача 18
     expect(guest.loadURL).toHaveBeenCalledTimes(1);
   });
 
+  it('navigate reload у окна на пустой странице — по-прежнему reload(), без loadURL (доработка 1.7)', async () => {
+    const ctx = setup({ url: 'about:blank' });
+    const guest = ctx.guests.get(7) as Guest;
+    okResult<BrowserAgentNavigateResult>(await ctx.run('navigate', { tab: 't1', reload: true }));
+    expect(guest.reload).toHaveBeenCalledTimes(1);
+    expect(guest.loadURL).not.toHaveBeenCalled();
+  });
+
   it('navigate: ERR_ABORTED не ошибка (скачивание); другой отказ загрузки — loaded: false и заметка; назад без истории — заметка', async () => {
     const ctx = setup();
     const guest = ctx.guests.get(7) as Guest;

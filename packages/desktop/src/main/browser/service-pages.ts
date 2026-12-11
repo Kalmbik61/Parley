@@ -109,6 +109,12 @@ interface Entry {
   usedAt: number;
 }
 
+/** Документа у гостя нет: он ещё ничего не показал или стоит на пустой странице. */
+function onBlankAddress(contents: WebContents): boolean {
+  const url = contents.getURL();
+  return url === '' || url === 'about:blank';
+}
+
 /**
  * Грузит адрес и ждёт, пока страница перестанет грузиться, не дольше `ms`. Отказ `loadURL` — тоже ответ: гость на месте.
  * Но самого ответа мало: страница, прыгнувшая во время загрузки на ссылку приложения, получает ERR_ABORTED, пока её
@@ -408,8 +414,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   function leftWithoutDocument(entry: Entry): boolean {
     const contents = entry.guest?.contents;
     if (entry.loading !== null || contents === undefined || contents.isDestroyed() || contents.isLoading()) return false;
-    const url = contents.getURL();
-    return url === '' || url === 'about:blank';
+    return onBlankAddress(contents);
   }
 
   function touch(record: PageRecord): void {
@@ -434,6 +439,10 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     live(record) {
       const contents = stateOf(record)?.guest?.contents;
       return contents === undefined || contents.isDestroyed() ? null : contents;
+    },
+    documentless(record) {
+      const contents = stateOf(record)?.guest?.contents;
+      return contents !== undefined && !contents.isDestroyed() && onBlankAddress(contents);
     },
     fresh(record) {
       // Новая страница, занявшая тот же id, — не та, с которой работает держатель записи.
