@@ -19,12 +19,16 @@ import { AgentOpError } from './agent-errors.js';
 import type { InputGuard } from './agent-input.js';
 import {
   agentViewport,
+  alreadyClosed,
   createAgentOps,
   createFocusBorrower,
+  NOT_HTTP,
   NOT_MOUNTED_NOTE,
   NOT_STARTED_NOTE,
   openableTarget,
+  openedByHuman,
   ownerOf,
+  PANEL_FULL,
   PAUSED,
   sameViewport,
   titleForAgent,
@@ -96,9 +100,7 @@ export function createWindowPages(deps: WindowPagesDeps): PagesPort {
 
   async function openOf(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>, run: PageRunner['run']): Promise<BrowserAgentOpenResult> {
     const target = openableTarget(args.url);
-    if (target === null) {
-      throw new AgentOpError('bad_request', 'Only http(s) pages can be opened: pass an absolute URL such as https://example.com/ or http://localhost:5173/.');
-    }
+    if (target === null) throw new AgentOpError('bad_request', NOT_HTTP);
     const url = target.href;
     const owner = ownerOf(request, args);
     const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
@@ -109,7 +111,7 @@ export function createWindowPages(deps: WindowPagesDeps): PagesPort {
     if (answer === 'timeout') throw new AgentOpError('timeout', `The window did not place the tab within ${Math.round(openMs / 1000)} s.`);
     if ('error' in answer) {
       throw answer.error === 'limit'
-        ? new AgentOpError('bad_request', `This browser panel already has ${AGENT_LIMITS.panelPages} pages, the most Parley allows. Close one of your pages with browser_close, or ask the human to close one.`)
+        ? new AgentOpError('bad_request', PANEL_FULL)
         : new AgentOpError('window_not_connected', "Parley's window does not know this workspace yet: try again in a moment.");
     }
     if ('closed' in answer) throw new AgentOpError('unsupported', 'The window answered the open request as a close.');
@@ -150,8 +152,8 @@ export function createWindowPages(deps: WindowPagesDeps): PagesPort {
     if (answer === 'no_window') throw new AgentOpError('window_not_connected', "Parley's window is not ready: ask the human to open it.");
     if (answer === 'timeout') throw new AgentOpError('timeout', `The window did not close the page within ${Math.round(openMs / 1000)} s.`);
     if ('error' in answer) {
-      if (answer.error === 'not_agent') throw new AgentOpError('access_denied', `Page ${args.tab} was opened by the human, not by an agent: only the human can close it. Close pages that you opened with browser_open.`);
-      if (answer.error === 'no_page') throw new AgentOpError('no_tab', `Page ${args.tab} is already closed: call browser_tabs.`);
+      if (answer.error === 'not_agent') throw new AgentOpError('access_denied', openedByHuman(args.tab));
+      if (answer.error === 'no_page') throw new AgentOpError('no_tab', alreadyClosed(args.tab));
       throw new AgentOpError('window_not_connected', "Parley's window does not know this workspace yet: try again in a moment.");
     }
     return { tab: args.tab, url, done: `Closed ${args.tab}.` };
@@ -207,7 +209,7 @@ export function createWindowPages(deps: WindowPagesDeps): PagesPort {
     focusReturned: focus.focusReturned,
     focus: focus.borrow,
     open: openOf,
-    close: closeOf,
+    close: (request, args, runner) => runner.run(request, args.tab, (contents, record) => closeOf(request, contents, record, args), { changes: true }),
     resize: (contents, _record, args, guard) => resizeOf(contents, args, guard),
     surface: prepareSurface,
     window: {

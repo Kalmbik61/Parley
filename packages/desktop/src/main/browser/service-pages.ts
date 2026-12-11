@@ -8,11 +8,14 @@
  */
 import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
+import { viewportSize } from '../../shared/browser-devtools.js';
 import { ownerKey, ownerOfKey } from '../../shared/browser-panels.js';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey as workKeyOf } from '../../shared/work-keys.js';
 import { AgentOpError } from './agent-errors.js';
 import { accessiblePage, byAgentId, entitled, noPage, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
+import type { BasicAuth } from './basic-auth.js';
+import type { Emulation } from './emulation.js';
 import type { PageHost, ServicePage } from './page-host.js';
 import type { PageStore, StoredPage } from './page-store.js';
 
@@ -23,6 +26,13 @@ export const PAGE_LEASE_MS = 600_000;
 /** Размер ни разу не показанной страницы (Р7). */
 export const DEFAULT_PAGE_SIZE = { width: 400, height: 900 };
 export const PAGES_BUSY = 'All browser pages Parley can keep loaded are in use. Close pages you opened with browser_close, or retry later.';
+
+/** Размер страницы без временного размера снимка: `viewport`, иначе последний размер показанной области, иначе `DEFAULT_PAGE_SIZE` (Р7). */
+export function pageSize(page: Pick<StoredPage, 'viewport' | 'size'>): { width: number; height: number } {
+  if (page.viewport === undefined) return page.size ?? DEFAULT_PAGE_SIZE;
+  const { width, height } = viewportSize(page.viewport);
+  return { width, height };
+}
 
 export interface ServicePagesDeps {
   store: PageStore;
@@ -35,6 +45,10 @@ export interface ServicePagesDeps {
   /** Страница просит окно (Р15, задача 1.7). */
   popup?(record: PageRecord, url: string): void;
   favicon?(record: PageRecord, dataUrl: string): void;
+  /** `viewport` страницы ставится новому гостю до загрузки адреса. */
+  emulation?: Pick<Emulation, 'set'>;
+  /** Пара, ждавшая страницу (`holdForPage`), привязывается к новому гостю до загрузки адреса. */
+  basicAuth?: Pick<BasicAuth, 'claimPage'>;
 }
 
 export interface ServicePages extends PageRegistry {
@@ -53,6 +67,10 @@ export interface ServicePages extends PageRegistry {
   unload(workKey: string, pageId: string): void;
   /** Убирает гостей страниц, которых больше нет в хранилище; с `keep` — ещё и гостей хозяев, для которых он отвечает `false` (записи остаются). */
   prune(keep?: (workKey: string, owner: BrowserOwner) => boolean): void;
+  /** Запись страницы с этим гостем; нет — `null`. */
+  recordOf(webContentsId: number): PageRecord | null;
+  /** Границы представления живого гостя; гостя нет — `false`. */
+  resize(record: PageRecord, size: { width: number; height: number }): boolean;
 }
 
 /** Идущее оживление страницы, общее для всех, кто его ждёт. */
@@ -178,6 +196,9 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
 
   const isPaused = (workKey: string, owner: BrowserOwner): boolean => store.panels(workKey)[ownerKey(owner)]?.paused === true;
 
+  const recordOf = (webContentsId: number): PageRecord | null =>
+    [...entries.values()].find((entry) => entry.record.webContentsId === webContentsId)?.record ?? null;
+
   const recordsOf = (workKey: string): PageRecord[] =>
     Object.entries(store.panels(workKey)).flatMap(([key, panel]) => {
       const owner = ownerOfKey(key);
@@ -237,17 +258,22 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     /** Пока шаг ждал, страницу убрали из хранилища, выгрузили или гость умер. */
     const lost = (): AgentOpError =>
       removed() ? noPage(record.agentId) : new AgentOpError('tab_not_loaded', `Page ${record.agentId} was unloaded while it was loading: retry in a moment.`);
+    /** Гостя не вышло создать или подготовить. */
+    const failed = (error: unknown): AgentOpError => {
+      const reason = error instanceof Error ? error.message : String(error);
+      return new AgentOpError('tab_not_loaded', `Page ${record.agentId} could not be loaded (${reason.slice(0, 200)}): retry in a moment.`);
+    };
+    const size = pageSize(page);
 
     let guest: ServicePage;
     try {
       guest = await deps.host.create({
-        size: page.size ?? DEFAULT_PAGE_SIZE,
+        size,
         popup: (url) => deps.popup?.(record, url),
         favicon: (dataUrl) => deps.favicon?.(record, dataUrl),
       });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new AgentOpError('tab_not_loaded', `Page ${record.agentId} could not be loaded (${reason.slice(0, 200)}): retry in a moment.`);
+      throw failed(error);
     }
     if (stop.aborted || removed() || guest.contents.isDestroyed()) {
       guest.destroy();
@@ -256,6 +282,20 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     entry.guest = guest;
     record.webContentsId = guest.contents.id;
     watch(entry, guest);
+    // Оба шага — до адреса: пара нужна уже первому запросу, а размер — первой вёрстке.
+    deps.basicAuth?.claimPage(guest.contents.id, page.id);
+    if (page.viewport !== undefined && deps.emulation !== undefined) {
+      try {
+        await deps.emulation.set(guest.contents.id, page.viewport, size);
+      } catch (error) {
+        if (entry.guest === guest) drop(entry);
+        throw failed(error);
+      }
+      if (stop.aborted || removed() || guest.contents.isDestroyed()) {
+        if (entry.guest === guest) drop(entry);
+        throw lost();
+      }
+    }
     await loadAddress(guest.contents, page.url, loadMs, stop);
     if (stop.aborted || removed()) {
       // У отменённого оживления гостя уже забрали, а на странице может идти следующее.
@@ -301,8 +341,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     },
     isPaused,
     pauseFor(webContentsId) {
-      const record = [...entries.values()].find((entry) => entry.record.webContentsId === webContentsId)?.record;
-      if (record === undefined || store.page(record.workKey, record.pageId) === null) return null;
+      const record = recordOf(webContentsId);
+      if (record === null || store.page(record.workKey, record.pageId) === null) return null;
       store.setPaused(record.workKey, record.owner, true);
       return record;
     },
@@ -360,5 +400,12 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       if (entry !== undefined) drop(entry);
     },
     prune,
+    recordOf,
+    resize(record, size) {
+      const guest = stateOf(record)?.guest;
+      if (guest == null || guest.contents.isDestroyed()) return false;
+      guest.resize(size);
+      return true;
+    },
   };
 }

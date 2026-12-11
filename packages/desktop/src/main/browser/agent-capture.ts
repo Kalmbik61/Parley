@@ -78,8 +78,8 @@ export interface AgentCaptureDeps {
   };
   /** Ссылки `eN` и рамка узла: снимок элемента (`ref`). */
   dom: Pick<AgentDom, 'nodeOf' | 'boxOf'>;
-  /** Ставит поверхность страницы в размер снимка (`PagesPort.surface`). */
-  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void>;
+  /** Ставит поверхность страницы в размер снимка (`PagesPort.surface`); отданную ею функцию возврата снимок зовёт в конце. */
+  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void | (() => void)>;
   /**
    * Код main в мире гостя, изолированном от скриптов страницы (прокрутка fullPage): ответ — значение последнего выражения.
    * `Runtime.evaluate` инспектора закрыт навсегда (список `CDP_ALLOWED`), и этот путь не нарушает запрета: код здесь только
@@ -140,7 +140,14 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
     return deps.image.resize(png, Math.max(1, Math.round(size.width * scale)), Math.max(1, Math.round(size.height * scale)));
   }
 
-  async function screenshotOf(contents: WebContents, record: PageRecord, request: BrowserAgentOpEvent, args: BrowserAgentArgs<'screenshot'>, signal: AbortSignal): Promise<BrowserAgentScreenshotResult> {
+  /** Снимок; `surface` — поставить поверхность страницы в размер снимка. */
+  async function takeScreenshot(
+    contents: WebContents,
+    record: PageRecord,
+    args: BrowserAgentArgs<'screenshot'>,
+    signal: AbortSignal,
+    surface: (view: { width: number; height: number }) => Promise<void>,
+  ): Promise<BrowserAgentScreenshotResult> {
     const id = contents.id;
     // Снимок элемента: ссылка проверяется и страница прокручивается к узлу до всего прочего (чужой документ — stale_ref).
     let element: number | null = null;
@@ -166,11 +173,11 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
       }
     }
 
-    /** Поверхность снимка уже поставлена окном (один раз за снимок: размер не меняется). */
+    /** Поверхность снимка уже поставлена (один раз за снимок: размер не меняется). */
     let surfaced = false;
     const ensureSurface = async (): Promise<void> => {
       if (surfaced) return;
-      await deps.surface(contents, request, view);
+      await surface(view);
       surfaced = true;
     };
 
@@ -322,6 +329,23 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
       emulated: spec !== null || deps.emulation.current(id) !== null,
       ...(notes.length === 0 ? {} : { notes }),
     };
+  }
+
+  /**
+   * Снимок и возврат прежнего размера поверхности, если `surface` отдала такую функцию (страницы сервиса): она зовётся один
+   * раз, когда снимок кончился с любым исходом, — уже после возврата эмуляции.
+   */
+  async function screenshotOf(contents: WebContents, record: PageRecord, request: BrowserAgentOpEvent, args: BrowserAgentArgs<'screenshot'>, signal: AbortSignal): Promise<BrowserAgentScreenshotResult> {
+    // Тип — приведением: присваивает замыкание, иначе TS сузит переменную до `null` в `finally`.
+    let restore = null as (() => void) | null;
+    try {
+      return await takeScreenshot(contents, record, args, signal, async (view) => {
+        const undo = await deps.surface(contents, request, view);
+        if (typeof undo === 'function') restore = undo;
+      });
+    } finally {
+      restore?.();
+    }
   }
 
   return {

@@ -65,7 +65,7 @@ export interface PageRevival {
   touch(record: PageRecord): void;
 }
 
-/** Владелец страниц для исполнителя: окно (`createWindowPages`) или, позже, сервис main. Живёт в `agent-ops.ts`. */
+/** Владелец страниц для исполнителя: окно (`createWindowPages`) или сервис main (`createServicePort`). Живёт в `agent-ops.ts`. */
 export interface PagesPort {
   registry: PageRegistry;
   /** Оживление страницы внутри операции; `null` — страницу без гостя владелец поднять не может (окно). */
@@ -74,13 +74,14 @@ export interface PagesPort {
   typing: Pick<TypingClock, 'idleFor' | 'lend'> | null;
   /** Ждёт, пока фокус вернётся человеку после операции; `null` — ждать нечего. */
   focusReturned: ((id: string) => Promise<void>) | null;
-  /** Шаг перед вводом в страницу (сейчас — одолжить фокус окна). */
+  /** Шаг перед вводом в страницу: окно одалживает фокус, сервис включает странице эмуляцию фокуса. */
   focus(agentId: string): (contents: WebContents, guard: InputGuard) => Promise<void>;
   open(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'open'>, run: PageRunner['run']): Promise<BrowserAgentOpenResult>;
-  close(request: BrowserAgentOpEvent, contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'close'>): Promise<BrowserAgentCloseResult>;
+  /** Закрытие решает владелец: порт окна — внутри `runner.run`; порт сервиса страницу без гостя закрывает, не загружая её. */
+  close(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'close'>, runner: Pick<PageRunner, 'run' | 'access'>): Promise<BrowserAgentCloseResult>;
   resize(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'resize'>, guard: InputGuard): Promise<BrowserAgentResizeResult>;
-  /** Ставит поверхность страницы в размер снимка. */
-  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void>;
+  /** Ставит поверхность страницы в размер снимка; может вернуть функцию возврата прежнего размера — снимок зовёт её в конце, при любом исходе. */
+  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void | (() => void)>;
   /** Ответы окна; у владельца без окна — `null`. */
   window: {
     openTabResult(requestId: string, result: AgentOpenTabResult): void;
@@ -166,6 +167,12 @@ export const PAGE_RELOADED_NOTE = 'The page was loaded again: its earlier state 
 
 /** Пауза панели: общий текст для `pageOf`, `registerTab` и Stop. */
 export const PAUSED = 'The human paused agents in this browser panel (paused by the human).';
+/** Отказы открытия и закрытия, общие у порта окна и порта сервиса. */
+export const NOT_HTTP = 'Only http(s) pages can be opened: pass an absolute URL such as https://example.com/ or http://localhost:5173/.';
+export const PANEL_FULL = `This browser panel already has ${AGENT_LIMITS.panelPages} pages, the most Parley allows. Close one of your pages with browser_close, or ask the human to close one.`;
+export const openedByHuman = (agentId: string): string => `Page ${agentId} was opened by the human, not by an agent: only the human can close it. Close pages that you opened with browser_open.`;
+export const alreadyClosed = (agentId: string): string => `Page ${agentId} is already closed: call browser_tabs.`;
+
 const STOPPED = 'Stopped by the human: agents are paused in this browser panel (paused by the human).';
 const HUMAN_TYPING = "The human is typing in Parley's window: retry in a moment.";
 const HUMAN_BUSY = 'The human is selecting or annotating on this page: retry in a moment.';
@@ -195,6 +202,8 @@ export interface PageWindowHooks {
 
 export interface PageRunner {
   run<T>(request: BrowserAgentOpEvent, agentId: string, task: (contents: WebContents, record: PageRecord, guard: InputGuard) => Promise<T>, use?: PageUse): Promise<T>;
+  /** Доступ к странице без гостя и без очереди: выключатель (флаг и `agentsAllowed`), затем `registry.pageOf`. */
+  access(request: BrowserAgentOpEvent, agentId: string): Promise<PageRecord>;
   /** Обрыв операций всех страниц панели с этой причиной (Stop, пауза панели). */
   stopPanel(workKey: string, owner: BrowserOwner, reason: AgentOpError): void;
   /** Общий выключатель: `false` обрывает все идущие операции. */
@@ -397,6 +406,10 @@ export function createPageRunner(deps: {
 
   return {
     run,
+    async access(request, agentId) {
+      if (!(await deps.agentsAllowed())) throw new AgentOpError('access_denied', AGENTS_OFF);
+      return accessible(request, agentId);
+    },
     stopPanel(workKey, owner, reason) {
       const panel = `${workKey}\n${ownerKey(owner)}`;
       for (const entry of [...running]) if (entry.panel === panel) entry.abort(reason);
@@ -866,7 +879,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
           }
           case 'close': {
             const args = parsed.data as BrowserAgentArgs<'close'>;
-            return ok(await runner.run(request, args.tab, (contents, record) => pages.close(request, contents, record, args), { changes: true }));
+            return ok(await pages.close(request, args, runner));
           }
           case 'downloads': {
             // Без страницы, как `tabs`: список и папка сессии запроса.

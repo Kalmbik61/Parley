@@ -15,7 +15,7 @@ import { workKey } from '../../shared/work-keys.js';
 import type { PageRecord } from './agent-pages.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
-import { createServicePages, DEFAULT_PAGE_SIZE, PAGE_LEASE_MS, PAGES_BUSY, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
+import { createServicePages, DEFAULT_PAGE_SIZE, PAGE_LEASE_MS, PAGES_BUSY, pageSize, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
 
 const SESSION: BrowserOwner = { kind: 'session', sessionId: 's-01' };
 const OTHER: BrowserOwner = { kind: 'session', sessionId: 's-02' };
@@ -787,5 +787,119 @@ describe('реестр сервиса: пауза, выгрузка, уборк�
     expect(pages.live(other.record)).toBeNull();
     await store.flushed();
     expect(await readFile(desktopPagesPath(home), 'utf8')).toContain(other.page.id);
+  });
+});
+
+describe('реестр сервиса: подготовка гостя и размер', () => {
+  const VIEWPORT = { width: 800, height: 600, mobile: false, dpr: 1 } as const;
+
+  /** Реестр с подставными эмуляцией и basic-auth; `calls` — порядок шагов до загрузки адреса. */
+  function prepared() {
+    const calls: string[] = [];
+    const emulation = {
+      set: vi.fn<NonNullable<ServicePagesDeps['emulation']>['set']>(async () => {
+        calls.push('emulation.set');
+        return { scale: 1 };
+      }),
+    };
+    const basicAuth = {
+      claimPage: vi.fn<NonNullable<ServicePagesDeps['basicAuth']>['claimPage']>(() => {
+        calls.push('claimPage');
+      }),
+    };
+    const ctx = setup({ emulation, basicAuth });
+    ctx.host.load = () => {
+      calls.push('loadURL');
+      return Promise.resolve();
+    };
+    return { ...ctx, calls, emulation, basicAuth };
+  }
+
+  /** Страница со своим размером вьюпорта. */
+  function sized(): StoredPage {
+    const result = store.add(WORK, SESSION, { url: `${SITE}/a`, viewport: VIEWPORT });
+    if (!result.ok) throw new Error(`страница не добавлена: ${result.reason}`);
+    return result.page;
+  }
+
+  it('pageSize: viewport (повёрнутый пресет — повёрнутым), иначе последний размер показанной области, иначе 400 × 900', () => {
+    const size = { width: 640, height: 480 };
+
+    expect(pageSize({ viewport: { preset: 'mobile-m', rotated: true, dpr: 2 }, size })).toStrictEqual({ width: 812, height: 375 });
+    expect(pageSize({ viewport: VIEWPORT })).toStrictEqual({ width: 800, height: 600 });
+    expect(pageSize({ size })).toEqual(size);
+    expect(pageSize({})).toEqual({ width: 400, height: 900 });
+  });
+
+  it('гость создаётся в размере viewport; пара и эмуляция — до загрузки адреса', async () => {
+    const { pages, host, calls, emulation, basicAuth } = prepared();
+    const page = sized();
+
+    await pages.ensureLive(recordOf(pages, page), signal());
+    expect(host.create.mock.calls[0]![0].size).toEqual({ width: 800, height: 600 });
+    expect(calls).toEqual(['claimPage', 'emulation.set', 'loadURL']);
+    expect(basicAuth.claimPage.mock.calls).toEqual([[100, page.id]]);
+    expect(emulation.set.mock.calls).toEqual([[100, VIEWPORT, { width: 800, height: 600 }]]);
+  });
+
+  it('у страницы без viewport эмуляция не ставится', async () => {
+    const { pages, calls } = prepared();
+
+    await opened(pages);
+    expect(calls).toEqual(['claimPage', 'loadURL']);
+  });
+
+  it('эмуляция отказала — гость уничтожен, tab_not_loaded, адрес не грузится; следующая попытка создаёт заново', async () => {
+    const { pages, host, emulation } = prepared();
+    emulation.set.mockRejectedValueOnce(new Error('CDP refused'));
+    const record = recordOf(pages, sized());
+
+    await expect(pages.ensureLive(record, signal())).rejects.toMatchObject({ code: 'tab_not_loaded', message: 'Page t1 could not be loaded (CDP refused): retry in a moment.' });
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.guests[0]!.loadURL).not.toHaveBeenCalled();
+    expect(record.webContentsId).toBeNull();
+
+    await pages.ensureLive(record, signal());
+    expect(pages.live(record)).toBe(host.guests[1]);
+  });
+
+  it.each([
+    ['страницу убрали', 'no_tab', (_pages: ServicePages, pageId: string) => void store.remove(WORK, pageId)],
+    ['страницу выгрузили', 'tab_not_loaded', (pages: ServicePages, pageId: string) => pages.unload(WORK, pageId)],
+  ])('%s, пока ставилась эмуляция, — %s, гость уничтожен, адрес не грузится', async (_name, code, act) => {
+    const { pages, host, emulation } = prepared();
+    const held = deferred();
+    emulation.set.mockImplementationOnce(() => held.promise.then(() => ({ scale: 1 })));
+    const page = sized();
+    const pending = expect(pages.ensureLive(recordOf(pages, page), signal())).rejects.toMatchObject({ code });
+    await vi.waitFor(() => expect(emulation.set).toHaveBeenCalled());
+
+    act(pages, page.id);
+    held.resolve();
+    await pending;
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.guests[0]!.loadURL).not.toHaveBeenCalled();
+  });
+
+  it('recordOf: запись страницы с этим гостем; чужой id и выгруженный гость — null', async () => {
+    const { pages } = setup();
+    const { page, record } = await opened(pages);
+
+    expect(pages.recordOf(100)).toBe(record);
+    expect(pages.recordOf(999)).toBeNull();
+    pages.unload(WORK, page.id);
+    expect(pages.recordOf(100)).toBeNull();
+  });
+
+  it('resize ставит границы живого гостя; без гостя — false', async () => {
+    const { pages, host } = setup();
+    const { page, record } = await opened(pages);
+    const guest = await (host.create.mock.results[0]!.value as ReturnType<PageHost['create']>);
+
+    expect(pages.resize(record, { width: 500, height: 700 })).toBe(true);
+    expect(vi.mocked(guest.resize).mock.calls).toEqual([[{ width: 500, height: 700 }]]);
+    pages.unload(WORK, page.id);
+    expect(pages.resize(record, { width: 640, height: 480 })).toBe(false);
+    expect(guest.resize).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,0 +1,680 @@
+/**
+ * Порт страниц сервиса (план 2026-12-11-browser-service-pages, задача 1.5a) через `createServiceAgentOps`: настоящие
+ * хранилище, реестр и эмуляция над подставными хозяином страниц и инспектором. Окна нет.
+ */
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebContents } from 'electron';
+import { AGENT_LIMITS } from '@parley/protocol';
+import type { BrowserAgentOpEvent, BrowserAgentOwner, BrowserAgentResult } from '@parley/protocol';
+import type { BrowserOwner } from '../../shared/layout-types.js';
+import { workKey } from '../../shared/work-keys.js';
+import type { InputGuard } from './agent-input.js';
+import { PAGE_RELOADED_NOTE, type AgentOpsDeps } from './agent-ops.js';
+import { createAgentWindow } from './agent-window.js';
+import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
+import { CLIENT_CERT_HINT, type ClientCert } from './client-cert.js';
+import { createEmulation } from './emulation.js';
+import type { Inspector } from './inspector.js';
+import type { PageHost } from './page-host.js';
+import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
+import { BACKGROUND_NOTE, createServiceAgentOps, createServicePort } from './service-ops.js';
+import { createServicePages, PAGES_BUSY } from './service-pages.js';
+
+const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
+const WORK = workKey(REF.projectPath, REF.workId);
+const OWN: BrowserOwner = { kind: 'session', sessionId: 's-02' };
+const OTHER: BrowserOwner = { kind: 'session', sessionId: 's-09' };
+const SITE = 'http://127.0.0.1:5173';
+const PAGE = `${SITE}/a`;
+const AUTH_URL = 'http://user:pw@127.0.0.1:5173/a';
+const PAIR = { username: 'user', password: 'pw' };
+const SIZE_800 = { width: 800, height: 600, mobile: false, dpr: 1 } as const;
+
+const NOT_HTTP = 'Only http(s) pages can be opened: pass an absolute URL such as https://example.com/ or http://localhost:5173/.';
+const PANEL_FULL = 'This browser panel already has 5 pages, the most Parley allows. Close one of your pages with browser_close, or ask the human to close one.';
+const PAUSED = 'The human paused agents in this browser panel (paused by the human).';
+const BY_HUMAN = 'Page t1 was opened by the human, not by an agent: only the human can close it. Close pages that you opened with browser_open.';
+
+/** PNG-заглушка: подпись и размеры в IHDR (24 байта). */
+function png(width: number, height: number): Buffer {
+  const data = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(data);
+  data.writeUInt32BE(width, 16);
+  data.writeUInt32BE(height, 20);
+  return data;
+}
+
+/** Подставной гость: событиями управляет тест. */
+function fakeGuest(id: number, log: string[], behaviour: { loading: boolean; load(): Promise<void> }) {
+  let destroyed = false;
+  let url = 'about:blank';
+  let loading = behaviour.loading;
+  const emitter = new EventEmitter();
+  return Object.assign(emitter, {
+    id,
+    loadURL: vi.fn((next: string): Promise<void> => {
+      url = next;
+      log.push(`loadURL ${next}`);
+      return behaviour.load();
+    }),
+    isLoading: () => loading,
+    finishLoading: () => {
+      loading = false;
+      emitter.emit('did-stop-loading');
+    },
+    isDestroyed: () => destroyed,
+    isCrashed: () => false,
+    getURL: () => url,
+    getTitle: () => 'Settings',
+    die: () => {
+      destroyed = true;
+      emitter.emit('destroyed');
+    },
+  });
+}
+
+function fakeHost(log: string[]) {
+  const guests: Array<ReturnType<typeof fakeGuest>> = [];
+  const destroys: Array<ReturnType<typeof vi.fn>> = [];
+  /** Границы представления каждого гостя: что в них ставили. */
+  const resizes: Array<ReturnType<typeof vi.fn>> = [];
+  const state = {
+    guests,
+    destroys,
+    resizes,
+    /** Следующие гости ещё грузятся, когда `loadURL` уже ответил. */
+    loading: false,
+    load: (): Promise<void> => Promise.resolve(),
+    create: vi.fn<PageHost['create']>(async ({ size }) => {
+      log.push(`create ${size.width}x${size.height}`);
+      const guest = fakeGuest(100 + guests.length, log, state);
+      const destroy = vi.fn(() => {
+        if (!guest.isDestroyed()) guest.die();
+      });
+      const resize = vi.fn((next: { width: number; height: number }) => {
+        log.push(`bounds ${next.width}x${next.height}`);
+      });
+      guests.push(guest);
+      destroys.push(destroy);
+      resizes.push(resize);
+      return { contents: guest as unknown as WebContents, resize, destroy };
+    }),
+  };
+  return state;
+}
+
+let home: string;
+let store: PageStore;
+
+const openStore = (): Promise<PageStore> => openPageStore({ file: desktopPagesPath(home), layoutsFile: path.join(home, 'desktop', 'layouts.json') });
+
+beforeEach(async () => {
+  home = await mkdtemp(path.join(tmpdir(), 'hh-service-ops-'));
+  store = await openStore();
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await store.flushed();
+  await rm(home, { recursive: true, force: true });
+});
+
+function setup(options: { livePages?: number; loadMs?: number; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'> } = {}) {
+  /** Порядок событий: что делали с гостем, CDP и basic-auth. */
+  const log: string[] = [];
+  const host = fakeHost(log);
+  /** Ответы CDP: `shot` — снимок, `failing` — метод, который отказывает. */
+  const cdp = {
+    shot: async (): Promise<unknown> => ({ data: png(500, 700).toString('base64') }),
+    failing: null as string | null,
+  };
+  const send = vi.fn<(id: number, method: string, params?: Record<string, unknown>) => Promise<unknown>>(async (_id, method) => {
+    log.push(`send ${method}`);
+    if (method === cdp.failing) throw new Error('CDP refused');
+    if (method === 'Page.getLayoutMetrics') {
+      return {
+        layoutViewport: { clientWidth: 400, clientHeight: 900 },
+        cssLayoutViewport: { clientWidth: 400, clientHeight: 900, pageX: 0, pageY: 0 },
+        cssContentSize: { x: 0, y: 0, width: 400, height: 900 },
+      };
+    }
+    if (method === 'Page.captureScreenshot') return cdp.shot();
+    return {};
+  });
+  const inspector: AgentOpsDeps['inspector'] = {
+    send: send as unknown as Inspector['send'],
+    snapshot: () => ({ epoch: 1, capture: 'on', console: [], network: [] }),
+    responseBody: async () => null,
+    onEvent: () => () => undefined,
+  };
+  const emulation = createEmulation({ inspector });
+  const set = vi.spyOn(emulation, 'set');
+  const basicAuth = {
+    remember: vi.fn<BasicAuth['remember']>((id) => {
+      log.push(`remember ${id}`);
+    }),
+    holdForPage: vi.fn<BasicAuth['holdForPage']>(() => {
+      log.push('holdForPage');
+    }),
+    claimPage: vi.fn<BasicAuth['claimPage']>((id) => {
+      log.push(`claimPage ${id}`);
+    }),
+    dropPage: vi.fn<BasicAuth['dropPage']>(),
+    isPending: vi.fn<BasicAuth['isPending']>(() => false),
+    onPending: vi.fn<BasicAuth['onPending']>(() => () => undefined),
+  };
+  const agentWindow = createAgentWindow();
+  const pages = createServicePages({
+    store,
+    host,
+    emulation,
+    basicAuth,
+    ...(options.livePages === undefined ? {} : { livePages: options.livePages }),
+    ...(options.loadMs === undefined ? {} : { loadMs: options.loadMs }),
+  });
+  const state = { allowed: true };
+  const deps = {
+    store,
+    pages,
+    inspector,
+    emulation,
+    basicAuth,
+    agentWindow,
+    ...(options.clientCert === undefined ? {} : { clientCert: options.clientCert }),
+    agentsAllowed: async () => state.allowed,
+    activity: () => undefined,
+    saveImage: async (): Promise<string | null> => '/drops/shot.png',
+    image: {
+      resize: (data: Buffer) => data,
+      stitch: (parts: Buffer[]) => parts[0] as Buffer,
+      crop: (data: Buffer) => data,
+      cropRect: (data: Buffer) => data,
+    },
+    inGuest: async () => undefined,
+    scripts: {} as AgentOpsDeps['scripts'],
+    storage: {} as AgentOpsDeps['storage'],
+    downloads: { list: () => [], dirOf: () => '/downloads' },
+  };
+  const ops = createServiceAgentOps(deps);
+  const request = (op: BrowserAgentOpEvent['op'], args: unknown = {}, owners: BrowserAgentOwner[] = [OWN]): BrowserAgentOpEvent => ({ opId: 'op-1', ref: REF, label: 'S02', owners, op, args });
+  const run = (op: BrowserAgentOpEvent['op'], args: unknown = {}): Promise<BrowserAgentResult> => ops.run(request(op, args));
+  const open = (url = PAGE): Promise<BrowserAgentResult> => run('open', { url });
+  return { ops, deps, run, open, request, host, pages, cdp, send, set, basicAuth, agentWindow, state, log };
+}
+
+function added(url = PAGE, extra: { openedBy?: 'agent'; viewport?: typeof SIZE_800 } = {}, owner: BrowserOwner = OWN): StoredPage {
+  const result = store.add(WORK, owner, { url, ...extra });
+  if (!result.ok) throw new Error(`страница не добавлена: ${result.reason}`);
+  return result.page;
+}
+
+/** Страницы панели сессии в хранилище. */
+const stored = (): StoredPage[] => store.panels(WORK)['session:s-02']?.pages ?? [];
+
+const refusal = (code: string, message: string): unknown => ({ ok: false, error: { code, message } });
+
+const openAnswer = (patch: Record<string, unknown> = {}): unknown => ({
+  ok: true,
+  result: { tab: 't1', owner: OWN, url: PAGE, reused: false, loaded: true, title: 'Settings', notes: [BACKGROUND_NOTE], ...patch },
+});
+
+/** Только шаги, порядок которых проверяют тесты учётных данных. */
+const authSteps = (log: string[]): string[] => log.filter((line) => /^(holdForPage|create|claimPage|loadURL|remember)/.test(line));
+
+describe('open без окна', () => {
+  it('страница грузится в фоне: loaded, заголовок гостя, заметка о фоне и ни слова о перезагрузке; в хранилище — страница агента с адресом без учётных данных', async () => {
+    const { open, host } = setup();
+
+    await expect(open(AUTH_URL)).resolves.toStrictEqual(openAnswer());
+    expect(BACKGROUND_NOTE).toBe('Opened in the background: the human sees this page only after opening the browser panel.');
+    expect(stored()).toStrictEqual([{ id: expect.stringMatching(/^bp-/), agentId: 't1', url: PAGE, openedBy: 'agent' }]);
+    expect(host.create).toHaveBeenCalledTimes(1);
+    expect(host.guests[0]!.loadURL.mock.calls).toEqual([[PAGE]]);
+  });
+
+  it('страница, показанная человеку, — без заметки о фоне', async () => {
+    const { open, pages } = setup();
+    await open();
+    pages.setShown(WORK, stored()[0]!.id, true);
+
+    await expect(open()).resolves.toStrictEqual(openAnswer({ reused: true, notes: [] }));
+  });
+
+  it('подсказки о входе и сертификате — после заметки о фоне, заметки окна операции — последними', async () => {
+    const clientCert = { isPending: () => true, onPending: () => () => undefined };
+    const { open, basicAuth, agentWindow } = setup({ clientCert });
+    basicAuth.isPending.mockReturnValue(true);
+    const take = vi.spyOn(agentWindow, 'take').mockReturnValueOnce(['The page started download d1.']);
+
+    await expect(open()).resolves.toStrictEqual(openAnswer({ notes: [BACKGROUND_NOTE, BASIC_AUTH_HINT, CLIENT_CERT_HINT, 'The page started download d1.'] }));
+    expect(take).toHaveBeenCalledWith(`${WORK}\n${stored()[0]!.id}`);
+  });
+
+  it('тот же адрес с другим фрагментом — та же страница: reused, новой записи и нового гостя нет', async () => {
+    const { open, host } = setup();
+    await open();
+
+    await expect(open(`${PAGE}#part`)).resolves.toStrictEqual(openAnswer({ reused: true, url: `${PAGE}#part` }));
+    expect(stored()).toHaveLength(1);
+    expect(host.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('гость переиспользованной страницы был выгружен — страница оживает, ответ говорит о перезагрузке первой заметкой', async () => {
+    const { open, pages, host } = setup();
+    await open();
+    pages.unload(WORK, stored()[0]!.id);
+
+    await expect(open()).resolves.toStrictEqual(openAnswer({ reused: true, notes: [PAGE_RELOADED_NOTE, BACKGROUND_NOTE] }));
+    expect(host.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('шестая страница панели — bad_request с текстом предела, записей пять', async () => {
+    const { open, host } = setup();
+    for (let i = 1; i <= 5; i += 1) await expect(open(`${SITE}/p${i}`)).resolves.toMatchObject({ ok: true });
+
+    await expect(open(`${SITE}/p6`)).resolves.toEqual(refusal('bad_request', PANEL_FULL));
+    expect(stored()).toHaveLength(5);
+    expect(host.create).toHaveBeenCalledTimes(5);
+  });
+
+  it('не http(s) — bad_request, записи нет', async () => {
+    const { open, host } = setup();
+
+    await expect(open('file:///etc/hosts')).resolves.toEqual(refusal('bad_request', NOT_HTTP));
+    expect(stored()).toEqual([]);
+    expect(host.create).not.toHaveBeenCalled();
+  });
+
+  it('панель на паузе — access_denied, новой записи нет', async () => {
+    const { open, host } = setup();
+    added();
+    store.setPaused(WORK, OWN, true);
+
+    await expect(open(`${SITE}/b`)).resolves.toEqual(refusal('access_denied', PAUSED));
+    expect(stored()).toHaveLength(1);
+    expect(host.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('open: учётные данные из адреса', () => {
+  it('новая страница: holdForPage — до создания гостя, claimPage — до загрузки адреса; remember не зовётся', async () => {
+    const { open, basicAuth, log } = setup();
+    await open(AUTH_URL);
+    const pageId = stored()[0]!.id;
+
+    expect(authSteps(log)).toEqual(['holdForPage', 'create 400x900', 'claimPage 100', `loadURL ${PAGE}`]);
+    expect(basicAuth.holdForPage.mock.calls).toEqual([[pageId, SITE, PAIR]]);
+    expect(basicAuth.claimPage.mock.calls).toEqual([[100, pageId]]);
+    expect(basicAuth.remember).not.toHaveBeenCalled();
+  });
+
+  it('живая переиспользованная страница: пара — её гостю (remember), holdForPage не зовётся', async () => {
+    const { open, basicAuth } = setup();
+    await open();
+
+    await open(AUTH_URL);
+    expect(basicAuth.remember.mock.calls).toEqual([[100, SITE, PAIR]]);
+    expect(basicAuth.holdForPage).not.toHaveBeenCalled();
+  });
+
+  it('выгруженная переиспользованная страница: пара ждёт нового гостя и привязывается к нему же в задаче', async () => {
+    const { open, pages, log } = setup();
+    await open();
+    pages.unload(WORK, stored()[0]!.id);
+    log.length = 0;
+
+    await open(AUTH_URL);
+    expect(authSteps(log)).toEqual(['holdForPage', 'create 400x900', 'claimPage 101', `loadURL ${PAGE}`, 'remember 101']);
+  });
+});
+
+describe('open: отказы и уборка', () => {
+  it('все живые страницы в аренде — bad_request с PAGES_BUSY, созданная запись убрана', async () => {
+    const { open, basicAuth, host } = setup({ livePages: 1 });
+    await open();
+    const first = stored()[0]!.id;
+
+    await expect(open(`${SITE}/b`)).resolves.toEqual(refusal('bad_request', PAGES_BUSY));
+    expect(stored().map((page) => page.id)).toEqual([first]);
+    expect(basicAuth.dropPage).toHaveBeenCalledTimes(1);
+    expect(basicAuth.dropPage.mock.calls[0]![0]).not.toBe(first);
+    expect(host.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('переиспользованная страница не убирается и при занятом пределе', async () => {
+    const { open, basicAuth } = setup({ livePages: 1 });
+    await open();
+    added(`${SITE}/b`, { openedBy: 'agent' });
+
+    await expect(open(`${SITE}/b`)).resolves.toEqual(refusal('bad_request', PAGES_BUSY));
+    expect(stored()).toHaveLength(2);
+    expect(basicAuth.dropPage).not.toHaveBeenCalled();
+  });
+
+  it('гость не создался — tab_not_loaded, запись убрана, dropPage зван', async () => {
+    const { open, basicAuth, host } = setup();
+    host.create.mockRejectedValueOnce(new Error('no window'));
+
+    await expect(open(AUTH_URL)).resolves.toEqual(refusal('tab_not_loaded', 'Page t1 could not be loaded (no window): retry in a moment.'));
+    expect(stored()).toEqual([]);
+    expect(basicAuth.dropPage.mock.calls).toEqual([[basicAuth.holdForPage.mock.calls[0]![0]]]);
+  });
+
+  it('отказ на переиспользованной странице её не убирает', async () => {
+    const { open, basicAuth, host } = setup();
+    const page = added(PAGE, { openedBy: 'agent' });
+    host.create.mockRejectedValueOnce(new Error('no window'));
+
+    await expect(open()).resolves.toMatchObject({ ok: false, error: { code: 'tab_not_loaded' } });
+    expect(stored().map(({ id }) => id)).toEqual([page.id]);
+    expect(basicAuth.dropPage).not.toHaveBeenCalled();
+  });
+
+  it('выключатель посреди загрузки — access_denied, новая страница убрана вместе с гостем', async () => {
+    const { ops, open, host } = setup();
+    host.load = () => new Promise<void>(() => {});
+    const answer = open();
+    await vi.waitFor(() => expect(host.guests[0]?.loadURL).toHaveBeenCalled());
+
+    ops.accessChanged(false);
+    await expect(answer).resolves.toMatchObject({ ok: false, error: { code: 'access_denied' } });
+    expect(stored()).toEqual([]);
+    expect(host.destroys[0]).toHaveBeenCalled();
+  });
+});
+
+describe('open: срок загрузки', () => {
+  /** Страница, которая так и не догружается. */
+  function endless(options: { loadMs?: number } = {}) {
+    const ctx = setup(options);
+    ctx.host.loading = true;
+    vi.useFakeTimers();
+    const progress = { done: false };
+    const answer = ctx.open().then((result) => {
+      progress.done = true;
+      return result;
+    });
+    return { ...ctx, answer, progress };
+  }
+
+  it('страница грузится дольше срока — loaded: false, запись остаётся', async () => {
+    const { host, answer, progress } = endless();
+    host.load = () => new Promise<void>(() => {});
+
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.loadMs - 1);
+    expect(progress.done).toBe(false);
+    // Срок оживления, затем нулевой остаток ожидания в задаче.
+    await vi.advanceTimersByTimeAsync(2);
+    await expect(answer).resolves.toStrictEqual(openAnswer({ loaded: false }));
+    expect(stored()).toHaveLength(1);
+  });
+
+  it('срок один на весь вызов: после оживления задача ждёт только остаток', async () => {
+    const { answer, progress } = endless({ loadMs: 5_000 });
+
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.loadMs - 1);
+    expect(progress.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(answer).resolves.toStrictEqual(openAnswer({ loaded: false }));
+  });
+
+  it('страница догрузилась в остатке срока — loaded: true', async () => {
+    const { host, answer } = endless({ loadMs: 5_000 });
+
+    await vi.advanceTimersByTimeAsync(7_000);
+    host.guests[0]!.finishLoading();
+    await expect(answer).resolves.toStrictEqual(openAnswer());
+  });
+});
+
+describe('close без окна', () => {
+  const CLOSED = { ok: true, result: { tab: 't1', url: PAGE, done: 'Closed t1.' } };
+
+  it('страница агента с гостем: запись убрана, гость уничтожен', async () => {
+    const { open, run, host, basicAuth } = setup();
+    await open();
+    const pageId = stored()[0]!.id;
+
+    await expect(run('close', { tab: 't1' })).resolves.toStrictEqual(CLOSED);
+    expect(stored()).toEqual([]);
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(basicAuth.dropPage.mock.calls).toEqual([[pageId]]);
+  });
+
+  it('страница агента без гостя закрывается, не загружаясь', async () => {
+    const { run, host, basicAuth } = setup();
+    const page = added(PAGE, { openedBy: 'agent' });
+
+    await expect(run('close', { tab: 't1' })).resolves.toStrictEqual(CLOSED);
+    expect(stored()).toEqual([]);
+    expect(host.create).not.toHaveBeenCalled();
+    expect(basicAuth.dropPage.mock.calls).toEqual([[page.id]]);
+  });
+
+  it.each([
+    ['с гостем', true],
+    ['без гостя', false],
+  ])('страница человека %s — access_denied, запись на месте', async (_name, loaded) => {
+    const { open, run, host } = setup();
+    added();
+    if (loaded) await open();
+
+    await expect(run('close', { tab: 't1' })).resolves.toEqual(refusal('access_denied', BY_HUMAN));
+    expect(stored()).toHaveLength(1);
+    expect(host.create).toHaveBeenCalledTimes(loaded ? 1 : 0);
+    if (loaded) expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it('выключатель и пауза — access_denied и на пути без гостя', async () => {
+    const { ops, run, state, host } = setup();
+    added(PAGE, { openedBy: 'agent' });
+    const off = { ok: false, error: { code: 'access_denied', message: expect.stringContaining('Let agents use the browser') } };
+
+    state.allowed = false;
+    await expect(run('close', { tab: 't1' })).resolves.toEqual(off);
+    state.allowed = true;
+    // Флаг выключателя при настройке, ещё читающейся как «можно».
+    ops.accessChanged(false);
+    await expect(run('close', { tab: 't1' })).resolves.toEqual(off);
+    ops.accessChanged(true);
+    store.setPaused(WORK, OWN, true);
+    await expect(run('close', { tab: 't1' })).resolves.toEqual(refusal('access_denied', PAUSED));
+
+    expect(stored()).toHaveLength(1);
+    expect(host.create).not.toHaveBeenCalled();
+  });
+
+  it('страница чужого хозяина — no_tab, запись на месте', async () => {
+    const { run } = setup();
+    added(PAGE, { openedBy: 'agent' }, OTHER);
+
+    await expect(run('close', { tab: 't1' })).resolves.toEqual(refusal('no_tab', 'There is no page t1 in your browsers: call browser_tabs.'));
+    expect(store.panels(WORK)['session:s-09']?.pages).toHaveLength(1);
+  });
+
+  it('страницу убрали между проверкой доступа и закрытием — no_tab «уже закрыта»', async () => {
+    const { deps, pages, request } = setup();
+    added(PAGE, { openedBy: 'agent' });
+    const event = request('close', { tab: 't1' });
+    const runner = {
+      access: async () => {
+        const record = pages.pageOf(event, 't1');
+        store.remove(WORK, record.pageId);
+        return record;
+      },
+      run: vi.fn(),
+    };
+
+    await expect(createServicePort(deps).close(event, { tab: 't1' }, runner)).rejects.toMatchObject({ code: 'no_tab', message: 'Page t1 is already closed: call browser_tabs.' });
+    expect(runner.run).not.toHaveBeenCalled();
+  });
+});
+
+describe('resize без окна', () => {
+  it('свой размер: эмуляция с областью в этот размер, границы гостя, viewport в хранилище — и после повторного открытия файла', async () => {
+    const { open, run, set, host } = setup();
+    await open();
+
+    await expect(run('resize', { tab: 't1', width: 800, height: 600 })).resolves.toStrictEqual({
+      ok: true,
+      result: { tab: 't1', url: PAGE, viewport: { width: 800, height: 600, emulated: true } },
+    });
+    expect(set.mock.calls).toEqual([[100, SIZE_800, { width: 800, height: 600 }]]);
+    expect(host.resizes[0]!.mock.calls).toEqual([[{ width: 800, height: 600 }]]);
+    expect(stored()[0]!.viewport).toEqual(SIZE_800);
+    await store.flushed();
+    expect((await openStore()).panels(WORK)['session:s-02']?.pages[0]?.viewport).toEqual(SIZE_800);
+  });
+
+  it.each([
+    ['последний размер показанной области', { width: 640, height: 480 }, { width: 640, height: 480 }],
+    ['400 × 900, если страницу не показывали', null, { width: 400, height: 900 }],
+  ])('fit: эмуляция снята, границы — %s, viewport убран', async (_name, shown, expected) => {
+    const { open, run, set, host } = setup();
+    await open();
+    if (shown !== null) store.patch(WORK, stored()[0]!.id, { size: shown });
+    await run('resize', { tab: 't1', width: 800, height: 600 });
+
+    await expect(run('resize', { tab: 't1', fit: true })).resolves.toStrictEqual({ ok: true, result: { tab: 't1', url: PAGE, viewport: null } });
+    expect(set).toHaveBeenLastCalledWith(100, null, expected);
+    expect(host.resizes[0]).toHaveBeenLastCalledWith(expected);
+    expect(stored()[0]).not.toHaveProperty('viewport');
+  });
+
+  it('эмуляция отказала — отказ, границы и хранилище прежние', async () => {
+    const { open, run, cdp, host } = setup();
+    await open();
+    cdp.failing = 'Emulation.setDeviceMetricsOverride';
+
+    await expect(run('resize', { tab: 't1', width: 800, height: 600 })).resolves.toEqual(refusal('unsupported', 'CDP refused'));
+    expect(host.resizes[0]).not.toHaveBeenCalled();
+    expect(stored()[0]).not.toHaveProperty('viewport');
+  });
+});
+
+describe('оживление страницы со своим размером', () => {
+  it('гость создаётся в размере viewport, эмуляция ставится до загрузки адреса', async () => {
+    const { open, set, log } = setup();
+    added(PAGE, { openedBy: 'agent', viewport: SIZE_800 });
+
+    await expect(open()).resolves.toMatchObject({ ok: true, result: { reused: true, loaded: true } });
+    expect(log[0]).toBe('create 800x600');
+    expect(set.mock.calls).toEqual([[100, SIZE_800, { width: 800, height: 600 }]]);
+    expect(log.indexOf('send Emulation.setDeviceMetricsOverride')).toBeGreaterThan(-1);
+    expect(log.indexOf('send Emulation.setDeviceMetricsOverride')).toBeLessThan(log.indexOf(`loadURL ${PAGE}`));
+  });
+
+  it('эмуляция отказала — гость уничтожен, tab_not_loaded, адрес не грузился', async () => {
+    const { open, cdp, host } = setup();
+    added(PAGE, { openedBy: 'agent', viewport: SIZE_800 });
+    cdp.failing = 'Emulation.setDeviceMetricsOverride';
+
+    await expect(open()).resolves.toEqual(refusal('tab_not_loaded', 'Page t1 could not be loaded (CDP refused): retry in a moment.'));
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.guests[0]!.loadURL).not.toHaveBeenCalled();
+    expect(stored()).toHaveLength(1);
+  });
+});
+
+describe('снимок в своём размере', () => {
+  const SHOT = { tab: 't1', width: 500, height: 700 };
+
+  /** Открытая страница; `held` — снимок CDP, который кончает тест. */
+  async function holding() {
+    const ctx = setup();
+    await ctx.open();
+    const held = { finish: (): void => undefined };
+    ctx.cdp.shot = () =>
+      new Promise((resolve) => {
+        held.finish = () => resolve({ data: png(500, 700).toString('base64') });
+      });
+    const answer = ctx.run('screenshot', SHOT);
+    await vi.waitFor(() => expect(ctx.log).toContain('send Page.captureScreenshot'));
+    return { ...ctx, held, answer };
+  }
+
+  it('границы ставятся до Page.captureScreenshot и возвращаются после возврата эмуляции', async () => {
+    const { open, run, host, log } = setup();
+    await open();
+    log.length = 0;
+
+    await expect(run('screenshot', SHOT)).resolves.toMatchObject({ ok: true, result: { width: 500, height: 700, viewport: { width: 500, height: 700 } } });
+    expect(host.resizes[0]!.mock.calls).toEqual([[{ width: 500, height: 700 }], [{ width: 400, height: 900 }]]);
+    expect(log.indexOf('bounds 500x700')).toBeLessThan(log.indexOf('send Page.captureScreenshot'));
+    expect(log.indexOf('send Emulation.clearDeviceMetricsOverride')).toBeGreaterThan(log.indexOf('send Page.captureScreenshot'));
+    expect(log.indexOf('bounds 400x900')).toBeGreaterThan(log.indexOf('send Emulation.clearDeviceMetricsOverride'));
+  });
+
+  it('снимок отказал — границы всё равно возвращены', async () => {
+    const { open, run, cdp, host, pages } = setup();
+    await open();
+    // У показанной страницы отказ снимка не повторяется.
+    pages.setShown(WORK, stored()[0]!.id, true);
+    cdp.shot = () => Promise.reject(new Error('Unable to capture screenshot'));
+
+    await expect(run('screenshot', SHOT)).resolves.toEqual(refusal('unsupported', 'Unable to capture screenshot'));
+    expect(host.resizes[0]!.mock.calls).toEqual([[{ width: 500, height: 700 }], [{ width: 400, height: 900 }]]);
+  });
+
+  it('операцию оборвали посреди снимка — границы возвращаются, когда снимок кончился', async () => {
+    const { ops, host, held, answer } = await holding();
+
+    ops.accessChanged(false);
+    await expect(answer).resolves.toMatchObject({ ok: false, error: { code: 'access_denied' } });
+    expect(host.resizes[0]).toHaveBeenCalledTimes(1);
+    held.finish();
+    await vi.waitFor(() => expect(host.resizes[0]!.mock.calls).toEqual([[{ width: 500, height: 700 }], [{ width: 400, height: 900 }]]));
+  });
+
+  it('viewport, изменённый за время снимка, не затирается прежним размером', async () => {
+    const { host, held, answer } = await holding();
+
+    store.patch(WORK, stored()[0]!.id, { viewport: SIZE_800 });
+    held.finish();
+    await expect(answer).resolves.toMatchObject({ ok: true });
+    expect(host.resizes[0]).toHaveBeenLastCalledWith({ width: 800, height: 600 });
+  });
+
+  it('страницу убрали за время снимка — возвращать нечего', async () => {
+    const { pages, host, held, answer } = await holding();
+
+    store.remove(WORK, stored()[0]!.id);
+    pages.prune();
+    held.finish();
+    await answer;
+    expect(host.resizes[0]).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('tabs и ввод', () => {
+  it('страницы берутся из хранилища: о работе никто не сообщал, а заметки о неизвестной работе нет; без гостя — loaded: false и адрес из файла', async () => {
+    const { run, host } = setup();
+    added();
+
+    await expect(run('tabs')).resolves.toStrictEqual({
+      ok: true,
+      result: { tabs: [{ id: 't1', owner: OWN, url: PAGE, title: '', viewport: null, loaded: false, visible: false, loopback: true }], notes: [] },
+    });
+    expect(host.create).not.toHaveBeenCalled();
+  });
+
+  it('у работы без страниц — пустой список без заметок', async () => {
+    const { run } = setup();
+
+    await expect(run('tabs')).resolves.toStrictEqual({ ok: true, result: { tabs: [], notes: [] } });
+  });
+
+  it('шаг перед вводом включает странице эмуляцию фокуса и фокус не одалживает', async () => {
+    const { deps, send } = setup();
+    const lendFocus = vi.fn();
+    const guard = { signal: new AbortController().signal, deadline: 0, check: () => undefined, lendFocus } as InputGuard;
+
+    await createServicePort(deps).focus('t1')({ id: 100 } as WebContents, guard);
+    expect(send.mock.calls).toEqual([[100, 'Emulation.setFocusEmulationEnabled', { enabled: true }]]);
+    expect(lendFocus).not.toHaveBeenCalled();
+  });
+});

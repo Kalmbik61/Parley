@@ -324,12 +324,14 @@ describe('обрыв и отказы во время оживления', () => 
 describe('createAgentOps', () => {
   it('берёт оживление из порта страниц', async () => {
     const ctx = setup();
+    const close: PagesPort['close'] = (event, args, runner) =>
+      runner.run(event, args.tab, async () => ({ tab: 't1', url: 'http://localhost:5173/', done: 'Closed t1.' }), { changes: true });
     const pages = {
       registry: ctx.registry,
       revival: ctx.revival,
       typing: null,
       focusReturned: null,
-      close: async () => ({ tab: 't1', url: 'http://localhost:5173/', done: 'Closed t1.' }),
+      close,
     } as unknown as PagesPort;
     const ops = createAgentOps({ pages, agentsAllowed: async () => true, activity: () => undefined, agentWindow: createAgentWindow(), inspector: {} as never } as unknown as Parameters<typeof createAgentOps>[0]);
     await expect(ops.run(request('close', { tab: 't1' }))).resolves.toEqual({ ok: true, result: { tab: 't1', url: 'http://localhost:5173/', done: 'Closed t1.', notes: [PAGE_RELOADED_NOTE] } });
