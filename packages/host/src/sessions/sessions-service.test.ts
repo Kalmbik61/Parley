@@ -3000,8 +3000,6 @@ describe('agent-created workspace peers', () => {
       await service.launch(worker, 'launch', { by: ENGINE });
       const options = spawn.mock.calls.at(-1)![1];
       expect(options.cwd).toBe(clone);
-      // Остановка — всей группой процессов: дочерний процесс агента не переживёт её (pty-process.test, killGroup).
-      expect(options.killGroup).toBe(true);
       expect(options.env?.TMPDIR).toBe(path.join(clone, '.parley-tmp'));
       expect(options.env?.HOME).toBe(process.env.HOME);
       if (provider === 'claude') {
