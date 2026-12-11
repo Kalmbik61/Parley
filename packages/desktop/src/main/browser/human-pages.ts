@@ -5,6 +5,7 @@
  * Мимо исполнителя операций агента: время и отметку агента (`touch`, `finished`) эти действия не трогают и заметок агенту не
  * пишут. Пара `user:pass@` из адреса остаётся в памяти `basic-auth.ts`: в хранилище и в `loadURL` идёт адрес без неё.
  */
+import type { WebContents } from 'electron';
 import { splitUrlCredentials, type BasicCredentials } from '../../shared/basic-auth.js';
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
 import type { HumanResult, PageCommand } from '../../shared/browser-types.js';
@@ -64,6 +65,12 @@ export function createHumanPages(deps: {
     }
   }
 
+  /** Новая вкладка: ни адреса, ни гостя. Поднимать нечего — гостя ей даст первый переход. */
+  const emptyTab = (record: PageRecord): boolean => pages.live(record) === null && store.page(record.workKey, record.pageId)?.page.url === '';
+
+  /** Загрузку не ждём: её исход человек видит в состоянии страницы (лента). */
+  const load = (guest: WebContents, url: string): void => void guest.loadURL(url).catch(() => undefined);
+
   async function navigate(record: PageRecord, raw: string): Promise<HumanResult> {
     const target = targetOf(raw);
     if (target === null) return BAD_URL;
@@ -73,15 +80,18 @@ export function createHumanPages(deps: {
     // Пока ждали гостя, страницу закрыли или выгрузили.
     if (guest === null) return { ok: false, reason: 'not-loaded' };
     if (target.credentials !== null) basicAuth.remember(guest.id, target.origin, target.credentials);
-    // Загрузку не ждём: её исход человек видит в состоянии страницы (лента).
-    void guest.loadURL(target.url).catch(() => undefined);
+    load(guest, target.url);
     return OK;
   }
 
   async function reload(record: PageRecord): Promise<HumanResult> {
+    if (emptyTab(record)) return OK;
     const guest = pages.live(record);
-    if (guest === null || guest.isCrashed() || pages.documentless?.(record) === true) return revive(record, 'address');
-    guest.reload();
+    if (guest === null || guest.isCrashed()) return revive(record, 'address');
+    if (pages.documentless?.(record) !== true) guest.reload();
+    // Гость без документа (переход не начался или стал скачиванием): `reload` перезагрузил бы пустую страницу, а
+    // оживление может счесть такого гостя годным. Поэтому адрес страницы грузится заново; нет адреса — грузить нечего.
+    else if (record.lastUrl !== '') load(guest, record.lastUrl);
     return OK;
   }
 
@@ -152,6 +162,7 @@ export function createHumanPages(deps: {
       // Размер и показ — до гостя: новый создаётся сразу в этом размере, а показанную страницу реестр не выгружает.
       store.patch(workKey, pageId, { size });
       pages.setShown(workKey, pageId, true);
+      if (emptyTab(record)) return OK;
       const ready = await revive(record);
       if (!ready.ok) return ready;
       // Хранилище читается после загрузки: за это время страницу могли закрыть или сменить ей размер.

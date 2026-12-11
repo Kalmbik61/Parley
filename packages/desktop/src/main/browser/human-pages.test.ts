@@ -241,6 +241,25 @@ describe('действия человека: показ', () => {
     expect(pages.resize).not.toHaveBeenCalled();
   });
 
+  it('present пустой страницы без гостя: размер и показ записаны, гость не запрашивается', async () => {
+    const { human, pages, state } = setup({ url: '' });
+
+    await expect(human.present(WORK, ID, SIZE)).resolves.toStrictEqual({ ok: true });
+    expect(state.stored?.size).toEqual(SIZE);
+    expect(pages.setShown.mock.calls).toEqual([[WORK, ID, true]]);
+    expect(pages.ensureLive).not.toHaveBeenCalled();
+    expect(pages.resize).not.toHaveBeenCalled();
+  });
+
+  it('present страницы без адреса, у которой гость уже есть, — как обычной: гость и границы', async () => {
+    const { human, pages, record, loaded } = setup({ url: '' });
+    loaded();
+
+    await expect(human.present(WORK, ID, SIZE)).resolves.toStrictEqual({ ok: true });
+    expect(pages.ensureLive).toHaveBeenCalledTimes(1);
+    expect(pages.resize.mock.calls).toEqual([[record, SIZE]]);
+  });
+
   it('present: страницы нет — unknown, ничего не записано', async () => {
     const { human, store, pages, state } = setup();
     state.stored = null;
@@ -363,9 +382,9 @@ describe('действия человека: команды странице', (
     ['без гостя', () => {}],
     ['упавшей', (ctx) => ctx.loaded().isCrashed.mockReturnValue(true)],
     [
-      'без документа',
+      'упавшей без документа',
       (ctx) => {
-        ctx.loaded();
+        ctx.loaded().isCrashed.mockReturnValue(true);
         ctx.pages.documentless.mockReturnValue(true);
       },
     ],
@@ -377,6 +396,39 @@ describe('действия человека: команды странице', (
     await expect(ctx.human.command(WORK, ID, { kind: 'reload' })).resolves.toStrictEqual({ ok: true });
     expect(ctx.pages.ensureLive.mock.calls[0]![2]).toBe('address');
     if (before !== null) expect(before.reload).not.toHaveBeenCalled();
+  });
+
+  it('reload пустой страницы без гостя — ok, гость не запрашивается', async () => {
+    const { human, pages } = setup({ url: '' });
+
+    await expect(human.command(WORK, ID, { kind: 'reload' })).resolves.toStrictEqual({ ok: true });
+    expect(pages.ensureLive).not.toHaveBeenCalled();
+  });
+
+  it('reload гостя без документа — loadURL с адресом записи, без reload и без оживления; загрузку не ждёт, отказ глотается', async () => {
+    const { human, pages, record, loaded } = setup();
+    const guest = loaded();
+    pages.documentless.mockReturnValue(true);
+    record.lastUrl = `${SITE}/file`;
+    guest.loadURL.mockReturnValueOnce(new Promise<void>(() => {})).mockRejectedValueOnce(new Error('ERR_ABORTED'));
+
+    await expect(human.command(WORK, ID, { kind: 'reload' })).resolves.toStrictEqual({ ok: true });
+    await expect(human.command(WORK, ID, { kind: 'reload' })).resolves.toStrictEqual({ ok: true });
+    expect(guest.loadURL.mock.calls).toEqual([[`${SITE}/file`], [`${SITE}/file`]]);
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(pages.ensureLive).not.toHaveBeenCalled();
+  });
+
+  it('reload гостя без документа и без адреса — ничего, ответ ok', async () => {
+    const { human, pages, record, loaded } = setup({ url: '' });
+    const guest = loaded();
+    pages.documentless.mockReturnValue(true);
+    record.lastUrl = '';
+
+    await expect(human.command(WORK, ID, { kind: 'reload' })).resolves.toStrictEqual({ ok: true });
+    expect(guest.loadURL).not.toHaveBeenCalled();
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(pages.ensureLive).not.toHaveBeenCalled();
   });
 
   it('reload: отказ оживления — not-loaded', async () => {
