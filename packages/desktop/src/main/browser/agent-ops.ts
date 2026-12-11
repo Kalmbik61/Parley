@@ -192,14 +192,14 @@ const HUMAN_TYPING = "The human is typing in Parley's window: retry in a moment.
 const HUMAN_BUSY = 'The human is selecting or annotating on this page: retry in a moment.';
 /** D1: нажатие человека пришло в страницу, пока фокус одолжен агенту, — погашено, операция оборвана. */
 const HUMAN_KEY = 'The human started typing while you held the keyboard; nothing of theirs reached the page. Your action may be partly done: check the page, wait a moment and retry.';
+/** Человек нажал кнопку мыши, клавишу или покрутил колесо на странице, пока агент действовал на ней. */
+const HUMAN_INPUT = 'The human used the mouse or keyboard on this page while you were acting on it. Your action may be partly done: check the page, wait a moment and retry.';
 /**
  * Хвост D1: сколько после `end` ждать подтверждения окна, что фокус вернулся человеку, пока нажатия в странице агента ещё
  * гасятся. Окно отвечает за миллисекунды; срок — на случай, если ответа нет (окно закрыто, гость без лендера).
  */
 const FOCUS_RETURN_MS = 300;
 /** B1: клавиатуру окна держит операция ввода другой страницы (другой агент или параллельный вызов того же). */
-/** Человек нажал кнопку мыши, клавишу или покрутил колесо на странице, пока агент действовал на ней. */
-const HUMAN_INPUT = 'The human used the mouse or keyboard on this page while you were acting on it. Your action may be partly done: check the page, wait a moment and retry.';
 const KEYBOARD_BUSY = "Another agent is using the keyboard in Parley's window: retry in a moment.";
 
 /** Что операции нужно от страницы: `changes` — меняет страницу (отказ при `human_busy`), `window` — открывает окно операции, `seen` — нужна страница, которую человек видел. */
