@@ -8,6 +8,7 @@
 import type { WebContents } from 'electron';
 import { splitUrlCredentials, type BasicCredentials } from '../../shared/basic-auth.js';
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
+import { ownerKey } from '../../shared/browser-panels.js';
 import type { HumanResult, PageCommand } from '../../shared/browser-types.js';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { AgentOpError } from './agent-errors.js';
@@ -46,7 +47,7 @@ function targetOf(raw: string): { url: string; origin: string; credentials: Basi
 }
 
 export function createHumanPages(deps: {
-  store: Pick<PageStore, 'page' | 'add' | 'remove' | 'patch' | 'setPaused' | 'dropPanel'>;
+  store: Pick<PageStore, 'panels' | 'page' | 'add' | 'remove' | 'patch' | 'setPaused' | 'dropPanel'>;
   pages: Pick<ServicePages, 'record' | 'ensureLive' | 'live' | 'documentless' | 'setShown' | 'setHumanBusy' | 'resize' | 'prune'>;
   basicAuth: Pick<BasicAuth, 'remember' | 'holdForPage' | 'dropPage'>;
   emulation: Pick<Emulation, 'set'>;
@@ -175,6 +176,8 @@ export function createHumanPages(deps: {
     busy: (workKey, pageId, busy) => pages.setHumanBusy(workKey, pageId, busy),
     panelPaused: (workKey, owner, paused) => store.setPaused(workKey, owner, paused),
     panelDrop(workKey, owner) {
+      // Пары, ждавшие страницы панели, снимаются, пока хранилище эти страницы ещё знает.
+      for (const page of store.panels(workKey)[ownerKey(owner)]?.pages ?? []) basicAuth.dropPage(page.id);
       store.dropPanel(workKey, owner);
       pages.prune();
     },

@@ -54,6 +54,7 @@ function setup(page: Partial<StoredPage> = {}) {
     seen: true,
   };
   const store = {
+    panels: vi.fn<PageStore['panels']>(() => (state.stored === null ? {} : { 'session:s-01': { paused: false, pages: [{ ...state.stored }] } })),
     page: vi.fn<PageStore['page']>(() => (state.stored === null ? null : { owner: SESSION, page: { ...state.stored } })),
     add: vi.fn<PageStore['add']>((_work, _owner, input) => ({ ok: true, page: { id: input.id ?? ID, agentId: 't2', url: input.url } })),
     remove: vi.fn<PageStore['remove']>(() => state.stored !== null),
@@ -181,6 +182,28 @@ describe('действия человека: закрытие и панель', 
     expect(store.dropPanel.mock.calls).toEqual([[WORK, SESSION]]);
     expect(pages.prune.mock.calls).toEqual([[]]);
     expect(store.dropPanel.mock.invocationCallOrder[0]!).toBeLessThan(pages.prune.mock.invocationCallOrder[0]!);
+  });
+
+  it('panelDrop забывает отложенные пары всех страниц панели — до того, как убрать её; чужие панели не трогает', () => {
+    const { human, store, basicAuth } = setup();
+    const page = (id: string): StoredPage => ({ id, agentId: 't1', url: `${SITE}/a` });
+    store.panels.mockReturnValue({
+      'session:s-01': { paused: false, pages: [page(ID), page('bp-0000a2')] },
+      'session:s-02': { paused: false, pages: [page('bp-0000b1')] },
+    });
+
+    human.panelDrop(WORK, SESSION);
+    expect(store.panels.mock.calls).toEqual([[WORK]]);
+    expect(basicAuth.dropPage.mock.calls).toEqual([[ID], ['bp-0000a2']]);
+    expect(basicAuth.dropPage.mock.invocationCallOrder[1]!).toBeLessThan(store.dropPanel.mock.invocationCallOrder[0]!);
+  });
+
+  it('panelDrop панели, которой нет, пар не трогает', () => {
+    const { human, store, basicAuth } = setup();
+
+    human.panelDrop(WORK, { kind: 'room', roomId: 'r-01' });
+    expect(basicAuth.dropPage).not.toHaveBeenCalled();
+    expect(store.dropPanel).toHaveBeenCalledTimes(1);
   });
 
   it('unpresent и busy передаются реестру', () => {
