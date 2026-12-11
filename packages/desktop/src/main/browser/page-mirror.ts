@@ -13,6 +13,7 @@
  * проверяют поток до отправки и до передачи байтов (вызов на уничтоженной странице ронял main стенда исключением).
  * Отказы команд, которые `start` не ждёт, глотаются: необработанных отказов нет.
  */
+import { tagJpeg } from './frame-color.js';
 import type { Inspector } from './inspector.js';
 
 /** Числа рецепта (проба 0.2). */
@@ -40,6 +41,8 @@ interface Stream {
   width: number;
   height: number;
   sink: (jpeg: Buffer) => void;
+  /** Профиль, которым метятся кадры потока; `null` — кадры идут как есть. */
+  profile: Uint8Array | null;
   stopped: boolean;
   /** Ближайший момент, раньше которого подтверждение не шлётся. */
   nextAck: number;
@@ -55,6 +58,8 @@ interface Stream {
 export function createPageMirror(deps: {
   inspector: Pick<Inspector, 'send' | 'onEvent' | 'onDestroyed'>;
   now?: () => number;
+  /** Цветовой профиль кадров гостя; спрашивается один раз при запуске потока. Нет или `null` — кадры без метки. */
+  profile?(contentsId: number): Uint8Array | null;
 }): PageMirror {
   const { inspector } = deps;
   const now = deps.now ?? Date.now;
@@ -72,7 +77,9 @@ export function createPageMirror(deps: {
   const deliver = (stream: Stream, base64: string): void => {
     if (stream.stopped) return;
     try {
-      stream.sink(Buffer.from(base64, 'base64'));
+      const jpeg = Buffer.from(base64, 'base64');
+      // `tagJpeg` отдаёт тот же `Buffer` или новый (`Buffer.concat`) и не бросает на любых байтах.
+      stream.sink(stream.profile === null ? jpeg : (tagJpeg(jpeg, stream.profile) as Buffer));
     } catch (error) {
       console.warn('[page-mirror] frame sink threw', error);
     }
@@ -174,11 +181,19 @@ export function createPageMirror(deps: {
       }
       await teardown(existing, true);
     }
+    let profile: Uint8Array | null = null;
+    try {
+      profile = deps.profile?.(contentsId) ?? null;
+    } catch (error) {
+      // Без метки цвет неточный, без потока панель пустая.
+      console.warn('[page-mirror] colour profile unavailable', error);
+    }
     const stream: Stream = {
       id: contentsId,
       width,
       height,
       sink,
+      profile,
       stopped: false,
       nextAck: 0,
       quietUntil: 0,

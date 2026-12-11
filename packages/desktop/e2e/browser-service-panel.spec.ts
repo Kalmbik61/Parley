@@ -83,10 +83,10 @@ document.getElementById('timer').addEventListener('click', () => { setTimeout(()
 const BACKGROUND_POINT = { x: 250, y: 300 };
 
 /**
- * Цвет точки близок к ожидаемому с допуском на канал. Кадр — JPEG и приходит в цветовом профиле экрана: на проверочной машине
- * `rgb(0, 128, 0)` страницы лежит на холсте как около (55, 126, 34), поэтому для зелёного допуск 60, для белого — 20.
+ * Цвет точки близок к ожидаемому с допуском на канал: кадр — JPEG. Профиль дисплея кадр несёт сам (задача 2.10), поэтому
+ * допуск мал.
  */
-const near = (actual: [number, number, number, number] | null, expected: [number, number, number], tolerance = 60): boolean =>
+const near = (actual: [number, number, number, number] | null, expected: [number, number, number], tolerance = 20): boolean =>
   actual !== null && actual.slice(0, 3).every((channel, index) => Math.abs(channel - (expected[index] as number)) <= tolerance);
 
 test.describe('панель браузера на страницах сервиса: зеркало, ввод, пауза (задача 2.8a)', () => {
@@ -252,7 +252,7 @@ test.describe('панель браузера на страницах серви�
     const panel = await showPanel(window, lead);
     await framePainted(panel);
     // Белый фон: каждый канал около 255.
-    await expect.poll(async () => near(await pixelOf(panel), [255, 255, 255], 20), { timeout: 20_000 }).toBe(true);
+    await expect.poll(async () => near(await pixelOf(panel), [255, 255, 255]), { timeout: 20_000 }).toBe(true);
     const go = await refOf(opened, lead, tab, 'button', 'Go');
     const before = await humanState(window);
 

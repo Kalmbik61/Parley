@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +47,7 @@ import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
 import { createPageMirror } from './browser/page-mirror.js';
 import { createPagePresenter } from './browser/page-presenter.js';
 import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
+import { DISPLAY_P3_PROFILE } from './browser/frame-color.js';
 import { createPageFeed, type PageFeed } from './browser/page-feed.js';
 import { createHumanPages } from './browser/human-pages.js';
 import { desktopPagesPath, openPageStore } from './browser/page-store.js';
@@ -559,9 +561,23 @@ if (!gotLock) {
         if (contents !== null && !contents.isDestroyed()) contents.send(channel, payload);
       };
       const human = createHumanPages({ store, pages, basicAuth, emulation });
+      // Кадры CDP приходят числами цветового пространства дисплея: на дисплее P3 они метятся его профилем. Файл
+      // читается при первой надобности и один раз; `undefined` — ещё не читали.
+      let p3Profile: Uint8Array | null | undefined;
+      const displayProfile = (): Uint8Array | null => {
+        if (p3Profile === undefined) {
+          try {
+            p3Profile = readFileSync(DISPLAY_P3_PROFILE);
+          } catch (error) {
+            console.warn('[parley] failed to read the display colour profile', error);
+            p3Profile = null;
+          }
+        }
+        return p3Profile;
+      };
       // Зеркало показанных страниц: кадры и ввод человека. Исполнитель операций агента создаётся ниже: `acted` читает
       // `agentOps` при вызове, как `eventTargetOf` читает `service`.
-      const mirror = createPageMirror({ inspector });
+      const mirror = createPageMirror({ inspector, profile: (id) => (host.wideGamut(id) ? displayProfile() : null) });
       const humanInput = createHumanInput({
         inspector,
         viewSize: (contents) => {

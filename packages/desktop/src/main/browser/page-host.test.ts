@@ -7,7 +7,7 @@ import { sanitizeWebviewAttach } from './guard.js';
 import { createPageHost, eventTarget, type PageHostDeps } from './page-host.js';
 
 // Настоящее окно (`electronShell`) нужно только в Electron: тесты подставляют свою оболочку.
-vi.mock('electron', () => ({ BaseWindow: class {}, WebContentsView: class {} }));
+vi.mock('electron', () => ({ BaseWindow: class {}, WebContentsView: class {}, screen: {} }));
 
 const SIZE = { width: 400, height: 900 };
 const FOCUS = 'Emulation.setFocusEmulationEnabled';
@@ -86,7 +86,8 @@ function setup(options: { createMs?: number } = {}) {
   const destroyWindow = vi.fn(() => {
     log.push('window.destroy');
   });
-  const shell = vi.fn<PageHostDeps['shell']>(() => ({ contents: guest as unknown as WebContents, setBounds, destroy: destroyWindow }));
+  const windowGamut = vi.fn(() => true);
+  const shell = vi.fn<PageHostDeps['shell']>(() => ({ contents: guest as unknown as WebContents, setBounds, wideGamut: windowGamut, destroy: destroyWindow }));
   const inspector = {
     attach: vi.fn<(contents: unknown) => void>(() => {
       log.push('inspector.attach');
@@ -138,7 +139,7 @@ function setup(options: { createMs?: number } = {}) {
   const popup = vi.fn();
   const favicon = vi.fn();
   const create = () => host.create({ size: SIZE, popup, favicon });
-  return { log, guest, setBounds, destroyWindow, shell, inspector, basicAuth, clientCert, fetchFavicon, fileChooser, emitCdp, listeners, host, popup, favicon, create };
+  return { log, guest, setBounds, windowGamut, destroyWindow, shell, inspector, basicAuth, clientCert, fetchFavicon, fileChooser, emitCdp, listeners, host, popup, favicon, create };
 }
 
 afterEach(() => {
@@ -423,6 +424,19 @@ describe('жизнь страницы сервиса', () => {
     page.destroy();
     expect(t.destroyWindow).toHaveBeenCalledTimes(1);
     expect(t.guest.close).not.toHaveBeenCalled();
+  });
+
+  it('wideGamut: ответ окна живого гостя; чужой id и после destroy — false', async () => {
+    const t = setup();
+    expect(t.host.wideGamut(7)).toBe(false);
+    const page = await t.create();
+    expect(t.host.wideGamut(7)).toBe(true);
+    expect(t.host.wideGamut(8)).toBe(false);
+    t.windowGamut.mockReturnValue(false);
+    expect(t.host.wideGamut(7)).toBe(false);
+    t.windowGamut.mockReturnValue(true);
+    page.destroy();
+    expect(t.host.wideGamut(7)).toBe(false);
   });
 
   it('resize меняет границы представления', async () => {

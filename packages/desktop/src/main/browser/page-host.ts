@@ -10,11 +10,12 @@
  * может зависнуть) → эмуляция фокуса (без неё скрытая страница не рисует кадры и молча теряет первую клавишу) →
  * перехват выбора файла (окно страницы скрыто: системный диалог человеку не показать, `human-files.ts`).
  */
-import { BaseWindow, WebContentsView, type WebContents, type WebPreferences } from 'electron';
+import { BaseWindow, screen, WebContentsView, type WebContents, type WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import type { BasicAuth } from './basic-auth.js';
 import type { ClientCert } from './client-cert.js';
+import { wideGamut } from './frame-color.js';
 import { guardPage, sanitizeWebviewAttach } from './guard.js';
 import type { Inspector } from './inspector.js';
 
@@ -31,11 +32,16 @@ export interface PageHost {
   create(options: { size: { width: number; height: number }; popup(url: string): void; favicon(dataUrl: string): void }): Promise<ServicePage>;
   /** Гость создан этим хозяином и ещё жив. */
   isServicePage(webContentsId: number): boolean;
+  /** Окно живого гостя стоит на дисплее широкого охвата; чужой или уничтоженный гость — `false`. */
+  wideGamut(webContentsId: number): boolean;
 }
 
 export interface PageHostDeps {
   /** Скрытое окно с представлением; в main — `electronShell`, тестам — подставное. */
-  shell(webPreferences: WebPreferences, size: { width: number; height: number }): { contents: WebContents; setBounds(size: { width: number; height: number }): void; destroy(): void };
+  shell(
+    webPreferences: WebPreferences,
+    size: { width: number; height: number },
+  ): { contents: WebContents; setBounds(size: { width: number; height: number }): void; wideGamut(): boolean; destroy(): void };
   inspector: Pick<Inspector, 'attach' | 'ready' | 'send' | 'onEvent'>;
   basicAuth?: Pick<BasicAuth, 'attach'>;
   clientCert?: Pick<ClientCert, 'attach'>;
@@ -48,11 +54,12 @@ export interface PageHostDeps {
 
 export function createPageHost(deps: PageHostDeps): PageHost {
   const createMs = deps.createMs ?? AGENT_LIMITS.openMs;
-  /** id живых гостей этого хозяина. */
-  const alive = new Set<number>();
+  /** id живых гостей этого хозяина → окно страницы. */
+  const alive = new Map<number, ReturnType<PageHostDeps['shell']>>();
 
   return {
     isServicePage: (webContentsId) => alive.has(webContentsId),
+    wideGamut: (webContentsId) => alive.get(webContentsId)?.wideGamut() ?? false,
 
     async create(options) {
       // Раздел называет сама фабрика, а не вызывающий: отказ в разрешениях и страж загрузок стоят на сессии этого
@@ -65,7 +72,7 @@ export function createPageHost(deps: PageHostDeps): PageHost {
       const { contents } = shell;
       // id читается сразу: у уничтоженного гостя спрашивать уже нечего.
       const id = contents.id;
-      alive.add(id);
+      alive.set(id, shell);
 
       let destroyed = false;
       /** Отписка от `Page.fileChooserOpened`; до подписки — пустая. */
@@ -145,6 +152,7 @@ export function electronShell(webPreferences: WebPreferences, size: { width: num
   return {
     contents: view.webContents,
     setBounds,
+    wideGamut: () => !window.isDestroyed() && wideGamut(screen.getDisplayMatching(window.getBounds()).colorSpace),
     destroy: () => {
       if (!window.isDestroyed()) window.destroy();
     },

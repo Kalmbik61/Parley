@@ -8,7 +8,7 @@ const SIZE = { width: 400, height: 900, dpr: 2 };
 type Listener = (params: unknown) => void;
 
 /** Подставной инспектор: команды пишутся в `calls`, ответы задаёт `reply`, события шлёт `emit`. */
-function setup(reply: (method: string) => Promise<unknown> = async () => ({})) {
+function setup(reply: (method: string) => Promise<unknown> = async () => ({}), profile?: (contentsId: number) => Uint8Array | null) {
   let t = 1000;
   const listeners = new Map<string, Set<Listener>>();
   const destroyed = new Set<(id: number) => void>();
@@ -30,7 +30,7 @@ function setup(reply: (method: string) => Promise<unknown> = async () => ({})) {
       return () => destroyed.delete(listener);
     }),
   };
-  const mirror = createPageMirror({ inspector, now: () => t });
+  const mirror = createPageMirror({ inspector, now: () => t, ...(profile === undefined ? {} : { profile }) });
   const sink = vi.fn();
   return {
     mirror,
@@ -39,7 +39,11 @@ function setup(reply: (method: string) => Promise<unknown> = async () => ({})) {
     sink,
     /** Кадр screencast: base64 от строки. */
     frame(text: string, sessionId: number) {
-      for (const l of [...(listeners.get(`${ID}:Page.screencastFrame`) ?? [])]) l({ data: Buffer.from(text).toString('base64'), sessionId });
+      this.rawFrame(Buffer.from(text), sessionId);
+    },
+    /** Кадр screencast с этими байтами. */
+    rawFrame(bytes: Buffer, sessionId: number) {
+      for (const l of [...(listeners.get(`${ID}:Page.screencastFrame`) ?? [])]) l({ data: bytes.toString('base64'), sessionId });
     },
     listenerCount: () => listeners.get(`${ID}:Page.screencastFrame`)?.size ?? 0,
     destroy: (id: number) => destroyed.forEach((l) => l(id)),
@@ -435,5 +439,54 @@ describe('совпавший снимок снимает ожидающий та
     await h.advance(MIRROR.catchUpMs * 3);
     expect(shots).toBe(2);
     expect(h.sink).not.toHaveBeenCalled();
+  });
+});
+
+describe('метка цветового профиля (задача 2.10)', () => {
+  const ICC = Buffer.from('p3-profile');
+  const jpeg = (name: string) => Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.from(name)]);
+  /** Кадр с меткой: SOI, сегмент профиля, исходные байты. */
+  const tagged = (name: string) =>
+    Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe2, 0x00, 16 + ICC.length]), Buffer.from('ICC_PROFILE\u0000\u0001\u0001', 'latin1'), ICC, Buffer.from(name)]);
+
+  /** Два кадра (второй с отложенным подтверждением) и добирающий снимок. */
+  async function burst(profile?: (contentsId: number) => Uint8Array | null) {
+    const h = setup(async (m) => (m === 'Page.captureScreenshot' ? { data: jpeg('shot').toString('base64') } : {}), profile);
+    await h.mirror.start(ID, SIZE, h.sink);
+    const emit = (name: string, sessionId: number) => h.rawFrame(jpeg(name), sessionId);
+    emit('one', 1);
+    await h.advance(10);
+    emit('two', 2);
+    await h.advance(MIRROR.catchUpMs);
+    return h;
+  }
+
+  it('с профилем получатель получает и кадр screencast, и добирающий снимок с меткой; profile спрошен один раз за запуск потока', async () => {
+    const profile = vi.fn(() => ICC);
+    const h = await burst(profile);
+    expect(h.sink.mock.calls.map((c) => c[0])).toEqual([tagged('one'), tagged('two'), tagged('shot')]);
+    expect(profile.mock.calls).toEqual([[ID]]);
+    // Повторный start того же размера — тот же поток.
+    await h.mirror.start(ID, { ...SIZE }, h.sink);
+    expect(profile).toHaveBeenCalledTimes(1);
+    // Новый поток спрашивает заново.
+    await h.mirror.start(ID, { width: 300, height: 600, dpr: 1 }, h.sink);
+    expect(profile).toHaveBeenCalledTimes(2);
+  });
+
+  it('без зависимости profile и при null кадры равны раскодированным байтам', async () => {
+    for (const profile of [undefined, () => null]) {
+      const h = await burst(profile);
+      expect(h.sink.mock.calls.map((c) => c[0])).toEqual([jpeg('one'), jpeg('two'), jpeg('shot')]);
+    }
+  });
+
+  it('отказ profile поток не ломает: кадры идут без метки, предупреждение записано', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const h = await burst(() => {
+      throw new Error('no window');
+    });
+    expect(h.sink.mock.calls.map((c) => c[0])).toEqual([jpeg('one'), jpeg('two'), jpeg('shot')]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
