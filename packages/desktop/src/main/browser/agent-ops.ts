@@ -822,11 +822,13 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     if (deps.basicAuth?.isPending(contents.id) === true) notes.push(BASIC_AUTH_HINT);
     if (deps.clientCert?.isPending(contents.id) === true) notes.push(CLIENT_CERT_HINT);
     if (failure.text !== null) notes.push(`The page failed to load: ${titleForAgent(failure.text)}`);
+    // Повторный `loadURL` ждущей страницы нового перехода не начинает, и `withNavigation` счёл бы её загруженной.
+    const waiting = (pages.waits?.(contents) ?? null) !== null;
     return {
       tab: args.tab,
       url: urlForAgent(contents.getURL()),
       title: titleForAgent(contents.getTitle()),
-      loaded: outcome.loaded && failure.text === null,
+      loaded: outcome.loaded && failure.text === null && !waiting,
       notes: [...notes, ...deps.agentWindow.take(`${record.workKey}\n${record.pageId}`)],
     };
   }

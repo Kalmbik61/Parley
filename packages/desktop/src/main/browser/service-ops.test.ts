@@ -14,7 +14,7 @@ import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey } from '../../shared/work-keys.js';
 import type { InputGuard } from './agent-input.js';
 import type { PageRecord } from './agent-pages.js';
-import { PAGE_RELOADED_NOTE, type AgentOpsDeps } from './agent-ops.js';
+import { createAgentOps, PAGE_RELOADED_NOTE, type AgentOpsDeps } from './agent-ops.js';
 import { createAgentWindow } from './agent-window.js';
 import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
 import { CLIENT_CERT_HINT, type ClientCert } from './client-cert.js';
@@ -1273,5 +1273,23 @@ describe('страница, ждущая человека (доработка 1.
     expect(guest.loadURL.mock.calls).toEqual([[PAGE], [PAGE]]);
     expect(guest.reload).not.toHaveBeenCalled();
     expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['порт сервиса — loaded: false', false],
+    ['порт без waits — loaded: true, как раньше', true],
+  ])('navigate reload ждущей страницы, не начавший перехода: %s, подсказка в notes', async (_name, withoutWaits) => {
+    const ctx = await withoutDocument();
+    ctx.basicAuth.isPending.mockReturnValue(true);
+    // Повторный loadURL того же адреса в Electron нового перехода не начинает: did-start-navigation не приходит.
+    ctx.guest.loadURL.mockImplementationOnce(() => Promise.resolve());
+    const port = createServicePort(ctx.deps);
+    const ops = createAgentOps({ ...ctx.deps, pages: withoutWaits ? { ...port, waits: null } : port });
+
+    await expect(ops.run(ctx.request('navigate', { tab: 't1', reload: true }))).resolves.toMatchObject({
+      ok: true,
+      result: { loaded: withoutWaits, notes: [BASIC_AUTH_HINT] },
+    });
+    expect(ctx.guest.loadURL.mock.calls).toEqual([[PAGE], [PAGE]]);
   });
 });
