@@ -112,13 +112,13 @@ describe('agents.* хоста', () => {
   });
 
   it('list без папки — пусто', async () => {
-    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [], modesReady: ['reads', 'session'] });
+    expect(await call('agents.list', {})).toEqual({ dir: dir(), agents: [], invalid: [], modesReady: ['reads', 'session', 'own'] });
   });
 
   it('list возвращает modesReady из core', async () => {
     await call('agents.save', save());
     const listed = await call('agents.list', {});
-    expect(listed.modesReady).toEqual(['reads', 'session']);
+    expect(listed.modesReady).toEqual(['reads', 'session', 'own']);
   });
 
   it('save с mode, color и provider записывает их; list и get возвращают', async () => {
@@ -634,10 +634,6 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       const agent = `agent-${mode}`;
       await seed(agent, agentFileText({ name: 'Full agent', description: 'Full agent', tools: [], instructions: 'Do it.', mode }));
       const timing = { agent, everyMinutes: 1440, startWithoutMe: true };
-      if (mode === 'own') {
-        await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1' }))).rejects.toThrow('later update');
-        continue;
-      }
       await expect(t.run('agents.saveSchedule', sched(timing))).rejects.toMatchObject({ code: 'bad_request' });
       await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
       await expect(t.run('agents.saveSchedule', sched({ ...timing, workId: 'w-1', startWithoutMe: false }))).rejects.toThrow('Start without me');
@@ -651,7 +647,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     }
     await expect(t.run('agents.saveSchedule', sched({ kind: 'column', columnKey: 'review' }))).rejects.toMatchObject({ code: 'bad_request' });
     await expect(t.run('agents.saveSchedule', sched({ kind: 'column', agent: 'agent-session', columnKey: 'review', workId: 'w-2' }))).rejects.toMatchObject({ code: 'not_found' });
-    expect((await t.run('agents.schedules', {})).schedules.map(({ workId }) => workId)).toEqual(['w-1']);
+    expect((await t.run('agents.schedules', {})).schedules.map(({ workId }) => workId)).toEqual(['w-1', 'w-1']);
   });
 
   it('сохраняет when, имя, Start without me и 30 дней, при Resume продлевает на тот же срок', async () => {
@@ -1078,11 +1074,12 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
     expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, agentHash: await hashOf('releaser') });
 
-    // Новый файл с режимом, который расписание запустить не может, — отказ, расписание на паузе.
+    // Режим `own` готов (задача 11.5): новый файл агента `own` расписание принимает так же, как `session`.
     await seed('releaser', sessionText('Own it.\n', 'own'));
     pause();
-    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('later update');
-    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'agent-changed' });
+    expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, agentHash: await hashOf('releaser') });
+    pause();
 
     // Частота чаще раза в день — отказ и с новым файлом.
     await seed('releaser', sessionText('Prepare the release again.\n'));

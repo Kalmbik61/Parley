@@ -36,6 +36,13 @@ it('ровно шесть уникальных id', () => {
   expect(new Set(ids).size).toBe(6);
 });
 
+it('порядок макета 2: в первой строке по примеру каждого режима, Bug fixer третий', () => {
+  expect(PARLEY_AGENT_TEMPLATES.map((template) => template.id)).toEqual([
+    'commit-watcher', 'code-reviewer', 'bug-fixer', 'docs-drift', 'dependency-checker', 'test-gap-finder',
+  ]);
+  expect(PARLEY_AGENT_TEMPLATES.slice(0, 3).map((template) => template.mode)).toEqual(['reads', 'session', 'own']);
+});
+
 it('инструкции на английском и непустые', () => {
   for (const template of PARLEY_AGENT_TEMPLATES) {
     expect(template.instructions.trim().length, template.id).toBeGreaterThan(0);
