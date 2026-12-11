@@ -134,7 +134,7 @@ On a revision conflict in checklist and verified, call plan_tasks and use the cu
   },
   {
     topic: 'overview',
-    summary: 'what a workspace, a session, the workspace map and sessions, their circle and rooms are',
+    summary: 'what a workspace, a session, its circle and the workspace map are',
     text: `## Overview
 
 A workspace is a whole topic of work: a title, a goal, a set of sessions, rooms and the

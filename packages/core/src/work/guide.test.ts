@@ -378,7 +378,7 @@ describe('гид о круге сессии и прошлых сессиях', (
     const all = [GUIDE, ...GUIDE_TOPICS.map((item) => item.summary)].join(' ').replace(/\s+/g, ' ');
     expect(all).not.toContain('the parent, the siblings');
     expect(all).not.toContain('session tree');
-    expect(GUIDE_TOPICS.find((item) => item.topic === 'overview')?.summary).toContain('sessions, their circle and rooms');
+    expect(GUIDE_TOPICS.find((item) => item.topic === 'overview')?.summary).toBe('what a workspace, a session, its circle and the workspace map are');
   });
 
   it('brief называет круг среди частей брифа', () => {
