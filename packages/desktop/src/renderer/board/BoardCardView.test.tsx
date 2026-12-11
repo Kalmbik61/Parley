@@ -258,7 +258,7 @@ describe('BoardCardView · диспетчер', () => {
 
   it('пунктирная кнопка без записи открывает существующий Delegate', async () => {
     put([]);
-    bridge.call.mockResolvedValue({ providers: [], roles: [], entries: [] });
+    bridge.call.mockResolvedValue({ providers: [], agents: [], roles: [], entries: [] });
     render(<ul><BoardCardView bridge={bridge} card={make('backlog')} target={null} onOpen={vi.fn()} /></ul>);
     const assign = screen.getByRole('button', { name: 'Assign an agent' });
     expect(assign.className).toContain('border-dashed');

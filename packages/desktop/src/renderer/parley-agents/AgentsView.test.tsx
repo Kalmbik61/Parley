@@ -99,7 +99,7 @@ it('карточка агента: имя, описание, режим, про�
   useProvidersStore.setState({ providers: [provider('claude', 'Claude')] });
   ready({
     agents: [agent('a', { mode: 'session', provider: 'claude', color: 'teal' })],
-    schedules: [makeSchedule('s1', { agent: 'a', everyMinutes: 120 })],
+    schedules: [makeSchedule('s1', { agent: 'a', everyMinutes: 120, when: { every: 120 } })],
   });
   render(<AgentsView bridge={createFakeBridge()} />);
   const card = document.querySelector('[data-agent="a"]') as HTMLElement;
