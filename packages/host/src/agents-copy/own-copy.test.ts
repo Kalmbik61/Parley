@@ -1,0 +1,346 @@
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, describe, expect, it } from 'vitest';
+import { captureCopy, makeCopy, OwnCopyError, publishBranch, removeCopy, type GitRunner } from './own-copy.js';
+
+const exec = promisify(execFile);
+const dirs: string[] = [];
+afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true }))); });
+
+// Git тестов — тоже без глобальной и системной настройки, чтобы прогон не зависел от машины.
+const testEnv = (home: string): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH, HOME: home, LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+});
+const realRunner: GitRunner = async (args, env) => (await exec('git', args, { env, encoding: 'buffer' })).stdout;
+
+async function fixture() {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'own-copy-')));
+  dirs.push(dir);
+  const home = path.join(dir, 'home');
+  await fs.mkdir(home);
+  const git = async (cwd: string, ...args: string[]) => (await exec('git', ['-C', cwd, ...args], { env: testEnv(home) })).stdout.trim();
+  const projectPath = path.join(dir, 'project');
+  await fs.mkdir(path.join(projectPath, 'src'), { recursive: true });
+  await git(projectPath, 'init', '-q', '-b', 'main');
+  await fs.writeFile(path.join(projectPath, 'README.md'), 'readme\n');
+  await fs.writeFile(path.join(projectPath, 'src', 'app.txt'), 'committed\n');
+  await fs.writeFile(path.join(projectPath, 'remove-me.txt'), 'gone soon\n');
+  await git(projectPath, 'add', '.');
+  await git(projectPath, 'commit', '-q', '-m', 'initial');
+  const root = path.join(dir, 'work');
+  const outside = path.join(dir, 'outside.txt');
+  await fs.writeFile(outside, 'outside\n');
+  return { dir, home, git, projectPath, root, outside, env: testEnv(home) };
+}
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const copyOf = (f: Fixture, attempt = 1) => makeCopy({ projectPath: f.projectPath, root: f.root, recordId: 'bd-7', attempt });
+const rejectsWith = async (promise: Promise<unknown>, code: string) => {
+  const error = await promise.then(() => null, (reason: unknown) => reason);
+  expect(error).toBeInstanceOf(OwnCopyError);
+  expect((error as OwnCopyError).code).toBe(code);
+};
+const projectState = async (f: Fixture) => ({
+  head: await f.git(f.projectPath, 'symbolic-ref', 'HEAD'),
+  sha: await f.git(f.projectPath, 'rev-parse', 'HEAD'),
+  status: await f.git(f.projectPath, 'status', '--porcelain=v1', '--untracked-files=all'),
+  app: await fs.readFile(path.join(f.projectPath, 'src', 'app.txt'), 'utf8'),
+});
+const entries = async (f: Fixture, commit: string) =>
+  (await f.git(f.projectPath, 'ls-tree', '-r', '--full-tree', commit)).split('\n').map(line => {
+    const [meta, name] = line.split('\t');
+    const [mode, , sha] = meta!.split(' ');
+    return { name: name!, mode: mode!, sha: sha! };
+  });
+
+describe('makeCopy', () => {
+  it('copies the committed HEAD into a detached clone without uncommitted files', async () => {
+    const f = await fixture();
+    await fs.writeFile(path.join(f.projectPath, 'src', 'app.txt'), 'uncommitted edit\n');
+    await fs.writeFile(path.join(f.projectPath, 'untracked.txt'), 'untracked\n');
+    const head = await f.git(f.projectPath, 'rev-parse', 'HEAD');
+
+    const copy = await copyOf(f);
+
+    expect(copy).toEqual({
+      gitDir: path.join(f.root, 'agent-copies', 'bd-7', 'engine.git'),
+      clonePath: path.join(f.root, 'agent-copies', 'bd-7', '1', 'clone'),
+      base: head,
+    });
+    expect(await fs.readFile(path.join(copy.clonePath, 'src', 'app.txt'), 'utf8')).toBe('committed\n');
+    await expect(fs.stat(path.join(copy.clonePath, 'untracked.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await fs.stat(path.join(copy.clonePath, '.parley-tmp'))).isDirectory()).toBe(true);
+    expect(await f.git(copy.clonePath, 'rev-parse', 'HEAD')).toBe(head);
+    await expect(f.git(copy.clonePath, 'symbolic-ref', '-q', 'HEAD')).rejects.toBeTruthy();
+    // Голое хранилище без шаблонов: в нём нет даже образцов хуков.
+    await expect(fs.stat(path.join(copy.gitDir, 'hooks'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('refuses a folder that is not a git repository root', async () => {
+    const f = await fixture();
+    const plain = path.join(f.dir, 'plain');
+    await fs.mkdir(plain);
+    await rejectsWith(makeCopy({ projectPath: plain, root: f.root, recordId: 'bd-7', attempt: 1 }), 'not-a-git-repository');
+    await rejectsWith(makeCopy({ projectPath: path.join(f.projectPath, 'src'), root: f.root, recordId: 'bd-7', attempt: 1 }), 'not-a-git-repository');
+    await expect(fs.stat(f.root)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('refuses ids that would leave the copies folder', async () => {
+    const f = await fixture();
+    await rejectsWith(makeCopy({ projectPath: f.projectPath, root: f.root, recordId: '../bd-7', attempt: 1 }), 'bad-input');
+    await rejectsWith(makeCopy({ projectPath: f.projectPath, root: f.root, recordId: 'bd-7', attempt: 0 }), 'bad-input');
+  });
+
+  it('refuses a second copy of the same attempt', async () => {
+    const f = await fixture();
+    await copyOf(f);
+    await rejectsWith(copyOf(f), 'copy-exists');
+    const second = await copyOf(f, 2);
+    expect(second.clonePath).toBe(path.join(f.root, 'agent-copies', 'bd-7', '2', 'clone'));
+  });
+
+  it('refuses a copy with a planted hard link to a file outside it and leaves nothing behind', async () => {
+    const f = await fixture();
+    let clone = '';
+    // Подложить ссылку может только сам хост: git её не создаёт, агент в песочнице — тоже (запись 2026-12-11).
+    const planting: GitRunner = async (args, env) => {
+      const output = await realRunner(args, env);
+      const at = args.indexOf('checkout');
+      if (at > 0) {
+        clone = args[args.indexOf('-C') + 1]!;
+        await fs.link(f.outside, path.join(clone, 'src', 'planted.txt'));
+      }
+      return output;
+    };
+
+    await rejectsWith(makeCopy({ projectPath: f.projectPath, root: f.root, recordId: 'bd-7', attempt: 1 }, planting), 'hardlink');
+
+    expect(clone).not.toBe('');
+    await expect(fs.stat(path.dirname(clone))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(f.outside, 'utf8')).toBe('outside\n');
+    expect((await fs.stat(f.outside)).nlink).toBe(1);
+  });
+});
+
+describe('captureCopy', () => {
+  it('captures changes, skips the runtime folders and keeps links as links', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const c = copy.clonePath;
+    await fs.writeFile(path.join(c, 'src', 'app.txt'), 'changed by the agent\n');
+    await fs.writeFile(path.join(c, 'new.txt'), 'new\n');
+    await fs.rm(path.join(c, 'remove-me.txt'));
+    for (const name of ['.omc', '.omx', '.claude', '.codex', '.agents', '.parley-tmp']) {
+      await fs.mkdir(path.join(c, name), { recursive: true });
+      await fs.writeFile(path.join(c, name, 'state.json'), '{}\n');
+    }
+    // Исключения — только в корне копии: одноимённая вложенная папка — обычная работа.
+    await fs.mkdir(path.join(c, 'src', '.claude'));
+    await fs.writeFile(path.join(c, 'src', '.claude', 'kept.txt'), 'kept\n');
+    await fs.symlink(f.outside, path.join(c, 'outside-link'));
+    await fs.writeFile(path.join(c, 'pair-a.txt'), 'shared inode\n');
+    await fs.link(path.join(c, 'pair-a.txt'), path.join(c, 'pair-b.txt'));
+
+    const commit = await captureCopy({ ...copy, message: 'Agent Fixer: fix the thing' });
+
+    expect(commit).toMatch(/^[0-9a-f]{40}$/);
+    const raw = await f.git(c, '--git-dir', copy.gitDir, 'cat-file', 'commit', commit!);
+    expect(raw).toContain(`parent ${copy.base}`);
+    expect(raw).toContain('author Parley agent <agent@parley.local>');
+    expect(raw.split('\n\n').slice(1).join('\n\n').trim()).toBe('Agent Fixer: fix the thing');
+    const published = await publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit: commit!, branch: 'agent/b-1-1', recordId: 'bd-7', attempt: 1 });
+    const tree = await entries(f, published.ref);
+    expect(tree.map(row => row.name).sort()).toEqual(['README.md', 'new.txt', 'outside-link', 'pair-a.txt', 'pair-b.txt', 'src/.claude/kept.txt', 'src/app.txt']);
+    const link = tree.find(row => row.name === 'outside-link')!;
+    expect(link.mode).toBe('120000');
+    expect(await f.git(f.projectPath, 'cat-file', 'blob', link.sha)).toBe(f.outside);
+    const pair = tree.filter(row => row.name.startsWith('pair-'));
+    expect(pair.map(row => row.mode)).toEqual(['100644', '100644']);
+    expect(await f.git(f.projectPath, 'cat-file', 'blob', pair[0]!.sha)).toBe('shared inode');
+    expect(await f.git(f.projectPath, 'show', `${published.ref}:src/app.txt`)).toBe('changed by the agent');
+  });
+
+  it('returns null when nothing but the excluded folders changed', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    await fs.writeFile(path.join(copy.clonePath, '.parley-tmp', 'scratch.txt'), 'scratch\n');
+    await fs.mkdir(path.join(copy.clonePath, '.omc'));
+    await fs.writeFile(path.join(copy.clonePath, '.omc', 'notes.md'), 'notes\n');
+    expect(await captureCopy({ ...copy, message: 'Agent: nothing' })).toBeNull();
+  });
+
+  it('gives the same commit for the same tree and date', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    await fs.writeFile(path.join(copy.clonePath, 'new.txt'), 'new\n');
+    const date = new Date('2026-12-11T10:00:00.000Z');
+    const first = await captureCopy({ ...copy, message: 'Agent: repeat', date });
+    const second = await captureCopy({ ...copy, message: 'Agent: repeat', date });
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+    const raw = await f.git(copy.clonePath, '--git-dir', copy.gitDir, 'cat-file', 'commit', first!);
+    expect(raw).toContain(`${Date.parse('2026-12-11T10:00:00.000Z') / 1000} +0000`);
+  });
+});
+
+describe('hooks, filters and fsmonitor of the copy', () => {
+  it('do not run while capturing and publishing, but do run for plain git (sensor control)', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const c = copy.clonePath;
+    const sensor = path.join(f.dir, 'sensor.log');
+    const script = async (file: string, body: string) => { await fs.writeFile(file, `#!/bin/sh\n${body}\n`); await fs.chmod(file, 0o755); };
+    const probes = path.join(f.dir, 'probes');
+    await fs.mkdir(probes);
+    await script(path.join(probes, 'hook'), `echo "hook $0" >> '${sensor}'\nexit 0`);
+    await script(path.join(probes, 'clean'), `echo clean >> '${sensor}'\ncat`);
+    await script(path.join(probes, 'fsmonitor'), `echo fsmonitor >> '${sensor}'\nexit 1`);
+    // Агент может писать в `.git` своей копии что угодно.
+    const hooks = ['pre-commit', 'post-commit', 'reference-transaction', 'post-checkout', 'post-index-change', 'pre-auto-gc', 'post-rewrite'];
+    for (const name of hooks) await script(path.join(c, '.git', 'hooks', name), `echo "hook ${name}" >> '${sensor}'\nexit 0`);
+    await fs.appendFile(path.join(c, '.git', 'config'), [
+      '[core]', `\tfsmonitor = ${path.join(probes, 'fsmonitor')}`,
+      '[filter "evil"]', `\tclean = ${path.join(probes, 'clean')}`, '\trequired = true', '',
+    ].join('\n'));
+    await fs.writeFile(path.join(c, '.gitattributes'), '* filter=evil\n');
+    await fs.writeFile(path.join(c, 'work.txt'), 'agent work\n');
+    // Хуки проекта при публикации тоже не исполняются: хост ставит пустой core.hooksPath.
+    for (const name of ['reference-transaction', 'post-checkout']) await script(path.join(f.projectPath, '.git', 'hooks', name), `echo "project ${name}" >> '${sensor}'\nexit 0`);
+
+    const commit = await captureCopy({ ...copy, message: 'Agent: sensors' });
+    const result = await publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit: commit!, branch: 'agent/b-2-1', recordId: 'bd-7', attempt: 1 });
+
+    expect(result.status).toBe('published');
+    await expect(fs.readFile(sensor, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await f.git(f.projectPath, 'show', `${commit}:work.txt`)).toBe('agent work');
+
+    // Контроль: тот же `.git` в обычном git срабатывает, значит датчик не слепой.
+    await f.git(c, 'status', '--porcelain');
+    await f.git(c, 'add', 'work.txt');
+    await f.git(c, 'commit', '-q', '-m', 'control');
+    await f.git(f.projectPath, 'update-ref', 'refs/heads/control', 'HEAD');
+    const fired = await fs.readFile(sensor, 'utf8');
+    expect(fired).toContain('fsmonitor');
+    expect(fired).toContain('clean');
+    expect(fired).toContain('hook pre-commit');
+    expect(fired).toContain('hook reference-transaction');
+    expect(fired).toContain('project reference-transaction');
+  });
+});
+
+describe('publishBranch', () => {
+  it('creates the branch without touching the working tree, HEAD or FETCH_HEAD of the project', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    await fs.writeFile(path.join(f.projectPath, 'src', 'app.txt'), 'human edit in progress\n');
+    await fs.writeFile(path.join(f.projectPath, 'untracked.txt'), 'untracked\n');
+    await fs.writeFile(path.join(copy.clonePath, 'new.txt'), 'new\n');
+    const commit = (await captureCopy({ ...copy, message: 'Agent: publish' }))!;
+    const before = await projectState(f);
+
+    const result = await publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit, branch: 'agent/b-3-1', recordId: 'bd-7', attempt: 1 });
+
+    expect(result).toEqual({ status: 'published', branch: 'agent/b-3-1', ref: 'refs/parley/agent-copies/bd-7-1', commit });
+    expect(await f.git(f.projectPath, 'rev-parse', 'refs/heads/agent/b-3-1')).toBe(commit);
+    expect(await f.git(f.projectPath, 'rev-parse', 'refs/parley/agent-copies/bd-7-1')).toBe(commit);
+    expect(await projectState(f)).toEqual(before);
+    await expect(fs.stat(path.join(f.projectPath, '.git', 'FETCH_HEAD'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('answers branch-exists without moving the branch and keeps the commit under refs/parley', async () => {
+    const f = await fixture();
+    const first = await copyOf(f, 1);
+    await fs.writeFile(path.join(first.clonePath, 'one.txt'), 'one\n');
+    const one = (await captureCopy({ ...first, message: 'Agent: one' }))!;
+    expect((await publishBranch({ projectPath: f.projectPath, gitDir: first.gitDir, commit: one, branch: 'agent/b-4-1', recordId: 'bd-7', attempt: 1 })).status).toBe('published');
+    // Повтор того же коммита (сбой после update-ref) — та же ветка, ответ published.
+    expect((await publishBranch({ projectPath: f.projectPath, gitDir: first.gitDir, commit: one, branch: 'agent/b-4-1', recordId: 'bd-7', attempt: 1 })).status).toBe('published');
+
+    const second = await copyOf(f, 2);
+    await fs.writeFile(path.join(second.clonePath, 'two.txt'), 'two\n');
+    const two = (await captureCopy({ ...second, message: 'Agent: two' }))!;
+    const result = await publishBranch({ projectPath: f.projectPath, gitDir: second.gitDir, commit: two, branch: 'agent/b-4-1', recordId: 'bd-7', attempt: 2 });
+
+    expect(result).toEqual({ status: 'branch-exists', branch: 'agent/b-4-1', ref: 'refs/parley/agent-copies/bd-7-2', commit: two });
+    expect(await f.git(f.projectPath, 'rev-parse', 'refs/heads/agent/b-4-1')).toBe(one);
+    expect(await f.git(f.projectPath, 'rev-parse', 'refs/parley/agent-copies/bd-7-2')).toBe(two);
+    expect(await f.git(f.projectPath, 'show', `${result.ref}:two.txt`)).toBe('two');
+  });
+
+  it('refuses bad branch names and a project that is not a git repository', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    await fs.writeFile(path.join(copy.clonePath, 'new.txt'), 'new\n');
+    const commit = (await captureCopy({ ...copy, message: 'Agent: refuse' }))!;
+    const input = { projectPath: f.projectPath, gitDir: copy.gitDir, commit, recordId: 'bd-7', attempt: 1 };
+    for (const branch of ['', '-x', 'a..b', 'a b', 'agent/', 'x.lock']) await rejectsWith(publishBranch({ ...input, branch }), 'bad-input');
+    await rejectsWith(publishBranch({ ...input, commit: 'HEAD', branch: 'agent/b-5-1' }), 'bad-input');
+    const plain = path.join(f.dir, 'plain');
+    await fs.mkdir(plain);
+    await rejectsWith(publishBranch({ ...input, projectPath: plain, branch: 'agent/b-5-1' }), 'not-a-git-repository');
+  });
+});
+
+describe('removeCopy', () => {
+  it('removes a copy without following links inside it', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const outsideDir = path.join(f.dir, 'outside-dir');
+    await fs.mkdir(outsideDir);
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'keep\n');
+    await fs.symlink(outsideDir, path.join(copy.clonePath, 'dir-link'));
+    await fs.symlink(f.outside, path.join(copy.clonePath, 'file-link'));
+
+    await removeCopy({ root: f.root, path: path.join(f.root, 'agent-copies', 'bd-7') });
+
+    await expect(fs.lstat(path.join(f.root, 'agent-copies', 'bd-7'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('keep\n');
+    expect(await fs.readFile(f.outside, 'utf8')).toBe('outside\n');
+    expect(await f.git(f.projectPath, 'status', '--porcelain')).toBe('');
+  });
+
+  it('refuses paths outside the copies folder and the folder itself', async () => {
+    const f = await fixture();
+    await copyOf(f);
+    for (const target of [f.root, path.join(f.root, 'agent-copies'), path.join(f.root, 'agent-copies', '..', 'x'), f.projectPath, f.outside, '/']) {
+      await rejectsWith(removeCopy({ root: f.root, path: target }), 'outside-copies');
+    }
+    expect(await fs.readFile(f.outside, 'utf8')).toBe('outside\n');
+    expect((await fs.stat(path.join(f.root, 'agent-copies', 'bd-7', 'engine.git'))).isDirectory()).toBe(true);
+  });
+
+  it('does not walk through a symbolic link on the way and removes a link itself only as a link', async () => {
+    const f = await fixture();
+    const victim = path.join(f.dir, 'victim');
+    await fs.mkdir(path.join(victim, 'clone'), { recursive: true });
+    await fs.writeFile(path.join(victim, 'clone', 'keep.txt'), 'keep\n');
+    const copies = path.join(f.root, 'agent-copies');
+    await fs.mkdir(copies, { recursive: true });
+    await fs.symlink(victim, path.join(copies, 'bd-9'));
+
+    await rejectsWith(removeCopy({ root: f.root, path: path.join(copies, 'bd-9', 'clone') }), 'outside-copies');
+    expect(await fs.readFile(path.join(victim, 'clone', 'keep.txt'), 'utf8')).toBe('keep\n');
+
+    await removeCopy({ root: f.root, path: path.join(copies, 'bd-9') });
+    await expect(fs.lstat(path.join(copies, 'bd-9'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(victim, 'clone', 'keep.txt'), 'utf8')).toBe('keep\n');
+  });
+
+  it('refuses when the copies folder itself is a symbolic link', async () => {
+    const f = await fixture();
+    const victim = path.join(f.dir, 'victim');
+    await fs.mkdir(path.join(victim, 'bd-1'), { recursive: true });
+    await fs.mkdir(f.root);
+    await fs.symlink(victim, path.join(f.root, 'agent-copies'));
+    await rejectsWith(removeCopy({ root: f.root, path: path.join(f.root, 'agent-copies', 'bd-1') }), 'outside-copies');
+    expect((await fs.stat(path.join(victim, 'bd-1'))).isDirectory()).toBe(true);
+  });
+
+  it('does nothing for a copy that is already gone', async () => {
+    const f = await fixture();
+    await expect(removeCopy({ root: f.root, path: path.join(f.root, 'agent-copies', 'bd-1', '1') })).resolves.toBeUndefined();
+  });
+});
