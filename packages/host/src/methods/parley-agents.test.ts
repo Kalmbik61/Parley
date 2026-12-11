@@ -684,7 +684,9 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     await t.run('agents.setSchedule', { id, state: 'paused' });
     await t.run('agents.setSchedule', { id, state: 'active' });
     expect(t.store.get(id)).toMatchObject({ state: 'active', expiresAt: '', nextDueAt: '' });
-    await expect(t.run('agents.saveSchedule', sched())).rejects.toMatchObject({ code: 'conflict' });
+    // Агент теперь session: таймер с частотой и согласием, годными для session, доходит до проверки предела.
+    await expect(t.run('agents.saveSchedule', sched({ everyMinutes: 1440, startWithoutMe: true, workId: 'w-1' })))
+      .rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(String(SCHEDULES_MAX)) });
     await seed();
     await expect(t.run('agents.saveSchedule', sched({ id }))).rejects.toMatchObject({ code: 'conflict' });
     expect(t.store.get(id)?.kind).toBe('column');

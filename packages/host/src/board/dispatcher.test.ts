@@ -286,13 +286,12 @@ describe('board dispatcher: delegate and start', () => {
 
   it('Schedule сохраняет ссылку на расписание и пишет его имя при старте', async () => {
     const t = setup();
-    // Имя расписания появится в схеме расписаний, а схема 0.43 его ещё не хранит.
-    t.db.exec('ALTER TABLE agent_schedules ADD COLUMN name TEXT');
+    // Столбец `name` даёт миграция расписаний (шаг 22): свежая база его уже содержит.
     t.db.exec(`INSERT INTO agent_schedules (
       id, name, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state,
-      next_due_at, expires_at, created_at
+      next_due_at, expires_at, created_at, updated_at
     ) VALUES ('sc-1', 'Daily review', 'review', 'hash', '/p', '', 'claude', 1440, 10, 'active',
-      '2026-12-08', '2026-12-09', '2026-12-08')`);
+      '2026-12-08', '2026-12-09', '2026-12-08', '2026-12-08')`);
     const row = await t.delegate({ trigger: 'schedule', scheduleId: 'sc-1', start: 'countdown' });
     expect(t.row(row.id)).toMatchObject({
       trigger: 'schedule', scheduleId: 'sc-1', startAt: new Date(T0 + BOARD_START_DELAY_MS).toISOString(),

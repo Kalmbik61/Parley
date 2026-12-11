@@ -26,7 +26,8 @@ describe('dispatch store', () => {
   it('repairs an existing board table without schedule_id without losing rows', () => {
     const db = openMemoryDb();
     const legacy = createDispatchStore(db, clock).insert(base());
-    db.exec('ALTER TABLE board_dispatch DROP COLUMN schedule_id; PRAGMA user_version = 99');
+    // Индекс шага 22 держит столбец: база до шага 7.1 его не имела.
+    db.exec('DROP INDEX board_dispatch_schedule; ALTER TABLE board_dispatch DROP COLUMN schedule_id; PRAGMA user_version = 99');
     const store = createDispatchStore(db, clock);
     expect(store.get(legacy.id)).toMatchObject({ trigger: 'delegate', scheduleId: null });
     const scheduled = store.insert(base({ trigger: 'schedule', scheduleId: 'sc-1' }));
