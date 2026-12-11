@@ -345,6 +345,24 @@ describe('nested repositories in the copy', () => {
     expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 
+  it('a repository without a commit outside .parley-tmp does not fail the capture: the work is captured, one skipped', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const empty = path.join(copy.clonePath, 'src', 'empty');
+    await fs.mkdir(empty, { recursive: true });
+    await f.git(empty, 'init', '-q');
+    await fs.writeFile(path.join(empty, 'inside.txt'), 'not captured\n');
+    await fs.writeFile(path.join(copy.clonePath, 'work.txt'), 'agent work\n');
+
+    const result = await captureCopy({ ...copy, message: 'Agent: empty repo' });
+
+    expect(result.skippedRepositories).toBe(1);
+    await f.git(f.projectPath, 'fetch', '-q', copy.gitDir, `${result.commit!}:refs/test/empty`);
+    const names = (await entries(f, 'refs/test/empty')).map(row => row.name);
+    expect(names).toContain('work.txt');
+    expect(names.filter(name => name.startsWith('src/empty'))).toEqual([]);
+  });
+
   it('passes submodule guards to every git of the copy, the capture and the publication', async () => {
     const f = await fixture();
     const calls: string[][] = [];
