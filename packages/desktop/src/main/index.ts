@@ -37,8 +37,12 @@ import { assistantGender, type UiFile } from '../shared/ui-types.js';
 import { createAgentDownloads } from './browser/agent-downloads.js';
 import { createAgentScripts } from './browser/agent-evaluate.js';
 import { createAgentStorage } from './browser/agent-storage.js';
-import { routeDownload, type AgentOps } from './browser/agent-ops.js';
+import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent-ops.js';
 import { createWindowAgentOps } from './browser/window-pages.js';
+import { createServiceAgentOps } from './browser/service-ops.js';
+import { createServicePages } from './browser/service-pages.js';
+import { createPageHost, electronShell } from './browser/page-host.js';
+import { desktopPagesPath, openPageStore } from './browser/page-store.js';
 import { createAgentWindow } from './browser/agent-window.js';
 import { createTypingClock } from './browser/human-typing.js';
 import { createAnnotate } from './browser/annotate.js';
@@ -339,6 +343,13 @@ if (!gotLock) {
         return response === 0 ? 'stop' : 'cancel';
       },
       stopHost: async () => {
+        // Поставленные записи списка страниц сервиса доходят до диска раньше конца выхода; без переключателя хранилища нет.
+        try {
+          await pageStore?.flushed();
+        } catch (error) {
+          // Хранилище ещё не открыто или запись не удалась: хост всё равно гасится.
+          console.warn('[parley] browser pages not flushed on quit', error);
+        }
         // Идущая загрузка или распаковка обновления отменяется до конца выхода: дочерний `ditto` не должен пережить
         // main (спека self-update §13, п. 14). Не бросает и ждёт не дольше 5 с; `try` — только на выход до того, как
         // установщик создан ниже: он не должен оставить хост живым.
@@ -439,6 +450,8 @@ if (!gotLock) {
       window.on('closed', () => {
         closeGuard.dispose();
         if (mainWindow === window) mainWindow = null;
+        // Вне macOS приложение выходит по `window-all-closed`, а оно не приходит, пока живы скрытые окна страниц сервиса.
+        if (process.platform !== 'darwin') service?.pages.prune(() => false);
       });
       // Фокус окна macOS (кусок 9.2b, спека 7.2): при фокусе в странице <webview> уход в другое
       // приложение DOM окна не показывает, а focus и blur WebContents при смене окон не приходят.
@@ -475,6 +488,27 @@ if (!gotLock) {
     });
     const typing = createTypingClock();
     const emulation = createEmulation({ inspector });
+    // Значок страницы — сессией раздела браузера, а не окна: куки и прокси — страницы, а не приложения.
+    const pageFavicon = (iconUrl: string, pageUrl: string): Promise<string | null> =>
+      fetchFavicon(iconUrl, pageUrl, (url, init) => browserSession.fetch(url, init));
+    // Страницы агента в main (план 2026-12-11-browser-service-pages, задача 1.5b) — только под переключателем
+    // `PARLEY_SERVICE_PAGES=1`. Хранилище открывается до первого окна: импорт из раскладок идёт раньше, чем окно начнёт
+    // их переписывать. Не открылось — на этот запуск остаются вкладки окна.
+    const pageStore = switches.servicePages
+      ? await openPageStore({
+          file: desktopPagesPath(),
+          layoutsFile: desktopLayoutsPath(),
+          onWriteError: (error) => console.error('[parley] failed to save browser pages', error),
+        }).catch((error: unknown) => {
+          console.error('[parley] failed to open browser pages, agents keep using the window tabs', error);
+          return null;
+        })
+      : null;
+    const serviceOf = (store: NonNullable<typeof pageStore>) => {
+      const host = createPageHost({ shell: electronShell, inspector, basicAuth, clientCert, fetchFavicon: pageFavicon });
+      return { store, host, pages: createServicePages({ store, host, emulation, basicAuth }) };
+    };
+    const service = pageStore === null ? null : serviceOf(pageStore);
     // Окно операции агента, скачивания агента и тишина клавиатуры человека (15b): до стража, он их читает.
     const agentWindow = createAgentWindow();
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -521,6 +555,12 @@ if (!gotLock) {
         designMode.downloadStarted(source.id);
         // Скачивание в окне операции агента — в папку его сессии без диалога; остальные — диалог человека.
         if (routeDownload(item, source, { agentWindow, downloads: agentDownloads })) return;
+        // Диалог сохранения сделал бы скрытое окно страницы сервиса видимым, поэтому вне операции агента её загрузка
+        // отменяется. Скачивание после ввода человека — задача 1.7.
+        if (service?.host.isServicePage(source.id) === true) {
+          item.cancel();
+          return;
+        }
         if (!logDownloads) {
           promptDownload(item, app.getPath('downloads'));
           return;
@@ -530,9 +570,7 @@ if (!gotLock) {
         if (answer === null) item.cancel();
         else item.setSavePath(answer);
       },
-      // Сессией раздела браузера, а не окна: куки и прокси — страницы, а не приложения.
-      fetchFavicon: (iconUrl, pageUrl) =>
-        fetchFavicon(iconUrl, pageUrl, (url, init) => browserSession.fetch(url, init)),
+      fetchFavicon: pageFavicon,
       inspect: (contents) => inspector.attach(contents),
       basicAuth,
       clientCert,
@@ -914,31 +952,14 @@ if (!gotLock) {
       },
     });
 
-    // Вкладку агента ставит окно (спека браузера 3.7): место, предел, повтор страницы и тост — его дело. Окно, у которого
-    // страница ещё грузится (прелоад не подписан) или которое закрыто, просьбу не получит: агенту сразу window_not_connected.
-    // `loadedWindows` тут не годится: первый же `<webview>` даёт окну `did-start-loading` (а `did-finish-load` — нет), и признак
-    // снимался бы насовсем; главный кадр окна от гостей не зависит.
-    const ops = createWindowAgentOps({
+    // Общее для обоих путей операций агента: со вкладками окна и со страницами сервиса.
+    const opsDeps = {
       basicAuth,
       clientCert,
       scripts: createAgentScripts({ inspector }),
       storage: createAgentStorage({ cookies: browserSession.cookies, inspector }),
       downloads: agentDownloads,
       agentsAllowed: async () => (await uiStore.load()).browser.agentsAllowed,
-      openTab: (e) => {
-        const window = mainWindow;
-        if (window === null || window.isDestroyed() || window.webContents.isLoadingMainFrame()) return false;
-        window.webContents.send('browser:agent-open-tab', e);
-        return true;
-      },
-      // Размер от агента: вкладку ставит окно (раскладка и эмуляция — его дело); ответа нет, main смотрит `emulation.current`.
-      resize: (e) => {
-        const host = webContents.fromId(e.webContentsId)?.hostWebContents;
-        if (host === undefined || host === null || host.isDestroyed()) return false;
-        host.send('browser:agent-resize', e);
-        return true;
-      },
-      fromId: (id) => webContents.fromId(id) ?? null,
       inspector,
       emulation,
       saveImage: (png) => saveImage({ png, dir: dropsDir(), prefix: AGENT_SHOT_PREFIX }),
@@ -958,6 +979,30 @@ if (!gotLock) {
         cropRect: (png, rect) => nativeImage.createFromBuffer(png).crop(rect).toPNG(),
       },
       inGuest: (guest, code) => guest.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code }]),
+      // У страницы сервиса окна-хозяина нет: отметка никуда не уходит.
+      activity: (e) => webContents.fromId(e.webContentsId)?.hostWebContents?.send('browser:agent-activity', e),
+      agentWindow,
+    } satisfies Omit<AgentOpsDeps, 'pages'>;
+    // Вкладку агента ставит окно (спека браузера 3.7): место, предел, повтор страницы и тост — его дело. Окно, у которого
+    // страница ещё грузится (прелоад не подписан) или которое закрыто, просьбу не получит: агенту сразу window_not_connected.
+    // `loadedWindows` тут не годится: первый же `<webview>` даёт окну `did-start-loading` (а `did-finish-load` — нет), и признак
+    // снимался бы насовсем; главный кадр окна от гостей не зависит.
+    const windowOps = (): AgentOps => createWindowAgentOps({
+      ...opsDeps,
+      openTab: (e) => {
+        const window = mainWindow;
+        if (window === null || window.isDestroyed() || window.webContents.isLoadingMainFrame()) return false;
+        window.webContents.send('browser:agent-open-tab', e);
+        return true;
+      },
+      // Размер от агента: вкладку ставит окно (раскладка и эмуляция — его дело); ответа нет, main смотрит `emulation.current`.
+      resize: (e) => {
+        const host = webContents.fromId(e.webContentsId)?.hostWebContents;
+        if (host === undefined || host === null || host.isDestroyed()) return false;
+        host.send('browser:agent-resize', e);
+        return true;
+      },
+      fromId: (id) => webContents.fromId(id) ?? null,
       screenDpr: async (guest) => {
         const host = guest.hostWebContents;
         if (host === undefined || host === null) return null;
@@ -969,8 +1014,6 @@ if (!gotLock) {
         const host = guest.hostWebContents;
         return host === undefined || host === null ? null : (BrowserWindow.fromWebContents(host)?.getContentSize()[1] ?? null);
       },
-      activity: (e) => webContents.fromId(e.webContentsId)?.hostWebContents?.send('browser:agent-activity', e),
-      agentWindow,
       typing,
       // Только просьба окну: ответ приходит каналом `browser:agent-focus-ready`. `focus()` main не зовёт (спайк В4 (2)).
       requestFocus: (contents, id) => {
@@ -980,6 +1023,7 @@ if (!gotLock) {
         return true;
       },
     });
+    const ops = service === null ? windowOps() : createServiceAgentOps({ ...opsDeps, store: service.store, pages: service.pages });
     agentOps = ops;
     // Синхронный флаг выключателя для идущих операций: при старте и в `onUiSaved` (ниже).
     void uiStore.load().then((current) => ops.accessChanged(current.browser.agentsAllowed));
