@@ -38,12 +38,16 @@ describe('draftProblem', () => {
     ['stemInvalid', { stem: '-x' }],
     ['stemInvalid', { stem: 'a/b' }],
     ['stemInvalid', { stem: 'a'.repeat(65) }],
-    ['descriptionRequired', { description: ' ' }],
     ['descriptionTooLong', { description: 'd'.repeat(AGENT_DESCRIPTION_MAX + 1) }],
     ['descriptionInvalid', { description: 'a\tb' }],
     ['instructionsRequired', { instructions: ' \n ' }],
     ['instructionsTooLong', { instructions: 'x'.repeat(AGENT_INSTRUCTIONS_MAX_BYTES + 1) }],
   ] as const)('%s', (problem, patch) => { expect(draftProblem(with_(patch))).toBe(problem); });
+
+  it('пустое описание и отсутствие stem для нового агента допустимы', () => {
+    expect(draftProblem({ name: 'Watcher', description: '', tools: [], instructions: 'Look.' })).toBeNull();
+    expect(draftProblem({ name: 'Watcher', description: '   ', tools: [], instructions: 'Look.' })).toBeNull();
+  });
 
   const BIDI = ['‪', '‫', '‬', '‭', '‮', '⁦', '⁧', '⁨', '⁩'];
   it('знаки направления в имени и описании отвергаются так же, как в core', () => {

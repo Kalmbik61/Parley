@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { agentsDir, listParleyAgents, readParleyAgent } from './catalog.js';
-import { AGENT_DOCUMENT_MAX_BYTES, AGENTS_MAX, agentFileText } from './file.js';
+import { AGENT_DOCUMENT_MAX_BYTES, AGENTS_MAX, agentColor, agentFileText } from './file.js';
 
 let home: string, dir: string;
 beforeEach(async () => {
@@ -91,4 +91,25 @@ it('proposals.json рядом с файлами агентов не агент �
   const result = await listParleyAgents(home);
   expect(result.agents.map(a => a.id)).toEqual(['parley:ok']);
   expect(result.invalid).toEqual([]);
+});
+
+it('агент session с tools читается; режим, цвет и провайдер на месте', async () => {
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.md'), agentFileText({
+    name: 'Session agent', description: 'Works in a session', tools: ['files', 'git'], instructions: 'Do it.\n',
+    mode: 'session', color: 'slate', provider: 'qwen',
+  }));
+  const result = await listParleyAgents(home);
+  expect(result.agents).toHaveLength(1);
+  expect(result.agents[0]).toMatchObject({
+    stem: 'session', id: 'parley:session', mode: 'session', color: 'slate', provider: 'qwen', tools: ['files', 'git'],
+  });
+});
+
+it('агент без режима и цвета читается с умолчаниями', async () => {
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'legacy.md'), text());
+  const result = await listParleyAgents(home);
+  expect(result.agents[0]).toMatchObject({ mode: 'reads', color: agentColor('legacy') });
+  expect(result.agents[0]).not.toHaveProperty('provider');
 });

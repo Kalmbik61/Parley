@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BOARD_ATTEMPTS_MAX, BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_LEASE_IDLE_MS, BOARD_READ_FAILURES_MAX, BOARD_REPORT_GRACE_MS, BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX,
   BOARD_START_DELAY_MS, BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAKE_DELAY_MS,
-  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
+  DEFAULT_RESOURCE_LIMITS, ResourceDeniedError, RoleChoiceError, SharedStateError, addRoom, addSession, aliveRunsList, isRoomArchived, openMemoryDb,
   transitionSession,
 } from '@parley/core';
 import type { BoardItem, DispatchRow, ResourceLimits, WorkMap } from '@parley/core';
@@ -61,6 +61,8 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     move: async (): Promise<void> => undefined,
     readFails: 0,
     onReadMap: (): void => undefined,
+    /** Чтение карты ждёт этого обещания: тик задерживается посреди разбора сроков. */
+    mapGate: null as Promise<void> | null,
     onReadCards: (): void => undefined,
   };
   const created: CreateSessionInput[] = [];
@@ -163,8 +165,10 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     },
     returnCard,
     heldOf: (ref) => held.has(ref.sessionId),
+    agentName: (stem) => (stem === 'reviewer' ? 'Code reviewer' : null),
     readMap: async () => {
       hooks.onReadMap();
+      if (hooks.mapGate !== null) await hooks.mapGate;
       if (hooks.readFails > 0) {
         hooks.readFails -= 1;
         throw new Error('database is locked');
@@ -172,7 +176,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
       return map();
     },
     limits: async () => limits,
-    roleTitle: async (_path, role) => (role === 'builtin:executor' ? 'Executor' : null),
+    roleTitle: async (_path, role) => (role === 'builtin:executor' ? 'Executor' : role === 'parley:reviewer' ? 'Reviewer' : null),
     startRecipe,
     recipeName: async (_path, recipeId) => (recipeId === 'builtin:plan-build' ? 'Plan and build' : recipeId === 'project:long' ? 'L'.repeat(200) : null),
     archiveRoom,
@@ -183,9 +187,9 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     notify: (notice: { cardId: string; text: HostText }) => notices.push({ cardId: notice.cardId, text: notice.text.english, ru: notice.text.in('ru') }),
     now: () => clock,
   });
-  const delegate = () => dispatcher.delegate({
+  const delegate = (options: Partial<Parameters<typeof dispatcher.delegate>[0]> = {}) => dispatcher.delegate({
     cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-012', workId: WORK,
-    target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false,
+    target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null, worktree: false, ...options,
   });
   const delegateRecipe = (recipeId = 'builtin:plan-build', worktree = false) => dispatcher.delegate({
     cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-012', workId: WORK,
@@ -202,6 +206,47 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     setRecentCreations(n: number) { recent = n; },
   };
 }
+
+describe('column review lifecycle', () => {
+  it('keeps the review waiting through reconcile, launches without taking and leaves the card when the reviewer closes', async () => {
+    const t = setup();
+    Object.assign(t.card(), { state: 'review', taken: WORK + '/s-014' });
+    const row = await t.delegate({ trigger: 'rule:review', scheduleId: 'review', prompt: 'Review the diff' });
+    t.dispatcher.cardChanged(CARD_PROJECT, row.cardId);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(t.row(row.id).state).toBe('waiting');
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.created[0]?.task).toContain('Review the diff');
+    expect(t.row(row.id).state).toBe('running');
+    t.dispatcher.cardChanged(CARD_PROJECT, row.cardId);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(t.row(row.id).state).toBe('running');
+    transitionSession(t.work, 's-900', 'closed');
+    await t.dispatcher.tick();
+    expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'session-closed' });
+    expect(t.card()).toMatchObject({ state: 'review', taken: WORK + '/s-014' });
+    expect(t.take).not.toHaveBeenCalled();
+    expect(t.returnCard).not.toHaveBeenCalled();
+  });
+
+  it.each(['countdown', 'create', 'pre-launch'])('cancels a review when the card leaves during %s', async phase => {
+    const t = setup();
+    Object.assign(t.card(), { state: 'review', taken: WORK + '/s-014' });
+    const row = await t.delegate({ trigger: 'rule:review', scheduleId: 'review' });
+    if (phase === 'countdown') t.card().state = 'in-progress';
+    if (phase === 'create') t.hooks.create = async () => { t.card().state = 'in-progress'; };
+    if (phase === 'pre-launch') t.hooks.onReadMap = () => {
+      if (t.created.length) t.card().state = 'in-progress';
+    };
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(row.id).state).toBe('cancelled');
+    expect(t.sessions.launch).not.toHaveBeenCalled();
+    expect(t.take).not.toHaveBeenCalled();
+    expect(t.returnCard).not.toHaveBeenCalled();
+  });
+});
 
 describe('board dispatcher: delegate and start', () => {
   it('Delegate → через 120 с create с launchBy и deferLaunch, затем взятие, затем launch; запись running', async () => {
@@ -228,6 +273,33 @@ describe('board dispatcher: delegate and start', () => {
     });
     expect(t.row(row.id)).toMatchObject({ state: 'running', attempts: 1, retries: 0, runRef: `${WORK}/s-900`, lastSeenAt: new Date(t.now()).toISOString() });
     expect(t.store.startsSince(WORK, new Date(T0).toISOString())).toBe(1);
+  });
+
+  it('Run с start: now готов к ближайшему тику без отсчёта', async () => {
+    const t = setup();
+    const row = await t.delegate({ trigger: 'run', start: 'now', target: { kind: 'role', role: 'parley:reviewer' } });
+    expect(row).toMatchObject({ trigger: 'run', scheduleId: null, startAt: new Date(T0).toISOString() });
+    await t.dispatcher.tick();
+    expect(t.row(row.id).state).toBe('running');
+    expect(t.created[0]).toMatchObject({ role: { source: 'parley', name: 'reviewer' }, worktree: false });
+    expect(t.created[0]!.task).toContain('Started from the Agents tab');
+  });
+
+  it('Schedule сохраняет ссылку на расписание и пишет его имя при старте', async () => {
+    const t = setup();
+    // Столбец `name` даёт миграция расписаний (шаг 22): свежая база его уже содержит.
+    t.db.exec(`INSERT INTO agent_schedules (
+      id, name, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state,
+      next_due_at, expires_at, created_at, updated_at
+    ) VALUES ('sc-1', 'Daily review', 'review', 'hash', '/p', '', 'claude', 1440, 10, 'active',
+      '2026-12-08', '2026-12-09', '2026-12-08', '2026-12-08')`);
+    const row = await t.delegate({ trigger: 'schedule', scheduleId: 'sc-1', start: 'countdown' });
+    expect(t.row(row.id)).toMatchObject({
+      trigger: 'schedule', scheduleId: 'sc-1', startAt: new Date(T0 + BOARD_START_DELAY_MS).toISOString(),
+    });
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.created[0]!.task).toContain('Started by the schedule Daily review');
   });
 
   it('Start now снимает паузу', async () => {
@@ -616,6 +688,39 @@ describe('board dispatcher: corrections C1–C8', () => {
     expect(t.sessions.create).toHaveBeenCalledTimes(1);
     expect(t.row(row.id)).toMatchObject({ state: 'failed', reason: 'start-failed', detail: 'The workspace is archived.', retries: 0 });
     expect(t.notices).toMatchObject([{ text: 'Card b-012 stopped: Failed: The workspace is archived..' }]);
+  });
+
+  it.each(['create', 'launch'] as const)('отказ роли при %s завершает первую попытку с причиной', async stage => {
+    const t = setup();
+    t.hooks[stage] = async () => { throw new RoleChoiceError('role-permissions-unavailable'); };
+    const row = await t.delegate();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.sessions.create).toHaveBeenCalledTimes(1);
+    expect(t.row(row.id)).toMatchObject({
+      state: 'failed', reason: 'start-failed', detail: 'This role needs permissions (such as read-only) that this provider cannot enforce yet', attempts: 1, retries: 0,
+    });
+    expect(t.notices).toMatchObject([{
+      text: 'Card b-012 stopped: Failed: This role needs permissions (such as read-only) that this provider cannot enforce yet.',
+      ru: 'Карточка b-012 остановлена: Не удалось: Роли нужны ограничения прав (например, «только для чтения»), которые этот провайдер пока не умеет соблюдать.',
+    }]);
+  });
+
+  it.each([
+    ['reviewer', 'Code reviewer'],
+    ['unlisted', 'unlisted'],
+  ])('второй Run агента %s называет его и карточку на языке клиента', async (stem, name) => {
+    const t = setup();
+    const role = `parley:${stem}`;
+    t.store.insert({
+      ...t.row((await t.delegate()).id), id: undefined as never, cardId: 'b-031', trigger: 'run', target: { kind: 'role', role },
+    });
+    let refusal: unknown;
+    try { t.dispatcher.checkAgentRun(WORK, role); } catch (error) { refusal = error; }
+    expect(refusal).toMatchObject({ code: 'conflict', message: `${name} is already working on b-031` });
+    expect((refusal as HostError).displayMessage('ru')).toBe(`Агент ${name} уже работает над карточкой b-031`);
   });
 
   it('C4: clear снимает причину и detail', async () => {
@@ -1029,6 +1134,52 @@ describe('board dispatcher: recover (1.7)', () => {
     t.advance(BOARD_TICK_MS);
     await t.dispatcher.tick();
     expect(t.row(row.id).state).toBe('running');
+  });
+});
+
+describe('board dispatcher: start now on a live timer (Д2)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function fire(t: ReturnType<typeof setup>, ms: number) {
+    for (let left = ms; left > 0; left -= 1_000) {
+      const step = Math.min(1_000, left);
+      t.advance(step);
+      await vi.advanceTimersByTimeAsync(step);
+    }
+  }
+
+  it('Run с start: now сразу после recover() стартует за секунду, а не через тик', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    await t.dispatcher.recover();
+    t.dispatcher.start();
+    await fire(t, 5_000);
+    const row = await t.delegate({ trigger: 'run', start: 'now', target: { kind: 'role', role: 'parley:reviewer' } });
+    await fire(t, 1_000);
+    expect(t.row(row.id).state).toBe('running');
+    t.dispatcher.stop();
+  });
+
+  it('Start now во время тика, после разбора списка сроков, — следующий тик сразу', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.cards.push({ id: 'b-013', title: 'second', details: '', checked: false, section: null, state: 'backlog' });
+    const first = await t.delegate();
+    t.dispatcher.start();
+    const gate = deferred<void>();
+    t.hooks.mapGate = gate.promise;
+    await fire(t, BOARD_START_DELAY_MS); // тик дошёл до первой записи и ждёт карту
+    const second = await t.dispatcher.delegate({
+      cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-013', workId: WORK,
+      target: { kind: 'role', role: 'parley:reviewer' }, provider: 'claude', model: null, worktree: false, trigger: 'run', start: 'now',
+    });
+    t.hooks.readFails = 2; // первая запись не стартует ни в этом тике, ни в следующем
+    t.hooks.mapGate = null;
+    gate.resolve();
+    await fire(t, 1_000);
+    expect(t.row(first.id).state).toBe('waiting');
+    expect(t.row(second.id).state).toBe('running');
+    t.dispatcher.stop();
   });
 });
 

@@ -87,12 +87,16 @@ export type ChatFold = 'off' | 'replies' | 'final';
 
 export type RightSidebarTab = 'files' | 'changes' | 'agents';
 
+export type AgentsSection = 'agents' | 'runs' | 'schedules';
+
 export interface UiFile {
   version: 1;
   appearance: Appearance;
   locale: LocalePreference;
   leftSidebar: { open: boolean; width: number };
   rightSidebar: { open: boolean; width: number; tab: RightSidebarTab };
+  /** Открытый раздел вкладки «Agents» (спека Agents v2, 6.5). */
+  agentsSection: AgentsSection;
   activeWorkKey: string | null;
   pinnedWorks: string[];
   collapsedProjects: string[];
@@ -141,6 +145,7 @@ export const DEFAULT_UI: UiFile = {
   locale: 'en',
   leftSidebar: { open: true, width: 288 },
   rightSidebar: { open: true, width: 320, tab: 'files' },
+  agentsSection: 'agents',
   activeWorkKey: null,
   pinnedWorks: [],
   collapsedProjects: [],
@@ -233,6 +238,9 @@ export function mergeUiPatch(
 
 const isAppearance = (value: unknown): value is Appearance =>
   value === 'system' || value === 'dark' || value === 'light';
+
+const isAgentsSection = (value: unknown): value is AgentsSection =>
+  value === 'agents' || value === 'runs' || value === 'schedules';
 
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -386,6 +394,7 @@ export function normalizeUi(raw: unknown): UiFile {
     locale: isLocalePreference(source.locale) ? source.locale : DEFAULT_UI.locale,
     leftSidebar: normalizeLeftSidebar(source.leftSidebar),
     rightSidebar: normalizeRightSidebar(source.rightSidebar),
+    agentsSection: isAgentsSection(source.agentsSection) ? source.agentsSection : DEFAULT_UI.agentsSection,
     activeWorkKey:
       typeof source.activeWorkKey === 'string' ? source.activeWorkKey : DEFAULT_UI.activeWorkKey,
     pinnedWorks: isStringArray(source.pinnedWorks) ? source.pinnedWorks : DEFAULT_UI.pinnedWorks,

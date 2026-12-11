@@ -31,6 +31,10 @@ export interface RequestInfo {
   host: HostContext;
 }
 
+/** Язык собственных текстов в ответе, то же правило, что у ошибок в `server.ts`: окну — язык хоста, остальным — английский. */
+export const requestLocale = (request: RequestInfo): AppLocale | undefined =>
+  request.client?.name === 'desktop' ? request.host.locale?.() : 'en';
+
 export type Handler<M extends MethodName> = (
   params: Params<M>,
   request: RequestInfo,

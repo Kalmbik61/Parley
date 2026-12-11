@@ -1,10 +1,11 @@
 import { humanDecisionOutcome, plainHumanMention } from './attention.js';
+import { sessionCircle } from './circle.js';
 import { markedExcerpt, textHash } from './context-budget.js';
 import type { LetterQuery } from './letter-store.js';
 import { isRoomArchived } from './rooms.js';
 import { agentStatus } from './session-state.js';
 import type { SessionNeed } from './stuck.js';
-import { HUMAN, type Message, type MapCompact, type MapCompactMail, type RoomPlan, type WindowWorkMap, type WorkMap, type WorkSession } from './types.js';
+import { HUMAN, type Message, type MapCompact, type MapCompactMail, type Room, type RoomPlan, type WindowWorkMap, type WorkMap, type WorkSession } from './types.js';
 
 /**
  * Компактная карта и страницы (P35, первая ступень A14). Карта остаётся хранилищем состояния, а письма читаются через
@@ -1145,22 +1146,59 @@ function summaryText(value: string, max = 96): string {
   }
 }
 
-/** Номер id задаёт полный порядок; приоритет вызывающего/его комнаты сохраняется и при продолжении. */
+/**
+ * Сессии идут по рангу (спека 2026-12-11, Р5): вызывающая, незакрытые из её круга, прочие незакрытые, закрытые;
+ * внутри ранга новые первыми. Только картовый расчёт, поэтому порядок тот же и при продолжении по курсору.
+ */
+function orderSessions(map: WorkMap, caller: string | null): WorkSession[] {
+  const circle = new Set(caller === null ? [] : sessionCircle(map, caller).map((member) => member.id));
+  const rank = (s: WorkSession): number => {
+    if (s.id === caller) return 0;
+    if (s.lifecycle === 'closed') return 3;
+    return circle.has(s.id) ? 1 : 2;
+  };
+  return byRank(map.sessions, rank);
+}
+
+/** Меньший ранг раньше, внутри ранга новые первыми: номер id задаёт полный порядок. */
+function byRank<T extends { id: string }>(rows: readonly T[], rank: (row: T) => number): T[] {
+  return [...rows].sort((a, b) => rank(a) - rank(b) || b.id.localeCompare(a.id, 'en', { numeric: true }));
+}
+
+/** Комнаты (спека 2026-12-11, Р5): где вызывающий участник, которыми он владеет, прочие; все архивные в конце. */
+function orderRooms(map: WorkMap, caller: string | null): Room[] {
+  return byRank(map.rooms, (r) => {
+    if (isRoomArchived(r)) return 3;
+    if (caller === null) return 2;
+    if (r.members.includes(caller)) return 0;
+    return r.ownerId === caller ? 1 : 2;
+  });
+}
+
+/** Планы (спека 2026-12-11, Р5): живые планы комнат, где вызывающий участник, прочие живые, завершённые и отменённые. */
+function orderPlans(map: WorkMap, caller: string | null): RoomPlan[] {
+  const own = new Set(map.rooms.filter((r) => caller !== null && r.members.includes(caller)).map((r) => r.id));
+  return byRank(map.plans ?? [], (p) => {
+    if (!PLAN_LIVE.has(p.status)) return 2;
+    return own.has(p.roomId) ? 0 : 1;
+  });
+}
+
+/** Строки коллекции в порядке выдачи; порядок задаёт только карта, поэтому он тот же и при продолжении по курсору. */
 function topologyRows(map: WorkMap, caller: string | null, field: TopologyField, snapshot: TopologySnapshot): SummaryRow[] {
-  const order = <T extends { id: string }>(rows: readonly T[], priority: (row: T) => boolean): T[] =>
-    [...rows].sort((a, b) => Number(priority(b)) - Number(priority(a)) || a.id.localeCompare(b.id, 'en', { numeric: true }));
-  if (field === 'sessions') return order(map.sessions, (s) => s.id === caller).map((s) => ({
+  if (field === 'sessions') return orderSessions(map, caller).map((s) => ({
     id: s.id, label: summaryText(s.label), provider: summaryText(s.provider), lifecycle: s.lifecycle, result: s.result,
     ...(s.model === undefined ? {} : { model: s.model === null ? null : summaryText(s.model) }),
     ...(s.effort === undefined ? {} : { effort: s.effort === null ? null : summaryText(s.effort) }),
     status: agentStatus(s), parent: s.parent, role: s.role == null ? null : summaryText(s.role.name),
+    ...(typeof s.createdBy === 'string' ? { createdBy: s.createdBy } : {}),
     task: summaryText(s.task), summary: s.summary === null ? null : summaryText(s.summary),
     contextFromCount: s.contextFrom.length, historyCount: s.history.length, artifactCount: s.artifacts.length,
     stuck: s.stuck?.kind ?? null, hasWorktree: s.worktree != null,
   }));
   if (field === 'rooms') {
     const { stats, unread: { byRoom: unread } } = snapshot;
-    return order(map.rooms, (r) => caller !== null && r.members.includes(caller)).map((r) => ({
+    return orderRooms(map, caller).map((r) => ({
       id: r.id, title: summaryText(r.title), ownerId: r.ownerId, lead: r.lead ?? null, mode: r.mode ?? 'free',
       memberCount: r.members.length, ...(isRoomArchived(r) ? { archived: true } : {}),
       recipe: r.recipe == null ? null : { id: summaryText(r.recipe.id), name: summaryText(r.recipe.name) },
@@ -1171,7 +1209,7 @@ function topologyRows(map: WorkMap, caller: string | null, field: TopologyField,
       messages: { ...(stats[r.id] ?? { total: 0, latestId: null }), unreadForYou: unread[r.id] ?? 0 },
     }));
   }
-  if (field === 'plans') return order(map.plans ?? [], (p) => map.rooms.some((r) => r.id === p.roomId && caller !== null && r.members.includes(caller))).map((p) => ({
+  if (field === 'plans') return orderPlans(map, caller).map((p) => ({
     id: p.id, rev: p.rev, status: p.status, roomId: p.roomId, mode: p.mode, goal: summaryText(p.goal), itemCount: p.items.length,
   }));
   if (field === 'deletedSessions') return [...(map.work.deletedSessions ?? [])].sort().map((id) => ({ id }));
@@ -1255,7 +1293,7 @@ export function mapOverview(map: WorkMap, caller: string | null, letters: Letter
         unreadForYou: { total: unread.total, direct: unread.byRoom[''] ?? 0, rooms: Object.fromEntries(pages.unreadRooms.items.map((r) => [r.id, r.count])) } },
       collections: Object.fromEntries(TOPOLOGY_FIELDS.map((field) => [field, pages[field].page])) as Record<TopologyField, PageInfo>,
       pages: TOPOLOGY_PAGES,
-      note: 'Partial summary rows. Continue sessions with get_map {field: "sessions", cursor: collections.sessions.next}; use rooms, plans, deletedSessions or unreadRooms for other collections. Omit cursor to restart. Narrow with {session}, {room}, or {field: "plan", id, rev}; long session fields use {session, field}.',
+      note: 'Rows come in this order: you, your circle, live rows, then closed or archived ones; newest first inside each group. Continue sessions with get_map {field: "sessions", cursor: collections.sessions.next}; use rooms, plans, deletedSessions or unreadRooms for other collections. Omit cursor to restart, also after the map changed. Narrow with {session}, {room}, or {field: "plan", id, rev}; long session fields use {session, field}.',
     },
   };
   if (mcpResultBytes(result) > TOPOLOGY_MAX_BYTES) throw new PageError('unknown-target', 'Map metadata exceeds the overview budget; request a collection or target directly.');

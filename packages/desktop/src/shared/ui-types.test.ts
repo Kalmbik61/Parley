@@ -360,6 +360,25 @@ describe('browser.agentsAllowed (спека браузера 4.8; этап B2)',
   });
 });
 
+describe('agentsSection (спека Agents v2, 6.5)', () => {
+  it('по умолчанию Agents; файл прежней версии без ключа нормализуется в Agents', () => {
+    expect(DEFAULT_UI.agentsSection).toBe('agents');
+    expect(normalizeUi({}).agentsSection).toBe('agents');
+    expect(normalizeUi({ version: 1, appearance: 'dark' }).agentsSection).toBe('agents');
+  });
+
+  it('допустимые значения сохраняются, чужие — по умолчанию', () => {
+    for (const section of ['agents', 'runs', 'schedules']) expect(normalizeUi({ agentsSection: section }).agentsSection).toBe(section);
+    for (const garbage of ['all', '', 1, null, {}, ['runs']]) {
+      expect(normalizeUi({ agentsSection: garbage }).agentsSection, JSON.stringify(garbage)).toBe('agents');
+    }
+  });
+
+  it('патч меняет раздел и не трогает остальное', () => {
+    expect(normalizeUi(mergeUiPatch(DEFAULT_UI, { agentsSection: 'schedules' }))).toEqual({ ...DEFAULT_UI, agentsSection: 'schedules' });
+  });
+});
+
 describe('mergeUiPatch', () => {
   it('вложенный объект сливается по одному уровню: соседние подполя остаются', () => {
     const current = { ...DEFAULT_UI, assistant: { ...DEFAULT_UI.assistant, enabled: true, provider: 'claude' as const, language: 'ru' as const } };

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
 import { useProvidersStore } from '../store/providers.js';
@@ -6,6 +6,7 @@ import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 import { makeDetail, makeRun } from './fixtures.js';
 import { RunDetails } from './RunDetails.js';
+import type { RunStep } from './RunSteps.js';
 import { runStateText } from './run-text.js';
 
 const D = S.parleyAgents.runs.details;
@@ -36,43 +37,45 @@ it('итог целиком, причина словами, длительнос
   expect(screen.getByText('3m')).toBeTruthy(); // 150 с: formatDuration округляет до минут
   expect(screen.getByText(S.parleyAgents.runs.details.costValue(0.0123))).toBeTruthy();
   expect(screen.getByText(/in, .* out/)).toBeTruthy();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: D.tabs.steps }), { button: 0 });
   expect(screen.getByText(D.tools(2))).toBeTruthy();
   expect(screen.getByText('read_file')).toBeTruthy();
   expect(screen.getByText('git_log')).toBeTruthy();
   expect(screen.getByText(D.toolFailed)).toBeTruthy();
 });
 
-it('без usage строк расхода нет; без вызовов — «No tool calls»; без итога — подпись', async () => {
+it('без usage строк расхода нет; без вызовов — пустая вкладка Steps; без итога — подпись', async () => {
   setup(makeDetail('r1', { state: 'done', startedAt: '2026-12-07T10:00:00.000Z', endedAt: '2026-12-07T10:00:05.000Z' }));
-  await screen.findByText(D.noTools);
+  await screen.findByText(D.noSummary);
   expect(screen.queryByText(D.cost)).toBeNull();
   expect(screen.queryByText(D.tokens)).toBeNull();
-  expect(screen.getByText(D.noSummary)).toBeTruthy();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: D.tabs.steps }), { button: 0 });
+  expect(screen.getByText(D.journal.empty)).toBeTruthy();
 });
 
-it('отмена и перезапуск хоста: причина словами; у законченного запуска кнопки Cancel нет', async () => {
+it('отмена и перезапуск хоста: причина словами; у законченного запуска кнопки Stop нет', async () => {
   setup(makeDetail('r1', { state: 'interrupted', reason: 'host-restart' }));
   await screen.findByText(S.parleyAgents.runs.reasons['host-restart']!);
-  expect(screen.queryByRole('button', { name: D.cancel })).toBeNull();
+  expect(screen.queryByRole('button', { name: D.stop })).toBeNull();
 });
 
-it('у идущего запуска Cancel вызывает agents.cancelRun', async () => {
+it('у идущего запуска Stop вызывает agents.cancelRun', async () => {
   const { bridge } = setup(makeDetail('r1', { state: 'running', startedAt: new Date().toISOString() }));
-  fireEvent.click(await screen.findByRole('button', { name: D.cancel }));
+  fireEvent.click(await screen.findByRole('button', { name: D.stop }));
   await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.cancelRun').map(call => call.params)).toEqual([{ runId: 'r1' }]));
 });
 
-it('у ждущего запуска Cancel есть; отказ отмены показан', async () => {
+it('у ждущего запуска Stop есть; отказ отмены показан', async () => {
   const { bridge } = setup(makeDetail('r1', { state: 'queued' }));
   bridge.setHandler('agents.cancelRun', () => { throw new Error('boom'); });
-  fireEvent.click(await screen.findByRole('button', { name: D.cancel }));
-  expect((await screen.findByRole('alert')).textContent).toBe(D.cancelFailed);
+  fireEvent.click(await screen.findByRole('button', { name: D.stop }));
+  expect((await screen.findByRole('alert')).textContent).toBe(D.stopFailed);
 });
 
 it('смена строки запуска в списке перечитывает подробности', async () => {
   useParleyAgentsStore.setState({ runs: [makeRun('r1', { state: 'queued' })] });
   const { bridge } = setup(makeDetail('r1', { state: 'queued' }));
-  await screen.findByRole('button', { name: D.cancel });
+  await screen.findByRole('button', { name: D.stop });
   const calls = (): number => bridge.calls.filter(call => call.method === 'agents.run').length;
   expect(calls()).toBe(1);
   bridge.setHandler('agents.run', () => ({ run: makeDetail('r1', { state: 'done', summary: 'All good' }) }));
@@ -104,6 +107,10 @@ it('провайдер: известный показан названием, н
   useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude Code' } as never] });
   setup(makeDetail('r1', { provider: 'claude', model: 'opus' }));
   await screen.findByText('Claude Code · opus');
+  fireEvent.mouseDown(screen.getByRole('tab', { name: D.tabs.task }), { button: 0 });
+  const task = within(screen.getByRole('tabpanel', { name: D.tabs.task }));
+  expect(task.getByText('Claude Code · opus')).toBeTruthy();
+  expect(task.getByText('Look around')).toBeTruthy();
   cleanup();
   setup(makeDetail('r1', { provider: 'mystery', model: null }));
   await screen.findByText('mystery');
@@ -114,8 +121,60 @@ it('прокручиваемый список полей гасит нижний
   bridge.setHandler('agents.run', () => ({ run: makeDetail('r1', { state: 'done' }) }));
   render(<RunDetails bridge={bridge} runId="r1" onClose={() => {}} />);
   await screen.findByRole('heading', { level: 2 });
-  const list = document.querySelector('dl') as HTMLElement;
+  const list = screen.getByRole('tabpanel', { name: D.tabs.result });
   expect(list.className).toContain('overflow-y-auto');
   expect(list.className).toContain('[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem),transparent)]');
   expect(list.className).toContain('pb-6');
+});
+
+it('новые шаги и завершение текущего обновляют журнал, не сворачивая раскрытую строку', async () => {
+  const bridge = createFakeBridge();
+  const startedAt = Date.now() - 90_000;
+  const first: RunStep = {
+    seq: 1, kind: 'tool', tool: 'git_show', input: '{"commit":"abc"}', output: null,
+    ok: null, startedAt: startedAt + 100, durationMs: null,
+  };
+  let steps: RunStep[] = [first];
+  bridge.setHandler('agents.run', () => ({ run: makeDetail('r1', { state: 'running', startedAt: new Date(startedAt).toISOString() }) }));
+  bridge.setHandler('agents.runSteps', () => ({ steps }));
+  render(<RunDetails bridge={bridge} runId="r1" stepsAvailable initialTab="steps" onClose={() => {}} />);
+
+  const row = await screen.findByRole('button', { name: /git_show/ });
+  expect(screen.getByText(D.progress(1, 1, 10))).toBeTruthy();
+  fireEvent.click(row);
+  expect(row.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('{"commit":"abc"}')).toBeTruthy();
+  expect(screen.getByText(D.journal.inProgress)).toBeTruthy();
+
+  steps = [
+    { ...first, ok: true, durationMs: 400, output: 'commit output' },
+    { ...first, seq: 2, tool: 'read_file', startedAt: startedAt + 900, input: '{"path":"README.md"}' },
+  ];
+  act(() => bridge.emit('agents.changed', { what: 'run-steps', runId: 'other-run' }));
+  expect(bridge.calls.filter(call => call.method === 'agents.runSteps')).toHaveLength(1);
+  act(() => bridge.emit('agents.changed', { what: 'run-steps', runId: 'r1' }));
+  const added = await screen.findByRole('button', { name: /read_file/ });
+  expect(added.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.getByRole('button', { name: /git_show/ })).toBe(row);
+  expect(row.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('commit output').closest('dl')?.hidden).toBe(false);
+  expect(screen.getByText(D.progress(2, 1, 10))).toBeTruthy();
+  expect(bridge.calls.filter(call => call.method === 'agents.runSteps').map(call => call.params)).toEqual([{ runId: 'r1' }, { runId: 'r1' }]);
+  fireEvent.click(row);
+  expect(row.getAttribute('aria-expanded')).toBe('false');
+});
+
+it('поздний ответ чтения шагов не заменяет более новый журнал', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.run', () => ({ run: makeDetail('r1') }));
+  const step: RunStep = { seq: 1, kind: 'note', tool: null, input: null, output: 'Remember this', ok: null, startedAt: 1, durationMs: null };
+  let finishInitial!: (value: { steps: RunStep[] }) => void;
+  bridge.setHandler('agents.runSteps', () => new Promise<{ steps: RunStep[] }>(resolve => { finishInitial = resolve; }));
+  render(<RunDetails bridge={bridge} runId="r1" stepsAvailable initialTab="steps" onClose={() => {}} />);
+  await screen.findByText(D.journal.loading);
+  bridge.setHandler('agents.runSteps', () => ({ steps: [step] }));
+  act(() => bridge.emit('agents.changed', { what: 'run-steps', runId: 'r1' }));
+  const note = await screen.findByRole('button', { name: new RegExp(D.journal.note) });
+  await act(async () => { finishInitial({ steps: [] }); });
+  expect(screen.getByRole('button', { name: new RegExp(D.journal.note) })).toBe(note);
 });

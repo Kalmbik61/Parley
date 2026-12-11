@@ -23,6 +23,19 @@ describe('dispatch store', () => {
     expect(store.get('bd1')?.cardId).toBe('b-001');
   });
 
+  it('repairs an existing board table without schedule_id without losing rows', () => {
+    const db = openMemoryDb();
+    const legacy = createDispatchStore(db, clock).insert(base());
+    // Индекс шага 22 держит столбец: база до шага 7.1 его не имела.
+    db.exec('DROP INDEX board_dispatch_schedule; ALTER TABLE board_dispatch DROP COLUMN schedule_id; PRAGMA user_version = 99');
+    const store = createDispatchStore(db, clock);
+    expect(store.get(legacy.id)).toMatchObject({ trigger: 'delegate', scheduleId: null });
+    const scheduled = store.insert(base({ trigger: 'schedule', scheduleId: 'sc-1' }));
+    expect(store.get(scheduled.id)).toMatchObject({ trigger: 'schedule', scheduleId: 'sc-1' });
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 99 });
+    db.close();
+  });
+
   it('never reuses an id after prune', () => {
     const store = createDispatchStore(openMemoryDb(), clock);
     store.insert(base({ state: 'done' }));
@@ -72,6 +85,21 @@ describe('dispatch store', () => {
     db.prepare("UPDATE board_dispatch SET target_json = '{oops' WHERE id = ?").run(a.id);
     db.prepare("UPDATE board_dispatch SET state = 'weird' WHERE id = ?").run(b.id);
     for (const id of [a.id, b.id]) expect(store.get(id)).toMatchObject({ state: 'cancelled', reason: 'start-failed' });
+  });
+
+  it('lists only Parley role records across projects, ignoring malformed targets', () => {
+    const db = openMemoryDb();
+    const store = createDispatchStore(db, clock);
+    const target = { kind: 'role', role: 'parley:reviewer' } as const;
+    const first = store.insert(base({ target }));
+    const second = store.insert(base({ target, cardProjectPath: '/other', state: 'done' }));
+    store.insert(base({ target: { kind: 'recipe', recipeId: 'parley:reviewer' } }));
+    store.insert(base({ target: { kind: 'role', role: 'Parley:reviewer' } }));
+    const malformed = store.insert(base({ target }));
+    db.prepare("UPDATE board_dispatch SET target_json = '{oops' WHERE id = ?").run(malformed.id);
+
+    expect(store.listAgentActivity().map(row => row.id)).toEqual([second.id, first.id]);
+    db.close();
   });
 
   it('prune keeps alive rows and the newest finished per card', () => {
