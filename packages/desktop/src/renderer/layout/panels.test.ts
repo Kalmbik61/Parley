@@ -3,6 +3,7 @@
  * `panels` через `pruneLayout` — в `tree.test.ts`; действия окна над стором — в `browser/panel/actions.test.ts`.
  */
 import { describe, expect, it } from 'vitest';
+import type { ServicePageInfo, ServicePanelInfo } from '../../shared/browser-types.js';
 import type { BrowserOwner, WorkLayout } from '../../shared/layout-types.js';
 import {
   activatePanelPage,
@@ -15,6 +16,7 @@ import {
   setPanelPaused,
   setPanelWidth,
   updatePanelPage,
+  withServicePanels,
 } from './panels.js';
 import { ownerKey } from './ids.js';
 import { emptyLayout, PANEL_LIMITS } from './tree.js';
@@ -221,5 +223,122 @@ describe('ownerOfPage', () => {
     expect(ownerOfPage(layout, 'bp-000008')).toEqual(ROOM);
     expect(ownerOfPage(layout, 'bp-nope')).toBeNull();
     expect(ownerOfPage(EMPTY, 'bp-000001')).toBeNull();
+  });
+});
+
+describe('withServicePanels', () => {
+  const KEY = 'session:s-01';
+  /** Страница снимка main: с `agentId`, которого в раскладке быть не должно. */
+  function snap(n: number, extra: Partial<ServicePageInfo> = {}): ServicePageInfo {
+    return { ...page(n), agentId: 'a-1', ...extra };
+  }
+  function info(pages: ServicePageInfo[], paused = false): ServicePanelInfo {
+    return { paused, agentAt: null, pages };
+  }
+  /** Раскладка с панелью из страниц 1…`count`, активна `active`, закрыта и шириной 500. */
+  function closedPanel(count: number, active: number): WorkLayout {
+    let layout = withPages(count);
+    layout = setPanelOpen(layout, CHAT, false);
+    layout = setPanelWidth(layout, CHAT, 500);
+    return activatePanelPage(layout, CHAT, page(active).id);
+  }
+
+  it('панели нет в раскладке: открыта, ширина по умолчанию, активна первая страница', () => {
+    const layout = withServicePanels(EMPTY, { [KEY]: info([snap(1), snap(2)]) });
+    expect(layout.panels).toEqual({ [KEY]: { open: true, width: PANEL_LIMITS.defaultWidth, pages: [page(1), page(2)], active: 'bp-000001' } });
+  });
+
+  it('панели нет в раскладке: страница из wanted — активна она (последняя из таких)', () => {
+    const one = withServicePanels(EMPTY, { [KEY]: info([snap(1), snap(2), snap(3)]) }, new Set(['bp-000002']));
+    expect(one.panels?.[KEY]?.active).toBe('bp-000002');
+    const two = withServicePanels(EMPTY, { [KEY]: info([snap(1), snap(2), snap(3)]) }, new Set(['bp-000001', 'bp-000002']));
+    expect(two.panels?.[KEY]?.active).toBe('bp-000002');
+  });
+
+  it('панель была: open и width остаются, страницы и порядок — из снимка, agentId нет, viewport и openedBy перенесены', () => {
+    const viewport = { width: 390, height: 844 };
+    const layout = withServicePanels(
+      closedPanel(2, 1),
+      { [KEY]: info([snap(2, { viewport, openedBy: 'agent' }), snap(1, { url: 'http://localhost:9/' }), snap(3)]) },
+    );
+    const panel = layout.panels?.[KEY];
+    expect(panel?.open).toBe(false);
+    expect(panel?.width).toBe(500);
+    expect(panel?.active).toBe('bp-000001');
+    expect(panel?.pages).toEqual([
+      { id: 'bp-000002', url: 'http://localhost:3002/', viewport, openedBy: 'agent' },
+      { id: 'bp-000001', url: 'http://localhost:9/' },
+      page(3),
+    ]);
+    expect(Object.keys(panel?.pages[1] ?? {})).toEqual(['id', 'url']);
+    expect(JSON.stringify(layout)).not.toContain('agentId');
+  });
+
+  it('новая страница не из wanted активной не становится и закрытую панель не открывает', () => {
+    const layout = withServicePanels(closedPanel(1, 1), { [KEY]: info([snap(1), snap(2)]) }, new Set(['bp-000009']));
+    expect(panelOf(layout, CHAT)).toMatchObject({ open: false, active: 'bp-000001' });
+  });
+
+  it('новая страница из wanted активна и открывает панель', () => {
+    const layout = withServicePanels(closedPanel(1, 1), { [KEY]: info([snap(1), snap(2), snap(3)]) }, new Set(['bp-000002', 'bp-000003']));
+    expect(panelOf(layout, CHAT)).toMatchObject({ open: true, width: 500, active: 'bp-000003' });
+  });
+
+  it('страница из wanted, уже стоявшая в панели, активной не становится', () => {
+    const layout = withServicePanels(closedPanel(2, 1), { [KEY]: info([snap(1), snap(2)]) }, new Set(['bp-000002']));
+    expect(panelOf(layout, CHAT)).toMatchObject({ open: false, active: 'bp-000001' });
+  });
+
+  it('активная исчезла: активна следующая по прежнему порядку; исчезла последняя — предыдущая; исчезли все прежние — первая страница снимка', () => {
+    // withPages(3): активна третья; активной делаем вторую и убираем её
+    const second = activatePanelPage(withPages(3), CHAT, 'bp-000002');
+    expect(panelOf(withServicePanels(second, { [KEY]: info([snap(1), snap(3)]) }), CHAT)?.active).toBe('bp-000003');
+    expect(panelOf(withServicePanels(withPages(3), { [KEY]: info([snap(1), snap(2)]) }), CHAT)?.active).toBe('bp-000002');
+    expect(panelOf(withServicePanels(withPages(2), { [KEY]: info([snap(7), snap(8)]) }), CHAT)?.active).toBe('bp-000007');
+  });
+
+  it('следующая по прежнему порядку — первая из стоявших после неё, которая осталась в панели', () => {
+    const first = activatePanelPage(withPages(4), CHAT, 'bp-000001');
+    expect(panelOf(withServicePanels(first, { [KEY]: info([snap(3), snap(4)]) }), CHAT)?.active).toBe('bp-000003');
+    const third = activatePanelPage(withPages(4), CHAT, 'bp-000003');
+    expect(panelOf(withServicePanels(third, { [KEY]: info([snap(1), snap(2)]) }), CHAT)?.active).toBe('bp-000002');
+  });
+
+  it('панели нет в снимке или в ней нет страниц — убрана; панелей не осталось — поля panels нет', () => {
+    const both = addPanelPage(withPages(1), ROOM, page(7)).layout;
+    const onlyRoom = withServicePanels(both, { 'room:r-01': info([snap(7)]), [KEY]: info([]) });
+    expect(Object.keys(onlyRoom.panels ?? {})).toEqual(['room:r-01']);
+    const none = withServicePanels(both, {});
+    expect('panels' in none).toBe(false);
+    expect('panels' in withServicePanels(both, { [KEY]: info([]) })).toBe(false);
+  });
+
+  it('ключ, который ownerOfKey не разбирает, пропущен', () => {
+    const layout = withServicePanels(EMPTY, { 'bogus:x': info([snap(1)]) });
+    expect(layout).toBe(EMPTY);
+    expect('panels' in layout).toBe(false);
+  });
+
+  it('paused: true из снимка ставит поле, false — снимает', () => {
+    const paused = withServicePanels(withPages(1), { [KEY]: info([snap(1)], true) });
+    expect(panelOf(paused, CHAT)?.paused).toBe(true);
+    const resumed = withServicePanels(paused, { [KEY]: info([snap(1)], false) });
+    expect('paused' in (panelOf(resumed, CHAT) ?? {})).toBe(false);
+  });
+
+  it('тот же снимок второй раз — та же ссылка; порядок ключей панелей не важен', () => {
+    const snapshot = { [KEY]: info([snap(1), snap(2, { viewport: { width: 390, height: 844 } })]) };
+    const once = withServicePanels(EMPTY, snapshot);
+    expect(withServicePanels(once, snapshot)).toBe(once);
+    const two = withServicePanels(once, { 'room:r-01': info([snap(7)]), ...snapshot });
+    const reordered = withServicePanels(two, { ...snapshot, 'room:r-01': info([snap(7)]) });
+    expect(reordered).toBe(two);
+  });
+
+  it('изменился только viewport страницы — новая ссылка', () => {
+    const once = withServicePanels(EMPTY, { [KEY]: info([snap(1, { viewport: { width: 390, height: 844 } })]) });
+    const changed = withServicePanels(once, { [KEY]: info([snap(1, { viewport: { width: 800, height: 600 } })]) });
+    expect(changed).not.toBe(once);
+    expect(panelOf(changed, CHAT)?.pages[0]?.viewport).toEqual({ width: 800, height: 600 });
   });
 });
