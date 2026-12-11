@@ -166,6 +166,15 @@ export async function captureCopy(
   }
 }
 
+/** Число файлов, которые коммит захвата меняет относительно `base` (строка ветки на карточке, задача 11.4): только `engine.git`. */
+export async function changedFiles(input: { gitDir: string; base: string; commit: string }, run: GitRunner = runGit): Promise<number> {
+  checkObjectId(input.base, 'base');
+  checkObjectId(input.commit, 'commit');
+  const git = hostGit(input.gitDir, run);
+  const out = await git([`--git-dir=${input.gitDir}`, 'diff-tree', '-r', '-z', '--no-commit-id', '--name-only', '--no-renames', input.base, input.commit]);
+  return out.toString('utf8').split('\0').filter(Boolean).length;
+}
+
 /**
  * Коммит приходит в проект под `refs/parley/agent-copies/<recordId>-<attempt>`, затем ветка создаётся только если её
  * нет (`update-ref` с нулевым старым значением). Без checkout: рабочее дерево и HEAD проекта не меняются. Ветка уже

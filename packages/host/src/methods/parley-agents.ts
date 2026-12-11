@@ -166,7 +166,7 @@ function runActivityState({ state, reason }: ActivityRun): AgentActivityState | 
 }
 
 const CARD_ACTIVITY_STATE: Record<DispatchState, AgentActivityState> = {
-  waiting: 'queued', starting: 'running', running: 'running', 'needs-you': 'waits', returning: 'running',
+  waiting: 'queued', starting: 'running', running: 'running', 'needs-you': 'waits', returning: 'running', capturing: 'running',
   done: 'done', failed: 'failed', cancelled: 'cancelled', expired: 'failed',
 };
 

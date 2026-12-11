@@ -1389,6 +1389,12 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     archiveRoom: (projectPath, workId, roomId) => archiveHumanRoom({ projectPath, workId, roomId, stopSessions: false }, sessionsService),
     agentName: (stem) => agentCatalog.lookup(stem)?.name ?? null,
     activityOf: (ref) => activityService.get(ref),
+    // Агент `own` (задача 11.4): старт через отдельную копию. Тот же файл агента, что читает проверка `sessions.create`.
+    ownAgent: async (role) => {
+      if (!role.startsWith('parley:')) return false;
+      const parsed = await readParleyAgent(role.slice('parley:'.length));
+      return parsed?.status === 'valid' && parsed.agent.mode === 'own';
+    },
     lastLetterFrom,
     heldOf: (ref) => consentsService.heldFor(ref),
     notify: ({ text }) =>
