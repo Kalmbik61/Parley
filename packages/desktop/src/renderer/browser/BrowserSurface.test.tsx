@@ -2296,6 +2296,18 @@ describe('BrowserSurface — страница панели на пути стр�
     expect(useBrowserStore.getState().tabs[PAGE]?.mode).toBe('select');
   });
 
+  it('страница без гостя: ⌘⇧C и ⌘F на зеркале ничего не включают, pageBusy не зван', () => {
+    holdPick();
+    setState(pageState({ webContentsId: null }));
+    mount();
+    const keys = screen.getByTestId('mirror-keys');
+    fireEvent.keyDown(keys, { key: 'c', code: 'KeyC', keyCode: 67, metaKey: true, shiftKey: true });
+    fireEvent.keyDown(keys, { key: 'f', code: 'KeyF', keyCode: 70, metaKey: true });
+    expect(useBrowserStore.getState().tabs[PAGE]?.mode).toBe('off');
+    expect(useBrowserStore.getState().tabs[PAGE]?.findOpen).toBe(false);
+    expect(calls('pageBusy')).toEqual([]);
+  });
+
   it('агент: одалживание фокуса, снимок и вход в devtools не звались; claimCredentials тоже', async () => {
     setState(pageState());
     mount();

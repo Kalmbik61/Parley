@@ -915,11 +915,12 @@ export function BrowserSurface({ workKey, place, url, viewport, visible, bridge,
 
   // Действия окна, которые зеркало забирает себе вместо корня поверхности (оно останавливает эти нажатия).
   const onMirrorAction = (id: ActionId, repeat: boolean): void => {
+    // Страница без гостя (не создана или не загружена): как в корне, где эти клавиши работают только при `live`.
+    const guest = state.webContentsId;
+    if (guest === null) return;
     if (id === 'browser.find') {
       useBrowserStore.getState().update(tabId, { findOpen: true });
     } else if (id === 'browser.zoomIn' || id === 'browser.zoomOut' || id === 'browser.zoomReset') {
-      const guest = state.webContentsId;
-      if (guest === null) return;
       const step = id === 'browser.zoomIn' ? 1 : id === 'browser.zoomOut' ? -1 : 0;
       bridge.browser.zoom(guest, step).catch((error: unknown) => console.warn('[parley] zoom failed', error));
     } else if (id === 'browser.select' || id === 'browser.annotate') {
