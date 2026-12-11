@@ -129,6 +129,25 @@ const answered = (): string[] => [
   ...STATUS,
 ];
 
+const answeredTwo = (): string[] => [
+  '  >_ Codex',
+  `     ${PROJECT}`,
+  '',
+  '› Ask me which color and which size I prefer.',
+  '',
+  '• Questions 2/2 answered',
+  '  • Which color do you prefer?',
+  '    answer: Green',
+  '  • Which size do you prefer?',
+  '    answer: Large',
+  '',
+  '  Worked for 12s • 12:00',
+  '',
+  COMPOSER,
+  '',
+  ...STATUS,
+];
+
 const hooksMenu = (extra = 0): string[] => [
   '',
   '  Hooks need review',
@@ -349,7 +368,7 @@ const SCREENS: Record<string, () => string[]> = {
   'command-approved-120x40': () => afterCommand('✔ You approved codex to run touch d1.txt this time'),
   'command-after-3-80x24': () => afterCommand('✗ You canceled the request to run touch d1.txt'),
   'patch-approval-80x24': () => patchApproval(),
-  'patch-approval-long-path-80x24': () => patchApproval(`${PROJECT}/p1.txt`),
+  'patch-approval-long-path-80x24': () => patchApproval(`${PROJECT}/some/very/long/dir/na\n  me/p1.txt`).flatMap((row) => row.split('\n')),
   'patch-after-3-80x24': () => afterCommand('✗ You canceled the request to edit hello.txt'),
   'question-options-80x24': () => question({ descriptions: ['Select red as your preferred color.', 'Select green as your preferred color.', 'Select blue as your preferred color.', 'Optionally, add details in notes (tab)'] }),
   'question-options-120x40': () => question({ descriptions: ['Choose red.', 'Choose green.', 'Choose blue.', 'Optionally, add details in notes (tab)'] }),
@@ -360,7 +379,7 @@ const SCREENS: Record<string, () => string[]> = {
   'question-answered-80x24': answered,
   'question-two-first-80x24': () => twoQuestions(1),
   'question-two-second-80x24': () => twoQuestions(2),
-  'question-two-answered-80x24': answered,
+  'question-two-answered-80x24': answeredTwo,
   'hooks-trust-80x24': () => hooksMenu(),
   'hooks-trust-120x40': () => hooksMenu(20),
   'trust-folder-80x24': trustFolder,

@@ -83,9 +83,9 @@ describe('recogniseCodexPrompt — одобрение правки', () => {
     expect(found?.kind === 'patch-approval' && found.path).toBe('/work/some/very/long/dir/name/file.txt');
   });
 
-  it('экран правки с другим путём', () => {
+  it('длинный путь, перенесённый на вторую строку, читается целиком', () => {
     const found = prompt('patch-approval-long-path-80x24');
-    expect(found.kind === 'patch-approval' && found.path).toBe('/work/project/p1.txt');
+    expect(found.kind === 'patch-approval' && found.path).toBe('/work/project/some/very/long/dir/name/p1.txt');
   });
 });
 
@@ -122,8 +122,6 @@ describe('recogniseCodexPrompt — вопрос с вариантами', () => 
     expect(second.kind === 'question' && second.question).toBe('Which size do you prefer?');
     expect(second.options).toHaveLength(3);
     expect(first.fingerprint).not.toBe(second.fingerprint);
-    // Цифра 4 на вопросе с тремя вариантами Codex игнорирует: тот же вопрос на экране.
-    expect(prompt('question-two-second-80x24').fingerprint).toBe(second.fingerprint);
   });
 
   it('узкое окно: подпись и описание в двух колонках с переносами склеиваются', () => {
