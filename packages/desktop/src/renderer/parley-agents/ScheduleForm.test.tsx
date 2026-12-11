@@ -134,6 +134,8 @@ it('единицы пересчитываются в минуты: 1 час — 
   const { bridge } = setup();
   await ready();
   task('Look');
+  // По умолчанию выбран пресет Daily: число и единица есть только под «Other…».
+  fireEvent.click(preset('other'));
   await chooseOption(screen.getByRole('combobox', { name: L.unit }), L.units.days);
   every('8');
   expect(save().disabled).toBe(true);

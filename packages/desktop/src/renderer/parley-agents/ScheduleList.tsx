@@ -167,7 +167,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
               <p className="break-words text-xs">{L.deleteConfirm(name, schedule.projectPath, when)}</p>
               {schedule.running && <p className="text-xs text-muted-foreground">{L.deleteRunning}</p>}
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setConfirmDelete(false)}>{L.cancel}</Button>
+                <Button type="button" variant="outline" size="sm" autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>{L.cancel}</Button>
                 <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>{L.deleteConfirmButton}</Button>
               </div>
             </div>

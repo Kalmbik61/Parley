@@ -355,7 +355,8 @@ it('Run now таймера Session передаёт workId и открывает
   const { bridge } = setup([makeSchedule('s1', { workId: 'w-2', startWithoutMe: true })]);
   bridge.setHandler('agents.runNow', () => ({ kind: 'card', cardId: 'b-031', dispatchId: 'bd1' }));
   selectAction(L.runNow);
-  await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+  // Ветка карточки ничего не меняет в DOM, а `setInterval` подменён: `waitFor` из testing-library не перепроверил бы.
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
   expect(calls(bridge, 'agents.runNow').map(call => call.params)).toEqual([{
     stem: 'a', projectPath: '/tmp/proj', workId: 'w-2', task: 'Look around', provider: 'claude', accept: ['run', 'card'],
   }]);
