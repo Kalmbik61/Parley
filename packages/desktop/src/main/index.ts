@@ -40,7 +40,10 @@ import { createAgentStorage } from './browser/agent-storage.js';
 import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent-ops.js';
 import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
-import { createServicePages } from './browser/service-pages.js';
+import { createServicePages, pageSize } from './browser/service-pages.js';
+import { createHumanInput } from './browser/agent-input.js';
+import { createPageMirror } from './browser/page-mirror.js';
+import { createPagePresenter } from './browser/page-presenter.js';
 import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
 import { createPageFeed, type PageFeed } from './browser/page-feed.js';
 import { createHumanPages } from './browser/human-pages.js';
@@ -446,10 +449,17 @@ if (!gotLock) {
       closeGuards.set(window.webContents, closeGuard);
       // Новая страница — по did-navigate, а не did-start-loading: тот приходит и перед
       // перезагрузкой, которую потом отменит вопрос о правках (fix-7.3 п. 4б), и сбросил бы счёт.
-      window.webContents.on('did-navigate', () => closeGuard.reset());
-      window.webContents.on('render-process-gone', () => closeGuard.reset());
+      window.webContents.on('did-navigate', () => {
+        closeGuard.reset();
+        service?.presenter.reset();
+      });
+      window.webContents.on('render-process-gone', () => {
+        closeGuard.reset();
+        service?.presenter.reset();
+      });
       window.on('closed', () => {
         closeGuard.dispose();
+        service?.presenter.reset();
         if (mainWindow === window) mainWindow = null;
         // Вне macOS приложение выходит по `window-all-closed`, а оно не приходит, пока живы скрытые окна страниц сервиса.
         if (process.platform !== 'darwin') service?.pages.prune(() => false);
@@ -528,9 +538,50 @@ if (!gotLock) {
         const contents = mainContents();
         if (contents !== null && !contents.isDestroyed()) contents.send(channel, payload);
       };
-      feed.subscribe({ pages: (snapshot) => send('browser:pages-changed', snapshot), state: (state) => send('browser:page-state', state) });
       const human = createHumanPages({ store, pages, basicAuth, emulation });
-      return { store, host, pages, feed, human };
+      // Зеркало показанных страниц: кадры и ввод человека. Исполнитель операций агента создаётся ниже: `acted` читает
+      // `agentOps` при вызове, как `eventTargetOf` читает `service`.
+      const mirror = createPageMirror({ inspector });
+      const humanInput = createHumanInput({
+        inspector,
+        viewSize: (contents) => {
+          const record = pages.recordOf(contents.id);
+          const stored = record === null ? null : store.page(record.workKey, record.pageId);
+          return stored === null ? null : pageSize(stored.page);
+        },
+        fitOf: (id) => emulation.fitOf(id),
+        acted: (contents) => {
+          const record = pages.recordOf(contents.id);
+          if (record !== null) agentOps?.humanInput(record.workKey, record.pageId);
+        },
+      });
+      const presenter = createPagePresenter({
+        mirror,
+        input: humanInput,
+        page: (workKey, pageId) => {
+          const record = pages.record(workKey, pageId);
+          const stored = store.page(workKey, pageId);
+          if (record === null || stored === null) return null;
+          return { guest: pages.live(record), size: pageSize(stored.page), area: stored.page.size ?? pageSize(stored.page) };
+        },
+        scaleFactor: () => {
+          const window = mainWindow;
+          return window === null || window.isDestroyed() ? 1 : screen.getDisplayMatching(window.getBounds()).scaleFactor;
+        },
+        send: (frame) => send('browser:page-frame', frame),
+        unpresent: (workKey, pageId) => human.unpresent(workKey, pageId),
+      });
+      feed.subscribe({
+        pages: (snapshot) => {
+          send('browser:pages-changed', snapshot);
+          presenter.sync(snapshot.workKey);
+        },
+        state: (state) => {
+          send('browser:page-state', state);
+          presenter.sync(state.workKey, state.pageId);
+        },
+      });
+      return { store, host, pages, feed, human, presenter };
     };
     const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
@@ -1227,6 +1278,7 @@ if (!gotLock) {
               pages: {
                 feed: service.feed,
                 human: service.human,
+                mirror: service.presenter,
                 mainWindow: mainContents,
                 isPage: (id: number) => service.pages.recordOf(id) !== null,
                 removeWork: (workKey: string) => {

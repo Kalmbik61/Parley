@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, IpcMain, Session, WebContents } from 'electron';
-import type { WorksSnapshot } from '@parley/protocol';
+import { AGENT_LIMITS, type WorksSnapshot } from '@parley/protocol';
 import type { FeedCard, FeedItem } from '@parley/core';
 import type { AboutInfo, UpdateCheckResult } from '../shared/bridge.js';
 import { decodeIpcError, type IpcErrorInfo } from '../shared/ipc-error.js';
@@ -22,6 +22,7 @@ import { createNotesStore, type NotesStore } from './notes-store.js';
 import type { NotesFile } from '../shared/notes-types.js';
 import { bindWorksSyncWindow, forwardHostToPages, forwardHostToWindow, isFocusTarget, parseAgentRegistration, registerIpc, withIpcError, type RegisterIpcOptions } from './ipc.js';
 import type { HumanPages } from './browser/human-pages.js';
+import type { PagePresenter } from './browser/page-presenter.js';
 import { createRootsRegistry, FilesDeniedError, type RootsRegistry } from './roots.js';
 import type { TtsState } from './assistant/tts.js';
 
@@ -161,6 +162,12 @@ function fakeServicePages() {
       busy: vi.fn<HumanPages['busy']>(),
       panelPaused: vi.fn<HumanPages['panelPaused']>(),
       panelDrop: vi.fn<HumanPages['panelDrop']>(),
+    },
+    mirror: {
+      shown: vi.fn<PagePresenter['shown']>(),
+      hidden: vi.fn<PagePresenter['hidden']>(),
+      ack: vi.fn<PagePresenter['ack']>(),
+      input: vi.fn<PagePresenter['input']>(() => true),
     },
     mainWindow: (): WebContents | null => null,
     isPage: vi.fn<(webContentsId: number) => boolean>(() => false),
@@ -2511,7 +2518,7 @@ describe('страницы сервиса: каналы чтения (план 2
     const setMainWindow = (next: unknown): void => {
       current = next;
     };
-    return { feed, human: pages.human, main, call, setMainWindow };
+    return { feed, human: pages.human, mirror: pages.mirror, main, call, setMainWindow };
   }
 
   it('главное окно получает снимок ленты и состояние страницы с ждущим запросом пароля', async () => {
@@ -2753,6 +2760,159 @@ describe('страницы сервиса: каналы чтения (план 2
       }
       expect(human.busy).not.toHaveBeenCalled();
       expect(human.panelPaused).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('кадры и ввод зеркала (задача 2.2d)', () => {
+    const W = '/p w-1';
+    const P = 'bp-aaaaaa';
+    const mouse = { kind: 'mouse', type: 'down', fx: 0.5, fy: 0.25, button: 0, buttons: 1, clickCount: 1, modifiers: 0 };
+    const wheel = { kind: 'wheel', fx: 0.5, fy: 0.5, dx: 0, dy: 120, modifiers: 0 };
+    const key = { kind: 'key', type: 'down', key: 'a', code: 'KeyA', keyCode: 65, modifiers: 8 };
+    const text = { kind: 'text', text: 'привет' };
+
+    const channels = [
+      { channel: 'browser:page-present', args: [W, P, { width: 400, height: 900 }], method: 'shown' },
+      { channel: 'browser:page-unpresent', args: [W, P], method: 'hidden' },
+      { channel: 'browser:page-frame-ack', args: [W, P, 1], method: 'ack' },
+      { channel: 'browser:page-input', args: [W, P, [text]], method: 'input' },
+    ] as const;
+
+    it.each(channels)('$channel: чужой отправитель, окна нет и выключенный путь — bad_request, зеркало не тронуто', async ({ channel, args }) => {
+      const { mirror, main, call, setMainWindow } = pagesSetup();
+      expect(await failureOf(call({ id: 1 }, channel, ...args))).toEqual(refusal('not the main window'));
+      setMainWindow(null);
+      expect(await failureOf(call(main, channel, ...args))).toEqual(refusal('not the main window'));
+      const off = setup();
+      expect(await failureOf(off.ipcMain.invokeWithEvent(channel, { sender: { id: 1 } }, ...args))).toEqual(refusal('service pages are off'));
+      for (const method of Object.values(mirror)) expect(method).not.toHaveBeenCalled();
+    });
+
+    it.each(channels)('$channel: негодный workKey и pageId — bad_request, зеркало не тронуто', async ({ channel, args }) => {
+      const { mirror, main, call } = pagesSetup();
+      for (const workKey of ['', '__proto__', 'x'.repeat(4097), 42, null]) {
+        expect(await failureOf(call(main, channel, workKey, ...args.slice(1))), String(workKey)).toEqual(refusal('invalid work key'));
+      }
+      for (const pageId of ['', 'browser:abc123', `bp-${'x'.repeat(198)}`, 42, null, undefined]) {
+        expect(await failureOf(call(main, channel, W, pageId, ...args.slice(2))), String(pageId)).toEqual(refusal('invalid page id'));
+      }
+      for (const method of Object.values(mirror)) expect(method).not.toHaveBeenCalled();
+    });
+
+    it('page-present: mirror.shown после ответа human.present, ответ окну — ответ human.present', async () => {
+      const { human, mirror, main, call } = pagesSetup();
+      const order: string[] = [];
+      human.present.mockImplementation(async () => {
+        order.push('present');
+        return { ok: true };
+      });
+      mirror.shown.mockImplementation(() => void order.push('shown'));
+      expect(await call(main, 'browser:page-present', W, P, { width: 400, height: 900 })).toEqual({ ok: true });
+      expect(order).toEqual(['present', 'shown']);
+      expect(mirror.shown.mock.calls).toEqual([[W, P]]);
+    });
+
+    it('page-present: human.present отказал — mirror.shown всё равно позван, окно получает отказ', async () => {
+      const { human, mirror, main, call } = pagesSetup();
+      human.present.mockRejectedValue(new Error('boom'));
+      expect(await failureOf(call(main, 'browser:page-present', W, P, { width: 400, height: 900 }))).not.toBe('resolved');
+      expect(mirror.shown.mock.calls).toEqual([[W, P]]);
+    });
+
+    it('page-unpresent: mirror.hidden раньше human.unpresent', async () => {
+      const { human, mirror, main, call } = pagesSetup();
+      const order: string[] = [];
+      mirror.hidden.mockImplementation(() => void order.push('hidden'));
+      human.unpresent.mockImplementation(() => void order.push('unpresent'));
+      await call(main, 'browser:page-unpresent', W, P);
+      expect(order).toEqual(['hidden', 'unpresent']);
+      expect(mirror.hidden.mock.calls).toEqual([[W, P]]);
+      expect(human.unpresent.mock.calls).toEqual([[W, P]]);
+    });
+
+    it('page-frame-ack: годный номер доходит до mirror.ack; 0, дробный, отрицательный, строка и больше предела — bad_request', async () => {
+      const { mirror, main, call } = pagesSetup();
+      await call(main, 'browser:page-frame-ack', W, P, 7);
+      await call(main, 'browser:page-frame-ack', W, P, Number.MAX_SAFE_INTEGER);
+      expect(mirror.ack.mock.calls).toEqual([[W, P, 7], [W, P, Number.MAX_SAFE_INTEGER]]);
+      mirror.ack.mockClear();
+      for (const seq of [0, -1, 1.5, '1', null, undefined, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(await failureOf(call(main, 'browser:page-frame-ack', W, P, seq)), String(seq)).toEqual(refusal('invalid frame number'));
+      }
+      expect(mirror.ack).not.toHaveBeenCalled();
+    });
+
+    it('page-input: негодная пачка отклоняется целиком, mirror.input не зван', async () => {
+      const { mirror, main, call } = pagesSetup();
+      const bad: unknown[] = [
+        undefined,
+        null,
+        'a',
+        {},
+        [],
+        Array.from({ length: 65 }, () => text),
+        [text, { kind: 'drag' }],
+        [text, null],
+        [{ kind: 'mouse', type: 'click', fx: 0, fy: 0, button: 0, buttons: 0, clickCount: 0, modifiers: 0 }],
+        [{ ...mouse, fx: NaN }],
+        [{ ...mouse, fx: Infinity }],
+        [{ ...mouse, fx: 3 }],
+        [{ ...mouse, fy: -1.5 }],
+        [{ ...mouse, button: 3 }],
+        [{ ...mouse, buttons: 8 }],
+        [{ ...mouse, clickCount: 4 }],
+        [{ ...mouse, modifiers: 16 }],
+        [{ ...mouse, modifiers: 1.5 }],
+        [{ ...wheel, dx: 10_001 }],
+        [{ ...wheel, dy: NaN }],
+        [{ ...key, key: '' }],
+        [{ ...key, key: 'x'.repeat(33) }],
+        [{ ...key, code: 'x'.repeat(33) }],
+        [{ ...key, keyCode: 256 }],
+        [{ ...key, type: 'press' }],
+        [{ kind: 'text', text: '' }],
+        [{ kind: 'text', text: 'x'.repeat(AGENT_LIMITS.text + 1) }],
+        [{ kind: 'text', text: 42 }],
+      ];
+      for (const events of bad) {
+        expect(await failureOf(call(main, 'browser:page-input', W, P, events)), JSON.stringify(events)?.slice(0, 80)).toEqual(refusal('invalid page input'));
+      }
+      expect(mirror.input).not.toHaveBeenCalled();
+    });
+
+    it('page-input: границы допустимого проходят; пачка ровно 64 событий годна', async () => {
+      const { mirror, main, call } = pagesSetup();
+      const edge = [
+        { ...mouse, type: 'move', fx: -1, fy: 2, button: 2, buttons: 7, clickCount: 3, modifiers: 15 },
+        { ...wheel, dx: -10_000, dy: 10_000, modifiers: 15 },
+        { ...key, key: 'x'.repeat(32), code: '', keyCode: 0 },
+        { kind: 'text', text: 'x'.repeat(AGENT_LIMITS.text) },
+      ];
+      await call(main, 'browser:page-input', W, P, edge);
+      await call(main, 'browser:page-input', W, P, Array.from({ length: 64 }, () => text));
+      expect(mirror.input.mock.calls[0]).toEqual([W, P, edge]);
+      expect(mirror.input.mock.calls[1]?.[2]).toHaveLength(64);
+    });
+
+    it('page-input: годная пачка всех четырёх видов доходит новыми объектами без лишних полей', async () => {
+      const { mirror, main, call } = pagesSetup();
+      const sent = [
+        { ...mouse, extra: 1 },
+        { ...wheel, extra: 1 },
+        { ...key, extra: 1 },
+        { ...text, extra: 1 },
+      ];
+      expect(await call(main, 'browser:page-input', W, P, sent)).toBeUndefined();
+      const received = mirror.input.mock.calls[0]?.[2];
+      expect(mirror.input.mock.calls[0]?.slice(0, 2)).toEqual([W, P]);
+      expect(received).toStrictEqual([mouse, wheel, key, text]);
+      received?.forEach((event, index) => expect(event).not.toBe(sent[index]));
+    });
+
+    it('page-input: mirror.input вернул false — окну это не ошибка', async () => {
+      const { mirror, main, call } = pagesSetup();
+      mirror.input.mockReturnValue(false);
+      expect(await call(main, 'browser:page-input', W, P, [text])).toBeUndefined();
     });
   });
 });

@@ -1,7 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createParleyMd, sharedProjectPaths } from '@parley/core';
-import { DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
+import { AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
 import type { MethodName, NotificationName, Result } from '@parley/protocol';
 import type { BrowserWindow, IpcMain, NativeTheme, Session, WebContents } from 'electron';
 import { clampNoteText } from '../shared/app-note.js';
@@ -10,7 +10,7 @@ import { splitUrlCredentials } from '../shared/basic-auth.js';
 import { encodeIpcError } from '../shared/ipc-error.js';
 import { DEVTOOLS_LIMITS, isViewportSpec, type DevtoolsSnapshot } from '../shared/browser-devtools.js';
 import { ownerOfKey, parseViewport } from '../shared/browser-panels.js';
-import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, PageCommand, SavedContext } from '../shared/browser-types.js';
+import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, PageCommand, PageInputEvent, SavedContext } from '../shared/browser-types.js';
 import type { BrowserOwner } from '../shared/layout-types.js';
 import type { Appearance, UiFile } from '../shared/ui-types.js';
 import { DropTooLargeError, importDropImage } from './drops.js';
@@ -40,6 +40,7 @@ import type { Emulation } from './browser/emulation.js';
 import type { HumanPages } from './browser/human-pages.js';
 import type { Inspector } from './browser/inspector.js';
 import type { PageFeed } from './browser/page-feed.js';
+import type { PagePresenter } from './browser/page-presenter.js';
 import { ControlCallError } from './remote-control.js';
 import type { DesktopWorksSync } from './works-sync.js';
 
@@ -343,6 +344,8 @@ export interface RegisterIpcOptions {
       feed: Pick<PageFeed, 'pagesOf' | 'stateOf'>;
       /** Действия человека (main/browser/human-pages.ts). */
       human: HumanPages;
+      /** Зеркало показанных страниц (main/browser/page-presenter.ts): кадры окну и ввод человека. */
+      mirror: Pick<PagePresenter, 'shown' | 'hidden' | 'ack' | 'input'>;
       mainWindow(): WebContents | null;
       /** Гость — страница сервиса из реестра: такого мост `browser:*` пускает наравне с `<webview>`. */
       isPage(webContentsId: number): boolean;
@@ -354,6 +357,8 @@ export interface RegisterIpcOptions {
   };
 }
 
+/** В одной пачке ввода человека — не больше событий (задача 2.2d). */
+const MAX_PAGE_INPUT_EVENTS = 64;
 /** Запрос поиска по странице — до 1000 символов (план, «Числа»). */
 const MAX_FIND_TEXT = 1000;
 /** Журнала у гостя нет (захват не подключался): мост отдаёт пустой с `unavailable`, а не null (спека 3.5). */
@@ -410,6 +415,58 @@ function parsePageCommand(value: unknown): PageCommand | null {
     default:
       return null;
   }
+}
+
+/** Число в границах (включительно); не число и не конечное — `false`. */
+const finiteIn = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+const integerIn = (value: unknown, min: number, max: number): value is number => Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+
+/** Событие ввода человека: новый объект из полей своего вида; неизвестный вид и мусор — null. */
+function parsePageInputEvent(value: unknown): PageInputEvent | null {
+  if (!isRecord(value)) return null;
+  switch (value.kind) {
+    case 'mouse':
+      return (value.type === 'move' || value.type === 'down' || value.type === 'up') &&
+        finiteIn(value.fx, -1, 2) &&
+        finiteIn(value.fy, -1, 2) &&
+        (value.button === 0 || value.button === 1 || value.button === 2) &&
+        integerIn(value.buttons, 0, 7) &&
+        integerIn(value.clickCount, 0, 3) &&
+        integerIn(value.modifiers, 0, 15)
+        ? { kind: 'mouse', type: value.type, fx: value.fx, fy: value.fy, button: value.button, buttons: value.buttons, clickCount: value.clickCount, modifiers: value.modifiers }
+        : null;
+    case 'wheel':
+      return finiteIn(value.fx, -1, 2) && finiteIn(value.fy, -1, 2) && finiteIn(value.dx, -10_000, 10_000) && finiteIn(value.dy, -10_000, 10_000) && integerIn(value.modifiers, 0, 15)
+        ? { kind: 'wheel', fx: value.fx, fy: value.fy, dx: value.dx, dy: value.dy, modifiers: value.modifiers }
+        : null;
+    case 'key':
+      return (value.type === 'down' || value.type === 'up') &&
+        typeof value.key === 'string' &&
+        value.key.length >= 1 &&
+        value.key.length <= 32 &&
+        typeof value.code === 'string' &&
+        value.code.length <= 32 &&
+        integerIn(value.keyCode, 0, 255) &&
+        integerIn(value.modifiers, 0, 15)
+        ? { kind: 'key', type: value.type, key: value.key, code: value.code, keyCode: value.keyCode, modifiers: value.modifiers }
+        : null;
+    case 'text':
+      return typeof value.text === 'string' && value.text.length >= 1 && value.text.length <= AGENT_LIMITS.text ? { kind: 'text', text: value.text } : null;
+    default:
+      return null;
+  }
+}
+
+/** Пачка ввода человека: от 1 до 64 событий; одно негодное отклоняет всю пачку. Объекты — новые, из проверенных полей. */
+function parsePageInput(value: unknown): PageInputEvent[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_PAGE_INPUT_EVENTS) return null;
+  const events: PageInputEvent[] = [];
+  for (const item of value) {
+    const event = parsePageInputEvent(item);
+    if (event === null) return null;
+    events.push(event);
+  }
+  return events;
 }
 
 /** Место показанной страницы в целых пикселях: границы представления дробных не берут. Округлилось в ноль — null. */
@@ -1305,7 +1362,12 @@ export function registerIpc(options: RegisterIpcOptions): void {
       const id = checkedPageId(pageId);
       const size = pageArea(rawSize);
       if (size === null) throw new HostError('bad_request', 'invalid page size');
-      return pages.human.present(workKey, id, size);
+      // Зеркало узнаёт о показе после ответа `human.present` — любого, и отказа тоже: окно получает ответ прежний.
+      try {
+        return await pages.human.present(workKey, id, size);
+      } finally {
+        pages.mirror.shown(workKey, id);
+      }
     }),
   );
 
@@ -1313,7 +1375,31 @@ export function registerIpc(options: RegisterIpcOptions): void {
     'browser:page-unpresent',
     withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
       const { pages, workKey } = servicePages(event, rawWorkKey);
-      pages.human.unpresent(workKey, checkedPageId(pageId));
+      const id = checkedPageId(pageId);
+      pages.mirror.hidden(workKey, id);
+      pages.human.unpresent(workKey, id);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-frame-ack',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, seq: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      if (!integerIn(seq, 1, Number.MAX_SAFE_INTEGER)) throw new HostError('bad_request', 'invalid frame number');
+      pages.mirror.ack(workKey, id, seq);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-input',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, rawEvents: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      const events = parsePageInput(rawEvents);
+      if (events === null) throw new HostError('bad_request', 'invalid page input');
+      // Ответ окну не нужен: страница могла перестать быть показанной, это не ошибка.
+      pages.mirror.input(workKey, id, events);
     }),
   );
 

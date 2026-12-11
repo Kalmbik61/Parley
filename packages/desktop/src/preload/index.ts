@@ -21,6 +21,8 @@ import type {
   ContextInput,
   HumanResult,
   PageCommand,
+  PageFrame,
+  PageInputEvent,
   PickResult,
   SavedContext,
   ServicePageState,
@@ -79,6 +81,7 @@ const browserCertRequestListeners = new Set<(e: BrowserCertRequest) => void>();
 const browserCertCancelListeners = new Set<(e: BrowserCertCancel) => void>();
 const browserPagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
 const browserPageStateListeners = new Set<(state: ServicePageState) => void>();
+const browserPageFrameListeners = new Set<(frame: PageFrame) => void>();
 const windowFocusListeners = new Set<(focused: boolean) => void>();
 const updateListeners = new Set<(state: UpdateState) => void>();
 const voiceProgressListeners = new Set<(progress: DownloadProgress) => void>();
@@ -193,6 +196,10 @@ ipcRenderer.on('browser:pages-changed', (_event, snapshot: ServicePagesSnapshot)
 
 ipcRenderer.on('browser:page-state', (_event, state: ServicePageState) => {
   for (const listener of browserPageStateListeners) listener(state);
+});
+
+ipcRenderer.on('browser:page-frame', (_event, frame: PageFrame) => {
+  for (const listener of browserPageFrameListeners) listener(frame);
 });
 
 ipcRenderer.on('app:window-focus', (_event, focused: boolean) => {
@@ -586,6 +593,12 @@ const bridge = {
       ipcRenderer.invoke('browser:page-present', workKey, pageId, size) as Promise<HumanResult>,
     pageUnpresent: (workKey: string, pageId: string) => ipcRenderer.invoke('browser:page-unpresent', workKey, pageId) as Promise<void>,
     pageBusy: (workKey: string, pageId: string, busy: boolean) => ipcRenderer.invoke('browser:page-busy', workKey, pageId, busy) as Promise<void>,
+    onPageFrame: (listener: (frame: PageFrame) => void) => {
+      browserPageFrameListeners.add(listener);
+      return () => browserPageFrameListeners.delete(listener);
+    },
+    pageFrameAck: (workKey: string, pageId: string, seq: number) => ipcRenderer.invoke('browser:page-frame-ack', workKey, pageId, seq) as Promise<void>,
+    pageInput: (workKey: string, pageId: string, events: PageInputEvent[]) => ipcRenderer.invoke('browser:page-input', workKey, pageId, events) as Promise<void>,
     panelPaused: (workKey: string, ownerKey: string, paused: boolean) =>
       ipcRenderer.invoke('browser:panel-paused', workKey, ownerKey, paused) as Promise<void>,
     panelDrop: (workKey: string, ownerKey: string) => ipcRenderer.invoke('browser:panel-drop', workKey, ownerKey) as Promise<void>,

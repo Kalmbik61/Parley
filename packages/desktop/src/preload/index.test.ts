@@ -9,6 +9,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostStatus, ParleyBridge } from '../shared/bridge.js';
+import type { PageInputEvent } from '../shared/browser-types.js';
 
 type Handler = (event: unknown, ...args: unknown[]) => void;
 
@@ -251,6 +252,11 @@ describe('preload: последний статус и тема', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-unpresent', W, P);
     await bridge.browser.pageBusy(W, P, true);
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-busy', W, P, true);
+    await bridge.browser.pageFrameAck(W, P, 3);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-frame-ack', W, P, 3);
+    const events: PageInputEvent[] = [{ kind: 'text', text: 'a' }];
+    await bridge.browser.pageInput(W, P, events);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-input', W, P, events);
     await bridge.browser.panelPaused(W, 'room:r-01', false);
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:panel-paused', W, 'room:r-01', false);
     await bridge.browser.panelDrop(W, 'room:r-01');
@@ -273,6 +279,17 @@ describe('preload: последний статус и тема', () => {
     emit('browser:page-state', page);
     expect(pages.mock.calls).toEqual([[snapshot]]);
     expect(state.mock.calls).toEqual([[page]]);
+  });
+
+  it('browser.onPageFrame: кадр main приходит подписчикам, отписка снимает их (задача 2.2d)', async () => {
+    const bridge = await loadPreload();
+    const listener = vi.fn();
+    const off = bridge.browser.onPageFrame(listener);
+    const frame = { workKey: '/p w-1', pageId: 'bp-aaaaaa', seq: 1, jpeg: new Uint8Array([1, 2]) };
+    emit('browser:page-frame', frame);
+    off();
+    emit('browser:page-frame', frame);
+    expect(listener.mock.calls).toEqual([[frame]]);
   });
 
   it('browser.onAgentResize: событие browser:agent-resize приходит подписчику, отписка снимает его (этап D)', async () => {

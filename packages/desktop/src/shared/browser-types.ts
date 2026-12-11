@@ -362,6 +362,12 @@ export interface BrowserApi {
   pageUnpresent(workKey: string, pageId: string): Promise<void>;
   /** Человек занят на странице Select или Annotate. */
   pageBusy(workKey: string, pageId: string, busy: boolean): Promise<void>;
+  /** Кадр зеркала показанной страницы (`browser:page-frame`); следующий придёт после `pageFrameAck`. */
+  onPageFrame(listener: (frame: PageFrame) => void): () => void;
+  /** Окно нарисовало кадр с этим номером (`browser:page-frame-ack`). */
+  pageFrameAck(workKey: string, pageId: string, seq: number): Promise<void>;
+  /** Ввод человека на зеркале страницы (`browser:page-input`): пачка до 64 событий. */
+  pageInput(workKey: string, pageId: string, events: PageInputEvent[]): Promise<void>;
   panelPaused(workKey: string, ownerKey: string, paused: boolean): Promise<void>;
   /** Хозяин панели исчез: панель и её страницы убираются. */
   panelDrop(workKey: string, ownerKey: string): Promise<void>;
