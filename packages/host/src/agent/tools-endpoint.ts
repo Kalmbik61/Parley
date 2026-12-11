@@ -85,7 +85,7 @@ function parseLaunch(value: unknown): ToolLaunch {
   }
   const profile = value['toolProfile'];
   if (profile !== undefined) {
-    if (profile !== 'short') throw new BadRequest('launch.toolProfile must be "short".');
+    if (profile !== 'short' && profile !== 'own') throw new BadRequest('launch.toolProfile must be "short" or "own".');
     launch.toolProfile = profile;
   }
   return launch;
