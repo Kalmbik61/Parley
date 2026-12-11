@@ -21,7 +21,7 @@ import {
   systemPreferences,
   webContents,
 } from 'electron';
-import type { WebContents } from 'electron';
+import type { Menu, WebContents } from 'electron';
 import { configPath, envValue, loadConfig, migrateHome, parleyHome, readSecret } from '@parley/core';
 import type { AssistantLanguage } from '@parley/core/assistant';
 import { SYSTEM_LOCALE_ENV } from '@parley/core/desktop-locale';
@@ -85,7 +85,7 @@ import type { DisplayLike, IslandPlacement, NotchGeometry } from './island/place
 import { createIslandController, islandWindowOptions } from './island/window.js';
 import { createSessionVisibility } from './island/visibility.js';
 import { createLayoutStore, desktopLayoutsPath } from './layout-store.js';
-import { createAppMenu } from './menu.js';
+import { AGENTS_MENU_ID, createAppMenu } from './menu.js';
 import { guardAppQuit, quitQuestion } from './quit-guard.js';
 import { createQuitIntent } from './quit-intent.js';
 import { createNotesStore } from './notes-store.js';
@@ -1137,6 +1137,13 @@ if (!gotLock) {
       hostStatus = status;
     });
 
+    // Меню приложения: флажок «Let agents use the browser» всегда показывает то, что в ui.json (создание меню — ниже).
+    let appMenu: Menu | null = null;
+    const syncAgentsMenu = (allowed: boolean): void => {
+      const item = appMenu?.getMenuItemById(AGENTS_MENU_ID);
+      if (item) item.checked = allowed;
+    };
+
     // Сохранение ui.json из Settings и значком динамика острова (`island:assistant-speak`).
     function handleUiSaved(): void {
       void updates.settingsChanged();
@@ -1146,6 +1153,7 @@ if (!gotLock) {
         if (current.checkForUpdates) updateInstaller.checksEnabled();
         else void updateInstaller.checksDisabled();
         ops.accessChanged(current.browser.agentsAllowed);
+        syncAgentsMenu(current.browser.agentsAllowed);
         void pushAssistantSettings(current).catch((error: unknown) => console.warn('[parley] assistant mirror', error));
         // Сбой острова не должен ломать сохранение настроек.
         try {
@@ -1454,7 +1462,31 @@ if (!gotLock) {
         });
     registerVoiceIpc({ ipcMain, services: voiceServices });
     void removeStaleRecordings(tmpdir());
-    createAppMenu(() => mainWindow);
+    // Выключатель агентов из меню: работает и при закрытом главном окне. Идущие операции обрываются сразу,
+    // не дожидаясь файла; в файл уходит патч одного поля `browser.agentsAllowed`.
+    const setAgentsAllowed = (allowed: boolean): void => {
+      agentOps?.accessChanged(allowed);
+      uiStore
+        .save({ browser: { agentsAllowed: allowed } } as Partial<Omit<UiFile, 'version'>>)
+        .then(
+          (saved) => {
+            handleUiSaved();
+            const window = mainWindow;
+            if (window !== null && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+              window.webContents.send('app:ui-changed', saved);
+            }
+          },
+          async (error: unknown) => {
+            console.warn('[parley] agent browser switch not saved', error);
+            // Файл не изменился: флажок и идущие операции возвращаются к его значению.
+            const current = await uiStore.load().then((file) => file.browser.agentsAllowed, () => !allowed);
+            agentOps?.accessChanged(current);
+            syncAgentsMenu(current);
+          },
+        );
+    };
+    appMenu = createAppMenu(() => mainWindow, { allowed: true, set: setAgentsAllowed });
+    void uiStore.load().then((current) => syncAgentsMenu(current.browser.agentsAllowed)).catch(() => undefined);
 
     // Последним: к первому ответу GitHub обработчики каналов уже стоят.
     updates.start();

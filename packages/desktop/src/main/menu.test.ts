@@ -11,7 +11,7 @@ import type { ActionId } from '../shared/keybindings.js';
 
 vi.mock('electron', () => ({ Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() } }));
 
-const { buildMenuTemplate } = await import('./menu.js');
+const { AGENTS_MENU_ID, buildMenuTemplate } = await import('./menu.js');
 
 function submenuOf(item: MenuItemConstructorOptions): MenuItemConstructorOptions[] {
   return Array.isArray(item.submenu) ? (item.submenu as MenuItemConstructorOptions[]) : [];
@@ -21,8 +21,8 @@ function allItems(template: MenuItemConstructorOptions[]): MenuItemConstructorOp
   return template.flatMap(submenuOf);
 }
 
-function click(item: MenuItemConstructorOptions | undefined, event: KeyboardEvent): void {
-  item?.click?.({} as MenuItem, undefined, event);
+function click(item: MenuItemConstructorOptions | undefined, event: KeyboardEvent, checked?: boolean): void {
+  item?.click?.({ checked } as MenuItem, undefined, event);
 }
 
 describe('buildMenuTemplate (тест 1)', () => {
@@ -103,5 +103,44 @@ describe('buildMenuTemplate (тест 1)', () => {
     expect(labels).toContain('Go to file');
     expect(labels).toContain('Workspace 1');
     expect(labels).toContain('Workspace 9');
+  });
+});
+
+describe('buildMenuTemplate: выключатель агентов (задача 3.2a)', () => {
+  const parleyItems = (template: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] => {
+    const app = template.find((item) => item.label === 'Parley');
+    return app === undefined ? [] : submenuOf(app);
+  };
+
+  it('с agents в подменю Parley — флажок с id, подписью настроек и состоянием allowed, между разделителями перед Quit', () => {
+    for (const allowed of [true, false]) {
+      const items = parleyItems(buildMenuTemplate(() => {}, { allowed, set: () => {} }));
+      const index = items.findIndex((item) => item.id === AGENTS_MENU_ID);
+      expect(index).toBeGreaterThan(0);
+      expect(items[index]).toMatchObject({ id: 'browser-agents', type: 'checkbox', label: 'Let agents use the browser', checked: allowed });
+      expect(items[index - 1]?.type).toBe('separator');
+      expect(items[index + 1]?.type).toBe('separator');
+      expect(items[index + 2]?.role).toBe('quit');
+    }
+  });
+
+  it('click зовёт set с новым состоянием пункта', () => {
+    const set = vi.fn();
+    const item = parleyItems(buildMenuTemplate(() => {}, { allowed: true, set })).find((entry) => entry.id === AGENTS_MENU_ID);
+    click(item, {}, false);
+    expect(set).toHaveBeenLastCalledWith(false);
+    click(item, {}, true);
+    expect(set).toHaveBeenLastCalledWith(true);
+  });
+
+  it('без agents шаблон равен прежнему: пункта нет, остальные пункты те же', () => {
+    const plain = buildMenuTemplate(() => {});
+    expect(allItems(plain).some((item) => item.id === AGENTS_MENU_ID)).toBe(false);
+    const withAgents = parleyItems(buildMenuTemplate(() => {}, { allowed: true, set: () => {} })).filter((item) => item.id !== AGENTS_MENU_ID);
+    // Лишний разделитель — единственная разница с прежним подменю.
+    expect(withAgents.filter((item) => item.type !== 'separator').map((item) => item.role ?? item.label)).toEqual(
+      parleyItems(plain).filter((item) => item.type !== 'separator').map((item) => item.role ?? item.label),
+    );
+    expect(withAgents.length).toBe(parleyItems(plain).length + 1);
   });
 });

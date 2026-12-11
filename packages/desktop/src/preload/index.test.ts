@@ -327,6 +327,18 @@ describe('preload: последний статус и тема', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it('app.onUiChanged: событие app:ui-changed приходит подписчику с файлом целиком, отписка снимает его', async () => {
+    const bridge = await loadPreload();
+    const listener = vi.fn();
+    const off = bridge.app.onUiChanged(listener);
+    const ui = { version: 1, browser: { devtoolsHeight: null, agentsAllowed: false } };
+    emit('app:ui-changed', ui);
+    off();
+    emit('app:ui-changed', { ...ui, browser: { devtoolsHeight: 300, agentsAllowed: true } });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(ui);
+  });
+
   it('app.onUpdateState: подписчик получает состояние main сразу, событие app:update-state — дальше; отписка снимает его', async () => {
     const bridge = await loadPreload();
     const { ipcRenderer } = await import('electron');

@@ -85,6 +85,7 @@ const browserPageStateListeners = new Set<(state: ServicePageState) => void>();
 const browserPageFrameListeners = new Set<(frame: PageFrame) => void>();
 const browserDownloadSavedListeners = new Set<(event: SavedDownload) => void>();
 const windowFocusListeners = new Set<(focused: boolean) => void>();
+const uiChangedListeners = new Set<(ui: UiFile) => void>();
 const updateListeners = new Set<(state: UpdateState) => void>();
 const voiceProgressListeners = new Set<(progress: DownloadProgress) => void>();
 const assistantVoiceStateListeners = new Set<(state: TtsEngineState) => void>();
@@ -210,6 +211,10 @@ ipcRenderer.on('browser:download-saved', (_event, saved: SavedDownload) => {
 
 ipcRenderer.on('app:window-focus', (_event, focused: boolean) => {
   for (const listener of windowFocusListeners) listener(focused);
+});
+
+ipcRenderer.on('app:ui-changed', (_event, ui: UiFile) => {
+  for (const listener of uiChangedListeners) listener(ui);
 });
 
 const relaySetupListeners = new Set<(event: RelaySetupEvent) => void>();
@@ -392,6 +397,10 @@ const bridge = {
     onWindowFocus: (listener: (focused: boolean) => void) => {
       windowFocusListeners.add(listener);
       return () => windowFocusListeners.delete(listener);
+    },
+    onUiChanged: (listener: (ui: UiFile) => void) => {
+      uiChangedListeners.add(listener);
+      return () => uiChangedListeners.delete(listener);
     },
     titlebarDoubleClick: () => {
       ipcRenderer.send('app:titlebar-double-click');

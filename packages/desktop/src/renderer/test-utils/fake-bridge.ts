@@ -273,6 +273,8 @@ export interface FakeBridge extends ParleyBridge {
   emitCertCancel(e: BrowserCertCancel): void;
   /** Фокус окна macOS: событие `app:window-focus` слушателям `app.onWindowFocus` (кусок 9.2b). */
   emitWindowFocus(focused: boolean): void;
+  /** `ui.json` изменил main (выключатель агентов в меню): событие `app:ui-changed` слушателям `app.onUiChanged`. */
+  emitUiChanged(ui: UiFile): void;
   /** Ответ browser.pickStart; по умолчанию null. Отказ — объект с code, как у прочих отказов подставного моста. */
   setPickResult(answer: PickResult | null | IpcErrorInfo): void;
   /** Вызовы `browser.pickStart` и `browser.pickCancel` по порядку (кусок 9.3a). */
@@ -428,6 +430,7 @@ export function createFakeBridge(): FakeBridge {
   const certRequestListeners = new Set<(e: BrowserCertRequest) => void>();
   const certCancelListeners = new Set<(e: BrowserCertCancel) => void>();
   const windowFocusListeners = new Set<(focused: boolean) => void>();
+  const uiChangedListeners = new Set<(ui: UiFile) => void>();
   let voiceModels: VoiceModelId[] = [];
   let transcribeResult: TranscribeResult = { text: 'dictated text' };
   const voiceCalls: Array<{ method: string; args: unknown[] }> = [];
@@ -674,6 +677,10 @@ export function createFakeBridge(): FakeBridge {
     },
     emitWindowFocus: (focused) => {
       for (const listener of windowFocusListeners) listener(focused);
+    },
+    emitUiChanged: (next) => {
+      ui = normalizeUi(next);
+      for (const listener of uiChangedListeners) listener(next);
     },
     setPickResult: (answer) => {
       pickAnswer = answer;
@@ -1172,6 +1179,10 @@ export function createFakeBridge(): FakeBridge {
       onWindowFocus: (listener) => {
         windowFocusListeners.add(listener);
         return () => windowFocusListeners.delete(listener);
+      },
+      onUiChanged: (listener) => {
+        uiChangedListeners.add(listener);
+        return () => uiChangedListeners.delete(listener);
       },
       titlebarDoubleClick: () => {
         titlebarDoubleClicks.push(titlebarDoubleClicks.length);
