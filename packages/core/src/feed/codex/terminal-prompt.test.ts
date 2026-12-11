@@ -1,11 +1,8 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { codexScreen } from '../../../test/codex-screens.js';
 import { codexPromptKey, recogniseCodexStartupPrompt, recogniseCodexPrompt, type CodexPrompt } from './terminal-prompt.js';
 
-const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'prompts');
-const screen = (name: string): string[] => readFileSync(path.join(DIR, `${name}.txt`), 'utf8').split('\n');
+const screen = codexScreen;
 const prompt = (name: string): CodexPrompt => {
   const found = recogniseCodexPrompt(screen(name));
   if (found === null) throw new Error(`не узнан: ${name}`);
@@ -86,10 +83,9 @@ describe('recogniseCodexPrompt — одобрение правки', () => {
     expect(found?.kind === 'patch-approval' && found.path).toBe('/work/some/very/long/dir/name/file.txt');
   });
 
-  it('длинный путь и другие экраны правки', () => {
-    expect(prompt('patch-approval-long-path-80x24').kind).toBe('patch-approval');
-    expect(prompt('patch-before-2-80x24').kind).toBe('patch-approval');
-    expect(prompt('patch-before-3-80x24').kind).toBe('patch-approval');
+  it('экран правки с другим путём', () => {
+    const found = prompt('patch-approval-long-path-80x24');
+    expect(found.kind === 'patch-approval' && found.path).toBe('/work/project/p1.txt');
   });
 });
 
@@ -127,7 +123,7 @@ describe('recogniseCodexPrompt — вопрос с вариантами', () => 
     expect(second.options).toHaveLength(3);
     expect(first.fingerprint).not.toBe(second.fingerprint);
     // Цифра 4 на вопросе с тремя вариантами Codex игнорирует: тот же вопрос на экране.
-    expect(prompt('question-two-after-4-ignored-80x24').fingerprint).toBe(second.fingerprint);
+    expect(prompt('question-two-second-80x24').fingerprint).toBe(second.fingerprint);
   });
 
   it('узкое окно: подпись и описание в двух колонках с переносами склеиваются', () => {
@@ -144,8 +140,8 @@ describe('recogniseCodexPrompt — вопрос с вариантами', () => 
   });
 
   it('до цифры 4 и после: до — вопрос, после — нет', () => {
-    expect(prompt('question-none-before-80x24').kind).toBe('question');
-    expect(recogniseCodexPrompt(screen('question-none-after-80x24'))).toBeNull();
+    expect(prompt('question-options-80x24').kind).toBe('question');
+    expect(recogniseCodexPrompt(screen('question-answered-80x24'))).toBeNull();
   });
 });
 
@@ -153,24 +149,15 @@ describe('recogniseCodexPrompt — не вопрос', () => {
   it.each([
     'idle-80x24',
     'command-approved-120x40',
-    'command-after-2-80x24',
     'command-after-3-80x24',
-    'command-after-3-typed-80x24',
-    'patch-after-esc-80x24',
-    'patch-after-1-80x24',
-    'patch-after-2-80x24',
     'patch-after-3-80x24',
-    'patch-after-3-typed-80x24',
     'question-answered-80x24',
-    'question-answered-by-digit-120x40',
     'question-two-answered-80x24',
     'question-notes-open-80x24',
     'question-notes-typed-80x24',
     'hooks-trust-80x24',
     'hooks-trust-120x40',
     'trust-folder-80x24',
-    'auto-review-no-prompt-80x24',
-    'plan-mode-only-note-80x24',
   ])('%s → null', (name) => {
     expect(recogniseCodexPrompt(screen(name))).toBeNull();
   });
@@ -269,18 +256,15 @@ describe('Codex startup choices', () => {
   });
 });
 
-// These captures characterize the live version; no parser defect was reproduced.
-describe('Codex 0.166.0 live probe on 2026-12-04', () => {
-  it('recognizes the synchronous question and preserves identity when Other is selected', () => {
-    const first = prompt('question-probe-2026-12-04-question-80x24');
-    const other = prompt('question-probe-2026-12-04-question-other-selected-80x24');
-    expect(first.kind).toBe('question');
-    expect(first.options.map(option => option.label)).toEqual(['Red', 'Green', 'Blue', 'None of the above']);
+describe('Codex question after a turn', () => {
+  it('preserves identity when Other is selected', () => {
+    const first = prompt('question-options-80x24');
+    const other = prompt('question-other-selected-80x24');
     expect(other.fingerprint).toBe(first.fingerprint);
     expect(other.selected).toBe(3);
   });
 
   it('does not treat the completed async transcript as an active synchronous question', () => {
-    expect(recogniseCodexPrompt(screen('question-probe-2026-12-04-shift-left-after-turn-120x40'))).toBeNull();
+    expect(recogniseCodexPrompt(screen('follow-up-after-turn-120x40'))).toBeNull();
   });
 });

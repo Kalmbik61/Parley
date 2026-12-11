@@ -1,17 +1,14 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { codexScreen } from '../../../test/codex-screens.js';
 import { emptyFeedState } from '../reduce.js';
 import type { FeedPermissionCard, FeedQuestionCard } from '../types.js';
 import { applyCodexHookEvent } from './apply-codex-hook.js';
 import { applyCodexTerminalPrompt } from './apply-terminal-prompt.js';
 import { recogniseCodexPrompt, type CodexPrompt } from './terminal-prompt.js';
 
-const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'prompts');
 const AT = '2026-11-18T12:00:00.000Z';
 const prompt = (name: string): CodexPrompt => {
-  const found = recogniseCodexPrompt(readFileSync(path.join(DIR, `${name}.txt`), 'utf8').split('\n'));
+  const found = recogniseCodexPrompt(codexScreen(name));
   if (found === null) throw new Error(`не узнан: ${name}`);
   return found;
 };
