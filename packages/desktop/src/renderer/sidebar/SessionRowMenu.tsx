@@ -24,9 +24,12 @@ import type { SessionStatus, WorkSession } from '@parley/core';
 import { liveStatus } from '@parley/core/session-state';
 import { HOST_ERROR_REASONS } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
+import { ownerKey } from '../../shared/browser-panels.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import type { TabSpec } from '../../shared/layout-types.js';
 import { errorText, S, startErrorText } from '../../shared/strings.js';
+import { pausePanel } from '../browser/panel/actions.js';
+import { useServicePages } from '../browser/panel/service-feed.js';
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog.js';
 import { fileTabIds } from '../files/close-guard.js';
 import { tabId } from '../layout/ids.js';
@@ -85,6 +88,8 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
   const canSwitch = useHostSupports('sessions.switchAgent');
   // Провайдера сессии нет в списке окна (удалён): пункт подсвечен. Пока список не пришёл, судить рано.
   const providerMissing = useProviderMissing(session.provider);
+  // Панель браузера сессии (страницы сервиса): пункт паузы есть, только когда в ней есть страницы.
+  const browser = useServicePages((state) => state.panels[workKey]?.[ownerKey({ kind: 'session', sessionId: session.id })]);
   const status = liveStatus(session);
   const closed = session.lifecycle === 'closed';
   // Сессии движка autonomous заменять нельзя (спека 6.7); подсвечены те, кому нужен другой аккаунт.
@@ -224,6 +229,14 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
               }}
             >
               {S.sidebar.sessionMenu.copyWorktreePath}
+            </ContextMenuItem>
+          ) : null}
+          {browser !== undefined && browser.pages > 0 ? (
+            <ContextMenuItem
+              data-session-action="pause-agents"
+              onSelect={() => pausePanel(workKey, { kind: 'session', sessionId: session.id }, !browser.paused)}
+            >
+              {browser.paused ? S.browser.panel.resumeAgents : S.browser.panel.pauseAgents}
             </ContextMenuItem>
           ) : null}
           <ContextMenuSeparator />

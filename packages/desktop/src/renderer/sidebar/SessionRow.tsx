@@ -12,6 +12,9 @@
  * (`--color-text`): в приглушённом поддереве (done-карточка, закрытая строка) основной цвет сайдбара уже
  * равен вторичному, и подмена «вторичный := основной» на hover ничего не меняла (правки ревью куска 2).
  *
+ * Браузер сессии на пути страниц сервиса: глобус (`data-agent-browsing`), пока агент недавно работал в её панели, и значок паузы
+ * (`data-agents-paused`) у панели на паузе со страницами; без этого пути панелей нет, и строка прежняя.
+ *
  * Живой сессии, которой нужен человек (`need`), слово состояния заменяет слово причины (`approval`, `limit · 19:27`,
  * `starting`…; `attention/derive.ts#needLabel`), а тултип строки добавляет обрамление и `detail` (спека застрявших 7.3).
  *
@@ -61,14 +64,16 @@
  */
 
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
-import { GitBranch, Mail } from 'lucide-react';
+import { GitBranch, Globe, Mail, Pause } from 'lucide-react';
 import { useDndContext, useDraggable } from '@dnd-kit/core';
 import type { WorkSession } from '@parley/core';
 import { sessionDotStateWithNeed } from '@parley/core/session-state';
 import type { ParleyBridge } from '../../shared/bridge.js';
+import { ownerKey } from '../../shared/browser-panels.js';
 import { S, sessionStateText } from '../../shared/strings.js';
 import { needTooltip, sessionAttention, sessionNeed } from '../attention/derive.js';
 import { openAgentInPanel } from '../agents/open-agents.js';
+import { agentBrowsing, useServicePages } from '../browser/panel/service-feed.js';
 import { AgentIcon } from '../components/AgentIcon.js';
 import { AgentsBadge } from '../components/AgentsBadge.js';
 import { AgentStateDot } from '../components/AgentStateDot.js';
@@ -171,6 +176,9 @@ export const SessionRow = memo(function SessionRow({
   // `aria-selected` и рамка поверх подкраски needs-you/unseen. Подписка вернёт новое значение,
   // только когда членство строки в наборе сменилось (строка — `memo`).
   const multi = useMultiSelectionStore((state) => state.ids.includes(selectionId({ workKey, kind: 'session', id: session.id })));
+  // Браузер сессии (страницы сервиса): сам объект панели, он меняется, только когда меняются его поля, — строка (`memo`)
+  // не перерисовывается зря. Без пути страниц сервиса панелей нет, и отметок нет.
+  const browser = useServicePages((state) => state.panels[workKey]?.[ownerKey({ kind: 'session', sessionId: session.id })]);
 
   // Тултип под своим управлением (раунд исправлений 1 куска 3.3, ревью B, находка 1): после
   // перетаскивания соседней строки наведение показывало тултип перетащенной. Строка —
@@ -400,6 +408,22 @@ export const SessionRow = memo(function SessionRow({
               className="inline-flex shrink-0 animate-pulse text-accent-700 motion-reduce:animate-none"
             >
               <Mail className="size-[11px]" aria-hidden="true" />
+            </span>
+          ) : null}
+          {agentBrowsing(browser, now.getTime()) ? (
+            <span data-agent-browsing role="img" title={S.sidebar.agentBrowsing} aria-label={S.sidebar.agentBrowsing} className="inline-flex shrink-0 text-accent-700">
+              <Globe className="size-[11px]" aria-hidden="true" />
+            </span>
+          ) : null}
+          {browser !== undefined && browser.paused && browser.pages > 0 ? (
+            <span
+              data-agents-paused
+              role="img"
+              title={S.sidebar.agentsPaused}
+              aria-label={S.sidebar.agentsPaused}
+              className="inline-flex shrink-0 text-work-sidebar-muted-foreground"
+            >
+              <Pause className="size-[11px]" aria-hidden="true" />
             </span>
           ) : null}
           {providerMissing && !closed ? (

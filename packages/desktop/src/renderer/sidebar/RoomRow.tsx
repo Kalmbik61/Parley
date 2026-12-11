@@ -56,12 +56,14 @@
 
 import { displayLocale } from '../../shared/app-locale.js';
 import { useState } from 'react';
-import { ChevronDown, Hash } from 'lucide-react';
+import { ChevronDown, Globe, Hash, Pause } from 'lucide-react';
 import type { WorkSession } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
+import { ownerKey } from '../../shared/browser-panels.js';
 import { providerName, S } from '../../shared/strings.js';
 import { roomAwaitsDecision, sessionNeed } from '../attention/derive.js';
+import { agentBrowsing, useServicePages } from '../browser/panel/service-feed.js';
 import { AgentIcon } from '../components/AgentIcon.js';
 import { AgentStateDot } from '../components/AgentStateDot.js';
 import { useLayoutStore } from '../layout/store.js';
@@ -176,6 +178,8 @@ export function RoomRow({
   // Цель броска сессии (кусок 7, 2.5, `rooms.addMember`): вся строка, вместе со строками участников.
   const { setNodeRef: setDropRef, over } = useSidebarDropTarget(workKey, { kind: 'room-row', roomId: room.id });
   const [renaming, setRenaming] = useState(false);
+  // Браузер комнаты (страницы сервиса): без пути страниц сервиса панелей нет, и отметок нет.
+  const browser = useServicePages((state) => state.panels[workKey]?.[ownerKey({ kind: 'room', roomId: room.id })]);
 
   const selected = tab === 'selected';
   const expanded = override ?? tab !== null;
@@ -305,6 +309,22 @@ export function RoomRow({
           <span className={cn('min-w-0 flex-1 truncate', bold ? 'font-bold' : 'font-normal')}>{title}</span>
         )}
         {plan ? <span data-room-plan-progress="" className="shrink-0 text-[11px]" title={planProgress(plan)}>{planProgress(plan)}</span> : null}
+        {agentBrowsing(browser, now.getTime()) ? (
+          <span data-agent-browsing role="img" title={S.sidebar.agentBrowsing} aria-label={S.sidebar.agentBrowsing} className="inline-flex shrink-0 text-accent-700">
+            <Globe className="size-[11px]" aria-hidden="true" />
+          </span>
+        ) : null}
+        {browser !== undefined && browser.paused && browser.pages > 0 ? (
+          <span
+            data-agents-paused
+            role="img"
+            title={S.sidebar.agentsPaused}
+            aria-label={S.sidebar.agentsPaused}
+            className="inline-flex shrink-0 text-work-sidebar-muted-foreground"
+          >
+            <Pause className="size-[11px]" aria-hidden="true" />
+          </span>
+        ) : null}
         {word !== '' ? (
           <span className={cn('shrink-0 text-[11px]', needsYou ? 'text-accent-800' : 'text-neutral-800')}>{word}</span>
         ) : row.archived ? null : (
