@@ -1898,7 +1898,7 @@ describe('канал агента — только для main (этап B2, с�
     expect(connection.call).toHaveBeenCalledWith('works.list', {});
   });
 
-  it('forwardHostToWindow не пересылает странице browser.agentOp; прочие события — пересылает', () => {
+  it('forwardHostToWindow не пересылает странице browser.agentOp и browser.agentOpCancel; прочие события — пересылает', () => {
     const captured: { listener?: (message: unknown) => void } = {};
     const connection = {
       onEvent: (listener: (message: unknown) => void) => {
@@ -1911,6 +1911,7 @@ describe('канал агента — только для main (этап B2, с�
     const window = { isDestroyed: () => false, webContents: { send: (channel: string, data: unknown) => sent.push([channel, data]) } };
     forwardHostToWindow(connection, window as unknown as BrowserWindow);
     captured.listener?.({ event: 'browser.agentOp', data: { opId: 'op-1', args: { url: 'http://localhost:5173/' } } });
+    captured.listener?.({ event: 'browser.agentOpCancel', data: { opId: 'op-1' } });
     captured.listener?.({ event: 'wake.changed', data: { paused: true } });
     expect(sent).toEqual([['host:event', { event: 'wake.changed', data: { paused: true } }]]);
   });

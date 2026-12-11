@@ -1468,8 +1468,8 @@ export function forwardHostToWindow(
   const { events } = options;
   const unsubEvent = connection.onEvent((message) => {
     if (window.isDestroyed()) return;
-    // Операция агента — дело main (`answerBrowserAgentOps`): странице окна её аргументы не нужны.
-    if (message.event === 'browser.agentOp' || message.event === 'works.invalidated') return;
+    // Операция агента и её отмена — дело main (`answerBrowserAgentOps`): странице окна их содержимое не нужно.
+    if (message.event === 'browser.agentOp' || message.event === 'browser.agentOpCancel' || message.event === 'works.invalidated') return;
     if (events !== undefined && !events.has(message.event)) return;
     if (options.island && message.event === 'activity.changed') {
       window.webContents.send('host:event', { ...message, data: projectIslandActivity(message.data as IslandActivityEntry) });
