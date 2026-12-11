@@ -128,6 +128,42 @@ describe('DelegateDialog', () => {
     expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'parley:my-role' }, provider: 'qwen', worktree: true });
   });
 
+  it('own (11.5): агент own в Your agents, когда режим готов; вместо флажка worktree — строка о копии, worktree: false', async () => {
+    customAgents();
+    answers['agents.list'] = { ...(answers['agents.list'] as object), modesReady: ['reads', 'session', 'own'] };
+    const ok = { ok: true } as const;
+    answers['providers.list'] = { providers: [
+      { id: 'claude', label: 'Claude', available: true, agentModes: { reads: ok, session: ok, own: ok } },
+      { id: 'qwen', label: 'Qwen', available: true, agentModes: { reads: ok, session: ok, own: { ok: false, reason: 'Qwen cannot work on its own.' } } },
+    ] } satisfies Result<'providers.list'>;
+    await open();
+    expect(document.querySelector('[data-delegate-field="worktree"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Isolated/ }));
+    expect(screen.getByRole('button', { name: /Isolated/ }).textContent).toContain(S.parleyAgents.modes.own);
+    expect(document.querySelector('[data-delegate-field="worktree"]')).toBeNull();
+    expect(screen.getByText(S.board.dispatch.ownCopy)).toBeTruthy();
+    const provider = document.querySelector<HTMLSelectElement>('[data-delegate-field="provider"]')!;
+    expect([...provider.options].map(option => option.value)).toEqual(['claude']);
+    expect(screen.getByText('Qwen: Qwen cannot work on its own.')).toBeTruthy();
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'parley:isolated' }, provider: 'claude', worktree: false });
+  });
+
+  it('own (11.5): без допущенного провайдера Delegate выключен, причины хоста видны', async () => {
+    customAgents();
+    answers['agents.list'] = { ...(answers['agents.list'] as object), modesReady: ['reads', 'session', 'own'] };
+    const ok = { ok: true } as const;
+    answers['providers.list'] = { providers: [
+      { id: 'claude', label: 'Claude', available: true, agentModes: { reads: ok, session: ok, own: { ok: false, reason: 'Update Claude Code to 2.1.345 or newer.' } } },
+    ] } satisfies Result<'providers.list'>;
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /Isolated/ }));
+    expect(screen.getByText('Claude: Update Claude Code to 2.1.345 or newer.')).toBeTruthy();
+    expect((document.querySelector('[data-card-action="delegate-go"]') as HTMLButtonElement).disabled).toBe(true);
+    await go();
+    expect(delegateCall()).toBeUndefined();
+  });
+
   it('без провайдера с agentModes для агента запуск выключен; выбор роли возвращает обычных провайдеров', async () => {
     customAgents();
     answers['providers.list'] = { providers: [{ id: 'claude', label: 'Claude', available: true }] };

@@ -10,6 +10,7 @@ import { S } from '../../shared/strings.js';
 import { BLOCK_BODY } from './block-style.js';
 import { makeRun } from './fixtures.js';
 import { ActivityRuns, RunsList } from './RunsList.js';
+import { CardRunDetails } from './CardRunDetails.js';
 import { runStateText } from './run-text.js';
 
 const R = S.parleyAgents.runs;
@@ -186,5 +187,39 @@ it('запись карточки открывает карточку, исто�
     focus.mockRestore();
     useDispatchStore.setState({ rows: oldDispatch });
     useBoardStore.setState({ slots: oldSlots });
+  }
+});
+
+it('own (11.5): у живой записи агента own в Runs нет Open session; законченная его показывает', () => {
+  const ref = { projectPath: '/work', workId: 'w-1', sessionId: 's-2' };
+  const startedAt = '2026-12-07T10:00:00.000Z';
+  const item: AgentActivityItem = {
+    kind: 'card', id: 'bd9', agent: 'bug-fixer', title: 'Fix the flaky test', source: { kind: 'run' }, state: 'running',
+    startedAt, cardId: 'b-014', sessionRef: ref,
+  };
+  const dispatch: DispatchView = {
+    id: item.id, cardProjectPath: '/board', workProjectPath: ref.projectPath, workId: ref.workId,
+    cardId: 'b-014', trigger: 'run', target: { kind: 'role', role: 'parley:bug-fixer' },
+    provider: 'claude', model: null, worktree: false, prompt: '', state: 'running', reason: null, detail: '',
+    startAt: startedAt, attempts: 1, label: 'S08', runRef: 'w-1/s-2', lastSeenAt: null,
+    doneAt: null, createdAt: startedAt, updatedAt: startedAt,
+    agent: { stem: 'bug-fixer', name: 'Bug fixer', color: 'olive', mode: 'own' },
+  };
+  const oldDispatch = useDispatchStore.getState().rows;
+  const C = R.activity.card;
+  try {
+    useDispatchStore.setState({ rows: new Map([['/board', [dispatch]]]) });
+    render(<CardRunDetails item={item} agentName="Bug fixer" sourceLabel="Run" onClose={() => {}} />);
+    expect(screen.queryByRole('button', { name: C.openSession })).toBeNull();
+    cleanup();
+    useDispatchStore.setState({ rows: new Map([['/board', [{ ...dispatch, state: 'capturing' }]]]) });
+    render(<CardRunDetails item={item} agentName="Bug fixer" sourceLabel="Run" onClose={() => {}} />);
+    expect(screen.queryByRole('button', { name: C.openSession })).toBeNull();
+    cleanup();
+    useDispatchStore.setState({ rows: new Map([['/board', [{ ...dispatch, state: 'done', branch: 'agent/b-014-1', filesChanged: 3 }]]]) });
+    render(<CardRunDetails item={{ ...item, state: 'done', endedAt: startedAt }} agentName="Bug fixer" sourceLabel="Run" onClose={() => {}} />);
+    expect(screen.getByRole('button', { name: C.openSession })).toBeTruthy();
+  } finally {
+    useDispatchStore.setState({ rows: oldDispatch });
   }
 });

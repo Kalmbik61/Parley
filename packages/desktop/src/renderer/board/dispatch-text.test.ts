@@ -1,11 +1,11 @@
 // @vitest-environment node
-import { BOARD_ATTEMPTS_MAX, BOARD_RETRIES_MAX } from '@parley/core';
+import { BOARD_ATTEMPTS_MAX, BOARD_RETRIES_MAX, OWN_NOTHING_CHANGED as CORE_NOTHING_CHANGED } from '@parley/core';
 import type { DispatchReason } from '@parley/core';
 import type { DispatchView } from '@parley/protocol';
 import { describe, expect, it } from 'vitest';
 import { collaborationStrings } from '../../shared/catalogs/collaboration.js';
 import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { ATTEMPTS_MAX, RETRIES_MAX, cardAgentOutcome, cardDispatch, countdown, countdownProgress, dispatchHistory, dispatchLine, roleName, waitLine } from './dispatch-text.js';
+import { ATTEMPTS_MAX, OWN_NOTHING_CHANGED, RETRIES_MAX, cardAgentOutcome, isOwnLive, ownResult, cardDispatch, countdown, countdownProgress, dispatchHistory, dispatchLine, roleName, waitLine } from './dispatch-text.js';
 
 const NOW = new Date('2026-12-08T10:00:00Z');
 const row = (patch: Partial<DispatchView> = {}): DispatchView => ({
@@ -19,6 +19,35 @@ describe('копии пределов', () => {
   it('совпадают с ядром', () => {
     expect(ATTEMPTS_MAX).toBe(BOARD_ATTEMPTS_MAX);
     expect(RETRIES_MAX).toBe(BOARD_RETRIES_MAX);
+    expect(OWN_NOTHING_CHANGED).toBe(CORE_NOTHING_CHANGED);
+  });
+});
+
+describe('итог и живость записи own (11.5)', () => {
+  const own = { stem: 'bug-fixer', name: 'Bug fixer', color: 'olive', mode: 'own' } as const;
+  const session = { ...own, mode: 'session' } as const;
+
+  it('ownResult: ветка, refs/parley при branch-exists, Nothing changed; не own и не done — ничего', () => {
+    expect(ownResult(row({ agent: own, state: 'done', branch: 'agent/b-012-1', filesChanged: 3 }))).toEqual({ kind: 'branch', name: 'agent/b-012-1', files: 3 });
+    expect(ownResult(row({ agent: own, state: 'done', reason: 'branch-exists', branch: 'refs/parley/agent-copies/bd7-1', filesChanged: 1 })))
+      .toEqual({ kind: 'kept', name: 'refs/parley/agent-copies/bd7-1', files: 1 });
+    expect(ownResult(row({ agent: own, state: 'done', detail: OWN_NOTHING_CHANGED, branch: null, filesChanged: 0 }))).toEqual({ kind: 'nothing' });
+    expect(ownResult(row({ agent: own, state: 'done' }))).toBeNull();
+    expect(ownResult(row({ agent: own, state: 'capturing', branch: 'agent/b-012-1' }))).toBeNull();
+    expect(ownResult(row({ agent: session, state: 'done', branch: 'agent/b-012-1', filesChanged: 3 }))).toBeNull();
+    expect(ownResult(null)).toBeNull();
+  });
+
+  it('isOwnLive: живые состояния own, включая capturing; законченные и session — нет', () => {
+    for (const state of ['waiting', 'starting', 'running', 'needs-you', 'returning', 'capturing'] as const) {
+      expect(isOwnLive(row({ agent: own, state })), state).toBe(true);
+    }
+    for (const state of ['done', 'failed', 'cancelled', 'expired'] as const) {
+      expect(isOwnLive(row({ agent: own, state })), state).toBe(false);
+    }
+    expect(isOwnLive(row({ agent: session, state: 'running' }))).toBe(false);
+    expect(isOwnLive(row({ agent: null, state: 'running' }))).toBe(false);
+    expect(isOwnLive(null)).toBe(false);
   });
 });
 

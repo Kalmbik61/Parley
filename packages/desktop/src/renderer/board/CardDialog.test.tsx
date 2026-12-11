@@ -168,6 +168,48 @@ describe('Card side panel', () => {
     expect(actions.moveCard).toHaveBeenCalledWith(bridge, activeCard, 'backlog');
   });
 
+  const fixer = { stem: 'bug-fixer', name: 'Bug fixer', color: 'olive', mode: 'own' } as const;
+
+  it('own (11.5): у живой записи нет Open session, только Stop с подтверждением; session остаётся открываемой', async () => {
+    const ref = { projectPath: '/p', workId: 'w-01', sessionId: 's-01' };
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Bug fixer')] })] });
+    putDispatch({ agent: fixer, state: 'running', target: { kind: 'role', role: 'parley:bug-fixer' }, attempts: 1, label: 'S01', runRef: 'w-01/s-01' });
+    bridge.call.mockResolvedValue(undefined);
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'in-progress' }} target={null} onClose={vi.fn()} />);
+    expect(screen.getByText('Claude · Works on its own')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: S.board.openSession })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: S.board.stopRun }));
+    expect(screen.getByText(S.board.stopRunConfirm)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: S.board.stopRun }).at(-1)!);
+    await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('sessions.close', { ref }));
+    expect(focus.applyFocusTarget).not.toHaveBeenCalled();
+  });
+
+  it('own (11.5): starting — Stop отменяет запись, Open session нет; capturing — «Collecting the changes…» без кнопок', () => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Bug fixer')] })] });
+    putDispatch({ agent: fixer, state: 'starting', target: { kind: 'role', role: 'parley:bug-fixer' }, runRef: 'w-01/s-01' });
+    render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: S.board.openSession })).toBeNull();
+    expect(screen.getByRole('button', { name: S.board.stopRun })).toBeTruthy();
+    cleanup();
+    putDispatch({ agent: fixer, state: 'capturing', target: { kind: 'role', role: 'parley:bug-fixer' }, attempts: 1, runRef: 'w-01/s-01' });
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'review' }} target={null} onClose={vi.fn()} />);
+    expect(document.querySelector('[data-board-dispatch="capturing"]')!.textContent).toBe(S.board.dispatch.capturing);
+    expect(screen.queryByRole('button', { name: S.board.openSession })).toBeNull();
+    expect(screen.queryByRole('button', { name: S.board.stopRun })).toBeNull();
+  });
+
+  it('own (11.5): итог в панели — ветка, число файлов и копирование имени', () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    putDispatch({ agent: fixer, state: 'done', target: { kind: 'role', role: 'parley:bug-fixer' }, attempts: 1, branch: 'agent/b-001-1', filesChanged: 3 });
+    render(<CardDialog bridge={bridge} card={{ ...card(), state: 'review' }} target={null} onClose={vi.fn()} />);
+    const line = document.querySelector('[data-board-branch="branch"]') as HTMLElement;
+    expect(line.textContent).toBe(`${S.board.dispatch.branch}agent/b-001-13 files changed`);
+    fireEvent.click(screen.getByRole('button', { name: S.board.dispatch.copyName }));
+    expect(writeText).toHaveBeenCalledWith('agent/b-001-1');
+  });
+
   it('показывает обычную роль и её историю без аватара агента', () => {
     putDispatch({ agent: null });
     render(<CardDialog bridge={bridge} card={card()} target={null} onClose={vi.fn()} />);

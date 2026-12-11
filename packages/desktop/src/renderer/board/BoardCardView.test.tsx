@@ -256,6 +256,60 @@ describe('BoardCardView · диспетчер', () => {
     expect(names()).toEqual(['accept', 'return']);
   });
 
+  const fixer = { stem: 'bug-fixer', name: 'Bug fixer', color: 'olive', mode: 'own' } as const;
+  const session: TargetInfo = { label: 'S01', word: '', gone: false, focus: { kind: 'session', ref: { projectPath: '/p', workId: 'w-01', sessionId: 's-01' } } };
+
+  it('own (11.5): итог — строка ветки с числом файлов и копированием имени; длинное имя обрезается с подсказкой', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const name = 'agent/b-001-1';
+    put([record({ agent: fixer, state: 'done', runRef: 'w-01/s-01', branch: name, filesChanged: 3 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={live} onOpen={vi.fn()} /></ul>);
+    const line = document.querySelector('[data-board-branch="branch"]')!;
+    expect(line.textContent).toBe(`${S.board.dispatch.branch}${name}3 files changed`);
+    const code = line.querySelector('[data-board-branch-name]')!;
+    expect(code.className).toContain('truncate');
+    expect(code.getAttribute('title')).toBe(name);
+    fireEvent.click(within(line as HTMLElement).getByRole('button', { name: S.board.dispatch.copyName }));
+    expect(writeText).toHaveBeenCalledWith(name);
+    expect(await within(line as HTMLElement).findByRole('button', { name: S.board.dispatch.copied })).toBeTruthy();
+  });
+
+  it('own (11.5): ветка уже была — ссылка refs/parley/… с подписью; ничего не изменилось — Nothing changed; 1 файл — единственное число', () => {
+    const ref = 'refs/parley/agent-copies/bd7-1';
+    put([record({ agent: fixer, state: 'done', reason: 'branch-exists', branch: ref, filesChanged: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review')} target={null} onOpen={vi.fn()} /></ul>);
+    const kept = document.querySelector('[data-board-branch="kept"]')!;
+    expect(kept.textContent).toContain(`${S.board.dispatch.branchKept}${ref}`);
+    expect(kept.textContent).toContain('1 file changed');
+    expect(kept.textContent).toContain(S.board.dispatch.branchKeptHint);
+    cleanup();
+    put([record({ agent: fixer, state: 'done', detail: 'Nothing changed', branch: null, filesChanged: 0 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-branch="nothing"]')!.textContent).toBe(S.board.dispatch.nothingChanged);
+    cleanup();
+    // Итог агента `session` строки ветки не имеет.
+    put([record({ agent: mira, state: 'done', branch: 'agent/b-001-1', filesChanged: 2 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review')} target={null} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-branch]')).toBeNull();
+  });
+
+  it('own (11.5): capturing — «Collecting the changes…»; живая запись own не ведёт в сессию, session ведёт', () => {
+    put([record({ agent: fixer, state: 'capturing', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
+    expect(document.querySelector('[data-board-dispatch="capturing"]')!.textContent).toBe(S.board.dispatch.capturing);
+    expect(screen.queryByRole('button', { name: 'S01' })).toBeNull();
+    expect(document.querySelector('[data-board-target="own"]')!.textContent).toBe('S01');
+    cleanup();
+    put([record({ agent: fixer, state: 'running', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
+    expect(screen.queryByRole('button', { name: 'S01' })).toBeNull();
+    cleanup();
+    put([record({ agent: mira, state: 'running', runRef: 'w-01/s-01', attempts: 1 })]);
+    render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
+    expect(screen.getByRole('button', { name: 'S01' })).toBeTruthy();
+  });
+
   it('пунктирная кнопка без записи открывает существующий Delegate', async () => {
     put([]);
     bridge.call.mockResolvedValue({ providers: [], agents: [], roles: [], entries: [] });

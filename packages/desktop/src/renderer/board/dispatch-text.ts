@@ -7,8 +7,29 @@ import { relativeTimeAgo } from '../lib/relative-time.js';
 /** Копии `ATTEMPTS_MAX` и `BOARD_RETRIES_MAX` ядра: окно не тянет корень `@parley/core`; тест сверяет значения. */
 export const ATTEMPTS_MAX = 3;
 export const RETRIES_MAX = 5;
+/** Копия `OWN_NOTHING_CHANGED` ядра: так хост пишет `detail` записи `own`, захват которой не нашёл изменений. */
+export const OWN_NOTHING_CHANGED = 'Nothing changed';
 const LIVE = new Set<DispatchView['state']>(['waiting', 'starting', 'running', 'needs-you', 'returning', 'capturing']);
 const ENDED = new Set<DispatchView['state']>(['failed', 'expired', 'cancelled']);
+
+/**
+ * Живая запись агента `own` (Р10, «Любой вопрос — это остановка»): человек её не открывает — только «Stop». Иначе он ответил бы
+ * на вопрос, который хост ещё не успел превратить в остановку.
+ */
+export const isOwnLive = (row: DispatchView | null | undefined): boolean => row != null && row.agent?.mode === 'own' && LIVE.has(row.state);
+
+/** Итог `own` (задача 11.4): ветка в проекте, ссылка `refs/parley/…`, когда ветка уже была, или «ничего не изменилось». */
+export type OwnResult =
+  | { kind: 'branch' | 'kept'; name: string; files: number }
+  | { kind: 'nothing' };
+
+export function ownResult(row: DispatchView | null | undefined): OwnResult | null {
+  if (row == null || row.state !== 'done' || row.agent?.mode !== 'own') return null;
+  if (row.branch != null && row.branch !== '') {
+    return { kind: row.reason === 'branch-exists' ? 'kept' : 'branch', name: row.branch, files: row.filesChanged ?? 0 };
+  }
+  return row.detail === OWN_NOTHING_CHANGED ? { kind: 'nothing' } : null;
+}
 
 /** Итог, только если последняя завершённая запись карточки принадлежит агенту. */
 export function cardAgentOutcome(rows: readonly DispatchView[], cardId: string | null): DispatchView | null {
@@ -126,7 +147,7 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
       return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
     case 'returning': return S.board.dispatch.failed(`${reasonText(row)}. ${S.board.dispatch.returnFailed}`);
-    // Агент `own` сдал работу: хост собирает копию в ветку (задача 11.4); строку ветки покажет 11.5.
+    // Агент `own` сдал работу: хост собирает копию в ветку (задача 11.4); строку ветки показывает `BranchLine`.
     case 'capturing': return strings.capturing;
     case 'failed':
       if (row.reason === 'return-failed') return S.board.dispatch.failed(`${row.detail === '' ? '' : `${returnCause(row.detail)}. `}${S.board.dispatch.returnFailed}`);
