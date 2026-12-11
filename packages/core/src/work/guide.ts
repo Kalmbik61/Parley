@@ -1,4 +1,3 @@
-
 /**
  * Второй слой гида для агента: подробный текст по запросу. Отдаётся
  * инструментом `read_guide` MCP-сервера — ресурсом его сделать нельзя, у
@@ -816,14 +815,13 @@ export function guide(options: boolean | GuideOptions = {}): string {
 }
 
 function sectionText(section: GuideSection, { skillNavigator = false }: GuideOptions): string {
-  const base = section.text;
-  if (!skillNavigator) return base;
+  if (!skillNavigator) return section.text;
   const hint = section.topic === 'tools'
     ? 'find_skill searches native skills by task words, if needed. An empty result or an unverified loading route is valid: continue without a skill, or use the full native CLI list. Load a match only by the native route in its result; your role and permissions take precedence.'
     : section.topic === 'lead'
       ? 'Before proposing a plan, you may use find_skill with query and for (a participant session id in this workspace) to check which native skills fit their task. This is optional: a skill may be unnecessary, or its loading route unavailable.'
       : '';
-  return hint ? `${base}\n\n${hint}` : base;
+  return hint ? `${section.text}\n\n${hint}` : section.text;
 }
 
 /** Default guide has no navigator hints, including for older sessions. */
