@@ -8,7 +8,7 @@ import { makeTempHome, makeTempProject } from './tmp.js';
 
 /**
  * Поиск ⌘F по ленте вида «Chat» (план 2026-11-01, задача 9). Лента сеется из журнала, как в `chat-view.spec.ts`
- * (настоящий журнал пробы p5b, `providerSessionId` сессии подставляется), но в `toolUseResult.filePath` двух вызовов
+ * (синтетический журнал правок, `providerSessionId` сессии подставляется), но в `toolUseResult.filePath` двух вызовов
  * (`Write` и `Edit`) вписано слово `zebrafish`: оно лежит только внутри вывода вызовов, который в DOM есть лишь у
  * раскрытого вызова, — обычный поиск по странице его бы не нашёл. ⌘F с фокусом в поле сообщения открывает полосу,
  * набранное слово даёт `1/2`, Enter — `2/2`, вызов с совпадением раскрывается и виден на экране, Shift+Enter и Esc
@@ -19,9 +19,9 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubAgent = path.resolve(dirname, 'stub-echo-agent.mjs');
 const stubCodex = path.resolve(dirname, 'stub-codex-agent.mjs');
-const transcript = path.resolve(dirname, '../../core/src/feed/fixtures/transcript-p5b-write.jsonl');
-/** `sessionId` записей журнала пробы p5b. */
-const TRANSCRIPT_SESSION_ID = 'a879774d-1db9-4645-af69-cab9e03df081';
+const transcript = path.resolve(dirname, '../../core/src/feed/fixtures/synthetic-write.jsonl');
+/** Выдуманный `sessionId` синтетического журнала. */
+const TRANSCRIPT_SESSION_ID = 'sess-1';
 const WORD = 'zebrafish';
 
 interface Ref {
@@ -114,7 +114,7 @@ test.describe('поиск ⌘F по ленте Chat (план 2026-11-01, зад
     // текста `content` для модели («File created successfully…»): он в ленту не попадает, слово там искать нельзя.
     const records = (await readFile(transcript, 'utf8'))
       .replaceAll(TRANSCRIPT_SESSION_ID, providerSessionId)
-      .replaceAll('"filePath":"<proj>/notes.txt"', `"filePath":"<proj>/${WORD}-notes.txt"`);
+      .replaceAll('"filePath":"/work/project/notes.txt"', `"filePath":"/work/project/${WORD}-notes.txt"`);
     expect(records.split(WORD)).toHaveLength(3);
     await writeFile(path.join(dir, `${providerSessionId}.jsonl`), records);
     await expect
@@ -124,7 +124,7 @@ test.describe('поиск ⌘F по ленте Chat (план 2026-11-01, зад
     await window.locator(`[data-session-id="${ref.sessionId}"]`).click();
     const chat = window.getByTestId('chat-view');
     await expect(chat).toBeVisible();
-    await expect(chat.getByTestId('chat-prompt').first()).toContainText('notes.txt');
+    await expect(chat.getByTestId('chat-prompt').first()).toContainText('Write a two-line file');
     // Вывод вызовов в DOM нет: ни ход свёрнут, ни вызов не раскрыт.
     await expect(chat.getByTestId('chat-tool-result')).toHaveCount(0);
 
@@ -150,7 +150,7 @@ test.describe('поиск ⌘F по ленте Chat (план 2026-11-01, зад
 
     await window.keyboard.press('Enter');
     await expect(bar.getByTestId('chat-find-count')).toHaveText('2/2');
-    const second = results.filter({ hasText: 'newString' });
+    const second = chat.getByTestId('chat-tool').filter({ hasText: 'Edit' }).getByTestId('chat-tool-result');
     await expect(second).toHaveCount(1);
     await expect(second).toContainText(WORD);
     await expect(second).toBeInViewport();

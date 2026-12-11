@@ -1,7 +1,6 @@
 /**
- * Лента из журнала сессии (план 2026-10-01, Task 1, пункт 3) на настоящих журналах проб разведки:
- * `transcript-*.jsonl` — журналы сессий p2, p5b и p6b (и журнал субагента p6b) без служебных
- * вложений, с обезличенными путями (`<proj>`, `user`).
+ * Лента из журнала сессии (план 2026-10-01, Task 1, пункт 3) на синтетических журналах:
+ * Короткие примеры содержат только читаемые поля и выдуманные данные.
  */
 
 import { readFileSync } from 'node:fs';
@@ -63,9 +62,9 @@ describe('API retry records', () => {
   });
 });
 
-describe('feedFromTranscript на настоящих журналах', () => {
-  it('p2: порядок хода, отказ в диалоге и прерывание', () => {
-    const { items } = feedFromTranscript(records('transcript-p2-permissions'));
+describe('feedFromTranscript на синтетических журналах', () => {
+  it('порядок хода, отказ в диалоге и прерывание', () => {
+    const { items } = feedFromTranscript(records('synthetic-permissions'));
 
     expect(kinds(items)).toEqual([
       'prompt',
@@ -85,20 +84,20 @@ describe('feedFromTranscript на настоящих журналах', () => {
       'turn',
     ]);
     const rejected = items[5] as FeedTool;
-    expect(rejected.input['command']).toBe('touch probe-b.txt');
+    expect(rejected.input['command']).toBe('touch file-1.txt');
     expect(rejected.response?.text).toMatch(/^The user doesn't want to proceed/);
     // Прерывание «[Request interrupted by user for tool use]» промптом не становится.
     expect(
       items.filter((item) => item.kind === 'prompt').map((item) => (item as FeedPrompt).text),
     ).not.toContainEqual(expect.stringContaining('[Request interrupted'));
-    expect(items[3]).toMatchObject({ kind: 'turn', durationMs: 4648 });
+    expect(items[3]).toMatchObject({ kind: 'turn', durationMs: 1000 });
     // Прерванный ход: черта одна, с признаком и длительностью из записи `turn_duration`.
     expect(items[6]).toMatchObject({ kind: 'turn', interrupted: true });
     expect((items[6] as FeedTurn).durationMs).not.toBeNull();
   });
 
-  it('p5b: дифф правки из structuredPatch, слеш-команда — промпт без разметки', () => {
-    const { items } = feedFromTranscript(records('transcript-p5b-write'));
+  it('дифф правки из structuredPatch, слеш-команда — промпт без разметки', () => {
+    const { items } = feedFromTranscript(records('synthetic-write'));
     const tools = items.filter((item): item is FeedTool => item.kind === 'tool');
 
     expect(tools.map((tool) => tool.name)).toEqual(['Write', 'Edit']);
@@ -111,21 +110,21 @@ describe('feedFromTranscript на настоящих журналах', () => {
     expect(items.at(-1)).toMatchObject({ kind: 'prompt', text: '/exit' });
   });
 
-  it('p6b: вызов Agent — карточка агента, пробуждение — notice, размышления пропущены', () => {
-    const { items } = feedFromTranscript(records('transcript-p6b-subagents'));
+  it('вызов Agent — карточка агента, пробуждение — notice, размышления пропущены', () => {
+    const { items } = feedFromTranscript(records('synthetic-agents'));
     const agents = items.filter((item): item is FeedAgent => item.kind === 'agent');
 
     expect(agents).toHaveLength(1);
     expect(agents[0]).toMatchObject({
-      agentId: 'ad2fe21e96ffde3ba',
+      agentId: 'agent-1',
       agentType: 'Explore',
       description: 'List project files',
-      model: 'claude-haiku-4-5-20251001',
+      model: 'haiku',
       background: true,
       status: 'done',
       children: [],
     });
-    expect(agents[0]?.result).toMatch(/^Here's the complete listing/);
+    expect(agents[0]?.result).toMatch(/^Found file.txt/);
     expect(items.filter((item) => item.kind === 'prompt')).toHaveLength(2);
     expect(items.find((item) => item.kind === 'notice')).toMatchObject({
       notice: { type: 'agent-reported', agentItemId: agents[0]?.id, status: 'completed' },
@@ -143,10 +142,10 @@ describe('feedFromTranscript на настоящих журналах', () => {
   });
 
   it('журнал субагента: задание — промпт, вложенный вызов — в общем потоке его ленты', () => {
-    const { items } = feedFromTranscript(records('transcript-p6b-agent-ad2fe21e96ffde3ba'));
+    const { items } = feedFromTranscript(records('synthetic-agent'));
 
     expect(kinds(items)).toEqual(['prompt', 'tool:done', 'text']);
-    expect((items[1] as FeedTool).response?.text).toMatch(/^total 24/);
+    expect((items[1] as FeedTool).response?.text).toMatch(/^file.txt/);
   });
 
   it('картинка в промпте считается, служебные вставки пропущены', () => {
@@ -213,7 +212,7 @@ describe('feedFromTranscript на настоящих журналах', () => {
   });
 
   it('живые события продолжают ленту, посеянную из журнала', () => {
-    const seeded = feedFromTranscript(records('transcript-p5b-write'));
+    const seeded = feedFromTranscript(records('synthetic-write'));
     const { state } = applyHookEvent(
       seeded,
       { hook_event_name: 'UserPromptSubmit', prompt: 'next' },
@@ -329,8 +328,8 @@ describe('feedFromTranscript: ветки и пределы', () => {
 });
 
 describe('feedFromTranscript: режим разрешений', () => {
-  it('p5b: последняя запись permission-mode — default', () => {
-    expect(feedFromTranscript(records('transcript-p5b-write')).permissionMode).toBe('default');
+  it('последняя запись permission-mode — default', () => {
+    expect(feedFromTranscript(records('synthetic-write')).permissionMode).toBe('default');
   });
 
   it('последняя запись побеждает; без записей — null', () => {

@@ -1,10 +1,10 @@
 /**
  * Схемы ленты (план 2026-10-01, Task 2, подкусок 2a): всё, что собирает core — редьюсер хуков на
- * фикстурах проб и разбор журналов, — проходит `feedItem`; лишнее и чужое — нет. Фикстуры — те же
- * файлы, что у тестов core (`packages/core/src/feed/fixtures`).
+ * синтетических событиях и разбор журналов, — проходит `feedItem`; лишнее и чужое — нет. Журналы — маленькие синтетические
+ * файлы из тестов core (`packages/core/src/feed/fixtures`).
  */
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -40,20 +40,29 @@ const FIXTURES = path.resolve(
   '../../core/src/feed/fixtures',
 );
 
+const transcriptFiles = ['synthetic-permissions.jsonl', 'synthetic-write.jsonl', 'synthetic-agents.jsonl', 'synthetic-agent.jsonl'];
 const jsonl = (file: string): Record<string, unknown>[] =>
-  readFileSync(path.join(FIXTURES, file), 'utf8')
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-
-const fixtures = (suffix: string, prefix = ''): string[] =>
-  readdirSync(FIXTURES)
-    .filter((file) => file.endsWith(suffix) && file.startsWith(prefix))
-    .sort();
+  readFileSync(path.join(FIXTURES, file), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+const tool = (hook_event_name: string, tool_use_id: string, tool_name: string, tool_input = {}, extra = {}) =>
+  ({ hook_event_name, tool_use_id, tool_name, tool_input, ...extra });
+const hookScenarios: Record<string, Record<string, unknown>[]> = {
+  stream: [{ hook_event_name: 'UserPromptSubmit', prompt: 'Hello' }, { hook_event_name: 'Stop', last_assistant_message: 'Hello' }],
+  permissions: ['allow', 'deny'].flatMap((behavior, i) => [
+    tool('PreToolUse', `call-${i}`, 'Bash'),
+    { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {} },
+    { decisionFor: 'PermissionRequest', decision: { hookSpecificOutput: { decision: { behavior } } } },
+  ]),
+  elsewhere: [{ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {} }, tool('PostToolUse', 'call-1', 'Bash')],
+  questions: [tool('PreToolUse', 'q1', 'AskUserQuestion', { questions: [{ question: 'Color?', header: 'Color', options: [{ label: 'Blue', description: 'Blue' }], multiSelect: false }] }),
+    { decisionFor: 'PreToolUse', decision: { hookSpecificOutput: { updatedInput: { answers: { 'Color?': 'Blue' } } } } }],
+  plan: [tool('PreToolUse', 'plan-1', 'ExitPlanMode', { plan: 'Create a file.' })],
+  agents: [tool('PreToolUse', 'agent-call', 'Agent', { description: 'List files', subagent_type: 'Explore' })],
+  notice: [{ hook_event_name: 'SessionStart', source: 'startup' }],
+};
 
 const iso = (t: unknown): string => new Date(typeof t === 'number' ? t : 0).toISOString();
 
-/** Ответ стенда хуку → решение окна (как в `reduce.test.ts` core). */
+/** Синтетический ответ хуку → решение окна (как в `reduce.test.ts` core). */
 function decisionOf(line: Record<string, unknown>): FeedDecision {
   const out = (line['decision'] as { hookSpecificOutput: Record<string, unknown> })
     .hookSpecificOutput;
@@ -68,14 +77,15 @@ function decisionOf(line: Record<string, unknown>): FeedDecision {
 }
 
 /**
- * Прогон фикстуры хуков: все элементы из `changes` каждого шага и из итогового состояния, плюс
- * решения стенда, решение плана и снятие оставшихся карточек как `stale`.
+ * Прогон синтетического потока хуков: все элементы из `changes` каждого шага и из итогового состояния, плюс
+ * решения хуков, решение плана и снятие оставшихся карточек как `stale`.
  */
 function hookItems(file: string): FeedItem[] {
   const seen: FeedItem[] = [];
   let state: FeedState = core.emptyFeedState();
   let last = 0;
-  for (const line of jsonl(file)) {
+  for (const [i, event] of (hookScenarios[file] ?? []).entries()) {
+    const line: Record<string, unknown> = 'decisionFor' in event ? { ...event, t: Date.parse('2030-01-01T00:00:00.000Z') + i * 1000 } : { ev: event, t: Date.parse('2030-01-01T00:00:00.000Z') + i * 1000 };
     last = typeof line['t'] === 'number' ? line['t'] : last;
     if (line['ev'] !== undefined) {
       const update = core.applyHookEvent(state, line['ev'], iso(line['t']));
@@ -90,7 +100,7 @@ function hookItems(file: string): FeedItem[] {
       seen.push(...update.changes);
       state = update.state;
     }
-    // Ветки, которых стенд не прошёл, — на копии состояния, поток не меняют: ждущий план получает
+    // Дополнительные состояния карточек — на копии состояния, поток не меняют: ждущий план получает
     // решение окна (карточка с `choice`), все ждущие карточки снимаются как `stale`.
     const plan = state.items.find((item) => item.kind === 'plan' && item.state === 'pending');
     if (plan !== undefined) {
@@ -127,10 +137,9 @@ describe('feedItem на том, что собирает core', () => {
     expect(failures(update.state.items)).toEqual([]);
   });
 
-  const hookFiles = fixtures('.events.jsonl');
-  const transcriptFiles = fixtures('.jsonl', 'transcript-');
+  const hookFiles = Object.keys(hookScenarios);
 
-  it('фикстуры на месте: семь проб хуков и четыре журнала', () => {
+  it('семь синтетических потоков и четыре журнала', () => {
     expect(hookFiles).toHaveLength(7);
     expect(transcriptFiles).toHaveLength(4);
   });
