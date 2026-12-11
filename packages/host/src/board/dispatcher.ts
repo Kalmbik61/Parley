@@ -479,11 +479,13 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         await captureTry(row, error);
         return;
       }
-      await dropCopy(row);
-      write(row.id, {
+      // Сначала итог, потом копия: сбой хоста между ними оставит `done` с веткой и копию не-живой записи — её уберёт
+      // `ownLeftovers` или `sweepCopies`. В обратном порядке повтор `capturing` упал бы на пустой копии.
+      const finished = write(row.id, {
         state: 'done', reason: exists ? 'branch-exists' : null, detail: commit === null ? OWN_NOTHING_CHANGED : '',
         branch, filesChanged: files, retries: 0,
       }, { state: 'capturing' });
+      if (finished !== null) await dropCopy(row);
     } finally {
       ownBusy.delete(row.id);
     }

@@ -341,6 +341,35 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(await exists(path.join(w.copies, row.id))).toBe(false);
   });
 
+  it('итог записывается до удаления копии: сбой удаления оставляет done с веткой, копию убирает следующий тик', async () => {
+    const w = await world();
+    const statesAtRemove: string[] = [];
+    let fail = false;
+    const run = dispatcherOf(w, {
+      ownCopy: {
+        remove: async (input) => {
+          const stored = w.store.listByState(['capturing', 'done'])[0];
+          if (stored !== undefined) statesAtRemove.push(stored.state);
+          if (fail) { fail = false; throw new Error('host crashed'); }
+          await removeCopy(input);
+        },
+      },
+    });
+    const { row, clone, ref } = await startOwn(w, run);
+    statesAtRemove.length = 0;
+    fail = true;
+    await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    // Удаление копии видит уже записанный итог.
+    expect(statesAtRemove).toEqual(['done']);
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', reason: null, branch: 'agent/b-012-1', filesChanged: 1 });
+    expect(await exists(clone)).toBe(true);
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', branch: 'agent/b-012-1' });
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
   it('branch-exists: ветка уже есть — она не сдвинута, коммит сохранён под refs/parley/…, запись done с этим именем', async () => {
     const w = await world();
     const run = dispatcherOf(w);
