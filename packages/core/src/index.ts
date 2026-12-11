@@ -738,7 +738,7 @@ export {
   workSettingsJson,
   writeWorkSettings,
 } from './work/settings-file.js';
-export { isOwnSession, ownDenyRules } from './work/own-session.js';
+export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
 export type {
   HookCommand,
   HookEvent,

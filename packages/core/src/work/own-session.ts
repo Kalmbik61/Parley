@@ -17,6 +17,19 @@ export function isOwnSession(session: Pick<WorkSession, 'origin' | 'workspace'>)
   return session.origin === 'board' && session.workspace?.kind === 'clone';
 }
 
+/**
+ * Инструменты Parley, которые сессия `own` может звать (Р10, задача 11.3 плана agents v2): сдать итог (`report`, он же
+ * ход работы со статусом `progress`), прочесть почту, дождаться. Граница — запись сессии (`isOwnSession`), а не профиль
+ * в окружении: остальное ей отказывают исполнитель инструментов (`createToolRunner`, в хосте и в процессе MCP) и маршруты
+ * `/agent/*` хоста. Профиль `own` (`mcp-config.ts`) только прячет остальное из списка.
+ */
+export const OWN_SESSION_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'];
+
+export const ownToolAllowed = (name: string): boolean => OWN_SESSION_TOOLS.includes(name);
+
+/** Отказ сессии `own` в инструменте вне списка — его видит агент. */
+export const OWN_TOOL_REFUSED = 'This session works in its own copy of the project: it may only use report, check_inbox and wait_for.';
+
 /** Каталоги, которые запрещены всегда: `/tmp` и его настоящий путь на macOS. */
 const FIXED_DENY = ['/tmp', '/private/tmp'];
 /**

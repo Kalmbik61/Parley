@@ -492,8 +492,9 @@ async function plan(
     skillListReduced: skillList !== undefined,
     nativeContextRevision,
     ...(agentRevision === undefined ? {} : { agentRevision }),
-    // Короткий набор инструментов — только у Codex: Claude читает файл `--mcp-config` (он ниже, без профиля).
-    ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
+    // Короткий набор инструментов — только у Codex: Claude читает файл `--mcp-config` (он ниже, без профиля). Сессия `own`
+    // получает профиль `own` (задача 11.3): он прячет всё, кроме `OWN_SESSION_TOOLS`; отказывает же запись сессии.
+    ...(own ? { toolProfile: 'own' as const } : entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
     // Роли и происхождение, которым хост откажет в start_recipe, не получают инструмент в списке (скрытие — не граница прав).
     ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
     env: process.env,
@@ -510,6 +511,7 @@ async function plan(
           skillListReduced: skillList !== undefined,
           nativeContextRevision,
           ...(agentRevision === undefined ? {} : { agentRevision }),
+          ...(own ? { toolProfile: 'own' as const } : {}),
           ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
           ...(options.agent === undefined ? {} : { agent: options.agent }),
         }, strictRegistry && !lean && !own ? providerMcp.servers : undefined)

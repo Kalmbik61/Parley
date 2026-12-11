@@ -48,9 +48,11 @@ const agentEnv = (agent: AgentChannel | undefined): Record<string, string> =>
 
 /**
  * Профиль набора инструментов сервера `parley`. `short` — для сессий Codex: сервер не объявляет три инструмента памяти
- * (`SHORT_PROFILE_HIDDEN_TOOLS`), а вставка и гид молчат о них (спека Codex 2026-10-21, 6.1). Нет поля — полный набор.
+ * (`SHORT_PROFILE_HIDDEN_TOOLS`), а вставка и гид молчат о них (спека Codex 2026-10-21, 6.1). `own` — для сессии в
+ * отдельной копии (задача 11.3 плана agents v2): объявлены только `OWN_SESSION_TOOLS`, без браузера и канала агента;
+ * границу прав держит запись сессии, а не профиль. Нет поля — полный набор.
  */
-export type ToolProfile = 'short';
+export type ToolProfile = 'short' | 'own';
 
 /** Инструменты, которые профиль `short` не объявляет: `backlog_*`, комнаты, планы и браузер остаются. */
 export const SHORT_PROFILE_HIDDEN_TOOLS = ['remember', 'memory_read', 'search_history'] as const;
@@ -281,7 +283,7 @@ export async function writeMcpConfig(
   sessionId: string,
   command?: string,
   channel = false,
-  snapshot: Pick<McpConfigParams, 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'recipeTool' | 'agent'> = {},
+  snapshot: Pick<McpConfigParams, 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'toolProfile' | 'recipeTool' | 'agent'> = {},
   providerServers?: Readonly<Record<string, Record<string, unknown>>>,
 ): Promise<string> {
   const paths = workPaths(projectPath, workId);

@@ -3871,6 +3871,8 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     expect(at('--permission-mode')).toBe('auto');
     const mcp = JSON.parse(await readFile(at('--mcp-config')!, 'utf8'));
     expect(Object.keys(mcp.mcpServers)).toEqual(['parley']);
+    // Профиль `own` (задача 11.3): сервер объявляет только report, check_inbox и wait_for.
+    expect(mcp.mcpServers.parley.env.PARLEY_TOOL_PROFILE).toBe('own');
     const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
     expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
     expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);

@@ -179,8 +179,9 @@ export function contextFromEnv(env: NodeJS.ProcessEnv = process.env): McpContext
     ...(envValue(env, 'SKILL_LIST_REDUCED') === '1' ? { skillListReduced: true } : {}),
     ...(envValue(env, 'NATIVE_CONTEXT_REVISION') === undefined ? {} : { nativeContextRevision: envValue(env, 'NATIVE_CONTEXT_REVISION')! }),
     ...(envValue(env, 'AGENT_REVISION') === undefined ? {} : { agentRevision: envValue(env, 'AGENT_REVISION')! }),
-    // Только точное `short`: чужое значение — не наша настройка, и сервер объявляет полный набор.
+    // Только точное `short` или `own`: чужое значение — не наша настройка, и сервер объявляет полный набор.
     ...(envValue(env, 'TOOL_PROFILE') === 'short' ? { toolProfile: 'short' as const } : {}),
+    ...(envValue(env, 'TOOL_PROFILE') === 'own' ? { toolProfile: 'own' as const } : {}),
     ...(envValue(env, 'RECIPE_TOOL') === 'off' ? { recipeTool: 'off' as const } : {}),
     ...(agent === undefined ? {} : { agent }),
   };
