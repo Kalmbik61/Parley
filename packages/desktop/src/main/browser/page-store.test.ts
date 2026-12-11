@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { desktopPagesPath, openPageStore, type OpenPageStoreOptions, type PageStore, type StoredPage } from './page-store.js';
 
@@ -51,6 +51,89 @@ describe('openPageStore', () => {
 
   it('файл лежит в desktop дома Parley', () => {
     expect(desktopPagesPath(home)).toBe(path.join(home, 'desktop', 'browser-pages.json'));
+  });
+
+  describe('onChange', () => {
+    /** Хранилище и ключи работ, о которых оно сообщило с прошлого вызова `take`. */
+    async function watched() {
+      const store = await open();
+      const seen: string[] = [];
+      const off = store.onChange((workKey) => seen.push(workKey));
+      return { store, off, take: (): string[] => seen.splice(0) };
+    }
+
+    it('зовётся с ключом работы после каждого изменения', async () => {
+      const { store, take } = await watched();
+
+      const page = added(store, 'w-01', SESSION, { url: `${SITE}/a` });
+      expect(take()).toEqual(['w-01']);
+      store.patch('w-01', page.id, { url: `${SITE}/b` });
+      expect(take()).toEqual(['w-01']);
+      store.setPaused('w-01', SESSION, true);
+      expect(take()).toEqual(['w-01']);
+      store.remove('w-01', page.id);
+      expect(take()).toEqual(['w-01']);
+
+      added(store, 'w-01', ROOM, { url: '' });
+      take();
+      store.dropPanel('w-01', ROOM);
+      expect(take()).toEqual(['w-01']);
+      store.removeWork('w-01');
+      expect(take()).toEqual(['w-01']);
+
+      for (const work of ['w-02', 'w-03', 'w-04']) added(store, work, SESSION, { url: '' });
+      take();
+      store.retainWorks(['w-03']);
+      expect(take()).toEqual(['w-02', 'w-04']);
+      await store.flushed();
+    });
+
+    it('не зовётся, когда ничего не изменилось', async () => {
+      const { store, take } = await watched();
+      const page = added(store, 'w-01', SESSION, { url: `${SITE}/a` });
+      take();
+
+      store.patch('w-01', page.id, { url: `${SITE}/a` });
+      store.patch('w-01', 'bp-000000', { url: `${SITE}/b` });
+      store.add('w-01', SESSION, { url: 'file:///etc/hosts' });
+      store.setPaused('w-01', SESSION, false);
+      store.setPaused('w-01', ROOM, true);
+      store.remove('w-01', 'bp-000000');
+      store.dropPanel('w-01', ROOM);
+      store.removeWork('w-09');
+      store.retainWorks(['w-01']);
+      expect(take()).toEqual([]);
+      await store.flushed();
+    });
+
+    it('слушатель видит уже изменённое хранилище; после отписки не зовётся', async () => {
+      const store = await open();
+      const counts: number[] = [];
+      const off = store.onChange((workKey) => counts.push(store.panels(workKey)['session:s-01']?.pages.length ?? 0));
+
+      added(store, 'w-01', SESSION, { url: '' });
+      expect(counts).toEqual([1]);
+      off();
+      added(store, 'w-01', SESSION, { url: '' });
+      expect(counts).toEqual([1]);
+      await store.flushed();
+    });
+
+    it('исключение слушателя не ломает ни изменение, ни запись, ни других слушателей', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const store = await open();
+      const second = vi.fn();
+      store.onChange(() => {
+        throw new Error('слушатель сломан');
+      });
+      store.onChange(second);
+
+      const page = added(store, 'w-01', SESSION, { url: '' });
+      expect(second.mock.calls).toEqual([['w-01']]);
+      await store.flushed();
+      expect((await open()).page('w-01', page.id)?.page).toStrictEqual(page);
+      warn.mockRestore();
+    });
   });
 
   describe('импорт из layouts.json', () => {

@@ -56,6 +56,11 @@ export interface PageStore {
   dropPanel(workKey: string, owner: BrowserOwner): void;
   removeWork(workKey: string): void;
   retainWorks(workKeys: string[]): void;
+  /**
+   * Слушатель зовётся с ключом работы синхронно после каждого изменения, которое хранилище сохраняет (`retainWorks` — по
+   * разу на каждую убранную работу). Ничего не изменилось — вызова нет. Возвращает отписку.
+   */
+  onChange(listener: (workKey: string) => void): () => void;
   /** Все поставленные записи файла завершены. */
   flushed(): Promise<void>;
 }
@@ -228,6 +233,21 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
     written = enqueue(() => writeAtomic(options.file, text, options.rename)).catch((error: unknown) => options.onWriteError?.(error));
   }
 
+  const listeners = new Set<(workKey: string) => void>();
+  /** Изменение работ: запись в файл и весть о каждой из них. Сбой слушателя изменение не отменяет и другим не мешает. */
+  function commit(...workKeys: string[]): void {
+    save();
+    for (const workKey of workKeys) {
+      for (const listener of [...listeners]) {
+        try {
+          listener(workKey);
+        } catch (error) {
+          console.warn('[parley] page store listener failed', error);
+        }
+      }
+    }
+  }
+
   /** Страницы всего файла: id страницы один на все работы. */
   const taken = (pageId: string): boolean =>
     [...works.values()].some((work) => [...work.panels.values()].some((panel) => panel.pages.some((page) => page.id === pageId)));
@@ -287,7 +307,7 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
       };
       if (panel === undefined) work.panels.set(ownerKey(owner), { paused: false, pages: [page] });
       else panel.pages.push(page);
-      save();
+      commit(workKey);
       return { ok: true, page: structuredClone(page) };
     },
 
@@ -296,7 +316,7 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
       if (found === null) return false;
       found.panel.pages.splice(found.index, 1);
       if (found.panel.pages.length === 0) works.get(workKey)?.panels.delete(found.key);
-      save();
+      commit(workKey);
       return true;
     },
 
@@ -316,7 +336,7 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
       // Окно сообщает адрес и размер на каждый переход: то же самое файл не переписывает.
       if (!isDeepStrictEqual(next, found.page)) {
         found.panel.pages[found.index] = next;
-        save();
+        commit(workKey);
       }
       return true;
     },
@@ -325,22 +345,27 @@ export async function openPageStore(options: OpenPageStoreOptions): Promise<Page
       const panel = panelOf(workKey, owner);
       if (panel === undefined || panel.paused === paused) return;
       panel.paused = paused;
-      save();
+      commit(workKey);
     },
 
     dropPanel(workKey, owner) {
-      if (works.get(workKey)?.panels.delete(ownerKey(owner)) === true) save();
+      if (works.get(workKey)?.panels.delete(ownerKey(owner)) === true) commit(workKey);
     },
 
     removeWork(workKey) {
-      if (works.delete(workKey)) save();
+      if (works.delete(workKey)) commit(workKey);
     },
 
     retainWorks(workKeys) {
       const keep = new Set(workKeys);
       const gone = [...works.keys()].filter((key) => !keep.has(key));
       for (const key of gone) works.delete(key);
-      if (gone.length > 0) save();
+      if (gone.length > 0) commit(...gone);
+    },
+
+    onChange(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
     },
 
     flushed: () => written,

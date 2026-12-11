@@ -130,6 +130,8 @@ export interface ClientCert {
   isPending(contentsId: number): boolean;
   /** Вызов, когда вкладка начинает ждать выбора; возвращает отписку. */
   onPending(contentsId: number, listener: () => void): () => void;
+  /** Вызов, когда текущий запрос любой вкладки появился, сменился следующим из очереди или исчез. Возвращает отписку. */
+  watch(listener: (contentsId: number) => void): () => void;
   /** Тело текущего запроса; вкладка не ждёт — `null`. Запрос страницы сервиса никому не посылался: окно берёт его отсюда. */
   requestOf(contentsId: number): BrowserCertRequest | null;
   /**
@@ -168,6 +170,7 @@ export function createClientCert(deps: {
   const newId = deps.newId ?? randomUUID;
   const tabs = new Map<number, Tab>();
   const listeners = new Map<number, Set<() => void>>();
+  const watchers = new Set<(contentsId: number) => void>();
   /**
    * Страницы сервиса. Отсюда их не убирают и после закрытия: запоздавший запрос уничтоженной страницы не должен дойти до
    * отказа «не гость» — Chromium запомнил бы его до выхода из Parley.
@@ -204,6 +207,17 @@ export function createClientCert(deps: {
     }
   }
 
+  /** Весть наблюдателям. Их сбой не должен обрывать разбор запроса. */
+  function notify(contentsId: number): void {
+    for (const watcher of [...watchers]) {
+      try {
+        watcher(contentsId);
+      } catch (error) {
+        console.warn('[parley] client certificate watcher failed', error);
+      }
+    }
+  }
+
   /** Показать окну следующий запрос вкладки, если слой свободен. */
   function showNext(contentsId: number): void {
     const tab = tabs.get(contentsId);
@@ -211,6 +225,7 @@ export function createClientCert(deps: {
     const next = tab.queue.shift();
     if (next === undefined) {
       tabs.delete(contentsId);
+      notify(contentsId);
       return;
     }
     if (tab.host !== null && tab.host.isDestroyed()) {
@@ -222,6 +237,7 @@ export function createClientCert(deps: {
     tab.active = next;
     tab.host?.send('browser:cert-request', bodyOf(contentsId, requestId, next));
     for (const listener of [...(listeners.get(contentsId) ?? [])]) listener();
+    notify(contentsId);
   }
 
   /**
@@ -237,6 +253,7 @@ export function createClientCert(deps: {
     if (shown !== null && shown.requestId !== null && tellWindow && tab.host !== null && !tab.host.isDestroyed()) {
       tab.host.send('browser:cert-cancel', { requestId: shown.requestId, webContentsId: contentsId } satisfies BrowserCertCancel);
     }
+    notify(contentsId);
   }
 
   return {
@@ -300,6 +317,10 @@ export function createClientCert(deps: {
       set.add(listener);
       listeners.set(id, set);
       return () => set.delete(listener);
+    },
+    watch(listener) {
+      watchers.add(listener);
+      return () => void watchers.delete(listener);
     },
     requestOf(id) {
       const request = tabs.get(id)?.active ?? null;

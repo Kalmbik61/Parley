@@ -13,6 +13,7 @@ import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { viewportSize } from '../../shared/browser-devtools.js';
 import { ownerKey, ownerOfKey } from '../../shared/browser-panels.js';
+import type { ServicePageState } from '../../shared/browser-types.js';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey as workKeyOf } from '../../shared/work-keys.js';
 import { AgentOpError } from './agent-errors.js';
@@ -53,6 +54,11 @@ export interface ServicePagesDeps {
   /** Страница просит окно (Р15, задача 1.7). */
   popup?(record: PageRecord, url: string): void;
   favicon?(record: PageRecord, dataUrl: string): void;
+  /**
+   * Изменилось что-то из `stateOf` страницы: гость появился, убран или упал, началась или кончилась загрузка, переход,
+   * заголовок, ошибка загрузки, значок.
+   */
+  changed?(record: PageRecord): void;
   /** `viewport` страницы ставится новому гостю до загрузки адреса. */
   emulation?: Pick<Emulation, 'set'>;
   /** Пара, ждавшая страницу (`holdForPage`), привязывается к новому гостю до загрузки адреса. */
@@ -60,6 +66,9 @@ export interface ServicePagesDeps {
   /** Гость начал ждать человека (пароль, сертификат) — загрузку адреса дальше не ждём. */
   humanWait?: Pick<BasicAuth, 'isPending' | 'onPending'> | undefined;
 }
+
+/** Что о странице знает реестр: `ServicePageState` без ключей и ждущих запросов к человеку. */
+export type ServiceGuestState = Omit<ServicePageState, 'workKey' | 'pageId' | 'authRequest' | 'certRequest'>;
 
 export interface ServicePages extends PageRegistry {
   /**
@@ -87,6 +96,8 @@ export interface ServicePages extends PageRegistry {
   prune(keep?: (workKey: string, owner: BrowserOwner) => boolean): void;
   /** Запись страницы с этим гостем; нет — `null`. */
   recordOf(webContentsId: number): PageRecord | null;
+  /** Состояние страницы; только чтение: гостя не создаёт. Страницы нет в хранилище — `null`. */
+  stateOf(workKey: string, pageId: string): ServiceGuestState | null;
   /** Границы представления живого гостя; гостя нет — `false`. */
   resize(record: PageRecord, size: { width: number; height: number }): boolean;
 }
@@ -105,6 +116,10 @@ interface Entry {
   reloaded: boolean;
   /** «Документа нет»: гость создан без адреса, и переход главного кадра ещё не начинался. */
   blank: boolean;
+  /** Значок страницы гостя в `data:`; `null` — нет. */
+  favicon: string | null;
+  /** Ошибка последней загрузки главного кадра гостя; `null` — ошибки нет. */
+  loadError: ServicePageState['loadError'];
   /** Последнее обращение: оживление, операция агента, показ или скрытие в окне. От него считается аренда. */
   usedAt: number;
 }
@@ -172,10 +187,13 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     const { guest } = entry;
     entry.guest = null;
     entry.blank = false;
+    entry.favicon = null;
+    entry.loadError = null;
     entry.record.webContentsId = null;
     entry.loading?.stop.abort();
     entry.loading = null;
     guest?.destroy();
+    if (guest !== null) deps.changed?.(entry.record);
   }
 
   /** Состояние страницы, которая есть в хранилище: объект записи один, пока она там. */
@@ -209,6 +227,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       loading: null,
       reloaded: false,
       blank: false,
+      favicon: null,
+      loadError: null,
       usedAt: 0,
     };
     entries.set(key, entry);
@@ -264,11 +284,15 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     const { record } = entry;
     const { contents } = guest;
     const current = (): boolean => entry.guest === guest;
+    const changed = (): void => {
+      if (current()) deps.changed?.(record);
+    };
     const navigated = (url: string): void => {
       if (!current()) return;
       record.lastUrl = url;
       // `false` для адреса, который хранилище не держит (about:blank), — не ошибка; user:pass@ оно срезает само.
       store.patch(record.workKey, record.pageId, { url });
+      changed();
     };
     contents.once('destroyed', () => {
       if (current()) drop(entry);
@@ -277,13 +301,33 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       if (current() && details.isMainFrame && !details.isSameDocument) entry.blank = false;
     });
     // `did-navigate` бывает только у главного кадра.
-    contents.on('did-navigate', (_event, url) => navigated(url));
+    contents.on('did-navigate', (_event, url) => {
+      if (!current()) return;
+      // Значок и ошибка были у прежнего документа.
+      entry.favicon = null;
+      entry.loadError = null;
+      navigated(url);
+    });
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame) navigated(url);
     });
     contents.on('page-title-updated', (_event, title) => {
-      if (current()) record.lastTitle = title;
+      if (!current()) return;
+      record.lastTitle = title;
+      changed();
     });
+    contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+      if (!current() || !isMainFrame) return;
+      // -3 — ERR_ABORTED: загрузку прервал следующий переход, это не ошибка страницы.
+      if (code !== -3) entry.loadError = { code, description, url };
+      changed();
+    });
+    // Эти события ничего, кроме вести, не несут: без получателя гостя на них не подписываем.
+    if (deps.changed !== undefined) {
+      contents.on('did-start-loading', changed);
+      contents.on('did-stop-loading', changed);
+      contents.on('render-process-gone', changed);
+    }
   }
 
   /** Создаёт гостя и грузит адрес страницы (`blank` — не грузит). `stop` — оживление отменили (`drop`). */
@@ -300,12 +344,19 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     };
     const size = pageSize(page);
 
+    /** Гость этого вызова — для значка: значок прежнего гостя в состояние страницы не идёт. */
+    let own: ServicePage | null = null;
     let guest: ServicePage;
     try {
       guest = await deps.host.create({
         size,
         popup: (url) => deps.popup?.(record, url),
-        favicon: (dataUrl) => deps.favicon?.(record, dataUrl),
+        favicon: (dataUrl) => {
+          deps.favicon?.(record, dataUrl);
+          if (own === null || entry.guest !== own) return;
+          entry.favicon = dataUrl;
+          deps.changed?.(record);
+        },
       });
     } catch (error) {
       throw failed(error);
@@ -314,10 +365,12 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       guest.destroy();
       throw lost();
     }
+    own = guest;
     entry.guest = guest;
     entry.blank = blank;
     record.webContentsId = guest.contents.id;
     watch(entry, guest);
+    deps.changed?.(record);
     // Оба шага — до адреса: пара нужна уже первому запросу, а размер — первой вёрстке.
     deps.basicAuth?.claimPage(guest.contents.id, page.id);
     if (page.viewport !== undefined && deps.emulation !== undefined) {
@@ -495,6 +548,38 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     },
     prune,
     recordOf,
+    stateOf(workKey, pageId) {
+      const stored = store.page(workKey, pageId);
+      if (stored === null) return null;
+      const known = entries.get(pageKey(workKey, pageId));
+      // Только чтение: записей здесь не заводим. Запись прежней страницы с тем же id — не про эту.
+      const entry = known?.record.agentId === stored.page.agentId ? known : undefined;
+      const contents = entry?.guest?.contents;
+      if (entry === undefined || contents === undefined || contents.isDestroyed()) {
+        return {
+          webContentsId: null,
+          url: stored.page.url,
+          title: entry?.record.lastTitle ?? '',
+          loading: false,
+          canGoBack: false,
+          canGoForward: false,
+          crashed: false,
+          loadError: null,
+          favicon: null,
+        };
+      }
+      return {
+        webContentsId: entry.record.webContentsId,
+        url: entry.record.lastUrl,
+        title: entry.record.lastTitle,
+        loading: contents.isLoading(),
+        canGoBack: contents.navigationHistory.canGoBack(),
+        canGoForward: contents.navigationHistory.canGoForward(),
+        crashed: contents.isCrashed(),
+        loadError: entry.loadError,
+        favicon: entry.favicon,
+      };
+    },
     resize(record, size) {
       const guest = stateOf(record)?.guest;
       if (guest == null || guest.contents.isDestroyed()) return false;

@@ -53,6 +53,7 @@ function fakeGuest(id: number, load: () => Promise<void>, loading: boolean) {
       return this.url;
     },
     loadURL: vi.fn<(url: string) => Promise<void>>(() => load()),
+    navigationHistory: { canGoBack: vi.fn(() => false), canGoForward: vi.fn(() => false) },
     isLoading: () => loading,
     isDestroyed: () => destroyed,
     isCrashed: () => crashed,
@@ -1265,5 +1266,153 @@ describe('реестр сервиса: гость без документа (д�
 
     pages.unload(WORK, page.id);
     expect(pages.documentless?.(record)).toBe(false);
+  });
+});
+
+describe('реестр сервиса: состояние страницы для ленты (задача 2.1a)', () => {
+  const ICON = 'data:image/png;base64,AA==';
+  const FAILURE = { code: -105, description: 'ERR_NAME_NOT_RESOLVED', url: 'http://nope.test/' };
+  const EMPTY = { webContentsId: null, url: `${SITE}/a`, title: '', loading: false, canGoBack: false, canGoForward: false, crashed: false, loadError: null, favicon: null };
+  const fail = (guest: EventEmitter, code = FAILURE.code, isMainFrame = true): boolean =>
+    guest.emit('did-fail-load', {}, code, FAILURE.description, FAILURE.url, isMainFrame);
+
+  it('stateOf: страницы нет в хранилище — null; без гостя — адрес из хранилища и пустое остальное, гость не создаётся', () => {
+    const { pages, host } = setup();
+    expect(pages.stateOf(WORK, 'bp-000000')).toBeNull();
+
+    const page = added();
+    expect(pages.stateOf(WORK, page.id)).toStrictEqual(EMPTY);
+    expect(host.create).not.toHaveBeenCalled();
+  });
+
+  it('stateOf: с гостем — адрес и заголовок из записи, загрузка и история у гостя; после выгрузки остаётся только заголовок', async () => {
+    const { pages, host } = setup();
+    const { page } = await opened(pages);
+    const guest = host.guests[0]!;
+    guest.emit('page-title-updated', {}, 'Заголовок');
+    guest.isLoading = () => true;
+    guest.navigationHistory.canGoBack.mockReturnValue(true);
+
+    expect(pages.stateOf(WORK, page.id)).toStrictEqual({ ...EMPTY, webContentsId: 100, title: 'Заголовок', loading: true, canGoBack: true });
+    guest.navigationHistory.canGoBack.mockReturnValue(false);
+    guest.navigationHistory.canGoForward.mockReturnValue(true);
+    expect(pages.stateOf(WORK, page.id)).toMatchObject({ canGoBack: false, canGoForward: true });
+
+    pages.unload(WORK, page.id);
+    expect(pages.stateOf(WORK, page.id)).toStrictEqual({ ...EMPTY, title: 'Заголовок' });
+  });
+
+  it('stateOf: упавшая страница — crashed, гость остаётся её гостем', async () => {
+    const { pages, host } = setup();
+    const { page } = await opened(pages);
+
+    host.guests[0]!.crash();
+    expect(pages.stateOf(WORK, page.id)).toStrictEqual({ ...EMPTY, webContentsId: 100, crashed: true });
+  });
+
+  it('stateOf: ошибка загрузки главного кадра; подкадр и ERR_ABORTED (-3) её не ставят; did-navigate сбрасывает', async () => {
+    const { pages, host } = setup();
+    const { page } = await opened(pages);
+    const guest = host.guests[0]!;
+
+    fail(guest, -105, false);
+    fail(guest, -3);
+    expect(pages.stateOf(WORK, page.id)?.loadError).toBeNull();
+    fail(guest);
+    expect(pages.stateOf(WORK, page.id)?.loadError).toStrictEqual(FAILURE);
+    fail(guest, -3);
+    expect(pages.stateOf(WORK, page.id)?.loadError).toStrictEqual(FAILURE);
+
+    guest.emit('did-navigate', {}, `${SITE}/b`);
+    expect(pages.stateOf(WORK, page.id)).toMatchObject({ url: `${SITE}/b`, loadError: null });
+  });
+
+  it('stateOf: значок гостя; переход в том же документе его держит, did-navigate и выгрузка сбрасывают; значок прежнего гостя не берётся', async () => {
+    const { pages, host } = setup();
+    const { page, record } = await opened(pages);
+    const first = host.create.mock.calls[0]![0];
+
+    first.favicon(ICON);
+    host.guests[0]!.emit('did-navigate-in-page', {}, `${SITE}/a#b`, true);
+    expect(pages.stateOf(WORK, page.id)?.favicon).toBe(ICON);
+    host.guests[0]!.emit('did-navigate', {}, `${SITE}/b`);
+    expect(pages.stateOf(WORK, page.id)?.favicon).toBeNull();
+
+    first.favicon(ICON);
+    fail(host.guests[0]!);
+    pages.unload(WORK, page.id);
+    expect(pages.stateOf(WORK, page.id)).toMatchObject({ favicon: null, loadError: null });
+    await pages.ensureLive(record, signal());
+    first.favicon(ICON);
+    expect(pages.stateOf(WORK, page.id)).toMatchObject({ webContentsId: 101, favicon: null, loadError: null });
+  });
+
+  it.each([
+    ['did-start-loading', (guest: EventEmitter) => guest.emit('did-start-loading')],
+    ['did-stop-loading', (guest: EventEmitter) => guest.emit('did-stop-loading')],
+    ['did-navigate', (guest: EventEmitter) => guest.emit('did-navigate', {}, `${SITE}/b`)],
+    ['did-navigate-in-page главного кадра', (guest: EventEmitter) => guest.emit('did-navigate-in-page', {}, `${SITE}/a#b`, true)],
+    ['page-title-updated', (guest: EventEmitter) => guest.emit('page-title-updated', {}, 'Новый')],
+    ['did-fail-load главного кадра', (guest: EventEmitter) => fail(guest)],
+    ['render-process-gone', (guest: EventEmitter) => guest.emit('render-process-gone', {}, { reason: 'crashed' })],
+  ])('changed зовётся на %s', async (_name, emit) => {
+    const changed = vi.fn();
+    const { pages, host } = setup({ changed });
+    const { record } = await opened(pages);
+    changed.mockClear();
+
+    emit(host.guests[0]!);
+    expect(changed.mock.calls).toEqual([[record]]);
+  });
+
+  it('changed: появление гостя, значок, выгрузка (один раз) и смерть гостя', async () => {
+    const changed = vi.fn();
+    const { pages, host } = setup({ changed });
+    const { page, record } = await opened(pages);
+    expect(changed.mock.calls).toEqual([[record]]);
+
+    changed.mockClear();
+    host.create.mock.calls[0]![0].favicon(ICON);
+    expect(changed.mock.calls).toEqual([[record]]);
+
+    changed.mockClear();
+    pages.unload(WORK, page.id);
+    pages.unload(WORK, page.id);
+    expect(changed.mock.calls).toEqual([[record]]);
+
+    await pages.ensureLive(record, signal());
+    changed.mockClear();
+    host.guests[1]!.die();
+    expect(changed.mock.calls).toEqual([[record]]);
+    expect(pages.stateOf(WORK, page.id)?.webContentsId).toBeNull();
+  });
+
+  it('changed не зовётся на подкадр, touch, finished и на события прежнего гостя', async () => {
+    const changed = vi.fn();
+    const { pages, host } = setup({ changed });
+    const { page, record } = await opened(pages);
+    changed.mockClear();
+
+    fail(host.guests[0]!, -105, false);
+    host.guests[0]!.emit('did-navigate-in-page', {}, `${SITE}/frame`, false);
+    pages.touch(record);
+    pages.finished(record);
+    expect(changed).not.toHaveBeenCalled();
+
+    pages.unload(WORK, page.id);
+    await pages.ensureLive(record, signal());
+    changed.mockClear();
+    const old = host.guests[0]!;
+    old.emit('did-start-loading');
+    old.emit('did-stop-loading');
+    old.emit('did-navigate', {}, `${SITE}/old`);
+    old.emit('did-navigate-in-page', {}, `${SITE}/old`, true);
+    old.emit('page-title-updated', {}, 'Старый');
+    old.emit('render-process-gone', {}, { reason: 'crashed' });
+    old.emit('destroyed');
+    fail(old);
+    host.create.mock.calls[0]![0].favicon(ICON);
+    expect(changed).not.toHaveBeenCalled();
+    expect(pages.stateOf(WORK, page.id)).toStrictEqual({ ...EMPTY, webContentsId: 101 });
   });
 });

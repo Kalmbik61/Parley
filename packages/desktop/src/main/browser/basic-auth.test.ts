@@ -413,3 +413,94 @@ describe('createBasicAuth: страница сервиса (hostless) ждёт �
     expect(auth.isPending(5)).toBe(true);
   });
 });
+
+describe('createBasicAuth: watch', () => {
+  const MAIN = { name: 'главное окно' } as unknown as WebContents;
+  const LEFT = { isMainFrame: true, isSameDocument: false };
+
+  /** Страница сервиса и всё, что увидел наблюдатель: вкладка и id её ждущего запроса на момент вызова. */
+  function watched() {
+    let n = 0;
+    const auth = createBasicAuth({ newId: () => `r${++n}`, mainWindow: () => MAIN });
+    const page = fake();
+    auth.attach(page.contents, { hostless: true });
+    const seen: Array<[number, string | null]> = [];
+    const off = auth.watch((id) => seen.push([id, auth.requestOf(id)?.requestId ?? null]));
+    return { auth, seen, off, emitter: page.contents as unknown as EventEmitter, ...page };
+  }
+
+  it('зовётся при появлении запроса; второй вызов, пока первый ждёт, ничего не меняет', () => {
+    const { seen, login } = watched();
+    login();
+    login();
+    expect(seen).toEqual([[5, 'r1']]);
+  });
+
+  it.each([
+    ['ответ', (page: ReturnType<typeof watched>) => page.auth.answer('r1', CREDS, MAIN)],
+    ['отмена', (page: ReturnType<typeof watched>) => page.auth.answer('r1', null, MAIN)],
+    ['пара из адреса', (page: ReturnType<typeof watched>) => page.auth.remember(5, ORIGIN, CREDS)],
+    ['уход со страницы', (page: ReturnType<typeof watched>) => void page.emitter.emit('did-start-navigation', LEFT)],
+    ['уничтожение гостя', (page: ReturnType<typeof watched>) => void page.emitter.emit('destroyed')],
+  ])('зовётся, когда запрос исчез: %s', (_name, leave) => {
+    const page = watched();
+    page.login();
+    leave(page);
+    expect(page.seen).toEqual([
+      [5, 'r1'],
+      [5, null],
+    ]);
+  });
+
+  it('повторный запрос после неверного ответа — новый вызов', () => {
+    const { auth, seen, login } = watched();
+    login();
+    auth.answer('r1', CREDS, MAIN);
+    login();
+    expect(seen).toEqual([
+      [5, 'r1'],
+      [5, null],
+      [5, 'r2'],
+    ]);
+    expect(auth.requestOf(5)?.retry).toBe(true);
+  });
+
+  it('запрос гостя <webview> тоже виден наблюдателю', () => {
+    const auth = createBasicAuth({ newId: () => 'r1' });
+    const { contents, login } = fake();
+    auth.attach(contents);
+    const watcher = vi.fn();
+    auth.watch(watcher);
+    login();
+    expect(watcher.mock.calls).toEqual([[5]]);
+  });
+
+  it('чужой ответ — без вызова; после отписки не зовётся', () => {
+    const { auth, seen, off, login } = watched();
+    login();
+    auth.answer('r1', CREDS, {} as WebContents);
+    expect(seen).toEqual([[5, 'r1']]);
+    off();
+    auth.answer('r1', CREDS, MAIN);
+    login();
+    expect(seen).toEqual([[5, 'r1']]);
+  });
+
+  it('исключение наблюдателя не мешает ответить Chromium и другим наблюдателям', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const auth = createBasicAuth({ newId: () => 'r1', mainWindow: () => MAIN });
+    const { contents, login } = fake();
+    auth.attach(contents, { hostless: true });
+    auth.watch(() => {
+      throw new Error('наблюдатель сломан');
+    });
+    const second = vi.fn();
+    auth.watch(second);
+
+    const callback = login();
+    auth.answer('r1', CREDS, MAIN);
+    expect(callback.mock.calls).toEqual([['admin', 'pw']]);
+    expect(second.mock.calls).toEqual([[5], [5]]);
+    warn.mockRestore();
+  });
+});

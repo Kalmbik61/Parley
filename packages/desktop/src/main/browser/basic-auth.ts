@@ -133,6 +133,8 @@ export interface BasicAuth {
   isPending(contentsId: number): boolean;
   /** Вызов, когда вкладка начинает ждать ответа; возвращает отписку. */
   onPending(contentsId: number, listener: () => void): () => void;
+  /** Вызов, когда ждущий запрос любой вкладки появился или исчез; тело — `requestOf`. Возвращает отписку. */
+  watch(listener: (contentsId: number) => void): () => void;
   /** Тело ждущего запроса; вкладка не ждёт — `null`. Запрос страницы сервиса никому не посылался: окно берёт его отсюда. */
   requestOf(contentsId: number): BrowserAuthRequest | null;
   /**
@@ -171,6 +173,18 @@ export function createBasicAuth(
   const newId = deps.newId ?? randomUUID;
   const prompts = new Map<number, Prompt>();
   const listeners = new Map<number, Set<() => void>>();
+  const watchers = new Set<(contentsId: number) => void>();
+
+  /** Весть наблюдателям. Их сбой не должен обрывать разбор запроса. */
+  function notify(contentsId: number): void {
+    for (const watcher of [...watchers]) {
+      try {
+        watcher(contentsId);
+      } catch (error) {
+        console.warn('[parley] basic auth watcher failed', error);
+      }
+    }
+  }
 
   /** Снять запрос: ответ Chromium, окну — убрать оверлей. */
   function finish(contentsId: number, answer: AuthAnswer, tellWindow: boolean): void {
@@ -187,6 +201,7 @@ export function createBasicAuth(
     if (tellWindow && prompt.host !== null && !prompt.host.isDestroyed()) {
       prompt.host.send('browser:auth-cancel', { requestId: prompt.request.requestId, webContentsId: contentsId } satisfies BrowserAuthCancel);
     }
+    notify(contentsId);
   }
 
   return {
@@ -225,6 +240,7 @@ export function createBasicAuth(
         prompts.set(id, { request, host, origin: key, callback });
         host?.send('browser:auth-request', request);
         for (const listener of [...(listeners.get(id) ?? [])]) listener();
+        notify(id);
       });
       // Человек (или агент) ушёл с вкладки, пока шёл запрос: ждать ответа некому.
       contents.on('did-start-navigation', (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
@@ -251,6 +267,10 @@ export function createBasicAuth(
       set.add(listener);
       listeners.set(id, set);
       return () => set.delete(listener);
+    },
+    watch(listener) {
+      watchers.add(listener);
+      return () => void watchers.delete(listener);
     },
     requestOf: (id) => prompts.get(id)?.request ?? null,
     answer(requestId, answer, sender) {

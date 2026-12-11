@@ -206,6 +206,48 @@ export interface AgentResize {
   viewport: ViewportSpec | null;
 }
 
+/** Страница панели, как её хранит main (страницы сервиса). */
+export interface ServicePageInfo {
+  id: string;
+  agentId: string;
+  url: string;
+  viewport?: ViewportSpec;
+  openedBy?: 'agent';
+}
+
+/** Панель хозяина. `agentAt` — время последней операции агента в панели, мс эпохи; не было — `null`. */
+export interface ServicePanelInfo {
+  paused: boolean;
+  agentAt: number | null;
+  pages: ServicePageInfo[];
+}
+
+/** Панели одной работы по ключу хозяина (`ownerKey`). */
+export interface ServicePagesSnapshot {
+  workKey: string;
+  panels: Record<string, ServicePanelInfo>;
+}
+
+/** Состояние страницы: то, что знает только её гость, и ждущие запросы к человеку. */
+export interface ServicePageState {
+  workKey: string;
+  pageId: string;
+  /** Гость страницы; `null` — страница не загружена. */
+  webContentsId: number | null;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  crashed: boolean;
+  /** Главный кадр не загрузился; `null` — ошибки нет. */
+  loadError: { code: number; description: string; url: string } | null;
+  /** Значок сайта в `data:`; `null` — нет. */
+  favicon: string | null;
+  authRequest: BrowserAuthRequest | null;
+  certRequest: BrowserCertRequest | null;
+}
+
 // Интерфейс растёт вместе с мостом: pickStart и pickCancel — с 9.3a.
 export interface BrowserApi {
   /** null — выбор отменён: Esc, pickCancel, навигация главного фрейма, падение или закрытие страницы. */

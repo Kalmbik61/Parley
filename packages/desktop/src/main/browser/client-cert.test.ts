@@ -667,3 +667,102 @@ describe('createClientCert: страница сервиса (hostless) ждёт 
     expect(clientCert.isPending(5)).toBe(false);
   });
 });
+
+describe('createClientCert: watch', () => {
+  const LEFT = { isMainFrame: true, isSameDocument: false };
+
+  /** Вкладка и всё, что увидел наблюдатель: вкладка и id её текущего запроса на момент вызова. */
+  function watched() {
+    const { clientCert } = setup();
+    const guest = fakeGuest();
+    clientCert.attach(guest.contents);
+    const seen: Array<[number, string | null]> = [];
+    const off = clientCert.watch((id) => seen.push([id, clientCert.requestOf(id)?.requestId ?? null]));
+    return { clientCert, seen, off, ...guest };
+  }
+
+  it('зовётся при появлении запроса; запрос того же хоста и очередь за ним текущий не меняют', () => {
+    const { clientCert, contents, seen } = watched();
+    clientCert.select(contents, URL_B, [cert(1)], vi.fn());
+    clientCert.select(contents, URL_B, [cert(1)], vi.fn());
+    clientCert.select(contents, URL_C, [cert(1)], vi.fn());
+    expect(seen).toEqual([[5, 'r1']]);
+  });
+
+  it.each([
+    ['выбор сертификата', 'sha256/fp-1'],
+    ['«не сейчас»', null],
+  ])('%s: сначала следующий запрос из очереди, затем — запроса нет', (_name, fingerprint) => {
+    const { clientCert, contents, host, seen } = watched();
+    const sender = host as unknown as WebContents;
+    clientCert.select(contents, URL_B, [cert(1)], vi.fn());
+    clientCert.select(contents, URL_C, [cert(1)], vi.fn());
+
+    clientCert.answer('r1', fingerprint, false, sender);
+    expect(seen).toEqual([
+      [5, 'r1'],
+      [5, 'r2'],
+    ]);
+    clientCert.answer('r2', fingerprint, false, sender);
+    expect(seen).toEqual([
+      [5, 'r1'],
+      [5, 'r2'],
+      [5, null],
+    ]);
+  });
+
+  it.each([
+    ['уход со страницы', (emitter: EventEmitter) => void emitter.emit('did-start-navigation', LEFT)],
+    ['уничтожение гостя', (emitter: EventEmitter) => void emitter.emit('destroyed')],
+  ])('%s: один вызов на все забытые запросы', (_name, leave) => {
+    const { clientCert, contents, emitter, seen } = watched();
+    clientCert.select(contents, URL_B, [cert(1)], vi.fn());
+    clientCert.select(contents, URL_C, [cert(1)], vi.fn());
+    leave(emitter);
+    expect(seen).toEqual([
+      [5, 'r1'],
+      [5, null],
+    ]);
+  });
+
+  it('окно-хозяин умерло, пока в очереди ждал следующий, — запроса нет', () => {
+    const { clientCert, contents, host, seen } = watched();
+    clientCert.select(contents, URL_B, [cert(1)], vi.fn());
+    clientCert.select(contents, URL_C, [cert(1)], vi.fn());
+    host.isDestroyed = () => true;
+    clientCert.answer('r1', 'sha256/fp-1', false, host as unknown as WebContents);
+    expect(seen).toEqual([
+      [5, 'r1'],
+      [5, null],
+    ]);
+  });
+
+  it('чужой ответ — без вызова; после отписки не зовётся', () => {
+    const { clientCert, contents, host, seen, off } = watched();
+    clientCert.select(contents, URL_B, [cert(1)], vi.fn());
+    clientCert.answer('r1', 'sha256/fp-1', false, {} as WebContents);
+    expect(seen).toEqual([[5, 'r1']]);
+    off();
+    clientCert.answer('r1', 'sha256/fp-1', false, host as unknown as WebContents);
+    expect(seen).toEqual([[5, 'r1']]);
+  });
+
+  it('исключение наблюдателя не мешает отдать сертификат и другим наблюдателям', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { clientCert } = setup();
+    const { contents, host } = fakeGuest();
+    clientCert.watch(() => {
+      throw new Error('наблюдатель сломан');
+    });
+    const second = vi.fn();
+    clientCert.watch(second);
+    const list = [cert(1)];
+    const callback = vi.fn();
+
+    clientCert.select(contents, URL_B, list, callback);
+    clientCert.answer('r1', 'sha256/fp-1', false, host as unknown as WebContents);
+    expect(callback.mock.calls).toEqual([[list[0]]]);
+    expect(second.mock.calls).toEqual([[5], [5]]);
+    warn.mockRestore();
+  });
+});
