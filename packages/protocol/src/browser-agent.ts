@@ -491,6 +491,8 @@ export interface BrowserAgentConsoleResult {
   matched: number;
   /** Наибольший id среди подходящих записей — значение `after` для следующего чтения; `null` — подходящих нет. */
   next: number | null;
+  /** Пояснения Parley: например, страницу пришлось загрузить заново. Нет поля — пояснений нет. */
+  notes?: string[];
 }
 
 export interface BrowserAgentRequestSummary {
@@ -525,7 +527,7 @@ export type BrowserAgentNetworkResult =
       /** id последнего запроса в списке — значение `after` для следующего чтения; `null` — список пуст. */
       next: string | null;
     }
-  | { tab: string; url: string; request: BrowserAgentRequestDetail };
+  | { tab: string; url: string; request: BrowserAgentRequestDetail; notes?: string[] };
 
 export interface BrowserAgentScreenshotResult {
   tab: string;
@@ -560,6 +562,8 @@ export interface BrowserAgentSnapshotResult {
   refs: number;
   /** Текст обрезан пределом `AGENT_LIMITS.snapshotBytes`. */
   truncated: boolean;
+  /** Пояснения Parley: например, страницу пришлось загрузить заново. Нет поля — пояснений нет. */
+  notes?: string[];
 }
 
 /** Что случилось со страницей после действия: переход, изменение, ничего или неизвестно (проба недоступна). */
@@ -599,12 +603,16 @@ export interface BrowserAgentWaitResult {
   /** `timeout` — не ошибка: страница не изменилась так, как ждали. */
   outcome: 'found' | 'gone' | 'waited' | 'timeout';
   ms: number;
+  /** Пояснения Parley: например, страницу пришлось загрузить заново. Нет поля — пояснений нет. */
+  notes?: string[];
 }
 
 export interface BrowserAgentResizeResult {
   tab: string;
   url: string;
   viewport: { width: number; height: number; emulated: boolean } | null;
+  /** Пояснения Parley: например, страницу пришлось загрузить заново. Нет поля — пояснений нет. */
+  notes?: string[];
 }
 
 /** `close`: страница закрыта; `url` — её адрес с маской (страницы уже нет). */
@@ -612,6 +620,8 @@ export interface BrowserAgentCloseResult {
   tab: string;
   url: string;
   done: string;
+  /** Пояснения Parley: например, страницу пришлось загрузить заново. Нет поля — пояснений нет. */
+  notes?: string[];
 }
 
 export interface BrowserAgentEvaluateResult {
@@ -622,6 +632,8 @@ export interface BrowserAgentEvaluateResult {
   text: string;
   type: string;
   truncated: boolean;
+  /** Пояснения Parley: например, страницу пришлось загрузить заново. Нет поля — пояснений нет. */
+  notes?: string[];
 }
 
 export interface BrowserAgentCookie {
@@ -639,12 +651,12 @@ export interface BrowserAgentCookie {
 }
 export type BrowserAgentCookiesResult =
   | { tab: string; url: string; cookies: BrowserAgentCookie[]; notes: string[] }
-  | { tab: string; url: string; done: string };
+  | { tab: string; url: string; done: string; notes?: string[] };
 
 export type BrowserAgentStorageResult =
   | { tab: string; origin: string; area: 'local' | 'session'; entries: Array<{ key: string; value: string; size: number }>; total: number; notes: string[] }
-  | { tab: string; origin: string; area: 'local' | 'session'; key: string; value: string | null; truncated: boolean }
-  | { tab: string; origin: string; area: 'local' | 'session'; done: string };
+  | { tab: string; origin: string; area: 'local' | 'session'; key: string; value: string | null; truncated: boolean; notes?: string[] }
+  | { tab: string; origin: string; area: 'local' | 'session'; done: string; notes?: string[] };
 
 export interface BrowserAgentDownload {
   id: string;
