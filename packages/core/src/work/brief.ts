@@ -286,6 +286,31 @@ export interface BriefLoad {
   previous: string | null;
   /** Файл переписан под текущую карту: поменялись задача, комнаты, роли, решения или контекст. */
   refreshed: boolean;
+  /** Имена изменившихся разделов (спека 2026-12-11, Р4); поле есть только при `refreshed: true`. */
+  changed?: string[];
+}
+
+/** Разделы брифа по именам: всё до первого `## ` — `Workspace`, `## Your session: …` — `Task`, прочие — по заголовку. */
+function briefSections(text: string): Map<string, string> {
+  const sections = new Map<string, string>();
+  for (const part of text.replace(REVISION_LINE, '').split(/^(?=## )/m)) {
+    const heading = /^## (.*)/.exec(part)?.[1];
+    let name = 'Workspace';
+    if (heading?.startsWith('Your session:')) name = 'Task';
+    else if (heading !== undefined) name = heading.split(' (')[0] as string;
+    // Прежнее имя раздела решений: уведомление после обновления не называет ушедшее.
+    if (name === 'Thread decisions') name = 'Recent decisions';
+    // `## ` бывает и внутри текста задачи или резюме: одноимённые куски складываются, а не затирают друг друга.
+    sections.set(name, (sections.get(name) ?? '') + part);
+  }
+  return sections;
+}
+
+/** Имена разделов, которые появились, исчезли или изменились: сначала по порядку нового брифа, затем исчезнувшие. */
+export function briefSectionChanges(stored: string, fresh: string): string[] {
+  const before = briefSections(stored);
+  const after = briefSections(fresh);
+  return [...new Set([...after.keys(), ...before.keys()])].filter((name) => before.get(name) !== after.get(name));
 }
 
 /**
@@ -298,7 +323,7 @@ export function reconcileBrief(stored: string, fresh: string | null): BriefLoad 
   const keep: BriefLoad = { text: stored, previous: own.recorded, refreshed: false };
   if (fresh === null || own.recorded === null || own.recorded !== own.actual) return keep;
   if (briefRevisions(fresh).recorded === own.recorded) return keep;
-  return { text: fresh, previous: own.recorded, refreshed: true };
+  return { text: fresh, previous: own.recorded, refreshed: true, changed: briefSectionChanges(stored, fresh) };
 }
 
 /**

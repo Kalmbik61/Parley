@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, briefRevisions, buildBrief as buildBriefOf, discussionMemberRole, loadBrief, memberRole, reconcileBrief, writeBrief } from './brief.js';
+import { DISCUSSION_LEAD_ROLE, LEAD_ROLE, briefRevisions, briefSectionChanges, buildBrief as buildBriefOf, discussionMemberRole, loadBrief, memberRole, reconcileBrief, writeBrief } from './brief.js';
 import { BRIEF_MAX_BYTES, ContextBudgetError, contextBytes, textHash } from './context-budget.js';
 import { GUIDE_TOPICS, guideTopic } from './guide.js';
 import { addMessage, addSession, removeSession } from './map.js';
@@ -956,6 +956,63 @@ describe('бриф: бюджет и ссылки вместо обрезания
   });
 });
 
+describe('бриф: изменившиеся разделы (спека 2026-12-11, Р4)', () => {
+  /** Разделы, изменившиеся в брифе s-02 после правки карты. */
+  const changes = (edit: (map: WorkMap) => void, base: () => WorkMap = mapWithThread): string[] => {
+    const map = base();
+    edit(map);
+    return briefSectionChanges(buildBrief(base(), 's-02'), buildBrief(map, 's-02'));
+  };
+  const decide = (map: WorkMap, count: number): void => {
+    for (let at = 0; at < count; at += 1) {
+      addMessage(map, { from: 's-01', to: ['s-02'], text: `решение ${at}`, kind: 'decision' }, '2026-09-02T13:00:00.000Z');
+    }
+  };
+
+  it('задача или название своей сессии — Task, цель работы — Workspace', () => {
+    expect(changes((map) => { map.sessions[1]!.task = 'Другая задача'; })).toEqual(['Task']);
+    expect(changes((map) => { map.sessions[1]!.label = 'сервер'; })).toEqual(['Task']);
+    expect(changes((map) => { map.work.goal = 'другая цель'; })).toEqual(['Workspace']);
+  });
+
+  it('строка под `###` внутри контекста — Context', () => {
+    expect(changes((map) => { map.sessions[0]!.summary = 'Новое резюме'; })).toEqual(['Context']);
+  });
+
+  it('новая сессия в круге — Colleagues', () => {
+    expect(changes((map) => { addSession(map, { provider: 'claude', label: 'тесты', task: '', createdBy: 's-02' }, AT); })).toEqual(['Colleagues']);
+  });
+
+  it('хвост заголовка в скобках в имя раздела не входит', () => {
+    const six = (): WorkMap => {
+      const map = mapWithThread();
+      decide(map, 5);
+      return map;
+    };
+    expect(buildBrief(six(), 's-02')).toContain('## Recent decisions (the last 5 of 6;');
+    expect(changes((map) => decide(map, 1), six)).toEqual(['Recent decisions']);
+  });
+
+  it('старый заголовок `## Thread decisions` называется Recent decisions', () => {
+    const fresh = buildBrief(mapWithThread(), 's-02');
+    const stored = fresh.replace('## Recent decisions', '## Thread decisions');
+    expect(briefSectionChanges(stored, fresh)).toEqual(['Recent decisions']);
+  });
+
+  it('появившийся раздел называется, исчезнувшие — в конце списка', () => {
+    expect(changes((map) => decide(map, 1), mapWithSessions)).toEqual(['Recent decisions']);
+    expect(changes((map) => {
+      map.sessions[1]!.contextFrom = [];
+      map.sessions[1]!.task = 'Другая задача';
+    })).toEqual(['Task', 'Context']);
+  });
+
+  it('разница только в строке ревизии — разделов нет', () => {
+    const brief = buildBrief(mapWithThread(), 's-02');
+    expect(briefSectionChanges(brief, brief.replace(/^Brief revision: \w+$/m, 'Brief revision: 000000000000'))).toEqual([]);
+  });
+});
+
 describe('бриф: обновление по ревизии', () => {
   it('reconcileBrief: та же ревизия — файл как есть; другая — пересобран; без ревизии или правленный руками — не тронут', () => {
     const oldMap = mapWithSessions();
@@ -965,7 +1022,7 @@ describe('бриф: обновление по ревизии', () => {
     const fresh = buildBrief(newMap, 's-02');
 
     expect(reconcileBrief(stored, stored)).toEqual({ text: stored, previous: revisionOf(stored), refreshed: false });
-    expect(reconcileBrief(stored, fresh)).toEqual({ text: fresh, previous: revisionOf(stored), refreshed: true });
+    expect(reconcileBrief(stored, fresh)).toEqual({ text: fresh, previous: revisionOf(stored), refreshed: true, changed: ['Task'] });
 
     const edited = stored.replace('Реализовать шаги 1–3 плана', 'Моя правка');
     expect(reconcileBrief(edited, fresh).refreshed).toBe(false);

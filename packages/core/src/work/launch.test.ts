@@ -2772,6 +2772,8 @@ describe('ограниченный стартовый контекст (P34)', (
     const first = await planResume(project, workId, session, { prompt: 'INBOX POINTER' });
     const prompt = first.args.at(-1) ?? '';
     expect(prompt).toMatch(/^Your brief changed \(revision [0-9a-f]{12} is outdated\)[^\n]*get_map[^\n]*\n\nINBOX POINTER$/);
+    // Уведомление называет изменившийся раздел (спека 2026-12-11, Р4).
+    expect(prompt).toContain('is outdated): Task changed. Call get_map for the current state before continuing.');
     expect(prompt).not.toContain('новая задача');
     expect(await readFile(file, 'utf8')).toContain('новая задача');
     expect(await readFile(file, 'utf8')).not.toBe(before);
