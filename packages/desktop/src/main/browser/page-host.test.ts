@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Session, WebContents, WebPreferences } from 'electron';
+import type { WebContents, WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import { sanitizeWebviewAttach } from './guard.js';
@@ -106,11 +106,9 @@ function setup(options: { createMs?: number } = {}) {
       log.push('clientCert.attach');
     }),
   };
-  const session = {} as Session;
   const fetchFavicon = vi.fn<(iconUrl: string, pageUrl: string) => Promise<string | null>>(async () => null);
   const host = createPageHost({
     shell,
-    session,
     inspector: inspector as unknown as PageHostDeps['inspector'],
     basicAuth,
     clientCert,
@@ -120,7 +118,7 @@ function setup(options: { createMs?: number } = {}) {
   const popup = vi.fn();
   const favicon = vi.fn();
   const create = () => host.create({ size: SIZE, popup, favicon });
-  return { log, guest, setBounds, destroyWindow, shell, inspector, basicAuth, clientCert, session, fetchFavicon, host, popup, favicon, create };
+  return { log, guest, setBounds, destroyWindow, shell, inspector, basicAuth, clientCert, fetchFavicon, host, popup, favicon, create };
 }
 
 afterEach(() => {
@@ -140,7 +138,7 @@ describe('клетка страницы сервиса', () => {
     }
   });
 
-  it('webPreferences оболочки — итог sanitizeWebviewAttach плюс session и backgroundThrottling: false; preload нет', async () => {
+  it('webPreferences оболочки — итог sanitizeWebviewAttach плюс раздел браузера и backgroundThrottling: false; session и preload нет', async () => {
     const t = setup();
     await t.create();
 
@@ -148,8 +146,8 @@ describe('клетка страницы сервиса', () => {
     expect(sanitizeWebviewAttach(cage, { partition: BROWSER_PARTITION, src: 'about:blank' })).toBe(true);
     expect(t.shell).toHaveBeenCalledTimes(1);
     const [prefs, size] = t.shell.mock.calls[0]!;
-    expect(prefs).toStrictEqual({ ...cage, session: t.session, backgroundThrottling: false });
-    expect(prefs.session).toBe(t.session);
+    expect(prefs).toStrictEqual({ ...cage, partition: BROWSER_PARTITION, backgroundThrottling: false });
+    expect('session' in prefs).toBe(false);
     expect(prefs.sandbox).toBe(true);
     expect(prefs.nodeIntegration).toBe(false);
     expect('preload' in prefs).toBe(false);
@@ -242,7 +240,6 @@ describe('создание страницы сервиса', () => {
     const t = setup();
     const host = createPageHost({
       shell: t.shell,
-      session: t.session,
       inspector: t.inspector as unknown as PageHostDeps['inspector'],
       fetchFavicon: t.fetchFavicon,
     });
@@ -357,15 +354,17 @@ describe('жизнь страницы сервиса', () => {
     expect(t.host.isServicePage(7)).toBe(false);
   });
 
-  it('гость уничтожен сам — забыт; destroy после этого убирает окно и close не зовёт', async () => {
+  it('гость уничтожен сам — забыт и окно уничтожено без destroy(); поздний destroy() ничего не делает', async () => {
     const t = setup();
     const page = await t.create();
 
     t.guest.die();
     expect(t.host.isServicePage(7)).toBe(false);
-    page.destroy();
-    expect(t.guest.close).not.toHaveBeenCalled();
     expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+    expect(t.guest.close).not.toHaveBeenCalled();
+    page.destroy();
+    expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+    expect(t.guest.close).not.toHaveBeenCalled();
   });
 
   it('resize меняет границы представления', async () => {

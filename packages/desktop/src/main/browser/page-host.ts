@@ -9,7 +9,7 @@
  * Дальше порядок из пробы 0.1 (Electron 44.4.5): `about:blank` → журнал (включение доменов CDP до первой навигации
  * может зависнуть) → эмуляция фокуса (без неё скрытая страница не рисует кадры и молча теряет первую клавишу).
  */
-import { BaseWindow, WebContentsView, type Session, type WebContents, type WebPreferences } from 'electron';
+import { BaseWindow, WebContentsView, type WebContents, type WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import type { BasicAuth } from './basic-auth.js';
@@ -35,7 +35,6 @@ export interface PageHost {
 export interface PageHostDeps {
   /** Скрытое окно с представлением; в main — `electronShell`, тестам — подставное. */
   shell(webPreferences: WebPreferences, size: { width: number; height: number }): { contents: WebContents; setBounds(size: { width: number; height: number }): void; destroy(): void };
-  session: Session;
   inspector: Pick<Inspector, 'attach' | 'ready' | 'send'>;
   basicAuth?: Pick<BasicAuth, 'attach'>;
   clientCert?: Pick<ClientCert, 'attach'>;
@@ -53,8 +52,10 @@ export function createPageHost(deps: PageHostDeps): PageHost {
     isServicePage: (webContentsId) => alive.has(webContentsId),
 
     async create(options) {
-      const webPreferences: WebPreferences = { session: deps.session, backgroundThrottling: false };
-      if (!sanitizeWebviewAttach(webPreferences, { partition: BROWSER_PARTITION, src: 'about:blank' })) {
+      // Раздел называет сама фабрика, а не вызывающий: отказ в разрешениях и страж загрузок стоят на сессии этого
+      // раздела, а страница в чужой сессии получала бы камеру и микрофон по умолчанию Electron.
+      const webPreferences: WebPreferences & { partition: string } = { partition: BROWSER_PARTITION, backgroundThrottling: false };
+      if (!sanitizeWebviewAttach(webPreferences, { partition: webPreferences.partition, src: 'about:blank' })) {
         throw new Error('The browser page settings were rejected.');
       }
       const shell = deps.shell(webPreferences, options.size);
@@ -92,7 +93,8 @@ export function createPageHost(deps: PageHostDeps): PageHost {
 
       let timer: NodeJS.Timeout | undefined;
       try {
-        contents.once('destroyed', () => alive.delete(id));
+        // Гость умер сам — его невидимое окно уходит вместе с ним: вызывающий, забывший `destroy()`, окон не копит.
+        contents.once('destroyed', destroy);
         // До любого loadURL, включая about:blank.
         guardPage(contents, {
           popup: (url) => options.popup(url),
