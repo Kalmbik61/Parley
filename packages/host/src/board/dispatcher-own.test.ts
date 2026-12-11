@@ -351,7 +351,7 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     const captured: string[] = [];
     const again = dispatcherOf(w, {
       store: createDispatchStore(w.db, w.now),
-      ownCopy: { capture: async (input) => { const commit = await captureCopy(input); captured.push(commit!); return commit; } },
+      ownCopy: { capture: async (input) => { const result = await captureCopy(input); captured.push(result.commit!); return result; } },
     });
     await again.dispatcher.tick();
     expect(captured).toEqual([first]);
@@ -442,18 +442,25 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(await exists(path.join(w.copies, row.id))).toBe(false);
   });
 
-  it('вложенный репозиторий в копии — захват отказывает, failed: capture-failed с путём в detail, ветки нет', async () => {
+  it('вложенный репозиторий агента в копии — в ветку не входит, число пропущенных в detail итога', async () => {
     const w = await world();
     const run = dispatcherOf(w);
     const { row, clone, ref } = await startOwn(w, run);
-    await fs.mkdir(path.join(clone, 'vendor', 'lib', '.git'), { recursive: true });
+    const nested = path.join(clone, 'vendor', 'lib');
+    await fs.mkdir(nested, { recursive: true });
+    const env = { PATH: process.env.PATH, HOME: clone, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (...args: string[]) => exec('git', ['-C', nested, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { env });
+    await git('init', '-q');
+    await fs.writeFile(path.join(nested, 'lib.txt'), 'lib\n');
+    await git('add', 'lib.txt');
+    await git('commit', '-q', '-m', 'lib');
     await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
     reportDone(w, ref);
-    for (let tick = 0; tick < BOARD_RETRIES_MAX; tick += 1) await run.dispatcher.tick();
+    await run.dispatcher.tick();
     expect(w.store.get(row.id)).toMatchObject({
-      state: 'failed', reason: 'capture-failed', detail: `The copy has a nested git repository: ${path.join('vendor', 'lib')}`,
+      state: 'done', reason: null, detail: 'Skipped 1 nested git repository', branch: 'agent/b-012-1', filesChanged: 1,
     });
-    expect(await w.git('branch', '--list', 'agent/*')).toBe('');
+    expect(await w.git('ls-tree', '-r', '--name-only', 'refs/heads/agent/b-012-1')).toBe('README.md\nfix.txt');
     expect(await exists(path.join(w.copies, row.id))).toBe(false);
   });
 

@@ -27,7 +27,7 @@ import {
   recipeBrief, recipeKey, recordTag, runVerdict,
   ResourceDeniedError, RoleChoiceError, SharedStateError, aliveRunsList, boardInboxPath, recentCreations, roleFromId, sessionLabel, startDecision,
   boardCardMessage, isGitRepo, reviewTask, sharedProjectPaths, startText,
-  OWN_COPY_MAX_MINUTES, OWN_NOTHING_CHANGED, ownBranch, ownNeedReason, workPaths,
+  OWN_COPY_MAX_MINUTES, ownBranch, ownCaptureDetail, ownNeedReason, workPaths,
 } from '@parley/core';
 import type {
   ParsedAgent, BoardItem, CloneWorkspace, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, NeedKind,
@@ -454,14 +454,15 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       }
       const gitDir = engineGit(row);
       let commit: string | null;
+      let skipped = 0;
       let branch: string | null = null;
       let exists = false;
       let files = 0;
       try {
         if (row.copyPath === null || row.copyBase === null || row.captureAt === null) throw new Error('the record has no copy to capture');
-        commit = await copyIo.capture({
+        ({ commit, skippedRepositories: skipped } = await copyIo.capture({
           gitDir, clonePath: row.copyPath, base: row.copyBase, message: row.detail || `Agent: ${row.cardId}`, date: new Date(row.captureAt),
-        });
+        }));
         if (commit !== null) {
           const published = await copyIo.publish({
             projectPath: row.workProjectPath, gitDir, commit, branch: ownBranch(row.cardId, row.attempts), recordId: row.id, attempt: row.attempts,
@@ -484,7 +485,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       // удаляется и тогда, когда условная запись проиграла: из `capturing` запись уходит только в не-живые состояния,
       // а другой путь, пока запись в `ownBusy`, копию не трогает.
       write(row.id, {
-        state: 'done', reason: exists ? 'branch-exists' : null, detail: commit === null ? OWN_NOTHING_CHANGED : '',
+        state: 'done', reason: exists ? 'branch-exists' : null, detail: ownCaptureDetail(commit !== null, skipped),
         branch, filesChanged: files, retries: 0,
       }, { state: 'capturing' });
       await dropCopy(row);

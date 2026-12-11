@@ -4,7 +4,7 @@ import {
   BOARD_REPORT_GRACE_MS, BOARD_RETURN_TRIES_MAX, BOARD_RETRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS,
   BOARD_START_SPACING_MS, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
   RULE_PROMPT_MAX, aliveRunsList, aliveRunsText, catchUp, recipeBrief, recipeKey, recordTag, reviewTask, ruleOnMove,
-  runVerdict, sessionLabel, startDecision, startText, OWN_COPY_MAX_MINUTES, ownBranch, ownNeedReason,
+  runVerdict, sessionLabel, startDecision, startText, OWN_COPY_MAX_MINUTES, OWN_NOTHING_CHANGED, ownBranch, ownCaptureDetail, ownNeedReason,
   type ColumnRule, type DispatchRow, type RunObservation, type StartGate,
 } from './board-dispatch.js';
 import { boardCardMessage } from './board-card.js';
@@ -48,6 +48,12 @@ describe('числа', () => {
     expect(ownBranch('b-014', 2)).toBe('agent/b-014-2');
     expect((['approval', 'question', 'startup', 'sign-in', 'limit'] as const).map(ownNeedReason))
       .toEqual(['asked-approval', 'asked-question', 'asked-question', 'sign-in', 'limit']);
+  });
+  it('агент own: detail итога — без изменений и число пропущенных вложенных репозиториев', () => {
+    expect(ownCaptureDetail(true, 0)).toBe('');
+    expect(ownCaptureDetail(false, 0)).toBe(OWN_NOTHING_CHANGED);
+    expect(ownCaptureDetail(true, 1)).toBe('Skipped 1 nested git repository');
+    expect(ownCaptureDetail(false, 3)).toBe('Nothing changed. Skipped 3 nested git repositories');
   });
   it('живые состояния', () => {
     expect([...ALIVE_STATES].sort()).toEqual(['capturing', 'needs-you', 'returning', 'running', 'starting', 'waiting']);

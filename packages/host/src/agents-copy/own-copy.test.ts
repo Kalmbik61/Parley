@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { captureCopy, makeCopy, OwnCopyError, publishBranch, removeCopy, type GitRunner, type OwnCopy } from './own-copy.js';
+import { captureCopy, makeCopy, OwnCopyError, publishBranch, removeCopy, type GitRunner } from './own-copy.js';
 
 const exec = promisify(execFile);
 const dirs: string[] = [];
@@ -144,7 +144,8 @@ describe('captureCopy', () => {
     await fs.writeFile(path.join(c, 'pair-a.txt'), 'shared inode\n');
     await fs.link(path.join(c, 'pair-a.txt'), path.join(c, 'pair-b.txt'));
 
-    const commit = await captureCopy({ ...copy, message: 'Agent Fixer: fix the thing' });
+    const { commit, skippedRepositories } = await captureCopy({ ...copy, message: 'Agent Fixer: fix the thing' });
+    expect(skippedRepositories).toBe(0);
 
     expect(commit).toMatch(/^[0-9a-f]{40}$/);
     const raw = await f.git(c, '--git-dir', copy.gitDir, 'cat-file', 'commit', commit!);
@@ -169,7 +170,7 @@ describe('captureCopy', () => {
     await fs.writeFile(path.join(copy.clonePath, '.parley-tmp', 'scratch.txt'), 'scratch\n');
     await fs.mkdir(path.join(copy.clonePath, '.omc'));
     await fs.writeFile(path.join(copy.clonePath, '.omc', 'notes.md'), 'notes\n');
-    expect(await captureCopy({ ...copy, message: 'Agent: nothing' })).toBeNull();
+    expect(await captureCopy({ ...copy, message: 'Agent: nothing' })).toEqual({ commit: null, skippedRepositories: 0 });
   });
 
   it('gives the same commit for the same tree and date', async () => {
@@ -177,8 +178,8 @@ describe('captureCopy', () => {
     const copy = await copyOf(f);
     await fs.writeFile(path.join(copy.clonePath, 'new.txt'), 'new\n');
     const date = new Date('2026-12-11T10:00:00.000Z');
-    const first = await captureCopy({ ...copy, message: 'Agent: repeat', date });
-    const second = await captureCopy({ ...copy, message: 'Agent: repeat', date });
+    const first = (await captureCopy({ ...copy, message: 'Agent: repeat', date })).commit;
+    const second = (await captureCopy({ ...copy, message: 'Agent: repeat', date })).commit;
     expect(first).not.toBeNull();
     expect(second).toBe(first);
     const raw = await f.git(copy.clonePath, '--git-dir', copy.gitDir, 'cat-file', 'commit', first!);
@@ -210,7 +211,7 @@ describe('hooks, filters and fsmonitor of the copy', () => {
     // Хуки проекта при публикации тоже не исполняются: хост ставит пустой core.hooksPath.
     for (const name of ['reference-transaction', 'post-checkout']) await script(path.join(f.projectPath, '.git', 'hooks', name), `echo "project ${name}" >> '${sensor}'\nexit 0`);
 
-    const commit = await captureCopy({ ...copy, message: 'Agent: sensors' });
+    const { commit } = await captureCopy({ ...copy, message: 'Agent: sensors' });
     const result = await publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit: commit!, branch: 'agent/b-2-1', recordId: 'bd-7', attempt: 1 });
 
     expect(result.status).toBe('published');
@@ -242,16 +243,17 @@ describe('nested repositories in the copy', () => {
   /**
    * То, что может агент в песочнице (Б1 проверки этапа 11): пишет только в копию, но читает проект. В папке `rel` —
    * репозиторий на коммите `recorded` (объекты заняты у проекта), фильтр `clean` в его настройке, `.gitattributes` и
-   * устаревший stat файла: обычный `git status` там исполняет фильтр. `gitfile` — `.git` файлом, настройка вне папки.
+   * устаревший stat файла: обычный `git status` там исполняет фильтр. `gitfile` — `.git` файлом, настройка вне папки;
+   * `name` — имя, под которым `.git` лежит до захвата (`.GIT`, `.hidden`).
    */
-  async function plant(f: Fixture, clone: string, rel: string, recorded: string, options: { gitfile?: boolean; upper?: boolean } = {}) {
+  async function plant(f: Fixture, clone: string, rel: string, recorded: string, options: { gitfile?: boolean; name?: string } = {}) {
     const sub = path.join(clone, rel);
     await fs.mkdir(sub, { recursive: true });
     const sensor = path.join(f.dir, 'nested-sensor.log');
     const clean = path.join(clone, '.parley-tmp', 'clean.sh');
     await fs.writeFile(clean, `#!/bin/sh\necho "ran by host" >> '${sensor}'\ncat\n`);
     await fs.chmod(clean, 0o755);
-    const gitDir = options.gitfile === true ? path.join(clone, '.parley-tmp', 'g') : path.join(sub, '.git');
+    const gitDir = options.gitfile === true ? path.join(clone, '.parley-tmp', `g-${rel.replace(/\W/g, '-')}`) : path.join(sub, '.git');
     await f.git(sub, 'init', '-q', ...(options.gitfile === true ? [`--separate-git-dir=${gitDir}`] : []));
     await fs.writeFile(path.join(gitDir, 'objects', 'info', 'alternates'), `${path.join(f.projectPath, '.git', 'objects')}\n`);
     await f.git(sub, 'checkout', '-q', '--detach', recorded);
@@ -259,58 +261,88 @@ describe('nested repositories in the copy', () => {
     await fs.writeFile(path.join(sub, '.gitattributes'), '* filter=evil\n');
     const later = new Date(Date.now() + 60_000);
     await fs.utimes(path.join(sub, 'README.md'), later, later);
-    if (options.upper === true) await fs.rename(path.join(sub, '.git'), path.join(sub, '.GIT'));
-    return { sub, sensor };
+    const dotGit = path.join(sub, '.git');
+    if (options.name !== undefined) await fs.rename(dotGit, path.join(sub, options.name));
+    return { sub, sensor, reveal: () => fs.rename(path.join(sub, options.name ?? '.git'), dotGit) };
   }
-  const refusedFor = async (copy: OwnCopy, rel: string) => {
-    const error = await captureCopy({ ...copy, message: 'Agent: nested' }).then(() => null, (reason: unknown) => reason);
-    expect(error).toBeInstanceOf(OwnCopyError);
-    expect((error as OwnCopyError).code).toBe('nested-repository');
-    expect((error as OwnCopyError).message).toContain(rel);
+  const gitlinkOf = async (f: Fixture, commit: string, rel: string) =>
+    (await entries(f, commit)).find(row => row.name === rel);
+  const sensorQuiet = async (sensor: string) => expect(fs.readFile(sensor, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  /** Контроль: обычный git в той же папке фильтр исполняет, значит датчик не слепой. */
+  const sensorWorks = async (f: Fixture, sub: string, sensor: string) => {
+    await f.git(sub, 'status', '--porcelain');
+    expect(await fs.readFile(sensor, 'utf8')).toContain('ran by host');
   };
 
   it.each([
     ['a .git folder', {}],
     ['a gitfile with the config outside the folder', { gitfile: true }],
-  ] as const)('refuses a repository in a submodule folder of the base (%s); its filter does not run', async (_name, options) => {
+    ['.GIT in upper case', { name: '.GIT' }],
+  ] as const)('a repository in a submodule folder of the base (%s): its filter does not run, the pointer stays, the work is captured', async (_name, options) => {
     const f = await fixture();
     const recorded = await withSubmodule(f);
     const copy = await copyOf(f);
     const { sub, sensor } = await plant(f, copy.clonePath, path.join('vendor', 'lib'), recorded, options);
+    // Агент сдвинул HEAD подмодуля — указатель в коммите захвата всё равно прежний.
+    const moved = await f.git(sub, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'moved');
+    await f.git(sub, 'update-ref', '--no-deref', 'HEAD', moved);
+    await fs.writeFile(path.join(copy.clonePath, 'work.txt'), 'agent work\n');
 
-    await refusedFor(copy, path.join('vendor', 'lib'));
-    await expect(fs.readFile(sensor, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const result = await captureCopy({ ...copy, message: 'Agent: nested' });
 
-    // Контроль: обычный git в той же папке фильтр исполняет, значит датчик не слепой.
-    await f.git(sub, 'status', '--porcelain');
-    expect(await fs.readFile(sensor, 'utf8')).toContain('ran by host');
+    await sensorQuiet(sensor);
+    expect(result.skippedRepositories).toBe(0);
+    await f.git(f.projectPath, 'fetch', '-q', copy.gitDir, `${result.commit!}:refs/test/nested`);
+    expect(await gitlinkOf(f, 'refs/test/nested', 'vendor/lib')).toMatchObject({ mode: '160000', sha: recorded });
+    expect(await f.git(f.projectPath, 'show', 'refs/test/nested:work.txt')).toBe('agent work');
+    if (options.name === undefined) await sensorWorks(f, sub, sensor);
   });
 
-  it('refuses a repository in a new folder and in a folder skipped by the capture', async () => {
+  it('race: repositories appear right before git add (a process that outlived the session) — no filter runs', async () => {
+    const f = await fixture();
+    const recorded = await withSubmodule(f);
+    const copy = await copyOf(f);
+    const inBase = await plant(f, copy.clonePath, path.join('vendor', 'lib'), recorded, { name: '.hidden' });
+    const fresh = await plant(f, copy.clonePath, path.join('src', 'fresh'), recorded, { name: '.hidden' });
+    await fs.writeFile(path.join(copy.clonePath, 'work.txt'), 'agent work\n');
+    let revealed = 0;
+    const racing: GitRunner = async (args, env) => {
+      if (args.includes('add') && revealed === 0) {
+        await inBase.reveal();
+        await fresh.reveal();
+        revealed += 1;
+      }
+      return realRunner(args, env);
+    };
+
+    const result = await captureCopy({ ...copy, message: 'Agent: race' }, racing);
+
+    expect(revealed).toBe(1);
+    await sensorQuiet(inBase.sensor);
+    // Новый вложенный репозиторий в коммит не вошёл, но учтён; подмодуль base — с прежним указателем.
+    expect(result.skippedRepositories).toBe(1);
+    await f.git(f.projectPath, 'fetch', '-q', copy.gitDir, `${result.commit!}:refs/test/race`);
+    const tree = await entries(f, 'refs/test/race');
+    expect(tree.filter(row => row.name.startsWith('src/fresh'))).toEqual([]);
+    expect(tree.find(row => row.name === 'vendor/lib')).toMatchObject({ mode: '160000', sha: recorded });
+    expect(await f.git(f.projectPath, 'show', 'refs/test/race:work.txt')).toBe('agent work');
+    await sensorWorks(f, inBase.sub, inBase.sensor);
+  });
+
+  it('a repository only in a new folder: nothing changed, one skipped; in .parley-tmp: not counted', async () => {
     const f = await fixture();
     const recorded = await f.git(f.projectPath, 'rev-parse', 'HEAD');
     const copy = await copyOf(f);
     await plant(f, copy.clonePath, path.join('src', 'deep', 'lib'), recorded);
-    await refusedFor(copy, path.join('src', 'deep', 'lib'));
+    expect(await captureCopy({ ...copy, message: 'Agent: nested' })).toEqual({ commit: null, skippedRepositories: 1 });
 
+    // Тесты проекта создают репозитории во временной папке — это не работа агента, захват проходит как обычно.
     const other = await copyOf(f, 2);
-    await fs.mkdir(path.join(other.clonePath, '.omc', 'tool', '.git'), { recursive: true });
-    await refusedFor(other, path.join('.omc', 'tool'));
-  });
-
-  it('refuses .GIT in upper case where the file system finds it as .git', async (ctx) => {
-    const f = await fixture();
-    const recorded = await withSubmodule(f);
-    const copy = await copyOf(f);
-    const { sub, sensor } = await plant(f, copy.clonePath, path.join('vendor', 'lib'), recorded, { upper: true });
-    // На файловой системе с учётом регистра git этот `.GIT` репозиторием не считает — проверять нечего.
-    const seen = await fs.lstat(path.join(sub, '.git')).then(() => true, () => false);
-    if (!seen) ctx.skip();
-
-    await refusedFor(copy, path.join('vendor', 'lib'));
-    await expect(fs.readFile(sensor, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-    await f.git(sub, 'status', '--porcelain');
-    expect(await fs.readFile(sensor, 'utf8')).toContain('ran by host');
+    await plant(f, other.clonePath, path.join('.parley-tmp', 'fixture-repo'), recorded);
+    await fs.writeFile(path.join(other.clonePath, 'work.txt'), 'agent work\n');
+    const result = await captureCopy({ ...other, message: 'Agent: tmp' });
+    expect(result.skippedRepositories).toBe(0);
+    expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it('passes submodule guards to every git of the copy, the capture and the publication', async () => {
@@ -319,7 +351,7 @@ describe('nested repositories in the copy', () => {
     const recording: GitRunner = async (args, env) => { calls.push(args); return realRunner(args, env); };
     const copy = await makeCopy({ projectPath: f.projectPath, root: f.root, recordId: 'bd-7', attempt: 1 }, recording);
     await fs.writeFile(path.join(copy.clonePath, 'new.txt'), 'new\n');
-    const commit = await captureCopy({ ...copy, message: 'Agent: guards' }, recording);
+    const { commit } = await captureCopy({ ...copy, message: 'Agent: guards' }, recording);
     await publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit: commit!, branch: 'agent/b-9-1', recordId: 'bd-7', attempt: 1 }, recording);
 
     expect(calls.length).toBeGreaterThan(5);
@@ -338,7 +370,7 @@ describe('publishBranch', () => {
     await fs.writeFile(path.join(f.projectPath, 'src', 'app.txt'), 'human edit in progress\n');
     await fs.writeFile(path.join(f.projectPath, 'untracked.txt'), 'untracked\n');
     await fs.writeFile(path.join(copy.clonePath, 'new.txt'), 'new\n');
-    const commit = (await captureCopy({ ...copy, message: 'Agent: publish' }))!;
+    const commit = (await captureCopy({ ...copy, message: 'Agent: publish' })).commit!;
     const before = await projectState(f);
 
     const result = await publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit, branch: 'agent/b-3-1', recordId: 'bd-7', attempt: 1 });
@@ -354,14 +386,14 @@ describe('publishBranch', () => {
     const f = await fixture();
     const first = await copyOf(f, 1);
     await fs.writeFile(path.join(first.clonePath, 'one.txt'), 'one\n');
-    const one = (await captureCopy({ ...first, message: 'Agent: one' }))!;
+    const one = (await captureCopy({ ...first, message: 'Agent: one' })).commit!;
     expect((await publishBranch({ projectPath: f.projectPath, gitDir: first.gitDir, commit: one, branch: 'agent/b-4-1', recordId: 'bd-7', attempt: 1 })).status).toBe('published');
     // Повтор того же коммита (сбой после update-ref) — та же ветка, ответ published.
     expect((await publishBranch({ projectPath: f.projectPath, gitDir: first.gitDir, commit: one, branch: 'agent/b-4-1', recordId: 'bd-7', attempt: 1 })).status).toBe('published');
 
     const second = await copyOf(f, 2);
     await fs.writeFile(path.join(second.clonePath, 'two.txt'), 'two\n');
-    const two = (await captureCopy({ ...second, message: 'Agent: two' }))!;
+    const two = (await captureCopy({ ...second, message: 'Agent: two' })).commit!;
     const result = await publishBranch({ projectPath: f.projectPath, gitDir: second.gitDir, commit: two, branch: 'agent/b-4-1', recordId: 'bd-7', attempt: 2 });
 
     expect(result).toEqual({ status: 'branch-exists', branch: 'agent/b-4-1', ref: 'refs/parley/agent-copies/bd-7-2', commit: two });
@@ -374,7 +406,7 @@ describe('publishBranch', () => {
     const f = await fixture();
     const copy = await copyOf(f);
     await fs.writeFile(path.join(copy.clonePath, 'new.txt'), 'new\n');
-    const commit = (await captureCopy({ ...copy, message: 'Agent: refuse' }))!;
+    const commit = (await captureCopy({ ...copy, message: 'Agent: refuse' })).commit!;
     const input = { projectPath: f.projectPath, gitDir: copy.gitDir, commit, recordId: 'bd-7', attempt: 1 };
     for (const branch of ['', '-x', 'a..b', 'a b', 'agent/', 'x.lock']) await rejectsWith(publishBranch({ ...input, branch }), 'bad-input');
     await rejectsWith(publishBranch({ ...input, commit: 'HEAD', branch: 'agent/b-5-1' }), 'bad-input');

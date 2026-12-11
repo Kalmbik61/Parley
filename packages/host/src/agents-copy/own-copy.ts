@@ -22,8 +22,7 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const AUTHOR = { name: 'Parley agent', email: 'agent@parley.local' };
 
 export type OwnCopyErrorCode =
-  | 'bad-input' | 'not-a-git-repository' | 'no-commit' | 'reserved-path' | 'copy-exists' | 'hardlink' | 'outside-copies'
-  | 'nested-repository';
+  | 'bad-input' | 'not-a-git-repository' | 'no-commit' | 'reserved-path' | 'copy-exists' | 'hardlink' | 'outside-copies';
 export class OwnCopyError extends Error {
   constructor(readonly code: OwnCopyErrorCode, message: string) {
     super(message);
@@ -106,34 +105,6 @@ async function assertNoHardlinks(dir: string, top = dir): Promise<void> {
   }
 }
 
-/**
- * Вложенный репозиторий в копии — выход из песочницы: на папке с `.git` (папка, gitfile или ссылка) `git add` захвата
- * спрашивает её состояние у git с её конфигурацией, и её `filter.*.clean` исполняется хостом (Б1 проверки этапа 11). Обход без перехода по ссылкам; `.git` ищется `lstat` у самой ОС, а не сравнением имён, — так,
- * как его найдёт git: без учёта регистра на macOS (`.GIT`) и с нормализацией Unicode. Корень пропускается (там `.git`
- * агента, его хост не читает), его `.git` не обходится; папки исключений захвата обходятся, как и остальные.
- */
-async function assertNoNestedRepositories(top: string): Promise<void> {
-  const rootGit = await fs.lstat(path.join(top, '.git')).catch((error: unknown) => {
-    if (errnoCode(error) === 'ENOENT') return null;
-    throw error;
-  });
-  const walk = async (dir: string): Promise<void> => {
-    if (dir !== top && await exists(path.join(dir, '.git'))) {
-      throw new OwnCopyError('nested-repository', `The copy has a nested git repository: ${path.relative(top, dir)}`);
-    }
-    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const child = path.join(dir, entry.name);
-      if (dir === top && rootGit !== null) {
-        const stat = await fs.lstat(child);
-        if (stat.ino === rootGit.ino && stat.dev === rootGit.dev) continue;
-      }
-      await walk(child);
-    }
-  };
-  await walk(top);
-}
-
 /** Голое `engine.git` с коммитом HEAD проекта и клон из него без жёстких ссылок, отсоединённый на этом коммите. */
 export async function makeCopy(
   input: { projectPath: string; root: string; recordId: string; attempt: number }, run: GitRunner = runGit,
@@ -169,30 +140,57 @@ export async function makeCopy(
   return { gitDir, clonePath, base };
 }
 
+/** Итог захвата: коммит или `null` без изменений и число вложенных репозиториев агента, которые в коммит не вошли. */
+export interface CaptureResult { commit: string | null; skippedRepositories: number }
+
+const GITLINK = '160000';
+/** Записи gitlink временного индекса (`ls-files --stage -z`: `<mode> <oid> <stage>\t<path>`). */
+async function gitlinks(bare: (args: string[]) => Promise<Buffer>): Promise<Array<{ oid: string; name: string }>> {
+  return (await bare(['ls-files', '--stage', '-z'])).toString('utf8').split('\0').flatMap((line) => {
+    const tab = line.indexOf('\t');
+    const [mode, oid] = line.slice(0, tab).split(' ');
+    return tab > 0 && mode === GITLINK && oid !== undefined ? [{ oid, name: line.slice(tab + 1) }] : [];
+  });
+}
+
 /**
  * Коммит из рабочего дерева копии поверх `base` или `null`, если дерево не изменилось. Только `engine.git` и временный
- * индекс: конфигурация, хуки и фильтры из `.git` копии не читаются. Вложенный репозиторий — отказ до любого git
- * (`nested-repository`). Символическая ссылка берётся как ссылка.
+ * индекс: конфигурация, хуки и фильтры из `.git` копии не читаются. Символическая ссылка берётся как ссылка.
  * С одной и той же `date` тот же tree даёт тот же коммит — захват можно повторить после сбоя.
+ *
+ * Подмодули не опрашиваются (Б1 проверки этапа 11): на gitlink в индексе `git add` спросил бы состояние у git в папке
+ * подмодуля — с конфигурацией, которую туда положил агент, и её `filter.*.clean` исполнил бы хост. Поэтому все gitlink
+ * `base` уходят из индекса до `add`, их пути исключены из него, а после `add` возвращаются как были: указатель подмодуля
+ * агент не меняет. Вложенный репозиторий агента `add` вносит gitlink-ом, только прочтя его HEAD; такие gitlink убираются
+ * и считаются в `skippedRepositories`. Проверки папок до `git add` здесь нет: процесс агента, переживший остановку,
+ * создал бы `.git` после неё.
  */
 export async function captureCopy(
   input: { gitDir: string; clonePath: string; base: string; message: string; date?: Date }, run: GitRunner = runGit,
-): Promise<string | null> {
+): Promise<CaptureResult> {
   checkObjectId(input.base, 'base');
   if (!input.message.trim()) throw new OwnCopyError('bad-input', 'The capture message is empty.');
-  await assertNoNestedRepositories(input.clonePath);
   const git = hostGit(input.gitDir, run);
   const index = path.join(path.dirname(input.gitDir), `capture-${randomUUID()}.index`);
   const env = { GIT_INDEX_FILE: index, GIT_WORK_TREE: input.clonePath };
   const bare = (args: string[], extra: NodeJS.ProcessEnv = {}) => git([`--git-dir=${input.gitDir}`, ...args], { ...env, ...extra });
   try {
     await bare(['read-tree', input.base]);
-    await bare(['add', '-A', '--', '.', ...CAPTURE_EXCLUDED.map(name => `:(exclude,top)${name}`)]);
+    const submodules = await gitlinks(bare);
+    if (submodules.length > 0) await bare(['update-index', '--force-remove', '--', ...submodules.map(link => link.name)]);
+    await bare(['add', '-A', '--', '.',
+      ...CAPTURE_EXCLUDED.map(name => `:(exclude,top)${name}`), ...submodules.map(link => `:(exclude,top,literal)${link.name}`)]);
     await bare(['rm', '-r', '--cached', '--ignore-unmatch', '-q', '--', TEMP_DIR]);
+    const nested = await gitlinks(bare);
+    if (nested.length > 0) await bare(['update-index', '--force-remove', '--', ...nested.map(link => link.name)]);
+    if (submodules.length > 0) {
+      await bare(['update-index', '--add', '--replace', ...submodules.flatMap(link => ['--cacheinfo', `${GITLINK},${link.oid},${link.name}`])]);
+    }
+    const skippedRepositories = nested.length;
     const tree = text(await bare(['write-tree']));
-    if (tree === text(await bare(['rev-parse', '--verify', `${input.base}^{tree}`]))) return null;
+    if (tree === text(await bare(['rev-parse', '--verify', `${input.base}^{tree}`]))) return { commit: null, skippedRepositories };
     const date = input.date === undefined ? {} : { GIT_AUTHOR_DATE: input.date.toISOString(), GIT_COMMITTER_DATE: input.date.toISOString() };
-    return text(await bare(['commit-tree', tree, '-p', input.base, '-m', input.message], date));
+    return { commit: text(await bare(['commit-tree', tree, '-p', input.base, '-m', input.message], date)), skippedRepositories };
   } finally {
     await fs.rm(index, { force: true });
     await fs.rm(`${index}.lock`, { force: true });

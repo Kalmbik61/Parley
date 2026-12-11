@@ -27,6 +27,15 @@ export const OWN_COPY_MAX_MINUTES = 60;
 /** Строка записи `own`, чей захват не нашёл изменений (Р10, «Порядок итога»). */
 export const OWN_NOTHING_CHANGED = 'Nothing changed';
 
+/**
+ * `detail` итога `own`: «ничего не изменилось» и число вложенных репозиториев агента, которых нет в ветке (захват их не
+ * берёт, Б1 проверки этапа 11). Пустая строка — изменения есть и ничего не пропущено.
+ */
+export function ownCaptureDetail(changed: boolean, skippedRepositories: number): string {
+  const skipped = skippedRepositories === 1 ? 'Skipped 1 nested git repository' : `Skipped ${skippedRepositories} nested git repositories`;
+  return [changed ? '' : OWN_NOTHING_CHANGED, skippedRepositories > 0 ? skipped : ''].filter(Boolean).join('. ');
+}
+
 const BRIEF_CUT = 3900;
 const BRIEF_TAIL = 'The card continues on the board: read it with backlog_list.';
 const DETAIL_MAX = 200;

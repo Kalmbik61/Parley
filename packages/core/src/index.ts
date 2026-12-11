@@ -1140,7 +1140,7 @@ export {
   BOARD_RETRIES_MAX, BOARD_RETURN_TRIES_MAX, BOARD_RUNS_ALIVE_MAX, BOARD_START_DELAY_MS, BOARD_START_SPACING_MS,
   BOARD_BUDGET_RECHECK_MS, BOARD_FINISHED_PER_CARD, BOARD_READ_FAILURES_MAX, BOARD_STARTS_PER_HOUR, BOARD_TICK_MS, BOARD_WAIT_MAX_MS, BOARD_WAITING_MAX, BOARD_WAKE_DELAY_MS,
   aliveRunsList, aliveRunsText, catchUp, reviewTask, RULE_PROMPT_MAX, recipeBrief, recipeKey, recordTag, runVerdict, sessionLabel, startDecision, startText,
-  OWN_COPY_MAX_MINUTES, OWN_NOTHING_CHANGED, ownBranch, ownNeedReason,
+  OWN_COPY_MAX_MINUTES, OWN_NOTHING_CHANGED, ownBranch, ownCaptureDetail, ownNeedReason,
 } from './work/board-dispatch.js';
 export type {
   CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, RunObservation, RunVerdict, StartGate,

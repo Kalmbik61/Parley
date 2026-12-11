@@ -7,7 +7,10 @@ import { relativeTimeAgo } from '../lib/relative-time.js';
 /** Копии `ATTEMPTS_MAX` и `BOARD_RETRIES_MAX` ядра: окно не тянет корень `@parley/core`; тест сверяет значения. */
 export const ATTEMPTS_MAX = 3;
 export const RETRIES_MAX = 5;
-/** Копия `OWN_NOTHING_CHANGED` ядра: так хост пишет `detail` записи `own`, захват которой не нашёл изменений. */
+/**
+ * Копия `OWN_NOTHING_CHANGED` ядра: с неё начинается `detail` записи `own`, захват которой не нашёл изменений (дальше может
+ * идти число пропущенных вложенных репозиториев, `ownCaptureDetail`).
+ */
 export const OWN_NOTHING_CHANGED = 'Nothing changed';
 const LIVE = new Set<DispatchView['state']>(['waiting', 'starting', 'running', 'needs-you', 'returning', 'capturing']);
 const ENDED = new Set<DispatchView['state']>(['failed', 'expired', 'cancelled']);
@@ -28,7 +31,7 @@ export function ownResult(row: DispatchView | null | undefined): OwnResult | nul
   if (row.branch != null && row.branch !== '') {
     return { kind: row.reason === 'branch-exists' ? 'kept' : 'branch', name: row.branch, files: row.filesChanged ?? 0 };
   }
-  return row.detail === OWN_NOTHING_CHANGED ? { kind: 'nothing' } : null;
+  return row.detail.startsWith(OWN_NOTHING_CHANGED) ? { kind: 'nothing' } : null;
 }
 
 /** Итог, только если последняя завершённая запись карточки принадлежит агенту. */
