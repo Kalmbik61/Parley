@@ -12,6 +12,7 @@ All notable changes to Parley are documented in this file.
 
 ### Fixed
 
+- **Codex questions can be answered from Chat and Telegram again.** Codex 0.174 draws lines around its input box, and Parley no longer mistakes that screen for one without a question, so the answer is typed into the question instead of failing with "The agent is not ready for the answer yet — try again". When you send Codex an ordinary message instead of answering, Codex drops its open questions; their cards now close as answered in the terminal instead of waiting until the end of the turn.
 - **A server copied into the MCP registry stays available in the provider's tool search.** Parley no longer starts Claude with `--strict-mcp-config`, and no longer disables the same server in Codex, Qwen or OpenCode, when the registry has a matching entry. Tool schemas are still not loaded at the start of a session: the provider's tool search loads one tool, and a server that exists only in the registry is found with `mcp_find` and called with `mcp_call`.
 
 ## 0.43.0
