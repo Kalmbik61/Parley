@@ -1059,6 +1059,33 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(changedBroadcasts()).toEqual([]);
   });
 
+  it('возобновление session-таймера после agent-changed принимает новый файл после проверки режима, готовности и частоты', async () => {
+    const t = setup();
+    t.addWork('w-1');
+    const sessionText = (instructions: string, mode: 'session' | 'own' = 'session') =>
+      agentFileText({ name: 'Releaser', description: 'Releases', tools: [], instructions, mode });
+    await seed('releaser', sessionText('Prepare the release.\n'));
+    const { id } = await t.run('agents.saveSchedule', sched({ agent: 'releaser', everyMinutes: 1440, startWithoutMe: true, workId: 'w-1' }));
+    const pause = () => t.store.update(id, { state: 'paused', pauseReason: 'agent-changed' });
+
+    await seed('releaser', sessionText('Prepare the release and the notes.\n'));
+    pause();
+    expect(await t.run('agents.setSchedule', { id, state: 'active' })).toEqual({ ok: true });
+    expect(t.store.get(id)).toMatchObject({ state: 'active', pauseReason: null, agentHash: await hashOf('releaser') });
+
+    // Новый файл с режимом, который расписание запустить не может, — отказ, расписание на паузе.
+    await seed('releaser', sessionText('Own it.\n', 'own'));
+    pause();
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('later update');
+    expect(t.store.get(id)).toMatchObject({ state: 'paused', pauseReason: 'agent-changed' });
+
+    // Частота чаще раза в день — отказ и с новым файлом.
+    await seed('releaser', sessionText('Prepare the release again.\n'));
+    t.store.update(id, { everyMinutes: 30, when: { every: 30 } });
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toThrow('once a day');
+    expect(t.store.get(id)?.state).toBe('paused');
+  });
+
   it('возобновление перечитывает хеш, обнуляет счётчик, снимает причину, переносит срок и всегда продлевает срок действия: и неистёкший, и истёкший', async () => {
     const t = setup();
     await seed();

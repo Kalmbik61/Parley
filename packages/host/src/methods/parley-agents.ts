@@ -620,9 +620,10 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     // Ни записи, ни `rearm`, ни события; починить строку может только правка (`saveSchedule` с `id`), которая числа проверяет.
     if (!hasUsableNumbers(fresh.kind, fresh.everyMinutes, fresh.maxMinutes) || (fresh.kind === 'timer' && fresh.when === null)) throw new HostError('bad_request', hostText('scheduleUnusableValues'));
     if (!isDeepStrictEqual(existing, fresh)) throw new HostError('conflict', hostText('scheduleEdited'));
-    if (fresh.kind === 'timer' && agent.mode !== 'reads') {
-      if (!sessionTimingAllowed(fresh.when, fresh.startWithoutMe)) throw new HostError('bad_request', hostText('scheduleSessionTiming'));
-      if (agent.hash !== fresh.agentHash) throw new HostError('bad_request', hostText('scheduleEdited'));
+    // Режим и готовность провайдера к нему проверил `checkRunTarget`, частоту — строка ниже; новый файл агента принимается, как у `reads`
+    // и как обещает текст паузы `agent-changed`.
+    if (fresh.kind === 'timer' && agent.mode !== 'reads' && !sessionTimingAllowed(fresh.when, fresh.startWithoutMe)) {
+      throw new HostError('bad_request', hostText('scheduleSessionTiming'));
     }
     const pauseReason = checkScheduleWork(agent, fresh.projectPath, fresh.workId, fresh.kind);
     const at = now();
