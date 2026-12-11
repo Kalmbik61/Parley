@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { codexScreen } from '../../../test/codex-screens.js';
 import { readCodexFollowUpScreen } from './follow-up-screen.js';
 
-const capture = (name: string): string[] => readFileSync(new URL(`./__fixtures__/prompts/follow-up-0.166-${name}.txt`, import.meta.url), 'utf8').split('\n');
+const capture = (name: string): string[] => codexScreen(`follow-up-${name}`);
 
-describe('Codex 0.166 live follow-up editor', () => {
+describe('Codex follow-up editor', () => {
   it('recognizes the collapsed queue', () => {
     expect(readCodexFollowUpScreen(capture('collapsed-80x24'))).toBe('collapsed');
   });
@@ -34,9 +34,9 @@ describe('Codex 0.166 live follow-up editor', () => {
   });
 });
 
-describe('Codex 0.174 live follow-up queue with a framed composer', () => {
-  // Live 0.174 captures at 120x40. The question text is replaced with neutral text; rows, frame and wrap width are as captured.
-  const framed = (name: string): string[] => readFileSync(new URL(`./__fixtures__/prompts/follow-up-0.174-framed-${name}.txt`, import.meta.url), 'utf8').split('\n');
+describe('Codex follow-up queue with a framed composer', () => {
+  // Synthetic 120x40 screens: the composer sits between two rule rows.
+  const framed = (name: string): string[] => codexScreen(`follow-up-framed-${name}`);
 
   it('recognizes the collapsed queue above a composer framed by rule rows', () => {
     expect(readCodexFollowUpScreen(framed('collapsed-120x40'))).toBe('collapsed');
@@ -44,7 +44,7 @@ describe('Codex 0.174 live follow-up queue with a framed composer', () => {
 
   it('reads the single free-text question that the collapsed queue opens to', () => {
     expect(readCodexFollowUpScreen(framed('open-120x40'))).toMatchObject({
-      title: 'В этом каталоге нет примеров входных данных. Есть ли ссылка на тестовый набор, где можно запустить сборку и сформировать отчёт, и тестовый доступ к стенду для проверки результата? Если есть, пришлите их здесь. Остальные разделы проверяю параллельно.',
+      title: 'Is there a sample dataset we can use to run the build and produce the report, and test access to the stand to check the result? If there is, send them here. The other sections are checked in parallel.',
       options: [], input: 'Type your answer', position: '', next: false, previous: false,
     });
   });

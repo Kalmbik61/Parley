@@ -49,6 +49,7 @@ import {
   TERMINAL_PROMPT_WATCH_MS,
   withoutMail,
 } from './feed-service.js';
+import { codexScreen } from '../../../core/test/codex-screens.js';
 import type { FeedService, FeedServiceOptions } from './feed-service.js';
 import * as progressModule from './progress.js';
 import * as codexSource from './codex-source.js';
@@ -4129,8 +4130,7 @@ describe('inline mail: live item and reseed (spec 2026-11-12, M4)', () => {
 });
 
 describe('вопрос терминала Codex становится карточкой (план слоя 2, задача 3)', () => {
-  const PROMPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../core/src/feed/codex/__fixtures__/prompts');
-  const screenOf = (name: string): string[] => readFileSync(path.join(PROMPTS, `${name}.txt`), 'utf8').split('\n');
+  const screenOf = codexScreen;
   const QUESTION = 'Which color do you prefer?';
   // Часы — поддельные: поиск (100 мс), присмотр (1 с) и проверка после решения (1,5 с) идут по ним без реального ожидания.
   const advance = async (ms: number): Promise<void> => {
@@ -4487,8 +4487,7 @@ describe('вопрос терминала Codex становится карто�
 });
 
 describe('свой ответ и отказ с текстом по вопросу терминала Codex (план слоя 2, задача 4)', () => {
-  const PROMPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../core/src/feed/codex/__fixtures__/prompts');
-  const screenOf = (name: string): string[] => readFileSync(path.join(PROMPTS, `${name}.txt`), 'utf8').split('\n');
+  const screenOf = codexScreen;
   const QUESTION = 'Which color do you prefer?';
   const DOWN = '\u001b[B';
   const advance = async (ms: number): Promise<void> => {

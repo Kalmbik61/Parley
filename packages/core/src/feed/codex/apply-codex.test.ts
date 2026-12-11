@@ -443,8 +443,33 @@ it('keeps the compaction completion notice once without exposing its summary', (
   expect(JSON.stringify(again.update.state)).not.toContain('PRIVATE_COMPACTION_SUMMARY');
 });
 
-it('correlates captured 0.166 async replies; accepted:true alone does not answer cards', () => {
-  const native = records('codex-follow-up-0.166');
+/** Synthetic async-question journal: builders for the records Codex writes around `request_user_input_async`. */
+const ASYNC_AT = '2030-01-01T00:00:00.000Z';
+const rec = (ordinal: number, type: string, payload: Record<string, unknown>): RolloutRecord => ({ ordinal, at: ASYNC_AT, type, payload });
+const asyncCall = (ordinal: number, callId: string, titles: Array<{ title: string; options?: string[] }>): RolloutRecord[] => [
+  rec(ordinal, 'response_item', { type: 'function_call', name: 'request_user_input_async', call_id: callId, arguments: JSON.stringify({ questions: titles }) }),
+  rec(ordinal + 1, 'event_msg', { type: 'item_completed', item: { type: 'AgentMessage', id: callId, phase: 'final_answer', delivery: 'async',
+    content: [{ type: 'Text', text: titles[0]!.title }], questions: titles.map(({ title, options }) => ({ title, options: options ?? null })) } }),
+  rec(ordinal + 2, 'response_item', { type: 'function_call_output', call_id: callId, output: '{"accepted":true}' }),
+];
+const asyncReply = (ordinal: number, callId: string, index: number, question: string, answer: string): RolloutRecord[] => {
+  const text = `<send_user_message_question_reply>\n${JSON.stringify([{ answer, question, questionItemId: JSON.stringify(['request_user_input_async', callId, index]) }])}\n</send_user_message_question_reply>`;
+  return [
+    rec(ordinal, 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] }),
+    rec(ordinal + 1, 'event_msg', { type: 'item_completed', item: { type: 'UserMessage', id: `user-${ordinal}`, content: [{ type: 'text', text }] } }),
+  ];
+};
+const plainMessage = (ordinal: number, text: string): RolloutRecord[] => [
+  rec(ordinal, 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] }),
+  rec(ordinal + 1, 'event_msg', { type: 'item_completed', item: { type: 'UserMessage', id: `user-${ordinal}`, content: [{ type: 'text', text }] } }),
+];
+
+it('correlates async replies of a two-question call; accepted:true alone does not answer cards', () => {
+  const native = [
+    ...asyncCall(1, 'call-1', [{ title: 'Which color do you prefer?', options: ['red', 'green', 'blue'] }, { title: 'Any shade details?' }]).filter(record => record.type === 'response_item'),
+    ...asyncReply(4, 'call-1', 1, 'Any shade details?', 'very light purple'),
+    ...asyncReply(6, 'call-1', 0, 'Which color do you prefer?', 'purple please'),
+  ];
   const initial = applyCodexRecords(emptyFeedState(), native.slice(0, 2), emptyCodexCursor());
   expect(ofKind(initial.update.state.items, 'question').map(card => card.state)).toEqual(['pending', 'pending']);
   const replied = applyCodexRecords(initial.update.state, native.slice(2), initial.cursor);
@@ -454,13 +479,13 @@ it('correlates captured 0.166 async replies; accepted:true alone does not answer
   ]);
 });
 
-describe('captured 0.174 async questions', () => {
-  // Records of two live 0.174 runs. Question and answer text is replaced with neutral text; ids, order and shape are as captured.
-  const first = 'В этом каталоге нет примеров входных данных. Есть ли ссылка на тестовый набор, где можно запустить сборку и сформировать отчёт, и тестовый доступ к стенду для проверки результата? Если есть, пришлите их здесь. Остальные разделы проверяю параллельно.';
-  const answer = 'создай тестовый набор прямо на стенде, доступ к стенду открыт';
+describe('async questions asked one by one', () => {
+  const first = 'Is there a sample dataset we can use to run the build and produce the report? If there is, send it here.';
+  const second = 'Should we create the sample dataset on the stand?';
+  const answer = 'create it on the stand, access is open';
 
   it('records the answer delivered through the opened editor and keeps the next question pending', () => {
-    const native = records('codex-follow-up-0.174');
+    const native = [...asyncCall(1, 'call-1', [{ title: first }]), ...asyncReply(4, 'call-1', 0, first, answer), ...asyncCall(6, 'call-2', [{ title: second }])];
     const { update } = applyCodexRecords(emptyFeedState(), native, emptyCodexCursor());
     expect(ofKind(update.state.items, 'question').map(card => ({ state: card.state, answers: card.answers }))).toEqual([
       { state: 'answered', answers: { [first]: answer } },
@@ -469,11 +494,11 @@ describe('captured 0.174 async questions', () => {
   });
 
   it('settles every queued question as answered elsewhere when a plain message dismisses the queue', () => {
-    const native = records('codex-follow-up-0.174-dismissed');
-    const plain = native.findIndex(record => record.type === 'response_item' && record.payload['type'] === 'message');
-    const asked = applyCodexRecords(emptyFeedState(), native.slice(0, plain), emptyCodexCursor());
-    expect(ofKind(asked.update.state.items, 'question').map(card => card.state)).toEqual(['pending', 'pending']);
-    const dismissed = applyCodexRecords(asked.update.state, native.slice(plain), asked.cursor);
+    const asked = [...asyncCall(1, 'call-1', [{ title: first }]), ...asyncCall(4, 'call-2', [{ title: second }])];
+    const plain = plainMessage(7, 'Probe note: plain message from the main composer. Continue the remaining steps exactly.');
+    const before = applyCodexRecords(emptyFeedState(), asked, emptyCodexCursor());
+    expect(ofKind(before.update.state.items, 'question').map(card => card.state)).toEqual(['pending', 'pending']);
+    const dismissed = applyCodexRecords(before.update.state, plain, before.cursor);
     expect(ofKind(dismissed.update.state.items, 'question').map(card => card.state)).toEqual(['elsewhere', 'elsewhere']);
     expect(ofKind(dismissed.update.state.items, 'prompt').map(prompt => prompt.text)).toEqual([
       'Probe note: plain message from the main composer. Continue the remaining steps exactly.',
@@ -481,12 +506,8 @@ describe('captured 0.174 async questions', () => {
   });
 
   it('still records a native reply that Codex writes after a plain message', () => {
-    const native = records('codex-follow-up-0.174');
-    const message = records('codex-follow-up-0.174-dismissed').find(record => record.type === 'event_msg' && record.payload['type'] === 'item_completed'
-      && (record.payload['item'] as { type?: unknown }).type === 'UserMessage')!;
-    const reply = native.findIndex(record => record.type === 'response_item' && record.payload['type'] === 'message');
-    // The plain message is moved between the question and its reply: a Codex version that keeps the queue would write both.
-    const mixed = [...native.slice(0, reply), { ...message, ordinal: (native[reply - 1]!.ordinal as number) + 1 }, ...native.slice(reply)];
+    // The plain message sits between the question and its reply: a Codex version that keeps the queue would write both.
+    const mixed = [...asyncCall(1, 'call-1', [{ title: first }]), ...plainMessage(4, 'Plain message.'), ...asyncReply(6, 'call-1', 0, first, answer)];
     const { update } = applyCodexRecords(emptyFeedState(), mixed, emptyCodexCursor());
     expect(ofKind(update.state.items, 'question')[0]).toMatchObject({ state: 'answered', answers: { [first]: answer } });
   });
