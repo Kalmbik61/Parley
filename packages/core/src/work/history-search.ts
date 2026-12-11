@@ -48,7 +48,7 @@ export interface HistoryHit {
   workId?: string;
   roomId?: string;
   sessionId?: string;
-  /** Память: `current` или `superseded`; бэклог: `open` или `done`. */
+  /** Память: `current` или `superseded`; бэклог: `open` или `done`; сессия: её `lifecycle`. */
   state?: string;
   /** Запись взята из выложенного снимка истории (`history-shared`). */
   shared?: true;
@@ -75,6 +75,8 @@ interface Rec {
   source: HistorySource; title: string; text: string; date: string | null;
   file?: string; line?: number; id?: string; workId?: string; roomId?: string; sessionId?: string;
   state?: string; shared?: true; alsoShared?: true;
+  /** Второй заголовок: попадания в него считаются наравне с `title`. */
+  alsoTitle?: string;
 }
 
 /** Нижний регистр без смены длины: смещения в свёрнутом тексте остаются смещениями в исходном. */
@@ -232,7 +234,7 @@ function dedupeHistory(local: Rec[], shared: Rec[]): Rec[] {
   })];
 }
 
-/** Итоги и отчёты сессий из карт всех работ проекта. */
+/** Сессии из карт всех работ проекта: отчёт, название и задача. */
 async function sessionRecords(projectPath: string, fail: () => void): Promise<Rec[]> {
   const recs: Rec[] = [];
   let works: string[];
@@ -245,9 +247,13 @@ async function sessionRecords(projectPath: string, fail: () => void): Promise<Re
   for (const workId of works) {
     try {
       for (const session of (await readMap(projectPath, workId)).sessions) {
-        if (session.summary === null || session.summary.trim() === '') continue;
-        recs.push({ source: 'sessions', title: firstLine(session.summary), text: session.summary, workId, sessionId: session.id,
-          date: session.resultAt ?? session.endedAt ?? session.startedAt });
+        const summary = session.summary?.trim() ? session.summary : null;
+        const label = session.label.trim();
+        const task = session.task.trim();
+        const text = [summary, label && `Label: ${label}`, task && `Task: ${task}`].filter(Boolean).join('\n');
+        if (text === '') continue;
+        recs.push({ source: 'sessions', title: summary === null ? label : firstLine(summary), alsoTitle: label, text, workId, sessionId: session.id,
+          state: session.lifecycle, date: session.resultAt ?? session.endedAt ?? session.startedAt });
       }
     } catch { fail(); }
   }
@@ -269,7 +275,7 @@ function excerptOf(rec: Rec, position: number): { excerpt: string; line?: number
 
 /**
  * Ищет `query` в записях проекта. Все слова — в одной записи, без учёта регистра. Выше записи с совпадением в
- * заголовке (первой строке): чем больше слов запроса в нём, тем выше; затем новые; затем фиксированный порядок
+ * заголовке (первой строке; у сессии ещё и в названии): чем больше слов запроса в нём, тем выше; затем новые; затем фиксированный порядок
  * источника, файла и строки — выдача и отрывки детерминированы. Записи без даты идут после датированных.
  */
 export async function searchHistory(projectPath: string, input: HistorySearchInput, options: ProjectContextOptions = {}): Promise<HistorySearchResult> {
@@ -301,8 +307,8 @@ export async function searchHistory(projectPath: string, input: HistorySearchInp
     const text = fold(rec.text);
     const positions = words.map(word => text.indexOf(word));
     if (positions.some(position => position < 0)) continue;
-    const title = fold(rec.title);
-    matched.push({ rec, position: Math.min(...positions), titleHits: words.filter(word => title.includes(word)).length });
+    const titles = [fold(rec.title), fold(rec.alsoTitle ?? '')];
+    matched.push({ rec, position: Math.min(...positions), titleHits: words.filter(word => titles.some(title => title.includes(word))).length });
   }
   matched.sort((a, b) => b.titleHits - a.titleHits || cmp(time(b.rec.date), time(a.rec.date)) ||
     cmp(SOURCES.indexOf(a.rec.source), SOURCES.indexOf(b.rec.source)) || cmp(a.rec.file ?? '', b.rec.file ?? '') ||

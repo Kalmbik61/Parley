@@ -1,11 +1,12 @@
 /** Чего ждёт сессия записи `running` по живому состоянию окна — тем же, что рисует сайдбар (`sessionAttention`, карточки согласия). */
-import type { WindowWorkEntry } from '@parley/core';
+import { sessionNeed } from '@parley/core/attention';
+import type { WindowWorkEntry, WindowWorkMap } from '@parley/core';
 import type { ConsentCard, DispatchView } from '@parley/protocol';
 import { roomAwaitsDecision, sessionAttention } from '../attention/derive.js';
 import { activityFor } from '../store/activity.js';
 import type { ActivityByRef } from './target-info.js';
 import { trustCardFor } from '../store/consents.js';
-import type { RunWait } from './dispatch-text.js';
+import { dispatchSession, type RunWait } from './dispatch-text.js';
 
 export function runWait(row: DispatchView | null, entries: readonly WindowWorkEntry[], activity: ActivityByRef, consents: readonly ConsentCard[]): RunWait {
   if (row === null || row.state !== 'running' || row.runRef === null) return null;
@@ -35,4 +36,22 @@ function sessionWait(entry: WindowWorkEntry, workId: string, sessionId: string, 
   const held = trustCardFor(consents, entry.projectPath, session.lifecycle, session.provider) !== undefined
     || consents.some(card => card.kind === 'project-mcp' && card.requestedBy.sessionId === session.id && card.requestedBy.workId === workId);
   return held ? 'consent' : null;
+}
+
+export function agentRun(row: DispatchView | null, map: WindowWorkMap | null, activity: ActivityByRef) {
+  if (row?.agent == null || (row.state !== 'running' && row.state !== 'needs-you') || map === null) return null;
+  const session = dispatchSession(row, map);
+  if (session === undefined) return null;
+  const ref = { projectPath: row.workProjectPath, workId: map.work.id, sessionId: session.id };
+  const live = activityFor(activity, ref)?.activity ?? null;
+  const need = sessionNeed(session, live);
+  return {
+    ref,
+    needDetail: need?.detail ?? null,
+    // Metrics-only updates do not invalidate progress. An observed session event (or a new
+    // process) does, even while the displayed activity remains «working».
+    stamp: row.state === 'running' && session.lifecycle === 'active' && need === null && live?.activity === 'working'
+      ? JSON.stringify([session.startedAtProcess, live.lastEventAt, live.turnBoundaryAt])
+      : null,
+  };
 }

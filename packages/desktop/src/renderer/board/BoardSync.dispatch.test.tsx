@@ -59,4 +59,15 @@ describe('BoardSync · диспетчер', () => {
     expect(listCalls(call)).toHaveLength(2);
     expect([...useDispatchStore.getState().rows.keys()].sort()).toEqual(['/sidebar/a', '/sidebar/b']);
   });
+
+  it('правка агентов перечитывает записи (имя и цвет), запуски и расписания — нет', async () => {
+    const { bridge, call, emit } = setup([BOARD_DISPATCH_FEATURE]);
+    render(<BoardSync bridge={bridge} />);
+    await flush(); await flush();
+    call.mockClear();
+    await act(async () => { emit('agents.changed', { what: 'runs' }); emit('agents.changed', { what: 'schedules' }); });
+    expect(listCalls(call)).toEqual([]);
+    await act(async () => { emit('agents.changed', { what: 'agents' }); });
+    expect(listCalls(call)).toEqual([{ projectPath: '/sidebar/a' }, { projectPath: '/sidebar/b' }]);
+  });
 });

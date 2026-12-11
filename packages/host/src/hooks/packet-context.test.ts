@@ -192,7 +192,7 @@ describe('пакет хука = get_map = список сервера', () => {
     const plain = parsePacket(JSON.parse(await postPacket(origin, token)).hookSpecificOutput.additionalContext);
     // Тело, которое пытается выключить навигатор и канал: хост его полей не читает.
     const target = new URL(`${origin}${PACKET_PATH}`);
-    const forged = JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', launch: { skillNavigator: false, toolProfile: 'short' }, skillNavigator: false, hasAgentChannel: false, toolProfile: 'short' });
+    const forged = JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', launch: { skillNavigator: false }, skillNavigator: false, hasAgentChannel: false });
     const answer = await new Promise<string>((resolve, reject) => {
       const req = httpRequest({
         host: target.hostname, port: target.port, path: target.pathname, method: 'POST', agent: false,

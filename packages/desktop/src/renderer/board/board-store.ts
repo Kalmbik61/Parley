@@ -17,6 +17,8 @@ export interface BoardState {
   supported: boolean; slots: Map<string, BoardSlot>; inboxPath: string | null; filter: BoardFilter;
   /** Карточки, ждущие отправки: `cardKey` → подпись цели. */
   sending: ReadonlyMap<string, string>;
+  /** Глубокая ссылка ждёт карточку, если снимок доски ещё не успел обновиться. */
+  cardToOpen: { projectPath: string; id: string } | null;
   setFilter(filter: BoardFilter): void;
   /** `label` — поставить пометку «отправляется», `null` — снять. */
   setSending(key: string, label: string | null): void;
@@ -33,7 +35,8 @@ export const useBoardStore: UseBoundStore<StoreApi<BoardState>> = create<BoardSt
   inboxPath: null,
   filter: { kind: 'all' },
   sending: new Map(),
-  setFilter: (filter) => set({ filter }),
+  cardToOpen: null,
+  setFilter: (filter) => set({ filter, cardToOpen: null }),
   setSending: (key, label) => {
     const next = new Map(get().sending);
     if (label === null) next.delete(key); else next.set(key, label);

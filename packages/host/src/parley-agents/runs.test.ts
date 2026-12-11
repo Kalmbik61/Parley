@@ -11,6 +11,7 @@ import {
   AGENT_RUNS_KEEP,
   commandNamesDir,
   createAgentRuns,
+  createRunJournal,
   psCommandOf,
   RUN_MINUTES_MAX,
   RUN_SPENT_WINDOW_MS,
@@ -83,6 +84,48 @@ function seed(db: DatabaseSync, row: { id: string; state: RunState; pid?: number
     `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, project_path, task, provider, model, "trigger", state, pid, max_minutes, created_at, started_at) VALUES (?, ?, 'daily', '', '/project', 'task', 'claude', NULL, 'manual', ?, ?, 10, ?, ?)`,
   ).run(row.id, row.scheduleId ?? null, row.state, row.pid ?? null, created, row.state === 'running' ? created : null);
 }
+
+describe('журнал шагов запуска', () => {
+  it('показывает открытый шаг и сглаживает начальные и завершающие события отдельно по запускам', () => {
+    vi.useFakeTimers();
+    const db = openMemoryDb();
+    const changed = vi.fn();
+    const journal = createRunJournal(db, changed, vi.fn());
+    try {
+      for (const id of ['a', 'b']) seed(db, { id, state: 'running' });
+      const token = 'run_' + 'a'.repeat(64);
+      const seq = journal.beginTool('a', 'read_file', { path: 'a.txt', token })!;
+      expect(journal.listSteps('a')).toMatchObject([{ seq, input: '{"path":"a.txt","token":"[redacted]"}', output: null, ok: null }]);
+      journal.addNote('b', 'Working');
+      vi.advanceTimersByTime(800);
+      journal.endTool('a', seq, true, 'contents ' + token);
+      journal.addNote('a', 'Ready');
+      expect(journal.listSteps('a', seq)).toMatchObject([{ kind: 'note', output: 'Ready' }]);
+      expect(journal.listSteps('a')[0]).toMatchObject({ seq, ok: true, output: 'contents [redacted]', durationMs: 800 });
+      expect(changed.mock.calls).toEqual([['a'], ['b']]);
+      vi.advanceTimersByTime(200);
+      expect(changed.mock.calls).toEqual([['a'], ['b'], ['a']]);
+      vi.advanceTimersByTime(2000);
+      expect(changed).toHaveBeenCalledTimes(3);
+    } finally {
+      journal.stop();
+      db.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ошибка записи попадает в журнал хоста и не прерывает вызывающую сторону', () => {
+    const db = openMemoryDb();
+    const log = vi.fn();
+    const changed = vi.fn();
+    const journal = createRunJournal(db, changed, log);
+    db.close();
+    expect(journal.beginTool('a', 'read_file')).toBeNull();
+    expect(journal.addNote('a', 'note')).toBeNull();
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(changed).not.toHaveBeenCalled();
+  });
+});
 
 describe('очередь запусков агентов', () => {
   it('второй запуск ждёт первого; порядок по созданию', async () => {

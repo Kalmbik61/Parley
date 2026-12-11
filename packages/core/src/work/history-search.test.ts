@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { addBacklogItem } from './backlog.js';
 import { searchHistory } from './history-search.js';
-import { addSession, setResult } from './map.js';
+import { addSession, setResult, transitionSession } from './map.js';
 import { addProjectMemory } from './project-memory.js';
 import { rebuildRoomHistory, shareRoomHistory } from './room-history.js';
 import { addRoom } from './rooms.js';
@@ -141,6 +141,58 @@ describe('search_history: поиск по записям проекта', () => 
     const result = await searchHistory(project, { query: 'cache' });
     expect(result.unavailable).toEqual(['memory']);
     expect(result.hits.map(hit => hit.source)).toEqual(['sessions']);
+  });
+
+  it('находит сессию по словам только из названия и только из задачи', async () => {
+    expect((await searchHistory(project, { query: 'lead', scope: 'sessions' })).hits).toMatchObject([{ sessionId: 's-01', title: 'Migrated the cache layer' }]);
+    expect((await searchHistory(project, { query: 'bounded', scope: 'sessions' })).hits).toMatchObject([{ sessionId: 's-01', title: 'Migrated the cache layer' }]);
+  });
+
+  it('сессия без отчёта, но с задачей находится, заголовок — её название', async () => {
+    await updateMap(project, workId, map => { addSession(map, { provider: 'codex', label: 'Importer', task: 'Rewrite the tokenizer' }); });
+    const found = await searchHistory(project, { query: 'tokenizer' });
+    expect(found.hits).toMatchObject([{ source: 'sessions', sessionId: 's-02', title: 'Importer', excerpt: 'Label: Importer Task: Rewrite the tokenizer', state: 'pending', complete: true }]);
+  });
+
+  it('по словам из названия сессия с отчётом не ниже сессии без отчёта с тем же названием', async () => {
+    await updateMap(project, workId, map => {
+      addSession(map, { provider: 'codex', label: 'Importer', task: '' });
+      addSession(map, { provider: 'codex', label: 'Importer', task: '' });
+      map.sessions[1]!.summary = 'Parser rewritten';
+      setResult(map, 's-02', 'done', '2026-10-05T12:00:00.000Z');
+      // Сессия с отчётом новее: без попадания в заголовок по названию она всё равно оказалась бы ниже.
+      map.sessions[2]!.startedAt = '2026-10-06T12:00:00.000Z';
+      map.sessions[1]!.resultAt = '2026-10-07T12:00:00.000Z';
+    });
+    expect((await searchHistory(project, { query: 'importer', scope: 'sessions' })).hits.map(hit => [hit.sessionId, hit.title]))
+      .toEqual([['s-02', 'Parser rewritten'], ['s-03', 'Importer']]);
+  });
+
+  it('закрытая сессия помечена state closed', async () => {
+    await updateMap(project, workId, map => { transitionSession(map, 's-01', 'closed'); });
+    expect((await searchHistory(project, { query: 'cache layer', scope: 'sessions' })).hits).toMatchObject([{ sessionId: 's-01', state: 'closed' }]);
+  });
+
+  it('сессия без отчёта, названия и задачи записи не заводит', async () => {
+    await updateMap(project, workId, map => {
+      addSession(map, { provider: 'codex', label: 'Blank', task: '' });
+      map.sessions[1]!.label = '  ';
+    });
+    // Будь у пустой сессии запись, её нашло бы служебное слово `Label:`.
+    expect((await searchHistory(project, { query: 'label:', scope: 'sessions' })).hits.map(hit => hit.sessionId)).toEqual(['s-01']);
+  });
+
+  it('слова запроса, разнесённые между названием и отчётом одной сессии, находят её', async () => {
+    expect((await searchHistory(project, { query: 'lead migrated', scope: 'sessions' })).hits).toMatchObject([{ sessionId: 's-01' }]);
+  });
+
+  it('в области all запись памяти с попаданием в заголовок выше сессии, найденной только по задаче', async () => {
+    await addProjectMemory(project, { kind: 'fact', fact: 'Tokenizer keeps quoted fields' });
+    await updateMap(project, workId, map => {
+      addSession(map, { provider: 'codex', label: 'Importer', task: 'Rewrite the tokenizer' });
+      map.sessions[1]!.startedAt = '2026-10-06T12:00:00.000Z';
+    });
+    expect((await searchHistory(project, { query: 'tokenizer' })).hits.map(hit => hit.source)).toEqual(['memory', 'sessions']);
   });
 
   it('не читает каталоги скиллов и личную память CLI', async () => {

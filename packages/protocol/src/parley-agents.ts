@@ -4,18 +4,49 @@
  */
 
 import { z } from 'zod';
+import type { DispatchView } from './board-dispatch.js';
+import type { SessionRef } from './types.js';
+
+// Копия пределов `core/src/parley-agents/file.ts`; совпадение сверяет тест хоста.
+const AGENT_MODES = ['reads', 'session', 'own'] as const;
+const AGENT_COLORS = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'] as const;
+const AGENT_PROVIDER_MAX = 64;
 
 const stem = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+const mode = z.enum(AGENT_MODES).optional();
+const color = z.enum(AGENT_COLORS).optional();
+const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
+const activityState = z.enum(['queued', 'running', 'waits', 'done', 'nothing', 'failed', 'cancelled']);
+
+export const scheduleWhenSchema = z.union([
+  z.strictObject({ every: z.number() }),
+  z.strictObject({ at: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/), days: z.array(z.number().int().min(1).max(7)).min(1).max(7) }),
+]);
+export type ScheduleWhen = z.infer<typeof scheduleWhenSchema>;
+export type ScheduleKind = 'timer' | 'column';
+export type ScheduleExpiryDays = 7 | 30;
 
 export const parleyAgentsMethodSchemas = {
   'agents.list': z.object({}),
   'agents.get': z.object({ stem }),
+  'agents.create': z.object({
+    name: z.string().min(1).max(80),
+    description: z.string().min(1).max(300).optional(),
+    mode,
+    color,
+    provider,
+    tools: z.array(z.enum(['files', 'git'])).max(2),
+    instructions: z.string().min(1).max(32768),
+  }),
   'agents.save': z.object({
     stem,
     name: z.string().min(1).max(80),
     description: z.string().min(1).max(300),
     tools: z.array(z.enum(['files', 'git'])).max(2),
     instructions: z.string().min(1).max(32768),
+    mode,
+    color,
+    provider,
     replace: z.boolean(),
   }),
   'agents.delete': z.object({ stem }),
@@ -29,13 +60,34 @@ export const parleyAgentsMethodSchemas = {
       description: z.string().min(1).max(300).optional(),
       tools: z.array(z.enum(['files', 'git'])).max(2).optional(),
       instructions: z.string().min(1).max(32768).optional(),
+      mode,
+      color,
+      provider,
     }).optional(),
   }),
   'agents.dismissProposal': z.object({ id: z.string().min(1) }),
   // Длину задания (1–2000 после обрезки пробелов) проверяет обработчик своей ошибкой: схема её не дублирует.
-  'agents.runNow': z.object({ stem, projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional() }),
+  'agents.runNow': z.union([
+    z.object({
+      stem, projectPath: z.string().min(1), workId: z.string().regex(/^w-\d+$/).max(128).optional(),
+      task: z.string(), provider: z.string().min(1), model: z.string().min(1).optional(),
+      accept: z.array(z.enum(['run', 'card'])).optional(),
+      draft: z.never().optional(),
+    }),
+    z.strictObject({
+      draft: z.strictObject({
+        name: z.string().min(1).max(80),
+        instructions: z.string().min(1).max(32768),
+        tools: z.array(z.enum(['files', 'git'])).max(2),
+      }),
+      projectPath: z.string().min(1), task: z.string(), provider: z.string().min(1),
+    }),
+  ]),
   'agents.runs': z.object({ scheduleId: z.string().min(1).optional(), limit: z.number().int().min(1).max(200).optional() }),
+  'agents.scheduleHistory': z.object({ scheduleId: z.string().min(1), limit: z.number().int().min(1).max(200).optional() }),
+  'agents.activity': z.object({ state: activityState.optional(), limit: z.number().int().min(1).max(200).optional() }),
   'agents.run': z.object({ runId: z.string().min(1) }),
+  'agents.runSteps': z.object({ runId: z.string().min(1), afterSeq: z.number().int().nonnegative().optional() }),
   'agents.cancelRun': z.object({ runId: z.string().min(1) }),
   'agents.schedules': z.object({}),
   // Границы интервала, длину задания, модель, провайдера и предел числа расписаний проверяет обработчик своими ошибками: пределы живут в хосте.
@@ -46,11 +98,24 @@ export const parleyAgentsMethodSchemas = {
     task: z.string(),
     provider: z.string().min(1),
     model: z.string().min(1).nullable(),
-    everyMinutes: z.number(),
-  }),
+    // everyMinutes остаётся входом для окон до Agents v2.
+    everyMinutes: z.number().optional(),
+    when: scheduleWhenSchema.nullable().optional(),
+    name: z.string().trim().max(80).nullable().optional(),
+    kind: z.enum(['timer', 'column']).optional(),
+    columnKey: z.enum(['in-progress', 'review']).nullable().optional(),
+    workId: z.string().regex(/^w-\d+$/).max(128).nullable().optional(),
+    expiresDays: z.union([z.literal(7), z.literal(30)]).optional(),
+    startWithoutMe: z.boolean().optional(),
+  }).refine((params) => params.kind === 'column'
+    ? params.columnKey != null && params.when == null
+    : params.columnKey == null && (params.when != null || params.everyMinutes !== undefined)),
   'agents.setSchedule': z.object({ id: z.string().min(1), state: z.enum(['active', 'paused']) }),
   'agents.deleteSchedule': z.object({ id: z.string().min(1) }),
 } as const;
+
+export type AgentMode = (typeof AGENT_MODES)[number];
+export type AgentColor = (typeof AGENT_COLORS)[number];
 
 export interface AgentSummary {
   stem: string;
@@ -59,6 +124,9 @@ export interface AgentSummary {
   name: string;
   description: string;
   tools: string[];
+  mode: AgentMode;
+  color: AgentColor;
+  provider?: string;
   /** sha256 (hex) текста файла. */
   hash: string;
 }
@@ -105,13 +173,29 @@ export interface AgentRunView {
   endedAt: string | null;
 }
 
+export type AgentActivityState = z.infer<typeof activityState>;
+
+export interface AgentActivityItem {
+  kind: 'run' | 'card';
+  id: string;
+  /** Stem агента или метка черновика на языке клиента (`(draft)`) для пробного запуска. */
+  agent: string;
+  title: string;
+  source: { kind: 'run' | 'schedule' | 'card' | 'rule'; name?: string };
+  state: AgentActivityState;
+  startedAt: string;
+  endedAt?: string;
+  cardId?: string;
+  sessionRef?: SessionRef;
+}
+
 /** Подробности запуска: запись и список вызовов инструментов (имя, исход, время). */
 export interface AgentRunDetail extends AgentRunView {
   toolRefs: Array<{ tool: string; ok: boolean; at: number }>;
 }
 
 /** Причина паузы расписания; копия `PAUSE_REASONS` хоста, совпадение сверяет тест хоста. */
-export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape';
+export type SchedulePauseReason = 'human' | 'failures' | 'needs-human' | 'expired' | 'agent-changed' | 'agent-missing' | 'tool-escape' | 'workspace-archived' | 'dispatch-failed' | 'needs-you';
 
 /** Расписание автономных запусков агента и то, что окну нужно рядом с ним. */
 export interface ScheduleView {
@@ -124,6 +208,13 @@ export interface ScheduleView {
   provider: string;
   model: string | null;
   everyMinutes: number;
+  when: ScheduleWhen | null;
+  name: string | null;
+  kind: ScheduleKind;
+  columnKey: string | null;
+  workId: string | null;
+  expiresDays: ScheduleExpiryDays;
+  startWithoutMe: boolean;
   maxMinutes: number;
   state: 'active' | 'paused';
   pauseReason: SchedulePauseReason | null;
@@ -134,25 +225,44 @@ export interface ScheduleView {
   updatedAt: string;
   /** Имя агента из его файла; `null` — файла нет или он неверен. */
   agentName: string | null;
-  /** У расписания есть запуск в очереди или на ходу; всегда равно `aliveRunId !== null`. */
+  /** У расписания есть живой запуск или карточка. */
   running: boolean;
   /** Id запуска расписания в очереди или на ходу — того, что можно отменить; `null` — живого запуска нет. Окно его не угадывает. */
   aliveRunId: string | null;
   /** Последняя запись запуска расписания (в том числе пропуск); `null` — запусков не было. */
   lastRun: AgentRunView | null;
+  lastDispatch?: DispatchView;
+  aliveDispatchId?: string;
 }
 
 export interface ParleyAgentsMethodResults {
-  'agents.list': { dir: string; agents: AgentSummary[]; invalid: Array<{ file: string; code: string }> };
+  'agents.list': { dir: string; agents: AgentSummary[]; invalid: Array<{ file: string; code: string }>; modesReady: AgentMode[] };
   'agents.get': { agent: AgentDetail | null };
+  'agents.create': { stem: string };
   'agents.save': { status: 'saved'; id: string } | { status: 'exists' };
   'agents.delete': { ok: true };
   'agents.proposals': { proposals: AgentProposalView[] };
   'agents.acceptProposal': { status: 'saved'; id: string } | { status: 'exists' };
   'agents.dismissProposal': { ok: true };
-  'agents.runNow': { runId: string };
+  'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
   'agents.runs': { runs: AgentRunView[] };
+  'agents.scheduleHistory': { runs: AgentRunView[]; dispatches: DispatchView[] };
+  'agents.activity': {
+    items: AgentActivityItem[];
+    /** По всем записям, начатым за последние сутки, независимо от фильтра и лимита. */
+    counters: { running: number; waits: number; failed: number };
+  };
   'agents.run': { run: AgentRunDetail | null };
+  'agents.runSteps': { steps: Array<{
+    seq: number;
+    kind: 'tool' | 'note';
+    tool: string | null;
+    ok: boolean | null;
+    input: string | null;
+    output: string | null;
+    startedAt: number;
+    durationMs: number | null;
+  }> };
   'agents.cancelRun': { ok: boolean };
   /**
    * Бюджет автономных запусков на машину. `spentMinutes` — только потраченное за последние 24 часа; `reservedMinutes` — уже обещанное
@@ -166,5 +276,5 @@ export interface ParleyAgentsMethodResults {
 
 /** Что изменилось: файлы агентов, их запуски или расписания. */
 export interface ParleyAgentsEvents {
-  'agents.changed': { what: 'agents' | 'runs' | 'schedules' };
+  'agents.changed': { what: 'agents' | 'runs' | 'schedules' } | { what: 'run-steps'; runId: string };
 }
