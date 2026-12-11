@@ -1,0 +1,59 @@
+/**
+ * Сессия режима `own` (Р10 спеки agents v2, задача 11.2 плана): агент Parley работает в отдельной копии проекта, которую
+ * назначил диспетчер доски. Здесь — признак такой сессии и запреты записи вне копии для файла настроек Claude.
+ */
+
+import type { Dirent } from 'node:fs';
+import { readdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
+
+import type { WorkSession } from './types.js';
+
+/**
+ * Сессия `own`: копию (`workspace` вида `clone`) ей назначила доска. Движок автономной комнаты ставит `origin: 'engine'`,
+ * а сессии доски без режима `own` копии не получают (`sessions-service.ts`, проверка `workspace`).
+ */
+export function isOwnSession(session: Pick<WorkSession, 'origin' | 'workspace'>): boolean {
+  return session.origin === 'board' && session.workspace?.kind === 'clone';
+}
+
+/** Каталоги, которые запрещены всегда: `/tmp` и его настоящий путь на macOS. */
+const FIXED_DENY = ['/tmp', '/private/tmp'];
+/**
+ * Входы цепочки, которые не запрещаются: `/dev` — запрет `Edit` сужает и запись песочницы Bash, а без `/dev/null` и
+ * `/dev/tty` не работает половина команд. Инструменту `Edit` там писать нечего.
+ */
+const CHAIN_KEEP = new Set(['/dev']);
+
+/** Знаки шаблона путей правила (gitignore): в пути они буквальные. */
+const escapeGlob = (value: string): string => value.replace(/[\\*?[\]{}]/g, '\\$&');
+/** `Edit(//абсолютный/путь/**)` — правило по абсолютному пути (`//` в начале); по документации CLI оно же действует на `Write` и `NotebookEdit`. */
+const treeRule = (absolute: string): string => `Edit(/${escapeGlob(absolute)}/**)`;
+const fileRule = (absolute: string): string => `Edit(/${escapeGlob(absolute)})`;
+
+/**
+ * Правила `permissions.deny` сессии `own`. Копия лежит внутри проекта (`<проект>/.parley/works/<работа>/agent-copies/…`),
+ * поэтому запрет всего проекта закрыл бы и её, а отрицаний у правил нет. Вместо него — каждый вход каждой папки по
+ * настоящему пути (`realpath`) от `/` до копии, кроме следующего звена: папка — `…/**`, прочее — сам путь, ссылка — оба.
+ * Так закрыты `$HOME` (и `~/.parley`), проект, его `.git`, соседние работы и `engine.git` рядом с попыткой. Плюс `/tmp` и
+ * `/private/tmp`. Что появится после запуска, закрывает `blockWritesOutsideWorkingDirectories` и песочница Bash.
+ * Копии нет — отказ: запускать нечего.
+ */
+export async function ownDenyRules(copyPath: string): Promise<string[]> {
+  const copy = await realpath(copyPath);
+  const rules = new Set<string>(FIXED_DENY.map(treeRule));
+  let dir = path.parse(copy).root;
+  for (const next of path.relative(dir, copy).split(path.sep).filter(Boolean)) {
+    let entries: Dirent[];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { entries = []; }
+    for (const entry of entries) {
+      const absolute = path.join(dir, entry.name);
+      if (entry.name === next || CHAIN_KEEP.has(absolute)) continue;
+      if (entry.isDirectory()) rules.add(treeRule(absolute));
+      else if (entry.isSymbolicLink()) { rules.add(fileRule(absolute)); rules.add(treeRule(absolute)); }
+      else rules.add(fileRule(absolute));
+    }
+    dir = path.join(dir, next);
+  }
+  return [...rules];
+}

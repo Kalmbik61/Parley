@@ -100,8 +100,11 @@ export interface SettingsFile {
   statusLine: StatusLineSetting;
   /** Только `false`: плагины, выключенные в этой сессии (мод jev при сокращённом списке скиллов). */
   enabledPlugins?: Record<string, false>;
-  /** Правила разрешений сессии; сейчас — только заранее разрешённые инструменты браузера (спека браузера, 5.1). */
-  permissions?: { allow: string[] };
+  /**
+   * Правила разрешений сессии: заранее разрешённые инструменты браузера (спека браузера, 5.1); у сессии `own` — ещё
+   * запреты записи вне копии и общий запрет записи вне рабочего каталога (`WorkSettingsOptions.own`).
+   */
+  permissions?: { allow: string[]; deny?: string[]; blockWritesOutsideWorkingDirectories?: true };
   /** Решения человека о серверах MCP из `.mcp.json` (`WorkSettingsOptions.projectMcp`). */
   enabledMcpjsonServers?: string[];
   disabledMcpjsonServers?: string[];
@@ -157,8 +160,20 @@ const FEED_TIMEOUT_SEC: Readonly<Record<string, number>> = {
 export const HOOK_TOKEN_ENV = `${ENV_PREFIX}HOOK_TOKEN`;
 const SESSION_ID_ENV = `${ENV_PREFIX}SESSION_ID`;
 
+/**
+ * Инструменты Parley, которые сессия `own` зовёт без вопроса: сдать итог, сообщить ход, прочесть почту, ждать
+ * (Р10 спеки agents v2; форма — docs/audits/2026-12-10/own-copy-confinement.md, «Конфигурация прогона»).
+ */
+export const OWN_PARLEY_TOOLS: readonly string[] = ['report', 'progress', 'check_inbox', 'wait_for'].map(name => `mcp__${MCP_SERVER_NAME}__${name}`);
+
 export interface WorkSettingsOptions {
   autonomous?: boolean;
+  /**
+   * Сессия `own` (задача 11.2 плана agents v2): песочница, как у `autonomous`, плюс `blockWritesOutsideWorkingDirectories`,
+   * запреты `deny` (правила `Edit(//путь/**)` вне копии; по документации CLI они действуют и на `Write`, `NotebookEdit`) и
+   * разрешённые без вопроса только `OWN_PARLEY_TOOLS`. Инструменты браузера и `.mcp.json` такой файл не получает.
+   */
+  own?: { deny: readonly string[] };
   /** Optional session-local file; omitted keeps the legacy work settings path. */
   sessionId?: string;
   /** GLM has its own settings file and broad-scrub-compatible HTTP capability name. */
@@ -247,6 +262,7 @@ export function workSettings({
   disablePlugins = [],
   allowBrowser = false,
   autonomous = false,
+  own,
   projectMcp,
   packetBridge,
 }: WorkSettingsOptions = {}): SettingsFile {
@@ -275,18 +291,21 @@ export function workSettings({
   if (packetBridge !== undefined && hookUrl !== undefined) {
     hooks['SessionStart']?.[0]?.hooks.splice(1, 0, { type: 'command', command: packetBridge, timeout: PACKET_BRIDGE_TIMEOUT_SEC });
   }
-  const allow = [
+  const allow = own !== undefined ? [...OWN_PARLEY_TOOLS] : [
     ...(autonomous ? [`mcp__${MCP_SERVER_NAME}`] : []),
     ...(allowBrowser ? [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] : []),
   ];
+  const sandboxed = autonomous || own !== undefined;
   return {
     hooks,
-    ...(autonomous ? { sandbox: { enabled: true as const, failIfUnavailable: true as const, allowUnsandboxedCommands: false as const, autoAllowBashIfSandboxed: true as const } } : {}),
+    ...(sandboxed ? { sandbox: { enabled: true as const, failIfUnavailable: true as const, allowUnsandboxedCommands: false as const, autoAllowBashIfSandboxed: true as const } } : {}),
     statusLine: { type: 'command', command: statusLineCommand() },
     ...(model === undefined ? {} : { model }),
-    ...(allow.length > 0 ? { permissions: { allow } } : {}),
+    ...(own !== undefined
+      ? { permissions: { blockWritesOutsideWorkingDirectories: true as const, allow, deny: [...own.deny] } }
+      : allow.length > 0 ? { permissions: { allow } } : {}),
     ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map((id) => [id, false as const])) }),
-    ...(projectMcp === undefined || (projectMcp.enabled.length === 0 && projectMcp.disabled.length === 0)
+    ...(own !== undefined || projectMcp === undefined || (projectMcp.enabled.length === 0 && projectMcp.disabled.length === 0)
       ? {}
       : { enabledMcpjsonServers: [...new Set(projectMcp.enabled)], disabledMcpjsonServers: [...new Set(projectMcp.disabled)] }),
   };

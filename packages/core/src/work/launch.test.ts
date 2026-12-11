@@ -3841,3 +3841,69 @@ describe('порог фонового режима MCP у Claude Code', () => {
     expect(await envOf('claude')).not.toHaveProperty(KEY);
   });
 });
+
+describe('сессия own (задача 11.2 плана agents v2)', () => {
+  /** Сессия доски с копией внутри проекта — так её положит диспетчер (11.4). */
+  async function ownSession(provider = 'claude') {
+    const { workId, sessionId } = await pending(provider);
+    const session = await sessionOf(workId, sessionId);
+    const clone = path.join(workPaths(project, workId).dir, 'agent-copies', 'bd-001', '1', 'clone');
+    await mkdir(path.join(clone, '.parley-tmp'), { recursive: true });
+    await writeFile(path.join(project, 'README.md'), 'source\n');
+    Object.assign(session, { origin: 'board', workspace: { kind: 'clone', path: clone, branch: 'agent/b-001-1', sha: 'abc123' } });
+    session.role = { source: 'builtin', name: 'executor' };
+    return { workId, session, clone };
+  }
+
+  it('Claude: только настройки Parley, один сервер MCP, точный список инструментов, auto', async () => {
+    const { workId, session, clone } = await ownSession();
+    const plan = await planLaunch(project, workId, session, {
+      providerMcp: { kind: 'claude', servers: { other: { command: 'other-server' } } },
+      projectMcp: { enabled: ['project-server'], disabled: [] },
+    });
+    expect(plan.cwd).toBe(clone);
+    expect(plan.env.TMPDIR).toBe(path.join(clone, '.parley-tmp'));
+    const at = (flag: string) => plan.args[plan.args.indexOf(flag) + 1];
+    expect(plan.args).toContain('--setting-sources');
+    expect(at('--setting-sources')).toBe('');
+    expect(at('--tools')).toBe('Read,Write,Edit,NotebookEdit,Bash,ToolSearch');
+    expect(plan.args.filter(arg => arg === '--strict-mcp-config')).toHaveLength(1);
+    expect(at('--permission-mode')).toBe('auto');
+    const mcp = JSON.parse(await readFile(at('--mcp-config')!, 'utf8'));
+    expect(Object.keys(mcp.mcpServers)).toEqual(['parley']);
+    const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
+    expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
+    expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
+    expect(settings.permissions.allow).toEqual(['mcp__parley__report', 'mcp__parley__progress', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
+    const real = await realpath(project);
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)', `Edit(/${real}/README.md)`]));
+    const copy = await realpath(clone);
+    const covers = (rule: string) => {
+      const target = rule.slice('Edit(/'.length, rule.endsWith('/**)') ? -'/**)'.length : -1);
+      return copy === target || copy.startsWith(`${target}/`);
+    };
+    expect(settings.permissions.deny.filter(covers)).toEqual([]);
+    expect(settings).not.toHaveProperty('enabledMcpjsonServers');
+    expect(settings).not.toHaveProperty('disabledMcpjsonServers');
+  });
+
+  it.each([['resume', planResume], ['new', planNew]] as const)('%s сессии own — отказ', async (_mode, planner) => {
+    const { workId, session } = await ownSession();
+    session.providerSessionId = session.id;
+    await claudeTranscript(session.id);
+    await expect(planner(project, workId, session)).rejects.toThrow('own-session-no-resume');
+  });
+
+  it('Codex в own не допускается', async () => {
+    const { workId, session } = await ownSession('codex');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('unsupported own-copy provider');
+  });
+
+  it('копия движка (origin engine) остаётся прежней: без --tools и --setting-sources', async () => {
+    const { workId, session } = await ownSession();
+    session.origin = 'engine';
+    const plan = await planLaunch(project, workId, session);
+    expect(plan.args).not.toContain('--tools');
+    expect(plan.args).not.toContain('--setting-sources');
+  });
+});

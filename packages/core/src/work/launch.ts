@@ -30,6 +30,8 @@ import { bothEnv, envValue, MCP_SERVER_NAME } from '../names.js';
 import { userClaudeConfigDir, wantLinks } from '../custom-provider-dir.js';
 import {
   EFFORT_TOKEN,
+  OWN_CLAUDE_TOOLS,
+  OWN_COPY_PROVIDERS,
   PROVIDERS,
   loadProviders,
   providerCompatibilityError,
@@ -61,6 +63,7 @@ import { NEW_LABEL } from './names.js';
 import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfig, type AgentChannel } from './mcp-config.js';
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, writeSessionSettings, writeWorkSettings } from './settings-file.js';
+import { isOwnSession, ownDenyRules } from './own-session.js';
 import { ensureStateDir } from './state-dir.js';
 import { QWEN_SYSTEM_SETTINGS_ENV, writeQwenSettings } from './qwen-settings-file.js';
 import { OPENCODE_SERVER_URL_SLOT, opencodeServerEnv } from './opencode-config.js';
@@ -347,6 +350,10 @@ async function plan(
       throw new Error('confinement-unavailable: autonomous runner arguments must match the built-in policy');
     entry = { ...entry, runner: { ...entry.runner, args: [...(trusted.args ?? [])], resumeArgs: [...(trusted.resumeArgs ?? [])] } };
   }
+  // Сессия `own` (задача 11.2 плана agents v2): только запуск, без продолжения и пробуждения, и только допущенный провайдер.
+  const own = isOwnSession(session);
+  if (own && mode !== 'launch') throw new Error('own-session-no-resume: a session that works in its own copy is never continued');
+  if (own && !(OWN_COPY_PROVIDERS as readonly string[]).includes(entry.id)) throw new Error('confinement-unavailable: unsupported own-copy provider');
 
   const role = await prepareSessionRole(cwd, entry, { roleId: roleId(sessionRole(session)), provider: session.provider, mode: 'existing',
     ...(options.model === undefined && session.model === undefined ? {} : { model: options.model === undefined ? session.model! : options.model }),
@@ -505,7 +512,7 @@ async function plan(
           ...(agentRevision === undefined ? {} : { agentRevision }),
           ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
           ...(options.agent === undefined ? {} : { agent: options.agent }),
-        }, strictRegistry && !lean ? providerMcp.servers : undefined)
+        }, strictRegistry && !lean && !own ? providerMcp.servers : undefined)
       : null;
   const mcp = mcpConfigValue(entry.runner.mcpConfig, params, file ?? '');
 
@@ -564,10 +571,12 @@ async function plan(
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
       ...(skillNavigator || lean || workspace || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
-      ...(hasProjectMcp ? { projectMcp: options.projectMcp } : {}),
+      // Сессия `own` не берёт серверы `.mcp.json`: у неё один сервер Parley и `--strict-mcp-config`.
+      ...(hasProjectMcp && !own ? { projectMcp: options.projectMcp } : {}),
       // Только провайдер `claude`: GLM и прочие аккаунты на том же CLI срез не затрагивает.
       ...(packetBridge === undefined ? {} : { packetBridge: packetBridgeCommand(packetBridge.launcher, packetBridge.url, 'PARLEY_HOOK_TOKEN') }),
       ...(workspace ? { autonomous: true } : {}),
+      ...(own ? { own: { deny: await ownDenyRules(workspace!.path) } } : {}),
       ...(disablePlugins.length > 0 ? { disablePlugins } : {}),
       // Инструменты `browser_*` у сессии есть, только когда канал агента лёг в конфиг MCP (спека браузера, 5.1).
       ...(options.agent !== undefined && mcpRoute ? { allowBrowser: true } : {}),
@@ -811,6 +820,8 @@ async function plan(
     args.splice(at + 2, 0, '--fork-session', '--session-id', providerSessionId);
   }
   if (workspace && entry.id === 'claude') args.unshift('--permission-mode', 'auto');
+  // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
+  if (own) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
   validateLayerArguments(args, blockBytes, subs.systemPrompt);
   if (skillNavigator && skillList === undefined && (!nativeVerified || codexListUnread)) {
     warnings.push('Skill navigator availability is unverified for this launch; the full native skill list remains enabled.');
