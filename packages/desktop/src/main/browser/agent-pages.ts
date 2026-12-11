@@ -68,9 +68,20 @@ const UNKNOWN_WORK_NOTE =
   "Parley's window has not reported any browser pages for this workspace. If the human has not opened this workspace in Parley's window yet, its pages are not known; a page you open with browser_open will appear here.";
 
 const ownerId = (owner: BrowserAgentOwner | BrowserOwner): string => (owner.kind === 'session' ? `session:${owner.sessionId}` : `room:${owner.roomId}`);
-const pageKey = (workKey: string, pageId: string): string => `${workKey}\n${pageId}`;
-const panelKey = (workKey: string, owner: BrowserOwner): string => `${workKey}\n${ownerId(owner)}`;
-const entitled = (request: BrowserAgentOpEvent, record: PageRecord): boolean => request.owners.some((owner) => ownerId(owner) === ownerId(record.owner));
+export const pageKey = (workKey: string, pageId: string): string => `${workKey}\n${pageId}`;
+export const panelKey = (workKey: string, owner: BrowserOwner): string => `${workKey}\n${ownerId(owner)}`;
+export const entitled = (request: BrowserAgentOpEvent, record: PageRecord): boolean => request.owners.some((owner) => ownerId(owner) === ownerId(record.owner));
+/** Порядок `tabs`: по номеру id агента, `t2` раньше `t10`. */
+export const byAgentId = (a: PageRecord, b: PageRecord): number => Number(a.agentId.slice(1)) - Number(b.agentId.slice(1));
+export const noPage = (agentId: string): AgentOpError => new AgentOpError('no_tab', `There is no page ${agentId} in your browsers: call browser_tabs.`);
+
+/** Доступ `pageOf` (спека 5.2), общий для реестра окна и реестра сервиса: найденная страница своего хозяина не на паузе. */
+export function accessiblePage(request: BrowserAgentOpEvent, agentId: string, record: PageRecord | undefined, isPaused: PageRegistry['isPaused']): PageRecord {
+  // Чужая страница неотличима от несуществующей: агент не узнаёт, что у другого чата есть страница с таким id (S11).
+  if (record === undefined || !entitled(request, record)) throw noPage(agentId);
+  if (isPaused(record.workKey, record.owner)) throw new AgentOpError('access_denied', 'The human paused agents in this browser panel (paused by the human).');
+  return record;
+}
 
 export function createPageRegistry(deps: { fromId(id: number): WebContents | null }): PageRegistry {
   /** id агента по работе и вкладке; счёт — свой у каждой работы. */
@@ -137,11 +148,7 @@ export function createPageRegistry(deps: { fromId(id: number): WebContents | nul
     pageOf(request, agentId) {
       const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
       const record = [...pages.values()].find((candidate) => candidate.workKey === workKey && candidate.agentId === agentId);
-      if (record === undefined) throw new AgentOpError('no_tab', `There is no page ${agentId} in your browsers: call browser_tabs.`);
-      // Чужая страница неотличима от несуществующей: агент не узнаёт, что у другого чата есть страница с таким id (S11).
-      if (!entitled(request, record)) throw new AgentOpError('no_tab', `There is no page ${agentId} in your browsers: call browser_tabs.`);
-      if (isPaused(record.workKey, record.owner)) throw new AgentOpError('access_denied', 'The human paused agents in this browser panel (paused by the human).');
-      return record;
+      return accessiblePage(request, agentId, record, isPaused);
     },
     live(record) {
       if (record.webContentsId === null) return null;
@@ -162,7 +169,7 @@ export function createPageRegistry(deps: { fromId(id: number): WebContents | nul
       const workKey = workKeyOf(request.ref.projectPath, request.ref.workId);
       const records = [...pages.values()]
         .filter((record) => record.workKey === workKey && entitled(request, record) && !isPaused(record.workKey, record.owner))
-        .sort((a, b) => Number(a.agentId.slice(1)) - Number(b.agentId.slice(1)));
+        .sort(byAgentId);
       // Работа известна реестру, если о ней приходила хоть одна запись (страница или пауза); иначе пустой список — не «страниц нет».
       const known = [...pages.values()].some((record) => record.workKey === workKey) || [...paused].some((key) => key.startsWith(`${workKey}\n`));
       return { records, known };

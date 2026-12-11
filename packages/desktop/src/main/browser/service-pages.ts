@@ -1,0 +1,346 @@
+/**
+ * Реестр страниц сервиса (план 2026-12-11-browser-service-pages, задача 1.4; решения Р4, Р6, Р7): тот же `PageRegistry`,
+ * что у окна, но список страниц и паузы читаются из хранилища main, а гость страницы создаётся по требованию
+ * (`ensureLive`) и выгружается, когда новой странице не хватает места.
+ *
+ * Своей копии списка здесь нет. У реестра на страницу — один объект `PageRecord` (исполнитель держит его всю операцию)
+ * и то, чего нет в файле: гость, идущее оживление и время последнего обращения.
+ */
+import type { WebContents } from 'electron';
+import { AGENT_LIMITS } from '@parley/protocol';
+import { ownerKey, ownerOfKey } from '../../shared/browser-panels.js';
+import type { BrowserOwner } from '../../shared/layout-types.js';
+import { workKey as workKeyOf } from '../../shared/work-keys.js';
+import { AgentOpError } from './agent-errors.js';
+import { accessiblePage, byAgentId, entitled, noPage, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
+import type { PageHost, ServicePage } from './page-host.js';
+import type { PageStore, StoredPage } from './page-store.js';
+
+/** Живых страниц сервиса не больше (Р6). */
+export const SERVICE_LIVE_PAGES = 12;
+/** Страница, с которой агент работал или которую человек смотрел за это время, не выгружается (Р6). */
+export const PAGE_LEASE_MS = 600_000;
+/** Размер ни разу не показанной страницы (Р7). */
+export const DEFAULT_PAGE_SIZE = { width: 400, height: 900 };
+export const PAGES_BUSY = 'All browser pages Parley can keep loaded are in use. Close pages you opened with browser_close, or retry later.';
+
+export interface ServicePagesDeps {
+  store: PageStore;
+  host: Pick<PageHost, 'create'>;
+  now?(): number;
+  /** Сколько ждать загрузку адреса при оживлении; по умолчанию `AGENT_LIMITS.loadMs`. */
+  loadMs?: number;
+  /** Предел живых страниц; по умолчанию `SERVICE_LIVE_PAGES`. */
+  livePages?: number;
+  /** Страница просит окно (Р15, задача 1.7). */
+  popup?(record: PageRecord, url: string): void;
+  favicon?(record: PageRecord, dataUrl: string): void;
+}
+
+export interface ServicePages extends PageRegistry {
+  /** У страницы без гостя создаёт его и ждёт загрузку её адреса. Живая, упавшая и пустая (без адреса) страницы — без действий. */
+  ensureLive(record: PageRecord, signal: AbortSignal): Promise<void>;
+  /** «Загружена заново»: истина один раз после оживления, затем ложь. */
+  takeReloaded(record: PageRecord): boolean;
+  /** Операция агента на странице: аренда `PAGE_LEASE_MS` считается от неё, время запоминается и у панели. */
+  touch(record: PageRecord): void;
+  /** Время последней операции агента на панели (отметка у хозяина, Р10); не было — `null`. */
+  agentAt(workKey: string, owner: BrowserOwner): number | null;
+  /** Окно показывает страницу в панели (каналы — задача 2.1). */
+  setShown(workKey: string, pageId: string, shown: boolean): void;
+  setHumanBusy(workKey: string, pageId: string, busy: boolean): void;
+  /** Уничтожает гостя; запись страницы в хранилище остаётся. */
+  unload(workKey: string, pageId: string): void;
+  /** Убирает гостей страниц, которых больше нет в хранилище; с `keep` — ещё и гостей хозяев, для которых он отвечает `false` (записи остаются). */
+  prune(keep?: (workKey: string, owner: BrowserOwner) => boolean): void;
+}
+
+/** Идущее оживление страницы, общее для всех, кто его ждёт. */
+interface Loading {
+  /** Гостя выгрузили или он умер: ждать загрузку больше нечего. */
+  stop: AbortController;
+  done: Promise<void>;
+}
+
+interface Entry {
+  record: PageRecord;
+  guest: ServicePage | null;
+  loading: Loading | null;
+  reloaded: boolean;
+  /** Последнее обращение: оживление, операция агента, показ или скрытие в окне. От него считается аренда. */
+  usedAt: number;
+}
+
+/** Ждёт ответа `loadURL` не дольше `ms`. Отказ — тоже ответ: гость на месте (ERR_ABORTED бывает и у целой страницы). */
+function loadAddress(contents: WebContents, url: string, ms: number, stop: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      stop.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    timer.unref();
+    stop.addEventListener('abort', finish, { once: true });
+    void (async () => contents.loadURL(url))().then(finish, finish);
+  });
+}
+
+/** Общее обещание наперегонки с сигналом одного ждущего: оборванный уходит с причиной сигнала, оживление идёт дальше. */
+function raceSignal(done: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = (): void => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    void done.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+export function createServicePages(deps: ServicePagesDeps): ServicePages {
+  const { store } = deps;
+  const now = deps.now ?? Date.now;
+  const loadMs = deps.loadMs ?? AGENT_LIMITS.loadMs;
+  const livePages = deps.livePages ?? SERVICE_LIVE_PAGES;
+  /** Ключ — работа и страница. */
+  const entries = new Map<string, Entry>();
+  /** Последняя операция агента на панели: ключ — работа и хозяин. */
+  const agentTimes = new Map<string, number>();
+
+  /** Забирает у страницы гостя и отменяет идущее оживление. Запись страницы остаётся. */
+  function drop(entry: Entry): void {
+    const { guest } = entry;
+    entry.guest = null;
+    entry.record.webContentsId = null;
+    entry.loading?.stop.abort();
+    entry.loading = null;
+    guest?.destroy();
+  }
+
+  /** Состояние страницы, которая есть в хранилище: объект записи один, пока она там. */
+  function entryOf(workKey: string, owner: BrowserOwner, page: StoredPage): Entry {
+    const key = pageKey(workKey, page.id);
+    const known = entries.get(key);
+    if (known !== undefined) {
+      if (known.record.agentId === page.agentId) return known;
+      // Прежнюю страницу убрали, а её id заняла новая: гость прежней новой не принадлежит.
+      drop(known);
+    }
+    const entry: Entry = {
+      record: {
+        agentId: page.agentId,
+        webContentsId: null,
+        workKey,
+        owner,
+        pageId: page.id,
+        visible: false,
+        lastUrl: page.url,
+        lastTitle: '',
+        humanBusy: false,
+        // Условия «человек видел страницу» у страниц сервиса нет (Р5).
+        seen: true,
+      },
+      guest: null,
+      loading: null,
+      reloaded: false,
+      usedAt: 0,
+    };
+    entries.set(key, entry);
+    return entry;
+  }
+
+  function find(workKey: string, pageId: string): Entry | null {
+    const stored = store.page(workKey, pageId);
+    return stored === null ? null : entryOf(workKey, stored.owner, stored.page);
+  }
+
+  /** Состояние этой самой записи; запись убранной страницы своего состояния не имеет. */
+  function stateOf(record: PageRecord): Entry | undefined {
+    const entry = entries.get(pageKey(record.workKey, record.pageId));
+    return entry?.record === record ? entry : undefined;
+  }
+
+  const isPaused = (workKey: string, owner: BrowserOwner): boolean => store.panels(workKey)[ownerKey(owner)]?.paused === true;
+
+  const recordsOf = (workKey: string): PageRecord[] =>
+    Object.entries(store.panels(workKey)).flatMap(([key, panel]) => {
+      const owner = ownerOfKey(key);
+      return owner === null ? [] : panel.pages.map((page) => entryOf(workKey, owner, page).record);
+    });
+
+  function prune(keep?: (workKey: string, owner: BrowserOwner) => boolean): void {
+    for (const [key, entry] of entries) {
+      const { workKey, pageId, agentId, owner } = entry.record;
+      if (store.page(workKey, pageId)?.page.agentId !== agentId) {
+        drop(entry);
+        entries.delete(key);
+      } else if (keep?.(workKey, owner) === false) {
+        drop(entry);
+      }
+    }
+  }
+
+  /** Место под ещё одну живую страницу (Р6): предел занят — выгружается самая давняя без аренды; такой нет — отказ. */
+  function makeRoom(): void {
+    prune();
+    const occupied = [...entries.values()].filter((entry) => entry.guest !== null || entry.loading !== null);
+    if (occupied.length < livePages) return;
+    const idle = occupied.filter((entry) => entry.loading === null && !entry.record.visible && now() - entry.usedAt >= PAGE_LEASE_MS);
+    const [oldest] = idle.sort((a, b) => a.usedAt - b.usedAt);
+    if (oldest === undefined) throw new AgentOpError('tab_not_loaded', PAGES_BUSY);
+    drop(oldest);
+  }
+
+  function watch(entry: Entry, guest: ServicePage): void {
+    const { record } = entry;
+    const { contents } = guest;
+    const current = (): boolean => entry.guest === guest;
+    const navigated = (url: string): void => {
+      if (!current()) return;
+      record.lastUrl = url;
+      // `false` для адреса, который хранилище не держит (about:blank), — не ошибка; user:pass@ оно срезает само.
+      store.patch(record.workKey, record.pageId, { url });
+    };
+    contents.once('destroyed', () => {
+      if (current()) drop(entry);
+    });
+    // `did-navigate` бывает только у главного кадра.
+    contents.on('did-navigate', (_event, url) => navigated(url));
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame) navigated(url);
+    });
+    contents.on('page-title-updated', (_event, title) => {
+      if (current()) record.lastTitle = title;
+    });
+  }
+
+  /** Создаёт гостя и грузит адрес страницы. `stop` — оживление отменили (`drop`). */
+  async function load(entry: Entry, page: StoredPage, stop: AbortSignal): Promise<void> {
+    const { record } = entry;
+    const removed = (): boolean => store.page(record.workKey, record.pageId) === null;
+    /** Пока шаг ждал, страницу убрали из хранилища, выгрузили или гость умер. */
+    const lost = (): AgentOpError =>
+      removed() ? noPage(record.agentId) : new AgentOpError('tab_not_loaded', `Page ${record.agentId} was unloaded while it was loading: retry in a moment.`);
+
+    let guest: ServicePage;
+    try {
+      guest = await deps.host.create({
+        size: page.size ?? DEFAULT_PAGE_SIZE,
+        popup: (url) => deps.popup?.(record, url),
+        favicon: (dataUrl) => deps.favicon?.(record, dataUrl),
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new AgentOpError('tab_not_loaded', `Page ${record.agentId} could not be loaded (${reason.slice(0, 200)}): retry in a moment.`);
+    }
+    if (stop.aborted || removed() || guest.contents.isDestroyed()) {
+      guest.destroy();
+      throw lost();
+    }
+    entry.guest = guest;
+    record.webContentsId = guest.contents.id;
+    watch(entry, guest);
+    await loadAddress(guest.contents, page.url, loadMs, stop);
+    if (stop.aborted || removed()) {
+      // У отменённого оживления гостя уже забрали, а на странице может идти следующее.
+      if (entry.guest === guest) drop(entry);
+      throw lost();
+    }
+    entry.reloaded = true;
+    entry.usedAt = now();
+  }
+
+  function revive(entry: Entry, page: StoredPage): Loading {
+    const stop = new AbortController();
+    const loading: Loading = { stop, done: Promise.resolve() };
+    // До первого await: страница уже занимает место, а следующий вызов ждёт это же оживление.
+    entry.loading = loading;
+    loading.done = load(entry, page, stop.signal).finally(() => {
+      if (entry.loading === loading) entry.loading = null;
+    });
+    // Все ждущие могли уйти по своим сигналам.
+    loading.done.catch(() => undefined);
+    return loading;
+  }
+
+  return {
+    agentIdFor(workKey, tabId) {
+      const stored = store.page(workKey, tabId);
+      if (stored === null) throw new Error(`Unknown browser page: ${tabId}`);
+      return stored.page.agentId;
+    },
+    // Записи окна к страницам сервиса не относятся.
+    register: () => undefined,
+    pageOf(request, agentId) {
+      const record = recordsOf(workKeyOf(request.ref.projectPath, request.ref.workId)).find((candidate) => candidate.agentId === agentId);
+      return accessiblePage(request, agentId, record, isPaused);
+    },
+    live(record) {
+      const contents = stateOf(record)?.guest?.contents;
+      return contents === undefined || contents.isDestroyed() ? null : contents;
+    },
+    fresh(record) {
+      return find(record.workKey, record.pageId)?.record;
+    },
+    isPaused,
+    pauseFor(webContentsId) {
+      const record = [...entries.values()].find((entry) => entry.record.webContentsId === webContentsId)?.record;
+      if (record === undefined || store.page(record.workKey, record.pageId) === null) return null;
+      store.setPaused(record.workKey, record.owner, true);
+      return record;
+    },
+    listed(request) {
+      const records = recordsOf(workKeyOf(request.ref.projectPath, request.ref.workId))
+        .filter((record) => entitled(request, record) && !isPaused(record.workKey, record.owner))
+        .sort(byAgentId);
+      // Список берётся из хранилища: пустой значит «страниц нет».
+      return { records, known: true };
+    },
+
+    async ensureLive(record, signal) {
+      signal.throwIfAborted();
+      const stored = store.page(record.workKey, record.pageId);
+      if (stored === null || stored.page.agentId !== record.agentId) throw noPage(record.agentId);
+      const entry = entryOf(record.workKey, stored.owner, stored.page);
+      // Идущее оживление — раньше проверки гостя: гость появляется до того, как адрес загрузился.
+      let { loading } = entry;
+      if (loading === null) {
+        // Упавший гость — тоже гость: о падении скажет исполнитель.
+        if (entry.guest !== null && !entry.guest.contents.isDestroyed()) return;
+        if (stored.page.url === '') return;
+        // Уничтоженный гость, чьё `destroyed` ещё не пришло.
+        drop(entry);
+        makeRoom();
+        loading = revive(entry, stored.page);
+      }
+      await raceSignal(loading.done, signal);
+    },
+    takeReloaded(record) {
+      const entry = stateOf(record);
+      if (entry === undefined || !entry.reloaded) return false;
+      entry.reloaded = false;
+      return true;
+    },
+    touch(record) {
+      const at = now();
+      agentTimes.set(panelKey(record.workKey, record.owner), at);
+      const entry = stateOf(record);
+      if (entry !== undefined) entry.usedAt = at;
+    },
+    agentAt: (workKey, owner) => agentTimes.get(panelKey(workKey, owner)) ?? null,
+    setShown(workKey, pageId, shown) {
+      const entry = find(workKey, pageId);
+      if (entry === null) return;
+      entry.record.visible = shown;
+      entry.usedAt = now();
+    },
+    setHumanBusy(workKey, pageId, busy) {
+      const entry = find(workKey, pageId);
+      if (entry !== null) entry.record.humanBusy = busy;
+    },
+    unload(workKey, pageId) {
+      const entry = entries.get(pageKey(workKey, pageId));
+      if (entry !== undefined) drop(entry);
+    },
+    prune,
+  };
+}

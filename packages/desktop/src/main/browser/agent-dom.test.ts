@@ -89,6 +89,15 @@ describe('ссылки и ожидание (спека 5.1)', () => {
     expect(() => ctx.dom.nodeOf(contents, record, ref)).toThrow(expect.objectContaining({ code: 'stale_ref' }));
   });
 
+  it('nodeOf: ссылка от прежнего гостя страницы при той же эпохе — stale_ref', async () => {
+    const ctx = setup({ nodes: NODES });
+    const snap = await ctx.dom.snapshotOf(contents, record, { tab: 't1' });
+    const ref = /\[ref=(e\d+)\] button "Save"/.exec(snap.text)?.[1] as string;
+    const next = { id: 8, getURL: () => 'http://localhost:5173/settings' } as unknown as WebContents;
+    expect(() => ctx.dom.nodeOf(next, record, ref)).toThrow(expect.objectContaining({ code: 'stale_ref' }));
+    expect(ctx.dom.nodeOf(contents, record, ref)).toBe(12);
+  });
+
   it('документ сменился, пока снималось дерево, — ссылки снимка уже устарели: stale_ref (рецензия пачки 3)', async () => {
     const ctx = setup({ nodes: NODES });
     ctx.send.mockImplementation(async (_id: number, method: string): Promise<unknown> => {

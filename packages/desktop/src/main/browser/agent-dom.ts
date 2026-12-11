@@ -1,8 +1,9 @@
 /**
  * Ссылки `eN`, дерево доступности и ожидание для агента (спека 2026-10-07-browser-devtools-agent-design.md, 5.1):
  * `snapshot` строит дерево и запоминает ссылки страницы, `nodeOf` отдаёт `backendNodeId` по ссылке, `centerOf`/`boxOf` —
- * геометрию, `waitFor` опрашивает дерево. Ссылки живут по странице и эпохе журнала инспектора: новый снимок заменяет
- * карту, другая эпоха (новый документ) делает все прежние ссылки устаревшими — клика по чужому элементу нет.
+ * геометрию, `waitFor` опрашивает дерево. Ссылки живут по странице, гостю и эпохе журнала инспектора: новый снимок заменяет
+ * карту, другая эпоха (новый документ) или другой гость страницы (у него эпохи считаются заново) делает все прежние ссылки
+ * устаревшими — клика по чужому элементу нет.
  */
 import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
@@ -47,8 +48,8 @@ function boxOfQuad(quad: readonly number[]): { x: number; y: number; width: numb
 export function createAgentDom(deps: { inspector: Pick<Inspector, 'send' | 'snapshot'>; now?(): number; waitMs?(): number }): AgentDom {
   const { inspector } = deps;
   const now = deps.now ?? Date.now;
-  /** Ссылки страницы: ключ — работа и страница, эпоха — журнала инспектора на момент снимка. */
-  const maps = new Map<string, { epoch: number; refs: Map<string, number> }>();
+  /** Ссылки страницы: ключ — работа и страница; id гостя и эпоха журнала инспектора — на момент снимка. */
+  const maps = new Map<string, { guest: number; epoch: number; refs: Map<string, number> }>();
   const keyOf = (record: PageRecord): string => `${record.workKey}\n${record.pageId}`;
   const epochOf = (contents: WebContents): number => inspector.snapshot(contents.id)?.epoch ?? 0;
 
@@ -114,12 +115,12 @@ export function createAgentDom(deps: { inspector: Pick<Inspector, 'send' | 'snap
       const epoch = epochOf(contents);
       const { nodes, frames } = await treeOf(contents);
       const snap = axSnapshot(nodes, { interactiveOnly: args.interactiveOnly ?? false, limitBytes: AGENT_LIMITS.snapshotBytes, frames });
-      maps.set(keyOf(record), { epoch, refs: snap.refs });
+      maps.set(keyOf(record), { guest: contents.id, epoch, refs: snap.refs });
       return { tab: args.tab, url: urlForAgent(contents.getURL()), text: snap.text, refs: snap.refs.size, truncated: snap.truncated };
     },
     nodeOf(contents, record, ref) {
       const entry = maps.get(keyOf(record));
-      const node = entry !== undefined && entry.epoch === epochOf(contents) ? entry.refs.get(ref) : undefined;
+      const node = entry !== undefined && entry.guest === contents.id && entry.epoch === epochOf(contents) ? entry.refs.get(ref) : undefined;
       if (node === undefined) throw STALE(`The ref ${ref}`);
       return node;
     },
