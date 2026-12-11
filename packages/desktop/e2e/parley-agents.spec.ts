@@ -359,6 +359,8 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const agentsDir = path.join(home, 'agents');
     await mkdir(agentsDir, { recursive: true });
     await writeFile(path.join(agentsDir, 'release-helper.md'), SESSION_FILE);
+    // Правила проекта уже есть: без них первая сессия кладёт PARLEY.md, и его тост закрывает тост «Open board».
+    await writeFile(path.join(project, 'PARLEY.md'), 'E2E project rules.\n');
 
     const env = {
       ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubAgent, PARLEY_KIMI_BIN: '', PARLEY_TERMINAL_RENDERER: 'dom',

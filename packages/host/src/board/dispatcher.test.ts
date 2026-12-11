@@ -61,6 +61,8 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     move: async (): Promise<void> => undefined,
     readFails: 0,
     onReadMap: (): void => undefined,
+    /** Чтение карты ждёт этого обещания: тик задерживается посреди разбора сроков. */
+    mapGate: null as Promise<void> | null,
     onReadCards: (): void => undefined,
   };
   const created: CreateSessionInput[] = [];
@@ -165,6 +167,7 @@ function setup(options: { limits?: Partial<ResourceLimits> } = {}) {
     heldOf: (ref) => held.has(ref.sessionId),
     readMap: async () => {
       hooks.onReadMap();
+      if (hooks.mapGate !== null) await hooks.mapGate;
       if (hooks.readFails > 0) {
         hooks.readFails -= 1;
         throw new Error('database is locked');
@@ -1110,6 +1113,52 @@ describe('board dispatcher: recover (1.7)', () => {
     t.advance(BOARD_TICK_MS);
     await t.dispatcher.tick();
     expect(t.row(row.id).state).toBe('running');
+  });
+});
+
+describe('board dispatcher: start now on a live timer (Д2)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function fire(t: ReturnType<typeof setup>, ms: number) {
+    for (let left = ms; left > 0; left -= 1_000) {
+      const step = Math.min(1_000, left);
+      t.advance(step);
+      await vi.advanceTimersByTimeAsync(step);
+    }
+  }
+
+  it('Run с start: now сразу после recover() стартует за секунду, а не через тик', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    await t.dispatcher.recover();
+    t.dispatcher.start();
+    await fire(t, 5_000);
+    const row = await t.delegate({ trigger: 'run', start: 'now', target: { kind: 'role', role: 'parley:reviewer' } });
+    await fire(t, 1_000);
+    expect(t.row(row.id).state).toBe('running');
+    t.dispatcher.stop();
+  });
+
+  it('Start now во время тика, после разбора списка сроков, — следующий тик сразу', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.cards.push({ id: 'b-013', title: 'second', details: '', checked: false, section: null, state: 'backlog' });
+    const first = await t.delegate();
+    t.dispatcher.start();
+    const gate = deferred<void>();
+    t.hooks.mapGate = gate.promise;
+    await fire(t, BOARD_START_DELAY_MS); // тик дошёл до первой записи и ждёт карту
+    const second = await t.dispatcher.delegate({
+      cardProjectPath: CARD_PROJECT, workProjectPath: WORK_PROJECT, cardId: 'b-013', workId: WORK,
+      target: { kind: 'role', role: 'parley:reviewer' }, provider: 'claude', model: null, worktree: false, trigger: 'run', start: 'now',
+    });
+    t.hooks.readFails = 2; // первая запись не стартует ни в этом тике, ни в следующем
+    t.hooks.mapGate = null;
+    gate.resolve();
+    await fire(t, 1_000);
+    expect(t.row(first.id).state).toBe('waiting');
+    expect(t.row(second.id).state).toBe('running');
+    t.dispatcher.stop();
   });
 });
 

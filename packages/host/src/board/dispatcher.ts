@@ -209,8 +209,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
   let sleepFrom = 0;
   /** Разрыв, который догоняет следующий тик (сон машины); этот тик ничего не стартует (Review Focus 5). */
   let pendingGap: { from: number; to: number } | null = null;
-  /** Тик сразу после `recover()` тоже ничего не стартует. */
+  /** Тик сразу после `recover()` тоже ничего не стартует — кроме записей, которым человек сказал «сейчас» (`asked`). */
   let holdStarts = false;
+  /** Записи с явным «сейчас» (`start: 'now'`, Start now) с прошлого разбора сроков: их не держит `holdStarts`. */
+  let asked = new Set<string>();
+  /** Просьба «сейчас» пришла во время тика: следующий тик — сразу, а не через `tickMs`. */
+  let wakeSoon = false;
   /** Записи, начатые этим экземпляром хоста: `recover()` их не трогает. */
   const own = new Set<string>();
   /** `starting` прошлого экземпляра, чью работу не удалось прочитать при `recover()`: тик повторяет до BOARD_READ_FAILURES_MAX. */
@@ -869,10 +873,12 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     await runStart(begun, card, target.role);
   }
 
-  /** Созревшие `waiting` по `startAt`, по одной; список конечен — не больше BOARD_WAITING_MAX на работу. */
-  async function startDue(): Promise<void> {
+  /** Созревшие `waiting` по `startAt`, по одной; список конечен — не больше BOARD_WAITING_MAX на работу. `only` — разбор
+   * только этих записей (тик после `recover()`). */
+  async function startDue(only?: ReadonlySet<string>): Promise<void> {
     for (const listed of store.listByState(['waiting'])) {
       if (stopped) break;
+      if (only !== undefined && !only.has(listed.id)) continue;
       if (!sane(listed, ['waiting'])) continue;
       const at = now();
       if (at - Date.parse(listed.createdAt) > BOARD_WAIT_MAX_MS) {
@@ -1178,15 +1184,27 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       await sweepLeftovers();
       await watchReturning();
       await watchRuns(tickReader());
-      // После сна и после recover() этот тик ничего не стартует: сроки уже разведены (Review Focus 5).
-      if (gap === null && !holdStarts) await startDue();
+      // После сна и после recover() этот тик ничего не стартует: сроки уже разведены (Review Focus 5). Явное «сейчас»
+      // человека после recover() не ждёт следующего тика: иначе Run из Agents ждал бы до минуты при «Starts in 0:00».
+      const due = asked;
+      asked = new Set();
+      if (gap === null) await startDue(holdStarts ? due : undefined);
       holdStarts = false;
     } catch (error) {
       log(`board dispatcher: the tick failed: ${message(error)}`);
     } finally {
       ticking = false;
-      arm(tickMs);
+      const soon = wakeSoon;
+      wakeSoon = false;
+      arm(soon ? 0 : tickMs);
     }
+  }
+
+  /** Явное «сейчас» человека: ближайший тик — без задержки, и тик после `recover()` эту запись не держит. */
+  function startSoon(rowId: string): void {
+    asked.add(rowId);
+    if (ticking) wakeSoon = true;
+    else arm(0);
   }
 
   function onTimer(): void {
@@ -1336,7 +1354,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         lastSeenAt: null, ackAt: null, doneAt: null,
       });
       changed(row);
-      if (input.start === 'now' && !ticking) arm(0);
+      if (input.start === 'now') startSoon(row.id);
       return row;
     },
     cancel(rowId) {
@@ -1347,7 +1365,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     },
     startNow(rowId) {
       const row = write(rowId, { startAt: iso() }, { state: 'waiting' });
-      if (row !== null && !ticking) arm(0);
+      if (row !== null) startSoon(row.id);
       return row;
     },
     async retry(rowId) {
