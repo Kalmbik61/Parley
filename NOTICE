@@ -180,10 +180,9 @@ Contents/Resources/licenses/Caprasimo-OFL.txt (рядом с этим NOTICE).
 Файлы packages/desktop/src/renderer/assets/providers/claude.svg,
 packages/desktop/src/renderer/assets/providers/codex.svg и
 packages/desktop/src/renderer/assets/providers/codex-light.svg (Codex для тёмной
-темы) — значки провайдеров агентов. Скопированы без правок из
-docs/design/2026-09-29-rooms-organic/prototype/assets: это hi-fi handoff, который
-передал пользователь 2026-09-29. Окно рисует их в строке статуса и в сайдбаре,
-чтобы отличать агентов друг от друга.
+темы) — значки провайдеров агентов. Скопированы без правок из hi-fi handoff
+дизайна, который передал пользователь 2026-09-29. Окно рисует их в строке статуса
+и в сайдбаре, чтобы отличать агентов друг от друга.
 
 Знаки принадлежат их владельцам: Anthropic — Claude, OpenAI — Codex. Проект их
 не изменял и не выдаёт за свои.
@@ -229,8 +228,8 @@ minimax.svg: 7f7187fa6d9b341ac5f22f6c5a970523afb439dc45566d64eb4f4b9b604d6b01
 qwen.svg: a158a0e3ed5b541e4f91384ece02c3acf0a0d81b7b11a46d77bafb248b09e32c
 
 Файл packages/desktop/src/renderer/assets/providers/parley.svg — собственный знак
-проекта Parley, копия docs/media/brand/parley-icon.svg. Окно рисует его у своих
-(пользовательских) провайдеров, пока у них нет вендорских значков.
+проекта Parley. Окно рисует его у своих (пользовательских) провайдеров, пока у
+них нет вендорских значков.
 
 ------------------------------------------------------------------------------
 LobeHub Icons

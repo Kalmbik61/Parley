@@ -27,6 +27,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # Рабочие документы (спеки, планы, исследования, аудиты, дизайн, снимки) в репозиторий не попадают: AGENTS.md.
+      - name: No working documents
+        run: |
+          extra=$(git ls-files docs TODOS.md RUN.md .ralph .ralphrc .omc | grep -v -x 'docs/install-ru.md' || true)
+          if [ -n "$extra" ]; then
+            echo "::error::Working documents are kept out of the repository (see AGENTS.md):"
+            echo "$extra"
+            exit 1
+          fi
+
       # Версию pnpm action-setup берёт из `packageManager` корневого package.json: своей строки у него нет.
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0

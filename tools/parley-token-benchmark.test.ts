@@ -1069,7 +1069,7 @@ describe('сухой прогон', () => {
   }, 60000);
 
   it('стенд не запускает модели: единственные внешние программы — git, sh и --version у CLI', async () => {
-    const source = await readFile(path.join(FIXTURE_DIR, '../../../tools/parley-token-benchmark.ts'), 'utf8');
+    const source = await readFile(path.join(FIXTURE_DIR, '../../parley-token-benchmark.ts'), 'utf8');
     const spawns = [...source.matchAll(/spawnSync\(([^,]+),/g)].map((m) => m[1]);
     expect(spawns.sort()).toEqual(["'git'", "'git'", "'git'", "'git'", "'sh'", 'bin']);
     expect(source).toContain("spawnSync(bin, ['--version']");

@@ -1,6 +1,6 @@
 # Parley landing page
 
-A static one-page site for `https://kalmbik61.github.io/Parley/`. HTML, CSS and ES modules, no framework, no build step: the `site/` folder is published as is. The spec is `docs/specs/2026-10-28-landing-page-design.md`.
+A static one-page site for `https://kalmbik61.github.io/Parley/`. HTML, CSS and ES modules, no framework, no build step: the `site/` folder is published as is.
 
 The page follows its own rules: no cookies, no analytics, no third-party fonts or CDN, no requests to other sites.
 
@@ -30,7 +30,7 @@ The flying figures in the hero and the provider pills show vendor logos. They ar
 
 ## Rebuild the media
 
-Sources live in git, except the cover for the social image: `docs/promo/media/00-cover.png` exists only in the main checkout. Run these from the repository root. They need `python3` with `fonttools` and `brotli`, `cwebp`, `ffmpeg` and `sips`.
+The fonts and icons come from the app in git. The screenshots, the demo video and the social cover are kept outside git, in the main checkout's local `docs/media/` and `docs/promo/media/`. Run these from the repository root. They need `python3` with `fonttools` and `brotli`, `cwebp`, `ffmpeg` and `sips`.
 
 ```bash
 mkdir -p site/fonts site/media
@@ -47,9 +47,9 @@ ffmpeg -y -i docs/media/parley-demo.mp4 -vf scale=1280:-2 -c:v libx264 -preset s
 ffmpeg -y -ss 10 -i docs/media/parley-demo.mp4 -frames:v 1 /tmp/parley-demo-poster.png
 cwebp -q 80 -resize 1280 0 /tmp/parley-demo-poster.png -o site/media/parley-demo-poster.webp
 # Social image: the cover without the "v0.12 …" line at the bottom
-ffmpeg -y -i /Users/kalmbik61/Desktop/MY/my_harnas/docs/promo/media/00-cover.png -vf "crop=1386:726:267:100,scale=1200:630" -q:v 3 site/media/og-image.jpg
+ffmpeg -y -i docs/promo/media/00-cover.png -vf "crop=1386:726:267:100,scale=1200:630" -q:v 3 site/media/og-image.jpg
 # Icons
-cp docs/media/brand/parley-icon.svg site/favicon.svg
+cp packages/desktop/src/renderer/assets/providers/parley.svg site/favicon.svg
 sips -z 180 180 packages/desktop/build/icon.png --out site/apple-touch-icon.png
 sips -z 32 32 packages/desktop/build/icon.png --out site/favicon-32.png
 ```

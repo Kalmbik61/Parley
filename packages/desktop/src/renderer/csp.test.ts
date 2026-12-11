@@ -1,11 +1,15 @@
 /**
  * Куски 7.3b (тест 10) и 7.5 (тест 8): CSP окна (`index.html`) — строка спеки 15.2 целиком, вместе с
- * `blob:` в `img-src` для картинок превью. Любое ослабление CSP сначала меняет спеку.
+ * `blob:` в `img-src` для картинок превью. Любое ослабление CSP сначала меняет спеку и `SPEC_CSP`.
  */
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+
+/** Строка CSP из раздела 15.2 спеки окна, дословно. */
+const SPEC_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self'; font-src 'self'; connect-src 'self'";
 
 const read = (relative: string): string => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
 
@@ -24,15 +28,11 @@ describe('CSP окна (7.3b тест 10, 7.5 тест 8)', () => {
     const html = read('./index.html');
     const meta = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html);
     expect(meta).not.toBeNull();
-    const spec = read('../../../../docs/specs/2026-09-26-desktop-orca-ui-design.md');
-    const section = spec.slice(spec.indexOf('### 15.2'), spec.indexOf('## 16.'));
-    const line = /`(default-src[^`]+)`/.exec(section.replace(/\n\s*/g, ' '));
-    expect(line).not.toBeNull();
-    const expected = directives(line?.[1] ?? '');
+    const expected = directives(SPEC_CSP);
     expect(directives(meta?.[1] ?? '')).toEqual(expected);
     // И как строка, в том же порядке: сверка глазами со спекой — один к одному.
     const squeeze = (text: string): string => text.replace(/\s+/g, ' ').trim();
-    expect(squeeze(meta?.[1] ?? '')).toBe(squeeze(line?.[1] ?? ''));
+    expect(squeeze(meta?.[1] ?? '')).toBe(squeeze(SPEC_CSP));
     expect(expected['worker-src']).toBe("'self'");
     expect(expected['img-src']).toBe("'self' data: blob:");
     // Без WebAssembly: pdf.js идёт с `useWasm: false` (`PdfPreview.tsx`).
