@@ -84,7 +84,7 @@
 
 ### Р2. Раздел `## Colleagues` в брифе
 
-- **Строки сессий** — связи круга `creator`, `created`, `swarm` и `owner`. Пометки — в одних скобках: `(created you)`, `(created by you)`, `(swarm queen)` или `(swarm member)`, `(owner of r-07)`, затем прежняя пометка роли `agent <source>:<name>`. Статуса в строке нет.
+- **Строки сессий** — связи круга `creator`, `created`, `swarm` и `owner`. Пометки — в одних скобках: `(created you)`, `(created by you)`, `(swarm queen)`, `(swarm member)` или `(swarm creator)` (создатель роя — сессия, которую видит королева; он не участник роя), `(owner of r-07)`, затем прежняя пометка роли `agent <source>:<name>`. Статуса в строке нет.
 - **Строки комнат** — как сейчас: неархивные комнаты, где S участник, с составом. Ведущий и участники комнат отдельными строками сессий не повторяются. Владение — в прежнем разделе `## Owned rooms`.
 - **Предел** — 12 строк сессий. Лишние сворачиваются в одну строку: `- … and N more: get_map {field: "sessions"}`. По Р5 живой круг стоит в начале этой коллекции, а в строках есть `createdBy`.
 - **Пустой раздел** не печатается: если строк сессий нет и S не участвует в комнатах, раздела нет.
@@ -118,6 +118,7 @@ Your brief changed (revision <old> is outdated): Colleagues, Recent decisions ch
 | Любой другой `## <заголовок>` до следующего `## ` (подзаголовки `###` внутри `## Context` — часть раздела) | заголовок до первого ` (`: `## Recent decisions (the last 5 of 9; …)` → `Recent decisions` |
 | Старый заголовок `## Thread decisions` | `Recent decisions`, чтобы однократное уведомление после обновления не называло ушедшее имя |
 
+- **Только свои заголовки.** Раздел начинают только заголовки самого брифа: `Your session:`, `Context`, `Owned rooms`, `Colleagues`, `Role in the room`, `Recent decisions` (и старый `Thread decisions`), `Rules`. Строка `## …` внутри текста задачи, цели или отчёта остаётся частью своего раздела. Иначе изменение задачи называлось бы чужим заголовком, а в уведомление Parley попадал бы текст, написанный агентом (нашёл исполнитель задачи 3).
 - **Сравнение.** Сравнивается текст раздела в старом и новом брифе. Раздел появился, исчез или изменился — его имя попадает в список.
 - **Порядок имён.** Сначала разделы нового брифа по порядку, затем исчезнувшие.
 - **`BriefLoad.changed`** — необязательное поле. Оно есть только при `refreshed: true`: так прежние `toEqual` при `refreshed: false` не ломаются.
@@ -183,7 +184,7 @@ Your brief changed (revision <old> is outdated): Colleagues, Recent decisions ch
 - **Тема `letters` (707-708).** «The thread's decisions are gathered … go into the next session's brief» → «decisions in a room reach the briefs of its members».
 - **Тема `brief` (544-553).** В перечень частей брифа добавляется «your circle (Colleagues)».
 - **Тема `tools`, строки о `get_map` (187-190).** Говорят порядок строк (Р5) и правило курсора при изменившейся карте.
-- **Сводка темы `overview` (141).** «session tree» меняется на «sessions, their circle and rooms».
+- **Сводка темы `overview` (141).** Становится «what a workspace, a session, its circle and the workspace map are».
 - **`MEMORY_PARAGRAPH` (48-51).** К предложению о `search_history` добавляется: «scope sessions finds earlier sessions, closed ones too, by label, task and summary; then read one with get_map {session}».
 
 **Слово `parent`, оставшееся для агента:**
