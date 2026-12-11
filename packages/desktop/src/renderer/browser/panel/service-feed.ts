@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type { ParleyBridge } from '../../../shared/bridge.js';
+import { PAGE_LEASE_MS } from '../../../shared/browser-panels.js';
 import type { AgentActivity, ServicePagesSnapshot, ServicePageState } from '../../../shared/browser-types.js';
 import { S } from '../../../shared/strings.js';
 import { withServicePanels } from '../../layout/panels.js';
@@ -17,12 +18,56 @@ import { useBrowserStore, type BrowserTabState } from '../store.js';
 import { agentOpenedPage } from './actions.js';
 import { setServicePath, wantedPages } from './service-path.js';
 
+/** Панель хозяина глазами окна: пауза, время последней операции агента, число страниц. */
+export interface OwnerBrowser {
+  paused: boolean;
+  agentAt: number | null;
+  pages: number;
+}
+
 export interface ServicePagesState {
   /** Состояние страниц по id страницы (id один на всё окно). */
   states: Record<string, ServicePageState>;
+  /** Панели хозяев по работе и ключу хозяина (`ownerKey`); объект панели меняется, только когда меняются его поля. */
+  panels: Record<string, Record<string, OwnerBrowser>>;
 }
 
-export const useServicePages: UseBoundStore<StoreApi<ServicePagesState>> = create<ServicePagesState>(() => ({ states: {} }));
+export const useServicePages: UseBoundStore<StoreApi<ServicePagesState>> = create<ServicePagesState>(() => ({ states: {}, panels: {} }));
+
+/** Агент работал в этой панели меньше `PAGE_LEASE_MS` назад, и панель не на паузе. */
+export function agentBrowsing(info: OwnerBrowser | undefined, now: number): boolean {
+  return info !== undefined && !info.paused && info.agentAt !== null && now - info.agentAt < PAGE_LEASE_MS;
+}
+
+/** Панели работы из снимка; панель с теми же тремя полями остаётся прежним объектом, работа без перемен — прежней записью. */
+function ownerPanelsOf(before: Record<string, OwnerBrowser> | undefined, snapshot: ServicePagesSnapshot): Record<string, OwnerBrowser> | undefined {
+  const next: Record<string, OwnerBrowser> = {};
+  let same = before !== undefined;
+  for (const [key, panel] of Object.entries(snapshot.panels)) {
+    const old = before?.[key];
+    if (old !== undefined && old.paused === panel.paused && old.agentAt === panel.agentAt && old.pages === panel.pages.length) {
+      next[key] = old;
+    } else {
+      next[key] = { paused: panel.paused, agentAt: panel.agentAt, pages: panel.pages.length };
+      same = false;
+    }
+  }
+  if (before !== undefined && Object.keys(before).length !== Object.keys(next).length) same = false;
+  if (same) return before;
+  return Object.keys(next).length === 0 ? undefined : next;
+}
+
+/** Записать панели работы в стор; ничего не изменилось — стор не трогается. */
+function setPanels(snapshot: ServicePagesSnapshot): void {
+  const { workKey } = snapshot;
+  const before = useServicePages.getState().panels[workKey];
+  const next = ownerPanelsOf(before, snapshot);
+  if (next === before) return;
+  const rest = { ...useServicePages.getState().panels };
+  if (next === undefined) delete rest[workKey];
+  else rest[workKey] = next;
+  useServicePages.setState({ panels: rest });
+}
 
 /** Работы, о которых спросил main; последний снимок каждой; идущие запросы состояния (`workKey\npageId`). */
 const asked = new Set<string>();
@@ -71,6 +116,7 @@ function applySnapshot(bridge: ParleyBridge, snapshot: ServicePagesSnapshot): vo
   if (!asked.has(workKey)) return;
   const before = pageIdsOf(snapshots.get(workKey));
   snapshots.set(workKey, snapshot);
+  setPanels(snapshot);
   const now = pageIdsOf(snapshot);
   if (useLayoutStore.getState().hydrated[workKey] === true) {
     useLayoutStore.getState().apply(workKey, (layout) => withServicePanels(layout, snapshot.panels, wantedPages));
@@ -97,6 +143,7 @@ function applySnapshot(bridge: ParleyBridge, snapshot: ServicePagesSnapshot): vo
 /** Работа пропала из раскладок окна: main о ней больше не спрашивается, её страницы забываются. */
 function forgetWork(workKey: string): void {
   for (const id of pageIdsOf(snapshots.get(workKey))) forgetPage(id);
+  if (workKey in useServicePages.getState().panels) setPanels({ workKey, panels: {} });
   asked.delete(workKey);
   snapshots.delete(workKey);
   for (const key of [...pending]) if (key.startsWith(`${workKey}\n`)) pending.delete(key);
@@ -127,7 +174,7 @@ export function resetServiceFeed(): void {
   snapshots.clear();
   pending.clear();
   wantedPages.clear();
-  useServicePages.setState({ states: {} });
+  useServicePages.setState({ states: {}, panels: {} });
 }
 
 /** Запуск ленты (`AppShell`). Возвращает остановку. */

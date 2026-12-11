@@ -551,7 +551,7 @@ if (!gotLock) {
       });
       // Лента создаётся после реестра: замыкание `changed` читает её при вызове.
       let feed: PageFeed | null = null;
-      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record) });
+      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
       feed = createPageFeed({ store, pages, basicAuth, clientCert });
       // События — только текущему главному окну. Окна нет — событие пропадает: окно спросит снимок при создании.
       const send = (channel: string, payload: unknown): void => {

@@ -83,7 +83,7 @@ function setup() {
     },
   };
   let feed: PageFeed | null = null;
-  const pages = createServicePages({ store, host, basicAuth, now: () => NOW, changed: (record) => feed?.changed(record) });
+  const pages = createServicePages({ store, host, basicAuth, now: () => NOW, changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
   const panels = vi.fn(store.panels);
   const created = createPageFeed({ store: { panels, page: store.page, onChange: store.onChange }, pages, basicAuth, clientCert });
   feed = created;
@@ -187,6 +187,28 @@ describe('лента страниц: события', () => {
     expect(seen.pages.mock.lastCall?.[0]).toStrictEqual({
       workKey: WORK,
       panels: { 'session:s-01': { paused: true, agentAt: null, pages: [{ id: page.id, agentId: 't1', url: `${SITE}/a` }] } },
+    });
+    expect(seen.state).not.toHaveBeenCalled();
+  });
+
+  it('agentSeen шлёт снимок страниц работы с новым agentAt; без подписчиков ничего не считается', () => {
+    const world = setup();
+    const page = added();
+    const [record] = world.pages.listed({ opId: 'op-1', ref: { projectPath: '/p', workId: 'w-01', sessionId: 's-01' }, label: 'S01', owners: [SESSION], op: 'tabs', args: {} }).records;
+    world.panels.mockClear();
+
+    world.pages.touch(record!);
+    // Подписчиков нет: снимок не собирается.
+    expect(world.panels).not.toHaveBeenCalled();
+
+    const seen = listener();
+    world.feed.subscribe(seen);
+    // Прошла минута: следующая операция снова сообщает окну; снимок несёт свежее agentAt.
+    world.feed.agentSeen(WORK);
+    expect(seen.pages).toHaveBeenCalledTimes(1);
+    expect(seen.pages).toHaveBeenLastCalledWith({
+      workKey: WORK,
+      panels: { 'session:s-01': { paused: false, agentAt: NOW, pages: [{ id: page.id, agentId: 't1', url: `${SITE}/a` }] } },
     });
     expect(seen.state).not.toHaveBeenCalled();
   });

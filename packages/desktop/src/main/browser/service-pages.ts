@@ -12,7 +12,7 @@
 import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { viewportSize } from '../../shared/browser-devtools.js';
-import { ownerKey, ownerOfKey } from '../../shared/browser-panels.js';
+import { ownerKey, ownerOfKey, PAGE_LEASE_MS } from '../../shared/browser-panels.js';
 import type { ServicePageState } from '../../shared/browser-types.js';
 import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey as workKeyOf } from '../../shared/work-keys.js';
@@ -26,8 +26,10 @@ import type { PageStore, StoredPage } from './page-store.js';
 
 /** Живых страниц сервиса не больше (Р6). */
 export const SERVICE_LIVE_PAGES = 12;
-/** Страница, с которой агент работал или которую человек смотрел за это время, не выгружается (Р6). */
-export const PAGE_LEASE_MS = 600_000;
+/** Страница, с которой агент работал или которую человек смотрел за это время, не выгружается (Р6): константа живёт в `shared/browser-panels.ts`. */
+export { PAGE_LEASE_MS };
+/** Окно узнаёт об операции агента в панели не чаще раза за это время: от прошлого сообщения, а не от прошлой операции. */
+export const AGENT_SEEN_MS = 60_000;
 /** Размер ни разу не показанной страницы (Р7). */
 export const DEFAULT_PAGE_SIZE = { width: 400, height: 900 };
 export const PAGES_BUSY = 'All browser pages Parley can keep loaded are in use. Close pages you opened with browser_close, or retry later.';
@@ -58,6 +60,8 @@ export interface ServicePagesDeps {
    * заголовок, ошибка загрузки, значок.
    */
   changed?(record: PageRecord): void;
+  /** Агент работал в панели хозяина; зовётся не чаще раза за `AGENT_SEEN_MS` на панель (окну уходит свежий `agentAt`). */
+  agentSeen?(workKey: string): void;
   /** `viewport` страницы ставится новому гостю до загрузки адреса. */
   emulation?: Pick<Emulation, 'set'>;
   /** Пара, ждавшая страницу (`holdForPage`), привязывается к новому гостю до загрузки адреса. */
@@ -182,6 +186,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
   const entries = new Map<string, Entry>();
   /** Последняя операция агента на панели: ключ — работа и хозяин. */
   const agentTimes = new Map<string, number>();
+  /** Когда окну в последний раз сообщили об операции агента в панели: ключ — работа и хозяин. */
+  const agentSeenAt = new Map<string, number>();
 
   /** Забирает у страницы гостя и отменяет идущее оживление. Запись страницы остаётся. */
   function drop(entry: Entry): void {
@@ -476,7 +482,13 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
 
   function touch(record: PageRecord): void {
     const at = now();
-    agentTimes.set(panelKey(record.workKey, record.owner), at);
+    const key = panelKey(record.workKey, record.owner);
+    agentTimes.set(key, at);
+    const told = agentSeenAt.get(key);
+    if (told === undefined || at - told >= AGENT_SEEN_MS) {
+      agentSeenAt.set(key, at);
+      deps.agentSeen?.(record.workKey);
+    }
     const entry = stateOf(record);
     if (entry !== undefined) entry.usedAt = at;
   }

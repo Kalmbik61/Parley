@@ -16,7 +16,7 @@ import type { PageRecord } from './agent-pages.js';
 import type { PageHost } from './page-host.js';
 import { desktopPagesPath, openPageStore, type PageStore, type StoredPage } from './page-store.js';
 import type { PageRestart } from './agent-ops.js';
-import { createServicePages, DEFAULT_PAGE_SIZE, PAGE_LEASE_MS, PAGES_BUSY, pageCrashed, pageEmpty, pageSize, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
+import { AGENT_SEEN_MS, createServicePages, DEFAULT_PAGE_SIZE, PAGE_LEASE_MS, PAGES_BUSY, pageCrashed, pageEmpty, pageSize, SERVICE_LIVE_PAGES, type ServicePages, type ServicePagesDeps } from './service-pages.js';
 
 const SESSION: BrowserOwner = { kind: 'session', sessionId: 's-01' };
 const OTHER: BrowserOwner = { kind: 'session', sessionId: 's-02' };
@@ -719,6 +719,57 @@ describe('реестр сервиса: предел живых страниц', 
     clock.now += 5000;
     pages.setShown(WORK, page.id, false);
     expect(pages.agentAt(WORK, SESSION)).toBe(touched);
+  });
+
+  it('agentSeen: первая операция панели зовёт его, следующие AGENT_SEEN_MS — нет, через срок — снова; у другой панели свой счёт', async () => {
+    const agentSeen = vi.fn<(workKey: string) => void>();
+    const { pages, clock } = setup({ agentSeen });
+    const { record } = await opened(pages, SESSION);
+    const other = await opened(pages, OTHER);
+    agentSeen.mockClear();
+
+    pages.touch(record);
+    expect(agentSeen).toHaveBeenCalledTimes(1);
+    expect(agentSeen).toHaveBeenLastCalledWith(WORK);
+    // agentAt уже свежий, когда зовётся agentSeen: окно получит снимок с ним.
+    clock.now += AGENT_SEEN_MS - 1;
+    pages.touch(record);
+    pages.touch(record);
+    expect(agentSeen).toHaveBeenCalledTimes(1);
+
+    // Другая панель считает своё время.
+    pages.touch(other.record);
+    expect(agentSeen).toHaveBeenCalledTimes(2);
+
+    clock.now += 1;
+    pages.touch(record);
+    expect(agentSeen).toHaveBeenCalledTimes(3);
+  });
+
+  it('agentSeen: срок считается от прошлого сообщения, а не от прошлой операции', async () => {
+    const agentSeen = vi.fn<(workKey: string) => void>();
+    const { pages, clock } = setup({ agentSeen });
+    const { record } = await opened(pages, SESSION);
+    agentSeen.mockClear();
+
+    // Агент работает без пауз: операция каждые 20 с.
+    for (let i = 0; i < 7; i += 1) {
+      pages.touch(record);
+      clock.now += 20_000;
+    }
+    // Операции в 0, 20, 40, 60, 80, 100, 120 с: сообщения в 0, 60 и 120 с.
+    expect(agentSeen).toHaveBeenCalledTimes(3);
+  });
+
+  it('agentSeen: finished тоже считается операцией и подчиняется тому же сроку', async () => {
+    const agentSeen = vi.fn<(workKey: string) => void>();
+    const { pages } = setup({ agentSeen });
+    const { record } = await opened(pages, SESSION);
+    agentSeen.mockClear();
+
+    pages.touch(record);
+    pages.finished(record);
+    expect(agentSeen).toHaveBeenCalledTimes(1);
   });
 });
 

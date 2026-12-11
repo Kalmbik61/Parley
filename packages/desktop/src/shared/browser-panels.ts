@@ -23,6 +23,9 @@ export const PANEL_LIMITS: { pages: 5; minWidth: 320; defaultWidth: 400; maxShar
   minView: 240,
 };
 
+/** Страница, с которой агент работал или которую человек смотрел за это время, не выгружается (Р6); от неё же считается «агент работает» у хозяина. */
+export const PAGE_LEASE_MS = 600_000;
+
 export function randomHex(length: number, random: () => number): string {
   let out = '';
   for (let i = 0; i < length; i += 1) out += Math.floor(random() * 16).toString(16);

@@ -4,6 +4,7 @@
  */
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PAGE_LEASE_MS } from '../../../shared/browser-panels.js';
 import type { ServicePagesSnapshot, ServicePageState } from '../../../shared/browser-types.js';
 import type { BrowserOwner, WorkLayout } from '../../../shared/layout-types.js';
 import { EMPTY_HISTORY } from '../../layout/history.js';
@@ -12,7 +13,7 @@ import { useLayoutStore } from '../../layout/store.js';
 import { emptyLayout, PANEL_LIMITS } from '../../layout/tree.js';
 import { createFakeBridge, type FakeBridge } from '../../test-utils/fake-bridge.js';
 import { useBrowserStore } from '../store.js';
-import { resetServiceFeed, startServiceFeed, tabStateOf, useServicePages } from './service-feed.js';
+import { agentBrowsing, resetServiceFeed, startServiceFeed, tabStateOf, useServicePages, type OwnerBrowser } from './service-feed.js';
 import { servicePath, wantedPages } from './service-path.js';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
@@ -340,5 +341,112 @@ describe('tabStateOf', () => {
       loadFailed: false,
     });
     expect(tabStateOf(pageState(WORK, 'bp-aaaaaa', { loadError: { code: -105, description: 'x', url: 'http://localhost:3000/' } }))).toMatchObject({ title: 'Title', loadFailed: true });
+  });
+});
+
+describe('панели хозяев в окне', () => {
+  const withAgent = (workKey: string, ids: string[], agentAt: number | null, paused = false): ServicePagesSnapshot => {
+    const base = snapshot(workKey, ids, paused);
+    const panel = base.panels[KEY];
+    return panel === undefined ? base : { workKey, panels: { [KEY]: { ...panel, agentAt } } };
+  };
+
+  it('снимок заполняет panels: пауза, agentAt, число страниц', async () => {
+    enable({ pagesOf: (workKey) => withAgent(workKey, ['bp-aaaaaa', 'bp-bbbbbb'], 5000, true) });
+    setLayouts({ [WORK]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    expect(useServicePages.getState().panels).toEqual({ [WORK]: { [KEY]: { paused: true, agentAt: 5000, pages: 2 } } });
+  });
+
+  it('событие pages-changed обновляет agentAt; панель без перемен остаётся тем же объектом', async () => {
+    enable({ pagesOf: (workKey) => withAgent(workKey, ['bp-aaaaaa'], null) });
+    setLayouts({ [WORK]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    const first = useServicePages.getState().panels[WORK]?.[KEY];
+    expect(first).toEqual({ paused: false, agentAt: null, pages: 1 });
+
+    // Тот же снимок: ни панель, ни запись работы, ни сам стор не меняются.
+    const panelsBefore = useServicePages.getState().panels;
+    bridge.emitPagesChanged(withAgent(WORK, ['bp-aaaaaa'], null));
+    await settle();
+    expect(useServicePages.getState().panels).toBe(panelsBefore);
+    expect(useServicePages.getState().panels[WORK]?.[KEY]).toBe(first);
+
+    bridge.emitPagesChanged(withAgent(WORK, ['bp-aaaaaa'], 9000));
+    await settle();
+    expect(useServicePages.getState().panels[WORK]?.[KEY]).toEqual({ paused: false, agentAt: 9000, pages: 1 });
+    expect(useServicePages.getState().panels[WORK]?.[KEY]).not.toBe(first);
+  });
+
+  it('панель хозяина, не менявшаяся в новом снимке, сохраняет объект, пока соседняя меняется', async () => {
+    const other: BrowserOwner = { kind: 'room', roomId: 'r-01' };
+    const otherKey = ownerKey(other);
+    const both = (agentAt: number | null): ServicePagesSnapshot => ({
+      workKey: WORK,
+      panels: {
+        [KEY]: { paused: false, agentAt, pages: [{ id: 'bp-aaaaaa', agentId: 's-01', url: 'http://localhost:3000/a' }] },
+        [otherKey]: { paused: false, agentAt: null, pages: [{ id: 'bp-bbbbbb', agentId: 'r-01', url: 'http://localhost:3000/b' }] },
+      },
+    });
+    enable({ pagesOf: () => both(null) });
+    setLayouts({ [WORK]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    const untouched = useServicePages.getState().panels[WORK]?.[otherKey];
+    expect(untouched).toBeDefined();
+
+    bridge.emitPagesChanged(both(7000));
+    await settle();
+    expect(useServicePages.getState().panels[WORK]?.[KEY]?.agentAt).toBe(7000);
+    expect(useServicePages.getState().panels[WORK]?.[otherKey]).toBe(untouched);
+  });
+
+  it('работа уходит из раскладок — её panels убираются; панели другой работы остаются', async () => {
+    enable({ pagesOf: (workKey) => withAgent(workKey, ['bp-aaaaaa'], 1) });
+    setLayouts({ [WORK]: emptyLayout(), [WORK2]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    expect(Object.keys(useServicePages.getState().panels).sort()).toEqual([WORK, WORK2].sort());
+
+    useLayoutStore.setState({ hydrated: { [WORK2]: true } });
+    await settle();
+    expect(Object.keys(useServicePages.getState().panels)).toEqual([WORK2]);
+  });
+
+  it('снимок без панелей убирает запись работы', async () => {
+    enable({ pagesOf: (workKey) => withAgent(workKey, ['bp-aaaaaa'], 1) });
+    setLayouts({ [WORK]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    expect(useServicePages.getState().panels[WORK]).toBeDefined();
+
+    bridge.emitPagesChanged(snapshot(WORK, []));
+    await settle();
+    expect(useServicePages.getState().panels).toEqual({});
+  });
+
+  it('без пути страниц сервиса panels пуст, resetServiceFeed его очищает', async () => {
+    setLayouts({ [WORK]: emptyLayout() });
+    stop = startServiceFeed(bridge);
+    await settle();
+    bridge.emitPagesChanged(withAgent(WORK, ['bp-aaaaaa'], 1));
+    await settle();
+    expect(useServicePages.getState().panels).toEqual({});
+
+    useServicePages.setState({ panels: { [WORK]: { [KEY]: { paused: false, agentAt: 1, pages: 1 } } } });
+    resetServiceFeed();
+    expect(useServicePages.getState().panels).toEqual({});
+  });
+
+  it('agentBrowsing: истина в пределах срока, ложь после него, на паузе и при agentAt: null', () => {
+    const info = (patch: Partial<OwnerBrowser>): OwnerBrowser => ({ paused: false, agentAt: 1000, pages: 1, ...patch });
+    expect(agentBrowsing(info({}), 1000)).toBe(true);
+    expect(agentBrowsing(info({}), 1000 + PAGE_LEASE_MS - 1)).toBe(true);
+    expect(agentBrowsing(info({}), 1000 + PAGE_LEASE_MS)).toBe(false);
+    expect(agentBrowsing(info({ paused: true }), 1000)).toBe(false);
+    expect(agentBrowsing(info({ agentAt: null }), 1000)).toBe(false);
+    expect(agentBrowsing(undefined, 1000)).toBe(false);
   });
 });

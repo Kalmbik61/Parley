@@ -22,6 +22,8 @@ export interface PageFeed {
   stateOf(workKey: string, pageId: string): ServicePageState | null;
   /** Реестр сообщает об изменении страницы: это значение `ServicePagesDeps.changed`. */
   changed(record: PageRecord): void;
+  /** Агент работал в панели работы: подписчикам уходит снимок страниц с новым `agentAt`. */
+  agentSeen(workKey: string): void;
   subscribe(listener: PageFeedListener): () => void;
 }
 
@@ -85,11 +87,13 @@ export function createPageFeed(deps: {
     if (record !== null) changed(record);
   }
 
-  deps.store.onChange((workKey) => {
+  function sendPages(workKey: string): void {
     if (listeners.size === 0) return;
     const snapshot = pagesOf(workKey);
     each((listener) => listener.pages(snapshot));
-  });
+  }
+
+  deps.store.onChange(sendPages);
   deps.basicAuth.watch(requestChanged);
   deps.clientCert.watch(requestChanged);
 
@@ -97,6 +101,7 @@ export function createPageFeed(deps: {
     pagesOf,
     stateOf,
     changed,
+    agentSeen: sendPages,
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
