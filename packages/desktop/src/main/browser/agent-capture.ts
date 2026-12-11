@@ -78,8 +78,8 @@ export interface AgentCaptureDeps {
   };
   /** Ссылки `eN` и рамка узла: снимок элемента (`ref`). */
   dom: Pick<AgentDom, 'nodeOf' | 'boxOf'>;
-  /** Ставит поверхность страницы в размер снимка (`PagesPort.surface`); отданную ею функцию возврата снимок зовёт в конце. */
-  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void | (() => void)>;
+  /** Ставит поверхность страницы в размер снимка (`PagesPort.surface`); отданную ею функцию возврата снимок зовёт в конце и ждёт. */
+  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void | (() => void | Promise<void>)>;
   /**
    * Код main в мире гостя, изолированном от скриптов страницы (прокрутка fullPage): ответ — значение последнего выражения.
    * `Runtime.evaluate` инспектора закрыт навсегда (список `CDP_ALLOWED`), и этот путь не нарушает запрета: код здесь только
@@ -337,14 +337,14 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
    */
   async function screenshotOf(contents: WebContents, record: PageRecord, request: BrowserAgentOpEvent, args: BrowserAgentArgs<'screenshot'>, signal: AbortSignal): Promise<BrowserAgentScreenshotResult> {
     // Тип — приведением: присваивает замыкание, иначе TS сузит переменную до `null` в `finally`.
-    let restore = null as (() => void) | null;
+    let restore = null as (() => void | Promise<void>) | null;
     try {
       return await takeScreenshot(contents, record, args, signal, async (view) => {
         const undo = await deps.surface(contents, request, view);
         if (typeof undo === 'function') restore = undo;
       });
     } finally {
-      restore?.();
+      await restore?.();
     }
   }
 

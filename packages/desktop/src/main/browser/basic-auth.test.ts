@@ -244,4 +244,44 @@ describe('createBasicAuth', () => {
     auth.attach(contents);
     expect(login()).toHaveBeenCalledWith();
   });
+
+  /** Гость без окна-хозяина — страница сервиса. */
+  function hostless() {
+    const auth = createBasicAuth();
+    const page = fake();
+    (page.contents as unknown as { hostWebContents: unknown }).hostWebContents = null;
+    auth.attach(page.contents);
+    return { auth, ...page };
+  }
+
+  it('гость без окна-хозяина получает пару из адреса', () => {
+    const { auth, login } = hostless();
+    auth.remember(5, ORIGIN, CREDS);
+    expect(login().mock.calls).toEqual([['admin', 'pw']]);
+  });
+
+  it('гость без окна-хозяина получает пару, ждавшую его страницу', () => {
+    const { auth, login } = hostless();
+    auth.holdForPage('p1', ORIGIN, CREDS);
+    auth.claimPage(5, 'p1');
+    expect(login().mock.calls).toEqual([['admin', 'pw']]);
+  });
+
+  it('окно-хозяин уничтожено и пары нет — отмена, окну ничего не шлётся и вкладка не ждёт', () => {
+    const auth = createBasicAuth();
+    const { contents, host, login } = fake();
+    host.isDestroyed = () => true;
+    auth.attach(contents);
+    expect(login().mock.calls).toEqual([[]]);
+    expect(host.send).not.toHaveBeenCalled();
+    expect(auth.isPending(5)).toBe(false);
+  });
+
+  it('повтор вызова после неверной пары у гостя без окна — отмена', () => {
+    const { auth, login } = hostless();
+    auth.remember(5, ORIGIN, CREDS);
+    login();
+    expect(login().mock.calls).toEqual([[]]);
+    expect(auth.isPending(5)).toBe(false);
+  });
 });

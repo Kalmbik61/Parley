@@ -51,6 +51,7 @@ function png(width: number, height: number): Buffer {
 /** Подставной гость: событиями управляет тест. */
 function fakeGuest(id: number, log: string[], behaviour: { loading: boolean; load(): Promise<void> }) {
   let destroyed = false;
+  let crashed = false;
   let url = 'about:blank';
   let loading = behaviour.loading;
   const emitter = new EventEmitter();
@@ -67,7 +68,10 @@ function fakeGuest(id: number, log: string[], behaviour: { loading: boolean; loa
       emitter.emit('did-stop-loading');
     },
     isDestroyed: () => destroyed,
-    isCrashed: () => false,
+    isCrashed: () => crashed,
+    crash: () => {
+      crashed = true;
+    },
     getURL: () => url,
     getTitle: () => 'Settings',
     die: () => {
@@ -86,17 +90,21 @@ function fakeHost(log: string[]) {
     guests,
     destroys,
     resizes,
+    /** Последние границы представления: их показывает `Page.getLayoutMetrics`. */
+    bounds: { width: 400, height: 900 },
     /** Следующие гости ещё грузятся, когда `loadURL` уже ответил. */
     loading: false,
     load: (): Promise<void> => Promise.resolve(),
     create: vi.fn<PageHost['create']>(async ({ size }) => {
       log.push(`create ${size.width}x${size.height}`);
+      state.bounds = size;
       const guest = fakeGuest(100 + guests.length, log, state);
       const destroy = vi.fn(() => {
         if (!guest.isDestroyed()) guest.die();
       });
       const resize = vi.fn((next: { width: number; height: number }) => {
         log.push(`bounds ${next.width}x${next.height}`);
+        state.bounds = next;
       });
       guests.push(guest);
       destroys.push(destroy);
@@ -127,19 +135,21 @@ function setup(options: { livePages?: number; loadMs?: number; clientCert?: Pick
   /** Порядок событий: что делали с гостем, CDP и basic-auth. */
   const log: string[] = [];
   const host = fakeHost(log);
-  /** Ответы CDP: `shot` — снимок, `failing` — метод, который отказывает. */
+  /** Ответы CDP: `shot` — снимок, `failing` — метод, который отказывает, `view` — размер документа, отставший от границ. */
   const cdp = {
     shot: async (): Promise<unknown> => ({ data: png(500, 700).toString('base64') }),
     failing: null as string | null,
+    view: null as { width: number; height: number } | null,
   };
   const send = vi.fn<(id: number, method: string, params?: Record<string, unknown>) => Promise<unknown>>(async (_id, method) => {
     log.push(`send ${method}`);
     if (method === cdp.failing) throw new Error('CDP refused');
     if (method === 'Page.getLayoutMetrics') {
+      const { width, height } = cdp.view ?? host.bounds;
       return {
-        layoutViewport: { clientWidth: 400, clientHeight: 900 },
-        cssLayoutViewport: { clientWidth: 400, clientHeight: 900, pageX: 0, pageY: 0 },
-        cssContentSize: { x: 0, y: 0, width: 400, height: 900 },
+        layoutViewport: { clientWidth: width, clientHeight: height },
+        cssLayoutViewport: { clientWidth: width, clientHeight: height, pageX: 0, pageY: 0 },
+        cssContentSize: { x: 0, y: 0, width, height },
       };
     }
     if (method === 'Page.captureScreenshot') return cdp.shot();
@@ -431,6 +441,22 @@ describe('open: срок загрузки', () => {
   });
 });
 
+describe('open: Stop во время открытия', () => {
+  it('страница, созданная этим вызовом, остаётся в панели на паузе: пауза не пропадает, следующий open отклонён', async () => {
+    const { ops, open, host, basicAuth } = setup();
+    host.load = () => new Promise<void>(() => {});
+    const answer = open();
+    await vi.waitFor(() => expect(host.guests[0]?.loadURL).toHaveBeenCalled());
+
+    ops.stop(100);
+    await expect(answer).resolves.toEqual(refusal('access_denied', 'Stopped by the human: agents are paused in this browser panel (paused by the human).'));
+    expect(store.panels(WORK)['session:s-02']?.paused).toBe(true);
+    expect(stored()).toHaveLength(1);
+    expect(basicAuth.dropPage).not.toHaveBeenCalled();
+    await expect(open(`${SITE}/b`)).resolves.toEqual(refusal('access_denied', PAUSED));
+  });
+});
+
 describe('close без окна', () => {
   const CLOSED = { ok: true, result: { tab: 't1', url: PAGE, done: 'Closed t1.' } };
 
@@ -453,6 +479,17 @@ describe('close без окна', () => {
     expect(stored()).toEqual([]);
     expect(host.create).not.toHaveBeenCalled();
     expect(basicAuth.dropPage.mock.calls).toEqual([[page.id]]);
+  });
+
+  it('упавшую страницу агента закрывают: запись убрана, гость уничтожен', async () => {
+    const { open, run, host } = setup();
+    await open();
+    host.guests[0]!.crash();
+
+    await expect(run('close', { tab: 't1' })).resolves.toStrictEqual(CLOSED);
+    expect(stored()).toEqual([]);
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.create).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -556,6 +593,67 @@ describe('resize без окна', () => {
   });
 });
 
+describe('resize fit: ответ, когда размер встал', () => {
+  const FITTED = { ok: true, result: { tab: 't1', url: PAGE, viewport: null } };
+
+  /** Страница в 800 × 600, документ которой не сразу берёт новые границы; дальше — подставные таймеры. */
+  async function lagging() {
+    const ctx = setup();
+    await ctx.open();
+    await ctx.run('resize', { tab: 't1', width: 800, height: 600 });
+    ctx.cdp.view = { width: 800, height: 600 };
+    vi.useFakeTimers();
+    const progress = { done: false };
+    const answer = ctx.run('resize', { tab: 't1', fit: true }).then((result) => {
+      progress.done = true;
+      return result;
+    });
+    return { ...ctx, answer, progress };
+  }
+
+  it('отвечает только после того, как страница показала размер', async () => {
+    const { cdp, answer, progress } = await lagging();
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(progress.done).toBe(false);
+    cdp.view = null;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(progress.done).toBe(true);
+    await expect(answer).resolves.toStrictEqual(FITTED);
+  });
+
+  it.each([
+    ['не показала размер', (): void => undefined],
+    [
+      'не отвечает на вопрос о размере',
+      (send: ReturnType<typeof setup>['send']): void => {
+        const answer = send.getMockImplementation()!;
+        send.mockImplementation((id, method, params) => (method === 'Page.getLayoutMetrics' ? new Promise<never>(() => {}) : answer(id, method, params)));
+      },
+    ],
+  ])('страница %s: за resizeMs — timeout; viewport в хранилище уже снят', async (_name, silence) => {
+    const { send, answer, progress } = await lagging();
+    silence(send);
+
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.resizeMs - 1);
+    expect(progress.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(answer).resolves.toEqual(refusal('timeout', 'The page did not take the size within 2 s.'));
+    expect(stored()[0]).not.toHaveProperty('viewport');
+  });
+
+  it('обрыв операции прекращает ожидание: страницу больше не опрашивают', async () => {
+    const { ops, send, answer } = await lagging();
+    await vi.advanceTimersByTimeAsync(100);
+
+    ops.accessChanged(false);
+    await expect(answer).resolves.toMatchObject({ ok: false, error: { code: 'access_denied' } });
+    const asked = send.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.resizeMs);
+    expect(send.mock.calls.slice(asked).filter(([, method]) => method === 'Page.getLayoutMetrics')).toEqual([]);
+  });
+});
+
 describe('оживление страницы со своим размером', () => {
   it('гость создаётся в размере viewport, эмуляция ставится до загрузки адреса', async () => {
     const { open, set, log } = setup();
@@ -628,6 +726,56 @@ describe('снимок в своём размере', () => {
     expect(host.resizes[0]).toHaveBeenCalledTimes(1);
     held.finish();
     await vi.waitFor(() => expect(host.resizes[0]!.mock.calls).toEqual([[{ width: 500, height: 700 }], [{ width: 400, height: 900 }]]));
+  });
+
+  /** Снимок, после которого документ застревает в размере снимка; дальше — подставные таймеры. */
+  async function stuck(after: (cdp: ReturnType<typeof setup>['cdp']) => void) {
+    const ctx = setup();
+    await ctx.open();
+    ctx.cdp.shot = async () => {
+      after(ctx.cdp);
+      return { data: png(500, 700).toString('base64') };
+    };
+    vi.useFakeTimers();
+    const progress = { done: false };
+    const answer = ctx.run('screenshot', SHOT).then((result) => {
+      progress.done = true;
+      return result;
+    });
+    return { ...ctx, answer, progress };
+  }
+
+  it('отвечает только после того, как страница вернулась в свой размер', async () => {
+    const { cdp, answer, progress } = await stuck((state) => {
+      state.view = { width: 500, height: 700 };
+    });
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(progress.done).toBe(false);
+    cdp.view = null;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(progress.done).toBe(true);
+    await expect(answer).resolves.toMatchObject({ ok: true });
+  });
+
+  it.each([
+    [
+      'размер так и не вернулся',
+      (state: ReturnType<typeof setup>['cdp']): void => {
+        state.view = { width: 500, height: 700 };
+      },
+    ],
+    [
+      'опрос размера отказал',
+      (state: ReturnType<typeof setup>['cdp']): void => {
+        state.failing = 'Page.getLayoutMetrics';
+      },
+    ],
+  ])('%s — ответ снимка прежний', async (_name, after) => {
+    const { answer } = await stuck(after);
+
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.resizeMs);
+    await expect(answer).resolves.toMatchObject({ ok: true, result: { width: 500, height: 700 } });
   });
 
   it('viewport, изменённый за время снимка, не затирается прежним размером', async () => {

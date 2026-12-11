@@ -177,8 +177,7 @@ export function createBasicAuth(deps: { store?: CredentialStore; newId?(): strin
         // Другие схемы (digest, ntlm) окна не имеют — вызов отменяется Electron'ом по умолчанию.
         if (info.scheme !== 'basic') return;
         event.preventDefault();
-        const host = contents.hostWebContents;
-        if (host === undefined || host === null || host.isDestroyed() || prompts.has(id)) {
+        if (prompts.has(id)) {
           callback();
           return;
         }
@@ -188,6 +187,12 @@ export function createBasicAuth(deps: { store?: CredentialStore; newId?(): strin
         const decision = store.decide(id, key);
         if (decision.kind === 'credentials') {
           callback(decision.credentials.username, decision.credentials.password);
+          return;
+        }
+        // Пара выше окна не требует, а спросить человека без окна-хозяина некого (у страницы сервиса его нет).
+        const host = contents.hostWebContents;
+        if (host === undefined || host === null || host.isDestroyed()) {
+          callback();
           return;
         }
         const requestId = newId();

@@ -80,8 +80,8 @@ export interface PagesPort {
   /** Закрытие решает владелец: порт окна — внутри `runner.run`; порт сервиса страницу без гостя закрывает, не загружая её. */
   close(request: BrowserAgentOpEvent, args: BrowserAgentArgs<'close'>, runner: Pick<PageRunner, 'run' | 'access'>): Promise<BrowserAgentCloseResult>;
   resize(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'resize'>, guard: InputGuard): Promise<BrowserAgentResizeResult>;
-  /** Ставит поверхность страницы в размер снимка; может вернуть функцию возврата прежнего размера — снимок зовёт её в конце, при любом исходе. */
-  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void | (() => void)>;
+  /** Ставит поверхность страницы в размер снимка; может вернуть функцию возврата прежнего размера — снимок зовёт и ждёт её в конце, при любом исходе, поэтому она не бросает. */
+  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void | (() => void | Promise<void>)>;
   /** Ответы окна; у владельца без окна — `null`. */
   window: {
     openTabResult(requestId: string, result: AgentOpenTabResult): void;
