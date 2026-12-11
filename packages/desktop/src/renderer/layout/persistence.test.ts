@@ -15,6 +15,7 @@ import { emptyLayout, groups, openTab, splitGroup } from './tree.js';
 import { EMPTY_HISTORY } from './history.js';
 import { useLayoutStore } from './store.js';
 import { addPanelPage, panelOf } from './panels.js';
+import { setServicePath } from '../browser/panel/service-path.js';
 import { ensureHydrated, isPanelOwnerAlive, isTabAlive, neighborWork, useLayoutPersistence, type UseLayoutPersistenceInput } from './persistence.js';
 
 function session(id: string, overrides: Partial<WorkSession> = {}): WorkSession {
@@ -363,6 +364,77 @@ describe('useLayoutPersistence', () => {
       // Сессию удалили — уходит и она, поля panels в раскладке больше нет.
       rerender({ entries: [entryWithRoom([session('s-01')], true)] });
       expect((useLayoutStore.getState().layouts[keyA] as WorkLayout).panels).toBeUndefined();
+    });
+
+    describe('путь страниц сервиса: панель исчезнувшего хозяина', () => {
+      afterEach(() => setServicePath(null));
+
+      function serviceBridge(): { bridge: ReturnType<typeof createFakeBridge>; drop: ReturnType<typeof vi.fn> } {
+        const bridge = createFakeBridge();
+        const drop = vi.fn(async () => {});
+        bridge.browser.panelDrop = drop;
+        setServicePath(bridge);
+        return { bridge, drop };
+      }
+
+      it('удаление сессии-хозяина зовёт panelDrop и убирает панель из раскладки', async () => {
+        const { bridge, drop } = serviceBridge();
+        const { rerender } = renderHook(
+          ({ entries }: { entries: WindowWorkEntry[] }) => useLayoutPersistence({ bridge, works: entries, worksLoaded: true, order: [keyA], visibleOrder: [keyA] }),
+          { initialProps: { entries: [entryWithRoom([session('s-01'), session('s-02')])] } },
+        );
+        await waitFor(() => expect(useLayoutStore.getState().hydrated[keyA]).toBe(true));
+        useLayoutStore.getState().apply(keyA, (l) => addPanelPage(l, chat, { id: 'bp-000001', url: 'http://localhost:3000/' }));
+        expect(drop).not.toHaveBeenCalled();
+
+        rerender({ entries: [entryWithRoom([session('s-01')])] });
+
+        await waitFor(() => expect(drop).toHaveBeenCalledWith(keyA, 'session:s-02'));
+        expect((useLayoutStore.getState().layouts[keyA] as WorkLayout).panels).toBeUndefined();
+      });
+
+      it('панель мёртвого хозяина, появившаяся позже (как от снимка), даёт panelDrop без смены состава работ', async () => {
+        const { bridge, drop } = serviceBridge();
+        renderHook(() => useLayoutPersistence({ bridge, works: [entryWithRoom([session('s-01')])], worksLoaded: true, order: [keyA], visibleOrder: [keyA] }));
+        await waitFor(() => expect(useLayoutStore.getState().hydrated[keyA]).toBe(true));
+        expect(drop).not.toHaveBeenCalled();
+
+        useLayoutStore.getState().apply(keyA, (l) => addPanelPage(l, chat, { id: 'bp-000001', url: 'http://localhost:3000/' }));
+
+        await waitFor(() => expect(drop).toHaveBeenCalledWith(keyA, 'session:s-02'));
+        expect(drop).toHaveBeenCalledTimes(1);
+        expect((useLayoutStore.getState().layouts[keyA] as WorkLayout).panels).toBeUndefined();
+      });
+
+      it('панель живого хозяина panelDrop не получает', async () => {
+        const { bridge, drop } = serviceBridge();
+        renderHook(() => useLayoutPersistence({ bridge, works: [entryWithRoom([session('s-01'), session('s-02')])], worksLoaded: true, order: [keyA], visibleOrder: [keyA] }));
+        await waitFor(() => expect(useLayoutStore.getState().hydrated[keyA]).toBe(true));
+
+        useLayoutStore.getState().apply(keyA, (l) => addPanelPage(l, chat, { id: 'bp-000001', url: 'http://localhost:3000/' }));
+        useLayoutStore.getState().apply(keyA, (l) => addPanelPage(l, room, { id: 'bp-000002', url: 'http://localhost:3001/' }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(drop).not.toHaveBeenCalled();
+        expect(Object.keys((useLayoutStore.getState().layouts[keyA] as WorkLayout).panels ?? {})).toEqual(['session:s-02', 'room:r-01']);
+      });
+
+      it('без пути страниц сервиса panelDrop не зван, панель мёртвого хозяина уходит как раньше', async () => {
+        const bridge = createFakeBridge();
+        const drop = vi.fn(async () => {});
+        bridge.browser.panelDrop = drop;
+        const { rerender } = renderHook(
+          ({ entries }: { entries: WindowWorkEntry[] }) => useLayoutPersistence({ bridge, works: entries, worksLoaded: true, order: [keyA], visibleOrder: [keyA] }),
+          { initialProps: { entries: [entryWithRoom([session('s-01'), session('s-02')])] } },
+        );
+        await waitFor(() => expect(useLayoutStore.getState().hydrated[keyA]).toBe(true));
+        useLayoutStore.getState().apply(keyA, (l) => addPanelPage(l, chat, { id: 'bp-000001', url: 'http://localhost:3000/' }));
+
+        rerender({ entries: [entryWithRoom([session('s-01')])] });
+
+        expect((useLayoutStore.getState().layouts[keyA] as WorkLayout).panels).toBeUndefined();
+        expect(drop).not.toHaveBeenCalled();
+      });
     });
 
     it('изменение панели уходит на диск после тишины, как изменение вкладок', async () => {
