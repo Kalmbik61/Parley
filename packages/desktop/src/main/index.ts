@@ -42,6 +42,7 @@ import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages, pageSize } from './browser/service-pages.js';
 import { createHumanInput } from './browser/agent-input.js';
+import { createHumanFiles } from './browser/human-files.js';
 import { createPageMirror } from './browser/page-mirror.js';
 import { createPagePresenter } from './browser/page-presenter.js';
 import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
@@ -528,7 +529,25 @@ if (!gotLock) {
     // и до страниц сервиса: по нему решается, добавить ли страницу по `window.open`.
     const agentWindow = createAgentWindow();
     const serviceOf = (store: NonNullable<typeof pageStore>) => {
-      const host = createPageHost({ shell: electronShell, inspector, basicAuth, clientCert, fetchFavicon: pageFavicon });
+      // Выбор файла человеком на странице сервиса: системный диалог поверх главного окна; окна нет — не показываем.
+      const humanFiles = createHumanFiles({
+        inspector,
+        pick: async (multiple) => {
+          const window = mainWindow;
+          if (window === null || window.isDestroyed()) return null;
+          const result = await dialog.showOpenDialog(window, { properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'] });
+          return result.canceled ? null : result.filePaths;
+        },
+      });
+      inspector.onDestroyed((id) => humanFiles.forget(id));
+      const host = createPageHost({
+        shell: electronShell,
+        inspector,
+        basicAuth,
+        clientCert,
+        fetchFavicon: pageFavicon,
+        fileChooser: (contents, params) => humanFiles.fileChooser(contents, params),
+      });
       // Лента создаётся после реестра: замыкание `changed` читает её при вызове.
       let feed: PageFeed | null = null;
       const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record) });
@@ -551,6 +570,7 @@ if (!gotLock) {
         },
         fitOf: (id) => emulation.fitOf(id),
         acted: (contents) => {
+          humanFiles.acted(contents.id);
           const record = pages.recordOf(contents.id);
           if (record !== null) agentOps?.humanInput(record.workKey, record.pageId);
         },

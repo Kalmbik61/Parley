@@ -11,6 +11,8 @@ vi.mock('electron', () => ({ BaseWindow: class {}, WebContentsView: class {} }))
 
 const SIZE = { width: 400, height: 900 };
 const FOCUS = 'Emulation.setFocusEmulationEnabled';
+const INTERCEPT = 'Page.setInterceptFileChooserDialog';
+const CHOOSER = 'Page.fileChooserOpened';
 
 /** Событие Electron: поля и `preventDefault` с признаком. */
 function fakeEvent<T extends object>(extra: T): T & { preventDefault: () => void; defaultPrevented: boolean } {
@@ -95,6 +97,22 @@ function setup(options: { createMs?: number } = {}) {
     send: vi.fn<(id: number, method: string, params?: Record<string, unknown>) => Promise<void>>(async (id, method) => {
       log.push(`send ${id} ${method}`);
     }),
+    onEvent: vi.fn((id: number, method: string, listener: (params: unknown) => void) => {
+      log.push(`onEvent ${id} ${method}`);
+      const entry = { id, method, listener };
+      listeners.push(entry);
+      return () => {
+        log.push(`offEvent ${id} ${method}`);
+        const at = listeners.indexOf(entry);
+        if (at >= 0) listeners.splice(at, 1);
+      };
+    }),
+  };
+  /** Живые подписки на события CDP. */
+  const listeners: Array<{ id: number; method: string; listener: (params: unknown) => void }> = [];
+  /** Событие CDP гостя: доходит до тех, кто подписан сейчас. */
+  const emitCdp = (id: number, method: string, params: unknown): void => {
+    for (const entry of [...listeners]) if (entry.id === id && entry.method === method) entry.listener(params);
   };
   const basicAuth = {
     attach: vi.fn<(contents: unknown) => void>(() => {
@@ -107,18 +125,20 @@ function setup(options: { createMs?: number } = {}) {
     }),
   };
   const fetchFavicon = vi.fn<(iconUrl: string, pageUrl: string) => Promise<string | null>>(async () => null);
+  const fileChooser = vi.fn<NonNullable<PageHostDeps['fileChooser']>>();
   const host = createPageHost({
     shell,
     inspector: inspector as unknown as PageHostDeps['inspector'],
     basicAuth,
     clientCert,
     fetchFavicon,
+    fileChooser,
     ...(options.createMs === undefined ? {} : { createMs: options.createMs }),
   });
   const popup = vi.fn();
   const favicon = vi.fn();
   const create = () => host.create({ size: SIZE, popup, favicon });
-  return { log, guest, setBounds, destroyWindow, shell, inspector, basicAuth, clientCert, fetchFavicon, host, popup, favicon, create };
+  return { log, guest, setBounds, destroyWindow, shell, inspector, basicAuth, clientCert, fetchFavicon, fileChooser, emitCdp, listeners, host, popup, favicon, create };
 }
 
 afterEach(() => {
@@ -195,7 +215,7 @@ describe('клетка страницы сервиса', () => {
 });
 
 describe('создание страницы сервиса', () => {
-  it('порядок: about:blank → inspector.attach → inspector.ready → basic-auth и сертификат → эмуляция фокуса', async () => {
+  it('порядок: about:blank → inspector.attach → inspector.ready → basic-auth и сертификат → эмуляция фокуса → перехват выбора файла', async () => {
     const t = setup();
     const page = await t.create();
 
@@ -207,11 +227,16 @@ describe('создание страницы сервиса', () => {
       'basicAuth.attach',
       'clientCert.attach',
       `send 7 ${FOCUS}`,
+      `onEvent 7 ${CHOOSER}`,
+      `send 7 ${INTERCEPT}`,
     ]);
     expect(t.inspector.attach).toHaveBeenCalledWith(t.guest);
     expect(t.basicAuth.attach).toHaveBeenCalledWith(t.guest, { hostless: true });
     expect(t.clientCert.attach).toHaveBeenCalledWith(t.guest, { hostless: true });
-    expect(t.inspector.send.mock.calls).toEqual([[7, FOCUS, { enabled: true }]]);
+    expect(t.inspector.send.mock.calls).toEqual([
+      [7, FOCUS, { enabled: true }],
+      [7, INTERCEPT, { enabled: true }],
+    ]);
     expect(page.contents).toBe(t.guest);
     // Целевой адрес create не грузит.
     expect(t.guest.loadURL.mock.calls).toEqual([['about:blank']]);
@@ -248,6 +273,36 @@ describe('создание страницы сервиса', () => {
     });
     await host.create({ size: SIZE, popup: t.popup, favicon: t.favicon });
     expect(host.isServicePage(7)).toBe(true);
+  });
+
+  it('перехват выбора файла включён до ответа create; create ждёт его ответа', async () => {
+    const t = setup();
+    const intercept = deferred();
+    t.inspector.send.mockImplementation(async (_id, method) => {
+      if (method === INTERCEPT) await intercept.promise;
+    });
+    let created = false;
+    const pending = t.create().then(() => {
+      created = true;
+    });
+
+    await vi.waitFor(() => expect(t.inspector.send).toHaveBeenCalledWith(7, INTERCEPT, { enabled: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(created).toBe(false);
+    intercept.resolve();
+    await pending;
+    expect(created).toBe(true);
+  });
+
+  it('сбой перехвата выбора файла уничтожает страницу и отклоняет create, как сбой эмуляции фокуса', async () => {
+    const t = setup();
+    t.inspector.send.mockImplementation(async (_id, method) => {
+      if (method === INTERCEPT) throw new Error('intercept refused');
+    });
+    await expect(t.create()).rejects.toThrow('intercept refused');
+    expectDestroyed(t);
+    // Подписка снята вместе со страницей.
+    expect(t.listeners).toEqual([]);
   });
 
   function expectDestroyed(t: ReturnType<typeof setup>): void {
@@ -375,6 +430,42 @@ describe('жизнь страницы сервиса', () => {
     const page = await t.create();
     page.resize({ width: 1280, height: 800 });
     expect(t.setBounds.mock.calls).toEqual([[{ width: 1280, height: 800 }]]);
+  });
+});
+
+describe('выбор файла страницей сервиса', () => {
+  it('Page.fileChooserOpened доходит до deps.fileChooser с гостем и параметрами', async () => {
+    const t = setup();
+    await t.create();
+
+    const params = { backendNodeId: 12, mode: 'selectSingle' };
+    t.emitCdp(7, CHOOSER, params);
+    expect(t.fileChooser.mock.calls).toEqual([[t.guest, params]]);
+  });
+
+  it('событие другого гостя не доходит', async () => {
+    const t = setup();
+    await t.create();
+
+    t.emitCdp(8, CHOOSER, { backendNodeId: 12, mode: 'selectSingle' });
+    expect(t.fileChooser).not.toHaveBeenCalled();
+  });
+
+  it('после destroy событие не доходит, подписка снята', async () => {
+    const t = setup();
+    const page = await t.create();
+
+    page.destroy();
+    t.emitCdp(7, CHOOSER, { backendNodeId: 12, mode: 'selectSingle' });
+    expect(t.fileChooser).not.toHaveBeenCalled();
+    expect(t.listeners).toEqual([]);
+  });
+
+  it('без deps.fileChooser страница создаётся и событие ничего не ломает', async () => {
+    const t = setup();
+    const host = createPageHost({ shell: t.shell, inspector: t.inspector as unknown as PageHostDeps['inspector'], fetchFavicon: t.fetchFavicon });
+    await host.create({ size: SIZE, popup: t.popup, favicon: t.favicon });
+    expect(() => t.emitCdp(7, CHOOSER, { backendNodeId: 12, mode: 'selectSingle' })).not.toThrow();
   });
 });
 

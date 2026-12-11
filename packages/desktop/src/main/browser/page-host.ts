@@ -7,7 +7,8 @@
  * гостя, обработчики — той же `guardPage`.
  *
  * Дальше порядок из пробы 0.1 (Electron 44.4.5): `about:blank` → журнал (включение доменов CDP до первой навигации
- * может зависнуть) → эмуляция фокуса (без неё скрытая страница не рисует кадры и молча теряет первую клавишу).
+ * может зависнуть) → эмуляция фокуса (без неё скрытая страница не рисует кадры и молча теряет первую клавишу) →
+ * перехват выбора файла (окно страницы скрыто: системный диалог человеку не показать, `human-files.ts`).
  */
 import { BaseWindow, WebContentsView, type WebContents, type WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
@@ -35,10 +36,12 @@ export interface PageHost {
 export interface PageHostDeps {
   /** Скрытое окно с представлением; в main — `electronShell`, тестам — подставное. */
   shell(webPreferences: WebPreferences, size: { width: number; height: number }): { contents: WebContents; setBounds(size: { width: number; height: number }): void; destroy(): void };
-  inspector: Pick<Inspector, 'attach' | 'ready' | 'send'>;
+  inspector: Pick<Inspector, 'attach' | 'ready' | 'send' | 'onEvent'>;
   basicAuth?: Pick<BasicAuth, 'attach'>;
   clientCert?: Pick<ClientCert, 'attach'>;
   fetchFavicon(iconUrl: string, pageUrl: string): Promise<string | null>;
+  /** Страница открыла выбор файла (`Page.fileChooserOpened`): перехват включён на ней всегда, дальше решает вызывающий. */
+  fileChooser?(contents: WebContents, params: unknown): void;
   /** Срок `about:blank` и подключения журнала; по умолчанию `AGENT_LIMITS.openMs`. Тестам — меньше. */
   createMs?: number;
 }
@@ -65,10 +68,13 @@ export function createPageHost(deps: PageHostDeps): PageHost {
       alive.add(id);
 
       let destroyed = false;
+      /** Отписка от `Page.fileChooserOpened`; до подписки — пустая. */
+      let unsubscribeChooser = (): void => {};
       const destroy = (): void => {
         if (destroyed) return;
         destroyed = true;
         alive.delete(id);
+        unsubscribeChooser();
         // Сначала гость: `destroy()` окна без `close()` оставляет живую страницу с процессом (проба 0.1).
         if (!contents.isDestroyed()) contents.close();
         shell.destroy();
@@ -89,6 +95,11 @@ export function createPageHost(deps: PageHostDeps): PageHost {
         deps.basicAuth?.attach(contents, { hostless: true });
         deps.clientCert?.attach(contents, { hostless: true });
         await deps.inspector.send(id, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+        stillAlive();
+        // Перехват выбора файла включается один раз и больше не снимается: окно операции агента его не трогает
+        // (`keepFileChooser`). Подписка раньше команды, чтобы не пропустить первое событие.
+        unsubscribeChooser = deps.inspector.onEvent(id, 'Page.fileChooserOpened', (params) => deps.fileChooser?.(contents, params));
+        await deps.inspector.send(id, 'Page.setInterceptFileChooserDialog', { enabled: true });
         stillAlive();
       };
 

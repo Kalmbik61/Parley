@@ -303,5 +303,6 @@ export function servicePopup(deps: { store: Pick<PageStore, 'add'>; agentWindow:
 
 /** Исполнитель со страницами сервиса — сборка одним вызовом, как `createWindowAgentOps`. */
 export function createServiceAgentOps(deps: Omit<AgentOpsDeps, 'pages'> & ServicePortDeps): AgentOps {
-  return createAgentOps({ ...deps, pages: createServicePort(deps) });
+  // Перехват выбора файла страницы сервиса стоит с её создания (`page-host.ts`); окно операции его не снимает.
+  return createAgentOps({ ...deps, keepFileChooser: true, pages: createServicePort(deps) });
 }

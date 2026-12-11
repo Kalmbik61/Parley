@@ -139,7 +139,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function setup(options: { livePages?: number; loadMs?: number; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'> } = {}) {
+function setup(options: { livePages?: number; loadMs?: number; tailMs?: number; clientCert?: Pick<ClientCert, 'isPending' | 'onPending'> } = {}) {
   /** Порядок событий: что делали с гостем, CDP и basic-auth. */
   const log: string[] = [];
   const host = fakeHost(log);
@@ -173,8 +173,17 @@ function setup(options: { livePages?: number; loadMs?: number; clientCert?: Pick
     send: send as unknown as Inspector['send'],
     snapshot: () => ({ epoch: 1, capture: 'on', console: [], network: [] }),
     responseBody: async () => null,
-    onEvent: () => () => undefined,
+    onEvent: (id, method, listener) => {
+      const entry = { id, method, listener };
+      chooserListeners.push(entry);
+      return () => {
+        const at = chooserListeners.indexOf(entry);
+        if (at >= 0) chooserListeners.splice(at, 1);
+      };
+    },
   };
+  /** Подписки окна операции на события CDP гостя. */
+  const chooserListeners: Array<{ id: number; method: string; listener: (params: unknown) => void }> = [];
   const emulation = createEmulation({ inspector });
   const set = vi.spyOn(emulation, 'set');
   const basicAuth = {
@@ -191,7 +200,7 @@ function setup(options: { livePages?: number; loadMs?: number; clientCert?: Pick
     isPending: vi.fn<BasicAuth['isPending']>(() => false),
     onPending: vi.fn<BasicAuth['onPending']>(() => () => undefined),
   };
-  const agentWindow = createAgentWindow();
+  const agentWindow = createAgentWindow(options.tailMs === undefined ? {} : { tailMs: options.tailMs });
   const pages = createServicePages({
     store,
     host,
@@ -227,7 +236,7 @@ function setup(options: { livePages?: number; loadMs?: number; clientCert?: Pick
   const request = (op: BrowserAgentOpEvent['op'], args: unknown = {}, owners: BrowserAgentOwner[] = [OWN]): BrowserAgentOpEvent => ({ opId: 'op-1', ref: REF, label: 'S02', owners, op, args });
   const run = (op: BrowserAgentOpEvent['op'], args: unknown = {}): Promise<BrowserAgentResult> => ops.run(request(op, args));
   const open = (url = PAGE): Promise<BrowserAgentResult> => run('open', { url });
-  return { ops, deps, run, open, request, host, pages, cdp, win, inGuest, send, set, basicAuth, agentWindow, state, log };
+  return { ops, deps, run, open, request, host, pages, cdp, win, inGuest, send, set, basicAuth, agentWindow, state, log, chooserListeners };
 }
 
 function added(url = PAGE, extra: { openedBy?: 'agent'; viewport?: typeof SIZE_800 } = {}, owner: BrowserOwner = OWN): StoredPage {
@@ -1167,6 +1176,21 @@ describe('navigate на странице без гостя, упавшей и п
 
     await expect(run('resize', { tab: 't1', width: 800, height: 600 })).resolves.toMatchObject({ ok: true, result: { notes: [PAGE_RELOADED_NOTE] } });
     expect(host.guests[1]!.loadURL.mock.calls).toEqual([[PAGE]]);
+  });
+});
+
+describe('перехват выбора файла (задача 2.7a)', () => {
+  const CHOOSER_METHOD = 'Page.setInterceptFileChooserDialog';
+
+  it('конец окна операции и хвоста не снимает перехват: enabled: false не шлётся', async () => {
+    const ctx = setup({ tailMs: 20 });
+    added();
+    await expect(ctx.run('navigate', { tab: 't1', url: `${SITE}/b` })).resolves.toMatchObject({ ok: true });
+    // Окно операции включало перехват; ждём, пока кончится хвост и подписка на заметку будет снята.
+    await vi.waitFor(() => expect(ctx.chooserListeners).toEqual([]));
+    const calls = ctx.send.mock.calls.filter(([, method]) => method === CHOOSER_METHOD);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every(([, , params]) => (params as { enabled: boolean }).enabled)).toBe(true);
   });
 });
 

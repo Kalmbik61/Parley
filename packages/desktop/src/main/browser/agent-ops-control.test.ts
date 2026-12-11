@@ -289,7 +289,7 @@ describe('занятость, Stop, пауза и выключатель (Фок
 
 
 /** Окно операции: настоящий `createPageRunner` с крючками 15b, журнал CDP-событий — вручную. */
-function windowSetup(options: { tailMs?: number; focusMs?: number } = {}) {
+function windowSetup(options: { tailMs?: number; focusMs?: number; keepFileChooser?: boolean } = {}) {
   const guests = new Map<number, Guest>([[7, fakeGuest(7)]]);
   const registry = createPageRegistry({ fromId: (id) => (guests.get(id) as unknown as WebContents | undefined) ?? null });
   const listeners = new Map<string, Array<(params: unknown) => void>>();
@@ -304,7 +304,7 @@ function windowSetup(options: { tailMs?: number; focusMs?: number } = {}) {
   const agentWindow = createAgentWindow({ tailMs: options.tailMs ?? 2_000 });
   const typing = { track: vi.fn(), lend: vi.fn(() => () => undefined), idleFor: vi.fn(() => true), waitIdle: vi.fn(async () => true) };
   const requestFocus = vi.fn<(contents: WebContents, id: string) => boolean>(() => true);
-  const hooks = createWindowHooks({ agentWindow, inspector });
+  const hooks = createWindowHooks({ agentWindow, inspector, ...(options.keepFileChooser === undefined ? {} : { keepFileChooser: options.keepFileChooser }) });
   const runner = createPageRunner({ registry, agentsAllowed: async () => true, activity: () => undefined, window: hooks, typing });
   const borrower = createFocusBorrower({ typing, requestFocus, ...(options.focusMs === undefined ? {} : { focusMs: options.focusMs }) });
   const ctx = {
@@ -346,6 +346,20 @@ describe('окно операции, выбор файла, скачивания
     await done;
     await vi.waitFor(() => expect(ctx.inspector.send).toHaveBeenCalledWith(7, 'Page.setInterceptFileChooserDialog', { enabled: false }));
     expect(ctx.agentWindow.activeFor(7)).toBeNull();
+  });
+
+  it('с keepFileChooser конец окна операции снимает только подписку: enabled: false не шлётся, заметка в окне приходит', async () => {
+    const ctx = windowSetup({ tailMs: 20, keepFileChooser: true });
+    const done = ctx.pageOp('t1', { window: true, hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    ctx.emitCdp(7, 'Page.fileChooserOpened', { frameId: 'F', mode: 'selectSingle', backendNodeId: 31 });
+    ctx.release();
+    await done;
+    await vi.waitFor(() => expect(ctx.agentWindow.activeFor(7)).toBeNull());
+    // Подписка снята вместе с окном: второе событие заметку не добавляет.
+    ctx.emitCdp(7, 'Page.fileChooserOpened', { frameId: 'F', mode: 'selectSingle', backendNodeId: 32 });
+    expect(ctx.agentWindow.take(ctx.pageKey)).toHaveLength(1);
+    expect(ctx.inspector.send.mock.calls.filter((call) => (call as unknown[])[2] !== undefined && !((call as unknown[])[2] as { enabled: boolean }).enabled)).toEqual([]);
   });
 
   it('вторая операция внутри хвоста перехват не включает заново и не снимает', async () => {

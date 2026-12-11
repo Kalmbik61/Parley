@@ -67,9 +67,9 @@ describe('рамочные: агент в браузере', () => {
     expect(files).toEqual(['browser/agent-input.ts']);
   });
 
-  it('DOM.setFileInputFiles — только в agent-actions.ts (и в списке разрешённых CDP inspector.ts)', () => {
+  it('DOM.setFileInputFiles — только в agent-actions.ts и human-files.ts (выбор файла человеком, задача 2.7a; и в списке разрешённых CDP inspector.ts)', () => {
     const files = filesWith('DOM.setFileInputFiles').filter((file) => file !== 'browser/inspector.ts');
-    expect(files).toEqual(['browser/agent-actions.ts']);
+    expect(files).toEqual(['browser/agent-actions.ts', 'browser/human-files.ts']);
   });
 
   it('setSavePath( — только в agent-downloads.ts и в пути E2E main/index.ts (__parleySaveAnswer)', () => {

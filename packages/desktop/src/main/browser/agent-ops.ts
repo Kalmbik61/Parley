@@ -113,6 +113,8 @@ export interface AgentOpsDeps {
   basicAuth?: Pick<BasicAuth, 'remember' | 'holdForPage' | 'dropPage' | 'isPending' | 'onPending'>;
   /** Клиентский сертификат (`main/browser/client-cert.ts`): вкладка, ждущая выбора человека, отвечает агенту подсказкой, а не ожиданием загрузки. */
   clientCert?: Pick<ClientCert, 'isPending' | 'onPending'>;
+  /** Перехват выбора файла гостя включён не окном операции (страница сервиса): конец окна его не снимает. */
+  keepFileChooser?: boolean;
   /** «Let agents use the browser» (`UiFile.browser.agentsAllowed`): читается на каждую операцию. */
   agentsAllowed(): Promise<boolean>;
   inspector: Pick<Inspector, 'snapshot' | 'send' | 'responseBody' | 'onEvent'>;
@@ -479,6 +481,8 @@ const FILE_CHOOSER_NOTE =
 export function createWindowHooks(deps: {
   agentWindow: AgentWindow;
   inspector: Pick<Inspector, 'send' | 'onEvent'>;
+  /** Перехват выбора файла включён у гостя всегда (страница сервиса): по концу окна снимается только подписка на заметку. */
+  keepFileChooser?: boolean;
 }): PageWindowHooks {
   const { agentWindow, inspector } = deps;
   /** Гости с включённым перехватом → отписка от `Page.fileChooserOpened`. */
@@ -488,6 +492,7 @@ export function createWindowHooks(deps: {
     if (unsubscribe === undefined) return;
     intercepted.delete(id);
     unsubscribe();
+    if (deps.keepFileChooser === true) return;
     // Гость мог исчезнуть вместе с окном: снимать нечего.
     void Promise.resolve(inspector.send(id, 'Page.setInterceptFileChooserDialog', { enabled: false })).catch(() => undefined);
   });
@@ -779,7 +784,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     registry,
     agentsAllowed: deps.agentsAllowed,
     activity: deps.activity,
-    window: createWindowHooks({ agentWindow: deps.agentWindow, inspector: deps.inspector }),
+    window: createWindowHooks({ agentWindow: deps.agentWindow, inspector: deps.inspector, ...(deps.keepFileChooser === true ? { keepFileChooser: true } : {}) }),
     ...(pages.typing === null ? {} : { typing: pages.typing }),
     ...(pages.focusReturned === null ? {} : { focusReturned: pages.focusReturned }),
     ...(pages.revival === null ? {} : { revival: pages.revival }),
