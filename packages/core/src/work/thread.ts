@@ -128,9 +128,6 @@ export function agentThreadOf(map: WindowWorkMap, sessionId: string): Thread {
   };
 }
 
-/** Участники треда сессии — те же, что в `threadOf(...).members`, без чтения писем. */
-export const threadMembersOf = (map: WorkMap, sessionId: string): string[] => threadScope(map, sessionId).members;
-
 /**
  * Решения, которые агент видит в своём треде (`agentThreadOf`), по времени. Берутся запросом `kind: decision`,
  * ограниченным числом решений в работе, и отбираются предикатом видимости одного письма (спека хранилища 6.2).

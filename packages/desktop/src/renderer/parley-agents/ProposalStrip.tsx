@@ -1,4 +1,4 @@
-/** Блок «Proposed by agents» вкладки «Agents»: карточка на каждое предложение агента с Add, Edit & add и Dismiss. Пустой список — ничего. */
+/** Блок «Proposed by agents» вкладки «Agents»: одна строка на каждое предложение с Review и Dismiss. */
 import { useState } from 'react';
 import type { AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -11,37 +11,20 @@ import { useParleyAgentsStore } from './agents-store.js';
 export interface ProposalStripProps {
   bridge: ParleyBridge;
   proposals: AgentProposalView[];
-  /** «Edit & add»: вид открывает форму агента с полями предложения. */
+  /** Review открывает форму агента с полями предложения. */
   onEdit: (proposal: AgentProposalView) => void;
 }
 
-/** Сообщение хоста написано для человека и показывается как есть; чужая ошибка (код `failed`) — общая фраза каталога. */
 function failureText(err: unknown, fallback: string): string {
   const info = decodeIpcError(err);
   const message = info.code === 'failed' ? '' : info.message.trim();
   return message === '' ? fallback : message;
 }
 
-function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; proposal: AgentProposalView; onEdit: (proposal: AgentProposalView) => void }): JSX.Element {
+function ProposalRow({ bridge, proposal, onEdit }: { bridge: ParleyBridge; proposal: AgentProposalView; onEdit: (proposal: AgentProposalView) => void }): JSX.Element {
   const P = S.parleyAgents.proposals;
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
-
-  const add = async (): Promise<void> => {
-    if (busy) return;
-    setBusy(true); setAlert(null);
-    try {
-      const result = await bridge.call('agents.acceptProposal', { id: proposal.id });
-      if (result.status === 'exists') { setAlert(P.exists(proposal.stem)); return; }
-      // Карточка уходит сразу; перечтение списка агентов делает `agents.changed` хоста.
-      useParleyAgentsStore.getState().removeProposal(proposal.id);
-    } catch (err: unknown) {
-      console.warn('[parley] agents.acceptProposal', err);
-      setAlert(failureText(err, P.addFailed));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const dismiss = async (): Promise<void> => {
     if (busy) return;
@@ -58,28 +41,20 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
   };
 
   return (
-    <article aria-label={proposal.name} data-proposal={proposal.id} className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-2.5 text-sm">
-      <span className="break-words font-medium">{proposal.name}</span>
-      <span className="break-all text-xs text-muted-foreground"><bdi>{`${proposal.stem}.md`}</bdi></span>
-      <span className="break-words text-muted-foreground">{proposal.description}</span>
-      <span className="flex min-w-0 flex-wrap gap-1 text-xs text-muted-foreground">
-        {proposal.tools.length === 0
-          ? <span>{S.parleyAgents.noTools}</span>
-          : proposal.tools.map(tool => <span key={tool} className="rounded-md bg-muted px-1.5 py-0.5">{S.parleyAgents.tools[tool] ?? tool}</span>)}
+    <li className="flex min-w-0 items-center gap-2 rounded-lg bg-card p-2.5 text-sm" data-proposal={proposal.id}>
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        {proposal.by !== null && (
+          <span className="shrink-0 text-xs text-muted-foreground">{P.proposedBy(proposal.by.sessionId)}</span>
+        )}
+        <span className="min-w-0 flex-1 truncate font-medium" title={proposal.name}>{proposal.name}</span>
+        <span className="hidden min-w-0 flex-[2] truncate text-xs text-muted-foreground sm:block" title={proposal.description}>{proposal.description}</span>
       </span>
-      <span className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{P.why(proposal.why)}</span>
-      {proposal.by !== null && <span className="break-words text-xs text-muted-foreground">{P.proposedBy(proposal.by.sessionId)}</span>}
-      <details className="min-w-0 text-xs">
-        <summary className="cursor-pointer">{P.instructions}</summary>
-        <pre className="scrollbar-sleek mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 font-mono">{proposal.instructions}</pre>
-      </details>
-      {alert !== null && <p role="alert" className="break-words text-xs text-destructive">{alert}</p>}
-      <div className="flex flex-wrap gap-2">
-        <Button size="xs" disabled={busy} aria-label={`${P.add}: ${proposal.name}`} onClick={() => void add()}>{P.add}</Button>
-        <Button size="xs" variant="outline" disabled={busy} aria-label={`${P.editAdd}: ${proposal.name}`} onClick={() => onEdit(proposal)}>{P.editAdd}</Button>
+      {alert !== null && <p role="alert" className="shrink-0 break-words text-xs text-destructive">{alert}</p>}
+      <span className="flex shrink-0 items-center gap-2">
+        <Button size="xs" variant="outline" disabled={busy} aria-label={`${P.review}: ${proposal.name}`} onClick={() => onEdit(proposal)}>{P.review}</Button>
         <Button size="xs" variant="ghost" disabled={busy} aria-label={`${P.dismiss}: ${proposal.name}`} onClick={() => void dismiss()}>{P.dismiss}</Button>
-      </div>
-    </article>
+      </span>
+    </li>
   );
 }
 
@@ -89,9 +64,9 @@ export function ProposalStrip({ bridge, proposals, onEdit }: ProposalStripProps)
   return (
     <section aria-label={title} className={BLOCK}>
       <h3 className={BLOCK_HEADING}>{title}</h3>
-      <div className={BLOCK_BODY}>
-        {proposals.map(proposal => <ProposalCard key={proposal.id} bridge={bridge} proposal={proposal} onEdit={onEdit} />)}
-      </div>
+      <ul className={BLOCK_BODY}>
+        {proposals.map(proposal => <ProposalRow key={proposal.id} bridge={bridge} proposal={proposal} onEdit={onEdit} />)}
+      </ul>
     </section>
   );
 }

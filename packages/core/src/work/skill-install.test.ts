@@ -114,6 +114,12 @@ describe('установка с нуля', () => {
     );
     expect(await readFile(path.join(alias(project), 'SKILL.md'), 'utf8')).toBe(SKILL_MD);
 
+    for (const dir of [builderSkill(project), builderAlias(project)]) {
+      const builder = await readFile(path.join(dir, 'SKILL.md'), 'utf8');
+      expect(builder).toBe(AGENT_BUILDER_SKILL_MD);
+      expect(builder).toContain('Each agent has a mode, which the human chooses in the form');
+    }
+
     expect(await readReceipt(project)).toEqual({
       version: 1,
       entries: {

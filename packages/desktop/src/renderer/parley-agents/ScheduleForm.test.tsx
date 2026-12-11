@@ -19,8 +19,8 @@ const R = S.parleyAgents.runs.form;
 type Row = Result<'providers.list'>['providers'][number];
 const row = (patch: Record<string, unknown>): Row => ({ available: true, ...patch }) as unknown as Row;
 const PROVIDERS: Row[] = [
-  row({ id: 'claude', label: 'Claude', agentRuns: true, models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }] }),
-  row({ id: 'codex', label: 'Codex', agentRuns: false, agentRunsReason: 'Update Codex to 0.99 or newer.' }),
+  row({ id: 'claude', label: 'Claude', agentRuns: false, agentModes: { reads: { ok: true }, session: { ok: false, reason: 'Unavailable' }, own: { ok: false, reason: 'Unavailable' } }, models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }] }),
+  row({ id: 'codex', label: 'Codex', agentRuns: true, agentModes: { reads: { ok: false, reason: 'Update Codex to 0.99 or newer.' }, session: { ok: true }, own: { ok: true } } }),
 ];
 
 function setup(id: string | null = null, providers: Row[] = PROVIDERS) {
@@ -33,7 +33,11 @@ function setup(id: string | null = null, providers: Row[] = PROVIDERS) {
   return { bridge, onClose, ...view };
 }
 const task = (value: string): void => { fireEvent.change(screen.getByLabelText(R.task), { target: { value } }); };
-const every = (value: string): void => { fireEvent.change(screen.getByLabelText(L.every), { target: { value } }); };
+const preset = (key: keyof typeof L.presets): HTMLElement => screen.getByRole('button', { name: L.presets[key] });
+const every = (value: string): void => {
+  if (screen.queryByLabelText(L.every) === null) fireEvent.click(preset('other'));
+  fireEvent.change(screen.getByLabelText(L.every), { target: { value } });
+};
 const save = (): HTMLButtonElement => screen.getByRole('button', { name: L.save }) as HTMLButtonElement;
 const saveCalls = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter(call => call.method === 'agents.saveSchedule');
 const ready = async (): Promise<void> => { await screen.findByRole('combobox', { name: R.provider }); };
@@ -42,8 +46,8 @@ beforeEach(() => {
   resetParleyAgents();
   useParleyAgentsStore.setState({
     agents: [
-      { stem: 'a', id: 'parley:a', name: 'Night Watch', description: 'd', tools: [], hash: 'h' },
-      { stem: 'b', id: 'parley:b', name: 'Day Watch', description: 'd', tools: [], hash: 'h' },
+      { stem: 'a', id: 'parley:a', name: 'Night Watch', description: 'd', tools: [], hash: 'h', mode: 'reads', color: 'clay' },
+      { stem: 'b', id: 'parley:b', name: 'Day Watch', description: 'd', tools: [], hash: 'h', mode: 'reads', color: 'clay' },
     ],
   });
   useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' }), makeWork('w-2', { projectPath: '/tmp/proj-b' })] });
@@ -54,6 +58,7 @@ afterEach(cleanup);
 it('поля: агент, проект, провайдер, модель, задача, интервал с единицей; строки о том, что расписание идёт, пока открыт Parley, и о сроке', async () => {
   setup();
   await ready();
+  fireEvent.click(preset('other'));
   for (const name of [L.agent, R.project, R.provider, R.model, L.unit]) expect(screen.getByRole('combobox', { name }), name).toBeTruthy();
   expect(screen.getByLabelText(R.task)).toBeTruthy();
   expect(screen.getByLabelText(L.every)).toBeTruthy();
@@ -129,6 +134,8 @@ it('единицы пересчитываются в минуты: 1 час — 
   const { bridge } = setup();
   await ready();
   task('Look');
+  // По умолчанию выбран пресет Daily: число и единица есть только под «Other…».
+  fireEvent.click(preset('other'));
   await chooseOption(screen.getByRole('combobox', { name: L.unit }), L.units.days);
   every('8');
   expect(save().disabled).toBe(true);
@@ -137,7 +144,7 @@ it('единицы пересчитываются в минуты: 1 час — 
   expect(save().disabled).toBe(false);
   fireEvent.click(save());
   await waitFor(() => expect(saveCalls(bridge)).toHaveLength(1));
-  expect((saveCalls(bridge)[0]!.params as { everyMinutes: number }).everyMinutes).toBe(10_080);
+  expect(saveCalls(bridge)[0]!.params).toMatchObject({ when: { every: 10_080 } });
 });
 
 it('дробное число минут и пустой интервал не дают сохранить', async () => {
@@ -165,7 +172,7 @@ it('пустая задача и задача длиннее 2000 знаков �
   expect(save().disabled).toBe(false);
 });
 
-it('провайдеры без agentRuns выключены, под ними слова хоста', async () => {
+it('провайдеры без готовности agentModes.reads выключены, под ними слова хоста', async () => {
   setup();
   const trigger = await screen.findByRole('combobox', { name: R.provider });
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
@@ -185,7 +192,8 @@ it('сохранение нового: saveSchedule с id null, агентом, 
   fireEvent.click(save());
   await waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(saveCalls(bridge)[0]!.params).toEqual({
-    id: null, agent: 'b', projectPath: '/tmp/proj-a', task: 'Look', provider: 'claude', model: 'sonnet', everyMinutes: 120,
+    id: null, agent: 'b', projectPath: '/tmp/proj-a', task: 'Look', provider: 'claude', model: 'sonnet', when: { every: 120 }, name: null, kind: 'timer', columnKey: null,
+    workId: 'w-1', expiresDays: 7, startWithoutMe: false,
   });
   expect(bridge.calls.some(call => call.method === 'agents.schedules')).toBe(true);
 });
@@ -201,7 +209,7 @@ it('«Default» у модели: model уходит null', async () => {
 });
 
 it('правка: поля заполнены расписанием, интервал — в крупной единице; сохранение шлёт его id; есть строка про перезапуск отсчёта', async () => {
-  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', { agent: 'b', task: 'Old task', everyMinutes: 120, model: 'opus', projectPath: '/tmp/proj-b' })] });
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('s1', { agent: 'b', task: 'Old task', everyMinutes: 120, when: { every: 120 }, model: 'opus', projectPath: '/tmp/proj-b' })] });
   const { bridge, onClose } = setup('s1');
   await ready();
   expect((screen.getByLabelText(R.task) as HTMLTextAreaElement).value).toBe('Old task');
@@ -212,7 +220,8 @@ it('правка: поля заполнены расписанием, интер
   fireEvent.click(save());
   await waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(saveCalls(bridge)[0]!.params).toEqual({
-    id: 's1', agent: 'b', projectPath: '/tmp/proj-b', task: 'Old task', provider: 'claude', model: 'opus', everyMinutes: 120,
+    id: 's1', agent: 'b', projectPath: '/tmp/proj-b', task: 'Old task', provider: 'claude', model: 'opus', when: { every: 120 }, name: null, kind: 'timer', columnKey: null,
+    workId: 'w-2', expiresDays: 7, startWithoutMe: false,
   });
 });
 
@@ -284,8 +293,116 @@ it('нет агентов: сообщение и сохранение выклю
   expect(saveCalls(bridge)).toHaveLength(0);
 });
 
-it('область прокрутки затухает у нижнего края, как подробности запуска', async () => {
-  const { container } = setup();
+it('Weekdays и 09:00 отправляют календарные дни, имя и срок; превью содержит три даты', async () => {
+  const { bridge } = setup();
   await ready();
-  expect(container.querySelector('.overflow-y-auto')?.className).toContain('mask-image');
+  fireEvent.click(preset('weekdays'));
+  fireEvent.change(screen.getByLabelText(L.at), { target: { value: '09:00' } });
+  fireEvent.change(screen.getByLabelText(L.name), { target: { value: ' Morning check ' } });
+  fireEvent.click(screen.getByRole('button', { name: L.daysCount(30) }));
+  task('Check commits');
+  const preview = document.querySelector('[data-schedule-preview]')?.textContent ?? '';
+  expect(preview.split(' · ')).toHaveLength(4);
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    kind: 'timer', name: 'Morning check', when: { at: '09:00', days: [1, 2, 3, 4, 5] }, expiresDays: 30,
+  }));
+});
+
+it('Reads не видит правило колонки', async () => {
+  setup();
+  await ready();
+  expect(screen.getByRole('button', { name: L.timer })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: L.column })).toBeNull();
+});
+
+function addSession(): void {
+  const agents = useParleyAgentsStore.getState().agents;
+  useParleyAgentsStore.setState({ agents: [...agents, { ...agents[0]!, stem: 'reviewer', id: 'parley:reviewer', name: 'Reviewer', mode: 'session' }] });
+}
+
+it('Session не сохраняет часовой таймер или таймер без Start without me', async () => {
+  addSession();
+  const { bridge } = setup();
+  await ready();
+  task('Review');
+  fireEvent.click(preset('hourly'));
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Reviewer');
+  expect((preset('hourly') as HTMLButtonElement).disabled).toBe(true);
+  expect(save().disabled).toBe(true);
+  const unattended = screen.getByRole('checkbox', { name: L.startWithoutMe });
+  fireEvent.click(unattended);
+  expect(save().disabled).toBe(true);
+  expect(screen.getByText(L.sessionTiming)).toBeTruthy();
+  fireEvent.click(preset('daily'));
+  fireEvent.click(unattended);
+  expect(save().disabled).toBe(true);
+  expect(saveCalls(bridge)).toHaveLength(0);
+  fireEvent.click(unattended);
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    agent: 'reviewer', provider: 'codex', workId: 'w-1', startWithoutMe: true,
+    when: { at: '09:00', days: [1, 2, 3, 4, 5, 6, 7] },
+  }));
+});
+
+it('правка правила колонки сохраняет выбранное рабочее пространство, колонку и текст правила', async () => {
+  addSession();
+  useWorksStore.setState({ entries: [
+    makeWork('w-1', { projectPath: '/tmp/proj-a', title: 'First work' }),
+    makeWork('w-3', { projectPath: '/tmp/proj-a', title: 'Saved work' }),
+  ] });
+  useParleyAgentsStore.setState({ schedules: [makeSchedule('rule', {
+    agent: 'reviewer', kind: 'column', when: null, columnKey: 'review', projectPath: '/tmp/proj-a', workId: 'w-3', provider: 'codex',
+  })] });
+  const { bridge } = setup('rule');
+  await ready();
+  expect(screen.getByRole('combobox', { name: R.workspace }).textContent).toContain('Saved work');
+  expect(screen.queryByRole('checkbox', { name: L.startWithoutMe })).toBeNull();
+  expect(screen.queryByRole('button', { name: L.presets.hourly })).toBeNull();
+  await chooseOption(screen.getByRole('combobox', { name: L.columnKey }), S.board.columns.inProgress);
+  fireEvent.change(screen.getByLabelText(L.rulePrompt), { target: { value: 'Check the card' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    id: 'rule', kind: 'column', workId: 'w-3', columnKey: 'in-progress', when: null, task: 'Check the card',
+  }));
+});
+
+function addOwn(): void {
+  const agents = useParleyAgentsStore.getState().agents;
+  useParleyAgentsStore.setState({ agents: [...agents, { ...agents[0]!, stem: 'fixer', id: 'parley:fixer', name: 'Bug fixer', mode: 'own' }] });
+}
+
+it('Р12 (11.5): правило колонки агента Own — только In progress', async () => {
+  addOwn();
+  const { bridge } = setup();
+  await ready();
+  await chooseOption(screen.getByRole('combobox', { name: L.agent }), 'Bug fixer');
+  fireEvent.click(screen.getByRole('button', { name: L.column }));
+  const columnField = screen.getByRole('combobox', { name: L.columnKey });
+  expect(columnField.textContent).toContain(S.board.columns.inProgress);
+  fireEvent.keyDown(columnField, { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual([S.board.columns.inProgress]);
+  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  fireEvent.change(screen.getByLabelText(L.rulePrompt), { target: { value: 'Fix the card' } });
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    agent: 'fixer', kind: 'column', columnKey: 'in-progress', when: null, provider: 'codex', task: 'Fix the card',
+  }));
+});
+
+it('Р12 (11.5): из меню колонки Own предлагается для In progress и не предлагается для Review', async () => {
+  addSession();
+  addOwn();
+  const bridge = createFakeBridge();
+  bridge.setHandler('providers.list', () => ({ providers: PROVIDERS }));
+  render(<ScheduleForm bridge={bridge} id={null} columnRule={{ projectPath: '/tmp/proj-a', column: 'review' }} onClose={() => {}} />);
+  await ready();
+  fireEvent.keyDown(screen.getByRole('combobox', { name: L.agent }), { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual(['Reviewer']);
+  cleanup();
+  render(<ScheduleForm bridge={bridge} id={null} columnRule={{ projectPath: '/tmp/proj-a', column: 'in-progress' }} onClose={() => {}} />);
+  await ready();
+  fireEvent.keyDown(screen.getByRole('combobox', { name: L.agent }), { key: 'ArrowDown' });
+  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual(['Reviewer', 'Bug fixer']);
 });

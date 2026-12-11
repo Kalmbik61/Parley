@@ -1,0 +1,230 @@
+import { execFileSync } from 'node:child_process';
+import { access, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { DispatchView } from '@parley/protocol';
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { stopApp } from './stop-app.js';
+import { stopHost } from './stop-host.js';
+import { makeTempHome, makeTempProject } from './tmp.js';
+
+/**
+ * Агент режима `own` глазами человека (план agents v2, задача 11.6) в окне 800×500.
+ *
+ * Настоящий хост, диспетчер доски и модуль копии; вместо `claude` — `stub-claude-345.mjs` через `PARLEY_CLAUDE_BIN`: провайдер
+ * `claude` со встроенными аргументами, версия 2.1.345 — минимальная для `own`. Сценарий: форма агента в режиме `own` → Run из
+ * галереи с подписью «Works in a separate copy of the project» → карточка в In progress, копия под `agent-copies/` есть →
+ * ворота открыты, заглушка пишет `agent-note.md` в копию и сдаёт `report(done)` → «Collecting the changes…», пока хост
+ * останавливает сессию (заглушка переживает SIGHUP, SIGKILL через 3 с) → карточка в Review со строкой ветки и числом файлов.
+ * Проверки git: ветка `agent/<карточка>-1` с файлом агента появилась в проекте, HEAD, текущая ветка и рабочее дерево проекта
+ * не изменились, копия после захвата удалена. Снимки — в `test-results/parley-agent-own/` (не коммитятся), по две темы.
+ */
+
+const dirname = path.dirname(fileURLToPath(import.meta.url));
+const mainEntry = path.resolve(dirname, '../out/main/index.js');
+const stubClaude = path.resolve(dirname, 'stub-claude-345.mjs');
+const shots = path.resolve(dirname, '../test-results/parley-agent-own');
+
+const STEM = 'note-writer';
+const AGENT_NAME = 'Note writer';
+const AGENT_FILE = `---\nname: ${AGENT_NAME}\ndescription: Writes a short note in its own copy of the project.\nmode: own\nprovider: claude\ncolor: olive\ntools: [files, git]\n---\nWrite a short note file and report.\n`;
+const TASK = 'Write a short note about the project';
+const NOTE = 'agent-note.md';
+
+async function call<T>(window: Page, method: string, params: unknown): Promise<T> {
+  return window.evaluate(
+    ([m, p]) => (globalThis as unknown as { parley: { call: (m: string, p: unknown) => Promise<unknown> } }).parley.call(m, p),
+    [method, params] as const,
+  ) as Promise<T>;
+}
+
+/** Тема меняется в main; снимок делается, когда окно применило её (класс `.dark` на `<html>`) и всё осело. */
+async function setTheme(app: ElectronApplication, window: Page, theme: 'light' | 'dark', settleMs = 300): Promise<void> {
+  await app.evaluate(({ nativeTheme }, source) => {
+    nativeTheme.themeSource = source;
+  }, theme);
+  await expect.poll(() => window.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(theme === 'dark');
+  await window.waitForTimeout(settleMs);
+}
+
+/** Снимок без всплывашек, в обеих темах: `<name>-light.png` и `<name>-dark.png`. */
+async function snapBoth(app: ElectronApplication, window: Page, name: string): Promise<void> {
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(app, window, theme);
+    await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
+    await window.screenshot({ path: path.join(shots, `${name}-${theme}.png`) });
+  }
+  await setTheme(app, window, 'light');
+}
+
+async function setWindow(app: ElectronApplication, width: number, height: number): Promise<void> {
+  await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, ...size }), { width, height });
+}
+
+const exists = (file: string): Promise<boolean> => access(file).then(() => true, () => false);
+
+/** Git без настроек человека: ни подписи коммитов, ни чужих шаблонов и хуков. */
+function git(project: string, ...args: string[]): string {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  return execFileSync('git', args, { cwd: project, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+/** Проект — настоящий репозиторий git с одним коммитом; правила проекта уже есть, чтобы первая сессия не клала PARLEY.md. */
+async function makeRepository(project: string): Promise<void> {
+  await writeFile(path.join(project, 'README.md'), '# E2E project\n');
+  await writeFile(path.join(project, 'PARLEY.md'), 'E2E project rules.\n');
+  git(project, 'init', '--quiet', '--initial-branch=main');
+  git(project, 'add', 'README.md', 'PARLEY.md');
+  git(project, '-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'init');
+}
+
+/** Состояние проекта, которое запуск `own` менять не должен: HEAD, текущая ветка, рабочее дерево и индекс. */
+function projectState(project: string): { head: string; branch: string; status: string } {
+  return {
+    head: git(project, 'rev-parse', 'HEAD').trim(),
+    branch: git(project, 'symbolic-ref', '--short', 'HEAD').trim(),
+    status: git(project, 'status', '--porcelain', '--untracked-files=all', '--', '.', ':(exclude).parley'),
+  };
+}
+
+test.describe('Агент own в окне 800×500 (сквозная приёмка)', () => {
+  let home: string;
+  let project: string;
+  let app: ElectronApplication | null = null;
+  let homeBefore: string | undefined;
+
+  test.beforeEach(async () => {
+    home = await makeTempHome('parley-agent-own');
+    project = await makeTempProject('parley-agent-own');
+    homeBefore = process.env.PARLEY_HOME;
+    process.env.PARLEY_HOME = home;
+    await rm(shots, { recursive: true, force: true });
+    await mkdir(shots, { recursive: true });
+  });
+
+  test.afterEach(async () => {
+    if (homeBefore === undefined) delete process.env.PARLEY_HOME;
+    else process.env.PARLEY_HOME = homeBefore;
+    await stopApp(app);
+    app = null;
+    await stopHost(home);
+    await rm(home, { recursive: true, force: true });
+    await rm(project, { recursive: true, force: true });
+  });
+
+  test('Run агента own из галереи: копия, report(done), ветка в проекте, карточка в Review', async () => {
+    test.setTimeout(300_000);
+    await makeRepository(project);
+    const agentsDir = path.join(home, 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    await writeFile(path.join(agentsDir, `${STEM}.md`), AGENT_FILE);
+
+    const env = {
+      ...process.env,
+      PARLEY_HOME: home,
+      PARLEY_TERMINAL_RENDERER: 'dom',
+      PARLEY_CLAUDE_BIN: stubClaude,
+      PARLEY_CODEX_BIN: '',
+      PARLEY_GLM_BIN: '',
+      PARLEY_QWEN_BIN: '',
+      PARLEY_OPENCODE_BIN: '',
+      PARLEY_GROK_BIN: '',
+      PARLEY_KIMI_BIN: '',
+      // Хост сверяет переменную с '1': пустая включает пробу версий (прогон выключает её в global-setup), а без версии
+      // 2.1.345 режим own не допускается.
+      PARLEY_SKIP_VERSION_PROBE: '',
+    };
+    const electronApp = await electron.launch({ args: [mainEntry], env });
+    app = electronApp;
+    const window = await electronApp.firstWindow();
+    await setWindow(electronApp, 800, 500);
+    await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+
+    const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Own agent', goal: '' });
+    const workDir = path.join(project, '.parley', 'works', workId);
+    const copies = path.join(workDir, 'agent-copies');
+    const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
+    await expect(workCard).toHaveCount(1, { timeout: 20_000 });
+    await workCard.click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
+
+    // ── 1. Форма агента: выбран режим own ──────────────────────────────────────────────────────────────────────
+    const agent = window.locator(`[data-agent="${STEM}"]`);
+    await expect(agent).toBeVisible({ timeout: 20_000 });
+    await agent.locator('[data-agent-menu]').click();
+    await window.getByRole('menuitem', { name: `Edit: ${AGENT_NAME}` }).click();
+    const form = window.locator('[data-agent-form]');
+    await expect(form).toBeVisible();
+    const ownMode = form.locator('[data-agent-mode="own"]');
+    await expect(ownMode).toHaveAttribute('aria-pressed', 'true', { timeout: 20_000 });
+    await expect(ownMode).toContainText('Its changes come back as a branch.');
+    await ownMode.scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'own-agent-form');
+    await form.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(form).toHaveCount(0);
+
+    // ── 2. Run из галереи: подпись об отдельной копии ──────────────────────────────────────────────────────────
+    await agent.getByRole('button', { name: `Run: ${AGENT_NAME}`, exact: true }).click();
+    const run = window.locator(`[data-run-now-form="${STEM}"]`);
+    await expect(run.getByRole('combobox', { name: 'Provider' })).toContainText('Claude', { timeout: 20_000 });
+    await expect(run.locator('[data-run-own-copy]')).toHaveText('Works in a separate copy of the project');
+    await run.getByLabel('Task', { exact: true }).fill(TASK);
+    await run.locator('[data-run-own-copy]').scrollIntoViewIfNeeded();
+    await expect(run.locator('[data-run-own-copy]')).toBeInViewport({ ratio: 1 });
+    await snapBoth(electronApp, window, 'own-run-form');
+
+    const before = projectState(project);
+    await run.getByRole('button', { name: 'Run now', exact: true }).click();
+    await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 20_000 });
+
+    // ── 3. Карточка в In progress, сессия работает в копии ─────────────────────────────────────────────────────
+    let dispatch: DispatchView | undefined;
+    await expect.poll(async () => {
+      dispatch = (await call<DispatchView[]>(window, 'board.dispatch.list', { projectPath: project }))
+        .find(row => row.trigger === 'run' && row.runRef !== null);
+      return dispatch?.cardId;
+    }, { timeout: 60_000 }).toBeTruthy();
+    const cardId = dispatch!.cardId;
+    const card = window.locator(`[data-board-card="${cardId}"]`);
+    await expect(window.locator(`section[aria-label="In progress"] [data-board-card="${cardId}"]`)).toContainText(TASK, { timeout: 30_000 });
+    await expect(card.locator('[data-board-dispatch="running"]')).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await exists(copies)) ? (await readdir(copies)).length : 0, { timeout: 30_000 }).toBeGreaterThan(0);
+
+    // ── 4. Ворота: заглушка пишет файл в копию и сдаёт report(done); хост собирает изменения ────────────────────
+    await writeFile(path.join(workDir, 'stub-own-gate'), '');
+    const collecting = card.getByText('Collecting the changes…');
+    await expect(collecting).toBeVisible({ timeout: 60_000 });
+    // Окно сбора — около 3 с (SIGKILL после SIGHUP): снимок в каждой теме, только пока строка ещё видна.
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(electronApp, window, theme, 100);
+      if (!await collecting.isVisible()) break;
+      await window.screenshot({ path: path.join(shots, `own-collecting-${theme}.png`) });
+      if (!await collecting.isVisible()) await rm(path.join(shots, `own-collecting-${theme}.png`), { force: true });
+    }
+    await setTheme(electronApp, window, 'light');
+
+    // ── 5. Review: строка ветки и число файлов ──────────────────────────────────────────────────────────────────
+    const branch = `agent/${cardId}-1`;
+    const reviewCard = window.locator(`section[aria-label="Review"] [data-board-card="${cardId}"]`);
+    await expect(reviewCard).toBeVisible({ timeout: 60_000 });
+    const branchLine = reviewCard.locator('[data-board-branch="branch"]');
+    await expect(branchLine).toBeVisible({ timeout: 30_000 });
+    await expect(branchLine.locator('[data-board-branch-name]')).toHaveText(branch);
+    await expect(branchLine).toContainText('1 file changed');
+    // Сессию записи own закрыл захват: строки «сессия закрыта» на карточке нет.
+    await expect(reviewCard.getByText('The session or room is closed.')).toHaveCount(0);
+    await reviewCard.scrollIntoViewIfNeeded();
+    await snapBoth(electronApp, window, 'own-review-card');
+
+    const done = (await call<DispatchView[]>(window, 'board.dispatch.list', { projectPath: project })).find(row => row.id === dispatch!.id);
+    expect(done).toMatchObject({ state: 'done', branch, filesChanged: 1 });
+
+    // ── 6. Git проекта: ветка есть, всё остальное как было, копии нет ──────────────────────────────────────────
+    expect(git(project, 'branch', '--list', branch).trim()).toContain(branch);
+    expect(git(project, 'show', `${branch}:${NOTE}`)).toBe('Written by the own stub in its copy.\n');
+    expect(git(project, 'diff', '--name-only', `${before.head}..${branch}`).trim()).toBe(NOTE);
+    expect(projectState(project)).toEqual(before);
+    expect(await exists(path.join(project, NOTE))).toBe(false);
+    expect((await exists(copies)) ? await readdir(copies) : []).toEqual([]);
+  });
+});
