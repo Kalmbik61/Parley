@@ -31,7 +31,7 @@ import {
   type PageRunner,
   type PagesPort,
 } from './agent-ops.js';
-import { noPage, type LayoutMetrics, type PageRecord } from './agent-pages.js';
+import { noPage, type PageRecord } from './agent-pages.js';
 import { clipUrl, urlForAgent } from './agent-url.js';
 import { BASIC_AUTH_HINT } from './basic-auth.js';
 import { CLIENT_CERT_HINT, humanWait } from './client-cert.js';
@@ -45,8 +45,12 @@ export const BACKGROUND_NOTE = 'Opened in the background: the human sees this pa
 
 /** Шаг опроса размера страницы, мс. */
 const SIZE_POLL_MS = 50;
+/** Сколько ждать один ответ страницы о размере, мс: замолчавший вызов не должен занять весь срок ожидания. */
+const SIZE_CALL_MS = 500;
+/** Размер окна документа. Именно окна, а не вёрстки: та у́же на полосу прокрутки, которую страница вправе нарисовать любой. */
+const SIZE_CODE = '[innerWidth, innerHeight]';
 
-export interface ServicePortDeps extends Pick<AgentOpsDeps, 'basicAuth' | 'clientCert' | 'agentWindow'> {
+export interface ServicePortDeps extends Pick<AgentOpsDeps, 'basicAuth' | 'clientCert' | 'agentWindow' | 'inGuest'> {
   store: PageStore;
   pages: ServicePages;
   inspector: Pick<Inspector, 'send'>;
@@ -62,22 +66,41 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     pages.prune();
   }
 
+  /** Окно документа уже в этом размере (с точностью до пикселя). Отказ страницы и её молчание — «ещё нет». */
+  async function showsSize(contents: WebContents, size: { width: number; height: number }): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const silence = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), SIZE_CALL_MS);
+      });
+      const inner = await Promise.race([deps.inGuest(contents, SIZE_CODE), silence]);
+      if (!Array.isArray(inner)) return false;
+      const [width, height] = inner as number[];
+      // `innerWidth` — в CSS-пикселях страницы, границы — в пикселях окна: между ними масштаб страницы.
+      const zoom = contents.getZoomFactor();
+      return Math.abs(Number(width) * zoom - size.width) <= 1 && Math.abs(Number(height) * zoom - size.height) <= 1;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
-   * Ждёт, пока документ покажет этот размер: новые границы представления доходят до него не сразу. `false` — не показал за
-   * `resizeMs` (в том числе гость, не отвечающий вовсе); обрыв `signal` — отказ с его причиной.
+   * Ждёт, пока страница примет новые границы: до документа они доходят не сразу. Не дольше `resizeMs`, и не дождаться — не
+   * отказ: границы уже стоят, ожидание лишь делает следующий ответ согласованным. Отказывает только обрыв `signal`.
    */
-  function sizeShown(id: number, size: { width: number; height: number }, signal: AbortSignal): Promise<boolean> {
+  async function awaitSize(contents: WebContents, size: { width: number; height: number }, signal: AbortSignal): Promise<void> {
     const settled = new AbortController();
     const stop = AbortSignal.any([signal, settled.signal]);
-    const poll = async (): Promise<boolean> => {
-      for (;;) {
-        const { cssLayoutViewport: view } = await deps.inspector.send<LayoutMetrics>(id, 'Page.getLayoutMetrics');
-        if (Math.round(view.clientWidth) === size.width && Math.round(view.clientHeight) === size.height) return true;
-        await sleep(SIZE_POLL_MS, stop);
-      }
+    const poll = async (): Promise<void> => {
+      while (!(await showsSize(contents, size))) await sleep(SIZE_POLL_MS, stop);
     };
-    const late = sleep(AGENT_LIMITS.resizeMs, stop).then(() => false);
-    return Promise.race([late, poll()]).finally(() => settled.abort());
+    try {
+      await Promise.race([sleep(AGENT_LIMITS.resizeMs, stop), poll()]);
+    } finally {
+      settled.abort();
+    }
   }
 
   /** Новая страница агента в панели хозяина. */
@@ -150,7 +173,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
 
   /**
    * `resize`: эмуляция, затем границы гостя и хранилище. Отказ эмуляции оставляет границы и хранилище прежними. Заданный
-   * размер держит эмуляция, а без неё (`fit`) страница берёт новые границы позже — ответ ждёт, пока размер встанет.
+   * размер держит эмуляция, а без неё (`fit`) страница берёт новые границы позже — ответ даёт им время дойти.
    */
   async function resizeOf(contents: WebContents, record: PageRecord, args: BrowserAgentArgs<'resize'>, guard: InputGuard): Promise<BrowserAgentResizeResult> {
     const id = contents.id;
@@ -163,9 +186,7 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
     await deps.emulation.set(id, spec, size);
     pages.resize(record, size);
     store.patch(record.workKey, record.pageId, { viewport: spec });
-    if (spec === null && !(await sizeShown(id, size, guard.signal))) {
-      throw new AgentOpError('timeout', `The page did not take the size within ${Math.round(AGENT_LIMITS.resizeMs / 1000)} s.`);
-    }
+    if (spec === null) await awaitSize(contents, size, guard.signal);
     const viewport = spec === null ? null : viewportSize(spec);
     return { tab: args.tab, url: urlForAgent(contents.getURL()), viewport: viewport === null ? null : { width: viewport.width, height: viewport.height, emulated: true } };
   }
@@ -198,10 +219,11 @@ export function createServicePort(deps: ServicePortDeps): PagesPort {
           const stored = store.page(record.workKey, record.pageId);
           if (stored === null) return;
           const size = pageSize(stored.page);
-          // Сигнал свой, не операции: размер возвращается и после обрыва.
-          if (pages.resize(record, size)) await sizeShown(contents.id, size, new AbortController().signal);
+          // Ждать нужно только странице без своего размера: заданный держит эмуляция, и она уже ответила. Сигнал свой, не
+          // операции: размер возвращается и после обрыва.
+          if (pages.resize(record, size) && stored.page.viewport === undefined) await awaitSize(contents, size, new AbortController().signal);
         } catch {
-          // Гость умер или не отвечает: снимок уже кончился, и его ответ от этого не меняется.
+          // Гость умер: снимок уже кончился, и его ответ от этого не меняется.
         }
       };
     },
