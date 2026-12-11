@@ -45,6 +45,8 @@ import type { SessionLive } from '../activity/activity-service.js';
 
 export interface BoardDispatcher {
   startRule(cardId: string, projectPath?: string, from?: 'in-progress' | 'review'): Promise<DispatchRow | null>;
+  /** Правило колонки после уже записанного хода человека: не бросает — отказ уходит в журнал хоста и уведомление. */
+  ruleAfterMove(cardId: string, projectPath: string, from: 'in-progress' | 'review'): Promise<void>;
   checkAgentRun(workId: string, role: string): void;
   delegate(input: {
     cardProjectPath: string; workProjectPath: string; cardId: string; workId: string; target: DispatchTarget;
@@ -1318,6 +1320,19 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
         if (existing) return existing;
         throw error;
       });
+    },
+    async ruleAfterMove(cardId, projectPath, from) {
+      try {
+        await dispatcher.startRule(cardId, projectPath, from);
+      } catch (error) {
+        const cause = firstLine(message(error)) || 'the start failed';
+        log(`board dispatcher: the column rule of card ${cardId} did not start: ${cause}`);
+        try {
+          deps.notify({ cardId, text: hostText('boardRuleFailed', { card: cardId, cause }) });
+        } catch (notifyError) {
+          log(`board dispatcher: could not notify about card ${cardId}: ${message(notifyError)}`);
+        }
+      }
     },
     async delegate(input) {
       const trigger = input.trigger ?? 'delegate';

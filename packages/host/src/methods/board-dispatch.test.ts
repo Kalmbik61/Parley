@@ -39,6 +39,9 @@ function build(cardChangedThrows = false) {
   const readAgent = (stem: string) => readParleyAgent(stem, process.env['PARLEY_HOME']);
   const rules = { schedules, readAgent, changed: vi.fn() };
   const readMap = vi.fn();
+  const notices: { cardId: string; text: string }[] = [];
+  const lines: string[] = [];
+  const cardChanges: string[] = [];
   const dispatcher = createBoardDispatcher({
     store, rules,
     sessions: { create: vi.fn(), launch: vi.fn(), close: vi.fn() } as never,
@@ -51,18 +54,19 @@ function build(cardChangedThrows = false) {
     roleTitle: async () => 'Executor',
     recipeName: async (_p: string, id: string) => (id === 'builtin:plan-build' ? 'Plan and build' : null),
     leanAgents: async () => false,
-    notify: () => {},
+    notify: (notice: { cardId: string; text: { english: string } }) => notices.push({ cardId: notice.cardId, text: notice.text.english }),
+    log: (line: string) => lines.push(line),
   } as never);
   const changed: string[] = [];
   dispatcher.onChanged((p) => changed.push(p));
   const base = dispatcher.cardChanged.bind(dispatcher);
   const guarded: BoardDispatcher = {
     ...dispatcher,
-    cardChanged: (p, id) => { if (cardChangedThrows) throw new Error('boom'); base(p, id); },
+    cardChanged: (p, id) => { cardChanges.push(id); if (cardChangedThrows) throw new Error('boom'); base(p, id); },
   };
   const methods = createBoardDispatchHandlers({ dispatcher, get: (id) => store.get(id) }) as DispatchHandlers;
   const backlog = createBacklogHandlers(undefined, guarded);
-  return { db, store, dispatcher, methods, backlog, changed, schedules, rules, readMap };
+  return { db, store, dispatcher, methods, backlog, changed, schedules, rules, readMap, notices, lines, cardChanges };
 }
 
 /** Handlers of the method table, each with its real result type; `[]` access stays `| undefined` for the tests' `!`. */
@@ -208,6 +212,17 @@ describe('board.dispatch methods', () => {
     expect(await history({ scheduleId: 'rule' })).toMatchObject({ dispatches: [{ id: row.id, trigger: 'rule:' + column }] });
     expect(t.store.listSchedule('rule', 2)).toMatchObject([{ id: row.id, scheduleId: 'rule' }]);
     await expect(t.methods['board.dispatch.startRule']!({ cardId: t.cardId })).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('a refused Review rule keeps the written move: answer, cardChanged, host log and notice', async () => {
+    const t = await columnRule('review');
+    t.db.prepare("UPDATE works SET status = 'archived' WHERE id = ?").run(t.workId);
+    const snapshot = await t.move('review');
+    expect(snapshot.items.find((item) => item.id === t.cardId)?.state).toBe('review');
+    expect(t.cardChanges).toEqual([t.cardId]);
+    expect(t.lines).toEqual([expect.stringContaining(`the column rule of card ${t.cardId} did not start`)]);
+    expect(t.notices).toEqual([{ cardId: t.cardId, text: expect.stringContaining(`The column rule did not start on card ${t.cardId}`) }]);
+    expect(t.store.listSchedule('rule', 10)).toEqual([]);
   });
 
   it('a return from Review never runs the In progress rule', async () => {
