@@ -144,22 +144,34 @@ export async function makeCopy(
 export interface CaptureResult { commit: string | null; skippedRepositories: number }
 
 const GITLINK = '160000';
-/** Записи gitlink временного индекса (`ls-files --stage -z`: `<mode> <oid> <stage>\t<path>`). */
-async function gitlinks(bare: (args: string[]) => Promise<Buffer>): Promise<Array<{ oid: string; name: string }>> {
+/** Записи временного индекса (`ls-files --stage -z`: `<mode> <oid> <stage>\t<path>`). */
+async function indexEntries(bare: (args: string[]) => Promise<Buffer>): Promise<Array<{ mode: string; oid: string; name: string }>> {
   return (await bare(['ls-files', '--stage', '-z'])).toString('utf8').split('\0').flatMap((line) => {
     const tab = line.indexOf('\t');
     const [mode, oid] = line.slice(0, tab).split(' ');
-    return tab > 0 && mode === GITLINK && oid !== undefined ? [{ oid, name: line.slice(tab + 1) }] : [];
+    return tab > 0 && mode !== undefined && oid !== undefined ? [{ mode, oid, name: line.slice(tab + 1) }] : [];
   });
 }
+const gitlinks = async (bare: (args: string[]) => Promise<Buffer>) => (await indexEntries(bare)).filter(entry => entry.mode === GITLINK);
+/** Папки, в которых `base` что-то отслеживает (все предки путей индекса, кроме gitlink). */
+const trackedFolders = (entries: ReadonlyArray<{ mode: string; name: string }>): Set<string> => {
+  const folders = new Set<string>();
+  for (const entry of entries) {
+    if (entry.mode === GITLINK) continue;
+    for (let cut = entry.name.lastIndexOf('/'); cut > 0; cut = entry.name.lastIndexOf('/', cut - 1)) folders.add(entry.name.slice(0, cut));
+  }
+  return folders;
+};
 
 /**
  * Папки копии с `<папка>/.git` (папка, gitfile или ссылка) — вложенные репозитории агента, их `add` не берёт: на
  * репозитории без коммита он падал бы целиком. `.git` ищется `lstat` самой ОС, без перехода по ссылкам; внутрь найденного
  * обход не идёт. Пропускаются `.git` корня (по inode), папки исключений захвата в корне и пути подмодулей `base` — их `add`
- * и так не видит. Защиты на этом нет: репозиторий, появившийся после обхода, только уронит `add` или станет gitlink-ом.
+ * и так не видит. Папка, в которой `base` что-то отслеживает (`tracked`), не исключается: `add` обходит её как обычную
+ * (`.git` в ней он не трогает), и правки агента в её файлах не теряются. Защиты на этом нет: репозиторий, появившийся
+ * после обхода, только уронит `add` или станет gitlink-ом.
  */
-async function nestedRepositories(top: string, skip: ReadonlySet<string>): Promise<string[]> {
+async function nestedRepositories(top: string, skip: ReadonlySet<string>, tracked: ReadonlySet<string>): Promise<string[]> {
   const rootGit = await fs.lstat(path.join(top, '.git')).catch((error: unknown) => {
     if (errnoCode(error) === 'ENOENT') return null;
     throw error;
@@ -176,7 +188,7 @@ async function nestedRepositories(top: string, skip: ReadonlySet<string>): Promi
         if (stat.ino === rootGit.ino && stat.dev === rootGit.dev) continue;
       }
       if (skip.has(name)) continue;
-      if (await exists(path.join(child, '.git'))) found.push(name);
+      if (!tracked.has(name) && await exists(path.join(child, '.git'))) found.push(name);
       else await walk(child, name);
     }
   };
@@ -208,8 +220,9 @@ export async function captureCopy(
   const bare = (args: string[], extra: NodeJS.ProcessEnv = {}) => git([`--git-dir=${input.gitDir}`, ...args], { ...env, ...extra });
   try {
     await bare(['read-tree', input.base]);
-    const submodules = await gitlinks(bare);
-    const planted = await nestedRepositories(input.clonePath, new Set(submodules.map(link => link.name)));
+    const entries = await indexEntries(bare);
+    const submodules = entries.filter(entry => entry.mode === GITLINK);
+    const planted = await nestedRepositories(input.clonePath, new Set(submodules.map(link => link.name)), trackedFolders(entries));
     if (submodules.length > 0) await bare(['update-index', '--force-remove', '--', ...submodules.map(link => link.name)]);
     await bare(['add', '-A', '--', '.',
       ...CAPTURE_EXCLUDED.map(name => `:(exclude,top)${name}`), ...[...submodules.map(link => link.name), ...planted].map(name => `:(exclude,top,literal)${name}`)]);

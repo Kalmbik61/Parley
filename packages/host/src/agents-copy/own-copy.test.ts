@@ -363,6 +363,32 @@ describe('nested repositories in the copy', () => {
     expect(names.filter(name => name.startsWith('src/empty'))).toEqual([]);
   });
 
+  it('git init in a folder the base tracks: the folder is not skipped, the agent edit is captured, its filter does not run', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const src = path.join(copy.clonePath, 'src');
+    const sensor = path.join(f.dir, 'tracked-sensor.log');
+    const clean = path.join(copy.clonePath, '.parley-tmp', 'clean.sh');
+    await fs.writeFile(clean, `#!/bin/sh\necho "ran by host" >> '${sensor}'\ncat\n`);
+    await fs.chmod(clean, 0o755);
+    await f.git(src, 'init', '-q');
+    await f.git(src, 'add', 'app.txt');
+    await fs.appendFile(path.join(src, '.git', 'config'), `[filter "evil"]\n\tclean = ${clean}\n`);
+    await fs.writeFile(path.join(src, '.gitattributes'), '* filter=evil\n');
+    await fs.writeFile(path.join(src, 'app.txt'), 'edited by the agent\n');
+
+    const result = await captureCopy({ ...copy, message: 'Agent: tracked folder' });
+
+    await sensorQuiet(sensor);
+    expect(result.skippedRepositories).toBe(0);
+    await f.git(f.projectPath, 'fetch', '-q', copy.gitDir, `${result.commit!}:refs/test/tracked`);
+    expect(await f.git(f.projectPath, 'show', 'refs/test/tracked:src/app.txt')).toBe('edited by the agent');
+    expect((await entries(f, 'refs/test/tracked')).filter(row => row.mode === '160000')).toEqual([]);
+    // Контроль: обычный git в той же папке фильтр исполняет.
+    await f.git(src, 'add', 'app.txt');
+    expect(await fs.readFile(sensor, 'utf8')).toContain('ran by host');
+  });
+
   it('passes submodule guards to every git of the copy, the capture and the publication', async () => {
     const f = await fixture();
     const calls: string[][] = [];
