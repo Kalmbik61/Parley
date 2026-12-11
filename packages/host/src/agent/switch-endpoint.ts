@@ -24,7 +24,7 @@ export function switchRequestDenial(map: WorkMap, requester: string, targetId: s
     if (!isMember(room, targetId)) continue;
     if (liveLead(map, room) === requester || room.ownerId === requester) return null;
   }
-  return `only the parent, a live lead or the owner of a room it takes part in, or the session itself may ask to continue ${targetId} on another provider`;
+  return `only the creator, a live lead or the owner of a room it takes part in, or the session itself may ask to continue ${targetId} on another provider`;
 }
 
 export function createSwitchEndpoint(options: {

@@ -207,7 +207,7 @@ describe('launch(): серверы MCP проекта у Claude', () => {
     expect(pty.get(ref)).toBeDefined();
   });
 
-  it('реестр включает strict MCP, оставляя только разрешённые недублирующие серверы и parley', async () => {
+  it('реестр не включает strict MCP: файл сессии остаётся только с parley', async () => {
     const transport = { kind: 'stdio' as const, command: 'node', args: ['duplicate.js'], env: {} };
     await updateRegistry(() => [{
       id: 'demo', title: 'Demo', transport, auth: 'none', scope: 'session', projects: [], enabled: true,
@@ -237,12 +237,11 @@ describe('launch(): серверы MCP проекта у Claude', () => {
     expect(await service.launch(ref, 'launch', { by: 'auto' })).toBe('started');
 
     const { args } = await vi.mocked(planLaunch).mock.results.at(-1)!.value;
-    expect(args.filter((arg: string) => arg === '--strict-mcp-config')).toHaveLength(1);
+    expect(args.filter((arg: string) => arg === '--strict-mcp-config')).toHaveLength(0);
     const file: string = args[args.indexOf('--mcp-config') + 1]!;
     const { mcpServers } = JSON.parse(await readFile(file, 'utf8'));
     expect((await stat(file)).mode & 0o777).toBe(0o600);
-    expect(Object.keys(mcpServers).sort()).toEqual(['allowed', 'native', 'parley']);
-    expect(mcpServers.allowed).toEqual(server('node', ['allowed.js']));
+    expect(Object.keys(mcpServers)).toEqual(['parley']);
   });
 
   it('отказ человека: все выключены — enabled пуст, disabled со всеми серверами, запуск идёт', async () => {

@@ -76,7 +76,7 @@ export async function createSession(agent: AgentChannel, args: Record<string, un
 
 export const REQUEST_AGENT_SWITCH_TOOL: Tool = {
   name: 'request_agent_switch',
-  description: 'Ask @human to continue a session of this workspace on another provider (for example when its usage limit is near). Only the parent, a live lead or the owner of a room it takes part in, or the session itself may ask. It only creates a card: the switch happens after the human allows it.',
+  description: 'Ask @human to continue a session of this workspace on another provider (for example when its usage limit is near). Only the creator, a live lead or the owner of a room it takes part in, or the session itself may ask. It only creates a card: the switch happens after the human allows it.',
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: {
     type: 'object',

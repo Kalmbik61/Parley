@@ -47,15 +47,11 @@ const agentEnv = (agent: AgentChannel | undefined): Record<string, string> =>
   agent === undefined ? {} : { [AGENT_URL_ENV]: agent.url, [AGENT_TOKEN_ENV]: agent.token };
 
 /**
- * Профиль набора инструментов сервера `parley`. `short` — для сессий Codex: сервер не объявляет три инструмента памяти
- * (`SHORT_PROFILE_HIDDEN_TOOLS`), а вставка и гид молчат о них (спека Codex 2026-10-21, 6.1). `own` — для сессии в
- * отдельной копии (задача 11.3 плана agents v2): объявлены только `OWN_SESSION_TOOLS`, без браузера и канала агента;
- * границу прав держит запись сессии, а не профиль. Нет поля — полный набор.
+ * Профиль набора инструментов сервера `parley`. `own` — для сессии в отдельной копии (задача 11.3 плана agents v2):
+ * объявлены только `OWN_SESSION_TOOLS`, без браузера и канала агента; границу прав держит запись сессии, а не профиль.
+ * Нет поля — полный набор.
  */
-export type ToolProfile = 'short' | 'own';
-
-/** Инструменты, которые профиль `short` не объявляет: `backlog_*`, комнаты, планы и браузер остаются. */
-export const SHORT_PROFILE_HIDDEN_TOOLS = ['remember', 'memory_read', 'search_history'] as const;
+export type ToolProfile = 'own';
 
 export interface McpConfigParams {
   /** Путь к `<проект>/.parley/works/<work-id>/` — переменная `PARLEY_WORK_DIR` сервера (и прежняя `HARNAS_WORK_DIR`). */
