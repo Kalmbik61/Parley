@@ -357,6 +357,23 @@ CREATE TABLE IF NOT EXISTS board_dispatch_starts (row_id TEXT NOT NULL, work_id 
 CREATE INDEX IF NOT EXISTS board_dispatch_starts_work ON board_dispatch_starts (work_id, at);
 CREATE TABLE IF NOT EXISTS board_dispatch_clock (id INTEGER PRIMARY KEY CHECK (id = 1), ticked_at TEXT NOT NULL);`;
 
+/** Столбцы записи диспетчера, которых нет в `SCHEMA_BOARD_DISPATCH`: связь с расписанием (7.1) и копия агента `own` (11.4). */
+const BOARD_DISPATCH_COLUMNS = [
+  ['schedule_id', 'TEXT'],
+  ['copy_path', 'TEXT'],
+  ['copy_base', 'TEXT'],
+  ['capture_at', 'TEXT'],
+  ['branch', 'TEXT'],
+  ['files_changed', 'INTEGER'],
+] as const;
+
+/** Таблицы диспетчера со всеми столбцами, повторяемо: их зовут шаг 23 и открытие хранилища записей диспетчера. */
+export function ensureBoardDispatchSchema(db: DatabaseSync): void {
+  db.exec(SCHEMA_BOARD_DISPATCH);
+  const have = new Set(db.prepare('PRAGMA table_info(board_dispatch)').all().map((column) => column['name']));
+  for (const [name, type] of BOARD_DISPATCH_COLUMNS) if (!have.has(name)) db.exec(`ALTER TABLE board_dispatch ADD COLUMN ${name} ${type}`);
+}
+
 /** Шаг миграции: `up` выполняется внутри транзакции раннера, `user_version` ставит раннер. */
 export interface MigrationStep {
   version: number;
@@ -497,6 +514,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
       db.exec('CREATE INDEX IF NOT EXISTS board_dispatch_schedule ON board_dispatch (schedule_id, created_at)');
     },
   },
+  // 23: копия агента `own` в записи диспетчера (Agents v2, задача 11.4): путь, `base`, начало захвата, ветка, число файлов.
+  { version: 23, up: ensureBoardDispatchSchema },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

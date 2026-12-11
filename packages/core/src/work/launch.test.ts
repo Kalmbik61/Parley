@@ -29,7 +29,7 @@ import {
   startSession,
   UNTITLED_WORK,
 } from './launch.js';
-import { writeBrief } from './brief.js';
+import { buildBrief, writeBrief } from './brief.js';
 import { applyAgentSwitch } from './agent-switch.js';
 import { BROWSER_PRIORITY_RULE } from './guidance.js';
 import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from '../custom-providers.js';
@@ -3843,6 +3843,7 @@ describe('порог фонового режима MCP у Claude Code', () => {
 });
 
 describe('сессия own (задача 11.2 плана agents v2)', () => {
+  const systemLayer = (args: string[]): string => args[args.indexOf('--append-system-prompt') + 1] ?? '';
   /** Сессия доски с копией внутри проекта — так её положит диспетчер (11.4). */
   async function ownSession(provider = 'claude') {
     const { workId, sessionId } = await pending(provider);
@@ -3876,7 +3877,8 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
     expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
     expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
-    expect(settings.permissions.allow).toEqual(['mcp__parley__report', 'mcp__parley__progress', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
+    // Инструмента `progress` у сервера нет: ход работы — `report` со статусом `progress` (задача 11.4).
+    expect(settings.permissions.allow).toEqual(['mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
     const real = await realpath(project);
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)', `Edit(/${real}/README.md)`]));
     const copy = await realpath(clone);
@@ -3894,6 +3896,43 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     session.providerSessionId = session.id;
     await claudeTranscript(session.id);
     await expect(planner(project, workId, session)).rejects.toThrow('own-session-no-resume');
+  });
+
+  it('системная вставка и бриф own не велят звать get_map и другие запрещённые инструменты (задача 11.4)', async () => {
+    const { workId, session } = await ownSession();
+    const plan = await planLaunch(project, workId, session, { agent: { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) } });
+    const layer = systemLayer(plan.args);
+    expect(layer).toContain('Your Parley tools are report, check_inbox and wait_for');
+    for (const tool of ['get_map', 'send_message', 'create_session', 'read_guide', 'browser_open', 'publish_agent_plan', 'backlog_suggest']) {
+      expect(layer).not.toContain(tool);
+    }
+    const map = await readMap(project, workId);
+    const index = map.sessions.findIndex((row) => row.id === session.id);
+    map.sessions[index] = { ...session, task: 'Board card b-001 (p): Fix\n\nWhen it is done, call report with status done and backlog ["b-001"].' };
+    const brief = buildBrief(map, session.id, { count: () => 0 } as never);
+    expect(brief).toContain('call `report` with status done');
+    expect(brief).toContain(`Folder: \`${session.workspace!.path}\``);
+    for (const tool of ['get_map', 'send_message', 'read_guide', 'attempt_submit']) expect(brief).not.toContain(tool);
+  });
+
+  it('доверие к копии: копия лежит в папке проекта, а отметка проекта пишется в профиль под HOME, а не в CLAUDE_CONFIG_DIR хоста', async () => {
+    const CLI_STATE = { projects: {} };
+    const fakeHome = path.join(home, 'own-home');
+    const foreignDir = path.join(home, 'host-profile');
+    for (const dir of [fakeHome, foreignDir]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, '.claude.json'), JSON.stringify(CLI_STATE));
+    }
+    setEnv('HOME', fakeHome);
+    setEnv('CLAUDE_CONFIG_DIR', foreignDir);
+    await grantTrust(project, 'window');
+    const { workId, session, clone } = await ownSession();
+    await planLaunch(project, workId, session);
+    const real = await realpath(project);
+    // Claude Code ищет доверие и в папках выше cwd: отметка проекта покрывает копию внутри него (claude-trust.ts).
+    expect((await realpath(clone)).startsWith(`${real}${path.sep}`)).toBe(true);
+    expect(JSON.parse(await readFile(path.join(fakeHome, '.claude.json'), 'utf8')).projects).toEqual({ [real]: { hasTrustDialogAccepted: true } });
+    expect(JSON.parse(await readFile(path.join(foreignDir, '.claude.json'), 'utf8'))).toEqual(CLI_STATE);
   });
 
   it('Codex в own не допускается', async () => {

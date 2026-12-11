@@ -63,7 +63,7 @@ import { NEW_LABEL } from './names.js';
 import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfig, type AgentChannel } from './mcp-config.js';
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, writeSessionSettings, writeWorkSettings } from './settings-file.js';
-import { isOwnSession, ownDenyRules } from './own-session.js';
+import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
 import { ensureStateDir } from './state-dir.js';
 import { QWEN_SYSTEM_SETTINGS_ENV, writeQwenSettings } from './qwen-settings-file.js';
 import { OPENCODE_SERVER_URL_SLOT, opencodeServerEnv } from './opencode-config.js';
@@ -336,7 +336,8 @@ async function plan(
   // Облегчённый запуск решён при создании сессии и хранится в её записи: запуск, resume и подъём письмом читают одно и то же.
   const lean = session.lean === true;
   // GLM — тот же Claude Code, но хост срезает у него `CLAUDE_CONFIG_DIR` (provider-env.ts): конфигурация — `~/.claude`.
-  const claudeConfigEnv = claudeConfigDirFor(entry, process.env);
+  // Сессия `own` её тоже не получает (`OWN_ENV_ALLOW`): доверие к папке и прочее читаются из профиля под HOME.
+  const claudeConfigEnv = isOwnSession(session) ? undefined : claudeConfigDirFor(entry, process.env);
   const incompatibility = providerCompatibilityError(entry);
   if (incompatibility !== null) throw new Error(incompatibility);
   const paths = workPaths(projectPath, workId);
@@ -691,7 +692,8 @@ async function plan(
       isLead: recipeBlock !== null,
       ...(role.role ? { role: role.roleText } : {}),
       nativeClaudeRole,
-      guidance: systemGuidance(map, session.id, {
+      // Сессия `own` получает свою вставку (`OWN_GUIDANCE`): общая велит звать инструменты, в которых ей отказано.
+      guidance: own ? OWN_GUIDANCE : systemGuidance(map, session.id, {
         skillNavigator: skillNavigator && !nativeClaudeRole && mcpRoute,
         ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
         ...(skillList === undefined ? {} : { skillList }),
@@ -705,7 +707,7 @@ async function plan(
       bridge: [entry.id === 'codex' && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' ? CODEX_TOOL_EXAMPLES : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
       links,
       // Правило — только там, где у агента есть `browser_open`: канал выдан и сервер MCP доходит шаблоном с `{mcpConfig}`.
-      ...(options.agent !== undefined && mcpRoute ? { browser: BROWSER_PRIORITY_RULE } : {}),
+      ...(options.agent !== undefined && mcpRoute && !own ? { browser: BROWSER_PRIORITY_RULE } : {}),
       ...(brief === null ? {} : { brief }),
       ...fileRules,
       memoryItems,

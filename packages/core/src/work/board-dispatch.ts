@@ -1,5 +1,6 @@
 // Чистые правила диспетчера доски: числа, тексты, решения. Ввода-вывода нет, время приходит аргументом.
 import { boardCardMessage, type BacklogState } from './board-card.js';
+import type { NeedKind } from './stuck.js';
 
 export const BOARD_START_DELAY_MS = 120_000;
 export const BOARD_STARTS_PER_HOUR = 6; // начатых попыток на работу за скользящий час
@@ -21,13 +22,17 @@ export const BOARD_BRIEF_MAX = 4096;
 export const BOARD_FINISHED_PER_CARD = 20; // завершённых записей на карточку: столько показывает окно и столько оставляет prune
 export const BOARD_READ_FAILURES_MAX = 3; // подряд неудачных чтений карты или доски одной работы → needs-you: silent
 export const RULE_PROMPT_MAX = 4096;
+/** Предел попытки агента `own` по настенным часам (Р10 спеки agents v2, «Предел времени»): считает тик диспетчера. */
+export const OWN_COPY_MAX_MINUTES = 60;
+/** Строка записи `own`, чей захват не нашёл изменений (Р10, «Порядок итога»). */
+export const OWN_NOTHING_CHANGED = 'Nothing changed';
 
 const BRIEF_CUT = 3900;
 const BRIEF_TAIL = 'The card continues on the board: read it with backlog_list.';
 const DETAIL_MAX = 200;
 
 export type DispatchState =
-  | 'waiting' | 'starting' | 'running' | 'needs-you' | 'returning' | 'done' | 'failed' | 'cancelled' | 'expired';
+  | 'waiting' | 'starting' | 'running' | 'needs-you' | 'returning' | 'capturing' | 'done' | 'failed' | 'cancelled' | 'expired';
 export type DispatchTrigger = 'delegate' | 'run' | 'schedule' | 'rule:in-progress' | 'rule:review';
 export type DispatchTarget = { kind: 'role'; role: string } | { kind: 'recipe'; recipeId: string };
 export type DispatchReason =
@@ -36,7 +41,9 @@ export type DispatchReason =
   | 'session-closed' | 'room-archived'
   | 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled'
   | 'done-without-card' | 'overdue' | 'waited-too-long' | 'attempts-used' | 'retries-used' | 'return-failed'
-  | 'previous-run-open';
+  | 'previous-run-open'
+  // Агент `own` (Р10): вопрос человеку — остановка; предел времени; захват и публикация; сон или пробуждение.
+  | 'asked-approval' | 'asked-question' | 'sign-in' | 'limit' | 'time-limit' | 'capture-failed' | 'branch-exists' | 'interrupted';
 
 export interface DispatchRow {
   id: string; // bd<n>, например bd7
@@ -68,6 +75,14 @@ export interface DispatchRow {
   doneAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Агент `own` (Р10, «Хранение»): рабочая копия текущей попытки и её `base`; `null` — запись без копии. */
+  copyPath: string | null;
+  copyBase: string | null;
+  /** Начало шага `capturing`: дата коммита захвата, чтобы повтор после сбоя дал тот же коммит. */
+  captureAt: string | null;
+  /** Итог `own`: ветка проекта (или `refs/parley/…` при `branch-exists`) и число изменённых файлов. */
+  branch: string | null;
+  filesChanged: number | null;
 }
 
 export type CardText = Parameters<typeof boardCardMessage>[0];
@@ -96,8 +111,23 @@ export function reviewTask(card: CardText, prompt: string, handedIn: { label: st
 }
 
 export const ALIVE_STATES: ReadonlySet<DispatchState> = new Set<DispatchState>([
-  'waiting', 'starting', 'running', 'needs-you', 'returning',
+  'waiting', 'starting', 'running', 'needs-you', 'returning', 'capturing',
 ]);
+
+/** Причина остановки агента `own` по виду `need` (Р10, «Любой вопрос — это остановка»); экран старта — вопрос человеку. */
+export function ownNeedReason(kind: NeedKind): DispatchReason {
+  switch (kind) {
+    case 'approval': return 'asked-approval';
+    case 'question': case 'startup': return 'asked-question';
+    case 'sign-in': return 'sign-in';
+    case 'limit': return 'limit';
+  }
+}
+
+/** Ветка итога попытки агента `own` (Р10, «Публикация»). */
+export function ownBranch(cardId: string, attempt: number): string {
+  return `agent/${cardId}-${attempt}`;
+}
 
 export function recordTag(rowId: string, attempt: number): string {
   return `board record ${rowId}-${attempt}`;

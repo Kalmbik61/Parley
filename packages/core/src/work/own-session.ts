@@ -30,6 +30,23 @@ export const ownToolAllowed = (name: string): boolean => OWN_SESSION_TOOLS.inclu
 /** Отказ сессии `own` в инструменте вне списка — его видит агент. */
 export const OWN_TOOL_REFUSED = 'This session works in its own copy of the project: it may only use report, check_inbox and wait_for.';
 
+/**
+ * Системная вставка сессии `own` вместо общей (`systemGuidance`, задача 11.4 плана agents v2): общая велит звать
+ * `get_map`, `send_message`, `create_session` и прочее, в чём сессии `own` отказано. Здесь — только её инструменты,
+ * работа в копии и итог.
+ */
+export const OWN_GUIDANCE = [
+  'You are inside Parley and work on your own in a separate copy of the project; nobody watches your terminal.',
+  'Work only in this copy, your current folder; use .parley-tmp inside it as your only temporary directory. Do not commit, do not touch git, do not write outside the copy.',
+  'Your Parley tools are report, check_inbox and wait_for; every other Parley tool is refused.',
+  'Never ask the human and never wait for an approval: any question stops the run. Decide within the task yourself, or call report with status failed and the reason.',
+  'When the work is done, call report with status done: Parley then collects the changes of this copy into a branch for review. Then end the turn.',
+].join('\n');
+
+/** Правила брифа сессии `own` вместо общих (`brief.ts`, `RULES`): без `get_map`, `send_message` и `read_guide`. */
+export const OWN_BRIEF_RULES =
+  'Work only in this copy. Your Parley tools are `report`, `check_inbox` and `wait_for`; others are refused. Do not ask the human: any question stops the run. When the work is done, call `report` with status done; Parley collects the changes of the copy into a branch.';
+
 /** Каталоги, которые запрещены всегда: `/tmp` и его настоящий путь на macOS. */
 const FIXED_DENY = ['/tmp', '/private/tmp'];
 /**

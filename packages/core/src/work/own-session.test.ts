@@ -75,14 +75,14 @@ describe('isOwnSession', () => {
 });
 
 describe('workSettings own', () => {
-  it('песочница, общий запрет вне рабочего каталога, запреты и четыре инструмента Parley; без .mcp.json и браузера', () => {
+  it('песочница, общий запрет вне рабочего каталога, запреты и три инструмента Parley; без .mcp.json и браузера', () => {
     const settings = workSettings({
       own: { deny: ['Edit(//tmp/**)'] }, autonomous: true, allowBrowser: true,
       projectMcp: { enabled: ['project-server'], disabled: ['other'] },
     });
     expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
     expect(settings.permissions).toEqual({ blockWritesOutsideWorkingDirectories: true, allow: [...OWN_PARLEY_TOOLS], deny: ['Edit(//tmp/**)'] });
-    expect(OWN_PARLEY_TOOLS).toEqual(['mcp__parley__report', 'mcp__parley__progress', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
+    expect(OWN_PARLEY_TOOLS).toEqual(['mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
     expect(settings).not.toHaveProperty('enabledMcpjsonServers');
     expect(settings).not.toHaveProperty('disabledMcpjsonServers');
   });

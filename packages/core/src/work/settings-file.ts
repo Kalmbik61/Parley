@@ -161,10 +161,10 @@ export const HOOK_TOKEN_ENV = `${ENV_PREFIX}HOOK_TOKEN`;
 const SESSION_ID_ENV = `${ENV_PREFIX}SESSION_ID`;
 
 /**
- * Инструменты Parley, которые сессия `own` зовёт без вопроса: сдать итог, сообщить ход, прочесть почту, ждать
+ * Инструменты Parley, которые сессия `own` зовёт без вопроса: сдать итог (и ход работы — `report` со статусом `progress`), прочесть почту, ждать
  * (Р10 спеки agents v2; форма — docs/audits/2026-12-10/own-copy-confinement.md, «Конфигурация прогона»).
  */
-export const OWN_PARLEY_TOOLS: readonly string[] = ['report', 'progress', 'check_inbox', 'wait_for'].map(name => `mcp__${MCP_SERVER_NAME}__${name}`);
+export const OWN_PARLEY_TOOLS: readonly string[] = ['report', 'check_inbox', 'wait_for'].map(name => `mcp__${MCP_SERVER_NAME}__${name}`);
 
 export interface WorkSettingsOptions {
   autonomous?: boolean;
