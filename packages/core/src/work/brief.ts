@@ -114,6 +114,21 @@ export function briefRevisions(text: string): { recorded: string | null; actual:
 }
 
 /**
+ * Собственные заголовки `## ` брифа и имена их разделов в уведомлении о смене брифа (спека 2026-12-11, Р4).
+ * Новый раздел в `buildBrief` добавляется и сюда. `Thread decisions` — прежнее имя раздела решений.
+ */
+const SECTION_NAMES = new Map([
+  ['Your session:', 'Task'],
+  ['Context', 'Context'],
+  ['Owned rooms', 'Owned rooms'],
+  ['Colleagues', 'Colleagues'],
+  ['Role in the room', 'Role in the room'],
+  ['Recent decisions', 'Recent decisions'],
+  ['Thread decisions', 'Recent decisions'],
+  ['Rules', 'Rules'],
+]);
+
+/**
  * Стартовый промпт сессии. Нарочно короткий: содержимое артефактов сюда не
  * копируется, только пути — план агент прочитает сам, если он ему нужен. Живое состояние (статусы коллег,
  * вся история решений) в бриф не входит: оно меняется чаще брифа, а читается через `get_map`.
@@ -290,17 +305,17 @@ export interface BriefLoad {
   changed?: string[];
 }
 
-/** Разделы брифа по именам: всё до первого `## ` — `Workspace`, `## Your session: …` — `Task`, прочие — по заголовку. */
+/** Разделы брифа по именам (`SECTION_NAMES`); всё до первого своего заголовка — `Workspace`. */
 function briefSections(text: string): Map<string, string> {
   const sections = new Map<string, string>();
+  let name = 'Workspace';
   for (const part of text.replace(REVISION_LINE, '').split(/^(?=## )/m)) {
     const heading = /^## (.*)/.exec(part)?.[1];
-    let name = 'Workspace';
-    if (heading?.startsWith('Your session:')) name = 'Task';
-    else if (heading !== undefined) name = heading.split(' (')[0] as string;
-    // Прежнее имя раздела решений: уведомление после обновления не называет ушедшее.
-    if (name === 'Thread decisions') name = 'Recent decisions';
-    // `## ` бывает и внутри текста задачи или резюме: одноимённые куски складываются, а не затирают друг друга.
+    if (heading !== undefined) {
+      const key = heading.startsWith('Your session:') ? 'Your session:' : (heading.split(' (')[0] as string);
+      // Чужой `## ` — из текста задачи, цели или резюме — остаётся частью текущего раздела.
+      name = SECTION_NAMES.get(key) ?? name;
+    }
     sections.set(name, (sections.get(name) ?? '') + part);
   }
   return sections;

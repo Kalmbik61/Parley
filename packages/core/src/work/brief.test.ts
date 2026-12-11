@@ -1007,6 +1007,38 @@ describe('бриф: изменившиеся разделы (спека 2026-12-
     })).toEqual(['Task', 'Context']);
   });
 
+  it('`## ` внутри задачи — часть Task: чужой заголовок в имена разделов не попадает', () => {
+    const withSteps = (step: string) => (): WorkMap => {
+      const map = mapWithThread();
+      map.sessions[1]!.task = `Сделать по шагам\n\n## Steps\n\n${step}`;
+      return map;
+    };
+    const stored = buildBrief(withSteps('1. раз')(), 's-02');
+    expect(stored).toContain('\n## Steps\n');
+    expect(briefSectionChanges(stored, buildBrief(withSteps('1. два')(), 's-02'))).toEqual(['Task']);
+  });
+
+  it('`## ` внутри цели — часть Workspace', () => {
+    const withNotes = (note: string): string => {
+      const map = mapWithThread();
+      map.work.goal = `логин\n\n## Notes\n\n${note}`;
+      return buildBrief(map, 's-02');
+    };
+    expect(withNotes('раз')).toContain('\n## Notes\n');
+    expect(briefSectionChanges(withNotes('раз'), withNotes('два'))).toEqual(['Workspace']);
+  });
+
+  it('узнаёт каждый собственный заголовок брифа', () => {
+    const full = mapWithThread();
+    addRoom(full, { title: 'Бэкенд', creator: 's-02', ownerId: 's-02', members: ['s-02', 's-03'], lead: 's-02' });
+    const bare = mapWithSessions();
+    bare.sessions[1]!.contextFrom = [];
+    delete bare.sessions[1]!.createdBy;
+
+    const names = ['Context', 'Owned rooms', 'Colleagues', 'Role in the room', 'Recent decisions'];
+    expect(briefSectionChanges(buildBrief(bare, 's-02'), buildBrief(full, 's-02'))).toEqual(names);
+  });
+
   it('разница только в строке ревизии — разделов нет', () => {
     const brief = buildBrief(mapWithThread(), 's-02');
     expect(briefSectionChanges(brief, brief.replace(/^Brief revision: \w+$/m, 'Brief revision: 000000000000'))).toEqual([]);
