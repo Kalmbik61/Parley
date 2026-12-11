@@ -10,7 +10,7 @@ import { refKey } from '@parley/protocol';
 import { activityMap, makeActivity, makeRoom, makeSession, makeSwarm, makeSwarmMember, makeWork } from '../test-utils/work-fixtures.js';
 import { islandModel, sessionLabels } from './model.js';
 
-const PROJECT = '/Users/me/Desktop/Доки ВК';
+const PROJECT = '/Users/me/Desktop/Мои заметки';
 const ref = (sessionId: string, workId = 'w-1') => ({ projectPath: PROJECT, workId, sessionId });
 const ENDED = '2026-10-13T10:00:00.000Z';
 const NONE: ReadonlySet<string> = new Set();
@@ -121,7 +121,7 @@ describe('модель острова', () => {
     const model = islandModel([work()], byRef, new Set([refKey(ref('s-02'))]), NONE, NONE);
     expect(model).toMatchObject({ working: 2, waiting: 2, done: 1, providers: ['claude', 'codex', 'glm'], active: true });
     expect(model.groups).toHaveLength(1);
-    expect(model.groups[0]).toMatchObject({ title: 'Backend', project: 'Доки ВК' });
+    expect(model.groups[0]).toMatchObject({ title: 'Backend', project: 'Мои заметки' });
     const sessions = model.groups[0]?.rows.filter((row) => row.kind === 'session') ?? [];
     expect(sessions.map((row) => row.kind === 'session' && row.ref.sessionId)).toEqual(['s-01', 's-02', 's-03', 's-04', 's-05']);
   });
@@ -316,7 +316,7 @@ describe('модель острова', () => {
 
   it('sessionLabels — подписи сессий для шапки карточки', () => {
     const labels = sessionLabels([work()]);
-    expect(labels.get(refKey(ref('s-02')))).toEqual({ session: 'S02 api', work: 'Backend', project: 'Доки ВК' });
+    expect(labels.get(refKey(ref('s-02')))).toEqual({ session: 'S02 api', work: 'Backend', project: 'Мои заметки' });
   });
 });
 

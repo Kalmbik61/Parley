@@ -78,7 +78,7 @@ const open = (entries: readonly WorkEntry[]): WorkEntry[] => entries.filter((ent
 const isArchived = (room: { archivedAt?: unknown }): boolean => typeof room.archivedAt === 'string';
 /**
  * Как назвать проект в обзоре: имя папки; если среди работ (любого статуса) есть другой проект с тем же именем папки —
- * `scanum in ~/Desktop`, где родительская папка дана с `~` вместо `home`.
+ * `acorn in ~/Desktop`, где родительская папка дана с `~` вместо `home`.
  */
 export function projectLabel(entries: readonly WorkEntry[], projectPath: string, home?: string): string {
   const name = projectName(projectPath);

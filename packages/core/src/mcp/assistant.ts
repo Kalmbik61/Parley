@@ -28,7 +28,7 @@ export const ASSISTANT_TOOLS: Tool[] = [
   {
     name: 'parley_find',
     description:
-      "Search works, projects, rooms and sessions by the person's words: names, project folders, roles, tasks and summaries. Spelling and alphabet may differ (Сканум finds scanum). include_closed also searches closed sessions and archived rooms and works.", // cyrillic-ok: пример транслита для модели
+      "Search works, projects, rooms and sessions by the person's words: names, project folders, roles, tasks and summaries. Spelling and alphabet may differ (Акорн finds acorn). include_closed also searches closed sessions and archived rooms and works.", // cyrillic-ok: пример транслита для модели
     inputSchema: {
       type: 'object',
       properties: {

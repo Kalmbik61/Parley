@@ -100,20 +100,20 @@ describe('targetsOf и resolveTarget', () => {
     expect(targetsOf(source([archived, roomArchived], {})).some((t) => t.hidden !== undefined)).toBe(false);
   });
   it('имя проекта — запасной путь к его единственной работе', () => {
-    const targets = targetsOf(source([entry('/u/scanum', 'w-1', 'Billing')], {}));
-    expect(resolveTarget(targets, 'Scanum')).toMatchObject({ target: { kind: 'work', name: 'Billing' } });
+    const targets = targetsOf(source([entry('/u/acorn', 'w-1', 'Billing')], {}));
+    expect(resolveTarget(targets, 'Acorn')).toMatchObject({ target: { kind: 'work', name: 'Billing' } });
   });
   it('название работы побеждает имя проекта другого проекта', () => {
     const targets = targetsOf(source([entry('/u/parley', 'w-1', 'Site'), entry('/u/other', 'w-2', 'Parley')], {}));
     expect(resolveTarget(targets, 'parley')).toMatchObject({ target: { kind: 'work', name: 'Parley' } });
   });
   it('проект с двумя работами — ошибка со списком', () => {
-    const targets = targetsOf(source([entry('/u/scanum', 'w-1', 'A'), entry('/u/scanum', 'w-2', 'B')], {}));
-    expect(resolveTarget(targets, 'scanum')).toMatchObject({ error: expect.stringMatching(/several works.*work:/) });
+    const targets = targetsOf(source([entry('/u/acorn', 'w-1', 'A'), entry('/u/acorn', 'w-2', 'B')], {}));
+    expect(resolveTarget(targets, 'acorn')).toMatchObject({ error: expect.stringMatching(/several works.*work:/) });
   });
   it('два проекта с одним именем папки — тоже ошибка со списком', () => {
-    const targets = targetsOf(source([entry('/a/scanum', 'w-1', 'A'), entry('/b/scanum', 'w-2', 'B')], {}));
-    expect(resolveTarget(targets, 'scanum')).toMatchObject({ error: expect.stringMatching(/several works.*work:/) });
+    const targets = targetsOf(source([entry('/a/acorn', 'w-1', 'A'), entry('/b/acorn', 'w-2', 'B')], {}));
+    expect(resolveTarget(targets, 'acorn')).toMatchObject({ error: expect.stringMatching(/several works.*work:/) });
   });
   it('скрытая цель — только по id или полному имени и с пометкой', () => {
     const only = source([roomArchived], {});
@@ -285,9 +285,9 @@ describe('overviewText', () => {
     expect(overviewText(onlyOld)).toMatch(/^No works are open in Parley right now\.\n\nAlso 1 archived work — use parley_find/);
   });
   it('две папки с одним именем — у работы родительская папка', () => {
-    const text = overviewText({ ...source([entry('/u/me/Desktop/scanum', 'w-1', 'A'), entry('/u/me/work/scanum', 'w-2', 'B')], {}), home: '/u/me' });
-    expect(text).toContain('(project scanum in ~/Desktop)');
-    expect(text).toContain('(project scanum in ~/work)');
+    const text = overviewText({ ...source([entry('/u/me/Desktop/acorn', 'w-1', 'A'), entry('/u/me/work/acorn', 'w-2', 'B')], {}), home: '/u/me' });
+    expect(text).toContain('(project acorn in ~/Desktop)');
+    expect(text).toContain('(project acorn in ~/work)');
     expect(overviewText(source([entry('/p/parley', 'w-1', 'A')], {}))).toContain('(project parley)');
   });
 });
