@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,13 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createSender } from '../pty/send.js';
+import { grokJournal } from '../../test/grok-journals.js';
+import { grokScreen } from '../../test/grok-screens.js';
 import { createGrokJournalSessions } from './journal-session.js';
 
 const ref: SessionRef = { projectPath: '/p', workId: 'w-0001', sessionId: 's-01' };
-const ID = '550e07a8-a977-4be6-aa4e-6ec59c56fd01';
-const cwd = '/tmp/grok-probe/project';
-const read = (file: string) => readFileSync(new URL(`fixtures/${file}`, import.meta.url), 'utf8');
-const screen = (name: string) => read(`screens/${name}.txt`).split('\n').map(line => line.trimEnd());
+const ID = '00000000-0000-4000-8000-000000000001';
+const cwd = '/work/project';
+const screen = grokScreen;
 
 let home: string;
 beforeEach(async () => { home = await mkdtemp(path.join(tmpdir(), 'parley-grok-session-')); });
@@ -87,9 +87,10 @@ const call = (kind: string, name: string, ts?: string) =>
   update('tool_call', { toolCallId: `call-${name}`, title: name, _meta: { 'x.ai/tool': { kind, name } } }, ts);
 
 describe('activity of a native Grok conversation', () => {
-  it('follows the recorded interactions: working, blocked on the question, the plan and the real permission, free after turns', async () => {
+  it('follows the interactions: working, blocked on the question, the plan and the real permission, free after turns', async () => {
     const h = harness(Date.parse('2026-12-05T19:37:00.000Z'));
-    const records = (['updates', 'events'] as const).flatMap(file => read(`journals/interactions/${file}.jsonl`).trim().split('\n')
+    const journal = grokJournal('interactions', ID);
+    const records = (['updates', 'events'] as const).flatMap(file => journal[file]
       .map(line => {
         const row = JSON.parse(line) as { ts?: string; timestamp_us?: number };
         return { file, line, at: row.ts === undefined ? row.timestamp_us! / 1000 : Date.parse(row.ts) };

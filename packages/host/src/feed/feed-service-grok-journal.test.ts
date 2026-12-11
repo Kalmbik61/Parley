@@ -1,9 +1,11 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FeedItem } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { grokJournal } from '../../test/grok-journals.js';
+import { grokScreen } from '../../test/grok-screens.js';
 import { fakeClient, fakeFeedDeps, REF, silentLog, type FakeFeedDeps } from '../../test/feed-fakes.js';
 import { createGrokJournalSessions } from '../grok/journal-session.js';
 import type { PtyManager } from '../pty/pty-manager.js';
@@ -11,14 +13,14 @@ import { createFeedService, type FeedService } from './feed-service.js';
 import { readGrokFeed, writeGrokFeed } from './grok-feed.js';
 
 const IDS = {
-  'two-turns': 'f3e932e2-0c8d-4120-ae5a-5159659e9ca8',
-  interactions: '550e07a8-a977-4be6-aa4e-6ec59c56fd01',
-  'paste-cancel': '8f705a77-ec20-4b0f-8ccc-4dce573b9a3b',
+  'two-turns': '00000000-0000-4000-8000-000000000002',
+  interactions: '00000000-0000-4000-8000-000000000001',
+  'paste-cancel': '00000000-0000-4000-8000-000000000003',
   // two-turns continued by a second process of the same conversation.
-  resumed: 'f3e932e2-0c8d-4120-ae5a-5159659e9ca8',
+  resumed: '00000000-0000-4000-8000-000000000002',
 } as const;
 type Name = keyof typeof IDS;
-const cwd = '/tmp/grok-probe/project';
+const cwd = '/work/project';
 
 let root: string;
 const services: FeedService[] = [];
@@ -44,19 +46,20 @@ function secondProcess(file: 'updates.jsonl' | 'events.jsonl'): string {
   const text = (value: string) => ({ content: { type: 'text', text: value } });
   const asked = (value: string, promptIndex: number) => ({ ...text(value), _meta: { promptIndex } });
   const call = { toolCallId: 'call-resumed', title: 'Execute `echo resumed`' };
-  return row(1, 'user_message_chunk', asked('third prompt', 2), earlier(3))
-    + row(2, 'agent_message_chunk', text('third answer'), earlier(34))
-    + row(3, 'tool_call', { ...call, rawInput: { command: 'echo resumed' } }, earlier(55))
-    + row(4, 'tool_call_update', { toolCallId: call.toolCallId, status: 'completed', rawOutput: 'resumed' }, earlier(57))
+  return row(1, 'user_message_chunk', asked('third prompt', 2), earlier(1))
+    + row(2, 'agent_message_chunk', text('third answer'), earlier(2))
+    + row(3, 'tool_call', { ...call, rawInput: { command: 'echo resumed' } }, earlier(6))
+    + row(4, 'tool_call_update', { toolCallId: call.toolCallId, status: 'completed', rawOutput: 'resumed' }, earlier(7))
     + row(5, 'agent_message_chunk', text('third tail'), chunk)
-    + row(6, 'turn_completed', { stop_reason: 'end_turn' }, earlier(39))
-    + row(7, 'user_message_chunk', asked('fourth prompt', 3), earlier(41))
+    + row(6, 'turn_completed', { stop_reason: 'end_turn' }, earlier(3))
+    + row(7, 'user_message_chunk', asked('fourth prompt', 3), earlier(4))
     + row(8, 'agent_message_chunk', text('fourth answer'), chunk)
-    + row(9, 'turn_completed', { stop_reason: 'end_turn' }, earlier(83));
+    + row(9, 'turn_completed', { stop_reason: 'end_turn' }, earlier(10));
 }
 
 const recorded = async (name: Name, file: 'updates.jsonl' | 'events.jsonl') => {
-  const stored = await readFile(new URL(`../grok/fixtures/journals/${name === 'resumed' ? 'two-turns' : name}/${file}`, import.meta.url), 'utf8');
+  const rows = grokJournal(name === 'resumed' ? 'two-turns' : name, IDS[name])[file === 'events.jsonl' ? 'events' : 'updates'];
+  const stored = rows.map(row => row + '\n').join('');
   return name === 'resumed' ? stored + secondProcess(file) : stored;
 };
 const home = () => path.join(root, 'grok-home');
@@ -108,7 +111,7 @@ const items = async (feed: FeedService) => (await feed.snapshot(ref())).items;
 const of = <K extends FeedItem['kind']>(list: readonly FeedItem[], kind: K) =>
   list.filter((item): item is Extract<FeedItem, { kind: K }> => item.kind === kind);
 
-it('loads two recorded turns with exact prompts, texts and tool rows', async () => {
+it('loads two turns with exact prompts, texts and tool rows', async () => {
   await copy('two-turns');
   const list = await items(service(IDS['two-turns']).feed);
   expect(of(list, 'prompt').map(item => item.text)).toEqual([
@@ -126,7 +129,7 @@ it('loads two recorded turns with exact prompts, texts and tool rows', async () 
   expect(list[0]!.at).toBe('2026-12-05T19:35:56.493Z');
 });
 
-it('loads the recorded interactions with the written file as a diff and every turn closed', async () => {
+it('loads the interactions with the written file as a diff and every turn closed', async () => {
   await copy('interactions');
   const list = await items(service(IDS.interactions).feed);
   expect(of(list, 'prompt').map(item => item.text)[0]).toBe(
@@ -134,12 +137,12 @@ it('loads the recorded interactions with the written file as a diff and every tu
   expect(of(list, 'prompt')).toHaveLength(4);
   expect(of(list, 'turn')).toHaveLength(4);
   expect(of(list, 'tool').some(item => item.status === 'running')).toBe(false);
-  const write = of(list, 'tool').find(item => item.name === 'Write `/tmp/grok-probe/project/probe.txt`');
+  const write = of(list, 'tool').find(item => item.name === 'Write `/work/project/probe.txt`');
   expect(write?.patch?.flatMap(hunk => hunk.lines)).toContain('+hello');
   expect(of(list, 'text').map(item => item.text)).toEqual(expect.arrayContaining(['Blue', 'HTTP/2 200']));
 });
 
-it('marks the cancelled turn of the recorded paste as interrupted and keeps the pasted newline', async () => {
+it('marks the cancelled turn of the paste as interrupted and keeps the pasted newline', async () => {
   await copy('paste-cancel');
   const list = await items(service(IDS['paste-cancel']).feed);
   expect(of(list, 'prompt')[0]!.text).toBe('Reply with exactly: LINE-A\nthen on a second line: LINE-B');
@@ -343,8 +346,7 @@ it('keeps two blocks of one prompt, less than a second apart, as one prompt', as
 
 it('closes a turn the TUI abandoned as interrupted and ignores the records written when the process exits', async () => {
   const id = IDS['two-turns'];
-  const view = (await readFile(new URL('../grok/fixtures/screens/prompt-restored-after-interrupt.txt', import.meta.url), 'utf8'))
-    .split('\n').map(row => row.trimEnd());
+  const view = grokScreen('prompt-restored-after-interrupt');
   const stamp = new Date().toISOString();
   await writeJournal(id, update('user_message_chunk', { content: { type: 'text', text: 'Count to 300' }, _meta: { promptIndex: 2 } }, 1) ,
     JSON.stringify({ ts: stamp, type: 'turn_started', turn_number: 2 }) + '\n');

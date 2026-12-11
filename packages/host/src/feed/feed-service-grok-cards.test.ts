@@ -1,21 +1,20 @@
-import { readFileSync } from 'node:fs';
-import { appendFile, copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FeedCard, FeedDecision, FeedItem } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { grokJournal, PLAN_MD } from '../../test/grok-journals.js';
+import { grokScreen } from '../../test/grok-screens.js';
 import { fakeFeedDeps, REF, silentLog } from '../../test/feed-fakes.js';
 import { createGrokJournalSessions, type GrokJournalSessions } from '../grok/journal-session.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createFeedService, type FeedService } from './feed-service.js';
 
-const ID = '550e07a8-a977-4be6-aa4e-6ec59c56fd01';
-const cwd = '/tmp/grok-probe/project';
+const ID = '00000000-0000-4000-8000-000000000001';
+const cwd = '/work/project';
 const STARTED = Date.parse('2026-12-05T19:37:00.000Z');
-const fixture = (file: string) => new URL(`../grok/fixtures/${file}`, import.meta.url);
-const read = (file: string) => readFileSync(fixture(file), 'utf8');
-const screen = (name: string) => read(`screens/${name}.txt`).split('\n').map(line => line.trimEnd());
+const screen = grokScreen;
 const idle = screen('idle-after-turn');
 
 let root: string;
@@ -37,7 +36,7 @@ async function write(updates: string[], events: string[] = []) {
 }
 const plan = async () => {
   await mkdir(dir(), { recursive: true });
-  await copyFile(fixture('journals/interactions/plan.md'), path.join(dir(), 'plan.md'));
+  await writeFile(path.join(dir(), 'plan.md'), PLAN_MD);
 };
 
 /** The feed and the journal reading of a native Grok TUI whose screen and input the test drives. */
@@ -87,13 +86,14 @@ function live(options: { confirmMs?: number } = {}) {
   };
 }
 
-const records = (['updates', 'events'] as const).flatMap(file => read(`journals/interactions/${file}.jsonl`).trim().split('\n')
+const interactions = grokJournal('interactions', ID);
+const records = (['updates', 'events'] as const).flatMap(file => interactions[file]
   .map(line => {
     const row = JSON.parse(line) as { ts?: string; timestamp_us?: number };
     return { file, line, at: row.ts === undefined ? row.timestamp_us! / 1000 : Date.parse(row.ts) };
   }));
 
-/** Replays the recorded interactions up to a moment, events before updates. */
+/** Replays the interactions of the journal up to a moment, events before updates. */
 function player(session: ReturnType<typeof live>) {
   let written = 0;
   return async (time: string) => {
@@ -115,7 +115,7 @@ const MOMENTS = {
   permission: ['19:40:16.500', 'permission-dialog'],
 } as const;
 
-/** A live session standing at one of the recorded dialogs, with its answerable card. */
+/** A live session standing at one of the dialogs of the journal, with its answerable card. */
 async function at(kind: keyof typeof MOMENTS, options: { confirmMs?: number } = {}) {
   await plan();
   const session = live(options);
@@ -132,7 +132,7 @@ async function at(kind: keyof typeof MOMENTS, options: { confirmMs?: number } = 
 }
 
 describe('cards of a native Grok conversation', () => {
-  it('shows the recorded question, plan and permission while they wait and closes each with its journal receipt', async () => {
+  it('shows the question, plan and permission while they wait and closes each with its journal receipt', async () => {
     await plan();
     const session = live();
     session.start();
@@ -282,7 +282,7 @@ describe('answers from Chat', () => {
     const line = (type: string, extra: Record<string, unknown> = {}) => JSON.stringify({ ts: '2026-12-05T19:40:16.000Z', type, ...extra });
     await write([], [line('turn_started'), line('permission_requested', { tool_name: 'run_terminal_command' })]);
     const early = await session.pending('terminal');
-    await write(records.filter(r => r.file === 'updates' && r.line.includes('call-4fb36df5') && !r.line.includes('"completed"'))
+    await write(records.filter(r => r.file === 'updates' && r.line.includes('call-curl-1') && !r.line.includes('"completed"'))
       .map(r => r.line));
     const known = await vi.waitFor(() => session.pending('window'), { timeout: 4000 });
     expect((await session.cards()).filter(card => card.state === 'pending')).toHaveLength(1);
@@ -351,10 +351,7 @@ describe('forms Chat does not answer', () => {
 // Grok 1.0.97 asks for a Parley tool with `Allow (Parley) Get Map?` (live check, finding 3): the permission is for
 // `use_tool`, the tool itself is named by the call.
 describe('permission of an MCP tool', () => {
-  const mcp = (file: 'updates' | 'events') => read(`journals/mcp-permission/${file}.jsonl`).trim()
-    .replaceAll('312d8d1f-4475-46a6-8fe4-b982a78f9904', ID).split('\n');
-  const updates = mcp('updates');
-  const events = mcp('events');
+  const { updates, events } = grokJournal('mcp-permission', ID);
   /** Up to the request: the call and `permission_requested`; the rest is what the answer brings. */
   const asked = events.findIndex(line => line.includes('permission_requested')) + 1;
   const options = [{ name: 'Always allow: (Parley) Get Map', kind: 'allow_always' }, { name: 'Yes', kind: 'allow_once' },

@@ -1,7 +1,8 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { grokJournal } from '../../test/grok-journals.js';
 import { createGrokJournal, findGrokConversation, type GrokJournalBatch } from './journal.js';
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
@@ -120,14 +121,17 @@ describe('createGrokJournal', () => {
     expect(texts(await batchOf(createGrokJournal({ home, cwd, sessionId }, { seedMaxBytes })))).toEqual(['last']);
   });
 
-  it('reads a recorded journal whole', async () => {
-    const recorded = new URL('./fixtures/journals/two-turns/', import.meta.url);
-    const id = 'f3e932e2-0c8d-4120-ae5a-5159659e9ca8';
+  it('reads a journal of two turns whole', async () => {
+    const id = '00000000-0000-4000-8000-000000000002';
+    const rows = grokJournal('two-turns', id);
     const target = path.join(home, 'sessions', encodeURIComponent(cwd), id);
     await mkdir(target, { recursive: true });
-    for (const name of ['updates.jsonl', 'events.jsonl']) await writeFile(path.join(target, name), await readFile(new URL(name, recorded)));
+    await writeFile(path.join(target, 'updates.jsonl'), rows.updates.map(row => row + '\n').join(''));
+    await writeFile(path.join(target, 'events.jsonl'), rows.events.map(row => row + '\n').join(''));
     const batch = await batchOf(createGrokJournal({ home, cwd, sessionId: id }));
-    expect(batch.updates).toHaveLength(21);
-    expect(batch.events).toHaveLength(82);
+    expect(batch.updates).toHaveLength(rows.updates.length);
+    expect(batch.events).toHaveLength(rows.events.length);
+    expect(batch.updates.filter(({ frame }) => frame.update.sessionUpdate === 'turn_completed')).toHaveLength(2);
+    expect(batch.events.filter(event => event.type === 'turn_ended')).toHaveLength(2);
   });
 });
