@@ -41,7 +41,7 @@ import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent
 import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
 import { createServicePages } from './browser/service-pages.js';
-import { createPageHost, electronShell } from './browser/page-host.js';
+import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
 import { createPageFeed, type PageFeed } from './browser/page-feed.js';
 import { createHumanPages } from './browser/human-pages.js';
 import { desktopPagesPath, openPageStore } from './browser/page-store.js';
@@ -475,10 +475,16 @@ if (!gotLock) {
     // каждого гостя — до стража, тот подключает гостя на web-contents-created. Пачки — окну-хозяину гостя. Создаётся
     // до выбора элемента: Select берёт у него снимок, роль и React (спека 3.8).
     const inspector = createInspector({ fromId: (id) => webContents.fromId(id) ?? null });
-    forwardBatches(inspector, (id) => webContents.fromId(id) ?? null);
     // HTTP basic-auth гостей: пара из адреса — только память; запрос логина идёт окну-хозяину гостя (страж подписывает гостя).
     // Запросы страниц сервиса окну-хозяину не уходят (его нет): отвечать на них вправе только главное окно.
     const mainContents = () => mainWindow?.webContents ?? null;
+    // Получатель событий гостя: у `<webview>` — окно-хозяин, у страницы сервиса — главное окно. `service` создаётся ниже,
+    // позже `forwardBatches`: замыкание читает его при вызове; без страниц сервиса получатель прежний, `hostWebContents`.
+    const eventTargetOf = (guest: WebContents): WebContents | null =>
+      service === null
+        ? (guest.hostWebContents ?? null)
+        : eventTarget(guest, { isServicePage: (id) => service.host.isServicePage(id), mainWindow: mainContents });
+    forwardBatches(inspector, (id) => webContents.fromId(id) ?? null, eventTargetOf);
     const basicAuth = createBasicAuth({ mainWindow: mainContents });
     // Клиентский сертификат гостей (SSO с mTLS): выбирает человек в слое над вкладкой; с галочкой выбор лежит в файле
     // (отпечаток по `хост:порт`), без неё его помнит сам Chromium до выхода. Страж подписывает гостя и передаёт модулю событие.
@@ -995,8 +1001,11 @@ if (!gotLock) {
         cropRect: (png, rect) => nativeImage.createFromBuffer(png).crop(rect).toPNG(),
       },
       inGuest: (guest, code) => guest.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code }]),
-      // У страницы сервиса окна-хозяина нет: отметка никуда не уходит.
-      activity: (e) => webContents.fromId(e.webContentsId)?.hostWebContents?.send('browser:agent-activity', e),
+      // У страницы сервиса хозяина нет: отметка уходит главному окну.
+      activity: (e) => {
+        const guest = webContents.fromId(e.webContentsId);
+        if (guest !== undefined) eventTargetOf(guest)?.send('browser:agent-activity', e);
+      },
       agentWindow,
     } satisfies Omit<AgentOpsDeps, 'pages'>;
     // Вкладку агента ставит окно (спека браузера 3.7): место, предел, повтор страницы и тост — его дело. Окно, у которого

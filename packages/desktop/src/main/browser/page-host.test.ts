@@ -4,7 +4,7 @@ import type { WebContents, WebPreferences } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import { sanitizeWebviewAttach } from './guard.js';
-import { createPageHost, type PageHostDeps } from './page-host.js';
+import { createPageHost, eventTarget, type PageHostDeps } from './page-host.js';
 
 // Настоящее окно (`electronShell`) нужно только в Electron: тесты подставляют свою оболочку.
 vi.mock('electron', () => ({ BaseWindow: class {}, WebContentsView: class {} }));
@@ -375,5 +375,38 @@ describe('жизнь страницы сервиса', () => {
     const page = await t.create();
     page.resize({ width: 1280, height: 800 });
     expect(t.setBounds.mock.calls).toEqual([[{ width: 1280, height: 800 }]]);
+  });
+});
+
+describe('eventTarget (кому слать события гостя)', () => {
+  /** Подставной `webContents`: `destroyed` — признак уничтоженного окна. */
+  const contents = (extra: object = {}, destroyed = false): WebContents => ({ id: 1, isDestroyed: () => destroyed, ...extra }) as unknown as WebContents;
+  const main = contents({ id: 100 });
+
+  it('гость <webview> — его окно-хозяин, даже если сервис знает страницы', () => {
+    const owner = contents({ id: 50 });
+    const guest = contents({ id: 7, hostWebContents: owner });
+    expect(eventTarget(guest, { isServicePage: () => false, mainWindow: () => main })).toBe(owner);
+  });
+
+  it('страница сервиса — главное окно', () => {
+    const guest = contents({ id: 7 });
+    expect(eventTarget(guest, { isServicePage: (id) => id === 7, mainWindow: () => main })).toBe(main);
+  });
+
+  it('главного окна нет или оно уничтожено — null', () => {
+    const guest = contents({ id: 7 });
+    expect(eventTarget(guest, { isServicePage: () => true, mainWindow: () => null })).toBeNull();
+    expect(eventTarget(guest, { isServicePage: () => true, mainWindow: () => contents({ id: 100 }, true) })).toBeNull();
+  });
+
+  it('окно-хозяин <webview> уничтожено — null', () => {
+    const guest = contents({ id: 7, hostWebContents: contents({ id: 50 }, true) });
+    expect(eventTarget(guest, { isServicePage: () => false, mainWindow: () => main })).toBeNull();
+  });
+
+  it('посторонний webContents без хозяина — null', () => {
+    const stranger = contents({ id: 9 });
+    expect(eventTarget(stranger, { isServicePage: () => false, mainWindow: () => main })).toBeNull();
   });
 });

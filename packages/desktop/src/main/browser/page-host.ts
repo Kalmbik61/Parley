@@ -139,3 +139,15 @@ export function electronShell(webPreferences: WebPreferences, size: { width: num
     },
   };
 }
+
+/**
+ * Кому слать события гостя. У `<webview>` — окну-хозяину (`hostWebContents`); у страницы сервиса хозяина нет, её
+ * события получает текущее главное окно. Уничтоженное окно и гость, которого не знает ни то, ни другое, — `null`.
+ */
+export function eventTarget(
+  guest: WebContents,
+  deps: { isServicePage(id: number): boolean; mainWindow(): WebContents | null },
+): WebContents | null {
+  const target = deps.isServicePage(guest.id) ? deps.mainWindow() : (guest.hostWebContents ?? null);
+  return target === null || target.isDestroyed() ? null : target;
+}

@@ -652,11 +652,20 @@ export function createInspector(deps: {
   };
 }
 
-/** Пачки — окну-хозяину гостя событием `browser:devtools`, как favicon и `browser:open-tab` (`guard.ts`). */
-export function forwardBatches(inspector: Pick<Inspector, 'onBatch'>, fromId: (id: number) => WebContents | null): () => void {
+/**
+ * Пачки — окну-хозяину гостя событием `browser:devtools`, как favicon и `browser:open-tab` (`guard.ts`). `target` —
+ * необязательная замена хозяина (у страницы сервиса его нет): без неё получатель прежний, `guest.hostWebContents`;
+ * с ней — тот, кого она назвала, а при `null` пачка не уходит никуда.
+ */
+export function forwardBatches(
+  inspector: Pick<Inspector, 'onBatch'>,
+  fromId: (id: number) => WebContents | null,
+  target?: (guest: WebContents) => WebContents | null,
+): () => void {
   return inspector.onBatch((batch) => {
     const guest = fromId(batch.webContentsId);
     if (guest === null || guest.isDestroyed()) return;
-    guest.hostWebContents?.send('browser:devtools', batch);
+    const receiver = target === undefined ? guest.hostWebContents : target(guest);
+    receiver?.send('browser:devtools', batch);
   });
 }
