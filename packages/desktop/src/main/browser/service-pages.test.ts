@@ -1327,7 +1327,7 @@ describe('реестр сервиса: состояние страницы дл�
     expect(pages.stateOf(WORK, page.id)).toMatchObject({ url: `${SITE}/b`, loadError: null });
   });
 
-  it('stateOf: значок гостя; переход в том же документе его держит, did-navigate и выгрузка сбрасывают; значок прежнего гостя не берётся', async () => {
+  it('stateOf: значок гостя; переход в том же документе его держит, выгрузка сбрасывает; значок прежнего гостя не берётся', async () => {
     const { pages, host } = setup();
     const { page, record } = await opened(pages);
     const first = host.create.mock.calls[0]![0];
@@ -1335,16 +1335,43 @@ describe('реестр сервиса: состояние страницы дл�
     first.favicon(ICON);
     host.guests[0]!.emit('did-navigate-in-page', {}, `${SITE}/a#b`, true);
     expect(pages.stateOf(WORK, page.id)?.favicon).toBe(ICON);
-    host.guests[0]!.emit('did-navigate', {}, `${SITE}/b`);
-    expect(pages.stateOf(WORK, page.id)?.favicon).toBeNull();
-
-    first.favicon(ICON);
     fail(host.guests[0]!);
     pages.unload(WORK, page.id);
     expect(pages.stateOf(WORK, page.id)).toMatchObject({ favicon: null, loadError: null });
     await pages.ensureLive(record, signal());
     first.favicon(ICON);
     expect(pages.stateOf(WORK, page.id)).toMatchObject({ webContentsId: 101, favicon: null, loadError: null });
+  });
+
+  it.each([
+    ['другой адрес того же origin', `${SITE}/b?2`],
+    ['тот же адрес ещё раз (перезагрузка)', `${SITE}/a`],
+  ])('значок переживает переход внутри сайта: %s', async (_name, url) => {
+    const { pages, host } = setup();
+    const { page } = await opened(pages);
+    host.create.mock.calls[0]![0].favicon(ICON);
+    fail(host.guests[0]!);
+
+    host.guests[0]!.emit('did-navigate', {}, url);
+    // Ошибка загрузки уходит на любом переходе, значок — нет.
+    expect(pages.stateOf(WORK, page.id)).toMatchObject({ url, favicon: ICON, loadError: null });
+    host.guests[0]!.emit('did-navigate', {}, url);
+    expect(pages.stateOf(WORK, page.id)?.favicon).toBe(ICON);
+  });
+
+  it.each([
+    ['другой порт', 'http://127.0.0.1:9999/a'],
+    ['другая схема', 'https://127.0.0.1:5173/a'],
+    ['другой хост', 'http://localhost:5173/a'],
+    ['about:blank', 'about:blank'],
+    ['неразбираемый адрес', 'не адрес'],
+  ])('значок сбрасывается, когда сайт сменился: %s', async (_name, url) => {
+    const { pages, host } = setup();
+    const { page } = await opened(pages);
+    host.create.mock.calls[0]![0].favicon(ICON);
+
+    host.guests[0]!.emit('did-navigate', {}, url);
+    expect(pages.stateOf(WORK, page.id)?.favicon).toBeNull();
   });
 
   it.each([

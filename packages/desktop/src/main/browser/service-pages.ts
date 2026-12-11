@@ -19,7 +19,7 @@ import { workKey as workKeyOf } from '../../shared/work-keys.js';
 import { AgentOpError } from './agent-errors.js';
 import type { PageRestart } from './agent-ops.js';
 import { accessiblePage, byAgentId, entitled, noPage, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
-import type { BasicAuth } from './basic-auth.js';
+import { originOf, type BasicAuth } from './basic-auth.js';
 import type { Emulation } from './emulation.js';
 import type { PageHost, ServicePage } from './page-host.js';
 import type { PageStore, StoredPage } from './page-store.js';
@@ -303,8 +303,11 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     // `did-navigate` бывает только у главного кадра.
     contents.on('did-navigate', (_event, url) => {
       if (!current()) return;
-      // Значок и ошибка были у прежнего документа.
-      entry.favicon = null;
+      // Значок держится, пока сайт тот же: `page-favicon-updated` приходит, только когда список значков документа отличается
+      // от прежнего (замер в Electron 44.4.5), и после перехода внутри сайта или перезагрузки его никто не вернул бы.
+      const origin = originOf(url);
+      if (origin === null || origin !== originOf(record.lastUrl)) entry.favicon = null;
+      // Ошибка была у прежнего документа.
       entry.loadError = null;
       navigated(url);
     });
