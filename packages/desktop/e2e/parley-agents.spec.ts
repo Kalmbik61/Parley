@@ -237,12 +237,12 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.locator('[data-invalid="missing-frontmatter"]')).toHaveText('broken.md — the header between --- lines is missing');
     await snapBoth(electronApp, window, 'list');
 
-    // ── 3. Новый агент открывает AgentStart; готовы режимы reads и session, шаблона режима own (Bug fixer) нет ──
+    // ── 3. Новый агент открывает AgentStart; готовы все три режима (own — с этапа 11), шаблон режима own (Bug fixer) есть ──
     await window.locator('[data-new-agent]').click();
     await expect(window.locator('[data-agent-start]')).toBeVisible();
-    await expect(window.locator('[data-template]')).toHaveCount(5);
+    await expect(window.locator('[data-template]')).toHaveCount(6);
     await expect(window.locator('[data-template="code-reviewer"]')).toBeVisible();
-    await expect(window.locator('[data-template="bug-fixer"]')).toHaveCount(0);
+    await expect(window.locator('[data-template="bug-fixer"]')).toBeVisible();
     await snapAudit(electronApp, window, 'start');
     // Над примерами блок «Describe it», и при 800×500 «Blank agent» — под прокруткой: до кнопки можно докрутить, она видна целиком.
     await window.locator('[data-blank-agent]').scrollIntoViewIfNeeded();
