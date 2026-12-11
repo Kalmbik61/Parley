@@ -2969,6 +2969,35 @@ describe('страницы сервиса: гость моста и раскла
     expect(await found).toEqual({ matches: 2, active: 1 });
   });
 
+  it('open-devtools: страница сервиса — отдельным окном (detach), гость webview — без аргументов', async () => {
+    const page = fakeBrowserContents(20, 'window');
+    const guest = fakeBrowserContents(7, 'webview');
+    const pages = fakeServicePages();
+    pages.isPage.mockImplementation((id) => id === 20);
+    const { ipcMain } = setup({ pages, webContents: new Map<number, unknown>([[20, page], [7, guest]]) });
+
+    await ipcMain.invoke('browser:open-devtools', 20);
+    expect(page.openDevTools.mock.calls).toEqual([[{ mode: 'detach' }]]);
+
+    await ipcMain.invoke('browser:open-devtools', 7);
+    expect(guest.openDevTools.mock.calls).toEqual([[]]);
+  });
+
+  it('zoom и stop-find принимают страницу сервиса: шаг 1 — getZoomLevel()+1, шаг 0 — 0, stop-find — clearSelection', async () => {
+    const page = fakeBrowserContents(20, 'window');
+    const pages = fakeServicePages();
+    pages.isPage.mockImplementation((id) => id === 20);
+    const { ipcMain } = setup({ pages, webContents: new Map<number, unknown>([[20, page]]) });
+
+    await ipcMain.invoke('browser:zoom', 20, 1);
+    expect(page.setZoomLevel).toHaveBeenLastCalledWith(2);
+    await ipcMain.invoke('browser:zoom', 20, 0);
+    expect(page.setZoomLevel).toHaveBeenLastCalledWith(0);
+
+    await ipcMain.invoke('browser:stop-find', 20);
+    expect(page.stopFindInPage.mock.calls).toEqual([['clearSelection']]);
+  });
+
   it('без страниц сервиса тот же webContents — не гость', async () => {
     const page = fakeBrowserContents(20, 'window');
     const { ipcMain } = setup({ webContents: new Map<number, unknown>([[20, page]]) });

@@ -1041,7 +1041,10 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(
     'browser:open-devtools',
     withIpcError(async (_event, id: unknown) => {
-      browserGuest(browser, id).openDevTools();
+      const guest = browserGuest(browser, id);
+      // Окно страницы сервиса скрыто: пристыкованные DevTools человек не увидел бы — открываем отдельным окном.
+      if (browser.pages?.isPage(guest.id) === true) guest.openDevTools({ mode: 'detach' });
+      else guest.openDevTools();
     }),
   );
 
