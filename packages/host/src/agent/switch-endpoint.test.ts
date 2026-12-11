@@ -39,12 +39,12 @@ describe('switchRequestDenial (права на просьбу, спека зам
   });
 
   it('отказ: чужой, участник без роли ведущего, закрытая и неизвестная цель', () => {
-    expect(switchRequestDenial(mapOf(), 's-01', 's-02')).toMatch(/only the parent/);
+    expect(switchRequestDenial(mapOf(), 's-01', 's-02')).toMatch(/only the creator/);
     const plain = mapOf((m) => { addRoom(m, { title: 'r', creator: 'human', members: ['s-01', 's-02', 's-03'], lead: 's-03' }, T0); });
-    expect(switchRequestDenial(plain, 's-01', 's-02')).toMatch(/only the parent/);
+    expect(switchRequestDenial(plain, 's-01', 's-02')).toMatch(/only the creator/);
     // Ведущий есть, но цель в его комнате не участник.
     const other = mapOf((m) => { addRoom(m, { title: 'r', creator: 'human', members: ['s-01', 's-03'], lead: 's-01' }, T0); });
-    expect(switchRequestDenial(other, 's-01', 's-02')).toMatch(/only the parent/);
+    expect(switchRequestDenial(other, 's-01', 's-02')).toMatch(/only the creator/);
     const closed = mapOf((m) => { m.sessions[1]!.lifecycle = 'closed'; });
     expect(switchRequestDenial(closed, 's-02', 's-02')).toMatch(/closed/);
     expect(switchRequestDenial(mapOf(), 's-01', 's-99')).toMatch(/not in this workspace/);
@@ -98,7 +98,7 @@ describe('agent switch endpoint', () => {
     const { post, ask } = await setup(mapOf());
     const body = JSON.parse((await post(args)).body);
     expect(body).toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(body.error.message).toContain('only the parent');
+    expect(body.error.message).toContain('only the creator');
     expect(ask).not.toHaveBeenCalled();
   });
 

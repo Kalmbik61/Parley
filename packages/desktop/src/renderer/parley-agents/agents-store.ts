@@ -4,11 +4,17 @@
  */
 import { create } from 'zustand';
 import type { UseBoundStore, StoreApi } from 'zustand';
-import type { AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
+import { refKey, type SessionRef } from '@parley/protocol';
+import type { AgentMode, AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
+import { useWorksStore } from '../store/works.js';
 
 export type AgentsBridge = Pick<ParleyBridge, 'call' | 'on'>;
 export type AgentsStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+type BuilderState =
+  | { status: 'waiting' | 'missing'; ref: SessionRef }
+  | { status: 'found'; ref: SessionRef; proposal: AgentProposalView };
 
 export interface ParleyAgentsState {
   supported: boolean;
@@ -16,10 +22,16 @@ export interface ParleyAgentsState {
   dir: string | null;
   agents: AgentSummary[];
   invalid: Array<{ file: string; code: string }>;
+  /** Режимы, которые хост считает готовыми к созданию агента; старый хост не шлёт — fallback ['reads']. */
+  modesReady: AgentMode[];
   /** Запуски, новые первыми — как их отдаёт `agents.runs`. */
   runs: AgentRunView[];
   /** Последнее чтение запусков не удалось: список может быть устаревшим. */
   runsFailed: boolean;
+  /** Общая выдача активности, новые первыми, и независимые от её лимита счётчики. */
+  activity: ParleyAgentsMethodResults['agents.activity'] | null;
+  loadActivity(bridge: AgentsBridge): Promise<void>;
+  clearActivity(): void;
   /** Расписания в порядке хоста и расход автономного времени за сутки; `budget` — `null`, пока ответа не было. */
   schedules: ScheduleView[];
   budget: ParleyAgentsMethodResults['agents.schedules']['budget'] | null;
@@ -27,6 +39,10 @@ export interface ParleyAgentsState {
   schedulesFailed: boolean;
   /** Предложения агентов, как их отдаёт `agents.proposals`; пусты, пока ответа не было или у хоста нет метода. */
   proposals: AgentProposalView[];
+  /** Ожидание переживает переход во вкладку сессии, если builder задал вопрос. */
+  builder: BuilderState | null;
+  watchBuilder(bridge: AgentsBridge, ref: SessionRef): void;
+  clearBuilder(): void;
   load(bridge: AgentsBridge): Promise<void>;
   /** Чтение предложений: отказ — пустой список без ошибки на экране (хост старше окна). */
   loadProposals(bridge: AgentsBridge): Promise<void>;
@@ -43,8 +59,10 @@ export interface ParleyAgentsState {
 /** Номер последнего запроса: ответ с другим номером запоздал и отбрасывается. */
 let lastRequest = 0;
 let lastRunsRequest = 0;
+let lastActivityRequest = 0;
 let lastSchedulesRequest = 0;
 let lastProposalsRequest = 0;
+let builderWatch: AbortController | null = null;
 
 export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = create<ParleyAgentsState>((set, get) => ({
   supported: false,
@@ -52,12 +70,31 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   dir: null,
   agents: [],
   invalid: [],
+  modesReady: ['reads'],
   runs: [],
   runsFailed: false,
+  activity: null,
   schedules: [],
   budget: null,
   schedulesFailed: false,
   proposals: [],
+  builder: null,
+  watchBuilder: (bridge, ref) => {
+    builderWatch?.abort();
+    const watch = new AbortController();
+    builderWatch = watch;
+    set({ builder: { status: 'waiting', ref } });
+    void waitForBuilderProposal(bridge, ref, watch.signal).then(proposal => {
+      if (watch.signal.aborted) return;
+      builderWatch = null;
+      set({ builder: proposal === null ? { status: 'missing', ref } : { status: 'found', ref, proposal } });
+    });
+  },
+  clearBuilder: () => {
+    builderWatch?.abort();
+    builderWatch = null;
+    set({ builder: null });
+  },
   load: async (bridge) => {
     const id = ++lastRequest;
     // Прежний список остаётся на экране, пока читается новый: «loading» только у первого чтения.
@@ -65,7 +102,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
     try {
       const result = await bridge.call('agents.list', {});
       if (id !== lastRequest) return;
-      set({ status: 'ready', dir: result.dir, agents: result.agents, invalid: result.invalid });
+      set({ status: 'ready', dir: result.dir, agents: result.agents, invalid: result.invalid, modesReady: result.modesReady ?? ['reads'] });
     } catch {
       if (id !== lastRequest) return;
       set({ status: 'error' });
@@ -99,6 +136,19 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
       set({ runsFailed: true });
     }
   },
+  loadActivity: async (bridge) => {
+    const id = ++lastActivityRequest;
+    try {
+      const activity = await bridge.call('agents.activity', { limit: 200 });
+      if (id === lastActivityRequest) set({ activity });
+    } catch {
+      // Сохраняем последний ответ до следующего обновления.
+    }
+  },
+  clearActivity: () => {
+    lastActivityRequest += 1;
+    set({ activity: null });
+  },
   loadSchedules: async (bridge) => {
     const id = ++lastSchedulesRequest;
     try {
@@ -123,9 +173,78 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
 
 /** Сброс к пустому состоянию; запросы в полёте после него отбрасываются. */
 export function resetParleyAgents(): void {
+  useParleyAgentsStore.getState().clearBuilder();
+  useParleyAgentsStore.getState().clearActivity();
   lastRequest += 1;
   lastRunsRequest += 1;
   lastSchedulesRequest += 1;
   lastProposalsRequest += 1;
-  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], proposals: [], runs: [], runsFailed: false, schedules: [], budget: null, schedulesFailed: false });
+  useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], modesReady: ['reads'], proposals: [], runs: [], runsFailed: false, schedules: [], budget: null, schedulesFailed: false });
+}
+
+const BUILDER_POLL_MS = 10_000;
+const BUILDER_TIMEOUT_MS = 600_000;
+
+/** Ждём только автора этой сессии. Чтение для builder не зависит от обновлений списка галереи. */
+export function waitForBuilderProposal(bridge: AgentsBridge, ref: SessionRef, signal: AbortSignal): Promise<AgentProposalView | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  const key = refKey(ref);
+  const deadline = Date.now() + BUILDER_TIMEOUT_MS;
+  const isClosed = (): boolean => {
+    const entry = useWorksStore.getState().entries.find(row => row.projectPath === ref.projectPath && row.map.work.id === ref.workId);
+    return entry?.map.sessions.some(session => session.id === ref.sessionId && session.lifecycle === 'closed') === true;
+  };
+
+  return new Promise(resolve => {
+    let finished = false;
+    let readsInFlight = 0;
+    let queued = false;
+    let closing = false;
+
+    const finish = (proposal: AgentProposalView | null): void => {
+      if (finished) return;
+      finished = true;
+      clearInterval(poll);
+      clearTimeout(timeout);
+      offActivity();
+      offWorks();
+      signal.removeEventListener('abort', abort);
+      resolve(proposal);
+    };
+    const abort = (): void => finish(null);
+
+    const refresh = async (final = false, scheduled = false): Promise<void> => {
+      if (finished || closing) return;
+      if (Date.now() >= deadline) { finish(null); return; }
+      if (readsInFlight > 0 && !final && !scheduled) { queued = true; return; }
+      // При закрытии делаем отдельное финальное чтение, даже если прежнее застряло.
+      closing = final;
+      queued = false;
+      readsInFlight += 1;
+      try {
+        const { proposals } = await bridge.call('agents.proposals', {});
+        if (finished || (closing && !final)) return;
+        const proposal = proposals.find(row => row.by?.workId === ref.workId && row.by.sessionId === ref.sessionId);
+        if (Date.now() >= deadline) finish(null);
+        else if (proposal !== undefined) finish(proposal);
+      } catch {
+        // Пока сессия жива, следующая активность или таймер повторит чтение.
+      } finally {
+        readsInFlight -= 1;
+        if (final) finish(null);
+        else if (queued && readsInFlight === 0 && !finished && !closing) void refresh();
+      }
+    };
+
+    const poll = setInterval(() => { void refresh(false, true); }, BUILDER_POLL_MS);
+    const timeout = setTimeout(abort, BUILDER_TIMEOUT_MS);
+    const offActivity = bridge.on('activity.changed', event => {
+      if (refKey(event.ref) === key) void refresh();
+    });
+    const offWorks = useWorksStore.subscribe(() => {
+      if (isClosed()) void refresh(true);
+    });
+    signal.addEventListener('abort', abort, { once: true });
+    void refresh(isClosed());
+  });
 }

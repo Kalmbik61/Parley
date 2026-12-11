@@ -74,3 +74,33 @@ it('счётчик меняется вместе со стором без пер
   act(() => { useParleyAgentsStore.setState({ schedules: waitingRows }); });
   expect(document.querySelector('[data-agents-waiting]')?.textContent).toBe('2');
 });
+
+it('живые счётчики берутся из итогов хоста, а паузы сторожа добавляются к ожиданиям', () => {
+  connected(['agents.list', 'agents.schedules', 'agents.activity']);
+  useParleyAgentsStore.setState({
+    schedules: waitingRows,
+    activity: { items: [], counters: { running: 4, waits: 3, failed: 9 } },
+  });
+  render(<AgentsNavItem onOpen={() => {}} className="row" />);
+  const running = () => document.querySelector('[data-agents-running]');
+  const waits = () => document.querySelector('[data-agents-waiting]');
+  expect(running()?.textContent).toBe('4');
+  expect(running()?.getAttribute('aria-label')).toBe(S.parleyAgents.activityCounts.running(4));
+  expect(waits()?.textContent).toBe('5');
+  expect(waits()?.getAttribute('aria-label')).toBe(S.parleyAgents.activityCounts.waits(5));
+
+  act(() => connected(['agents.list', 'agents.activity']));
+  expect(waits()?.textContent).toBe('3');
+  act(() => connected(['agents.list', 'agents.schedules']));
+  expect(running()).toBeNull();
+  expect(waits()?.textContent).toBe('2');
+  expect(waits()?.getAttribute('aria-label')).toBe(S.parleyAgents.schedules.waiting(2));
+});
+
+it('нулевые счётчики активности скрыты независимо от числа сбоев', () => {
+  connected(['agents.list', 'agents.activity']);
+  useParleyAgentsStore.setState({ activity: { items: [], counters: { running: 0, waits: 0, failed: 9 } } });
+  render(<AgentsNavItem onOpen={() => {}} className="row" />);
+  expect(screen.getByRole('button', { name: S.parleyAgents.title })).toBeTruthy();
+  expect(document.querySelector('[data-agents-running], [data-agents-waiting]')).toBeNull();
+});
