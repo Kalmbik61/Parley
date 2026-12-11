@@ -20,6 +20,7 @@ import { useUiStore } from '../store/ui.js';
 import { AGENT_DESCRIPTION_MAX, AGENT_INSTRUCTIONS_MAX_BYTES, AGENT_NAME_MAX, draftProblem, type AgentInitialDraft, type AgentProblem } from './agent-draft.js';
 import { hostSentence } from './run-text.js';
 import { TryPanel } from './TryPanel.js';
+import { AGENT_COLOR_VARS } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
 
 export interface AgentFormProps {
@@ -41,7 +42,6 @@ export interface AgentFormProps {
 const EMPTY: AgentInitialDraft = { name: '', description: '', tools: [], instructions: '' };
 const MODES: AgentMode[] = ['reads', 'session', 'own'];
 const COLORS: AgentColor[] = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'];
-const COLOR_INDEX: Record<AgentColor, number> = { clay: 0, olive: 1, slate: 2, plum: 3, ochre: 4, teal: 5 };
 const TOOL_IDS = ['files', 'git'] as const;
 
 function problemText(problem: AgentProblem): string {
@@ -293,7 +293,7 @@ export function AgentForm({ bridge, stem, proposal, builderProposal = false, ini
                     disabled={locked}
                     onClick={() => patch({ color })}
                     className={`h-7 w-7 shrink-0 rounded-full transition-all ${draft.color === color ? 'ring-2 ring-offset-2 ring-ring' : 'hover:scale-105'}`}
-                    style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[color]})` }}
+                    style={{ backgroundColor: AGENT_COLOR_VARS[color] }}
                   />
                 ))}
               </div>

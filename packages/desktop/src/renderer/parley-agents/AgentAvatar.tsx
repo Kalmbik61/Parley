@@ -5,13 +5,14 @@ export interface AgentAvatarProps {
   size?: 'md' | 'sm' | 'xs';
 }
 
-const COLOR_INDEX: Record<AgentColor, number> = {
-  clay: 0,
-  olive: 1,
-  slate: 2,
-  plum: 3,
-  ochre: 4,
-  teal: 5,
+/** Имена переменных буквально: проверка ссылок на токены (`tokens.test`) не видит собранных на ходу. */
+export const AGENT_COLOR_VARS: Record<AgentColor, string> = {
+  clay: 'var(--agent-colour-0)',
+  olive: 'var(--agent-colour-1)',
+  slate: 'var(--agent-colour-2)',
+  plum: 'var(--agent-colour-3)',
+  ochre: 'var(--agent-colour-4)',
+  teal: 'var(--agent-colour-5)',
 };
 
 function initials(name: string): string {
@@ -27,7 +28,7 @@ export function AgentAvatar({ agent, size = 'md' }: AgentAvatarProps): JSX.Eleme
   return (
     <span
       className={`flex shrink-0 items-center justify-center font-semibold text-white ${size === 'xs' ? 'rounded-md' : 'rounded-xl'} ${sizeClasses}`}
-      style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[agent.color]})` }}
+      style={{ backgroundColor: AGENT_COLOR_VARS[agent.color] }}
       aria-hidden
     >
       {initials(agent.name)}

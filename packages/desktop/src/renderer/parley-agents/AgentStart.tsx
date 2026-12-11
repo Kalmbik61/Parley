@@ -9,6 +9,7 @@ import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-targe
 import { Button } from '../ui/button.js';
 import { Textarea } from '../ui/textarea.js';
 import type { AgentInitialDraft } from './agent-draft.js';
+import { AGENT_COLOR_VARS } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { RunTargetFields, useRunTarget } from './RunTargetFields.js';
 import { useRunWorkspace } from './RunWorkspaceField.js';
@@ -20,15 +21,6 @@ export interface AgentStartProps {
   onBack: () => void;
   onSelect: (initial: AgentInitialDraft) => void;
 }
-
-const COLOR_INDEX = {
-  clay: 0,
-  olive: 1,
-  slate: 2,
-  plum: 3,
-  ochre: 4,
-  teal: 5,
-} as const;
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -88,7 +80,7 @@ export function AgentStart({ builderBridge, onBack, onSelect }: AgentStartProps)
               >
                 <span
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold text-white"
-                  style={{ backgroundColor: `var(--agent-colour-${COLOR_INDEX[template.color]})` }}
+                  style={{ backgroundColor: AGENT_COLOR_VARS[template.color] }}
                   aria-hidden
                   data-template-avatar
                 >
