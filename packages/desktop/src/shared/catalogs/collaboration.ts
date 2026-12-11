@@ -373,7 +373,7 @@ const en = {
         'turn-limit': 'turn limit reached', 'tool-escape': 'something outside the agent\'s tools ran', 'unknown-event': 'unexpected output from the CLI',
         'no-result': 'no result', other: 'error',
         cancelled: 'cancelled', 'host-restart': 'Parley restarted',
-        'previous-run-alive': 'previous run still going', memory: 'low memory', 'daily-budget': 'daily time limit reached',
+        'previous-run-alive': 'previous run still going', 'previous-card-open': 'previous card still open', memory: 'low memory', 'daily-budget': 'daily time limit reached',
         'limit-near': 'provider limit nearly used',
       } as Record<string, string>,
       form: {
@@ -1094,7 +1094,7 @@ const ru = {
         'turn-limit': 'исчерпан предел ходов', 'tool-escape': 'сработало что-то вне инструментов агента', 'unknown-event': 'неожиданный вывод CLI',
         'no-result': 'нет результата', other: 'ошибка',
         cancelled: 'отменено', 'host-restart': 'Parley перезапустился',
-        'previous-run-alive': 'прошлый запуск ещё идёт', memory: 'мало памяти', 'daily-budget': 'исчерпан суточный предел времени',
+        'previous-run-alive': 'прошлый запуск ещё идёт', 'previous-card-open': 'карточка прошлого запуска ещё открыта', memory: 'мало памяти', 'daily-budget': 'исчерпан суточный предел времени',
         'limit-near': 'лимит провайдера почти выбран',
       } as Record<string, string>,
       form: {
