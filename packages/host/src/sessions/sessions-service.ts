@@ -1836,6 +1836,8 @@ export function createSessionsService(
           const spawned = pty.start(ref, {
             ...(grokOpened === undefined ? {} : { process: grokOpened.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
+            // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
+            ...(isOwnSession(session) ? { killGroup: true as const } : {}),
             command,
             args,
             cwd: kimiBinding?.cwd ?? plan.cwd,
