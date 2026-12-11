@@ -47,7 +47,10 @@ export interface BoardDispatcher {
   startRule(cardId: string, projectPath?: string, from?: 'in-progress' | 'review'): Promise<DispatchRow | null>;
   /** Правило колонки после уже записанного хода человека: не бросает — отказ уходит в журнал хоста и уведомление. */
   ruleAfterMove(cardId: string, projectPath: string, from: 'in-progress' | 'review'): Promise<void>;
+  /** Триггер `run`: один живой Run на агента, затем предел ждущих работы. */
   checkAgentRun(workId: string, role: string): void;
+  /** Предел ждущих записей работы (BOARD_WAITING_MAX). */
+  checkWaiting(workId: string): void;
   delegate(input: {
     cardProjectPath: string; workProjectPath: string; cardId: string; workId: string; target: DispatchTarget;
     provider: string; model: string | null; worktree: boolean; trigger?: DispatchTrigger; prompt?: string;
@@ -1274,6 +1277,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
 
   const dispatcher: BoardDispatcher = {
     checkAgentRun,
+    checkWaiting,
     async startRule(cardId, projectPath, from) {
       const rules = deps.rules;
       if (!rules) return null;

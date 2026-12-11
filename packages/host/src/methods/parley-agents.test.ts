@@ -570,7 +570,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const dispatch = createDispatchStore(db, () => clock.at);
     const methods = createParleyAgentsHandlers(home, {
       runs, providers, ready, projectKnown: (projectPath) => projectPath === PROJECT, activity: { db, dispatch },
-      session: { readiness: async () => ({ ok: true }), dispatcher: { checkAgentRun: vi.fn(), delegate: vi.fn() } },
+      session: { readiness: async () => ({ ok: true }), dispatcher: { checkAgentRun: vi.fn(), checkWaiting: vi.fn(), delegate: vi.fn() } },
       schedules: { store, rearm, now: () => clock.at },
     });
     const addWork = (id: string, projectPath = PROJECT, status = 'active') => db.prepare(`

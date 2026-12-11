@@ -40,7 +40,7 @@ const summary = (agent: ParleyAgent): AgentSummary => ({
 });
 
 export function dispatchAgentCard(
-  dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'delegate'>,
+  dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>,
   params: { workId?: string | null | undefined; projectPath: string; task: string; agentId: string; provider: string; model?: string | null | undefined },
   source: { trigger: 'run'; start: 'now' } | { trigger: 'schedule'; start: 'countdown'; scheduleId: string; beforeInsert(): void },
 ) {
@@ -51,7 +51,9 @@ export function dispatchAgentCard(
     const work = await knownMap(projectPath, workId).catch(() => null);
     if (work?.map.work.status !== 'active') throw new HostError('not_found', hostText('activeTargetWorkspace'));
     const cardProjectPath = (await sharedProjectPaths(projectPath)).context.projectPath;
-    dispatcher.checkAgentRun(workId, params.agentId);
+    // «Один живой Run на агента» — только для Run из окна; тик расписания пропускает лишь свою живую запись (`previous-card-open`).
+    if (source.trigger === 'run') dispatcher.checkAgentRun(workId, params.agentId);
+    else dispatcher.checkWaiting(workId);
     const worktree = await isGitRepo(projectPath);
     if (source.trigger === 'schedule') source.beforeInsert();
     const card = await addBacklogItem(projectPath, { title: task.split(/[\r\n]/, 1)[0]!.slice(0, 120), details: task });
@@ -85,7 +87,7 @@ export interface AgentRunMethodDeps {
   /** `agentRunReady`: причина отказа или `null`. */
   ready(entry: ProviderEntry): Promise<string | null>;
   session?: {
-    dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'delegate'>;
+    dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>;
     readiness(entry: ProviderEntry, mode?: 'session' | 'own'): Promise<AgentModeStatus>;
   };
   /** Чтение общей ленты напрямую из Side DB, независимо от лимита `agents.runs`. */

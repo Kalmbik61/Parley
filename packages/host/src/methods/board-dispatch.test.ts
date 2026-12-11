@@ -331,6 +331,27 @@ describe('agents.runNow session cards', () => {
     expect((await t.snapshot()).items).toMatchObject([{ id: card.cardId, state: 'backlog', details: 'Scheduled review' }]);
   });
 
+  it('a live manual Run of the same agent does not refuse its scheduled card', async () => {
+    const t = await sessionRun();
+    const manual = await t.run();
+    if (manual.kind !== 'card') throw new Error('Expected a card');
+    await expect(t.run()).rejects.toMatchObject({ code: 'conflict' });
+    const scheduled = await dispatchAgentCard(t.dispatcher, {
+      projectPath: project, workId: t.params.workId, agentId: 'parley:reviewer', task: 'Scheduled review', provider: 'claude',
+    }, { trigger: 'schedule', scheduleId: 'daily', start: 'countdown', beforeInsert: () => {} });
+    expect(t.store.get(scheduled.dispatchId)).toMatchObject({ trigger: 'schedule', scheduleId: 'daily', state: 'waiting' });
+    expect(t.store.get(manual.dispatchId)).toMatchObject({ trigger: 'run', state: 'waiting' });
+  });
+
+  it('a scheduled card checks the waiting limit before creating a file', async () => {
+    const t = await sessionRun();
+    vi.spyOn(t.store, 'waiting').mockReturnValue(BOARD_WAITING_MAX);
+    await expect(dispatchAgentCard(t.dispatcher, {
+      projectPath: project, workId: t.params.workId, agentId: 'parley:reviewer', task: 'Scheduled review', provider: 'claude',
+    }, { trigger: 'schedule', scheduleId: 'daily', start: 'countdown', beforeInsert: () => {} })).rejects.toMatchObject({ code: 'conflict' });
+    expect((await t.snapshot()).file.exists).toBe(false);
+  });
+
   it('checks the reply capability, session readiness, active workspace and queue before creating a file', async () => {
     const t = await sessionRun();
     for (const accept of [undefined, ['run'] as const, ['card'] as const]) {
