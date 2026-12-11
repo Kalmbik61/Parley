@@ -313,10 +313,6 @@ describe('список инструментов', () => {
     expect((await call(await connect('s-99'), 'propose_agent', good)).isError).toBe(true);
     expect(await listAgentProposals(home)).toEqual([]);
   });
-  it('propose_agent: профиль short (Codex) тоже объявляет инструмент', async () => {
-    const context = { projectPath: project, workId, sessionId: 's-01', toolProfile: 'short' } as McpContext;
-    expect((await createToolRunner(context).list()).map(tool => tool.name)).toContain('propose_agent');
-  });
   it('propose_decision: room и text обязательны, описание — про ведущего, ожидание человека и повтор', async () => {
     const client = await connect('s-01');
     const { tools } = await client.listTools();

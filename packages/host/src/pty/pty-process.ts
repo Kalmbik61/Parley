@@ -14,6 +14,13 @@ export interface PtyLaunch {
   /** Native Grok TUI, only after the host has released its ACP owner. */
   grokTerminal?: true;
   grokTerminalReady?: () => boolean;
+  /**
+   * Остановка бьёт по всей группе процессов терминала, а на выходе ведущего группу добивает `SIGKILL` (как у Grok). Сессия
+   * `own` (Р10 спеки agents v2): иначе её дочерний процесс пережил бы остановку и менял копию во время захвата. Процесс,
+   * ушедший в свою группу или сессию (`setsid`, `detached`), этим не останавливается: он остаётся в песочнице, но живёт
+   * дальше — захват поэтому не опирается на то, что копию после остановки никто не трогает.
+   */
+  killGroup?: true;
   command: string;
   args: string[];
   cwd: string;
@@ -62,8 +69,8 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
     for (const listener of dataListeners) listener(data);
   });
 
-  function killGrokGroup(signal: NodeJS.Signals): boolean {
-    if (launch.grokTerminal !== true || process.platform === 'win32' || pty.pid <= 0) return false;
+  function killGroup(signal: NodeJS.Signals): boolean {
+    if ((launch.grokTerminal !== true && launch.killGroup !== true) || process.platform === 'win32' || pty.pid <= 0) return false;
     try {
       process.kill(-pty.pid, signal);
       return true;
@@ -73,8 +80,8 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
   }
 
   pty.onExit(({ exitCode, signal }) => {
-    // Native Terminal can leave its private leader or MCP child in the PTY process group.
-    killGrokGroup('SIGKILL');
+    // Native Terminal can leave its private leader or MCP child in the PTY process group; so can an `own` agent.
+    killGroup('SIGKILL');
     const info: ExitInfo = { exitCode, signal: signal ?? null };
     for (const listener of exitListeners) listener(info);
   });
@@ -99,7 +106,7 @@ export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }
 
     kill(signal) {
       try {
-        if (!killGrokGroup(signal ?? 'SIGHUP')) pty.kill(signal);
+        if (!killGroup(signal ?? 'SIGHUP')) pty.kill(signal);
       } catch {
         // См. resize() выше: гонка с уже завершившимся процессом — не ошибка.
       }

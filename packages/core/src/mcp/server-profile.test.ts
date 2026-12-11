@@ -4,11 +4,10 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SHORT_PROFILE_HIDDEN_TOOLS } from '../work/mcp-config.js';
 import { addSession, transitionSession } from '../work/map.js';
 import { createWork, updateMap, workPaths } from '../work/store.js';
 import { createParleyServer } from './tools.js';
-import type { McpContext } from './context.js';
+import { contextFromEnv, type McpContext } from './context.js';
 
 let root: string;
 let project: string;
@@ -44,42 +43,16 @@ async function connect(extra: Partial<McpContext> = {}): Promise<Client> {
   return client;
 }
 
-async function toolNames(extra: Partial<McpContext> = {}): Promise<string[]> {
-  return (await (await connect(extra)).listTools()).tools.map((tool) => tool.name);
-}
+const MEMORY_TOOLS = ['remember', 'memory_read', 'search_history'];
 
-async function guideText(extra: Partial<McpContext>, topic?: string): Promise<string> {
-  const result = await (await connect(extra)).callTool({ name: 'read_guide', arguments: topic === undefined ? {} : { topic } });
-  return (result.content as { text: string }[]).map((part) => part.text).join('');
-}
-
-describe('профиль short сервера parley', () => {
-  it('прячет remember, memory_read и search_history; backlog_*, карта, отчёт и письма остаются', async () => {
-    expect([...SHORT_PROFILE_HIDDEN_TOOLS]).toEqual(['remember', 'memory_read', 'search_history']);
-    const names = await toolNames({ toolProfile: 'short' });
-    for (const hidden of SHORT_PROFILE_HIDDEN_TOOLS) expect(names, hidden).not.toContain(hidden);
-    for (const kept of ['backlog_list', 'backlog_suggest', 'get_map', 'report', 'send_message', 'check_inbox', 'wait_for', 'read_guide', 'publish_agent_plan']) {
-      expect(names, kept).toContain(kept);
-    }
-  });
-
-  it('без профиля объявлены все инструменты, и short отличается ровно этими тремя', async () => {
-    const full = await toolNames();
-    for (const name of SHORT_PROFILE_HIDDEN_TOOLS) expect(full, name).toContain(name);
-    const short = await toolNames({ toolProfile: 'short' });
-    expect(full.filter((name) => !short.includes(name)).sort()).toEqual([...SHORT_PROFILE_HIDDEN_TOOLS].sort());
-    expect(short.filter((name) => !full.includes(name))).toEqual([]);
-  });
-
-  it('read_guide при short отдаёт гид без памяти — и целиком, и темой tools; без профиля — с памятью', async () => {
-    for (const topic of [undefined, 'tools']) {
-      const full = await guideText({}, topic);
-      const short = await guideText({ toolProfile: 'short' }, topic);
-      for (const name of SHORT_PROFILE_HIDDEN_TOOLS) {
-        expect(full, `${topic} ${name}`).toContain(name);
-        expect(short, `${topic} ${name}`).not.toContain(name);
-      }
-      expect(short).toContain('backlog_suggest');
-    }
+describe('переменная снятого профиля short в окружении сервера', () => {
+  it('сервер с оставшейся PARLEY_TOOL_PROFILE=short объявляет remember, memory_read и search_history и отдаёт гид с памятью', async () => {
+    const context = contextFromEnv({ PARLEY_WORK_DIR: workPaths(project, workId).dir, PARLEY_SESSION_ID: 's-01', PARLEY_TOOL_PROFILE: 'short', HARNAS_TOOL_PROFILE: 'short' });
+    const client = await connect(context);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    for (const name of MEMORY_TOOLS) expect(names, name).toContain(name);
+    const result = await client.callTool({ name: 'read_guide', arguments: { topic: 'tools' } });
+    const guide = (result.content as { text: string }[]).map((part) => part.text).join('');
+    for (const name of MEMORY_TOOLS) expect(guide, name).toContain(name);
   });
 });

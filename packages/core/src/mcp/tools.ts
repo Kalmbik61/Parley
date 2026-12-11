@@ -68,7 +68,7 @@ import type { MemoryKind } from '../work/project-memory.js';
 import { readProjectPreferences } from '../work/project-preferences.js';
 import { finishSession } from '../work/metrics.js';
 import { REPORT_UPDATE_WINDOW_MS, isReportLetterAbout, reportLetterText, reportRecipients, type ReportRecipient } from '../work/task-giver.js';
-import { SHORT_PROFILE_HIDDEN_TOOLS } from '../work/mcp-config.js';
+import { isOwnSession, OWN_TOOL_REFUSED, ownToolAllowed } from '../work/own-session.js';
 import { PROPOSAL_TEXT_MAX } from '../work/proposals.js';
 import {
   assertMessageBudget,
@@ -880,6 +880,9 @@ function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, reci
   return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
 }
 
+/** Инструменты канала агента, кроме браузера: их исполняет хост по токену сессии. */
+const CHANNEL_TOOL_NAMES: ReadonlySet<string> = new Set(agentChannelTools([], true).map(tool => tool.name));
+
 /**
  * Extras appended by createParleyServer after its authenticated remote runner's list.
  * `recipeHidden` — как `recipeTool: 'off'` у сервера сессии: без `start_recipe`, иначе список Kimi не совпадёт с объявленным.
@@ -888,9 +891,9 @@ export function sessionMcpExtraToolNames({ recipeHidden = false }: { recipeHidde
   return agentChannelTools(BROWSER_TOOLS, true, recipeHidden).map(tool => tool.name);
 }
 
-/** Имена инструментов, которые сервер объявляет этой сессии: каталог, профиль, навигатор навыков и канал агента — как у `ListTools`. */
+/** Имена инструментов, которые сервер объявляет этой сессии: каталог, навигатор навыков и канал агента — как у `ListTools`. */
 function declaredToolNames(context: McpContext): string[] {
-  const names = TOOLS.filter((tool) => toolDeclaredInProfile(context, tool)).map((tool) => tool.name);
+  const names = TOOLS.map((tool) => tool.name);
   if (context.skillNavigator === true) names.push(FIND_SKILL.name);
   const channel = context.agent === undefined && context.hasAgentChannel !== true ? [] : agentChannelTools(BROWSER_TOOLS, context.sessionId !== null, context.recipeTool === 'off');
   return [...names, ...channel.map((tool) => tool.name)];
@@ -1821,7 +1824,7 @@ export function boundedGuide(text: string, what: string, limit = READ_GUIDE_MAX_
 
 function readGuide(context: McpContext, args: Record<string, unknown>): string {
   const raw = args['topic'];
-  const options = { skillNavigator: context.skillNavigator === true, ...(context.toolProfile === undefined ? {} : { toolProfile: context.toolProfile }) };
+  const options = { skillNavigator: context.skillNavigator === true };
   if (raw === undefined || raw === '') return boundedGuide(guide(options), 'The whole guide');
   if (typeof raw !== 'string') throw new Error('argument topic: expected a string');
   const text = guideTopic(raw.trim().toLowerCase(), options);
@@ -2404,18 +2407,28 @@ export const STALE_AGENT = 'This session now continues with another agent: this 
  * Сессия без ревизии в карте не переводилась: ограды нет. Нет сессии в карте — решают сами инструменты.
  */
 export async function staleAgent(context: McpContext): Promise<boolean> {
-  if (context.sessionId === null) return false;
-  const map = await readMap(context.projectPath, context.workId);
-  const current = map.sessions.find((session) => session.id === context.sessionId)?.agentRevision ?? null;
-  return current !== null && current !== context.agentRevision;
+  return staleCaller(context, await callerSession(context));
 }
 
+/** Запись вызывающей сессии в карте; нет id или записи — `undefined`. */
+async function callerSession(context: McpContext): Promise<WorkSession | undefined> {
+  if (context.sessionId === null) return undefined;
+  const map = await readMap(context.projectPath, context.workId);
+  return map.sessions.find((session) => session.id === context.sessionId);
+}
+
+const staleCaller = (context: McpContext, caller: WorkSession | undefined): boolean => {
+  const current = caller?.agentRevision ?? null;
+  return current !== null && current !== context.agentRevision;
+};
+
 const toolDeclaredInProfile = (context: McpContext, tool: Tool): boolean =>
-  context.toolProfile !== 'short' || !(SHORT_PROFILE_HIDDEN_TOOLS as readonly string[]).includes(tool.name);
+  context.toolProfile !== 'own' || ownToolAllowed(tool.name);
 
 export function createToolRunner(context: McpContext): ToolRunner {
-  const navigator = context.skillNavigator === true ? skillNavigator(context) : null;
-  // Профиль `short` (Codex): три инструмента памяти не объявляются; вызов такого имени уходит в обычный разбор, как и любое неизвестное.
+  // Профиль `own` навигатор скиллов не объявляет: `find_skill` вне списка сессии `own` (задача 11.3).
+  const navigator = context.skillNavigator === true && context.toolProfile !== 'own' ? skillNavigator(context) : null;
+  // Профиль `own`: объявлены только `OWN_SESSION_TOOLS`; вызов скрытого имени отказывает запись сессии ниже.
   const declaredInProfile = (tool: Tool): boolean => toolDeclaredInProfile(context, tool);
   // Тред Codex привязывается один раз за жизнь исполнителя — с первого вызова, где `_meta.threadId` есть.
   const revision = context.nativeContextRevision;
@@ -2431,7 +2444,16 @@ export function createToolRunner(context: McpContext): ToolRunner {
       // До самого инструмента: `wait_for` может держать вызов до получаса, а привязка нужна сразу.
       if (!threadBinding.rawBound || !threadBinding.proofBound) await bindCodexThread(context, meta, threadBinding);
       try {
-        if (!AGENT_FENCE_FREE.has(name) && await staleAgent(context)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
+        // Ограда прежнего агента и граница сессии `own` (задача 11.3 плана agents v2) — по одной записи карты. Граница — запись
+        // (`isOwnSession`), а не профиль запуска: тот приходит из окружения процесса MCP и только прячет инструменты. Здесь
+        // же и брокер `mcp_*`: проверка стоит до него.
+        const fenced = !AGENT_FENCE_FREE.has(name);
+        const ownChecked = !ownToolAllowed(name);
+        if (fenced || ownChecked) {
+          const caller = await callerSession(context);
+          if (fenced && staleCaller(context, caller)) return { content: [{ type: 'text', text: STALE_AGENT }], isError: true };
+          if (ownChecked && caller !== undefined && isOwnSession(caller)) return { content: [{ type: 'text', text: OWN_TOOL_REFUSED }], isError: true };
+        }
         if (MCP_REGISTRY_TOOL_NAMES.has(name)) {
           if (context.sessionId === null) throw new Error(NO_SESSION);
           if (context.mcpBroker === undefined) throw new Error('Registered MCP servers require a connection to the Parley host.');
@@ -2492,15 +2514,21 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
   const tools = runner ?? createToolRunner(context);
   // Инструмент браузера окна (спека браузера 2026-10-07, 3.7) — только при канале агента в окружении сервера.
   const browser = context.agent === undefined ? null : createBrowserTools(context.agent, { clientName: () => server.getClientVersion()?.name });
-  const sessionAgent = sessionId === null ? undefined : context.agent;
+  // Профиль `own` не объявляет канал агента — ни браузер, ни создание сессий; отказывает им хост по записи сессии (задача 11.3).
+  const ownProfile = context.toolProfile === 'own';
+  const sessionAgent = sessionId === null || ownProfile ? undefined : context.agent;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...await tools.list(), ...agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off')],
+    tools: [...await tools.list(), ...(ownProfile ? [] : agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off'))],
   }));
   server.setRequestHandler(
     CallToolRequestSchema,
     async (request, extra): Promise<CallToolResult> => {
       const args = isRecord(request.params.arguments) ? request.params.arguments : {};
       // Инструменты браузера отвечают сами: без канала — отказ с советом перезапустить сессию.
+      // Профиль `own`: канал агента сервер не объявляет и сам не зовёт — отказ с той же причиной, что у хоста.
+      if (ownProfile && (request.params.name.startsWith('browser_') || CHANNEL_TOOL_NAMES.has(request.params.name))) {
+        return { content: [{ type: 'text', text: OWN_TOOL_REFUSED }], isError: true };
+      }
       if (request.params.name.startsWith('browser_')) {
         return browser === null ? { content: [{ type: 'text', text: BROWSER_UNAVAILABLE }], isError: true } : browser.call(request.params.name, args);
       }

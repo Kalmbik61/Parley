@@ -13,6 +13,7 @@
  */
 
 import { hostText } from '../host-text.js';
+import { ownCopyBlockText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -105,6 +106,10 @@ import {
   userClaudeConfigDir,
   userClaudeJsonPath,
   readSecret,
+  readParleyAgent,
+  isOwnSession,
+  ownCopyBlock,
+  ownCopyEnv,
   noteCreation,
   openEvents,
   planLaunch,
@@ -1215,6 +1220,10 @@ export function createSessionsService(
           }
         }
       }
+      // Сессия `own` поднимается один раз, первым запуском (задача 11.2 плана agents v2): ни продолжения, ни пробуждения.
+      if (isOwnSession(session) && (mode !== 'launch' || session.lifecycle !== 'pending')) {
+        throw new HostError('conflict', hostText('ownSessionNoResume'));
+      }
       switchingId = session.switching?.id;
 
       // Before planned worktree creation, settings, skills and hook registration; repeated every launch.
@@ -1304,7 +1313,8 @@ export function createSessionsService(
       // Серверы MCP из `.mcp.json` (спека 2026-11-02, 7): только Claude-семейство (команда `claude`: Claude, GLM, свои).
       // Серверы без решения — карточка и `held`, до бюджета, worktree и процесса, как у доверия к папке Codex. Папка —
       // worktree сессии, если он уже есть, иначе проект: решение хранится по репозиторию и от выбора не зависит.
-      if (entry.runner.command === 'claude' && feed.projectMcp !== undefined && feed.consents?.requestProjectMcp !== undefined) {
+      // Сессия `own` запускается с `--strict-mcp-config` и без `.mcp.json`: спрашивать о его серверах нечего.
+      if (entry.runner.command === 'claude' && !isOwnSession(session) && feed.projectMcp !== undefined && feed.consents?.requestProjectMcp !== undefined) {
         const found = await timer.step('projectMcp', () => feed.projectMcp!.inspect(session.workspace?.path ?? session.worktree?.path ?? ref.projectPath, { configDir: claudeConfigDirFor(entry, process.env) }));
         if (found.undecided.length > 0) {
           const by = options.by ?? 'human';
@@ -1638,6 +1648,13 @@ export function createSessionsService(
       }
       let env = providerLaunchEnv(entry, process.env, plan.env, secret);
       if (session.workspace && plan.env.TMPDIR !== undefined) env.TMPDIR = plan.env.TMPDIR;
+      // Сессия `own`: допуск ещё раз на этом CLI (его могли обновить или откатить после создания) и окружение — список
+      // разрешённых переменных хоста, переменные запуска и git без чужой настройки (`ownCopyEnv`), а не наследство хоста.
+      if (isOwnSession(session)) {
+        const block = ownCopyBlock(entry, await providerVersionOf(session.provider));
+        if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
+        env = ownCopyEnv(process.env, plan.env);
+      }
       // Свой токен приёмника на каждый запуск (решение А): с ним HTTP-хуки из файла настроек находят
       // сессию. Только при `hookUrl` — без него в файле настроек HTTP-хуков нет, и токен не нужен.
       if (hookUrl !== undefined && hooks !== undefined) {
@@ -1807,6 +1824,8 @@ export function createSessionsService(
           const spawned = pty.start(ref, {
             ...(grokOpened === undefined ? {} : { process: grokOpened.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
+            // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
+            ...(isOwnSession(session) ? { killGroup: true as const } : {}),
             command,
             args,
             cwd: kimiBinding?.cwd ?? plan.cwd,
@@ -2061,8 +2080,9 @@ export function createSessionsService(
   ): Promise<CreatedSession> {
     const { projectPath, provider, label, task, parent, worktree, lean, kimiPermissionMode } = input;
     let { workId } = input;
-    if (input.workspace !== undefined && (input.requestedBy !== ENGINE || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
     const board = input.launchBy !== undefined;
+    // Копию назначает движок или доска (агенту `own`, проверка ниже, когда известны роль и провайдер); worktree с ней — никогда.
+    if (input.workspace !== undefined && ((input.requestedBy !== ENGINE && !board) || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
     if (board && (input.launchBy !== 'board' || input.requestedBy !== undefined || input.swarm !== undefined)) throw new HostError('bad_request', hostText('boardLaunchNoRequester'));
     if (input.deferLaunch && input.requestedBy !== ENGINE && !board) throw new HostError('bad_request', hostText('engineDeferLaunch'));
     if ((input.requestedBy !== undefined || board) && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
@@ -2094,6 +2114,16 @@ export function createSessionsService(
     // Own-key: «constructor» и «toString» с провода не должны находить прототипные свойства реестра.
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
     if (!entry) throw new HostError('bad_request', hostText('unknownProvider', { provider, lookup: 'get_map {field: "providers"}' }));
+    // Сессия доски для агента `own` (задача 11.2 плана agents v2): только в отдельной копии и только на допущенном провайдере
+    // (`ownCopyBlock`: id, встроенные команда и аргументы, версия CLI). Копию доска даёт только такому агенту. Всё — до карты.
+    const agentFile = board && role?.source === 'parley' ? await readParleyAgent(role.name) : null;
+    const ownAgent = agentFile?.status === 'valid' && agentFile.agent.mode === 'own';
+    if (board && input.workspace !== undefined && (!ownAgent || input.workspace?.kind !== 'clone')) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
+    if (ownAgent) {
+      if (!input.workspace) throw new HostError('bad_request', hostText('ownNeedsCopy'));
+      const block = ownCopyBlock(entry, await providerVersionOf(provider));
+      if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
+    }
     if (kimiPermissionMode !== undefined && (provider !== 'kimi' || entry.runner.mcpConfig !== 'kimi-native' || !isKimiPermissionMode(kimiPermissionMode) || input.requestedBy !== undefined)) {
       throw new HostError('bad_request', 'Invalid launch permission mode for this provider');
     }

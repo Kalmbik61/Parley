@@ -184,3 +184,60 @@ describe('AgentsSync', () => {
     expect(useParleyAgentsStore.getState().schedules.map(row => row.id)).toEqual(['s1']);
   });
 });
+
+describe('agents.activity', () => {
+  it('читает при подключении, при изменениях запуска и доски, при фокусе и переподключении', async () => {
+    connect(['agents.list', 'agents.activity']);
+    const bridge = fixture();
+    let running = 1;
+    bridge.setHandler('agents.activity', () => ({ items: [], counters: { running, waits: 0, failed: 0 } }));
+    render(<AgentsSync bridge={bridge} />);
+    const count = () => useParleyAgentsStore.getState().activity?.counters.running;
+    await waitFor(() => expect(count()).toBe(1));
+    expect(bridge.calls).toContainEqual({ method: 'agents.activity', params: { limit: 200 } });
+
+    running = 2;
+    act(() => bridge.emit('agents.changed', { what: 'run-steps', runId: 'r1' }));
+    expect(bridge.calls.filter(c => c.method === 'agents.activity')).toHaveLength(1);
+    act(() => bridge.emit('agents.changed', { what: 'runs' }));
+    await waitFor(() => expect(count()).toBe(2));
+
+    running = 3;
+    act(() => bridge.emit('board.dispatch.changed', { projectPath: '/p' }));
+    await waitFor(() => expect(count()).toBe(3));
+
+    running = 4;
+    act(() => bridge.emit('backlog.changed', { projectPath: '/p' }));
+    await waitFor(() => expect(count()).toBe(4));
+
+    running = 5;
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(count()).toBe(5));
+
+    running = 6;
+    act(() => connect(['agents.list', 'agents.activity'], 2));
+    await waitFor(() => expect(count()).toBe(6));
+  });
+
+  it('не читает на старом хосте и отбрасывает ответ, начатый до потери метода', async () => {
+    connect(['agents.list']);
+    const bridge = fixture();
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    bridge.setHandler('agents.activity', async () => {
+      await pending;
+      return { items: [], counters: { running: 1, waits: 1, failed: 0 } };
+    });
+    render(<AgentsSync bridge={bridge} />);
+    act(() => bridge.emit('agents.changed', { what: 'runs' }));
+    expect(bridge.calls.some(c => c.method === 'agents.activity')).toBe(false);
+    act(() => connect(['agents.list', 'agents.activity'], 2));
+    expect(bridge.calls.filter(c => c.method === 'agents.activity')).toHaveLength(1);
+
+    act(() => connect(['agents.list'], 3));
+    await act(async () => { finish(); });
+    act(() => bridge.emit('board.dispatch.changed', { projectPath: '/p' }));
+    expect(useParleyAgentsStore.getState().activity).toBeNull();
+    expect(bridge.calls.filter(c => c.method === 'agents.activity')).toHaveLength(1);
+  });
+});

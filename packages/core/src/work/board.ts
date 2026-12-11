@@ -65,12 +65,12 @@ async function look(projectPath: string, paths: SharedProjectPaths, id: string, 
   return { document, state: row.state };
 }
 
-export async function boardMove(projectPath: string, id: string, to: BacklogState, options: SharedWriteOptions = {}): Promise<BacklogWriteResult> {
+export async function boardMove(projectPath: string, id: string, to: BacklogState, options: SharedWriteOptions = {}): Promise<BacklogWriteResult & { from: BacklogState }> {
   const paths = await sharedProjectPaths(projectPath, options);
   const peek = await look(projectPath, paths, id, options);
   const from = peek.state;
   const stale = (document: BacklogDocument): boolean => options.expectedVersion !== undefined && options.expectedVersion !== document.version;
-  const current = (document: BacklogDocument): BacklogWriteResult => ({ id, document, diagnostics: [] });
+  const current = (document: BacklogDocument) => ({ id, document, from, diagnostics: [] });
 
   if (from === to) {
     if (stale(peek.document)) throw conflict();
@@ -80,7 +80,10 @@ export async function boardMove(projectPath: string, id: string, to: BacklogStat
     // Меняется только board.json: документ, метаданные и проверка состояния — под одним замком.
     return withSharedProjectLock(paths, async () => {
       const now = await look(projectPath, paths, id, options);
-      if (stale(now.document) || now.state !== from) throw conflict();
+      if (stale(now.document)) throw conflict();
+      // report(done) может поставить Review, пока явный ход человека ждёт замка.
+      if (to === 'review' && now.state === to) return { ...current(now.document), from: now.state };
+      if (now.state !== from) throw conflict();
       const at = new Date().toISOString();
       await updateBoardMeta(paths, meta => {
         const row = meta.items[id] ?? {};
@@ -103,7 +106,7 @@ export async function boardMove(projectPath: string, id: string, to: BacklogStat
     throw conflict();
   }
   if (to === 'backlog') await withSharedProjectLock(paths, () => updateBoardMeta(paths, meta => clearSent(meta, id)), options);
-  return result;
+  return { ...result, from };
 }
 
 export type BoardSkipReason = 'missing' | 'done' | 'not-yours' | 'already' | 'plan';

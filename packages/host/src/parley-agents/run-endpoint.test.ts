@@ -22,7 +22,8 @@ const okTool = () => vi.fn(async (): Promise<RunToolReply> => ({ status: 200, bo
 async function boot(tool = okTool()) {
   const log = silentLog();
   const tokens = createRunTokens();
-  const endpoint = createRunEndpoint({ log, tokens, tool });
+  const journal = { beginTool: vi.fn(() => 1), endTool: vi.fn() };
+  const endpoint = createRunEndpoint({ log, tokens, tool, journal });
   const routes = endpoint.routes();
   const server = createServer((req, res) => {
     const route = routes[(req.url ?? '').split('?')[0] ?? ''];
@@ -41,7 +42,7 @@ async function boot(tool = okTool()) {
       headers: { 'content-type': 'application/json', ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
       body,
     });
-  return { endpoint, tokens, tool, log, post, origin };
+  return { endpoint, tokens, tool, log, post, origin, journal };
 }
 
 const finishBody = JSON.stringify({ outcome: 'done', summary: 'All good.' });
@@ -55,7 +56,7 @@ describe('приёмник инструментов запуска агента 
   });
 
   it('1. токена нет, он чужой или отозван — 401 без тела, исполнитель не вызван', async () => {
-    const { tokens, tool, post } = await boot();
+    const { tokens, tool, post, journal } = await boot();
     const token = tokens.issue(admission('run-a'));
     for (const name of ['list', 'read_file', 'finish']) {
       const none = await post(name, null);
@@ -67,6 +68,8 @@ describe('приёмник инструментов запуска агента 
     expect((await post('read_file', token)).status).toBe(401);
     expect((await post('list', token)).status).toBe(401);
     expect(tool).not.toHaveBeenCalled();
+    expect(journal.beginTool).not.toHaveBeenCalled();
+    expect(journal.endTool).not.toHaveBeenCalled();
   });
 
   it('2. list отдаёт ровно список допуска и не читает тело запроса', async () => {
@@ -91,13 +94,15 @@ describe('приёмник инструментов запуска агента 
   });
 
   it('3. инструмента нет в допуске — 403 без тела, исполнитель не вызван, вызов не записан', async () => {
-    const { tokens, tool, post } = await boot();
+    const { tokens, tool, post, journal } = await boot();
     const token = tokens.issue(admission('run-a', ['read_file', 'finish']));
     const refused = await post('git_show', token);
     expect(refused.status).toBe(403);
     expect(await refused.text()).toBe('');
     expect(tool).not.toHaveBeenCalled();
     expect(tokens.peek('run-a').calls).toBe(0);
+    expect(journal.beginTool).not.toHaveBeenCalled();
+    expect(journal.endTool).not.toHaveBeenCalled();
   });
 
   it('допущенный инструмент доходит до исполнителя с аргументами и записью допуска; исход пишет хост', async () => {
@@ -128,6 +133,20 @@ describe('приёмник инструментов запуска агента 
     expect(tokens.peek('run-a').toolRefs.map((ref) => ref.ok)).toEqual([false]);
   });
 
+  it('пишет вход до исполнения и выход после получения ответа', async () => {
+    let release!: (reply: RunToolReply) => void;
+    const tool = vi.fn(() => new Promise<RunToolReply>(resolve => { release = resolve; }));
+    const { tokens, post, journal } = await boot(tool);
+    const pending = post('read_file', tokens.issue(admission('run-a')), '{"path":"file"}');
+    await vi.waitFor(() => expect(tool).toHaveBeenCalledTimes(1));
+    expect(journal.beginTool).toHaveBeenCalledWith('run-a', 'read_file', { path: 'file' });
+    expect(journal.beginTool.mock.invocationCallOrder[0]!).toBeLessThan(tool.mock.invocationCallOrder[0]!);
+    expect(journal.endTool).not.toHaveBeenCalled();
+    release({ status: 404, body: { error: 'missing' } });
+    expect((await pending).status).toBe(404);
+    expect(journal.endTool).toHaveBeenCalledWith('run-a', 1, false, 'missing');
+  });
+
   it('4. итог уже записан — 409 с текстом, исполнитель не вызван, и finish второй раз тоже 409', async () => {
     const { tokens, tool, post } = await boot();
     const token = tokens.issue(admission('run-a'));
@@ -143,14 +162,20 @@ describe('приёмник инструментов запуска агента 
   });
 
   it('5. после RUN_TOOL_CALLS_MAX вызовов — 429 с текстом и без исполнения; finish разрешён', async () => {
-    const { tokens, tool, post } = await boot();
+    const { tokens, tool, post, journal } = await boot();
     const token = tokens.issue(admission('run-a'));
     // Счёт ведёт reserve (до исполнения), поэтому предел набирается им, а не recordTool.
     for (let i = 0; i < RUN_TOOL_CALLS_MAX; i += 1) tokens.reserve('run-a');
-    const over = await post('read_file', token);
+    const over = await post('read_file', token, 'invalid json');
     expect(over.status).toBe(429);
     expect(await over.json()).toEqual({ error: 'Tool call limit reached. Call finish now.' });
     expect(tool).not.toHaveBeenCalled();
+    expect(journal.beginTool.mock.calls).toEqual([['run-a', 'read_file', undefined]]);
+    expect(journal.endTool.mock.calls).toEqual([['run-a', 1, false, 'limit']]);
+    // Отказы по пределу подряд — тот же 429, но новых шагов журнала нет.
+    for (let i = 0; i < 3; i += 1) expect((await post('read_file', token, '{}')).status).toBe(429);
+    expect(journal.beginTool).toHaveBeenCalledTimes(1);
+    expect(journal.endTool).toHaveBeenCalledTimes(1);
     const finish = await post('finish', token, finishBody);
     expect(finish.status).toBe(200);
     expect(await finish.json()).toEqual({ text: 'Recorded. End your turn now.' });

@@ -28,9 +28,11 @@ import {
   startSession,
   UNTITLED_WORK,
 } from './launch.js';
-import { writeBrief } from './brief.js';
+import { buildBrief, writeBrief } from './brief.js';
 import { applyAgentSwitch } from './agent-switch.js';
-import { BROWSER_PRIORITY_RULE } from './guidance.js';
+import { BROWSER_PRIORITY_RULE, stableGuidance } from './guidance.js';
+import { contextFromEnv } from '../mcp/context.js';
+import { createToolRunner } from '../mcp/tools.js';
 import { customProvidersFile, writeCustomProviders, type CustomProviderRecord } from '../custom-providers.js';
 import { PROVIDERS } from '../providers.js';
 import { agentFileText } from '../parley-agents/file.js';
@@ -2066,16 +2068,26 @@ describe('current role delivery on every session mode', () => {
     // Модель и усилие роль не задаёт и в карту их не пишет.
     expect(Object.hasOwn((await sessionOf(created.work.id, sessionId)), 'model')).toBe(false);
   });
-  it('Kimi: роль Parley отказывает той же ошибкой, что и встроенная роль', async () => {
+  it('Kimi доставляет роль Parley с правилами проекта при запуске и при resume', async () => {
     await parleyAgent('watcher');
-    const created = await createWork(project, { title: 'Roles', goal: '' });
-    const refusal = async (role: { source: 'builtin' | 'parley'; name: string }): Promise<string> => {
-      const id = await createPendingSession(project, created.work.id, { provider: 'kimi', label: '', task: '', role });
-      try { await planLaunch(project, created.work.id, await sessionOf(created.work.id, id)); return 'accepted'; } catch (error) { return (error as Error).message; }
-    };
-    const builtin = await refusal({ source: 'builtin', name: 'executor' });
-    expect(builtin).toContain('role-');
-    expect(await refusal({ source: 'parley', name: 'watcher' })).toBe(builtin);
+    await writeFile(path.join(project, 'PARLEY.md'), 'Project rule.');
+    const { work } = await createWork(project, { title: 'Roles', goal: '' });
+    const id = await createPendingSession(project, work.id, { provider: 'kimi', label: '', task: '', role: { source: 'parley', name: 'watcher' } });
+    const session = await sessionOf(work.id, id);
+    const launch = await planLaunch(project, work.id, session);
+    const resume = await planResume(project, work.id, { ...session, providerSessionId: 'native-id' });
+    for (const plan of [launch, resume]) {
+      expect(plan.kimiNative?.instructions).toContain('Your role in this workspace: Watcher (parley:watcher).\nWatch the build and report.');
+      expect(plan.kimiNative?.instructions).toContain('Project rule.');
+    }
+    expect(launch.args).toEqual([]);
+    expect(resume.args).toEqual(['--session', 'native-id']);
+  });
+  it('Kimi отказывает запуску со встроенной ролью', async () => {
+    const { work } = await createWork(project, { title: 'Roles', goal: '' });
+    const id = await createPendingSession(project, work.id, { provider: 'kimi', label: '', task: '', role: { source: 'builtin', name: 'executor' } });
+    const session = await sessionOf(work.id, id);
+    await expect(planLaunch(project, work.id, session)).rejects.toThrow('role-permissions-unavailable');
   });
   it('GLM: «только чтение» встроенной роли и текст роли доходят при запуске и при resume', async () => {
     const created = await createWork(project, { title: 'Roles', goal: '' });
@@ -2772,6 +2784,8 @@ describe('ограниченный стартовый контекст (P34)', (
     const first = await planResume(project, workId, session, { prompt: 'INBOX POINTER' });
     const prompt = first.args.at(-1) ?? '';
     expect(prompt).toMatch(/^Your brief changed \(revision [0-9a-f]{12} is outdated\)[^\n]*get_map[^\n]*\n\nINBOX POINTER$/);
+    // Уведомление называет изменившийся раздел (спека 2026-12-11, Р4).
+    expect(prompt).toContain('is outdated): Task changed. Call get_map for the current state before continuing.');
     expect(prompt).not.toContain('новая задача');
     expect(await readFile(file, 'utf8')).toContain('новая задача');
     expect(await readFile(file, 'utf8')).not.toBe(before);
@@ -3199,7 +3213,7 @@ describe('предостережение о ссылках своего пров
   });
 });
 
-describe('Codex: политика одобрений, доверие к папке и короткий набор инструментов (спека 2026-10-21)', () => {
+describe('Codex: политика одобрений, доверие к папке и инструменты (спека 2026-10-21)', () => {
   const hookOptions = { hookUrl: 'http://127.0.0.1:41234/hooks', codexHookCommand: '/home/me/.parley/bin/parley-codex-hook' };
   const codexLayer = (args: string[]): string => {
     const arg = args.find((value) => value.startsWith('developer_instructions='));
@@ -3388,7 +3402,7 @@ describe('Codex: политика одобрений, доверие к папк
     expect(table[project1]).toEqual({ trust_level: 'trusted' });
   });
 
-  it('у Claude и GLM нет ни политики, ни доверия, ни профиля инструментов, ни примеров', async () => {
+  it('у Claude и GLM нет ни политики, ни доверия, ни примеров', async () => {
     setEnv('PARLEY_CODEX_WRITE_APPROVALS', 'parley');
     for (const provider of ['claude', 'glm']) {
       const { workId, sessionId } = await pending('claude');
@@ -3400,27 +3414,45 @@ describe('Codex: политика одобрений, доверие к папк
       expect(joined, provider).not.toContain('projects=');
       expect(joined, provider).not.toContain('tools.mcp__parley__');
       expect(joined, provider).toContain('Memory: remember');
-      const file = plan.args[plan.args.indexOf('--mcp-config') + 1] as string;
-      expect(JSON.parse(await readFile(file, 'utf8')).mcpServers.parley.env, provider).not.toHaveProperty('PARLEY_TOOL_PROFILE');
     }
   });
 
-  it.each(planners)('короткий набор (%s): PARLEY_TOOL_PROFILE=short в сервере, примеры вызовов в слое, без фразы о памяти', async (_name, planner) => {
+  it.each(planners)('Codex без профиля инструментов (%s): ни в аргументах, ни в MCP-конфиге; примеры вызовов и фраза о памяти в слое', async (_name, planner) => {
     const { workId, session } = await codexWith('executor');
     const plan = await planner(project, workId, session);
+    expect(plan.args.join('\n')).not.toContain('TOOL_PROFILE');
     const server = parseTomlAssignment(plan.args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
-    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
-    expect(server.env.HARNAS_TOOL_PROFILE).toBe('short');
+    expect(Object.keys(server.env).filter((key) => key.includes('TOOL_PROFILE'))).toEqual([]);
     const layer = codexLayer(plan.args);
     expect(layer).toContain('tools.mcp__parley__report(');
-    expect(layer).not.toContain('Memory: remember');
+    expect(layer).toContain('Memory: remember');
     expect(layer).toContain('then end the turn; without it the result goes nowhere.');
+  });
+
+  it('стабильная часть вставки, инструменты и гид у Codex те же, что у Claude с теми же опциями', async () => {
+    const codex = await codexWith('executor');
+    const codexPlan = await planLaunch(project, codex.workId, codex.session);
+    const codexServer = parseTomlAssignment(codexPlan.args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
+    const claudeId = await createPendingSession(project, codex.workId, { provider: 'claude', label: '', task: 'x', role: { source: 'builtin', name: 'executor' } });
+    const claudePlan = await planLaunch(project, codex.workId, await sessionOf(codex.workId, claudeId));
+    const claudeFile = claudePlan.args[claudePlan.args.indexOf('--mcp-config') + 1] as string;
+    const claudeEnv = JSON.parse(await readFile(claudeFile, 'utf8')).mcpServers.parley.env as Record<string, string>;
+    const stable = stableGuidance();
+    expect(codexLayer(codexPlan.args)).toContain(stable);
+    expect(claudePlan.args.join('\n')).toContain(stable);
+
+    const declared = async (env: Record<string, string>) => {
+      const runner = createToolRunner(contextFromEnv(env));
+      return { tools: await runner.list(), guide: (await runner.call('read_guide', {}, undefined)).content };
+    };
+    const forCodex = await declared(codexServer.env);
+    expect(forCodex).toEqual(await declared(claudeEnv));
+    expect(forCodex.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['remember', 'memory_read', 'search_history']));
   });
 
   it.each(planners)('start_recipe скрыт (%s): Codex с запрещённой ролью — обе переменные в -c', async (_name, planner) => {
     const { workId, session } = await codexWith('executor');
     const server = parseTomlAssignment((await planner(project, workId, session)).args.find((arg) => arg.startsWith('mcp_servers.parley='))!).value as { env: Record<string, string> };
-    expect(server.env.PARLEY_TOOL_PROFILE).toBe('short');
     expect(server.env.PARLEY_RECIPE_TOOL).toBe('off');
     expect(server.env.HARNAS_RECIPE_TOOL).toBe('off');
     const allowed = await codexWith('planner');
@@ -3786,5 +3818,112 @@ describe('порог фонового режима MCP у Claude Code', () => {
   it('значение из окружения хоста остаётся', async () => {
     process.env[KEY] = '5000';
     expect(await envOf('claude')).not.toHaveProperty(KEY);
+  });
+});
+
+describe('сессия own (задача 11.2 плана agents v2)', () => {
+  const systemLayer = (args: string[]): string => args[args.indexOf('--append-system-prompt') + 1] ?? '';
+  /** Сессия доски с копией внутри проекта — так её положит диспетчер (11.4). */
+  async function ownSession(provider = 'claude') {
+    const { workId, sessionId } = await pending(provider);
+    const session = await sessionOf(workId, sessionId);
+    const clone = path.join(workPaths(project, workId).dir, 'agent-copies', 'bd-001', '1', 'clone');
+    await mkdir(path.join(clone, '.parley-tmp'), { recursive: true });
+    await writeFile(path.join(project, 'README.md'), 'source\n');
+    Object.assign(session, { origin: 'board', workspace: { kind: 'clone', path: clone, branch: 'agent/b-001-1', sha: 'abc123' } });
+    session.role = { source: 'builtin', name: 'executor' };
+    return { workId, session, clone };
+  }
+
+  it('Claude: только настройки Parley, один сервер MCP, точный список инструментов, auto', async () => {
+    const { workId, session, clone } = await ownSession();
+    const plan = await planLaunch(project, workId, session, {
+      providerMcp: { kind: 'claude', servers: { other: { command: 'other-server' } } },
+      projectMcp: { enabled: ['project-server'], disabled: [] },
+    });
+    expect(plan.cwd).toBe(clone);
+    expect(plan.env.TMPDIR).toBe(path.join(clone, '.parley-tmp'));
+    const at = (flag: string) => plan.args[plan.args.indexOf(flag) + 1];
+    expect(plan.args).toContain('--setting-sources');
+    expect(at('--setting-sources')).toBe('');
+    expect(at('--tools')).toBe('Read,Write,Edit,NotebookEdit,Bash,ToolSearch');
+    expect(plan.args.filter(arg => arg === '--strict-mcp-config')).toHaveLength(1);
+    expect(at('--permission-mode')).toBe('auto');
+    const mcp = JSON.parse(await readFile(at('--mcp-config')!, 'utf8'));
+    expect(Object.keys(mcp.mcpServers)).toEqual(['parley']);
+    // Профиль `own` (задача 11.3): сервер объявляет только report, check_inbox и wait_for.
+    expect(mcp.mcpServers.parley.env.PARLEY_TOOL_PROFILE).toBe('own');
+    const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
+    expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
+    expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
+    // Инструмента `progress` у сервера нет: ход работы — `report` со статусом `progress` (задача 11.4).
+    expect(settings.permissions.allow).toEqual(['mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
+    const real = await realpath(project);
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)', `Edit(/${real}/README.md)`]));
+    const copy = await realpath(clone);
+    const covers = (rule: string) => {
+      const target = rule.slice('Edit(/'.length, rule.endsWith('/**)') ? -'/**)'.length : -1);
+      return copy === target || copy.startsWith(`${target}/`);
+    };
+    expect(settings.permissions.deny.filter(covers)).toEqual([]);
+    expect(settings).not.toHaveProperty('enabledMcpjsonServers');
+    expect(settings).not.toHaveProperty('disabledMcpjsonServers');
+  });
+
+  it.each([['resume', planResume], ['new', planNew]] as const)('%s сессии own — отказ', async (_mode, planner) => {
+    const { workId, session } = await ownSession();
+    session.providerSessionId = session.id;
+    await claudeTranscript(session.id);
+    await expect(planner(project, workId, session)).rejects.toThrow('own-session-no-resume');
+  });
+
+  it('системная вставка и бриф own не велят звать get_map и другие запрещённые инструменты (задача 11.4)', async () => {
+    const { workId, session } = await ownSession();
+    const plan = await planLaunch(project, workId, session, { agent: { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) } });
+    const layer = systemLayer(plan.args);
+    expect(layer).toContain('Your Parley tools are report, check_inbox and wait_for');
+    for (const tool of ['get_map', 'send_message', 'create_session', 'read_guide', 'browser_open', 'publish_agent_plan', 'backlog_suggest']) {
+      expect(layer).not.toContain(tool);
+    }
+    const map = await readMap(project, workId);
+    const index = map.sessions.findIndex((row) => row.id === session.id);
+    map.sessions[index] = { ...session, task: 'Board card b-001 (p): Fix\n\nWhen it is done, call report with status done and backlog ["b-001"].' };
+    const brief = buildBrief(map, session.id, { count: () => 0 } as never);
+    expect(brief).toContain('call `report` with status done');
+    expect(brief).toContain(`Folder: \`${session.workspace!.path}\``);
+    for (const tool of ['get_map', 'send_message', 'read_guide', 'attempt_submit']) expect(brief).not.toContain(tool);
+  });
+
+  it('доверие к копии: копия лежит в папке проекта, а отметка проекта пишется в профиль под HOME, а не в CLAUDE_CONFIG_DIR хоста', async () => {
+    const CLI_STATE = { projects: {} };
+    const fakeHome = path.join(home, 'own-home');
+    const foreignDir = path.join(home, 'host-profile');
+    for (const dir of [fakeHome, foreignDir]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, '.claude.json'), JSON.stringify(CLI_STATE));
+    }
+    setEnv('HOME', fakeHome);
+    setEnv('CLAUDE_CONFIG_DIR', foreignDir);
+    await grantTrust(project, 'window');
+    const { workId, session, clone } = await ownSession();
+    await planLaunch(project, workId, session);
+    const real = await realpath(project);
+    // Claude Code ищет доверие и в папках выше cwd: отметка проекта покрывает копию внутри него (claude-trust.ts).
+    expect((await realpath(clone)).startsWith(`${real}${path.sep}`)).toBe(true);
+    expect(JSON.parse(await readFile(path.join(fakeHome, '.claude.json'), 'utf8')).projects).toEqual({ [real]: { hasTrustDialogAccepted: true } });
+    expect(JSON.parse(await readFile(path.join(foreignDir, '.claude.json'), 'utf8'))).toEqual(CLI_STATE);
+  });
+
+  it('Codex в own не допускается', async () => {
+    const { workId, session } = await ownSession('codex');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('unsupported own-copy provider');
+  });
+
+  it('копия движка (origin engine) остаётся прежней: без --tools и --setting-sources', async () => {
+    const { workId, session } = await ownSession();
+    session.origin = 'engine';
+    const plan = await planLaunch(project, workId, session);
+    expect(plan.args).not.toContain('--tools');
+    expect(plan.args).not.toContain('--setting-sources');
   });
 });

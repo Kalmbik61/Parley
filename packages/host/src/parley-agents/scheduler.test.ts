@@ -18,7 +18,7 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 const agentFile = (stem: string, hash: string, name = 'Build watcher'): ParsedAgent => ({
   status: 'valid',
-  agent: { stem, id: `parley:${stem}`, name, description: 'Watches the build', tools: [], instructions: 'Watch it.', hash },
+  agent: { stem, id: `parley:${stem}`, name, description: 'Watches the build', tools: [], instructions: 'Watch it.', mode: 'reads', color: 'clay', hash },
 });
 
 const baseSchedule = (patch: Partial<AgentSchedule> = {}): AgentSchedule => ({
@@ -30,6 +30,13 @@ const baseSchedule = (patch: Partial<AgentSchedule> = {}): AgentSchedule => ({
   provider: 'claude',
   model: null,
   everyMinutes: 15,
+  when: { every: patch.everyMinutes ?? 15 },
+  name: null,
+  kind: 'timer',
+  columnKey: null,
+  workId: null,
+  expiresDays: 7,
+  startWithoutMe: false,
   maxMinutes: 10,
   state: 'active',
   pauseReason: null,
@@ -117,7 +124,13 @@ function setup() {
   const notify = vi.fn();
   const changed = vi.fn();
 
+  const cards = {
+    ready: vi.fn<(provider: string) => Promise<boolean>>(async () => true),
+    alive: vi.fn<(id: string) => boolean>(() => false),
+    start: vi.fn(async (_schedule: AgentSchedule, _agentId: string, beforeInsert: () => void) => beforeInsert()),
+  };
   const scheduler = createScheduler({
+    cards,
     store: guardedStore,
     runs,
     readAgent,
@@ -132,7 +145,7 @@ function setup() {
   });
 
   return {
-    db, clock, rnd, store, runs, real, scheduler, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
+    db, clock, rnd, store, runs, real, scheduler, cards, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
     add: (patch: Partial<AgentSchedule> = {}): AgentSchedule => {
       const schedule = baseSchedule(patch);
       store.insert(schedule);
@@ -140,6 +153,32 @@ function setup() {
     },
   };
 }
+
+it('не запускает и не просрочивает даже правило колонки со старой датой', async () => {
+  const t = setup();
+  t.add({ kind: 'column', when: null, everyMinutes: 0, columnKey: 'review', nextDueAt: iso(T0 - HOUR), expiresAt: iso(T0 - HOUR) });
+  await t.scheduler.tick();
+  expect(t.store.get('sch-1')).toMatchObject({ state: 'active', nextDueAt: iso(T0 - HOUR) });
+  expect(t.readAgent).not.toHaveBeenCalled();
+  expect(t.submitted).toEqual([]);
+  expect(t.notify).not.toHaveBeenCalled();
+});
+
+it('ставит таймер и правило колонки на паузу после архивирования их работы', async () => {
+  const t = setup();
+  const projectPath = '/work/project';
+  t.db.prepare(`INSERT INTO works (project_path, id, title, status, updated_at, work_json, extra_json)
+    VALUES (?, 'w-1', 'Work', 'active', ?, '{}', '{}')`).run(projectPath, iso(T0));
+  t.add({ id: 'timer', workId: 'w-1' });
+  t.add({ id: 'rule', workId: 'w-1', kind: 'column', when: null, everyMinutes: 0, columnKey: 'review' });
+  t.db.prepare("UPDATE works SET status = 'archived' WHERE project_path = ? AND id = 'w-1'").run(projectPath);
+  await t.scheduler.tick();
+  expect(t.store.list().map(({ state, pauseReason }) => ({ state, pauseReason }))).toEqual([
+    { state: 'paused', pauseReason: 'workspace-archived' },
+    { state: 'paused', pauseReason: 'workspace-archived' },
+  ]);
+  expect(t.submitted).toEqual([]);
+});
 
 type Setup = ReturnType<typeof setup>;
 
@@ -164,6 +203,80 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('тик полной сессии', () => {
+  function session(mode: 'session' | 'own' = 'session') {
+    const t = setup();
+    const parsed = agentFile('watcher', 'hash-1');
+    if (parsed.status !== 'valid') throw new Error('Invalid fixture');
+    t.agents.set('watcher', { ...parsed, agent: { ...parsed.agent, mode } });
+    t.add({ workId: 'w-1', everyMinutes: 1440, startWithoutMe: true });
+    return t;
+  }
+
+  it('пропускает живую карточку, а без живой записи начинает новый отсчёт независимо от расхода минут', async () => {
+    const t = session();
+    vi.mocked(t.runs.spentMinutes).mockReturnValue(RUN_MINUTES_PER_DAY);
+    t.cards.alive.mockReturnValueOnce(true);
+    await t.scheduler.tick();
+    expect(runsOf(t)).toMatchObject([{ state: 'skipped', reason: 'previous-card-open' }]);
+    expect(t.cards.start).not.toHaveBeenCalled();
+    t.clock.at += 24 * HOUR;
+    await t.scheduler.tick();
+    expect(t.cards.start).toHaveBeenCalledWith(expect.objectContaining({ workId: 'w-1', id: 'sch-1' }), 'parley:watcher', expect.any(Function));
+    expect(t.runs.spentMinutes).not.toHaveBeenCalled();
+    expect(t.submitted).toEqual([]);
+  });
+
+  it('ставит расписание на паузу после первого отказа диспетчера', async () => {
+    const t = session();
+    t.cards.start.mockRejectedValueOnce(new Error('Refused'));
+    await t.scheduler.tick();
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'dispatch-failed', failures: 1 });
+  });
+
+  it.each(['failed', 'needs-you'] as const)('сразу применяет %s только к своему расписанию', state => {
+    const t = session();
+    t.add({ id: 'other' });
+    t.scheduler.dispatchChanged({ trigger: 'schedule', scheduleId: 'sch-1', state });
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: state === 'failed' ? 'dispatch-failed' : state });
+    expect(t.store.get('other')?.state).toBe('active');
+  });
+
+  it('агент own готов (задача 11.5): тик создаёт карточку, как у session; провайдер проверяется в режиме own', async () => {
+    const t = session('own');
+    await t.scheduler.tick();
+    expect(t.cards.ready).toHaveBeenCalledWith('claude', 'own');
+    expect(t.cards.start).toHaveBeenCalledWith(expect.objectContaining({ workId: 'w-1', id: 'sch-1' }), 'parley:watcher', expect.any(Function));
+    expect(t.submitted).toEqual([]);
+  });
+
+  it.each(['provider', 'hash', 'frequency', 'consent'] as const)('проверяет перед запуском: %s', async invalid => {
+    const t = session();
+    if (invalid === 'provider') t.cards.ready.mockResolvedValue(false);
+    if (invalid === 'hash') t.store.update('sch-1', { agentHash: 'old' });
+    if (invalid === 'frequency') t.store.update('sch-1', { when: { every: 30 }, everyMinutes: 30 });
+    if (invalid === 'consent') t.store.update('sch-1', { startWithoutMe: false });
+    await t.scheduler.tick();
+    expect(t.store.get('sch-1')?.state).toBe('paused');
+    expect(t.cards.start).not.toHaveBeenCalled();
+    expect(t.submitted).toEqual([]);
+  });
+
+  it('пауза между созданием карточки и записью диспетчера отзывает запуск', async () => {
+    const t = session();
+    const inserted = vi.fn();
+    t.cards.start.mockImplementationOnce(async (_schedule, _agent, beforeInsert) => {
+      t.store.update('sch-1', { state: 'paused', pauseReason: 'human' });
+      beforeInsert();
+      inserted();
+    });
+    await t.scheduler.tick();
+    expect(t.cards.start).toHaveBeenCalledOnce();
+    expect(t.store.get('sch-1')?.pauseReason).toBe('human');
+    expect(inserted).not.toHaveBeenCalled();
+  });
+});
+
 describe('планировщик агентов: тик', () => {
   it('расписание, чей срок настал, запускается: очередь получает хеш и предел расписания, срок уходит вперёд', async () => {
     const t = setup();
@@ -173,7 +286,7 @@ describe('планировщик агентов: тик', () => {
     expect(runsOf(t)).toHaveLength(1);
     expect(run).toMatchObject({ scheduleId: 'sch-1', trigger: 'schedule', agent: 'watcher', agentHash: 'hash-1', maxMinutes: 7, provider: 'claude', model: 'haiku', projectPath: '/work/project', task: 'Check the build', state: 'running' });
     expect(t.fakes[0]!.request).toMatchObject({ agent: 'watcher', expectedHash: 'hash-1', maxMinutes: 7 });
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 30));
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 30 }, T0));
     expect(t.changed).toHaveBeenCalled();
   });
 
@@ -212,7 +325,7 @@ describe('планировщик агентов: тик', () => {
     expect(t.execute).not.toHaveBeenCalled();
     const [skipped] = runsOf(t);
     expect(skipped).toMatchObject({ state: 'skipped', reason: 'memory', trigger: 'schedule', scheduleId: 'sch-1', agentHash: 'hash-1' });
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 20));
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 20 }, T0));
     expect(t.changed).toHaveBeenCalled();
   });
 
@@ -297,7 +410,7 @@ describe('планировщик агентов: тик', () => {
     t.clock.at += 15 * MINUTE;
     await t.scheduler.tick();
     expect(runsOf(t).map((run) => run.reason)).toEqual(['memory']);
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(t.clock.at, 15));
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 15 }, t.clock.at));
     // давление спало, но предел лимита близок: причина другая — запись нужна
     t.pressure.level = 'normal';
     t.limitsNow.value = { fiveHour: null, week: { usedPercent: 90, resetsAt: null }, at: iso(t.clock.at) };
@@ -715,7 +828,7 @@ describe('планировщик агентов: исключения внутр
     t.agents.set('broken', new Error('disk error'));
     await expect(t.scheduler.tick()).resolves.toBeUndefined();
     expect(t.log).toHaveBeenCalledWith(expect.stringContaining('disk error'));
-    expect(t.store.get('broken')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(t.store.get('broken')?.nextDueAt).toBe(nextDue({ every: 15 }, T0));
     expect(runsOf(t, 'fine')).toHaveLength(1);
     // следующий тик через минуту больше не берёт сломанное расписание
     t.clock.at += MINUTE;
@@ -729,8 +842,8 @@ describe('планировщик агентов: исключения внутр
     t.add();
     t.fail.submit = true;
     await expect(t.scheduler.tick()).resolves.toBeUndefined();
-    expect(t.dueAtSubmit).toEqual([nextDue(T0, 15)]); // на момент вызова очереди срок уже новый
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(t.dueAtSubmit).toEqual([nextDue({ every: 15 }, T0)]); // на момент вызова очереди срок уже новый
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 15 }, T0));
     expect(t.log).toHaveBeenCalledWith(expect.stringContaining('queue is broken'));
     expect(t.execute).not.toHaveBeenCalled();
   });
@@ -741,8 +854,8 @@ describe('планировщик агентов: исключения внутр
     t.pressure.level = 'critical';
     t.fail.skip = true;
     await expect(t.scheduler.tick()).resolves.toBeUndefined();
-    expect(t.dueAtSubmit).toEqual([nextDue(T0, 15)]);
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(t.dueAtSubmit).toEqual([nextDue({ every: 15 }, T0)]);
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 15 }, T0));
     expect(t.log).toHaveBeenCalledWith(expect.stringContaining('queue is broken'));
   });
 
@@ -752,7 +865,7 @@ describe('планировщик агентов: исключения внутр
     t.fail.update = 1;
     await expect(t.scheduler.tick()).resolves.toBeUndefined();
     expect(t.submitted).toEqual([]);
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(T0, 15));
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 15 }, T0));
     expect(t.log).toHaveBeenCalledWith(expect.stringContaining('database is locked'));
   });
 
@@ -961,7 +1074,7 @@ describe('планировщик агентов: таймер', () => {
     expect(t.execute).toHaveBeenCalledOnce();
     expect(runsOf(t)).toHaveLength(1);
     // за все пропущенные периоды — один запуск; срок считается от текущего момента
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue(t.clock.at, 15));
+    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 15 }, t.clock.at));
     await vi.advanceTimersByTimeAsync(5 * SCHEDULE_TICK_MS);
     expect(runsOf(t)).toHaveLength(1);
     t.scheduler.stop();

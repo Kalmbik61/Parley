@@ -15,6 +15,7 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
   const methods = hostMethods(status);
   const supported = methods.has('agents.list');
   const runsSupported = supported && methods.has('agents.runs');
+  const activitySupported = supported && methods.has('agents.activity');
   const schedulesSupported = supported && methods.has('agents.schedules');
   const proposalsSupported = supported && methods.has('agents.proposals');
 
@@ -29,6 +30,23 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
     if (!runsSupported) { useParleyAgentsStore.getState().clearRuns(); return; }
     void useParleyAgentsStore.getState().loadRuns(bridge);
   }, [bridge, runsSupported, connections]);
+
+  // Активность объединяет запуски и записи диспетчера, в том числе вне открытой галереи.
+  useEffect(() => {
+    const { clearActivity, loadActivity } = useParleyAgentsStore.getState();
+    if (!activitySupported) { clearActivity(); return; }
+    const read = (): void => { void loadActivity(bridge); };
+    const agents = bridge.on('agents.changed', event => { if (event.what !== 'run-steps') read(); });
+    const dispatch = bridge.on('board.dispatch.changed', read);
+    const cards = bridge.on('backlog.changed', read);
+    window.addEventListener('focus', read);
+    read();
+    return () => {
+      agents(); dispatch(); cards();
+      window.removeEventListener('focus', read);
+      clearActivity();
+    };
+  }, [bridge, activitySupported, connections]);
 
   // Расписания — так же: при подключении и по событию, без опроса; хост без `agents.schedules` — ни одного вызова.
   useEffect(() => {
