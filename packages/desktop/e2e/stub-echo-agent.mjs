@@ -16,6 +16,7 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 /**
  * Переменная окружения по ключу без префикса: `PARLEY_<ключ>`, а не задана — прежняя `HARNAS_<ключ>`.
@@ -173,6 +174,11 @@ function postHook(text) {
 // проверяет решение ведущего целиком — от инструмента, у которого своя проверка «только ведущий», до карточки в окне.
 // Результат печатается в терминал: `mcp: propose_decision -> {"proposalId":"p-01","rev":0}`, отказ инструмента —
 // `mcp: propose_decision error: <текст>`. Строки выполняются по очереди.
+// Строка `STUB_MCP_LATER <мс> <json>` — цепочка вызовов «агент работает, пока человек занят другим»: `json` — массив пар
+// `[инструмент, аргументы]`; заглушка ждёт `<мс>` и выполняет вызовы по одному по порядку тем же путём, что `STUB_MCP`
+// (тот же клиент, та же запись в `STUB_MCP_LOG`). В аргументах строка `"$TAB"` заменяется id страницы из последнего
+// ответа `browser_open` этой цепочки (`Opened tN:`); ответа с id ещё не было — вызов уходит как есть. Отказ одного вызова
+// цепочку не останавливает. Очередь общая со `STUB_MCP`: строки после цепочки ждут её конца.
 let mcpReady = null;
 let mcpQueue = Promise.resolve();
 
@@ -249,9 +255,40 @@ async function callMcp(line) {
     }
     process.stdout.write(`mcp: ${tool} ${result.isError === true ? 'error:' : '->'} ${text.replace(/\r?\n/g, '\r\n')}\r\n`);
     logMcp({ tool, isError: result.isError === true, text });
+    return text;
   } catch (error) {
     process.stdout.write(`mcp: ${tool} failed: ${error.message}\r\n`);
     logMcp({ tool, isError: true, text: error.message });
+    return error.message;
+  }
+}
+
+/** Значение с заменой строки `"$TAB"` на id страницы — во всех вложенных массивах и объектах аргументов. */
+function withTab(value, tab) {
+  if (value === '$TAB') return tab ?? value;
+  if (Array.isArray(value)) return value.map((item) => withTab(item, tab));
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withTab(item, tab)]));
+  return value;
+}
+
+/** `STUB_MCP_LATER <мс> <json>`: пауза и цепочка вызовов по порядку; см. шапку блока STUB_MCP. */
+async function callMcpLater(command) {
+  const space = command.indexOf(' ');
+  const wait = Number(space === -1 ? command : command.slice(0, space));
+  let calls;
+  try {
+    calls = JSON.parse(space === -1 ? '' : command.slice(space + 1));
+    if (!Number.isFinite(wait) || !Array.isArray(calls)) throw new Error('нужны <мс> и массив пар [инструмент, аргументы]');
+  } catch (error) {
+    process.stdout.write(`mcp: STUB_MCP_LATER failed: ${error.message}\r\n`);
+    logMcp({ tool: 'STUB_MCP_LATER', isError: true, text: error.message });
+    return;
+  }
+  await sleep(wait);
+  let tab;
+  for (const [tool, args] of calls) {
+    const text = await callMcp(`${tool} ${JSON.stringify(withTab(args ?? {}, tab))}`);
+    if (tool === 'browser_open') tab = /Opened (t\d+):/.exec(text)?.[1] ?? tab;
   }
 }
 
@@ -336,6 +373,14 @@ function typed(text) {
       if (mcpCall !== -1) {
         const command = buffer.slice(mcpCall + 'STUB_MCP '.length);
         mcpQueue = mcpQueue.then(() => callMcp(command));
+        buffer = '';
+        continue;
+      }
+      // Цепочка вызовов с паузой (см. callMcpLater): в той же очереди, что `STUB_MCP`; эхо строки не печатается.
+      const laterCall = buffer.indexOf('STUB_MCP_LATER ');
+      if (laterCall !== -1) {
+        const command = buffer.slice(laterCall + 'STUB_MCP_LATER '.length);
+        mcpQueue = mcpQueue.then(() => callMcpLater(command));
         buffer = '';
         continue;
       }
