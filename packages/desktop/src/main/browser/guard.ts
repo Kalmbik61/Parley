@@ -100,7 +100,81 @@ export function guardWebviewAttach(contents: Pick<WebContents, 'on'>): void {
   });
 }
 
-/** Обработчики гостя `<webview>`: окна, навигация, масштаб, уход со страницы, клавиши. */
+/**
+ * Часть клетки, общая для гостя `<webview>` и страницы сервиса (`page-host.ts`): окна, навигация, масштаб, уход со
+ * страницы, пустая запись истории и значок сайта. Ставится до первой загрузки. Куда идут просьба об окне и значок,
+ * решает вызывающий.
+ */
+export function guardPage(
+  contents: WebContents,
+  deps: {
+    /** Страница просит окно с адресом http(s). Само окно не открывается ни при каком ответе. */
+    popup(url: string): void;
+    fetchFavicon(iconUrl: string, pageUrl: string): Promise<string | null>;
+    /** Значок текущей страницы в data:. */
+    favicon(dataUrl: string): void;
+  },
+): void {
+  contents.setWindowOpenHandler(({ url }) => {
+    // about:blank вкладки не открывает: вкладка без адреса http(s) — заглушка, а не страница.
+    if (isHttpUrl(url) && navigationVerdict(url, 'main') === 'allow') deps.popup(url);
+    return { action: 'deny' };
+  });
+
+  const checkNavigation = (details: { url: string; isMainFrame: boolean; preventDefault(): void }): void => {
+    if (navigationVerdict(details.url, details.isMainFrame ? 'main' : 'sub') === 'deny') details.preventDefault();
+  };
+  contents.on('will-navigate', checkNavigation);
+  contents.on('will-redirect', checkNavigation);
+  contents.on('will-frame-navigate', checkNavigation);
+  // Программная навигация (`src`, `loadURL`) will-navigate не вызывает — её останавливает stop().
+  contents.on('did-start-navigation', (details) => {
+    if (navigationVerdict(details.url, details.isMainFrame ? 'main' : 'sub') === 'deny') contents.stop();
+  });
+
+  // Иначе масштаб общий на origin и живёт дольше вкладки, вопреки спеке 12.4.
+  contents.setZoomMode('isolated');
+  // Иначе beforeunload страницы молча держит её при закрытии вкладки и переходе.
+  contents.on('will-prevent-unload', (event) => event.preventDefault());
+
+  // Вариант D (спайк 0.1): гость стартует с about:blank, и первая страница ложится в историю второй записью — «назад»
+  // вело бы в пустую страницу. Первая загрузка главного фрейма, состоявшаяся или нет, убирает пустую запись
+  // (проверено на Electron 44.4.5: `canGoBack` после этого false). Записи страницы ещё нет — ждём следующего события.
+  let blankPruned = false;
+  const pruneBlankEntry = (): void => {
+    if (blankPruned) return;
+    const history = contents.navigationHistory;
+    if (history.length() < 2) return;
+    blankPruned = true;
+    if (history.getEntryAtIndex(0).url === BLANK_PAGE) history.removeEntryAtIndex(0);
+  };
+  contents.on('did-navigate', (_event, url) => {
+    if (url !== BLANK_PAGE) pruneBlankEntry();
+  });
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame) pruneBlankEntry();
+  });
+
+  // Favicon качает main (9.2a): CSP окна внешних картинок не пускает. Гость мог умереть, пока значок качался.
+  // id гостя у новой страницы тот же: ответ, пришедший после навигации или после более
+  // позднего запроса, достался бы не своей странице (перенос 9.2a). Номер запроса его отсекает.
+  let faviconSeq = 0;
+  contents.on('did-navigate', () => {
+    faviconSeq += 1;
+  });
+  contents.on('page-favicon-updated', (_event, favicons) => {
+    const [first] = favicons;
+    if (first === undefined) return;
+    faviconSeq += 1;
+    const seq = faviconSeq;
+    void deps.fetchFavicon(first, contents.getURL()).then((dataUrl) => {
+      if (dataUrl === null || seq !== faviconSeq || contents.isDestroyed()) return;
+      deps.favicon(dataUrl);
+    });
+  });
+}
+
+/** Обработчики гостя `<webview>`: журнал и вход, общая клетка (`guardPage`), фокус и сочетания клавиш окна. */
 function guardGuest(
   contents: WebContents,
   deps: Pick<BrowserGuardDeps, 'openTab' | 'forwardShortcuts' | 'fetchFavicon' | 'inspect' | 'agentFocus' | 'basicAuth' | 'clientCert'>,
@@ -128,29 +202,13 @@ function guardGuest(
     console.warn('[parley] client certificate attach failed', error);
   }
 
-  contents.setWindowOpenHandler(({ url }) => {
-    // about:blank вкладки не открывает: вкладка без адреса http(s) — заглушка, а не страница.
-    if (isHttpUrl(url) && navigationVerdict(url, 'main') === 'allow') {
-      deps.openTab({ url, openerWebContentsId: contents.id });
-    }
-    return { action: 'deny' };
+  guardPage(contents, {
+    popup: (url) => deps.openTab({ url, openerWebContentsId: contents.id }),
+    fetchFavicon: deps.fetchFavicon,
+    // Значок — окну-хозяину гостя, рендерер находит вкладку по webContentsId.
+    favicon: (dataUrl) => contents.hostWebContents?.send('browser:favicon', { webContentsId: contents.id, dataUrl }),
   });
 
-  const checkNavigation = (details: { url: string; isMainFrame: boolean; preventDefault(): void }): void => {
-    if (navigationVerdict(details.url, details.isMainFrame ? 'main' : 'sub') === 'deny') details.preventDefault();
-  };
-  contents.on('will-navigate', checkNavigation);
-  contents.on('will-redirect', checkNavigation);
-  contents.on('will-frame-navigate', checkNavigation);
-  // Программная навигация (`src`, `loadURL`) will-navigate не вызывает — её останавливает stop().
-  contents.on('did-start-navigation', (details) => {
-    if (navigationVerdict(details.url, details.isMainFrame ? 'main' : 'sub') === 'deny') contents.stop();
-  });
-
-  // Иначе масштаб общий на origin и живёт дольше вкладки, вопреки спеке 12.4.
-  contents.setZoomMode('isolated');
-  // Иначе beforeunload страницы молча держит её при закрытии вкладки и переходе.
-  contents.on('will-prevent-unload', (event) => event.preventDefault());
   // Клик в страницу DOM окна не видит: вкладку страницы активной делает окно по этому событию,
   // оно же держит «окно в фокусе» (спека 7.2, 12.2). Ответ — окну-хозяину гостя.
   contents.on('focus', () => {
@@ -160,43 +218,6 @@ function guardGuest(
   });
   // Слушатель клавиш снимается вместе с гостем, а не ждёт сборки мусора.
   contents.once('destroyed', deps.forwardShortcuts(contents));
-
-  // Вариант D (спайк 0.1): гость стартует с about:blank, и первая страница ложится в историю второй записью — «назад»
-  // вело бы в пустую страницу. Первая загрузка главного фрейма, состоявшаяся или нет, убирает пустую запись
-  // (проверено на Electron 44.4.5: `canGoBack` после этого false). Записи страницы ещё нет — ждём следующего события.
-  let blankPruned = false;
-  const pruneBlankEntry = (): void => {
-    if (blankPruned) return;
-    const history = contents.navigationHistory;
-    if (history.length() < 2) return;
-    blankPruned = true;
-    if (history.getEntryAtIndex(0).url === BLANK_PAGE) history.removeEntryAtIndex(0);
-  };
-  contents.on('did-navigate', (_event, url) => {
-    if (url !== BLANK_PAGE) pruneBlankEntry();
-  });
-  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
-    if (isMainFrame) pruneBlankEntry();
-  });
-
-  // Favicon качает main (9.2a): CSP окна внешних картинок не пускает. Ответ — окну-хозяину гостя,
-  // рендерер находит вкладку по webContentsId. Гость мог умереть, пока значок качался.
-  // id гостя у новой страницы тот же: ответ, пришедший после навигации или после более
-  // позднего запроса, достался бы не своей странице (перенос 9.2a). Номер запроса его отсекает.
-  let faviconSeq = 0;
-  contents.on('did-navigate', () => {
-    faviconSeq += 1;
-  });
-  contents.on('page-favicon-updated', (_event, favicons) => {
-    const [first] = favicons;
-    if (first === undefined) return;
-    faviconSeq += 1;
-    const seq = faviconSeq;
-    void deps.fetchFavicon(first, contents.getURL()).then((dataUrl) => {
-      if (dataUrl === null || seq !== faviconSeq || contents.isDestroyed()) return;
-      contents.hostWebContents?.send('browser:favicon', { webContentsId: contents.id, dataUrl });
-    });
-  });
 }
 
 interface BrowserGuardDeps {

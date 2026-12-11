@@ -1,0 +1,377 @@
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Session, WebContents, WebPreferences } from 'electron';
+import { AGENT_LIMITS } from '@parley/protocol';
+import { BROWSER_PARTITION } from '../../shared/browser-types.js';
+import { sanitizeWebviewAttach } from './guard.js';
+import { createPageHost, type PageHostDeps } from './page-host.js';
+
+// Настоящее окно (`electronShell`) нужно только в Electron: тесты подставляют свою оболочку.
+vi.mock('electron', () => ({ BaseWindow: class {}, WebContentsView: class {} }));
+
+const SIZE = { width: 400, height: 900 };
+const FOCUS = 'Emulation.setFocusEmulationEnabled';
+
+/** Событие Electron: поля и `preventDefault` с признаком. */
+function fakeEvent<T extends object>(extra: T): T & { preventDefault: () => void; defaultPrevented: boolean } {
+  const event = {
+    ...extra,
+    defaultPrevented: false,
+    preventDefault() {
+      event.defaultPrevented = true;
+    },
+  };
+  return event;
+}
+
+/** Обещание с ручным ответом. */
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } {
+  let resolve: () => void = () => {};
+  let reject: (error: Error) => void = () => {};
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Подставной гость: пишет в `log` порядок установки клетки, загрузок и закрытия. */
+function fakeGuest(id: number, log: string[]) {
+  let openHandler: ((details: { url: string }) => { action: string }) | null = null;
+  let destroyed = false;
+  const emitter = new EventEmitter();
+  const guest = Object.assign(emitter, {
+    id,
+    setWindowOpenHandler: vi.fn((handler: (details: { url: string }) => { action: string }) => {
+      log.push('windowOpenHandler');
+      openHandler = handler;
+    }),
+    setZoomMode: vi.fn(),
+    stop: vi.fn(),
+    loadURL: vi.fn(async (url: string): Promise<void> => {
+      log.push(`loadURL ${url}`);
+    }),
+    close: vi.fn(() => {
+      log.push('contents.close');
+      destroyed = true;
+      emitter.emit('destroyed');
+    }),
+    isDestroyed: () => destroyed,
+    getURL: () => 'http://127.0.0.1:5173/page',
+    navigationHistory: { length: () => 1, getEntryAtIndex: () => ({ url: 'about:blank' }), removeEntryAtIndex: () => true },
+    openHandler: (url: string) => {
+      if (openHandler === null) throw new Error('setWindowOpenHandler не позвали');
+      return openHandler({ url });
+    },
+    /** Гость умер сам, без `close()`. */
+    die: () => {
+      destroyed = true;
+      emitter.emit('destroyed');
+    },
+  });
+  const on = guest.on.bind(guest);
+  guest.on = (event: string | symbol, listener: Parameters<typeof on>[1]) => {
+    log.push(`on ${String(event)}`);
+    return on(event, listener);
+  };
+  return guest;
+}
+
+function setup(options: { createMs?: number } = {}) {
+  const log: string[] = [];
+  const guest = fakeGuest(7, log);
+  const setBounds = vi.fn();
+  const destroyWindow = vi.fn(() => {
+    log.push('window.destroy');
+  });
+  const shell = vi.fn<PageHostDeps['shell']>(() => ({ contents: guest as unknown as WebContents, setBounds, destroy: destroyWindow }));
+  const inspector = {
+    attach: vi.fn<(contents: unknown) => void>(() => {
+      log.push('inspector.attach');
+    }),
+    ready: vi.fn(async (id: number): Promise<void> => {
+      log.push(`inspector.ready ${id}`);
+    }),
+    send: vi.fn<(id: number, method: string, params?: Record<string, unknown>) => Promise<void>>(async (id, method) => {
+      log.push(`send ${id} ${method}`);
+    }),
+  };
+  const basicAuth = {
+    attach: vi.fn<(contents: unknown) => void>(() => {
+      log.push('basicAuth.attach');
+    }),
+  };
+  const clientCert = {
+    attach: vi.fn<(contents: unknown) => void>(() => {
+      log.push('clientCert.attach');
+    }),
+  };
+  const session = {} as Session;
+  const fetchFavicon = vi.fn<(iconUrl: string, pageUrl: string) => Promise<string | null>>(async () => null);
+  const host = createPageHost({
+    shell,
+    session,
+    inspector: inspector as unknown as PageHostDeps['inspector'],
+    basicAuth,
+    clientCert,
+    fetchFavicon,
+    ...(options.createMs === undefined ? {} : { createMs: options.createMs }),
+  });
+  const popup = vi.fn();
+  const favicon = vi.fn();
+  const create = () => host.create({ size: SIZE, popup, favicon });
+  return { log, guest, setBounds, destroyWindow, shell, inspector, basicAuth, clientCert, session, fetchFavicon, host, popup, favicon, create };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('клетка страницы сервиса', () => {
+  it('запрет окон и четыре обработчика навигации стоят до первого loadURL', async () => {
+    const t = setup();
+    await t.create();
+
+    const firstLoad = t.log.findIndex((entry) => entry.startsWith('loadURL'));
+    expect(t.log[firstLoad]).toBe('loadURL about:blank');
+    const before = t.log.slice(0, firstLoad);
+    for (const step of ['windowOpenHandler', 'on will-navigate', 'on will-redirect', 'on will-frame-navigate', 'on did-start-navigation']) {
+      expect(before, step).toContain(step);
+    }
+  });
+
+  it('webPreferences оболочки — итог sanitizeWebviewAttach плюс session и backgroundThrottling: false; preload нет', async () => {
+    const t = setup();
+    await t.create();
+
+    const cage: WebPreferences = {};
+    expect(sanitizeWebviewAttach(cage, { partition: BROWSER_PARTITION, src: 'about:blank' })).toBe(true);
+    expect(t.shell).toHaveBeenCalledTimes(1);
+    const [prefs, size] = t.shell.mock.calls[0]!;
+    expect(prefs).toStrictEqual({ ...cage, session: t.session, backgroundThrottling: false });
+    expect(prefs.session).toBe(t.session);
+    expect(prefs.sandbox).toBe(true);
+    expect(prefs.nodeIntegration).toBe(false);
+    expect('preload' in prefs).toBe(false);
+    expect(size).toEqual(SIZE);
+  });
+
+  it('обработчик окон отвечает deny; popup — только для http(s)', async () => {
+    const t = setup();
+    await t.create();
+
+    for (const url of ['about:blank', 'file:///etc/hosts', 'javascript:alert(1)']) {
+      expect(t.guest.openHandler(url), url).toEqual({ action: 'deny' });
+    }
+    expect(t.popup).not.toHaveBeenCalled();
+    expect(t.guest.openHandler('https://x')).toEqual({ action: 'deny' });
+    expect(t.popup.mock.calls).toEqual([['https://x']]);
+  });
+
+  it('навигация главного кадра на file: — preventDefault, программная — stop()', async () => {
+    const t = setup();
+    await t.create();
+
+    for (const name of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
+      const event = fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true });
+      t.guest.emit(name, event);
+      expect(event.defaultPrevented, name).toBe(true);
+    }
+    expect(t.guest.stop).not.toHaveBeenCalled();
+    t.guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true }));
+    expect(t.guest.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('значок сайта уходит в favicon вызывающего', async () => {
+    const t = setup();
+    t.fetchFavicon.mockResolvedValue('data:image/png;base64,AA==');
+    await t.create();
+
+    t.guest.emit('page-favicon-updated', {}, ['http://127.0.0.1:5173/favicon.ico']);
+    await vi.waitFor(() => expect(t.favicon).toHaveBeenCalledWith('data:image/png;base64,AA=='));
+    expect(t.fetchFavicon).toHaveBeenCalledWith('http://127.0.0.1:5173/favicon.ico', 'http://127.0.0.1:5173/page');
+  });
+});
+
+describe('создание страницы сервиса', () => {
+  it('порядок: about:blank → inspector.attach → inspector.ready → basic-auth и сертификат → эмуляция фокуса', async () => {
+    const t = setup();
+    const page = await t.create();
+
+    // Подписки (`on …`) и обработчик окон проверяет тест клетки; здесь — только шаги создания.
+    expect(t.log.filter((entry) => !entry.startsWith('on ') && entry !== 'windowOpenHandler')).toEqual([
+      'loadURL about:blank',
+      'inspector.attach',
+      'inspector.ready 7',
+      'basicAuth.attach',
+      'clientCert.attach',
+      `send 7 ${FOCUS}`,
+    ]);
+    expect(t.inspector.attach).toHaveBeenCalledWith(t.guest);
+    expect(t.basicAuth.attach).toHaveBeenCalledWith(t.guest);
+    expect(t.clientCert.attach).toHaveBeenCalledWith(t.guest);
+    expect(t.inspector.send.mock.calls).toEqual([[7, FOCUS, { enabled: true }]]);
+    expect(page.contents).toBe(t.guest);
+    // Целевой адрес create не грузит.
+    expect(t.guest.loadURL.mock.calls).toEqual([['about:blank']]);
+  });
+
+  it('эмуляция фокуса ждёт готовности журнала, а create — ответа эмуляции', async () => {
+    const t = setup();
+    const ready = deferred();
+    const focus = deferred();
+    t.inspector.ready.mockImplementation(() => ready.promise);
+    t.inspector.send.mockImplementation(() => focus.promise);
+    let created = false;
+    const pending = t.create().then(() => {
+      created = true;
+    });
+
+    await vi.waitFor(() => expect(t.inspector.ready).toHaveBeenCalled());
+    expect(t.inspector.send).not.toHaveBeenCalled();
+    ready.resolve();
+    await vi.waitFor(() => expect(t.inspector.send).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(created).toBe(false);
+    focus.resolve();
+    await pending;
+    expect(created).toBe(true);
+  });
+
+  it('без basicAuth и clientCert страница создаётся', async () => {
+    const t = setup();
+    const host = createPageHost({
+      shell: t.shell,
+      session: t.session,
+      inspector: t.inspector as unknown as PageHostDeps['inspector'],
+      fetchFavicon: t.fetchFavicon,
+    });
+    await host.create({ size: SIZE, popup: t.popup, favicon: t.favicon });
+    expect(host.isServicePage(7)).toBe(true);
+  });
+
+  function expectDestroyed(t: ReturnType<typeof setup>): void {
+    expect(t.log.slice(-2)).toEqual(['contents.close', 'window.destroy']);
+    expect(t.host.isServicePage(7)).toBe(false);
+  }
+
+  it('сбой about:blank уничтожает страницу и отклоняет create', async () => {
+    const t = setup();
+    t.guest.loadURL.mockRejectedValue(new Error('load failed'));
+    await expect(t.create()).rejects.toThrow('load failed');
+    expect(t.inspector.attach).not.toHaveBeenCalled();
+    expectDestroyed(t);
+  });
+
+  it('сбой эмуляции фокуса уничтожает страницу и отклоняет create', async () => {
+    const t = setup();
+    t.inspector.send.mockRejectedValue(new Error('capture unavailable: 7'));
+    await expect(t.create()).rejects.toThrow('capture unavailable: 7');
+    expectDestroyed(t);
+  });
+
+  it('клетка не встала — страница уничтожена без единой загрузки', async () => {
+    const t = setup();
+    t.guest.setZoomMode.mockImplementation(() => {
+      throw new Error('zoom');
+    });
+    await expect(t.create()).rejects.toThrow('zoom');
+    expect(t.guest.loadURL).not.toHaveBeenCalled();
+    expectDestroyed(t);
+  });
+
+  it('срок createMs уничтожает страницу и отклоняет create; поздний ответ about:blank журнал не подключает', async () => {
+    vi.useFakeTimers();
+    const t = setup({ createMs: 50 });
+    const blank = deferred();
+    t.guest.loadURL.mockImplementation(() => blank.promise);
+    const refused = expect(t.create()).rejects.toThrow('The browser page was not ready within 50 ms.');
+
+    await vi.advanceTimersByTimeAsync(49);
+    expect(t.guest.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await refused;
+    expectDestroyed(t);
+
+    blank.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.inspector.attach).not.toHaveBeenCalled();
+  });
+
+  it('срок по умолчанию — AGENT_LIMITS.openMs; ждущий журнал тоже в него входит', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.inspector.ready.mockImplementation(() => new Promise<void>(() => {}));
+    const refused = expect(t.create()).rejects.toThrow(`The browser page was not ready within ${AGENT_LIMITS.openMs} ms.`);
+
+    await vi.advanceTimersByTimeAsync(AGENT_LIMITS.openMs - 1);
+    expect(t.guest.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await refused;
+    expectDestroyed(t);
+  });
+
+  it('после успеха и после сбоя таймеров не остаётся', async () => {
+    vi.useFakeTimers();
+    await setup().create();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const t = setup();
+    t.guest.loadURL.mockRejectedValue(new Error('load failed'));
+    await expect(t.create()).rejects.toThrow('load failed');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('гость умер, пока страница создавалась, — create отклоняется, окно уничтожено', async () => {
+    const t = setup();
+    t.inspector.ready.mockImplementation(async () => {
+      t.guest.die();
+    });
+    await expect(t.create()).rejects.toThrow('The browser page was closed while it was being created.');
+    expect(t.inspector.send).not.toHaveBeenCalled();
+    expect(t.guest.close).not.toHaveBeenCalled();
+    expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+    expect(t.host.isServicePage(7)).toBe(false);
+  });
+});
+
+describe('жизнь страницы сервиса', () => {
+  it('destroy: contents.close() раньше destroy() окна; повторный вызов ничего не делает', async () => {
+    const t = setup();
+    const page = await t.create();
+
+    page.destroy();
+    expect(t.log.slice(-2)).toEqual(['contents.close', 'window.destroy']);
+    page.destroy();
+    expect(t.guest.close).toHaveBeenCalledTimes(1);
+    expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('isServicePage: истина после create, ложь после destroy и для чужого id', async () => {
+    const t = setup();
+    expect(t.host.isServicePage(7)).toBe(false);
+    const page = await t.create();
+    expect(t.host.isServicePage(7)).toBe(true);
+    expect(t.host.isServicePage(8)).toBe(false);
+    page.destroy();
+    expect(t.host.isServicePage(7)).toBe(false);
+  });
+
+  it('гость уничтожен сам — забыт; destroy после этого убирает окно и close не зовёт', async () => {
+    const t = setup();
+    const page = await t.create();
+
+    t.guest.die();
+    expect(t.host.isServicePage(7)).toBe(false);
+    page.destroy();
+    expect(t.guest.close).not.toHaveBeenCalled();
+    expect(t.destroyWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('resize меняет границы представления', async () => {
+    const t = setup();
+    const page = await t.create();
+    page.resize({ width: 1280, height: 800 });
+    expect(t.setBounds.mock.calls).toEqual([[{ width: 1280, height: 800 }]]);
+  });
+});

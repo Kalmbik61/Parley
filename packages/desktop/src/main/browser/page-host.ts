@@ -1,0 +1,138 @@
+/**
+ * Страница сервиса (план 2026-12-11-browser-service-pages, задача 1.3): страница агента, которой владеет main, —
+ * `WebContentsView` в своём никогда не показываемом `BaseWindow`.
+ *
+ * Страж `web-contents-created` (`guard.ts`) такую страницу не видит: `getType()` у неё `'window'`, а не `'webview'`.
+ * Поэтому клетку ставит эта фабрика, и ставит до любого `loadURL`: настройки — той же `sanitizeWebviewAttach`, что у
+ * гостя, обработчики — той же `guardPage`.
+ *
+ * Дальше порядок из пробы 0.1 (Electron 44.4.5): `about:blank` → журнал (включение доменов CDP до первой навигации
+ * может зависнуть) → эмуляция фокуса (без неё скрытая страница не рисует кадры и молча теряет первую клавишу).
+ */
+import { BaseWindow, WebContentsView, type Session, type WebContents, type WebPreferences } from 'electron';
+import { AGENT_LIMITS } from '@parley/protocol';
+import { BROWSER_PARTITION } from '../../shared/browser-types.js';
+import type { BasicAuth } from './basic-auth.js';
+import type { ClientCert } from './client-cert.js';
+import { guardPage, sanitizeWebviewAttach } from './guard.js';
+import type { Inspector } from './inspector.js';
+
+export interface ServicePage {
+  readonly contents: WebContents;
+  /** Размер страницы — границы представления; окно страницы не меняется. */
+  resize(size: { width: number; height: number }): void;
+  /** `webContents.close()`, затем окно; повторный вызов безвреден. */
+  destroy(): void;
+}
+
+export interface PageHost {
+  /** Страница на `about:blank`: клетка стоит, журнал включён, фокус эмулируется. Адрес грузит вызывающий. */
+  create(options: { size: { width: number; height: number }; popup(url: string): void; favicon(dataUrl: string): void }): Promise<ServicePage>;
+  /** Гость создан этим хозяином и ещё жив. */
+  isServicePage(webContentsId: number): boolean;
+}
+
+export interface PageHostDeps {
+  /** Скрытое окно с представлением; в main — `electronShell`, тестам — подставное. */
+  shell(webPreferences: WebPreferences, size: { width: number; height: number }): { contents: WebContents; setBounds(size: { width: number; height: number }): void; destroy(): void };
+  session: Session;
+  inspector: Pick<Inspector, 'attach' | 'ready' | 'send'>;
+  basicAuth?: Pick<BasicAuth, 'attach'>;
+  clientCert?: Pick<ClientCert, 'attach'>;
+  fetchFavicon(iconUrl: string, pageUrl: string): Promise<string | null>;
+  /** Срок `about:blank` и подключения журнала; по умолчанию `AGENT_LIMITS.openMs`. Тестам — меньше. */
+  createMs?: number;
+}
+
+export function createPageHost(deps: PageHostDeps): PageHost {
+  const createMs = deps.createMs ?? AGENT_LIMITS.openMs;
+  /** id живых гостей этого хозяина. */
+  const alive = new Set<number>();
+
+  return {
+    isServicePage: (webContentsId) => alive.has(webContentsId),
+
+    async create(options) {
+      const webPreferences: WebPreferences = { session: deps.session, backgroundThrottling: false };
+      if (!sanitizeWebviewAttach(webPreferences, { partition: BROWSER_PARTITION, src: 'about:blank' })) {
+        throw new Error('The browser page settings were rejected.');
+      }
+      const shell = deps.shell(webPreferences, options.size);
+      const { contents } = shell;
+      // id читается сразу: у уничтоженного гостя спрашивать уже нечего.
+      const id = contents.id;
+      alive.add(id);
+
+      let destroyed = false;
+      const destroy = (): void => {
+        if (destroyed) return;
+        destroyed = true;
+        alive.delete(id);
+        // Сначала гость: `destroy()` окна без `close()` оставляет живую страницу с процессом (проба 0.1).
+        if (!contents.isDestroyed()) contents.close();
+        shell.destroy();
+      };
+
+      /** Страницу могли уничтожить, пока шаг ждал: по сроку или сам гость. Дальше с ней ничего не делаем. */
+      const stillAlive = (): void => {
+        if (!alive.has(id)) throw new Error('The browser page was closed while it was being created.');
+      };
+
+      const load = async (): Promise<void> => {
+        await contents.loadURL('about:blank');
+        stillAlive();
+        deps.inspector.attach(contents);
+        await deps.inspector.ready(id);
+        stillAlive();
+        deps.basicAuth?.attach(contents);
+        deps.clientCert?.attach(contents);
+        await deps.inspector.send(id, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+        stillAlive();
+      };
+
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        contents.once('destroyed', () => alive.delete(id));
+        // До любого loadURL, включая about:blank.
+        guardPage(contents, {
+          popup: (url) => options.popup(url),
+          fetchFavicon: deps.fetchFavicon,
+          favicon: (dataUrl) => options.favicon(dataUrl),
+        });
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`The browser page was not ready within ${createMs} ms.`)), createMs);
+          timer.unref();
+        });
+        await Promise.race([load(), deadline]);
+      } catch (error) {
+        destroy();
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+
+      return {
+        contents,
+        resize: (size) => shell.setBounds(size),
+        destroy,
+      };
+    },
+  };
+}
+
+/** Настоящее окно: `new BaseWindow({ show: false, width, height, useContentSize: true })`, `WebContentsView` с белым фоном. */
+export function electronShell(webPreferences: WebPreferences, size: { width: number; height: number }): ReturnType<PageHostDeps['shell']> {
+  const window = new BaseWindow({ show: false, width: size.width, height: size.height, useContentSize: true });
+  const view = new WebContentsView({ webPreferences });
+  view.setBackgroundColor('#ffffff');
+  window.contentView.addChildView(view);
+  const setBounds = ({ width, height }: { width: number; height: number }): void => view.setBounds({ x: 0, y: 0, width, height });
+  setBounds(size);
+  return {
+    contents: view.webContents,
+    setBounds,
+    destroy: () => {
+      if (!window.isDestroyed()) window.destroy();
+    },
+  };
+}
