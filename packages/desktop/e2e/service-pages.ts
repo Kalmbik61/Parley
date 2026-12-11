@@ -36,3 +36,23 @@ export async function servicePageCount(app: ElectronApplication): Promise<number
 export async function visibleWindows(app: ElectronApplication): Promise<number> {
   return app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().filter((window) => !window.isDestroyed() && window.isVisible()).length);
 }
+
+/**
+ * Роняет процесс страницы сервиса с адресом `url` (`forcefullyCrashRenderer`) и ждёт, пока main узнает о падении
+ * (`render-process-gone`): без этого следующая операция агента могла бы прийти раньше события и увидеть живую страницу.
+ * Страницы нет — `false`.
+ */
+export async function crashServicePage(app: ElectronApplication, url: string): Promise<boolean> {
+  return app.evaluate(
+    async ({ webContents, session }, [u, partition]) => {
+      const shared = session.fromPartition(partition as string);
+      const page = webContents.getAllWebContents().find((item) => item.getType() !== 'webview' && item.session === shared && item.getURL() === u);
+      if (page === undefined) return false;
+      const gone = new Promise<void>((resolve) => page.once('render-process-gone', () => resolve()));
+      page.forcefullyCrashRenderer();
+      await gone;
+      return true;
+    },
+    [url, PARTITION] as const,
+  );
+}
