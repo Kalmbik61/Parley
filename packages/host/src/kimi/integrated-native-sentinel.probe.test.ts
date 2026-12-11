@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as pty from 'node-pty';
@@ -10,7 +11,7 @@ import { createScreen } from '../pty/screen.js';
 import { kimiTerminalEnv } from '../providers/kimi-env.js';
 import { createKimiAcp, type KimiMcpServer } from './acp.js';
 
-const bin = '/Users/kalmbik61/.kimi-code/bin/kimi';
+const bin = join(userInfo().homedir, '.kimi-code/bin/kimi');
 const optIn = process.env['PARLEY_KIMI_SENTINEL_BIN'];
 const sandbox = '/usr/bin/sandbox-exec';
 const model = 'parley-offline-fixture';
@@ -82,8 +83,8 @@ test.skipIf(!optIn)('discriminates stock Kimi native sentinel advertisement from
 (allow default)
 (deny network*)
 (allow network-outbound (remote ip "localhost:${address.port}"))
-(deny file-read-data (subpath "/Users/kalmbik61"))
-(deny file-write* (subpath "/Users/kalmbik61"))
+(deny file-read-data (subpath ${JSON.stringify(userInfo().homedir)}))
+(deny file-write* (subpath ${JSON.stringify(userInfo().homedir)}))
 (allow file-read-data (literal ${JSON.stringify(executable)}) (literal ${JSON.stringify(node)}))
 `);
     const args = ['-f', profile, executable];

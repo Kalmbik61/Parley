@@ -161,8 +161,8 @@ export function waitDockerReady(name: string, seconds = 240): void {
 
 export const sha256Of = (name: string, file: string): string => exec(name, `sha256sum ${JSON.stringify(file)} | cut -d' ' -f1`);
 
-/** The root of the stand's web server files (docker/course-vps). */
-export const COURSE_DIR = path.join(STAND_DIR, 'docker', 'course-vps');
+/** The root of the stand's web server files (docker/shared-vps). */
+export const SHOP_DIR = path.join(STAND_DIR, 'docker', 'shared-vps');
 
 export interface Wizard {
   service: RelaySetupService;

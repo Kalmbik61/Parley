@@ -1,11 +1,11 @@
-В глобальном конфиге `~/.claude.json` (верхний уровень `mcpServers`) осталось три MCP-сервера:
+В конфиге проекта `~/.demo/tools.json` (раздел `servers`) осталось три сервера:
 
 | Сервер | Как запускается | Статус |
 |---|---|---|
-| `MCP_DOCKER` | `docker mcp gateway run` | подключён |
-| `21st-dev-magic` | `npx -y @21st-dev/magic@latest` | не подключился: нет API-ключа |
-| `pencil` | локальный бинарник `~/.pencil/mcp/...` | подключён |
+| `notes` | `demo-tools notes serve` | подключён |
+| `report-builder` | `npx -y @example/report-builder@latest` | не подключился: нет ключа API |
+| `search` | локальный бинарник `~/.demo/bin/...` | подключён |
 
-Других глобальных серверов в `~/.claude/settings.json` нет. В `settings.local.json` есть только список разрешённых: `chrome-devtools`, `context7`, `Ref`, `figma`. Сами их определения лежат в `.mcp.json` проекта или в плагинах.
+Других серверов в `~/.demo/settings.json` нет. В `settings.local.json` есть только список разрешённых: `notes`, `search`, `calendar`. Сами их определения лежат в `.mcp.json` проекта или в расширениях.
 
-Плагины тоже поставляют MCP-серверы (`.mcp.json` в `~/.claude/plugins/`): `oh-my-claudecode`, а также из официального маркетплейса `context7`, `playwright`, `github`, `gitlab`, `linear`, `serena`, `firebase`.
+Расширения тоже поставляют серверы (`.mcp.json` в `~/.demo/extensions/`): `demo-pack`, а также из каталога `calendar`, `mail`, `files`, `tickets`.

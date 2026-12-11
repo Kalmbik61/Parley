@@ -7,7 +7,7 @@ Probed the installed CLI only. No product code was changed. No API keys were set
 Command:
 
 ```sh
-/Users/kalmbik61/.local/bin/grok --version
+~/.local/bin/grok --version
 ```
 
 Result:
@@ -30,13 +30,13 @@ Child environment, and nothing else: `HOME=<lab>/home`, `GROK_HOME=<lab>/profile
 Exact step 1 command (run B; run A used the other socket path):
 
 ```sh
-/Users/kalmbik61/.local/bin/grok --no-auto-update --leader-socket /tmp/parley-grok-f510b90e/leader.sock
+~/.local/bin/grok --no-auto-update --leader-socket /tmp/parley-grok-f510b90e/leader.sock
 ```
 
 Steps 2–7 were not started, so these commands were not run:
 
 ```sh
-/Users/kalmbik61/.local/bin/grok agent --no-auto-update --leader --leader-socket /tmp/parley-grok-f510b90e/leader.sock stdio
+~/.local/bin/grok agent --no-auto-update --leader --leader-socket /tmp/parley-grok-f510b90e/leader.sock stdio
 ```
 
 Both PIDs were killed (TERM, then they exited). Only those PIDs. Both `/tmp/parley-grok-*` directories from these runs were removed. No other grok PID was signaled.

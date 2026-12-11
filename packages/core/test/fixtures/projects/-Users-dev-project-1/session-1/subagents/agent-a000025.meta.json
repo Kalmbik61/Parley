@@ -1,7 +1,7 @@
 {
   "agentType": "devops",
   "description": "текст 2762",
-  "name": "speechkit-diag",
+  "name": "audio-diag",
   "toolUseId": "id000021",
   "spawnDepth": 1
 }

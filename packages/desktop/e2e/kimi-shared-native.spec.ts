@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -11,7 +12,7 @@ import { stopHost } from './stop-host.js';
 import { seedTestLocale } from './tmp.js';
 
 const runtime = process.env.PARLEY_KIMI_ELECTRON_RUNTIME;
-const bin = '/Users/kalmbik61/.kimi-code/bin/kimi';
+const bin = join(userInfo().homedir, '.kimi-code/bin/kimi');
 const model = 'parley-electron-offline';
 const modes = { manual: 'Always Ask', auto: 'Full access / Never Ask', yolo: 'Automatic / Ask When Needed' } as const;
 const marker = (mode: string) => `E2E_KIMI_${mode.toUpperCase()}`;
@@ -89,7 +90,7 @@ test('stock Kimi first-turn tools, launch modes, shared renderer and native isla
     const core = join(workspace, 'packages/core');
     const hostPkg = join(workspace, 'packages/host');
     const profile = join(root, 'kimi.sb');
-    await writeFile(profile, `(version 1)\n(allow default)\n(deny network*)\n(allow network-outbound (remote ip "localhost:${address.port}"))\n(deny file-read-data (subpath "/Users/kalmbik61"))\n(deny file-write* (subpath "/Users/kalmbik61"))\n(allow file-read-data (literal ${JSON.stringify(executable)}) (literal ${JSON.stringify(node)}) (literal ${JSON.stringify(join(core, 'package.json'))}) (subpath ${JSON.stringify(join(core, 'dist'))}) (literal ${JSON.stringify(join(hostPkg, 'package.json'))}) (subpath ${JSON.stringify(join(hostPkg, 'dist/kimi'))}) (subpath ${JSON.stringify(join(workspace, 'node_modules/.pnpm'))}))\n`);
+    await writeFile(profile, `(version 1)\n(allow default)\n(deny network*)\n(allow network-outbound (remote ip "localhost:${address.port}"))\n(deny file-read-data (subpath ${JSON.stringify(userInfo().homedir)}))\n(deny file-write* (subpath ${JSON.stringify(userInfo().homedir)}))\n(allow file-read-data (literal ${JSON.stringify(executable)}) (literal ${JSON.stringify(node)}) (literal ${JSON.stringify(join(core, 'package.json'))}) (subpath ${JSON.stringify(join(core, 'dist'))}) (literal ${JSON.stringify(join(hostPkg, 'package.json'))}) (subpath ${JSON.stringify(join(hostPkg, 'dist/kimi'))}) (subpath ${JSON.stringify(join(workspace, 'node_modules/.pnpm'))}))\n`);
     const launch = join(root, 'kimi-locked');
     await writeFile(launch, [
       '#!/bin/sh',

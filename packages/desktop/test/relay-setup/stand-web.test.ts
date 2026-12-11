@@ -2,24 +2,24 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CADDYFILE, COMPOSE_CADDY, COMPOSE_PROXY } from '../../src/main/relay-setup/templates.js';
-import { COURSE_DIR, docker, dockerAvailable, drive, exec, putFile, putTree, removeServer, removeTempDirs, saveImages, sha256Of, snapshot, startServer, tempDir, waitDockerReady, waitForSsh, type Server } from './stand.js';
+import { SHOP_DIR, docker, dockerAvailable, drive, exec, putFile, putTree, removeServer, removeTempDirs, saveImages, sha256Of, snapshot, startServer, tempDir, waitDockerReady, waitForSsh, type Server } from './stand.js';
 
 /**
  * The person's own web server on the stand (spec 10): S1 a Caddy in Docker with read-only mounts and a `relay` service of
- * the person's own, S2 the manual layout of the course VPS, S3 nginx on the host. Servers have their own Docker and no
+ * the person's own, S2 the manual layout of the shared VPS, S3 nginx on the host. Servers have their own Docker and no
  * outbound DNS where an ACME request could go out (S1, S2). Needs `parley-relay:stand` and `caddy:2.11.7` on this Mac.
  */
 const ENABLED = process.env.RELAY_SETUP_STAND === '1' && dockerAvailable() && process.env.RELAY_SETUP_FULL === '1';
 
-const CADDY = 'course-platform-prod-caddy-1';
+const CADDY = 'shop-platform-prod-caddy-1';
 const RELAY = 'parley-relay-parley-relay-1';
-const COURSE_CADDYFILE = '/opt/course-platform/deploy/Caddyfile';
-const SITES = '/opt/evdev-site/caddy';
+const SHOP_CADDYFILE = '/opt/shop-platform/deploy/Caddyfile';
+const SITES = '/opt/blog-site/caddy';
 const OUR_FILE = `${SITES}/parley-relay.caddy`;
 const servers: Server[] = [];
 let imagesDir = '';
 
-const local = (...parts: string[]): string => readFileSync(path.join(COURSE_DIR, ...parts), 'utf8');
+const local = (...parts: string[]): string => readFileSync(path.join(SHOP_DIR, ...parts), 'utf8');
 /** The relay answers from the container of the person's Caddy by its name in the network. */
 const viaCaddy = `docker exec ${CADDY} wget -qO- http://parley-relay:8787/v1/health`;
 /** What a site of the person answers: through the Caddy of their project, by name, with the internal certificate. */
@@ -28,7 +28,7 @@ const vhost = (server: Server, host: string): string => exec(server.name, `curl 
 const addressesOf = (server: Server, name: string): string[] =>
   exec(server.name, `docker exec ${CADDY} nslookup ${name} 2>/dev/null | awk '/^Name:/ {on=1} on && /^Address/ {print $NF}' | sort`).split('\n').filter((a) => a !== '');
 const containerIp = (server: Server, container: string, network: string): string => exec(server.name, `docker inspect -f '{{(index .NetworkSettings.Networks "${network}").IPAddress}}' ${container}`);
-const NETWORK = 'course-platform-prod_default';
+const NETWORK = 'shop-platform-prod_default';
 const adminConfig = (server: Server): string => exec(server.name, `docker exec ${CADDY} wget -qO- http://127.0.0.1:2019/config/`);
 
 async function newServer(name: string, flavour: 'ubuntu24-docker' | 'nginx-docker', offline: boolean): Promise<Server> {
@@ -39,18 +39,18 @@ async function newServer(name: string, flavour: 'ubuntu24-docker' | 'nginx-docke
   return server;
 }
 
-/** The person's course project: its own Caddy on 80/443, Caddyfile and site directory mounted read-only. */
-function startCourse(server: Server, extraService = '', manualSite = true): void {
-  putTree(server.name, path.join(COURSE_DIR, 'course-platform'), '/opt/course-platform/deploy');
-  putTree(server.name, path.join(COURSE_DIR, 'evdev-site'), SITES);
+/** The person's shop project: its own Caddy on 80/443, Caddyfile and site directory mounted read-only. */
+function startShop(server: Server, extraService = '', manualSite = true): void {
+  putTree(server.name, path.join(SHOP_DIR, 'shop-platform'), '/opt/shop-platform/deploy');
+  putTree(server.name, path.join(SHOP_DIR, 'blog-site'), SITES);
   if (!manualSite) exec(server.name, `rm -f ${OUR_FILE}`);
-  if (extraService !== '') putFile(server.name, '/opt/course-platform/deploy/compose.yml', local('course-platform', 'compose.yml') + extraService);
-  exec(server.name, 'cd /opt/course-platform/deploy && docker compose up -d');
+  if (extraService !== '') putFile(server.name, '/opt/shop-platform/deploy/compose.yml', local('shop-platform', 'compose.yml') + extraService);
+  exec(server.name, 'cd /opt/shop-platform/deploy && docker compose up -d');
 }
 
-/** The manual layout of the course VPS (spec 6.5): our relay by hand, runs 1 and 2 of the wizard left their files. */
+/** The manual layout of the shared VPS (spec 6.5): our relay by hand, runs 1 and 2 of the wizard left their files. */
 function startManualRelay(server: Server): void {
-  putTree(server.name, path.join(COURSE_DIR, 'parley-relay'), '/opt/parley-relay');
+  putTree(server.name, path.join(SHOP_DIR, 'parley-relay'), '/opt/parley-relay');
   putFile(server.name, '/opt/parley-relay/compose.yml.wizard-caddy', COMPOSE_CADDY);
   putFile(server.name, '/opt/parley-relay/Caddyfile.wizard-caddy', CADDYFILE);
   putFile(server.name, '/opt/parley-relay/previous/compose.yml', COMPOSE_PROXY);
@@ -85,14 +85,14 @@ describe.skipIf(!ENABLED)('relay setup stand: the web server of the person', () 
   it('S1: a Caddy of the person with :ro mounts and a relay service of their own → caddy-site; their Caddyfile is not changed', async () => {
     const server = await newServer('parley-stand-web-s1', 'ubuntu24-docker', true);
     putFile(server.name, `${SITES}/other.caddy`, 'other.localhost {\n\trespond "other-site"\n}\n');
-    startCourse(server, '  relay:\n    image: caddy:2.11.7\n    command: caddy respond --listen :8787 "person-relay"\n', false);
+    startShop(server, '  relay:\n    image: caddy:2.11.7\n    command: caddy respond --listen :8787 "person-relay"\n', false);
     // The state of run 2: an old .env of a `proxy` install, nothing running.
     putFile(server.name, '/opt/parley-relay/.env', 'RELAY_DOMAIN=203-0-113-7.sslip.io\nRELAY_IMAGE=parley-relay:stand\nRELAY_MODE=proxy\nRELAY_HTTP_PORT=80\nRELAY_HTTPS_PORT=443\nRELAY_PROXY_PORT=8787\n', '0600');
-    const before = sha256Of(server.name, COURSE_CADDYFILE);
+    const before = sha256Of(server.name, SHOP_CADDYFILE);
     const otherSha = sha256Of(server.name, `${SITES}/other.caddy`);
     const options = { ip: '203.0.113.7', healthCommand: viaCaddy };
     const sitesAnswer = (): void => {
-      expect(vhost(server, 'course.localhost')).toBe('course-platform');
+      expect(vhost(server, 'shop.localhost')).toBe('shop-platform');
       expect(vhost(server, 'other.localhost')).toBe('other-site');
     };
     sitesAnswer();
@@ -106,13 +106,13 @@ describe.skipIf(!ENABLED)('relay setup stand: the web server of the person', () 
       expect(first.plan.plan.web?.edits[0]).toMatchObject({ action: 'add', file: `${SITES}/parley-relay.caddy` });
     }
     expect(first.phase).toMatchObject({ phase: 'done', address: '203-0-113-7.sslip.io' });
-    expect(sha256Of(server.name, COURSE_CADDYFILE)).toBe(before);
+    expect(sha256Of(server.name, SHOP_CADDYFILE)).toBe(before);
     const config = adminConfig(server);
     expect(config).toContain('other.localhost');
     expect(config).toContain('203-0-113-7.sslip.io');
     expect(exec(server.name, viaCaddy)).not.toBe('');
     // `relay` in the network leads to the person's service and nothing else; `parley-relay` to ours alone (the whole set of addresses, not one request).
-    expect(addressesOf(server, 'relay')).toEqual([containerIp(server, 'course-platform-prod-relay-1', NETWORK)]);
+    expect(addressesOf(server, 'relay')).toEqual([containerIp(server, 'shop-platform-prod-relay-1', NETWORK)]);
     expect(addressesOf(server, 'parley-relay')).toEqual([containerIp(server, RELAY, NETWORK)]);
     sitesAnswer();
     expect(exec(server.name, 'cat /opt/parley-relay/.env')).toContain('RELAY_MODE=caddy-site');
@@ -126,11 +126,11 @@ describe.skipIf(!ENABLED)('relay setup stand: the web server of the person', () 
     // The person's project goes down and up with our relay attached to its network: what happens is recorded.
     let downCode = 0;
     try {
-      exec(server.name, 'cd /opt/course-platform/deploy && docker compose down 2>&1');
+      exec(server.name, 'cd /opt/shop-platform/deploy && docker compose down 2>&1');
     } catch (error) {
       downCode = (error as { status?: number }).status ?? 1;
     }
-    exec(server.name, 'cd /opt/course-platform/deploy && docker compose up -d');
+    exec(server.name, 'cd /opt/shop-platform/deploy && docker compose up -d');
     console.info(`S1: docker compose down of the person's project with our relay attached exited ${downCode}`);
     let answers = false;
     for (let attempt = 0; attempt < 20 && !answers; attempt += 1) {
@@ -147,30 +147,30 @@ describe.skipIf(!ENABLED)('relay setup stand: the web server of the person', () 
     const removed = await drive(server, 'remove', options);
     expect(removed.phase).toEqual({ phase: 'removed', docker: 'kept' });
     expect(exec(server.name, `ls ${SITES}`)).toBe('other.caddy');
-    expect(sha256Of(server.name, COURSE_CADDYFILE)).toBe(before);
+    expect(sha256Of(server.name, SHOP_CADDYFILE)).toBe(before);
     expect(adminConfig(server)).not.toContain('203-0-113-7.sslip.io');
     expect(names(server).filter((n) => n.startsWith('parley-relay'))).toEqual([]);
     sitesAnswer();
     expect(sha256Of(server.name, `${SITES}/other.caddy`)).toBe(otherSha);
   }, 1_200_000);
 
-  it('S2: the manual layout of the course VPS → repeat, second repeat, removal after them', async () => {
+  it('S2: the manual layout of the shared VPS → repeat, second repeat, removal after them', async () => {
     const server = await newServer('parley-stand-web-s2', 'ubuntu24-docker', true);
-    startCourse(server);
+    startShop(server);
     startManualRelay(server);
-    const caddyfile = sha256Of(server.name, COURSE_CADDYFILE);
+    const caddyfile = sha256Of(server.name, SHOP_CADDYFILE);
     const manualSite = sha256Of(server.name, OUR_FILE);
     const manualCompose = sha256Of(server.name, '/opt/parley-relay/compose.yml');
-    const options = { ip: '82.146.37.224', healthCommand: viaCaddy };
-    expect(vhost(server, 'course.localhost')).toBe('course-platform');
+    const options = { ip: '198.51.100.24', healthCommand: viaCaddy };
+    expect(vhost(server, 'shop.localhost')).toBe('shop-platform');
 
     const first = await drive(server, 'install', options);
-    expect(first.phase).toMatchObject({ phase: 'done', address: '82-146-37-224.sslip.io' });
+    expect(first.phase).toMatchObject({ phase: 'done', address: '198-51-100-24.sslip.io' });
     expect(first.done).toEqual(expect.arrayContaining(['files', 'start', 'web']));
-    expect(sha256Of(server.name, COURSE_CADDYFILE)).toBe(caddyfile);
+    expect(sha256Of(server.name, SHOP_CADDYFILE)).toBe(caddyfile);
     expect(sha256Of(server.name, OUR_FILE)).not.toBe(manualSite);
     expect(exec(server.name, `cat ${OUR_FILE}`)).toBe(
-      "# parley-relay: added by the Parley relay setup wizard. Remove it with the wizard (Remove relay).\n82-146-37-224.sslip.io {\n\treverse_proxy parley-relay:8787\n}",
+      "# parley-relay: added by the Parley relay setup wizard. Remove it with the wizard (Remove relay).\n198-51-100-24.sslip.io {\n\treverse_proxy parley-relay:8787\n}",
     );
     expect(exec(server.name, 'cat /opt/parley-relay/.env')).toContain('RELAY_MODE=caddy-site');
     expect(sha256Of(server.name, '/opt/parley-relay/previous/compose.yml')).toBe(manualCompose);
@@ -178,10 +178,10 @@ describe.skipIf(!ENABLED)('relay setup stand: the web server of the person', () 
     // The copy is the manual file, byte for byte.
     expect(exec(server.name, "sha256sum /var/backups/parley-relay/* | cut -d' ' -f1")).toBe(manualSite);
     // The manual relay service is replaced by the one of the wizard; the data volume is the same.
-    expect(names(server)).toEqual([CADDY, 'course-platform-prod-web-1', RELAY].sort());
+    expect(names(server)).toEqual([CADDY, 'shop-platform-prod-web-1', RELAY].sort());
     expect(exec(server.name, `docker exec ${RELAY} cat /data/marker`)).toBe('route');
-    expect(adminConfig(server)).toContain('82-146-37-224.sslip.io');
-    expect(vhost(server, 'course.localhost')).toBe('course-platform');
+    expect(adminConfig(server)).toContain('198-51-100-24.sslip.io');
+    expect(vhost(server, 'shop.localhost')).toBe('shop-platform');
     expect(addressesOf(server, 'parley-relay')).toEqual([containerIp(server, RELAY, NETWORK)]);
 
     const second = await drive(server, 'install', options);
@@ -195,29 +195,29 @@ describe.skipIf(!ENABLED)('relay setup stand: the web server of the person', () 
     const removed = await drive(server, 'remove', { ...options, removeData: true });
     expect(removed.phase).toEqual({ phase: 'removed', docker: 'kept' });
     expect(exec(server.name, `ls ${SITES}`)).toBe('');
-    expect(sha256Of(server.name, COURSE_CADDYFILE)).toBe(caddyfile);
-    expect(names(server)).toEqual([CADDY, 'course-platform-prod-web-1'].sort());
+    expect(sha256Of(server.name, SHOP_CADDYFILE)).toBe(caddyfile);
+    expect(names(server)).toEqual([CADDY, 'shop-platform-prod-web-1'].sort());
     expect(docker(['exec', server.name, 'docker', 'volume', 'ls', '-q'])).not.toMatch(/parley-relay_/);
     expect(projectNetworks(server)).toEqual([]);
-    expect(vhost(server, 'course.localhost')).toBe('course-platform');
+    expect(vhost(server, 'shop.localhost')).toBe('shop-platform');
     expect(exec(server.name, 'ls /var/backups/parley-relay')).toMatch(/parley-relay\.caddy$/);
   }, 1_200_000);
 
   it('S2b: removal on the manual layout at once, without a repeat', async () => {
     const server = await newServer('parley-stand-web-s2b', 'ubuntu24-docker', true);
-    startCourse(server);
+    startShop(server);
     startManualRelay(server);
-    const caddyfile = sha256Of(server.name, COURSE_CADDYFILE);
-    expect(vhost(server, 'course.localhost')).toBe('course-platform');
-    const removed = await drive(server, 'remove', { ip: '82.146.37.224', healthCommand: viaCaddy, removeData: true });
+    const caddyfile = sha256Of(server.name, SHOP_CADDYFILE);
+    expect(vhost(server, 'shop.localhost')).toBe('shop-platform');
+    const removed = await drive(server, 'remove', { ip: '198.51.100.24', healthCommand: viaCaddy, removeData: true });
     expect(removed.plan).toMatchObject({ phase: 'plan', plan: { steps: expect.arrayContaining([expect.objectContaining({ id: 'web-undo' })]) } });
     expect(removed.phase).toEqual({ phase: 'removed', docker: 'kept' });
     expect(exec(server.name, `ls ${SITES}`)).toBe('');
-    expect(sha256Of(server.name, COURSE_CADDYFILE)).toBe(caddyfile);
-    expect(names(server)).toEqual([CADDY, 'course-platform-prod-web-1'].sort());
+    expect(sha256Of(server.name, SHOP_CADDYFILE)).toBe(caddyfile);
+    expect(names(server)).toEqual([CADDY, 'shop-platform-prod-web-1'].sort());
     expect(docker(['exec', server.name, 'docker', 'volume', 'ls', '-q'])).not.toMatch(/parley-relay_/);
     expect(projectNetworks(server)).toEqual([]);
-    expect(vhost(server, 'course.localhost')).toBe('course-platform');
+    expect(vhost(server, 'shop.localhost')).toBe('shop-platform');
   }, 1_200_000);
 
   it('S3: nginx on the host → nginx-acme; nginx -t passes, its default site still answers, our name reaches our Caddy; removal restores nginx', async () => {

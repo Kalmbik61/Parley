@@ -13,7 +13,7 @@ set -euo pipefail
 
 MOBILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$MOBILE/../.." && pwd)"
-UDID="${PARLEY_DEVICE_UDID:-00008150-001179DA0E50C01C}"   # iPhone 17 Pro "Kalmbik"
+UDID="${PARLEY_DEVICE_UDID:-}"   # hardware UDID of your iPhone: xcrun devicectl list devices
 BUILD=1 RELAY=1 INSTALL=1
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -34,6 +34,7 @@ DERIVED="${PARLEY_DERIVED:-$HOME/.cache/parley-mobile-device-derived}"
 LOGS="${TMPDIR:-/tmp}/parley-device-run"; mkdir -p "$LOGS"
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
+[ "$INSTALL" = 0 ] || [ -n "$UDID" ] || die "set PARLEY_DEVICE_UDID or pass --udid <hardware UDID> (xcrun devicectl list devices)"
 
 # ---- 1. LAN address and the dev relay -------------------------------------------------------------------------------
 IFACE="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')"

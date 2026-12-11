@@ -1,1 +1,1 @@
-The plugin lives in `/Users/me/.claude/plugins/cache/oh-my-claudecode/oh-my-claudecode/4.13.4/skills/deep-interview/SKILL.md` and the package is `oh-my-claudecode`, started with `npx -y @21st-dev/magic@latest --flag-with-hyphens` today.
+The plugin lives in `/Users/me/.claude/plugins/cache/example-plugin/example-plugin/1.2.3/skills/long-skill-name/SKILL.md` and the package is `example-plugin`, started with `npx -y @example/cli-tool@latest --flag-with-hyphens` today.

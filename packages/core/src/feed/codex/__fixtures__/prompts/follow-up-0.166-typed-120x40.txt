@@ -7,7 +7,7 @@
 
 
   >_ OpenAI Codex (v0.166.0)
-     ~/Desktop/MY/my_harnas/.worktrees/codex-question-delivery
+     ~/projects/demo-parley/.worktrees/codex-question-delivery
 
 
 › Call request_user_input_async once: "Which color do you prefer?" options red, green, blue; "Any shade details?" no
