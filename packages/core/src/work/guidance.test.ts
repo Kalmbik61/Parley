@@ -811,6 +811,7 @@ describe('бюджет вставки в байтах (P34)', () => {
       const stable = stableGuidance(option);
       const text = systemGuidance(mapOf('Authorization', 'login by e-mail'), 's-03', option);
       expect(guidanceBudgetProblems(text, stable), JSON.stringify(option)).toEqual([]);
+      expect(stable.split('\n'), JSON.stringify(option)).toHaveLength(13);
       expect(text).toContain('silence means received');
       expect(text).toContain('wait_for("inbox", 1500)');
       expect(text).toContain('no Monitor, sleep or loops');
@@ -819,11 +820,16 @@ describe('бюджет вставки в байтах (P34)', () => {
 
   it('строка get_map не несёт каталог провайдеров: он приходит по field "providers" и описан в create_session', () => {
     const stable = stableGuidance();
-    expect(stable).toContain('get_map — call first: partial summaries;');
+    expect(stable).toContain('get_map — call first: you, your circle, live, then closed rows;');
     expect(stable).not.toContain('unread counts and providers');
-    expect(stable).toContain('collections give totals/next');
-    expect(stable).toContain('sessions|rooms|plans|deletedSessions|unreadRooms');
+    expect(stable).toContain('collections give totals/next and a cursor');
     expect(stable).toContain('{field:plan,id,rev}');
+  });
+
+  it('подсказка о памяти отправляет за прошлыми сессиями в search_history', () => {
+    for (const option of options) {
+      expect(stableGuidance(option), JSON.stringify(option)).toContain('before a big choice or for past sessions, search_history and memory_read.');
+    }
   });
 
   it('строка create_session отсылает слова человека о рецептах к start_recipe, а число строк прежнее', () => {
@@ -869,9 +875,9 @@ describe('бюджет вставки в байтах (P34)', () => {
   });
 
   it('длинная цель у потолка остаётся текстом, вставка в бюджете', () => {
-    // 3514, а не 4000: стабильная часть варианта removed — 4579 байт, строка сессии и перевод — ещё 84.
-    // 3514 оставляет 15 байт до потолка 8192. Цель короче лимита поля (4096) и остаётся текстом.
-    const goal = 'g'.repeat(3514);
+    // 3534, а не 4000: стабильная часть варианта removed — 4559 байт, строка сессии и перевод — ещё 84.
+    // 3534 оставляет 15 байт до потолка 8192. Цель короче лимита поля (4096) и остаётся текстом.
+    const goal = 'g'.repeat(3534);
     const text = systemGuidance(mapOf('Authorization', goal), 's-03', { skillNavigator: true, skillList: 'removed' });
     expect(text).toContain(`Workspace goal: ${goal}`);
     expect(guidanceBudgetProblems(text, stableGuidance({ skillNavigator: true, skillList: 'removed' }))).toEqual([]);

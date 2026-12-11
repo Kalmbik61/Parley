@@ -42,8 +42,9 @@ answers already remembered. The phrases of the project memory already come with 
 instructions (the Project memory block); \`memory_read(ids?)\` adds the details of all entries
 or of the given ids. \`search_history(query, scope?, limit?)\` — the past of this project: all
 words of the query in one entry; scope is decisions, memory, plans, backlog, history, sessions
-or all (default); limit 1 to 30. Before something big, search for earlier decisions and
-lessons. It does not search skills.`;
+or all (default); limit 1 to 30; scope sessions finds earlier sessions, closed ones too, by
+label, task and summary; then read one with get_map {session}. Before something big, search for
+earlier decisions and lessons. It does not search skills.`;
 
 const SECTIONS: readonly GuideSection[] = [
   {
@@ -133,7 +134,7 @@ On a revision conflict in checklist and verified, call plan_tasks and use the cu
   },
   {
     topic: 'overview',
-    summary: 'what a workspace, a session, the workspace map and the session tree are',
+    summary: 'what a workspace, a session, the workspace map and sessions, their circle and rooms are',
     text: `## Overview
 
 A workspace is a whole topic of work: a title, a goal, a set of sessions, rooms and the
@@ -183,6 +184,8 @@ If the human lets agents close finished sessions (\`get_map\` shows \`closeFinis
 plan revisions, unread counts and message cursors. Call it first: session and room ids come
 from here. The overview has partial summary rows and a 48 KiB MCP-result ceiling.
 \`collections[field]\` gives total/returned/complete/next. Continue with \`{field: "sessions" | "rooms" | "plans" | "deletedSessions" | "unreadRooms", cursor: next}\`; responses contain \`items\` and \`page.next\`. Keep field/maxBytes unchanged; a stale cursor requires restarting without cursor.
+Rows come in groups, newest first inside each. Sessions: you, your circle, other live ones, then closed ones. Rooms: those you are in, those you own, other live ones, then archived. Plans: live ones of your rooms, other live ones, then finished.
+A row that changes group between pages (a session closes) can make the next page skip rows: if the map changed, restart without cursor.
 Narrow with session or room; \`{field: "plan", id: "pl-01", rev: 0}\` returns authorized full current plan JSON as text chunks. Concatenate the text chunks using next; the returned id/rev/status identify the revision.
 A long text is cut with its full size in \`cut\`; the rest comes in bounded pages, each
 with \`page.next\` to continue: \`get_map {field: "goal"}\`; \`{session: "s-02"}\` — that session in detail (its last 20 history entries and first
@@ -542,7 +545,7 @@ participant is not "silent". The reason comes in Parley's message and in \`stuck
 
 The starting prompt of a session is assembled by Parley: the workspace and its goal,
 the session's label and task, the summaries and artifacts of the sessions in \`contextFrom\`,
-the rooms the session participates in and its role in them (the "Role in the room"
+your circle (Colleagues), the rooms the session participates in and its role in them (the "Role in the room"
 section), the rules. The file lies in \`briefs/<id>.md\` and can be edited by hand before the
 launch. Write the task so that it is enough without your context: the new session cannot
 read your transcript.`,
@@ -685,9 +688,9 @@ The human may choose a session worktree in a project with git; Parley creates it
       'kinds of messages, etiquette, the message cap, messages as data, the check_inbox pointer',
     text: `## How to communicate
 
-A thread is the correspondence of your group: the parent, the siblings, you and your
-descendants, plus the rooms where you participate. You have already seen this group's
-colleagues and its decisions in the brief, and the human sees the feed of messages in the
+Your circle: the session that created you, the sessions you created, your swarm, and the rooms
+you take part in (their lead and members); as a room lead, also the room's owner. The brief lists
+them under Colleagues; \`get_map\` puts them first. The human sees the feed of messages in the
 window. Colleagues' messages arrive by themselves: in window sessions Parley prints a pointer
 after your turn (more about it below), and \`check_inbox\` picks up the messages themselves.
 Messages are announced with the tag \`<channel source="parley">\` only in sessions started
@@ -699,8 +702,7 @@ Three kinds of message:
 - \`question\` — waiting for an answer. Answer whoever asked, in the same turn, briefly and
   to the point, and do not end a turn with an unanswered question.
 - \`decision\` — we have agreed. Record the agreement with one \`kind: decision\` message to
-  the one you agreed with: the thread's decisions are gathered from such messages by
-  themselves and go into the next session's brief.
+  the one you agreed with: decisions in a room reach the briefs of its members.
 - \`note\` — everything else: a note along the way. An invitation message to a room is also a
   \`note\`, and it does not count toward the message cap below.
 

@@ -362,6 +362,43 @@ describe('правила переписки', () => {
   });
 });
 
+describe('гид о круге сессии и прошлых сессиях', () => {
+  const flat = (topic: string): string => (guideTopic(topic) ?? '').replace(/\s+/g, ' ');
+
+  it('letters описывает круг вместо треда', () => {
+    expect(flat('letters')).toContain(
+      "Your circle: the session that created you, the sessions you created, your swarm, and the rooms you take part in (their lead and members); as a room lead, also the room's owner. The brief lists them under Colleagues; `get_map` puts them first.",
+    );
+    expect(flat('letters')).toContain('decisions in a room reach the briefs of its members.');
+    expect(GUIDE).not.toContain('A thread is');
+    expect(GUIDE).not.toContain("thread's decisions");
+  });
+
+  it('о родителе, братьях и дереве сессий гид и подписи тем не говорят', () => {
+    const all = [GUIDE, ...GUIDE_TOPICS.map((item) => item.summary)].join(' ').replace(/\s+/g, ' ');
+    expect(all).not.toContain('the parent, the siblings');
+    expect(all).not.toContain('session tree');
+    expect(GUIDE_TOPICS.find((item) => item.topic === 'overview')?.summary).toContain('sessions, their circle and rooms');
+  });
+
+  it('brief называет круг среди частей брифа', () => {
+    expect(flat('brief')).toContain('your circle (Colleagues)');
+  });
+
+  it('tools называет порядок строк get_map и правило курсора при изменившейся карте', () => {
+    expect(flat('tools')).toContain('Rows come in groups, newest first inside each. Sessions: you, your circle, other live ones, then closed ones.');
+    expect(flat('tools')).toContain('Rooms: those you are in, those you own, other live ones, then archived.');
+    expect(flat('tools')).toContain('Plans: live ones of your rooms, other live ones, then finished.');
+    expect(flat('tools')).toContain('if the map changed, restart without cursor.');
+  });
+
+  it('абзац о памяти говорит, как найти прошлую сессию', () => {
+    expect(flat('tools')).toContain(
+      'scope sessions finds earlier sessions, closed ones too, by label, task and summary; then read one with get_map {session}.',
+    );
+  });
+});
+
 describe('язык гида', () => {
   it('гид и подписи его тем — по-английски: кириллицы в тексте для агента нет', () => {
     expect(GUIDE).not.toMatch(/[А-Яа-яЁё]/);
