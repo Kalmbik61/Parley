@@ -30,6 +30,8 @@ import { bothEnv, envValue, MCP_SERVER_NAME } from '../names.js';
 import { userClaudeConfigDir, wantLinks } from '../custom-provider-dir.js';
 import {
   EFFORT_TOKEN,
+  OWN_CLAUDE_TOOLS,
+  OWN_COPY_PROVIDERS,
   PROVIDERS,
   loadProviders,
   providerCompatibilityError,
@@ -61,6 +63,7 @@ import { NEW_LABEL } from './names.js';
 import { CLAUDE_MCP_AUTO_BACKGROUND_MS, mcpConfig, mcpConfigValue, writeMcpConfig, type AgentChannel } from './mcp-config.js';
 import { finishSession, linkProviderSession, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { packetBridgeCommand, writeSessionSettings, writeWorkSettings } from './settings-file.js';
+import { isOwnSession, OWN_GUIDANCE, ownDenyRules } from './own-session.js';
 import { ensureStateDir } from './state-dir.js';
 import { QWEN_SYSTEM_SETTINGS_ENV, writeQwenSettings } from './qwen-settings-file.js';
 import { OPENCODE_SERVER_URL_SLOT, opencodeServerEnv } from './opencode-config.js';
@@ -335,7 +338,8 @@ async function plan(
   // Облегчённый запуск решён при создании сессии и хранится в её записи: запуск, resume и подъём письмом читают одно и то же.
   const lean = session.lean === true;
   // GLM — тот же Claude Code, но хост срезает у него `CLAUDE_CONFIG_DIR` (provider-env.ts): конфигурация — `~/.claude`.
-  const claudeConfigEnv = claudeConfigDirFor(entry, process.env);
+  // Сессия `own` её тоже не получает (`OWN_ENV_ALLOW`): доверие к папке и прочее читаются из профиля под HOME.
+  const claudeConfigEnv = isOwnSession(session) ? undefined : claudeConfigDirFor(entry, process.env);
   const incompatibility = providerCompatibilityError(entry);
   if (incompatibility !== null) throw new Error(incompatibility);
   const paths = workPaths(projectPath, workId);
@@ -349,6 +353,10 @@ async function plan(
       throw new Error('confinement-unavailable: autonomous runner arguments must match the built-in policy');
     entry = { ...entry, runner: { ...entry.runner, args: [...(trusted.args ?? [])], resumeArgs: [...(trusted.resumeArgs ?? [])] } };
   }
+  // Сессия `own` (задача 11.2 плана agents v2): только запуск, без продолжения и пробуждения, и только допущенный провайдер.
+  const own = isOwnSession(session);
+  if (own && mode !== 'launch') throw new Error('own-session-no-resume: a session that works in its own copy is never continued');
+  if (own && !(OWN_COPY_PROVIDERS as readonly string[]).includes(entry.id)) throw new Error('confinement-unavailable: unsupported own-copy provider');
 
   const role = await prepareSessionRole(cwd, entry, { roleId: roleId(sessionRole(session)), provider: session.provider, mode: 'existing',
     ...(options.model === undefined && session.model === undefined ? {} : { model: options.model === undefined ? session.model! : options.model }),
@@ -486,8 +494,8 @@ async function plan(
     skillListReduced: skillList !== undefined,
     nativeContextRevision,
     ...(agentRevision === undefined ? {} : { agentRevision }),
-    // Короткий набор инструментов — только у Codex: Claude читает файл `--mcp-config` (он ниже, без профиля).
-    ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
+    // Сессия `own` получает профиль `own` (задача 11.3): он прячет всё, кроме `OWN_SESSION_TOOLS`; отказывает же запись сессии.
+    ...(own ? { toolProfile: 'own' as const } : {}),
     // Роли и происхождение, которым хост откажет в start_recipe, не получают инструмент в списке (скрытие — не граница прав).
     ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
     env: process.env,
@@ -504,6 +512,7 @@ async function plan(
           skillListReduced: skillList !== undefined,
           nativeContextRevision,
           ...(agentRevision === undefined ? {} : { agentRevision }),
+          ...(own ? { toolProfile: 'own' as const } : {}),
           ...(recipeToolHidden(session) ? { recipeTool: 'off' as const } : {}),
           ...(options.agent === undefined ? {} : { agent: options.agent }),
         })
@@ -559,10 +568,12 @@ async function plan(
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
       ...(skillNavigator || lean || workspace || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
-      ...(hasProjectMcp ? { projectMcp: options.projectMcp } : {}),
+      // Сессия `own` не берёт серверы `.mcp.json`: у неё один сервер Parley и `--strict-mcp-config`.
+      ...(hasProjectMcp && !own ? { projectMcp: options.projectMcp } : {}),
       // Только провайдер `claude`: GLM и прочие аккаунты на том же CLI срез не затрагивает.
       ...(packetBridge === undefined ? {} : { packetBridge: packetBridgeCommand(packetBridge.launcher, packetBridge.url, 'PARLEY_HOOK_TOKEN') }),
       ...(workspace ? { autonomous: true } : {}),
+      ...(own ? { own: { deny: await ownDenyRules(workspace!.path) } } : {}),
       ...(disablePlugins.length > 0 ? { disablePlugins } : {}),
       // Инструменты `browser_*` у сессии есть, только когда канал агента лёг в конфиг MCP (спека браузера, 5.1).
       ...(options.agent !== undefined && mcpRoute ? { allowBrowser: true } : {}),
@@ -605,15 +616,16 @@ async function plan(
   ) {
     subs.codexHooks = codexHookFlags(options.codexHookCommand);
   }
-  const hasSystemLayer = template.includes('{systemPrompt}');
-  const hasDeveloperLayer = template.includes('{developerInstructions}');
+  const kimiRole = kimi && role.role?.source === 'parley';
+  const hasSystemLayer = !kimiRole && template.includes('{systemPrompt}');
+  const hasDeveloperLayer = !kimiRole && template.includes('{developerInstructions}');
   // OpenCode has no prompt flag: the layer goes to a per-session file that the server config lists as `instructions`
   // (spec 2026-11-12, §4.6 amendment; observed on 2.2.7: the file reaches the model's system prompt).
   const hasInstructionsLayer = opencode;
   if (options.layer?.role?.trim()) {
     const deliverable = nativeClaudeRole
       ? role.nativeAgent !== null && template.includes('{agent}')
-      : hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer || grok;
+      : hasSystemLayer || hasDeveloperLayer || hasInstructionsLayer || grok || kimiRole;
     if (!deliverable) throw new Error('role-delivery-unavailable: this runner cannot deliver the required role.');
   }
   if (entry.id === 'codex' && !hasDeveloperLayer) {
@@ -673,9 +685,9 @@ async function plan(
       isLead: recipeBlock !== null,
       ...(role.role ? { role: role.roleText } : {}),
       nativeClaudeRole,
-      guidance: systemGuidance(map, session.id, {
+      // Сессия `own` получает свою вставку (`OWN_GUIDANCE`): общая велит звать инструменты, в которых ей отказано.
+      guidance: own ? OWN_GUIDANCE : systemGuidance(map, session.id, {
         skillNavigator: skillNavigator && !nativeClaudeRole && mcpRoute,
-        ...(entry.id === 'codex' ? { toolProfile: 'short' as const } : {}),
         ...(skillList === undefined ? {} : { skillList }),
         // Цель стоит в брифе, который уйдёт тем же запуском (системным слоем или первым сообщением): дважды не нужна.
         omitGoal: brief !== null || (!resuming && mode !== 'new' && !quiet),
@@ -687,7 +699,7 @@ async function plan(
       bridge: [entry.id === 'codex' && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' ? CODEX_TOOL_EXAMPLES : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
       links,
       // Правило — только там, где у агента есть `browser_open`: канал выдан и сервер MCP доходит шаблоном с `{mcpConfig}`.
-      ...(options.agent !== undefined && mcpRoute ? { browser: BROWSER_PRIORITY_RULE } : {}),
+      ...(options.agent !== undefined && mcpRoute && !own ? { browser: BROWSER_PRIORITY_RULE } : {}),
       ...(brief === null ? {} : { brief }),
       ...fileRules,
       memoryItems,
@@ -726,7 +738,8 @@ async function plan(
     if (!quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
-        notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): the task, rooms, roles or decisions were amended. Call get_map for the current state before continuing.`;
+        const what = loaded.changed?.length ? `${loaded.changed.join(', ')} changed` : 'the task, rooms, roles or decisions were amended';
+        notice = `Your brief changed (revision ${loaded.previous ?? 'none'} is outdated): ${what}. Call get_map for the current state before continuing.`;
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');
@@ -766,7 +779,7 @@ async function plan(
     }) };
   }
 
-  const kimiInstructions = kimi ? buildSessionLayer({ guidance: '', ...fileRules }).text : '';
+  const kimiInstructions = kimi ? buildSessionLayer({ guidance: '', role: role.roleText, ...fileRules }).text : '';
   const kimiNative: LaunchPlan['kimiNative'] = kimi ? {
     ...(!resuming && session.kimiPermissionMode !== undefined ? { permissionMode: session.kimiPermissionMode } : {}),
     mcpEnv: mcpConfig(params).mcpServers[MCP_SERVER_NAME]?.env ?? {},
@@ -800,6 +813,8 @@ async function plan(
     args.splice(at + 2, 0, '--fork-session', '--session-id', providerSessionId);
   }
   if (workspace && entry.id === 'claude') args.unshift('--permission-mode', 'auto');
+  // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
+  if (own) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
   validateLayerArguments(args, blockBytes, subs.systemPrompt);
   if (skillNavigator && skillList === undefined && (!nativeVerified || codexListUnread)) {
     warnings.push('Skill navigator availability is unverified for this launch; the full native skill list remains enabled.');

@@ -213,7 +213,8 @@ describe('бюджет агентской карты', () => {
     expect(first.page.next).not.toBeNull();
     const busy = { ...letters, channelStats: () => ({ 'r-99': { total: 5, latestId: 'm-05' } }) };
     const second = topologyListPage(map, 's-01', busy, { field: 'sessions', maxBytes: 2048, cursor: first.page.next! });
-    expect(second.items[0]!.id).toBe(`s-${String(first.items.length + 1).padStart(2, '0')}`);
+    // После вызывающей s-01 идут новые первыми: s-40, s-39, …; вторая страница продолжает этот ряд.
+    expect(second.items[0]!.id).toBe(`s-${String(41 - first.items.length).padStart(2, '0')}`);
   });
 
   it('курсор у конца списка, когда строки после якоря исчезли, даёт пустую завершённую страницу', () => {
@@ -221,10 +222,143 @@ describe('бюджет агентской карты', () => {
     for (let i = 0; i < 40; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
     const letters = mapLetterReader(map);
     const first = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048 });
-    map.sessions.length = first.items.length;
+    const served = new Set(first.items.map((item) => item.id));
+    map.sessions = map.sessions.filter((session) => served.has(session.id));
     const last = topologyListPage(map, 's-01', letters, { field: 'sessions', maxBytes: 2048, cursor: first.page.next! });
     expect(last.items).toEqual([]);
     expect(last.page).toMatchObject({ returned: 0, complete: true, next: null, total: first.items.length });
+  });
+
+  it('порядок сессий: вызывающая, незакрытый круг, прочие незакрытые, закрытые; внутри группы новые первыми', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 101; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з' });
+    const session = (id: string) => map.sessions.find((item) => item.id === id)!;
+    // Круг s-05: создатель s-02, созданные s-99 и s-100, закрытая созданная s-101.
+    session('s-05').createdBy = 's-02';
+    for (const id of ['s-99', 's-100', 's-101']) session(id).createdBy = 's-05';
+    for (const id of ['s-101', 's-03']) session(id).lifecycle = 'closed';
+    const letters = mapLetterReader(map);
+    const ordered = topologyListPage(map, 's-05', letters, { field: 'sessions' }).items.map((row) => row.id);
+    const circle = ['s-100', 's-99', 's-02'];
+    const closed = ['s-101', 's-03'];
+    const others = map.sessions.map((item) => item.id).reverse().filter((id) => id !== 's-05' && !circle.includes(id as string) && !closed.includes(id as string));
+    expect(ordered).toEqual(['s-05', ...circle, ...others, ...closed]);
+    expect(mapOverview(map, 's-05', letters).map.sessions.slice(0, 4).map((row) => row.id)).toEqual(['s-05', ...circle]);
+    // Без вызывающей сессии круга нет: остаются незакрытые и закрытые.
+    const anonymous = topologyListPage(map, null, letters, { field: 'sessions' }).items.map((row) => row.id);
+    expect(anonymous.slice(0, 2)).toEqual(['s-100', 's-99']);
+    expect(anonymous.slice(-2)).toEqual(closed);
+  });
+
+  it('строка сессии несёт createdBy, только когда это строка', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 3; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з' });
+    map.sessions[1]!.createdBy = 's-01';
+    map.sessions[2]!.createdBy = null;
+    const rows = topologyListPage(map, 's-01', mapLetterReader(map), { field: 'sessions' }).items;
+    const row = (id: string) => rows.find((item) => item.id === id)!;
+    expect(row('s-02').createdBy).toBe('s-01');
+    expect(row('s-01')).not.toHaveProperty('createdBy');
+    expect(row('s-03')).not.toHaveProperty('createdBy');
+  });
+
+  it('обход sessions с кругом и закрытыми на неизменной карте отдаёт каждую строку один раз в порядке полного списка', () => {
+    const map = emptyMap();
+    for (let i = 0; i < 90; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з'.repeat(500) });
+    map.sessions.forEach((session, i) => {
+      if (i % 3 === 0) session.lifecycle = 'closed';
+      if (i % 7 === 0) session.createdBy = 's-45';
+    });
+    const letters = mapLetterReader(map);
+    const walk = (maxBytes: number): unknown[] => {
+      const seen: unknown[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = topologyListPage(map, 's-45', letters, { field: 'sessions', maxBytes, ...(cursor ? { cursor } : {}) });
+        seen.push(...page.items.map((row) => row.id));
+        cursor = page.page.next ?? undefined;
+      } while (cursor);
+      return seen;
+    };
+    const seen = walk(2048);
+    expect(seen).toHaveLength(90);
+    expect(new Set(seen).size).toBe(90);
+    expect(seen).toEqual(walk(49152));
+  });
+
+  /** Девять комнат всех четырёх групп; вызывающая — s-01. */
+  function rankedRooms(): WindowWorkMap {
+    const map = emptyMap();
+    for (let i = 0; i < 2; i += 1) addSession(map, { provider: 'codex', label: 'сессия', task: 'з' });
+    for (let i = 0; i < 9; i += 1) addRoom(map, { title: 'комната', creator: HUMAN, members: ['s-02'] });
+    const room = (id: string) => map.rooms.find((item) => item.id === id)!;
+    // Участник: r-01, r-04. Владелец: r-02, r-05. Прочие: r-03, r-06. Архив: своя по участию r-07, своя по владению r-08, чужая r-09.
+    for (const id of ['r-01', 'r-04', 'r-07']) room(id).members = ['s-01', 's-02'];
+    for (const id of ['r-02', 'r-05', 'r-08']) room(id).ownerId = 's-01';
+    // Участие старше владения: комната, где вызывающий и участник, и владелец, стоит в первой группе.
+    room('r-01').ownerId = 's-01';
+    for (const id of ['r-07', 'r-08', 'r-09']) room(id).archivedAt = '2026-10-08T12:00:00.000Z';
+    return map;
+  }
+
+  /** Планы в комнатах `rankedRooms`: r-01 и r-04 — свои по участию, r-02 — только по владению, r-03 — чужая. */
+  function rankedPlans(): WindowWorkMap {
+    const map = rankedRooms();
+    const rows = [
+      ['pl-01', 'r-01', 'proposed'], ['pl-02', 'r-03', 'active'], ['pl-03', 'r-01', 'completed'], ['pl-04', 'r-04', 'active'],
+      ['pl-05', 'r-02', 'completing'], ['pl-06', 'r-03', 'cancelled'], ['pl-07', 'r-01', 'completing'], ['pl-08', 'r-03', 'proposed'],
+      ['pl-09', 'r-04', 'cancelled'], ['pl-10', 'r-03', 'completed'],
+    ] as const;
+    map.plans = rows.map(([id, roomId, status]) => ({ id, roomId, status, rev: 0, mode: 'checklist', goal: 'ц', items: [], backlog: [],
+      acceptedAt: null, completedAt: null, cancelledAt: null, completionSummary: null }));
+    return map;
+  }
+
+  it('порядок комнат: участие, владение, прочие неархивные, все архивные; внутри группы новые первыми', () => {
+    const map = rankedRooms();
+    const letters = mapLetterReader(map);
+    const expected = ['r-04', 'r-01', 'r-05', 'r-02', 'r-06', 'r-03', 'r-09', 'r-08', 'r-07'];
+    expect(topologyListPage(map, 's-01', letters, { field: 'rooms' }).items.map((row) => row.id)).toEqual(expected);
+    expect(mapOverview(map, 's-01', letters).map.rooms.map((row) => row.id)).toEqual(expected);
+    // Без вызывающей сессии своих комнат нет, и комнаты без владельца (ownerId: null) не считаются её комнатами.
+    expect(topologyListPage(map, null, letters, { field: 'rooms' }).items.map((row) => row.id))
+      .toEqual(['r-06', 'r-05', 'r-04', 'r-03', 'r-02', 'r-01', 'r-09', 'r-08', 'r-07']);
+  });
+
+  it('порядок планов: живые своих комнат, прочие живые, завершённые и отменённые; внутри группы новые первыми', () => {
+    const map = rankedPlans();
+    const letters = mapLetterReader(map);
+    // Владение без участия своей комнату плана не делает: pl-05 стоит среди прочих живых.
+    const expected = ['pl-07', 'pl-04', 'pl-01', 'pl-08', 'pl-05', 'pl-02', 'pl-10', 'pl-09', 'pl-06', 'pl-03'];
+    expect(topologyListPage(map, 's-01', letters, { field: 'plans' }).items.map((row) => row.id)).toEqual(expected);
+    expect(mapOverview(map, 's-01', letters).map.plans.map((row) => row.id)).toEqual(expected);
+    expect(topologyListPage(map, null, letters, { field: 'plans' }).items.map((row) => row.id))
+      .toEqual(['pl-08', 'pl-07', 'pl-05', 'pl-04', 'pl-02', 'pl-01', 'pl-10', 'pl-09', 'pl-06', 'pl-03']);
+  });
+
+  it.each(['rooms', 'plans'] as const)('обход %s курсором на неизменной карте отдаёт каждую строку один раз в порядке полного списка', (field) => {
+    const map = rankedPlans();
+    const letters = mapLetterReader(map);
+    const full = topologyListPage(map, 's-01', letters, { field }).items.map((row) => row.id);
+    const seen: unknown[] = [];
+    let pages = 0;
+    let cursor: string | undefined;
+    do {
+      const page = topologyListPage(map, 's-01', letters, { field, maxBytes: 2048, ...(cursor ? { cursor } : {}) });
+      seen.push(...page.items.map((row) => row.id));
+      cursor = page.page.next ?? undefined;
+      pages += 1;
+    } while (cursor);
+    expect(pages).toBeGreaterThan(1);
+    expect(seen).toEqual(full);
+    expect(new Set(seen).size).toBe(field === 'rooms' ? 9 : 10);
+  });
+
+  it('note обзора называет порядок строк', () => {
+    const map = emptyMap();
+    expect(mapOverview(map, null, mapLetterReader(map)).map.note).toContain(
+      'Rows come in this order: you, your circle, live rows, then closed or archived ones; newest first inside each group.',
+    );
   });
 
   it('курсор прежней сборки с хешем карты устаревает, а не продолжается с чужого места', () => {

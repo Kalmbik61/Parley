@@ -15,6 +15,7 @@ describe('run-text', () => {
   it('состояние с причиной: слово · причина словами', () => {
     expect(runStateText({ state: 'failed', reason: 'no-result' })).toBe(`${R.states.failed} · ${R.reasons['no-result']}`);
     expect(runStateText({ state: 'skipped', reason: 'previous-run-alive' })).toBe(`${R.states.skipped} · ${R.reasons['previous-run-alive']}`);
+    expect(runStateText({ state: 'skipped', reason: 'previous-card-open' })).toBe('skipped · previous card still open');
     expect(runStateText({ state: 'interrupted', reason: 'cancelled' })).toBe(`${R.states.interrupted} · ${R.reasons.cancelled}`);
     expect(runStateText({ state: 'interrupted', reason: 'host-restart' })).toBe(`${R.states.interrupted} · ${R.reasons['host-restart']}`);
   });

@@ -4,10 +4,12 @@
  * заведомый отказ; решает хост, и его слова показываются как есть. Совпадение с хостом закреплено тестом `schedule-text.test.ts`
  * на тех же числах из плана этапа 4 (задачи 4.1 и 4.4).
  */
-import type { ScheduleView } from '@parley/protocol';
+import type { ParleyAgentsMethodResults, ScheduleView, ScheduleWhen } from '@parley/protocol';
+import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { isoMs } from '../lib/iso-time.js';
 import { formatDuration } from '../lib/metrics-line.js';
+import { runStateText } from './run-text.js';
 
 /** `SCHEDULE_EVERY_MIN` хоста, минуты. */
 export const SCHEDULE_EVERY_MIN = 15;
@@ -39,9 +41,17 @@ export function isWaiting(schedule: Pick<ScheduleView, 'state' | 'pauseReason'>)
   return schedule.state === 'paused' && schedule.pauseReason !== 'human';
 }
 
-/** Сколько расписаний ждут человека — число на строке слева. */
+/** Сколько расписаний ждут человека. */
 export function waitingCount(schedules: readonly ScheduleView[]): number {
   return schedules.filter(isWaiting).length;
+}
+
+/** Идущие записи считает хост; к его ожиданиям добавляем паузы расписаний. */
+export function agentNavCounts(
+  schedules: readonly ScheduleView[],
+  counters?: ParleyAgentsMethodResults['agents.activity']['counters'],
+): { running: number; waits: number } {
+  return { running: counters?.running ?? 0, waits: (counters?.waits ?? 0) + waitingCount(schedules) };
 }
 
 /**
@@ -62,8 +72,79 @@ export function scheduleStateText(schedule: ScheduleView, now: number): string {
   }
   const expires = isoMs(schedule.expiresAt);
   if (expires !== null && now >= expires) return T.pause['expired'] ?? '';
-  if (schedule.running) return schedule.lastRun?.state === 'running' ? T.running : T.waiting;
+  if (schedule.running) {
+    if (schedule.aliveDispatchId !== undefined && schedule.lastDispatch !== undefined) {
+      return S.parleyAgents.schedules.dispatchStates[schedule.lastDispatch.state];
+    }
+    return schedule.lastRun?.state === 'running' ? T.running : T.waiting;
+  }
+  if (schedule.kind === 'column') return S.parleyAgents.schedules.nextCard;
   const due = isoMs(schedule.nextDueAt);
   if (due === null) return T.due;
   return due <= now ? T.due : T.next(formatDuration(due - now));
+}
+
+export const SCHEDULE_DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
+export const WORKDAYS = [1, 2, 3, 4, 5] as const;
+
+export function scheduleColumnText(key: string | null): string {
+  if (key === 'in-progress') return S.board.columns.inProgress;
+  if (key === 'review') return S.board.columns.review;
+  return key ?? '—';
+}
+
+export function scheduleWhenText(schedule: ScheduleView): string {
+  const L = S.parleyAgents.schedules;
+  if (schedule.kind === 'column') return L.entersColumn(scheduleColumnText(schedule.columnKey));
+  const when = schedule.when ?? { every: schedule.everyMinutes };
+  if ('every' in when) return everyText(when.every);
+  const days = new Set(when.days);
+  const { presets, weekdays } = L.form;
+  const label = days.size === 7 ? presets.daily
+    : days.size === 5 && WORKDAYS.every(day => days.has(day)) ? presets.weekdays
+      : days.size === 1 && days.has(1) ? presets.mondays
+        : SCHEDULE_DAYS.filter(day => days.has(day)).map(day => weekdays[day - 1]).join(', ');
+  return L.atTime(label, when.at);
+}
+
+/** Local preview only. The host remains authoritative for the actual next due date. */
+export function nextRuns(when: ScheduleWhen, now: number): Date[] {
+  const minute = 60_000;
+  const runs: Date[] = [];
+  if ('every' in when) return [1, 2, 3].map(i => new Date(now + i * when.every * minute));
+
+  const [hours = 0, minutes = 0] = when.at.split(':').map(Number);
+  const local = new Date(now);
+  const day = new Date(0);
+  day.setUTCFullYear(local.getFullYear(), local.getMonth(), local.getDate());
+  for (let i = 0; i <= 21 && runs.length < 3; i += 1) {
+    if (when.days.includes(day.getUTCDay() || 7)) {
+      const due = new Date(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hours, minutes);
+      // Match the scheduler at DST gaps: use the transition boundary, not the shifted minute.
+      if (due.getDate() !== day.getUTCDate() || due.getHours() !== hours || due.getMinutes() !== minutes) {
+        const offset = due.getTimezoneOffset();
+        while (new Date(due.getTime() - minute).getTimezoneOffset() === offset) due.setTime(due.getTime() - minute);
+      }
+      if (due.getTime() > now) runs.push(due);
+    }
+    day.setUTCDate(day.getUTCDate() + 1);
+  }
+  return runs;
+}
+
+export function localScheduleTime(date: Date): string {
+  return date.toLocaleString(displayLocale(), { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+}
+
+export function scheduleResultEntries(history: ParleyAgentsMethodResults['agents.scheduleHistory']) {
+  const L = S.parleyAgents.schedules;
+  return [
+    ...history.runs.map(run => ({
+      key: `run:${run.id}`, source: L.runEntry, at: run.createdAt, state: runStateText(run), detail: run.summary,
+    })),
+    ...history.dispatches.map(row => ({
+      key: `card:${row.id}`, source: `${L.dispatchEntry} ${row.cardId}`, at: row.createdAt,
+      state: L.dispatchStates[row.state], detail: row.detail,
+    })),
+  ].sort((a, b) => (isoMs(b.at) ?? 0) - (isoMs(a.at) ?? 0));
 }

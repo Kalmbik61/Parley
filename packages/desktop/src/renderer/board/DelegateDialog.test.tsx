@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BacklogSnapshot } from '@parley/protocol';
+import type { AgentMode, AgentSummary, BacklogSnapshot, Result } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
@@ -15,6 +15,9 @@ vi.mock('./board-actions.js', () => actions);
 vi.mock('sonner', () => ({ toast: vi.fn() }));
 
 const role = (id: string, name: string, source: string, provider = 'claude'): unknown => ({ id, name, description: '', source, provider, model: null, effort: null, readOnly: false });
+const agent = (stem: string, name: string, mode: AgentMode, provider?: string): AgentSummary => ({
+  stem, id: `parley:${stem}`, name, mode, provider, color: 'teal', description: '', tools: [], hash: '',
+});
 const recipes = (list: Array<[string, string, string[]]>): unknown => ({
   partial: false, diagnostics: [],
   entries: list.map(([id, name, statuses]) => ({
@@ -39,6 +42,7 @@ beforeEach(() => {
   Object.assign(answers, {
     'providers.list': { providers: [{ id: 'claude', label: 'Claude', available: true }, { id: 'codex', label: 'Codex', available: true }, { id: 'qwen', label: 'Qwen', available: false }] },
     'roles.list': { roles: [role('builtin:executor', 'Executor', 'builtin'), role('parley:my-role', 'My role', 'parley'), role('codex:fixer', 'Fixer', 'codex', 'codex')], diagnostics: [], partial: false },
+    'agents.list': { dir: '/agents', agents: [], invalid: [], modesReady: ['reads', 'session'] },
     'worktrees.available': { available: true },
     'recipes.list': recipes([['builtin:review', 'Review', ['ready', 'ready']], ['builtin:plan-build', 'Plan, build, review', ['ready', 'role-missing']]]),
   });
@@ -81,12 +85,97 @@ describe('DelegateDialog', () => {
     expect(delegateCall()?.[1]).toMatchObject({ projectPath: '/p', workProjectPath: '/p/wt', workId: 'w-02' });
   });
 
-  it('роль parley:<имя> уходит как есть; Own worktree уходит включённым', async () => {
+  const customAgents = (): void => {
+    answers['agents.list'] = {
+      dir: '/agents', invalid: [], modesReady: ['reads', 'session'],
+      agents: [agent('my-role', 'Build Helper', 'session', 'qwen'), agent('reader', 'Reader', 'reads'), agent('isolated', 'Isolated', 'own')],
+    };
+    const ok = { ok: true } as const;
+    answers['providers.list'] = { providers: [
+      { id: 'claude', label: 'Claude', available: true, agentModes: { reads: ok, session: ok, own: ok } },
+      { id: 'codex', label: 'Codex', available: true, agentModes: { reads: ok, session: { ok: false, reason: 'Instructions unavailable' }, own: ok } },
+      { id: 'qwen', label: 'Qwen', available: true, agentModes: { reads: { ok: false, reason: 'Reads unsupported' }, session: ok, own: ok } },
+    ] } satisfies Result<'providers.list'>;
+  };
+
+  it('свои агенты выше Roles, с аватаром и режимом; reads и неготовые режимы скрыты', async () => {
+    customAgents();
+    answers['roles.list'] = { roles: [role('builtin:executor', 'Executor', 'builtin'), role('parley:my-role', 'My role', 'parley'),
+      role('parley:reader', 'Reader', 'parley')], diagnostics: [], partial: false };
     await open();
-    fireEvent.change(document.querySelector('[data-delegate-field="role"]')!, { target: { value: 'parley:my-role' } });
+    const agents = screen.getByRole('group', { name: 'Your agents' });
+    const roles = document.querySelector<HTMLSelectElement>('[data-delegate-field="role"]')!;
+    expect(agents.compareDocumentPosition(roles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Build Helper/ }).textContent).toContain(S.parleyAgents.modes.session);
+    expect(agents.querySelector('[aria-hidden="true"]')?.textContent).toBe('BH');
+    expect(screen.queryByText('Reader')).toBeNull();
+    expect(screen.queryByText('Isolated')).toBeNull();
+    expect([...roles.options].map(option => option.value)).toEqual(['builtin:executor']);
+    expect(screen.getByText('Reads-and-reports agents run from the Agents tab')).toBeTruthy();
+  });
+
+  it('session-агент выбирает Qwen, показывает причины для остальных и уходит как роль parley', async () => {
+    customAgents();
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /Build Helper/ }));
+    const provider = document.querySelector<HTMLSelectElement>('[data-delegate-field="provider"]')!;
+    expect([...provider.options].map(option => option.value)).toEqual(['claude', 'qwen']);
+    expect(provider.value).toBe('qwen');
+    expect(screen.getByText(/Codex.*Instructions unavailable/)).toBeTruthy();
+    expect(screen.queryByText(/Reads unsupported/)).toBeNull();
     fireEvent.click(document.querySelector('[data-delegate-field="worktree"]')!);
     await go();
-    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'parley:my-role' }, worktree: true });
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'parley:my-role' }, provider: 'qwen', worktree: true });
+  });
+
+  it('own (11.5): агент own в Your agents, когда режим готов; вместо флажка worktree — строка о копии, worktree: false', async () => {
+    customAgents();
+    answers['agents.list'] = { ...(answers['agents.list'] as object), modesReady: ['reads', 'session', 'own'] };
+    const ok = { ok: true } as const;
+    answers['providers.list'] = { providers: [
+      { id: 'claude', label: 'Claude', available: true, agentModes: { reads: ok, session: ok, own: ok } },
+      { id: 'qwen', label: 'Qwen', available: true, agentModes: { reads: ok, session: ok, own: { ok: false, reason: 'Qwen cannot work on its own.' } } },
+    ] } satisfies Result<'providers.list'>;
+    await open();
+    expect(document.querySelector('[data-delegate-field="worktree"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Isolated/ }));
+    expect(screen.getByRole('button', { name: /Isolated/ }).textContent).toContain(S.parleyAgents.modes.own);
+    expect(document.querySelector('[data-delegate-field="worktree"]')).toBeNull();
+    expect(screen.getByText(S.board.dispatch.ownCopy)).toBeTruthy();
+    const provider = document.querySelector<HTMLSelectElement>('[data-delegate-field="provider"]')!;
+    expect([...provider.options].map(option => option.value)).toEqual(['claude']);
+    expect(screen.getByText('Qwen: Qwen cannot work on its own.')).toBeTruthy();
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'parley:isolated' }, provider: 'claude', worktree: false });
+  });
+
+  it('own (11.5): без допущенного провайдера Delegate выключен, причины хоста видны', async () => {
+    customAgents();
+    answers['agents.list'] = { ...(answers['agents.list'] as object), modesReady: ['reads', 'session', 'own'] };
+    const ok = { ok: true } as const;
+    answers['providers.list'] = { providers: [
+      { id: 'claude', label: 'Claude', available: true, agentModes: { reads: ok, session: ok, own: { ok: false, reason: 'Update Claude Code to 2.1.345 or newer.' } } },
+    ] } satisfies Result<'providers.list'>;
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /Isolated/ }));
+    expect(screen.getByText('Claude: Update Claude Code to 2.1.345 or newer.')).toBeTruthy();
+    expect((document.querySelector('[data-card-action="delegate-go"]') as HTMLButtonElement).disabled).toBe(true);
+    await go();
+    expect(delegateCall()).toBeUndefined();
+  });
+
+  it('без провайдера с agentModes для агента запуск выключен; выбор роли возвращает обычных провайдеров', async () => {
+    customAgents();
+    answers['providers.list'] = { providers: [{ id: 'claude', label: 'Claude', available: true }] };
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /Build Helper/ }));
+    expect(screen.getByText(S.board.dispatch.noProvider)).toBeTruthy();
+    expect(screen.getByText(/Claude.*Mode availability is unknown/)).toBeTruthy();
+    await go();
+    expect(delegateCall()).toBeUndefined();
+    fireEvent.change(document.querySelector('[data-delegate-field="role"]')!, { target: { value: 'builtin:executor' } });
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude' });
   });
 
   it('не git-проект — флажка worktree нет', async () => {

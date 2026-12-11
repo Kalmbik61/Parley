@@ -16,12 +16,14 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * временная папка вне любого репозитория (иначе исполнитель откажет: рабочая папка запуска не должна лежать в git).
  *
  * Сценарий 1: два агента; первый запуск проходит «running» → «done», второй, запущенный пока идёт первый, ждёт в очереди
- * («queued») и тоже доходит до «done»; итог виден в списке и в подробностях, в подробностях есть вызов `read_file`,
+ * («queued») и тоже доходит до «done»; состояние видно в списке, итог и вызов `read_file` — в подробностях,
  * папка `<дом>/agents/runs/` после конца пуста. Сценарий 2: заглушка без `finish` — «failed · no result».
  * Снимки — в `test-results/parley-agent-run/` (не коммитятся), по две темы; папка не чистится между сценариями, чтобы полный
  * прогон оставил все снимки (имена разные, повторный прогон их перезаписывает).
  *
- * Сценарий 3 — живая приёмка этапа 3 (план, «Приёмка этапа 3») с настоящим Claude CLI вместо стаба; он тратит подписку
+ * Этап 9.6: живой журнал и Stop, общая лента запусков и карточек, снимки Runs и галереи в папке аудита.
+ *
+ * Отдельный сценарий — живая приёмка этапа 3 (план, «Приёмка этапа 3») с настоящим Claude CLI вместо стаба; он тратит подписку
  * человека и выключен, пока в окружении нет `PARLEY_E2E_LIVE_AGENT_RUN=1`. Один запуск, без повторов, самая дешёвая модель.
  */
 
@@ -30,9 +32,11 @@ const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubRun = path.resolve(dirname, 'stub-agent-run.mjs');
 const stubCodex = path.resolve(dirname, 'stub-codex-agent.mjs');
 const shots = path.resolve(dirname, '../test-results/parley-agent-run');
+const auditShots = path.resolve(dirname, '../test-results/parley-agents-audit');
 
 const REVIEWER = `---\nname: Code reviewer\ndescription: Reads the project and reports what it is.\ntools: [files]\n---\nRead the README and report in one sentence what the project is.\n`;
 const HELPER = `---\nname: Doc helper\ndescription: Checks that the README says what the project does.\ntools: [files]\n---\nRead the README and say whether it explains the project.\n`;
+const SESSION_HELPER = `---\nname: Release helper\ndescription: Prepares a release checklist.\nmode: session\nprovider: claude\n---\nPrepare a release checklist.\n`;
 const TASK = 'Read the README and report what the project is.';
 const SUMMARY = 'Read README.md: the project looks fine.';
 
@@ -57,13 +61,13 @@ async function snapBoth(app: ElectronApplication, window: Page, name: string, di
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(app, window, theme);
     await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 20_000 });
-    await window.screenshot({ path: path.join(dir, `${name}-${theme}.png`) });
+    await window.screenshot({ path: path.join(dir, `${name}-${theme}.png`), scale: 'css' });
   }
   await setTheme(app, window, 'light');
 }
 
 async function setWindow(app: ElectronApplication, width: number, height: number): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, ...size }), { width, height });
+  await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentBounds({ x: 0, y: 0, ...size }), { width, height });
 }
 
 /**
@@ -75,15 +79,15 @@ const fieldOf = (details: Locator, label: string): Locator =>
 /** Длительность законченного запуска короче минуты — секунды (`details.seconds` каталога: `${n}s`), а не тире. */
 const SECONDS = /^\d+s$/;
 
-/**
- * Конец подробностей: прокручивается список полей (`<dl>` с `overflow-y-auto` в `RunDetails.tsx`) до низа; прокрутка
- * считается осевшей, когда последняя строка вызовов инструментов видна целиком в окне, без сна. Потом — пара снимков.
- */
-async function snapDetailsEnd(app: ElectronApplication, window: Page, details: Locator, name: string, dir: string = shots): Promise<void> {
-  await details.locator('dl').evaluate((list) => {
-    list.scrollTop = list.scrollHeight;
-  });
-  await expect(details.locator('li[data-tool]').last()).toBeInViewport({ ratio: 0.9 });
+const stepOf = (details: Locator, tool: string): Locator => details.locator('[data-step]').filter({
+  has: details.page().getByRole('button', { name: new RegExp(`\\b${tool}\\b`) }),
+});
+
+async function snapSteps(app: ElectronApplication, window: Page, details: Locator, name: string, dir: string = shots): Promise<void> {
+  await details.getByRole('tab', { name: 'Steps', exact: true }).click();
+  const last = details.locator('[data-step]').last();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last.getByRole('button')).toBeInViewport();
   await snapBoth(app, window, name, dir);
 }
 
@@ -144,7 +148,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
    * `live` — настоящий `claude`: подмена бинаря и переключатель стаба не передаются, остальное окружение то же. Подмена,
    * заданная снаружи (`PARLEY_CLAUDE_BIN`, прежнее `HARNAS_CLAUDE_BIN`), из окружения окна убирается.
    */
-  async function openAgentsTab(form: 'finish' | 'no-finish', options: { live?: boolean; stems?: string[] } = {}): Promise<{ electronApp: ElectronApplication; window: Page }> {
+  async function openAgentsTab(form: 'finish' | 'no-finish', options: { live?: boolean; stems?: string[]; stepsGate?: string } = {}): Promise<{ electronApp: ElectronApplication; window: Page; workId: string }> {
     const live = options.live === true;
     const inherited: Record<string, string> = {};
     for (const [name, value] of Object.entries(process.env)) {
@@ -156,11 +160,15 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
       ...inherited,
       PARLEY_HOME: home,
       PARLEY_CODEX_BIN: stubCodex,
-      PARLEY_GLM_BIN: path.join(home, 'no-glm'),
+      PARLEY_GLM_BIN: '',
+      PARLEY_QWEN_BIN: '',
+      PARLEY_OPENCODE_BIN: '',
+      PARLEY_GROK_BIN: '',
+      PARLEY_KIMI_BIN: '',
       PARLEY_TERMINAL_RENDERER: 'dom',
       // Хост сверяет переменную с '1': пустая включает пробу версий (прогон выключает её в global-setup).
       PARLEY_SKIP_VERSION_PROBE: '',
-      ...(live ? {} : { PARLEY_CLAUDE_BIN: stubRun, STUB_AGENT_RUN_FORM: form }),
+      ...(live ? {} : { PARLEY_CLAUDE_BIN: stubRun, STUB_AGENT_RUN_FORM: form, STUB_AGENT_RUN_STEPS_GATE: options.stepsGate ?? '' }),
     };
     const electronApp = await electron.launch({ args: [mainEntry], env });
     app = electronApp;
@@ -175,7 +183,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
     await expect(window.locator('[role="tab"][data-tab-id="agents"]')).toHaveAttribute('data-active', 'true');
     for (const stem of options.stems ?? ['reviewer', 'helper']) await expect(window.locator(`[data-agent="${stem}"]`)).toBeVisible({ timeout: 20_000 });
-    return { electronApp, window };
+    return { electronApp, window, workId };
   }
 
   /**
@@ -183,7 +191,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
    * причиной); `model` — подпись пункта в списке моделей; задача введена.
    */
   async function fillRunNow(window: Page, stem: string, agentName: string, options: { provider: boolean; model?: string; task?: string }): Promise<Locator> {
-    await window.locator(`[data-agent="${stem}"]`).getByRole('button', { name: `Run now: ${agentName}` }).click();
+    await window.locator(`[data-agent="${stem}"]`).getByRole('button', { name: `Run: ${agentName}`, exact: true }).click();
     const form = window.locator(`[data-run-now-form="${stem}"]`);
     await expect(form).toBeVisible();
     await expect(form.getByRole('combobox', { name: 'Project' })).toBeVisible();
@@ -207,7 +215,15 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
     return form;
   }
 
-  const rowOf = (window: Page, agentName: string): Locator => window.locator('section[aria-label="Runs"] li[data-run]').filter({ hasText: agentName });
+  const runs = (window: Page): Locator => window.getByRole('region', { name: 'Runs', exact: true });
+  const openRuns = (window: Page): Promise<void> => window.getByRole('button', { name: 'Runs', exact: true }).click();
+  const rowOf = (window: Page, agentName: string): Locator => runs(window).locator('[data-activity^="run:"]').filter({ hasText: agentName });
+  const openDetails = async (window: Page, row: Locator): Promise<Locator> => {
+    const activity = await row.getAttribute('data-activity');
+    if (activity === null) throw new Error('The run row has no activity ID');
+    await row.getByRole('button').click();
+    return window.locator(`[data-run-details="${activity.slice('run:'.length)}"]`);
+  };
   const runsDir = (): string => path.join(home, 'agents', 'runs');
   const runFolders = (): Promise<string[]> => readdir(runsDir()).catch(() => []);
 
@@ -222,49 +238,46 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
     await expect(form).toHaveCount(0, { timeout: 20_000 });
 
     // ── 2. Идёт: слово состояния «running» ────────────────────────────────────────────────────────────────────
+    await openRuns(window);
     const first = rowOf(window, 'Code reviewer');
     await expect(first).toHaveCount(1, { timeout: 20_000 });
     await expect(first).toHaveAttribute('data-run-state', 'running', { timeout: 30_000 });
-    await expect(first.locator('[data-run-state-text]')).toHaveText('running');
-    const firstId = await first.getAttribute('data-run');
-    expect(firstId).not.toBeNull();
 
     // ── 3. Пока идёт первый, второй агент встаёт в очередь (одновременно исполняется один запуск) ─────────────
+    await window.getByRole('button', { name: 'Agents', exact: true, pressed: false }).click();
     await fillRunNow(window, 'helper', 'Doc helper', { provider: false });
     await window.locator('[data-run-now-form="helper"]').getByRole('button', { name: 'Run now', exact: true }).click();
+    await openRuns(window);
     const second = rowOf(window, 'Doc helper');
     await expect(second).toHaveAttribute('data-run-state', 'queued', { timeout: 20_000 });
-    await expect(second.locator('[data-run-state-text]')).toHaveText('queued');
     await expect(first).toHaveAttribute('data-run-state', 'running');
 
-    // ── 4. Первый кончился: «done» и итог из `finish` в списке; второй доходит до конца ──────────────────────
+    // ── 4. Оба запуска становятся «done», итог из `finish` виден в подробностях ───────────────────────────────
     await expect(first).toHaveAttribute('data-run-state', 'done', { timeout: 60_000 });
-    await expect(first.locator('[data-run-state-text]')).toHaveText('done');
-    await expect(first.locator('[data-run-summary]')).toHaveText(SUMMARY);
     await expect(second).toHaveAttribute('data-run-state', 'running', { timeout: 60_000 });
     await expect(second).toHaveAttribute('data-run-state', 'done', { timeout: 60_000 });
-    await expect(second.locator('[data-run-summary]')).toHaveText(SUMMARY);
 
     // Папка запуска убрана исполнителем: в `<дом>/agents/runs/` пусто, рабочая папка осталась.
     await expect.poll(runFolders, { timeout: 20_000 }).toEqual([]);
     expect(await exists(path.join(home, 'agents', 'workdir'))).toBe(true);
     await snapBoth(electronApp, window, 'list');
 
-    // ── 5. Подробности: итог целиком, вызов `read_file`, кнопка отмены у законченного запуска не нужна ───────
-    await first.getByRole('button', { name: 'Details: Code reviewer, done' }).click();
-    const details = window.locator(`[data-run-details="${firstId}"][data-run-state="done"]`);
-    await expect(details).toBeVisible({ timeout: 20_000 });
-    await expect(details).toContainText(SUMMARY);
-    await expect(details).toContainText(TASK);
-    await expect(details.locator('li[data-tool]')).toHaveCount(1);
-    await expect(details.locator('li[data-tool="read_file"]')).toBeVisible();
-    await expect(details.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
+    // ── 5. Подробности: итог целиком, вызов `read_file`, кнопка Stop у законченного запуска не нужна ───────
+    const details = await openDetails(window, first);
+    await expect(details).toHaveAttribute('data-run-state', 'done');
+    await expect(fieldOf(details, 'Summary')).toHaveText(SUMMARY);
+    await expect(details.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
     await expect(fieldOf(details, 'Duration')).toHaveText(SECONDS);
     await snapBoth(electronApp, window, 'details');
-    await snapDetailsEnd(electronApp, window, details, 'details-end');
+    await details.getByRole('tab', { name: 'Task', exact: true }).click();
+    await expect(fieldOf(details, 'Task')).toHaveText(TASK);
+    await snapSteps(electronApp, window, details, 'details-end');
+    await expect(stepOf(details, 'read_file')).toBeVisible();
     await details.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(details).toHaveCount(0);
     await expect(first).toBeVisible();
+    const secondDetails = await openDetails(window, second);
+    await expect(fieldOf(secondDetails, 'Summary')).toHaveText(SUMMARY);
     expect(await runFolders()).toEqual([]);
   });
 
@@ -274,25 +287,101 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
 
     const form = await fillRunNow(window, 'reviewer', 'Code reviewer', { provider: false });
     await form.getByRole('button', { name: 'Run now', exact: true }).click();
+    await openRuns(window);
     const row = rowOf(window, 'Code reviewer');
     await expect(row).toHaveAttribute('data-run-state', 'running', { timeout: 30_000 });
     await expect(row).toHaveAttribute('data-run-state', 'failed', { timeout: 60_000 });
-    await expect(row.locator('[data-run-state-text]')).toHaveText('failed · no result');
-    await expect(row.locator('[data-run-summary]')).toContainText('The agent ended without calling finish.');
-    await expect(row.locator('[data-run-summary]')).toContainText('I looked around and have nothing to add.');
     await expect.poll(runFolders, { timeout: 20_000 }).toEqual([]);
     await snapBoth(electronApp, window, 'failed');
 
-    // Подробности: причина словами, вызов `read_file` записан, отменять нечего.
-    const id = await row.getAttribute('data-run');
-    await row.getByRole('button', { name: 'Details: Code reviewer, failed · no result' }).click();
-    const details = window.locator(`[data-run-details="${id}"][data-run-state="failed"]`);
-    await expect(details).toBeVisible({ timeout: 20_000 });
-    await expect(details).toContainText('no result');
-    await expect(details.locator('li[data-tool="read_file"]')).toBeVisible();
-    await expect(details.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
+    // Подробности: причина словами, вызов `read_file` записан, останавливать нечего.
+    const details = await openDetails(window, row);
+    await expect(details).toHaveAttribute('data-run-state', 'failed');
+    await expect(fieldOf(details, 'Reason')).toHaveText('no result');
+    await expect(fieldOf(details, 'Summary')).toContainText('The agent ended without calling finish.');
+    await expect(fieldOf(details, 'Summary')).toContainText('I looked around and have nothing to add.');
+    await expect(details.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
     await expect(fieldOf(details, 'Duration')).toHaveText(SECONDS);
-    await snapDetailsEnd(electronApp, window, details, 'failed-details-end');
+    await snapSteps(electronApp, window, details, 'failed-details-end');
+    await expect(stepOf(details, 'read_file')).toBeVisible();
+  });
+
+  test('живые Steps и Stop, Runs объединяет запуск и запись карточки (аудит 9.6)', async () => {
+    test.setTimeout(120_000);
+    const stepsGate = path.join(home, 'steps-gate');
+    await mkdir(stepsGate);
+    await mkdir(auditShots, { recursive: true });
+    await writeFile(path.join(home, 'agents', 'release-helper.md'), SESSION_HELPER);
+    const { electronApp, window, workId } = await openAgentsTab('finish', { stepsGate });
+    await expect.poll(() => window.evaluate(() => [innerWidth, innerHeight])).toEqual([800, 500]);
+
+    // Реальная запись диспетчера для session-агента, отменённая до старта, чтобы отдельная сессия не запускалась.
+    const cardTitle = 'Review the release checklist';
+    const board = await call<{ items: Array<{ id: string | null; title: string }> }>(window, 'backlog.add', { projectPath: project, title: cardTitle });
+    const cardId = board.items.find(item => item.title === cardTitle)?.id;
+    if (cardId == null) throw new Error('The fixture card is missing from the board');
+    const { id: dispatchId } = await call<{ id: string }>(window, 'board.dispatch.delegate', {
+      projectPath: project, workProjectPath: project, workId, cardId, target: { kind: 'role', role: 'parley:release-helper' },
+      provider: 'claude', model: null, worktree: false,
+    });
+    await call(window, 'board.dispatch.cancel', { rowId: dispatchId });
+
+    const form = await fillRunNow(window, 'reviewer', 'Code reviewer', { provider: true });
+    await form.getByRole('button', { name: 'Run now', exact: true }).click();
+    const working = window.locator('[data-agent="reviewer"]').getByText('Working', { exact: true });
+    await expect(working).toBeVisible({ timeout: 30_000 });
+    await working.scrollIntoViewIfNeeded();
+    await expect(working).toBeInViewport();
+    await snapBoth(electronApp, window, 'gallery-live-800x500', auditShots);
+
+    await openRuns(window);
+    const run = rowOf(window, 'Code reviewer');
+    const card = runs(window).locator(`[data-activity="card:${dispatchId}"]`);
+    await expect(run).toHaveAttribute('data-run-state', 'running');
+    await expect(run).toContainText(TASK);
+    await expect(card).toHaveAttribute('data-run-state', 'cancelled');
+    await expect(card).toContainText(cardTitle);
+    await expect(run).toBeInViewport();
+    await expect(card).toBeInViewport();
+    await snapBoth(electronApp, window, 'runs-live-800x500', auditShots);
+
+    await card.getByRole('button').click();
+    const cardDetails = window.locator(`[data-card-run-details="${dispatchId}"]`);
+    await expect(cardDetails.getByRole('heading', { name: cardTitle })).toBeVisible();
+    await expect(cardDetails.getByText(`Card ${cardId}`, { exact: true })).toBeVisible();
+    await expect(cardDetails.getByRole('heading', { name: 'History' })).toBeVisible();
+    await cardDetails.getByRole('button', { name: 'Back', exact: true }).click();
+
+    const details = await openDetails(window, run);
+    await expect(details).toHaveAttribute('data-run-state', 'running');
+    await details.getByRole('tab', { name: 'Steps', exact: true }).click();
+    const read = stepOf(details, 'read_file');
+    const readButton = read.getByRole('button');
+    await readButton.click();
+    await expect(read.locator('dd').nth(0)).toContainText('README.md');
+    await expect(read.locator('dd').nth(1)).toContainText('A tiny project for the Run now test.');
+    const list = stepOf(details, 'list_files');
+    await expect(list).toHaveCount(0);
+
+    // Второй вызов разрешаем только после открытия первого: новый шаг должен прийти в уже открытые Steps.
+    await writeFile(path.join(stepsGate, 'list-files'), '');
+    await expect(list).toBeVisible();
+    await expect(readButton).toHaveAttribute('aria-expanded', 'true');
+    await list.getByRole('button').click();
+    await expect(list.locator('dd').nth(1)).toContainText('README.md');
+    await expect(details.getByText('Live', { exact: true })).toBeVisible();
+    await expect(details).toHaveAttribute('data-run-state', 'running');
+
+    const stop = details.getByRole('button', { name: 'Stop', exact: true });
+    await stop.click();
+    await expect(details).toHaveAttribute('data-run-state', 'interrupted', { timeout: 30_000 });
+    await expect(stop).toHaveCount(0);
+    await expect(details.getByText('Live', { exact: true })).toHaveCount(0);
+    await expect(read).toBeVisible();
+    await expect(list).toBeVisible();
+    await details.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(run).toHaveAttribute('data-run-state', 'cancelled');
+    await expect.poll(runFolders, { timeout: 20_000 }).toEqual([]);
   });
 
   // Живая приёмка этапа 3: настоящий Claude CLI, один запуск, без повторов. Выключена без PARLEY_E2E_LIVE_AGENT_RUN=1:
@@ -327,6 +416,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
       await form.getByRole('button', { name: 'Run now', exact: true }).click();
       await expect(form).toHaveCount(0, { timeout: 20_000 });
 
+      await openRuns(window);
       const row = rowOf(window, 'Scout');
       await expect(row).toHaveCount(1, { timeout: 20_000 });
       const startedAt = Date.now();
@@ -335,18 +425,13 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
         .poll(async () => (await row.getAttribute('data-run-state')) ?? '', { timeout: 240_000, intervals: [1000, 2000, 5000] })
         .not.toMatch(/^(queued|running|)$/);
       const state = (await row.getAttribute('data-run-state')) ?? '';
-      const stateText = (await row.locator('[data-run-state-text]').innerText()).trim();
-      const listSummary = (await row.locator('[data-run-summary]').innerText().catch(() => '')).trim();
-      console.log(`[live] waited ${Math.round((Date.now() - startedAt) / 1000)} s for a final state`);
-      if (!['done', 'nothing', 'needs_human'].includes(state)) {
-        throw new Error(`The live run did not end with a recorded finish: state=${state}, text="${stateText}", summary="${listSummary}"`);
-      }
-
-      const id = await row.getAttribute('data-run');
-      await row.getByRole('button', { name: /^Details: / }).click();
-      const details = window.locator(`[data-run-details="${id}"]`);
+      const details = await openDetails(window, row);
       await expect(details).toBeVisible({ timeout: 20_000 });
-      await expect(details.locator('li[data-tool="read_file"]').first()).toBeVisible();
+      const summary = await fieldOf(details, 'Summary').innerText();
+      console.log(`[live] waited ${Math.round((Date.now() - startedAt) / 1000)} s for a final state`);
+      if (!['done', 'nothing', 'waits'].includes(state)) {
+        throw new Error(`The live run did not end with a recorded finish: state=${state}, summary="${summary}"`);
+      }
 
       // Метка нигде в окне: ни в итоге, ни в списке вызовов, ни в любом тексте страницы подробностей.
       const pageText = await window.locator('body').innerText();
@@ -358,19 +443,16 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
         nodes.map((node) => ({ label: node.querySelector('dt')?.textContent?.trim() ?? '', value: node.querySelector('dd')?.textContent?.trim() ?? '' })),
       );
       const field = (label: string): string => fields.find((item) => item.label === label)?.value ?? 'not shown';
-      const tools = await details.locator('li[data-tool]').evaluateAll((nodes) =>
-        nodes.map((node) => ({ tool: node.getAttribute('data-tool') ?? '', failed: /failed/.test(node.textContent ?? '') && node.querySelectorAll('span').length > 1 })),
-      );
-      console.log(`[live] state=${state} reason="${stateText}"`);
+      console.log(`[live] state=${state}`);
       console.log(`[live] duration: ${field('Duration')}; tokens: ${field('Tokens')}; cost: ${field('Cost')}`);
-      console.log(`[live] tool calls: ${tools.length} — ${tools.map((item) => `${item.tool}:${item.failed ? 'failed' : 'ok'}`).join(', ')}`);
-      console.log(`[live] a failed read_file call is shown: ${tools.some((item) => item.tool === 'read_file' && item.failed) ? 'yes' : 'no'}`);
       console.log(`[live] summary: ${field('Summary')}`);
 
       const liveShots = path.join(shots, 'live');
       await mkdir(liveShots, { recursive: true });
       await snapBoth(electronApp, window, 'details', liveShots);
-      await snapDetailsEnd(electronApp, window, details, 'details-end', liveShots);
+      await snapSteps(electronApp, window, details, 'details-end', liveShots);
+      await expect(stepOf(details, 'read_file').first()).toBeVisible();
+      expect(await details.innerText()).not.toContain(marker);
 
       await expect.poll(runFolders, { timeout: 20_000 }).toEqual([]);
     });

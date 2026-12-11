@@ -1,0 +1,179 @@
+import { Plus, Search } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import type { AgentActivityItem, AgentMode, AgentSummary, ScheduleView } from '@parley/protocol';
+import type { ParleyBridge } from '../../shared/bridge.js';
+import { S } from '../../shared/strings.js';
+import { useHostSupports } from '../lib/capabilities.js';
+import type { ProviderInfo } from '../store/providers.js';
+import { Input } from '../ui/input.js';
+import { AgentCard } from './AgentCard.js';
+import type { AgentInitialDraft } from './agent-draft.js';
+import { useParleyAgentsStore } from './agents-store.js';
+import { scheduleWhenText } from './schedule-text.js';
+
+export interface AgentGalleryProps {
+  bridge: ParleyBridge;
+  agents: AgentSummary[];
+  schedules: ScheduleView[];
+  providers: ProviderInfo[];
+  canRun: boolean;
+  canSchedule: boolean;
+  onNew: () => void;
+  onRun: (stem: string) => void;
+  onSchedule: (stem: string) => void;
+  onEdit: (stem: string) => void;
+  onDuplicate: (draft: AgentInitialDraft) => void;
+}
+
+type Filter = 'all' | 'scheduled' | 'running' | 'waits';
+
+const FILTER_BUTTON = 'shrink-0 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-accent';
+const FILTER_ON = 'shrink-0 rounded-md bg-card px-2 py-1 text-sm font-medium shadow-sm';
+
+function modeOk(provider: ProviderInfo, mode: AgentMode): boolean {
+  if (provider.agentModes !== undefined) {
+    return provider.agentModes[mode].ok;
+  }
+  // Old host without agentModes: only reads was supported, indicated by agentRuns.
+  if (mode === 'reads') {
+    return provider.agentRuns === true;
+  }
+  return false;
+}
+
+function providerLabel(providers: ProviderInfo[], agent: AgentSummary): string {
+  if (agent.provider !== undefined && agent.provider !== '') {
+    const found = providers.find((p) => p.id === agent.provider);
+    return found?.label ?? agent.provider;
+  }
+  const defaultProvider = providers.find((p) => modeOk(p, agent.mode));
+  return defaultProvider?.label ?? S.parleyAgents.providerDefault;
+}
+
+function scheduleText(schedules: ScheduleView[], stem: string): string {
+  const schedule = schedules.find((s) => s.agent === stem);
+  if (schedule === undefined) return S.parleyAgents.card.noSchedule;
+  return scheduleWhenText(schedule);
+}
+
+export function AgentGallery({ bridge, agents, schedules, providers, canRun, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
+  const [selectedFilter, setFilter] = useState<Filter>('all');
+  const activitySupported = useHostSupports('agents.activity');
+  const activity = useParleyAgentsStore(s => activitySupported ? s.activity : null);
+  const filter = !activitySupported && (selectedFilter === 'running' || selectedFilter === 'waits') ? 'all' : selectedFilter;
+  const [query, setQuery] = useState('');
+  const A = S.parleyAgents;
+
+  const scheduledStems = useMemo(() => {
+    const set = new Set<string>();
+    for (const schedule of schedules) set.add(schedule.agent);
+    return set;
+  }, [schedules]);
+
+  const latestStates = useMemo(() => {
+    const states = new Map<string, AgentActivityItem['state']>();
+    // Хост отдаёт активность от новой к старой: берём первую запись для каждого stem.
+    for (const item of activity?.items ?? []) {
+      if (!states.has(item.agent)) states.set(item.agent, item.state);
+    }
+    return states;
+  }, [activity]);
+
+  const groups = useMemo(() => ({
+    all: agents,
+    running: agents.filter(agent => latestStates.get(agent.stem) === 'running'),
+    waits: agents.filter(agent => latestStates.get(agent.stem) === 'waits'),
+    scheduled: agents.filter(agent => scheduledStems.has(agent.stem)),
+  }), [agents, latestStates, scheduledStems]);
+  const filters: Filter[] = activitySupported ? ['all', 'running', 'waits', 'scheduled'] : ['all', 'scheduled'];
+  const labels = { all: A.filterAll, running: A.filterWorking, waits: A.filterWaits, scheduled: A.filterScheduled };
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtered = normalizedQuery === '' ? groups[filter] : groups[filter].filter(agent =>
+    agent.name.toLowerCase().includes(normalizedQuery) ||
+    agent.description.toLowerCase().includes(normalizedQuery)
+  );
+
+  const handleDuplicate = async (agent: AgentSummary): Promise<void> => {
+    const { agent: detail } = await bridge.call('agents.get', { stem: agent.stem });
+    if (detail === null) throw new Error('agent gone');
+    const draft: AgentInitialDraft = {
+      name: `${agent.name} copy`,
+      description: detail.description,
+      mode: detail.mode,
+      color: detail.color,
+      provider: detail.provider,
+      tools: detail.tools,
+      instructions: detail.instructions,
+    };
+    onDuplicate(draft);
+  };
+
+  const handleDelete = async (stem: string): Promise<void> => {
+    await bridge.call('agents.delete', { stem });
+    await useParleyAgentsStore.getState().load(bridge);
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="inline-flex max-w-full flex-wrap items-center rounded-lg bg-muted p-0.5" role="group" aria-label={A.listTitle}>
+          {filters.map(key => (
+            <button
+              key={key}
+              type="button"
+              className={filter === key ? FILTER_ON : FILTER_BUTTON}
+              aria-pressed={filter === key}
+              onClick={() => setFilter(key)}
+            >
+              {labels[key]} ({groups[key].length})
+            </button>
+          ))}
+        </span>
+        <span className="relative min-w-[12rem] flex-1">
+          <Search aria-hidden size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={A.searchPlaceholder}
+            className="pl-9"
+            aria-label={A.searchPlaceholder}
+          />
+        </span>
+      </div>
+      {filtered.length === 0 && agents.length > 0 && (
+        <p className="text-sm text-muted-foreground">{A.noResults}</p>
+      )}
+      <div className="grid grid-cols-1 min-[640px]:grid-cols-2 min-[900px]:grid-cols-3 gap-3">
+        {filtered.map((agent) => (
+          <AgentCard
+            key={agent.id}
+            agent={agent}
+            providerLabel={providerLabel(providers, agent)}
+            scheduleText={scheduleText(schedules, agent.stem)}
+            activityState={latestStates.get(agent.stem)}
+            canRun={canRun}
+            canSchedule={canSchedule}
+            onRun={() => onRun(agent.stem)}
+            onSchedule={() => onSchedule(agent.stem)}
+            onEdit={() => onEdit(agent.stem)}
+            onDuplicate={() => handleDuplicate(agent)}
+            onDelete={() => handleDelete(agent.stem)}
+          />
+        ))}
+        <button
+          type="button"
+          onClick={onNew}
+          className="flex min-h-[180px] flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-border p-4 text-muted-foreground hover:bg-accent"
+          aria-label={A.newAgent}
+          data-new-agent
+        >
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-muted text-foreground">
+            <Plus aria-hidden size={20} />
+          </span>
+          <span className="font-medium text-foreground">{A.newAgent}</span>
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -1,102 +1,270 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { errorText, S } from '../../shared/strings.js';
+import { DEFAULT_UI } from '../../shared/ui-types.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { useProvidersStore, type ProviderInfo } from '../store/providers.js';
+import { useUiStore } from '../store/ui.js';
+import { useWorksStore } from '../store/works.js';
+import { makeWork } from '../test-utils/work-fixtures.js';
 import { AgentForm } from './AgentForm.js';
+import { AGENT_INSTRUCTIONS_MAX_BYTES } from './agent-draft.js';
 import { resetParleyAgents, useParleyAgentsStore } from './agents-store.js';
 
 const F = S.parleyAgents.form;
-beforeEach(() => { resetParleyAgents(); });
+
+beforeEach(() => {
+  resetParleyAgents();
+  useParleyAgentsStore.setState({ supported: true, status: 'ready', dir: '/home/agents', agents: [], invalid: [], modesReady: ['reads', 'session', 'own'] });
+  useProvidersStore.setState({ providers: [], loaded: true, refreshing: false });
+  useUiStore.setState({ ui: DEFAULT_UI, uiLoaded: true });
+});
 afterEach(cleanup);
 
-const type = (label: string, value: string): void => { fireEvent.change(screen.getByLabelText(label), { target: { value } }); };
-const fill = (): void => {
-  type(F.name, 'Night Watch');
-  type(F.description, 'Looks at the repo at night');
-  type(F.instructions, 'Read the log.\n');
-};
-const saves = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.save');
-
-it('имя файла выводится из имени, пока его не правили руками', () => {
-  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
-  type(F.name, 'Night Watch');
-  expect((screen.getByLabelText(F.file) as HTMLInputElement).value).toBe('night-watch');
-  type(F.file, 'mine');
-  type(F.name, 'Other Name');
-  expect((screen.getByLabelText(F.file) as HTMLInputElement).value).toBe('mine');
+const provider = (id: string, label: string, patch: Partial<ProviderInfo> = {}): ProviderInfo => ({
+  id, label, available: true, version: null, limits: null,
+  agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: true } },
+  ...patch,
 });
 
-it('пока черновик неверен, Save выключена и названа причина', () => {
-  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+const type = (label: string, value: string): void => { fireEvent.change(screen.getByLabelText(label), { target: { value } }); };
+const click = (label: string): void => { fireEvent.click(screen.getByRole('button', { name: label })); };
+const creates = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.create');
+const saves = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.save');
+const accepts = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.acceptProposal');
+
+const setupProviders = (providers: ProviderInfo[]): void => { useProvidersStore.setState({ providers, loaded: true }); };
+
+const agentGet = (stem: string, patch: object = {}) => ({ agent: {
+  stem, id: `parley:${stem}`, name: 'Old', description: 'Old desc', tools: ['git'] as const, hash: 'h', instructions: 'Old body\n',
+  mode: 'reads' as const, color: 'clay' as const, provider: 'claude', ...patch,
+} });
+
+it('создание: Save включён только при имени и инструкциях; description не обязателен', () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
+  expect((screen.getByRole('button', { name: F.save }) as HTMLButtonElement).disabled).toBe(true);
   type(F.name, 'Night Watch');
   expect((screen.getByRole('button', { name: F.save }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText(F.problems.descriptionRequired)).toBeTruthy();
+  type(F.instructions, 'Read the log.\n');
+  expect((screen.getByRole('button', { name: F.save }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-it('создание: agents.save с replace=false, затем форма закрывается', async () => {
+it('создание: agents.create с mode/color/provider/tools/instructions; stem не передаётся', async () => {
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.save', ({ stem }) => ({ status: 'saved', id: `parley:${stem}` }));
-  bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
+  bridge.setHandler('agents.create', ({ name }) => ({ stem: name.toLowerCase().replace(/\s+/g, '-') }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('claude', 'Claude')]);
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
-  fill();
+  type(F.name, 'Night Watch');
+  type(F.instructions, 'Read the log.\n');
   fireEvent.click(screen.getByLabelText(F.files));
-  fireEvent.click(screen.getByLabelText(F.git));
-  fireEvent.click(screen.getByLabelText(F.git));
   fireEvent.click(screen.getByRole('button', { name: F.save }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  expect(saves(bridge)[0]!.params).toEqual({
-    stem: 'night-watch', name: 'Night Watch', description: 'Looks at the repo at night', tools: ['files'], instructions: 'Read the log.\n', replace: false,
+  expect(creates(bridge)[0]!.params).toEqual({
+    name: 'Night Watch', description: '', mode: 'reads', color: 'clay', provider: 'claude', tools: ['files'], instructions: 'Read the log.\n',
   });
 });
 
-it('ответ exists: Rename и Replace; Replace шлёт replace=true', async () => {
+it('кириллическое имя сохраняется через agents.create без stem и без пустого stem в окне', async () => {
   const bridge = createFakeBridge();
-  let answer: 'exists' | 'saved' = 'exists';
-  bridge.setHandler('agents.save', ({ stem }) => (answer === 'exists' ? { status: 'exists' } : { status: 'saved', id: `parley:${stem}` }));
-  bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
+  bridge.setHandler('agents.create', () => ({ stem: 'stems' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('kimi', 'Kimi')]);
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
-  fill();
+  type(F.name, 'Страж');
+  type(F.instructions, 'Следи.\n');
   fireEvent.click(screen.getByRole('button', { name: F.save }));
-  await screen.findByText(F.exists('night-watch'));
-  expect(screen.getByRole('button', { name: F.rename })).toBeTruthy();
-  expect(onClose).not.toHaveBeenCalled();
-  answer = 'saved';
-  fireEvent.click(screen.getByRole('button', { name: F.replace }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  expect(saves(bridge).map((call) => (call.params as { replace: boolean }).replace)).toEqual([false, true]);
+  expect(creates(bridge)[0]!.params).toEqual(expect.not.objectContaining({ stem: '' }));
+  expect(creates(bridge)[0]!.params).toEqual(expect.objectContaining({ name: 'Страж' }));
 });
 
-it('Rename возвращает к полю имени файла; правка имени файла снимает «exists»', async () => {
+it('переключение режима скрывает What it may read и обновляет провайдера; недопустимый провайдер не остаётся', () => {
+  setupProviders([
+    provider('kimi', 'Kimi', { agentModes: { reads: { ok: true }, session: { ok: false, reason: 'not supported' }, own: { ok: false, reason: 'not supported' } } }),
+    provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'not supported' } } }),
+  ]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
+  expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Claude');
+  fireEvent.click(screen.getByText(S.parleyAgents.modes.session));
+  expect(screen.queryByText(F.whatItMayRead)).toBeNull();
+  expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Claude');
+  fireEvent.click(screen.getByText(S.parleyAgents.modes.reads));
+});
+
+it('один готовый режим не рисует карточки режима; own отсутствует до готовности', () => {
+  useParleyAgentsStore.setState({ modesReady: ['reads'] });
+  setupProviders([provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: false, reason: 'x' }, own: { ok: false, reason: 'x' } } })]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.queryByText(S.parleyAgents.modes.session)).toBeNull();
+  expect(screen.queryByText(S.parleyAgents.modes.own)).toBeNull();
+  expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
+});
+
+it('own (11.5): без допущенного провайдера не выбирается — подпись и причины хоста; с допущенным выбирается и сохраняется', async () => {
+  const noOwn = (id: string, label: string, reason: string) =>
+    provider(id, label, { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason } } });
+  setupProviders([noOwn('claude', 'Claude', 'Update Claude Code to 2.1.345 or newer.'), noOwn('qwen', 'Qwen', 'Qwen cannot work on its own.')]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  const own = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
+  expect(own.disabled).toBe(true);
+  expect(own.textContent).toContain(F.ownUnavailable);
+  expect(screen.getByText(F.providerReason('Claude', 'Update Claude Code to 2.1.345 or newer.'))).toBeTruthy();
+  expect(screen.getByText(F.providerReason('Qwen', 'Qwen cannot work on its own.'))).toBeTruthy();
+  fireEvent.click(own);
+  expect(own.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
+  cleanup();
+
+  setupProviders([provider('claude', 'Claude'), noOwn('qwen', 'Qwen', 'Qwen cannot work on its own.')]);
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.save', () => ({ status: 'exists' }));
-  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
-  fill();
+  bridge.setHandler('agents.create', () => ({ stem: 'fixer' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
+  const ownAgain = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
+  expect(ownAgain.disabled).toBe(false);
+  expect(ownAgain.textContent).toContain(F.modeHint.own);
+  expect(document.querySelector('[data-agent-own-reasons]')).toBeNull();
+  fireEvent.click(ownAgain);
+  expect(ownAgain.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByText(F.whatItMayRead)).toBeNull();
+  expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Claude');
+  expect(screen.getByText(F.providerReason('Qwen', 'Qwen cannot work on its own.'))).toBeTruthy();
+  type(F.name, 'Bug fixer');
+  type(F.instructions, 'Fix it.\n');
+  click(F.save);
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(creates(bridge)[0]!.params).toMatchObject({ mode: 'own', provider: 'claude' });
+});
+
+it('own (11.5): сохранённый агент own остаётся выбранным, даже когда провайдер больше не допущен', async () => {
+  setupProviders([provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'Update Claude Code.' } } })]);
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', () => agentGet('fixer', { mode: 'own', tools: [] }));
+  render(<AgentForm bridge={bridge} stem="fixer" onClose={() => {}} />);
+  await waitFor(() => expect(document.querySelector('[data-agent-mode="own"]')?.getAttribute('aria-pressed')).toBe('true'));
+  const own = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
+  expect(own.disabled).toBe(false);
+  expect(screen.getByText(F.noProvider)).toBeTruthy();
+  expect(screen.getByText(F.providerReason('Claude', 'Update Claude Code.'))).toBeTruthy();
+  expect(document.querySelector('[data-agent-own-reasons]')).toBeNull();
+});
+
+it('RTL: поля следуют порядку макета v2: Name, Instructions, What it may read, Runs on, Description', () => {
+  setupProviders([provider('claude', 'Claude')]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  const name = screen.getByLabelText(F.name);
+  const instructions = screen.getByLabelText(F.instructions);
+  const whatItMayRead = screen.getByText(F.whatItMayRead);
+  const runsOn = screen.getByText(F.runsOn);
+  const description = screen.getByLabelText(F.description);
+  expect(name.compareDocumentPosition(instructions) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(instructions.compareDocumentPosition(whatItMayRead) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(whatItMayRead.compareDocumentPosition(runsOn) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(runsOn.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
+it('провайдер по умолчанию: сохранённый приоритетнее окна, иначе lastProvider', () => {
+  useUiStore.setState({ ui: { ...DEFAULT_UI, lastProvider: 'kimi' } });
+  setupProviders([
+    provider('kimi', 'Kimi'),
+    provider('claude', 'Claude'),
+  ]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Kimi');
+});
+
+it('RTL: причина unready-провайдера видна под Select, когда есть ok-провайдеры', () => {
+  setupProviders([
+    provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: false, reason: 'not supported' }, own: { ok: false, reason: 'not supported' } } }),
+    provider('kimi', 'Kimi', { agentModes: { reads: { ok: false, reason: 'no agents' }, session: { ok: false, reason: 'no agents' }, own: { ok: false, reason: 'no agents' } } }),
+  ]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.getByLabelText(F.runsOn)).toBeTruthy();
+  expect(screen.queryByText(F.noProvider)).toBeNull();
+  expect(screen.getByText(F.providerReason('Kimi', 'no agents'))).toBeTruthy();
+});
+
+it('RTL: noProvider и причины видны, когда нет ok-провайдеров', () => {
+  setupProviders([
+    provider('kimi', 'Kimi', { agentModes: { reads: { ok: false, reason: 'no agents' }, session: { ok: false, reason: 'no agents' }, own: { ok: false, reason: 'no agents' } } }),
+  ]);
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.queryByLabelText(F.runsOn)).toBeNull();
+  expect(screen.getByText(F.noProvider)).toBeTruthy();
+  expect(screen.getByText(F.providerReason('Kimi', 'no agents'))).toBeTruthy();
+});
+
+it('пример из 6.7 заполняет все поля; Save не требует description', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.create', () => ({ stem: 'commit-watcher' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('claude', 'Claude')]);
+  const onClose = vi.fn();
+  const initial = {
+    name: 'Commit watcher', description: 'Looks at new commits and flags risky ones.', mode: 'reads' as const,
+    color: 'clay' as const, tools: ['files', 'git'] as const, instructions: 'Look at commits.\n',
+  };
+  render(<AgentForm bridge={bridge} stem={null} initial={initial} onClose={onClose} />);
+  expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Commit watcher');
+  expect((screen.getByLabelText(F.description) as HTMLInputElement).value).toBe('Looks at new commits and flags risky ones.');
+  expect((screen.getByLabelText(F.instructions) as HTMLTextAreaElement).value).toBe('Look at commits.\n');
   fireEvent.click(screen.getByRole('button', { name: F.save }));
-  await screen.findByText(F.exists('night-watch'));
-  fireEvent.click(screen.getByRole('button', { name: F.rename }));
-  expect(document.activeElement).toBe(screen.getByLabelText(F.file));
-  expect(screen.queryByText(F.exists('night-watch'))).toBeNull();
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(creates(bridge)[0]!.params).toMatchObject({ mode: 'reads', color: 'clay', tools: ['files', 'git'] });
 });
 
-it('правка: агент грузится через agents.get, имя файла не меняется, save идёт с replace=true', async () => {
+it('правка: агент грузится с прежними mode/color/provider и тем же stem', async () => {
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'Old desc', tools: ['git'], hash: 'h', instructions: 'Old body\n' } }));
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { ...agentGet(stem).agent, mode: 'session', color: 'teal', provider: 'codex' } }));
   bridge.setHandler('agents.save', ({ stem }) => ({ status: 'saved', id: `parley:${stem}` }));
-  bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('codex', 'Codex')]);
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem="old-one" onClose={onClose} />);
   await waitFor(() => expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Old'));
-  const file = screen.getByLabelText(F.file) as HTMLInputElement;
-  expect(file.value).toBe('old-one');
-  expect(file.disabled).toBe(true);
+  expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Codex');
   type(F.name, 'Renamed agent');
-  expect(file.value).toBe('old-one');
-  expect(screen.getByLabelText(F.git).getAttribute('data-state')).toBe('checked');
   fireEvent.click(screen.getByRole('button', { name: F.save }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  expect(saves(bridge)[0]!.params).toEqual({ stem: 'old-one', name: 'Renamed agent', description: 'Old desc', tools: ['git'], instructions: 'Old body\n', replace: true });
+  expect(saves(bridge)[0]!.params).toMatchObject({ stem: 'old-one', name: 'Renamed agent', mode: 'session', color: 'teal', provider: 'codex' });
+});
+
+it('предложение: форма открыта с его полями, Delete нет, сохранение шлёт acceptProposal', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.acceptProposal', ({ id }) => ({ status: 'saved', id }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  useParleyAgentsStore.setState({ proposals: [proposal] });
+  setupProviders([provider('claude', 'Claude')]);
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} proposal={proposal} onClose={onClose} />);
+  expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Night Owl');
+  expect(screen.queryByRole('button', { name: F.deleteAgent })).toBeNull();
+  type(F.name, 'Edited');
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(accepts(bridge)[0]!.params).toEqual({
+    id: 'p1', edit: { stem: 'night-owl', name: 'Edited', description: 'Reads logs', mode: 'reads', color: 'clay', provider: 'claude', tools: ['git'], instructions: 'Watch.\n' },
+  });
+});
+
+it('занятый stem не показывает Rename и обрабатывается host как ошибка', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.save', () => ({ status: 'exists' }));
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: agentGet(stem).agent }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('claude', 'Claude')]);
+  render(<AgentForm bridge={bridge} stem="old-one" onClose={() => {}} />);
+  await waitFor(() => expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Old'));
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
 });
 
 it('агента при правке уже нет: сообщение, поля не показаны', async () => {
@@ -109,9 +277,9 @@ it('агента при правке уже нет: сообщение, поля
 
 it('удаление спрашивает подтверждение, Cancel его снимает, подтверждение зовёт agents.delete', async () => {
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: agentGet(stem).agent }));
   bridge.setHandler('agents.delete', () => ({ ok: true }));
-  bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem="old-one" onClose={onClose} />);
   await screen.findByLabelText(F.name);
@@ -128,21 +296,22 @@ it('удаление спрашивает подтверждение, Cancel е�
 
 it('подтверждение удаления называет сохранённое имя и файл, а не черновик поля', async () => {
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Code reviewer', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: agentGet(stem).agent }));
   render(<AgentForm bridge={bridge} stem="reviewer" onClose={() => {}} />);
   fireEvent.change(await screen.findByLabelText(F.name), { target: { value: 'Doc writer' } });
   fireEvent.click(screen.getByRole('button', { name: F.deleteAgent }));
-  expect(screen.getByText(F.deleteConfirm('Code reviewer', 'reviewer.md'))).toBeTruthy();
+  expect(screen.getByText(F.deleteConfirm('Old', 'reviewer.md'))).toBeTruthy();
   expect(screen.queryByText(/Doc writer/)).toBeNull();
 });
 
-it('ошибка хоста при сохранении: слова хоста; без слов — фраза по коду', async () => {
+it('ошибка хоста при создании: слова хоста; без слов — фраза по коду', async () => {
   const bridge = createFakeBridge();
   let message = 'The instructions are too long for this provider.';
-  bridge.setHandler('agents.save', () => { throw Object.assign(new Error(message), { code: 'bad_request' }); });
+  bridge.setHandler('agents.create', () => { throw Object.assign(new Error(message), { code: 'bad_request' }); });
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
-  fill();
+  type(F.name, 'Night Watch');
+  type(F.instructions, 'Read.\n');
   fireEvent.click(screen.getByRole('button', { name: F.save }));
   expect((await screen.findByRole('alert')).textContent).toBe('The instructions are too long for this provider.');
   message = '';
@@ -153,7 +322,7 @@ it('ошибка хоста при сохранении: слова хоста; 
 
 it('ошибка хоста при удалении: слова хоста, форма остаётся', async () => {
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: agentGet(stem).agent }));
   bridge.setHandler('agents.delete', () => { throw Object.assign(new Error('Could not remove the file.'), { code: 'internal' }); });
   render(<AgentForm bridge={bridge} stem="old-one" onClose={() => {}} />);
   await screen.findByLabelText(F.name);
@@ -178,49 +347,21 @@ it('Back закрывает форму без вызова хоста', () => {
   expect(bridge.calls.length).toBe(0);
 });
 
-const proposal = { id: 'p1', stem: 'night-owl', name: 'Night Owl', description: 'Reads logs', tools: ['git'], instructions: 'Watch.\n', why: 'w', by: null, createdAt: '2026-12-08T10:00:00.000Z' };
-const accepts = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.acceptProposal');
-
-it('предложение: форма открыта с его полями, имя файла не выводится из имени, Delete нет', () => {
-  render(<AgentForm bridge={createFakeBridge()} stem={null} proposal={proposal} onClose={() => {}} />);
-  expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Night Owl');
-  expect((screen.getByLabelText(F.file) as HTMLInputElement).value).toBe('night-owl');
-  expect((screen.getByLabelText(F.file) as HTMLInputElement).disabled).toBe(false);
-  expect((screen.getByLabelText(F.description) as HTMLInputElement).value).toBe('Reads logs');
-  expect((screen.getByLabelText(F.instructions) as HTMLTextAreaElement).value).toBe('Watch.\n');
-  expect(screen.getByLabelText(F.git).getAttribute('data-state')).toBe('checked');
-  type(F.name, 'Other');
-  expect((screen.getByLabelText(F.file) as HTMLInputElement).value).toBe('night-owl');
-  expect(screen.queryByRole('button', { name: F.deleteAgent })).toBeNull();
+it('Advanced: для существующего агента — путь к файлу, для нового — после сохранения', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: agentGet(stem).agent }));
+  const { unmount } = render(<AgentForm bridge={bridge} stem="old-one" onClose={() => {}} />);
+  await waitFor(() => expect((screen.getByLabelText(F.name) as HTMLInputElement).value).toBe('Old'));
+  expect(screen.getByText(F.advancedStored('/home/agents/old-one.md'))).toBeTruthy();
+  unmount();
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  expect(screen.getByText(F.advancedAfterSave)).toBeTruthy();
 });
 
-it('предложение: сохранение шлёт acceptProposal с правкой и не зовёт agents.save; предложение уходит из стора', async () => {
-  const bridge = createFakeBridge();
-  bridge.setHandler('agents.acceptProposal', ({ id }) => ({ status: 'saved', id }));
-  bridge.setHandler('agents.list', () => ({ dir: '/d', agents: [], invalid: [] }));
-  useParleyAgentsStore.setState({ proposals: [proposal] });
-  const onClose = vi.fn();
-  render(<AgentForm bridge={bridge} stem={null} proposal={proposal} onClose={onClose} />);
-  type(F.name, 'Edited');
-  fireEvent.click(screen.getByRole('button', { name: F.save }));
-  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  expect(accepts(bridge)[0]!.params).toEqual({
-    id: 'p1', edit: { stem: 'night-owl', name: 'Edited', description: 'Reads logs', tools: ['git'], instructions: 'Watch.\n' },
-  });
-  expect(saves(bridge)).toHaveLength(0);
-  expect(useParleyAgentsStore.getState().proposals).toEqual([]);
-});
-
-it('предложение: exists — сообщение без Replace, форма остаётся', async () => {
-  const bridge = createFakeBridge();
-  bridge.setHandler('agents.acceptProposal', () => ({ status: 'exists' }));
-  const onClose = vi.fn();
-  render(<AgentForm bridge={bridge} stem={null} proposal={proposal} onClose={onClose} />);
-  fireEvent.click(screen.getByRole('button', { name: F.save }));
-  await screen.findByText(F.existsProposal('night-owl'));
-  expect(screen.getByRole('button', { name: F.rename })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: F.replace })).toBeNull();
-  expect(onClose).not.toHaveBeenCalled();
+it('счётчик инструкций показывает байты в KiB', () => {
+  render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  type(F.instructions, 'x'.repeat(1024));
+  expect(screen.getByText(F.bytesCounter(1024, AGENT_INSTRUCTIONS_MAX_BYTES))).toBeTruthy();
 });
 
 it('предложение: Back закрывает форму и не зовёт хост', () => {
@@ -240,7 +381,80 @@ it('заголовок: у предложения свой, у нового аг
   expect(screen.getByRole('heading', { name: F.titleNew })).toBeTruthy();
   second.unmount();
   const bridge = createFakeBridge();
-  bridge.setHandler('agents.get', ({ stem }) => ({ agent: { stem, id: `parley:${stem}`, name: 'Old', description: 'd', tools: [], hash: 'h', instructions: 'b' } }));
+  bridge.setHandler('agents.get', ({ stem }) => ({ agent: agentGet(stem).agent }));
   render(<AgentForm bridge={bridge} stem="old" onClose={() => {}} />);
   expect(screen.getByRole('heading', { name: F.titleEdit })).toBeTruthy();
+});
+
+it('RTL: элементы формы не используют физическое выравнивание текста', () => {
+  const { container } = render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  container.dir = 'rtl';
+  const interactive = [...container.querySelectorAll('button, input, textarea, [role="button"]')];
+  expect(interactive.length).toBeGreaterThan(0);
+  for (const el of interactive) {
+    const style = window.getComputedStyle(el);
+    expect(style.textAlign).not.toBe('left');
+    expect(style.textAlign).not.toBe('right');
+  }
+});
+
+const proposal = { id: 'p1', stem: 'night-owl', name: 'Night Owl', description: 'Reads logs', tools: ['git'] as const, instructions: 'Watch.\n', why: 'w', by: { workId: 'w-1', sessionId: 's-7' }, createdAt: '2026-12-08T10:00:00.000Z' };
+
+it('RTL: Try it только у Reads, имя и инструкции из одних пробелов не допускают запуск', () => {
+  const T = S.parleyAgents.tryPanel;
+  const entries = useWorksStore.getState().entries;
+  useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' })] });
+  setupProviders([provider('claude', 'Claude')]);
+  const bridge = createFakeBridge();
+  try {
+    render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    const button = () => screen.getByRole('button', { name: T.start }) as HTMLButtonElement;
+    const panel = () => screen.queryByRole('complementary', { name: T.title });
+    expect(panel()).not.toBeNull();
+    expect(button().disabled).toBe(true);
+    type(S.parleyAgents.runs.form.task, 'Look');
+    type(F.name, '   ');
+    type(F.instructions, 'Instructions');
+    expect(button().disabled).toBe(true);
+    type(F.name, 'Draft');
+    type(F.instructions, '   ');
+    expect(button().disabled).toBe(true);
+    type(F.instructions, 'Instructions');
+    expect(button().disabled).toBe(false);
+
+    fireEvent.click(screen.getByText(S.parleyAgents.modes.session));
+    expect(panel()).toBeNull();
+    fireEvent.click(screen.getByText(S.parleyAgents.modes.own));
+    expect(panel()).toBeNull();
+    fireEvent.click(screen.getByText(S.parleyAgents.modes.reads));
+    expect(panel()).not.toBeNull();
+    expect(bridge.calls).toEqual([]);
+  } finally {
+    cleanup();
+    useWorksStore.setState({ entries });
+  }
+});
+
+it('RTL: отказ пробного запуска остаётся в панели, черновик можно попробовать снова', async () => {
+  const T = S.parleyAgents.tryPanel;
+  const R = S.parleyAgents.runs;
+  const entries = useWorksStore.getState().entries;
+  useWorksStore.setState({ entries: [makeWork('w-1', { projectPath: '/tmp/proj-a' })] });
+  setupProviders([provider('claude', 'Claude')]);
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.runNow', () => { throw new Error('Transport failed'); });
+  try {
+    render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    type(F.name, 'Draft');
+    type(F.instructions, 'Instructions');
+    type(R.form.task, 'Look');
+    click(T.start);
+    expect((await screen.findByRole('alert')).textContent).toBe(R.form.failed);
+    expect((screen.getByRole('button', { name: T.start }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: T.steps })).toBeNull();
+    expect(bridge.calls.map(call => call.method)).toEqual(['agents.runNow']);
+  } finally {
+    cleanup();
+    useWorksStore.setState({ entries });
+  }
 });

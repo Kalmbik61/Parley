@@ -381,6 +381,29 @@ describe('NewSessionOrRoomDialog — подсказки «?» у полей', ()
 });
 
 describe('NewSessionOrRoomDialog — один агент (2.1)', () => {
+  it('предустановка session-агента выбирает роль и провайдера и передаёт их при запуске', async () => {
+    const role = { id: 'parley:reviewer', name: 'Code reviewer', source: 'parley' as const, provider: 'codex', description: 'Reviews changes', model: null, effort: null, readOnly: false };
+    bridge.setHandler('roles.list', async () => ({ roles: [role], diagnostics: [], partial: false }));
+    useUiStore.getState().openNewSessionDialog(undefined, { preset: { role: role.id, provider: role.provider } });
+    try {
+      await renderDialog();
+      expect(rows()).toHaveLength(1);
+      expect(within(rows()[0]!).getByRole('combobox', { name: 'Role' }).textContent).toContain('Code reviewer');
+      expect(isChecked(providerRadio(0, 'Codex'))).toBe(true);
+      expect(callsOf('sessions.create')).toHaveLength(0);
+
+      fireEvent.click(button('Start session'));
+      await waitFor(() => expect(callsOf('sessions.create')).toHaveLength(1));
+      expect(callsOf('sessions.create')[0]).toMatchObject({
+        provider: 'codex', role: { source: 'parley', name: 'reviewer' },
+      });
+      expect(callsOf('rooms.create')).toHaveLength(0);
+    } finally {
+      cleanup();
+      useUiStore.getState().closeNewSessionDialog();
+    }
+  });
+
   it('один sessions.create с model и effort, без rooms.create; lastProvider запоминается; диалог закрывается', async () => {
     const { onOpenChange } = await renderDialog();
     fireEvent.click(providerRadio(0, 'Codex'));
