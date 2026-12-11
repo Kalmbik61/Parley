@@ -20,9 +20,10 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * шаг и запас), а тест — 420 с: запуск окна и подготовка (до 60 с), два тика по 90 с, запуск заглушки (около 5 с), остальные
  * ожидания по 20–30 с и снимки в двух темах.
  *
- * Сценарий: форма (интервал меньше 15 минут не сохраняется, 15 — сохраняется) → срок в прошлое, тик запускает агента сам →
- * файл агента изменён, срок снова в прошлое, тик ставит расписание на паузу «agent file changed» (бейдж 1, уведомление в строке
- * статуса, новых запусков нет) → «Resume» → «Pause» → «Delete» с вопросом; запуск из шага 2 остаётся в списке запусков.
+ * Сценарий: раздел Schedules, форма (свой интервал — под «Other…»; меньше 15 минут не сохраняется, 15 — сохраняется) → срок
+ * в прошлое, тик запускает агента сам → файл агента изменён, срок снова в прошлое, тик ставит расписание на паузу «agent file
+ * changed» (бейдж 1, уведомление в строке статуса, новых запусков нет) → переключатель: Resume → Pause → «Delete» из меню с
+ * вопросом; запуск из шага 2 остаётся в разделе Runs.
  * Снимки — в `test-results/parley-agent-schedule/` (не коммитятся), по две темы.
  */
 
@@ -175,7 +176,9 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await writeFile(argvLog, '');
     await writeFile(mcpLog, '');
     await writeFile(path.join(home, 'agents', 'release-reviewer.md'),
-      `---\nname: ${agent}\nmode: session\nprovider: claude\ncolor: teal\n---\nReview the release notes.\n`);
+      `---\nname: ${agent}\ndescription: Reviews the release notes.\nmode: session\nprovider: claude\ncolor: teal\n---\nReview the release notes.\n`);
+    // Правила проекта уже есть: без них первая сессия кладёт PARLEY.md, и его тост закрывает тост «Open board».
+    await writeFile(path.join(project, 'PARLEY.md'), 'E2E project rules.\n');
     const electronApp = await electron.launch({ args: [mainEntry], env: {
       ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubSession, PARLEY_TERMINAL_RENDERER: 'dom',
       STUB_ARGV_LOG: argvLog, STUB_MCP_LOG: mcpLog,
@@ -194,7 +197,8 @@ test.describe('Расписания агентов Parley в окне 800×500 (
 
     const nav = window.locator('[data-sidebar-nav]');
     const openSchedules = async (): Promise<void> => {
-      await nav.getByRole('button', { name: 'Agents', exact: true }).click();
+      // Пока идут записи агентов, в имя кнопки входит их счётчик («Agents 2 …»), поэтому только начало имени.
+      await nav.getByRole('button', { name: /^Agents/ }).click();
       await window.getByRole('button', { name: 'Schedules', exact: true }).click();
     };
     const form = window.getByRole('dialog', { name: 'New schedule' });
@@ -356,12 +360,14 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(window.locator('[data-agent="reviewer"]')).toBeVisible({ timeout: 20_000 });
 
     const block = window.locator('[data-schedules]');
-    const rows = block.locator('li[data-schedule]');
+    const rows = block.locator('tr[data-schedule]');
     const budget = block.locator('[data-schedule-budget]');
-    const runRows = window.locator('section[aria-label="Runs"] li[data-run]');
+    const runRows = window.getByRole('region', { name: 'Runs', exact: true }).locator('[data-activity^="run:"]');
     const badge = nav.locator('[data-agents-waiting]');
+    const showSection = (name: 'Runs' | 'Schedules'): Promise<void> => window.getByRole('button', { name, exact: true }).click();
 
-    // ── 1. Блок «On schedule» пуст; форма: интервал меньше 15 минут не сохраняется и говорит почему ──────────
+    // ── 1. Раздел Schedules пуст; форма: свой интервал меньше 15 минут не сохраняется и говорит почему ────────
+    await showSection('Schedules');
     await expect(block.getByRole('heading', { name: 'On schedule' })).toBeVisible({ timeout: 20_000 });
     await expect(block).toContainText('No schedules yet.');
     await expect(rows).toHaveCount(0);
@@ -393,16 +399,17 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(providerList).toHaveCount(0);
     await expect(provider).toContainText(claudeLabel);
     await form.getByLabel('Task', { exact: true }).fill(TASK);
+    // Поля интервала и единицы есть только под «Other…».
+    await expect(form.getByRole('combobox', { name: 'Unit' })).toHaveCount(0);
+    await form.getByRole('button', { name: 'Other…', exact: true }).click();
     await expect(form.getByRole('combobox', { name: 'Unit' })).toHaveText('minutes');
 
     const every = form.getByLabel('Run every', { exact: true });
     const save = form.getByRole('button', { name: 'Save', exact: true });
-    // Поле интервала лежит у нижнего края прокручиваемой части: строки о нём должны быть видны на экране, а не только в дереве.
-    const scroller = form.locator('.overflow-y-auto').first();
-    // Прокручиваемая область до конца (внизу есть отступ под затухание): и поле, и строка под ним целиком на экране для снимков.
-    const scrollToEnd = async (): Promise<void> => { await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; }); };
+    // Поле интервала лежит в прокручиваемой части формы: и оно, и строки о нём должны быть видны на экране, а не только в дереве.
+    const scrollToInterval = (): Promise<void> => every.evaluate((el) => { el.closest('label')?.scrollIntoView({ block: 'start' }); });
     await every.fill('10');
-    await scrollToEnd();
+    await scrollToInterval();
     await expect(form.locator('[data-schedule-problem]')).toHaveText('The shortest interval is 15 minutes.');
     await expect(form.locator('[data-schedule-problem]')).toBeInViewport();
     await expect(every).toBeInViewport({ ratio: 1 });
@@ -412,7 +419,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await every.fill(String(EVERY_MINUTES));
     await expect(form.locator('[data-schedule-problem]')).toHaveCount(0);
     await expect(form.locator('[data-schedule-per-day]')).toHaveText('about 96 runs a day; all schedules share 180 minutes a day');
-    await scrollToEnd();
+    await scrollToInterval();
     await expect(every).toBeInViewport({ ratio: 1 });
     await expect(form.locator('[data-schedule-per-day]')).toBeInViewport({ ratio: 1 });
     await expect(save).toBeEnabled();
@@ -432,7 +439,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(row.locator('[data-schedule-agent]')).toHaveText(AGENT_NAME);
     await expect(row.locator('[data-schedule-every]')).toHaveText(`every ${EVERY_MINUTES}m`);
     await expect(row.locator('[data-schedule-status]')).toHaveText(NEXT_RUN);
-    await expect(row.locator('[data-schedule-task]')).toContainText(TASK);
+    await expect(row.locator('[data-schedule-task]')).toHaveAttribute('title', TASK);
     await expect(row.locator('[data-schedule-last]')).toHaveText('No runs yet');
     await expect(budget).toHaveText('Unattended time, last 24 hours: 0 of 180 min');
     await expect(badge).toHaveCount(0);
@@ -453,11 +460,13 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     }
     await expect(row).toHaveAttribute('data-schedule-running', 'false', { timeout: 60_000 });
     await expect(row.locator('[data-schedule-last]')).toHaveText(/^Last run: done · /, { timeout: 20_000 });
+    await showSection('Runs');
     await expect(runRows).toHaveCount(1, { timeout: 20_000 });
     await expect(runRows.first()).toHaveAttribute('data-run-state', 'done');
     await expect(runRows.first()).toContainText(AGENT_NAME);
-    const runId = await runRows.first().getAttribute('data-run');
+    const runId = await runRows.first().getAttribute('data-activity');
     expect(runId).toBeTruthy();
+    await showSection('Schedules');
     expect(await stubStarts()).toBe(1);
     // Срок ушёл вперёд от момента тика (читается из базы и из строки): через 15 минут, а не в прошлом.
     const movedDue = Date.parse(readDue(home, id));
@@ -490,13 +499,15 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(notice).toBeInViewport();
     expect(noticeBox?.width ?? 0).toBeGreaterThan(0);
     // Запусков не прибавилось: ни строки в списке, ни старта заглушки, ни записи «skipped».
-    await expect(runRows).toHaveCount(1);
     await expect(row.locator('[data-schedule-last]')).toHaveText(/^Last run: done · /);
     expect(await stubStarts()).toBe(1);
     await snapBoth(electronApp, window, 'schedule-paused');
+    await showSection('Runs');
+    await expect(runRows).toHaveCount(1);
+    await showSection('Schedules');
 
     // ── 4. «Resume»: расписание снова активно, бейджа нет, срок снова через интервал ──────────────────────────
-    await row.getByRole('button', { name: `Resume: ${AGENT_NAME}`, exact: true }).click();
+    await row.getByRole('switch', { name: `Resume: ${AGENT_NAME}`, exact: true }).click();
     await expect(row).toHaveAttribute('data-schedule-state', 'active', { timeout: 20_000 });
     await expect(row).toHaveAttribute('data-schedule-pause', '');
     await expect(badge).toHaveCount(0);
@@ -504,15 +515,16 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     expect(Date.parse(readDue(home, id))).toBeGreaterThan(Date.now() + (EVERY_MINUTES - 1) * 60_000);
 
     // ── 5. «Pause» — сразу, без вопроса; «Delete» спрашивает и называет агента, проект и интервал ─────────────
-    await row.getByRole('button', { name: `Pause: ${AGENT_NAME}`, exact: true }).click();
-    await expect(row.locator('[data-schedule-confirm]')).toHaveCount(0);
+    const confirm = block.locator('[data-schedule-confirm]');
+    await row.getByRole('switch', { name: `Pause: ${AGENT_NAME}`, exact: true }).click();
+    await expect(confirm).toHaveCount(0);
     await expect(row).toHaveAttribute('data-schedule-state', 'paused', { timeout: 20_000 });
     await expect(row).toHaveAttribute('data-schedule-pause', 'human');
     await expect(row.locator('[data-schedule-status]')).toHaveText('paused');
     await expect(badge).toHaveCount(0);
 
-    await row.getByRole('button', { name: `Delete: ${AGENT_NAME}`, exact: true }).click();
-    const confirm = row.locator('[data-schedule-confirm]');
+    await row.getByRole('button', { name: `Schedule actions: ${AGENT_NAME}`, exact: true }).click();
+    await window.getByRole('menuitem', { name: 'Delete', exact: true }).click();
     await expect(confirm).toBeVisible();
     await expect(confirm).toContainText(AGENT_NAME);
     await expect(confirm).toContainText(project);
@@ -523,8 +535,9 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(rows).toHaveCount(0, { timeout: 20_000 });
     await expect(block).toContainText('No schedules yet.');
     // Запуск из шага 2 остался в списке запусков.
+    await showSection('Runs');
     await expect(runRows).toHaveCount(1);
-    await expect(runRows.first()).toHaveAttribute('data-run', runId as string);
+    await expect(runRows.first()).toHaveAttribute('data-activity', runId as string);
     await expect(runRows.first()).toHaveAttribute('data-run-state', 'done');
 
     // ── Конец: папок запусков нет, заглушка стартовала ровно один раз ─────────────────────────────────────────

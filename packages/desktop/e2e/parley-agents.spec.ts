@@ -237,14 +237,17 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(window.locator('[data-invalid="missing-frontmatter"]')).toHaveText('broken.md — the header between --- lines is missing');
     await snapBoth(electronApp, window, 'list');
 
-    // ── 3. Новый агент открывает AgentStart; при modesReady=['reads'] видны только reads-шаблоны ───────────────
+    // ── 3. Новый агент открывает AgentStart; готовы режимы reads и session, шаблона режима own (Bug fixer) нет ──
     await window.locator('[data-new-agent]').click();
     await expect(window.locator('[data-agent-start]')).toBeVisible();
-    await expect(window.locator('[data-template]')).toHaveCount(4);
-    await expect(window.locator('[data-template="code-reviewer"]')).toHaveCount(0);
+    await expect(window.locator('[data-template]')).toHaveCount(5);
+    await expect(window.locator('[data-template="code-reviewer"]')).toBeVisible();
     await expect(window.locator('[data-template="bug-fixer"]')).toHaveCount(0);
-    await expect(window.locator('[data-blank-agent]')).toBeInViewport({ ratio: 1 });
     await snapAudit(electronApp, window, 'start');
+    // Над примерами блок «Describe it», и при 800×500 «Blank agent» — под прокруткой: до кнопки можно докрутить, она видна целиком.
+    await window.locator('[data-blank-agent]').scrollIntoViewIfNeeded();
+    // Не ratio: 1 — в конце прокрутки дробный пиксель даёт 0.997.
+    await expect(window.locator('[data-blank-agent]')).toBeInViewport({ ratio: 0.99 });
 
     // ── 3а. Создание по шаблону Commit watcher: файл появляется в доме ────────────────────────────────────────
     await window.locator('[data-template="commit-watcher"]').click();
