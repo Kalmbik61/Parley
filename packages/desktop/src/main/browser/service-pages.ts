@@ -71,18 +71,31 @@ interface Entry {
   usedAt: number;
 }
 
-/** Ждёт ответа `loadURL` не дольше `ms`. Отказ — тоже ответ: гость на месте (ERR_ABORTED бывает и у целой страницы). */
+/**
+ * Грузит адрес и ждёт, пока страница перестанет грузиться, не дольше `ms`. Отказ `loadURL` — тоже ответ: гость на месте.
+ * Но самого ответа мало: страница, прыгнувшая во время загрузки на ссылку приложения, получает ERR_ABORTED, пока её
+ * ресурсы ещё идут (замер в Electron 44.4.5), — тогда ждём `did-stop-loading`.
+ */
 function loadAddress(contents: WebContents, url: string, ms: number, stop: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
+    let finished = false;
     const finish = (): void => {
+      finished = true;
       clearTimeout(timer);
       stop.removeEventListener('abort', finish);
+      contents.removeListener('did-stop-loading', finish);
       resolve();
     };
     const timer = setTimeout(finish, ms);
     timer.unref();
     stop.addEventListener('abort', finish, { once: true });
-    void (async () => contents.loadURL(url))().then(finish, finish);
+    const answered = (): void => {
+      // Срок или отмена пришли раньше ответа: подписываться уже незачем.
+      if (finished) return;
+      if (contents.isDestroyed() || !contents.isLoading()) finish();
+      else contents.once('did-stop-loading', finish);
+    };
+    void (async () => contents.loadURL(url))().then(answered, answered);
   });
 }
 
@@ -121,7 +134,11 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
     const key = pageKey(workKey, page.id);
     const known = entries.get(key);
     if (known !== undefined) {
-      if (known.record.agentId === page.agentId) return known;
+      if (known.record.agentId === page.agentId) {
+        // Адрес страницы без гостя знает только хранилище; у живой он приходит событиями перехода.
+        if (known.guest === null) known.record.lastUrl = page.url;
+        return known;
+      }
       // Прежнюю страницу убрали, а её id заняла новая: гость прежней новой не принадлежит.
       drop(known);
     }
@@ -279,7 +296,8 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       return contents === undefined || contents.isDestroyed() ? null : contents;
     },
     fresh(record) {
-      return find(record.workKey, record.pageId)?.record;
+      // Новая страница, занявшая тот же id, — не та, с которой работает держатель записи.
+      return find(record.workKey, record.pageId)?.record === record ? record : undefined;
     },
     isPaused,
     pauseFor(webContentsId) {

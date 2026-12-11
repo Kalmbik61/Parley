@@ -39,14 +39,15 @@ function deferred(): { promise: Promise<void>; resolve: () => void; reject: (err
   return { promise, resolve, reject };
 }
 
-/** Подставной гость: событиями управляет тест, загрузки записываются. */
-function fakeGuest(id: number, load: () => Promise<void>) {
+/** Подставной гость: событиями управляет тест, загрузки записываются. `loading` — ответ `isLoading()`. */
+function fakeGuest(id: number, load: () => Promise<void>, loading: boolean) {
   let destroyed = false;
   let crashed = false;
   const emitter = new EventEmitter();
   return Object.assign(emitter, {
     id,
     loadURL: vi.fn<(url: string) => Promise<void>>(() => load()),
+    isLoading: () => loading,
     isDestroyed: () => destroyed,
     isCrashed: () => crashed,
     crash: () => {
@@ -67,8 +68,10 @@ function fakeHost() {
     destroys,
     /** Ответ `loadURL` следующих гостей. */
     load: (): Promise<void> => Promise.resolve(),
+    /** Следующие гости ещё грузятся, когда `loadURL` уже ответил. */
+    loading: false,
     create: vi.fn<PageHost['create']>(async () => {
-      const guest = fakeGuest(100 + guests.length, state.load);
+      const guest = fakeGuest(100 + guests.length, state.load, state.loading);
       const destroy = vi.fn(() => {
         if (!guest.isDestroyed()) guest.die();
       });
@@ -170,6 +173,21 @@ describe('реестр сервиса: доступ и список', () => {
     store.remove(WORK, page.id);
     expect(() => pages.pageOf(request(), page.agentId)).toThrow(expect.objectContaining({ code: 'no_tab' }));
     expect(pages.fresh(record)).toBeUndefined();
+  });
+
+  it('fresh: новая страница с тем же id — другая: у прежней записи undefined, у новой — она сама', () => {
+    const { pages } = setup();
+    const page = added();
+    const old = recordOf(pages, page);
+    store.remove(WORK, page.id);
+    const again = store.add(WORK, SESSION, { id: page.id, url: `${SITE}/b` });
+    if (!again.ok) throw new Error(`страница не добавлена: ${again.reason}`);
+
+    expect(pages.fresh(old)).toBeUndefined();
+    const next = recordOf(pages, again.page);
+    expect(next).not.toBe(old);
+    expect(pages.fresh(next)).toBe(next);
+    expect(pages.fresh(old)).toBeUndefined();
   });
 
   it('listed: только доступные и не на паузе, по номеру — t2 раньше t10; known всегда true', () => {
@@ -345,6 +363,60 @@ describe('реестр сервиса: оживление', () => {
     expect(pages.takeReloaded(record)).toBe(true);
   });
 
+  it.each([
+    ['отклонён ERR_ABORTED', (): Promise<void> => Promise.reject(new Error('ERR_ABORTED (-3)'))],
+    ['выполнен', (): Promise<void> => Promise.resolve()],
+  ])('loadURL %s, а страница ещё грузится, — ensureLive ждёт did-stop-loading', async (_name, load) => {
+    const { pages, host } = setup();
+    host.load = load;
+    host.loading = true;
+    const record = recordOf(pages, added());
+    let done = false;
+    const pending = pages.ensureLive(record, signal()).then(() => {
+      done = true;
+    });
+    await vi.waitFor(() => expect(host.guests[0]?.listenerCount('did-stop-loading')).toBe(1));
+
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(done).toBe(false);
+    host.guests[0]!.emit('did-stop-loading');
+    await pending;
+    expect(host.guests[0]!.listenerCount('did-stop-loading')).toBe(0);
+    expect(pages.takeReloaded(record)).toBe(true);
+  });
+
+  it('страница грузится до самого loadMs — ensureLive отвечает по сроку, слушателя и таймера не остаётся', async () => {
+    const { pages, host } = setup({ loadMs: 50 });
+    host.loading = true;
+    const record = recordOf(pages, added());
+    vi.useFakeTimers();
+    let done = false;
+    const pending = pages.ensureLive(record, signal()).then(() => {
+      done = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(49);
+    expect(done).toBe(false);
+    expect(host.guests[0]!.listenerCount('did-stop-loading')).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(host.guests[0]!.listenerCount('did-stop-loading')).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('выгрузка, пока ждали did-stop-loading, кончает ожидание и снимает слушателя', async () => {
+    const { pages, host } = setup();
+    host.loading = true;
+    const page = added();
+    const record = recordOf(pages, page);
+    const pending = expect(pages.ensureLive(record, signal())).rejects.toMatchObject({ code: 'tab_not_loaded' });
+    await vi.waitFor(() => expect(host.guests[0]?.listenerCount('did-stop-loading')).toBe(1));
+
+    pages.unload(WORK, page.id);
+    await pending;
+    expect(host.guests[0]!.listenerCount('did-stop-loading')).toBe(0);
+  });
+
   it('обрыв сигналом во время загрузки — причина сигнала; загрузка идёт дальше, второй гость не создаётся', async () => {
     const { pages, host } = setup();
     const load = deferred();
@@ -477,6 +549,24 @@ describe('реестр сервиса: адрес и заголовок', () => 
     guest.emit('did-navigate-in-page', {}, `${SITE}/frame`, false);
     expect(record.lastUrl).toBe(`${SITE}/b#part`);
     expect(stored()).toBe(`${SITE}/b#part`);
+  });
+
+  it('запись без гостя берёт адрес из хранилища, у живой остаётся записанный событиями перехода', async () => {
+    const { pages, host } = setup();
+    const page = added();
+    const record = recordOf(pages, page);
+
+    store.patch(WORK, page.id, { url: `${SITE}/b` });
+    expect(recordOf(pages, page).lastUrl).toBe(`${SITE}/b`);
+    store.patch(WORK, page.id, { url: `${SITE}/c` });
+    expect(pages.listed(request()).records[0]?.lastUrl).toBe(`${SITE}/c`);
+
+    await pages.ensureLive(record, signal());
+    // about:blank хранилище не держит: у живой записи он, в файле прежний адрес.
+    host.guests[0]!.emit('did-navigate', {}, 'about:blank', 200, 'OK');
+    expect(recordOf(pages, page).lastUrl).toBe('about:blank');
+    expect(pages.listed(request()).records[0]?.lastUrl).toBe('about:blank');
+    expect(store.page(WORK, page.id)?.page.url).toBe(`${SITE}/c`);
   });
 
   it('about:blank — в записи, а хранилище держит прежний адрес', async () => {
