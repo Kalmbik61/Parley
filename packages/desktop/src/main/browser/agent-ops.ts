@@ -41,7 +41,7 @@ import { createAgentActions, withNavigation } from './agent-actions.js';
 import { createAgentDom } from './agent-dom.js';
 import { createAgentSettle } from './agent-settle.js';
 import type { AgentCaptureDeps } from './agent-capture.js';
-import { listTabs } from './agent-pages.js';
+import { listTabs, pageEmpty } from './agent-pages.js';
 import type { PageRecord, PageRegistry } from './agent-pages.js';
 import { createAgentInput } from './agent-input.js';
 import type { InputGuard } from './agent-input.js';
@@ -56,8 +56,8 @@ export { captureSpec } from './agent-capture.js';
 export type { LayoutMetrics } from './agent-pages.js';
 
 /**
- * Операция — переход: упавшего гостя владелец заменяет новым. `'blank'` — переход на новый адрес, и прежний адрес гостю
- * не грузят; `'address'` — переход по самой странице (назад, вперёд, перезагрузка), гостю нужен её адрес.
+ * Операция — переход: упавшего гостя владелец заменяет новым. `'blank'` — переход на новый адрес и перезагрузка: гость
+ * поднимается без адреса, его грузит сам переход; `'address'` — назад и вперёд, гостю нужен адрес страницы.
  */
 export type PageRestart = 'address' | 'blank';
 
@@ -796,9 +796,12 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
     const history = contents.navigationHistory;
     const act = async (): Promise<void> => {
       guard.check();
-      // `reload` у гостя без документа перезагрузил бы пустую страницу и снял бы запрос пароля: грузим адрес страницы.
+      // `reload` у гостя без документа перезагрузил бы пустую страницу и снял бы запрос пароля: грузим адрес страницы. Так
+      // же перезагружается страница без гостя и упавшая: гость поднят пустым, и адрес запрашивается один раз.
       const reloading = args.url === undefined && args.back !== true && args.forward !== true;
-      const address = target ?? (reloading && documentless() && record.lastUrl !== '' ? record.lastUrl : null);
+      const loadOwn = reloading && documentless();
+      if (loadOwn && record.lastUrl === '') throw new AgentOpError('tab_not_loaded', pageEmpty(record.agentId));
+      const address = target ?? (loadOwn ? record.lastUrl : null);
       if (address !== null) {
         if (resolved?.credentials != null) deps.basicAuth?.remember(contents.id, new URL(address).origin, resolved.credentials);
         // ERR_ABORTED — не ошибка: так отвечает переход, ставший скачиванием. Загрузку ждёт withNavigation, а не обещание.
@@ -897,7 +900,7 @@ export function createAgentOps(deps: AgentOpsDeps): AgentOps {
           }
           case 'navigate': {
             const args = parsed.data as BrowserAgentArgs<'navigate'>;
-            const restart: PageRestart = args.url === undefined ? 'address' : 'blank';
+            const restart: PageRestart = args.back === true || args.forward === true ? 'address' : 'blank';
             return ok(await runner.run(request, args.tab, (contents, record, guard) => navigateOf(contents, record, args, guard), { changes: true, window: true, restart, whileWaiting: true }));
           }
           case 'resize': {

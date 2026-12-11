@@ -76,6 +76,8 @@ export const entitled = (request: BrowserAgentOpEvent, record: PageRecord): bool
 /** Порядок `tabs`: по номеру id агента, `t2` раньше `t10`. */
 export const byAgentId = (a: PageRecord, b: PageRecord): number => Number(a.agentId.slice(1)) - Number(b.agentId.slice(1));
 export const noPage = (agentId: string): AgentOpError => new AgentOpError('no_tab', `There is no page ${agentId} in your browsers: call browser_tabs.`);
+/** Отказ операции на странице без гостя или без документа, у которой нет и адреса. */
+export const pageEmpty = (id: string): string => `Page ${id} has no address yet: give it one with browser_navigate (url).`;
 
 /** Доступ `pageOf` (спека 5.2), общий для реестра окна и реестра сервиса: найденная страница своего хозяина не на паузе. */
 export function accessiblePage(request: BrowserAgentOpEvent, agentId: string, record: PageRecord | undefined, isPaused: PageRegistry['isPaused']): PageRecord {

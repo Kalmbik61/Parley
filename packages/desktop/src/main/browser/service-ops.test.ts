@@ -1023,15 +1023,74 @@ describe('navigate на странице без гостя, упавшей и п
     expect(host.guests[0]!.loadURL.mock.calls).toEqual([[`${SITE}/b?x=1`]]);
   });
 
-  it('reload поднимает упавшую страницу: новый гость с её адресом, заметка о перезагрузке', async () => {
+  const RELOADS: Array<[string, Record<string, unknown>]> = [
+    ['reload', { reload: true }],
+    ['reload с hard', { reload: true, hard: true }],
+  ];
+
+  it.each(RELOADS)('%s поднимает упавшую страницу: новый гость грузит её адрес один раз, заметки о перезагрузке нет', async (_name, args) => {
     const { open, run, host } = setup();
     await open();
     host.guests[0]!.crash();
 
-    await expect(run('navigate', { tab: 't1', reload: true })).resolves.toStrictEqual(navigated(PAGE, [PAGE_RELOADED_NOTE]));
+    await expect(run('navigate', { tab: 't1', ...args })).resolves.toStrictEqual(navigated(PAGE));
     expect(host.destroys[0]).toHaveBeenCalledTimes(1);
     expect(host.guests[1]!.loadURL.mock.calls).toEqual([[PAGE]]);
-    expect(host.guests[1]!.reload).toHaveBeenCalledTimes(1);
+    expect(host.guests[1]!.reload).not.toHaveBeenCalled();
+    expect(host.guests[1]!.reloadIgnoringCache).not.toHaveBeenCalled();
+    // Переход начался — гость остаётся за страницей.
+    expect(host.destroys[1]).not.toHaveBeenCalled();
+  });
+
+  it.each(RELOADS)('%s на странице без гостя: адрес грузится один раз, без reload и без заметки', async (_name, args) => {
+    const { run, host } = setup();
+    added();
+
+    await expect(run('navigate', { tab: 't1', ...args })).resolves.toStrictEqual(navigated(PAGE));
+    expect(host.create).toHaveBeenCalledTimes(1);
+    expect(host.guests[0]!.loadURL.mock.calls).toEqual([[PAGE]]);
+    expect(host.guests[0]!.reload).not.toHaveBeenCalled();
+    expect(host.guests[0]!.reloadIgnoringCache).not.toHaveBeenCalled();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>, 'reload' | 'reloadIgnoringCache']>([
+    ['reload', { reload: true }, 'reload'],
+    ['reload с hard', { reload: true, hard: true }, 'reloadIgnoringCache'],
+  ])('%s живой страницы — метод гостя, без loadURL', async (_name, args, method) => {
+    const { open, run, host } = setup();
+    await open();
+    const guest = host.guests[0]!;
+    guest.loadURL.mockClear();
+
+    await expect(run('navigate', { tab: 't1', ...args })).resolves.toStrictEqual(navigated(PAGE));
+    expect(guest[method]).toHaveBeenCalledTimes(1);
+    expect(guest.loadURL).not.toHaveBeenCalled();
+    expect(host.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['back', { back: true }, 'There is no page to go back to.'],
+    ['forward', { forward: true }, 'There is no page to go forward to.'],
+  ])('%s на странице без гостя: оживление грузит адрес, заметка о перезагрузке первой', async (_name, args, note) => {
+    const { run, host } = setup();
+    added();
+
+    await expect(run('navigate', { tab: 't1', ...args })).resolves.toStrictEqual(navigated(PAGE, [PAGE_RELOADED_NOTE, note]));
+    expect(host.guests[0]!.loadURL.mock.calls).toEqual([[PAGE]]);
+  });
+
+  it.each(RELOADS)('%s страницы без адреса — tab_not_loaded со своим текстом, гостя не остаётся', async (_name, args) => {
+    const { run, host, pages, request } = setup();
+    added('');
+
+    await expect(run('navigate', { tab: 't1', ...args })).resolves.toEqual(refusal('tab_not_loaded', pageEmpty('t1')));
+    for (const guest of host.guests) {
+      expect(guest.loadURL).not.toHaveBeenCalled();
+      expect(guest.reload).not.toHaveBeenCalled();
+      expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+    }
+    expect(pages.live(pages.pageOf(request('tabs'), 't1'))).toBeNull();
   });
 
   it('url на упавшей странице: новый гость грузит только новый адрес', async () => {

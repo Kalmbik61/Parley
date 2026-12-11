@@ -18,7 +18,7 @@ import type { BrowserOwner } from '../../shared/layout-types.js';
 import { workKey as workKeyOf } from '../../shared/work-keys.js';
 import { AgentOpError } from './agent-errors.js';
 import type { PageRestart } from './agent-ops.js';
-import { accessiblePage, byAgentId, entitled, noPage, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
+import { accessiblePage, byAgentId, entitled, noPage, pageEmpty, pageKey, panelKey, type PageRecord, type PageRegistry } from './agent-pages.js';
 import { originOf, type BasicAuth } from './basic-auth.js';
 import type { Emulation } from './emulation.js';
 import type { PageHost, ServicePage } from './page-host.js';
@@ -33,8 +33,7 @@ export const DEFAULT_PAGE_SIZE = { width: 400, height: 900 };
 export const PAGES_BUSY = 'All browser pages Parley can keep loaded are in use. Close pages you opened with browser_close, or retry later.';
 /** Отказ операции на упавшей странице: поднимает её только переход. */
 export const pageCrashed = (id: string): string => `Page ${id} crashed: load it again with browser_navigate (reload: true, or a url), or close it with browser_close.`;
-/** Отказ операции на странице без гостя, у которой нет и адреса. */
-export const pageEmpty = (id: string): string => `Page ${id} has no address yet: give it one with browser_navigate (url).`;
+export { pageEmpty };
 
 /** Размер страницы без временного размера снимка: `viewport`, иначе последний размер показанной области, иначе `DEFAULT_PAGE_SIZE` (Р7). */
 export function pageSize(page: Pick<StoredPage, 'viewport' | 'size'>): { width: number; height: number } {
