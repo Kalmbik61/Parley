@@ -18,6 +18,7 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * поведения: без `PARLEY_MEASURE=1` весь набор пропущен. Итог — файл JSON по пути `PARLEY_MEASURE_OUT` (и печать в вывод).
  * Покой по умолчанию 10 минут; `PARLEY_MEASURE_REST_MS` укорачивает его. `PARLEY_MEASURE_KINDS` — виды 12 страниц через запятую
  * (`text`, `anim`, `feed`), список повторяется по страницам; по умолчанию все три. Время действия меряется, только если есть `text`.
+ * `PARLEY_MEASURE_TRAFFIC=1` — после замеров покоя ещё 20 секунд покоя со счётчиками: сообщения main в окно и события CDP страниц.
  * Каркас — `browser-service-core.spec.ts` (`PARLEY_SERVICE_PAGES=1`, настоящий `parley-mcp`, инструменты зовёт заглушка).
  *
  * Запуск из `packages/desktop`:
@@ -35,6 +36,8 @@ const OUT = process.env.PARLEY_MEASURE_OUT ?? '';
 const REST_MS = Number(process.env.PARLEY_MEASURE_REST_MS ?? 600_000);
 const BASELINE_MS = Math.min(60_000, REST_MS);
 const SAMPLE_MS = 10_000;
+const TRAFFIC = process.env.PARLEY_MEASURE_TRAFFIC === '1';
+const TRAFFIC_MS = 20_000;
 /** Шаг опроса журнала заглушки — точность замера времени действия. */
 const LOG_POLL_MS = 5;
 /** Раздел браузера: `BROWSER_PARTITION` из `src/shared/browser-types.ts`. */
@@ -343,6 +346,83 @@ function pageProcesses(samples: Sample[]): Record<string, unknown> {
   };
 }
 
+// ---------- Счётчики обмена ----------
+
+interface Traffic {
+  seconds: number;
+  /** Сообщения main → окно по каналам: вызовы `webContents.send` и размер аргументов. */
+  sent: Record<string, { calls: number; bytes: number }>;
+  /** События CDP страниц сервиса: вид страницы → метод → число. */
+  cdp: Record<string, Record<string, number>>;
+}
+
+/** Считает в main за `durationMs`: подменяет `send` окна и слушает `debugger` каждой страницы сервиса, потом всё возвращает. */
+async function countTraffic(app: ElectronApplication, durationMs: number): Promise<Traffic> {
+  type Store = typeof globalThis & { parleyTraffic?: () => Traffic };
+  await app.evaluate(({ BrowserWindow, webContents, session }, partition) => {
+    const target = (BrowserWindow.getAllWindows()[0] as Electron.BrowserWindow).webContents;
+    const sent: Traffic['sent'] = {};
+    const cdp: Traffic['cdp'] = {};
+    // Двоичное — по `byteLength`, остальное — по длине JSON.
+    const size = (args: unknown[]): number => {
+      let binary = 0;
+      const text = JSON.stringify(args, function (this: Record<string, unknown>, key: string, value: unknown) {
+        const original = this[key];
+        if (!ArrayBuffer.isView(original) && !(original instanceof ArrayBuffer)) return value;
+        binary += original.byteLength;
+        return null;
+      });
+      return binary + text.length;
+    };
+    const hadOwnSend = Object.prototype.hasOwnProperty.call(target, 'send');
+    const send = target.send;
+    target.send = (channel: string, ...args: unknown[]): void => {
+      const entry = (sent[channel] ??= { calls: 0, bytes: 0 });
+      entry.calls += 1;
+      entry.bytes += size(args);
+      send.call(target, channel, ...args);
+    };
+    const shared = session.fromPartition(partition);
+    const listeners = webContents
+      .getAllWebContents()
+      .filter((item) => item.getType() !== 'webview' && item.session === shared)
+      .map((page) => {
+        const kind = new URL(page.getURL()).pathname.slice(1);
+        const listener = (_event: unknown, method: string): void => {
+          const methods = (cdp[kind] ??= {});
+          methods[method] = (methods[method] ?? 0) + 1;
+        };
+        page.debugger.on('message', listener);
+        return { page, listener };
+      });
+    const startedAt = Date.now();
+    (globalThis as Store).parleyTraffic = () => {
+      if (hadOwnSend) target.send = send;
+      else delete (target as { send?: unknown }).send;
+      for (const { page, listener } of listeners) page.debugger.off('message', listener);
+      return { seconds: (Date.now() - startedAt) / 1000, sent, cdp };
+    };
+  }, PARTITION);
+  await sleep(durationMs);
+  return app.evaluate(() => {
+    const store = globalThis as Store;
+    const result = (store.parleyTraffic as () => Traffic)();
+    delete store.parleyTraffic;
+    return result;
+  });
+}
+
+/** Что из панели браузера есть в окне и что из этого видно. */
+const panelElements = (window: Page): Promise<Record<string, { count: number; visible: number }>> =>
+  window.evaluate(() =>
+    Object.fromEntries(
+      ['mirror-canvas', 'browser-panel'].map((id) => {
+        const all = Array.from(document.querySelectorAll(`[data-testid="${id}"]`));
+        return [id, { count: all.length, visible: all.filter((element) => element.checkVisibility({ visibilityProperty: true, opacityProperty: true })).length }];
+      }),
+    ),
+  );
+
 // ---------- Набор ----------
 
 test.describe('замер ресурсов страниц сервиса (задача 3.3)', () => {
@@ -497,7 +577,7 @@ test.describe('замер ресурсов страниц сервиса (зад
     }
     expect(await servicePageCount(opened.electronApp)).toBe(12);
 
-    // Покой: панель браузера человек не открывает.
+    // Покой: кнопку панели браузера сценарий не нажимает (панель в окне при этом видна — `traffic.window`).
     const animPages = pages.filter((page) => page.kind === 'anim');
     const framesNow = async (): Promise<{ at: number; frames: number[] }> => ({
       at: Date.now(),
@@ -542,6 +622,9 @@ test.describe('замер ресурсов страниц сервиса (зад
         raw: samples,
       },
     });
+
+    // Счётчики — после замеров CPU: сами они стоят main процессорного времени. Страницы и окно всё ещё в покое.
+    if (TRAFFIC) await save({ traffic: { ...(await countTraffic(opened.electronApp, TRAFFIC_MS)), window: await panelElements(opened.window) } });
 
     // Живая страница `/text` (все 12 страниц ещё живы): пять кликов по координатам, для сравнения пять browser_tabs.
     const target = pages.find((page) => page.kind === 'text');
