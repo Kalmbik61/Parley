@@ -75,7 +75,7 @@ test.describe('Settings → Remote access → Set up on my server', () => {
       await expect(window.getByTestId('relay-setup-dialog')).toBeVisible();
     };
     const connectAndPlan = async (): Promise<void> => {
-      await window.getByTestId('relay-setup-host').fill('82.146.37.224');
+      await window.getByTestId('relay-setup-host').fill('198.51.100.24');
       await window.getByTestId('relay-setup-auth-password').click();
       await window.getByTestId('relay-setup-password').fill('stand-password');
       await window.getByTestId('relay-setup-connect').click();
@@ -97,10 +97,10 @@ test.describe('Settings → Remote access → Set up on my server', () => {
     const web = window.getByTestId('relay-setup-web');
     await expect(web).toBeVisible({ timeout: 30_000 });
     const edit = window.getByTestId('relay-setup-web-edit');
-    await expect(edit).toContainText('/opt/evdev-site/caddy/parley-relay.caddy');
+    await expect(edit).toContainText('/opt/blog-site/caddy/parley-relay.caddy');
     await expect(edit).toContainText('replace the file');
     await expect(edit).toContainText('reverse_proxy parley-relay:8787');
-    await expect(web).toContainText('course-platform-prod_default');
+    await expect(web).toContainText('shop-platform-prod_default');
     await shot('1-plan-with-foreign-edit');
 
     // Esc and a click on the backdrop close nothing.
@@ -168,7 +168,7 @@ test.describe('Settings → Remote access → Set up on my server', () => {
     await window.getByTestId('relay-setup-run').click();
     const done = window.getByTestId('relay-setup-done');
     await expect(done).toBeVisible({ timeout: 90_000 });
-    await expect(done).toContainText('82-146-37-224.sslip.io');
+    await expect(done).toContainText('198-51-100-24.sslip.io');
     await shot('5-done');
 
     // Close forgets the record: the next open shows the form.

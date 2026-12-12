@@ -1,5 +1,5 @@
 // A scripted server for the relay setup window e2e (`PARLEY_RELAY_SETUP_FAKE_SSH`, spec 10): the real wizard service runs
-// against it instead of `ssh2`. The probe is answered with the fixtures of the course VPS (a Caddy of the person in
+// against it instead of `ssh2`. The probe is answered with the fixtures of the shared VPS (a Caddy of the person in
 // Docker with an import directory, a manual relay file of the previous run), the image step streams Engine API JSON
 // slowly, the start step is held until the test creates the file named by `PARLEY_RELAY_SETUP_FAKE_RELEASE`.
 // Every command it does not know is appended to `PARLEY_RELAY_SETUP_FAKE_LOG` and answered with exit code 1.
@@ -9,7 +9,7 @@ import { setTimeout } from 'node:timers';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const fixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/main/relay-setup/fixtures/course-vps');
+const fixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/main/relay-setup/fixtures/shared-vps');
 const read = (name) => readFileSync(path.join(fixtures, name), 'utf8');
 const releaseFile = process.env['PARLEY_RELAY_SETUP_FAKE_RELEASE'];
 const logFile = process.env['PARLEY_RELAY_SETUP_FAKE_LOG'];
@@ -21,8 +21,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const KEY = { type: 'ssh-ed25519', fingerprint: `SHA256:${'k'.repeat(43)}` };
 const CADDY_ID = 'c1'.repeat(32);
 const FILES = {
-  '/opt/course-platform/deploy/Caddyfile': 'Caddyfile',
-  '/opt/evdev-site/caddy/parley-relay.caddy': 'parley-relay.caddy',
+  '/opt/shop-platform/deploy/Caddyfile': 'Caddyfile',
+  '/opt/blog-site/caddy/parley-relay.caddy': 'parley-relay.caddy',
 };
 
 /** What the «server» remembers between runs. */
@@ -142,6 +142,6 @@ export async function connect(request, knownHosts) {
 export const health = async () => ({ status: 200 });
 export const healthAttempts = 1;
 export const healthDelayMs = 0;
-export const resolver = { resolve4: async () => ['82.146.37.224'], resolve6: async () => [] };
+export const resolver = { resolve4: async () => ['198.51.100.24'], resolve6: async () => [] };
 export const image = { ref: `ghcr.io/kalmbik61/parley-relay@sha256:${'a'.repeat(64)}`, published: true };
 export const configureBridge = async () => undefined;

@@ -3,12 +3,12 @@ import { URL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { classifyDevice } from './device-state.mjs';
 
-const UDID = '00008150-001179DA0E50C01C';
+const UDID = '00008150-000000000000A001';
 const load = (n) => JSON.parse(readFileSync(new URL(`./fixtures/${n}`, import.meta.url), 'utf8'));
 
 describe('classifyDevice', () => {
   it('a wired paired phone with a disconnected tunnel is ready (the tunnel comes up on demand)', () => {
-    expect(classifyDevice(load('devicectl-wired-tunnel-disconnected.json'), UDID)).toMatchObject({ state: 'ready', name: 'Kalmbik', developerMode: 'enabled' });
+    expect(classifyDevice(load('devicectl-wired-tunnel-disconnected.json'), UDID)).toMatchObject({ state: 'ready', name: 'Test iPhone', developerMode: 'enabled' });
   });
   it('a wired paired phone with a connected tunnel is ready', () => {
     expect(classifyDevice(load('devicectl-wired-tunnel-connected.json'), UDID).state).toBe('ready');

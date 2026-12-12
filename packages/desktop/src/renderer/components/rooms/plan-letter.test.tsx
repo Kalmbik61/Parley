@@ -1,6 +1,6 @@
 /**
  * Письма плана от `parley` в ленте (`plan-letter.ts`): разбор по разделам, сверка фраз с исходником core, правило путей
- * (`isPathToken`, `remarkCodePaths`) и отрисовка в `RoomMessage`. Образцы — письма из живой ленты комнаты.
+ * (`isPathToken`, `remarkCodePaths`) и отрисовка в `RoomMessage`. Образцы писем выдуманы.
  */
 
 import { readFileSync } from 'node:fs';
@@ -16,24 +16,24 @@ import { isPathToken } from './room-remark.js';
 afterEach(cleanup);
 
 const READY = [
-  'Accepted plan pl-01, revision 0, item 2: Бэкенд: стор документов и приём файла',
+  'Accepted plan pl-01, revision 0, item 2: Бэкенд: выгрузка заказов',
   'Scope:',
-  'scanumbackend: src/services/patient_document_store.py — вся работа с GridFS (motor) только здесь. Тип по magic bytes (PDF/JPEG/PNG).',
+  'backend: src/services/order_export.py — вся запись файлов только здесь. Формат по расширению (CSV/JSON/XML).',
   'Criteria:',
-  'pytest: файл 21 МБ → 413, в GridFS ничего не осталось.',
-  'Новые тесты зелёные; ruff без новых ошибок.',
+  'pytest: пустой период → 422, файл не создан.',
+  'Новые тесты зелёные; линтер без новых ошибок.',
   PLAN_LETTER_TAILS.ready,
 ].join('\n');
 
 const VERIFY = [
-  'Accepted plan pl-01, revision 0, item 1: Контракт API и схема хранения',
+  'Accepted plan pl-01, revision 0, item 1: Контракт выгрузки',
   'Scope:',
-  'Файл .omc/docs/contracts/patient-documents-contract.md по эскизу §6 плана.',
+  'Файл .omc/docs/contracts/order-export-contract.md по разделу 2 плана.',
   'Criteria:',
-  'Описаны все 8 ручек с кодами 200/201/204/401/403/404.',
+  'Описаны все 3 ручки с кодами 200/404/422.',
   'Evidence:',
   'Контракт написан.',
-  '.omc/docs/contracts/patient-documents-contract.md',
+  '.omc/docs/contracts/order-export-contract.md',
   PLAN_LETTER_TAILS.verify,
 ].join('\n');
 
@@ -41,9 +41,9 @@ const RETURNED = [
   'Accepted plan pl-01, revision 0, item 1: Контракт API',
   'Scope:',
   'Файл контракта.',
-  'Returned for rework: Поправить шесть мест.',
+  'Returned for rework: Поправить два места.',
   '',
-  '1. Rate-limit (§3). `utils/rate_limit.py:40-72` умеет только минутное окно.',
+  '1. Лимит (§3). `utils/limits.py:10-20` считает только минуты.',
   PLAN_LETTER_TAILS.returned,
 ].join('\n');
 
@@ -58,19 +58,19 @@ describe('planLetterMarkdown', () => {
 
   it('назначение: название жирным, строка плана, Scope, Criteria списком, Next с инструментами кодом', () => {
     expect(planLetterMarkdown(READY)).toBe([
-      '**Бэкенд: стор документов и приём файла**\nAccepted plan pl-01, revision 0, item 2',
-      '**Scope**\nscanumbackend: src/services/patient_document_store.py — вся работа с GridFS (motor) только здесь. Тип по magic bytes (PDF/JPEG/PNG).',
-      '**Criteria**\n- pytest: файл 21 МБ → 413, в GridFS ничего не осталось.\n- Новые тесты зелёные; ruff без новых ошибок.',
+      '**Бэкенд: выгрузка заказов**\nAccepted plan pl-01, revision 0, item 2',
+      '**Scope**\nbackend: src/services/order_export.py — вся запись файлов только здесь. Формат по расширению (CSV/JSON/XML).',
+      '**Criteria**\n- pytest: пустой период → 422, файл не создан.\n- Новые тесты зелёные; линтер без новых ошибок.',
       '**Next:** Perform this accepted assignment; use `plan_update` and `plan_submit` with this exact planId/rev/item. A skill named in scope is guidance, not automatic loading.',
     ].join('\n\n'));
   });
 
   it('проверка: Evidence отдельным разделом; возврат: заметка целиком, со списком и кодом', () => {
     const verify = planLetterMarkdown(VERIFY) ?? '';
-    expect(verify).toContain('**Evidence**\nКонтракт написан.\n.omc/docs/contracts/patient-documents-contract.md');
+    expect(verify).toContain('**Evidence**\nКонтракт написан.\n.omc/docs/contracts/order-export-contract.md');
     expect(verify).toContain('**Next:** Independently inspect the result and call `plan_verify`');
     const returned = planLetterMarkdown(RETURNED) ?? '';
-    expect(returned).toContain('**Returned for rework**\nПоправить шесть мест.\n\n1. Rate-limit (§3). `utils/rate_limit.py:40-72` умеет только минутное окно.');
+    expect(returned).toContain('**Returned for rework**\nПоправить два места.\n\n1. Лимит (§3). `utils/limits.py:10-20` считает только минуты.');
     expect(returned).not.toContain('**Criteria**');
   });
 
@@ -120,12 +120,12 @@ describe('planLetterMarkdown', () => {
 
 describe('isPathToken', () => {
   it.each([
-    'src/services/patient_document_store.py',
-    '.omc/docs/contracts/patient-documents-contract.md',
-    'utils/rate_limit.py:40-72',
-    '.omc/worktrees/frontend-documents',
-    'src/features/patient-documents',
-    '~/Desktop/scanum',
+    'src/services/order_export.py',
+    '.omc/docs/contracts/order-export-contract.md',
+    'utils/limits.py:10-20',
+    '.omc/worktrees/frontend-orders',
+    'src/features/order-export',
+    '~/Desktop/acorn',
     './scripts/run.sh',
     '/Users/me/project/README.md',
     'packages/desktop/src',
@@ -133,16 +133,16 @@ describe('isPathToken', () => {
 
   it.each([
     '200/201/204/401/403/404',
-    'guest/patient/administrator/administrator_medical',
-    'PDF/JPEG/PNG',
+    'guest/buyer/manager/manager_senior',
+    'CSV/JSON/XML',
     'and/or',
-    'uploaded/viewed/deleted',
+    'created/viewed/deleted',
     'planId/rev/item',
     'origin/develop',
-    'features/patient-documents/api',
+    'features/order-export/api',
     '/',
     'https://example.com/a.md',
-    'patient_documents',
+    'order_export',
   ])('не путь: %s', (token) => expect(isPathToken(token)).toBe(false));
 });
 
@@ -179,9 +179,9 @@ describe('пути кодом в ленте', () => {
   it('письмо Parley в ленте: разделы жирным, критерии списком, путь и инструменты — code', () => {
     const { container } = renderMessage(message({}));
     const strong = [...container.querySelectorAll('strong')].map((node) => node.textContent);
-    expect(strong).toEqual(['Бэкенд: стор документов и приём файла', 'Scope', 'Criteria', 'Next:']);
+    expect(strong).toEqual(['Бэкенд: выгрузка заказов', 'Scope', 'Criteria', 'Next:']);
     expect(within(container).getAllByRole('listitem')).toHaveLength(2);
-    expect(codes(container)).toEqual(['src/services/patient_document_store.py', 'plan_update', 'plan_submit']);
+    expect(codes(container)).toEqual(['src/services/order_export.py', 'plan_update', 'plan_submit']);
   });
 
   it('письмо человека через помощника — знак помощника вместо значка человека', () => {

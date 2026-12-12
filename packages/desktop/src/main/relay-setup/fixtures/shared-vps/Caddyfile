@@ -1,0 +1,8 @@
+# The shop site; Caddy gets its certificate from Let's Encrypt.
+{$SITE_DOMAIN} {
+	encode gzip
+	reverse_proxy web:3000
+}
+
+# Sites of other projects on this server (blog.example: /opt/blog-site/caddy).
+import /etc/caddy/sites/*.caddy

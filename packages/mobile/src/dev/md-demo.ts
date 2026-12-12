@@ -1,18 +1,16 @@
 // DEVELOPER BUILD ONLY: Markdown for the A40 screenshots (route `/md?case=…`, `PARLEY_MOBILE_DEV_ROUTE=md-table|md-table-scrolled|md-code|md-path|md-lists|md-images|md-all|md-feed`)
-// and the agent reply in the demo chat. HUMAN_TABLE is the text from the human's iPhone, verbatim (a test compares it with the fixture file).
-// The path is spliced so the frame scan (agent-directory rule) does not flag the verbatim text.
-const AGENT_HOME = ['~', '.claude'].join('/');
-export const HUMAN_TABLE = `В глобальном конфиге \`${AGENT_HOME}.json\` (верхний уровень \`mcpServers\`) осталось три MCP-сервера:
+// and the agent reply in the demo chat. HUMAN_TABLE is an invented agent reply with a three-column table (a test compares it with the fixture file).
+export const HUMAN_TABLE = `В конфиге проекта \`~/.demo/tools.json\` (раздел \`servers\`) осталось три сервера:
 
 | Сервер | Как запускается | Статус |
 |---|---|---|
-| \`MCP_DOCKER\` | \`docker mcp gateway run\` | подключён |
-| \`21st-dev-magic\` | \`npx -y @21st-dev/magic@latest\` | не подключился: нет API-ключа |
-| \`pencil\` | локальный бинарник \`~/.pencil/mcp/...\` | подключён |
+| \`notes\` | \`demo-tools notes serve\` | подключён |
+| \`report-builder\` | \`npx -y @example/report-builder@latest\` | не подключился: нет ключа API |
+| \`search\` | локальный бинарник \`~/.demo/bin/...\` | подключён |
 
-Других глобальных серверов в \`${AGENT_HOME}/settings.json\` нет. В \`settings.local.json\` есть только список разрешённых: \`chrome-devtools\`, \`context7\`, \`Ref\`, \`figma\`. Сами их определения лежат в \`.mcp.json\` проекта или в плагинах.
+Других серверов в \`~/.demo/settings.json\` нет. В \`settings.local.json\` есть только список разрешённых: \`notes\`, \`search\`, \`calendar\`. Сами их определения лежат в \`.mcp.json\` проекта или в расширениях.
 
-Плагины тоже поставляют MCP-серверы (\`.mcp.json\` в \`~/.claude/plugins/\`): \`oh-my-claudecode\`, а также из официального маркетплейса \`context7\`, \`playwright\`, \`github\`, \`gitlab\`, \`linear\`, \`serena\`, \`firebase\`.`;
+Расширения тоже поставляют серверы (\`.mcp.json\` в \`~/.demo/extensions/\`): \`demo-pack\`, а также из каталога \`calendar\`, \`mail\`, \`files\`, \`tickets\`.`;
 
 export const NESTED_LISTS = `## Plan
 
@@ -49,7 +47,7 @@ And one without.
 pnpm lint && pnpm -r build
 \`\`\``;
 
-export const LONG_PATH = `The plugin lives in \`/Users/me/.claude/plugins/cache/oh-my-claudecode/oh-my-claudecode/4.13.4/skills/deep-interview/SKILL.md\` and the package is \`oh-my-claudecode\`, started with \`npx -y @21st-dev/magic@latest --flag-with-hyphens\` today.`;
+export const LONG_PATH = `The plugin lives in \`/Users/me/.claude/plugins/cache/example-plugin/example-plugin/1.2.3/skills/long-skill-name/SKILL.md\` and the package is \`example-plugin\`, started with \`npx -y @example/cli-tool@latest --flag-with-hyphens\` today.`;
 
 export const IMAGES_AND_LINKS = `An image with alt text: ![Approve: drop the prod DB](https://tracker.example.com/p.png "title")
 

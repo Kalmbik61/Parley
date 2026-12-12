@@ -3,10 +3,10 @@
     "devices": [
       {
         "hardwareProperties": {
-          "udid": "00008150-001179DA0E50C01C"
+          "udid": "00008150-000000000000A001"
         },
         "deviceProperties": {
-          "name": "Kalmbik",
+          "name": "Test iPhone",
           "developerModeStatus": "enabled"
         },
         "connectionProperties": {

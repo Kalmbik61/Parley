@@ -7,7 +7,7 @@ describe('normalizeRelayInput', () => {
     ['  relay.example.com:8443 ', 'relay.example.com:8443'],
     ['wss://relay.example.com', 'relay.example.com'],
     ['ws://192.168.1.10:8787/', '192.168.1.10:8787'],
-    ['https://82-146-37-224.sslip.io', '82-146-37-224.sslip.io'],
+    ['https://198-51-100-24.sslip.io', '198-51-100-24.sslip.io'],
     ['https://relay.example.com:8443/', 'relay.example.com:8443'],
     ['HTTPS://relay.example.com', 'relay.example.com'],
     ['HTTPS://Relay.example.com', 'Relay.example.com'],

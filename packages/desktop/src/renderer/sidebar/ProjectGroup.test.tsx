@@ -17,9 +17,9 @@ afterEach(cleanup);
 
 const project: SidebarSection = {
   kind: 'project',
-  key: '/Users/me/VoiceStudio',
-  title: 'VoiceStudio',
-  projectPath: '/Users/me/VoiceStudio',
+  key: '/Users/me/SampleStudio',
+  title: 'SampleStudio',
+  projectPath: '/Users/me/SampleStudio',
   works: [makeWork('w-1'), makeWork('w-2'), makeWork('w-3')],
   collapsed: false,
 };
@@ -31,12 +31,12 @@ describe('ProjectGroup', () => {
     render(<ProjectGroup section={project} onToggleCollapsed={() => {}} onNewWork={() => {}} />);
     const chip = header().querySelector<HTMLElement>('[data-project-chip]');
     const probe = document.createElement('span');
-    probe.style.backgroundColor = projectColor('/Users/me/VoiceStudio');
+    probe.style.backgroundColor = projectColor('/Users/me/SampleStudio');
     expect(chip?.style.backgroundColor).toBe(probe.style.backgroundColor);
     expect(chip?.className).toMatch(/\bsize-4\b/);
     expect(chip?.className).toMatch(/\brounded-full\b/);
     expect(header().textContent).toContain('3');
-    expect(header().getAttribute('title')).toBe('/Users/me/VoiceStudio');
+    expect(header().getAttribute('title')).toBe('/Users/me/SampleStudio');
     expect(header().getAttribute('aria-expanded')).toBe('true');
   });
 
@@ -48,7 +48,7 @@ describe('ProjectGroup', () => {
     expect(header().className).toContain('hover:bg-foreground/6');
     // Наследство куска 1: вторичный текст на hover-заливке — основной цвет, а не `neutral-700` (4.4:1).
     expect(header().className).toContain('hover:[--work-sidebar-muted-foreground:var(--work-sidebar-foreground)]');
-    const name = screen.getByText('VoiceStudio');
+    const name = screen.getByText('SampleStudio');
     expect(name.className).toContain('font-heading');
     expect(name.className).toContain('text-[15px]');
     expect(name.className).toContain('leading-none');
@@ -71,14 +71,14 @@ describe('ProjectGroup', () => {
     const onToggleCollapsed = vi.fn();
     const onNewWork = vi.fn();
     render(<ProjectGroup section={project} onToggleCollapsed={onToggleCollapsed} onNewWork={onNewWork} />);
-    const plus = screen.getByRole('button', { name: S.sidebar.newWorkspaceInProject('VoiceStudio') });
-    expect(plus.getAttribute('title')).toBe('New workspace in VoiceStudio');
+    const plus = screen.getByRole('button', { name: S.sidebar.newWorkspaceInProject('SampleStudio') });
+    expect(plus.getAttribute('title')).toBe('New workspace in SampleStudio');
     expect(plus.className).toMatch(/\bsize-6\b/);
     expect(plus.className).toMatch(/\brounded-full\b/);
     fireEvent.click(plus);
     // Кусок 3.5: «+» передаёт свой проект — форма откроется с ним.
     expect(onNewWork).toHaveBeenCalledTimes(1);
-    expect(onNewWork).toHaveBeenCalledWith('/Users/me/VoiceStudio');
+    expect(onNewWork).toHaveBeenCalledWith('/Users/me/SampleStudio');
     expect(onToggleCollapsed).not.toHaveBeenCalled();
     fireEvent.click(header());
     expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
@@ -125,7 +125,7 @@ describe('ProjectGroup', () => {
     const rail = document.querySelector<HTMLElement>('[data-group-rail]');
     expect(rail?.querySelector('[data-card]')).not.toBeNull();
     expect(rail?.className).toMatch(/\bborder-l-2\b/);
-    expect(rail?.style.borderColor).toContain(projectColor('/Users/me/VoiceStudio'));
+    expect(rail?.style.borderColor).toContain(projectColor('/Users/me/SampleStudio'));
 
     rerender(<ProjectGroup section={{ ...project, collapsed: true }} onToggleCollapsed={() => {}} onNewWork={() => {}} />);
     expect(document.querySelector('[data-group-rail]')).toBeNull();
@@ -174,7 +174,7 @@ describe('ProjectGroup — ссылка «N archived» (спека архива,
   it('клик раскрывает архивные этого проекта в памяти окна; повторный — «Hide archived» прячет', () => {
     const { rerender } = render(<ProjectGroup section={withArchived(2)} onToggleCollapsed={() => {}} onNewWork={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: '2 archived' }));
-    expect(useUiStore.getState().archivedShownProjects).toEqual(['/Users/me/VoiceStudio']);
+    expect(useUiStore.getState().archivedShownProjects).toEqual(['/Users/me/SampleStudio']);
 
     rerender(<ProjectGroup section={withArchived(2, true)} onToggleCollapsed={() => {}} onNewWork={() => {}} />);
     expect(link()?.textContent).toBe(S.sidebar.hideArchivedWorks);
@@ -187,7 +187,7 @@ describe('ProjectGroup — ссылка «N archived» (спека архива,
     useUiStore.setState({ archivedShownProjects: ['/p/other'] });
     render(<ProjectGroup section={withArchived(1)} onToggleCollapsed={() => {}} onNewWork={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: '1 archived' }));
-    expect(useUiStore.getState().archivedShownProjects).toEqual(['/p/other', '/Users/me/VoiceStudio']);
+    expect(useUiStore.getState().archivedShownProjects).toEqual(['/p/other', '/Users/me/SampleStudio']);
   });
 
   it('ссылка достижима с клавиатуры, как «N more closed»: нативная кнопка вне roving tabindex, клик группу не сворачивает', () => {

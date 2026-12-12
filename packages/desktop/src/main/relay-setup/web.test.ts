@@ -26,7 +26,7 @@ import {
   probeWeb,
 } from './web.js';
 
-const dir = path.join(__dirname, 'fixtures', 'course-vps');
+const dir = path.join(__dirname, 'fixtures', 'shared-vps');
 const read = (name: string): string => readFileSync(path.join(dir, name), 'utf8');
 const CADDY_ID = 'c1'.repeat(32);
 
@@ -69,10 +69,10 @@ function shellOf(answers: Answers): RemoteShell & { ran: string[] } {
   };
 }
 
-const COURSE: Answers = {
+const SHOP: Answers = {
   [`docker exec '${CADDY_ID}' caddy version`]: 'v2.11.4 h1:abc\n',
-  "cat '/opt/course-platform/deploy/Caddyfile'": read('Caddyfile'),
-  "cat '/opt/evdev-site/caddy/parley-relay.caddy'": read('parley-relay.caddy'),
+  "cat '/opt/shop-platform/deploy/Caddyfile'": read('Caddyfile'),
+  "cat '/opt/blog-site/caddy/parley-relay.caddy'": read('parley-relay.caddy'),
 };
 
 describe('patterns (spec 3.4)', () => {
@@ -80,9 +80,9 @@ describe('patterns (spec 3.4)', () => {
     expect(isContainerId('a'.repeat(64))).toBe(true);
     expect(isContainerId('a'.repeat(12))).toBe(false);
     expect(isContainerId(`${'a'.repeat(63)};`)).toBe(false);
-    expect(isNetworkName('course-platform-prod_default')).toBe(true);
+    expect(isNetworkName('shop-platform-prod_default')).toBe(true);
     expect(isNetworkName('a b')).toBe(false);
-    expect(isSafePath('/opt/evdev-site/caddy')).toBe(true);
+    expect(isSafePath('/opt/blog-site/caddy')).toBe(true);
     for (const bad of ['relative/x', '/a/../b', '/a/./b', '/a//b', "/a/b'c", '/a b', '/a/$(x)', `/${'a'.repeat(300)}`, '/']) expect(isSafePath(bad)).toBe(false);
     expect(isAdminAddress('127.0.0.1:2019')).toBe(true);
     expect(isAdminAddress('localhost:2019')).toBe(true);
@@ -153,17 +153,17 @@ describe('parsers', () => {
   });
 });
 
-describe('probeWeb: course VPS', () => {
+describe('probeWeb: shared VPS', () => {
   it('Caddy in Docker: network, directories, admin, our manual file recognised', async () => {
-    const survey = await probeWeb(probeOf(), shellOf(COURSE));
+    const survey = await probeWeb(probeOf(), shellOf(SHOP));
     expect(survey).toMatchObject({
       kind: 'caddy',
       runtime: 'docker',
-      container: { id: CADDY_ID, name: 'course-platform-prod-caddy-1', network: 'course-platform-prod_default' },
-      config: { host: '/opt/course-platform/deploy/Caddyfile', container: '/etc/caddy/Caddyfile' },
+      container: { id: CADDY_ID, name: 'shop-platform-prod-caddy-1', network: 'shop-platform-prod_default' },
+      config: { host: '/opt/shop-platform/deploy/Caddyfile', container: '/etc/caddy/Caddyfile' },
       admin: '127.0.0.1:2019',
-      include: { hostDir: '/opt/evdev-site/caddy', containerDir: '/etc/caddy/sites', suffix: '.caddy' },
-      ours: { kind: 'file', hostPath: '/opt/evdev-site/caddy/parley-relay.caddy', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      include: { hostDir: '/opt/blog-site/caddy', containerDir: '/etc/caddy/sites', suffix: '.caddy' },
+      ours: { kind: 'file', hostPath: '/opt/blog-site/caddy/parley-relay.caddy', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
       nameClash: false,
       reasons: [],
     });
@@ -172,9 +172,9 @@ describe('probeWeb: course VPS', () => {
   });
   it('the same mounts read-only give the same result', async () => {
     const containers = probeOf().containers.map((c) => ({ ...c, mounts: c.mounts.map((m) => ({ ...m, rw: false })) }));
-    const survey = await probeWeb(probeOf({ containers }), shellOf(COURSE));
+    const survey = await probeWeb(probeOf({ containers }), shellOf(SHOP));
     expect(survey?.reasons).toEqual([]);
-    expect(survey?.include?.hostDir).toBe('/opt/evdev-site/caddy');
+    expect(survey?.include?.hostDir).toBe('/opt/blog-site/caddy');
   });
   it('nothing on port 80 → no survey; docker-proxy without a container → a reason', async () => {
     expect(await probeWeb(probeOf({ listeners: [], containers: [] }), shellOf({}))).toBeNull();
@@ -189,7 +189,7 @@ function withCaddy(change: (c: ContainerInfo) => Partial<ContainerInfo>, extra: 
 }
 
 describe('probeWeb: every unsupported layout has its own reason', () => {
-  const reasonOf = async (probe: ProbeResult, answers: Answers = COURSE): Promise<string[]> => (await probeWeb(probe, shellOf(answers)))?.reasons ?? [];
+  const reasonOf = async (probe: ProbeResult, answers: Answers = SHOP): Promise<string[]> => (await probeWeb(probe, shellOf(answers)))?.reasons ?? [];
 
   it('Caddyfile path with «..»', async () => {
     const probe = withCaddy((c) => ({ args: ['run', '--config', '/etc/caddy/../Caddyfile', '--adapter', 'caddyfile'], mounts: c.mounts }));
@@ -200,11 +200,11 @@ describe('probeWeb: every unsupported layout has its own reason', () => {
     expect(await reasonOf(probe)).toEqual([expect.stringMatching(/default bridge network/)]);
   });
   it('admin off', async () => {
-    const answers = { ...COURSE, "cat '/opt/course-platform/deploy/Caddyfile'": read('Caddyfile.admin-off') };
+    const answers = { ...SHOP, "cat '/opt/shop-platform/deploy/Caddyfile'": read('Caddyfile.admin-off') };
     expect(await reasonOf(probeOf(), answers)).toEqual([expect.stringMatching(/admin endpoint is off/)]);
   });
   it('a custom admin address is used', async () => {
-    const answers = { ...COURSE, "cat '/opt/course-platform/deploy/Caddyfile'": read('Caddyfile.admin-custom') };
+    const answers = { ...SHOP, "cat '/opt/shop-platform/deploy/Caddyfile'": read('Caddyfile.admin-custom') };
     expect((await probeWeb(probeOf(), shellOf(answers)))?.admin).toBe('127.0.0.1:2020');
   });
   it('Caddyfile not on a mounted volume', async () => {
@@ -216,29 +216,29 @@ describe('probeWeb: every unsupported layout has its own reason', () => {
     expect(await reasonOf(probe)).toEqual([expect.stringMatching(/--resume/)]);
   });
   it('a foreign file with our name', async () => {
-    const answers = { ...COURSE, "cat '/opt/evdev-site/caddy/parley-relay.caddy'": read('foreign-parley-relay.caddy') };
+    const answers = { ...SHOP, "cat '/opt/blog-site/caddy/parley-relay.caddy'": read('foreign-parley-relay.caddy') };
     expect(await reasonOf(probeOf(), answers)).toEqual([expect.stringMatching(/was not written by Parley/)]);
     expect((await probeWeb(probeOf(), shellOf(answers)))?.blockers).toHaveLength(1);
   });
   it('one marker only', async () => {
-    const answers = { ...COURSE, "cat '/opt/course-platform/deploy/Caddyfile'": read('Caddyfile.marker-single') };
+    const answers = { ...SHOP, "cat '/opt/shop-platform/deploy/Caddyfile'": read('Caddyfile.marker-single') };
     expect(await reasonOf(probeOf(), answers)).toEqual([expect.stringMatching(/marker/)]);
   });
   it('a block between markers is ours', async () => {
-    const answers = { ...COURSE, "cat '/opt/course-platform/deploy/Caddyfile'": read('Caddyfile.marker-block') };
+    const answers = { ...SHOP, "cat '/opt/shop-platform/deploy/Caddyfile'": read('Caddyfile.marker-block') };
     expect((await probeWeb(probeOf(), shellOf(answers)))?.ours).toEqual({ kind: 'block' });
   });
   it('another container named parley-relay (or with that alias) in the chosen network', async () => {
     const stranger = (over: Partial<ContainerInfo>): ContainerInfo => ({
       id: 'd3'.repeat(32), name: 'x', image: 'i', labels: { 'com.docker.compose.project': 'other' }, path: '', args: [], workdir: '', mounts: [], published: [],
-      networks: ['course-platform-prod_default'], networkAliases: {}, networkMode: 'default', ...over,
+      networks: ['shop-platform-prod_default'], networkAliases: {}, networkMode: 'default', ...over,
     });
-    for (const other of [stranger({ name: 'parley-relay' }), stranger({ networkAliases: { 'course-platform-prod_default': ['parley-relay-acme'] } })]) {
-      const survey = await probeWeb(withCaddy(() => ({}), [other]), shellOf(COURSE));
+    for (const other of [stranger({ name: 'parley-relay' }), stranger({ networkAliases: { 'shop-platform-prod_default': ['parley-relay-acme'] } })]) {
+      const survey = await probeWeb(withCaddy(() => ({}), [other]), shellOf(SHOP));
       expect(survey).toMatchObject({ nameClash: true, reasons: [NAME_CLASH_REASON] });
     }
     // The same name in another network is no clash.
-    const elsewhere = await probeWeb(withCaddy(() => ({}), [stranger({ name: 'parley-relay', networks: ['elsewhere'] })]), shellOf(COURSE));
+    const elsewhere = await probeWeb(withCaddy(() => ({}), [stranger({ name: 'parley-relay', networks: ['elsewhere'] })]), shellOf(SHOP));
     expect(elsewhere?.nameClash).toBe(false);
   });
   it('host network mode, and a container that is not Caddy or nginx', async () => {
@@ -246,7 +246,7 @@ describe('probeWeb: every unsupported layout has its own reason', () => {
     expect(await reasonOf(probeOf(), {})).toEqual([expect.stringMatching(/neither Caddy nor nginx/)]);
   });
   it('an id that is not 64 hex digits never reaches a command', async () => {
-    const shell = shellOf(COURSE);
+    const shell = shellOf(SHOP);
     const survey = await probeWeb(withCaddy(() => ({ id: 'x; rm -rf /' })), shell);
     expect(survey?.reasons).toHaveLength(1);
     expect(shell.ran).toEqual([]);
@@ -264,20 +264,20 @@ describe('critic fixes on the probe', () => {
     expect(countMarkers('# BEGIN parley-relay-foo\n# END parley-relay-foo\n')).toEqual({ begin: 0, end: 0 });
   });
   it('M1: a block of the wizard on the server is recognised as ours, not as a broken marker', async () => {
-    const answers = { ...COURSE, "cat '/opt/course-platform/deploy/Caddyfile'": read('Caddyfile.marker-block') };
+    const answers = { ...SHOP, "cat '/opt/shop-platform/deploy/Caddyfile'": read('Caddyfile.marker-block') };
     const survey = await probeWeb(probeOf(), shellOf(answers));
     expect(survey?.ours).toEqual({ kind: 'block' });
     expect(survey?.blockers).toEqual([]);
   });
   it('m1: «./» and «//» in a relative import are noise, «..» is still refused', async () => {
     const run = async (imp: string): Promise<string[]> => {
-      const answers = { ...COURSE, "cat '/opt/course-platform/deploy/Caddyfile'": `import ${imp}\n` };
-      const probe = withCaddy((c) => ({ mounts: [...c.mounts, { type: 'bind', source: '/opt/course-platform/deploy/sites', destination: '/etc/caddy/sites2', rw: true }] }));
+      const answers = { ...SHOP, "cat '/opt/shop-platform/deploy/Caddyfile'": `import ${imp}\n` };
+      const probe = withCaddy((c) => ({ mounts: [...c.mounts, { type: 'bind', source: '/opt/shop-platform/deploy/sites', destination: '/etc/caddy/sites2', rw: true }] }));
       const survey = await probeWeb(probe, shellOf(answers));
       return survey?.include === null ? ['none'] : [survey?.include?.hostDir ?? '', ...(survey?.reasons ?? [])];
     };
     expect((await run('./sites/*.caddy'))[0]).not.toBe('none');
-    expect((await run('/etc/caddy//sites/*.caddy'))[0]).toBe('/opt/evdev-site/caddy');
+    expect((await run('/etc/caddy//sites/*.caddy'))[0]).toBe('/opt/blog-site/caddy');
     expect((await run('../x/*.caddy'))[0]).toBe('none');
   });
   it('m2: «admin {» keeps the default address and «admin :2019» becomes loopback', () => {
@@ -293,7 +293,7 @@ describe('critic fixes on the probe', () => {
   });
   it('m4: a network name that fails the pattern is not kept; a main file without a mount is not passed off as a host path', async () => {
     const odd = withCaddy(() => ({ networks: ['bad name'], networkAliases: { 'bad name': [] } }));
-    const survey = await probeWeb(odd, shellOf(COURSE));
+    const survey = await probeWeb(odd, shellOf(SHOP));
     expect(survey?.container?.network).toBeNull();
     expect(survey?.reasons.length).toBeGreaterThan(0);
     const NGINX_ID = 'f5'.repeat(32);
@@ -308,7 +308,7 @@ describe('critic fixes on the probe', () => {
     expect(nginx?.config).toBeNull();
   });
   it('m5: files are read as bytes; the hash is of the bytes on disk, and a non-UTF-8 file is refused', async () => {
-    const survey = await probeWeb(probeOf(), shellOf(COURSE));
+    const survey = await probeWeb(probeOf(), shellOf(SHOP));
     expect(survey?.caddyfile?.text).toBe(read('Caddyfile'));
     expect(survey?.caddyfile?.sha256).toBe(createHash('sha256').update(readFileSync(path.join(dir, 'Caddyfile'))).digest('hex'));
     const shell: RemoteShell = {
@@ -321,8 +321,8 @@ describe('critic fixes on the probe', () => {
     expect((await probeWeb(probeOf(), shell))?.reasons).toEqual([expect.stringMatching(/not valid UTF-8/)]);
   });
   it('m6: the server container itself having the alias parley-relay is a name clash', async () => {
-    const probe = withCaddy((c) => ({ networkAliases: { ...c.networkAliases, 'course-platform-prod_default': ['caddy', 'parley-relay'] } }));
-    expect((await probeWeb(probe, shellOf(COURSE)))?.nameClash).toBe(true);
+    const probe = withCaddy((c) => ({ networkAliases: { ...c.networkAliases, 'shop-platform-prod_default': ['caddy', 'parley-relay'] } }));
+    expect((await probeWeb(probe, shellOf(SHOP)))?.nameClash).toBe(true);
   });
 });
 
@@ -410,7 +410,7 @@ describe('the previous run (spec 7.3)', () => {
 describe('stage 3 only reads', () => {
   it('every command has a fixed read-only form', async () => {
     const READ = /^(docker exec '[0-9a-f]{64}' (caddy version|nginx -v|nginx -T)|nginx -T|systemctl (is-active caddy nginx apache2 httpd|show -p Exec(Start|Reload) --value caddy)|base64 -w0 '\/[A-Za-z0-9._@+/-]+'|cat \/var\/lib\/parley-relay-setup\/active|tail -n 20 \/var\/lib\/parley-relay-setup\/[a-z][a-z0-9-]*\.log)$/;
-    const shells = [shellOf(COURSE), shellOf({})];
+    const shells = [shellOf(SHOP), shellOf({})];
     await probeWeb(probeOf(), shells[0] as RemoteShell);
     await probeWeb(probeOf({ listeners: [{ port: 80, processes: ['caddy'] }], containers: [] }), shells[1] as RemoteShell);
     await probeWeb(probeOf({ listeners: [{ port: 80, processes: ['nginx'] }], containers: [] }), shells[1] as RemoteShell);

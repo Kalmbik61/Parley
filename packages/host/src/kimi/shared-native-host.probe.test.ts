@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -144,8 +145,8 @@ test.skipIf(!optIn)('shares real production host Chat and Terminal on one stock 
 (allow default)
 (deny network*)
 (allow network-outbound (remote ip "localhost:${address.port}"))
-(deny file-read-data (subpath "/Users/kalmbik61"))
-(deny file-write* (subpath "/Users/kalmbik61"))
+(deny file-read-data (subpath ${JSON.stringify(userInfo().homedir)}))
+(deny file-write* (subpath ${JSON.stringify(userInfo().homedir)}))
 (allow file-read-data (literal ${JSON.stringify(executable)}) (literal ${JSON.stringify(node)}) (literal ${JSON.stringify(join(core, 'package.json'))}) (subpath ${JSON.stringify(join(core, 'dist'))}) (subpath ${JSON.stringify(join(workspace, 'packages/host/dist/kimi'))}) (literal ${JSON.stringify(join(workspace, 'packages/host/package.json'))}) (subpath ${JSON.stringify(join(workspace, 'node_modules/.pnpm'))}))
 ${probeOfflineMcp ? `(deny file-read-data (literal ${JSON.stringify(join(core, 'dist/mcp/server.js'))}))` : ''}
 `);
