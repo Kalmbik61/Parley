@@ -41,7 +41,7 @@ import { createAgentStorage } from './browser/agent-storage.js';
 import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent-ops.js';
 import { createWindowAgentOps } from './browser/window-pages.js';
 import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
-import { createServicePages, pageSize } from './browser/service-pages.js';
+import { createServicePages, PAGE_SWEEP_MS, pageSize } from './browser/service-pages.js';
 import { createHumanInput } from './browser/agent-input.js';
 import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
 import { createPageMirror } from './browser/page-mirror.js';
@@ -555,6 +555,13 @@ if (!gotLock) {
       let feed: PageFeed | null = null;
       const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
       feed = createPageFeed({ store, pages, basicAuth, clientCert });
+      setInterval(() => {
+        try {
+          pages.sweep();
+        } catch (error) {
+          console.warn('[parley] sweepServicePages', error);
+        }
+      }, PAGE_SWEEP_MS).unref();
       // События — только текущему главному окну. Окна нет — событие пропадает: окно спросит снимок при создании.
       const send = (channel: string, payload: unknown): void => {
         const contents = mainContents();

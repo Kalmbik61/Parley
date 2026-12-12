@@ -1,7 +1,7 @@
 /**
  * Реестр страниц сервиса (план 2026-12-11-browser-service-pages, задача 1.4; решения Р4, Р6, Р7): тот же `PageRegistry`,
  * что у окна, но список страниц и паузы читаются из хранилища main, а гость страницы создаётся по требованию
- * (`ensureLive`) и выгружается, когда новой странице не хватает места.
+ * (`ensureLive`) и выгружается, когда новой странице не хватает места, а открытая агентом — и по сроку (`sweep`).
  *
  * Своей копии списка здесь нет. У реестра на страницу — один объект `PageRecord` (исполнитель держит его всю операцию)
  * и то, чего нет в файле: гость, идущее оживление и время последнего обращения.
@@ -28,6 +28,8 @@ import type { PageStore, StoredPage } from './page-store.js';
 export const SERVICE_LIVE_PAGES = 12;
 /** Страница, с которой агент работал или которую человек смотрел за это время, не выгружается (Р6): константа живёт в `shared/browser-panels.ts`. */
 export { PAGE_LEASE_MS };
+/** Как часто main проверяет, не пора ли выгрузить страницу по сроку (`sweep`): скрытая страница тратит процессор, пока жива. */
+export const PAGE_SWEEP_MS = 60_000;
 /** Окно узнаёт об операции агента в панели не чаще раза за это время: от прошлого сообщения, а не от прошлой операции. */
 export const AGENT_SEEN_MS = 60_000;
 /** Размер ни разу не показанной страницы (Р7). */
@@ -95,6 +97,11 @@ export interface ServicePages extends PageRegistry {
   setHumanBusy(workKey: string, pageId: string, busy: boolean): void;
   /** Уничтожает гостя; запись страницы в хранилище остаётся. */
   unload(workKey: string, pageId: string): void;
+  /**
+   * Выгрузка по сроку: гость страницы, открытой агентом, которую не показывают и к которой `PAGE_LEASE_MS` не обращались.
+   * Упавший гость и гость с открытыми DevTools остаются.
+   */
+  sweep(): void;
   /** Убирает гостей страниц, которых больше нет в хранилище; с `keep` — ещё и гостей хозяев, для которых он отвечает `false` (записи остаются). */
   prune(keep?: (workKey: string, owner: BrowserOwner) => boolean): void;
   /** Запись страницы из хранилища — тот же объект, что получают операции агента; страницы нет — `null`. Гостя не создаёт. */
@@ -273,6 +280,20 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       } else if (keep?.(workKey, owner) === false) {
         drop(entry);
       }
+    }
+  }
+
+  function sweep(): void {
+    prune();
+    for (const entry of entries.values()) {
+      const { guest, loading, record } = entry;
+      if (guest === null || loading !== null || record.visible || now() - entry.usedAt < PAGE_LEASE_MS) continue;
+      // Страницы, открытые человеком, по сроку не выгружаются — только по нужде в месте.
+      if (store.page(record.workKey, record.pageId)?.page.openedBy !== 'agent') continue;
+      const { contents } = guest;
+      // Упавшую поднимает только переход, открытые DevTools — человек разглядывает страницу.
+      if (contents.isDestroyed() || contents.isCrashed() || contents.isDevToolsOpened()) continue;
+      drop(entry);
     }
   }
 
@@ -562,6 +583,7 @@ export function createServicePages(deps: ServicePagesDeps): ServicePages {
       const entry = entries.get(pageKey(workKey, pageId));
       if (entry !== undefined) drop(entry);
     },
+    sweep,
     prune,
     record: (workKey, pageId) => find(workKey, pageId)?.record ?? null,
     recordOf,
