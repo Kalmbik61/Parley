@@ -55,14 +55,14 @@ describe('markdown: the human table fixture', () => {
     for (const row of kids(table)) expect(kids(row)).toHaveLength(3);
     expect(types(kids(kids(table)[1]!)[0]!)).toEqual(['inlineCode']);
     expect(plainText(kids(kids(table)[0]!)[1]!)).toBe('Как запускается');
-    expect(plainText(kids(kids(table)[3]!)[1]!)).toBe('локальный бинарник ~/.pencil/mcp/...');
+    expect(plainText(kids(kids(table)[3]!)[1]!)).toBe('локальный бинарник ~/.demo/bin/...');
   });
 
   it('column widths: longest cell × 8 + 20, clamped 64…200, equal for every row', () => {
     const w = columnWidths(kids(table));
     expect(w).toHaveLength(3);
-    expect(w[0]).toBe(Math.round('21st-dev-magic'.length * 1.1 * 8 + 20)); // inline code weighs 1.1 per char
-    expect(w[2]).toBe(200); // "не подключился: нет API-ключа" is wider than the cap and wraps
+    expect(w[0]).toBe(Math.round('report-builder'.length * 1.1 * 8 + 20)); // inline code weighs 1.1 per char
+    expect(w[2]).toBe(200); // "не подключился: нет ключа API" is wider than the cap and wraps
     expect(columnWidths([{ type: 'tableRow', children: [{ type: 'tableCell', children: [] }] }])).toEqual([64]);
   });
 

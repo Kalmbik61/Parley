@@ -885,6 +885,75 @@ export function agentRunEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
+ * Провайдеры режима `own` (Р10 спеки agents v2, задача 11.2) — по id записи, а не по семейству: GLM, аккаунты подписки и
+ * свои записи на CLI Claude не допускаются. Codex — после своей проверки границы записи.
+ */
+export const OWN_COPY_PROVIDERS = ['claude'] as const;
+type OwnCopyProvider = (typeof OWN_COPY_PROVIDERS)[number];
+
+/** Версия CLI, на которой записана проверка границы записи (docs/audits/2026-12-11/own-copy-hardlink.md); ниже — отказ. */
+export const OWN_COPY_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.345' };
+
+/**
+ * Встроенные инструменты Claude у сессии `own` — список `--tools` целиком: файловые, `Bash` и `ToolSearch`. Остальные
+ * (`Task`, `Workflow`, `RemoteTrigger`, `CronCreate`, `SendMessage`, `WebSearch`, `Monitor`, `PushNotification`, …)
+ * действуют мимо песочницы Bash. Имена — из `system/init.tools` версии 2.1.345.
+ */
+export const OWN_CLAUDE_TOOLS: readonly string[] = ['Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'ToolSearch'];
+
+/**
+ * Переменные окружения хоста, которые получает процесс сессии `own`: путь, язык, терминал. Список разрешённых, а не
+ * вычитание: `SSH_AUTH_SOCK`, `GIT_ASKPASS`, токены и ключи (в том числе ключи API самого CLI) и `CLAUDE_CONFIG_DIR` сюда
+ * не входят. Вход CLI `claude` — его собственное хранилище под `HOME`, как в проверке 11.0 (с явным `CLAUDE_CONFIG_DIR`
+ * CLI 2.1.341 не нашёл вход, docs/audits/2026-12-10/own-copy-confinement.md).
+ */
+export const OWN_ENV_ALLOW: readonly string[] = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TZ', '__CF_USER_TEXT_ENCODING',
+  'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'LC_COLLATE', 'LC_MESSAGES', 'LC_MONETARY', 'LC_NUMERIC', 'LC_TIME',
+  'TERM', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION',
+];
+
+/** Git внутри копии — без глобальной и системной настройки (там бывает `credential.helper`) и без запроса пароля. */
+export const OWN_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+};
+
+/**
+ * Окружение процесса сессии `own`: разрешённые переменные хоста, поверх — то, что ставит запуск сессии (`LaunchPlan.env`:
+ * переменные Parley, `TMPDIR` копии), и `OWN_GIT_ENV` последним. Вход не меняется.
+ */
+export function ownCopyEnv(inherited: NodeJS.ProcessEnv, planEnv: Readonly<Record<string, string>>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of OWN_ENV_ALLOW) {
+    const value = inherited[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return { ...env, ...planEnv, ...OWN_GIT_ENV };
+}
+
+export type OwnCopyBlock = 'unsupported' | 'custom-command' | 'version-unknown' | 'version-old';
+
+/**
+ * Почему запись нельзя запускать в режиме `own`; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде:
+ * команда, аргументы запуска и продолжения, окружение записи. Версия — не ниже `OWN_COPY_MIN_VERSIONS`.
+ */
+export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnCopyBlock | null {
+  if (!(OWN_COPY_PROVIDERS as readonly string[]).includes(entry.id)) return 'unsupported';
+  const builtin = PROVIDERS[entry.id as OwnCopyProvider];
+  if (entry.family !== builtin.family || entry.runner.command !== builtin.runner.command
+    || (['args', 'resumeArgs', 'env'] as const).some(key => JSON.stringify(entry.runner[key] ?? null) !== JSON.stringify(builtin.runner[key] ?? null))) {
+    return 'custom-command';
+  }
+  const have = version === null ? null : parseVersion(version);
+  const need = parseVersion(OWN_COPY_MIN_VERSIONS[entry.id] ?? '');
+  if (have === null || need === null) return 'version-unknown';
+  for (let i = 0; i < 3; i += 1) {
+    if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
+  }
+  return null;
+}
+
+/**
  * Принимает ли провайдер модель при запуске. Решает шаблон, а не отдельный признак реестра:
  * флаг подтверждён документацией CLI ровно там, где он стоит в `args`, а оверрайд
  * `providers.json` без `{model}` честно его выключает. Не принимает — выбор молча

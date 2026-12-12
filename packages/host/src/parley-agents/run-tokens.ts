@@ -45,7 +45,9 @@ export interface RunRecord {
 
 export interface RunTokens {
   /** Новый токен запуска `run_<64 hex>` с записью допуска; прежний токен того же запуска перестаёт действовать. */
-  issue(admission: RunAdmission): string;
+  issue(admission: RunAdmission, flushNote?: () => void): string;
+  /** Поток stdout и HTTP независимы: записать уже полученный текст до шага инструмента. */
+  flushNote(runId: string): void;
   /** Запись допуска по токену; `null` — это не токен действующего запуска. Сравнение в постоянное время. */
   admissionOf(token: string): RunAdmission | null;
   /** Токен перестаёт действовать; записи о запуске остаются до `take`. */
@@ -69,7 +71,7 @@ export interface RunTokens {
 const emptyRecord = (): RunRecord => ({ calls: 0, toolRefs: [], finish: null });
 
 export function createRunTokens(now: () => number = Date.now): RunTokens {
-  const byRun = new Map<string, { token: Buffer; admission: RunAdmission }>();
+  const byRun = new Map<string, { token: Buffer; admission: RunAdmission; flushNote: (() => void) | undefined }>();
   const records = new Map<string, RunRecord>();
   const recordOf = (runId: string): RunRecord => {
     let record = records.get(runId);
@@ -85,12 +87,15 @@ export function createRunTokens(now: () => number = Date.now): RunTokens {
     finish: record.finish === null ? null : { ...record.finish },
   });
   return {
-    issue(admission) {
+    issue(admission, flushNote) {
       const token = `${RUN_TOKEN_PREFIX}${randomBytes(32).toString('hex')}`;
       // Копия с замороженным списком: правка исходного объекта после выпуска допуск не меняет.
       const frozen: RunAdmission = Object.freeze({ ...admission, tools: Object.freeze([...admission.tools]) });
-      byRun.set(admission.runId, { token: Buffer.from(token), admission: frozen });
+      byRun.set(admission.runId, { token: Buffer.from(token), admission: frozen, flushNote });
       return token;
+    },
+    flushNote(runId) {
+      byRun.get(runId)?.flushNote?.();
     },
     admissionOf(token) {
       const given = Buffer.from(token);

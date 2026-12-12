@@ -46,6 +46,13 @@ export const AGENT_TOKEN_ENV = 'PARLEY_AGENT_TOKEN';
 const agentEnv = (agent: AgentChannel | undefined): Record<string, string> =>
   agent === undefined ? {} : { [AGENT_URL_ENV]: agent.url, [AGENT_TOKEN_ENV]: agent.token };
 
+/**
+ * Профиль набора инструментов сервера `parley`. `own` — для сессии в отдельной копии (задача 11.3 плана agents v2):
+ * объявлены только `OWN_SESSION_TOOLS`, без браузера и канала агента; границу прав держит запись сессии, а не профиль.
+ * Нет поля — полный набор.
+ */
+export type ToolProfile = 'own';
+
 export interface McpConfigParams {
   /** Путь к `<проект>/.parley/works/<work-id>/` — переменная `PARLEY_WORK_DIR` сервера (и прежняя `HARNAS_WORK_DIR`). */
   workDir: string;
@@ -58,6 +65,8 @@ export interface McpConfigParams {
    * агента. По ней сервер узнаёт, что его процесс остался от прежнего агента, и отказывает в записи.
    */
   agentRevision?: string;
+  /** Профиль инструментов этого запуска: `PARLEY_TOOL_PROFILE` (и прежняя `HARNAS_TOOL_PROFILE`) в окружении сервера. */
+  toolProfile?: ToolProfile;
   /** `off` — сервер не объявляет `start_recipe`: хост этой сессии всё равно откажет (`recipeToolHidden`). Скрытие — не граница прав. */
   recipeTool?: 'off';
   /**
@@ -112,6 +121,7 @@ export function mcpConfig({
   skillListReduced,
   nativeContextRevision,
   agentRevision,
+  toolProfile,
   recipeTool,
   agent,
 }: McpConfigParams): McpConfigFile {
@@ -129,6 +139,7 @@ export function mcpConfig({
             ...(skillListReduced === true ? { SKILL_LIST_REDUCED: '1' } : {}),
             ...(nativeContextRevision === undefined ? {} : { NATIVE_CONTEXT_REVISION: nativeContextRevision }),
             ...(agentRevision === undefined ? {} : { AGENT_REVISION: agentRevision }),
+            ...(toolProfile === undefined ? {} : { TOOL_PROFILE: toolProfile }),
             ...(recipeTool === undefined ? {} : { RECIPE_TOOL: recipeTool }),
           }),
           ...agentEnv(agent),
@@ -186,7 +197,7 @@ const OWN_VARIABLE = new RegExp(`^(?:${ENV_PREFIX}|${LEGACY_ENV_PREFIX})[A-Z0-9_
  * агента — тоже только свой: хост, поднятый из сессии агента, унаследовал бы её адрес и токен.
  */
 const SESSION_VARIABLES = new Set([
-  ...Object.keys(bothEnv({ WORK_DIR: '', SESSION_ID: '', CHANNEL: '', SKILL_NAVIGATOR: '', SKILL_LIST_REDUCED: '', NATIVE_CONTEXT_REVISION: '', AGENT_REVISION: '', RECIPE_TOOL: '' })),
+  ...Object.keys(bothEnv({ WORK_DIR: '', SESSION_ID: '', CHANNEL: '', SKILL_NAVIGATOR: '', SKILL_LIST_REDUCED: '', NATIVE_CONTEXT_REVISION: '', AGENT_REVISION: '', TOOL_PROFILE: '', RECIPE_TOOL: '' })),
   ...Object.keys(bothEnv({ AGENT_URL: '', AGENT_TOKEN: '' })),
 ]);
 
@@ -199,9 +210,10 @@ function codexServerEnv({
   skillListReduced,
   nativeContextRevision,
   agentRevision,
+  toolProfile,
   recipeTool,
   agent,
-}: Pick<McpConfigParams, 'workDir' | 'sessionId' | 'env' | 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'recipeTool' | 'agent'>): Array<[string, string]> {
+}: Pick<McpConfigParams, 'workDir' | 'sessionId' | 'env' | 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'toolProfile' | 'recipeTool' | 'agent'>): Array<[string, string]> {
   const inherited = Object.entries(env ?? {})
     .filter(
       (entry): entry is [string, string] =>
@@ -216,6 +228,7 @@ function codexServerEnv({
     ...(skillListReduced === true ? { SKILL_LIST_REDUCED: '1' } : {}),
     ...(nativeContextRevision === undefined ? {} : { NATIVE_CONTEXT_REVISION: nativeContextRevision }),
     ...(agentRevision === undefined ? {} : { AGENT_REVISION: agentRevision }),
+    ...(toolProfile === undefined ? {} : { TOOL_PROFILE: toolProfile }),
     ...(recipeTool === undefined ? {} : { RECIPE_TOOL: recipeTool }),
   })), ...Object.entries(agentEnv(agent)), ...inherited];
 }
@@ -266,7 +279,7 @@ export async function writeMcpConfig(
   sessionId: string,
   command?: string,
   channel = false,
-  snapshot: Pick<McpConfigParams, 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'recipeTool' | 'agent'> = {},
+  snapshot: Pick<McpConfigParams, 'skillNavigator' | 'skillListReduced' | 'nativeContextRevision' | 'agentRevision' | 'toolProfile' | 'recipeTool' | 'agent'> = {},
   providerServers?: Readonly<Record<string, Record<string, unknown>>>,
 ): Promise<string> {
   const paths = workPaths(projectPath, workId);

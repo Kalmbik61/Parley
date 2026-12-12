@@ -31,7 +31,8 @@
     "./resource-policy": "./dist/work/resource-policy.js",
     "./swarms": "./dist/work/swarms.js",
     "./home": "./dist/home.js",
-    "./mcp-registry-types": "./dist/mcp-registry/types.js"
+    "./mcp-registry-types": "./dist/mcp-registry/types.js",
+    "./parley-agent-templates": "./dist/parley-agents/templates.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

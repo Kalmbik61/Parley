@@ -265,17 +265,17 @@ export function remarkMentions(options?: { lineBreaks?: boolean; humanChips?: bo
 const PATH_RUN = /[\w.@+~/-]+/g;
 /** Хвост, который к пути не относится: точка или запятая в конце фразы, двоеточие перед пояснением. */
 const PATH_TRAILER = /[.,;:!?]+$/;
-/** Последний сегмент с расширением файла, можно со строками: `store.py`, `rate_limit.py:40-72`. */
+/** Последний сегмент с расширением файла, можно со строками: `export.py`, `limits.py:10-20`. */
 const FILE_SEGMENT = /\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?:-\d+)?)?$/;
-/** Корни проекта, за которыми идёт путь и без расширения: `src/features/documents`. */
+/** Корни проекта, за которыми идёт путь и без расширения: `src/features/orders`. */
 const PROJECT_ROOTS = new Set(['src', 'packages', 'apps', 'lib', 'libs', 'test', 'tests', 'docs', 'e2e', 'scripts']);
 
 /**
  * Путь к файлу или папке — по строгому правилу, чтобы дроби и перечисления через слэш (`200/201/204`,
- * `guest/patient/administrator`, `PDF/JPEG/PNG`, `and/or`) остались текстом. Путь — это сегменты через `/` с хотя бы
+ * `guest/buyer/manager`, `CSV/JSON/XML`, `and/or`) остались текстом. Путь — это сегменты через `/` с хотя бы
  * одной латинской буквой и одно из: файл с расширением в конце, начало `~/`, `./`, `../` или `/`, первая папка-точка
  * (`.omc/…`, `.parley/…`) или корень проекта (`src/…`, `packages/…`). Путь папки без такого признака
- * (`features/documents/api`) не узнаётся: отличить его от перечисления нечем.
+ * (`features/orders/api`) не узнаётся: отличить его от перечисления нечем.
  */
 export function isPathToken(token: string): boolean {
   if (!token.includes('/') || token.includes('//') || !/[A-Za-z]/.test(token)) return false;

@@ -1,6 +1,0 @@
-  /p/t/c/s/7/s/g/run1/project                                                  ⠦ MCP (7/8) │ 1.3k / 256k │ [Dashboard]  
-  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮  
-  │ ❯ Reply with exactly: LINE-A                                                                                     │  
-  │   then on a second line: LINE-B                                                                                  │  
-  ╰──────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.7 (high) ─╯  
-  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts                                              

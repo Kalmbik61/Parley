@@ -17,6 +17,13 @@ const schedule = (patch: Partial<AgentSchedule> = {}): AgentSchedule => ({
   provider: 'claude',
   model: 'haiku',
   everyMinutes: 60,
+  when: { every: patch.everyMinutes ?? 60 },
+  name: null,
+  kind: 'timer',
+  columnKey: null,
+  workId: null,
+  expiresDays: 7,
+  startWithoutMe: false,
   maxMinutes: 10,
   state: 'active',
   pauseReason: null,
@@ -45,6 +52,41 @@ describe('createScheduleStore', () => {
     expect(typeof read?.everyMinutes).toBe('number');
     expect(typeof read?.failures).toBe('number');
     expect(read?.model).toBeNull();
+  });
+
+  it('читает старую строку как таймер с интервалом и без работы', () => {
+    const { db, store } = setup();
+    db.prepare(`
+      INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+      VALUES ('old', 'watcher', 'hash', '/work/project', 'Check', 'claude', 60, 10, 'active', ?, ?, ?, ?)
+    `).run(iso(T0), iso(T0), iso(T0), iso(T0));
+    expect(store.get('old')).toMatchObject({
+      everyMinutes: 60, when: { every: 60 }, workId: null, kind: 'timer', name: null, expiresDays: 7, startWithoutMe: false,
+    });
+  });
+
+  it('открытие досоздаёт столбцы шага 22 в базе, где версия поднята без них', () => {
+    const db = openMemoryDb();
+    const added = ['when_json', 'name', 'kind', 'column_key', 'work_id', 'expires_days', 'start_without_me'];
+    for (const column of added) db.exec(`ALTER TABLE agent_schedules DROP COLUMN ${column}`);
+    db.prepare(`
+      INSERT INTO agent_schedules (id, agent, agent_hash, project_path, task, provider, every_minutes, max_minutes, state, next_due_at, expires_at, created_at, updated_at)
+      VALUES ('old', 'watcher', 'hash', '/work/project', 'Check', 'claude', 60, 10, 'active', ?, ?, ?, ?)
+    `).run(iso(T0), iso(T0), iso(T0), iso(T0));
+
+    const store = createScheduleStore(db);
+
+    expect(store.get('old')).toMatchObject({ state: 'active', kind: 'timer', workId: null, everyMinutes: 60 });
+    store.insert(schedule({ name: 'Nightly' }));
+    expect(store.get('sch-1')).toMatchObject({ name: 'Nightly' });
+    expect(() => createScheduleStore(db)).not.toThrow();
+  });
+
+  it('не запускает таймер с битым when_json вместо подмены расписания на интервал', () => {
+    const { db, store } = setup();
+    store.insert(schedule());
+    db.prepare("UPDATE agent_schedules SET when_json = '{' WHERE id = 'sch-1'").run();
+    expect(store.get('sch-1')).toMatchObject({ state: 'paused', when: null });
   });
 
   it('get без расписания даёт null', () => {
@@ -124,7 +166,7 @@ describe('createScheduleStore', () => {
 
   it('строка с негодным интервалом или пределом минут читается как пауза, значения отдаются как записаны; граничные значения читаются как есть', () => {
     const { db, store } = setup();
-    store.insert(schedule());
+    store.insert(schedule({ when: null }));
     const set = (column: 'every_minutes' | 'max_minutes', value: number | string): void => {
       db.prepare(`UPDATE agent_schedules SET ${column} = ? WHERE id = 'sch-1'`).run(value);
     };
@@ -158,7 +200,7 @@ describe('createScheduleStore', () => {
     store.update('sch-1', { state: 'active', pauseReason: null, failures: 0 });
     expect(store.get('sch-1')).toMatchObject({ state: 'paused', everyMinutes: 1 });
     // правка, которая проверяет числа, чинит строку
-    store.update('sch-1', { everyMinutes: 30 });
+    store.update('sch-1', { everyMinutes: 30, when: { every: 30 } });
     expect(store.get('sch-1')).toMatchObject({ state: 'active', everyMinutes: 30 });
   });
 

@@ -107,7 +107,7 @@ describe('NOTICE и лицензии в сборке (ревью M7)', () => {
       expect(section, file).toContain(`packages/desktop/src/renderer/assets/providers/${file}`);
       expect(readFileSync(path.join(desktopRoot, 'src', 'renderer', 'assets', 'providers', file), 'utf8'), `${file} лежит в assets`).toContain('<svg');
     }
-    expect(section).toContain('docs/design/2026-09-29-rooms-organic/prototype/assets');
+    expect(section).toContain('hi-fi handoff');
     expect(section).toMatch(/Anthropic[^\n]*Claude/);
     expect(section).toMatch(/OpenAI[^\n]*Codex/);
     expect(section).not.toMatch(/licen[sc]|лиценз/i);

@@ -141,7 +141,7 @@ One command from the repository root builds the app for the phone, starts the re
 and launches:
 
 ```sh
-packages/mobile/scripts/device-run.sh            # --skip-build to reuse the last build, --udid <hardware UDID> for another phone
+PARLEY_DEVICE_UDID=<hardware UDID> packages/mobile/scripts/device-run.sh   # or --udid; --skip-build reuses the last build
 ```
 
 What it does: finds the Mac's LAN IPv4 and starts the dev relay on it (`ws://<IP>:8787`, or the next free port; printed); downloads the
@@ -176,8 +176,8 @@ Keep the volume low and say a few words: they come back about a quarter of a sec
 
 ### What you do, in order
 
-1. **Once:** Xcode > Settings > Accounts > add the Apple ID (the Mac already has the certificate "Apple Development:
-   kalmbik61@gmail.com (45Q696H75T)"; Xcode needs the account to create the provisioning profile).
+1. **Once:** Xcode > Settings > Accounts > add the Apple ID that owns your "Apple Development" certificate; Xcode needs
+   the account to create the provisioning profile.
 2. iPhone and Mac on the **same Wi-Fi** (not a guest network). Connect the iPhone by cable, unlock it, tap **Trust This
    Computer**. `xcrun devicectl list devices` must show it as `connected` (now it says `unavailable`).
 3. **Developer Mode:** Settings > Privacy & Security > Developer Mode > on, restart the phone, confirm. If the switch is
@@ -199,6 +199,6 @@ Xcode (`xcodebuild` then fails on provisioning; the script prints the matching h
 
 ## iPhone (Personal Team)
 
-Device steps (signing, Developer Mode, Local Network prompt, camera, Keychain wipe on reinstall) are in the A20
-checklist of `docs/plans/2026-10-29-mobile-app-plan.md`. Personal Team cannot provision Push Notifications, so
+Device steps to go through: signing, Developer Mode, the Local Network prompt, the camera and the Keychain wipe on
+reinstall. Personal Team cannot provision Push Notifications, so
 `expo-notifications` is configured with `enableRemoteNotifications: false`.

@@ -8,13 +8,13 @@ import { sha256 } from './templates.js';
 import { probeInstalledEdit, probeProxyOnServer, probeWeb } from './web.js';
 
 const IMAGE = 'ghcr.io/kalmbik61/parley-relay@sha256:' + 'a'.repeat(64);
-const dir = path.join(__dirname, 'fixtures', 'course-vps');
+const dir = path.join(__dirname, 'fixtures', 'shared-vps');
 const read = (name: string): string => readFileSync(path.join(dir, name), 'utf8');
 const CADDY_ID = 'c1'.repeat(32);
-const CADDYFILE_PATH = "cat '/opt/course-platform/deploy/Caddyfile'";
-const OUR_FILE = "cat '/opt/evdev-site/caddy/parley-relay.caddy'";
-const COURSE = { [`docker exec '${CADDY_ID}' caddy version`]: 'v2', [CADDYFILE_PATH]: read('Caddyfile'), [OUR_FILE]: read('parley-relay.caddy') };
-const NAME = '82-146-37-224.sslip.io';
+const CADDYFILE_PATH = "cat '/opt/shop-platform/deploy/Caddyfile'";
+const OUR_FILE = "cat '/opt/blog-site/caddy/parley-relay.caddy'";
+const SHOP = { [`docker exec '${CADDY_ID}' caddy version`]: 'v2', [CADDYFILE_PATH]: read('Caddyfile'), [OUR_FILE]: read('parley-relay.caddy') };
+const NAME = '198-51-100-24.sslip.io';
 
 function baseProbe(over: Partial<ProbeResult> = {}): ProbeResult {
   return {
@@ -59,8 +59,8 @@ const plan = (probe: ProbeResult, intent: 'install' | 'rollback' | 'remove' = 'i
 const runs = (p: Plan): string => p.steps.flatMap((s) => s.commands.map((c) => c.run)).join('\n');
 
 describe('repeat and update (spec 6.2)', () => {
-  it('course VPS: the .env says caddy, the live probe wins: install is allowed, rollback is blocked (previous was proxy)', async () => {
-    const probe = await surveyed(COURSE);
+  it('shared VPS: the .env says caddy, the live probe wins: install is allowed, rollback is blocked (previous was proxy)', async () => {
+    const probe = await surveyed(SHOP);
     expect(plan(probe).blocked).toBeNull();
     expect(plan(probe).mode).toBe('caddy-site');
     expect(plan(probe, 'rollback').blocked).toMatch(/different layout; install again instead/);
@@ -73,11 +73,11 @@ describe('repeat and update (spec 6.2)', () => {
     const probe = await surveyed(answers, {
       containers: [nginx],
       listeners: [],
-      install: { RELAY_MODE: 'caddy-site', RELAY_DOMAIN: NAME, RELAY_WEB_FILE: '/opt/evdev-site/caddy/parley-relay.caddy', RELAY_WEB_EDIT: 'file' },
-      installEdit: { file: '/opt/evdev-site/caddy/parley-relay.caddy', kind: 'file', sha256: sha256('x') },
+      install: { RELAY_MODE: 'caddy-site', RELAY_DOMAIN: NAME, RELAY_WEB_FILE: '/opt/blog-site/caddy/parley-relay.caddy', RELAY_WEB_EDIT: 'file' },
+      installEdit: { file: '/opt/blog-site/caddy/parley-relay.caddy', kind: 'file', sha256: sha256('x') },
     });
     expect(plan(probe).blocked).toBe(
-      "Parley's site is in /opt/evdev-site/caddy/parley-relay.caddy of Caddy, but the server now looks different (port 80 is used by the Docker container shop-nginx-1 (nginx:1.27)). Remove the relay first, then install again.",
+      "Parley's site is in /opt/blog-site/caddy/parley-relay.caddy of Caddy, but the server now looks different (port 80 is used by the Docker container shop-nginx-1 (nginx:1.27)). Remove the relay first, then install again.",
     );
   });
 
@@ -109,7 +109,7 @@ describe('repeat and update (spec 6.2)', () => {
   });
 
   it('the checks of a repeat match what the install writes (files and web)', async () => {
-    const p = plan(await surveyed(COURSE));
+    const p = plan(await surveyed(SHOP));
     const files = p.steps.find((s) => s.id === 'files')!;
     for (const command of files.commands.filter((c) => c.show.startsWith('write '))) {
       const body = Buffer.from(/printf %s '([^']+)'/.exec(command.run)![1]!, 'base64').toString();
@@ -122,16 +122,16 @@ describe('repeat and update (spec 6.2)', () => {
 });
 
 describe('rollback (spec 6.3)', () => {
-  const env = { RELAY_MODE: 'caddy-site', RELAY_DOMAIN: NAME, RELAY_WEB_FILE: '/opt/evdev-site/caddy/parley-relay.caddy', RELAY_WEB_EDIT: 'file', RELAY_NETWORK: 'course-platform-prod_default', RELAY_PROXY_PORT: '8787' };
+  const env = { RELAY_MODE: 'caddy-site', RELAY_DOMAIN: NAME, RELAY_WEB_FILE: '/opt/blog-site/caddy/parley-relay.caddy', RELAY_WEB_EDIT: 'file', RELAY_NETWORK: 'shop-platform-prod_default', RELAY_PROXY_PORT: '8787' };
   it('inside one layout: restore, start', async () => {
-    const probe = await surveyed(COURSE, { install: env, previous: { ...env } });
+    const probe = await surveyed(SHOP, { install: env, previous: { ...env } });
     const p = plan(probe, 'rollback');
     expect(p.blocked).toBeNull();
     expect(p.steps.map((s) => s.id)).toEqual(['restore', 'start']);
   });
   it('another domain, port, file or mode in previous → blocked', async () => {
     for (const change of [{ RELAY_DOMAIN: 'other.example.com' }, { RELAY_PROXY_PORT: '18787' }, { RELAY_WEB_FILE: '/x/y.caddy' }, { RELAY_MODE: 'proxy' }, { RELAY_ACME_PORT: '18080' }]) {
-      const probe = await surveyed(COURSE, { install: env, previous: { ...env, ...change } });
+      const probe = await surveyed(SHOP, { install: env, previous: { ...env, ...change } });
       expect(plan(probe, 'rollback').blocked).toMatch(/different layout/);
     }
   });
@@ -142,26 +142,26 @@ describe('rollback (spec 6.3)', () => {
 });
 
 describe('remove (spec 6.4)', () => {
-  it('course VPS without reinstalling: web-undo, down, ufw, files; only parley-relay.caddy goes', async () => {
-    const p = plan(await surveyed(COURSE), 'remove');
+  it('shared VPS without reinstalling: web-undo, down, ufw, files; only parley-relay.caddy goes', async () => {
+    const p = plan(await surveyed(SHOP), 'remove');
     expect(p.blocked).toBeNull();
     expect(p.steps.map((s) => s.id)).toEqual(['web-undo', 'down', 'ufw', 'files']);
     const undo = p.steps[0]!;
     const script = Buffer.from(/'([^']+)'/.exec(undo.commands[0]!.run)![1]!, 'base64').toString();
-    expect(script).toContain("T='/opt/evdev-site/caddy/parley-relay.caddy'");
+    expect(script).toContain("T='/opt/blog-site/caddy/parley-relay.caddy'");
     expect(script).toContain('rm -f "$T"');
     expect(script).toContain(`docker exec '${CADDY_ID}' caddy validate`);
     expect(script).toContain(`docker exec '${CADDY_ID}' caddy reload`);
-    expect(script).not.toContain('/opt/course-platform');
-    expect(undo.check).toBe("[ ! -e '/opt/evdev-site/caddy/parley-relay.caddy' ]");
-    expect(p.web!.edits[0]).toMatchObject({ action: 'remove', content: null, file: '/opt/evdev-site/caddy/parley-relay.caddy' });
+    expect(script).not.toContain('/opt/shop-platform');
+    expect(undo.check).toBe("[ ! -e '/opt/blog-site/caddy/parley-relay.caddy' ]");
+    expect(p.web!.edits[0]).toMatchObject({ action: 'remove', content: null, file: '/opt/blog-site/caddy/parley-relay.caddy' });
   });
   it('a block in the Caddyfile is cut out and the rest stays', async () => {
     const original = read('Caddyfile.marker-block');
     const probe = await surveyed({ [`docker exec '${CADDY_ID}' caddy version`]: 'v2', [CADDYFILE_PATH]: original });
     const p = plan(probe, 'remove');
     expect(p.steps.map((s) => s.id)).toEqual(['web-undo', 'down', 'ufw', 'files']);
-    expect(p.web!.edits[0]).toMatchObject({ action: 'remove-block', file: '/opt/course-platform/deploy/Caddyfile' });
+    expect(p.web!.edits[0]).toMatchObject({ action: 'remove-block', file: '/opt/shop-platform/deploy/Caddyfile' });
     expect(p.steps[0]!.check).toContain('# BEGIN parley-relay');
   });
   it('no edit of ours → down, ufw, files as before; with data: the leftover volumes of the project go too; without: not', async () => {
@@ -201,13 +201,13 @@ describe('addressFromEnv for the new layouts', () => {
 
 describe('probeInstalledEdit', () => {
   it('reads the file the .env names; a foreign file or a bad path is nothing', async () => {
-    const env = { RELAY_WEB_FILE: '/opt/evdev-site/caddy/parley-relay.caddy', RELAY_WEB_EDIT: 'file' };
+    const env = { RELAY_WEB_FILE: '/opt/blog-site/caddy/parley-relay.caddy', RELAY_WEB_EDIT: 'file' };
     const found = await probeInstalledEdit(env, shellOf({ [OUR_FILE]: read('parley-relay.caddy') }));
     expect(found).toEqual({ file: env.RELAY_WEB_FILE, kind: 'file', sha256: sha256(read('parley-relay.caddy')) });
     expect(await probeInstalledEdit(env, shellOf({ [OUR_FILE]: read('foreign-parley-relay.caddy') }))).toBeNull();
     expect(await probeInstalledEdit({ RELAY_WEB_FILE: '/a/../b' }, shellOf({}))).toBeNull();
     expect(await probeInstalledEdit(null, shellOf({}))).toBeNull();
-    const block = await probeInstalledEdit({ RELAY_WEB_FILE: '/opt/course-platform/deploy/Caddyfile', RELAY_WEB_EDIT: 'block' }, shellOf({ [CADDYFILE_PATH]: read('Caddyfile.marker-block') }));
+    const block = await probeInstalledEdit({ RELAY_WEB_FILE: '/opt/shop-platform/deploy/Caddyfile', RELAY_WEB_EDIT: 'block' }, shellOf({ [CADDYFILE_PATH]: read('Caddyfile.marker-block') }));
     expect(block?.kind).toBe('block');
   });
 });
@@ -247,7 +247,7 @@ describe('critic T5 fixes', () => {
     expect(p.blocked).toMatch(/your web server is not running now \(no program uses port 80\)\. Start your web server and run the wizard again\./);
   });
   it('critic: a hand-stopped container beside a live Caddy holder does not block row 2', async () => {
-    const live = await surveyed(COURSE);
+    const live = await surveyed(SHOP);
     const stopped = { ...live.containers[0]!, id: '99'.repeat(32), name: 'old-site-1', running: false, restartPolicy: 'unless-stopped', boundPorts: [80], published: [], labels: {} };
     const probe = { ...live, containers: [...live.containers, stopped] };
     expect(decideLayout(probe)).toMatchObject({ mode: 'caddy-site', runtime: 'docker' });

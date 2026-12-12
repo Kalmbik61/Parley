@@ -1,9 +1,0 @@
-(node:47042) ExperimentalWarning: SQLite is an experimental feature and might change at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
-[0.3s] host is up, home /tmp/live/recheck/ph
-[0.3s] turn budget 3, project /tmp/live/project
-[31.0s] D1: pass
-[59.0s] D2: pass
-[94.2s] D3: fail
-[124.2s] D4: fail
-[127.8s] done, turns spent 3

@@ -6,8 +6,8 @@ import { workspaceKey } from './date-provenance.js';
 import { projectKimiWire, record, type WireRow } from './native-wire.js';
 import { repairKimiUnloadPoison } from './unload-repair.js';
 
-// Opt-in probe on the real poisoned wire of session s-32 (audit 2026-11-26):
-//   PARLEY_KIMI_POISON_WIRE=~/.kimi-code/sessions/wd_tdhc_335bf131e8fe/session_893c961c-…/agents/main/wire.jsonl \
+// Opt-in probe on a real poisoned wire, read from the path you give it:
+//   PARLEY_KIMI_POISON_WIRE=~/.kimi-code/sessions/<workspace>/<session>/agents/main/wire.jsonl \
 //     pnpm --filter @parley/host test unload-poison
 // The original is only ever read; every write lands on a copy in a temporary home.
 const source = process.env['PARLEY_KIMI_POISON_WIRE'];

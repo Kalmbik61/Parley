@@ -387,12 +387,12 @@ describe('RelaySetupDialog', () => {
   it('a plan with an edit of the web server shows the file, the action, the content and the copy', async () => {
     const bridge = mount();
     const web = {
-      summary: 'Caddy of the project course-platform-prod holds ports 80 and 443',
-      network: 'course-platform-prod_default',
+      summary: 'Caddy of the project shop-platform-prod holds ports 80 and 443',
+      network: 'shop-platform-prod_default',
       edits: [
         {
           server: 'Caddy',
-          file: '/srv/course/caddy/sites/parley-relay.caddy',
+          file: '/srv/shop/caddy/sites/parley-relay.caddy',
           action: 'add' as const,
           content: 'relay.example.com {\n\treverse_proxy parley-relay:8787\n}\n',
           backup: '/var/lib/parley-relay-setup/backups/parley-relay.caddy',
@@ -406,9 +406,9 @@ describe('RelaySetupDialog', () => {
     fireEvent.click(screen.getByTestId('relay-setup-connect'));
     const block = await screen.findByTestId('relay-setup-web');
     expect(block.textContent).toContain(T.webTitle);
-    expect(block.textContent).toContain('course-platform-prod_default');
+    expect(block.textContent).toContain('shop-platform-prod_default');
     const edit = screen.getByTestId('relay-setup-web-edit').textContent ?? '';
-    expect(edit).toContain('/srv/course/caddy/sites/parley-relay.caddy');
+    expect(edit).toContain('/srv/shop/caddy/sites/parley-relay.caddy');
     expect(edit).toContain(T.webAction.add);
     expect(edit).toContain('reverse_proxy parley-relay:8787');
     expect(edit).toContain('/var/lib/parley-relay-setup/backups/parley-relay.caddy');

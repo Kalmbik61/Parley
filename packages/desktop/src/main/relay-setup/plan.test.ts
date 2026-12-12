@@ -80,28 +80,28 @@ describe('decideLayout (spec 6.7)', () => {
   });
 });
 
-describe('course VPS (run 2 of 2026-11-03)', () => {
-  const dir = path.join(__dirname, 'fixtures', 'course-vps');
+describe('shared VPS (run 2 of 2026-11-03)', () => {
+  const dir = path.join(__dirname, 'fixtures', 'shared-vps');
   const read = (name: string): string => readFileSync(path.join(dir, name), 'utf8');
-  const course = (extra: Partial<ProbeResult> = {}): ProbeResult =>
+  const shop = (extra: Partial<ProbeResult> = {}): ProbeResult =>
     probe({ listeners: parseListeners(read('ss-ltnp.txt')), containers: parseContainers(read('containers.jsonl')), install: parseEnv(read('env.txt')), previous: parseEnv(read('previous-env.txt')), docker: true, compose: true, ...extra });
   it('parses the fixtures', () => {
     const [caddy, relay] = parseContainers(read('containers.jsonl'));
-    expect(caddy).toMatchObject({ name: 'course-platform-prod-caddy-1', image: 'caddy:2', path: 'caddy', networks: ['course-platform-prod_default'] });
+    expect(caddy).toMatchObject({ name: 'shop-platform-prod-caddy-1', image: 'caddy:2', path: 'caddy', networks: ['shop-platform-prod_default'] });
     expect(caddy?.published.map((p) => p.hostPort).sort()).toEqual([443, 443, 80, 80].sort());
     expect(caddy?.mounts.map((m) => `${m.source} → ${m.destination}`)).toEqual([
-      '/opt/course-platform/deploy/Caddyfile → /etc/caddy/Caddyfile',
-      '/opt/evdev-site/caddy → /etc/caddy/sites',
+      '/opt/shop-platform/deploy/Caddyfile → /etc/caddy/Caddyfile',
+      '/opt/blog-site/caddy → /etc/caddy/sites',
     ]);
     expect(relay).toMatchObject({ name: 'parley-relay-relay-1', published: [] });
     expect(parseEnv(read('previous-env.txt')).RELAY_MODE).toBe('proxy');
   });
-  it('80 and 443 are held by the course Caddy container; the decision is not caddy', () => {
-    const p = course();
-    for (const port of [80, 443]) expect(holderOf(p, port)).toMatchObject({ kind: 'container', container: { name: 'course-platform-prod-caddy-1' } });
+  it('80 and 443 are held by the shop Caddy container; the decision is not caddy', () => {
+    const p = shop();
+    for (const port of [80, 443]) expect(holderOf(p, port)).toMatchObject({ kind: 'container', container: { name: 'shop-platform-prod-caddy-1' } });
     expect(holderOf(p, 22)).toEqual({ kind: 'process', names: ['sshd'] });
     expect(decideLayout(p).mode).not.toBe('caddy');
-    expect(decideLayout(course({ install: null, previous: null })).mode).not.toBe('caddy');
+    expect(decideLayout(shop({ install: null, previous: null })).mode).not.toBe('caddy');
   });
 });
 

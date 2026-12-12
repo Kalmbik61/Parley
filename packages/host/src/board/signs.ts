@@ -14,7 +14,7 @@ const sameRef = (a: SessionRef, b: SessionRef): boolean =>
 /** Смена активности отслеживаемой сессии зовёт `sign`; чужая — нет. Возвращает отписку. */
 export function wireSigns(deps: {
   activity: Pick<ActivityService, 'onChange'>;
-  dispatcher: Pick<BoardDispatcher, 'sign'>;
+  dispatcher: Pick<BoardDispatcher, 'sign' | 'need'>;
   watched(): SessionRef[];
   now?(): number;
 }): () => void {
@@ -30,6 +30,10 @@ export function wireSigns(deps: {
     const before = last.get(key);
     last.set(key, state);
     if (before === undefined ? state !== 'idle' : before !== state) deps.dispatcher.sign(ref, now());
+    // Вопрос, одобрение, вход, лимит — в момент события (задача 11.4): запись `own` останавливается до того, как карта
+    // узнает о вопросе (через 120 с). Прочим записям `need` ничего не делает.
+    const need = value.activity.need;
+    if (need != null) void deps.dispatcher.need(ref, need.kind);
   });
 }
 

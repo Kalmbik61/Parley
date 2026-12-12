@@ -20,3 +20,11 @@ test-results/
 **/.omc/state/
 # Снимок релизов для сайта: его пишет workflow Pages (см. site/README.md), в git он не нужен.
 site/releases.json
+# Рабочие документы (спеки, планы, исследования, аудиты, дизайн, снимки) живут только локально, вне git (AGENTS.md).
+/docs/*
+!/docs/install-ru.md
+/TODOS.md
+/RUN.md
+/.ralph/
+/.ralphrc
+/.omc/

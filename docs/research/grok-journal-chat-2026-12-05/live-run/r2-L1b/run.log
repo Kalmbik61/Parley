@@ -1,9 +1,0 @@
-[0.4s] host is up, home /tmp/live/out/ph
-[7.3s] L8a: fail
-[7.3s] gate after-resume: touch /tmp/live/out4/ctl/after-resume.go
-[30.9s] L1b: pass
-[30.9s] gate after-L1: touch /tmp/live/out4/ctl/after-L1.go
-[127.1s] L3: fail
-[127.1s] gate after-L3: touch /tmp/live/out4/ctl/after-L3.go
-[201.2s] run stopped: Error: aborted by the verifier at gate after-L3
-[205.9s] done, turns spent 2

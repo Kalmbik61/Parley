@@ -31,12 +31,12 @@ RELAY_SETUP_STAND=1 RELAY_SETUP_FULL=1 pnpm --filter @parley/desktop exec vitest
 
 | Case | What it does |
 |---|---|
-| S1 | A Caddy of the person on 80/443 (project `course-platform-prod`, mounts `:ro`, import directory), a `relay` service of their own in its network, an old `.env` of a `proxy` install → `caddy-site`; Caddyfile sha256 unchanged, Caddy admin config holds both sites, `http://parley-relay:8787/v1/health` from the Caddy container, `relay` still the person's, repeat does nothing, `compose down`/`up` of their project (exit code printed), removal takes only our file |
-| S2 | The manual layout of the course VPS (`docker/course-vps/`, bytes of the layout file, image ref `parley-relay:stand`): repeat, second repeat (nothing), rollback blocked, removal with data |
+| S1 | A Caddy of the person on 80/443 (project `shop-platform-prod`, mounts `:ro`, import directory), a `relay` service of their own in its network, an old `.env` of a `proxy` install → `caddy-site`; Caddyfile sha256 unchanged, Caddy admin config holds both sites, `http://parley-relay:8787/v1/health` from the Caddy container, `relay` still the person's, repeat does nothing, `compose down`/`up` of their project (exit code printed), removal takes only our file |
+| S2 | The manual layout of the shared VPS (`docker/shared-vps/`, bytes of the layout file, image ref `parley-relay:stand`): repeat, second repeat (nothing), rollback blocked, removal with data |
 | S2b | The same layout: removal at once, without a repeat |
 | S3 | nginx on the host (`systemctl` is a stand shim, `docker/systemctl-shim.sh`) → `nginx-acme`: `nginx -t`, the default site still answers, our name reaches our Caddy; removal restores `/etc/nginx` byte for byte |
 
-S1 and S2 servers run with `--dns 127.0.0.1`: nothing inside them can reach an ACME server (the course names are real; S1 asserts that a public name does not resolve). S2 also models the container of run 2 that never started (`parley-relay-caddy-1`, state Created).
+S1 and S2 servers run with `--dns 127.0.0.1`: nothing inside them can reach an ACME server (the stand names look public; S1 asserts that a public name does not resolve). S2 also models the container of run 2 that never started (`parley-relay-caddy-1`, state Created).
 
 S3 is online: the server pulls the pinned Caddy from Docker Hub, and the stand's own Caddy (`parley-relay-acme`) then asks Let's Encrypt **production** for a certificate for the TEST-NET name `203-0-113-7.sslip.io`. The validation fails (nothing answers at 203.0.113.7), but the request leaves this Mac and counts for that name at Let's Encrypt.
 
@@ -58,7 +58,7 @@ The tests remove their containers (`parley-stand-*`) when they finish.
 | 8 no credential in log, IPC or on disk | unit test «no password, passphrase or sudo password reaches…» |
 | 9 Alpine: stop after the probe, nothing changed | `stand` «Alpine» |
 | 10 Caddy of the person in Docker (`:ro` mounts, a `relay` service of their own) → `caddy-site`; their sites keep answering; repeat; `down`/`up` of their project; removal takes only our file | `stand-web` S1 |
-| 11 manual layout of the course VPS: repeat, second repeat, rollback blocked, removal with data; run 2's `Created` container | `stand-web` S2 |
+| 11 manual layout of the shared VPS: repeat, second repeat, rollback blocked, removal with data; run 2's `Created` container | `stand-web` S2 |
 | 12 the same layout: removal at once | `stand-web` S2b |
 | 13 nginx on the host → `nginx-acme` (own Caddy on 8443): nginx still answers, our name reaches our Caddy, removal restores `/etc/nginx` | `stand-web` S3 |
 

@@ -2,7 +2,7 @@
 
 Relay v1 for the Parley mobile app (see "Remote access (mobile)" in the repository README for what the feature does and does not do): it keeps the bridge's control connection per route, lets in only the devices
 the bridge registered, and splices two WebSockets into a pipe. It never sees or stores message content (that is
-Noise, end to end). Spec: `docs/specs/2026-10-29-mobile-app-design.md` §6.
+Noise, end to end).
 
 **One relay per user.** There is no shared relay: you run your own, on your own server, and put its address into
 Parley (Settings → Remote access → Relay on the Mac; the address travels to the phone in the pairing QR code, the

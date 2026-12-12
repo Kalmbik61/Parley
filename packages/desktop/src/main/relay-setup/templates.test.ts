@@ -9,9 +9,9 @@ describe('renderEnv and managed files (spec 6.1)', () => {
     expect(renderEnv({ ...BASE, mode: 'caddy' })).not.toMatch(/RELAY_WEB|RELAY_NETWORK|RELAY_ACME/);
   });
   it('caddy-site writes where the site went and the network', () => {
-    const env = renderEnv({ ...BASE, mode: 'caddy-site', webRuntime: 'docker', webFile: '/opt/x/parley-relay.caddy', webEdit: 'file', network: 'course_default' });
+    const env = renderEnv({ ...BASE, mode: 'caddy-site', webRuntime: 'docker', webFile: '/opt/x/parley-relay.caddy', webEdit: 'file', network: 'shop_default' });
     expect(env).toContain('RELAY_MODE=caddy-site\n');
-    expect(env).toContain('RELAY_WEB_RUNTIME=docker\nRELAY_WEB_FILE=/opt/x/parley-relay.caddy\nRELAY_WEB_EDIT=file\nRELAY_NETWORK=course_default\n');
+    expect(env).toContain('RELAY_WEB_RUNTIME=docker\nRELAY_WEB_FILE=/opt/x/parley-relay.caddy\nRELAY_WEB_EDIT=file\nRELAY_NETWORK=shop_default\n');
   });
   it('a relay in a network uses the network compose (service parley-relay, no aliases, no published ports); otherwise the loopback one', () => {
     const net = managedFiles({ ...BASE, mode: 'caddy-site', network: 'n' });

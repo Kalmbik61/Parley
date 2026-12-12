@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { BRIEF_MAX_BYTES, CONTEXT_LIMITS, ContextBudgetError, assertWithinBudget, inlineOrRef, textHash } from './context-budget.js';
+import { BRIEF_MAX_BYTES, CONTEXT_LIMITS, ContextBudgetError, assertWithinBudget, inlineOrRef, markedExcerpt, textHash } from './context-budget.js';
 import { sessionCircle, type CircleTie } from './circle.js';
+import { isOwnSession, OWN_BRIEF_RULES } from './own-session.js';
 import { describeSeed } from './worktree-seed.js';
 import { storeLetterReads, type LetterReads } from './letter-store.js';
 import { isMember, isRoomArchived, liveLead } from './rooms.js';
@@ -135,6 +136,7 @@ const SECTION_NAMES = new Map([
  */
 export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads): string {
   const session = sessionOf(map, sessionId);
+  if (isOwnSession(session)) return ownBrief(map, session);
   const lines: string[] = [
     `# Workspace ${map.work.id} — ${field('title', map.work.title, CONTEXT_LIMITS.title, 'get_map {field: "title"}')}`,
     '',
@@ -289,6 +291,24 @@ export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads
 
   lines.push('## Rules', '', RULES, '');
   // Ревизия считается по всему тексту без своей строки и стоит сразу под заголовком.
+  const revision = textHash(lines.join('\n'));
+  const text = [lines[0] as string, `Brief revision: ${revision}`, ...lines.slice(1)].join('\n');
+  assertWithinBudget('brief', text, BRIEF_MAX_BYTES);
+  return text;
+}
+
+/**
+ * Бриф сессии `own` (задача 11.4 плана agents v2): задача, копия и свои правила. Ссылок на `get_map`, коллег, комнат и
+ * решений нет — ей доступны только `report`, `check_inbox` и `wait_for`; длинное поле обрезается с пометкой, а не
+ * отсылается к карте.
+ */
+function ownBrief(map: WorkMap, session: WorkSession): string {
+  const cut = (text: string, maxBytes: number): string => markedExcerpt(text, maxBytes).text;
+  const lines: string[] = [`# Workspace ${map.work.id} — ${cut(map.work.title, CONTEXT_LIMITS.title)}`, ''];
+  lines.push(`## Your session: ${session.id} — ${cut(session.label, CONTEXT_LIMITS.label)}`, '');
+  if (session.task !== '') lines.push(`Task: ${cut(session.task, CONTEXT_LIMITS.task)}`, '');
+  lines.push(`Copy: a separate copy of the project at ${session.workspace!.kind === 'clone' ? session.workspace!.sha : ''}; Parley captures this folder into a branch after report(done); do not commit, do not touch git, do not write outside this folder. Use .parley-tmp inside this copy as your only temporary directory; it and the root folders .omc, .omx, .claude, .codex and .agents are not captured. Folder: \`${session.workspace!.path}\`.`, '');
+  lines.push('## Rules', '', OWN_BRIEF_RULES, '');
   const revision = textHash(lines.join('\n'));
   const text = [lines[0] as string, `Brief revision: ${revision}`, ...lines.slice(1)].join('\n');
   assertWithinBudget('brief', text, BRIEF_MAX_BYTES);

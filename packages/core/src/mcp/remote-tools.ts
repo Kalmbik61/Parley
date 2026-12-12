@@ -10,7 +10,7 @@ import { request } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { MCP_TIMEOUT_MAX_SEC } from '../mcp-registry/types.js';
-import type { AgentChannel } from '../work/mcp-config.js';
+import type { AgentChannel, ToolProfile } from '../work/mcp-config.js';
 import type { McpContext } from './context.js';
 import { waitTimeoutMs, type ToolRunner } from './tools.js';
 
@@ -46,13 +46,14 @@ const RETRY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 
 /**
  * Снимок запуска сессии, от которого зависят список и описания инструментов хоста: он собирает исполнителя сессии по
- * токену, а навигатор скиллов знает только процесс MCP (он приходит в его окружении при старте).
+ * токену, а профиль и навигатор скиллов знает только процесс MCP (они приходят в его окружении при старте).
  */
 export interface ToolLaunch {
   skillNavigator?: boolean;
   skillListReduced?: boolean;
   nativeContextRevision?: string;
   agentRevision?: string;
+  toolProfile?: ToolProfile;
 }
 
 /** Из контекста сервера — только поля запуска, и только заданные: лишнего хосту не уходит. */
@@ -62,6 +63,7 @@ export function launchOf(context: McpContext): ToolLaunch {
     ...(context.skillListReduced === undefined ? {} : { skillListReduced: context.skillListReduced }),
     ...(context.nativeContextRevision === undefined ? {} : { nativeContextRevision: context.nativeContextRevision }),
     ...(context.agentRevision === undefined ? {} : { agentRevision: context.agentRevision }),
+    ...(context.toolProfile === undefined ? {} : { toolProfile: context.toolProfile }),
   };
 }
 

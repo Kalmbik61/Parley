@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,7 +11,7 @@ import xterm from '@xterm/headless';
 import * as pty from 'node-pty';
 import { expect, test } from 'vitest';
 
-const bin = '/Users/kalmbik61/.kimi-code/bin/kimi';
+const bin = join(userInfo().homedir, '.kimi-code/bin/kimi');
 const optIn = process.env['PARLEY_KIMI_PROBE_BIN'];
 const fixtures = fileURLToPath(new URL('./fixtures/native/', import.meta.url));
 const model = 'parley-offline-fixture';
@@ -107,8 +108,8 @@ function launchEnv(root: string, port: number, selectTools: boolean) {
 (allow default)
 (deny network*)
 (allow network-outbound (remote ip "localhost:${port}"))
-(deny file-read-data (subpath "/Users/kalmbik61"))
-(deny file-write* (subpath "/Users/kalmbik61"))
+(deny file-read-data (subpath ${JSON.stringify(userInfo().homedir)}))
+(deny file-write* (subpath ${JSON.stringify(userInfo().homedir)}))
 (allow file-read-data (literal ${JSON.stringify(realpathSync(bin))}) (literal ${JSON.stringify(realpathSync(process.execPath))}))
 `);
   return { env, argv: ['-f', profile, bin] };

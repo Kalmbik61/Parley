@@ -15,7 +15,13 @@ interface ParsedItem extends BacklogItem {
 export interface BacklogDocument { source: string; items: BacklogItem[]; version: string }
 export interface BacklogInput { title: string; details?: string; section?: string; by?: string }
 export interface BacklogPatch { title?: string; details?: string; checked?: boolean; taken?: string | null; done?: string | null }
-export interface BacklogWriteResult { id: string; document: BacklogDocument; diagnostics: SharedDiagnostic[] }
+export interface BacklogWriteResult {
+  /** Version for compensating a fresh append, present only if the observed bytes still match the write. */
+  appendedVersion?: string;
+  id: string;
+  document: BacklogDocument;
+  diagnostics: SharedDiagnostic[];
+}
 export type SuggestionKind = 'bug' | 'debt' | 'idea';
 export interface BacklogSuggestion {
   id: string; kind: SuggestionKind; title: string; details: string; why: string;
@@ -312,7 +318,11 @@ async function applyAppend(tx: BacklogTransaction, operation: AppendOperation, o
     }
     operation.status = 'applied'; await saveBacklogLocal(tx); await recordCreated(tx, operation.backlogId);
     const after = await readSharedFile(tx.paths.backlog);
-    return { id: operation.backlogId, document: { source: after.text, version: after.version, items: parseBacklog(after.text) }, diagnostics };
+    return {
+      id: operation.backlogId, diagnostics,
+      document: { source: after.text, version: after.version, items: parseBacklog(after.text) },
+      ...(after.text === source ? { appendedVersion: after.version } : {}),
+    };
   }
   throw new SharedStateError('backlog-conflict');
 }

@@ -31,7 +31,7 @@ afterEach(async () => {
 describe('папка помощника (спека 2026-10-14, 15.6)', () => {
   it('claudeProjectSlug — слаг Claude Code: не буква и не цифра → дефис', () => {
     expect(claudeProjectSlug('/Users/a/.parley/assistant')).toBe('-Users-a--parley-assistant');
-    expect(claudeProjectSlug('/Users/a/Desktop/MY/my_harnas')).toBe('-Users-a-Desktop-MY-my-harnas');
+    expect(claudeProjectSlug('/Users/a/code/My_project')).toBe('-Users-a-code-My-project');
   });
 
   it('discoverSessions не видит транскрипты помощника, остальные проекты — видит', async () => {
