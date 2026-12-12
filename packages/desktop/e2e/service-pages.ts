@@ -145,3 +145,18 @@ export async function pageWorldEval<T>(app: ElectronApplication, url: string, wo
     [url, worldId, code, PARTITION] as const,
   ) as Promise<T | null>;
 }
+
+/** Адреса всех страниц браузера на обоих путях: гости `<webview>` и страницы сервиса; `about:blank` не в счёт. */
+export async function pageUrls(app: ElectronApplication): Promise<string[]> {
+  return app.evaluate(
+    ({ webContents, session }, partition) => {
+      const shared = session.fromPartition(partition);
+      return webContents
+        .getAllWebContents()
+        .filter((item) => item.getType() === 'webview' || item.session === shared)
+        .map((item) => item.getURL())
+        .filter((url) => url !== 'about:blank');
+    },
+    PARTITION,
+  );
+}
