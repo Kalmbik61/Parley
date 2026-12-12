@@ -1,7 +1,6 @@
 # @parley/noise
 
-Noise handshakes and transport framing for Parley remote access (spec
-`docs/specs/2026-10-29-mobile-app-design.md` §7). Runs unchanged on Node, Hermes and in browsers: no `Buffer`,
+Noise handshakes and transport framing for Parley remote access. Runs unchanged on Node, Hermes and in browsers: no `Buffer`,
 `process` or `node:*` in `src/` (ESLint guard in the root config, import test in `test/no-buffer.test.ts`).
 
 Our own Noise state machine (Noise spec rev 34) — **not audited**. Suite frozen in S7:

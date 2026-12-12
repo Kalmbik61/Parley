@@ -44,7 +44,7 @@ import {
 } from '../packages/core/src/work/usage-ledger.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const FIXTURE_DIR = path.join(repoRoot, 'docs/research/2026-10-04-parley-token-benchmark');
+export const FIXTURE_DIR = path.join(repoRoot, 'tools/fixtures/parley-token-benchmark');
 export const DEFAULT_OUT = path.join(repoRoot, '.parley/benchmark');
 const MINIMAL_DEVELOPMENT_DIR = path.join(repoRoot, '.agents/skills/minimal-development');
 

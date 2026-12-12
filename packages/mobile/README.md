@@ -199,6 +199,6 @@ Xcode (`xcodebuild` then fails on provisioning; the script prints the matching h
 
 ## iPhone (Personal Team)
 
-Device steps (signing, Developer Mode, Local Network prompt, camera, Keychain wipe on reinstall) are in the A20
-checklist of `docs/plans/2026-10-29-mobile-app-plan.md`. Personal Team cannot provision Push Notifications, so
+Device steps to go through: signing, Developer Mode, the Local Network prompt, the camera and the Keychain wipe on
+reinstall. Personal Team cannot provision Push Notifications, so
 `expo-notifications` is configured with `enableRemoteNotifications: false`.
