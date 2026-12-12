@@ -4,6 +4,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { pageEval, pageWorldEval, SERVICE_PAGES } from './service-pages.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -22,6 +23,11 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  *
  * Ввод человека — только мышью и клавиатурой Playwright по окну: это модель CDP окна, не клавиатура ОС. `blur` страницы
  * не проверяется: под Playwright гость его не видит (спайк 2026-10-20).
+ *
+ * Два пути, один набор сценариев (план 2026-12-11-browser-service-pages, задача 2.9a): без переменной страницы агента —
+ * `<webview>` панели; с `PARLEY_SERVICE_PAGES=1` в окружении прогона они живут в main, а панель показывает их кадры на
+ * `<canvas>` (`mirror-canvas`). Там, где поведение путей различается (фокус окна не одалживается, `tab_hidden` у непоказанной
+ * страницы нет, нажатие человека в зеркале в страницу попадает), — ветка по `SERVICE_PAGES`.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,30 +53,46 @@ const readLines = async <T>(file: string): Promise<T[]> =>
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line) as T);
 
-/** JS в мире страницы гостя — только у теста: окну и агенту этого не дано. Адрес гостя — точный. */
-async function guestEval<T>(app: ElectronApplication, url: string, code: string): Promise<T | null> {
-  return app.evaluate(
-    async ({ webContents }, [u, c]) => {
-      const guest = webContents.getAllWebContents().find((item) => item.getType() === 'webview' && item.getURL() === u);
-      return guest === undefined ? null : ((await guest.executeJavaScript(c)) as unknown);
-    },
-    [url, code] as const,
-  ) as Promise<T | null>;
-}
-
-
 /** Изолированный мир скриптов выбора — `PICK_WORLD_ID` в `main/browser/design-mode.ts`. */
 const PICK_WORLD_ID = 1001;
 
-/** Код в изолированном мире 1001 гостя: ждёт ли скрипт выбора или меток клика человека. */
-async function inWorld(app: ElectronApplication, url: string, code: string): Promise<unknown> {
-  return app.evaluate(
-    async ({ webContents }, [u, world, source]) => {
-      const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview' && c.getURL() === u);
-      return guest === undefined ? null : guest.executeJavaScriptInIsolatedWorld(world as number, [{ code: source as string }]);
-    },
-    [url, PICK_WORLD_ID, code] as const,
-  );
+/** Событие `browser:agent-activity` — те его поля, что читает тест (`AgentActivity` из `src` в спеках не импортируется). */
+interface Activity {
+  webContentsId: number;
+  phase: string;
+  focus?: unknown;
+  capture?: unknown;
+}
+
+/**
+ * Записывает события `browser:agent-activity`, которые main шлёт главному окну; возвращённая функция снимает подмену и отдаёт
+ * записанное. Для пути страниц сервиса: у них нет `hostWebContents`, по которому прежний путь находит окно.
+ */
+async function watchActivity(app: ElectronApplication): Promise<() => Promise<Activity[]>> {
+  await app.evaluate(({ BrowserWindow }) => {
+    const host = BrowserWindow.getAllWindows()[0]?.webContents;
+    const g = globalThis as { __activity?: unknown[]; __restoreSend?: () => void };
+    g.__activity = [];
+    if (host === undefined) return;
+    const send = host.send;
+    g.__restoreSend = () => { host.send = send; };
+    host.send = (channel: string, ...args: unknown[]): void => {
+      if (channel === 'browser:agent-activity') g.__activity?.push(args[0]);
+      send.call(host, channel, ...args);
+    };
+  });
+  return () =>
+    app.evaluate(() => {
+      const g = globalThis as { __activity?: unknown[]; __restoreSend?: () => void };
+      g.__restoreSend?.();
+      return (g.__activity ?? []) as Activity[];
+    });
+}
+
+/** Страница сервиса принимает ввод мимо окна: операция видна окну (`start`), а фокуса и размера снимка у него не просят. */
+function expectNoBorrowing(events: Activity[]): void {
+  expect(events.some((event) => event.phase === 'start'), JSON.stringify(events)).toBe(true);
+  expect(events.filter((event) => event.focus !== undefined || event.capture !== undefined)).toEqual([]);
 }
 
 const FORM_HTML = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Form page</title><h1>Form page</h1>
@@ -273,7 +295,9 @@ test.describe('агент управляет страницами браузер
     const panel = panelOf(window, `session:${lead}`);
     if (!(await panel.isVisible())) await window.getByRole('button', { name: 'Browser', exact: true }).first().click();
     await expect(panel).toBeVisible();
-    await expect(panel.locator('[data-testid="browser-field"]:visible')).toHaveCount(1);
+    // Прежний путь показывает страницу в поле с `<webview>`, путь страниц сервиса — холстом зеркала; первому кадру нужно время.
+    if (SERVICE_PAGES) await expect(panel.locator('[data-testid="mirror-canvas"]:visible')).toHaveCount(1, { timeout: 20_000 });
+    else await expect(panel.locator('[data-testid="browser-field"]:visible')).toHaveCount(1);
     return panel;
   }
 
@@ -307,7 +331,7 @@ test.describe('агент управляет страницами браузер
     });
   }
 
-  const echoOf = (opened: Opened, url: string): Promise<string | null> => guestEval<string>(opened.electronApp, url, "document.getElementById('echo').textContent");
+  const echoOf = (opened: Opened, url: string): Promise<string | null> => pageEval<string>(opened.electronApp, url, "document.getElementById('echo').textContent");
 
   test('поток формы: ввод, клик, ожидание, select, check; секреты консоли и сети — маской', async () => {
     const opened = await openApp();
@@ -332,12 +356,12 @@ test.describe('агент управляет страницами браузер
     const color = await refOf(opened, lead, tab, 'combobox', 'Color');
     const selected = await agentTool(opened, lead, 'browser_action', { tab, action: 'select', ref: color, value: 'Blue' });
     expect(selected.isError, selected.text).toBe(false);
-    expect(await guestEval<string>(electronApp, url, "document.getElementById('color').value")).toBe('Blue');
+    expect(await pageEval<string>(electronApp, url, "document.getElementById('color').value")).toBe('Blue');
 
     const agree = await refOf(opened, lead, tab, 'checkbox', 'Agree');
     const checked = await agentTool(opened, lead, 'browser_action', { tab, action: 'check', ref: agree });
     expect(checked.isError, checked.text).toBe(false);
-    expect(await guestEval<boolean>(electronApp, url, "document.getElementById('agree').checked")).toBe(true);
+    expect(await pageEval<boolean>(electronApp, url, "document.getElementById('agree').checked")).toBe(true);
 
     // Секреты консоли и сети — маской, и на странице 127.0.0.1, и вообще.
     let consoleText = '';
@@ -359,7 +383,7 @@ test.describe('агент управляет страницами браузер
     const url = `${origin}/cover`;
     const tab = await openPage(opened, lead, { url, own: true });
     await showPanel(window, lead);
-    const clicks = (): Promise<string | null> => guestEval<string>(electronApp, url, "document.getElementById('clicks').textContent");
+    const clicks = (): Promise<string | null> => pageEval<string>(electronApp, url, "document.getElementById('clicks').textContent");
 
     const target = await refOf(opened, lead, tab, 'button', 'Target');
     const refused = await agentTool(opened, lead, 'browser_action', { tab, action: 'click', ref: target });
@@ -386,7 +410,7 @@ test.describe('агент управляет страницами браузер
     expect(changed.isError, changed.text).toBe(false);
     expect(changed.text).toContain('The page changed.');
     // Текст дописан через 150 мс, пока запрос висел: ответ дождался его, а не вернулся по первому затишью.
-    expect(await guestEval<string>(opened.electronApp, `${origin}/change`, "document.getElementById('out').textContent")).toBe('Later');
+    expect(await pageEval<string>(opened.electronApp, `${origin}/change`, "document.getElementById('out').textContent")).toBe('Later');
 
     const noop = await refOf(opened, lead, tab, 'button', 'No effect');
     const none = await agentTool(opened, lead, 'browser_action', { tab, action: 'click', ref: noop });
@@ -423,10 +447,10 @@ test.describe('агент управляет страницами браузер
     expect((await readLines<McpResult>(mcpLog)).filter((entry) => entry.tool === 'browser_action')).toHaveLength(actionsBefore + 1);
     for (const index of [1, 2, 3, 4]) expect(answer.text, `step ${index}`).toMatch(new RegExp(`^${index}\\. `, 'm'));
     expect(answer.text).toContain('New snapshot:');
-    expect(await guestEval<string>(electronApp, url, "document.getElementById('f1').value")).toBe('ann');
-    expect(await guestEval<string>(electronApp, url, "document.getElementById('f2').value")).toBe('bob');
-    expect(await guestEval<string>(electronApp, url, "document.getElementById('f3').value")).toBe('cat');
-    expect(await guestEval<string>(electronApp, url, "document.getElementById('status').textContent")).toBe('Sent ann,bob,cat');
+    expect(await pageEval<string>(electronApp, url, "document.getElementById('f1').value")).toBe('ann');
+    expect(await pageEval<string>(electronApp, url, "document.getElementById('f2').value")).toBe('bob');
+    expect(await pageEval<string>(electronApp, url, "document.getElementById('f3').value")).toBe('cat');
+    expect(await pageEval<string>(electronApp, url, "document.getElementById('status').textContent")).toBe('Sent ann,bob,cat');
   });
 
   test('список останавливается на устаревшей ссылке: шаг 1 выполнен, Step 2 failed: stale_ref, Not run: 3., третье поле пустое', async () => {
@@ -449,8 +473,8 @@ test.describe('агент управляет страницами браузер
     expect(answer.text).toMatch(/^1\. Typed 3 characters into /);
     expect(answer.text).toContain('Step 2 failed: stale_ref');
     expect(answer.text).toContain('Not run: 3.');
-    expect(await guestEval<string>(electronApp, url, "document.getElementById('f1').value")).toBe('ann');
-    expect(await guestEval<string>(electronApp, url, "document.getElementById('f3').value")).toBe('');
+    expect(await pageEval<string>(electronApp, url, "document.getElementById('f1').value")).toBe('ann');
+    expect(await pageEval<string>(electronApp, url, "document.getElementById('f3').value")).toBe('');
   });
 
   test('форма во фрейме того же сайта: ссылки под строкой iframe из одного снимка, type и click меняют страницу фрейма', async () => {
@@ -481,7 +505,7 @@ test.describe('агент управляет страницами браузер
     expect(typed.isError, typed.text).toBe(false);
     const clicked = await agentTool(opened, lead, 'browser_action', { tab, action: 'click', ref: payRef });
     expect(clicked.isError, clicked.text).toBe(false);
-    const status = await guestEval<string>(electronApp, url, "document.querySelector('iframe').contentDocument.getElementById('status').textContent");
+    const status = await pageEval<string>(electronApp, url, "document.querySelector('iframe').contentDocument.getElementById('status').textContent");
     expect(status).toBe('Paid 4242');
   });
 
@@ -527,7 +551,8 @@ test.describe('агент управляет страницами браузер
     await expect(field).toHaveValue('hello world');
     expect(await echoOf(opened, url)).toBe('agent-text');
 
-    // Клик агента уводит фокус окна на <webview> (спайк В3); по концу операции окно возвращает его.
+    // Клик агента уводит фокус окна на <webview> (спайк В3); по концу операции окно возвращает его. У страницы сервиса клик
+    // идёт мимо окна, и фокус не уходит вовсе — проверки те же.
     const clicked = await agentTool(opened, lead, 'browser_action', { tab, action: 'click', ref: save });
     expect(clicked.isError, clicked.text).toBe(false);
     await window.keyboard.type('!');
@@ -542,6 +567,8 @@ test.describe('агент управляет страницами браузер
     // Фокус человека в `<webview>` его вкладки, страница агента скрыта: `node.focus()` поверх другого гостя фокус ввода
     // Chromium не переводит, и текст агента уходил в страницу человека. Окно переводит фокус между гостями через себя
     // (`blur` прежнего `<webview>`) — туда и обратно (`agent-activity.ts`).
+    // На пути страниц сервиса вкладка человека — по-прежнему `<webview>`, а страница агента живёт в main: окно не переводит
+    // фокус никуда, и проверки те же.
     // Параллельную печать человека (`human_busy`) E2E не проверяет: клавиатура Playwright не порождает `before-input-event`
     // ни у окна, ни у гостя (проба 2026-10-20), поэтому тишину клавиатуры закрывают юнит-тесты `human-typing.test.ts`,
     // `agent-ops-control.test.ts`. Здесь — то, что видно снаружи: пауза человека, ввод агента, продолжение человека.
@@ -577,8 +604,8 @@ test.describe('агент управляет страницами браузер
     await expect(view).toHaveCount(1);
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.focus());
     await view.evaluate((element) => (element as HTMLElement).focus());
-    await guestEval(electronApp, humanUrl, "document.getElementById('name').focus()");
-    await expect.poll(() => guestEval<string>(electronApp, humanUrl, 'document.activeElement.id')).toBe('name');
+    await pageEval(electronApp, humanUrl, "document.getElementById('name').focus()");
+    await expect.poll(() => pageEval<string>(electronApp, humanUrl, 'document.activeElement.id')).toBe('name');
     await window.waitForTimeout(500);
     await window.keyboard.type('human-');
     await expect.poll(() => echoOf(opened, humanUrl)).toBe('human-');
@@ -604,7 +631,7 @@ test.describe('агент управляет страницами браузер
     await window.waitForTimeout(1500);
     const clicked = await agentTool(opened, lead, 'browser_action', { tab, action: 'click', ref: save });
     expect(clicked.isError, clicked.text).toBe(false);
-    await expect.poll(() => guestEval<string>(electronApp, agentUrl, "document.getElementById('status').textContent")).toBe('Saved');
+    await expect.poll(() => pageEval<string>(electronApp, agentUrl, "document.getElementById('status').textContent")).toBe('Saved');
     expect(await focusedGuest()).toBe(humanUrl);
     expect(await humanState(window)).toEqual(before);
     await window.keyboard.type('5');
@@ -618,11 +645,15 @@ test.describe('агент управляет страницами браузер
     // поэтому погашено только нажатие человека. Миг одалживания — просьба main окну о фокусе (`browser:agent-activity` с
     // `focus`; событие `focus` гостя под Playwright не приходит, проба 2026-10-20), нажатие — через 100 мс после неё: фокус уже
     // у страницы (настоящая клавиша раньше в гостя и не придёт), а операция ещё идёт (`settleMs` после ввода).
+    //
+    // Путь страниц сервиса: фокус не одалживается (ввод агента идёт мимо окна), и нажатие человека в зеркале в страницу
+    // ПОПАДАЕТ, а ввод агента на этой странице обрывается `human_busy`. Имя сценария прежнее: на него ссылаются снаружи.
     const opened = await openApp();
     const { window, lead, electronApp } = opened;
     const url = `${origin}/form`;
     const tab = await openPage(opened, lead, { url, own: true });
-    await showPanel(window, lead);
+    const panel = await showPanel(window, lead);
+    const valueOf = (): Promise<string | null> => pageEval<string>(electronApp, url, "document.getElementById('name').value");
     const name = await refOf(opened, lead, tab, 'textbox', 'Name');
     const field = window.getByTestId('chat-view').getByRole('textbox', { name: 'Message to Claude' });
     await field.click();
@@ -635,51 +666,79 @@ test.describe('агент управляет страницами браузер
     expect(plain.isError, plain.text).toBe(false);
     expect(await echoOf(opened, url)).toBe('first');
 
-    // Человек жмёт «Z», пока фокус у страницы агента.
-    await electronApp.evaluate(({ webContents }, u) => {
-      const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview' && c.getURL() === u);
-      const host = guest?.hostWebContents;
-      const g = globalThis as { __humanKeys?: number; __restoreSend?: () => void };
-      g.__humanKeys = 0;
-      if (guest === undefined || host === undefined || host === null) return;
-      const send = host.send;
-      g.__restoreSend = () => { host.send = send; };
-      host.send = (channel: string, ...args: unknown[]): void => {
-        send.call(host, channel, ...args);
-        const event = args[0] as { focus?: unknown } | undefined;
-        if (channel !== 'browser:agent-activity' || event?.focus === undefined || g.__humanKeys !== 0) return;
-        g.__humanKeys = 1;
-        setTimeout(() => {
-          guest.sendInputEvent({ type: 'keyDown', keyCode: 'Z' });
-          guest.sendInputEvent({ type: 'char', keyCode: 'Z' });
-          guest.sendInputEvent({ type: 'keyUp', keyCode: 'Z' });
-        }, 100);
-      };
-    }, url);
-    const busy = await agentTool(opened, lead, 'browser_action', { tab, action: 'type', ref: name, text: 'second' });
-    expect(await electronApp.evaluate(() => {
-      const g = globalThis as { __humanKeys?: number; __restoreSend?: () => void };
-      g.__restoreSend?.();
-      return g.__humanKeys;
-    })).toBe(1);
-    expect(busy.isError, busy.text).toBe(true);
-    expect(busy.text).toMatch(/^human_busy:/);
-    expect(busy.text).toContain('nothing of theirs reached the page');
-    const value = await guestEval<string>(electronApp, url, "document.getElementById('name').value");
-    expect(value).not.toContain('Z');
-    expect(value?.startsWith('first')).toBe(true);
-    // Фокус вернулся человеку: Chat без текста агента, следующие нажатия — в Chat.
-    await expect(field).toHaveValue('hi');
-    expect(await humanState(window)).toEqual(before);
+    if (SERVICE_PAGES) {
+      // Человек кликает по пустому месту холста (ниже всех элементов формы): клавиатура — у зеркала.
+      await panel.locator('[data-testid="mirror-canvas"]:visible').click({ position: { x: 200, y: 300 } });
+      await expect(panel.getByTestId('mirror-keys')).toBeFocused();
+      const inMirror = await humanState(window);
+      const activity = await watchActivity(electronApp);
+      // Ввод длинный (десять шагов по 200 знаков, больше схема не принимает), чтобы клавиша человека пришла посреди него.
+      const steps = Array.from({ length: 10 }, () => ({ action: 'type', ref: name, text: 'x'.repeat(200) }));
+      const agent = agentTool(opened, lead, 'browser_action', { tab, steps });
+      await expect.poll(async () => ((await valueOf()) ?? '').length, { timeout: 20_000 }).toBeGreaterThan('first'.length);
+      await window.keyboard.press('Z');
+      const busy = await agent;
+      expectNoBorrowing(await activity());
+      expect(busy.isError, busy.text).toBe(true);
+      expect(busy.text).toMatch(/^human_busy:/);
+      // `HUMAN_INPUT` из `src/main/browser/agent-ops.ts`.
+      expect(busy.text).toContain('The human used the mouse or keyboard on this page while you were acting on it.');
+      // Клавиша человека попала в страницу.
+      await expect.poll(async () => (await valueOf()) ?? '', { timeout: 10_000 }).toContain('Z');
+      expect((await valueOf())?.startsWith('first')).toBe(true);
+      // Фокус человека агент не трогал; в Chat его возвращает сам человек.
+      expect(await humanState(window)).toEqual(inMirror);
+      await expect(field).toHaveValue('hi');
+      await field.click();
+    } else {
+      // Человек жмёт «Z», пока фокус у страницы агента.
+      await electronApp.evaluate(({ webContents }, u) => {
+        const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview' && c.getURL() === u);
+        const host = guest?.hostWebContents;
+        const g = globalThis as { __humanKeys?: number; __restoreSend?: () => void };
+        g.__humanKeys = 0;
+        if (guest === undefined || host === undefined || host === null) return;
+        const send = host.send;
+        g.__restoreSend = () => { host.send = send; };
+        host.send = (channel: string, ...args: unknown[]): void => {
+          send.call(host, channel, ...args);
+          const event = args[0] as { focus?: unknown } | undefined;
+          if (channel !== 'browser:agent-activity' || event?.focus === undefined || g.__humanKeys !== 0) return;
+          g.__humanKeys = 1;
+          setTimeout(() => {
+            guest.sendInputEvent({ type: 'keyDown', keyCode: 'Z' });
+            guest.sendInputEvent({ type: 'char', keyCode: 'Z' });
+            guest.sendInputEvent({ type: 'keyUp', keyCode: 'Z' });
+          }, 100);
+        };
+      }, url);
+      const busy = await agentTool(opened, lead, 'browser_action', { tab, action: 'type', ref: name, text: 'second' });
+      expect(await electronApp.evaluate(() => {
+        const g = globalThis as { __humanKeys?: number; __restoreSend?: () => void };
+        g.__restoreSend?.();
+        return g.__humanKeys;
+      })).toBe(1);
+      expect(busy.isError, busy.text).toBe(true);
+      expect(busy.text).toMatch(/^human_busy:/);
+      expect(busy.text).toContain('nothing of theirs reached the page');
+      const value = await valueOf();
+      expect(value).not.toContain('Z');
+      expect(value?.startsWith('first')).toBe(true);
+      // Фокус вернулся человеку: Chat без текста агента, следующие нажатия — в Chat.
+      await expect(field).toHaveValue('hi');
+      expect(await humanState(window)).toEqual(before);
+    }
     await window.keyboard.type('!');
     await expect(field).toHaveValue('hi!');
 
-    // Тишина клавиатуры прошла — повтор агента проходит, «Z» в странице так и нет.
+    // Тишина клавиатуры прошла (`typingIdleMs` = 1 с, ждать нечего, кроме времени) — повтор агента проходит.
     await window.waitForTimeout(1200);
     const retried = await agentTool(opened, lead, 'browser_action', { tab, action: 'type', ref: name, text: '-third' });
     expect(retried.isError, retried.text).toBe(false);
-    const after = await guestEval<string>(electronApp, url, "document.getElementById('name').value");
-    expect(after).not.toContain('Z');
+    const after = await valueOf();
+    // Клавиша человека: прежний путь её погасил, и «Z» в странице так и нет; на пути страниц сервиса она там.
+    if (SERVICE_PAGES) expect(after).toContain('Z');
+    else expect(after).not.toContain('Z');
     expect(after?.endsWith('-third')).toBe(true);
     await expect(field).toHaveValue('hi!');
   });
@@ -688,6 +747,8 @@ test.describe('агент управляет страницами браузер
     // Обе страницы — в панели комнаты, где обе сессии участники: панель видна, вторая страница скрыта, но человек её видел.
     // Команды уходят в терминалы обеих сессий одним вызовом окна, поэтому операции ввода идут в main одновременно. Порядок
     // просьб окну о фокусе и `end` main видно по `browser:agent-activity` окна (как в тесте D1).
+    //
+    // Путь страниц сервиса: фокус не одалживается, очередь — на страницу, а не на окно, и обе операции идут параллельно.
     const opened = await openApp();
     const { window, lead, second, roomId, workKey, workId, electronApp } = opened;
     const leadUrl = `${origin}/form?lead`;
@@ -714,19 +775,22 @@ test.describe('агент управляет страницами браузер
     await expect(field).toHaveText('hi');
     const before = await humanState(window);
 
-    await electronApp.evaluate(({ webContents }, u) => {
-      const host = webContents.getAllWebContents().find((c) => c.getType() === 'webview' && c.getURL() === u)?.hostWebContents;
-      const g = globalThis as { __focusLog?: string[]; __restoreSend?: () => void };
-      g.__focusLog = [];
-      if (host === undefined || host === null) return;
-      const send = host.send;
-      g.__restoreSend = () => { host.send = send; };
-      host.send = (channel: string, ...args: unknown[]): void => {
-        const event = args[0] as { webContentsId?: number; phase?: string; focus?: unknown } | undefined;
-        if (channel === 'browser:agent-activity' && event?.focus !== undefined) g.__focusLog?.push(`${event.phase === 'end' ? 'end' : 'focus'} ${String(event.webContentsId)}`);
-        send.call(host, channel, ...args);
-      };
-    }, leadUrl);
+    const activity = SERVICE_PAGES ? await watchActivity(electronApp) : null;
+    if (!SERVICE_PAGES) {
+      await electronApp.evaluate(({ webContents }, u) => {
+        const host = webContents.getAllWebContents().find((c) => c.getType() === 'webview' && c.getURL() === u)?.hostWebContents;
+        const g = globalThis as { __focusLog?: string[]; __restoreSend?: () => void };
+        g.__focusLog = [];
+        if (host === undefined || host === null) return;
+        const send = host.send;
+        g.__restoreSend = () => { host.send = send; };
+        host.send = (channel: string, ...args: unknown[]): void => {
+          const event = args[0] as { webContentsId?: number; phase?: string; focus?: unknown } | undefined;
+          if (channel === 'browser:agent-activity' && event?.focus !== undefined) g.__focusLog?.push(`${event.phase === 'end' ? 'end' : 'focus'} ${String(event.webContentsId)}`);
+          send.call(host, channel, ...args);
+        };
+      }, leadUrl);
+    }
 
     const logBefore = (await readLines<McpResult>(mcpLog)).length;
     const line = (tab: string, ref: string, text: string): string => `STUB_MCP browser_action ${JSON.stringify({ tab, action: 'type', ref, text, submit: true })}\r`;
@@ -747,16 +811,25 @@ test.describe('агент управляет страницами браузер
       expect(entry?.isError, entry?.text).toBe(false);
       expect(entry?.text).toContain('pressed Enter');
     }
-    const log = await electronApp.evaluate(() => {
-      const g = globalThis as { __focusLog?: string[]; __restoreSend?: () => void };
-      g.__restoreSend?.();
-      return g.__focusLog ?? [];
-    });
-    // Одалживания не пересекаются: за просьбой о фокусе одной страницы — её `end`, и только потом просьба другой.
-    expect(log, log.join(', ')).toHaveLength(4);
-    expect(log[0]?.replace('focus', 'end')).toBe(log[1]);
-    expect(log[2]?.replace('focus', 'end')).toBe(log[3]);
-    expect(log[0]).not.toBe(log[2]);
+    if (activity !== null) {
+      const events = await activity();
+      expectNoBorrowing(events);
+      // Параллельно: обе операции начались раньше, чем кончилась первая (прежний путь так не может — одалживания по очереди).
+      const edges = events.filter((event) => event.phase === 'start' || event.phase === 'end');
+      expect(edges.map((event) => event.phase), JSON.stringify(events)).toEqual(['start', 'start', 'end', 'end']);
+      expect(edges[0]?.webContentsId).not.toBe(edges[1]?.webContentsId);
+    } else {
+      const log = await electronApp.evaluate(() => {
+        const g = globalThis as { __focusLog?: string[]; __restoreSend?: () => void };
+        g.__restoreSend?.();
+        return g.__focusLog ?? [];
+      });
+      // Одалживания не пересекаются: за просьбой о фокусе одной страницы — её `end`, и только потом просьба другой.
+      expect(log, log.join(', ')).toHaveLength(4);
+      expect(log[0]?.replace('focus', 'end')).toBe(log[1]);
+      expect(log[2]?.replace('focus', 'end')).toBe(log[3]);
+      expect(log[0]).not.toBe(log[2]);
+    }
 
     expect(await echoOf(opened, leadUrl)).toBe('lead-line');
     expect(await echoOf(opened, secondUrl)).toBe('second-line');
@@ -768,6 +841,7 @@ test.describe('агент управляет страницами браузер
     expect(await echoOf(opened, secondUrl)).toBe('second-line');
   });
 
+  // Имя сценария — про прежний путь и не меняется; на страницах сервиса ни разу не показанная страница принимает ввод.
   test('скрытая страница, которую человек видел, принимает ввод; ни разу не показанная — tab_hidden (Фокус ревью 2)', async () => {
     const opened = await openApp();
     const { window, lead, roomId } = opened;
@@ -799,15 +873,29 @@ test.describe('агент управляет страницами браузер
     await expect(field).toHaveValue('x');
     expect(first).not.toBe(second);
 
-    // Страница комнаты, чью панель человек не открывал, ни разу не показана: ввод — tab_hidden, символов нет.
+    // Страница комнаты, чью панель человек не открывал, ни разу не показана. Прежний путь: ввод — tab_hidden, символов нет.
+    // Страницу сервиса показывать не нужно: ввод проходит без показа и без фокуса окна.
     const roomUrl = `${origin}/form?room`;
     const roomTab = await openPage(opened, lead, { url: roomUrl, room: roomId });
     await expect(panelOf(window, `room:${roomId}`)).toBeHidden();
     const roomName = await refOf(opened, lead, roomTab, 'textbox', 'Name');
-    const refused = await agentTool(opened, lead, 'browser_action', { tab: roomTab, action: 'type', ref: roomName, text: 'nobody-sees' });
-    expect(refused.isError, refused.text).toBe(true);
-    expect(refused.text).toMatch(/^tab_hidden:/);
-    expect(await echoOf(opened, roomUrl)).toBe('');
+    if (SERVICE_PAGES) {
+      const beforeRoom = await humanState(window);
+      const activity = await watchActivity(opened.electronApp);
+      const accepted = await agentTool(opened, lead, 'browser_action', { tab: roomTab, action: 'type', ref: roomName, text: 'nobody-sees' });
+      expectNoBorrowing(await activity());
+      expect(accepted.isError, accepted.text).toBe(false);
+      expect(accepted.text).toContain('Typed 11 characters');
+      expect(await echoOf(opened, roomUrl)).toBe('nobody-sees');
+      await expect(panelOf(window, `room:${roomId}`)).toBeHidden();
+      expect(await humanState(window)).toEqual(beforeRoom);
+      await expect(field).toHaveValue('x');
+    } else {
+      const refused = await agentTool(opened, lead, 'browser_action', { tab: roomTab, action: 'type', ref: roomName, text: 'nobody-sees' });
+      expect(refused.isError, refused.text).toBe(true);
+      expect(refused.text).toMatch(/^tab_hidden:/);
+      expect(await echoOf(opened, roomUrl)).toBe('');
+    }
   });
 
   test('переходы и устаревшая ссылка: navigate, stale_ref, back (Фокус ревью 8)', async () => {
@@ -843,12 +931,12 @@ test.describe('агент управляет страницами браузер
 
     const resized = await agentTool(opened, lead, 'browser_resize', { tab, preset: 'mobile-m' });
     expect(resized.isError, resized.text).toBe(false);
-    await expect.poll(() => guestEval<number>(electronApp, url, 'innerWidth')).toBe(375);
+    await expect.poll(() => pageEval<number>(electronApp, url, 'innerWidth')).toBe(375);
     await expect(panel.getByTestId('viewport-label')).toContainText('375 × 812');
 
     const fit = await agentTool(opened, lead, 'browser_resize', { tab, fit: true });
     expect(fit.isError, fit.text).toBe(false);
-    await expect.poll(() => guestEval<number>(electronApp, url, 'innerWidth')).toBeGreaterThan(375);
+    await expect.poll(() => pageEval<number>(electronApp, url, 'innerWidth')).toBeGreaterThan(375);
     await expect(panel.getByTestId('viewport-label')).toHaveCount(0);
   });
 
@@ -863,12 +951,12 @@ test.describe('агент управляет страницами браузер
     const annotate = panel.getByRole('button', { name: 'Annotate' });
     await annotate.click();
     await expect(annotate).toHaveAttribute('aria-pressed', 'true');
-    await expect.poll(() => inWorld(electronApp, url, 'globalThis.__parleyAnnotate?.waiting() === true')).toBe(true);
+    await expect.poll(() => pageWorldEval(electronApp, url, PICK_WORLD_ID, 'globalThis.__parleyAnnotate?.waiting() === true')).toBe(true);
 
     const busy = await agentTool(opened, lead, 'browser_action', { tab, action: 'click', ref: save });
     expect(busy.isError, busy.text).toBe(true);
     expect(busy.text).toMatch(/^human_busy:/);
-    expect(await inWorld(electronApp, url, 'globalThis.__parleyAnnotate?.count() ?? 0')).toBe(0);
+    expect(await pageWorldEval(electronApp, url, PICK_WORLD_ID, 'globalThis.__parleyAnnotate?.count() ?? 0')).toBe(0);
     const read = await agentTool(opened, lead, 'browser_console', { tab });
     expect(read.isError, read.text).toBe(false);
   });

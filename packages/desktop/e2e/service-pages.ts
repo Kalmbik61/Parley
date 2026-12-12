@@ -112,3 +112,36 @@ export async function closeServiceDevTools(app: ElectronApplication): Promise<vo
     }
   }, PARTITION);
 }
+
+/**
+ * Прогон спека панели на страницах сервиса (задача 2.9): `PARLEY_SERVICE_PAGES=1` в окружении прогона; приложению переменная
+ * уходит через `...process.env`, как остальное окружение. Без неё спек идёт прежним путём — с `<webview>`.
+ */
+export const SERVICE_PAGES = process.env.PARLEY_SERVICE_PAGES === '1';
+
+/**
+ * JS в мире страницы с адресом `url` (точным) на обоих путях: гость `<webview>` (на новом пути так живут вкладки браузера
+ * человека) или страница сервиса. Страницы нет — `null`.
+ */
+export async function pageEval<T>(app: ElectronApplication, url: string, code: string): Promise<T | null> {
+  return app.evaluate(
+    async ({ webContents, session }, [u, c, partition]) => {
+      const shared = session.fromPartition(partition as string);
+      const page = webContents.getAllWebContents().find((item) => (item.getType() === 'webview' || item.session === shared) && item.getURL() === u);
+      return page === undefined ? null : ((await page.executeJavaScript(c as string)) as unknown);
+    },
+    [url, code, PARTITION] as const,
+  ) as Promise<T | null>;
+}
+
+/** То же, что `pageEval`, но в изолированном мире `worldId`: там живут скрипты Select и Annotate. */
+export async function pageWorldEval<T>(app: ElectronApplication, url: string, worldId: number, code: string): Promise<T | null> {
+  return app.evaluate(
+    async ({ webContents, session }, [u, world, source, partition]) => {
+      const shared = session.fromPartition(partition as string);
+      const page = webContents.getAllWebContents().find((item) => (item.getType() === 'webview' || item.session === shared) && item.getURL() === u);
+      return page === undefined ? null : ((await page.executeJavaScriptInIsolatedWorld(world as number, [{ code: source as string }])) as unknown);
+    },
+    [url, worldId, code, PARTITION] as const,
+  ) as Promise<T | null>;
+}
