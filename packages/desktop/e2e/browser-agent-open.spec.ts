@@ -3,7 +3,8 @@ import type { AddressInfo } from 'node:net';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { SERVICE_PAGES, servicePageCount, servicePageEval } from './service-pages.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -30,6 +31,11 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * Пункты приёмки, которых здесь нет, закрыты unit-тестами: канал слушает только 127.0.0.1 (`hooks/hook-server.test.ts`,
  * `core/src/mcp/context.test.ts`), общий выключатель (`main/browser/agent-ops.test.ts`), токены сессий и отзыв
  * (`host/src/agent/browser-endpoint.test.ts`).
+ *
+ * Два пути, один набор сценариев (план 2026-12-11-browser-service-pages, задача 2.9c): без переменной страницы агента —
+ * `<webview>` панели; с `PARLEY_SERVICE_PAGES=1` в окружении прогона они живут в main и загружаются без панели на экране,
+ * а панель показывает их кадры на `<canvas>` (`mirror-canvas`). Там, где поведение путей различается, — ветка по
+ * `SERVICE_PAGES`. Вкладки после перезагрузки окна на этом пути восстанавливает не раскладка, а снимок страниц из main.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -172,6 +178,9 @@ test.describe('агент открывает страницу в браузер�
   /** Панель хозяина: `session:<id>` или `room:<id>`. */
   const panelOf = (window: Page, owner: string) => window.locator(`[data-testid="browser-panel"][data-panel-owner="${owner}"]`);
 
+  /** Путь страниц сервиса: показанная панель рисует страницу холстом зеркала; первому кадру нужно время. */
+  const expectMirror = (panel: Locator): Promise<void> => expect(panel.locator('[data-testid="mirror-canvas"]:visible')).toHaveCount(1, { timeout: 20_000 });
+
   /** Открывает вкладку комнаты кликом по её строке в сайдбаре (действие человека). */
   async function openRoom(window: Page, workKey: string, roomId: string): Promise<void> {
     await window.locator(`[data-work-key="${workKey}"]:not([role="tab"]) [data-room-row="${roomId}"] > div`).first().click();
@@ -190,7 +199,7 @@ test.describe('агент открывает страницу в браузер�
 
   test('без аргументов страница уходит в браузер единственной комнаты, own: true — в браузер чата; вид хозяина не на экране — тост', async () => {
     const opened = await openApp();
-    const { window, roomId, lead, workKey } = opened;
+    const { electronApp, window, roomId, lead, workKey } = opened;
 
     // Вид комнаты не открыт: страница встаёт в её панель, человек получает тост и остаётся в Chat (спека 5.1, 5.2).
     const first = await agentOpens(opened, { url: `${origin}/room-page` });
@@ -201,6 +210,15 @@ test.describe('агент открывает страницу в браузер�
     await expect(window.getByTestId('chat-view')).toBeVisible();
     // Панель в DOM остаётся (страницы переживают уход вида), но скрыта: человеку она не показана.
     await expect(panelOf(window, `room:${roomId}`)).toBeHidden();
+    // Путь страниц сервиса: открытие не ждёт панели на экране. Страница уже живёт в main и загружена, а ответ несёт заголовок
+    // и заметку о том, что человеку она не показана.
+    if (SERVICE_PAGES) {
+      expect(first.text).toContain('and it loaded');
+      expect(first.text).toContain('Note: Opened in the background: the human sees this page only after opening the browser panel.');
+      expect(first.text).toContain('Title: Agent page');
+      expect(await servicePageCount(electronApp)).toBe(1);
+      expect(await servicePageEval<string>(electronApp, `${origin}/room-page`, 'document.title')).toBe('Agent page');
+    }
 
     // Вид чата на экране: страница встаёт в его панель, она открывается сама.
     const own = await agentOpens(opened, { url: `${origin}/chat-page`, own: true });
@@ -209,12 +227,14 @@ test.describe('агент открывает страницу в браузер�
     const chatPanel = panelOf(window, `session:${lead}`);
     await expect(chatPanel).toBeVisible();
     await expect(chatPanel.getByRole('tab')).toHaveCount(1);
+    if (SERVICE_PAGES) await expectMirror(chatPanel);
 
     // Комната, когда человек её откроет, показывает страницу агента в своей панели.
     await openRoom(window, workKey, roomId);
     const roomPanel = panelOf(window, `room:${roomId}`);
     await expect(roomPanel).toBeVisible();
     await expect(roomPanel.getByRole('tab')).toHaveCount(1);
+    if (SERVICE_PAGES) await expectMirror(roomPanel);
   });
 
   test('room, где сессия не участник, — access_denied и ничего не открывается; своя комната по id принимается', async () => {
