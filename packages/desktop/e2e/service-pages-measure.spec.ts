@@ -16,7 +16,8 @@ import { makeTempHome, makeTempProject } from './tmp.js';
 /**
  * Замер ресурсов страниц сервиса (план 2026-12-11-browser-service-pages, задача 3.3). Это измерительный инструмент, а не тест
  * поведения: без `PARLEY_MEASURE=1` весь набор пропущен. Итог — файл JSON по пути `PARLEY_MEASURE_OUT` (и печать в вывод).
- * Покой по умолчанию 10 минут; `PARLEY_MEASURE_REST_MS` укорачивает его для отладки.
+ * Покой по умолчанию 10 минут; `PARLEY_MEASURE_REST_MS` укорачивает его. `PARLEY_MEASURE_KINDS` — виды 12 страниц через запятую
+ * (`text`, `anim`, `feed`), список повторяется по страницам; по умолчанию все три. Время действия меряется, только если есть `text`.
  * Каркас — `browser-service-core.spec.ts` (`PARLEY_SERVICE_PAGES=1`, настоящий `parley-mcp`, инструменты зовёт заглушка).
  *
  * Запуск из `packages/desktop`:
@@ -129,8 +130,12 @@ document.addEventListener('click', () => {
 <body></body>`;
 
 const PAGES: Record<string, string> = { '/text': TEXT_HTML, '/anim': ANIM_HTML, '/feed': FEED_HTML, '/click': CLICK_HTML };
-const KINDS = ['text', 'anim', 'feed'] as const;
-type Kind = (typeof KINDS)[number];
+const ALL_KINDS = ['text', 'anim', 'feed'] as const;
+type Kind = (typeof ALL_KINDS)[number];
+/** Виды по порядку 12 страниц (`PARLEY_MEASURE_KINDS`), список повторяется. */
+const KINDS = (process.env.PARLEY_MEASURE_KINDS ?? ALL_KINDS.join(',')).split(',').map((item) => item.trim()) as Kind[];
+/** Виды, которые в этом прогоне есть. */
+const USED_KINDS = [...new Set(KINDS)];
 
 // ---------- Условия прогона ----------
 
@@ -311,7 +316,7 @@ function pageKinds(samples: Sample[]): Record<string, unknown> {
         .flatMap((page) => sample.processes.filter((item) => item.pid === page.pid)),
     );
   return Object.fromEntries(
-    KINDS.map((kind) => {
+    USED_KINDS.map((kind) => {
       const items = of(kind);
       return [
         kind,
@@ -352,6 +357,7 @@ test.describe('замер ресурсов страниц сервиса (зад
 
   test.beforeEach(async () => {
     expect(OUT, 'PARLEY_MEASURE_OUT: путь файла итога').not.toBe('');
+    for (const kind of KINDS) expect(ALL_KINDS, 'PARLEY_MEASURE_KINDS').toContain(kind);
     home = await makeTempHome('service-pages-measure');
     project = await makeTempProject('service-pages-measure');
     mcpLog = path.join(home, 'mcp.jsonl');
@@ -470,6 +476,7 @@ test.describe('замер ресурсов страниц сервиса (зад
         sampleMs: SAMPLE_MS,
         logPollMs: LOG_POLL_MS,
         textPageBytes: Buffer.byteLength(TEXT_HTML),
+        kinds: KINDS,
       },
     });
 
@@ -478,7 +485,7 @@ test.describe('замер ресурсов страниц сервиса (зад
     const baseline = await sampleEvery(opened.electronApp, BASELINE_MS);
     await save({ baseline: { app: appTotals(baseline), raw: baseline } });
 
-    // 12 страниц: по 4 каждого вида; 5 в чате lead, 5 в чате second, 2 в комнате.
+    // 12 страниц видов `KINDS` по кругу (по умолчанию по 4 каждого): 5 в чате lead, 5 в чате second, 2 в комнате.
     const pages: { kind: Kind; url: string; session: string; tab: string }[] = [];
     for (let index = 0; index < 12; index += 1) {
       const kind = KINDS[index % KINDS.length] as Kind;
@@ -503,7 +510,7 @@ test.describe('замер ресурсов страниц сервиса (зад
           .map(async (page) => (await servicePageEval<number>(opened.electronApp, page.url, "document.querySelectorAll('article').length")) as number),
       );
     const viewports = await Promise.all(
-      KINDS.map(async (kind) => {
+      USED_KINDS.map(async (kind) => {
         const page = pages.find((item) => item.kind === kind) as (typeof pages)[number];
         return servicePageEval<unknown>(opened.electronApp, page.url, '({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio, visibility: document.visibilityState })');
       }),
@@ -522,7 +529,7 @@ test.describe('замер ресурсов страниц сервиса (зад
         screenBefore,
         screenAfter: screenNow(),
         mainWindowVisibility: await opened.window.evaluate(() => document.visibilityState),
-        viewport: Object.fromEntries(KINDS.map((kind, index) => [kind, viewports[index]])),
+        viewport: Object.fromEntries(USED_KINDS.map((kind, index) => [kind, viewports[index]])),
         kinds: pageKinds(samples),
         pageProcesses: pageProcesses(samples),
         app: appTotals(samples),
@@ -537,7 +544,11 @@ test.describe('замер ресурсов страниц сервиса (зад
     });
 
     // Живая страница `/text` (все 12 страниц ещё живы): пять кликов по координатам, для сравнения пять browser_tabs.
-    const target = pages.find((page) => page.kind === 'text') as (typeof pages)[number];
+    const target = pages.find((page) => page.kind === 'text');
+    if (target === undefined) {
+      await save({ liveAction: null, coldAction: null, powerEventsDuringRest: eventsSince(startedAt), screenAtEndOfRest: screenNow() });
+      return;
+    }
     expect(await servicePageEval<boolean>(opened.electronApp, target.url, "window.clicks = 0; addEventListener('click', () => { window.clicks += 1; }); true")).toBe(true);
     const click = { tab: target.tab, action: 'click', x: 100, y: 200 };
     const liveClicks: number[] = [];
