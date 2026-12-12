@@ -140,6 +140,11 @@ export function fileTabNames(tabs: readonly TabSpec[]): ReadonlyMap<string /* ta
   return fileTabLabels(tabs, null);
 }
 
+/** Полный заголовок вкладки диффа репозитория: он же — подсказка вкладки, строка его обрезает. */
+export function repoDiffTabTitle(tab: Extract<TabSpec, { kind: 'repo-diff' }>): string {
+  return S.tabs.repoDiffTitle(tab.repo, tab.commit === null ? null : tab.commit.slice(0, 7));
+}
+
 export function tabMeta(tab: TabSpec, entry: WindowWorkEntry | null, extras: TabMetaExtras = EMPTY_EXTRAS): TabMeta {
   const empty = { unread: false, needsYou: false, tint: null, dirty: false, favicon: null } as const;
 
@@ -193,6 +198,8 @@ export function tabMeta(tab: TabSpec, entry: WindowWorkEntry | null, extras: Tab
       const title = S.tabs.diffTitle(sessionTag(tab.sessionId), shortHash);
       return { title: truncateTitle(title), icon: 'diff', session: null, ...empty };
     }
+    case 'repo-diff':
+      return { title: truncateTitle(repoDiffTabTitle(tab)), icon: 'diff', session: null, ...empty };
     case 'file': {
       // По ключу буфера, а не по id вкладки: у двух работ одного проекта id `file:p:…` одинаковый,
       // и грязный буфер одной поставил бы точку на вкладке другой.

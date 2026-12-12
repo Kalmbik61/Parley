@@ -26,6 +26,11 @@ describe('tabId', () => {
     expect(tabId.room('r-01')).toBe('room:r-01');
   });
 
+  it('repoDiff: путь копии; с коммитом — ещё и hash', () => {
+    expect(tabId.repoDiff('g/b', null)).toBe('repo-diff:g/b');
+    expect(tabId.repoDiff('g/b', 'abc1234')).toBe('repo-diff:g/b:abc1234');
+  });
+
   it('diff: null — все изменения ветки, иначе один коммит', () => {
     expect(tabId.diff('s-01', null)).toBe('diff:s-01');
     expect(tabId.diff('s-01', 'abc1234')).toBe('diff:s-01:abc1234');

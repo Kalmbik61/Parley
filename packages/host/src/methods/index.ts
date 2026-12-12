@@ -447,6 +447,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     'worktrees.leftovers': worktrees.worktreesLeftovers as AnyHandler,
     'worktrees.removeCopy': worktrees.worktreesRemoveCopy as AnyHandler,
     'changes.project': changes.changesProject as AnyHandler,
+    'changes.repos': changes.changesRepos as AnyHandler,
     'changes.version': changes.changesVersion as AnyHandler,
     'changes.commitProject': changes.changesCommitProject as AnyHandler,
     'swarms.create': createSwarmsCreate(deps.sessions) as AnyHandler,

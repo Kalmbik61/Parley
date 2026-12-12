@@ -21,6 +21,7 @@ import type { WorktreeInfo } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import { HostError } from '../errors.js';
+import { createChangesHandlers } from '../methods/changes.js';
 import { createWorktreesHandlers } from '../methods/worktrees.js';
 import { createWorktreesService, gitFailure } from './worktrees-service.js';
 
@@ -159,6 +160,53 @@ describe('available', () => {
     const call = (projectPath: string) => worktreesAvailable({ projectPath } as never, {} as never);
     expect(await call(project)).toEqual({ available: true, gitRoot: true });
     expect(await call(sub)).toEqual({ available: true, gitRoot: false });
+  });
+});
+
+describe('метод changes.repos', () => {
+  let plain = '';
+
+  beforeEach(async () => {
+    plain = await mkdtemp(path.join(tmpdir(), 'parley-worktrees-svc-nested-'));
+    for (const name of ['a', 'b']) {
+      const repo = path.join(plain, name);
+      await run('git', ['init', '-b', 'main', repo]);
+      await setIdentity(repo);
+      await writeFile(path.join(repo, 'x.txt'), 'старт\n', 'utf8');
+      await git(repo, ['add', 'x.txt']);
+      await git(repo, ['commit', '-m', 'первый']);
+    }
+    await writeFile(path.join(plain, 'a', 'x.txt'), 'правка\n', 'utf8');
+  });
+
+  afterEach(async () => {
+    await rm(plain, { recursive: true, force: true });
+  });
+
+  const call = () => {
+    const { changesRepos } = createChangesHandlers({ worktrees: createWorktreesService(stubSessions()) });
+    return changesRepos({ projectPath: plain } as never, {} as never);
+  };
+
+  it('папка с двумя репозиториями — NestedChanges по обоим', async () => {
+    const result = await call();
+    expect(result.truncated).toBe(false);
+    expect(result.repos.map((repo) => ({ path: repo.path, branch: repo.branch, failed: repo.failed }))).toEqual([
+      { path: 'a', branch: 'main', failed: false },
+      { path: 'b', branch: 'main', failed: false },
+    ]);
+    expect(result.repos[0]?.uncommittedPaths).toEqual(['a/x.txt']);
+    expect(result.repos[1]?.files).toEqual([]);
+  });
+
+  it('git нет в PATH — HostError с причиной git-missing', async () => {
+    const before = process.env.PATH;
+    process.env.PATH = plain;
+    try {
+      await expect(call()).rejects.toMatchObject({ code: 'internal', data: { reason: 'git-missing' } });
+    } finally {
+      process.env.PATH = before;
+    }
   });
 });
 
