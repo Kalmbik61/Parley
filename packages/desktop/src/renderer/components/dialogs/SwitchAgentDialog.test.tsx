@@ -25,7 +25,7 @@ const options = (patch: Partial<Result<'sessions.switchOptions'>> = {}): Result<
     { id: 'glm', label: 'GLM', family: null, available: false, needs: 'Add a Z.ai key', limits: null, transcript: false },
   ],
   suggested: 'claude-2',
-  keeps: { rooms: 2, leads: ['r-02'], owns: ['r-11'], children: 4, unread: 3, worktree: 'parley/w-0054/s-11' },
+  keeps: { rooms: 2, leads: ['r-02'], owns: ['r-11'], children: 4, unread: 3, worktree: 'parley/w-0042/s-11' },
   blockers: [],
   ...patch,
 });
@@ -58,7 +58,7 @@ describe('SwitchAgentDialog', () => {
     expect(glm.disabled).toBe(true);
     expect(glm.textContent).toContain('Add a Z.ai key');
     expect(document.querySelector('[data-switch-keeps]')?.textContent).toBe(
-      'Keeps: s-11 · lead of r-02 · owner of r-11 · 4 child sessions · worktree parley/w-0054/s-11 · 3 unread',
+      'Keeps: s-11 · lead of r-02 · owner of r-11 · 4 child sessions · worktree parley/w-0042/s-11 · 3 unread',
     );
   });
 

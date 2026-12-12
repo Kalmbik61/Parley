@@ -11,7 +11,7 @@ const session = (id: string, label: string, extra: Partial<WorkSession> = {}): W
 function fixture(): OverviewSource {
   const map = {
     schemaVersion: 2,
-    work: { id: 'w-0054', title: 'Улучшайзинг', status: 'active' },
+    work: { id: 'w-0042', title: 'Песочница', status: 'active' },
     sessions: [session('s-257', 'Marco 5'), session('s-258', 'Nina 5')],
     rooms: [
       ...Array.from({ length: 17 }, (_, n) => ({

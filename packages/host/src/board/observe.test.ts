@@ -6,7 +6,7 @@ import { observeRun, runRoomId, summaryHash } from './observe.js';
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const iso = (ms: number): string => new Date(ms).toISOString();
-const WORK = 'w-0054';
+const WORK = 'w-0042';
 
 function fixture() {
   const map: WorkMap = {

@@ -24,7 +24,7 @@ import { wireSigns } from './signs.js';
 
 const exec = promisify(execFile);
 const T0 = Date.parse('2026-12-11T10:00:00.000Z');
-const WORK = 'w-0054';
+const WORK = 'w-0042';
 const ROLE = 'parley:bug-fixer';
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true }))); });

@@ -1,15 +1,11 @@
 /** Чистые выводы из ленты (план 2026-10-01, Task 3): идёт ли ход, модель, строка вызова. */
 
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { FeedItem } from '@parley/core';
 // Разбор журнала — из исходников ленты core (корневой `@parley/core` под jsdom не грузится, см. items.test.tsx).
 import { feedFromTranscript } from '../../../../core/src/feed/index.js';
 import { currentModel, firstLine, imagesExtraPx, runningAgents, switchDividers, toolHeadline, turnActive } from './feed-model.js';
 
-const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../core/src/feed/fixtures');
 
 const AT = '2026-10-01T00:00:00.000Z';
 const prompt: FeedItem = { id: 'p', at: AT, kind: 'prompt', text: 'hi', images: 0 };
@@ -77,11 +73,8 @@ describe('turnActive', () => {
     expect(turnActive([turn, review, tool('done')])).toBe(true);
   });
 
-  it('журнал пробы p5b кончается промптом /exit — хода нет', () => {
-    const records = readFileSync(path.join(FIXTURES, 'transcript-p5b-write.jsonl'), 'utf8')
-      .split('\n')
-      .filter((line) => line.trim() !== '')
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  it('синтетический журнал кончается промптом /exit — хода нет', () => {
+    const records = [{ type: 'user', uuid: 'record-1', timestamp: AT, message: { role: 'user', content: '<command-name>/exit</command-name>' } }];
     const { items } = feedFromTranscript(records);
     const last = items.findLast((item) => item.kind === 'prompt');
     expect(last?.kind === 'prompt' ? last.text.trim() : null).toBe('/exit');

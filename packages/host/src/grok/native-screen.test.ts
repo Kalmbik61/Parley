@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { grokScreen } from '../../test/grok-screens.js';
 import { grokComposer, grokMenu, grokTurnRunning } from './native-screen.js';
 
-const frame = (name: string) => readFileSync(new URL(`fixtures/screens/${name}.txt`, import.meta.url), 'utf8')
-  .split('\n').map(line => line.trimEnd());
+const frame = grokScreen;
 
 describe('grokComposer', () => {
   it.each(['idle-before-first-turn', 'idle-after-turn', 'cancelled', 'mode-normal', 'mode-plan', 'mode-auto-review',
@@ -27,7 +26,7 @@ describe('grokComposer', () => {
     const typed = frame('composer-suggestion').map(line => line.replace('Tab/→:accept suggestion  │  ', ''));
     expect(typed).not.toEqual(frame('composer-suggestion'));
     expect(grokComposer(typed)).toEqual({ empty: false });
-    const bare = frame('composer-suggestion').map(line => line.replace('Reply with exactly: LIVE-0 ', '').replace('Tab/→:accept suggestion  │  ', ''));
+    const bare = frame('composer-suggestion').map(line => line.replace('Say hello ', '').replace('Tab/→:accept suggestion  │  ', ''));
     expect(grokComposer(bare)).toEqual({ empty: true });
   });
 
@@ -68,8 +67,8 @@ describe('grokMenu', () => {
   const fingerprint = expect.any(String);
 
   it('reads the question dialog with the digit of every option', () => {
-    expect(grokMenu(frame('question-dialog'))).toEqual({ kind: 'question', question: 'Which color do you prefer?', fingerprint,
-      options: [{ key: '1', name: 'Red   Prefer red.' }, { key: '2', name: 'Blue  Prefer blue.' }] });
+    expect(grokMenu(frame('question-dialog'))).toEqual({ kind: 'question', question: 'Which color?', fingerprint,
+      options: [{ key: '1', name: 'Red   The red one.' }, { key: '2', name: 'Blue  The blue one.' }] });
   });
 
   it('reads the permission dialog: the command and the keyed rows Parley offers', () => {
@@ -82,7 +81,7 @@ describe('grokMenu', () => {
     expect(grokMenu(frame('mcp-permission-dialog'))).toEqual({ kind: 'permission', body: '(Parley) Get Map', mcp: '(Parley) Get Map', fingerprint,
       options: [{ key: '2', name: 'Always allow: (Parley) Get Map' }, { key: '3', name: 'Yes' }, { key: '4', name: 'No, reject' }] });
     expect(grokMenu(frame('mcp-permission-dialog-2'))).toEqual({ kind: 'permission', mcp: '(Parley) Report', fingerprint,
-      body: '(Parley) Report { "status": "done", "summary": "LIVE-2" }',
+      body: '(Parley) Report { "status": "done", "summary": "hello" }',
       options: [{ key: '2', name: 'Always allow: (Parley) Report' }, { key: '3', name: 'Yes' }, { key: '4', name: 'No, reject' }] });
   });
 

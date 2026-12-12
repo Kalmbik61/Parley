@@ -6,6 +6,8 @@ claude-export/
 .omc/sessions/
 .DS_Store
 files.zip
+# Local OpenCode lab recordings are not repository fixtures.
+tools/opencode-mock-lab/recorded/
 .parley/
 .harnas/
 packages/desktop/out/

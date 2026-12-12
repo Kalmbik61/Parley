@@ -33,6 +33,19 @@ async function fixtureMessages(name: string): Promise<unknown[]> {
   return (JSON.parse(await readFile(path.join(FIXTURES, name), 'utf8')) as { data: unknown[] }).data;
 }
 
+function syntheticMessages(): unknown[] {
+  const at = Date.parse('2030-01-01T00:00:00.000Z');
+  const inbox = { messages: [{ id: 'm-1', from: 's-1', at: '2030-01-01T00:00:00.000Z', kind: 'note', text: 'Please review', room: null }] };
+  return [
+    { id: 'msg-3', type: 'idle', time: { created: at + 2000 }, outcome: 'succeeded' },
+    { id: 'msg-2', type: 'assistant', time: { created: at + 1000, completed: at + 1000 }, content: [
+      { type: 'tool', id: 'call-1', name: 'execute', state: { status: 'completed', input: { code: 'return await tools.parley.check_inbox({})' }, content: [{ type: 'text', text: JSON.stringify(inbox) }] } },
+      { type: 'text', text: 'Finished' },
+    ] },
+    { id: 'msg-1', type: 'user', time: { created: at }, text: 'Check inbox' },
+  ];
+}
+
 async function listen(): Promise<{ url: string; password: string }> {
   server = createServer((req, res) => {
     requests.push(req.url ?? '');
@@ -59,7 +72,7 @@ const strip = (items: readonly FeedItem[]): unknown => JSON.parse(JSON.stringify
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'feed-opencode-'));
   ref = { projectPath: dir, workId: 'w-1', sessionId: 's-1' };
-  messages = await fixtureMessages('lab-turn.json');
+  messages = syntheticMessages();
   alive = true;
   requests.length = 0;
   address = await listen();
@@ -90,8 +103,8 @@ describe('feed of an OpenCode session', () => {
     const before = (await s.snapshot(ref)).revision;
 
     messages = [
-      { id: 'msg_zz_idle', time: { created: 1_794_484_999_000 }, type: 'idle', outcome: 'succeeded' },
-      { id: 'msg_zz_user', time: { created: 1_794_484_998_000 }, type: 'user', text: 'a later question' },
+      { id: 'msg_zz_idle', time: { created: 1_893_456_004_000 }, type: 'idle', outcome: 'succeeded' },
+      { id: 'msg_zz_user', time: { created: 1_893_456_003_000 }, type: 'user', text: 'a later question' },
       ...messages,
     ];
     await s.opencodePoll(ref);
@@ -108,7 +121,7 @@ describe('feed of an OpenCode session', () => {
     const s = start(true);
     await s.snapshot(ref);
     expect(await readOpencodeCache(ref)).toEqual(messages);
-    messages = [{ id: 'msg_zz_idle', time: { created: 1_794_484_999_000 }, type: 'idle', outcome: 'succeeded' }, ...messages];
+    messages = [{ id: 'msg_zz_idle', time: { created: 1_893_456_004_000 }, type: 'idle', outcome: 'succeeded' }, ...messages];
     await s.opencodePoll(ref);
     expect((await readOpencodeCache(ref))?.length).toBe(messages.length);
   });
@@ -151,7 +164,7 @@ describe('feed of an OpenCode session', () => {
 
     // With a feed in memory, the same call also moves the feed.
     await s.snapshot(ref);
-    messages = [{ id: 'msg_zz_user', time: { created: 1_794_484_998_000 }, type: 'user', text: 'said just before the stop' }, ...messages];
+    messages = [{ id: 'msg_zz_user', time: { created: 1_893_456_003_000 }, type: 'user', text: 'said just before the stop' }, ...messages];
     await s.opencodeLastPoll(ref, address);
     expect((await readOpencodeCache(ref))?.length).toBe(messages.length);
     expect((await s.snapshot(ref)).items.some((item) => item.kind === 'prompt' && item.text === 'said just before the stop')).toBe(true);

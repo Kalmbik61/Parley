@@ -1,12 +1,5 @@
-/**
- * Редьюсер ленты вида «Chat» на настоящих событиях хуков (план 2026-10-01, Task 1, «Тесты»).
- * Фикстуры — `events.jsonl` проб разведки как есть: строка `{t, ev}` — событие, строка с
- * `decisionFor` — ответ стенда хуку; здесь он становится решением окна (`applyDecision`).
- */
+/** Редьюсер ленты на коротких синтетических потоках хуков. */
 
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { isHookNoise } from './noise.js';
 import {
@@ -42,8 +35,6 @@ import {
   FEED_TEXT_LIMIT,
 } from './types.js';
 
-const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
-
 interface FixtureLine {
   t: number;
   ev?: Record<string, unknown>;
@@ -51,15 +42,102 @@ interface FixtureLine {
   decision?: { hookSpecificOutput: Record<string, unknown> };
 }
 
-const lines = (probe: string): FixtureLine[] =>
-  readFileSync(path.join(FIXTURES, `${probe}.events.jsonl`), 'utf8')
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line) as FixtureLine);
+/** Небольшие потоки под проверяемые ветки, написанные вручную. */
+function lines(scenario: string): FixtureLine[] {
+  const ev = (hook_event_name: string, extra: Record<string, unknown> = {}) => ({ hook_event_name, ...extra });
+  const prompt = (text = 'go') => ev('UserPromptSubmit', { prompt: text });
+  const stop = (text = 'done') => ev('Stop', { last_assistant_message: text });
+  const display = (message_id: string, index: number, delta: string, final = false) =>
+    ev('MessageDisplay', { message_id, index, delta, final });
+  const tool = (hook: string, id: string, name: string, input: Record<string, unknown>, extra = {}) =>
+    ev(hook, { tool_use_id: id, tool_name: name, tool_input: input, ...extra });
+  const permission = (input: Record<string, unknown>) => ev('PermissionRequest', {
+    tool_name: 'Bash', tool_input: input, permission_suggestions: [{ type: 'rule' }, { type: 'mode' }],
+  });
+  const decision = (behavior: string, message?: string): FixtureLine => ({
+    t: 0, decisionFor: 'PermissionRequest', decision: { hookSpecificOutput: {
+      decision: { behavior, ...(message === undefined ? {} : { message }) },
+    } },
+  });
+  const questions = (question: string, labels: string[]) => ({ questions: [{
+    question, header: 'Pick', options: labels.map((label) => ({ label, description: label })), multiSelect: false,
+  }] });
+  const plan = { plan: '1. Create a file.\n2. Write hi.\n', planFilePath: '/home/dev/plan.md' };
+  const write = { file_path: '/work/project/notes.txt', content: 'alpha\nbeta\n' };
+  const edit = { file_path: write.file_path, old_string: 'beta', new_string: 'gamma' };
+  const patch = [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [' alpha', '-beta', '+gamma'] }];
+  const agent = { description: 'List project files', prompt: 'List files', subagent_type: 'Explore', run_in_background: true };
+  const child = { agent_id: 'agent-1', agent_type: 'Explore' };
+  let events: (Record<string, unknown> | FixtureLine)[];
+  switch (scenario) {
+    case 'stream':
+      events = [ev('SessionStart', { source: 'startup' }), prompt(),
+        ...['one\n', 'two\n', 'three\n', 'four'].map((s, i) => display('msg-1', i, s, i === 3)),
+        stop('one\ntwo\nthree\nfour'), ev('SessionEnd', { reason: 'exit' })];
+      break;
+    case 'permissions':
+      events = [prompt(),
+        tool('PreToolUse', 'call-1', 'Bash', { command: 'touch a.txt' }), permission({ command: 'touch a.txt' }),
+        tool('PostToolUse', 'call-1', 'Bash', { command: 'touch a.txt' }, { tool_response: 'ok' }), stop(),
+        prompt(), tool('PreToolUse', 'call-2', 'Bash', { command: 'touch b.txt' }), permission({ command: 'touch b.txt' }),
+        prompt(), tool('PreToolUse', 'call-3', 'Bash', { command: 'touch c.txt' }), permission({ command: 'touch c.txt' }),
+        tool('PostToolUse', 'call-3', 'Bash', { command: 'touch c.txt' }, { tool_response: 'ok' }), stop(),
+        prompt(), tool('PreToolUse', 'call-4', 'Bash', { command: 'touch d.txt' }), permission({ command: 'touch d.txt' }),
+        ev('Notification', { notification_type: 'permission_prompt' }),
+        tool('PostToolUse', 'call-4', 'Bash', { command: 'touch d.txt' }, { tool_response: 'ok' }), stop(),
+        display('msg-late', 0, 'done', true)];
+      break;
+    case 'decisions':
+      events = [prompt(), ...['allow', 'deny', 'allow'].flatMap((behavior, i) => {
+        const input = { command: `touch file-${i}.txt` };
+        return [tool('PreToolUse', `call-${i}`, 'Bash', input), permission(input),
+          decision(behavior, behavior === 'deny' ? 'Command declined.' : undefined),
+          ...(behavior === 'deny' ? [] : [tool('PostToolUse', `call-${i}`, 'Bash', input, { tool_response: 'ok' })])];
+      }), stop()];
+      break;
+    case 'modes':
+      events = [prompt(), display('msg-ordered', 0, '1\n'), display('msg-ordered', 2, '3', true),
+        prompt('queued prompt'), display('msg-ordered', 1, '2\n'), stop('1\n2\n3'),
+        prompt(), stop('queued'), ev('SubagentStop', { agent_type: '' }), ev('PostModelSwitch', { source: 'auto' }),
+        ev('SessionEnd', { reason: 'clear' }), ev('SessionStart', { source: 'clear' })];
+      break;
+    case 'questions': {
+      const color = questions('Which color?', ['Red', 'Blue']);
+      const fruit = questions('Which fruit?', ['Apple', 'Pear']);
+      events = [prompt(), tool('PreToolUse', 'q1', 'AskUserQuestion', color),
+        tool('PostToolUse', 'q1', 'AskUserQuestion', color, { tool_response: { answers: { 'Which color?': 'Blue' } } }),
+        tool('PreToolUse', 'q2', 'AskUserQuestion', fruit),
+        { t: 0, decisionFor: 'PreToolUse', decision: { hookSpecificOutput: { updatedInput: { answers: { 'Which fruit?': 'Pear' } } } } },
+        tool('PostToolUse', 'q2', 'AskUserQuestion', fruit, { tool_response: { answers: { 'Which fruit?': 'Pear' } } }),
+        tool('PreToolUse', 'plan-1', 'ExitPlanMode', plan), ev('PermissionRequest', { tool_name: 'ExitPlanMode', tool_input: plan }),
+        tool('PostToolUse', 'plan-1', 'ExitPlanMode', plan, { tool_response: {} }), stop()];
+      break;
+    }
+    case 'write':
+      events = [prompt(), tool('PreToolUse', 'write-1', 'Write', write),
+        tool('PostToolUse', 'write-1', 'Write', write, { tool_response: { filePath: write.file_path } }),
+        tool('PreToolUse', 'edit-1', 'Edit', edit),
+        tool('PostToolUse', 'edit-1', 'Edit', edit, { tool_response: { structuredPatch: patch } }), stop(), display('msg-late', 0, 'done', true)];
+      break;
+    case 'agents':
+      events = [prompt(), tool('PreToolUse', 'agent-call', 'Agent', agent),
+        tool('PostToolUse', 'agent-call', 'Agent', agent, { tool_response: { agentId: 'agent-1', isAsync: true, resolvedModel: 'haiku' } }),
+        ev('SubagentStart', child), tool('PreToolUse', 'child-call', 'Bash', { command: 'ls' }, child),
+        tool('PostToolUse', 'child-call', 'Bash', { command: 'ls' }, { ...child, tool_response: 'file.txt' }),
+        ev('SubagentStop', { ...child, agent_transcript_path: '/home/dev/sess-1/subagents/agent-agent-1.jsonl', last_assistant_message: 'Found file.txt' }),
+        prompt('<task-notification><task-id>agent-1</task-id><tool-use-id>agent-call</tool-use-id><status>completed</status><summary>Files listed</summary><result>Found file.txt</result></task-notification>'),
+        stop('done'), display('msg-late', 0, 'done', true)];
+      break;
+    default: throw new Error(`Unknown scenario: ${scenario}`);
+  }
+  return events.map((event, i) => 'decisionFor' in event
+    ? { ...event, t: Date.parse('2030-01-01T00:00:00.000Z') + i * 1000 } as FixtureLine
+    : { t: Date.parse('2030-01-01T00:00:00.000Z') + i * 1000, ev: event as Record<string, unknown> });
+}
 
 const iso = (t: number): string => new Date(t).toISOString();
 
-/** Ответ стенда хуку → решение окна для последней ждущей карточки нужного вида. */
+/** Синтетический ответ хуку → решение окна для последней ждущей карточки нужного вида. */
 function decisionOf(line: FixtureLine): { kind: FeedDecision['kind']; decision: FeedDecision } {
   const out = line.decision?.hookSpecificOutput ?? {};
   if (line.decisionFor === 'PermissionRequest') {
@@ -80,7 +158,7 @@ interface Replay {
 }
 
 /**
- * Прогон фикстуры через редьюсер. Без `filter` — полный поток, как его шлют HTTP-хуки; `filter`
+ * Прогон синтетического потока через редьюсер. Без `filter` — полный поток, как его шлют HTTP-хуки; `filter`
  * отбрасывает события — так проверяется прочность к неполному потоку.
  */
 function replay(
@@ -119,15 +197,15 @@ const sparse = (ev: Record<string, unknown>): boolean =>
   ev['tool_name'] === 'AskUserQuestion' ||
   ev['tool_name'] === 'ExitPlanMode';
 
-describe('applyHookEvent на фикстурах проб', () => {
-  it('p1: ход — один промпт, один текст из 12 строк и конец хода', () => {
-    const { state } = replay('p1-stream');
+describe('applyHookEvent на синтетических потоках', () => {
+  it('ход — один промпт, один текст из 4 строк и конец хода', () => {
+    const { state } = replay('stream');
     const prompts = ofKind(state.items, 'prompt');
     const texts = ofKind(state.items, 'text');
 
     expect(prompts).toHaveLength(1);
     expect(texts).toHaveLength(1);
-    expect(texts[0]?.text.trimEnd().split('\n')).toHaveLength(12);
+    expect(texts[0]?.text.trimEnd().split('\n')).toHaveLength(4);
     expect(texts[0]?.streaming).toBe(false);
     expect(ofKind(state.items, 'turn')).toHaveLength(1);
     expect(state.items.map((item) => item.kind)).toEqual([
@@ -139,38 +217,38 @@ describe('applyHookEvent на фикстурах проб', () => {
     ]);
   });
 
-  it('p1: текст растёт порциями и до последней порции остаётся streaming', () => {
-    const all = lines('p1-stream');
+  it('текст растёт порциями и до последней порции остаётся streaming', () => {
+    const all = lines('stream');
     const third = all.findIndex(
       (line) => line.ev?.['hook_event_name'] === 'MessageDisplay' && line.ev['index'] === 2,
     );
-    const { snapshots } = replay('p1-stream');
+    const { snapshots } = replay('stream');
     const growing = ofKind(snapshots[third]?.items ?? [], 'text')[0];
 
     expect(growing?.streaming).toBe(true);
     expect(growing?.text.trimEnd().split('\n')).toHaveLength(3);
   });
 
-  it('p3: порция с final раньше предыдущей — текст собирается по index', () => {
-    const { state } = replay('p3-modes');
+  it('порция с final раньше предыдущей — текст собирается по index', () => {
+    const { state } = replay('modes');
     const text = ofKind(state.items, 'text').find(
-      (item) => item.messageId === '809d8b07-8854-47b1-a6f5-abb3c0b05939',
+      (item) => item.messageId === 'msg-ordered',
     );
 
-    expect(text?.text).toBe(Array.from({ length: 30 }, (_, i) => String(i + 1)).join('\n'));
+    expect(text?.text).toBe(Array.from({ length: 3 }, (_, i) => String(i + 1)).join('\n'));
     expect(text?.streaming).toBe(false);
     expect(state.streams).toEqual({});
   });
 
-  it('p2: вызов с карточкой разрешения, после PostToolUse карточка — elsewhere', () => {
-    const all = lines('p2-permissions');
+  it('вызов с карточкой разрешения, после PostToolUse карточка — elsewhere', () => {
+    const all = lines('permissions');
     const post = all.findIndex((line) => line.ev?.['hook_event_name'] === 'PostToolUse');
-    const { snapshots, state } = replay('p2-permissions');
+    const { snapshots, state } = replay('permissions');
 
     const pending = ofKind(snapshots[post - 1]?.items ?? [], 'permission')[0];
     expect(pending?.state).toBe('pending');
     expect(pending?.toolName).toBe('Bash');
-    expect(pending?.toolInput['command']).toBe('touch probe-a.txt');
+    expect(pending?.toolInput['command']).toBe('touch a.txt');
     expect(pending?.suggestions).toHaveLength(2);
 
     const tool = ofKind(state.items, 'tool')[0];
@@ -180,10 +258,10 @@ describe('applyHookEvent на фикстурах проб', () => {
     expect(card?.state).toBe('elsewhere');
   });
 
-  it('p2: отказ Esc в терминале — следующий промпт снимает карточку, вызов отклонён', () => {
-    const { state } = replay('p2-permissions');
+  it('отказ Esc в терминале — следующий промпт снимает карточку, вызов отклонён', () => {
+    const { state } = replay('permissions');
     const tool = ofKind(state.items, 'tool').find(
-      (item) => item.input['command'] === 'touch probe-b.txt',
+      (item) => item.input['command'] === 'touch b.txt',
     );
     const card = ofKind(state.items, 'permission').find(
       (item) => item.toolUseId === tool?.toolUseId,
@@ -193,23 +271,23 @@ describe('applyHookEvent на фикстурах проб', () => {
     expect(card?.state).toBe('elsewhere');
   });
 
-  it('p2: Notification permission_prompt помечает ждущую карточку', () => {
-    const { state } = replay('p2-permissions');
+  it('Notification permission_prompt помечает ждущую карточку', () => {
+    const { state } = replay('permissions');
     const card = ofKind(state.items, 'permission').find(
-      (item) => item.toolInput['command'] === 'touch probe-c2.txt',
+      (item) => item.toolInput['command'] === 'touch d.txt',
     );
 
     expect(card?.notified).toBe(true);
   });
 
-  it('p2b: решения окна — allowed и denied, отказ отклоняет вызов', () => {
-    const { state, applied } = replay('p2b-hook-decisions');
+  it('решения окна — allowed и denied, отказ отклоняет вызов', () => {
+    const { state, applied } = replay('decisions');
     const cards = ofKind(state.items, 'permission');
 
     expect(applied).toEqual([true, true, true]);
     expect(cards.map((card) => card.state)).toEqual(['allowed', 'denied', 'allowed']);
     expect(cards[1]?.message).toBe(
-      'The user declined this command in the Parley window. Do not retry it.',
+      'Command declined.',
     );
     const denied = ofKind(state.items, 'tool').find(
       (item) => item.toolUseId === cards[1]?.toolUseId,
@@ -219,8 +297,8 @@ describe('applyHookEvent на фикстурах проб', () => {
     expect(ofKind(state.items, 'tool')[0]?.status).toBe('done');
   });
 
-  it('p4: вопрос, отвеченный в терминале, — elsewhere с ответом; отвеченный окном — answered', () => {
-    const { state, applied } = replay('p4-questions-plan');
+  it('вопрос, отвеченный в терминале, — elsewhere с ответом; отвеченный окном — answered', () => {
+    const { state, applied } = replay('questions');
     const questions = ofKind(state.items, 'question');
 
     expect(applied).toEqual([true]);
@@ -238,20 +316,20 @@ describe('applyHookEvent на фикстурах проб', () => {
     expect(ofKind(state.items, 'permission')).toHaveLength(0);
   });
 
-  it('p4: план — карточка с текстом плана', () => {
-    const { state } = replay('p4-questions-plan');
+  it('план — карточка с текстом плана', () => {
+    const { state } = replay('questions');
     const plans = ofKind(state.items, 'plan');
 
     expect(plans).toHaveLength(1);
     expect(plans[0]?.plan).toBe(
-      '1. Create `hello.txt` in the project working directory.\n2. Write the single word `hi` as its contents.\n',
+      '1. Create a file.\n2. Write hi.\n',
     );
-    expect(plans[0]?.planFilePath).toBe('~/.claude/plans/make-a-two-line-plan-bright-cerf.md');
+    expect(plans[0]?.planFilePath).toBe('/home/dev/plan.md');
     expect(plans[0]?.state).toBe('elsewhere');
   });
 
-  it('p5b: правка Edit даёт хунк -beta/+gamma', () => {
-    const { state } = replay('p5b-write');
+  it('правка Edit даёт хунк -beta/+gamma', () => {
+    const { state } = replay('write');
     const edit = ofKind(state.items, 'tool').find((item) => item.name === 'Edit');
     const write = ofKind(state.items, 'tool').find((item) => item.name === 'Write');
 
@@ -263,9 +341,9 @@ describe('applyHookEvent на фикстурах проб', () => {
     expect(write?.input['content']).toBe('alpha\nbeta\n');
   });
 
-  it('p3: шум — SubagentStop без типа и PostModelSwitch auto — не даёт элементов', () => {
+  it('шум — SubagentStop без типа и PostModelSwitch auto — не даёт элементов', () => {
     let noiseCount = 0;
-    for (const line of lines('p3-modes')) {
+    for (const line of lines('modes')) {
       const ev = line.ev;
       if (ev === undefined) continue;
       const noise =
@@ -278,14 +356,14 @@ describe('applyHookEvent на фикстурах проб', () => {
       expect(result.state.items).toEqual([]);
     }
     expect(noiseCount).toBeGreaterThan(0);
-    const { state } = replay('p3-modes');
+    const { state } = replay('modes');
     expect(ofKind(state.items, 'notice').some((item) => item.notice.type === 'model-switch')).toBe(
       false,
     );
   });
 
-  it('p3: /clear — конец сессии с причиной clear и новый старт', () => {
-    const { state } = replay('p3-modes');
+  it('/clear — конец сессии с причиной clear и новый старт', () => {
+    const { state } = replay('modes');
     const notices = ofKind(state.items, 'notice').map((item) => item.notice);
 
     expect(notices).toContainEqual({ type: 'session-end', reason: 'clear' });
@@ -293,23 +371,23 @@ describe('applyHookEvent на фикстурах проб', () => {
     expect(ofKind(state.items, 'text').every((item) => !item.streaming)).toBe(true);
   });
 
-  it('p3: промпт из очереди посреди хода — последний ответ встаёт в растущий текст, а не копией', () => {
-    const { state } = replay('p3-modes');
+  it('промпт из очереди посреди хода — последний ответ встаёт в растущий текст, а не копией', () => {
+    const { state } = replay('modes');
     const texts = ofKind(state.items, 'text').map((item) => item.text);
 
     expect(
-      texts.filter((text) => text.startsWith('1\n2\n3\n') && text.endsWith('\n30')),
+      texts.filter((text) => text === '1\n2\n3'),
     ).toHaveLength(1);
     expect(texts.filter((text) => text === 'queued')).toHaveLength(1);
   });
 
-  it('p6b: одна карточка агента Explore с одним вложенным Bash, после SubagentStop — done с текстом', () => {
-    const all = lines('p6b-subagents');
+  it('одна карточка агента Explore с одним вложенным Bash, после SubagentStop — done с текстом', () => {
+    const all = lines('agents');
     const stop = all.findIndex(
       (line) =>
         line.ev?.['hook_event_name'] === 'SubagentStop' && line.ev['agent_type'] === 'Explore',
     );
-    const { snapshots, state } = replay('p6b-subagents');
+    const { snapshots, state } = replay('agents');
 
     const running = ofKind(snapshots[stop - 1]?.items ?? [], 'agent');
     expect(running).toHaveLength(1);
@@ -321,21 +399,21 @@ describe('applyHookEvent на фикстурах проб', () => {
     const agent = agents[0] as FeedAgent;
     expect(agent.description).toBe('List project files');
     expect(agent.agentType).toBe('Explore');
-    expect(agent.agentId).toBe('ad2fe21e96ffde3ba');
-    expect(agent.model).toBe('claude-haiku-4-5-20251001');
+    expect(agent.agentId).toBe('agent-1');
+    expect(agent.model).toBe('haiku');
     expect(agent.children.map((child) => child.name)).toEqual(['Bash']);
     expect(agent.children[0]?.status).toBe('done');
     expect(agent.toolCount).toBe(1);
     expect(agent.status).toBe('done');
-    expect(agent.result).toMatch(/^Here's the complete listing/);
-    expect(agent.transcriptPath).toMatch(/subagents\/agent-ad2fe21e96ffde3ba\.jsonl$/);
+    expect(agent.result).toMatch(/^Found file.txt/);
+    expect(agent.transcriptPath).toMatch(/subagents\/agent-agent-1\.jsonl$/);
     expect(agent.durationMs).toBeGreaterThan(0);
     // Вложенный вызов живёт в карточке, а не в общем потоке.
     expect(ofKind(state.items, 'tool')).toHaveLength(0);
   });
 
-  it('p6b: пробуждение <task-notification> — notice со ссылкой на карточку, а не промпт', () => {
-    const { state } = replay('p6b-subagents');
+  it('пробуждение <task-notification> — notice со ссылкой на карточку, а не промпт', () => {
+    const { state } = replay('agents');
     const prompts = ofKind(state.items, 'prompt');
     const reported = ofKind(state.items, 'notice').find(
       (item) => item.notice.type === 'agent-reported',
@@ -344,15 +422,15 @@ describe('applyHookEvent на фикстурах проб', () => {
     expect(prompts).toHaveLength(1);
     expect(reported.notice).toEqual({
       type: 'agent-reported',
-      agentItemId: 'agent:toolu_01G5PVnKhULnEvCGM7JckFjn',
-      agentId: 'ad2fe21e96ffde3ba',
+      agentItemId: 'agent:agent-call',
+      agentId: 'agent-1',
       status: 'completed',
-      summary: 'Agent "List project files" finished',
+      summary: 'Files listed',
     });
   });
 
   it('порция MessageDisplay после Stop не дублирует ответ', () => {
-    for (const probe of ['p2-permissions', 'p5b-write', 'p6b-subagents']) {
+    for (const probe of ['permissions', 'write', 'agents']) {
       const { state } = replay(probe);
       const texts = ofKind(state.items, 'text');
       const turns = ofKind(state.items, 'turn');
@@ -366,13 +444,13 @@ describe('applyHookEvent на фикстурах проб', () => {
 });
 
 const PROBES = [
-  'p1-stream',
-  'p2-permissions',
-  'p2b-hook-decisions',
-  'p3-modes',
-  'p4-questions-plan',
-  'p5b-write',
-  'p6b-subagents',
+  'stream',
+  'permissions',
+  'decisions',
+  'modes',
+  'questions',
+  'write',
+  'agents',
 ] as const;
 
 const MODES: [string, (ev: Record<string, unknown>) => boolean][] = [
@@ -380,7 +458,7 @@ const MODES: [string, (ev: Record<string, unknown>) => boolean][] = [
   ['sparse', sparse],
 ];
 
-describe.each(MODES)('пробы в режиме «%s»: одинаковые ожидания', (_mode, filter) => {
+describe.each(MODES)('синтетические потоки в режиме «%s»: одинаковые ожидания', (_mode, filter) => {
   it.each(PROBES)('%s: после хода streams пуст, тексты закрыты, вызовы не running', (probe) => {
     const { state } = replay(probe, filter);
 
@@ -390,8 +468,8 @@ describe.each(MODES)('пробы в режиме «%s»: одинаковые о
     expect(ofKind(state.items, 'permission').every((card) => card.state !== 'pending')).toBe(true);
   });
 
-  it('p2b: решения окна — allowed и denied', () => {
-    const { state, applied } = replay('p2b-hook-decisions', filter);
+  it('решения окна — allowed и denied', () => {
+    const { state, applied } = replay('decisions', filter);
 
     expect(applied).toEqual([true, true, true]);
     expect(ofKind(state.items, 'permission').map((card) => card.state)).toEqual([
@@ -401,8 +479,8 @@ describe.each(MODES)('пробы в режиме «%s»: одинаковые о
     ]);
   });
 
-  it('p5b: хунк Edit и вход Write', () => {
-    const { state } = replay('p5b-write', filter);
+  it('хунк Edit и вход Write', () => {
+    const { state } = replay('write', filter);
     const edit = ofKind(state.items, 'tool').find((item) => item.name === 'Edit');
     const write = ofKind(state.items, 'tool').find((item) => item.name === 'Write');
 
@@ -414,18 +492,18 @@ describe.each(MODES)('пробы в режиме «%s»: одинаковые о
   });
 
   it('p1 и p3: тексты собраны целиком', () => {
-    const p1 = ofKind(replay('p1-stream', filter).state.items, 'text');
-    const p3 = ofKind(replay('p3-modes', filter).state.items, 'text').find(
-      (item) => item.messageId === '809d8b07-8854-47b1-a6f5-abb3c0b05939',
+    const p1 = ofKind(replay('stream', filter).state.items, 'text');
+    const p3 = ofKind(replay('modes', filter).state.items, 'text').find(
+      (item) => item.messageId === 'msg-ordered',
     );
 
     expect(p1).toHaveLength(1);
-    expect(p1[0]?.text.trimEnd().split('\n')).toHaveLength(12);
-    expect(p3?.text).toBe(Array.from({ length: 30 }, (_, i) => String(i + 1)).join('\n'));
+    expect(p1[0]?.text.trimEnd().split('\n')).toHaveLength(4);
+    expect(p3?.text).toBe(Array.from({ length: 3 }, (_, i) => String(i + 1)).join('\n'));
   });
 
-  it('p4: вопросы и план карточками', () => {
-    const { state } = replay('p4-questions-plan', filter);
+  it('вопросы и план карточками', () => {
+    const { state } = replay('questions', filter);
 
     expect(ofKind(state.items, 'question').map((card) => card.state)).toEqual([
       'elsewhere',
@@ -435,8 +513,8 @@ describe.each(MODES)('пробы в режиме «%s»: одинаковые о
     expect(ofKind(state.items, 'permission')).toHaveLength(0);
   });
 
-  it('p6b: агент с вложенным Bash закончен', () => {
-    const { state } = replay('p6b-subagents', filter);
+  it('агент с вложенным Bash закончен', () => {
+    const { state } = replay('agents', filter);
     const agents = ofKind(state.items, 'agent');
 
     expect(agents).toHaveLength(1);
@@ -446,24 +524,24 @@ describe.each(MODES)('пробы в режиме «%s»: одинаковые о
 });
 
 describe('полный поток: PreToolUse для всех инструментов', () => {
-  it('p2: обычный вызов running с PreToolUse, карточка разрешения знает свой вызов', () => {
-    const all = lines('p2-permissions');
+  it('обычный вызов running с PreToolUse, карточка разрешения знает свой вызов', () => {
+    const all = lines('permissions');
     const request = all.findIndex((line) => line.ev?.['hook_event_name'] === 'PermissionRequest');
-    const { snapshots } = replay('p2-permissions');
+    const { snapshots } = replay('permissions');
     const items = snapshots[request]?.items ?? [];
 
     expect(ofKind(items, 'tool')[0]?.status).toBe('running');
     expect(ofKind(items, 'permission')[0]?.toolUseId).toBe(ofKind(items, 'tool')[0]?.toolUseId);
   });
 
-  it('p2b: отказ окна отклоняет вызов сразу после решения', () => {
-    const all = lines('p2b-hook-decisions');
+  it('отказ окна отклоняет вызов сразу после решения', () => {
+    const all = lines('decisions');
     const deny = all.findIndex(
       (line) =>
         line.decisionFor === 'PermissionRequest' &&
         (line.decision?.hookSpecificOutput['decision'] as { behavior: string }).behavior === 'deny',
     );
-    const { snapshots } = replay('p2b-hook-decisions');
+    const { snapshots } = replay('decisions');
     const items = snapshots[deny]?.items ?? [];
     const card = ofKind(items, 'permission').find((item) => item.state === 'denied');
 
@@ -475,8 +553,8 @@ describe('полный поток: PreToolUse для всех инструмен
 });
 
 describe('режим sparse: PreToolUse только для вопроса и плана', () => {
-  it('p2: вызов заводит PostToolUse, карточка без вызова снимается им же', () => {
-    const { state } = replay('p2-permissions', sparse);
+  it('вызов заводит PostToolUse, карточка без вызова снимается им же', () => {
+    const { state } = replay('permissions', sparse);
     const tools = ofKind(state.items, 'tool');
     const cards = ofKind(state.items, 'permission');
 
@@ -487,19 +565,19 @@ describe('режим sparse: PreToolUse только для вопроса и п
     expect(cards[0]?.toolUseId).toBe(tools[0]?.toolUseId);
   });
 
-  it('p6b: карточку агента заводит PostToolUse(Agent), вложенный Bash всё равно в ней', () => {
-    const { state } = replay('p6b-subagents', sparse);
+  it('карточку агента заводит PostToolUse(Agent), вложенный Bash всё равно в ней', () => {
+    const { state } = replay('agents', sparse);
     const agents = ofKind(state.items, 'agent');
 
     expect(agents).toHaveLength(1);
-    expect(agents[0]?.agentId).toBe('ad2fe21e96ffde3ba');
+    expect(agents[0]?.agentId).toBe('agent-1');
     expect(agents[0]?.description).toBe('List project files');
     expect(agents[0]?.children.map((child) => child.name)).toEqual(['Bash']);
     expect(agents[0]?.status).toBe('done');
   });
 
-  it('p4: вопрос и план по-прежнему карточками', () => {
-    const { state } = replay('p4-questions-plan', sparse);
+  it('вопрос и план по-прежнему карточками', () => {
+    const { state } = replay('questions', sparse);
 
     expect(ofKind(state.items, 'question').map((card) => card.state)).toEqual([
       'elsewhere',

@@ -57,13 +57,13 @@ http
       else if (mode === 'mcpdirect' && nTool === 0) call = ['mcp__parley__echo', { text: 'hi' }];
       else if (mode === 'shellflow' && nTool === 0) call = ['run_shell_command', { command: 'echo hi', is_background: false, description: 'x' }];
       else if (mode === 'askflow' && nTool === 0) call = ['ask_user_question', { questions: [{
-        header: 'Провайдер',
-        question: 'В сессии какого провайдера терминал показал этот выбор (Trust/Approve Once…, Auto/Single Mode, отмена), а чат — нет?',
+        header: 'Drink',
+        question: 'Which drink should the example run prepare, given that this question line is long enough to fill most of the panel?',
         options: [
-          { label: 'Qwen Code', description: 'Диалоги Qwen 0.27.2: «Yes, allow once / Always allow … in this project / for this user / No, suggest changes». Фикс s-696 сегодня есть, но не смержен в вашу сборку.' },
-          { label: 'Kimi Code', description: 'Меню Kimi 2.8.1: «Approve once / Approve for this session / Reject …» и trust-экран. Распознаватель закреплён за формой 2.7.3.' },
-          { label: 'Codex', description: 'Экраны Codex 0.166: одобрения команд/патчей, hooks/folder trust.' },
-          { label: 'Claude Code', description: 'Промпты Claude Code (trust folder, permissions).' },
+          { label: 'Tea', description: 'A long description of the first option, long enough to wrap onto the next row of the panel, so that the parser has to read two rows.' },
+          { label: 'Coffee', description: 'A second description that fits on one row.' },
+          { label: 'Cocoa', description: 'A third description.' },
+          { label: 'Juice', description: 'A fourth description.' },
         ],
         multiSelect: false,
       }] }];

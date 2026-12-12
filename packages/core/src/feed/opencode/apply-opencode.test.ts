@@ -11,10 +11,30 @@ const dir = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__');
 const messages = (name: string): unknown[] => (JSON.parse(readFileSync(join(dir, name), 'utf8')) as { data: unknown[] }).data;
 const main = messages('messages-main.json');
 const mail = messages('messages-mail.json');
-// Recordings of the mock lab (tools/opencode-mock-lab/recorded): newest first, as the API lists them.
-const labTurn = messages('lab-turn.json');
-const labExecuteError = messages('lab-execute-error.json');
-const labModelError = messages('lab-model-error.json');
+// Handwritten newest-first lists exercise sorting, mail and both failure paths.
+const at = Date.parse('2030-01-01T00:00:00.000Z');
+const message = (id: string, offset: number, type: string, extra: Record<string, unknown> = {}) =>
+  ({ id, time: { created: at + offset, completed: at + offset }, type, ...extra });
+const toolPart = (id: string, name: string, input: Record<string, unknown>, text: string, metadata = {}) =>
+  ({ type: 'tool', id, name, state: { status: 'completed', input, content: [{ type: 'text', text }], metadata } });
+const inbox = JSON.stringify({ messages: [{ id: 'm-1', from: 's-1', at: '2030-01-01T00:00:00.000Z', text: 'Please review', kind: 'note', room: null }] });
+const turn = [
+  message('msg-5', 4000, 'idle', { outcome: 'succeeded' }),
+  message('msg-4', 3000, 'assistant', { content: [{ type: 'text', text: 'Finished' }] }),
+  message('msg-3', 2000, 'assistant', { content: [toolPart('call-2', 'execute', { code: 'return await tools.parley.check_inbox({})' }, inbox)] }),
+  message('msg-2', 1000, 'assistant', { content: [toolPart('call-1', 'shell', { command: 'echo hi' }, 'hi')] }),
+  message('msg-1', 0, 'user', { text: 'Check inbox' }),
+];
+const executeError = [
+  message('msg-3', 2000, 'idle', { outcome: 'succeeded' }),
+  message('msg-2', 1000, 'assistant', { content: [toolPart('call-1', 'execute', { code: 'throw new Error("test failure")' }, 'Error: test failure', { error: true })] }),
+  message('msg-1', 0, 'user', { text: 'Try execute' }),
+];
+const modelError = [
+  message('msg-3', 2000, 'idle', { outcome: 'failed', error: { type: 'provider.invalid-request', message: 'Test model failure' } }),
+  message('msg-2', 1000, 'assistant', { content: [], finish: 'error' }),
+  message('msg-1', 0, 'user', { text: 'Try model' }),
+];
 
 describe('opencode messages: main fixture', () => {
   const { state, cursor } = feedFromOpencodeMessages(main);
@@ -58,7 +78,7 @@ describe('opencode messages: main fixture', () => {
 });
 
 describe('opencode messages: idempotence', () => {
-  it.each([['main', main], ['mail', mail], ['lab turn', labTurn], ['lab execute error', labExecuteError], ['lab model error', labModelError]])('applying the %s list twice changes nothing', (_n, list) => {
+  it.each([['main', main], ['mail', mail], ['turn', turn], ['execute error', executeError], ['model error', modelError]])('applying the %s list twice changes nothing', (_n, list) => {
     const first = applyOpencodeMessages(emptyFeedState(), list, emptyOpencodeCursor());
     const second = applyOpencodeMessages(first.update.state, list, first.cursor);
     expect(second.update.state).toEqual(first.update.state);
@@ -120,9 +140,9 @@ describe('opencode messages: mail from Code Mode', () => {
   });
 });
 
-describe('opencode messages: recordings of the mock lab', () => {
+describe('opencode messages: synthetic turns', () => {
   it('builds the turn oldest first from a newest-first list: prompt, shell, execute with mail, text, turn', () => {
-    const { state } = feedFromOpencodeMessages(labTurn);
+    const { state } = feedFromOpencodeMessages(turn);
     expect(state.items.map((i) => i.kind)).toEqual(['prompt', 'tool', 'tool', 'mail', 'text', 'turn']);
     const tools = state.items.filter((i): i is FeedTool => i.kind === 'tool');
     expect(tools.map((t) => [t.name, t.status])).toEqual([['shell', 'done'], ['execute', 'done']]);
@@ -133,15 +153,15 @@ describe('opencode messages: recordings of the mock lab', () => {
   });
 
   it('a throwing execute (completed with metadata.error) is a failed tool and gives no mail', () => {
-    const { state } = feedFromOpencodeMessages(labExecuteError);
+    const { state } = feedFromOpencodeMessages(executeError);
     const tool = state.items.find((i): i is FeedTool => i.kind === 'tool')!;
     expect(tool).toMatchObject({ status: 'failed' });
-    expect(tool.response?.text).toBe('Error: boom from execute');
+    expect(tool.response?.text).toBe('Error: test failure');
     expect(state.items.some((i) => i.kind === 'mail')).toBe(false);
   });
 
   it('a failed model turn closes with the prompt and no assistant text', () => {
-    const { state } = feedFromOpencodeMessages(labModelError);
+    const { state } = feedFromOpencodeMessages(modelError);
     expect(state.items.map((i) => i.kind)).toEqual(['prompt', 'turn']);
   });
 });

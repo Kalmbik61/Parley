@@ -255,7 +255,7 @@ describe('answerCards', () => {
     const card = { id: 'c-2', kind: 'folder-trust', state: 'pending', folder: '/tmp/mtb-work-x/project' };
     expect(answerCards([card], ctx)[0]?.decide).toEqual({ id: 'c-2', decision: 'allow' });
     expect(answerCards([card], { ...ctx, trustCopies: false })).toEqual([]);
-    expect(answerCards([{ ...card, folder: '/Users/someone/project' }], ctx)).toEqual([]);
+    expect(answerCards([{ ...card, folder: '/home/dev/project' }], ctx)).toEqual([]);
   });
   it('leaves decided cards and other kinds alone', () => {
     expect(answerCards([{ id: 'c-3', kind: 'project-mcp', state: 'denied' }, { id: 'c-4', kind: 'agent-switch', state: 'pending' }], ctx)).toEqual([]);
@@ -298,30 +298,56 @@ describe('trust screen of Claude Code 2.1.322', () => {
   });
 });
 
-describe('Codex 0.166 rollout of the pilot (trimmed real log, scenario W)', () => {
-  const rollout = readFileSync(new URL('./fixtures/codex-rollout-w-pilot.jsonl', import.meta.url), 'utf8');
+describe('synthetic Codex rollout for scenario W', () => {
+  const exec = (id: string, input: string) => ({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: id, input } });
+  const wait = (id: string) => ({ type: 'response_item', payload: { type: 'function_call', name: 'wait', call_id: id, arguments: '{"cell_id":"cell-1"}' } });
+  const output = (id: string, text: string) => ({ type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: id, output: text } });
+  const token = (total: number, input: number, cached: number, out: number) => ({
+    type: 'event_msg', payload: { type: 'token_count', info: {
+      total_token_usage: { total_tokens: total },
+      last_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: out },
+    } },
+  });
+  const rollout = lines(
+    { type: 'event_msg', timestamp: '2030-01-01T00:00:00.000Z', payload: { type: 'task_started' } },
+    exec('call-map', 'text(await tools.mcp__parley__get_map({}));'),
+    exec('call-ready', 'await tools.mcp__parley__send_message({to:"human",text:"ready"});'),
+    token(15, 10, 0, 5),
+    token(15, 10, 0, 5), // Repeated cumulative total is not another response.
+    exec('call-inbox', 'text(await tools.mcp__parley__wait_for({target:"inbox"}));'),
+    output('call-inbox', 'Script running with cell ID cell-1'),
+    wait('call-poll-1'),
+    output('call-poll-1', 'Script running with cell ID cell-1'),
+    wait('call-poll-2'),
+    output('call-poll-2', 'Script completed'),
+    exec('call-answers', [
+      ...['42', '58', '74'].map((text) => `await tools.mcp__parley__send_message({to:"human",text:"${text}"});`),
+      'await tools.mcp__parley__report({status:"done",summary:"Finished"});',
+    ].join('\n')),
+    token(40, 20, 10, 5),
+    { type: 'event_msg', timestamp: '2030-01-01T00:00:20.000Z', payload: { type: 'task_complete' } },
+  );
   const metrics = parseCodexRollout(rollout);
 
   it('counts Parley calls from the exec scripts and keeps exec and wait as their own counters', () => {
     expect(metrics.toolCalls).toEqual({
-      exec: 10, wait: 11, mcp__parley__get_map: 1, mcp__parley__send_message: 4, mcp__parley__wait_for: 4, mcp__parley__report: 1,
+      exec: 4, wait: 2, mcp__parley__get_map: 1, mcp__parley__send_message: 4, mcp__parley__wait_for: 1, mcp__parley__report: 1,
     });
     expect(metrics.sentTexts).toEqual(['ready', '42', '58', '74']);
     expect(metrics.reported).toBe(true);
     expect(metrics.checkInboxCalls).toBe(0);
   });
   it('counts wait polls of a running cell and scripts that yielded one', () => {
-    expect(metrics.waitPolls).toBe(9);
-    expect(metrics.yieldedCells).toBe(2);
+    expect(metrics.waitPolls).toBe(1);
+    expect(metrics.yieldedCells).toBe(1);
   });
   it('counts one response per token_count and takes the turn end from task_complete', () => {
-    expect(metrics.responses).toBe(22);
+    expect(metrics.responses).toBe(2);
     expect(metrics.turnsCompleted).toBe(1);
     expect(metrics.lastCompleteMs).toBeGreaterThan(metrics.firstStartMs as number);
-    expect(metrics.tokens.cacheWrite).toBe(0);
-    expect(metrics.tokens.input + metrics.tokens.cacheRead).toBe(456029 - metrics.tokens.output);
+    expect(metrics.tokens).toEqual({ input: 10 + 10, cacheRead: 10, cacheWrite: 0, output: 5 + 5 });
   });
-  it('judges the pilot answers correct', () => {
+  it('judges the scenario answers correct', () => {
     expect(judgeAnswers(buildScenario('W'), metrics).correct).toBe(true);
   });
   it('reads several Parley calls in one script, single quotes, and an unquoted text as no text', () => {
@@ -334,21 +360,34 @@ describe('Codex 0.166 rollout of the pilot (trimmed real log, scenario W)', () =
   it('re-parses a row the harness stopped at the time limit: completed, wall time from the rollout, original outcome kept', () => {
     const row = {
       id: 'x', arm: 'baseline', provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium', scenario: 'W', run: 1, outcome: 'time-limit', correct: false,
-      problems: ['no message with 42 (in order)'], responses: 22, toolCalls: { exec: 10 }, checkInboxCalls: 0, backgroundedResults: 0, tokens: null,
+      problems: ['no message with 42 (in order)'], responses: 2, toolCalls: { exec: 4 }, checkInboxCalls: 0, backgroundedResults: 0, tokens: null,
       weightedCost: null, wallSeconds: 900, lettersSentAtSeconds: [], providerSessionId: null, log: null, mcpServersListed: [], screen: null, consentAnswers: [], repo: '/r', startedAt: 'now',
     } as RunRow;
     const next = reparseRow(row, rollout);
     expect(next.outcome).toBe('completed');
     expect(next.correct).toBe(true);
-    expect(next.wallSeconds).toBe(345);
+    expect(next.wallSeconds).toBe(20);
     expect(next.problems[0]).toContain('recorded time-limit after 900 s');
-    expect(next.waitPolls).toBe(9);
+    expect(next.waitPolls).toBe(1);
   });
 });
 
 describe('Codex hooks review screen', () => {
-  const screen = readFileSync(new URL('./fixtures/codex-hooks-review-screen.txt', import.meta.url), 'utf8');
-  it('is recognised from the real screen text', () => {
+  // Synthetic screen: cursor moves drop the blanks of the unselected rows; lines keep trailing blanks and `\r`.
+  const screen = [
+    '  Hooks need review',
+    '  1 hook is new or changed.',
+    ' Hooks can run outside the sandbox after you trust them.',
+    ' ',
+    '› 1. Review hooks          ',
+    ' 2.Trustallandcontinue',
+    " 3.Continuewithouttrusting(hookswon'trun)",
+    ' ',
+    ' enter confirm · esc skip          ',
+    '',
+    '',
+  ].join('\r\n');
+  it('is recognised from the screen text', () => {
     expect(isHooksReview(screen)).toBe(true);
     expect(isHooksReview('Trust this folder?\n1. Trust and continue\nesc quit')).toBe(false);
     expect(isHooksReview(cleanScreen(screen))).toBe(true);

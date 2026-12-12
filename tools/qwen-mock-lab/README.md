@@ -32,7 +32,7 @@ export OPENAI_API_KEY=mock OPENAI_MODEL=mock-model
 export OPENAI_BASE_URL=http://127.0.0.1:$(cat $W/mock.log.port)/v1
 export QWEN_CODE_SYSTEM_SETTINGS_PATH=$W/settings.json
 cd $W/proj
-ID=11111111-1111-4111-8111-111111111111
+ID=00000000-0000-4000-8000-000000000001
 
 # 1. headless, MCP flow, approvals bypassed. Parley runs qwen with tool search off, so use "mcpdirect"
 #    (direct mcp__parley__echo call); "mcpflow" is for runs with tool search on (tool_search -> tool_call)
@@ -50,7 +50,7 @@ Observe: `$W/hook.log` (command-hook payloads), `$W/http.log` (http-hook POSTs w
 `$QWEN_HOME/projects/<cwd with non-alphanumerics -> "-">/chats/$ID.jsonl` (transcript, appended by steps 2 and 3).
 
 Never point `HOME`/`QWEN_HOME` at the real `~/.qwen`. Stop the background servers when done (`kill %1 %2`).
-Fixtures in `packages/core/src/feed/qwen/__fixtures__/` were produced from these runs and sanitized.
+Tests in `packages/core/src/feed/qwen/` use small handwritten synthetic examples; do not commit recordings from these runs.
 
 ## Observed with qwen 0.27.2 (one run of the steps above)
 

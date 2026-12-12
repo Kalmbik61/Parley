@@ -179,7 +179,7 @@ describe('openEvents: поля агента и фоновых задач', () =>
     const [event] = await read(
       raw({
         hook_event_name: 'SubagentStart',
-        agent_id: 'a4a0fb93b5a2dbaf7',
+        agent_id: 'a0000000000000001',
         agent_type: 'general-purpose',
         transcript_path: '/home/u/.claude/projects/p/sess.jsonl',
         session_id: 'sess',
@@ -188,7 +188,7 @@ describe('openEvents: поля агента и фоновых задач', () =>
 
     expect(event).toMatchObject({
       name: 'SubagentStart',
-      agentId: 'a4a0fb93b5a2dbaf7',
+      agentId: 'a0000000000000001',
       agentType: 'general-purpose',
       transcriptPath: '/home/u/.claude/projects/p/sess.jsonl',
       backgroundTasks: null,
@@ -232,11 +232,11 @@ describe('openEvents: поля агента и фоновых задач', () =>
         hook_event_name: 'Stop',
         background_tasks: [
           {
-            id: 'a4a0fb93b5a2dbaf7',
+            id: 'a0000000000000001',
             type: 'subagent',
             status: 'running',
             agent_type: 'general-purpose',
-            description: 'Orca mobile app research',
+            description: 'Sample app research',
           },
           { id: 'b2', type: 'subagent', status: 'completed', agent_type: '', description: '' },
         ],
@@ -245,11 +245,11 @@ describe('openEvents: поля агента и фоновых задач', () =>
 
     expect(event?.backgroundTasks).toEqual([
       {
-        id: 'a4a0fb93b5a2dbaf7',
+        id: 'a0000000000000001',
         type: 'subagent',
         status: 'running',
         agentType: 'general-purpose',
-        description: 'Orca mobile app research',
+        description: 'Sample app research',
       },
       { id: 'b2', type: 'subagent', status: 'completed', agentType: null, description: null },
     ]);

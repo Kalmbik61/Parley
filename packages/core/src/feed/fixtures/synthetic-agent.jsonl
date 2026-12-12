@@ -1,0 +1,4 @@
+{"type":"user","uuid":"record-1","timestamp":"2030-01-01T00:00:01.000Z","sessionId":"sess-1","cwd":"/work/project","message":{"role":"user","content":"List files."}}
+{"type":"assistant","uuid":"record-2","timestamp":"2030-01-01T00:00:02.000Z","sessionId":"sess-1","cwd":"/work/project","message":{"role":"assistant","content":[{"type":"tool_use","id":"child-call","name":"Bash","input":{"command":"ls"}}],"id":"msg-2"}}
+{"type":"user","uuid":"record-3","timestamp":"2030-01-01T00:00:03.000Z","sessionId":"sess-1","cwd":"/work/project","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"child-call","content":"ok","is_error":false}]},"toolUseResult":{"stdout":"file.txt"}}
+{"type":"assistant","uuid":"record-4","timestamp":"2030-01-01T00:00:04.000Z","sessionId":"sess-1","cwd":"/work/project","message":{"role":"assistant","content":[{"type":"text","text":"Found file.txt"}],"id":"msg-4"}}

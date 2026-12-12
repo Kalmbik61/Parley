@@ -37,7 +37,7 @@ The custom run configures `[model.lab]` with `base_url`, `api_backend =
 [official settings reference](https://docs.x.ai/build/settings/reference#modelid).
 The probe writes test files and CLI logs under disposable scratch. The
 script asserts expected outcomes and emits frames to stdout even on a failed run
-for diagnosis. Use captures from successful runs as fixtures.
+for diagnosis. Do not commit captures as fixtures; write small synthetic examples in the tests.
 
 Fixtures use a JSONL envelope with `connection`, `direction` (`to-cli` or
 `from-cli`) and the existing JSON-RPC `message`. Scratch paths, the vendor build path, binary-side UUIDs, hostname, time fields and the loopback port are normalized. Model labels,
@@ -90,12 +90,13 @@ sign-in Terminal and leave a shared live TUI unverified until the same-ID,
 live-update and input-handoff smoke succeeds.
 
 
-## Captured wire shapes
+## Observed wire shapes
 
-[`clean-macos-arm64.jsonl`](fixtures/clean-macos-arm64.jsonl) has the complete
-18-frame keyless exchange. [`custom-model-macos-arm64.jsonl`](fixtures/custom-model-macos-arm64.jsonl)
-has 258 frames from the real CLI with scripted inference. Its `restart`
-connection is a new process using the same disposable home and session ID.
+No recording of the CLI is kept in the repository.
+`packages/host/src/feed/feed-service-grok.test.ts` builds a sequence of frames
+by hand in the shape the table below describes. The table lists what a run with
+scripted inference showed. Its restart was a new process using the same
+disposable home and session ID.
 
 | Scenario | Observed with the local model |
 | --- | --- |
@@ -120,9 +121,9 @@ not a new run against a Claude account. All 147 baseline tests passed across `pa
 | Scenario | Claude Code baseline | Grok evidence |
 | --- | --- | --- |
 | Two turns and reopen | Transcript reducer preserves separate user turns and tool identity rather than duplicating them on replay. | See custom model run and fresh-process resume. Validate Parley replay and dedup separately. |
-| Permission denied and allowed | `p2-permissions` holds a matching tool card and applies a decision to the pending hook. | See `session/request_permission`, dynamic option IDs and the two scratch file outcomes. |
-| Structured question | `p4-questions-plan` captures `AskUserQuestion`, options and answers, including a decision made elsewhere. | Use the native reverse request, not its mirrored tool card. |
-| Plan preview and mode | `p4-questions-plan` captures `ExitPlanMode` plan text separately from a regular permission. | Treat progress, the approval request and current-mode updates independently. |
+| Permission denied and allowed | Synthetic Claude hook examples hold a matching tool card and apply a decision to the pending hook. | See `session/request_permission`, dynamic option IDs and the two scratch file outcomes. |
+| Structured question | Synthetic Claude hook examples capture `AskUserQuestion`, options and answers, including a decision made elsewhere. | Use the native reverse request, not its mirrored tool card. |
+| Plan preview and mode | Synthetic Claude hook examples capture `ExitPlanMode` plan text separately from a regular permission. | Treat progress, the approval request and current-mode updates independently. |
 | First-turn MCP and room addressing | Claude mail fixtures cover inline mail and public/actor identity. `packages/desktop/e2e/room-decision.spec.ts` defines the room proposal contract separately. | Local MCP is a fixed marker, not the Parley room tool. Verify Parley actor identity, one delivery and room privacy independently. |
 | Cancel or late click | Pending-hook tests exercise per-request settlement and expiry. | The model cancellation is observed in ACP. Stale clicks, competing views and exact-once decisions are Parley's responsibility. |
 

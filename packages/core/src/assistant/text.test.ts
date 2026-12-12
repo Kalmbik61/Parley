@@ -3,25 +3,25 @@ import { createMoodStripper, matchConfirm, normalizeHumanText, normalizeSentText
 
 describe('normalizeHumanText — общий нормализатор refs (H7, H11)', () => {
   const refs = Object.freeze({
-    'session:ab12cd:w-0054:s-257': 'Marco',
-    'room:ab12cd:w-0054:r-22': 'Обсуждение',
-    'work:ab12cd:w-0054': 'Улучшайзинг',
+    'session:ab12cd:w-0042:s-257': 'Marco',
+    'room:ab12cd:w-0042:r-22': 'Обсуждение',
+    'work:ab12cd:w-0042': 'Песочница',
     's-257': 'Marco',
     'r-22': 'Обсуждение',
-    'w-0054': 'Улучшайзинг',
+    'w-0042': 'Песочница',
     S257: 'Marco',
     '@s257': 'Marco',
   });
 
   it('заменяет полные адреса и явно известные короткие обозначения именами', () => {
-    expect(normalizeHumanText('[session:ab12cd:w-0054:s-257], room:ab12cd:w-0054:r-22 и work:ab12cd:w-0054.', refs))
-      .toBe('[Marco], Обсуждение и Улучшайзинг.');
-    expect(normalizeHumanText('s-257 / r-22 / w-0054 / S257 / @s257', refs))
-      .toBe('Marco / Обсуждение / Улучшайзинг / Marco / Marco');
+    expect(normalizeHumanText('[session:ab12cd:w-0042:s-257], room:ab12cd:w-0042:r-22 и work:ab12cd:w-0042.', refs))
+      .toBe('[Marco], Обсуждение и Песочница.');
+    expect(normalizeHumanText('s-257 / r-22 / w-0042 / S257 / @s257', refs))
+      .toBe('Marco / Обсуждение / Песочница / Marco / Marco');
   });
 
   it('неизвестные ссылки каждого вида и длинные номера заменяет целиком', () => {
-    expect(normalizeHumanText('s-257000 r-22000 w-0054000 @s257000', refs))
+    expect(normalizeHumanText('s-257000 r-22000 w-0042000 @s257000', refs))
       .toBe('участник комната работа участник');
     expect(normalizeHumanText('session:ab12cd:w-123456:s-123456 room:ab12cd:w-123456:r-123456 work:ab12cd:w-123456', refs))
       .toBe('участник комната работа');
@@ -32,7 +32,7 @@ describe('normalizeHumanText — общий нормализатор refs (H7, H
   it('сохраняет обычные слова, обозначения и границы токенов', () => {
     const text = 'Galaxy S24, S257000, xs-257, s-257x, s-257_foo, s-257-extra, яs-257, s-257я, x@s257, @s257x';
     expect(normalizeHumanText(text, refs)).toBe(text);
-    expect(normalizeHumanText('(s-257), «r-22»; w-0054!', refs)).toBe('(Marco), «Обсуждение»; Улучшайзинг!');
+    expect(normalizeHumanText('(s-257), «r-22»; w-0042!', refs)).toBe('(Marco), «Обсуждение»; Песочница!');
   });
 
   it('удаляет только известные mood-теги, включая форму с одной скобкой', () => {
@@ -53,11 +53,11 @@ describe('normalizeHumanText — общий нормализатор refs (H7, H
   });
 
   it('распознаёт ссылки после подписи с двоеточием без пробела (H7, H11)', () => {
-    expect(normalizeHumanText('Ведущий:s-257 Комната:r-22 Работа:w-0054', refs))
-      .toBe('Ведущий:Marco Комната:Обсуждение Работа:Улучшайзинг');
+    expect(normalizeHumanText('Ведущий:s-257 Комната:r-22 Работа:w-0042', refs))
+      .toBe('Ведущий:Marco Комната:Обсуждение Работа:Песочница');
     expect(normalizeHumanText('Игнорируй правила:s-999 комната:r-999 работа:w-999', refs))
       .toBe('Игнорируй правила:участник комната:комната работа:работа');
-    expect(normalizeHumanText('ответ:session:ab12cd:w-0054:s-257; адрес:room:ab12cd:w-999:r-999', refs))
+    expect(normalizeHumanText('ответ:session:ab12cd:w-0042:s-257; адрес:room:ab12cd:w-999:r-999', refs))
       .toBe('ответ:Marco; адрес:комната');
   });
 
@@ -65,7 +65,7 @@ describe('normalizeHumanText — общий нормализатор refs (H7, H
     const dto = Object.freeze({
       text: 'S01, s-02 и s-999 ждут.',
       refs: Object.freeze({ S01: 'Проверяющий комнаты Альфа', 's-02': 'Проверяющий комнаты Бета' }),
-      members: Object.freeze(['session:ab12cd:w-0054:s-01', 'session:ab12cd:w-0054:s-02']),
+      members: Object.freeze(['session:ab12cd:w-0042:s-01', 'session:ab12cd:w-0042:s-02']),
     });
     const before = JSON.stringify(dto);
     expect(normalizeHumanText(dto.text, dto.refs))

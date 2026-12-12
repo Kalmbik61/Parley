@@ -75,11 +75,11 @@ describe('ChatToolbar — где человек: тег и ярлык сесси
   }
 
   it('подпись как в сайдбаре в обоих видах, полный текст в подсказке; переименование обновляет её', () => {
-    setUp('УЛУЧШАЙЗИНГ-ЛИД');
+    setUp('ПЕСОЧНИЦА-ЛИД');
     const { rerender } = render(<ChatToolbar workKey={KEY} tabId="terminal:s-38" view="chat" available provider="claude" />);
     const title = screen.getByTestId('chat-toolbar-title');
-    expect(title.textContent).toBe('S38 УЛУЧШАЙЗИНГ-ЛИД');
-    expect(title.title).toBe('S38 УЛУЧШАЙЗИНГ-ЛИД');
+    expect(title.textContent).toBe('S38 ПЕСОЧНИЦА-ЛИД');
+    expect(title.title).toBe('S38 ПЕСОЧНИЦА-ЛИД');
     // Обрезка многоточием и только свободное место: соседей подпись не теснит.
     expect(title.className).toContain('truncate');
     expect(title.className).toContain('min-w-0');
@@ -93,7 +93,7 @@ describe('ChatToolbar — где человек: тег и ярлык сесси
     expect(title.className).toContain('font-semibold');
     expect(screen.getByTestId('chat-toolbar-plate').querySelectorAll('svg')).toHaveLength(2);
     rerender(<ChatToolbar workKey={KEY} tabId="terminal:s-38" view="terminal" available provider="claude" />);
-    expect(screen.getByTestId('chat-toolbar-title').textContent).toBe('S38 УЛУЧШАЙЗИНГ-ЛИД');
+    expect(screen.getByTestId('chat-toolbar-title').textContent).toBe('S38 ПЕСОЧНИЦА-ЛИД');
 
     act(() => {
       useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/tmp/proj', sessions: [makeSession('s-38', 'новое имя')] })] });

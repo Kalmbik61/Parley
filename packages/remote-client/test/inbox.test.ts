@@ -10,7 +10,7 @@ describe('Inbox', () => {
       t: 'snapshot',
       snapshot: snap(1, [
         work('w-1', {
-          title: 'Улучшайзинг',
+          title: 'Песочница',
           messages: { direct: { total: 1, unread: 1 }, inline: 0 },
           sessions: [session('s-1'), session('s-2'), session('s-3'), session('s-4', { lifecycle: 'closed' })],
           rooms: [

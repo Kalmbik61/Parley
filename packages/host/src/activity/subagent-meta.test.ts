@@ -36,10 +36,10 @@ const metaFile = (id: string): string =>
 describe('readSubagentMeta', () => {
   it('читает agentType и description из <транскрипт без .jsonl>/subagents/agent-<id>.meta.json', async () => {
     await writeFile(
-      metaFile('a4a0fb93b5a2dbaf7'),
+      metaFile('a0000000000000001'),
       JSON.stringify({
         agentType: 'general-purpose',
-        description: 'Orca mobile app research',
+        description: 'Sample app research',
         requestNonInteractive: false,
         requestShape: 'x',
         spawnDepth: 1,
@@ -47,9 +47,9 @@ describe('readSubagentMeta', () => {
       }),
     );
 
-    expect(await readSubagentMeta(transcript, 'a4a0fb93b5a2dbaf7')).toEqual({
+    expect(await readSubagentMeta(transcript, 'a0000000000000001')).toEqual({
       agentType: 'general-purpose',
-      description: 'Orca mobile app research',
+      description: 'Sample app research',
     });
   });
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as screens from './screen.js';
 import { grokMenu } from '../grok/native-screen.js';
+import { grokScreen } from '../../test/grok-screens.js';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
 import type { HostContext } from '../context.js';
 import type { CodexSignal } from './codex-terminal.js';
@@ -712,8 +713,7 @@ it('stamps the submits of a native Grok terminal, from the host and from the hum
 });
 
 describe('the draft of a native Grok TUI', () => {
-  const frames = new URL('../grok/fixtures/screens/', import.meta.url);
-  const frame = async (name: string) => (await readFile(new URL(`${name}.txt`, frames), 'utf8')).split('\n').map((row) => row.trimEnd());
+  const frame = async (name: string) => grokScreen(name);
 
   /** A key typed on a screen: does the host take it for the start of an unsent message? */
   async function typed(rows: string[], key: string): Promise<boolean> {

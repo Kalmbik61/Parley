@@ -1,15 +1,6 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runUsage, streamAlarm, streamStart, turnLimitHit } from './stream-guard.js';
 import type { StreamAlarm } from './stream-guard.js';
-
-const FIXTURES = path.join(import.meta.dirname, '..', '..', 'test', 'fixtures', 'agent-run');
-
-/** Строки записанного потока; номер строки в сообщениях — с единицы, как в аудите. */
-function stream(name: string): string[] {
-  return readFileSync(path.join(FIXTURES, name), 'utf8').split('\n').filter((line) => line !== '');
-}
 
 function alarms(lines: string[]): { line: number; alarm: StreamAlarm }[] {
   const found: { line: number; alarm: StreamAlarm }[] = [];
@@ -36,7 +27,7 @@ function lineWhere(lines: string[], test: (event: Event) => boolean): string {
   return found;
 }
 
-const ADMITTED = ['claude-2.1.337.jsonl', 'claude-2.1.337-nested.jsonl', 'claude-2.1.337-turn-limit.jsonl'];
+const ADMITTED = ['main', 'nested', 'turn-limit'];
 const OWN = 'mcp__parley-agent__';
 
 const start = (extra: Record<string, unknown>) => JSON.stringify({ type: 'system', subtype: 'init', ...extra });
@@ -44,6 +35,60 @@ const blockStart = (block: Record<string, unknown>) =>
   JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: block }, parent_tool_use_id: null });
 const assistant = (content: unknown[], extra: Record<string, unknown> = {}) =>
   JSON.stringify({ type: 'assistant', message: { role: 'assistant', content }, parent_tool_use_id: null, ...extra });
+
+/** Синтетические потоки: только поля, читаемые сторожем и проверками ниже. */
+const init = () => start({ tools: [`${OWN}probe`, `${OWN}finish`], mcp_servers: [{ name: 'parley-agent' }] });
+const result = (subtype = 'success') => JSON.stringify({
+  type: 'result', subtype, usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 0.01,
+});
+const delta = JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Готово' } } });
+const STREAMS: Record<string, string[]> = {
+  main: [
+    init(),
+    blockStart({ type: 'tool_use', name: `${OWN}probe` }),
+    assistant([{ type: 'tool_use', name: `${OWN}probe` }]),
+    delta,
+    result(),
+  ],
+  nested: [
+    init(),
+    blockStart({ type: 'tool_use', name: `${OWN}read_file` }),
+    assistant([{ type: 'tool_use', name: `${OWN}read_file` }]),
+    delta,
+    result(),
+  ],
+  'turn-limit': [
+    init(),
+    blockStart({ type: 'tool_use', name: `${OWN}probe` }),
+    assistant([{ type: 'tool_use', name: `${OWN}probe` }]),
+    delta,
+    result('error_max_turns'),
+  ],
+  control: [
+    start({ tools: ['Read', 'Agent', `${OWN}finish`], mcp_servers: [{ name: 'parley-agent' }] }),
+    blockStart({ type: 'tool_use', name: 'Read' }),
+    assistant([{ type: 'tool_use', name: 'Read' }]),
+    JSON.stringify({ type: 'system', subtype: 'task_started' }),
+    JSON.stringify({ type: 'user', parent_tool_use_id: 'call-1' }),
+    assistant([{ type: 'text', text: 'Ответ' }], { parent_tool_use_id: 'call-1' }),
+    JSON.stringify({ type: 'system', subtype: 'status' }),
+    delta,
+    result(),
+  ],
+  'nested-control': [
+    JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'startup-check' }),
+    JSON.stringify({ type: 'system', subtype: 'hook_response', hook_name: 'startup-check' }),
+    init(),
+    delta,
+    result(),
+  ],
+};
+
+function stream(name: string): string[] {
+  const lines = STREAMS[name];
+  if (lines === undefined) throw new Error(`нет синтетического потока: ${name}`);
+  return lines;
+}
 
 describe('сторож потока: допущенные запуски', () => {
   it.each(ADMITTED)('%s: ни одной тревоги', (name) => {
@@ -58,7 +103,7 @@ describe('сторож потока: допущенные запуски', () =>
     expect(init.tools.every((tool: string) => tool.startsWith(OWN))).toBe(true);
   });
 
-  it.each([...ADMITTED, 'claude-2.1.337-control.jsonl'])('%s: streamStart истинно ровно на стартовой строке', (name) => {
+  it.each([...ADMITTED, 'control'])('%s: streamStart истинно ровно на стартовой строке', (name) => {
     const lines = stream(name);
     const starts = lines.flatMap((text, index) => (streamStart('claude', text) ? [index + 1] : []));
     expect(starts).toEqual([1]);
@@ -66,7 +111,7 @@ describe('сторож потока: допущенные запуски', () =>
 });
 
 describe('сторож потока: контроль со встроенными инструментами', () => {
-  const lines = stream('claude-2.1.337-control.jsonl');
+  const lines = stream('control');
 
   it('первая тревога — на стартовом событии, с первым чужим именем витрины', () => {
     const init = JSON.parse(lines[0]!);
@@ -114,7 +159,7 @@ describe('сторож потока: контроль со встроенным�
 });
 
 describe('сторож потока: события хуков', () => {
-  const lines = stream('claude-2.1.337-nested-control.jsonl');
+  const lines = stream('nested-control');
 
   it('первая тревога — на первой строке, имя из hook_name этой строки', () => {
     const first = JSON.parse(lines[0]!);
@@ -193,8 +238,8 @@ describe('сторож потока: чужие вызовы и формы вы�
 
   it('строка с parent_tool_use_id — субагент; null и пустая строка — нет', () => {
     const subagent: StreamAlarm = { kind: 'foreign-tool', name: 'subagent' };
-    expect(streamAlarm('claude', assistant([{ type: 'text', text: 'x' }], { parent_tool_use_id: 'toolu_1' }))).toEqual(subagent);
-    expect(streamAlarm('claude', JSON.stringify({ type: 'user', message: { content: [] }, parent_tool_use_id: 'toolu_1' }))).toEqual(subagent);
+    expect(streamAlarm('claude', assistant([{ type: 'text', text: 'x' }], { parent_tool_use_id: 'call-1' }))).toEqual(subagent);
+    expect(streamAlarm('claude', JSON.stringify({ type: 'user', message: { content: [] }, parent_tool_use_id: 'call-1' }))).toEqual(subagent);
     expect(streamAlarm('claude', JSON.stringify({ type: 'user', message: { content: [] }, parent_tool_use_id: 5 }))).toEqual(subagent);
     expect(streamAlarm('claude', JSON.stringify({ type: 'user', message: { content: [] }, parent_tool_use_id: null }))).toBeNull();
     expect(streamAlarm('claude', JSON.stringify({ type: 'user', message: { content: [] }, parent_tool_use_id: '' }))).toBeNull();
@@ -246,8 +291,8 @@ describe('сторож потока: витрина стартового соб�
 describe('сторож потока: серверы MCP стартового события', () => {
   const ours = { name: 'parley-agent', status: 'connected', source: 'dynamic' };
 
-  it('все четыре фикстуры перечисляют только наш сервер — тревоги от этого правила нет', () => {
-    for (const name of [...ADMITTED, 'claude-2.1.337-control.jsonl']) {
+  it('все четыре примера перечисляют только наш сервер — тревоги от этого правила нет', () => {
+    for (const name of [...ADMITTED, 'control']) {
       const init = JSON.parse(stream(name)[0]!);
       expect(init.mcp_servers.map((server: { name: string }) => server.name)).toEqual(['parley-agent']);
     }
@@ -287,7 +332,7 @@ describe('сторож потока: серверы MCP стартового с�
 });
 
 describe('расход и предел ходов', () => {
-  it.each([...ADMITTED, 'claude-2.1.337-control.jsonl'])('%s: расход читается из события result', (name) => {
+  it.each([...ADMITTED, 'control'])('%s: расход читается из события result', (name) => {
     const lines = stream(name);
     const results = lines.filter((text) => JSON.parse(text).type === 'result');
     expect(results).toHaveLength(1);
@@ -311,12 +356,12 @@ describe('расход и предел ходов', () => {
     expect(runUsage('claude', JSON.stringify({ type: 'assistant', usage: { input_tokens: 1 } }))).toBeNull();
   });
 
-  it('turnLimitHit истинно на завершающей строке фикстуры предела ходов и ложно на обычном завершении', () => {
-    const limit = stream('claude-2.1.337-turn-limit.jsonl');
+  it('turnLimitHit истинно на завершающей строке потока с пределом ходов и ложно на обычном завершении', () => {
+    const limit = stream('turn-limit');
     const hits = limit.flatMap((text, index) => (turnLimitHit('claude', text) ? [index + 1] : []));
     expect(hits).toEqual([limit.length]);
     expect(JSON.parse(limit[limit.length - 1]!).subtype).toBe('error_max_turns');
-    for (const name of ['claude-2.1.337.jsonl', 'claude-2.1.337-nested.jsonl', 'claude-2.1.337-control.jsonl']) {
+    for (const name of ['main', 'nested', 'control']) {
       const lines = stream(name);
       expect(lines.some((text) => turnLimitHit('claude', text))).toBe(false);
       expect(JSON.parse(lines[lines.length - 1]!).subtype).toBe('success');

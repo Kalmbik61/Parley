@@ -1,14 +1,11 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { recogniseCodexPrompt } from '@parley/core';
 import type { CodexPrompt } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
+import { codexScreen } from '../../../core/test/codex-screens.js';
 import { ANSWER_POLL_MS, ANSWER_STEP_MAX_MS, cleanAnswer, typeOwnAnswer } from './terminal-answer.js';
 
-const PROMPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../core/src/feed/codex/__fixtures__/prompts');
-const screenOf = (name: string): string[] => readFileSync(path.join(PROMPTS, `${name}.txt`), 'utf8').split('\n');
+const screenOf = codexScreen;
 const REF: SessionRef = { projectPath: '/proj', workId: 'w-1', sessionId: 's-01' };
 const DOWN = '\u001b[B';
 const TEXT = 'purple please';
@@ -200,10 +197,8 @@ describe('cleanAnswer', () => {
   });
 });
 
-// Live Codex 0.166.0 captures; provenance is in docs/research/codex-question-delivery-2026-12-04.
-it('replays the 2026-12-04 native notes answer without changing the supported protocol', async () => {
-  const capture = (name: string) => screenOf(`question-probe-2026-12-04-question-${name}-80x24`);
-  const screens = ['other-selected', 'notes-open', 'notes-typed', 'answered'].map(capture);
+it('walks the native notes answer through its four screens without changing the supported protocol', async () => {
+  const screens = ['question-other-selected-80x24', 'question-notes-open-80x24', 'question-notes-typed-80x24', 'question-answered-80x24'].map(screenOf);
   const writes: string[] = [];
   const expected = ['\t', TEXT, '\r'];
   let index = 0;

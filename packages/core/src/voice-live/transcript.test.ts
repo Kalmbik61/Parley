@@ -38,22 +38,22 @@ describe('TranscriptBuffer', () => {
   it('длинная реплика с паузами 1,5 и 1,4 с после ответа модели — весь текст от начала реплики', () => {
     const buffer = createTranscriptBuffer();
     buffer.push(frag('Old', 0, 500));
-    buffer.push(frag('Да, давай, напиши тогда', 5000, 6000));
-    buffer.push(frag(' ему, начинаем разработку', 7500, 8500));
-    buffer.push(frag(', обязательно скажи', 9900, 10_900));
+    buffer.push(frag('Первая часть примера', 5000, 6000));
+    buffer.push(frag(', потом вторая часть', 7500, 8500));
+    buffer.push(frag(', и в конце третья', 9900, 10_900));
     const afterReply = (fromMs: number, toMs: number) => fromMs <= 1000 && 1000 < toMs;
-    expect(buffer.collect(10_900, null, afterReply).text).toBe('Да, давай, напиши тогда ему, начинаем разработку, обязательно скажи');
+    expect(buffer.collect(10_900, null, afterReply).text).toBe('Первая часть примера, потом вторая часть, и в конце третья');
   });
 
   it('пробел на паузе не короче TURN_GAP_MS; без паузы склейка как есть', () => {
     const buffer = createTranscriptBuffer();
-    buffer.push(frag('. Тогда напиши', 0, 1000));
-    buffer.push(frag('в улучшайзинг', 2500, 3500));
-    expect(buffer.collect(3500, null).text).toBe('. Тогда напиши в улучшайзинг');
+    buffer.push(frag('. Затем открой', 0, 1000));
+    buffer.push(frag('в песочницу', 2500, 3500));
+    expect(buffer.collect(3500, null).text).toBe('. Затем открой в песочницу');
     const punct = createTranscriptBuffer();
-    punct.push(frag('Всё, хорошо понял', 0, 1000));
-    punct.push(frag('. Тогда напиши', 2500, 3500));
-    expect(punct.collect(3500, null).text).toBe('Всё, хорошо понял. Тогда напиши');
+    punct.push(frag('Это пример фразы', 0, 1000));
+    punct.push(frag('. Затем открой', 2500, 3500));
+    expect(punct.collect(3500, null).text).toBe('Это пример фразы. Затем открой');
     const joined = createTranscriptBuffer();
     joined.push(frag('Par', 0));
     joined.push(frag('ley', 200));

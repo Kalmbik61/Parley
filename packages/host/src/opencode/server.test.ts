@@ -10,7 +10,6 @@ import type { Log } from '../log.js';
 import { createOpencodeSupervisor, defaultLifeline, lstartOf, type OpencodeSupervisor, type PsRunner } from './server.js';
 
 const STUB = fileURLToPath(new URL('../../test/stub-opencode.mjs', import.meta.url));
-const LAB = fileURLToPath(new URL('../../../../tools/opencode-mock-lab/recorded/', import.meta.url));
 const SERVER_ENV = { OPENCODE_CONFIG_CONTENT: '{"autoupdate":false}', OPENCODE_DISABLE_AUTOUPDATE: '1' };
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -271,17 +270,6 @@ describe('exposure (O5 criteria 8–9)', () => {
     for (const page of ['/health', '/doc']) {
       const body = await (await fetch(`${server.url}${page}`)).text();
       for (const value of forbidden) expect(body).not.toContain(value);
-    }
-  });
-
-  it('the recorded /health and /doc bodies of the mock lab carry no session id, password, working directory or user name', async () => {
-    for (const name of ['health.head.txt', 'doc.head.txt']) {
-      const body = await readFile(path.join(LAB, name), 'utf8');
-      expect(body).toMatch(/<!doctype html>/i);
-      expect(body).not.toMatch(/ses_[A-Za-z0-9]/);
-      expect(body).not.toMatch(/OPENCODE_SERVER_PASSWORD|password/i);
-      expect(body).not.toContain(userInfo().username);
-      expect(body).not.toMatch(/\/Users\/|\/home\//);
     }
   });
 

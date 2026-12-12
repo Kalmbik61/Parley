@@ -14,34 +14,34 @@ const recordsOf = (name: string): QwenRecord[] =>
 const tools = (items: readonly FeedItem[]): FeedTool[] => items.filter((i): i is FeedTool => i.kind === 'tool');
 
 describe('qwen transcript: session-main', () => {
-  const { state, cursor } = feedFromQwenTranscript(recordsOf('session-main.jsonl'));
+  const { state, cursor } = feedFromQwenTranscript(recordsOf('synthetic-main.jsonl'));
 
   it('shows real user prompts', () => {
     const prompts = state.items.filter((i) => i.kind === 'prompt');
-    expect(prompts.map((p) => (p.kind === 'prompt' ? p.text : ''))).toEqual(['mcpflow', 'shellflow']);
+    expect(prompts.map((p) => (p.kind === 'prompt' ? p.text : ''))).toEqual(['Check tools', 'Check shell']);
   });
 
   it('shows assistant text and hides thinking', () => {
     const texts = state.items.flatMap((i) => (i.kind === 'text' ? [i.text] : []));
-    expect(texts).toContain('Hello from mock');
+    expect(texts).toContain('Tools checked');
     expect(texts).not.toContain('thinking about it');
   });
 
   it('shows the inner MCP name and arguments of the tool_call wrapper', () => {
-    const echo = tools(state.items).find((t) => t.toolUseId === 'call_1');
+    const echo = tools(state.items).find((t) => t.toolUseId === 'call-1');
     expect(echo).toMatchObject({ name: 'mcp__parley__echo', input: { text: 'hi' }, status: 'done' });
     expect(echo?.response?.text).toBe('echoed:hi');
   });
 
   it('keeps a plain tool under its own name', () => {
-    expect(tools(state.items).find((t) => t.toolUseId === 'call_0')).toMatchObject({ name: 'tool_search', status: 'done' });
-    const shell = tools(state.items).find((t) => t.toolUseId === 'call_s1');
+    expect(tools(state.items).find((t) => t.toolUseId === 'call-0')).toMatchObject({ name: 'tool_search', status: 'done' });
+    const shell = tools(state.items).find((t) => t.toolUseId === 'call-s1');
     expect(shell).toMatchObject({ name: 'run_shell_command', input: { command: 'echo hi' }, status: 'done' });
     expect(shell?.response?.text).toContain('Output: hi');
   });
 
   it('marks a failed tool call with its error text', () => {
-    const failed = tools(state.items).find((t) => t.toolUseId === 'call_e1');
+    const failed = tools(state.items).find((t) => t.toolUseId === 'call-e1');
     expect(failed).toMatchObject({ name: 'mcp__parley__echo', status: 'failed' });
     expect(failed?.response?.text).toBe('echo failed');
   });
@@ -57,11 +57,11 @@ describe('qwen transcript: session-main', () => {
   });
 
   it('keeps the latest usage', () => {
-    expect(cursor.usage).toEqual({ inputTokens: 20, outputTokens: 3, thoughtsTokens: 0, totalTokens: 23, cachedTokens: 0 });
+    expect(cursor.usage).toEqual({ inputTokens: 10, outputTokens: 5, thoughtsTokens: 0, totalTokens: 15, cachedTokens: 0 });
   });
 
   it('applying the same records twice gives the same items', () => {
-    const records = recordsOf('session-main.jsonl');
+    const records = recordsOf('synthetic-main.jsonl');
     const first = applyQwenRecords(emptyFeedState(), records, emptyQwenCursor());
     const second = applyQwenRecords(first.update.state, records, first.cursor);
     expect(second.update.state.items).toEqual(first.update.state.items);
@@ -69,7 +69,7 @@ describe('qwen transcript: session-main', () => {
 });
 
 describe('qwen transcript: session-resume', () => {
-  const { state } = feedFromQwenTranscript(recordsOf('session-resume.jsonl'));
+  const { state } = feedFromQwenTranscript(recordsOf('synthetic-resume.jsonl'));
 
   it('has both runs: two prompts, the shell call done, and a turn between them', () => {
     expect(state.items.filter((i) => i.kind === 'prompt')).toHaveLength(2);
@@ -81,7 +81,7 @@ describe('qwen transcript: session-resume', () => {
 
 describe('qwen transcript: robustness', () => {
   const rec = (type: string, extra: Record<string, unknown> = {}): QwenRecord =>
-    qwenRecordOf({ uuid: `u-${type}`, timestamp: '2026-11-11T13:00:00.000Z', type, ...extra }) as QwenRecord;
+    qwenRecordOf({ uuid: `u-${type}`, timestamp: '2030-01-01T13:00:00.000Z', type, ...extra }) as QwenRecord;
 
   it('counts unknown types and does not throw', () => {
     const { cursor, state } = feedFromQwenTranscript([rec('future_kind'), rec('future_kind'), rec('other')]);
@@ -108,7 +108,7 @@ describe('qwen transcript: robustness', () => {
 });
 
 describe('splitQwenChunk', () => {
-  const lines = read('session-main.jsonl').split('\n').filter(Boolean);
+  const lines = read('synthetic-main.jsonl').split('\n').filter(Boolean);
 
   it('keeps a partial last line for the next read', () => {
     const whole = lines.slice(0, 3).join('\n') + '\n';
