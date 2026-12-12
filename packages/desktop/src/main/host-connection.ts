@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks';
 import type { HostPaths } from '@parley/host';
 import {
   ASSISTANT_ACTIONS_FEATURE,
+  BROWSER_AGENT_CANCEL_FEATURE,
   BROWSER_AGENT_FEATURE,
   BROWSER_AGENT_OP_FEATURE,
   BROWSER_AGENT_OPS,
@@ -460,7 +461,7 @@ export class HostConnection {
           token,
           protocol: PROTOCOL_VERSION,
           client: 'desktop',
-          features: [COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE, ...(this.worksSync ? [WORKS_SYNC_FEATURE] : [])],
+          features: [COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE, BROWSER_AGENT_FEATURE, ...BROWSER_AGENT_OPS.map(BROWSER_AGENT_OP_FEATURE), BROWSER_AGENT_CANCEL_FEATURE, ASSISTANT_ACTIONS_FEATURE, WORKTREE_HOLDS_FEATURE, FEED_RESYNC_FEATURE, FEED_MAIL_FEATURE, ...(this.worksSync ? [WORKS_SYNC_FEATURE] : [])],
         },
       }),
     );
@@ -1016,13 +1017,20 @@ export class HostConnection {
 /**
  * Операции агента над браузером окна (спека браузера 2026-10-07, 3.7; этап B2): событие хоста `browser.agentOp` исполняет
  * `run` в main, ответ уходит методом `browser.agentResult` с тем же `opId`. Сбой `run` — `unsupported` с текстом ошибки.
- * Ответ не дошёл (связь оборвалась) — хост сам ответит агенту `window_not_connected` или `timeout`.
+ * Ответ не дошёл (связь оборвалась) — хост сам ответит агенту `window_not_connected` или `timeout`. Событие
+ * `browser.agentOpCancel` (хост закрыл операцию сам) зовёт `cancel`; содержимое без строкового `opId` пропускается.
  */
 export function answerBrowserAgentOps(
   connection: Pick<HostConnection, 'onEvent' | 'call'>,
   run: (event: BrowserAgentOpEvent) => Promise<BrowserAgentResult>,
+  cancel?: (opId: string) => void,
 ): () => void {
   return connection.onEvent((message) => {
+    if (message.event === 'browser.agentOpCancel') {
+      const opId = (message.data as { opId?: unknown } | null | undefined)?.opId;
+      if (typeof opId === 'string') cancel?.(opId);
+      return;
+    }
     if (message.event !== 'browser.agentOp') return;
     const event = message.data as BrowserAgentOpEvent;
     void run(event)

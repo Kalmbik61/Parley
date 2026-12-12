@@ -768,6 +768,9 @@ describe('команды CDP (спека 3.3)', () => {
         'Page.enable',
         'Page.getFrameTree',
         'Page.getLayoutMetrics',
+        'Page.screencastFrameAck',
+        'Page.startScreencast',
+        'Page.stopScreencast',
         'Runtime.callFunctionOn',
         'Runtime.disable',
         'Runtime.enable',
@@ -858,6 +861,42 @@ describe('forwardBatches (пачки окну-хозяину гостя)', () =>
     listeners[0]?.(batch);
     expect(send).toHaveBeenCalledTimes(1);
     expect(typeof off).toBe('function');
+  });
+});
+
+describe('forwardBatches с получателем (страницы сервиса)', () => {
+  const batch: DevtoolsBatch = { webContentsId: 7, epoch: 1, capture: 'on', reset: false, console: [], network: [] };
+  const setup = (target: (guest: WebContents) => WebContents | null) => {
+    const listeners: Array<(batch: DevtoolsBatch) => void> = [];
+    const hostSend = vi.fn();
+    const guest = { isDestroyed: () => false, hostWebContents: { send: hostSend } } as unknown as WebContents;
+    forwardBatches(
+      { onBatch: (listener) => (listeners.push(listener), () => {}) },
+      (id) => (id === 7 ? guest : null),
+      target,
+    );
+    return { emit: () => listeners[0]?.(batch), hostSend, guest };
+  };
+
+  it('пачка идёт получателю, а не hostWebContents гостя', () => {
+    const send = vi.fn();
+    const t = setup(() => ({ send }) as unknown as WebContents);
+    t.emit();
+    expect(send).toHaveBeenCalledWith('browser:devtools', batch);
+    expect(t.hostSend).not.toHaveBeenCalled();
+  });
+
+  it('получатель — null: пачка не идёт никуда', () => {
+    const t = setup(() => null);
+    t.emit();
+    expect(t.hostSend).not.toHaveBeenCalled();
+  });
+
+  it('получателя спрашивают про своего гостя', () => {
+    const target = vi.fn(() => null);
+    const t = setup(target);
+    t.emit();
+    expect(target).toHaveBeenCalledWith(t.guest);
   });
 });
 

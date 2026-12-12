@@ -9,6 +9,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostStatus, ParleyBridge } from '../shared/bridge.js';
+import type { PageInputEvent } from '../shared/browser-types.js';
 
 type Handler = (event: unknown, ...args: unknown[]) => void;
 
@@ -222,6 +223,86 @@ describe('preload: последний статус и тема', () => {
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('browser:agent-focus-ready', 'f-1', true);
   });
 
+  it('browser.servicePages, pagesOf и pageStateOf зовут свои каналы с аргументами (задача 2.1b)', async () => {
+    const bridge = await loadPreload();
+    const { ipcRenderer } = await import('electron');
+    await bridge.browser.servicePages();
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:service-pages');
+    await bridge.browser.pagesOf('/p w-1');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:pages-of', '/p w-1');
+    await bridge.browser.pageStateOf('/p w-1', 'bp-aaaaaa');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-state-of', '/p w-1', 'bp-aaaaaa');
+  });
+
+  it('browser: команды страницам сервиса зовут свои каналы с аргументами (задача 2.1d)', async () => {
+    const bridge = await loadPreload();
+    const { ipcRenderer } = await import('electron');
+    const W = '/p w-1';
+    const P = 'bp-aaaaaa';
+    const page = { id: P, url: 'http://127.0.0.1:5173/' };
+    await bridge.browser.pageOpen(W, 'session:s-02', page);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-open', W, 'session:s-02', page);
+    await bridge.browser.pageClose(W, P);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-close', W, P);
+    await bridge.browser.pageCommand(W, P, { kind: 'reload' });
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-command', W, P, { kind: 'reload' });
+    await bridge.browser.pagePresent(W, P, { width: 400, height: 900 });
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-present', W, P, { width: 400, height: 900 });
+    await bridge.browser.pageUnpresent(W, P);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-unpresent', W, P);
+    await bridge.browser.pageBusy(W, P, true);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-busy', W, P, true);
+    await bridge.browser.pageFrameAck(W, P, 3);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-frame-ack', W, P, 3);
+    const events: PageInputEvent[] = [{ kind: 'text', text: 'a' }];
+    await bridge.browser.pageInput(W, P, events);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:page-input', W, P, events);
+    await bridge.browser.panelPaused(W, 'room:r-01', false);
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:panel-paused', W, 'room:r-01', false);
+    await bridge.browser.panelDrop(W, 'room:r-01');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('browser:panel-drop', W, 'room:r-01');
+  });
+
+  it('browser.onPagesChanged и onPageState: события main приходят подписчикам, отписка снимает их (задача 2.1b)', async () => {
+    const bridge = await loadPreload();
+    const pages = vi.fn();
+    const state = vi.fn();
+    const offPages = bridge.browser.onPagesChanged(pages);
+    const offState = bridge.browser.onPageState(state);
+    const snapshot = { workKey: '/p w-1', panels: {} };
+    const page = { workKey: '/p w-1', pageId: 'bp-aaaaaa' };
+    emit('browser:pages-changed', snapshot);
+    emit('browser:page-state', page);
+    offPages();
+    offState();
+    emit('browser:pages-changed', snapshot);
+    emit('browser:page-state', page);
+    expect(pages.mock.calls).toEqual([[snapshot]]);
+    expect(state.mock.calls).toEqual([[page]]);
+  });
+
+  it('browser.onPageFrame: кадр main приходит подписчикам, отписка снимает их (задача 2.2d)', async () => {
+    const bridge = await loadPreload();
+    const listener = vi.fn();
+    const off = bridge.browser.onPageFrame(listener);
+    const frame = { workKey: '/p w-1', pageId: 'bp-aaaaaa', seq: 1, jpeg: new Uint8Array([1, 2]) };
+    emit('browser:page-frame', frame);
+    off();
+    emit('browser:page-frame', frame);
+    expect(listener.mock.calls).toEqual([[frame]]);
+  });
+
+  it('browser.onDownloadSaved: событие browser:download-saved приходит подписчику, отписка снимает его (задача 2.7b)', async () => {
+    const bridge = await loadPreload();
+    const listener = vi.fn();
+    const off = bridge.browser.onDownloadSaved(listener);
+    const saved = { name: 'report.pdf', path: '/tmp/Downloads/report.pdf' };
+    emit('browser:download-saved', saved);
+    off();
+    emit('browser:download-saved', saved);
+    expect(listener.mock.calls).toEqual([[saved]]);
+  });
+
   it('browser.onAgentResize: событие browser:agent-resize приходит подписчику, отписка снимает его (этап D)', async () => {
     const bridge = await loadPreload();
     const listener = vi.fn();
@@ -244,6 +325,18 @@ describe('preload: последний статус и тема', () => {
     off();
     emit('browser:agent-activity', { webContentsId: 7, session: 'S02', op: 'tabs', phase: 'end' });
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('app.onUiChanged: событие app:ui-changed приходит подписчику с файлом целиком, отписка снимает его', async () => {
+    const bridge = await loadPreload();
+    const listener = vi.fn();
+    const off = bridge.app.onUiChanged(listener);
+    const ui = { version: 1, browser: { devtoolsHeight: null, agentsAllowed: false } };
+    emit('app:ui-changed', ui);
+    off();
+    emit('app:ui-changed', { ...ui, browser: { devtoolsHeight: 300, agentsAllowed: true } });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(ui);
   });
 
   it('app.onUpdateState: подписчик получает состояние main сразу, событие app:update-state — дальше; отписка снимает его', async () => {

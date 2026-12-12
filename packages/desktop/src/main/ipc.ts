@@ -1,7 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createParleyMd, sharedProjectPaths } from '@parley/core';
-import { DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
+import { AGENT_LIMITS, DECISION_FILE_NAME, METHODS, NOTIFICATIONS, SHARED_FILE_PATH, progressResult, FEED_PROGRESS_RETRY_AFTER_MAX_MS, WORKS_SYNC_PAGE_BYTES } from '@parley/protocol';
 import type { MethodName, NotificationName, Result } from '@parley/protocol';
 import type { BrowserWindow, IpcMain, NativeTheme, Session, WebContents } from 'electron';
 import { clampNoteText } from '../shared/app-note.js';
@@ -9,7 +9,8 @@ import type { AboutInfo, AppNote, UpdateCheckResult, CloseAnswer, DiagnosticsSav
 import { splitUrlCredentials } from '../shared/basic-auth.js';
 import { encodeIpcError } from '../shared/ipc-error.js';
 import { DEVTOOLS_LIMITS, isViewportSpec, type DevtoolsSnapshot } from '../shared/browser-devtools.js';
-import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, SavedContext } from '../shared/browser-types.js';
+import { ownerOfKey, parseViewport } from '../shared/browser-panels.js';
+import type { AgentOpenTabResult, AgentPageRegistration, ContextInput, PageCommand, PageInputEvent, SavedContext } from '../shared/browser-types.js';
 import type { BrowserOwner } from '../shared/layout-types.js';
 import type { Appearance, UiFile } from '../shared/ui-types.js';
 import { DropTooLargeError, importDropImage } from './drops.js';
@@ -36,7 +37,10 @@ import type { ClientCert } from './browser/client-cert.js';
 import { parseContextInput } from './browser/context-files.js';
 import type { createDesignMode } from './browser/design-mode.js';
 import type { Emulation } from './browser/emulation.js';
+import type { HumanPages } from './browser/human-pages.js';
 import type { Inspector } from './browser/inspector.js';
+import type { PageFeed } from './browser/page-feed.js';
+import type { PagePresenter } from './browser/page-presenter.js';
 import { ControlCallError } from './remote-control.js';
 import type { DesktopWorksSync } from './works-sync.js';
 
@@ -329,14 +333,32 @@ export interface RegisterIpcOptions {
     /** Размер вьюпорта (спека 2026-10-07, 4.2): main/browser/emulation.ts#createEmulation. */
     emulation: Pick<Emulation, 'set'>;
     /** Ответы окна на просьбы агента (спека браузера 3.7, этап B2): main/browser/agent-ops.ts. */
-    agent: Pick<AgentOps, 'openTabResult' | 'registerTab' | 'captureReady' | 'stop' | 'focusReady'>;
+    agent: Pick<AgentOps, 'openTabResult' | 'registerTab' | 'captureReady' | 'stop' | 'focusReady' | 'pausePanel'>;
     /** HTTP basic-auth гостей (main/browser/basic-auth.ts): пара из адреса и ответ окна на запрос логина. */
     basicAuth: Pick<BasicAuth, 'remember' | 'claimPage' | 'answer'>;
     /** Клиентский сертификат гостей (main/browser/client-cert.ts): ответ окна на запрос выбора. */
     clientCert: Pick<ClientCert, 'answer' | 'clear'>;
+    /** Страницы сервиса: чтение и команды — только главному окну. Поля нет — путь выключен. */
+    pages?: {
+      /** Чтение (main/browser/page-feed.ts). */
+      feed: Pick<PageFeed, 'pagesOf' | 'stateOf'>;
+      /** Действия человека (main/browser/human-pages.ts). */
+      human: HumanPages;
+      /** Зеркало показанных страниц (main/browser/page-presenter.ts): кадры окну и ввод человека. */
+      mirror: Pick<PagePresenter, 'shown' | 'hidden' | 'ack' | 'input'>;
+      mainWindow(): WebContents | null;
+      /** Гость — страница сервиса из реестра: такого мост `browser:*` пускает наравне с `<webview>`. */
+      isPage(webContentsId: number): boolean;
+      /** Работа удалена вместе с раскладкой: её страницы забываются. */
+      removeWork(workKey: string): void;
+      /** Остаются страницы только этих работ. */
+      retainWorks(workKeys: string[]): void;
+    };
   };
 }
 
+/** В одной пачке ввода человека — не больше событий (задача 2.2d). */
+const MAX_PAGE_INPUT_EVENTS = 64;
 /** Запрос поиска по странице — до 1000 символов (план, «Числа»). */
 const MAX_FIND_TEXT = 1000;
 /** Журнала у гостя нет (захват не подключался): мост отдаёт пустой с `unavailable`, а не null (спека 3.5). */
@@ -354,11 +376,109 @@ function viewportArea(value: unknown): { width: number; height: number } | null 
   const side = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= MAX_AREA;
   return side(value.width) && side(value.height) ? { width: value.width, height: value.height } : null;
 }
+
+/** Id страницы панели и ключ хозяина из окна — не длиннее, знаков. */
+const MAX_PAGE_KEY = 200;
+
+function isServicePageId(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('bp-') && value.length <= MAX_PAGE_KEY;
+}
+
+function isAddress(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_AUTH_URL;
+}
+
+/** Новая страница человека: объект только из проверенных полей; мусор — null. */
+function parseNewPage(value: unknown): Parameters<HumanPages['open']>[2] | null {
+  if (!isRecord(value) || !isServicePageId(value.id) || !isAddress(value.url)) return null;
+  if (value.viewport === undefined) return { id: value.id, url: value.url };
+  const viewport = parseViewport(value.viewport);
+  return viewport === null ? null : { id: value.id, url: value.url, viewport };
+}
+
+/** Команда человека странице: новый объект из полей своего вида; неизвестный вид и мусор — null. */
+function parsePageCommand(value: unknown): PageCommand | null {
+  if (!isRecord(value)) return null;
+  switch (value.kind) {
+    case 'navigate':
+      return isAddress(value.url) ? { kind: 'navigate', url: value.url } : null;
+    case 'back':
+    case 'forward':
+    case 'reload':
+    case 'stop':
+      return { kind: value.kind };
+    case 'viewport': {
+      if (value.viewport === null) return { kind: 'viewport', viewport: null };
+      const viewport = parseViewport(value.viewport);
+      return viewport === null ? null : { kind: 'viewport', viewport };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Число в границах (включительно); не число и не конечное — `false`. */
+const finiteIn = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+const integerIn = (value: unknown, min: number, max: number): value is number => Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+
+/** Событие ввода человека: новый объект из полей своего вида; неизвестный вид и мусор — null. */
+function parsePageInputEvent(value: unknown): PageInputEvent | null {
+  if (!isRecord(value)) return null;
+  switch (value.kind) {
+    case 'mouse':
+      return (value.type === 'move' || value.type === 'down' || value.type === 'up') &&
+        finiteIn(value.fx, -1, 2) &&
+        finiteIn(value.fy, -1, 2) &&
+        (value.button === 0 || value.button === 1 || value.button === 2) &&
+        integerIn(value.buttons, 0, 7) &&
+        integerIn(value.clickCount, 0, 3) &&
+        integerIn(value.modifiers, 0, 15)
+        ? { kind: 'mouse', type: value.type, fx: value.fx, fy: value.fy, button: value.button, buttons: value.buttons, clickCount: value.clickCount, modifiers: value.modifiers }
+        : null;
+    case 'wheel':
+      return finiteIn(value.fx, -1, 2) && finiteIn(value.fy, -1, 2) && finiteIn(value.dx, -10_000, 10_000) && finiteIn(value.dy, -10_000, 10_000) && integerIn(value.modifiers, 0, 15)
+        ? { kind: 'wheel', fx: value.fx, fy: value.fy, dx: value.dx, dy: value.dy, modifiers: value.modifiers }
+        : null;
+    case 'key':
+      return (value.type === 'down' || value.type === 'up') &&
+        typeof value.key === 'string' &&
+        value.key.length >= 1 &&
+        value.key.length <= 32 &&
+        typeof value.code === 'string' &&
+        value.code.length <= 32 &&
+        integerIn(value.keyCode, 0, 255) &&
+        integerIn(value.modifiers, 0, 15)
+        ? { kind: 'key', type: value.type, key: value.key, code: value.code, keyCode: value.keyCode, modifiers: value.modifiers }
+        : null;
+    case 'text':
+      return typeof value.text === 'string' && value.text.length >= 1 && value.text.length <= AGENT_LIMITS.text ? { kind: 'text', text: value.text } : null;
+    default:
+      return null;
+  }
+}
+
+/** Пачка ввода человека: от 1 до 64 событий; одно негодное отклоняет всю пачку. Объекты — новые, из проверенных полей. */
+function parsePageInput(value: unknown): PageInputEvent[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_PAGE_INPUT_EVENTS) return null;
+  const events: PageInputEvent[] = [];
+  for (const item of value) {
+    const event = parsePageInputEvent(item);
+    if (event === null) return null;
+    events.push(event);
+  }
+  return events;
+}
+
+/** Место показанной страницы в целых пикселях: границы представления дробных не берут. Округлилось в ноль — null. */
+function pageArea(value: unknown): { width: number; height: number } | null {
+  const area = viewportArea(value);
+  return area === null ? null : viewportArea({ width: Math.round(area.width), height: Math.round(area.height) });
+}
 /** Ответ browser.find — не дольше 2 с (план): found-in-page с finalUpdate может не прийти. */
 const FIND_TIMEOUT_MS = 2000;
 
 /**
- * Гость моста `browser:*`: целый id, живой, тип `webview`, раздел — наша сессия. Иначе
+ * Гость моста `browser:*`: целый id, живой, тип `webview` или страница сервиса из реестра, раздел — наша сессия. Иначе
  * `bad_request`: DevTools главного окна и гостя чужого раздела рендерер не откроет.
  */
 function browserGuest(browser: RegisterIpcOptions['browser'], id: unknown): WebContents {
@@ -366,7 +486,7 @@ function browserGuest(browser: RegisterIpcOptions['browser'], id: unknown): WebC
   if (
     contents === null ||
     contents.isDestroyed() ||
-    contents.getType() !== 'webview' ||
+    (contents.getType() !== 'webview' && browser.pages?.isPage(contents.id) !== true) ||
     contents.session !== (browser.session as unknown)
   ) {
     throw new HostError('bad_request', `not a browser guest: ${String(id)}`);
@@ -625,11 +745,22 @@ export function registerIpc(options: RegisterIpcOptions): void {
     }),
   );
 
+  /** Страницы сервиса уходят вслед за раскладкой. Их отказ — только в журнал: раскладка уже убрана. */
+  const forgetPages = (forget: (pages: NonNullable<RegisterIpcOptions['browser']['pages']>) => void): void => {
+    if (browser.pages === undefined) return;
+    try {
+      forget(browser.pages);
+    } catch (error) {
+      console.warn('[parley] failed to forget browser pages', error);
+    }
+  };
+
   ipcMain.handle(
     'app:remove-layout',
     withIpcError(async (_event, workKey: unknown) => {
       if (!isValidWorkKey(workKey)) throw new Error(`invalid layout key: ${String(workKey)}`);
-      return layoutStore.remove(workKey);
+      await layoutStore.remove(workKey);
+      forgetPages((pages) => pages.removeWork(workKey));
     }),
   );
 
@@ -643,7 +774,8 @@ export function registerIpc(options: RegisterIpcOptions): void {
       if (!Array.isArray(workKeys) || !workKeys.every(isValidWorkKey)) {
         throw new Error(`invalid layout key list: ${String(workKeys)}`);
       }
-      return layoutStore.retain(workKeys);
+      await layoutStore.retain(workKeys);
+      forgetPages((pages) => pages.retainWorks(workKeys));
     }),
   );
 
@@ -909,7 +1041,10 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(
     'browser:open-devtools',
     withIpcError(async (_event, id: unknown) => {
-      browserGuest(browser, id).openDevTools();
+      const guest = browserGuest(browser, id);
+      // Окно страницы сервиса скрыто: пристыкованные DevTools человек не увидел бы — открываем отдельным окном.
+      if (browser.pages?.isPage(guest.id) === true) guest.openDevTools({ mode: 'detach' });
+      else guest.openDevTools();
     }),
   );
 
@@ -1151,6 +1286,156 @@ export function registerIpc(options: RegisterIpcOptions): void {
     }),
   );
 
+  // Страницы сервиса (план 2026-12-11-browser-service-pages, задачи 2.1b и 2.1d): чтение и команды — только текущему
+  // главному окну. Окно спрашивается на каждый вызов: оно пересоздаётся на activate.
+  const fromMainWindow = (rawEvent: unknown): boolean =>
+    browser.pages !== undefined && (rawEvent as { sender: unknown }).sender === browser.pages.mainWindow();
+  /** Общая проверка канала: путь включён, отправитель — главное окно, ключ работы годный. */
+  const servicePages = (rawEvent: unknown, workKey: unknown): { pages: NonNullable<RegisterIpcOptions['browser']['pages']>; workKey: string } => {
+    if (browser.pages === undefined) throw new HostError('bad_request', 'service pages are off');
+    if (!fromMainWindow(rawEvent)) throw new HostError('bad_request', 'not the main window');
+    if (!isValidWorkKey(workKey)) throw new HostError('bad_request', 'invalid work key');
+    return { pages: browser.pages, workKey };
+  };
+  const checkedPageId = (value: unknown): string => {
+    if (!isServicePageId(value)) throw new HostError('bad_request', 'invalid page id');
+    return value;
+  };
+  const checkedOwner = (value: unknown): BrowserOwner => {
+    const owner = typeof value === 'string' && value.length <= MAX_PAGE_KEY ? ownerOfKey(value) : null;
+    if (owner === null) throw new HostError('bad_request', 'invalid owner key');
+    return owner;
+  };
+
+  ipcMain.handle('browser:service-pages', withIpcError(async (event) => fromMainWindow(event)));
+
+  ipcMain.handle(
+    'browser:pages-of',
+    withIpcError(async (event, rawWorkKey: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      return pages.feed.pagesOf(workKey);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-state-of',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const state = pages.feed.stateOf(workKey, checkedPageId(pageId));
+      if (state === null) throw new HostError('bad_request', 'unknown browser page');
+      return state;
+    }),
+  );
+
+  // Команды человека. В `human` уходят значения, собранные из проверенных полей, а не объекты окна.
+  ipcMain.handle(
+    'browser:page-open',
+    withIpcError(async (event, rawWorkKey: unknown, ownerKey: unknown, rawPage: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const owner = checkedOwner(ownerKey);
+      const page = parseNewPage(rawPage);
+      if (page === null) throw new HostError('bad_request', 'invalid page');
+      return pages.human.open(workKey, owner, page);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-close',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      return pages.human.close(workKey, checkedPageId(pageId));
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-command',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, rawCommand: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      const command = parsePageCommand(rawCommand);
+      if (command === null) throw new HostError('bad_request', 'invalid page command');
+      return pages.human.command(workKey, id, command);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-present',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, rawSize: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      const size = pageArea(rawSize);
+      if (size === null) throw new HostError('bad_request', 'invalid page size');
+      // Зеркало узнаёт о показе после ответа `human.present` — любого, и отказа тоже: окно получает ответ прежний.
+      try {
+        return await pages.human.present(workKey, id, size);
+      } finally {
+        pages.mirror.shown(workKey, id);
+      }
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-unpresent',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      pages.mirror.hidden(workKey, id);
+      pages.human.unpresent(workKey, id);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-frame-ack',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, seq: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      if (!integerIn(seq, 1, Number.MAX_SAFE_INTEGER)) throw new HostError('bad_request', 'invalid frame number');
+      pages.mirror.ack(workKey, id, seq);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-input',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, rawEvents: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      const events = parsePageInput(rawEvents);
+      if (events === null) throw new HostError('bad_request', 'invalid page input');
+      // Ответ окну не нужен: страница могла перестать быть показанной, это не ошибка.
+      pages.mirror.input(workKey, id, events);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:page-busy',
+    withIpcError(async (event, rawWorkKey: unknown, pageId: unknown, busy: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const id = checkedPageId(pageId);
+      if (typeof busy !== 'boolean') throw new HostError('bad_request', 'invalid busy flag');
+      pages.human.busy(workKey, id, busy);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:panel-paused',
+    withIpcError(async (event, rawWorkKey: unknown, ownerKey: unknown, paused: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      const owner = checkedOwner(ownerKey);
+      if (typeof paused !== 'boolean') throw new HostError('bad_request', 'invalid paused flag');
+      pages.human.panelPaused(workKey, owner, paused);
+      // Пауза посреди операции: идущие операции панели обрываются, как на пути окна; снятие паузы их не трогает.
+      if (paused) browser.agent.pausePanel(workKey, owner);
+    }),
+  );
+
+  ipcMain.handle(
+    'browser:panel-drop',
+    withIpcError(async (event, rawWorkKey: unknown, ownerKey: unknown) => {
+      const { pages, workKey } = servicePages(event, rawWorkKey);
+      pages.human.panelDrop(workKey, checkedOwner(ownerKey));
+    }),
+  );
+
   ipcMain.handle(
     'app:show-in-finder',
     withIpcError(async (_event, absPath: unknown) => {
@@ -1183,8 +1468,8 @@ export function forwardHostToWindow(
   const { events } = options;
   const unsubEvent = connection.onEvent((message) => {
     if (window.isDestroyed()) return;
-    // Операция агента — дело main (`answerBrowserAgentOps`): странице окна её аргументы не нужны.
-    if (message.event === 'browser.agentOp' || message.event === 'works.invalidated') return;
+    // Операция агента и её отмена — дело main (`answerBrowserAgentOps`): странице окна их содержимое не нужно.
+    if (message.event === 'browser.agentOp' || message.event === 'browser.agentOpCancel' || message.event === 'works.invalidated') return;
     if (events !== undefined && !events.has(message.event)) return;
     if (options.island && message.event === 'activity.changed') {
       window.webContents.send('host:event', { ...message, data: projectIslandActivity(message.data as IslandActivityEntry) });

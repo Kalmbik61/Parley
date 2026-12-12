@@ -127,6 +127,20 @@ export const ACTIONS: readonly ActionDef[] = [
   { id: 'browser.console', get title() { return S.actions.showConsole; }, keywords: ['browser', 'devtools', 'console', 'logs'], keys: 'CmdOrCtrl+Alt+J', menu: null, when: 'browser', inPalette: true },
 ];
 
+/**
+ * ⌘⇧↑↓ таблица 9.6 отдаёт полю ввода, а main не знает, в поле ли фокус страницы: остаются
+ * ей. ⌃Tab/⌃⇧Tab — тоже (решение сверки 9): цикл MRU кончается отпусканием ⌃, а keyUp из
+ * гостя окну не пересылается — цикл остался бы открытым. Роли «Правки» (⌘C…) в реестре не
+ * живут и так не трогаются.
+ */
+const KEPT_BY_PAGE = new Set<ActionId>(['work.prev', 'work.next', 'tab.mruNext', 'tab.mruPrev']);
+
+/** Сочетания, которые из страницы браузера уходят окну. */
+export const FORWARDED_FROM_PAGE: readonly ActionDef[] = ACTIONS.filter(
+  (action) =>
+    action.keys !== null && (action.when === 'always' || action.when === 'browser') && !KEPT_BY_PAGE.has(action.id),
+);
+
 export interface KeyLike {
   key: string;
   code: string;

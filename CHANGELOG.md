@@ -14,10 +14,12 @@ All notable changes to Parley are documented in this file.
 - **Calendar schedules and board rules for agents.** Schedule an agent for specific days and a local time, and preview its next three runs. Scheduled session agents create board cards in the workspace you saved with the schedule, including when you choose Run now. A column rule lets you start a session agent on a card entering In progress or Review. Moving a card to Review yourself starts the reviewer, while an agent's report leaves you a button to start it. Open History from a schedule or rule's menu to see its past runs and board dispatches.
 - **Agents that work on their own and hand you a branch.** An agent in the Works on its own mode works in a separate copy of the project, made from its last commit, and edits files there without asking you. Start it with Run in the Agents tab, from a board card or with a column rule; it always works through a board card. When it reports done, Parley collects the changes of the copy into a new branch `agent/<card>-<attempt>` in your project, moves the card to Review with the branch name and the number of changed files, and removes the copy. Your working tree, index, current branch and HEAD do not change; if the branch already exists, the changes are kept under a `refs/parley/` ref instead. Any question or approval request from the agent stops it and returns the card to Backlog with the reason, as do a sign-in prompt, a usage limit and the 60-minute limit of an attempt. The mode needs the built-in Claude provider with Claude Code 2.1.345 or newer, signed in through the CLI's own sign-in: API keys and tokens in the environment are not passed to it. Parley does not limit network access beyond the CLI's own sandbox.
 - **search_history finds earlier sessions by label and task.** It used to search only a session's report, so a session without one could not be found; closed sessions are included, and each session hit says its state.
+- **The app menu has a "Let agents use the browser" checkbox.** It sits in the Parley menu and is the same switch as the one in Settings → Browser, so you can use it while the main window is closed. Turning it off stops the browser operations agents are running right away.
 
 ### Changed
 
 - **Codex sessions get the full Parley tool set.** They now have `search_history`, `remember` and `memory_read` like other agents; the shorter tool profile is gone.
+- **A browser operation stops when nobody is waiting for its answer.** If the agent's request is dropped or runs out of time, Parley now cancels the operation; before, the window carried it through on the page.
 
 ### Fixed
 
@@ -26,6 +28,7 @@ All notable changes to Parley are documented in this file.
 - **A session's brief names only the sessions it works with.** Colleagues used to list every session in the work, starting with the oldest closed ones. It now lists the session that created it, the sessions it created, its swarm, the owner of a room it leads, and its rooms with their members.
 - **Resuming a session no longer reports a changed brief when only unrelated sessions changed; a real change names the changed sections.** The notice now says, for example, "Colleagues, Recent decisions changed". After the update, a resumed session may get it once because the brief's format changed.
 - **get_map starts with your own work.** Sessions come as you, your circle, other open sessions, then closed ones, newest first in each group; live rooms and plans come before archived and finished ones.
+- **The built-in browser no longer crashes Parley on an address it does not allow.** When a tab or an agent's page was sent to such an address, for example one with an unregistered scheme, stopping the navigation could take down the whole app.
 
 ## 0.43.0
 

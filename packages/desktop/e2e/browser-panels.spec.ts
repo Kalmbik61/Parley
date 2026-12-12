@@ -4,6 +4,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { mirrorPixel, pageEval, pageUrls, pageWorldEval, SERVICE_PAGES, servicePageCount } from './service-pages.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -23,6 +24,10 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  *
  * Страница — свой сервер на 127.0.0.1. Клики в госте — sendInputEvent main: доверенные, как у человека. Вид Chat есть только
  * при известной версии claude: тесты включают пробу версий (`PARLEY_SKIP_VERSION_PROBE: ''`, как chat-view.spec.ts).
+ *
+ * Два пути, один спек (план 2026-12-11-browser-service-pages, задача 2.9d): без переменной страницы панелей — это
+ * `<webview>` окна; с `PARLEY_SERVICE_PAGES=1` в окружении прогона они живут в main, панель показывает их кадры на `<canvas>`
+ * (`mirror-canvas`), и клик человека в страницу — мышь Playwright по холсту. Вкладки человека на обоих путях — `<webview>`.
  *
  * DPR: весь файл при одном масштабе — общим для спеков переключателем `E2E_DPR=2 pnpm exec playwright test
  * e2e/browser-panels.spec.ts` (1 или 2). Снимки экрана — в `test-results/browser-panels/` (не коммитятся).
@@ -59,16 +64,6 @@ async function call<T>(window: Page, method: string, params: unknown): Promise<T
   return (await window.evaluate(({ method: name, params: body }) => (globalThis as unknown as Parley).parley.call(name, body), { method, params })) as T;
 }
 
-async function guestUrls(app: ElectronApplication): Promise<string[]> {
-  return app.evaluate(({ webContents }) =>
-    webContents
-      .getAllWebContents()
-      .filter((c) => c.getType() === 'webview')
-      .map((c) => c.getURL())
-      .filter((url) => url !== 'about:blank'),
-  );
-}
-
 async function menu(app: ElectronApplication, id: string): Promise<void> {
   await app.evaluate(({ BrowserWindow }, action) => {
     BrowserWindow.getAllWindows()[0]?.webContents.send('menu:action', action);
@@ -101,30 +96,27 @@ async function clickInGuest(app: ElectronApplication, url: string, selector: str
   );
 }
 
-/** Код в изолированном мире 1001 гостя: ждёт ли скрипт выбора или меток клика человека. */
-async function inWorld(app: ElectronApplication, url: string, code: string): Promise<unknown> {
-  return app.evaluate(
-    async ({ webContents }, [u, world, source]) => {
-      const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview' && c.getURL() === u);
-      return guest === undefined ? null : guest.executeJavaScriptInIsolatedWorld(world as number, [{ code: source as string }]);
-    },
-    [url, PICK_WORLD_ID, code] as const,
+/**
+ * Клик человека в элемент страницы панели. Прежний путь — доверенные события самого гостя (мышь Playwright до содержимого
+ * `<webview>` не доходит). Путь страниц сервиса — мышь Playwright по холсту зеркала: холст показан один к одному, поэтому
+ * позиция клика — координаты страницы; main принимает ввод только показанной страницы, поэтому сначала ждём первый кадр.
+ */
+async function clickInPage(app: ElectronApplication, window: Page, url: string, selector: string): Promise<void> {
+  if (!SERVICE_PAGES) return clickInGuest(app, url, selector);
+  const panel = window.getByTestId('browser-panel');
+  await expect.poll(async () => (await mirrorPixel(panel, 1, 1))?.[3] ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
+  const position = await pageEval<{ x: number; y: number }>(
+    app,
+    url,
+    `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`,
   );
+  if (position === null) throw new Error(`нет страницы ${url}`);
+  await panel.locator('[data-testid="mirror-canvas"]:visible').click({ position });
 }
 
-const pickArmed = (app: ElectronApplication, url: string): Promise<unknown> => inWorld(app, url, "typeof globalThis.__parleyPickCancel === 'function'");
-const annotateWaiting = (app: ElectronApplication, url: string): Promise<unknown> => inWorld(app, url, 'globalThis.__parleyAnnotate?.waiting() === true');
-
-/** JS в мире страницы гостя — только у теста: окну и агенту этого не дано. */
-async function guestEval<T>(app: ElectronApplication, url: string, code: string): Promise<T | null> {
-  return app.evaluate(
-    async ({ webContents }, [u, c]) => {
-      const guest = webContents.getAllWebContents().find((item) => item.getType() === 'webview' && item.getURL() === u);
-      return guest === undefined ? null : ((await guest.executeJavaScript(c)) as unknown);
-    },
-    [url, code] as const,
-  ) as Promise<T | null>;
-}
+// Изолированный мир 1001 страницы: ждёт ли скрипт выбора или меток клика человека.
+const pickArmed = (app: ElectronApplication, url: string): Promise<unknown> => pageWorldEval(app, url, PICK_WORLD_ID, "typeof globalThis.__parleyPickCancel === 'function'");
+const annotateWaiting = (app: ElectronApplication, url: string): Promise<unknown> => pageWorldEval(app, url, PICK_WORLD_ID, 'globalThis.__parleyAnnotate?.waiting() === true');
 
 interface Box {
   x: number;
@@ -259,7 +251,7 @@ test.describe('браузер чата и браузер комнаты (эта�
     await expect(address).toBeFocused();
     await address.fill(url);
     await address.press('Enter');
-    await expect.poll(async () => (await guestUrls(electronApp)).filter((guest) => guest === url).length).toBe(pages);
+    await expect.poll(async () => (await pageUrls(electronApp)).filter((loaded) => loaded === url).length).toBe(pages);
     await expect(window.getByRole('button', { name: 'Select' })).toBeEnabled();
   }
 
@@ -270,7 +262,7 @@ test.describe('браузер чата и браузер комнаты (эта�
     await expect(select).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => pickArmed(electronApp, url)).toBe(true);
     await focusWindow(electronApp);
-    await clickInGuest(electronApp, url, '#save');
+    await clickInPage(electronApp, window, url, '#save');
     await expect(window.getByText(toast)).toBeVisible();
   }
 
@@ -308,7 +300,7 @@ test.describe('браузер чата и браузер комнаты (эта�
     await expect(window.getByTestId('chat-view')).toBeVisible();
     await expect(window.getByTestId('browser-panel')).toBeVisible();
     await expect(window.getByTestId('browser-panel-toggle')).toHaveAttribute('aria-pressed', 'true');
-    await expect.poll(() => guestUrls(electronApp)).toEqual([url]);
+    await expect.poll(() => pageUrls(electronApp)).toEqual([url]);
     expectBeside(await boxOf(window.getByTestId('chat-view'), 'Chat после перезагрузки'), await boxOf(window.getByTestId('browser-panel'), 'панель после перезагрузки'), 'после перезагрузки');
 
     // Пять страниц — предел: вкладки не распирают полоску, «+» неактивна.
@@ -403,6 +395,8 @@ test.describe('браузер чата и браузер комнаты (эта�
     const closed = await boxOf(panel, 'закрытая панель');
     expect(closed.width, 'закрытая панель схлопнулась по ширине').toBeGreaterThanOrEqual(300);
     expect(closed.height, 'закрытая панель схлопнулась по высоте').toBeGreaterThanOrEqual(300);
+    // Путь страниц сервиса: размер панели в окне — не размер страницы (она живёт в main), поэтому спрашиваем и саму страницу.
+    if (SERVICE_PAGES) expect(await pageEval<number>(electronApp, url, 'Math.min(innerWidth, innerHeight)')).toBeGreaterThanOrEqual(300);
 
     // Комната: та же панель-поверх с «Back to room»; длинное название комнаты — в полоске и в шапке.
     await openRoom(window, workKey, roomId);
@@ -435,7 +429,7 @@ test.describe('браузер чата и браузер комнаты (эта�
     await loadPage(electronApp, window, url);
 
     // Console | Network: ошибка страницы и упавший запрос; панель DevTools — в границах панели браузера.
-    await clickInGuest(electronApp, url, '#fail');
+    await clickInPage(electronApp, window, url, '#fail');
     await panel.getByRole('button', { name: 'Console and network' }).click();
     const devtools = panel.getByTestId('devtools-panel');
     await expect(devtools).toBeVisible();
@@ -453,14 +447,14 @@ test.describe('браузер чата и браузер комнаты (эта�
     // Меню размера остаётся открытым — человек может сразу выбрать DPR; Esc закрывает его.
     await window.keyboard.press('Escape');
     await expect(window.getByRole('menu')).toHaveCount(0);
-    await expect.poll(() => guestEval<number>(electronApp, url, 'innerWidth')).toBe(375);
+    await expect.poll(() => pageEval<number>(electronApp, url, 'innerWidth')).toBe(375);
     await expect(panel.getByTestId('viewport-label')).toBeVisible();
     await screenshot(window, 'chat-wide-mobile', screenDpr);
     await panel.getByRole('button', { name: 'Viewport size' }).click();
     await window.getByRole('menuitemradio', { name: 'Fit' }).click();
     await window.keyboard.press('Escape');
     await expect(window.getByRole('menu')).toHaveCount(0);
-    await expect.poll(() => guestEval<number>(electronApp, url, 'innerWidth')).toBeGreaterThan(375);
+    await expect.poll(() => pageEval<number>(electronApp, url, 'innerWidth')).toBeGreaterThan(375);
 
     // Annotate: клик по кнопке страницы, редактор — внутри поля страницы панели; «Add to chat» кладёт пачку хозяину.
     const annotate = panel.getByRole('button', { name: 'Annotate' });
@@ -468,7 +462,7 @@ test.describe('браузер чата и браузер комнаты (эта�
     await expect(annotate).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => annotateWaiting(electronApp, url)).toBe(true);
     await focusWindow(electronApp);
-    await clickInGuest(electronApp, url, '#save');
+    await clickInPage(electronApp, window, url, '#save');
     const comment = window.getByRole('textbox', { name: 'Comment for annotation 1' });
     await expect(comment).toBeFocused();
     expectInside(await boxOf(window.getByTestId('annotation-editor'), 'редактор метки'), await boxOf(panel.getByTestId('browser-field'), 'поле страницы'), 'редактор в поле страницы панели');
@@ -497,13 +491,18 @@ test.describe('браузер чата и браузер комнаты (эта�
     await window.locator(`[role="menuitem"][data-owner-key="session:${lead}"]`).click();
     await expect(window.getByText('Moved to the browser of S01')).toBeVisible();
 
-    // Вкладки больше нет, а Chat снова на экране с открытой панелью: страница та же, `<webview>` один.
+    // Вкладки больше нет, а Chat снова на экране с открытой панелью: страница та же и одна (прежний путь — один `<webview>`).
     await expect(tab).toHaveCount(0);
     await expect(window.getByTestId('chat-view')).toBeVisible();
     const panel = window.getByTestId('browser-panel');
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('tab')).toHaveCount(1);
-    await expect.poll(() => guestUrls(electronApp)).toEqual([url]);
+    await expect.poll(() => pageUrls(electronApp)).toEqual([url]);
+    // Путь страниц сервиса: переехавшая страница — не `<webview>`, а страница main, и холст панели её показывает.
+    if (SERVICE_PAGES) {
+      await expect.poll(() => servicePageCount(electronApp)).toBe(1);
+      await expect(panel.locator('[data-testid="mirror-canvas"]:visible')).toHaveCount(1, { timeout: 20_000 });
+    }
     expectBeside(await boxOf(window.getByTestId('chat-view'), 'Chat'), await boxOf(panel, 'панель'), 'после переноса');
     // ⌘⇧T вкладку не возвращает: страница переехала, а не закрыта.
     await window.keyboard.press('Meta+Shift+T');

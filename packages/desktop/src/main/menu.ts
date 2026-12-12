@@ -27,8 +27,20 @@ function itemsOf(menu: MenuName, send: (id: ActionId) => void): MenuItemConstruc
   return ACTIONS.filter((action) => action.menu === menu).map((action) => registryItem(action, send));
 }
 
-/** Системное меню из реестра: порядок пунктов — порядок `ACTIONS`. */
-export function buildMenuTemplate(send: (id: ActionId) => void): MenuItemConstructorOptions[] {
+/** id пункта-флажка «Let agents use the browser» в меню приложения. */
+export const AGENTS_MENU_ID = 'browser-agents';
+
+/**
+ * Выключатель агентов в меню: доступен и при закрытом главном окне, а агент со страницами
+ * сервиса работает без окна. `allowed` — начальное состояние флажка, `set` зовётся с новым.
+ */
+export interface AgentsMenu {
+  allowed: boolean;
+  set(allowed: boolean): void;
+}
+
+/** Системное меню из реестра: порядок пунктов — порядок `ACTIONS`. Без `agents` — прежний шаблон. */
+export function buildMenuTemplate(send: (id: ActionId) => void, agents?: AgentsMenu): MenuItemConstructorOptions[] {
   const native = nativeWindowStrings[appI18n.locale];
   return [
     {
@@ -38,6 +50,18 @@ export function buildMenuTemplate(send: (id: ActionId) => void): MenuItemConstru
         { role: 'about', label: native.about },
         { type: 'separator' },
         ...itemsOf('app', send),
+        ...(agents === undefined
+          ? []
+          : [
+              { type: 'separator' } satisfies MenuItemConstructorOptions,
+              {
+                id: AGENTS_MENU_ID,
+                type: 'checkbox',
+                label: S.settings.letAgentsUseBrowser,
+                checked: agents.allowed,
+                click: (item) => agents.set(item.checked),
+              } satisfies MenuItemConstructorOptions,
+            ]),
         { type: 'separator' },
         { role: 'quit', label: native.quit },
       ],
@@ -64,11 +88,11 @@ export function buildMenuTemplate(send: (id: ActionId) => void): MenuItemConstru
   ];
 }
 
-export function createAppMenu(getFocusedWindow: () => BrowserWindow | null): Menu {
+export function createAppMenu(getFocusedWindow: () => BrowserWindow | null, agents?: AgentsMenu): Menu {
   const send = (id: ActionId): void => {
     getFocusedWindow()?.webContents.send('menu:action', id);
   };
-  const menu = Menu.buildFromTemplate(buildMenuTemplate(send));
+  const menu = Menu.buildFromTemplate(buildMenuTemplate(send, agents));
   Menu.setApplicationMenu(menu);
   return menu;
 }

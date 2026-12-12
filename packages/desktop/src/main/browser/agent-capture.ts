@@ -7,13 +7,11 @@
  * страницы, окно ставит `<webview>` в размер снимка и подтверждает это (`captureReady`); main снимает только после подтверждения.
  * fullPage не растит поверхность: страница прокручивается вьюпортом, полосы склеиваются.
  */
-import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import { AGENT_LIMITS } from '@parley/protocol';
 import type { BrowserAgentArgs, BrowserAgentOpEvent, BrowserAgentScreenshotResult } from '@parley/protocol';
 import { VIEWPORT_PRESETS, viewportSize } from '../../shared/browser-devtools.js';
 import type { ViewportPreset, ViewportSpec } from '../../shared/browser-devtools.js';
-import type { AgentActivity } from '../../shared/browser-types.js';
 import { AgentOpError } from './agent-errors.js';
 import type { AgentDom } from './agent-dom.js';
 import { urlForAgent } from './agent-url.js';
@@ -80,7 +78,8 @@ export interface AgentCaptureDeps {
   };
   /** Ссылки `eN` и рамка узла: снимок элемента (`ref`). */
   dom: Pick<AgentDom, 'nodeOf' | 'boxOf'>;
-  activity(e: AgentActivity): void;
+  /** Ставит поверхность страницы в размер снимка (`PagesPort.surface`); отданную ею функцию возврата снимок зовёт в конце и ждёт. */
+  surface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void | (() => void | Promise<void>)>;
   /**
    * Код main в мире гостя, изолированном от скриптов страницы (прокрутка fullPage): ответ — значение последнего выражения.
    * `Runtime.evaluate` инспектора закрыт навсегда (список `CDP_ALLOWED`), и этот путь не нарушает запрета: код здесь только
@@ -91,21 +90,14 @@ export interface AgentCaptureDeps {
   windowHeight?(contents: WebContents): number | null;
   /** Сколько ждать один вызов `inGuest` и `screenDpr`; по умолчанию 2 с. Тестам — меньше. */
   guestCallMs?: number;
-  /** Сколько ждать подтверждения окна; по умолчанию `AGENT_LIMITS.captureReadyMs`. Тестам — меньше. */
-  captureReadyMs?: number;
 }
 
 export interface AgentCapture {
   screenshotOf(contents: WebContents, record: PageRecord, request: BrowserAgentOpEvent, args: BrowserAgentArgs<'screenshot'>, signal: AbortSignal): Promise<BrowserAgentScreenshotResult>;
-  /** Окно подтверждает поверхность снимка (`browser:agent-capture-ready`); чужой и поздний id молча игнорируется. */
-  captureReady(id: string): void;
 }
 
 export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
-  const readyMs = deps.captureReadyMs ?? AGENT_LIMITS.captureReadyMs;
   const guestCallMs = deps.guestCallMs ?? GUEST_CALL_MS;
-  /** Ждущие подтверждения окна: id поверхности → продолжение. */
-  const pendingSurfaces = new Map<string, () => void>();
 
   /**
    * Вызов в госте или окне с потолком: отказ по сроку или по отмене операции (если `signal` задан). Задача в очереди
@@ -139,23 +131,6 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
     });
   }
 
-  /** Просит окно поставить `<webview>` в размер снимка и ждёт подтверждения не дольше `readyMs`. */
-  function prepareSurface(contents: WebContents, request: BrowserAgentOpEvent, view: { width: number; height: number }): Promise<void> {
-    const id = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pendingSurfaces.delete(id);
-        reject(new AgentOpError('timeout', `Parley's window did not prepare the page for the screenshot within ${Math.round(readyMs / 1000)} s.`));
-      }, readyMs);
-      pendingSurfaces.set(id, () => {
-        clearTimeout(timer);
-        pendingSurfaces.delete(id);
-        resolve();
-      });
-      deps.activity({ webContentsId: contents.id, session: request.label, op: request.op, phase: 'start', capture: { ...view, id } });
-    });
-  }
-
   /** Длинная сторона PNG — не больше `AGENT_LIMITS.screenshotLongSide` (предел картинки, которую модель читает целиком). */
   function fitLongSide(png: Buffer): Buffer {
     const size = pngSize(png);
@@ -165,7 +140,14 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
     return deps.image.resize(png, Math.max(1, Math.round(size.width * scale)), Math.max(1, Math.round(size.height * scale)));
   }
 
-  async function screenshotOf(contents: WebContents, record: PageRecord, request: BrowserAgentOpEvent, args: BrowserAgentArgs<'screenshot'>, signal: AbortSignal): Promise<BrowserAgentScreenshotResult> {
+  /** Снимок; `surface` — поставить поверхность страницы в размер снимка. */
+  async function takeScreenshot(
+    contents: WebContents,
+    record: PageRecord,
+    args: BrowserAgentArgs<'screenshot'>,
+    signal: AbortSignal,
+    surface: (view: { width: number; height: number }) => Promise<void>,
+  ): Promise<BrowserAgentScreenshotResult> {
     const id = contents.id;
     // Снимок элемента: ссылка проверяется и страница прокручивается к узлу до всего прочего (чужой документ — stale_ref).
     let element: number | null = null;
@@ -191,11 +173,11 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
       }
     }
 
-    /** Поверхность снимка уже поставлена окном (один раз за снимок: размер не меняется). */
+    /** Поверхность снимка уже поставлена (один раз за снимок: размер не меняется). */
     let surfaced = false;
     const ensureSurface = async (): Promise<void> => {
       if (surfaced) return;
-      await prepareSurface(contents, request, view);
+      await surface(view);
       surfaced = true;
     };
 
@@ -349,10 +331,24 @@ export function createAgentCapture(deps: AgentCaptureDeps): AgentCapture {
     };
   }
 
+  /**
+   * Снимок и возврат прежнего размера поверхности, если `surface` отдала такую функцию (страницы сервиса): она зовётся один
+   * раз, когда снимок кончился с любым исходом, — уже после возврата эмуляции.
+   */
+  async function screenshotOf(contents: WebContents, record: PageRecord, request: BrowserAgentOpEvent, args: BrowserAgentArgs<'screenshot'>, signal: AbortSignal): Promise<BrowserAgentScreenshotResult> {
+    // Тип — приведением: присваивает замыкание, иначе TS сузит переменную до `null` в `finally`.
+    let restore = null as (() => void | Promise<void>) | null;
+    try {
+      return await takeScreenshot(contents, record, args, signal, async (view) => {
+        const undo = await deps.surface(contents, request, view);
+        if (typeof undo === 'function') restore = undo;
+      });
+    } finally {
+      await restore?.();
+    }
+  }
+
   return {
     screenshotOf,
-    captureReady(id) {
-      pendingSurfaces.get(id)?.();
-    },
   };
 }

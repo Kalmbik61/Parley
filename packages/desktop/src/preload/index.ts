@@ -19,8 +19,15 @@ import type {
   BrowserFavicon,
   BrowserOpenTab,
   ContextInput,
+  HumanResult,
+  PageCommand,
+  PageFrame,
+  PageInputEvent,
   PickResult,
   SavedContext,
+  SavedDownload,
+  ServicePageState,
+  ServicePagesSnapshot,
 } from '../shared/browser-types.js';
 import type { AssistantShortcutStatus, SessionVisibilityReport, TtsEngineState } from '../shared/island.js';
 import type { ActionId } from '../shared/keybindings.js';
@@ -73,7 +80,12 @@ const browserAuthRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
 const browserAuthCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
 const browserCertRequestListeners = new Set<(e: BrowserCertRequest) => void>();
 const browserCertCancelListeners = new Set<(e: BrowserCertCancel) => void>();
+const browserPagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
+const browserPageStateListeners = new Set<(state: ServicePageState) => void>();
+const browserPageFrameListeners = new Set<(frame: PageFrame) => void>();
+const browserDownloadSavedListeners = new Set<(event: SavedDownload) => void>();
 const windowFocusListeners = new Set<(focused: boolean) => void>();
+const uiChangedListeners = new Set<(ui: UiFile) => void>();
 const updateListeners = new Set<(state: UpdateState) => void>();
 const voiceProgressListeners = new Set<(progress: DownloadProgress) => void>();
 const assistantVoiceStateListeners = new Set<(state: TtsEngineState) => void>();
@@ -181,8 +193,28 @@ ipcRenderer.on('browser:cert-cancel', (_event, e: BrowserCertCancel) => {
   for (const listener of browserCertCancelListeners) listener(e);
 });
 
+ipcRenderer.on('browser:pages-changed', (_event, snapshot: ServicePagesSnapshot) => {
+  for (const listener of browserPagesChangedListeners) listener(snapshot);
+});
+
+ipcRenderer.on('browser:page-state', (_event, state: ServicePageState) => {
+  for (const listener of browserPageStateListeners) listener(state);
+});
+
+ipcRenderer.on('browser:page-frame', (_event, frame: PageFrame) => {
+  for (const listener of browserPageFrameListeners) listener(frame);
+});
+
+ipcRenderer.on('browser:download-saved', (_event, saved: SavedDownload) => {
+  for (const listener of browserDownloadSavedListeners) listener(saved);
+});
+
 ipcRenderer.on('app:window-focus', (_event, focused: boolean) => {
   for (const listener of windowFocusListeners) listener(focused);
+});
+
+ipcRenderer.on('app:ui-changed', (_event, ui: UiFile) => {
+  for (const listener of uiChangedListeners) listener(ui);
 });
 
 const relaySetupListeners = new Set<(event: RelaySetupEvent) => void>();
@@ -365,6 +397,10 @@ const bridge = {
     onWindowFocus: (listener: (focused: boolean) => void) => {
       windowFocusListeners.add(listener);
       return () => windowFocusListeners.delete(listener);
+    },
+    onUiChanged: (listener: (ui: UiFile) => void) => {
+      uiChangedListeners.add(listener);
+      return () => uiChangedListeners.delete(listener);
     },
     titlebarDoubleClick: () => {
       ipcRenderer.send('app:titlebar-double-click');
@@ -551,6 +587,40 @@ const bridge = {
       ipcRenderer.invoke('browser:cert-response', requestId, answer === null ? null : answer.fingerprint, answer?.remember === true) as Promise<void>,
     agentStop: (webContentsId: number) => ipcRenderer.invoke('browser:agent-stop', webContentsId) as Promise<void>,
     agentFocusReady: (id: string, ok: boolean) => ipcRenderer.invoke('browser:agent-focus-ready', id, ok) as Promise<void>,
+    servicePages: () => ipcRenderer.invoke('browser:service-pages') as Promise<boolean>,
+    pagesOf: (workKey: string) => ipcRenderer.invoke('browser:pages-of', workKey) as Promise<ServicePagesSnapshot>,
+    pageStateOf: (workKey: string, pageId: string) =>
+      ipcRenderer.invoke('browser:page-state-of', workKey, pageId) as Promise<ServicePageState>,
+    onPagesChanged: (listener: (snapshot: ServicePagesSnapshot) => void) => {
+      browserPagesChangedListeners.add(listener);
+      return () => browserPagesChangedListeners.delete(listener);
+    },
+    onPageState: (listener: (state: ServicePageState) => void) => {
+      browserPageStateListeners.add(listener);
+      return () => browserPageStateListeners.delete(listener);
+    },
+    pageOpen: (workKey: string, ownerKey: string, page: { id: string; url: string; viewport?: ViewportSpec }) =>
+      ipcRenderer.invoke('browser:page-open', workKey, ownerKey, page) as Promise<HumanResult>,
+    pageClose: (workKey: string, pageId: string) => ipcRenderer.invoke('browser:page-close', workKey, pageId) as Promise<HumanResult>,
+    pageCommand: (workKey: string, pageId: string, command: PageCommand) =>
+      ipcRenderer.invoke('browser:page-command', workKey, pageId, command) as Promise<HumanResult>,
+    pagePresent: (workKey: string, pageId: string, size: { width: number; height: number }) =>
+      ipcRenderer.invoke('browser:page-present', workKey, pageId, size) as Promise<HumanResult>,
+    pageUnpresent: (workKey: string, pageId: string) => ipcRenderer.invoke('browser:page-unpresent', workKey, pageId) as Promise<void>,
+    pageBusy: (workKey: string, pageId: string, busy: boolean) => ipcRenderer.invoke('browser:page-busy', workKey, pageId, busy) as Promise<void>,
+    onPageFrame: (listener: (frame: PageFrame) => void) => {
+      browserPageFrameListeners.add(listener);
+      return () => browserPageFrameListeners.delete(listener);
+    },
+    onDownloadSaved: (listener: (event: SavedDownload) => void) => {
+      browserDownloadSavedListeners.add(listener);
+      return () => browserDownloadSavedListeners.delete(listener);
+    },
+    pageFrameAck: (workKey: string, pageId: string, seq: number) => ipcRenderer.invoke('browser:page-frame-ack', workKey, pageId, seq) as Promise<void>,
+    pageInput: (workKey: string, pageId: string, events: PageInputEvent[]) => ipcRenderer.invoke('browser:page-input', workKey, pageId, events) as Promise<void>,
+    panelPaused: (workKey: string, ownerKey: string, paused: boolean) =>
+      ipcRenderer.invoke('browser:panel-paused', workKey, ownerKey, paused) as Promise<void>,
+    panelDrop: (workKey: string, ownerKey: string) => ipcRenderer.invoke('browser:panel-drop', workKey, ownerKey) as Promise<void>,
   },
   voice: {
     listModels: () => ipcRenderer.invoke('voice:list-models') as Promise<VoiceModelId[]>,

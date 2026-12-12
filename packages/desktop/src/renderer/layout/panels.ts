@@ -9,6 +9,7 @@
  */
 
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
+import type { ServicePanelInfo } from '../../shared/browser-types.js';
 import type { BrowserOwner, BrowserPanelPage, BrowserPanelSpec, WorkLayout } from '../../shared/layout-types.js';
 import { ownerKey, ownerOfKey } from './ids.js';
 import { PANEL_LIMITS, type OpResult } from './tree.js';
@@ -124,4 +125,77 @@ export function prunePanels(layout: WorkLayout, alive: (owner: BrowserOwner) => 
     return owner !== null && alive(owner);
   });
   return kept.length === Object.keys(panels).length ? layout : withPanels(layout, kept);
+}
+
+/** Страница панели из снимка main: `{ id, url }`, `viewport` и `openedBy` — только когда они есть; `agentId` в раскладку не идёт. */
+function pageOfSnapshot(info: ServicePanelInfo['pages'][number]): BrowserPanelPage {
+  const page: BrowserPanelPage = { id: info.id, url: info.url };
+  if (info.viewport !== undefined) page.viewport = info.viewport;
+  if (info.openedBy !== undefined) page.openedBy = info.openedBy;
+  return page;
+}
+
+/**
+ * Активная страница панели, которая уже была в раскладке: новая страница из `wanted` (последняя в порядке снимка) —
+ * она; иначе прежняя активная, если осталась; иначе сосед исчезнувшей по прежнему порядку (следующая из оставшихся,
+ * нет такой — ближайшая из стоявших до неё); прежних не осталось — первая страница снимка.
+ */
+function activeOfKnownPanel(previous: BrowserPanelSpec, pages: BrowserPanelPage[], newWanted: BrowserPanelPage | undefined): string | null {
+  if (newWanted !== undefined) return newWanted.id;
+  const kept = new Set(pages.map((page) => page.id));
+  if (previous.active !== null && kept.has(previous.active)) return previous.active;
+  const index = previous.pages.findIndex((page) => page.id === previous.active);
+  if (index !== -1) {
+    for (let i = index + 1; i < previous.pages.length; i += 1) {
+      const id = previous.pages[i]?.id;
+      if (id !== undefined && kept.has(id)) return id;
+    }
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const id = previous.pages[i]?.id;
+      if (id !== undefined && kept.has(id)) return id;
+    }
+  }
+  return pages[0]?.id ?? null;
+}
+
+function samePanel(a: BrowserPanelSpec, b: BrowserPanelSpec): boolean {
+  if (a.open !== b.open || a.width !== b.width || a.active !== b.active || (a.paused === true) !== (b.paused === true)) return false;
+  if (a.pages.length !== b.pages.length) return false;
+  return a.pages.every((page, i) => {
+    const other = b.pages[i];
+    return (
+      other !== undefined &&
+      page.id === other.id &&
+      page.url === other.url &&
+      page.openedBy === other.openedBy &&
+      JSON.stringify(page.viewport) === JSON.stringify(other.viewport)
+    );
+  });
+}
+
+/**
+ * Панели работы по снимку main (страницы сервиса): список страниц, их адреса, размеры и пауза — как в снимке;
+ * `open`, `width` и `active` остаются окну. `wanted` — id страниц, которые открывает само окно.
+ * Ничего не изменилось — та же ссылка (стор раскладки пишет на диск на каждую новую).
+ */
+export function withServicePanels(layout: WorkLayout, panels: Record<string, ServicePanelInfo>, wanted: ReadonlySet<string> = new Set()): WorkLayout {
+  const previous = layout.panels ?? {};
+  const entries: Array<[string, BrowserPanelSpec]> = [];
+  for (const [key, info] of Object.entries(panels)) {
+    if (ownerOfKey(key) === null || info.pages.length === 0) continue;
+    const pages = info.pages.map(pageOfSnapshot);
+    const before = previous[key];
+    const knownIds = new Set(before?.pages.map((page) => page.id));
+    const wantedPages = pages.filter((page) => wanted.has(page.id) && (before === undefined || !knownIds.has(page.id)));
+    const newWanted = wantedPages[wantedPages.length - 1];
+    const next: BrowserPanelSpec =
+      before === undefined
+        ? { open: true, width: PANEL_LIMITS.defaultWidth, pages, active: newWanted?.id ?? pages[0]?.id ?? null }
+        : { open: newWanted !== undefined ? true : before.open, width: before.width, pages, active: activeOfKnownPanel(before, pages, newWanted) };
+    if (info.paused) next.paused = true;
+    entries.push([key, next]);
+  }
+  const unchanged = entries.length === Object.keys(previous).length && entries.every(([key, panel]) => previous[key] !== undefined && samePanel(previous[key], panel));
+  if (unchanged) return layout;
+  return withPanels(layout, entries);
 }

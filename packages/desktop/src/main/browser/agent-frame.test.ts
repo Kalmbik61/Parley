@@ -67,13 +67,13 @@ describe('рамочные: агент в браузере', () => {
     expect(files).toEqual(['browser/agent-input.ts']);
   });
 
-  it('DOM.setFileInputFiles — только в agent-actions.ts (и в списке разрешённых CDP inspector.ts)', () => {
+  it('DOM.setFileInputFiles — только в agent-actions.ts и human-files.ts (выбор файла человеком, задача 2.7a; и в списке разрешённых CDP inspector.ts)', () => {
     const files = filesWith('DOM.setFileInputFiles').filter((file) => file !== 'browser/inspector.ts');
-    expect(files).toEqual(['browser/agent-actions.ts']);
+    expect(files).toEqual(['browser/agent-actions.ts', 'browser/human-files.ts']);
   });
 
-  it('setSavePath( — только в agent-downloads.ts и в пути E2E main/index.ts (__parleySaveAnswer)', () => {
-    expect(filesWith('setSavePath(')).toEqual(['browser/agent-downloads.ts', 'index.ts']);
+  it('setSavePath( — только в agent-downloads.ts, human-files.ts (скачивание человека, задача 2.7b) и в пути E2E main/index.ts (__parleySaveAnswer)', () => {
+    expect(filesWith('setSavePath(')).toEqual(['browser/agent-downloads.ts', 'browser/human-files.ts', 'index.ts']);
     const index = sourceOf('index.ts');
     const at = index.indexOf('setSavePath(');
     expect(index.slice(Math.max(0, at - 400), at)).toContain('__parleySaveAnswer');

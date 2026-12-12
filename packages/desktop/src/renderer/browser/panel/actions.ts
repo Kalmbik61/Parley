@@ -12,16 +12,20 @@
  */
 
 import { toast } from 'sonner';
+import { withoutFragment } from '../../../shared/browser-panels.js';
 import type { AgentOpenTab, AgentOpenTabResult } from '../../../shared/browser-types.js';
-import type { BrowserOwner } from '../../../shared/layout-types.js';
+import type { ParleyBridge } from '../../../shared/bridge.js';
+import type { ViewportSpec } from '../../../shared/browser-devtools.js';
+import type { BrowserOwner, WorkLayout } from '../../../shared/layout-types.js';
 import { S } from '../../../shared/strings.js';
 import { ownerKey, ownerTabId, panelPageId } from '../../layout/ids.js';
 import { activatePanelPage, addPanelPage, closePanelPage, ownerOfPage, panelOf, setPanelOpen, setPanelPaused, setPanelWidth } from '../../layout/panels.js';
 import { useLayoutStore, type LayoutOp, type LayoutState } from '../../layout/store.js';
-import { closeTab, findTab, focusTab, type OpError } from '../../layout/tree.js';
-import { requestAddressFocus, useBrowserStore } from '../store.js';
+import { closeTab, findTab, focusTab, PANEL_LIMITS, type OpError } from '../../layout/tree.js';
+import { clearAddressFocus, requestAddressFocus, useBrowserStore } from '../store.js';
 import { layoutUrl } from '../url.js';
 import { panelRuntimeKey, usePanelRuntime } from './runtime.js';
+import { servicePath, wantedPages } from './service-path.js';
 
 /** Операция над раскладкой работы; отказ предела страниц человек узнаёт тостом. */
 function run(workKey: string, op: LayoutOp): OpError | null {
@@ -31,11 +35,46 @@ function run(workKey: string, op: LayoutOp): OpError | null {
 }
 
 /**
+ * Страница человека у main (путь страниц сервиса): в панели она появится со снимком и станет активной (`wantedPages`).
+ * `false` — main отказал: предел страниц — тост, иное — `console.warn`; id из `wantedPages` и просьба фокуса снимаются.
+ */
+async function openServicePage(bridge: ParleyBridge, workKey: string, owner: BrowserOwner, page: { id: string; url: string; viewport?: ViewportSpec }): Promise<boolean> {
+  wantedPages.add(page.id);
+  try {
+    const result = await bridge.browser.pageOpen(workKey, ownerKey(owner), page);
+    if (result.ok) return true;
+    if (result.reason === 'limit') toast(S.browser.panel.tooManyPages);
+    else console.warn('browser page open refused', result);
+  } catch (error) {
+    console.warn('browser page open failed', error);
+  }
+  wantedPages.delete(page.id);
+  clearAddressFocus(page.id);
+  return false;
+}
+
+/** В панели хозяина уже `PANEL_LIMITS.pages` страниц. */
+function panelFull(layout: WorkLayout, owner: BrowserOwner): boolean {
+  return (panelOf(layout, owner)?.pages.length ?? 0) >= PANEL_LIMITS.pages;
+}
+
+/**
  * Кнопка «Browser» у вида хозяина: открытая панель закрывается, закрытая открывается; панели ещё нет — создаётся с одной
- * пустой страницей, и адресная строка берёт фокус, как у новой вкладки браузера.
+ * пустой страницей, и адресная строка берёт фокус, как у новой вкладки браузера. На пути страниц сервиса пустую страницу
+ * открывает main: она встаёт в панель со снимком.
  */
 export function togglePanel(workKey: string, owner: BrowserOwner): void {
   const pageId = panelPageId();
+  const bridge = servicePath();
+  if (bridge !== null) {
+    const layout = useLayoutStore.getState().layouts[workKey];
+    if (layout === undefined) return;
+    if (panelOf(layout, owner) === undefined) {
+      requestAddressFocus(pageId);
+      void openServicePage(bridge, workKey, owner, { id: pageId, url: '' });
+      return;
+    }
+  }
   run(workKey, (layout) => {
     const panel = panelOf(layout, owner);
     if (panel !== undefined) return setPanelOpen(layout, owner, !panel.open);
@@ -52,6 +91,18 @@ export function closePanel(workKey: string, owner: BrowserOwner): void {
 /** «+» полоски страниц: пустая страница, адресная строка в фокусе. */
 export function addBlankPage(workKey: string, owner: BrowserOwner): void {
   const pageId = panelPageId();
+  const bridge = servicePath();
+  if (bridge !== null) {
+    const layout = useLayoutStore.getState().layouts[workKey];
+    if (layout === undefined) return;
+    if (panelFull(layout, owner)) {
+      toast(S.browser.panel.tooManyPages);
+      return;
+    }
+    requestAddressFocus(pageId);
+    void openServicePage(bridge, workKey, owner, { id: pageId, url: '' });
+    return;
+  }
   run(workKey, (layout) => {
     requestAddressFocus(pageId);
     return addPanelPage(layout, owner, { id: pageId, url: '' });
@@ -59,6 +110,17 @@ export function addBlankPage(workKey: string, owner: BrowserOwner): void {
 }
 
 export function closePage(workKey: string, owner: BrowserOwner, pageId: string): void {
+  const bridge = servicePath();
+  if (bridge !== null) {
+    // Раскладка до ответа не меняется: страница уйдёт со снимком. Main страницы не знает — убираем её у себя.
+    bridge.browser.pageClose(workKey, pageId).then(
+      (result) => {
+        if (!result.ok && result.reason === 'unknown') run(workKey, (layout) => closePanelPage(layout, owner, pageId));
+      },
+      (error: unknown) => console.warn('browser page close failed', error),
+    );
+    return;
+  }
   run(workKey, (layout) => closePanelPage(layout, owner, pageId));
 }
 
@@ -90,6 +152,16 @@ export function openPageInPanel(workKey: string, owner: BrowserOwner, url: strin
   if (safe === null) return { ok: false, reason: 'bad-url' };
   const pageId = panelPageId();
   const opened = panelOf(layout, owner)?.open !== true;
+  const bridge = servicePath();
+  if (bridge !== null) {
+    if (panelFull(layout, owner)) {
+      toast(S.browser.panel.tooManyPages);
+      return { ok: false, reason: 'limit' };
+    }
+    if (options.focus && safe === '') requestAddressFocus(pageId);
+    void openServicePage(bridge, workKey, owner, { id: pageId, url: safe });
+    return { ok: true, pageId, opened };
+  }
   if (options.focus && safe === '') requestAddressFocus(pageId);
   const error = run(workKey, (current) => addPanelPage(current, owner, { id: pageId, url: safe, ...(options.openedBy === undefined ? {} : { openedBy: options.openedBy }) }));
   return error === 'too-many-pages' ? { ok: false, reason: 'limit' } : { ok: true, pageId, opened };
@@ -99,17 +171,6 @@ export type OpenAgentPageResult =
   /** `reused` — страница с этим адресом (без #фрагмента) в панели уже была: новая не открывалась. */
   | { ok: true; pageId: string; opened: boolean; reused: boolean }
   | { ok: false; reason: 'no-work' | 'bad-url' | 'limit' };
-
-/** Адрес без #фрагмента: по нему `browser_open` узнаёт уже открытую страницу (спека браузера 5.1). */
-function withoutFragment(url: string): string {
-  try {
-    const parsed = new URL(url);
-    parsed.hash = '';
-    return parsed.href;
-  } catch {
-    return url;
-  }
-}
 
 /**
  * `browser_open` агента (спека браузера 5.1, 5.2): страница с тем же адресом без #фрагмента в панели хозяина уже есть — она
@@ -165,6 +226,26 @@ export function handleAgentOpenTab(event: AgentOpenTab): AgentOpenTabResult {
 }
 
 /**
+ * Агент открыл страницу (`browser_open`) на пути страниц сервиса: то же, что делает `handleAgentOpenTab`, но страница уже
+ * стоит в панели — её принёс снимок main. Страница становится активной, панель открывается, фокус клавиатуры, активная
+ * вкладка, группа и работа окна не меняются; вид хозяина не на экране — тост «… opened … Show».
+ */
+export function agentOpenedPage(workKey: string, pageId: string, session: string): void {
+  const layout = useLayoutStore.getState().layouts[workKey];
+  const owner = layout === undefined ? null : ownerOfPage(layout, pageId);
+  if (layout === undefined || owner === null) return;
+  run(workKey, (current) => setPanelOpen(activatePanelPage(current, owner, pageId), owner, true));
+  const key = panelRuntimeKey(workKey, owner);
+  const runtime = usePanelRuntime.getState();
+  runtime.touch(key);
+  if (runtime.hosts[key] !== undefined) return;
+  const url = panelOf(layout, owner)?.pages.find((page) => page.id === pageId)?.url ?? '';
+  toast(S.browser.panel.agentOpened(session, shortAddress(url)), {
+    action: { label: S.browser.panel.agentShow, onClick: () => showPanelPage(workKey, owner, pageId) },
+  });
+}
+
+/**
  * `browser_close` (тот же канал, `closePage`): закрывает страницу, которую открыл агент, как крестик человека на вкладке
  * страницы (`closePanelPage`: активной становится сосед, последняя уносит панель). Страница человека (нет `openedBy`) —
  * `not_agent`; такой страницы в панели нет — `no_page`. Фокус, активная вкладка и работа окна не меняются.
@@ -211,6 +292,27 @@ export function showPanelPage(workKey: string, owner: BrowserOwner, pageId: stri
  */
 export function moveTabToPanel(workKey: string, tabId: string, owner: BrowserOwner): OpError | null {
   const pageId = panelPageId();
+  const bridge = servicePath();
+  if (bridge !== null) {
+    const layout = useLayoutStore.getState().layouts[workKey];
+    const found = layout === undefined ? null : findTab(layout, tabId);
+    const tab = found?.group.tabs[found.index];
+    if (layout === undefined || tab?.kind !== 'browser') return 'not-found';
+    if (panelFull(layout, owner)) {
+      toast(S.browser.panel.tooManyPages);
+      return 'too-many-pages';
+    }
+    // Вкладка закрывается, когда main принял страницу; без записи в стек ⌘⇧T, как на прежнем пути.
+    void openServicePage(bridge, workKey, owner, { id: pageId, url: tab.url, ...(tab.viewport === undefined ? {} : { viewport: tab.viewport }) }).then((opened) => {
+      if (!opened) return;
+      run(workKey, (current) => {
+        if (findTab(current, tabId) === null) return { layout: current, error: null };
+        const closed = closeTab(current, tabId);
+        return { layout: { ...closed, closedTabs: closed.closedTabs.filter((closedTab) => closedTab.id !== tabId) }, error: null };
+      });
+    });
+    return null;
+  }
   return run(workKey, (layout) => {
     const found = findTab(layout, tabId);
     const tab = found?.group.tabs[found.index];
@@ -296,5 +398,11 @@ export function openPopupInPanel(openerPageId: string, url: string): boolean {
 
 /** «Pause agents» / «Resume agents» в «⋯» страницы панели (спека 4.8): агенты хозяина теряют доступ к её страницам. */
 export function pausePanel(workKey: string, owner: BrowserOwner, paused: boolean): void {
+  const bridge = servicePath();
+  if (bridge !== null) {
+    // Раскладка не меняется: паузу принесёт снимок main.
+    bridge.browser.panelPaused(workKey, ownerKey(owner), paused).catch((error: unknown) => console.warn('browser panel pause failed', error));
+    return;
+  }
   run(workKey, (layout) => setPanelPaused(layout, owner, paused));
 }

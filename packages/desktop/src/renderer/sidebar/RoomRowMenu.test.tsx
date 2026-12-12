@@ -13,6 +13,8 @@ import { setAppLocale } from '../../shared/app-locale.js';
 import { encodeIpcError } from '../../shared/ipc-error.js';
 import type { TabSpec } from '../../shared/layout-types.js';
 import { EMPTY_HISTORY } from '../layout/history.js';
+import { setServicePath } from '../browser/panel/service-path.js';
+import { useServicePages } from '../browser/panel/service-feed.js';
 import { tabId } from '../layout/ids.js';
 import { useLayoutStore } from '../layout/store.js';
 import { useHostStore } from '../store/host.js';
@@ -463,5 +465,51 @@ describe('RoomRowMenu — архивная комната: Reopen', () => {
     renderMenu(archived());
     confirmDelete();
     await waitFor(() => expect(methods()).toEqual(['rooms.delete']));
+  });
+});
+
+// Пауза агентов в браузере комнаты (страницы сервиса): пункт есть только у хозяина с панелью, где есть страницы.
+describe('RoomRowMenu — пауза агентов в браузере', () => {
+  const panelOf = (patch: { paused?: boolean; pages?: number }): void =>
+    useServicePages.setState({ panels: { [KEY]: { 'room:r-01': { paused: false, agentAt: null, pages: 1, ...patch } } } });
+  const withPausePath = (): ReturnType<typeof vi.fn> => {
+    const panelPaused = vi.fn(async () => {});
+    bridge.browser.panelPaused = panelPaused;
+    setServicePath(bridge);
+    return panelPaused;
+  };
+
+  beforeEach(() => hostWith(['rooms.rename', 'rooms.delete']));
+  afterEach(() => {
+    useServicePages.setState({ panels: {} });
+    setServicePath(null);
+    useHostStore.setState({ status: { state: 'connecting' } });
+  });
+
+  it('панели нет или в ней нет страниц — пункта нет, меню прежнее', () => {
+    renderMenu();
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Rename', 'Delete…']);
+    cleanup();
+    panelOf({ pages: 0 });
+    renderMenu();
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Rename', 'Delete…']);
+  });
+
+  it('панель со страницами — «Pause agents» перед разделителем над Delete; выбор зовёт panelPaused(…, true)', () => {
+    const panelPaused = withPausePath();
+    panelOf({});
+    renderMenu();
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Rename', 'Pause agents', 'Delete…']);
+    fireEvent.click(screen.getByText('Pause agents'));
+    expect(panelPaused).toHaveBeenCalledWith(KEY, 'room:r-01', true);
+  });
+
+  it('панель на паузе — «Resume agents», выбор зовёт panelPaused(…, false)', () => {
+    const panelPaused = withPausePath();
+    panelOf({ paused: true });
+    renderMenu();
+    expect(screen.queryByText('Pause agents')).toBeNull();
+    fireEvent.click(screen.getByText('Resume agents'));
+    expect(panelPaused).toHaveBeenCalledWith(KEY, 'room:r-01', false);
   });
 });

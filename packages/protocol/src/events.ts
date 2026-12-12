@@ -4,7 +4,7 @@ import type { ParleyAgentsEvents } from './parley-agents.js';
 import type { ConsentCard } from './consents.js';
 import type { BacklogChanged } from './backlog.js';
 import type { BoardDispatchEvents } from './board-dispatch.js';
-import type { BrowserAgentOpEvent } from './browser-agent.js';
+import type { BrowserAgentOpCancel, BrowserAgentOpEvent } from './browser-agent.js';
 import type { CapabilitySnapshot } from './capability-snapshot.js';
 import type { FeedItem, SessionActivity } from '@parley/core';
 import type { FeedConversation, FeedDecisions } from './feed.js';
@@ -100,6 +100,8 @@ export interface Events {
    * `browser-agent` в `hello.features`, одному. Ответ — метод `browser.agentResult` с тем же `opId`.
    */
   'browser.agentOp': BrowserAgentOpEvent;
+  /** Хост закрыл операцию сам (обрыв запроса агента, срок): только клиенту с `browser-agent-cancel`, тому же, кому ушла операция. */
+  'browser.agentOpCancel': BrowserAgentOpCancel;
   'assistant.changed': AssistantState;
   'assistant.job.changed': AssistantJobChanged;
   'assistant.card.changed': AssistantCardChanged;

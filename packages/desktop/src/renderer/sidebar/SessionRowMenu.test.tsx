@@ -9,6 +9,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { WorkSession } from '@parley/core';
 import type { TabSpec } from '../../shared/layout-types.js';
 import { S } from '../../shared/strings.js';
+import { setServicePath } from '../browser/panel/service-path.js';
+import { useServicePages } from '../browser/panel/service-feed.js';
 import { EMPTY_HISTORY } from '../layout/history.js';
 import { tabId } from '../layout/ids.js';
 import { useLayoutStore } from '../layout/store.js';
@@ -53,6 +55,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  useServicePages.setState({ panels: {} });
+  setServicePath(null);
 });
 
 describe('SessionRowMenu — пункты', () => {
@@ -479,5 +483,53 @@ describe('SessionRowMenu — Keep awake (спека сна агентов, 4.1)'
     renderMenu(makeSession('s-01', 'plan', { lifecycle: 'closed', keepAwake: true }));
     expect(screen.queryByText('Keep awake')).toBeNull();
     expect(screen.getByText('Open')).toBeTruthy();
+  });
+});
+
+// Пауза агентов в браузере сессии (страницы сервиса): пункт есть только у хозяина с панелью, где есть страницы.
+describe('SessionRowMenu — пауза агентов в браузере', () => {
+  const hostWith = (methods: string[]): void => {
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods } });
+  };
+  const panelOf = (patch: { paused?: boolean; pages?: number }): void =>
+    useServicePages.setState({ panels: { [KEY]: { 'session:s-01': { paused: false, agentAt: null, pages: 1, ...patch } } } });
+  const withPausePath = (): ReturnType<typeof vi.fn> => {
+    const panelPaused = vi.fn(async () => {});
+    bridge.browser.panelPaused = panelPaused;
+    setServicePath(bridge);
+    return panelPaused;
+  };
+
+  it('панели нет или в ней нет страниц — пункта нет', () => {
+    hostWith([]);
+    renderMenu(makeSession('s-01', 'plan'));
+    expect(screen.queryByText(S.browser.panel.pauseAgents)).toBeNull();
+    expect(screen.queryByText(S.browser.panel.resumeAgents)).toBeNull();
+    cleanup();
+    panelOf({ pages: 0 });
+    renderMenu(makeSession('s-01', 'plan'));
+    expect(screen.queryByText(S.browser.panel.pauseAgents)).toBeNull();
+  });
+
+  it('панель со страницами — «Pause agents» перед разделителем над Delete; выбор зовёт panelPaused(…, true)', () => {
+    hostWith([]);
+    const panelPaused = withPausePath();
+    panelOf({});
+    renderMenu(makeSession('s-01', 'plan'));
+    const labels = screen.getAllByRole('menuitem').map((item) => item.textContent);
+    expect(labels.indexOf('Pause agents')).toBe(labels.length - 2);
+    expect(labels[labels.length - 1]).toBe('Delete');
+    fireEvent.click(screen.getByText('Pause agents'));
+    expect(panelPaused).toHaveBeenCalledWith(KEY, 'session:s-01', true);
+  });
+
+  it('панель на паузе — «Resume agents», выбор зовёт panelPaused(…, false)', () => {
+    hostWith([]);
+    const panelPaused = withPausePath();
+    panelOf({ paused: true });
+    renderMenu(makeSession('s-01', 'plan'));
+    expect(screen.queryByText('Pause agents')).toBeNull();
+    fireEvent.click(screen.getByText('Resume agents'));
+    expect(panelPaused).toHaveBeenCalledWith(KEY, 'session:s-01', false);
   });
 });

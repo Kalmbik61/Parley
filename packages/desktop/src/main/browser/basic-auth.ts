@@ -6,6 +6,9 @@
  * 2. сервер их отклонил (вызов повторился, пока страница не догрузилась) — запись снимается, окну уходит запрос с `retry`;
  * 3. иначе — запрос окну-хозяину гостя (`browser:auth-request`): оверлей над вкладкой, ответ — `browser:auth-response`.
  *
+ * У страницы сервиса (`attach` с `hostless`) окна-хозяина нет: вместо шага 3 запрос ждёт здесь, окну ничего не шлётся,
+ * тело берут через `requestOf`, а ответ принимается только от главного окна (`mainWindow`).
+ *
  * Пароль не пишется на диск, в журналы, раскладку, историю и ответы агентам; он идёт только main ↔ окно своей вкладки.
  * Агенту видно лишь «вкладка ждёт вход» (`BASIC_AUTH_HINT`).
  *
@@ -110,8 +113,11 @@ export function createCredentialStore(): CredentialStore {
 export type AuthAnswer = BasicCredentials | null;
 
 export interface BasicAuth {
-  /** Подписывает гостя: `login`, уход со страницы, закрытие. Зовёт страж на каждого гостя раздела. */
-  attach(contents: WebContents): void;
+  /**
+   * Подписывает гостя: `login`, уход со страницы, закрытие. Зовёт страж на каждого гостя раздела и фабрика страниц сервиса.
+   * `hostless` — страница сервиса: запрос без пары не отменяется, а ждёт человека.
+   */
+  attach(contents: WebContents, options?: { hostless?: boolean }): void;
   /**
    * Пара для вкладки (переход человека, `navigate` агента, повторный `open` той же страницы). Если вкладка уже ждёт ответа
    * человека на вызов этого origin, этот вызов отвечается парой, а оверлей окна снимается.
@@ -127,13 +133,21 @@ export interface BasicAuth {
   isPending(contentsId: number): boolean;
   /** Вызов, когда вкладка начинает ждать ответа; возвращает отписку. */
   onPending(contentsId: number, listener: () => void): () => void;
-  /** Ответ окна (`browser:auth-response`); чужой отправитель или поздний id игнорируются. */
+  /** Вызов, когда ждущий запрос любой вкладки появился или исчез; тело — `requestOf`. Возвращает отписку. */
+  watch(listener: (contentsId: number) => void): () => void;
+  /** Тело ждущего запроса; вкладка не ждёт — `null`. Запрос страницы сервиса никому не посылался: окно берёт его отсюда. */
+  requestOf(contentsId: number): BrowserAuthRequest | null;
+  /**
+   * Ответ окна (`browser:auth-response`): от окна-хозяина гостя, а на запрос страницы сервиса — только от главного окна.
+   * Чужой отправитель или поздний id игнорируются.
+   */
   answer(requestId: string, answer: AuthAnswer, sender: WebContents): void;
 }
 
 interface Prompt {
-  requestId: string;
-  host: WebContents;
+  request: BrowserAuthRequest;
+  /** Окно-хозяин гостя; `null` — страница сервиса: окну ничего не шлётся. */
+  host: WebContents | null;
   origin: string;
   callback(username?: string, password?: string): void;
 }
@@ -147,11 +161,30 @@ export function originOf(url: string): string | null {
   }
 }
 
-export function createBasicAuth(deps: { store?: CredentialStore; newId?(): string } = {}): BasicAuth {
+export function createBasicAuth(
+  deps: {
+    store?: CredentialStore;
+    newId?(): string;
+    /** Главное окно: только оно отвечает на запрос страницы сервиса. Нет зависимости или окна — не отвечает никто. */
+    mainWindow?(): WebContents | null;
+  } = {},
+): BasicAuth {
   const store = deps.store ?? createCredentialStore();
   const newId = deps.newId ?? randomUUID;
   const prompts = new Map<number, Prompt>();
   const listeners = new Map<number, Set<() => void>>();
+  const watchers = new Set<(contentsId: number) => void>();
+
+  /** Весть наблюдателям. Их сбой не должен обрывать разбор запроса. */
+  function notify(contentsId: number): void {
+    for (const watcher of [...watchers]) {
+      try {
+        watcher(contentsId);
+      } catch (error) {
+        console.warn('[parley] basic auth watcher failed', error);
+      }
+    }
+  }
 
   /** Снять запрос: ответ Chromium, окну — убрать оверлей. */
   function finish(contentsId: number, answer: AuthAnswer, tellWindow: boolean): void {
@@ -165,20 +198,21 @@ export function createBasicAuth(deps: { store?: CredentialStore; newId?(): strin
       store.answered(contentsId, prompt.origin);
       prompt.callback(answer.username, answer.password);
     }
-    if (tellWindow && !prompt.host.isDestroyed()) {
-      prompt.host.send('browser:auth-cancel', { requestId: prompt.requestId, webContentsId: contentsId } satisfies BrowserAuthCancel);
+    if (tellWindow && prompt.host !== null && !prompt.host.isDestroyed()) {
+      prompt.host.send('browser:auth-cancel', { requestId: prompt.request.requestId, webContentsId: contentsId } satisfies BrowserAuthCancel);
     }
+    notify(contentsId);
   }
 
   return {
-    attach(contents) {
+    attach(contents, options) {
       const id = contents.id;
+      const hostless = options?.hostless === true;
       contents.on('login', (event, details, info, callback) => {
         // Другие схемы (digest, ntlm) окна не имеют — вызов отменяется Electron'ом по умолчанию.
         if (info.scheme !== 'basic') return;
         event.preventDefault();
-        const host = contents.hostWebContents;
-        if (host === undefined || host === null || host.isDestroyed() || prompts.has(id)) {
+        if (prompts.has(id)) {
           callback();
           return;
         }
@@ -190,11 +224,23 @@ export function createBasicAuth(deps: { store?: CredentialStore; newId?(): strin
           callback(decision.credentials.username, decision.credentials.password);
           return;
         }
-        const requestId = newId();
-        prompts.set(id, { requestId, host, origin: key, callback });
+        // Пара выше окна не требует, а дальше нужен человек. Гостю `<webview>` без окна-хозяина спросить некого; у страницы
+        // сервиса его нет всегда — её запрос ждёт, пока человек ответит из главного окна.
+        let host: WebContents | null = null;
+        if (!hostless) {
+          const owner = contents.hostWebContents;
+          if (owner === undefined || owner === null || owner.isDestroyed()) {
+            callback();
+            return;
+          }
+          host = owner;
+        }
         const hostLabel = info.isProxy || shown === null ? `${info.host}:${info.port}` : new URL(shown).host;
-        host.send('browser:auth-request', { requestId, webContentsId: id, host: hostLabel, realm: info.realm, isProxy: info.isProxy, retry: decision.retry } satisfies BrowserAuthRequest);
+        const request: BrowserAuthRequest = { requestId: newId(), webContentsId: id, host: hostLabel, realm: info.realm, isProxy: info.isProxy, retry: decision.retry };
+        prompts.set(id, { request, host, origin: key, callback });
+        host?.send('browser:auth-request', request);
         for (const listener of [...(listeners.get(id) ?? [])]) listener();
+        notify(id);
       });
       // Человек (или агент) ушёл с вкладки, пока шёл запрос: ждать ответа некому.
       contents.on('did-start-navigation', (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
@@ -222,9 +268,16 @@ export function createBasicAuth(deps: { store?: CredentialStore; newId?(): strin
       listeners.set(id, set);
       return () => set.delete(listener);
     },
+    watch(listener) {
+      watchers.add(listener);
+      return () => void watchers.delete(listener);
+    },
+    requestOf: (id) => prompts.get(id)?.request ?? null,
     answer(requestId, answer, sender) {
       for (const [contentsId, prompt] of prompts) {
-        if (prompt.requestId === requestId && prompt.host === sender) {
+        if (prompt.request.requestId !== requestId) continue;
+        const asked = prompt.host ?? deps.mainWindow?.() ?? null;
+        if (asked !== null && asked === sender) {
           finish(contentsId, answer, false);
           return;
         }

@@ -6,13 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import type { BrowserOwner, WorkLayout } from '../../../shared/layout-types.js';
 import { EMPTY_HISTORY } from '../../layout/history.js';
-import { panelOf } from '../../layout/panels.js';
+import { activatePanelPage, addPanelPage, panelOf, setPanelOpen } from '../../layout/panels.js';
 import { useLayoutStore } from '../../layout/store.js';
 import { emptyLayout, findTab, groups, openTab, PANEL_LIMITS } from '../../layout/tree.js';
+import { createFakeBridge, type FakeBridge } from '../../test-utils/fake-bridge.js';
+import type { HumanResult } from '../../../shared/browser-types.js';
 import { wantsAddressFocus } from '../store.js';
 import { panelRuntimeKey, usePanelRuntime } from './runtime.js';
+import { setServicePath, wantedPages } from './service-path.js';
 import {
   activatePage,
+  agentOpenedPage,
   addBlankPage,
   closePage,
   closePanel,
@@ -21,6 +25,7 @@ import {
   openAgentPage,
   openLinkInPanel,
   openPageInPanel,
+  pausePanel,
   resizePanel,
   togglePanel,
 } from './actions.js';
@@ -386,5 +391,304 @@ describe('тост агента «Show» (спека браузера 5.1, 5.2)'
     usePanelRuntime.setState({ usedAt: {} });
     handleAgentOpenTab(event('http://localhost:5173/'));
     expect(usePanelRuntime.getState().usedAt[panelRuntimeKey(KEY, CHAT)]).toBeGreaterThan(0);
+  });
+});
+
+describe('agentOpenedPage — агент открыл страницу на пути страниц сервиса', () => {
+  /** Панель CHAT с двумя страницами: активна первая, панель закрыта; адрес второй — с путём и параметрами. */
+  function withPanel(): void {
+    let layout = baseLayout();
+    layout = addPanelPage(layout, CHAT, { id: 'bp-aaaaaa', url: 'http://localhost:3000/' }).layout;
+    layout = addPanelPage(layout, CHAT, { id: 'bp-bbbbbb', url: 'http://localhost:5173/app?x=1' }).layout;
+    setLayout(setPanelOpen(activatePanelPage(layout, CHAT, 'bp-aaaaaa'), CHAT, false));
+  }
+
+  afterEach(() => usePanelRuntime.getState().unmountHost(panelRuntimeKey(KEY, CHAT)));
+
+  it('страница активна, панель открыта; вид хозяина не на экране — тост с действием «Show»', () => {
+    withPanel();
+    const before = layoutNow();
+    agentOpenedPage(KEY, 'bp-bbbbbb', 'S01');
+    expect(panelNow()).toMatchObject({ open: true, active: 'bp-bbbbbb' });
+    expect(layoutNow().activeGroupId).toBe(before.activeGroupId);
+    expect(layoutNow().root).toEqual(before.root);
+    expect(toast).toHaveBeenCalledTimes(1);
+    const [text, options] = vi.mocked(toast).mock.calls[0] as unknown as [string, { action: { label: string; onClick: () => void } }];
+    expect(text).toBe('S01 opened localhost:5173');
+    expect(options.action.label).toBe('Show');
+  });
+
+  it('вид хозяина на экране — тоста нет', () => {
+    withPanel();
+    usePanelRuntime.getState().mountHost(panelRuntimeKey(KEY, CHAT), false);
+    agentOpenedPage(KEY, 'bp-bbbbbb', 'S01');
+    expect(panelNow()).toMatchObject({ open: true, active: 'bp-bbbbbb' });
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('неизвестная страница и неизвестная работа — ничего', () => {
+    withPanel();
+    const before = layoutNow();
+    agentOpenedPage(KEY, 'bp-nope00', 'S01');
+    agentOpenedPage('/tmp/other', 'bp-bbbbbb', 'S01');
+    expect(layoutNow()).toBe(before);
+    expect(toast).not.toHaveBeenCalled();
+  });
+});
+
+describe('путь страниц сервиса — команды панели уходят в main', () => {
+  let bridge: FakeBridge;
+  let pageOpen: ReturnType<typeof vi.fn<(workKey: string, ownerKey: string, page: { id: string; url: string; viewport?: unknown }) => Promise<HumanResult>>>;
+  let pageClose: ReturnType<typeof vi.fn<(workKey: string, pageId: string) => Promise<HumanResult>>>;
+  let panelPaused: ReturnType<typeof vi.fn<(workKey: string, ownerKey: string, paused: boolean) => Promise<void>>>;
+
+  /** Ждём, пока отработают цепочки промисов команд (макрозадача идёт после всех микрозадач). */
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+  const lastPage = (): { id: string; url: string; viewport?: unknown } => pageOpen.mock.calls.at(-1)?.[2] as { id: string; url: string; viewport?: unknown };
+  /** Панель CHAT с `count` страницами, открытая. */
+  function withPages(count: number): string[] {
+    let layout = baseLayout();
+    const ids: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const id = `bp-pg${i}00`;
+      ids.push(id);
+      layout = addPanelPage(layout, CHAT, { id, url: `http://localhost:${3000 + i}/` }).layout;
+    }
+    setLayout(layout);
+    return ids;
+  }
+
+  beforeEach(() => {
+    bridge = createFakeBridge();
+    pageOpen = vi.fn(async () => ({ ok: true }) as HumanResult);
+    pageClose = vi.fn(async () => ({ ok: true }) as HumanResult);
+    panelPaused = vi.fn(async () => {});
+    bridge.browser.pageOpen = pageOpen;
+    bridge.browser.pageClose = pageClose;
+    bridge.browser.panelPaused = panelPaused;
+    setServicePath(bridge);
+  });
+
+  afterEach(() => {
+    setServicePath(null);
+    wantedPages.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('togglePanel без панели: pageOpen с пустым адресом и id окна, раскладка прежняя, id в wantedPages, адресная строка просит фокус', async () => {
+    const before = layoutNow();
+    togglePanel(KEY, CHAT);
+    expect(pageOpen).toHaveBeenCalledTimes(1);
+    expect(pageOpen).toHaveBeenCalledWith(KEY, 'session:s-01', { id: expect.stringMatching(/^bp-/) as string, url: '' });
+    const id = lastPage().id;
+    expect(layoutNow()).toBe(before);
+    expect(wantedPages.has(id)).toBe(true);
+    expect(wantsAddressFocus(id)).toBe(true);
+    await flush();
+    expect(wantedPages.has(id)).toBe(true);
+  });
+
+  it('togglePanel с панелью: pageOpen не зван, open переключён; раскладки работы нет — ничего', () => {
+    withPages(1);
+    togglePanel(KEY, CHAT);
+    expect(pageOpen).not.toHaveBeenCalled();
+    expect(panelNow()?.open).toBe(false);
+    togglePanel(KEY, CHAT);
+    expect(panelNow()?.open).toBe(true);
+    togglePanel('/tmp/other', CHAT);
+    expect(pageOpen).not.toHaveBeenCalled();
+    expect(useLayoutStore.getState().pending['/tmp/other']).toBeUndefined();
+  });
+
+  it('addBlankPage: pageOpen зван с пустым адресом; при пяти страницах — тост, pageOpen не зван; раскладки нет — ничего', () => {
+    withPages(1);
+    const before = layoutNow();
+    addBlankPage(KEY, CHAT);
+    expect(pageOpen).toHaveBeenCalledWith(KEY, 'session:s-01', { id: expect.stringMatching(/^bp-/) as string, url: '' });
+    expect(wantsAddressFocus(lastPage().id)).toBe(true);
+    expect(layoutNow()).toBe(before);
+    addBlankPage('/tmp/other', CHAT);
+    expect(pageOpen).toHaveBeenCalledTimes(1);
+    withPages(PANEL_LIMITS.pages);
+    addBlankPage(KEY, CHAT);
+    expect(pageOpen).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith('No more than 5 pages in a browser panel');
+  });
+
+  it('openPageInPanel: годный адрес идёт после layoutUrl, ответ ok с pageId и opened, раскладка прежняя', () => {
+    const before = layoutNow();
+    const result = openPageInPanel(KEY, CHAT, 'http://user:secret@localhost:5173/app', { focus: false });
+    expect(result).toEqual({ ok: true, pageId: lastPage().id, opened: true });
+    expect(pageOpen).toHaveBeenCalledWith(KEY, 'session:s-01', { id: lastPage().id, url: 'http://localhost:5173/app' });
+    expect(layoutNow()).toBe(before);
+    expect(wantedPages.has(lastPage().id)).toBe(true);
+    expect(wantsAddressFocus(lastPage().id)).toBe(false);
+  });
+
+  it('openPageInPanel: открытая панель — opened: false; focus и пустой адрес — адресная строка просит фокус', () => {
+    withPages(1);
+    expect(openPageInPanel(KEY, CHAT, 'http://localhost:3999/', { focus: false })).toMatchObject({ ok: true, opened: false });
+    const blank = openPageInPanel(KEY, CHAT, '', { focus: true }) as { pageId: string };
+    expect(wantsAddressFocus(blank.pageId)).toBe(true);
+    expect(pageOpen).toHaveBeenLastCalledWith(KEY, 'session:s-01', { id: blank.pageId, url: '' });
+  });
+
+  it('openPageInPanel: негодный адрес — bad-url без вызова; раскладки нет — no-work; пять страниц — limit и тост без вызова', () => {
+    expect(openPageInPanel(KEY, CHAT, 'javascript:alert(1)', { focus: false })).toEqual({ ok: false, reason: 'bad-url' });
+    expect(openPageInPanel('/tmp/other', CHAT, 'http://localhost:3000/', { focus: false })).toEqual({ ok: false, reason: 'no-work' });
+    expect(pageOpen).not.toHaveBeenCalled();
+    withPages(PANEL_LIMITS.pages);
+    expect(openPageInPanel(KEY, CHAT, 'http://localhost:4000/', { focus: false })).toEqual({ ok: false, reason: 'limit' });
+    expect(pageOpen).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('No more than 5 pages in a browser panel');
+  });
+
+  it('отказ main (limit): тост, id убран из wantedPages и просьба фокуса снята', async () => {
+    pageOpen.mockResolvedValueOnce({ ok: false, reason: 'limit' });
+    togglePanel(KEY, CHAT);
+    const id = lastPage().id;
+    await flush();
+    expect(toast).toHaveBeenCalledWith('No more than 5 pages in a browser panel');
+    expect(wantedPages.has(id)).toBe(false);
+    expect(wantsAddressFocus(id)).toBe(false);
+  });
+
+  it('иной отказ main и отказ вызова: id убран, тоста предела нет, console.warn', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    pageOpen.mockResolvedValueOnce({ ok: false, reason: 'bad-url' });
+    togglePanel(KEY, CHAT);
+    const first = lastPage().id;
+    await flush();
+    expect(wantedPages.has(first)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    pageOpen.mockRejectedValueOnce(new Error('ipc down'));
+    addBlankPage(KEY, CHAT);
+    const second = lastPage().id;
+    await flush();
+    expect(wantedPages.has(second)).toBe(false);
+    expect(wantsAddressFocus(second)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('openLinkInPanel с адресом уже открытой страницы: pageOpen не зван, страница активна, панель открыта', () => {
+    const ids = withPages(2);
+    setLayout(setPanelOpen(activatePanelPage(layoutNow(), CHAT, ids[0] as string), CHAT, false));
+    openLinkInPanel(KEY, CHAT, 'http://localhost:3001/#part');
+    expect(pageOpen).not.toHaveBeenCalled();
+    expect(panelNow()).toMatchObject({ open: true, active: ids[1] });
+  });
+
+  it('openLinkInPanel с новым адресом открывает страницу через main', () => {
+    openLinkInPanel(KEY, CHAT, 'https://example.com/pr');
+    expect(pageOpen).toHaveBeenCalledWith(KEY, 'session:s-01', { id: lastPage().id, url: 'https://example.com/pr' });
+  });
+
+  it('closePage: pageClose зван, раскладка прежняя; ответ ok — страница уходит только со снимком', async () => {
+    const ids = withPages(2);
+    const before = layoutNow();
+    closePage(KEY, CHAT, ids[0] as string);
+    expect(pageClose).toHaveBeenCalledWith(KEY, ids[0]);
+    await flush();
+    expect(layoutNow()).toBe(before);
+  });
+
+  it('closePage: ответ unknown — страница убрана из раскладки прежней операцией', async () => {
+    const ids = withPages(2);
+    pageClose.mockResolvedValueOnce({ ok: false, reason: 'unknown' });
+    closePage(KEY, CHAT, ids[0] as string);
+    expect(panelNow()?.pages).toHaveLength(2);
+    await flush();
+    expect(panelNow()?.pages.map((page) => page.id)).toEqual([ids[1]]);
+  });
+
+  it('closePage: иной отказ main страницу не трогает, отказ вызова — console.warn', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const ids = withPages(2);
+    pageClose.mockResolvedValueOnce({ ok: false, reason: 'limit' });
+    closePage(KEY, CHAT, ids[0] as string);
+    await flush();
+    expect(panelNow()?.pages).toHaveLength(2);
+    pageClose.mockRejectedValueOnce(new Error('ipc down'));
+    closePage(KEY, CHAT, ids[0] as string);
+    await flush();
+    expect(panelNow()?.pages).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('pausePanel: panelPaused зван с ключом хозяина, раскладка прежняя; отказ вызова — console.warn', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    withPages(1);
+    const before = layoutNow();
+    pausePanel(KEY, CHAT, true);
+    expect(panelPaused).toHaveBeenCalledWith(KEY, 'session:s-01', true);
+    expect(layoutNow()).toBe(before);
+    panelPaused.mockRejectedValueOnce(new Error('ipc down'));
+    pausePanel(KEY, CHAT, false);
+    await flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('moveTabToPanel: pageOpen с адресом и viewport вкладки; ответ ok — вкладки нет и в стеке закрытых её нет', async () => {
+    expect(moveTabToPanel(KEY, 'browser:aaaaaa', CHAT)).toBeNull();
+    expect(pageOpen).toHaveBeenCalledWith(KEY, 'session:s-01', {
+      id: expect.stringMatching(/^bp-/) as string,
+      url: 'http://localhost:5173/app',
+      viewport: { preset: 'mobile-m', rotated: false, dpr: 2 },
+    });
+    expect(findTab(layoutNow(), 'browser:aaaaaa')).not.toBeNull();
+    await flush();
+    expect(findTab(layoutNow(), 'browser:aaaaaa')).toBeNull();
+    expect(layoutNow().closedTabs.map((tab) => tab.id)).not.toContain('browser:aaaaaa');
+    expect(panelNow()).toBeUndefined();
+  });
+
+  it('moveTabToPanel: вкладка без viewport уходит без этого поля', () => {
+    setLayout(openTab(emptyLayout(), { kind: 'browser', id: 'browser:bbbbbb', url: 'http://localhost:1/' }, 'active'));
+    moveTabToPanel(KEY, 'browser:bbbbbb', CHAT);
+    expect(lastPage()).toEqual({ id: lastPage().id, url: 'http://localhost:1/' });
+  });
+
+  it('moveTabToPanel: ответ ok: false — вкладка на месте', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    pageOpen.mockResolvedValueOnce({ ok: false, reason: 'limit' });
+    expect(moveTabToPanel(KEY, 'browser:aaaaaa', CHAT)).toBeNull();
+    await flush();
+    expect(findTab(layoutNow(), 'browser:aaaaaa')).not.toBeNull();
+  });
+
+  it('moveTabToPanel: пять страниц — too-many-pages без вызова; вкладки нет или она не браузерная — not-found', () => {
+    expect(moveTabToPanel(KEY, 'terminal:s-01', CHAT)).toBe('not-found');
+    expect(moveTabToPanel(KEY, 'browser:nope', CHAT)).toBe('not-found');
+    expect(moveTabToPanel('/tmp/other', 'browser:aaaaaa', CHAT)).toBe('not-found');
+    withPages(PANEL_LIMITS.pages);
+    expect(moveTabToPanel(KEY, 'browser:aaaaaa', CHAT)).toBe('too-many-pages');
+    expect(pageOpen).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('No more than 5 pages in a browser panel');
+    expect(findTab(layoutNow(), 'browser:aaaaaa')).not.toBeNull();
+  });
+});
+
+describe('без пути страниц сервиса команды панели main не зовут', () => {
+  it('ни одна функция не зовёт pageOpen, pageClose и panelPaused', () => {
+    const bridge = createFakeBridge();
+    const pageOpen = vi.fn(async () => ({ ok: true }) as HumanResult);
+    const pageClose = vi.fn(async () => ({ ok: true }) as HumanResult);
+    const panelPaused = vi.fn(async () => {});
+    bridge.browser.pageOpen = pageOpen;
+    bridge.browser.pageClose = pageClose;
+    bridge.browser.panelPaused = panelPaused;
+    togglePanel(KEY, CHAT);
+    addBlankPage(KEY, CHAT);
+    const pageId = panelNow()?.pages[0]?.id as string;
+    openPageInPanel(KEY, CHAT, 'http://localhost:3000/', { focus: false });
+    openLinkInPanel(KEY, CHAT, 'http://localhost:3001/');
+    moveTabToPanel(KEY, 'browser:aaaaaa', CHAT);
+    closePage(KEY, CHAT, pageId);
+    pausePanel(KEY, CHAT, true);
+    expect(pageOpen).not.toHaveBeenCalled();
+    expect(pageClose).not.toHaveBeenCalled();
+    expect(panelPaused).not.toHaveBeenCalled();
+    expect(panelNow()?.paused).toBe(true);
   });
 });

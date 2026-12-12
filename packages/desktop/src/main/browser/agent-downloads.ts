@@ -51,6 +51,11 @@ function freePath(dir: string, name: string, taken: (file: string) => boolean): 
   }
 }
 
+/** Безопасное имя и первый свободный путь в папке (`name`, `name (2)`, …): для скачиваний человека на страницах сервиса. */
+export function freeDownloadPath(dir: string, rawName: string): string {
+  return freePath(dir, safeName(rawName), () => false);
+}
+
 export function createAgentDownloads(deps: { root: string; now?(): number }): AgentDownloads {
   const now = deps.now ?? Date.now;
   const records = new Map<string, BrowserAgentDownload[]>();

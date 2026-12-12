@@ -19,8 +19,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sessionTag } from '@parley/core';
-import { AGENT_LIMITS, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, browserAgentArgs, browserAgentRequest, refKey } from '@parley/protocol';
-import type { BrowserAgentErrorCode, BrowserAgentOp, BrowserAgentOpEvent, BrowserAgentOwner, BrowserAgentResult, SessionRef } from '@parley/protocol';
+import { AGENT_LIMITS, BROWSER_AGENT_CANCEL_FEATURE, BROWSER_AGENT_FEATURE, BROWSER_AGENT_OP_FEATURE, BROWSER_AGENT_OPS, browserAgentArgs, browserAgentRequest, refKey } from '@parley/protocol';
+import type { BrowserAgentErrorCode, BrowserAgentOp, BrowserAgentOpCancel, BrowserAgentOpEvent, BrowserAgentOwner, BrowserAgentResult, SessionRef } from '@parley/protocol';
 import type { Client } from '../client.js';
 import type { Log } from '../log.js';
 
@@ -135,13 +135,18 @@ export function createBrowserEndpoint(options: BrowserEndpointOptions): BrowserE
     });
   }
 
-  function finish(opId: string, result: BrowserAgentResult): void {
+  /** `cancel` — операцию закрывает сам хост (обрыв запроса, срок): клиенту с возможностью уходит отмена. */
+  function finish(opId: string, result: BrowserAgentResult, cancel = false): void {
     const entry = pending.get(opId);
     if (entry === undefined) return;
     pending.delete(opId);
     clearTimeout(entry.timer);
     record(entry.ref, entry.op, entry.args, result, Date.now() - entry.startedAt);
     entry.reply(result);
+    if (cancel && entry.client.features.has(BROWSER_AGENT_CANCEL_FEATURE)) {
+      const data: BrowserAgentOpCancel = { opId };
+      entry.client.send({ event: 'browser.agentOpCancel', data });
+    }
   }
 
   function dispatch(ref: SessionRef, body: unknown, res: ServerResponse): void {
@@ -178,13 +183,13 @@ export function createBrowserEndpoint(options: BrowserEndpointOptions): BrowserE
     }
     const opId = randomUUID();
     const timer = setTimeout(
-      () => finish(opId, failure('timeout', `The window did not answer within ${Math.round(timeoutMs / 1000)} s.`)),
+      () => finish(opId, failure('timeout', `The window did not answer within ${Math.round(timeoutMs / 1000)} s.`), true),
       timeoutMs,
     );
     pending.set(opId, { client: window, ref, op, args: args.data, startedAt: Date.now(), timer, reply: (result) => send(res, result) });
     // Агент оборвал запрос (MCP-клиент отменил вызов): операцию закрываем, поздний ответ окна уже не примется.
     res.on('close', () => {
-      if (pending.has(opId)) finish(opId, failure('timeout', 'The agent cancelled the request.'));
+      if (pending.has(opId)) finish(opId, failure('timeout', 'The agent cancelled the request.'), true);
     });
     // Хозяева на момент операции: сама сессия и её комнаты. Вышла из комнаты — со следующей операции доступа нет.
     const owners: BrowserAgentOwner[] = [

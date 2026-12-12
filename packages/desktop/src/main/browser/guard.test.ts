@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App, WebContents, WebPreferences } from 'electron';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import {
+  guardPage,
   guardWebviewAttach,
   installBrowserGuard,
   navigationVerdict,
@@ -265,54 +266,79 @@ describe('installBrowserGuard (тест 4)', () => {
     expect(ok.defaultPrevented).toBe(false);
   });
 
-  it('did-start-navigation на file: — stop(); на https — нет', () => {
+  /** `stop()` отложен через setImmediate: прямо внутри did-start-navigation он роняет Electron 44. */
+  const deferred = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  it('did-start-navigation программной навигации на file: — stop() после обработчика, не внутри него; на https — нет', async () => {
     const guard = setupGuard();
     const guest = fakeContents(42, 'webview');
     guard.created(guest);
 
     guest.emit('did-start-navigation', fakeEvent({ url: 'https://x', isMainFrame: true }));
+    await deferred();
     expect(guest.stop).not.toHaveBeenCalled();
     guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true }));
-    expect(guest.stop).toHaveBeenCalledTimes(1);
-  });
-
-  it('did-start-navigation подфрейма на file: — stop() всей страницы; data: подфрейма — нет (ревью 9.1)', () => {
-    const guard = setupGuard();
-    const guest = fakeContents(42, 'webview');
-    guard.created(guest);
-
-    // Остановить один подфрейм Electron не умеет: stop() останавливает всю страницу — осознанно.
-    guest.emit('did-start-navigation', fakeEvent({ url: 'data:text/html,x', isMainFrame: false }));
     expect(guest.stop).not.toHaveBeenCalled();
-    guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: false }));
+    await deferred();
     expect(guest.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('did-start-navigation подкадра просмотрщика PDF — без stop() (SIGTRAP в Electron 44); другое расширение подкадром — stop()', () => {
+  it('did-start-navigation подфрейма — без stop(): file: и data: (отказ file: — за will-frame-navigate)', async () => {
     const guard = setupGuard();
     const guest = fakeContents(42, 'webview');
     guard.created(guest);
 
-    // stop() внутри did-start-navigation подкадра просмотрщика роняет браузерный процесс.
+    guest.emit('did-start-navigation', fakeEvent({ url: 'data:text/html,x', isMainFrame: false }));
+    guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: false }));
+    await deferred();
+    expect(guest.stop).not.toHaveBeenCalled();
+  });
+
+  it('did-start-navigation подкадра просмотрщика PDF и чужого расширения — без stop(); главный фрейм на адресе просмотрщика — отложенный stop()', async () => {
+    const guard = setupGuard();
+    const guest = fakeContents(42, 'webview');
+    guard.created(guest);
+
     guest.emit(
       'did-start-navigation',
       fakeEvent({ url: 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html', isMainFrame: false }),
     );
-    expect(guest.stop).not.toHaveBeenCalled();
-    // Остальное по-прежнему останавливает страницу: file: (ревью 9.1) и чужое расширение.
     guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: false }));
-    expect(guest.stop).toHaveBeenCalledTimes(1);
     guest.emit(
       'did-start-navigation',
       fakeEvent({ url: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/index.html', isMainFrame: false }),
     );
-    expect(guest.stop).toHaveBeenCalledTimes(2);
+    await deferred();
+    expect(guest.stop).not.toHaveBeenCalled();
     // Главный фрейм на том же адресе — отказ, как у любого не-http(s).
     guest.emit(
       'did-start-navigation',
-      fakeEvent({ url: 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html', isMainFrame: true }),
+      fakeEvent({ url: 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html', isMainFrame: true, initiator: null }),
     );
-    expect(guest.stop).toHaveBeenCalledTimes(3);
+    expect(guest.stop).not.toHaveBeenCalled();
+    await deferred();
+    expect(guest.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('did-start-navigation с инициатором (переход самой страницы) — без stop(): его отменяют will-*', async () => {
+    const guard = setupGuard();
+    const guest = fakeContents(42, 'webview');
+    guard.created(guest);
+
+    guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true, initiator: {} }));
+    await deferred();
+    expect(guest.stop).not.toHaveBeenCalled();
+  });
+
+  it('гость уничтожен до отложенного stop() — stop() не зовётся', async () => {
+    const guard = setupGuard();
+    const guest = fakeContents(42, 'webview');
+    guard.created(guest);
+
+    guest.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true }));
+    guest.isDestroyed.mockReturnValue(true);
+    await deferred();
+    expect(guest.stop).not.toHaveBeenCalled();
   });
 
   it('will-frame-navigate подкадра просмотрщика PDF — без preventDefault; главного фрейма и чужого расширения — с ним', () => {
@@ -669,5 +695,59 @@ describe('пустая запись истории гостя (спайк 0.1, �
     const restored = guestWith(['http://127.0.0.1:5173/a', 'http://127.0.0.1:5173/b']);
     restored.emit('did-navigate', fakeEvent(), 'http://127.0.0.1:5173/b');
     expect(restored.navigationHistory.removeEntryAtIndex).not.toHaveBeenCalled();
+  });
+});
+
+describe('guardPage — общая часть клетки гостя и страницы сервиса', () => {
+  function guarded() {
+    const popup = vi.fn();
+    const favicon = vi.fn();
+    const fetchFavicon = vi.fn<(iconUrl: string, pageUrl: string) => Promise<string | null>>(async () => 'data:image/png;base64,AA==');
+    const page = fakeContents(48, 'window');
+    guardPage(page as unknown as WebContents, { popup, fetchFavicon, favicon });
+    return { page, popup, favicon, fetchFavicon };
+  }
+
+  it('окна — всегда deny; popup получает только адрес http(s)', () => {
+    const { page, popup } = guarded();
+    for (const url of ['about:blank', 'file:///etc/hosts', 'javascript:alert(1)']) {
+      expect(page.openHandler(url), url).toEqual({ action: 'deny' });
+    }
+    expect(popup).not.toHaveBeenCalled();
+    expect(page.openHandler('https://x')).toEqual({ action: 'deny' });
+    expect(popup.mock.calls).toEqual([['https://x']]);
+  });
+
+  it('навигация, масштаб и уход со страницы — как у гостя', async () => {
+    const { page } = guarded();
+    for (const name of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
+      const event = fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true });
+      page.emit(name, event);
+      expect(event.defaultPrevented, name).toBe(true);
+    }
+    page.emit('did-start-navigation', fakeEvent({ url: 'file:///etc/hosts', isMainFrame: true }));
+    expect(page.stop).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(page.stop).toHaveBeenCalledTimes(1);
+    expect(page.setZoomMode).toHaveBeenCalledWith('isolated');
+    const unload = fakeEvent();
+    page.emit('will-prevent-unload', unload);
+    expect(unload.defaultPrevented).toBe(true);
+  });
+
+  it('пустая запись истории убирается после первой страницы', () => {
+    const { page } = guarded();
+    page.historyUrls.push('http://127.0.0.1:5173/');
+    page.emit('did-navigate', fakeEvent(), 'http://127.0.0.1:5173/');
+    expect(page.historyUrls).toEqual(['http://127.0.0.1:5173/']);
+  });
+
+  it('значок уходит в favicon; окну-хозяину и на focus ничего не шлётся', async () => {
+    const { page, favicon, fetchFavicon } = guarded();
+    page.emit('page-favicon-updated', fakeEvent(), ['http://127.0.0.1:5173/favicon.ico']);
+    await vi.waitFor(() => expect(favicon).toHaveBeenCalledWith('data:image/png;base64,AA=='));
+    expect(fetchFavicon).toHaveBeenCalledWith('http://127.0.0.1:5173/favicon.ico', 'http://127.0.0.1:5173/page');
+    page.emit('focus');
+    expect(page.hostWebContents.send).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,10 @@
  *    (истёк, удалён) — запись снимается, дальше как без неё;
  * 4. иначе — запрос окну-хозяину (`browser:cert-request`): слой над вкладкой, ответ — `browser:cert-response`.
  *
+ * Страница сервиса (`attach` с `hostless`) — тоже гость раздела, но без окна-хозяина: шаг 1 её пропускает (кроме «не адрес»),
+ * а на шаге 4 запрос ждёт здесь, окну ничего не шлётся, тело берут через `requestOf`, ответ принимается только от главного
+ * окна (`mainWindow`). `callback` такого запроса без выбора человека не зовётся.
+ *
  * Chromium помнит ответ — и сертификат, и отказ — на `хост:порт` до выхода из Parley и сбросить его нельзя (спайк
  * 2026-11-18). Поэтому «не сейчас» (кнопка, Escape, уход со страницы, закрытие вкладки) забывает запрос, НЕ вызывая `callback`,
  * и отпускает все ссылки на него: оставленный запрос кончается сам, следующий запрос спросит человека снова. `callback` зовётся
@@ -117,13 +121,23 @@ export function createCertChoiceStore(deps: { file: string }): CertChoiceStore {
 export interface ClientCert {
   /** Обработчик `select-client-certificate` (страж зовёт после `preventDefault`). Вызывает `callback` не больше одного раза. */
   select(contents: WebContents | null, url: string, list: Certificate[], callback: (certificate?: Certificate) => void): void;
-  /** Подписывает гостя: уход со страницы и закрытие забывают его запросы. Зовёт страж на каждого гостя раздела. */
-  attach(contents: WebContents): void;
+  /**
+   * Подписывает гостя: уход со страницы и закрытие забывают его запросы. Зовёт страж на каждого гостя раздела и фабрика
+   * страниц сервиса. `hostless` — страница сервиса: `select` считает её гостем раздела, хотя `isGuest` отвечает «нет».
+   */
+  attach(contents: WebContents, options?: { hostless?: boolean }): void;
   /** Вкладка ждёт выбора человека. */
   isPending(contentsId: number): boolean;
   /** Вызов, когда вкладка начинает ждать выбора; возвращает отписку. */
   onPending(contentsId: number, listener: () => void): () => void;
-  /** Ответ окна (`browser:cert-response`): отпечаток или `null` («не сейчас»); чужой отправитель и неизвестный id игнорируются. */
+  /** Вызов, когда текущий запрос любой вкладки появился, сменился следующим из очереди или исчез. Возвращает отписку. */
+  watch(listener: (contentsId: number) => void): () => void;
+  /** Тело текущего запроса; вкладка не ждёт — `null`. Запрос страницы сервиса никому не посылался: окно берёт его отсюда. */
+  requestOf(contentsId: number): BrowserCertRequest | null;
+  /**
+   * Ответ окна (`browser:cert-response`): отпечаток или `null` («не сейчас»). Принимается от окна-хозяина гостя, а на запрос
+   * страницы сервиса — только от главного окна; чужой отправитель и неизвестный id игнорируются.
+   */
   answer(requestId: string, fingerprint: string | null, remember: boolean, sender: WebContents): void;
   /** «Clear browsing data»: память и файл выборов с галочкой. */
   clear(): Promise<void>;
@@ -139,7 +153,8 @@ interface Request {
 }
 
 interface Tab {
-  host: WebContents;
+  /** Окно-хозяин гостя; `null` — страница сервиса: окну ничего не шлётся. */
+  host: WebContents | null;
   active: Request | null;
   queue: Request[];
 }
@@ -149,10 +164,18 @@ export function createClientCert(deps: {
   store: CertChoiceStore;
   newId?(): string;
   log?(line: { host: string; count: number; outcome: CertOutcome }): void;
+  /** Главное окно: только оно отвечает на запрос страницы сервиса. Нет зависимости или окна — не отвечает никто. */
+  mainWindow?(): WebContents | null;
 }): ClientCert {
   const newId = deps.newId ?? randomUUID;
   const tabs = new Map<number, Tab>();
   const listeners = new Map<number, Set<() => void>>();
+  const watchers = new Set<(contentsId: number) => void>();
+  /**
+   * Страницы сервиса. Отсюда их не убирают и после закрытия: запоздавший запрос уничтоженной страницы не должен дойти до
+   * отказа «не гость» — Chromium запомнил бы его до выхода из Parley.
+   */
+  const servicePages = new WeakSet<WebContents>();
 
   const log = (host: string, count: number, outcome: CertOutcome): void => deps.log?.({ host, count, outcome });
 
@@ -162,6 +185,14 @@ export function createClientCert(deps: {
     issuerName: cert.issuerName,
     serialNumber: cert.serialNumber,
     validExpiry: cert.validExpiry,
+  });
+
+  const bodyOf = (contentsId: number, requestId: string, request: Request): BrowserCertRequest => ({
+    requestId,
+    webContentsId: contentsId,
+    host: request.hostPort,
+    pageHost: request.pageHost,
+    certificates: request.list.map(infoOf),
   });
 
   /** Хост страницы гостя, если его `хост:порт` не тот, что просит сертификат. */
@@ -176,6 +207,17 @@ export function createClientCert(deps: {
     }
   }
 
+  /** Весть наблюдателям. Их сбой не должен обрывать разбор запроса. */
+  function notify(contentsId: number): void {
+    for (const watcher of [...watchers]) {
+      try {
+        watcher(contentsId);
+      } catch (error) {
+        console.warn('[parley] client certificate watcher failed', error);
+      }
+    }
+  }
+
   /** Показать окну следующий запрос вкладки, если слой свободен. */
   function showNext(contentsId: number): void {
     const tab = tabs.get(contentsId);
@@ -183,22 +225,19 @@ export function createClientCert(deps: {
     const next = tab.queue.shift();
     if (next === undefined) {
       tabs.delete(contentsId);
+      notify(contentsId);
       return;
     }
-    if (tab.host.isDestroyed()) {
+    if (tab.host !== null && tab.host.isDestroyed()) {
       forgetAll(contentsId, false);
       return;
     }
-    next.requestId = newId();
+    const requestId = newId();
+    next.requestId = requestId;
     tab.active = next;
-    tab.host.send('browser:cert-request', {
-      requestId: next.requestId,
-      webContentsId: contentsId,
-      host: next.hostPort,
-      pageHost: next.pageHost,
-      certificates: next.list.map(infoOf),
-    } satisfies BrowserCertRequest);
+    tab.host?.send('browser:cert-request', bodyOf(contentsId, requestId, next));
     for (const listener of [...(listeners.get(contentsId) ?? [])]) listener();
+    notify(contentsId);
   }
 
   /**
@@ -211,22 +250,24 @@ export function createClientCert(deps: {
     tabs.delete(contentsId);
     const shown = tab.active;
     for (const request of [...(shown === null ? [] : [shown]), ...tab.queue]) log(request.hostPort, request.list.length, 'cancelled');
-    if (shown !== null && shown.requestId !== null && tellWindow && !tab.host.isDestroyed()) {
+    if (shown !== null && shown.requestId !== null && tellWindow && tab.host !== null && !tab.host.isDestroyed()) {
       tab.host.send('browser:cert-cancel', { requestId: shown.requestId, webContentsId: contentsId } satisfies BrowserCertCancel);
     }
+    notify(contentsId);
   }
 
   return {
     select(contents, url, list, callback) {
       const hostPort = hostPortOf(url);
       const label = hostPort ?? 'unknown';
-      if (contents === null || !deps.isGuest(contents)) {
+      const service = contents !== null && servicePages.has(contents);
+      if (contents === null || (!service && !deps.isGuest(contents))) {
         log(label, list.length, 'denied-not-guest');
         callback();
         return;
       }
-      const host = contents.hostWebContents;
-      if (hostPort === null || host === undefined || host === null || host.isDestroyed()) {
+      const host = service ? null : (contents.hostWebContents ?? null);
+      if (hostPort === null || (!service && (host === null || host.isDestroyed()))) {
         log(label, list.length, 'denied-not-guest');
         callback();
         return;
@@ -258,8 +299,9 @@ export function createClientCert(deps: {
       tab.queue.push({ hostPort, pageHost: pageHostOf(contents, hostPort), list, callbacks: [callback], requestId: null });
       showNext(id);
     },
-    attach(contents) {
+    attach(contents, options) {
       const id = contents.id;
+      if (options?.hostless === true) servicePages.add(contents);
       // Человек (или агент) ушёл с вкладки, пока шёл запрос: ждать ответа некому.
       contents.on('did-start-navigation', (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
         if (details.isMainFrame && !details.isSameDocument) forgetAll(id, true);
@@ -276,17 +318,27 @@ export function createClientCert(deps: {
       listeners.set(id, set);
       return () => set.delete(listener);
     },
+    watch(listener) {
+      watchers.add(listener);
+      return () => void watchers.delete(listener);
+    },
+    requestOf(id) {
+      const request = tabs.get(id)?.active ?? null;
+      return request === null || request.requestId === null ? null : bodyOf(id, request.requestId, request);
+    },
     answer(requestId, fingerprint, remember, sender) {
       for (const [contentsId, tab] of tabs) {
         const request = tab.active;
-        if (request === null || request.requestId !== requestId || tab.host !== sender) continue;
+        if (request === null || request.requestId !== requestId) continue;
+        const asked = tab.host ?? deps.mainWindow?.() ?? null;
+        if (asked === null || asked !== sender) continue;
         tab.active = null;
         const chosen = fingerprint === null ? undefined : request.list.find((cert) => cert.fingerprint === fingerprint);
         if (chosen === undefined) {
           // «Не сейчас» или отпечаток не из списка запроса: запрос забывается без `callback`. Окно, приславшее чужой
           // отпечаток, слой могло не снять — шлём отмену.
           log(request.hostPort, request.list.length, 'cancelled');
-          if (fingerprint !== null && !tab.host.isDestroyed()) {
+          if (fingerprint !== null && tab.host !== null && !tab.host.isDestroyed()) {
             tab.host.send('browser:cert-cancel', { requestId, webContentsId: contentsId } satisfies BrowserCertCancel);
           }
         } else {

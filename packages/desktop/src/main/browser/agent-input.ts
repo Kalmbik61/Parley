@@ -9,12 +9,16 @@
  * `Emulation.setFocusEmulationEnabled` (без неё страница видит `blur` после возврата фокуса). «Одолжено» помнится по
  * `AbortSignal` операции. Без `borrowFocus` (тесты, будущий путь без фокуса) ничего этого не делается.
  *
+ * Странице сервиса перед каждой командой нужен ещё `ready`: ввод в документ, не отрисовавший ни кадра, пропадает молча
+ * (план 2026-12-11-browser-service-pages, Поправка 1). Окно его не задаёт.
+ *
  * Перед каждым шагом — `guard.check()` (Stop, пауза, выключатель, `human_busy`) и `signal.throwIfAborted()`; после
  * одалживания фокуса и перед каждой командой — `guard.keyboardQuiet()` (человек печатает: его нажатие ушло бы в страницу). Обрыв посреди жеста не оставляет страницу с зажатой кнопкой или клавишей: после `mousePressed`
  * уходит один `mouseReleased`, после `keyDown` — один `keyUp`, мимо `guard`.
  */
 import type { WebContents } from 'electron';
 import type { BrowserAgentModifier } from '@parley/protocol';
+import type { PageInputEvent } from '../../shared/browser-types.js';
 import type { Inspector } from './inspector.js';
 
 export interface KeySpec {
@@ -121,6 +125,8 @@ export function createAgentInput(deps: {
   inspector: Pick<Inspector, 'send'>;
   /** Бросает `tab_hidden` (окно не поставило фокус), `human_busy` (человек печатает) или `timeout` (клавиатуру держит другая операция); одолжив фокус, зовёт `guard.lendFocus`. */
   borrowFocus?(contents: WebContents, guard: InputGuard): Promise<void>;
+  /** Ждёт, пока документ страницы отрисует кадр; не отказывает. Зовётся перед каждой командой, кроме отпускания мимо guard. */
+  ready?(contents: WebContents): Promise<void>;
 }): AgentInput {
   /** Операции, которым фокус уже одолжен (ключ — signal операции). */
   const focused = new WeakSet<AbortSignal>();
@@ -145,6 +151,12 @@ export function createAgentInput(deps: {
     guard.check();
     guard.signal.throwIfAborted();
     await ensureFocus(contents, guard);
+    if (deps.ready !== undefined) {
+      await deps.ready(contents);
+      // За время ожидания мог прийти Stop, пауза или выключатель.
+      guard.check();
+      guard.signal.throwIfAborted();
+    }
     guard.keyboardQuiet?.();
     await send(contents, method, params);
   }
@@ -196,6 +208,173 @@ export function createAgentInput(deps: {
         }
         throw error;
       }
+    },
+  };
+}
+
+const MOD_ALT = 1;
+const MOD_CONTROL = 2;
+const MOD_META = 4;
+const MOD_SHIFT = 8;
+
+/** Суффикс команды выделения: с Shift движение расширяет выделение. */
+const selecting = (modifiers: number): string => ((modifiers & MOD_SHIFT) !== 0 ? 'AndModifySelection' : '');
+
+/** Буква сочетания: из `key`, если он — одна латинская буква, иначе из `code` вида `KeyA` (русская раскладка). */
+function shortcutLetter(key: string, code: string): string | null {
+  if (/^[a-zA-Z]$/.test(key)) return key.toLowerCase();
+  const match = /^Key([A-Z])$/.exec(code);
+  return match === null ? null : (match[1] as string).toLowerCase();
+}
+
+/** Команда правки macOS для сочетания; `null` — обычная клавиша. Таблица закрыта: других команд ввод человека не шлёт. */
+export function humanEditCommand(key: string, code: string, modifiers: number): string | null {
+  const meta = (modifiers & MOD_META) !== 0;
+  const alt = (modifiers & MOD_ALT) !== 0;
+  const control = (modifiers & MOD_CONTROL) !== 0;
+  if (meta && !alt && !control) {
+    switch (key) {
+      case 'ArrowLeft':
+        return `moveToLeftEndOfLine${selecting(modifiers)}`;
+      case 'ArrowRight':
+        return `moveToRightEndOfLine${selecting(modifiers)}`;
+      case 'ArrowUp':
+        return `moveToBeginningOfDocument${selecting(modifiers)}`;
+      case 'ArrowDown':
+        return `moveToEndOfDocument${selecting(modifiers)}`;
+      case 'Backspace':
+        return 'deleteToBeginningOfLine';
+    }
+    const letter = shortcutLetter(key, code);
+    const shift = (modifiers & MOD_SHIFT) !== 0;
+    // Shift меняет только `z` (повтор): ⌘⇧A, ⌘⇧C и ⌘⇧X — другие сочетания, команд у них нет. Вставка (`v`) — событием `text`.
+    if (letter === 'z') return shift ? 'redo' : 'undo';
+    if (shift) return null;
+    if (letter === 'a') return 'selectAll';
+    if (letter === 'c') return 'copy';
+    if (letter === 'x') return 'cut';
+    return null;
+  }
+  if (alt && !meta && !control) {
+    switch (key) {
+      case 'ArrowLeft':
+        return `moveWordLeft${selecting(modifiers)}`;
+      case 'ArrowRight':
+        return `moveWordRight${selecting(modifiers)}`;
+      case 'Backspace':
+        return 'deleteWordBackward';
+    }
+  }
+  return null;
+}
+
+export interface HumanInput {
+  /** Пачка событий человека: исполняется по порядку, после прежних пачек этой страницы. Не отклоняется: отказ команды глотается. */
+  send(contents: WebContents, events: readonly PageInputEvent[]): Promise<void>;
+}
+
+/** Ввод человека на зеркале страницы сервиса: без `guard`, одалживания фокуса и ожидания кадра (они для агента). */
+export function createHumanInput(deps: {
+  inspector: Pick<Inspector, 'send'>;
+  /** Границы представления страницы в точках экрана; страницы нет — `null`. */
+  viewSize(contents: WebContents): { width: number; height: number } | null;
+  /** Эмуляция размера (`Emulation.fitOf`). */
+  fitOf(contentsId: number): { scale: number; mobile: boolean } | null;
+  /** Человек нажал или отпустил кнопку мыши, клавишу, покрутил колесо или вставил текст. */
+  acted(contents: WebContents): void;
+  /** По умолчанию `process.platform`. */
+  platform?: NodeJS.Platform;
+}): HumanInput {
+  const platform = deps.platform ?? process.platform;
+  /** Хвост очереди пачек гостя; запись уходит, когда её пачка последняя и закончилась. */
+  const tails = new Map<number, Promise<void>>();
+
+  /** Точка мыши в точках страницы для доли кадра; `null` — пропустить события мыши пачки. */
+  async function pointOf(contents: WebContents): Promise<((fx: number, fy: number) => Point) | null> {
+    const zoom = contents.getZoomFactor();
+    const fit = deps.fitOf(contents.id);
+    if (fit !== null && fit.mobile) {
+      let metrics: { cssLayoutViewport?: { clientWidth?: number; clientHeight?: number } };
+      try {
+        metrics = await deps.inspector.send<typeof metrics>(contents.id, 'Page.getLayoutMetrics');
+      } catch {
+        return null;
+      }
+      const width = metrics?.cssLayoutViewport?.clientWidth;
+      const height = metrics?.cssLayoutViewport?.clientHeight;
+      if (typeof width !== 'number' || typeof height !== 'number') return null;
+      return (fx, fy) => inputPoint({ x: fx * width, y: fy * height }, fit, zoom);
+    }
+    const view = deps.viewSize(contents);
+    if (view === null) return null;
+    return (fx, fy) => ({ x: (fx * view.width) / zoom, y: (fy * view.height) / zoom });
+  }
+
+  async function command(contents: WebContents, method: 'Input.dispatchMouseEvent' | 'Input.dispatchKeyEvent' | 'Input.insertText', params: Record<string, unknown>): Promise<void> {
+    if (contents.isDestroyed()) return;
+    try {
+      await deps.inspector.send(contents.id, method, params);
+    } catch {
+      // Отказ команды не мешает следующим событиям.
+    }
+  }
+
+  function keyDown(event: Extract<PageInputEvent, { kind: 'key' }>): Record<string, unknown> {
+    const params: Record<string, unknown> = { type: 'keyDown', key: event.key, code: event.code, windowsVirtualKeyCode: event.keyCode, modifiers: event.modifiers };
+    const edit = platform === 'darwin' ? humanEditCommand(event.key, event.code, event.modifiers) : null;
+    if (edit !== null) params.commands = [edit];
+    else if (event.key === 'Enter') params.text = '\r';
+    else if ([...event.key].length === 1 && (event.modifiers & (MOD_CONTROL | MOD_META)) === 0) params.text = event.key;
+    return params;
+  }
+
+  async function batch(contents: WebContents, events: readonly PageInputEvent[]): Promise<void> {
+    const pointing = events.some((event) => event.kind === 'mouse' || event.kind === 'wheel');
+    const point = pointing && !contents.isDestroyed() ? await pointOf(contents) : null;
+    for (const event of events) {
+      if (contents.isDestroyed()) return;
+      if (event.kind === 'text') {
+        await command(contents, 'Input.insertText', { text: event.text });
+      } else if (event.kind === 'key') {
+        if (event.type === 'down') await command(contents, 'Input.dispatchKeyEvent', keyDown(event));
+        else await command(contents, 'Input.dispatchKeyEvent', { type: 'keyUp', key: event.key, code: event.code, windowsVirtualKeyCode: event.keyCode, modifiers: event.modifiers });
+      } else if (point !== null) {
+        const { x, y } = point(event.fx, event.fy);
+        if (event.kind === 'wheel') {
+          // Дельты на масштаб не делятся: их делит Chromium.
+          await command(contents, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, modifiers: event.modifiers, deltaX: event.dx, deltaY: event.dy });
+        } else if (event.type === 'move') {
+          const button = (event.buttons & 1) !== 0 ? 'left' : (event.buttons & 2) !== 0 ? 'right' : (event.buttons & 4) !== 0 ? 'middle' : 'none';
+          await command(contents, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: event.modifiers, buttons: event.buttons, button });
+        } else {
+          await command(contents, 'Input.dispatchMouseEvent', {
+            type: event.type === 'down' ? 'mousePressed' : 'mouseReleased',
+            x,
+            y,
+            modifiers: event.modifiers,
+            button: (['left', 'middle', 'right'] as const)[event.button],
+            buttons: event.buttons,
+            clickCount: Math.max(1, event.clickCount),
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    send(contents, events) {
+      try {
+        if (events.some((event) => event.kind !== 'mouse' || event.type !== 'move')) deps.acted(contents);
+      } catch {
+        // Сбой учёта действия не должен терять ввод человека.
+      }
+      const id = contents.id;
+      const run = (tails.get(id) ?? Promise.resolve()).then(() => batch(contents, events)).catch(() => undefined);
+      tails.set(id, run);
+      void run.then(() => {
+        if (tails.get(id) === run) tails.delete(id);
+      });
+      return run;
     },
   };
 }

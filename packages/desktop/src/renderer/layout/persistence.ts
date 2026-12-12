@@ -16,6 +16,8 @@ import { settleVanishedWork } from '../files/SaveChangesDialog.js';
 import { workTitleText } from '../lib/participant.js';
 import { isRoomArchived } from '../lib/room-archive.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
+import { servicePath } from '../browser/panel/service-path.js';
+import { ownerOfKey } from './ids.js';
 import { prunePanels } from './panels.js';
 import { emptyLayout, parseWorkLayout, pruneLayout } from './tree.js';
 import { useLayoutStore } from './store.js';
@@ -373,6 +375,11 @@ export function useLayoutPersistence({ bridge, works, worksLoaded, order, visibl
       entry.map.rooms.map((room) => [room.id, isRoomArchived(room)]),
     ]),
   );
+  // На пути страниц сервиса состав панелей — ещё одна зависимость: панель мёртвого хозяина, которую принёс снимок main,
+  // должна уйти сразу, а не при следующем изменении состава работ. Без пути — пустая строка, эффект как прежде.
+  const panelSig = useLayoutStore((state) =>
+    servicePath() === null ? '' : JSON.stringify(Object.entries(state.layouts).map(([key, layout]) => [key, Object.keys(layout.panels ?? {})])),
+  );
   useEffect(() => {
     if (!worksLoaded) return;
     const store = useLayoutStore.getState();
@@ -380,11 +387,20 @@ export function useLayoutPersistence({ bridge, works, worksLoaded, order, visibl
       const entry = worksRef.current.find((candidate) => workKeyOf(candidate.projectPath, candidate.map.work.id) === key);
       // Пропавшая работа — дело эффекта состава выше (drop); здесь только живые.
       if (entry === undefined) continue;
+      // Путь страниц сервиса: main помнит панель сам, и следующий снимок вернул бы её — окно просит main её убрать.
+      // Повтор безопасен: панель уходит из раскладки ниже, и эффект её больше не видит.
+      const serviceBridge = servicePath();
+      if (serviceBridge !== null) {
+        for (const panelKey of Object.keys(store.layouts[key]?.panels ?? {})) {
+          const owner = ownerOfKey(panelKey);
+          if (owner !== null && !isPanelOwnerAlive(entry, owner)) void serviceBridge.browser.panelDrop(key, panelKey).catch(() => {});
+        }
+      }
       // Без мёртвых вкладок и панелей `pruneDead` возвращает ту же ссылку — `apply` не трогает стор,
       // и сохранение на диск не дёргается.
       store.apply(key, (layout) => pruneDead(layout, entry));
     }
-  }, [worksLoaded, aliveSig]);
+  }, [worksLoaded, aliveSig, panelSig]);
 
   const activeWorkKey = useLayoutStore((state) => state.activeWorkKey);
   const activeHydrated = useLayoutStore((state) =>

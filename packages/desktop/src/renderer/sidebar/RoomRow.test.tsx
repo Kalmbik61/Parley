@@ -10,7 +10,9 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { Message, Proposal, Room, WindowWorkEntry, WorkSession } from '@parley/core';
 import { refKey, type LiveMetrics } from '@parley/protocol';
 import type { LayoutNode, TabSpec, WorkLayout } from '../../shared/layout-types.js';
+import { PAGE_LEASE_MS } from '../../shared/browser-panels.js';
 import { S } from '../../shared/strings.js';
+import { useServicePages, type OwnerBrowser } from '../browser/panel/service-feed.js';
 import { useLayoutStore } from '../layout/store.js';
 import { roomKey } from '../lib/room-view.js';
 import { workKey } from '../lib/tree-order.js';
@@ -1033,5 +1035,67 @@ describe('RoomRow — множественный выбор (T7)', () => {
     fireEvent.keyDown(member, { key: 'Enter', shiftKey: true });
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(member.getAttribute('aria-selected')).toBe('false');
+  });
+});
+
+// Браузер комнаты (страницы сервиса): глобус, пока агент работает в панели, и пауза у панели со страницами.
+describe('RoomRow — отметки браузера хозяина', () => {
+  const FRESH = NOW.getTime() - 1000;
+  const STALE = NOW.getTime() - PAGE_LEASE_MS - 1;
+  const panel = (patch: Partial<OwnerBrowser>): void =>
+    useServicePages.setState({ panels: { [KEY]: { 'room:r-01': { paused: false, agentAt: null, pages: 1, ...patch } } } });
+  const browsing = (): HTMLElement | null => header().querySelector<HTMLElement>('[data-agent-browsing]');
+  const paused = (): HTMLElement | null => header().querySelector<HTMLElement>('[data-agents-paused]');
+
+  afterEach(() => useServicePages.setState({ panels: {} }));
+
+  it('свежий agentAt — глобус в шапке с подписью, паузы нет', () => {
+    panel({ agentAt: FRESH });
+    renderRow(fourAgents());
+    const found = browsing();
+    expect(found).not.toBeNull();
+    expect(found?.getAttribute('role')).toBe('img');
+    expect(found?.getAttribute('title')).toBe(S.sidebar.agentBrowsing);
+    expect(found?.getAttribute('aria-label')).toBe('Agent is using the browser');
+    expect(found?.querySelector('svg.lucide-globe')?.classList.contains('size-[11px]')).toBe(true);
+    expect(found?.className).not.toContain('animate-pulse');
+    expect(paused()).toBeNull();
+  });
+
+  it('agentAt за сроком аренды — отметки нет', () => {
+    panel({ agentAt: STALE });
+    renderRow(fourAgents());
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
+  });
+
+  it('пауза со страницами — значок паузы, глобуса нет даже при свежем agentAt', () => {
+    panel({ paused: true, agentAt: FRESH, pages: 2 });
+    renderRow(fourAgents());
+    expect(browsing()).toBeNull();
+    const found = paused();
+    expect(found).not.toBeNull();
+    expect(found?.getAttribute('title')).toBe(S.sidebar.agentsPaused);
+    expect(found?.getAttribute('aria-label')).toBe('Agents are paused in this browser');
+    expect(found?.querySelector('svg.lucide-pause')?.classList.contains('size-[11px]')).toBe(true);
+  });
+
+  it('пауза без страниц и отсутствие панели — отметок нет', () => {
+    panel({ paused: true, agentAt: FRESH, pages: 0 });
+    renderRow(fourAgents());
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
+    cleanup();
+    useServicePages.setState({ panels: {} });
+    renderRow(fourAgents());
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
+  });
+
+  it('панель сессии-участника строку комнаты не отмечает', () => {
+    useServicePages.setState({ panels: { [KEY]: { 'session:s-01': { paused: true, agentAt: FRESH, pages: 1 } } } });
+    renderRow(fourAgents());
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
   });
 });

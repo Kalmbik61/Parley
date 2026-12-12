@@ -459,12 +459,16 @@ export const useUiStore = create<UiState>((set, get) => {
       // на macOS при смене окон не приходят: его приносит main (BrowserWindow focus/blur).
       const unsubscribeWindowFocus = bridge.app.onWindowFocus((focused) => set({ windowFocused: focused }));
       const unsubscribeBrowserFocus = bridge.browser.onFocus(() => set({ windowFocused: true }));
+      // `ui.json` изменил main (выключатель агентов в меню): без этого следующий `patchUi({ browser: { ...ui.browser, … } })`
+      // вернул бы из устаревшего зеркала `agentsAllowed: true`.
+      const unsubscribeUiChanged = bridge.app.onUiChanged((ui) => set({ ui: normalizeUi(ui) }));
 
       return () => {
         disposed = true;
         unsubscribeWake();
         unsubscribeWindowFocus();
         unsubscribeBrowserFocus();
+        unsubscribeUiChanged();
         window.removeEventListener('focus', onFocus);
         window.removeEventListener('blur', onBlur);
         document.removeEventListener('visibilitychange', onVisibility);

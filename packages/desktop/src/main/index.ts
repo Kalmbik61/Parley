@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,7 @@ import {
   systemPreferences,
   webContents,
 } from 'electron';
-import type { WebContents } from 'electron';
+import type { Menu, WebContents } from 'electron';
 import { configPath, envValue, loadConfig, migrateHome, parleyHome, readSecret } from '@parley/core';
 import type { AssistantLanguage } from '@parley/core/assistant';
 import { SYSTEM_LOCALE_ENV } from '@parley/core/desktop-locale';
@@ -37,7 +38,19 @@ import { assistantGender, type UiFile } from '../shared/ui-types.js';
 import { createAgentDownloads } from './browser/agent-downloads.js';
 import { createAgentScripts } from './browser/agent-evaluate.js';
 import { createAgentStorage } from './browser/agent-storage.js';
-import { createAgentOps, routeDownload, type AgentOps } from './browser/agent-ops.js';
+import { routeDownload, type AgentOps, type AgentOpsDeps } from './browser/agent-ops.js';
+import { createWindowAgentOps } from './browser/window-pages.js';
+import { createServiceAgentOps, servicePopup } from './browser/service-ops.js';
+import { createServicePages, pageSize } from './browser/service-pages.js';
+import { createHumanInput } from './browser/agent-input.js';
+import { createHumanFiles, routeHumanDownload } from './browser/human-files.js';
+import { createPageMirror } from './browser/page-mirror.js';
+import { createPagePresenter } from './browser/page-presenter.js';
+import { createPageHost, electronShell, eventTarget } from './browser/page-host.js';
+import { DISPLAY_P3_PROFILE } from './browser/frame-color.js';
+import { createPageFeed, type PageFeed } from './browser/page-feed.js';
+import { createHumanPages } from './browser/human-pages.js';
+import { desktopPagesPath, openPageStore } from './browser/page-store.js';
 import { createAgentWindow } from './browser/agent-window.js';
 import { createTypingClock } from './browser/human-typing.js';
 import { createAnnotate } from './browser/annotate.js';
@@ -50,7 +63,7 @@ import guestDomScript from './browser/guest-dom.js?raw';
 import guestPickScript from './browser/guest-pick.js?raw';
 import { installBrowserGuard, promptDownload } from './browser/guard.js';
 import { createBasicAuth } from './browser/basic-auth.js';
-import { createCertChoiceStore, createClientCert } from './browser/client-cert.js';
+import { createCertChoiceStore, createClientCert, humanWait } from './browser/client-cert.js';
 import { createInspector, forwardBatches } from './browser/inspector.js';
 import { saveDiagnostics } from './diagnostics/bundle.js';
 import { AGENT_SHOT_MAX_AGE_MS, AGENT_SHOT_PREFIX, cleanupDrops, cleanupDropsTree, DropTooLargeError, dropsDir, MAX_DROP_IMAGE_BYTES, saveImage } from './drops.js';
@@ -74,7 +87,7 @@ import type { DisplayLike, IslandPlacement, NotchGeometry } from './island/place
 import { createIslandController, islandWindowOptions } from './island/window.js';
 import { createSessionVisibility } from './island/visibility.js';
 import { createLayoutStore, desktopLayoutsPath } from './layout-store.js';
-import { createAppMenu } from './menu.js';
+import { AGENTS_MENU_ID, createAppMenu } from './menu.js';
 import { guardAppQuit, quitQuestion } from './quit-guard.js';
 import { createQuitIntent } from './quit-intent.js';
 import { createNotesStore } from './notes-store.js';
@@ -309,6 +322,7 @@ if (!gotLock) {
       agentOps === null
         ? { ok: false, error: { code: 'window_not_connected', message: nativeWindowStrings[appI18n.locale].windowStarting } }
         : agentOps.run(event),
+      (opId) => agentOps?.cancel(opId),
     );
 
     try {
@@ -338,6 +352,12 @@ if (!gotLock) {
         return response === 0 ? 'stop' : 'cancel';
       },
       stopHost: async () => {
+        // Поставленные записи списка страниц сервиса доходят до диска раньше конца выхода; без переключателя хранилища нет.
+        try {
+          await pageStore?.flushed();
+        } catch {
+          // Хранилище ещё не создано (выход раньше его объявления ниже): записывать нечего. Сама запись не отклоняется.
+        }
         // Идущая загрузка или распаковка обновления отменяется до конца выхода: дочерний `ditto` не должен пережить
         // main (спека self-update §13, п. 14). Не бросает и ждёт не дольше 5 с; `try` — только на выход до того, как
         // установщик создан ниже: он не должен оставить хост живым.
@@ -433,11 +453,20 @@ if (!gotLock) {
       closeGuards.set(window.webContents, closeGuard);
       // Новая страница — по did-navigate, а не did-start-loading: тот приходит и перед
       // перезагрузкой, которую потом отменит вопрос о правках (fix-7.3 п. 4б), и сбросил бы счёт.
-      window.webContents.on('did-navigate', () => closeGuard.reset());
-      window.webContents.on('render-process-gone', () => closeGuard.reset());
+      window.webContents.on('did-navigate', () => {
+        closeGuard.reset();
+        service?.presenter.reset();
+      });
+      window.webContents.on('render-process-gone', () => {
+        closeGuard.reset();
+        service?.presenter.reset();
+      });
       window.on('closed', () => {
         closeGuard.dispose();
+        service?.presenter.reset();
         if (mainWindow === window) mainWindow = null;
+        // Вне macOS приложение выходит по `window-all-closed`, а оно не приходит, пока живы скрытые окна страниц сервиса.
+        if (process.platform !== 'darwin') service?.pages.prune(() => false);
       });
       // Фокус окна macOS (кусок 9.2b, спека 7.2): при фокусе в странице <webview> уход в другое
       // приложение DOM окна не показывает, а focus и blur WebContents при смене окон не приходят.
@@ -460,9 +489,17 @@ if (!gotLock) {
     // каждого гостя — до стража, тот подключает гостя на web-contents-created. Пачки — окну-хозяину гостя. Создаётся
     // до выбора элемента: Select берёт у него снимок, роль и React (спека 3.8).
     const inspector = createInspector({ fromId: (id) => webContents.fromId(id) ?? null });
-    forwardBatches(inspector, (id) => webContents.fromId(id) ?? null);
     // HTTP basic-auth гостей: пара из адреса — только память; запрос логина идёт окну-хозяину гостя (страж подписывает гостя).
-    const basicAuth = createBasicAuth();
+    // Запросы страниц сервиса окну-хозяину не уходят (его нет): отвечать на них вправе только главное окно.
+    const mainContents = () => mainWindow?.webContents ?? null;
+    // Получатель событий гостя: у `<webview>` — окно-хозяин, у страницы сервиса — главное окно. `service` создаётся ниже,
+    // позже `forwardBatches`: замыкание читает его при вызове; без страниц сервиса получатель прежний, `hostWebContents`.
+    const eventTargetOf = (guest: WebContents): WebContents | null =>
+      service === null
+        ? (guest.hostWebContents ?? null)
+        : eventTarget(guest, { isServicePage: (id) => service.host.isServicePage(id), mainWindow: mainContents });
+    forwardBatches(inspector, (id) => webContents.fromId(id) ?? null, eventTargetOf);
+    const basicAuth = createBasicAuth({ mainWindow: mainContents });
     // Клиентский сертификат гостей (SSO с mTLS): выбирает человек в слое над вкладкой; с галочкой выбор лежит в файле
     // (отпечаток по `хост:порт`), без неё его помнит сам Chromium до выхода. Страж подписывает гостя и передаёт модулю событие.
     const certChoices = createCertChoiceStore({ file: path.join(parleyHome(), 'desktop', 'browser-client-certs.json') });
@@ -471,11 +508,119 @@ if (!gotLock) {
       isGuest: (contents) => contents.getType() === 'webview' && contents.session === browserSession,
       store: certChoices,
       log: (line) => console.info('[parley] client certificate', JSON.stringify(line)),
+      mainWindow: mainContents,
     });
     const typing = createTypingClock();
     const emulation = createEmulation({ inspector });
-    // Окно операции агента, скачивания агента и тишина клавиатуры человека (15b): до стража, он их читает.
+    // Значок страницы — сессией раздела браузера, а не окна: куки и прокси — страницы, а не приложения.
+    const pageFavicon = (iconUrl: string, pageUrl: string): Promise<string | null> =>
+      fetchFavicon(iconUrl, pageUrl, (url, init) => browserSession.fetch(url, init));
+    // Страницы агента в main (план 2026-12-11-browser-service-pages, задача 1.5b) — только под переключателем
+    // `PARLEY_SERVICE_PAGES=1`. Хранилище открывается до первого окна: импорт из раскладок идёт раньше, чем окно начнёт
+    // их переписывать. Не открылось — на этот запуск остаются вкладки окна.
+    const pageStore = switches.servicePages
+      ? await openPageStore({
+          file: desktopPagesPath(),
+          layoutsFile: desktopLayoutsPath(),
+          onWriteError: (error) => console.error('[parley] failed to save browser pages', error),
+        }).catch((error: unknown) => {
+          console.error('[parley] failed to open browser pages, agents keep using the window tabs', error);
+          return null;
+        })
+      : null;
+    // Окно операции агента, скачивания агента и тишина клавиатуры человека (15b): до стража, он их читает. Окно операции —
+    // и до страниц сервиса: по нему решается, добавить ли страницу по `window.open`.
     const agentWindow = createAgentWindow();
+    const serviceOf = (store: NonNullable<typeof pageStore>) => {
+      // Выбор файла человеком на странице сервиса: системный диалог поверх главного окна; окна нет — не показываем.
+      const humanFiles = createHumanFiles({
+        inspector,
+        pick: async (multiple) => {
+          const window = mainWindow;
+          if (window === null || window.isDestroyed()) return null;
+          const result = await dialog.showOpenDialog(window, { properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'] });
+          return result.canceled ? null : result.filePaths;
+        },
+      });
+      inspector.onDestroyed((id) => humanFiles.forget(id));
+      const host = createPageHost({
+        shell: electronShell,
+        inspector,
+        basicAuth,
+        clientCert,
+        fetchFavicon: pageFavicon,
+        fileChooser: (contents, params) => humanFiles.fileChooser(contents, params),
+      });
+      // Лента создаётся после реестра: замыкание `changed` читает её при вызове.
+      let feed: PageFeed | null = null;
+      const pages = createServicePages({ store, host, emulation, basicAuth, humanWait: humanWait(basicAuth, clientCert), popup: servicePopup({ store, agentWindow }), changed: (record) => feed?.changed(record), agentSeen: (workKey) => feed?.agentSeen(workKey) });
+      feed = createPageFeed({ store, pages, basicAuth, clientCert });
+      // События — только текущему главному окну. Окна нет — событие пропадает: окно спросит снимок при создании.
+      const send = (channel: string, payload: unknown): void => {
+        const contents = mainContents();
+        if (contents !== null && !contents.isDestroyed()) contents.send(channel, payload);
+      };
+      const human = createHumanPages({ store, pages, basicAuth, emulation });
+      // Кадры CDP приходят числами цветового пространства дисплея: на дисплее P3 они метятся его профилем. Файл
+      // читается при первой надобности и один раз; `undefined` — ещё не читали.
+      let p3Profile: Uint8Array | null | undefined;
+      const displayProfile = (): Uint8Array | null => {
+        if (p3Profile === undefined) {
+          try {
+            p3Profile = readFileSync(DISPLAY_P3_PROFILE);
+          } catch (error) {
+            console.warn('[parley] failed to read the display colour profile', error);
+            p3Profile = null;
+          }
+        }
+        return p3Profile;
+      };
+      // Зеркало показанных страниц: кадры и ввод человека. Исполнитель операций агента создаётся ниже: `acted` читает
+      // `agentOps` при вызове, как `eventTargetOf` читает `service`.
+      const mirror = createPageMirror({ inspector, profile: (id) => (host.wideGamut(id) ? displayProfile() : null) });
+      const humanInput = createHumanInput({
+        inspector,
+        viewSize: (contents) => {
+          const record = pages.recordOf(contents.id);
+          const stored = record === null ? null : store.page(record.workKey, record.pageId);
+          return stored === null ? null : pageSize(stored.page);
+        },
+        fitOf: (id) => emulation.fitOf(id),
+        acted: (contents) => {
+          humanFiles.acted(contents.id);
+          const record = pages.recordOf(contents.id);
+          if (record !== null) agentOps?.humanInput(record.workKey, record.pageId);
+        },
+      });
+      const presenter = createPagePresenter({
+        mirror,
+        input: humanInput,
+        page: (workKey, pageId) => {
+          const record = pages.record(workKey, pageId);
+          const stored = store.page(workKey, pageId);
+          if (record === null || stored === null) return null;
+          return { guest: pages.live(record), size: pageSize(stored.page), area: stored.page.size ?? pageSize(stored.page) };
+        },
+        scaleFactor: () => {
+          const window = mainWindow;
+          return window === null || window.isDestroyed() ? 1 : screen.getDisplayMatching(window.getBounds()).scaleFactor;
+        },
+        send: (frame) => send('browser:page-frame', frame),
+        unpresent: (workKey, pageId) => human.unpresent(workKey, pageId),
+      });
+      feed.subscribe({
+        pages: (snapshot) => {
+          send('browser:pages-changed', snapshot);
+          presenter.sync(snapshot.workKey);
+        },
+        state: (state) => {
+          send('browser:page-state', state);
+          presenter.sync(state.workKey, state.pageId);
+        },
+      });
+      return { store, host, pages, feed, human, presenter, humanFiles, send };
+    };
+    const service = pageStore === null ? null : serviceOf(pageStore);
     const agentDownloads = createAgentDownloads({ root: path.join(parleyHome(), 'desktop', 'agent-downloads') });
     // Снимок элемента Design Mode (кусок 9.3a) — в drops/, как скриншоты из буфера (5.4). Создаётся до
     // стража: загрузка из гостя снимает его выбор (fix-9b).
@@ -520,6 +665,17 @@ if (!gotLock) {
         designMode.downloadStarted(source.id);
         // Скачивание в окне операции агента — в папку его сессии без диалога; остальные — диалог человека.
         if (routeDownload(item, source, { agentWindow, downloads: agentDownloads })) return;
+        // Диалог сохранения сделал бы скрытое окно страницы сервиса видимым: вне операции агента её скачивание
+        // сохраняется в папку загрузок без диалога, если его начал человек (клик на зеркале), иначе отменяется.
+        if (service?.host.isServicePage(source.id) === true) {
+          const routed = routeHumanDownload(item, source, {
+            files: service.humanFiles,
+            downloadsDir: app.getPath('downloads'),
+            saved: (saved) => service.send('browser:download-saved', saved),
+          });
+          if (!routed) item.cancel();
+          return;
+        }
         if (!logDownloads) {
           promptDownload(item, app.getPath('downloads'));
           return;
@@ -529,9 +685,7 @@ if (!gotLock) {
         if (answer === null) item.cancel();
         else item.setSavePath(answer);
       },
-      // Сессией раздела браузера, а не окна: куки и прокси — страницы, а не приложения.
-      fetchFavicon: (iconUrl, pageUrl) =>
-        fetchFavicon(iconUrl, pageUrl, (url, init) => browserSession.fetch(url, init)),
+      fetchFavicon: pageFavicon,
       inspect: (contents) => inspector.attach(contents),
       basicAuth,
       clientCert,
@@ -913,31 +1067,14 @@ if (!gotLock) {
       },
     });
 
-    // Вкладку агента ставит окно (спека браузера 3.7): место, предел, повтор страницы и тост — его дело. Окно, у которого
-    // страница ещё грузится (прелоад не подписан) или которое закрыто, просьбу не получит: агенту сразу window_not_connected.
-    // `loadedWindows` тут не годится: первый же `<webview>` даёт окну `did-start-loading` (а `did-finish-load` — нет), и признак
-    // снимался бы насовсем; главный кадр окна от гостей не зависит.
-    const ops = createAgentOps({
+    // Общее для обоих путей операций агента: со вкладками окна и со страницами сервиса.
+    const opsDeps = {
       basicAuth,
       clientCert,
       scripts: createAgentScripts({ inspector }),
       storage: createAgentStorage({ cookies: browserSession.cookies, inspector }),
       downloads: agentDownloads,
       agentsAllowed: async () => (await uiStore.load()).browser.agentsAllowed,
-      openTab: (e) => {
-        const window = mainWindow;
-        if (window === null || window.isDestroyed() || window.webContents.isLoadingMainFrame()) return false;
-        window.webContents.send('browser:agent-open-tab', e);
-        return true;
-      },
-      // Размер от агента: вкладку ставит окно (раскладка и эмуляция — его дело); ответа нет, main смотрит `emulation.current`.
-      resize: (e) => {
-        const host = webContents.fromId(e.webContentsId)?.hostWebContents;
-        if (host === undefined || host === null || host.isDestroyed()) return false;
-        host.send('browser:agent-resize', e);
-        return true;
-      },
-      fromId: (id) => webContents.fromId(id) ?? null,
       inspector,
       emulation,
       saveImage: (png) => saveImage({ png, dir: dropsDir(), prefix: AGENT_SHOT_PREFIX }),
@@ -957,6 +1094,33 @@ if (!gotLock) {
         cropRect: (png, rect) => nativeImage.createFromBuffer(png).crop(rect).toPNG(),
       },
       inGuest: (guest, code) => guest.executeJavaScriptInIsolatedWorld(PICK_WORLD_ID, [{ code }]),
+      // У страницы сервиса хозяина нет: отметка уходит главному окну.
+      activity: (e) => {
+        const guest = webContents.fromId(e.webContentsId);
+        if (guest !== undefined) eventTargetOf(guest)?.send('browser:agent-activity', e);
+      },
+      agentWindow,
+    } satisfies Omit<AgentOpsDeps, 'pages'>;
+    // Вкладку агента ставит окно (спека браузера 3.7): место, предел, повтор страницы и тост — его дело. Окно, у которого
+    // страница ещё грузится (прелоад не подписан) или которое закрыто, просьбу не получит: агенту сразу window_not_connected.
+    // `loadedWindows` тут не годится: первый же `<webview>` даёт окну `did-start-loading` (а `did-finish-load` — нет), и признак
+    // снимался бы насовсем; главный кадр окна от гостей не зависит.
+    const windowOps = (): AgentOps => createWindowAgentOps({
+      ...opsDeps,
+      openTab: (e) => {
+        const window = mainWindow;
+        if (window === null || window.isDestroyed() || window.webContents.isLoadingMainFrame()) return false;
+        window.webContents.send('browser:agent-open-tab', e);
+        return true;
+      },
+      // Размер от агента: вкладку ставит окно (раскладка и эмуляция — его дело); ответа нет, main смотрит `emulation.current`.
+      resize: (e) => {
+        const host = webContents.fromId(e.webContentsId)?.hostWebContents;
+        if (host === undefined || host === null || host.isDestroyed()) return false;
+        host.send('browser:agent-resize', e);
+        return true;
+      },
+      fromId: (id) => webContents.fromId(id) ?? null,
       screenDpr: async (guest) => {
         const host = guest.hostWebContents;
         if (host === undefined || host === null) return null;
@@ -968,8 +1132,6 @@ if (!gotLock) {
         const host = guest.hostWebContents;
         return host === undefined || host === null ? null : (BrowserWindow.fromWebContents(host)?.getContentSize()[1] ?? null);
       },
-      activity: (e) => webContents.fromId(e.webContentsId)?.hostWebContents?.send('browser:agent-activity', e),
-      agentWindow,
       typing,
       // Только просьба окну: ответ приходит каналом `browser:agent-focus-ready`. `focus()` main не зовёт (спайк В4 (2)).
       requestFocus: (contents, id) => {
@@ -979,6 +1141,7 @@ if (!gotLock) {
         return true;
       },
     });
+    const ops = service === null ? windowOps() : createServiceAgentOps({ ...opsDeps, store: service.store, pages: service.pages });
     agentOps = ops;
     // Синхронный флаг выключателя для идущих операций: при старте и в `onUiSaved` (ниже).
     void uiStore.load().then((current) => ops.accessChanged(current.browser.agentsAllowed));
@@ -990,6 +1153,13 @@ if (!gotLock) {
       hostStatus = status;
     });
 
+    // Меню приложения: флажок «Let agents use the browser» всегда показывает то, что в ui.json (создание меню — ниже).
+    let appMenu: Menu | null = null;
+    const syncAgentsMenu = (allowed: boolean): void => {
+      const item = appMenu?.getMenuItemById(AGENTS_MENU_ID);
+      if (item) item.checked = allowed;
+    };
+
     // Сохранение ui.json из Settings и значком динамика острова (`island:assistant-speak`).
     function handleUiSaved(): void {
       void updates.settingsChanged();
@@ -999,6 +1169,7 @@ if (!gotLock) {
         if (current.checkForUpdates) updateInstaller.checksEnabled();
         else void updateInstaller.checksDisabled();
         ops.accessChanged(current.browser.agentsAllowed);
+        syncAgentsMenu(current.browser.agentsAllowed);
         void pushAssistantSettings(current).catch((error: unknown) => console.warn('[parley] assistant mirror', error));
         // Сбой острова не должен ломать сохранение настроек.
         try {
@@ -1151,6 +1322,25 @@ if (!gotLock) {
         agent: ops,
         basicAuth,
         clientCert,
+        ...(service === null
+          ? {}
+          : {
+              pages: {
+                feed: service.feed,
+                human: service.human,
+                mirror: service.presenter,
+                mainWindow: mainContents,
+                isPage: (id: number) => service.pages.recordOf(id) !== null,
+                removeWork: (workKey: string) => {
+                  service.store.removeWork(workKey);
+                  service.pages.prune();
+                },
+                retainWorks: (workKeys: string[]) => {
+                  service.store.retainWorks(workKeys);
+                  service.pages.prune();
+                },
+              },
+            }),
       },
       saveDropImage: async () => {
         if (fakeDrops) return saveImage({ png: FAKE_DROP_PNG, dir: dropsDir() });
@@ -1288,7 +1478,31 @@ if (!gotLock) {
         });
     registerVoiceIpc({ ipcMain, services: voiceServices });
     void removeStaleRecordings(tmpdir());
-    createAppMenu(() => mainWindow);
+    // Выключатель агентов из меню: работает и при закрытом главном окне. Идущие операции обрываются сразу,
+    // не дожидаясь файла; в файл уходит патч одного поля `browser.agentsAllowed`.
+    const setAgentsAllowed = (allowed: boolean): void => {
+      agentOps?.accessChanged(allowed);
+      uiStore
+        .save({ browser: { agentsAllowed: allowed } } as Partial<Omit<UiFile, 'version'>>)
+        .then(
+          (saved) => {
+            handleUiSaved();
+            const window = mainWindow;
+            if (window !== null && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+              window.webContents.send('app:ui-changed', saved);
+            }
+          },
+          async (error: unknown) => {
+            console.warn('[parley] agent browser switch not saved', error);
+            // Файл не изменился: флажок и идущие операции возвращаются к его значению.
+            const current = await uiStore.load().then((file) => file.browser.agentsAllowed, () => !allowed);
+            agentOps?.accessChanged(current);
+            syncAgentsMenu(current);
+          },
+        );
+    };
+    appMenu = createAppMenu(() => mainWindow, { allowed: true, set: setAgentsAllowed });
+    void uiStore.load().then((current) => syncAgentsMenu(current.browser.agentsAllowed)).catch(() => undefined);
 
     // Последним: к первому ответу GitHub обработчики каналов уже стоят.
     updates.start();

@@ -10,7 +10,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Room, WindowWorkEntry, WorkSession } from '@parley/core';
-import type { BrowserTarget, GroupNode, TabSpec } from '../../shared/layout-types.js';
+import type { BrowserOwner, BrowserTarget, GroupNode, TabSpec } from '../../shared/layout-types.js';
+import type { ServicePageState } from '../../shared/browser-types.js';
 import { BROWSER_PARTITION } from '../../shared/browser-types.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { makeRoom, makeSession } from '../test-utils/work-fixtures.js';
@@ -20,6 +21,11 @@ import { LayoutView } from '../layout/LayoutView.js';
 import { useLayoutStore } from '../layout/store.js';
 import { SurfaceLayer } from '../layout/SurfaceLayer.js';
 import { addPanelPage } from '../layout/panels.js';
+import { emptyLayout } from '../layout/tree.js';
+import { BrowserSurface } from './BrowserSurface.js';
+import { resetAgentActivity } from './agent-activity.js';
+import { useServicePages } from './panel/service-feed.js';
+import { setServicePath } from './panel/service-path.js';
 import { findTab, updateTab } from '../layout/tree.js';
 import { requestAddressFocus, useBrowserStore, wantsAddressFocus } from './store.js';
 import { toast } from 'sonner';
@@ -2012,5 +2018,305 @@ describe('BrowserSurface — «Move to browser of…» (этап B2, спека 
     expect(tabOfLayout()).toMatchObject({ kind: 'browser', id: TAB });
     expect(toast).toHaveBeenCalledWith('No more than 5 pages in a browser panel');
     expect(toast).not.toHaveBeenCalledWith('Moved to the browser of review');
+  });
+});
+
+describe('BrowserSurface — страница панели на пути страниц сервиса (задача 2.4c)', () => {
+  const OWNER: BrowserOwner = { kind: 'session', sessionId: 's-01' };
+  const PAGE = 'bp-000001';
+  const GUEST = 11;
+  const LAPTOP: ViewportSpec = { preset: 'laptop', rotated: false, dpr: 1 };
+  /** 1136 × 896 в области 568 × 448 — ровно половина по обеим сторонам. */
+  const HALF: ViewportSpec = { width: 1136, height: 896, mobile: false, dpr: 1 };
+
+  const pageState = (patch: Partial<ServicePageState> = {}): ServicePageState => ({
+    workKey: WORK_KEY,
+    pageId: PAGE,
+    webContentsId: GUEST,
+    url: 'http://localhost:3000/',
+    title: 'Docs',
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+    crashed: false,
+    loadError: null,
+    favicon: null,
+    authRequest: null,
+    certRequest: null,
+    ...patch,
+  });
+
+  const setState = (state: ServicePageState | null): void => {
+    act(() => {
+      useServicePages.setState({ states: state === null ? {} : { [PAGE]: state } });
+    });
+  };
+
+  const calls = (method: string): unknown[][] => bridge.browserCalls.filter((call) => call.method === method).map((call) => call.args);
+
+  /** Раскладка с панелью хозяина из одной страницы: по ней видно, что поверхность её не правит. */
+  function setPanelLayout(url: string): void {
+    const layout = addPanelPage(emptyLayout(), OWNER, { id: PAGE, url }).layout;
+    useLayoutStore.setState({ activeWorkKey: WORK_KEY, layouts: { [WORK_KEY]: layout }, hydrated: { [WORK_KEY]: true }, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
+  }
+
+  function mount(options: { url?: string; viewport?: ViewportSpec | null; visible?: boolean } = {}): ReturnType<typeof render> {
+    return render(
+      <BrowserSurface
+        workKey={WORK_KEY}
+        place={{ kind: 'panel', owner: OWNER, pageId: PAGE }}
+        url={options.url ?? 'http://localhost:3000/'}
+        viewport={options.viewport ?? null}
+        visible={options.visible ?? true}
+        bridge={bridge}
+        entry={entry()}
+        sendDeps={sendDeps()}
+      />,
+    );
+  }
+
+  /** RO с размерами: поле страницы — 600 × 500, прочее — 600 × 700. */
+  class FieldResizeObserver {
+    private readonly callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+    }
+    observe(target: Element): void {
+      const rect = target.matches('[data-testid="browser-field"]') ? { width: 600, height: 500 } : { width: 600, height: 700 };
+      this.callback([{ target, contentRect: rect } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  /** Select держится: ответа `pickStart` нет, пока тест не снимет режим. */
+  function holdPick(): void {
+    bridge.browser.pickStart = () => new Promise(() => undefined);
+  }
+
+  beforeEach(() => {
+    setServicePath(bridge);
+    setPanelLayout('http://localhost:3000/');
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    setServicePath(null);
+    useServicePages.setState({ states: {} });
+    resetAgentActivity();
+    vi.restoreAllMocks();
+  });
+
+  it('страница панели: <webview> нет, есть зеркало; у страницы без адреса тоже', () => {
+    mount();
+    expect(document.querySelector('webview')).toBeNull();
+    expect(screen.getByTestId('mirror-page')).toBeTruthy();
+    expect(screen.queryByTestId('browser-placeholder')).toBeNull();
+    cleanup();
+    mount({ url: '' });
+    expect(document.querySelector('webview')).toBeNull();
+    expect(screen.getByTestId('mirror-page')).toBeTruthy();
+  });
+
+  it('вкладка при включённом пути держит прежний <webview>, страница панели без пути — тоже', () => {
+    setBrowserTab('http://localhost:5173/');
+    renderWork();
+    expect(webview()).not.toBeNull();
+    expect(screen.queryByTestId('mirror-page')).toBeNull();
+    cleanup();
+    setServicePath(null);
+    mount();
+    expect(document.querySelector('webview')).not.toBeNull();
+    expect(screen.queryByTestId('mirror-page')).toBeNull();
+  });
+
+  it('состояние из ленты: заголовок, «назад» и «вперёд», слой падения и слой ошибки загрузки', () => {
+    setState(pageState({ title: 'Docs', canGoBack: true, canGoForward: true }));
+    mount();
+    expect(useBrowserStore.getState().tabs[PAGE]?.title).toBe('Docs');
+    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Forward' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId('browser-crashed')).toBeNull();
+    setState(pageState({ crashed: true }));
+    expect(screen.getByTestId('browser-crashed')).toBeTruthy();
+    setState(pageState({ crashed: false, loadError: { code: -105, description: 'x', url: 'http://localhost:3000/' } }));
+    expect(screen.getByTestId('browser-load-failed')).toBeTruthy();
+  });
+
+  it('после перемонтирования поверхности запись окна восстановлена из ленты', () => {
+    setState(pageState({ title: 'Docs', canGoBack: true }));
+    const first = mount();
+    expect(useBrowserStore.getState().tabs[PAGE]?.canGoBack).toBe(true);
+    first.unmount();
+    expect(useBrowserStore.getState().tabs[PAGE]).toBeUndefined();
+    mount();
+    expect(useBrowserStore.getState().tabs[PAGE]).toMatchObject({ title: 'Docs', canGoBack: true, webContentsId: GUEST });
+  });
+
+  it('ввод адреса шлёт navigate как набран, пара не запоминается, раскладка не меняется; кнопки шлют back, forward, reload, stop', async () => {
+    setState(pageState({ canGoBack: true, canGoForward: true }));
+    mount();
+    const layoutBefore = useLayoutStore.getState().layouts[WORK_KEY];
+    const field = screen.getByRole('textbox', { name: 'Address' });
+    fireEvent.change(field, { target: { value: 'http://user:pass@localhost:3000/next' } });
+    await act(async () => {
+      fireEvent.keyDown(field, { key: 'Enter' });
+    });
+    expect(calls('pageCommand')).toContainEqual([WORK_KEY, PAGE, { kind: 'navigate', url: 'http://user:pass@localhost:3000/next' }]);
+    expect(bridge.browserCalls.some((call) => call.method === 'rememberCredentials')).toBe(false);
+    expect(useLayoutStore.getState().layouts[WORK_KEY]).toBe(layoutBefore);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Forward' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    });
+    setState(pageState({ canGoBack: true, canGoForward: true, loading: true }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    });
+    expect(calls('pageCommand').map((args) => (args[2] as { kind: string }).kind)).toEqual(['navigate', 'back', 'forward', 'reload', 'stop']);
+  });
+
+  it('выбор размера шлёт pageCommand viewport, setViewport моста не зван, раскладка прежняя', async () => {
+    setState(pageState());
+    mount();
+    const layoutBefore = useLayoutStore.getState().layouts[WORK_KEY];
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Viewport size' }), { key: 'Enter' });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitemradio', { name: /Mobile M/ }));
+    });
+    expect(calls('pageCommand')).toEqual([[WORK_KEY, PAGE, { kind: 'viewport', viewport: MOBILE_M }]]);
+    expect(bridge.browserCalls.some((call) => call.method === 'setViewport')).toBe(false);
+    expect(useLayoutStore.getState().layouts[WORK_KEY]).toBe(layoutBefore);
+    // Ответ `{ ok: false }` (подставной мост отвечает так всегда): тоста нет, раскладка прежняя, окно пишет в консоль.
+    expect(toast).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledWith('[parley] viewport command refused', { ok: false, reason: 'unknown' });
+  });
+
+  it('размер 1280 × 800 в поле 600 × 500: зеркало стоит по рамке stageBox, подпись размера показана', () => {
+    vi.stubGlobal('ResizeObserver', FieldResizeObserver);
+    setState(pageState());
+    mount({ viewport: LAPTOP });
+    // Область 568 × 448: масштаб min(1, 568 / 1280, 448 / 800) = 0,44375; рамка 568 × 355 по центру области.
+    const mirror = screen.getByTestId('mirror-page');
+    expect(mirror.style.left).toBe('16px');
+    expect(mirror.style.top).toBe('83px');
+    expect(mirror.style.width).toBe('568px');
+    expect(mirror.style.height).toBe('355px');
+    const label = screen.getByTestId('viewport-label').textContent ?? '';
+    expect(label).toContain('1280 × 800');
+    expect(label).toContain('44%');
+    expect(bridge.browserCalls.some((call) => call.method === 'setViewport')).toBe(false);
+  });
+
+  it('точка клика агента при scale 0,5 стоит в половине своих координат от угла рамки', () => {
+    vi.stubGlobal('ResizeObserver', FieldResizeObserver);
+    setState(pageState());
+    mount({ viewport: HALF });
+    act(() => bridge.emitAgentActivity({ webContentsId: GUEST, session: 'S01', op: 'click', phase: 'step', point: { x: 200, y: 100 } }));
+    const dot = screen.getByTestId('agent-dot');
+    // Рамка 568 × 448 слева 16, сверху 16 + 20 = 36.
+    expect(dot.style.left).toBe('116px');
+    expect(dot.style.top).toBe('86px');
+  });
+
+  it('запрос пароля из состояния показан, после ответа уходит authResponse; запрос, бывший до монтирования, тоже показан', async () => {
+    const request = { requestId: 'a1', webContentsId: GUEST, host: '127.0.0.1:8080', realm: 'Stand', isProxy: false, retry: false };
+    setState(pageState({ authRequest: request }));
+    mount();
+    expect(screen.getByTestId('browser-auth')).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(screen.getByLabelText('Username'), { key: 'Escape' });
+    });
+    expect(calls('authResponse')).toEqual([['a1', null]]);
+    expect(screen.queryByTestId('browser-auth')).toBeNull();
+    // Состояние пришло без запроса, затем с новым: оверлей встаёт снова.
+    setState(pageState());
+    setState(pageState({ authRequest: { ...request, requestId: 'a2' } }));
+    expect(screen.getByTestId('browser-auth')).toBeTruthy();
+  });
+
+  it('запрос сертификата из состояния показан, после ответа уходит certResponse; бывший до монтирования тоже показан', async () => {
+    const request = {
+      requestId: 'c1',
+      webContentsId: GUEST,
+      host: '127.0.0.1:8443',
+      pageHost: null,
+      certificates: [{ fingerprint: 'sha256/fp-1', subjectName: 'Subject 1', issuerName: 'Issuer 1', serialNumber: '01', validExpiry: 1_800_000_001 }],
+    };
+    setState(pageState({ certRequest: request }));
+    mount();
+    expect(screen.getByTestId('browser-cert')).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(screen.getAllByRole('radio')[0] as HTMLElement, { key: 'Escape' });
+    });
+    expect(calls('certResponse')).toEqual([['c1', null]]);
+    expect(screen.queryByTestId('browser-cert')).toBeNull();
+  });
+
+  it('Select включён — pageBusy true, выключен — false; на размонтировании занятой страницы — false', async () => {
+    holdPick();
+    setState(pageState());
+    const view = mount();
+    expect(calls('pageBusy')).toEqual([]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    });
+    expect(calls('pageBusy')).toEqual([[WORK_KEY, PAGE, true]]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    });
+    expect(calls('pageBusy')).toEqual([[WORK_KEY, PAGE, true], [WORK_KEY, PAGE, false]]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    });
+    view.unmount();
+    expect(calls('pageBusy').slice(-2)).toEqual([[WORK_KEY, PAGE, true], [WORK_KEY, PAGE, false]]);
+  });
+
+  it('onAction зеркала: ⌘F открывает поиск, ⌘+ зовёт zoom(id, 1), ⌘0 — zoom(id, 0)', () => {
+    setState(pageState());
+    mount();
+    const keys = screen.getByTestId('mirror-keys');
+    fireEvent.keyDown(keys, { key: 'f', code: 'KeyF', keyCode: 70, metaKey: true });
+    expect(useBrowserStore.getState().tabs[PAGE]?.findOpen).toBe(true);
+    fireEvent.keyDown(keys, { key: '+', code: 'Equal', keyCode: 187, metaKey: true, shiftKey: true });
+    fireEvent.keyDown(keys, { key: '0', code: 'Digit0', keyCode: 48, metaKey: true });
+    expect(calls('zoom')).toEqual([[GUEST, 1], [GUEST, 0]]);
+  });
+
+  it('⌘⇧C на скрытом поле зеркала включает Select одним переключением, повтор клавиши его не выключает', () => {
+    holdPick();
+    setState(pageState());
+    mount();
+    const keys = screen.getByTestId('mirror-keys');
+    fireEvent.keyDown(keys, { key: 'c', code: 'KeyC', keyCode: 67, metaKey: true, shiftKey: true });
+    expect(useBrowserStore.getState().tabs[PAGE]?.mode).toBe('select');
+    fireEvent.keyDown(keys, { key: 'c', code: 'KeyC', keyCode: 67, metaKey: true, shiftKey: true, repeat: true });
+    expect(useBrowserStore.getState().tabs[PAGE]?.mode).toBe('select');
+  });
+
+  it('страница без гостя: ⌘⇧C и ⌘F на зеркале ничего не включают, pageBusy не зван', () => {
+    holdPick();
+    setState(pageState({ webContentsId: null }));
+    mount();
+    const keys = screen.getByTestId('mirror-keys');
+    fireEvent.keyDown(keys, { key: 'c', code: 'KeyC', keyCode: 67, metaKey: true, shiftKey: true });
+    fireEvent.keyDown(keys, { key: 'f', code: 'KeyF', keyCode: 70, metaKey: true });
+    expect(useBrowserStore.getState().tabs[PAGE]?.mode).toBe('off');
+    expect(useBrowserStore.getState().tabs[PAGE]?.findOpen).toBe(false);
+    expect(calls('pageBusy')).toEqual([]);
+  });
+
+  it('агент: одалживание фокуса, снимок и вход в devtools не звались; claimCredentials тоже', async () => {
+    setState(pageState());
+    mount();
+    act(() => bridge.emitAgentActivity({ webContentsId: GUEST, session: 'S01', op: 'click', phase: 'start', capture: { width: 400, height: 300, id: 'cap-1' }, focus: { id: 'f1' } }));
+    act(() => bridge.emitAgentActivity({ webContentsId: GUEST, session: 'S01', op: 'click', phase: 'end', focus: { id: 'f1' } }));
+    await act(async () => {});
+    for (const method of ['agentFocusReady', 'agentCaptureReady', 'devtoolsReady', 'claimCredentials']) {
+      expect(bridge.browserCalls.some((call) => call.method === method)).toBe(false);
+    }
+    expect(screen.queryByTestId('agent-capture')).toBeNull();
   });
 });

@@ -14,6 +14,7 @@ import type { AgentPageRegistration } from '../../../shared/browser-types.js';
 import type { BrowserOwner } from '../../../shared/layout-types.js';
 import { ownerKey, ownerOfKey } from '../../layout/ids.js';
 import { useLayoutStore, type LayoutState } from '../../layout/store.js';
+import { servicePath } from './service-path.js';
 
 interface Sent {
   workKey: string;
@@ -67,6 +68,8 @@ export function reportAgentPage(
   visible: boolean,
   humanBusy = false,
 ): void {
+  // Путь страниц сервиса: страницы ведёт main, прежний реестр молчит.
+  if (servicePath() !== null) return;
   const key = `${workKey}\n${pageId}`;
   const known = pages.get(key);
   if (known?.webContentsId === webContentsId && known.visible === visible && known.humanBusy === humanBusy) return;
@@ -83,6 +86,7 @@ export function reportAgentPage(
 }
 
 function sync(bridge: ParleyBridge, state: LayoutState): void {
+  if (servicePath() !== null) return;
   ensureHello(bridge);
   const seenPages = new Set<string>();
   const seenPanels = new Set<string>();

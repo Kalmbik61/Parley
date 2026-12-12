@@ -4,6 +4,7 @@ import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { pageEval, SERVICE_PAGES } from './service-pages.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -15,6 +16,10 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * - агент: `browser_open` с `user:pass@` открывает страницу, ответ и раскладка без пароля; вкладка, ждущая запрос человека,
  *   отвечает агенту подсказкой (`browser_open`, `browser_snapshot`), а не зависанием.
  * Сервер свой, на 127.0.0.1; ввод человека — настоящий клик и набор в окне. Настоящий `claude` не запускается.
+ *
+ * Сценарий агента с `PARLEY_SERVICE_PAGES=1` идёт на страницах сервиса (задача 2.9g): страница живёт в main, её адрес — в
+ * `browser-pages.json`, а запрос пары до ответа агента сначала ждётся в панели чата. Сценарии вкладки человека от переменной
+ * не зависят.
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -149,6 +154,11 @@ test.describe('HTTP basic-auth во встроенном браузере', () =
     return readFile(path.join(home, 'desktop', 'layouts.json'), 'utf8').catch(() => '');
   }
 
+  /** Хранилище страниц main (`desktopPagesPath` из `page-store.ts`): есть только на страницах сервиса. */
+  async function pagesStoreText(): Promise<string> {
+    return readFile(path.join(home, 'desktop', 'browser-pages.json'), 'utf8').catch(() => '');
+  }
+
   test('адрес с user:pass@ в адресной строке открывает страницу; в строке и в layouts.json пароля нет', async () => {
     const { electronApp, window } = await openApp();
     await humanOpens(electronApp, window, `http://${USER}:${PASSWORD}@${origin.slice('http://'.length)}/`);
@@ -210,17 +220,21 @@ test.describe('HTTP basic-auth во встроенном браузере', () =
   test('агент: browser_open с user:pass@ открывает страницу без пароля в ответе и раскладке; вкладка с запросом отвечает подсказкой, а не зависанием', async () => {
     const opened = await openApp();
     const { electronApp } = opened;
+    const otherUrl = `http://localhost:${new URL(origin).port}/other`;
 
     const withPair = await agentTool(opened, 'browser_open', { url: `http://${USER}:${PASSWORD}@${origin.slice('http://'.length)}/`, own: true });
     expect(withPair.isError, withPair.text).toBe(false);
     expect(withPair.text).not.toContain(PASSWORD);
-    await expect.poll(() => guestTitle(electronApp), { timeout: 20_000 }).toBe('Stand');
-    await expect.poll(async () => (await layoutsText()).includes(`${origin}/`), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => pageEval<string>(electronApp, `${origin}/`, 'document.title'), { timeout: 20_000 }).toBe('Stand');
+    // Адрес страницы агента прежний путь хранит в раскладке окна, новый — в хранилище страниц main; пароля нет ни там, ни там.
+    const addressText = SERVICE_PAGES ? pagesStoreText : layoutsText;
+    await expect.poll(async () => (await addressText()).includes(`${origin}/`), { timeout: 10_000 }).toBe(true);
     expect(await layoutsText()).not.toContain(PASSWORD);
+    expect(await pagesStoreText()).not.toContain(PASSWORD);
 
     // Без пары: вкладка ждёт человека, агент получает подсказку в пределах обычного срока.
     const started = Date.now();
-    const bare = await agentTool(opened, 'browser_open', { url: `http://localhost:${new URL(origin).port}/other`, own: true });
+    const bare = await agentTool(opened, 'browser_open', { url: otherUrl, own: true });
     expect(bare.isError, bare.text).toBe(false);
     expect(bare.text).toContain('HTTP basic auth');
     expect(bare.text).not.toContain(PASSWORD);
@@ -229,16 +243,25 @@ test.describe('HTTP basic-auth во встроенном браузере', () =
     expect(tab, bare.text).toBeDefined();
 
     const snapshot = await agentTool(opened, 'browser_snapshot', { tab });
-    expect(snapshot.isError, snapshot.text).toBe(false);
+    // Новый путь отвечает на снимок ждущей страницы ошибкой с той же подсказкой, поэтому `isError` сверяется только на прежнем
+    // (как в `browser-service-pages.spec.ts`).
+    if (!SERVICE_PAGES) expect(snapshot.isError, snapshot.text).toBe(false);
     expect(snapshot.text).toContain('HTTP basic auth');
+
+    // Новый путь: запрос едет в открытую панель чата из main отдельной вестью. Без ожидания проверка «оверлей снят» внизу
+    // могла бы пройти раньше, чем он вообще появился.
+    if (SERVICE_PAGES) {
+      const prompt = opened.window.locator(`[data-testid="browser-panel"][data-panel-owner="session:${opened.lead}"]`).getByTestId('browser-auth');
+      await expect(prompt).toBeVisible({ timeout: 20_000 });
+      await expect(prompt).toContainText(new URL(otherUrl).host);
+      await expect(prompt).toContainText('Realm: Stand');
+    }
 
     // Агент идёт по подсказке: тот же адрес с user:pass@ отвечает ждущему вызову, оверлей человека снимается, страница открывается.
     const resumed = await agentTool(opened, 'browser_open', { url: `http://${USER}:${PASSWORD}@localhost:${new URL(origin).port}/other`, own: true });
     expect(resumed.isError, resumed.text).toBe(false);
     expect(resumed.text).not.toContain(PASSWORD);
-    await expect
-      .poll(() => electronApp.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getType() === 'webview' && c.getURL().endsWith('/other'))?.getTitle() ?? null), { timeout: 20_000 })
-      .toBe('Stand');
+    await expect.poll(() => pageEval<string>(electronApp, otherUrl, 'document.title'), { timeout: 20_000 }).toBe('Stand');
     await expect(opened.window.getByTestId('browser-auth')).toHaveCount(0);
   });
 });

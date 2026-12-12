@@ -368,6 +368,29 @@ describe('useUiStore — windowFocused при фокусе в странице (
   });
 });
 
+describe('useUiStore: ui.json изменил main (выключатель агентов в меню)', () => {
+  it('app:ui-changed с agentsAllowed: false выключает зеркало, и следующий patchUi высоты devtools уходит в saveUi с false', () => {
+    const bridge = createFakeBridge();
+    const dispose = useUiStore.getState().init(bridge);
+    const save = vi.spyOn(bridge.app, 'saveUi');
+    bridge.emitUiChanged({ ...DEFAULT_UI, browser: { ...DEFAULT_UI.browser, agentsAllowed: false } });
+    expect(useUiStore.getState().ui.browser.agentsAllowed).toBe(false);
+    const { ui } = useUiStore.getState();
+    useUiStore.getState().patchUi({ browser: { ...ui.browser, devtoolsHeight: 300 } });
+    expect(useUiStore.getState().ui.browser).toEqual({ devtoolsHeight: 300, agentsAllowed: false });
+    expect(save).toHaveBeenLastCalledWith({ browser: { devtoolsHeight: 300, agentsAllowed: false } });
+    dispose();
+  });
+
+  it('после отписки (функция init) app:ui-changed зеркало не меняет', () => {
+    const bridge = createFakeBridge();
+    const dispose = useUiStore.getState().init(bridge);
+    dispose();
+    bridge.emitUiChanged({ ...DEFAULT_UI, browser: { ...DEFAULT_UI.browser, agentsAllowed: false } });
+    expect(useUiStore.getState().ui.browser.agentsAllowed).toBe(true);
+  });
+});
+
  it('project panel opens for the chosen project and closes without persisting UI settings', () => {
   const bridge = createFakeBridge(); useUiStore.getState().init(bridge);
   const save = vi.spyOn(bridge.app, 'saveUi');

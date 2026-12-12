@@ -15,7 +15,9 @@ import { DndContext, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import type { Activity, AutoSleepReason, QueuedLaunch, SessionNeed, WorkSession } from '@parley/core';
 import type { HostNotice, LiveMetrics, LiveTask, TerminalStatus } from '@parley/protocol';
 import { setAppLocale } from '../../shared/app-locale.js';
+import { PAGE_LEASE_MS } from '../../shared/browser-panels.js';
 import { S } from '../../shared/strings.js';
+import { useServicePages, type OwnerBrowser } from '../browser/panel/service-feed.js';
 import { formatMetricsLine } from '../lib/metrics-line.js';
 import { workKey } from '../lib/tree-order.js';
 import { useHostStore } from '../store/host.js';
@@ -1357,5 +1359,73 @@ describe('SessionRow — CLI status', () => {
     renderRow(makeSession('s-01', 'working'), { activity: 'working', terminalStatus: { state: 'working' } });
     renderRow(makeSession('s-02', 'waiting'), { activity: 'blocked', terminalStatus: { state: 'blocked' } });
     expect(screen.queryByText(/CLI (is working|needs input)/)).toBeNull();
+  });
+});
+
+// Браузер сессии (страницы сервиса): глобус, пока агент работает в панели, и пауза у панели со страницами.
+describe('SessionRow — отметки браузера хозяина', () => {
+  const FRESH = NOW.getTime() - 1000;
+  const STALE = NOW.getTime() - PAGE_LEASE_MS - 1;
+  const panel = (patch: Partial<OwnerBrowser>): void =>
+    useServicePages.setState({ panels: { [KEY]: { 'session:s-01': { paused: false, agentAt: null, pages: 1, ...patch } } } });
+  const browsing = (): HTMLElement | null => row().querySelector<HTMLElement>('[data-agent-browsing]');
+  const paused = (): HTMLElement | null => row().querySelector<HTMLElement>('[data-agents-paused]');
+
+  afterEach(() => useServicePages.setState({ panels: {} }));
+
+  it('свежий agentAt — глобус тем же размером, что значок письма, с подписью и без мигания', () => {
+    panel({ agentAt: FRESH });
+    renderRow(makeSession('s-01', 'a'));
+    const found = browsing();
+    expect(found).not.toBeNull();
+    expect(found?.getAttribute('role')).toBe('img');
+    expect(found?.getAttribute('title')).toBe(S.sidebar.agentBrowsing);
+    expect(found?.getAttribute('aria-label')).toBe('Agent is using the browser');
+    expect(found?.querySelector('svg.lucide-globe')?.classList.contains('size-[11px]')).toBe(true);
+    expect(found?.className).not.toContain('animate-pulse');
+    expect(paused()).toBeNull();
+  });
+
+  it('agentAt за сроком аренды — отметки нет', () => {
+    panel({ agentAt: STALE });
+    renderRow(makeSession('s-01', 'a'));
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
+  });
+
+  it('пауза со страницами — значок паузы, глобуса нет даже при свежем agentAt', () => {
+    panel({ paused: true, agentAt: FRESH, pages: 2 });
+    renderRow(makeSession('s-01', 'a'));
+    expect(browsing()).toBeNull();
+    const found = paused();
+    expect(found).not.toBeNull();
+    expect(found?.getAttribute('role')).toBe('img');
+    expect(found?.getAttribute('title')).toBe(S.sidebar.agentsPaused);
+    expect(found?.getAttribute('aria-label')).toBe('Agents are paused in this browser');
+    expect(found?.querySelector('svg.lucide-pause')?.classList.contains('size-[11px]')).toBe(true);
+  });
+
+  it('пауза без страниц и отсутствие панели — отметок нет', () => {
+    panel({ paused: true, agentAt: FRESH, pages: 0 });
+    renderRow(makeSession('s-01', 'a'));
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
+    cleanup();
+    useServicePages.setState({ panels: {} });
+    renderRow(makeSession('s-01', 'a'));
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
+  });
+
+  it('панель другого хозяина или другой работы строку не отмечает', () => {
+    useServicePages.setState({
+      panels: {
+        [KEY]: { 'session:s-02': { paused: true, agentAt: FRESH, pages: 1 }, 'room:s-01': { paused: true, agentAt: FRESH, pages: 1 } },
+        other: { 'session:s-01': { paused: true, agentAt: FRESH, pages: 1 } },
+      },
+    });
+    renderRow(makeSession('s-01', 'a'));
+    expect(browsing()).toBeNull();
+    expect(paused()).toBeNull();
   });
 });

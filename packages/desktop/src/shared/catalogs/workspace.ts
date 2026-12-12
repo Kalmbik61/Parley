@@ -147,6 +147,10 @@ const en = {
     startupWaitTooltip: 'Waiting at startup — Codex may need sign-in or folder trust in its terminal',
     /** Тултип и `aria-label` мигающего значка письма в строке сессии: агенту пришли письма, он их ещё не прочёл. */
     agentUnread: 'Has new messages',
+    /** Тултип и `aria-label` значка глобуса у хозяина панели: агент недавно работал в её браузере. */
+    agentBrowsing: 'Agent is using the browser',
+    /** Тултип и `aria-label` значка паузы у хозяина панели: агентам в её браузере пауза, и в ней есть страницы. */
+    agentsPaused: 'Agents are paused in this browser',
     /** Переключатель меню «⋯» заголовка секции (спека 6.1, кусок 3.4). */
     showDone: 'Show done',
     /** `aria-label` кнопки «⋯» заголовка секции. */
@@ -741,7 +745,10 @@ const ru = {
     ownWorktree: (branch: string, base: string): string => `Своё рабочее дерево · ${branch} ← ${base}`,
     trustWaitTooltip: 'Агент не отвечает после запуска. Возможно, нужно разрешить доступ к папке.',
     startupWaitTooltip: 'Агент ожидает при запуске. Возможно, нужно войти в Codex или разрешить доступ к папке в его терминале.',
-    agentUnread: 'Есть новые письма', showDone: 'Показать завершённые', sectionMenu: 'Настройки раздела',
+    agentUnread: 'Есть новые письма',
+    agentBrowsing: 'Агент работает в браузере',
+    agentsPaused: 'Агенты в этом браузере приостановлены',
+    showDone: 'Показать завершённые', sectionMenu: 'Настройки раздела',
     openParleyMd: 'Открыть PARLEY.md', createParleyMd: 'Создать PARLEY.md',
     parleyMdCreated: 'Parley добавил PARLEY.md с правилами команды для агентов', parleyMdOpen: 'Открыть',
     roomsMenu: 'Комнаты', renameField: 'Название работы', roomRenameField: 'Название комнаты', sessionRenameField: 'Название сессии',

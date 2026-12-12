@@ -447,6 +447,7 @@ interface SnapshotResult {
   text: string;
   refs: number;
   truncated: boolean;
+  notes?: string[];
 }
 interface ActionResult {
   tab: string;
@@ -468,11 +469,13 @@ interface WaitResult {
   url: string;
   outcome: 'found' | 'gone' | 'waited' | 'timeout';
   ms: number;
+  notes?: string[];
 }
 interface ResizeResult {
   tab: string;
   url: string;
   viewport: { width: number; height: number; emulated: boolean } | null;
+  notes?: string[];
 }
 
 const noteLines = (notes: readonly string[] | undefined): string => (notes ?? []).map((note) => `\nNote: ${note}`).join('');
@@ -484,7 +487,7 @@ function formatNavigate(result: NavigateResult): string {
 
 function formatSnapshot(result: SnapshotResult): string {
   const cutNote = result.truncated ? ` The snapshot was cut at ${BROWSER_TOOL_LIMITS.snapshotBytes / 1024} KB: pass interactiveOnly: true for a shorter one.` : '';
-  return `Accessibility snapshot of ${result.tab}: ${result.refs} refs. Refs work until the page navigates.${cutNote}\n\n${pageData(`Page: ${result.url}\n${result.text}`)}`;
+  return `Accessibility snapshot of ${result.tab}: ${result.refs} refs. Refs work until the page navigates.${cutNote}${noteLines(result.notes)}\n\n${pageData(`Page: ${result.url}\n${result.text}`)}`;
 }
 
 /** Фраза об изменении страницы после действия; поле нет или `unknown` — ничего (окно до этапа 1 точности). */
@@ -539,7 +542,7 @@ function formatWait(result: WaitResult, args: Record<string, unknown>): string {
     : result.outcome === 'gone' ? `The text is gone from ${result.tab} after ${result.ms} ms.`
     : result.outcome === 'waited' ? `Waited ${result.ms} ms.`
     : `Timed out after ${result.ms} ms: ${what}.`;
-  return `${head}\n${pageData(`Page: ${result.url}`)}`;
+  return `${head}${noteLines(result.notes)}\n${pageData(`Page: ${result.url}`)}`;
 }
 
 function formatResize(result: ResizeResult): string {
@@ -547,17 +550,18 @@ function formatResize(result: ResizeResult): string {
     result.viewport === null
       ? `${result.tab} fits the size of its panel again.`
       : `${result.tab} is now ${result.viewport.width}×${result.viewport.height} CSS px${result.viewport.emulated ? ' (emulated)' : ''}.`;
-  return `${head}\n${pageData(`Page: ${result.url}`)}`;
+  return `${head}${noteLines(result.notes)}\n${pageData(`Page: ${result.url}`)}`;
 }
 
 interface CloseResult {
   tab: string;
   url: string;
   done: string;
+  notes?: string[];
 }
 
 function formatClose(result: CloseResult): string {
-  return `${result.done} Ids of the other pages can change: call browser_tabs.\n${pageData(`Page: ${result.url}`)}`;
+  return `${result.done} Ids of the other pages can change: call browser_tabs.${noteLines(result.notes)}\n${pageData(`Page: ${result.url}`)}`;
 }
 
 interface EvaluateResult {
@@ -567,6 +571,7 @@ interface EvaluateResult {
   text: string;
   type: string;
   truncated: boolean;
+  notes?: string[];
 }
 interface CookieInfo {
   name: string;
@@ -580,11 +585,11 @@ interface CookieInfo {
   expires: string | null;
   size: number;
 }
-type CookiesResult = { tab: string; url: string; cookies: CookieInfo[]; notes: string[] } | { tab: string; url: string; done: string };
+type CookiesResult = { tab: string; url: string; cookies: CookieInfo[]; notes: string[] } | { tab: string; url: string; done: string; notes?: string[] };
 type StorageResult =
   | { tab: string; origin: string; area: 'local' | 'session'; entries: Array<{ key: string; value: string; size: number }>; total: number; notes: string[] }
-  | { tab: string; origin: string; area: 'local' | 'session'; key: string; value: string | null; truncated: boolean }
-  | { tab: string; origin: string; area: 'local' | 'session'; done: string };
+  | { tab: string; origin: string; area: 'local' | 'session'; key: string; value: string | null; truncated: boolean; notes?: string[] }
+  | { tab: string; origin: string; area: 'local' | 'session'; done: string; notes?: string[] };
 interface DownloadInfo {
   id: string;
   tab: string | null;
@@ -604,12 +609,12 @@ interface DownloadsResult {
 
 function formatEvaluate(result: EvaluateResult): string {
   const cutNote = result.truncated ? ` The value was cut at ${BROWSER_TOOL_LIMITS.evalBytes / 1024} KB.` : '';
-  if (result.outcome === 'exception') return `The script threw in ${result.tab}:\n${pageData(result.text)}`;
-  return `Script result in ${result.tab} (${result.type}):${cutNote}\n${pageData(result.text)}`;
+  if (result.outcome === 'exception') return `The script threw in ${result.tab}:${noteLines(result.notes)}\n${pageData(result.text)}`;
+  return `Script result in ${result.tab} (${result.type}):${cutNote}${noteLines(result.notes)}\n${pageData(result.text)}`;
 }
 
 function formatCookies(result: CookiesResult, args: Record<string, unknown>): string {
-  if ('done' in result) return `${result.done}\n${pageData(`Page: ${result.url}`)}`;
+  if ('done' in result) return `${result.done}${noteLines(result.notes)}\n${pageData(`Page: ${result.url}`)}`;
   const shown = args.values === true;
   const lines = result.cookies.map((cookie) => {
     const when = cookie.session ? 'session' : `expires=${cookie.expires ?? 'unknown'}`;
@@ -628,15 +633,15 @@ function formatCookies(result: CookiesResult, args: Record<string, unknown>): st
 
 function formatStorage(result: StorageResult): string {
   const where = `${result.area === 'local' ? 'localStorage' : 'sessionStorage'} of ${result.origin} in ${result.tab}`;
-  if ('done' in result) return `${result.done}\n${pageData(`Page origin: ${result.origin}`)}`;
+  if ('done' in result) return `${result.done}${noteLines(result.notes)}\n${pageData(`Page origin: ${result.origin}`)}`;
   if ('entries' in result) {
     const lines = result.entries.map((entry) => `${entry.key} = ${entry.value}  (${entry.size} B)`);
     const more = result.total > result.entries.length ? ` Showing ${result.entries.length} of ${result.total}.` : '';
     return `${where}: ${result.total} keys.${more}${noteLines(result.notes)}\n${pageData(lines.length === 0 ? '(empty)' : lines.join('\n'))}`;
   }
-  if (result.value === null) return `${where}: (no such key) ${result.key}`;
+  if (result.value === null) return `${where}: (no such key) ${result.key}${noteLines(result.notes)}`;
   const cutNote = result.truncated ? ' The value was cut at 8 KB.' : '';
-  return `${where}, key ${result.key}:${cutNote}\n${pageData(result.value)}`;
+  return `${where}, key ${result.key}:${cutNote}${noteLines(result.notes)}\n${pageData(result.value)}`;
 }
 
 function formatDownloads(result: DownloadsResult): string {
@@ -668,6 +673,7 @@ interface ConsoleResult {
   entries: Array<{ id?: number; level: string; text: string; source: string | null; stack: string[]; count: number; similar?: number }>;
   /** Наибольший id среди подходящих записей — значение `after` для следующего чтения; `null` или нет поля — записей нет. */
   next?: number | null;
+  notes?: string[];
 }
 interface RequestSummary {
   id: string;
@@ -688,7 +694,7 @@ interface RequestDetail extends RequestSummary {
   responseBody: string | null;
   notes: string[];
 }
-type NetworkResult = { tab: string; url: string; matched: number; requests: RequestSummary[]; notes?: string[]; next?: string | null } | { tab: string; url: string; request: RequestDetail };
+type NetworkResult = { tab: string; url: string; matched: number; requests: RequestSummary[]; notes?: string[]; next?: string | null } | { tab: string; url: string; request: RequestDetail; notes?: string[] };
 interface ScreenshotResult {
   tab: string;
   url: string;
@@ -748,14 +754,14 @@ function listBody(url: string, blocks: string[]): string {
 function formatConsole(result: ConsoleResult): string {
   const next = result.next == null ? '' : ` Next: after=${result.next}.`;
   const head = `Console of ${result.tab}: ${result.entries.length} of ${result.matched} matching entries, oldest first.${next}`;
-  if (result.entries.length === 0) return `${head} Nothing matched.`;
+  if (result.entries.length === 0) return `${head} Nothing matched.${noteLines(result.notes)}`;
   const blocks = result.entries.map((entry) => {
     const repeat = (entry.count > 1 ? ` ×${entry.count}` : '') + (entry.similar !== undefined && entry.similar > 1 ? ` (+${entry.similar - 1} similar)` : '');
     const where = entry.source === null ? '' : ` (${entry.source})`;
     const stack = entry.stack.map((frame) => `    at ${frame}`).join('\n');
     return `[${entry.level}] ${entry.text}${repeat}${where}${stack === '' ? '' : `\n${stack}`}`;
   });
-  return `${head}\n\n${pageData(listBody(result.url, blocks))}`;
+  return `${head}${noteLines(result.notes)}\n\n${pageData(listBody(result.url, blocks))}`;
 }
 
 function statusOf(request: RequestSummary): string {
@@ -786,7 +792,7 @@ function formatNetwork(result: NetworkResult): string {
       'Response body:', request.responseBody ?? '  (none)',
       ...request.notes.map((note) => `Note: ${note}`),
     ];
-    return `Request ${request.id} of ${result.tab}. Secrets are masked as <redacted>.\n\n${pageData(cut(lines.join('\n'), BROWSER_TOOL_LIMITS.listBytes))}`;
+    return `Request ${request.id} of ${result.tab}. Secrets are masked as <redacted>.${noteLines(result.notes)}\n\n${pageData(cut(lines.join('\n'), BROWSER_TOOL_LIMITS.listBytes))}`;
   }
   const head = `Network of ${result.tab}: ${result.requests.length} of ${result.matched} matching requests, oldest first. Pass a requestId for one request in detail.`;
   const notes = (result.notes ?? []).map((note) => `\nNote: ${note}`).join('');

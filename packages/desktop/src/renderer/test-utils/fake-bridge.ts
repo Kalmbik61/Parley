@@ -29,8 +29,12 @@ import type {
   BrowserFavicon,
   BrowserOpenTab,
   ContextInput,
+  PageFrame,
   PickResult,
   SavedContext,
+  SavedDownload,
+  ServicePagesSnapshot,
+  ServicePageState,
 } from '../../shared/browser-types.js';
 import { contextLabel } from '../../shared/context-markdown.js';
 import type { ActionId } from '../../shared/keybindings.js';
@@ -249,6 +253,14 @@ export interface FakeBridge extends ParleyBridge {
   emitAgentOpenTab(e: AgentOpenTab): void;
   /** Агент действует на странице: событие `browser:agent-activity` слушателям `browser.onAgentActivity` (этап C). */
   emitAgentActivity(e: AgentActivity): void;
+  /** Снимок панелей работы: событие `browser:pages-changed` слушателям `browser.onPagesChanged` (страницы сервиса). */
+  emitPagesChanged(snapshot: ServicePagesSnapshot): void;
+  /** Состояние страницы сервиса: событие `browser:page-state` слушателям `browser.onPageState`. */
+  emitPageState(state: ServicePageState): void;
+  /** Кадр зеркала страницы сервиса: событие `browser:page-frame` слушателям `browser.onPageFrame`. */
+  emitPageFrame(frame: PageFrame): void;
+  /** Скачивание человека сохранено: событие `browser:download-saved` слушателям `browser.onDownloadSaved`. */
+  emitDownloadSaved(event: SavedDownload): void;
   /** Агент поменял размер страницы: событие `browser:agent-resize` слушателям `browser.onAgentResize` (этап D). */
   emitAgentResize(e: AgentResize): void;
   /** Страница просит логин и пароль: событие `browser:auth-request` слушателям `browser.onAuthRequest` (basic-auth). */
@@ -261,6 +273,8 @@ export interface FakeBridge extends ParleyBridge {
   emitCertCancel(e: BrowserCertCancel): void;
   /** Фокус окна macOS: событие `app:window-focus` слушателям `app.onWindowFocus` (кусок 9.2b). */
   emitWindowFocus(focused: boolean): void;
+  /** `ui.json` изменил main (выключатель агентов в меню): событие `app:ui-changed` слушателям `app.onUiChanged`. */
+  emitUiChanged(ui: UiFile): void;
   /** Ответ browser.pickStart; по умолчанию null. Отказ — объект с code, как у прочих отказов подставного моста. */
   setPickResult(answer: PickResult | null | IpcErrorInfo): void;
   /** Вызовы `browser.pickStart` и `browser.pickCancel` по порядку (кусок 9.3a). */
@@ -406,12 +420,17 @@ export function createFakeBridge(): FakeBridge {
   const browserFocusListeners = new Set<(e: { webContentsId: number }) => void>();
   const agentOpenTabListeners = new Set<(e: AgentOpenTab) => void>();
   const agentActivityListeners = new Set<(e: AgentActivity) => void>();
+  const pagesChangedListeners = new Set<(snapshot: ServicePagesSnapshot) => void>();
+  const pageStateListeners = new Set<(state: ServicePageState) => void>();
+  const pageFrameListeners = new Set<(frame: PageFrame) => void>();
+  const downloadSavedListeners = new Set<(event: SavedDownload) => void>();
   const agentResizeListeners = new Set<(e: AgentResize) => void>();
   const authRequestListeners = new Set<(e: BrowserAuthRequest) => void>();
   const authCancelListeners = new Set<(e: BrowserAuthCancel) => void>();
   const certRequestListeners = new Set<(e: BrowserCertRequest) => void>();
   const certCancelListeners = new Set<(e: BrowserCertCancel) => void>();
   const windowFocusListeners = new Set<(focused: boolean) => void>();
+  const uiChangedListeners = new Set<(ui: UiFile) => void>();
   let voiceModels: VoiceModelId[] = [];
   let transcribeResult: TranscribeResult = { text: 'dictated text' };
   const voiceCalls: Array<{ method: string; args: unknown[] }> = [];
@@ -629,6 +648,18 @@ export function createFakeBridge(): FakeBridge {
     emitAgentActivity: (e) => {
       for (const listener of agentActivityListeners) listener(e);
     },
+    emitPagesChanged: (snapshot) => {
+      for (const listener of pagesChangedListeners) listener(snapshot);
+    },
+    emitPageState: (state) => {
+      for (const listener of pageStateListeners) listener(state);
+    },
+    emitPageFrame: (frame) => {
+      for (const listener of pageFrameListeners) listener(frame);
+    },
+    emitDownloadSaved: (event) => {
+      for (const listener of downloadSavedListeners) listener(event);
+    },
     emitAuthRequest: (e) => {
       for (const listener of authRequestListeners) listener(e);
     },
@@ -646,6 +677,10 @@ export function createFakeBridge(): FakeBridge {
     },
     emitWindowFocus: (focused) => {
       for (const listener of windowFocusListeners) listener(focused);
+    },
+    emitUiChanged: (next) => {
+      ui = normalizeUi(next);
+      for (const listener of uiChangedListeners) listener(next);
     },
     setPickResult: (answer) => {
       pickAnswer = answer;
@@ -872,6 +907,52 @@ export function createFakeBridge(): FakeBridge {
       agentFocusReady: async (id, ok) => {
         browserCalls.push({ method: 'agentFocusReady', args: [id, ok] });
       },
+      // Страницы сервиса: ответы — заглушки выключенного пути, тесты подменяют их сами; события идут через emitPagesChanged / emitPageState.
+      servicePages: async () => false,
+      pagesOf: async (workKey) => ({ workKey, panels: {} }),
+      pageStateOf: async () => {
+        throw new Error('unknown browser page');
+      },
+      onPagesChanged: (listener) => {
+        pagesChangedListeners.add(listener);
+        return () => pagesChangedListeners.delete(listener);
+      },
+      onPageState: (listener) => {
+        pageStateListeners.add(listener);
+        return () => pageStateListeners.delete(listener);
+      },
+      pageOpen: async () => ({ ok: false, reason: 'unknown' }),
+      pageClose: async () => ({ ok: false, reason: 'unknown' }),
+      pageCommand: async (workKey, pageId, command) => {
+        browserCalls.push({ method: 'pageCommand', args: [workKey, pageId, command] });
+        return { ok: false, reason: 'unknown' };
+      },
+      pagePresent: async (workKey, pageId, size) => {
+        browserCalls.push({ method: 'pagePresent', args: [workKey, pageId, size] });
+        return { ok: false, reason: 'unknown' };
+      },
+      pageUnpresent: async (workKey, pageId) => {
+        browserCalls.push({ method: 'pageUnpresent', args: [workKey, pageId] });
+      },
+      pageBusy: async (workKey, pageId, busy) => {
+        browserCalls.push({ method: 'pageBusy', args: [workKey, pageId, busy] });
+      },
+      onPageFrame: (listener) => {
+        pageFrameListeners.add(listener);
+        return () => pageFrameListeners.delete(listener);
+      },
+      onDownloadSaved: (listener) => {
+        downloadSavedListeners.add(listener);
+        return () => downloadSavedListeners.delete(listener);
+      },
+      pageFrameAck: async (workKey, pageId, seq) => {
+        browserCalls.push({ method: 'pageFrameAck', args: [workKey, pageId, seq] });
+      },
+      pageInput: async (workKey, pageId, events) => {
+        browserCalls.push({ method: 'pageInput', args: [workKey, pageId, events] });
+      },
+      panelPaused: async () => {},
+      panelDrop: async () => {},
     },
     files: {
       stat: async (root, paths) => paths.map((path) => fileStats.get(`${rootKey(root)}\n${path}`) ?? null),
@@ -1098,6 +1179,10 @@ export function createFakeBridge(): FakeBridge {
       onWindowFocus: (listener) => {
         windowFocusListeners.add(listener);
         return () => windowFocusListeners.delete(listener);
+      },
+      onUiChanged: (listener) => {
+        uiChangedListeners.add(listener);
+        return () => uiChangedListeners.delete(listener);
       },
       titlebarDoubleClick: () => {
         titlebarDoubleClicks.push(titlebarDoubleClicks.length);

@@ -671,3 +671,115 @@ describe('скрипт, куки, хранилище, скачивания; ан
     expect(closed.text).toContain('Page: http://localhost:5173/');
   });
 });
+
+describe('заметки Parley в ответе любой операции страницы (страницу пришлось загрузить заново)', () => {
+  const url = 'http://localhost/';
+  const origin = 'http://localhost';
+  const notes = ['The page was loaded again: its earlier state (form input, scroll position, element refs) is gone.', 'Second note.'];
+  const request = { id: '100.1', method: 'GET', url: 'http://localhost/a', kind: 'fetch', status: 500, statusText: '', failure: null, durationMs: 1, mimeType: null, remoteAddress: null, fromCache: false, requestHeaders: [], responseHeaders: [], requestBody: null, responseBody: null, notes: [] };
+  const requestLines = [`Page: ${url}`, '100.1  GET 500 http://localhost/a (fetch, 1 ms)', 'Remote address: unknown', 'MIME type: unknown', 'Request headers:', '  (none)', 'Request body:', '  (none)', 'Response headers:', '  (none)', 'Response body:', '  (none)'];
+  const area = { tab: 't1', origin, area: 'local' };
+
+  /** `plain` — ответ без поля `notes`, дословно как до его появления. */
+  const cases: Array<{ name: string; tool: string; args: Record<string, unknown>; result: Record<string, unknown>; plain: string }> = [
+    {
+      name: 'console с записями',
+      tool: 'browser_console',
+      args: { tab: 't1' },
+      result: { tab: 't1', url, matched: 1, entries: [{ id: 1, level: 'error', text: 'boom', source: null, stack: [], count: 1 }], next: null },
+      plain: `Console of t1: 1 of 1 matching entries, oldest first.\n\n${pageData(`Page: ${url}\n[error] boom`)}`,
+    },
+    {
+      name: 'console без записей',
+      tool: 'browser_console',
+      args: { tab: 't1' },
+      result: { tab: 't1', url, matched: 0, entries: [], next: null },
+      plain: 'Console of t1: 0 of 0 matching entries, oldest first. Nothing matched.',
+    },
+    {
+      name: 'network: запрос по id',
+      tool: 'browser_network',
+      args: { tab: 't1', requestId: '100.1' },
+      result: { tab: 't1', url, request },
+      plain: `Request 100.1 of t1. Secrets are masked as <redacted>.\n\n${pageData(requestLines.join('\n'))}`,
+    },
+    {
+      name: 'snapshot',
+      tool: 'browser_snapshot',
+      args: { tab: 't1' },
+      result: { tab: 't1', url, text: '[ref=e1] button "Save"', refs: 1, truncated: false },
+      plain: `Accessibility snapshot of t1: 1 refs. Refs work until the page navigates.\n\n${pageData(`Page: ${url}\n[ref=e1] button "Save"`)}`,
+    },
+    {
+      name: 'wait_for',
+      tool: 'browser_wait_for',
+      args: { tab: 't1', text: 'Saved' },
+      result: { tab: 't1', url, outcome: 'found', ms: 120 },
+      plain: `The text appeared on t1 after 120 ms.\n${pageData(`Page: ${url}`)}`,
+    },
+    {
+      name: 'resize',
+      tool: 'browser_resize',
+      args: { tab: 't1', preset: 'mobile-m' },
+      result: { tab: 't1', url, viewport: { width: 375, height: 812, emulated: true } },
+      plain: `t1 is now 375×812 CSS px (emulated).\n${pageData(`Page: ${url}`)}`,
+    },
+    {
+      name: 'evaluate: значение',
+      tool: 'browser_evaluate',
+      args: { tab: 't1', expression: '6 * 7' },
+      result: { tab: 't1', url, outcome: 'value', text: '42', type: 'number', truncated: false },
+      plain: `Script result in t1 (number):\n${pageData('42')}`,
+    },
+    {
+      name: 'evaluate: исключение',
+      tool: 'browser_evaluate',
+      args: { tab: 't1', expression: 'foo' },
+      result: { tab: 't1', url, outcome: 'exception', text: 'ReferenceError: foo is not defined', type: 'exception', truncated: false },
+      plain: `The script threw in t1:\n${pageData('ReferenceError: foo is not defined')}`,
+    },
+    {
+      name: 'close',
+      tool: 'browser_close',
+      args: { tab: 't1' },
+      result: { tab: 't1', url, done: 'Closed t1.' },
+      plain: `Closed t1. Ids of the other pages can change: call browser_tabs.\n${pageData(`Page: ${url}`)}`,
+    },
+    {
+      name: 'cookies: запись',
+      tool: 'browser_cookies',
+      args: { tab: 't1', action: 'set', name: 'theme', value: 'dark' },
+      result: { tab: 't1', url, done: 'Set cookie theme.' },
+      plain: `Set cookie theme.\n${pageData(`Page: ${url}`)}`,
+    },
+    {
+      name: 'storage: запись',
+      tool: 'browser_storage',
+      args: { tab: 't1', area: 'local', action: 'set', key: 'theme', value: 'dark' },
+      result: { ...area, done: 'Set theme.' },
+      plain: `Set theme.\n${pageData(`Page origin: ${origin}`)}`,
+    },
+    {
+      name: 'storage: значение ключа',
+      tool: 'browser_storage',
+      args: { tab: 't1', area: 'local', action: 'get', key: 'theme' },
+      result: { ...area, key: 'theme', value: 'dark', truncated: false },
+      plain: `localStorage of ${origin} in t1, key theme:\n${pageData('dark')}`,
+    },
+    {
+      name: 'storage: ключа нет',
+      tool: 'browser_storage',
+      args: { tab: 't1', area: 'local', action: 'get', key: 'theme' },
+      result: { ...area, key: 'theme', value: null, truncated: false },
+      plain: `localStorage of ${origin} in t1: (no such key) theme`,
+    },
+  ];
+
+  it.each(cases)('$name: без notes ответ прежний, с notes — строки Note: после первой строки', async ({ tool, args, result, plain }) => {
+    const client = await connect(await startEndpoint());
+    answers.push({ status: 200, body: { ok: true, result } }, { status: 200, body: { ok: true, result: { ...result, notes } } });
+    expect((await call(client, tool, args)).text).toBe(plain);
+    const [head, ...rest] = plain.split('\n');
+    expect((await call(client, tool, args)).text).toBe([head, ...notes.map((note) => `Note: ${note}`), ...rest].join('\n'));
+  });
+});

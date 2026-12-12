@@ -15,7 +15,8 @@ import { createEmulation } from './emulation.js';
 import { createPageRegistry } from './agent-pages.js';
 import { createAgentWindow } from './agent-window.js';
 import { createTypingClock } from './human-typing.js';
-import { captureSpec, createAgentOps, NOT_MOUNTED_NOTE, openableHref, openableTarget, resolveAgentTarget, type AgentOps } from './agent-ops.js';
+import { captureSpec, NOT_MOUNTED_NOTE, openableHref, openableTarget, resolveAgentTarget, type AgentOps } from './agent-ops.js';
+import { createWindowAgentOps as createAgentOps } from './window-pages.js';
 import { BASIC_AUTH_HINT, type BasicAuth } from './basic-auth.js';
 import { CLIENT_CERT_HINT, type ClientCert } from './client-cert.js';
 

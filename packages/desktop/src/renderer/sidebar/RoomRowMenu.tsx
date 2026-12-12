@@ -27,9 +27,12 @@ import type { WorkSession } from '@parley/core';
 import { useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { ParleyBridge } from '../../shared/bridge.js';
+import { ownerKey } from '../../shared/browser-panels.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
 import { roomAwaitsDecision } from '../attention/derive.js';
+import { pausePanel } from '../browser/panel/actions.js';
+import { useServicePages } from '../browser/panel/service-feed.js';
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog.js';
 import { fileTabIds } from '../files/close-guard.js';
 import { useLayoutStore } from '../layout/store.js';
@@ -69,6 +72,8 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
   const canDelete = useHostSupports('rooms.delete');
   const canArchive = useHostSupports('rooms.archive');
   const canReopen = useHostSupports('rooms.reopen');
+  // Панель браузера комнаты (страницы сервиса): пункт паузы есть, только когда в ней есть страницы.
+  const browser = useServicePages((state) => state.panels[workKey]?.[ownerKey({ kind: 'room', roomId: room.id })]);
   // Открытой комнате — «Archive…», архивной — «Reopen»: одно из двух, и только если хост умеет.
   const canSwitch = archived ? canReopen : canArchive;
   if (!canRename && !canDelete && !canSwitch && !canSetOwner) return <>{children}</>;
@@ -174,6 +179,14 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
           {!archived && canArchive ? (
             <ContextMenuItem data-room-action="archive" onSelect={() => setConfirmArchive(true)}>
               {S.sidebar.roomMenu.archiveEllipsis}
+            </ContextMenuItem>
+          ) : null}
+          {browser !== undefined && browser.pages > 0 ? (
+            <ContextMenuItem
+              data-room-action="pause-agents"
+              onSelect={() => pausePanel(workKey, { kind: 'room', roomId: room.id }, !browser.paused)}
+            >
+              {browser.paused ? S.browser.panel.resumeAgents : S.browser.panel.pauseAgents}
             </ContextMenuItem>
           ) : null}
           {(canRename || canSwitch) && canDelete ? <ContextMenuSeparator /> : null}

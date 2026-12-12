@@ -15,7 +15,8 @@ import type { BrowserAgentDownload, BrowserAgentDownloadsResult, BrowserAgentNav
 import { createAgentStorage } from './agent-storage.js';
 import { createAgentWindow } from './agent-window.js';
 import { createTypingClock } from './human-typing.js';
-import { agentViewport, createAgentOps, createFocusBorrower, createPageRunner, createWindowHooks, NOT_MOUNTED_NOTE, resolveAgentUrl, routeDownload, AgentOpError, type PageUse } from './agent-ops.js';
+import { agentViewport, createFocusBorrower, createPageRunner, createWindowHooks, NOT_MOUNTED_NOTE, resolveAgentUrl, routeDownload, AgentOpError, PAUSED, type PageUse } from './agent-ops.js';
+import { createWindowAgentOps as createAgentOps } from './window-pages.js';
 
 const REF = { projectPath: '/proj', workId: 'w-1', sessionId: 's-02' };
 const WORK = workKey(REF.projectPath, REF.workId);
@@ -237,6 +238,28 @@ describe('занятость, Stop, пауза и выключатель (Фок
     await expect(ctx.page('t1', {})).resolves.toBeDefined();
   });
 
+  it('stopPage: идущая операция с input на странице обрывается данной причиной; без input и на другой странице — идут дальше', async () => {
+    const ctx = pageSetup({ pages: ['t1', 't2'] });
+    const reason = new AgentOpError('human_busy', 'The human used the mouse or keyboard on this page.');
+    const typed = ctx.page('t1', { input: true, hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    const other = ctx.page('t2', { input: true, hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(2));
+    const otherRelease = ctx.release;
+    // Страница t2 — не та, что у человека: её операция с input дорабатывает.
+    ctx.runner.stopPage(WORK, 'bp-aaaaaa', reason);
+    await expect(typed).rejects.toMatchObject({ code: 'human_busy', message: reason.message });
+    otherRelease();
+    await expect(other).resolves.toBe('done');
+    // Операция без input на той же странице обрыв не видит.
+    const read = ctx.page('t1', { hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(3));
+    const readRelease = ctx.release;
+    ctx.runner.stopPage(WORK, 'bp-aaaaaa', reason);
+    readRelease();
+    await expect(read).resolves.toBe('done');
+  });
+
   it('выключатель выключен, а чтение файла настроек ещё отдаёт true (гонка с сохранением): операция не стартует — access_denied, task не вызван (финальная рецензия m6)', async () => {
     const ctx = pageSetup();
     ctx.runner.accessChanged(false);
@@ -262,11 +285,61 @@ describe('занятость, Stop, пауза и выключатель (Фок
     expect(codeOf(result)).toBe('access_denied');
     expect(messageOf(result)).toContain('paused by the human');
   });
+
+  it('cancel: операция, ждущая очереди за другой, не начинает задачу; первая идёт до конца; отмена неизвестного и закончившегося opId ничего не делает', async () => {
+    const ctx = pageSetup();
+    const reason = new AgentOpError('timeout', 'The agent cancelled the request.');
+    const runOp = (opId: string): Promise<unknown> =>
+      ctx.runner.run({ ...request(), opId }, 't1', async () => {
+        ctx.ran += 1;
+        if (opId === 'op-a') {
+          ctx.gate = new Promise<void>((resolve) => { ctx.release = resolve; });
+          await ctx.gate;
+        }
+        return `done ${opId}`;
+      });
+    const first = runOp('op-a');
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    const release = ctx.release;
+    const queued = runOp('op-b');
+    const queuedOutcome = queued.then(() => null, (error: unknown) => error);
+    ctx.runner.cancel('op-unknown', reason);
+    ctx.runner.cancel('op-b', reason);
+    release();
+    await expect(first).resolves.toBe('done op-a');
+    expect(await queuedOutcome).toMatchObject({ code: 'timeout', message: 'The agent cancelled the request.' });
+    // Задача отменённой операции так и не началась.
+    expect(ctx.ran).toBe(1);
+    // Закончившаяся операция: отмена ничего не находит и следующая операция страницы работает.
+    ctx.runner.cancel('op-a', reason);
+    ctx.runner.cancel('op-b', reason);
+    await expect(runOp('op-c')).resolves.toBe('done op-c');
+    expect(ctx.ran).toBe(2);
+  });
+
+  it('cancel: идущая операция получает причину отмены, следующая операция той же страницы работает', async () => {
+    const ctx = pageSetup();
+    const pending = ctx.page('t1', { hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    ctx.runner.cancel('op-1', new AgentOpError('timeout', 'The agent cancelled the request.'));
+    await expect(pending).rejects.toMatchObject({ code: 'timeout', message: 'The agent cancelled the request.' });
+    expect(() => ctx.lastGuard!.check()).toThrow(expect.objectContaining({ code: 'timeout' }));
+    await expect(ctx.page('t1', {})).resolves.toBe('done');
+    expect(ctx.ran).toBe(2);
+  });
+
+  it('cancel: запись opId убирается и на отказе задачи — отмена после неё ничего не оживляет', async () => {
+    const ctx = pageSetup();
+    const reason = new AgentOpError('timeout', 'The agent cancelled the request.');
+    await expect(ctx.runner.run(request(), 't1', async () => { throw new Error('boom'); })).rejects.toBeDefined();
+    ctx.runner.cancel('op-1', reason);
+    await expect(ctx.page('t1', {})).resolves.toBe('done');
+  });
 });
 
 
 /** Окно операции: настоящий `createPageRunner` с крючками 15b, журнал CDP-событий — вручную. */
-function windowSetup(options: { tailMs?: number; focusMs?: number } = {}) {
+function windowSetup(options: { tailMs?: number; focusMs?: number; keepFileChooser?: boolean } = {}) {
   const guests = new Map<number, Guest>([[7, fakeGuest(7)]]);
   const registry = createPageRegistry({ fromId: (id) => (guests.get(id) as unknown as WebContents | undefined) ?? null });
   const listeners = new Map<string, Array<(params: unknown) => void>>();
@@ -281,7 +354,7 @@ function windowSetup(options: { tailMs?: number; focusMs?: number } = {}) {
   const agentWindow = createAgentWindow({ tailMs: options.tailMs ?? 2_000 });
   const typing = { track: vi.fn(), lend: vi.fn(() => () => undefined), idleFor: vi.fn(() => true), waitIdle: vi.fn(async () => true) };
   const requestFocus = vi.fn<(contents: WebContents, id: string) => boolean>(() => true);
-  const hooks = createWindowHooks({ agentWindow, inspector });
+  const hooks = createWindowHooks({ agentWindow, inspector, ...(options.keepFileChooser === undefined ? {} : { keepFileChooser: options.keepFileChooser }) });
   const runner = createPageRunner({ registry, agentsAllowed: async () => true, activity: () => undefined, window: hooks, typing });
   const borrower = createFocusBorrower({ typing, requestFocus, ...(options.focusMs === undefined ? {} : { focusMs: options.focusMs }) });
   const ctx = {
@@ -323,6 +396,20 @@ describe('окно операции, выбор файла, скачивания
     await done;
     await vi.waitFor(() => expect(ctx.inspector.send).toHaveBeenCalledWith(7, 'Page.setInterceptFileChooserDialog', { enabled: false }));
     expect(ctx.agentWindow.activeFor(7)).toBeNull();
+  });
+
+  it('с keepFileChooser конец окна операции снимает только подписку: enabled: false не шлётся, заметка в окне приходит', async () => {
+    const ctx = windowSetup({ tailMs: 20, keepFileChooser: true });
+    const done = ctx.pageOp('t1', { window: true, hold: true });
+    await vi.waitFor(() => expect(ctx.ran).toBe(1));
+    ctx.emitCdp(7, 'Page.fileChooserOpened', { frameId: 'F', mode: 'selectSingle', backendNodeId: 31 });
+    ctx.release();
+    await done;
+    await vi.waitFor(() => expect(ctx.agentWindow.activeFor(7)).toBeNull());
+    // Подписка снята вместе с окном: второе событие заметку не добавляет.
+    ctx.emitCdp(7, 'Page.fileChooserOpened', { frameId: 'F', mode: 'selectSingle', backendNodeId: 32 });
+    expect(ctx.agentWindow.take(ctx.pageKey)).toHaveLength(1);
+    expect(ctx.inspector.send.mock.calls.filter((call) => (call as unknown[])[2] !== undefined && !((call as unknown[])[2] as { enabled: boolean }).enabled)).toEqual([]);
   });
 
   it('вторая операция внутри хвоста перехват не включает заново и не снимает', async () => {
@@ -673,6 +760,94 @@ describe('action через createAgentOps (задача 17)', () => {
     expect(inputCalls(ctx)).toEqual([]);
   });
 
+  it('humanInput: идущий action (type) получает human_busy с текстом HUMAN_INPUT, ввод человека приходит посреди операции', async () => {
+    const holder = { ops: null as ReturnType<typeof setup>['ops'] | null };
+    const ctx = setup({ requestFocus: (_c, id) => { queueMicrotask(() => holder.ops?.focusReady(id, true)); return true; } });
+    holder.ops = ctx.ops;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Input.insertText') await gate;
+      return {};
+    });
+    const pending = ctx.run('action', { tab: 't1', action: 'type', text: 'Ann' });
+    await vi.waitFor(() => expect(inputCalls(ctx)).toContain('Input.insertText'));
+    ctx.ops.humanInput(WORK, 'bp-aaaaaa');
+    const result = await pending;
+    release();
+    expect(codeOf(result)).toBe('human_busy');
+    expect(messageOf(result)).toBe('The human used the mouse or keyboard on this page while you were acting on it. Your action may be partly done: check the page, wait a moment and retry.');
+  });
+
+  it('cancel: отмена идущего type останавливает ввод до следующего шага; ответ — timeout с текстом отмены', async () => {
+    const holder = { ops: null as ReturnType<typeof setup>['ops'] | null };
+    const ctx = setup({ requestFocus: (_c, id) => { queueMicrotask(() => holder.ops?.focusReady(id, true)); return true; } });
+    holder.ops = ctx.ops;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Input.insertText') await gate;
+      return {};
+    });
+    const pending = ctx.run('action', { tab: 't1', action: 'type', text: 'Ann', submit: true });
+    await vi.waitFor(() => expect(inputCalls(ctx)).toContain('Input.insertText'));
+    ctx.ops.cancel('op-1');
+    const result = await pending;
+    expect(codeOf(result)).toBe('timeout');
+    expect(messageOf(result)).toBe('The agent cancelled the request.');
+    const before = inputCalls(ctx);
+    release();
+    // Задача снята с ожидания, но её хвост ещё может пробежать: после ввода текста новых шагов быть не должно.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(inputCalls(ctx)).toEqual(before);
+  });
+
+  it('humanInput: идущее чтение (snapshot) дорабатывает; ввод человека на другой странице action не трогает', async () => {
+    const ctx = setup();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Accessibility.getFullAXTree') {
+        await gate;
+        return { nodes: AX_NODES };
+      }
+      return {};
+    });
+    const pending = ctx.run('snapshot', { tab: 't1' });
+    await vi.waitFor(() => expect(ctx.inspector.send).toHaveBeenCalledWith(7, 'Accessibility.getFullAXTree'));
+    ctx.ops.humanInput(WORK, 'bp-aaaaaa');
+    ctx.ops.humanInput(WORK, 'bp-bbbbbb');
+    release();
+    expect(codeOf(await pending)).toBe('ok');
+  });
+
+  it('pausePanel: идущее чтение (snapshot) своей панели получает access_denied с текстом PAUSED, чтение другой панели дорабатывает', async () => {
+    const ctx = setup({ owners: [OWN, { kind: 'session', sessionId: 's-09' }] });
+    ctx.guests.set(8, fakeGuest(8));
+    ctx.registerForeign({ owner: { kind: 'session', sessionId: 's-09' }, pageId: 'bp-foreign' }); // t2 — панель другой сессии
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ctx.inspector.send.mockImplementation(async (_id?: number, method?: string): Promise<unknown> => {
+      if (method === 'Accessibility.getFullAXTree') {
+        await gate;
+        return { nodes: AX_NODES };
+      }
+      return {};
+    });
+    const own = ctx.run('snapshot', { tab: 't1' });
+    const other = ctx.run('snapshot', { tab: 't2' });
+    await vi.waitFor(() => {
+      expect(ctx.inspector.send).toHaveBeenCalledWith(7, 'Accessibility.getFullAXTree');
+      expect(ctx.inspector.send).toHaveBeenCalledWith(8, 'Accessibility.getFullAXTree');
+    });
+    ctx.ops.pausePanel(WORK, OWN);
+    const stopped = await own;
+    expect(codeOf(stopped)).toBe('access_denied');
+    expect(messageOf(stopped)).toBe(PAUSED);
+    release();
+    expect(codeOf(await other)).toBe('ok');
+  });
+
   it('две операции ввода на разных страницах одновременно (финальная рецензия B1): одалживания не пересекаются, ввод каждой — в свою страницу, фокус человека вернулся в Chat', async () => {
     const holder = { ops: null as ReturnType<typeof setup>['ops'] | null };
     // Модель окна: один фокус ввода на всё окно; у каждого гостя свой лендер, как `createFocusLender`: помнит, чей фокус
@@ -755,6 +930,14 @@ describe('navigate, resize, open, снимок элемента (задача 18
     expect(guest.reloadIgnoringCache).toHaveBeenCalled();
     expect(codeOf(await ctx.run('navigate', { tab: 't1', url: 'file:///etc/hosts' }))).toBe('bad_request');
     expect(guest.loadURL).toHaveBeenCalledTimes(1);
+  });
+
+  it('navigate reload у окна на пустой странице — по-прежнему reload(), без loadURL (доработка 1.7)', async () => {
+    const ctx = setup({ url: 'about:blank' });
+    const guest = ctx.guests.get(7) as Guest;
+    okResult<BrowserAgentNavigateResult>(await ctx.run('navigate', { tab: 't1', reload: true }));
+    expect(guest.reload).toHaveBeenCalledTimes(1);
+    expect(guest.loadURL).not.toHaveBeenCalled();
   });
 
   it('navigate: ERR_ABORTED не ошибка (скачивание); другой отказ загрузки — loaded: false и заметка; назад без истории — заметка', async () => {

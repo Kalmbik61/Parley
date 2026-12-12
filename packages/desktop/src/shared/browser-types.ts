@@ -206,6 +206,60 @@ export interface AgentResize {
   viewport: ViewportSpec | null;
 }
 
+/** Страница панели, как её хранит main (страницы сервиса). */
+export interface ServicePageInfo {
+  id: string;
+  agentId: string;
+  url: string;
+  viewport?: ViewportSpec;
+  openedBy?: 'agent';
+}
+
+/** Панель хозяина. `agentAt` — время последней операции агента в панели, мс эпохи; не было — `null`. */
+export interface ServicePanelInfo {
+  paused: boolean;
+  agentAt: number | null;
+  pages: ServicePageInfo[];
+}
+
+/** Панели одной работы по ключу хозяина (`ownerKey`). */
+export interface ServicePagesSnapshot {
+  workKey: string;
+  panels: Record<string, ServicePanelInfo>;
+}
+
+/** Состояние страницы: то, что знает только её гость, и ждущие запросы к человеку. */
+export interface ServicePageState {
+  workKey: string;
+  pageId: string;
+  /** Гость страницы; `null` — страница не загружена. */
+  webContentsId: number | null;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  crashed: boolean;
+  /** Главный кадр не загрузился; `null` — ошибки нет. */
+  loadError: { code: number; description: string; url: string } | null;
+  /** Значок сайта в `data:`; `null` — нет. */
+  favicon: string | null;
+  authRequest: BrowserAuthRequest | null;
+  certRequest: BrowserCertRequest | null;
+}
+
+/** Команда человека странице сервиса; `viewport: null` снимает размер. */
+export type PageCommand =
+  | { kind: 'navigate'; url: string }
+  | { kind: 'back' }
+  | { kind: 'forward' }
+  | { kind: 'reload' }
+  | { kind: 'stop' }
+  | { kind: 'viewport'; viewport: ViewportSpec | null };
+
+/** Отказ действию человека: `unknown` — страницы нет в хранилище; остальное — текст причины для окна. */
+export type HumanResult = { ok: true } | { ok: false; reason: 'unknown' | 'limit' | 'bad-id' | 'bad-url' | 'not-loaded'; message?: string };
+
 // Интерфейс растёт вместе с мостом: pickStart и pickCancel — с 9.3a.
 export interface BrowserApi {
   /** null — выбор отменён: Esc, pickCancel, навигация главного фрейма, падение или закрытие страницы. */
@@ -286,4 +340,50 @@ export interface BrowserApi {
   certResponse(requestId: string, answer: { fingerprint: string; remember: boolean } | null): Promise<void>;
   /** Окно ответило на `focus` события активности (`browser:agent-focus-ready`); `ok` — фокус на `<webview>`, видимость не требуется. */
   agentFocusReady(id: string, ok: boolean): Promise<void>;
+  /** Страницы панелей живут в main (`browser:service-pages`). `false` — путь выключен или спрашивает не главное окно. */
+  servicePages(): Promise<boolean>;
+  /** Панели работы, как их хранит main (`browser:pages-of`). */
+  pagesOf(workKey: string): Promise<ServicePagesSnapshot>;
+  /** Состояние одной страницы (`browser:page-state-of`); неизвестная страница — отказ. */
+  pageStateOf(workKey: string, pageId: string): Promise<ServicePageState>;
+  /** Панели работы изменились (`browser:pages-changed`): приходит новый снимок целиком. */
+  onPagesChanged(listener: (snapshot: ServicePagesSnapshot) => void): () => void;
+  /** Состояние страницы изменилось (`browser:page-state`). */
+  onPageState(listener: (state: ServicePageState) => void): () => void;
+  /**
+   * Команды человека страницам сервиса: main принимает их только от главного окна и только при включённом пути.
+   * `ownerKey` — ключ панели (`session:<id>` или `room:<id>`).
+   */
+  pageOpen(workKey: string, ownerKey: string, page: { id: string; url: string; viewport?: ViewportSpec }): Promise<HumanResult>;
+  pageClose(workKey: string, pageId: string): Promise<HumanResult>;
+  pageCommand(workKey: string, pageId: string, command: PageCommand): Promise<HumanResult>;
+  /** Окно показывает страницу в области этого размера. */
+  pagePresent(workKey: string, pageId: string, size: { width: number; height: number }): Promise<HumanResult>;
+  pageUnpresent(workKey: string, pageId: string): Promise<void>;
+  /** Человек занят на странице Select или Annotate. */
+  pageBusy(workKey: string, pageId: string, busy: boolean): Promise<void>;
+  /** Кадр зеркала показанной страницы (`browser:page-frame`); следующий придёт после `pageFrameAck`. */
+  onPageFrame(listener: (frame: PageFrame) => void): () => void;
+  /** Скачивание, начатое человеком на странице сервиса, сохранено в папку загрузок (`browser:download-saved`). */
+  onDownloadSaved(listener: (event: SavedDownload) => void): () => void;
+  /** Окно нарисовало кадр с этим номером (`browser:page-frame-ack`). */
+  pageFrameAck(workKey: string, pageId: string, seq: number): Promise<void>;
+  /** Ввод человека на зеркале страницы (`browser:page-input`): пачка до 64 событий. */
+  pageInput(workKey: string, pageId: string, events: PageInputEvent[]): Promise<void>;
+  panelPaused(workKey: string, ownerKey: string, paused: boolean): Promise<void>;
+  /** Хозяин панели исчез: панель и её страницы убираются. */
+  panelDrop(workKey: string, ownerKey: string): Promise<void>;
 }
+
+/** Кадр зеркала страницы сервиса (`browser:page-frame`). Следующий кадр main шлёт после `browser:page-frame-ack` с этим `seq`. */
+export interface PageFrame { workKey: string; pageId: string; seq: number; jpeg: Uint8Array }
+
+/** Файл, который человек скачал со страницы сервиса в папку загрузок (`browser:download-saved`). */
+export interface SavedDownload { name: string; path: string }
+
+/** Ввод человека на зеркале страницы. `fx`, `fy` — доли кадра. `modifiers`: Alt 1, Control 2, Meta 4, Shift 8. */
+export type PageInputEvent =
+  | { kind: 'mouse'; type: 'move' | 'down' | 'up'; fx: number; fy: number; button: 0 | 1 | 2; buttons: number; clickCount: number; modifiers: number }
+  | { kind: 'wheel'; fx: number; fy: number; dx: number; dy: number; modifiers: number }
+  | { kind: 'key'; type: 'down' | 'up'; key: string; code: string; keyCode: number; modifiers: number }
+  | { kind: 'text'; text: string };
