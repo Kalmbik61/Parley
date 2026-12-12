@@ -23,7 +23,7 @@ describe('testSwitches', () => {
       voice: false,
       tts: false,
       islandOff: true,
-      servicePages: false,
+      servicePages: true,
     });
   });
 
@@ -38,7 +38,7 @@ describe('testSwitches', () => {
       voice: false,
       tts: false,
       islandOff: false,
-      servicePages: false,
+      servicePages: true,
     });
   });
 
@@ -53,7 +53,7 @@ describe('testSwitches', () => {
       voice: false,
       tts: false,
       islandOff: true,
-      servicePages: false,
+      servicePages: true,
     });
   });
 
@@ -104,7 +104,7 @@ describe('testSwitches', () => {
       voice: false,
       tts: false,
       islandOff: true,
-      servicePages: false,
+      servicePages: true,
     };
     expect(testSwitches(legacy, false)).toEqual(all);
     // В собранном приложении — только с явным HARNAS_E2E=1, как и с PARLEY_E2E=1.
@@ -138,17 +138,18 @@ describe('testSwitches', () => {
     expect(testSwitches({}, false).notch).toBeUndefined();
   });
 
-  it('PARLEY_SERVICE_PAGES=1 — страницы агента в main: только в неупакованном окне или с PARLEY_E2E=1, другое значение — нет', () => {
-    expect(testSwitches({ PARLEY_SERVICE_PAGES: '1' }, false).servicePages).toBe(true);
-    expect(testSwitches({ PARLEY_SERVICE_PAGES: '1' }, true).servicePages).toBe(false);
-    expect(testSwitches({ PARLEY_SERVICE_PAGES: '1', PARLEY_E2E: '1' }, true).servicePages).toBe(true);
-    for (const value of ['', '0', 'true', 'on']) {
-      expect(testSwitches({ PARLEY_SERVICE_PAGES: value }, false).servicePages).toBe(false);
+  it('servicePages: без переменной страницы агента в main; PARLEY_SERVICE_PAGES=0 выключает только в неупакованном окне или с PARLEY_E2E=1', () => {
+    expect(testSwitches({}, false).servicePages).toBe(true);
+    expect(testSwitches({}, true).servicePages).toBe(true);
+    expect(testSwitches({ PARLEY_SERVICE_PAGES: '0' }, false).servicePages).toBe(false);
+    expect(testSwitches({ PARLEY_SERVICE_PAGES: '0', PARLEY_E2E: '1' }, true).servicePages).toBe(false);
+    expect(testSwitches({ PARLEY_SERVICE_PAGES: '0' }, true).servicePages).toBe(true);
+    for (const value of ['', '1', 'false', 'off']) {
+      expect(testSwitches({ PARLEY_SERVICE_PAGES: value }, false).servicePages).toBe(true);
     }
-    expect(testSwitches({}, false).servicePages).toBe(false);
   });
 
-  it('без переменных и в неупакованном окне всё выключено; значение должно совпасть точно', () => {
+  it('без переменных и в неупакованном окне выключено всё, кроме страниц в main; значение должно совпасть точно', () => {
     expect(testSwitches({}, false)).toEqual({
       downloads: false,
       dialogs: false,
@@ -159,7 +160,7 @@ describe('testSwitches', () => {
       voice: false,
       tts: false,
       islandOff: false,
-      servicePages: false,
+      servicePages: true,
     });
     expect(testSwitches({ PARLEY_DROPS: 'log', PARLEY_SHELL: '1', PARLEY_LOGIN_SHELL: '1' }, false)).toMatchObject({
       drops: false,

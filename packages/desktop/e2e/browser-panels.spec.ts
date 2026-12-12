@@ -25,9 +25,9 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * Страница — свой сервер на 127.0.0.1. Клики в госте — sendInputEvent main: доверенные, как у человека. Вид Chat есть только
  * при известной версии claude: тесты включают пробу версий (`PARLEY_SKIP_VERSION_PROBE: ''`, как chat-view.spec.ts).
  *
- * Два пути, один спек (план 2026-12-11-browser-service-pages, задача 2.9d): без переменной страницы панелей — это
- * `<webview>` окна; с `PARLEY_SERVICE_PAGES=1` в окружении прогона они живут в main, панель показывает их кадры на `<canvas>`
- * (`mirror-canvas`), и клик человека в страницу — мышь Playwright по холсту. Вкладки человека на обоих путях — `<webview>`.
+ * Два пути, один спек (план 2026-12-11-browser-service-pages, задача 2.9d): по умолчанию страницы панелей живут в main,
+ * панель показывает их кадры на `<canvas>` (`mirror-canvas`), и клик человека в страницу — мышь Playwright по холсту; с
+ * `PARLEY_SERVICE_PAGES=0` в окружении прогона — прежний путь, `<webview>` окна. Вкладки человека на обоих путях — `<webview>`.
  *
  * DPR: весь файл при одном масштабе — общим для спеков переключателем `E2E_DPR=2 pnpm exec playwright test
  * e2e/browser-panels.spec.ts` (1 или 2). Снимки экрана — в `test-results/browser-panels/` (не коммитятся).

@@ -44,6 +44,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void; reject: (err
 function fakeGuest(id: number, load: () => Promise<void>, loading: boolean) {
   let destroyed = false;
   let crashed = false;
+  let devTools = false;
   const emitter = new EventEmitter();
   return Object.assign(emitter, {
     id,
@@ -59,6 +60,10 @@ function fakeGuest(id: number, load: () => Promise<void>, loading: boolean) {
     isCrashed: () => crashed,
     crash: () => {
       crashed = true;
+    },
+    isDevToolsOpened: () => devTools,
+    openDevTools: () => {
+      devTools = true;
     },
     die: () => {
       destroyed = true;
@@ -770,6 +775,141 @@ describe('реестр сервиса: предел живых страниц', 
     pages.touch(record);
     pages.finished(record);
     expect(agentSeen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('реестр сервиса: выгрузка по сроку', () => {
+  /** Страница, открытая агентом, с живым гостем. */
+  async function openedByAgent(pages: ServicePages, owner: BrowserOwner = SESSION): Promise<{ page: StoredPage; record: PageRecord }> {
+    const result = store.add(WORK, owner, { url: `${SITE}/a`, openedBy: 'agent' });
+    if (!result.ok) throw new Error(`страница не добавлена: ${result.reason}`);
+    const record = recordOf(pages, result.page, owner);
+    await pages.ensureLive(record, signal());
+    return { page: result.page, record };
+  }
+
+  it('срок вышел: гость уничтожен, changed вызван, запись на месте; следующий ensureLive даёт нового гостя и «загружена заново» один раз', async () => {
+    const changed = vi.fn();
+    const { pages, host, clock } = setup({ changed });
+    const { page, record } = await openedByAgent(pages);
+    expect(pages.takeReloaded(record)).toBe(true);
+    clock.now += PAGE_LEASE_MS;
+    changed.mockClear();
+
+    pages.sweep();
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledWith(record);
+    expect(pages.live(record)).toBeNull();
+    expect(record.webContentsId).toBeNull();
+    expect(store.page(WORK, page.id)).not.toBeNull();
+
+    await pages.ensureLive(record, signal());
+    expect(host.create).toHaveBeenCalledTimes(2);
+    expect(pages.live(record)).not.toBeNull();
+    expect(pages.takeReloaded(record)).toBe(true);
+    expect(pages.takeReloaded(record)).toBe(false);
+  });
+
+  it('срок не вышел — гость на месте', async () => {
+    const { pages, host, clock } = setup();
+    await openedByAgent(pages);
+    clock.now += PAGE_LEASE_MS - 1;
+
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it('touch сдвигает срок', async () => {
+    const { pages, host, clock } = setup();
+    const { record } = await openedByAgent(pages);
+    clock.now += PAGE_LEASE_MS - 1;
+    pages.touch(record);
+    clock.now += PAGE_LEASE_MS - 1;
+
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+
+    clock.now += 1;
+    pages.sweep();
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('показанная в окне страница на месте и после срока; после скрытия срок считается от скрытия', async () => {
+    const { pages, host, clock } = setup();
+    const { page } = await openedByAgent(pages);
+    pages.setShown(WORK, page.id, true);
+    clock.now += PAGE_LEASE_MS * 2;
+
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+
+    pages.setShown(WORK, page.id, false);
+    clock.now += PAGE_LEASE_MS - 1;
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+
+    clock.now += 1;
+    pages.sweep();
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('страница, открытая человеком, по сроку не выгружается', async () => {
+    const { pages, host, clock } = setup();
+    await opened(pages);
+    clock.now += PAGE_LEASE_MS * 2;
+
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it('идёт оживление — гость на месте', async () => {
+    const { pages, host, clock } = setup();
+    const gate = deferred();
+    host.load = () => gate.promise;
+    const opening = openedByAgent(pages);
+    await vi.waitFor(() => expect(host.guests[0]?.loadURL).toHaveBeenCalled());
+    clock.now += PAGE_LEASE_MS * 2;
+
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+
+    gate.resolve();
+    await opening;
+  });
+
+  it('открыты DevTools — гость на месте', async () => {
+    const { pages, host, clock } = setup();
+    await openedByAgent(pages);
+    host.guests[0]!.openDevTools();
+    clock.now += PAGE_LEASE_MS * 2;
+
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it('упавший гость не тронут', async () => {
+    const { pages, host, clock } = setup();
+    await openedByAgent(pages);
+    host.guests[0]!.crash();
+    clock.now += PAGE_LEASE_MS * 2;
+
+    pages.sweep();
+    expect(host.destroys[0]).not.toHaveBeenCalled();
+  });
+
+  it('из двух страниц выгружается только та, у которой вышел срок', async () => {
+    const { pages, host, clock } = setup();
+    await openedByAgent(pages);
+    const second = await openedByAgent(pages, OTHER);
+    clock.now += PAGE_LEASE_MS - 1;
+    pages.touch(second.record);
+    clock.now += 1;
+
+    pages.sweep();
+    expect(host.destroys[0]).toHaveBeenCalledTimes(1);
+    expect(host.destroys[1]).not.toHaveBeenCalled();
+    expect(pages.live(second.record)).not.toBeNull();
   });
 });
 

@@ -2,7 +2,7 @@ import type { ElectronApplication, Locator } from '@playwright/test';
 
 /**
  * Помощник страниц сервиса для спеков (план 2026-12-11-browser-service-pages, задача 1.8a): страницы агента, которыми владеет
- * main (`main/browser/service-pages.ts`, включаются `PARLEY_SERVICE_PAGES=1`), — это не `<webview>` окна. Каждая — `WebContents` в
+ * main (`main/browser/service-pages.ts`, по умолчанию; `PARLEY_SERVICE_PAGES=0` — прежний путь), — это не `<webview>` окна. Каждая — `WebContents` в
  * `WebContentsView` никогда не показываемого `BaseWindow`, в разделе браузера. JS в мире такой страницы — только у теста.
  */
 
@@ -114,10 +114,10 @@ export async function closeServiceDevTools(app: ElectronApplication): Promise<vo
 }
 
 /**
- * Прогон спека панели на страницах сервиса (задача 2.9): `PARLEY_SERVICE_PAGES=1` в окружении прогона; приложению переменная
- * уходит через `...process.env`, как остальное окружение. Без неё спек идёт прежним путём — с `<webview>`.
+ * Путь прогона спека панели (задача 2.9): по умолчанию страницы сервиса; `PARLEY_SERVICE_PAGES=0` в окружении прогона —
+ * прежний путь с `<webview>`. Приложению переменная уходит через `...process.env`, как остальное окружение.
  */
-export const SERVICE_PAGES = process.env.PARLEY_SERVICE_PAGES === '1';
+export const SERVICE_PAGES = process.env.PARLEY_SERVICE_PAGES !== '0';
 
 /**
  * JS в мире страницы с адресом `url` (точным) на обоих путях: гость `<webview>` (на новом пути так живут вкладки браузера

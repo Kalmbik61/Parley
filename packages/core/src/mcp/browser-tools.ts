@@ -373,14 +373,16 @@ export const BROWSER_TOOLS: readonly Tool[] = [
 /** Подсказка агенту к коду ошибки окна; у `bad_request` текст окна и так говорит, что поправить. */
 export const BROWSER_TOOL_HINTS: Readonly<Record<string, string>> = {
   access_denied: 'Do not retry: the human decides when agents may use the browser.',
-  window_not_connected: "Ask the human to open Parley's window, then retry.",
+  window_not_connected: "Parley's app is not running or is still starting: ask the human to start Parley, then retry.",
   timeout: 'Retry once; if it happens again, tell the human.',
   unsupported: 'Ask the human to restart Parley.',
   no_tab: 'Call browser_tabs for the current page ids.',
   tab_hidden: 'The page has not been shown to the human yet: ask them to open its panel, or read browser_console and browser_network, which work on hidden pages.',
-  tab_not_loaded: "The page's panel or workspace is not open in the window, or the page crashed: ask the human to open it or reload the page.",
-  // Причину (Select или Annotate в странице, печать человека) называет текст окна; подсказка годится к любой (D2 живых проверок).
-  human_busy: 'The human is busy in Parley (selecting, annotating or typing): wait a few seconds and retry; if it keeps failing, ask the human.',
+  tab_not_loaded: 'If the message does not say what to do: reload the page with browser_navigate (reload: true), or ask the human to open its browser panel.',
+  // Причину (Select или Annotate, мышь и клавиатура человека на странице) называет текст ошибки; подсказка годится к любой
+  // (D2 живых проверок).
+  human_busy:
+    'The human is busy with this page (selecting, annotating, or using the mouse or keyboard on it): wait a few seconds, check the page and retry; if it keeps failing, ask the human.',
   stale_ref: 'Take a new browser_snapshot and use its refs.',
   covered: 'Close or move what covers the element (a banner, a dialog, a sticky bar), take a new browser_snapshot and retry.',
   not_loopback: 'An older Parley window answered: ask the human to update Parley.',
@@ -415,6 +417,11 @@ function whereOf(owner: OpenResult['owner']): string {
   return owner.kind === 'room' ? `the browser of room ${owner.roomId}` : 'the browser of your own chat';
 }
 
+const NOT_LOADED = `it has not finished loading (this tool waits up to ${BROWSER_TOOL_LIMITS.loadMs / 1000} s)`;
+
+/** Заголовок — только у загрузившейся страницы: у ждущей (пароль, сертификат) вместо него `about:blank`. */
+const pageLines = (url: string, loaded: boolean, title: string): string => (loaded ? `Page: ${url}\nTitle: ${title}` : `Page: ${url}`);
+
 function formatOpen(result: OpenResult): string {
   const where = whereOf(result.owner);
   const notes = result.notes.map((note) => `\nNote: ${note}`).join('');
@@ -427,10 +434,10 @@ function formatOpen(result: OpenResult): string {
       `The page loads on its own: this tool does not wait for it and cannot read it.${notes}`
     );
   }
-  const state = result.loaded ? 'and it loaded' : `but it is still loading (waited ${BROWSER_TOOL_LIMITS.loadMs / 1000} s)`;
+  const state = result.loaded ? 'and it loaded' : `but ${NOT_LOADED}`;
   return (
     `Opened ${result.tab}: ${result.url} in ${where}, in the background; the human's focus was not taken, ${state}.${notes}\n` +
-    pageData(`Page: ${result.url}\nTitle: ${result.title ?? ''}`)
+    pageData(pageLines(result.url, result.loaded, result.title ?? ''))
   );
 }
 
@@ -481,8 +488,10 @@ interface ResizeResult {
 const noteLines = (notes: readonly string[] | undefined): string => (notes ?? []).map((note) => `\nNote: ${note}`).join('');
 
 function formatNavigate(result: NavigateResult): string {
-  const state = result.loaded ? `Loaded ${result.tab}.` : `${result.tab} is still loading (waited ${BROWSER_TOOL_LIMITS.loadMs / 1000} s): read it again in a moment with browser_snapshot.`;
-  return `${state} Refs from earlier snapshots are stale.${noteLines(result.notes)}\n${pageData(`Page: ${result.url}\nTitle: ${result.title}`)}`;
+  const state = result.loaded
+    ? `Loaded ${result.tab}.`
+    : `${result.tab} has not finished loading (this tool waits up to ${BROWSER_TOOL_LIMITS.loadMs / 1000} s): read it again in a moment with browser_snapshot.`;
+  return `${state} Refs from earlier snapshots are stale.${noteLines(result.notes)}\n${pageData(pageLines(result.url, result.loaded, result.title))}`;
 }
 
 function formatSnapshot(result: SnapshotResult): string {

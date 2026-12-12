@@ -51,6 +51,7 @@ describe('скилл parley-browser: тело', () => {
   it('разделы: инструменты, ошибки, рецепты, детали ввода, вложения человека, правила, неполадки', () => {
     for (const heading of [
       '## Tools',
+      '## Pages in the background',
       '## Errors',
       '## Recipes',
       '### Verify a UI change',
@@ -82,6 +83,10 @@ describe('скилл parley-browser: тело', () => {
       'only with action select',
       'macOS may ask',
       'moves the mouse',
+      'the action stops with `human_busy`',
+      'pages work while the screen is locked',
+      'nobody used or looked at for 10 minutes is unloaded',
+      'at most 12 panel pages loaded',
       'Parley allows them in advance',
       'content not available: another site',
     ]) {
@@ -93,6 +98,13 @@ describe('скилл parley-browser: тело', () => {
     const troubleshooting = body.slice(body.indexOf('## Troubleshooting'));
     expect(troubleshooting).toContain('A note says the site asks for a client certificate: only the human can choose it, in the browser panel. Ask them, then retry.');
     expect(troubleshooting).toContain('may wait for a macOS key access window: ask the human to answer it with "Always Allow".');
+  });
+
+  it('не велит просить человека открыть панель или показать страницу ради обычной работы', () => {
+    expect(body).toContain('Do not ask the human to open the panel or show a page just so that you can work');
+    expect(body).not.toContain('open your workspace');
+    expect(body).not.toContain('again and again');
+    expect(body).not.toContain('keep the mouse away');
   });
 
   it('старых запретов этапов B2/C в тексте нет', () => {

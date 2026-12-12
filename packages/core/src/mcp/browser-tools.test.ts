@@ -168,7 +168,7 @@ describe('ошибки', () => {
     const outside = await call(client, 'browser_console', { tab: 't1' });
     expect(outside.text).toBe('not_loopback: Page t1 is not on localhost. An older Parley window answered: ask the human to update Parley.');
     const away = await call(client, 'browser_open', { url: PAGE });
-    expect(away.text).toContain("Ask the human to open Parley's window, then retry.");
+    expect(away.text).toContain("Parley's app is not running or is still starting: ask the human to start Parley, then retry.");
   });
 
   it('401 — токен не узнан: перезапустить сессию; хост недоступен — тоже; прочий статус — отказ хоста', async () => {
@@ -538,11 +538,35 @@ describe('инструменты действий (этап D)', () => {
     const waited = await call(client, 'browser_wait_for', { tab: 't1', text: 'Saved' });
     expect(waited.isError).toBe(false);
     expect(waited.text).toContain('did not appear');
-    expect((await call(client, 'browser_navigate', { tab: 't1', url: 'https://example.com/' })).text).toContain('still loading');
+    expect((await call(client, 'browser_navigate', { tab: 't1', url: 'https://example.com/' })).text).toContain('has not finished loading');
     expect((await call(client, 'browser_resize', { tab: 't1', preset: 'mobile-m' })).text).toContain('375×812');
     const opened = await call(client, 'browser_open', { url: 'https://example.com/' });
     expect(opened.text).toContain('loaded');
     expect(opened.text).not.toContain('does not wait for it');
+  });
+
+  it('open и navigate с loaded: false — без «waited» и без Title; с loaded: true ответ прежний', async () => {
+    const client = await connect(await startEndpoint());
+    const url = 'https://example.com/';
+    const opened = { tab: 't2', owner: { kind: 'session', sessionId: 's-02' }, url, reused: false, notes: [] };
+    const moved = { tab: 't1', url, notes: [] };
+    answers.push(
+      { status: 200, body: { ok: true, result: { ...opened, loaded: false, title: 'about:blank' } } },
+      { status: 200, body: { ok: true, result: { ...opened, loaded: true, title: 'Example' } } },
+      { status: 200, body: { ok: true, result: { ...moved, loaded: false, title: 'about:blank' } } },
+      { status: 200, body: { ok: true, result: { ...moved, loaded: true, title: 'Example' } } },
+    );
+    const head = `Opened t2: ${url} in the browser of your own chat, in the background; the human's focus was not taken`;
+    expect((await call(client, 'browser_open', { url })).text).toBe(
+      `${head}, but it has not finished loading (this tool waits up to 15 s).\n${pageData(`Page: ${url}`)}`,
+    );
+    expect((await call(client, 'browser_open', { url })).text).toBe(`${head}, and it loaded.\n${pageData(`Page: ${url}\nTitle: Example`)}`);
+    expect((await call(client, 'browser_navigate', { tab: 't1', url })).text).toBe(
+      `t1 has not finished loading (this tool waits up to 15 s): read it again in a moment with browser_snapshot. Refs from earlier snapshots are stale.\n${pageData(`Page: ${url}`)}`,
+    );
+    expect((await call(client, 'browser_navigate', { tab: 't1', url })).text).toBe(
+      `Loaded t1. Refs from earlier snapshots are stale.\n${pageData(`Page: ${url}\nTitle: Example`)}`,
+    );
   });
 
   it('подсказки к human_busy и stale_ref', async () => {
@@ -564,15 +588,14 @@ describe('инструменты действий (этап D)', () => {
     expect(BROWSER_TOOL_HINTS.covered).toContain('Close or move what covers the element');
   });
 
-  it('подсказка к human_busy годится и к Select/Annotate, и к печати человека: причину не придумывает (D2 живых проверок)', async () => {
+  it('подсказка к human_busy годится и к Select/Annotate, и к мыши и клавиатуре человека: причину не придумывает (D2 живых проверок)', async () => {
     const hint = BROWSER_TOOL_HINTS.human_busy ?? '';
-    expect(hint).toContain('selecting, annotating or typing');
+    expect(hint).toContain('selecting, annotating, or using the mouse or keyboard on it');
     expect(hint).not.toContain('in that page:');
     const client = await connect(await startEndpoint());
     const messages = [
       'The human is selecting or annotating on this page: retry in a moment.',
-      "The human is typing in Parley's window: retry in a moment.",
-      'The human started typing while you held the keyboard; nothing of theirs reached the page. Your action may be partly done: check the page, wait a moment and retry.',
+      'The human used the mouse or keyboard on this page while you were acting on it. Your action may be partly done: check the page, wait a moment and retry.',
     ];
     for (const message of messages) answers.push({ status: 200, body: { ok: false, error: { code: 'human_busy', message } } });
     for (const message of messages) {
