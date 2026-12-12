@@ -159,8 +159,12 @@ describe('ci.yml (V4)', () => {
     expect(ci).toMatch(/^ {4}runs-on: macos-15$/m);
   });
 
-  it('шаги по порядку: install --frozen-lockfile, build, typecheck, lint, юнит-тесты всех пакетов с --retry=1', () => {
-    expect(runScripts(ci)).toEqual([
+  it('шаги по порядку: проверка рабочих документов, install --frozen-lockfile, build, typecheck, lint, юнит-тесты всех пакетов с --retry=1', () => {
+    const [guard, ...rest] = runScripts(ci);
+    // Рабочие документы в репозиторий не попадают (AGENTS.md): шаг падает, если в docs/ отслеживается что-то кроме install-ru.md.
+    expect(guard).toContain('git ls-files docs TODOS.md RUN.md .ralph .ralphrc .omc');
+    expect(guard).toContain("grep -v -x 'docs/install-ru.md'");
+    expect(rest).toEqual([
       'pnpm install --frozen-lockfile',
       'pnpm build',
       'pnpm typecheck',

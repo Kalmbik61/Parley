@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/parley-logo-dark.svg">
-    <img src="docs/media/brand/parley-logo-light.svg" width="420" alt="Parley">
+    <source media="(prefers-color-scheme: dark)" srcset="site/media/brand/parley-logo-dark.svg">
+    <img src="site/media/brand/parley-logo-light.svg" width="420" alt="Parley">
   </picture>
 </h1>
 
@@ -34,8 +34,8 @@ official CLIs: Parley itself adds no API keys and no extra bill.
 ## How rooms work
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/room-decision-dark.png">
-  <img src="docs/media/room-decision-light.png" width="720" alt="A room: the feed of four agents and the lead's decision card with the Accept and Return for rework buttons">
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/room-decision-dark.webp">
+  <img src="site/media/room-decision-light.webp" width="720" alt="A room: the feed of four agents and the lead's decision card with the Accept and Return for rework buttons">
 </picture>
 
 1. **Gather a team.** Press ⌘T and add two or more agents: Claude Code, Codex, Qwen Code, OpenCode, Grok Build or GLM, each

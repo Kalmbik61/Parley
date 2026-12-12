@@ -10,13 +10,13 @@ import { makeTempHome, makeTempProject } from './tmp.js';
  * Чип «N shell» в тулбаре сессии (план shell-processes, этап D). Агента играет `stub-processes-agent.mjs`: пока в
  * `STUB_PROC_DIR` лежит файл `run`, у него есть дочерний `zsh` с `sleep`, у которого argv[0] подменён строкой
  * `fake --token=SECRET-PROBE`. Проверки: чип появляется и исчезает; список показывает `sleep`; ни текст окна, ни DOM
- * списка не содержат `SECRET-PROBE`. Снимок раскрытого списка — в `docs/audits/2026-11-09/`.
+ * списка не содержат `SECRET-PROBE`. Снимок раскрытого списка — в `packages/desktop/test-results/` (вне git).
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubAgent = path.resolve(dirname, 'stub-processes-agent.mjs');
-const shotPath = path.resolve(dirname, '../../../docs/audits/2026-11-09/session-processes-chip.png');
+const shotPath = path.resolve(dirname, '../test-results/session-processes-chip.png');
 const SECRET = 'SECRET-PROBE';
 
 let project = '';

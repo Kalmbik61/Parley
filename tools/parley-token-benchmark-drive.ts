@@ -27,7 +27,7 @@ import { hostEnv } from './parley-token-benchmark.js';
 import type { PlannedRun, Provider, Scenario } from './parley-token-benchmark.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const FIXTURE_DIR = path.join(repoRoot, 'docs/research/2026-10-04-parley-token-benchmark');
+const FIXTURE_DIR = path.join(repoRoot, 'tools/fixtures/parley-token-benchmark');
 const DEFAULT_OUT = path.join(repoRoot, '.parley/benchmark');
 const HOST_MAIN = path.join(repoRoot, 'packages/host/dist/main.js');
 const START_TIMEOUT_MS = 180_000;

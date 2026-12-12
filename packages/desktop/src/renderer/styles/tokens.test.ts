@@ -95,14 +95,50 @@ function sheetTag(kind: SheetTagKind, theme: Theme): { fill: string; text: strin
 
 // ── 1. Спека: палитра и тени дословно ────────────────────────────────────────────────────────
 
+// Палитра Organic из раздела 4 спеки дизайна, дословно. Правка палитры меняет и этот блок.
+const PALETTE = `
+:root {
+  --color-bg: #f5ead8; --color-surface: #ebddc5; --color-text: #201e1d;
+  --color-accent: #c67139; --color-accent-2: #7a8a5e;
+  --color-divider: color-mix(in srgb, #201e1d 16%, transparent);
+  --color-neutral-100: #f9f4ed; --color-neutral-200: #eee7db; --color-neutral-300: #dcd3c4;
+  --color-neutral-400: #c0b6a5; --color-neutral-500: #a19786; --color-neutral-600: #82796a;
+  --color-neutral-700: #645c50; --color-neutral-800: #474238; --color-neutral-900: #2e2b25;
+  --color-accent-100: #fff2eb; --color-accent-200: #ffe1d0; --color-accent-300: #ffc6a5;
+  --color-accent-400: #f6a06b; --color-accent-500: #d67f48; --color-accent-600: #b2622d;
+  --color-accent-700: #8c491a; --color-accent-800: #643312; --color-accent-900: #402310;
+  --color-accent-2-100: #f0fae1; --color-accent-2-200: #e1eecc; --color-accent-2-300: #ccdbb2;
+  --color-accent-2-400: #aebf92; --color-accent-2-500: #8fa073; --color-accent-2-600: #728157;
+  --color-accent-2-700: #56633f; --color-accent-2-800: #3d472b; --color-accent-2-900: #272e1b;
+  --shadow-sm: 0 1px 2px color-mix(in srgb, #2e2b25 14%, transparent);
+  --shadow-md: 0 3px 10px color-mix(in srgb, #2e2b25 16%, transparent);
+  --shadow-lg: 0 12px 32px color-mix(in srgb, #2e2b25 22%, transparent);
+  --sheet: #f9f4ed;                 /* лист центра = neutral-100 */
+  --scrim: color-mix(in srgb, #2e2b25 50%, transparent);   /* палитра — 45% */
+}
+.dark {  /* рампы перевёрнуты: 100 — самый тёмный */
+  --color-bg: #0e0d0c; --color-surface: #161513; --color-text: #ece6dc;
+  --color-accent: #d67f48; --color-accent-2: #8fa073;
+  --color-divider: color-mix(in srgb, #ece6dc 14%, transparent);
+  --color-neutral-100: #23211e; --color-neutral-200: #2c2926; --color-neutral-300: #3b3732;
+  --color-neutral-400: #524d46; --color-neutral-500: #6e675e; --color-neutral-600: #8b8479;
+  --color-neutral-700: #a8a095; --color-neutral-800: #cbc4b9; --color-neutral-900: #e9e3d9;
+  --color-accent-100: #2a1a10; --color-accent-200: #3a2314; --color-accent-300: #58341c;
+  --color-accent-400: #8f5529; --color-accent-500: #c46d37; --color-accent-600: #dc8753;
+  --color-accent-700: #eea373; --color-accent-800: #f8c39f; --color-accent-900: #fde2cf;
+  --color-accent-2-100: #1b2014; --color-accent-2-200: #242b1a; --color-accent-2-300: #343e25;
+  --color-accent-2-400: #52603b; --color-accent-2-500: #7d8f5f; --color-accent-2-600: #9aad7b;
+  --color-accent-2-700: #b5c697; --color-accent-2-800: #d0ddb7; --color-accent-2-900: #e7efd8;
+  --shadow-sm: 0 0 0 1px color-mix(in srgb, #ece6dc 9%, transparent), 0 1px 2px rgb(0 0 0 / .5);
+  --shadow-md: 0 0 0 1px color-mix(in srgb, #ece6dc 9%, transparent), 0 4px 12px rgb(0 0 0 / .5);
+  --shadow-lg: 0 0 0 1px color-mix(in srgb, #ece6dc 10%, transparent), 0 12px 32px rgb(0 0 0 / .6);
+  --sheet: #0b0a09;
+  --scrim: rgb(0 0 0 / .6);
+}
+`;
+
 describe('палитра Organic — раздел 4 спеки дословно', () => {
-  const spec = readFileSync(
-    path.resolve(dirname, '../../../../../docs/specs/2026-09-29-desktop-rooms-organic-design.md'),
-    'utf8',
-  );
-  const section = spec.slice(spec.indexOf('## 4. Токены'), spec.indexOf('## 5. Ассеты'));
-  const block = /```css\n([\s\S]*?)```/.exec(section)?.[1];
-  const fromSpec = parseTokens(block ?? '');
+  const fromSpec = parseTokens(PALETTE);
 
   it('в спеке нашёлся блок :root/.dark: по 38 переменных — 6 базовых, 27 ступеней рамп, 3 тени, --sheet и --scrim', () => {
     expect(fromSpec.light.size).toBeGreaterThanOrEqual(38);
