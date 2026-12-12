@@ -515,8 +515,8 @@ if (!gotLock) {
     // Значок страницы — сессией раздела браузера, а не окна: куки и прокси — страницы, а не приложения.
     const pageFavicon = (iconUrl: string, pageUrl: string): Promise<string | null> =>
       fetchFavicon(iconUrl, pageUrl, (url, init) => browserSession.fetch(url, init));
-    // Страницы агента в main (план 2026-12-11-browser-service-pages, задача 1.5b) — только под переключателем
-    // `PARLEY_SERVICE_PAGES=1`. Хранилище открывается до первого окна: импорт из раскладок идёт раньше, чем окно начнёт
+    // Страницы агента в main (план 2026-12-11-browser-service-pages, задача 1.5b) — по умолчанию; прежний путь только по
+    // тестовому `PARLEY_SERVICE_PAGES=0`. Хранилище открывается до первого окна: импорт из раскладок идёт раньше, чем окно начнёт
     // их переписывать. Не открылось — на этот запуск остаются вкладки окна.
     const pageStore = switches.servicePages
       ? await openPageStore({

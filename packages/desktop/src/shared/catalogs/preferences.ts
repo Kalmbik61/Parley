@@ -466,7 +466,7 @@ const en = {
     /** Общий выключатель агентов в браузере (спека браузера 4.8, этап B2). */
     letAgentsUseBrowser: 'Let agents use the browser',
     letAgentsUseBrowserHint:
-      'Agents can open, read and drive pages on any http(s) site in the browser panel of their chat or room: click, type, take screenshots, read the console and network log. Scripts, cookies and page storage need your approval each time. Off: every browser request from an agent is refused.',
+      'Agents can open, read and drive pages on any http(s) site in the browser panel of their chat or room: click, type, take screenshots, read the console and network log. Agents work with pages in the background, even while the main window is closed or the screen is locked. Scripts, cookies and page storage need your approval each time. Off: every browser request from an agent is refused.',
     finishedTurns: 'Finished turns',
     finishedTurnsExpanded: 'Expanded',
     finishedTurnsFold: 'Fold work',
@@ -1115,7 +1115,7 @@ const ru = {
       actions: { check: 'проверить токен', remove: 'удалить токен', link: 'создать код привязки', unlink: 'отвязать Telegram', takeOver: 'перенести бота' },
     },
     clearBrowserData: 'Очистить данные браузера', letAgentsUseBrowser: 'Разрешить агентам использовать браузер',
-    letAgentsUseBrowserHint: 'Агенты могут открывать страницы HTTP и HTTPS на панели браузера в чате или комнате, нажимать элементы, вводить текст, делать снимки и читать журналы консоли и сети. Скрипты, файлы cookie и хранилище страницы каждый раз требуют вашего разрешения. Если выключить настройку, запросы браузера от агентов будут отклонены.',
+    letAgentsUseBrowserHint: 'Агенты могут открывать страницы HTTP и HTTPS на панели браузера в чате или комнате, нажимать элементы, вводить текст, делать снимки и читать журналы консоли и сети. Агенты работают со страницами в фоне — и когда главное окно закрыто или экран заблокирован. Скрипты, файлы cookie и хранилище страницы каждый раз требуют вашего разрешения. Если выключить настройку, запросы браузера от агентов будут отклонены.',
     finishedTurns: "Завершённые ходы",
     finishedTurnsExpanded: "Развёрнуты",
     finishedTurnsFold: "Свернуть работу",
