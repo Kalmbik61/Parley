@@ -37,6 +37,8 @@ export function watchKimiRun(input: {
   /** Разговор запуска найден: первый и единственный. */
   bound(sessionId: string): Promise<void>;
   event(sessionId: string, event: KimiWireEvent): void;
+  /** Каждая строка журнала как есть: по ним считается расход читающего запуска. */
+  row?(row: WireRow): void;
 }): KimiRunWatch {
   const folder = path.join(input.home, 'sessions', workspaceKey(input.cwd));
   let wire: Awaited<ReturnType<typeof createKimiWire>> | undefined;
@@ -58,6 +60,7 @@ export function watchKimiRun(input: {
       blind ||= limitation !== undefined;
       for (const row of rows) {
         fault ??= kimiRowFault(row);
+        input.row?.(row);
         const event = projectKimiWire(row);
         if (event === undefined) continue;
         if (event.kind === 'prompt' || event.kind === 'working') turn = 'open';

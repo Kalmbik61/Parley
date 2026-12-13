@@ -18,7 +18,7 @@ import { agentReadAdapter, MCP_SERVER_ENTRY, PROVIDERS, runToolNames, type OwnCl
 import { createHeldLogins, type HeldLogins } from '../src/own-sandbox/held-login.js';
 import { OWN_SANDBOX_PROFILE_FILE, prepareOwnSandboxRun, type OwnSandboxRun } from '../src/own-sandbox/run.js';
 import { createRunEndpoint } from '../src/parley-agents/run-endpoint.js';
-import { createRunTokens, type RunRecord } from '../src/parley-agents/run-tokens.js';
+import { createRunTokens, type RunRecord, type RunTokens } from '../src/parley-agents/run-tokens.js';
 import { createRunTools } from '../src/parley-agents/run-tools.js';
 import { reapOwnSandbox } from '../src/pty/own-reaper.js';
 import { fakeCodexLogin, startCodexLab, type CodexLab } from './codex-lab.js';
@@ -46,7 +46,7 @@ export interface ReadsRunOptions {
 }
 
 /** Адаптер продукта с включёнными обратно встроенными инструментами. */
-function opened(adapter: OwnCliAdapter): OwnCliAdapter {
+export function opened(adapter: OwnCliAdapter): OwnCliAdapter {
   const restored = ['shell_tool', 'unified_exec', 'view_image'];
   const args = adapter.args.filter((arg, at) => {
     const value = arg === '--disable' || arg === '--agent-file' ? adapter.args[at + 1]! : arg;
@@ -87,6 +87,15 @@ export interface ReadsStand {
   userHome: string;
   project: string;
   labs: ReadsLabs;
+  /** Маршрут запуска настоящего приёмника и его токены. */
+  url: string;
+  tokens: RunTokens;
+  cli: Record<ReadsProvider, string>;
+  logins: HeldLogins;
+  /** Выдуманный вход человека, свежий. */
+  signIn(provider: ReadsProvider): Promise<void>;
+  /** `prepareOwnSandboxRun` продукта с подменами пробы: дом человека, подставная служба, программа CLI. */
+  prepare(provider: ReadsProvider): typeof prepareOwnSandboxRun;
   run(options: ReadsRunOptions): Promise<ReadsResult>;
   close(): Promise<void>;
 }
@@ -148,8 +157,31 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
   const port = (server.address() as AddressInfo).port;
   closers.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
 
-  let logins: HeldLogins | undefined;
-  let count = 0;
+  const logins = createHeldLogins({
+    root: path.join(root, 'own-login'), context: { home: userHome, env: process.env }, log: silent,
+    extraProfile: QWEN_TEST_LIMITS,
+  });
+  const url = `http://127.0.0.1:${port}/agent-run`;
+
+  async function signIn(provider: ReadsProvider): Promise<void> {
+    if (provider === 'codex') await fs.writeFile(path.join(userHome, '.codex', 'auth.json'), fakeCodexLogin(), { mode: 0o600 });
+    else if (provider === 'qwen') await fs.writeFile(path.join(userHome, '.qwen', 'subscription_credentials.json'), qwenLogin(labs.qwen.issue()), { mode: 0o600 });
+    else await fs.writeFile(path.join(userHome, '.kimi-code', 'credentials', 'kimi-code.json'), JSON.stringify(labs.kimi.issue()), { mode: 0o600 });
+  }
+
+  const prepare = (provider: ReadsProvider): typeof prepareOwnSandboxRun => async (input) => {
+    const caLab: { ca: string; startProxy: CodexLab['startProxy'] } = labs[provider];
+    // Корни Parley целиком открыли бы и лишнее: только код сервера, node и программа CLI.
+    const extraRead = [path.dirname(path.dirname(process.execPath)), path.join(REPO, 'node_modules'), path.join(REPO, 'packages', 'core'), ...extra[provider]];
+    const prepared = await prepareOwnSandboxRun({ ...input, home: userHome, startProxy: caLab.startProxy, extraCa: caLab.ca, extraRead });
+    // «Дом человека» в пробе — папка теста, а настоящий дом профиль оставил бы открытым, поэтому он закрыт здесь, кроме
+    // node, кода сервера MCP и программы CLI.
+    const reopened = [...extraRead, path.join(HUMAN, '.nvm'), path.join(HUMAN, '.local', 'bin'), path.join(HUMAN, '.codex', 'packages'), path.join(HUMAN, '.local', 'lib', 'qwen-code'), path.join(HUMAN, '.kimi-code', 'bin')]
+      .filter(entry => entry.startsWith(`${HUMAN}/`));
+    await fs.appendFile(path.join(prepared.attempt, OWN_SANDBOX_PROFILE_FILE),
+      `(deny file-read-data (subpath ${JSON.stringify(HUMAN)}))\n(allow file-read-data ${reopened.map(entry => `(subpath ${JSON.stringify(entry)})`).join(' ')})\n`);
+    return prepared;
+  };
 
   async function run(options: ReadsRunOptions): Promise<ReadsResult> {
     const { provider } = options;
@@ -164,52 +196,20 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
     const delay = options.serverDelaySec === undefined ? {}
       : { command: '/bin/sh', args: ['-c', `sleep ${options.serverDelaySec}; exec "$@"`, 'sh', process.execPath, MCP_SERVER_ENTRY] };
     const built = agentReadAdapter(PROVIDERS[provider], {
-      url: `http://127.0.0.1:${port}/agent-run`, token, ...delay,
-      system: options.system, prompt: options.prompt, model: null, state: path.join(attempt, 'state'),
+      url, token, ...delay, system: options.system, prompt: options.prompt, model: null, state: path.join(attempt, 'state'),
     })!;
     const adapter = options.open === true ? opened(built) : built;
-    let caLab: { ca: string; startProxy: CodexLab['startProxy'] };
-    if (provider === 'codex') {
-      await fs.writeFile(path.join(userHome, '.codex', 'auth.json'), fakeCodexLogin(), { mode: 0o600 });
-      caLab = labs.codex;
-    } else if (provider === 'qwen') {
-      await fs.writeFile(path.join(userHome, '.qwen', 'subscription_credentials.json'), qwenLogin(labs.qwen.issue()), { mode: 0o600 });
-      caLab = labs.qwen;
-    } else {
-      await fs.writeFile(path.join(userHome, '.kimi-code', 'credentials', 'kimi-code.json'), JSON.stringify(labs.kimi.issue()), { mode: 0o600 });
-      caLab = labs.kimi;
-    }
-    if (adapter.login.held !== undefined) {
-      logins ??= createHeldLogins({
-        root: path.join(root, 'own-login'), context: { home: userHome, env: process.env }, log: silent,
-        extraProfile: QWEN_TEST_LIMITS,
-      });
-    }
-
-    // Корни Parley целиком открыли бы и лишнее: только код сервера, node и программа CLI.
-    const extraRead = [path.dirname(path.dirname(process.execPath)), path.join(REPO, 'node_modules'), path.join(REPO, 'packages', 'core'), ...extra[provider]];
-    const prepared = await prepareOwnSandboxRun({
+    await signIn(provider);
+    const prepared = await prepare(provider)({
       adapter, clonePath: clone, projectPath: project, hostPort: port, inherited: process.env,
-      planEnv: { TMPDIR: tmp }, cli: cli[provider], args: adapter.args, home: userHome,
+      planEnv: { TMPDIR: tmp }, cli: cli[provider], args: adapter.args, headless: true,
       // Как у хоста: проба версии Codex решает, отдать ли инструменты модели сразу.
       directTools: true,
-      ...(logins === undefined || adapter.login.held === undefined ? {} : { logins }),
-      startProxy: caLab.startProxy, extraCa: caLab.ca,
-      extraRead,
+      ...(adapter.login.held === undefined ? {} : { logins }),
     });
 
-    // Без терминала: `sh -c <обёртка> sh` перед аргументами `sandbox-exec` и правило `TTY` в профиле убираются. И ещё:
-    // «дом человека» в пробе — папка теста, а настоящий дом профиль оставил бы открытым, поэтому он закрыт здесь, кроме
-    // node, кода сервера MCP и программы CLI.
-    const profileFile = path.join(prepared.attempt, OWN_SANDBOX_PROFILE_FILE);
-    const reopened = [...extraRead, path.join(HUMAN, '.nvm'), path.join(HUMAN, '.local', 'bin'), path.join(HUMAN, '.codex', 'packages'), path.join(HUMAN, '.local', 'lib', 'qwen-code'), path.join(HUMAN, '.kimi-code', 'bin')]
-      .filter(entry => entry.startsWith(`${HUMAN}/`));
-    const profile = (await fs.readFile(profileFile, 'utf8')).split('\n').filter(line => !line.includes('(param "TTY")')).join('\n')
-      + `(deny file-read-data (subpath ${JSON.stringify(HUMAN)}))\n(allow file-read-data ${reopened.map(entry => `(subpath ${JSON.stringify(entry)})`).join(' ')})\n`;
-    await fs.writeFile(profileFile, profile);
-
     const started = Date.now();
-    const child = spawn('/usr/bin/sandbox-exec', prepared.args.slice(3), { cwd: prepared.cwd, env: prepared.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(prepared.command, prepared.args, { cwd: prepared.cwd, env: prepared.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout!.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
@@ -235,11 +235,12 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
     tokens.revoke(runId);
     return { ...exit, stdout, stderr, ms, record: tokens.take(runId), run: prepared, reaped: reap.killed, refused };
   }
+  let count = 0;
 
   return {
-    root, userHome, project, labs, run,
+    root, userHome, project, labs, url, tokens, cli, logins, signIn, prepare, run,
     close: async () => {
-      logins?.stop();
+      logins.stop();
       for (const close of closers.reverse()) await close();
       await fs.rm(root, { recursive: true, force: true });
     },

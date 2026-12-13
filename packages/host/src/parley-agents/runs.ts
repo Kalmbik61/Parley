@@ -26,6 +26,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createRunStepsStore, type RunUsage } from '@parley/core';
 import type { RunHandle, RunRequest, RunResult } from './run-executor.js';
 import type { RunRecord } from './run-tokens.js';
+import { reapOwnAttempt } from '../own-sandbox/run.js';
 
 export function createRunJournal(db: DatabaseSync, changed: (runId: string) => void, log: (line: string) => void) {
   const scrubTokens = (text: string): string => text.replace(/run_[a-f0-9]{64}/g, '[redacted]');
@@ -588,6 +589,12 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
     for (const name of names) {
       if (own.has(name)) continue;
       try {
+        // Запуск в общей песочнице (Codex, Kimi, Qwen) мог оставить процессы: пока их не добили, папку не трогаем.
+        const survived = await reapOwnAttempt(path.join(runsDir, name));
+        if (survived !== null) {
+          deps.log?.(`agent runs: processes of ${name} outlived the previous host, the run folder is kept: ${survived}`);
+          continue;
+        }
         await rm(path.join(runsDir, name), { recursive: true, force: true });
       } catch (error) {
         deps.log?.(`agent runs: could not remove the run folder ${name}: ${(error as Error).message}`);
