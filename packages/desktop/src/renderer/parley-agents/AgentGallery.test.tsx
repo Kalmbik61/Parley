@@ -59,7 +59,7 @@ afterEach(() => {
   useUiStore.getState().closeNewSessionDialog();
 });
 
-it.each(['running', 'done'] as const)('прежний Reads needs_human не скрывает более новый %s при порядке хоста', (state) => {
+it.each(['running', 'done'] as const)('ответ старого хоста: прежний Reads needs_human не скрывает более новый %s', (state) => {
   const A = S.parleyAgents;
   useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['agents.list', 'agents.activity'] } });
   useParleyAgentsStore.setState({ activity: {
@@ -80,6 +80,27 @@ it.each(['running', 'done'] as const)('прежний Reads needs_human не с�
   expect(screen.getByRole('button', { name: `${A.filterWaits} (0)` })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: `${A.filterWorking} (${state === 'running' ? 1 : 0})` }));
   expect(screen.queryAllByRole('article')).toHaveLength(state === 'running' ? 1 : 0);
+});
+
+it.each(['running', 'done'] as const)('показывает новое %s из сводки, когда в ленте осталась старая строка ожидания', state => {
+  const A = S.parleyAgents;
+  useHostStore.setState({ status: { state: 'connected', hostVersion: '1', methods: ['agents.list', 'agents.activity'] } });
+  const activity = {
+    items: [{
+      kind: 'run', id: 'old', agent: 'a', title: 'Old task', source: { kind: 'run' }, state: 'waits',
+      startedAt: '2026-12-13T10:00:00.000Z',
+    } satisfies AgentActivityItem],
+    counters: { running: Number(state === 'running'), waits: 1, failed: 0 },
+    latestByAgent: { a: state },
+  };
+  useParleyAgentsStore.setState({ activity });
+  mount({ agents: [agent('a')] });
+
+  const card = within(screen.getByRole('article'));
+  expect(card.getByText(state === 'running' ? A.filterWorking : A.runs.states.done!)).toBeTruthy();
+  expect(card.queryByText(A.filterWaits)).toBeNull();
+  expect(screen.getByRole('button', { name: `${A.filterWaits} (0)` })).toBeTruthy();
+  expect(screen.getByRole('button', { name: `${A.filterWorking} (${state === 'running' ? 1 : 0})` })).toBeTruthy();
 });
 
 it('строка расписания на карточке — как в разделе Schedules: правило колонки и дни со временем', () => {

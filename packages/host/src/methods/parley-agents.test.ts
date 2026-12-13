@@ -1,7 +1,7 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, BOARD_START_DELAY_MS, BOARD_WAIT_MAX_MS, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
 import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { METHODS, parleyAgentsMethodSchemas, refKey } from '@parley/protocol';
@@ -1612,6 +1612,7 @@ describe('agents.activity', () => {
       const counts = { running: 1, waits: 2, failed: 0 };
       expect(await t.activity({ state: 'running', limit: 1 })).toEqual({
         items: [expect.objectContaining({ id: runningId, state: 'running' })], counters: counts,
+        latestByAgent: { reviewer: 'waits' },
       });
       expect((await t.activity({ state: 'waits', limit: 2 })).items.map(item => item.id)).toEqual([heldId, blockedId]);
       expect((await t.activity({ state: 'queued', limit: 1 })).items).toEqual([
@@ -1652,6 +1653,54 @@ describe('agents.activity', () => {
         expect(item).not.toHaveProperty('summary');
         expect(item).not.toHaveProperty('endedAt');
       }
+    } finally {
+      t.db.close();
+    }
+  });
+
+  it.each([
+    ['cancelled', 100, 'cancelled'],
+    ['cancelled', BOARD_START_DELAY_MS + 1, 'cancelled'],
+    ['expired', BOARD_WAIT_MAX_MS + 1, 'failed'],
+  ] as const)('скрывает прежнюю попытку при %s до старта повтора (%i мс)', async (state, elapsed, projectedState) => {
+    const t = fixture();
+    try {
+      const { work } = await createWork(home, { title: 'Work' });
+      const { sessions: [previous] } = await updateMap(home, work.id, map => {
+        const session = addSession(map, { provider: 'claude', label: 'Previous attempt', task: 'Review card' });
+        session.lifecycle = 'closed';
+        session.closedAt = at(-10);
+        session.summary = 'Previous report';
+      });
+      const id = t.card({ workId: work.id, runRef: `${work.id}/${previous!.id}`, state: 'failed', doneAt: at(-10) });
+      t.dispatch.update(id, { state: 'waiting', startAt: at(BOARD_START_DELAY_MS), createdAt: at(0), doneAt: null });
+      t.dispatch.update(id, { state, doneAt: at(elapsed), reason: state === 'expired' ? 'waited-too-long' : null });
+
+      const { items } = await t.activity();
+      expect(items).toEqual([expect.objectContaining({
+        id, state: projectedState, startedAt: at(0), notStarted: true, endedAt: at(elapsed),
+      })]);
+      expect(items[0]).not.toHaveProperty('sessionRef');
+      expect(items[0]).not.toHaveProperty('summary');
+    } finally {
+      t.db.close();
+    }
+  });
+
+  it.each(['done', 'running'] as const)('выдаёт состояние %s агента за пределами 200 строк Runs', async state => {
+    const t = fixture();
+    try {
+      t.run('old-wait', 'needs_human', -400);
+      t.run('latest', state, -300);
+      for (let i = 1; i <= 199; i++) {
+        t.run(`other-${i}`, state === 'done' ? 'done' : 'needs_human', -i, { agent: `agent-${i}` });
+      }
+
+      const result = await t.activity({ limit: 200 });
+      expect(result.items).toHaveLength(200);
+      expect(result.items.some(item => item.id === 'old-wait')).toBe(true);
+      expect(result.items.some(item => item.id === 'latest')).toBe(false);
+      expect(result.latestByAgent?.reviewer).toBe(state);
     } finally {
       t.db.close();
     }

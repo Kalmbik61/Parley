@@ -262,6 +262,8 @@ export interface ParleyAgentsMethodResults {
     items: AgentActivityItem[];
     /** По всем записям, начатым за последние сутки, независимо от фильтра и лимита. */
     counters: { running: number; waits: number; failed: number };
+    /** Последнее состояние по stem агента до фильтра и лимита ленты. */
+    latestByAgent?: Record<string, AgentActivityState>;
   };
   'agents.run': { run: AgentRunDetail | null };
   'agents.runSteps': { steps: Array<{

@@ -73,19 +73,20 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
   }, [schedules]);
 
   const latestActivity = useMemo(() => {
+    if (activity?.latestByAgent !== undefined) return new Map(Object.entries(activity.latestByAgent));
     const latest = new Map<string, AgentActivityItem>();
-    // Хост сортирует для Runs по состоянию, затем по времени. Галерее нужна самая свежая запись.
+    // Старый хост отдаёт только ленту Runs, отсортированную по состоянию.
     for (const item of activity?.items ?? []) {
       const previous = latest.get(item.agent);
       if (previous === undefined || item.startedAt > previous.startedAt) latest.set(item.agent, item);
     }
-    return latest;
+    return new Map(Array.from(latest, ([stem, item]) => [stem, item.state]));
   }, [activity]);
 
   const groups = useMemo(() => ({
     all: agents,
-    running: agents.filter(agent => latestActivity.get(agent.stem)?.state === 'running'),
-    waits: agents.filter(agent => latestActivity.get(agent.stem)?.state === 'waits'),
+    running: agents.filter(agent => latestActivity.get(agent.stem) === 'running'),
+    waits: agents.filter(agent => latestActivity.get(agent.stem) === 'waits'),
     scheduled: agents.filter(agent => scheduledStems.has(agent.stem)),
   }), [agents, latestActivity, scheduledStems]);
   const filters: Filter[] = activitySupported ? ['all', 'running', 'waits'] : ['all'];
@@ -161,7 +162,7 @@ export function AgentGallery({ bridge, agents, schedules, providers, canRun, can
               agent={agent}
               providerLabel={providerLabel(providers, agent)}
               scheduleText={timing}
-              activityState={latestActivity.get(agent.stem)?.state}
+              activityState={latestActivity.get(agent.stem)}
               timers={schedules === null ? null : timers}
               now={now}
               runSchedule={canRunSchedule ? schedule => runSavedSchedule(bridge, schedule) : undefined}

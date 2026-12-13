@@ -205,7 +205,15 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
     const until = new Date(stamp).toISOString();
     const counters = { running: 0, waits: 0, failed: 0 };
     const entries: Array<{ item: AgentActivityItem; row?: DispatchRow; scheduleId: string | null | undefined }> = [];
-    const add = (item: AgentActivityItem, scheduleId: string | null | undefined, row?: DispatchRow) => {
+    const latest = new Map<string, AgentActivityItem>();
+    const add = (item: AgentActivityItem, stem: string, scheduleId: string | null | undefined, row?: DispatchRow) => {
+      if (stem !== DRAFT_AGENT) {
+        const previous = latest.get(stem);
+        if (previous === undefined || item.startedAt > previous.startedAt ||
+            (item.startedAt === previous.startedAt && ACTIVITY_PRIORITY[item.state] < ACTIVITY_PRIORITY[previous.state])) {
+          latest.set(stem, item);
+        }
+      }
       if ((item.state === 'running' || item.state === 'waits' || item.state === 'failed') &&
           item.startedAt >= since && item.startedAt <= until) counters[item.state] += 1;
       if (state === undefined || state === item.state) {
@@ -223,13 +231,11 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
         ...(run.startedAt === null ? { notStarted: true } : {}),
         ...(run.endedAt === null ? {} : { endedAt: run.endedAt }),
         ...(run.reason ? { reason: run.reason } : {}),
-      }, run.scheduleId);
+      }, run.agent, run.scheduleId);
     }
 
     const works = new Map<string, Promise<Awaited<ReturnType<typeof knownMap>> | null>>();
     const currentSession = async (row: DispatchRow) => {
-      // У повтора в очереди runRef хранит предыдущую попытку до начала новой.
-      if (row.state === 'waiting') return null;
       const sessionId = runSessionId(row);
       if (sessionId === null || !/^s-\d+$/.test(sessionId)) return null;
       const ref = { projectPath: row.workProjectPath, workId: row.workId, sessionId };
@@ -251,7 +257,9 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
     for (const row of rows) {
       if (row.target.kind !== 'role' || !row.target.role.startsWith('parley:')) continue;
       let mapped = CARD_ACTIVITY_STATE[row.state];
-      let notStarted = row.state === 'waiting' || row.attempts === 0;
+      // Отмена или истечение в очереди сохраняют runRef и attempts предыдущей попытки.
+      let notStarted = row.state === 'waiting' || row.state === 'expired' || row.attempts === 0 ||
+        (row.state === 'cancelled' && row.doneAt !== null && row.doneAt < row.startAt);
       const current = liveSessions.get(row.id);
       if (current != null) {
         const { ref, session } = current;
@@ -262,17 +270,19 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
         else if (queued) mapped = 'queued';
         if (pending && (queued || held)) notStarted = true;
       }
+      const stem = row.target.role.slice('parley:'.length);
       add({
-        kind: 'card', id: row.id, agent: row.target.role.slice('parley:'.length), title: row.cardId,
+        kind: 'card', id: row.id, agent: stem, title: row.cardId,
         source: cardActivitySource(row.trigger), state: mapped,
         startedAt: notStarted ? row.createdAt : row.startAt,
         ...(notStarted ? { notStarted: true } : {}),
         ...(row.state === 'waiting' || row.doneAt === null ? {} : { endedAt: row.doneAt }),
         cardId: row.cardId,
         ...(row.reason === null ? {} : { reason: row.reason }),
-      }, row.scheduleId, row);
+      }, stem, row.scheduleId, row);
     }
 
+    const latestByAgent = Object.fromEntries(Array.from(latest, ([stem, item]) => [stem, item.state]));
     const selected = entries.sort((a, b) =>
       ACTIVITY_PRIORITY[a.item.state] - ACTIVITY_PRIORITY[b.item.state] || b.item.startedAt.localeCompare(a.item.startedAt),
     ).slice(0, limit);
@@ -291,9 +301,16 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
         cards.set(row.cardProjectPath, board);
       }
       const saved = liveSessions.get(row.id);
-      const [boardSnapshot, current] = await Promise.all([board, saved === undefined ? currentSession(row) : saved]);
+      const [boardSnapshot, current] = await Promise.all([
+        board, saved === undefined && !item.notStarted ? currentSession(row) : (saved ?? null),
+      ]);
       const card = boardSnapshot?.items.find(card => card.id === row.cardId);
-      if (current !== null) {
+      const closedAt = current?.session.closedAt;
+      if (row.state === 'cancelled' && closedAt != null && closedAt < row.createdAt) {
+        // Отсчёт уже мог пройти, пока диспетчер ещё держал повтор в очереди.
+        item.startedAt = row.createdAt;
+        item.notStarted = true;
+      } else if (current !== null) {
         const { ref, session } = current;
         const liveDispatch = ALIVE_STATES.has(row.state);
         const liveOwn = (isOwnSession(session) && (session.lifecycle !== 'closed' || liveDispatch))
@@ -322,7 +339,7 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
       }
       return item;
     }));
-    return { items, counters };
+    return { items, counters, latestByAgent };
   };
 }
 
