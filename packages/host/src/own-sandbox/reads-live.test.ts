@@ -147,7 +147,8 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
         const quota = await run([], { script: { status: 402, error: { code: 'insufficient_quota', message: 'quota', quota: { member_type: 'pro', reset_at: Math.floor(Date.now() / 1000) + 7_200 } } } });
         expect(quota.code).toBe(1);
         expect(events(quota).at(-1)).toMatchObject({ type: 'result', is_error: true, error: { message: expect.stringContaining('used up your weekly credits') } });
-        const busy = await run([], { script: { status: 429, retryAfter: '1', error: { code: 'rate_limit', message: 'fake too many requests' } }, stopAfterMs: 30_000 });
+        // Первое событие `retry` — после внутренних повторов CLI: с `retry-after: 1` примерно через 30 с.
+        const busy = await run([], { script: { status: 429, retryAfter: '1', error: { code: 'rate_limit', message: 'fake too many requests' } }, stopAfterMs: 45_000 });
         expect(events(busy)).toContainEqual(expect.objectContaining({ type: 'system', subtype: 'retry' }));
         expect(busy.stderr).toContain('fake too many requests');
       }, 120_000);
