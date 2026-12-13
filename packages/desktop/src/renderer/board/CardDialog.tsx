@@ -20,7 +20,7 @@ import { Textarea } from '../ui/textarea.js';
 import { useHostSupports } from '../lib/capabilities.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { deleteCard, editCard, moveCard, moveCardToProject } from './board-actions.js';
-import { cardKey } from './board-model.js';
+import { cardKey, cardReviewResult } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardProjects, useBoardStore } from './board-store.js';
 import { dispatchAction, useDispatchStore } from './dispatch-store.js';
@@ -34,11 +34,11 @@ import { CardReviewResult } from './CardReviewResult.js';
 import { DelegateDialog } from './DelegateDialog.js';
 import type { FocusTarget } from '../../shared/bridge.js';
 import type { BoardBridge } from './board-store.js';
-import type { TargetInfo } from './target-info.js';
+import { targetInfo, type TargetInfo } from './target-info.js';
 
 export interface CardDialogProps { bridge: BoardBridge; card: BoardCard | null; target: TargetInfo | null; onClose(): void }
 
-export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): JSX.Element {
+export function CardDialog({ bridge, card, target: otherTarget, onClose }: CardDialogProps): JSX.Element {
   const projects = useBoardProjects();
   const inboxPath = useBoardStore(state => state.inboxPath);
   const dispatchSupported = useDispatchStore(state => state.supported);
@@ -83,10 +83,14 @@ export function CardDialog({ bridge, card, target, onClose }: CardDialogProps): 
   const now = ticking ? tick : new Date();
   const line = dispatch === null ? '' : dispatchLine(dispatch, now, map, wait, { category });
   const branch = ownResult(dispatch);
+  const target = card?.state === 'review'
+    ? targetInfo(cardReviewResult(card, entries, dispatchSupported ? rows : []).target, activity, now) : otherTarget;
+  const targetFocus = target !== null && !target.gone && target.focus.kind === 'session' ? target.focus : null;
   // Живая запись `own`: только «Stop», без «Open session» — любой вопрос агента хост превращает в остановку (Р10).
-  const sessionFocus: FocusTarget | null = isOwnLive(alive) ? null : dispatchRef !== null && session?.lifecycle !== 'closed' && map?.work.status === 'active'
-    ? { kind: 'session', ref: dispatchRef }
-    : dispatch === null && target !== null && !target.gone && target.focus.kind === 'session' ? target.focus : null;
+  const sessionFocus: FocusTarget | null = isOwnLive(alive) ? null
+    : card?.state === 'review' ? targetFocus
+    : dispatchRef !== null && session?.lifecycle !== 'closed' && map?.work.status === 'active' ? { kind: 'session', ref: dispatchRef }
+    : dispatch === null ? targetFocus : null;
   const canCloseSession = useHostSupports('sessions.close');
   const running = alive?.state === 'running' || alive?.state === 'needs-you';
   const closeRef = canCloseSession && session?.lifecycle !== 'closed' && running ? dispatchRef : null;

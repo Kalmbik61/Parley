@@ -2,6 +2,7 @@ import { DndContext, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PlanItem } from '@parley/core';
 import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
@@ -15,7 +16,7 @@ import { activityMap, makeActivity, makeNeed, makeRoom, makeSession, makeWork } 
 import { BoardCardView } from './BoardCardView.js';
 import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
 import type { BacklogState } from '@parley/protocol';
-import type { TargetInfo } from './target-info.js';
+import { targetInfo, type TargetInfo } from './target-info.js';
 
 const actions = vi.hoisted(() => ({ moveCard: vi.fn(async () => undefined), returnCard: vi.fn(async () => undefined) }));
 vi.mock('./board-actions.js', () => actions);
@@ -36,6 +37,7 @@ const openMenu = (): void => { fireEvent.keyDown(screen.getByLabelText(S.board.c
 
 beforeEach(() => {
   useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [makeSession('s-01', 'Claude')] })] });
+  useActivityStore.setState({ byRef: {} });
   actions.moveCard.mockClear();
   actions.returnCard.mockClear();
   useBoardStore.setState({ sending: new Map() });
@@ -107,7 +109,7 @@ describe('BoardCardView', () => {
     fireEvent.click(screen.getByText(S.board.return));
     fireEvent.change(screen.getByLabelText(S.board.returnNote), { target: { value: 'fix' } });
     fireEvent.click(screen.getByText(S.board.returnSend));
-    expect(actions.returnCard).toHaveBeenCalledWith(bridge, expect.anything(), expect.objectContaining({ kind: 'session' }), 'fix');
+    expect(actions.returnCard).toHaveBeenCalledWith(bridge, expect.anything(), '/p', 'fix');
   });
 
   it('закрытая цель — Back to backlog на виду, Return выключен', () => {
@@ -116,6 +118,9 @@ describe('BoardCardView', () => {
     fireEvent.click(screen.getByText(S.board.backToBacklog));
     expect(actions.moveCard).toHaveBeenCalledWith(bridge, expect.anything(), 'backlog');
     cleanup();
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [
+      makeSession('s-01', 'Claude', { lifecycle: 'closed' }),
+    ] })] });
     render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);
     const button = screen.getByText(S.board.return).closest('button')!;
     expect(button.hasAttribute('disabled')).toBe(true);
@@ -215,9 +220,25 @@ describe('BoardCardView — перетаскивание', () => {
   });
 
   it('In progress и Review показывают ход и значки с подсказкой-подписью', () => {
-    const withPlan: TargetInfo = { ...live, plan: { progress: '1/4 verified', working: [{ id: 's-02', provider: 'claude', label: 'S02 front' }, { id: 's-03', provider: 'codex', label: 'S03 back' }], more: 2 } };
+    const sessions = ['lead', 'front', 'back', 'tests', 'docs', 'review'].map((label, i) => makeSession(`s-0${i + 1}`, label));
+    const room = { ...makeRoom('r-01', 'Room'), members: sessions.map(session => session.id), lead: 's-01' };
+    const entry = makeWork('w-01', { projectPath: '/p', sessions, rooms: [room] });
+    const items: PlanItem[] = [1, 2, 3, 4].map(id => ({
+      id, title: `Item ${id}`, owner: 's-01', scope: 'src', after: [], criteria: [], verifier: null,
+      status: id === 1 ? 'verified' : 'in_progress', evidence: null, note: null, log: [],
+    }));
+    entry.map.plans = [{
+      id: 'pl-01', roomId: room.id, rev: 1, mode: 'verified', status: 'active', goal: 'Goal', items, backlog: [],
+      acceptedAt: '2026-12-13T10:00:00Z', completedAt: null, cancelledAt: null, completionSummary: null,
+    }];
+    const activity = activityMap(sessions.map(session => makeActivity({
+      projectPath: '/p', workId: 'w-01', sessionId: session.id,
+    }, 'working')));
+    useWorksStore.setState({ entries: [entry] });
+    useActivityStore.setState({ byRef: activity });
+    const withPlan = targetInfo({ kind: 'room', entry, room }, activity, new Date());
     for (const state of ['in-progress', 'review'] as const) {
-      render(<ul><BoardCardView bridge={bridge} card={make(state, { taken: 'w-01/s-01' })} target={withPlan} onOpen={vi.fn()} /></ul>);
+      render(<ul><BoardCardView bridge={bridge} card={make(state, { taken: 'w-01/r-01' })} target={state === 'review' ? null : withPlan} onOpen={vi.fn()} /></ul>);
       const line = document.querySelector('[data-board-plan]') as HTMLElement;
       expect(line.textContent).toContain('1/4 verified');
       const group = screen.getByRole('group', { name: S.roomBoard.working });
@@ -390,8 +411,8 @@ describe('BoardCardView · диспетчер', () => {
     put([record({ agent: fixer, state: 'capturing', runRef: 'w-01/s-01', attempts: 1 })]);
     render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
     expect(document.querySelector('[data-board-dispatch="capturing"]')!.textContent).toBe(S.board.dispatch.capturing);
-    expect(screen.queryByRole('button', { name: 'S01' })).toBeNull();
-    expect(document.querySelector('[data-board-target="own"]')!.textContent).toBe('S01');
+    expect(screen.queryByRole('button', { name: 'S01 Claude' })).toBeNull();
+    expect(document.querySelector('[data-board-target="own"]')!.textContent).toBe('S01 Claude');
     cleanup();
     put([record({ agent: fixer, state: 'running', runRef: 'w-01/s-01', attempts: 1 })]);
     render(<ul><BoardCardView bridge={bridge} card={make('in-progress', { taken: 'w-01/s-01' })} target={session} onOpen={vi.fn()} /></ul>);
@@ -403,6 +424,9 @@ describe('BoardCardView · диспетчер', () => {
   });
 
   it('own (11.6): «сессия закрыта» не показывается у записи own в capturing и done; у session и у живой own — как было', () => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [
+      makeSession('s-01', 'Claude', { lifecycle: 'closed' }),
+    ] })] });
     for (const state of ['capturing', 'done'] as const) {
       put([record({ agent: fixer, state, runRef: 'w-01/s-01', attempts: 1, branch: state === 'done' ? 'agent/b-001-1' : null, filesChanged: state === 'done' ? 1 : null })]);
       render(<ul><BoardCardView bridge={bridge} card={make('review', { taken: 'w-01/s-01' })} target={gone} onOpen={vi.fn()} /></ul>);

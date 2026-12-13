@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { useWorksStore } from '../store/works.js';
 import { makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { deleteCard, editCard, ensureId, moveCard, moveCardToProject, returnCard } from './board-actions.js';
-import type { BoardCard, BoardProject, BacklogRow, TakenTarget } from './board-model.js';
+import type { BoardCard, BoardProject, BacklogRow } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 
 const toast = vi.hoisted(() => vi.fn());
@@ -22,9 +23,10 @@ const call = vi.fn();
 const bridge = { call, on: vi.fn() };
 
 const session = makeSession('s-01', 'Claude');
-const entry = makeWork('w-01', { projectPath: '/p', sessions: [session], rooms: [makeRoom('r-01', 'Room')] });
-const sessionTarget: TakenTarget = { kind: 'session', entry, session };
-const roomTarget: TakenTarget = { kind: 'room', entry, room: entry.map.rooms[0]! };
+const entry = makeWork('w-01', { projectPath: '/p', sessions: [session], rooms: [
+  { ...makeRoom('r-01', 'Room'), members: ['s-01'] },
+] });
+const review = { review: '2026-12-13T10:00:00Z' };
 
 function seed(snapshot: BacklogSnapshot): void {
   useBoardStore.setState({ slots: new Map([['/p', { snapshot, live: true }]]) });
@@ -34,6 +36,7 @@ beforeEach(() => {
   call.mockReset();
   toast.mockClear();
   useBoardStore.setState({ supported: true, slots: new Map(), inboxPath: null, filter: { kind: 'all' } });
+  useWorksStore.setState({ entries: [entry] });
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -55,10 +58,10 @@ describe('board-actions', () => {
   });
 
   it('Return шлёт письмо сессии без комнаты, затем move in-progress', async () => {
-    const s = snap('v1', [{ taken: 'w-01/s-01' }]);
+    const s = snap('v1', [{ ...review, taken: 'w-01/s-01' }]);
     seed(s);
     call.mockImplementation(async (method: string) => (method === 'rooms.send' ? { messageId: 'm' } : snap('v2', [{ taken: 'w-01/s-01' }])));
-    await returnCard(bridge, cardOf(s), sessionTarget, 'fix it');
+    await returnCard(bridge, cardOf(s), '/p', 'fix it');
     expect(call.mock.calls[0]![0]).toBe('rooms.send');
     expect(call.mock.calls[0]![1]).toMatchObject({ projectPath: '/p', workId: 'w-01', roomId: null, to: ['s-01'], kind: 'note' });
     expect(call.mock.calls[0]![1].text).toContain('fix it');
@@ -67,20 +70,37 @@ describe('board-actions', () => {
   });
 
   it('Return в комнату — письмо всей комнате', async () => {
-    const s = snap('v1', [{ taken: 'w-01/r-01' }]);
+    const s = snap('v1', [{ ...review, taken: 'w-01/r-01' }]);
     seed(s);
     call.mockImplementation(async (method: string) => (method === 'rooms.send' ? { messageId: 'm' } : s));
-    await returnCard(bridge, cardOf(s), roomTarget, 'again');
+    await returnCard(bridge, cardOf(s), '/p', 'again');
     expect(call.mock.calls[0]![1]).toMatchObject({ roomId: 'r-01', to: [] });
   });
 
   it('письмо не ушло — карточка остаётся в Review', async () => {
-    const s = snap('v1', [{ taken: 'w-01/s-01' }]);
+    const s = snap('v1', [{ ...review, taken: 'w-01/s-01' }]);
     seed(s);
     call.mockRejectedValue(new Error('offline'));
-    await returnCard(bridge, cardOf(s), sessionTarget, 'fix');
+    await returnCard(bridge, cardOf(s), '/p', 'fix');
     expect(call.mock.calls.map(row => row[0])).toEqual(['rooms.send']);
     expect(toast).toHaveBeenCalledWith(S.board.failed);
+  });
+
+  it('does not send or move if the author closes while a card gets its ID', async () => {
+    const item = { ...review, taken: 'w-01/s-01' };
+    const s = snap('v1', [{ ...item, id: null }]);
+    seed(s);
+    call.mockImplementation(async (method: string) => {
+      if (method === 'backlog.prepareTake') {
+        useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [
+          makeSession('s-01', 'Claude', { lifecycle: 'closed' }),
+        ] })] });
+        return { id: 'b-001', snapshot: snap('v2', [item]) };
+      }
+      return s;
+    });
+    await returnCard(bridge, cardOf(s), '/p', 'fix');
+    expect(call.mock.calls).toEqual([['backlog.prepareTake', { projectPath: '/p', index: 0, version: 'v1' }]]);
   });
 
   it('карточка без номера сначала получает номер через prepareTake', async () => {

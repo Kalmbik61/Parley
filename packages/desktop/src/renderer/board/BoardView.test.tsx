@@ -1,7 +1,7 @@
 import { DndContext, PointerSensor, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from '@dnd-kit/core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BacklogSnapshot } from '@parley/protocol';
+import type { BacklogSnapshot, DispatchView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { layoutCollision } from '../layout/dnd.js';
@@ -50,6 +50,7 @@ beforeEach(() => {
   useBoardStore.setState({ supported: true, slots: new Map(), inboxPath: null, filter: { kind: 'all' }, cardToOpen: null });
   useWorksStore.setState({ entries: [] });
   useActivityStore.setState({ byRef: {} });
+  useDispatchStore.setState({ supported: false, rows: new Map() });
   focus.applyFocusTarget.mockClear();
   call.mockClear();
 });
@@ -163,6 +164,113 @@ describe('BoardView', () => {
     expect(dialog.getByText(/^Sent to S01/)).toBeTruthy();
     expect(dialog.getByText(/^Reported done /)).toBeTruthy();
     expect(dialog.getByText(new RegExp(S.board.byAgent('S09')))).toBeTruthy();
+  });
+
+  describe('Review across checkouts with the same work and session IDs', () => {
+    const review = '2026-12-13T10:00:00Z';
+    const main = makeWork('w-01', { projectPath: '/repo', sessions: [
+      makeSession('s-01', 'Main checkout'), makeSession('s-02', 'Reviewer'),
+    ] });
+    const author = makeSession('s-01', 'Linked author', {
+      boardReports: [
+        { cardIds: ['b-001'], reviewAt: '2026-12-13T09:00:00Z', summary: 'Earlier submission', artifacts: [] },
+        { cardIds: ['b-001'], reviewAt: review, summary: 'Current submission', artifacts: [] },
+      ],
+    });
+    const linked = makeWork('w-01', { projectPath: '/repo/wt', sessions: [author] });
+    const archived = makeWork('w-01', { projectPath: '/repo/wt', status: 'archived', sessions: [author] });
+    const run: DispatchView = {
+      id: 'bd1', cardProjectPath: '/repo', workProjectPath: '/repo/wt', cardId: 'b-001', workId: 'w-01',
+      trigger: 'delegate', target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', model: null,
+      worktree: false, prompt: '', state: 'done', reason: null, detail: '', attempts: 1,
+      startAt: '2026-12-13T09:30:00Z', createdAt: '2026-12-13T09:30:00Z', updatedAt: review,
+      label: null, runRef: 'w-01/s-01', lastSeenAt: null, doneAt: review,
+    };
+    const snapshot = snap('/repo', [{ taken: 'w-01/s-01', review }]);
+    const reviewColumn = () => within(column(S.board.columns.review));
+    const openReturn = () => {
+      fireEvent.click(reviewColumn().getByRole('button', { name: S.board.return }));
+      fireEvent.change(reviewColumn().getByRole('textbox', { name: S.board.returnNote }), { target: { value: 'Please revise' } });
+    };
+
+    beforeEach(() => {
+      fill([['/repo', slot(snapshot)]]);
+      useWorksStore.setState({ entries: [main, linked] });
+      useDispatchStore.setState({ supported: true, rows: new Map([['/repo', [run]]]) });
+      call.mockResolvedValue(snapshot);
+    });
+
+    it.each([
+      ['archived', [main, archived], 'Current submission'],
+      ['missing', [main], S.board.reviewResult.noTarget],
+    ] as const)('discards an open Return when the exact author is %s and the main duplicate stays active', (_state, entries, summary) => {
+      render(<BoardView bridge={bridge} />);
+      openReturn();
+      act(() => {
+        fill([['/repo', slot(snapshot)]]);
+        useWorksStore.setState({ entries: [...entries] });
+      });
+      const reviewCard = reviewColumn();
+      expect(reviewCard.getByText(summary)).toBeTruthy();
+      expect(reviewCard.queryByRole('textbox', { name: S.board.returnNote })).toBeNull();
+      expect(reviewCard.queryByRole('button', { name: /Main checkout/ })).toBeNull();
+      const feedback = reviewCard.getByRole<HTMLButtonElement>('button', { name: S.board.return });
+      expect(feedback.disabled).toBe(true);
+      fireEvent.click(feedback);
+      expect(call).not.toHaveBeenCalled();
+      fireEvent.click(reviewCard.getByRole('button', { name: S.board.reviewResult.open }));
+      expect(within(screen.getByRole('dialog')).queryByRole('button', { name: S.board.openSession })).toBeNull();
+    });
+
+    it('discards feedback when the resolved checkout changes with the same taken reference', () => {
+      render(<BoardView bridge={bridge} />);
+      openReturn();
+      act(() => {
+        useDispatchStore.setState({ rows: new Map([['/repo', [{ ...run, workProjectPath: '/repo' }]]]) });
+      });
+      const reviewCard = reviewColumn();
+      expect(reviewCard.queryByRole('textbox', { name: S.board.returnNote })).toBeNull();
+      fireEvent.click(reviewCard.getByRole('button', { name: S.board.return }));
+      expect(reviewCard.getByRole<HTMLTextAreaElement>('textbox', { name: S.board.returnNote }).value).toBe('');
+      expect(call).not.toHaveBeenCalled();
+    });
+
+    it('discards feedback on another visit to Review by the same author', () => {
+      render(<BoardView bridge={bridge} />);
+      openReturn();
+      act(() => useBoardStore.getState().apply(snap('/repo', [{ taken: 'w-01/s-01', review: '2026-12-13T11:00:00Z' }])));
+      const reviewCard = reviewColumn();
+      expect(reviewCard.queryByRole('textbox', { name: S.board.returnNote })).toBeNull();
+      fireEvent.click(reviewCard.getByRole('button', { name: S.board.return }));
+      expect(reviewCard.getByRole<HTMLTextAreaElement>('textbox', { name: S.board.returnNote }).value).toBe('');
+      expect(call).not.toHaveBeenCalled();
+    });
+
+    it('opens and sends feedback to the author of the current submission in the linked checkout', async () => {
+      fill([['/repo', slot(snapshot)], ['/repo/wt', slot({ ...snapshot, projectPath: '/repo/wt' })]]);
+      useDispatchStore.setState({ rows: new Map([['/repo', [run, {
+        ...run, id: 'bd2', trigger: 'rule:review', workProjectPath: '/repo', runRef: 'w-01/s-02',
+        createdAt: review, updatedAt: '2026-12-13T10:05:00Z', doneAt: '2026-12-13T10:05:00Z',
+      }]]]) });
+      render(<BoardView bridge={bridge} />);
+      const reviewCard = reviewColumn();
+      const authorFocus = { kind: 'session', ref: { projectPath: '/repo/wt', workId: 'w-01', sessionId: 's-01' } };
+      expect(reviewCard.getByText('Current submission')).toBeTruthy();
+      expect(reviewCard.queryByText('Earlier submission')).toBeNull();
+      fireEvent.click(reviewCard.getByRole('button', { name: /Linked author/ }));
+      expect(focus.applyFocusTarget).toHaveBeenLastCalledWith(authorFocus, expect.anything());
+      fireEvent.click(reviewCard.getByRole('button', { name: S.board.reviewResult.open }));
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: S.board.openSession }));
+      expect(focus.applyFocusTarget).toHaveBeenCalledTimes(2);
+      expect(focus.applyFocusTarget).toHaveBeenLastCalledWith(authorFocus, expect.anything());
+      openReturn();
+      fireEvent.click(reviewCard.getByRole('button', { name: S.board.returnSend }));
+      await waitFor(() => expect(call.mock.calls).toEqual([
+        ['rooms.send', expect.objectContaining({ projectPath: '/repo/wt', workId: 'w-01', roomId: null, to: ['s-01'],
+          text: expect.stringContaining('Please revise') })],
+        ['backlog.move', { projectPath: '/repo', id: 'b-001', version: 'v1', to: 'in-progress' }],
+      ]));
+    });
   });
 
   it('taken указывает на несуществующую сессию — карточка помечена targetGone', () => {
