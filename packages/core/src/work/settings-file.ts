@@ -18,6 +18,7 @@ import { lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs
 import path from 'node:path';
 import { BROWSER_TOOL_OPS } from '../mcp/browser-tools.js';
 import { ENV_PREFIX, LEGACY_ENV_PREFIX, MCP_SERVER_NAME } from '../names.js';
+import { OWN_CLAUDE_TOOLS } from '../providers.js';
 import { ensureStateDir } from './state-dir.js';
 import { statusLineCommand } from './statusline.js';
 import { workPaths } from './store.js';
@@ -94,10 +95,12 @@ export interface StatusLineSetting {
 }
 
 export interface SettingsFile {
-  sandbox?: { enabled: true; failIfUnavailable: true; allowUnsandboxedCommands: false; autoAllowBashIfSandboxed: true };
+  /** `enabled: false` — только у запуска общей песочницы (`WorkSettingsOptions.sharedSandbox`). */
+  sandbox?: { enabled: true; failIfUnavailable: true; allowUnsandboxedCommands: false; autoAllowBashIfSandboxed: true } | { enabled: false };
   model?: string;
   hooks: Record<string, HookMatcher[]>;
-  statusLine: StatusLineSetting;
+  /** Нет только у запуска общей песочницы (`WorkSettingsOptions.sharedSandbox`): скрипт строки статуса пишет файлы вне двух папок. */
+  statusLine?: StatusLineSetting;
   /** Только `false`: плагины, выключенные в этой сессии (мод jev при сокращённом списке скиллов). */
   enabledPlugins?: Record<string, false>;
   /**
@@ -214,6 +217,15 @@ export interface WorkSettingsOptions {
    * Нет поля — файл побайтно прежний.
    */
   packetBridge?: string;
+  /**
+   * Запуск под общей песочницей Parley (Р8 спеки `2026-12-11-own-sandbox-design.md`, задача 12.4): ни одной команды,
+   * которая пишет файлы вне копии и `state`, — нет журнального `cat >>`, моста пакета и строки статуса. События идут только
+   * HTTP-хуками на приёмник хоста (`hookUrl` обязателен), а хост сам дописывает их в журнал сессии — свёртка активности
+   * (вопрос, конец хода) читает тот же журнал. Родная песочница CLI выключена (`sandbox.enabled: false`): под общей она не
+   * стартует (Р1). `allow` — закрытый список `OWN_CLAUDE_TOOLS` и `OWN_PARLEY_TOOLS`: запуск идёт в режиме `dontAsk`, где всё,
+   * чего в `allow` нет, отклоняется без вопроса (12.5).
+   */
+  sharedSandbox?: boolean;
 }
 
 /** Предел командного хука моста пакета: опоздавший ответ стоит сессии весь предел (стенд: около 10 с при пределе 10). */
@@ -265,7 +277,9 @@ export function workSettings({
   own,
   projectMcp,
   packetBridge,
+  sharedSandbox = false,
 }: WorkSettingsOptions = {}): SettingsFile {
+  if (sharedSandbox) return sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own });
   const hooks: Record<string, HookMatcher[]> = {};
   for (const event of HOOK_EVENTS) {
     const timeout = TIMEOUT_SEC[event];
@@ -310,6 +324,32 @@ export function workSettings({
       : { enabledMcpjsonServers: [...new Set(projectMcp.enabled)], disabledMcpjsonServers: [...new Set(projectMcp.disabled)] }),
   };
 }
+
+/** Файл настроек запуска общей песочницы: только HTTP-хуки, без строки статуса, родная песочница выключена (`sharedSandbox`). */
+function sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own }: {
+  hookUrl: string | undefined; hookEvents: readonly string[]; hookTokenEnv: string; model: string | undefined;
+  disablePlugins: readonly string[]; own: { deny: readonly string[] } | undefined;
+}): SettingsFile {
+  // Без приёмника о вопросе и конце хода хост не узнал бы ничего: такой запуск не собирается.
+  if (hookUrl === undefined) throw new Error('shared-sandbox-needs-hook-url');
+  const hooks: Record<string, HookMatcher[]> = {};
+  for (const event of hookEvents) hooks[event] = [{ hooks: [feedHook(hookUrl, event, hookTokenEnv)] }];
+  return {
+    hooks,
+    sandbox: { enabled: false as const },
+    ...(model === undefined ? {} : { model }),
+    ...(own !== undefined
+      ? { permissions: { blockWritesOutsideWorkingDirectories: true as const, allow: [...OWN_CLAUDE_TOOLS, ...OWN_PARLEY_TOOLS], deny: [...own.deny] } }
+      : {}),
+    ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map((id) => [id, false as const])) }),
+  };
+}
+
+/**
+ * События, которые хост сам дописывает в журнал `events/<id>.jsonl` сессии общей песочницы, получив их HTTP-хуком: те, что
+ * у прежнего пути пишет `cat >>` (`HOOK_EVENTS` и `StopFailure`). По ним свёртка активности находит вопрос и конец хода.
+ */
+export const JOURNAL_HOOK_EVENTS: readonly string[] = [...HOOK_EVENTS, ...GATED_JOURNAL_EVENTS];
 
 export function workSettingsJson(options: WorkSettingsOptions = {}): string {
   return `${JSON.stringify(workSettings(options), null, 2)}\n`;

@@ -2,17 +2,20 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AGENT_RUN_MIN_VERSIONS, PROVIDERS, addSession, agentRunBlock, createWork, loadProviders, providerReadinessError, selectableModels, updateMap, workPaths } from '@parley/core';
+import { AGENT_RUN_MIN_VERSIONS, PROVIDERS, addSession, agentRunBlock, clearSecret, createWork, customProviderEntry, loadProviders, providerReadinessError, selectableModels, updateMap, workPaths, writeClaudeToken } from '@parley/core';
+import type { ProviderEntry } from '@parley/core';
 import { connectRaw, hello, removeHome, tempHome, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import type { RequestInfo } from '../context.js';
 import { startHost } from '../host.js';
 import type { HostOptions, RunningHost } from '../host.js';
+import type { ProxyLookup } from '../own-sandbox/proxy.js';
 import { hostPaths } from '../paths.js';
 import { VERSION_NULL_TTL_MS } from '../providers/versions.js';
 import type { ProviderVersions } from '../providers/versions.js';
 import { agentRunBlockText } from '../parley-agents/run-ready.js';
-import { agentModesFor } from '../parley-agents/agent-modes.js';
+import type { OwnSandboxProblem } from '../own-sandbox/run.js';
+import { agentModesFor, assertOwnProvider } from '../parley-agents/agent-modes.js';
 import { createProvidersList } from './providers.js';
 
 let hosts: RunningHost[] = [];
@@ -620,7 +623,9 @@ describe('providers.list: agentModes — готовность режимов а�
 
   it('у каждой строки есть agentModes; reads совпадает с agentRuns', async () => {
     process.env['PARLEY_CLAUDE_BIN'] = process.execPath;
-    extraEnv.push('PARLEY_CLAUDE_BIN');
+    process.env['PARLEY_CODEX_BIN'] = process.execPath;
+    process.env['PARLEY_KIMI_BIN'] = process.execPath;
+    extraEnv.push('PARLEY_CLAUDE_BIN', 'PARLEY_CODEX_BIN', 'PARLEY_KIMI_BIN');
     await boot();
     const { providers } = await createProvidersList(cli(MIN))({}, {} as RequestInfo);
     for (const row of providers) {
@@ -629,24 +634,100 @@ describe('providers.list: agentModes — готовность режимов а�
       if (row.agentRuns === false) {
         expect(row.agentModes?.reads, row.id).toEqual({ ok: false as const, reason: row.agentRunsReason });
       }
-      // Версия MIN ниже минимальной для own: даже Claude отказывает, прочие — потому что не допущены.
-      expect(row.agentModes?.own, row.id).toEqual({ ok: false, reason: expect.stringContaining(row.id === 'claude' ? 'or newer to work in a separate copy' : 'separate copy') });
+      // Версия MIN ниже минимальной для own: даже Claude отказывает; GLM допущен (12.5), но без ключа не готов; у Codex и Kimi (12.7, 12.8) версии здесь нет, у Qwen (12.9) её раньше требует обычная готовность; прочие не допущены.
+      const reason = { claude: 'or newer to work in a separate copy', glm: 'requires a saved', codex: 'could not read the Codex CLI version', kimi: 'could not read the Kimi Code CLI version', qwen: 'or newer; install or update the CLI' }[row.id] ?? 'separate copy';
+      expect(row.agentModes?.own, row.id).toEqual({ ok: false, reason: expect.stringContaining(reason) });
     }
   });
 
-  it('own (задача 11.2): только claude на 2.1.345 и новее, после обычной готовности', async () => {
+  it('own (задача 11.2): claude на 2.1.345, codex на 0.177.1, kimi на 2.8.1, qwen на 0.29.6 и новее, после обычной готовности; opencode — нет', async () => {
     const registry = await loadProviders();
     const claude = registry['claude']!;
-    const modes = (version: string | null, ready: string | null = null) => agentModesFor(claude, { ready: async () => ready, version: () => version });
+    const modes = (version: string | null, ready: string | null = null) => agentModesFor(claude, { ready: async () => ready, version: () => version, sandbox: async () => null });
     expect((await modes('2.1.345')).own).toEqual({ ok: true });
     expect((await modes('2.2.0')).own).toEqual({ ok: true });
     expect((await modes('2.1.344')).own).toEqual({ ok: false, reason: 'Update the Claude CLI to 2.1.345 or newer to work in a separate copy.' });
     expect((await modes(null)).own).toEqual({ ok: false, reason: expect.stringContaining('could not read the Claude CLI version') });
     expect((await modes('2.1.345', 'Provider is not signed in')).own).toEqual({ ok: false, reason: 'Provider is not signed in' });
-    for (const id of ['glm', 'codex', 'kimi'] as const) {
-      const result = await agentModesFor(registry[id]!, { ready: async () => 'not ready', version: () => '9.0.0' });
-      expect(result.own, id).toEqual({ ok: false, reason: expect.stringContaining('cannot work in a separate copy of the project yet') });
+    const codex = (version: string) => agentModesFor(registry['codex']!, { ready: async () => null, version: () => version, sandbox: async () => null });
+    expect((await codex('0.177.1')).own).toEqual({ ok: true });
+    expect((await codex('0.177.0')).own).toEqual({ ok: false, reason: 'Update the Codex CLI to 0.177.1 or newer to work in a separate copy.' });
+    const kimi = (version: string) => agentModesFor(registry['kimi']!, { ready: async () => null, version: () => version, sandbox: async () => null });
+    expect((await kimi('2.8.1')).own).toEqual({ ok: true });
+    expect((await kimi('2.8.0')).own).toEqual({ ok: false, reason: 'Update the Kimi Code CLI to 2.8.1 or newer to work in a separate copy.' });
+    const qwen = (version: string) => agentModesFor(registry['qwen']!, { ready: async () => null, version: () => version, sandbox: async () => null });
+    expect((await qwen('0.29.6')).own).toEqual({ ok: true });
+    expect((await qwen('0.29.5')).own).toEqual({ ok: false, reason: expect.stringContaining('to 0.29.6 or newer to work in a separate copy.') });
+    const opencode = await agentModesFor(registry['opencode']!, { ready: async () => 'not ready', version: () => '9.0.0', sandbox: async () => null });
+    expect(opencode.own).toEqual({ ok: false, reason: expect.stringContaining('cannot work in a separate copy of the project yet') });
+  });
+
+  it('own у Claude с адресом (12.5): та же нижняя версия; адрес, который прокси не пропустит, — отказ раньше готовности', async () => {
+    const registry = await loadProviders();
+    const modes = (entry: ProviderEntry, version: string, locale?: 'ru') => agentModesFor(entry, { ready: async () => null, version: () => version, sandbox: async () => null, ...(locale === undefined ? {} : { locale }) });
+    expect((await modes(registry['glm']!, '2.1.345')).own).toEqual({ ok: true });
+    expect((await modes(registry['glm']!, '2.1.344')).own).toEqual({ ok: false, reason: expect.stringContaining('2.1.345 or newer') });
+    const local = customProviderEntry({
+      id: 'custom-local', label: 'Local', preset: null, baseUrl: 'http://127.0.0.1:9999', auth: 'bearer',
+      models: { opus: 'm', sonnet: 'm', haiku: 'm', subagent: 'm' }, contextWindow: null, linkClaude: false,
+    });
+    expect((await modes(local, '9.0.0')).own).toEqual({ ok: false, reason: expect.stringContaining('its address must be https on port 443') });
+    expect((await modes(local, '9.0.0', 'ru')).own).toEqual({ ok: false, reason: expect.stringContaining('нужен адрес https на порту 443') });
+  });
+
+  it('own под общей песочницей (12.10): отказ называет причину на языке окна; Claude по подписке спрашивает песочницу только с токеном (12.11)', async () => {
+    const registry = await loadProviders();
+    const sandbox = vi.fn(async (): Promise<OwnSandboxProblem | null> => null);
+    const own = async (id: string, kind: OwnSandboxProblem['kind'], locale: 'en' | 'ru', version = '9.0.0') => {
+      sandbox.mockResolvedValue({ kind, reason: 'probe write-home failed' });
+      return (await agentModesFor(registry[id]!, { ready: async () => null, version: () => version, sandbox, locale })).own;
+    };
+    for (const id of ['glm', 'codex', 'kimi', 'qwen']) {
+      expect(await own(id, 'failed', 'ru'), id).toEqual({ ok: false, reason: expect.stringContaining('Песочница Parley не прошла проверку на этой версии macOS') });
+      expect(await own(id, 'failed', 'en'), id).toEqual({ ok: false, reason: expect.stringContaining('did not pass its check on this version of macOS') });
+      expect(await own(id, 'checking', 'ru'), id).toEqual({ ok: false, reason: expect.stringContaining('Parley ещё проверяет свою песочницу') });
+      expect(await own(id, 'unchecked', 'ru'), id).toEqual({ ok: false, reason: expect.stringContaining('Не удалось проверить песочницу') });
+      expect(await own(id, 'reaper', 'ru'), id).toEqual({ ok: false, reason: expect.stringContaining('нет помощника, который останавливает процессы') });
+      expect(await own(id, 'platform', 'ru'), id).toEqual({ ok: false, reason: expect.stringContaining('только на macOS') });
     }
+    // Старую версию CLI человек исправит сам — она названа раньше песочницы.
+    expect(await own('codex', 'failed', 'ru', '0.177.0')).toEqual({ ok: false, reason: expect.stringContaining('Обновите CLI Codex') });
+    sandbox.mockClear();
+    expect(await own('claude', 'failed', 'ru')).toEqual({ ok: true });
+    expect(sandbox).not.toHaveBeenCalled();
+    const home = await tempHome();
+    const before = process.env['PARLEY_HOME'];
+    process.env['PARLEY_HOME'] = home;
+    try {
+      await writeClaudeToken(`sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`);
+      expect(await own('claude', 'failed', 'ru')).toEqual({ ok: false, reason: expect.stringContaining('Песочница Parley не прошла проверку') });
+      expect(await own('claude', 'failed', 'ru', '2.1.344')).toEqual({ ok: false, reason: expect.stringContaining('2.1.345') });
+      sandbox.mockClear();
+      await clearSecret('claude-token');
+      expect(await own('claude', 'failed', 'ru')).toEqual({ ok: true });
+      expect(sandbox).not.toHaveBeenCalled();
+    } finally {
+      if (before === undefined) delete process.env['PARLEY_HOME'];
+      else process.env['PARLEY_HOME'] = before;
+      await removeHome(home);
+    }
+  });
+
+  it('assertOwnProvider (12.5): имя в частной сети — bad_request, сбой DNS — как есть, публичное — годится; claude DNS не спрашивает', async () => {
+    const registry = await loadProviders();
+    // Дом — пустая временная папка: настоящий вход человека тест не читает.
+    const home = await mkdtemp(path.join(tmpdir(), 'own-login-'));
+    const check = (lookup: ProxyLookup) => ({ home, env: {}, lookup });
+    const to = (address: string) => async () => [{ address, family: 4 as const }];
+    await expect(assertOwnProvider(registry['glm']!, check(to('10.0.0.5')))).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('private network') });
+    await expect(assertOwnProvider(registry['glm']!, check(to('93.184.216.34')))).resolves.toBeUndefined();
+    const down = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
+    await expect(assertOwnProvider(registry['glm']!, check(async () => { throw down; }))).rejects.toBe(down);
+    const never = vi.fn(to('10.0.0.5'));
+    await expect(assertOwnProvider(registry['claude']!, check(never))).resolves.toBeUndefined();
+    expect(never).not.toHaveBeenCalled();
+    await expect(assertOwnProvider(registry['kimi']!, check(never))).rejects.toMatchObject({ code: 'bad_request' });
+    await rm(home, { recursive: true, force: true });
   });
 
   it('session: в списке Claude готов, Kimi получает подсказку для сессии', async () => {
@@ -664,26 +745,26 @@ describe('providers.list: agentModes — готовность режимов а�
     const registry = await loadProviders();
     for (const id of ['claude', 'glm'] as const) {
       const entry = registry[id]!;
-      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN });
+      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN, sandbox: async () => null });
       expect(result.reads, id).toEqual({ ok: true });
       expect(result.session, id).toEqual({ ok: true });
     }
     for (const id of ['codex', 'qwen', 'grok', 'opencode'] as const) {
       const entry = registry[id]!;
-      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN });
+      const result = await agentModesFor(entry, { ready: async () => null, version: () => MIN, sandbox: async () => null });
       expect(result.session, id).toEqual({ ok: true });
       expect(result.reads.ok, id).toBe(false); // reads остаётся unsupported
     }
     const kimi = registry['kimi']!;
-    const kimiResult = await agentModesFor(kimi, { ready: async () => null, version: () => MIN });
+    const kimiResult = await agentModesFor(kimi, { ready: async () => null, version: () => MIN, sandbox: async () => null });
     expect(kimiResult.session).toEqual({ ok: true, hint: 'Instructions ride with every message' });
   });
 
   it('подсказка Kimi и отказ режима own приходят на языке клиента', async () => {
     const registry = await loadProviders();
-    const result = await agentModesFor(registry['kimi']!, { ready: async () => null, version: () => MIN, locale: 'ru' });
+    const result = await agentModesFor(registry['kimi']!, { ready: async () => null, version: () => MIN, sandbox: async () => null, locale: 'ru' });
     expect(result.session).toEqual({ ok: true, hint: 'Инструкции передаются с каждым сообщением' });
-    expect(result.own).toMatchObject({ ok: false, reason: expect.stringContaining('пока не может работать в отдельной копии') });
+    expect(result.own).toMatchObject({ ok: false, reason: 'Обновите CLI Kimi Code до версии 2.8.1 или новее, чтобы работать в отдельной копии.' });
   });
 
   it('session отдаёт ok:false по обычной готовности, не доходя до роли', async () => {
@@ -692,6 +773,7 @@ describe('providers.list: agentModes — готовность режимов а�
     const result = await agentModesFor(claude, {
       ready: async () => 'Provider is not signed in',
       version: () => MIN,
+      sandbox: async () => null,
     });
     expect(result.session).toEqual({ ok: false, reason: 'Provider is not signed in' });
   });
@@ -702,6 +784,7 @@ describe('providers.list: agentModes — готовность режимов а�
     const result = await agentModesFor(entry, {
       ready: async () => null,
       version: () => MIN,
+      sandbox: async () => null,
     });
     expect(result.reads).toEqual({ ok: true });
     expect(result.session).toEqual({ ok: true });

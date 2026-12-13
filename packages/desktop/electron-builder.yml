@@ -29,6 +29,8 @@ extraResources:
     to: en.lproj/InfoPlist.strings
   - from: build/locales/ru.lproj/InfoPlist.strings
     to: ru.lproj/InfoPlist.strings
+  # Вместе с хостом едет помощник добивания песочницы own `dist/bin/parley-own-reaper` (сборка хоста,
+  # `packages/host/scripts/build-own-reaper.mjs`): универсальный бинарь, electron-builder подписывает его вместе с приложением.
   - from: out/host
     to: host
   # `createFilter` в electron-builder жёстко режет каталог `node_modules`,

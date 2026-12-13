@@ -36,6 +36,19 @@ describe('dispatch store', () => {
     db.close();
   });
 
+  it('ключ причины хранится рядом с ней, новая причина без ключа его стирает, старая база получает столбец (12.10)', () => {
+    const db = openMemoryDb();
+    const legacy = createDispatchStore(db, clock).insert(base());
+    db.exec('ALTER TABLE board_dispatch DROP COLUMN detail_text');
+    const store = createDispatchStore(db, clock);
+    expect(store.get(legacy.id)?.detailText ?? null).toBeNull();
+    const detailText = { key: 'ownCliExited', values: { code: 3 } };
+    expect(store.update(legacy.id, { detail: 'x', detailText })?.detailText).toEqual(detailText);
+    expect(store.update(legacy.id, { state: 'returning' })?.detailText).toEqual(detailText);
+    expect(store.update(legacy.id, { detail: 'y' })?.detailText ?? null).toBeNull();
+    db.close();
+  });
+
   it('never reuses an id after prune', () => {
     const store = createDispatchStore(openMemoryDb(), clock);
     store.insert(base({ state: 'done' }));

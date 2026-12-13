@@ -132,6 +132,42 @@ describe('providers.check over RPC', () => {
   });
 });
 
+describe('токен агентов Claude (12.11): providers.setAgentToken и providers.clearAgentToken', () => {
+  const TOKEN = `sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`;
+  const claude = async (client: TestClient) => {
+    const result = (await rpc(client, 'providers.list')).at(-1)?.result as Result<'providers.list'>;
+    expect(JSON.stringify(result)).not.toContain('sk-ant-oat');
+    return result.providers;
+  };
+
+  it('записать можно, прочитать обратно нельзя: в списке только дата, событие — без токена, в журнале хоста его нет', async () => {
+    const { client, greeting } = await boot();
+    expect((greeting.result as Result<'hello'>).methods).toEqual(expect.arrayContaining(['providers.setAgentToken', 'providers.clearAgentToken']));
+    expect((await claude(client)).find(row => row.id === 'claude')).toMatchObject({ agentToken: null });
+    // Терминал разорвал строку при копировании.
+    const seen = await rpc(client, 'providers.setAgentToken', { provider: 'claude', token: ` ${TOKEN.slice(0, 50)}\n  ${TOKEN.slice(50)}\n` });
+    expect(seen.at(-1)?.result).toEqual({ ok: true, savedAt: expect.stringMatching(/^\d{4}-/) });
+    expect(seen).toContainEqual({ event: 'providers.changed', data: { provider: 'claude' } });
+    expect(JSON.stringify(seen)).not.toContain('sk-ant-oat');
+    const rows = await claude(client);
+    expect(rows.find(row => row.id === 'claude')).toMatchObject({ agentToken: { savedAt: expect.any(String) } });
+    expect(rows.filter(row => 'agentToken' in row).map(row => row.id)).toEqual(['claude']);
+    expect(await core.readClaudeToken()).toBe(TOKEN);
+    expect((await rpc(client, 'providers.clearAgentToken', { provider: 'claude' })).at(-1)?.result).toEqual({ ok: true });
+    expect((await claude(client)).find(row => row.id === 'claude')).toMatchObject({ agentToken: null });
+    expect(await readFile(hostPaths(home).log, 'utf8')).not.toContain('sk-ant-oat');
+  });
+
+  it.each([['sk-ant-api03-fake-key-value', 'api-key'], ['not a token', 'format']])('%s — отказ с причиной %s, прежний токен остаётся', async (token, problem) => {
+    const { client } = await boot();
+    await rpc(client, 'providers.setAgentToken', { provider: 'claude', token: TOKEN });
+    const reply = (await rpc(client, 'providers.setAgentToken', { provider: 'claude', token })).at(-1);
+    expect(reply?.result).toEqual({ ok: false, problem });
+    expect(await core.readClaudeToken()).toBe(TOKEN);
+    expect((await rpc(client, 'providers.setAgentToken', { provider: 'glm', token: TOKEN })).at(-1)?.error).toMatchObject({ code: 'bad_request' });
+  });
+});
+
 describe('provider readiness and key mutations over RPC', () => {
   it.each([false, true])('CLI present=%s: no key and saved key report coherent readiness', async (cli) => {
     const { client } = await boot({ cli });

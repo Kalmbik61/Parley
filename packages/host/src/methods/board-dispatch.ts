@@ -1,13 +1,14 @@
 import path from 'node:path';
 import { BOARD_ATTEMPTS_MAX, sharedProjectPaths } from '@parley/core';
-import type { DispatchRow } from '@parley/core';
+import type { DispatchReason, DispatchRow } from '@parley/core';
+import type { AppLocale } from '@parley/core/i18n';
 import { dispatchView } from '@parley/protocol';
 import type { BoardDispatchMethodName, DispatchView } from '@parley/protocol';
 import type { BoardDispatcher } from '../board/dispatcher.js';
-import type { AnyHandler, Handler } from '../context.js';
+import { requestLocale, type AnyHandler, type Handler, type RequestInfo } from '../context.js';
 import { knownMap } from '../backlog/take-card.js';
 import { HostError } from '../errors.js';
-import { hostText } from '../host-text.js';
+import { hostText, storedHostText } from '../host-text.js';
 
 type LookupAgent = (stem: string) => NonNullable<DispatchView['agent']> | null;
 
@@ -19,14 +20,27 @@ export interface BoardDispatchMethodDeps {
   log?(line: string): void;
 }
 
+/** Причины, чей `detail` карточка показывает словами (12.10): в них бывает собственная фраза Parley. */
+const WORDED: ReadonlySet<DispatchReason | null> = new Set<DispatchReason>(['start-failed', 'limit', 'capture-failed']);
+
+/**
+ * Причина на языке окна: по ключу записи. Записи до 12.10 ключа не имеют, и фразу Parley в них от чужой не отличить —
+ * английскую строку русское окно не получает, у него остаётся общая фраза по коду.
+ */
+function detailFor(row: DispatchRow, locale: AppLocale | undefined): string {
+  const text = storedHostText(row.detailText);
+  if (text !== null) return text.in(locale).split('\n')[0]!.trim();
+  return locale === 'ru' && WORDED.has(row.reason) ? '' : row.detail;
+}
+
 /** Явный список полей: внутренние счётчики наружу не уходят, а ответ проверяется той же схемой, что видит окно. */
-function viewInput(row: DispatchRow, lookupAgent?: LookupAgent): unknown {
+function viewInput(row: DispatchRow, locale: AppLocale | undefined, lookupAgent?: LookupAgent): unknown {
   const role = row.target.kind === 'role' ? row.target.role : '';
   const prefix = 'parley:';
   return {
     id: row.id, cardProjectPath: row.cardProjectPath, workProjectPath: row.workProjectPath, cardId: row.cardId, workId: row.workId,
     trigger: row.trigger, target: row.target, provider: row.provider, model: row.model, worktree: row.worktree, prompt: row.prompt,
-    state: row.state, reason: row.reason, detail: row.detail, startAt: row.startAt, attempts: row.attempts, label: row.label,
+    state: row.state, reason: row.reason, detail: detailFor(row, locale), startAt: row.startAt, attempts: row.attempts, label: row.label,
     ...(role.startsWith(prefix) ? { agent: lookupAgent?.(role.slice(prefix.length)) ?? null } : {}),
     runRef: row.runRef, lastSeenAt: row.lastSeenAt, doneAt: row.doneAt, createdAt: row.createdAt, updatedAt: row.updatedAt,
     // Итог агента `own` (задача 11.4): ветка и число файлов; путь копии, `base` и начало захвата — внутренние.
@@ -34,8 +48,8 @@ function viewInput(row: DispatchRow, lookupAgent?: LookupAgent): unknown {
   };
 }
 
-export const dispatchViewOf = (row: DispatchRow, lookupAgent?: LookupAgent): DispatchView =>
-  dispatchView.parse(viewInput(row, lookupAgent));
+export const dispatchViewOf = (row: DispatchRow, locale: AppLocale | undefined, lookupAgent?: LookupAgent): DispatchView =>
+  dispatchView.parse(viewInput(row, locale, lookupAgent));
 
 function absolute(projectPath: string): void {
   if (!path.isAbsolute(projectPath) || projectPath.includes('\0')) throw new HostError('bad_request', hostText('absoluteProjectPath'));
@@ -53,21 +67,21 @@ async function canonical(projectPath: string): Promise<string> {
 
 export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Record<BoardDispatchMethodName, AnyHandler> {
   const { dispatcher } = deps;
-  const answer = (row: DispatchRow | null): DispatchView => {
+  const answer = (row: DispatchRow | null, request: RequestInfo): DispatchView => {
     if (row === null) throw new HostError('not_found', hostText('boardRecordGone'));
-    return dispatchViewOf(row, deps.lookupAgent);
+    return dispatchViewOf(row, requestLocale(request), deps.lookupAgent);
   };
 
-  const list: Handler<'board.dispatch.list'> = async ({ projectPath }) =>
+  const list: Handler<'board.dispatch.list'> = async ({ projectPath }, request) =>
     // Одна запись, не прошедшая схему, не прячет остальные: её пропускают и называют в журнале.
     dispatcher.list(await canonical(projectPath)).flatMap((row) => {
-      const parsed = dispatchView.safeParse(viewInput(row, deps.lookupAgent));
+      const parsed = dispatchView.safeParse(viewInput(row, requestLocale(request), deps.lookupAgent));
       if (parsed.success) return [parsed.data];
       deps.log?.(`board dispatch: record ${row.id} does not fit the window schema and is left out of the list`);
       return [];
     });
 
-  const delegate: Handler<'board.dispatch.delegate'> = async (params) => {
+  const delegate: Handler<'board.dispatch.delegate'> = async (params, request) => {
     const cardProjectPath = await canonical(params.projectPath);
     absolute(params.workProjectPath);
     // Работа — известная и живая работа того же проекта, как у `takeCard`.
@@ -78,17 +92,17 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
     return dispatchViewOf(await dispatcher.delegate({
       cardProjectPath, workProjectPath: params.workProjectPath, cardId: params.cardId, workId: params.workId,
       target: params.target, provider: params.provider, model: params.model, worktree: params.worktree,
-    }), deps.lookupAgent);
+    }), requestLocale(request), deps.lookupAgent);
   };
 
-  const startRule: Handler<'board.dispatch.startRule'> = async ({ cardId, projectPath }) => {
+  const startRule: Handler<'board.dispatch.startRule'> = async ({ cardId, projectPath }, request) => {
     if (projectPath !== undefined) absolute(projectPath);
     const row = await dispatcher.startRule(cardId, projectPath);
     if (!row) throw new HostError('conflict', hostText('boardNoColumnRule'));
-    return dispatchViewOf(row, deps.lookupAgent);
+    return dispatchViewOf(row, requestLocale(request), deps.lookupAgent);
   };
 
-  const retry: Handler<'board.dispatch.retry'> = async ({ rowId }) => {
+  const retry: Handler<'board.dispatch.retry'> = async ({ rowId }, request) => {
     const row = await dispatcher.retry(rowId);
     if (row === null) {
       const before = deps.get(rowId);
@@ -96,17 +110,17 @@ export function createBoardDispatchHandlers(deps: BoardDispatchMethodDeps): Reco
         throw new HostError('conflict', hostText('boardAttemptsUsedRetry', { max: BOARD_ATTEMPTS_MAX }));
       }
     }
-    return answer(row);
+    return answer(row, request);
   };
 
   return {
     'board.dispatch.list': list as AnyHandler,
     'board.dispatch.delegate': delegate as AnyHandler,
-    'board.dispatch.cancel': (async ({ rowId }) => answer(dispatcher.cancel(rowId))) as Handler<'board.dispatch.cancel'> as AnyHandler,
-    'board.dispatch.startNow': (async ({ rowId }) => answer(dispatcher.startNow(rowId))) as Handler<'board.dispatch.startNow'> as AnyHandler,
+    'board.dispatch.cancel': (async ({ rowId }, request) => answer(dispatcher.cancel(rowId), request)) as Handler<'board.dispatch.cancel'> as AnyHandler,
+    'board.dispatch.startNow': (async ({ rowId }, request) => answer(dispatcher.startNow(rowId), request)) as Handler<'board.dispatch.startNow'> as AnyHandler,
     'board.dispatch.startRule': startRule as AnyHandler,
     'board.dispatch.retry': retry as AnyHandler,
-    'board.dispatch.keepWaiting': (async ({ rowId }) => answer(dispatcher.keepWaiting(rowId))) as Handler<'board.dispatch.keepWaiting'> as AnyHandler,
-    'board.dispatch.clear': (async ({ rowId }) => answer(dispatcher.clear(rowId))) as Handler<'board.dispatch.clear'> as AnyHandler,
+    'board.dispatch.keepWaiting': (async ({ rowId }, request) => answer(dispatcher.keepWaiting(rowId), request)) as Handler<'board.dispatch.keepWaiting'> as AnyHandler,
+    'board.dispatch.clear': (async ({ rowId }, request) => answer(dispatcher.clear(rowId), request)) as Handler<'board.dispatch.clear'> as AnyHandler,
   };
 }

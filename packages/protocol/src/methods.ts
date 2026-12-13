@@ -154,6 +154,9 @@ export const METHODS = {
   // Key normalization belongs to core: trim edges before checking the length or whitespace.
   'providers.setKey': z.object({ provider: z.string(), key: z.string() }),
   'providers.clearKey': z.object({ provider: z.string() }),
+  /** Токен `claude setup-token` для агентов `own` (12.11): отдельный от входа человека, обычным сессиям не уходит. */
+  'providers.setAgentToken': z.object({ provider: z.literal('claude'), token: z.string().min(1).max(16_384) }),
+  'providers.clearAgentToken': z.object({ provider: z.literal('claude') }),
   'works.list': z.object({}),
   // Ограниченная синхронизация снимка работ (спека 2026-11-01): пагинированные reset/delta-транзакции
   // вместо одного глобального снимка; только с клиентами с признаком `works-sync`. Запрос — либо курсор
@@ -599,6 +602,11 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
       opencodeAuth?: { connected: number } | null;
       /** Stock Claude, Codex, Qwen and OpenCode support the native login terminal. Older hosts omit this capability. */
       nativeSignIn?: { signingIn: boolean };
+      /**
+       * Built-in Claude only: the `claude setup-token` token for agents that work in their own copy. `null` — not connected; the
+       * token itself is never returned. A host before this field omits it.
+       */
+      agentToken?: { savedAt: string } | null;
       /** Native Kimi supports the embedded provider login terminal. */
       kimiAuth?: { signingIn: boolean };
       /** Native Grok sign-in, with null for an unverified CLI account. */
@@ -607,6 +615,9 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   };
   'providers.setKey': { keyHint: string };
   'providers.clearKey': { ok: true };
+  /** `problem` — почему введённое не принято: ключ API вместо токена или не токен `claude setup-token`. */
+  'providers.setAgentToken': { ok: true; savedAt: string } | { ok: false; problem: 'api-key' | 'format' };
+  'providers.clearAgentToken': { ok: true };
   'works.list': WorksSnapshot;
   'works.sync': WorksSyncResult;
   'works.mailState': WorksMailStateResult;

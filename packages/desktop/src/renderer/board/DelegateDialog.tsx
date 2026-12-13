@@ -13,6 +13,7 @@ import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog.js';
 import { AgentAvatar } from '../parley-agents/AgentAvatar.js';
+import { OneTurnNote } from '../parley-agents/OneTurnNote.js';
 import { useLayoutStore } from '../layout/store.js';
 import { useWorksStore } from '../store/works.js';
 import { ensureId } from './board-actions.js';
@@ -63,9 +64,16 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
     if (!open) return;
     let stale = false;
     setWorktree(false); setWorktreeAvailable(false);
-    void bridge.call('providers.list', {}).then(result => {
-      if (!stale) setProviders(result.providers);
-    }, () => { if (!stale) setProviders([]); });
+    let asked = 0;
+    const loadProviders = (): void => {
+      const current = ++asked;
+      void bridge.call('providers.list', {}).then(result => {
+        if (!stale && current === asked) setProviders(result.providers);
+      }, () => { if (!stale && current === asked) setProviders([]); });
+    };
+    loadProviders();
+    // Готовность меняется и при открытой форме: вход, ключ, конец проверки песочницы (12.10).
+    const offProviders = bridge.on('providers.changed', loadProviders);
     void bridge.call('agents.list', {}).then(result => {
       if (!stale) setAgents(result?.agents.filter(agent => agent.mode !== 'reads' && result.modesReady?.includes(agent.mode)) ?? []);
     }, () => { if (!stale) setAgents([]); });
@@ -81,7 +89,7 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
     if (workPath !== null) {
       void bridge.call('worktrees.available', { projectPath: workPath }).then(result => { if (!stale) setWorktreeAvailable(result.available); }, () => {});
     }
-    return () => { stale = true; };
+    return () => { stale = true; offProviders(); };
   }, [open, bridge, workPath, agentsOnly]);
 
   const recipes = useMemo(() => (catalog?.entries ?? []), [catalog]);
@@ -211,6 +219,7 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
             <span className="truncate text-sm font-normal text-foreground" data-delegate-field="work" title={entry?.projectPath}>{entry === null ? S.backlog.noWorkspace : entry.map.work.title}</span>
           </div>
           {ownCopy && <p className="m-0 text-xs text-muted-foreground" data-delegate-hint="own-copy">{D.ownCopy}</p>}
+          {ownCopy && <OneTurnNote provider={provider} />}
           {worktreeAvailable && mode === 'role' && !ownCopy && (
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={worktree} data-delegate-field="worktree" onCheckedChange={value => setWorktree(value === true)} />

@@ -1,11 +1,25 @@
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile, appendFile, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkSession } from '@parley/core';
 import { claudeRootFor, DEFAULT_TIMELINE_READER, createSessionIndexer, type TimelineReader } from '@parley/core';
 import { createLogIndex } from './log-index.js';
 import type { LogIndex } from './log-index.js';
+
+/** После проверки ленты `own` (`lstat` файла) тест успевает подменить файл или папку, как это сделал бы агент. */
+const checked = vi.hoisted(() => ({ after: undefined as ((file: string) => Promise<void>) | undefined }));
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    lstat: async (file: string) => {
+      const info = await actual.lstat(file);
+      await checked.after?.(file);
+      return info;
+    },
+  };
+});
 
 let claudeRoot = '';
 let codexRoot = '';
@@ -17,6 +31,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  checked.after = undefined;
   for (const index of indexes) index.stop();
   indexes = [];
   await Promise.all([claudeRoot, codexRoot].map((dir) => rm(dir, { recursive: true, force: true })));
@@ -840,8 +855,8 @@ describe('createLogIndex', () => {
     afterEach(async () => {
       await rm(customRoot, { recursive: true, force: true });
     });
-    const customIndex = (roots: string[] = [customRoot]): LogIndex => {
-      const created = createLogIndex({ claudeRoot, codexRoot, customRoots: () => roots });
+    const customIndex = (roots: string[] = [customRoot], ownFeeds: string[] = []): LogIndex => {
+      const created = createLogIndex({ claudeRoot, codexRoot, customRoots: () => roots, ownFeedRoots: async () => ownFeeds });
       indexes.push(created);
       return created;
     };
@@ -949,6 +964,154 @@ describe('createLogIndex', () => {
       await idx.start();
       const windows = [{ from: '2026-10-14T10:00:00.000Z', to: null }];
       expect(await idx.usageIn(session({ provider: 'custom-kimi', providerSessionId: id }), windows)).toMatchObject({ input: 15 });
+    });
+
+    it('watchOwnRoot (12.5): живая лента видна, ссылка наружу — нет; после снятия файлы корня забыты', async () => {
+      const outsideRoot = path.join(customRoot, '..', `${path.basename(customRoot)}-outside`);
+      const outside = await writeCustom(outsideRoot, 'c-outside', `${JSON.stringify({ type: 'custom-title', customTitle: 'чужой', sessionId: 'c-outside' })}\n`);
+      const idx = customIndex([]);
+      await idx.start();
+      // Настоящий путь, как у `state` запуска: ссылок в пути лента не допускает.
+      const live = await realpath(customRoot);
+      const release = idx.watchOwnRoot(live);
+      expect(idx.ownRoots()).toEqual([live]);
+      await mkdir(path.join(customRoot, '-proj'), { recursive: true });
+      await symlink(outside, path.join(customRoot, '-proj', 'c-link.jsonl'));
+      const write = (): Promise<string> =>
+        writeCustom(customRoot, 'c-own', `${JSON.stringify({ type: 'custom-title', customTitle: 'own', sessionId: 'c-own' })}\n`);
+      await write();
+      const own = session({ provider: 'custom-kimi', providerSessionId: 'c-own' });
+      await waitFor(() => idx.index(own)?.title === 'own', 15_000, write);
+      expect(idx.index(session({ provider: 'custom-kimi', providerSessionId: 'c-link' }))).toBeUndefined();
+      expect(idx.index(session({ provider: 'custom-kimi', providerSessionId: 'c-outside' }))).toBeUndefined();
+      release();
+      expect(idx.ownRoots()).toEqual([]);
+      expect(idx.index(own)).toBeUndefined();
+      await rm(outsideRoot, { recursive: true, force: true });
+    }, 40_000);
+
+    it('watchOwnRoot у Codex (12.7): тред своего корня, ссылка наружу не видна; перенесённая лента находится и после перезапуска', async () => {
+      const live = path.join(await realpath(customRoot), 'sessions');
+      const meta = (id: string, extra: object = {}) => `${JSON.stringify({ type: 'session_meta', timestamp: '2026-12-12T10:00:00.000Z', payload: { id, cwd: '/copy', source: 'cli', ...extra } })}\n`;
+      const failed = `${JSON.stringify({ type: 'event_msg', timestamp: '2026-12-12T10:00:05.000Z', payload: { type: 'task_complete', turn_id: 't', error: { message: 'x', codex_error_info: 'other' } } })}\n`;
+      const [ROOT, CHILD, HUMAN] = ['01a26aac-0000-7000-8000-000000000001', '01a26aab-0000-7000-8000-000000000002', '01a26aaa-0000-7000-8000-000000000003'];
+      const name = (id: string, at: string) => `rollout-2026-12-12T${at}-${id}.jsonl`;
+      await mkdir(live, { recursive: true });
+      const human = path.join(await realpath(customRoot), '..', name(HUMAN!, '09-00-00'));
+      await writeFile(human, meta(HUMAN!));
+      const idx = customIndex([]);
+      await idx.start();
+      const release = idx.watchOwnRoot(live, 'codex');
+      expect(idx.ownCodexThread(live)).toBeNull();
+      await symlink(human, path.join(live, name(HUMAN!, '09-00-00')));
+      // Дочерний тред старше корневого по имени, но корнем ленты не бывает.
+      await writeFile(path.join(live, name(CHILD!, '09-30-00')), meta(CHILD!, { parent_thread_id: ROOT }));
+      const write = () => writeFile(path.join(live, name(ROOT!, '10-00-00')), meta(ROOT!) + failed);
+      await write();
+      await waitFor(() => idx.ownCodexThread(live)?.id === ROOT, 15_000, write);
+      expect(idx.ownCodexThread(live)?.lastTurnEvent).toMatchObject({ type: 'task_complete', error: { info: 'other' } });
+      const own = session({ provider: 'codex', providerSessionId: ROOT });
+      expect(idx.index(own)?.id).toBe(ROOT);
+      expect(idx.index(session({ provider: 'codex', providerSessionId: HUMAN }))).toBeUndefined();
+      release();
+      expect(idx.index(own)).toBeUndefined();
+      await idx.addOwnFeed(live);
+      expect(idx.index(own)?.id).toBe(ROOT);
+      const again = customIndex([], [live]);
+      await again.start();
+      expect(again.index(own)?.id).toBe(ROOT);
+      await rm(human);
+    }, 40_000);
+
+    it('watchOwnRoot у Qwen (12.9): беседа своего корня, ссылка наружу не видна; перенесённая лента находится и после перезапуска', async () => {
+      const live = path.join(await realpath(customRoot), 'projects');
+      const [OWN, HUMAN] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+      const text = (id: string) => `${JSON.stringify({ uuid: `u-${id}`, parentUuid: null, sessionId: id, timestamp: '2026-12-12T10:00:00.000Z', type: 'user', cwd: '/copy', version: '0.29.6', message: { role: 'user', parts: [{ text: 'hello' }] } })}\n`;
+      const chats = path.join(live, '-copy', 'chats');
+      await mkdir(chats, { recursive: true });
+      const human = path.join(await realpath(customRoot), '..', `${HUMAN}.jsonl`);
+      await writeFile(human, text(HUMAN!));
+      const idx = customIndex([]);
+      await idx.start();
+      const release = idx.watchOwnRoot(live, 'qwen');
+      await symlink(human, path.join(chats, `${HUMAN}.jsonl`));
+      const write = () => writeFile(path.join(chats, `${OWN}.jsonl`), text(OWN!));
+      await write();
+      const own = session({ provider: 'qwen', providerSessionId: OWN });
+      await waitFor(() => idx.index(own)?.id === OWN, 15_000, write);
+      expect(idx.index(session({ provider: 'qwen', providerSessionId: HUMAN }))).toBeUndefined();
+      release();
+      expect(idx.index(own)).toBeUndefined();
+      await idx.addOwnFeed(live);
+      expect(idx.index(own)?.id).toBe(OWN);
+      const again = customIndex([], [live]);
+      await again.start();
+      expect(again.index(own)?.id).toBe(OWN);
+      await rm(human);
+    }, 40_000);
+
+    describe('подмена живой ленты own после проверки', () => {
+      const [OWN, HUMAN] = ['01a26aac-0000-7000-8000-000000000001', '01a26aaa-0000-7000-8000-000000000003'];
+      const log = (id: string, tokens: number) => [
+        { type: 'session_meta', timestamp: '2026-12-12T10:00:00.000Z', payload: { id, cwd: '/copy', source: 'cli' } },
+        { type: 'event_msg', timestamp: '2026-12-12T10:00:05.000Z', payload: { type: 'token_count', info: {
+          total_token_usage: { input_tokens: tokens, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: tokens },
+          last_token_usage: { input_tokens: tokens, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: tokens } } } },
+      ].map((row) => `${JSON.stringify(row)}\n`).join('');
+      /** Лента запуска и журнал человека с тем же именем файла; `swap` ставит ссылку вместо файла или его папки. */
+      async function feed(what: 'file' | 'folder') {
+        const base = await realpath(customRoot);
+        const [live, human] = [path.join(base, 'sessions'), path.join(base, 'human')];
+        const name = `rollout-2026-12-12T10-00-00-${OWN}.jsonl`;
+        const file = path.join(live, '12', name);
+        await mkdir(path.dirname(file), { recursive: true });
+        await mkdir(human);
+        await writeFile(path.join(human, name), log(HUMAN!, 777));
+        await writeFile(file, log(OWN!, 5));
+        let swapped = false;
+        const swap = async (): Promise<void> => {
+          if (swapped) return;
+          swapped = true;
+          const at = what === 'file' ? file : path.dirname(file);
+          await rename(at, path.join(base, 'moved'));
+          await symlink(what === 'file' ? path.join(human, name) : human, at);
+        };
+        const idx = customIndex([]);
+        const release = idx.watchOwnRoot(live, 'codex');
+        return { idx, file, swap, release, swapped: () => swapped };
+      }
+      const of = (id: string) => session({ provider: 'codex', providerSessionId: id });
+      const windows = [{ from: '2026-12-12T00:00:00.000Z', to: null }];
+
+      it.each(['file', 'folder'] as const)('индекс (%s): чужой журнал не прочитан', async (what) => {
+        const { idx, file, swap, swapped } = await feed(what);
+        checked.after = async (checkedFile) => { if (checkedFile === file) await swap(); };
+        await idx.reindex(file);
+        expect(swapped()).toBe(true);
+        expect(idx.index(of(HUMAN!))).toBeUndefined();
+        await idx.reindex(file);
+        expect(idx.index(of(HUMAN!))).toBeUndefined();
+      });
+
+      it.each(['file', 'folder'] as const)('расход (%s): чужой журнал не прочитан, и после снятия наблюдения', async (what) => {
+        const { idx, file, swap, release } = await feed(what);
+        await idx.reindex(file);
+        expect(await idx.usageIn(of(OWN!), windows)).toMatchObject({ input: 5 });
+        await swap();
+        // Запись в индексе ещё есть, а на месте файла уже ссылка.
+        expect((await idx.usageIn(of(OWN!), [{ from: '2026-12-11T00:00:00.000Z', to: null }]))?.input).not.toBe(777);
+        const racing = idx.usageIn(of(OWN!), [{ from: '2026-12-10T00:00:00.000Z', to: null }]);
+        release();
+        expect((await racing)?.input).not.toBe(777);
+      });
+
+      it.each(['file', 'folder'] as const)('индекс для итоговых метрик (%s): своя лента, после подмены — ничего', async (what) => {
+        const { idx, file, swap } = await feed(what);
+        await idx.reindex(file);
+        expect((await idx.ownLogIndex(of(OWN!)))?.id).toBe(OWN);
+        await swap();
+        expect(await idx.ownLogIndex(of(OWN!))).toBeNull();
+      });
     });
 
     it('остановка индекса закрывает и наблюдателей добавленных корней', async () => {

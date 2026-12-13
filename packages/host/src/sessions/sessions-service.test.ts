@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,7 @@ import {
   createPendingSession,
   createWork,
   createWorktree,
+  ownDenyRules,
   grantTrust,
   defaultSessionName,
   NEW_LABEL,
@@ -37,9 +38,12 @@ import {
   updateMap,
   workPaths,
 } from '@parley/core';
-import type { RoleCatalog, RoomPlan, WorktreeInfo } from '@parley/core';
+import type { OwnCliAdapter, RoleCatalog, RoomPlan, WorktreeInfo } from '@parley/core';
+import { claudeTokenAdapter, clearSecret, codexOwnAdapter, OWN_ENV_ALLOW, PROVIDERS, writeClaudeToken, writeSecret } from '@parley/core';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
+import { createActivityService } from '../activity/activity-service.js';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
+import { createFeedService } from '../feed/feed-service.js';
 import type { HostContext } from '../context.js';
 import type { ProviderVersions } from '../providers/versions.js';
 import { createGrokSessions } from '../grok/sessions.js';
@@ -47,9 +51,12 @@ import { createPtyManager } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import { createWorksService } from '../works/works-service.js';
 import type { WorksService } from '../works/works-service.js';
-import { assistantSessionInput, atPrompt, busyError, createSessionsService, createSwitchLock } from './sessions-service.js';
+import { assistantSessionInput, atPrompt, busyError, createSessionsService, createSwitchLock, OWN_STARTS_STOP_MS } from './sessions-service.js';
 import { createWorktreesService } from '../worktrees/worktrees-service.js';
 import type { SessionsFeedOptions, SessionsService } from './sessions-service.js';
+import type { OwnSandboxRun, OwnSandboxRunInput } from '../own-sandbox/run.js';
+import { OWN_FIRST_TURN_MS } from '../own-sandbox/run-fault.js';
+import { makeCopy } from '../agents-copy/own-copy.js';
 
 const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
 const QWEN_STUB = fileURLToPath(new URL('../../test/stub-qwen-agent.mjs', import.meta.url));
@@ -136,6 +143,8 @@ function fakeActivity(): ActivityService {
     markSeen: () => {},
     logFile: () => null,
     onChange: () => () => {},
+    watchOwnRoot: () => () => {},
+    ownLogIndex: () => undefined,
     stop: async () => {},
   };
 }
@@ -3932,7 +3941,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 describe('сессия доски для агента own (задача 11.2 плана agents v2)', () => {
   const versions = (claude: string | null): ProviderVersions => ({ ready: Promise.resolve(), get: () => claude, fresh: async () => claude });
 
-  async function setup(version: string | null = '2.1.345') {
+  async function setup(version: string | null = '2.1.345', extra: Partial<SessionsFeedOptions> = {}, copy: 'fixture' | 'makeCopy' = 'fixture', activity: Partial<ActivityService> = {}) {
     vi.stubEnv('PARLEY_HOME', await mkdtemp(path.join(tmpdir(), 'parley-own-home-')));
     const dir = agentsDir();
     await mkdir(dir, { recursive: true });
@@ -3940,10 +3949,21 @@ describe('сессия доски для агента own (задача 11.2 п�
     await writeFile(path.join(dir, 'helper.md'), agentFileText({ name: 'Helper', description: 'Helps', tools: [], instructions: 'Help.', mode: 'session' }));
     const work = await createWork(project, { title: 'Own', goal: '' });
     const clone = path.join(workPaths(project, work.work.id).dir, 'agent-copies', 'bd-001', '1', 'clone');
-    await mkdir(path.join(clone, '.parley-tmp'), { recursive: true });
+    if (copy === 'fixture') await mkdir(path.join(clone, '.parley-tmp'), { recursive: true });
+    else {
+      // Копия, как её делает доска (`makeCopy`): соседи клона в папке попытки — ровно те, что попадут в запреты.
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+      const git = (...args: string[]) => promisify(execFile)('git', ['-C', project, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { env });
+      await git('init', '-q', '-b', 'main');
+      await writeFile(path.join(project, 'README.md'), 'readme\n');
+      await git('add', 'README.md');
+      await git('commit', '-q', '-m', 'initial');
+      const made = await makeCopy({ projectPath: project, root: workPaths(project, work.work.id).dir, recordId: 'bd-001', attempt: 1 });
+      expect(made.clonePath).toBe(clone);
+    }
     const pty = createPtyManager(fakeHost());
     const spawn = vi.spyOn(pty, 'start');
-    const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity(), { providerVersions: versions(version) });
+    const service = createSessionsService(fakeHost(), fakeWorks(), pty, { ...fakeActivity(), ...activity }, { providerVersions: versions(version), ...extra });
     const input = {
       projectPath: project, workId: work.work.id, provider: 'claude', label: 'b-001 · Fixer', task: 'Fix the bug', parent: null,
       launchBy: 'board' as const, deferLaunch: true, role: { source: 'parley' as const, name: 'fixer' }, worktree: false,
@@ -4012,5 +4032,507 @@ describe('сессия доски для агента own (задача 11.2 п�
       await expect(service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'conflict' });
       expect(spawn).toHaveBeenCalledTimes(1);
     } finally { await service.stopAll(); }
+  });
+
+  // Задача 12.4 этапа 12: общая песочница не касается Claude по подписке (Р5) — его запуск этапа 11 закреплён снимком
+  // команды, окружения и файла настроек, снятым до правок 12.4. Случайные части (пути теста, токены, ревизии) заменены.
+  it('снимок запуска Claude по подписке этапа 11: команда, окружение, файл настроек (12.4)', async () => {
+    // Снимок не зависит от окружения процесса тестов: переменные, которые пропускает `ownCopyEnv`, — заданы, а те, что
+    // запуск читает сам (`launch.ts`: фон MCP, папки Claude и Codex), — сняты, как в CI.
+    for (const name of OWN_ENV_ALLOW) if (name !== 'PATH' && name !== 'HOME') vi.stubEnv(name, `env-${name}`);
+    for (const name of ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PROJECTS_DIR', 'CODEX_HOME']) vi.stubEnv(name, undefined);
+    const { clone, spawn, service, input } = await setup('2.1.345', {
+      hooks: { url: () => 'http://127.0.0.1:4321/hooks', register: () => 'h'.repeat(64), unregister: () => {} },
+      agent: { url: () => 'http://127.0.0.1:4321/agent/browser', register: () => 'a'.repeat(64), unregister: () => {} },
+    }, 'makeCopy');
+    try {
+      const ref = await service.create(input);
+      await service.launch(ref, 'launch', { by: 'board' });
+      const options = spawn.mock.calls.at(-1)![1];
+      const at = (flag: string) => options.args[options.args.indexOf(flag) + 1]!;
+      const real = await realpath(project);
+      const scrub = (text: string): string => [
+        [real, '<PROJECT>'], [project, '<PROJECT>'], [process.env.PARLEY_HOME!, '<PARLEY_HOME>'], [process.env.PATH ?? '<none>', '<PATH>'],
+        [process.env.HOME ?? '<none>', '<HOME>'], [process.execPath, '<NODE>'], [path.resolve(path.dirname(STUB), '../..'), '<REPO>'],
+      ].reduce((acc, [from, to]) => acc.split(from!).join(to!), text)
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<UUID>')
+        .replace(new RegExp(ref.workId, 'g'), '<WORK>');
+      // Унаследованные от машины значения (USER, LANG, …) — по имени: снимок не зависит от того, где идёт тест.
+      const env = Object.fromEntries(Object.entries(options.env!).sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([name, value]) => [name, name !== 'PATH' && name !== 'HOME' && value === process.env[name] ? `<inherited ${name}>` : value]));
+      const settings = JSON.parse(await readFile(at('--settings'), 'utf8'));
+      // Запреты зависят от соседних папок временного каталога: сверяются с `ownDenyRules` копии, в снимке — метка.
+      // Соседи во временном каталоге появляются и исчезают параллельными тестами: они из сверки выпадают.
+      const temp = await realpath(tmpdir());
+      const stable = (rules: string[]) => rules.filter(rule => !rule.includes(temp));
+      expect(stable(settings.permissions.deny)).toEqual(stable(await ownDenyRules(clone)));
+      // Запреты внутри проекта (папка работы, запись, попытка с соседями клона) — в снимке: лишняя папка у копии этапа 11
+      // (например, `state`) его меняет.
+      const insideProject = (settings.permissions.deny as string[]).filter(rule => rule.includes(`${real}/`)).sort();
+      settings.permissions.deny = '<ownDenyRules(clone)>';
+      const snapshot = {
+        command: options.command === STUB ? '<STUB>' : options.command, cwd: options.cwd === clone, killGroup: options.killGroup,
+        args: options.args, env, settings, mcp: JSON.parse(await readFile(at('--mcp-config'), 'utf8')), denyInsideProject: insideProject,
+      };
+      expect(scrub(JSON.stringify(snapshot, null, 2)).replace(/Brief revision: [0-9a-f]+/, 'Brief revision: <REV>')).toMatchSnapshot();
+    } finally { await service.stopAll(); }
+  });
+
+  describe('общая песочница (задача 12.4): провайдер с адаптером', () => {
+    const STUB_ADAPTER: OwnCliAdapter = {
+      provider: 'claude', env: () => ({}), args: ['--no-own-sandbox'],
+      login: { files: () => [] }, feedRoot: (layout) => layout.state,
+      proxy: { domains: [], via: 'env' }, mcp: 'json-file', signals: 'http-hooks', readAllow: () => [], secretEnv: [],
+    };
+    const channel = (register: (...args: unknown[]) => string) => ({
+      hooks: { url: () => 'http://127.0.0.1:4321/hooks', register, unregister: () => {} },
+      agent: { url: () => 'http://127.0.0.1:4321/agent/browser', register: () => 'a'.repeat(64), unregister: () => {} },
+    });
+
+    it('без готового допуска — отказ с причиной «not ready», процесс не запускается, сессия ждёт', async () => {
+      const { work, spawn, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { adapters: { claude: STUB_ADAPTER } } });
+      try {
+        const ref = await service.create(input);
+        await expect(service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({
+          code: 'bad_request', message: expect.stringContaining('Parley could not check its sandbox'),
+        });
+        expect(spawn).not.toHaveBeenCalled();
+        expect((await sessionsOf(work.work.id)).find(row => row.id === ref.sessionId)).toMatchObject({ lifecycle: 'pending' });
+      } finally { await service.stopAll(); }
+    });
+
+    it('с допуском: команда из подготовки, добивание после группы, хуки с журналом, файл настроек без командных хуков, итог после выхода', async () => {
+      const register = vi.fn((...args: unknown[]) => (args.length > 0 ? 'h'.repeat(64) : ''));
+      const finish = vi.fn(async () => 'the sandbox self-check failed: test');
+      const prepare = vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => ({
+        command: '/bin/sh', args: ['-c', 'exit 0'], env: { ...run.planEnv, PARLEY_OWN_SANDBOX: '1' }, cwd: run.clonePath,
+        runService: 'dev.parley.own.bd-001-1', attempt: path.dirname(run.clonePath), state: path.join(path.dirname(run.clonePath), 'state'),
+        proxy: { port: 1, refusals: () => [], close: async () => {} }, finish,
+      }));
+      const ready = { reaperReady: async () => true, probesBlock: async () => null };
+      const { clone, spawn, service, input } = await setup('2.1.345', { ...channel(register), ownSandbox: { adapters: { claude: STUB_ADAPTER }, gate: ready, prepare } });
+      try {
+        const ref = await service.create(input);
+        await service.launch(ref, 'launch', { by: 'board' });
+        const options = spawn.mock.calls.at(-1)![1];
+        expect(options).toMatchObject({ command: '/bin/sh', args: ['-c', 'exit 0'], killGroup: true, ownSandboxRunService: 'dev.parley.own.bd-001-1' });
+        expect(register.mock.calls[0]?.[4]).toEqual({ journal: true });
+        const call = prepare.mock.calls[0]![0];
+        expect(call).toMatchObject({ clonePath: clone, projectPath: project, hostPort: 4321, adapter: STUB_ADAPTER });
+        expect(call.args[0]).toBe('--no-own-sandbox');
+        const workDir = workPaths(project, ref.workId).dir;
+        expect(call.extraRead).toEqual(expect.arrayContaining([path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`)]));
+        const at = (flag: string) => call.args[call.args.indexOf(flag) + 1]!;
+        const settings = JSON.parse(await readFile(at('--settings'), 'utf8'));
+        expect(JSON.stringify(settings)).not.toContain('"command"');
+        expect(settings).not.toHaveProperty('statusLine');
+        expect(settings.sandbox).toEqual({ enabled: false });
+        expect(call.planEnv.PARLEY_HOOK_TOKEN).toBe('h'.repeat(64));
+        await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(JSON.stringify(broadcasts)).toContain('the sandbox self-check failed: test'));
+      } finally { await service.stopAll(); }
+    });
+
+    it('GLM (12.5): адаптер по записи, ключ и адрес только в окружении, папка провайдера не создаётся, лента — из state до конца запуска', async () => {
+      const KEY = 'fake-zai-key-0123456789-abcdefghij';
+      const finish = vi.fn(async () => null);
+      const prepare = vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => ({
+        command: '/bin/sh', args: ['-c', 'exit 0'], env: { ...run.planEnv }, cwd: run.clonePath,
+        runService: 'dev.parley.own.bd-001-1', attempt: path.dirname(run.clonePath), state: path.join(path.dirname(run.clonePath), 'state'),
+        proxy: { port: 1, refusals: () => [], close: async () => {} }, finish,
+      }));
+      const ready = { reaperReady: async () => true, probesBlock: async () => null };
+      const release = vi.fn();
+      const watch = vi.fn(() => release);
+      const { clone, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } }, 'fixture', { watchOwnRoot: watch });
+      vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'host-token');
+      vi.stubEnv('ANTHROPIC_BASE_URL', 'https://host.example');
+      await writeSecret('zai', KEY);
+      try {
+        const ref = await service.create({ ...input, provider: 'glm' });
+        await service.launch(ref, 'launch', { by: 'board' });
+        const call = prepare.mock.calls[0]![0];
+        expect(call.adapter.provider).toBe('glm');
+        expect(call.adapter.proxy.domains).toEqual([new URL(PROVIDERS.glm.runner.env!.ANTHROPIC_BASE_URL!).hostname]);
+        expect(call.args.slice(0, 2)).toEqual(['--permission-mode', 'dontAsk']);
+        // Режим запуска — один: второй `--permission-mode` из шаблона провайдера его бы перекрыл.
+        expect(call.args.filter(arg => arg === '--permission-mode')).toHaveLength(1);
+        expect(call.planEnv).toMatchObject({ ANTHROPIC_AUTH_TOKEN: KEY, ANTHROPIC_BASE_URL: PROVIDERS.glm.runner.env!.ANTHROPIC_BASE_URL });
+        expect(call.args.join('\n')).not.toContain(KEY);
+        for (const file of call.extraRead!.slice(0, 2)) expect(await readFile(file, 'utf8'), file).not.toContain(KEY);
+        const root = path.join(path.dirname(clone), 'state', 'claude', 'projects');
+        expect(watch).toHaveBeenCalledWith(root);
+        await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+        expect(finish.mock.invocationCallOrder[0]!).toBeLessThan(release.mock.invocationCallOrder[0]!);
+      } finally { await service.stopAll(); }
+    });
+
+    describe('Claude по подписке с токеном (12.11)', () => {
+      const TOKEN = `sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`;
+      const ready = { reaperReady: async () => true, probesBlock: async () => null };
+      const prepareOk = (onPrepare?: () => Promise<void>) => vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => {
+        await onPrepare?.();
+        return {
+          command: '/bin/sh', args: ['-c', 'exit 0'], env: { ...run.planEnv }, cwd: run.clonePath,
+          runService: 'dev.parley.own.bd-001-1', attempt: path.dirname(run.clonePath), state: path.join(path.dirname(run.clonePath), 'state'),
+          proxy: { port: 1, refusals: () => [], close: async () => {} }, finish: async () => null,
+        };
+      });
+
+      it('токен подключён — общий путь: токен только в подготовке, не в аргументах, окружении и файлах; обычная сессия его не получает', async () => {
+        const prepare = prepareOk();
+        const { work, spawn, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } });
+        await writeClaudeToken(TOKEN);
+        try {
+          const ref = await service.create(input);
+          await service.launch(ref, 'launch', { by: 'board' });
+          const { token, ...call } = prepare.mock.calls[0]![0];
+          expect(token).toBe(TOKEN);
+          expect(call.adapter).toBe(claudeTokenAdapter);
+          expect(call.args.filter(arg => arg === '--permission-mode')).toHaveLength(1);
+          expect(call.args.slice(0, 2)).toEqual(['--permission-mode', 'dontAsk']);
+          expect(JSON.stringify([call.args, call.planEnv, call.inherited])).not.toContain('sk-ant-oat');
+          for (const file of call.extraRead!.slice(0, 2)) expect(await readFile(file, 'utf8'), file).not.toContain('sk-ant-oat');
+          expect(service.ownTokenRun(ref)).toBe(true);
+
+          const plain = await service.create({ projectPath: project, workId: work.work.id, provider: 'claude', label: 'Plain', task: 'Look', parent: null });
+          if (!spawn.mock.calls.some(([one]) => one.sessionId === plain.sessionId)) await service.launch(plain, 'launch', { by: 'human' });
+          expect(prepare).toHaveBeenCalledTimes(1);
+          const options = spawn.mock.calls.find(([one]) => one.sessionId === plain.sessionId)![1];
+          expect(JSON.stringify([options.command, options.args, options.env])).not.toContain('sk-ant-oat');
+          expect(Object.keys(options.env!).filter(name => name.startsWith('CLAUDE_CODE_OAUTH'))).toEqual([]);
+          expect(service.ownTokenRun(plain)).toBe(false);
+          // Карта и файлы работы (настройки, конфиг MCP) — без токена.
+          const dir = workPaths(project, work.work.id).dir;
+          for (const item of await readdir(dir, { recursive: true, withFileTypes: true })) {
+            const file = path.join(item.parentPath, item.name);
+            if (item.isFile()) expect((await readFile(file)).includes('sk-ant-oat'), file).toBe(false);
+          }
+        } finally { await service.stopAll(); }
+      });
+
+      it('токена нет — путь этапа 11; общая песочница не готова — отказ, а не молчаливый прежний путь', async () => {
+        const prepare = prepareOk();
+        const bare = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } });
+        try {
+          const ref = await bare.service.create(bare.input);
+          await bare.service.launch(ref, 'launch', { by: 'board' });
+          expect(prepare).not.toHaveBeenCalled();
+          const { args } = bare.spawn.mock.calls.at(-1)![1];
+          expect(args[args.indexOf('--permission-mode') + 1]).toBe('auto');
+          expect(bare.service.ownTokenRun(ref)).toBe(false);
+        } finally { await bare.service.stopAll(); }
+        const closed = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: { ...ready, probesBlock: async () => 'probe write-home failed' }, prepare } });
+        await writeClaudeToken(TOKEN);
+        try {
+          const ref = await closed.service.create(closed.input);
+          await expect(closed.service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('did not pass its check on this version of macOS') });
+          expect(closed.spawn).not.toHaveBeenCalled();
+        } finally { await closed.service.stopAll(); }
+      });
+
+      it('токен удалили, пока запуск готовился, — отказ с причиной', async () => {
+        const prepare = prepareOk();
+        const { spawn, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: { ...ready, probesBlock: async () => { await clearSecret('claude-token'); return null; } }, prepare } });
+        await writeClaudeToken(TOKEN);
+        try {
+          const ref = await service.create(input);
+          await expect(service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('token of the agents was removed') });
+          expect(prepare).not.toHaveBeenCalled();
+          expect(spawn).not.toHaveBeenCalled();
+        } finally { await service.stopAll(); }
+      });
+    });
+
+    describe('остановка хоста посреди подготовки', () => {
+      const ready = { reaperReady: async () => true, probesBlock: async () => null };
+      /** Подготовка ждёт `go`, затем оставляет на диске то же, что настоящая: копию входа, токен и секреты. */
+      async function preparing(fails = false) {
+        let go = (): void => {};
+        const gate = new Promise<void>(resolve => { go = resolve; });
+        const closed = vi.fn();
+        const prepare = vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => {
+          const attempt = path.dirname(run.clonePath);
+          await mkdir(path.join(attempt, 'state', 'home'), { recursive: true });
+          await writeFile(path.join(attempt, 'state', 'home', 'login.json'), 'fixture');
+          for (const name of ['own-token', 'own-secrets']) await writeFile(path.join(attempt, name), 'fixture');
+          await gate;
+          if (fails) throw new Error('the host is shutting down');
+          return {
+            command: '/bin/sh', args: ['-c', 'exit 0'], env: { ...run.planEnv }, cwd: run.clonePath, runService: 'dev.parley.own.bd-001-1',
+            attempt, state: path.join(attempt, 'state'), proxy: { port: 1, refusals: () => [], close: async () => {} },
+            finish: async () => { closed(); return null; },
+          };
+        });
+        const t = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } });
+        await writeSecret('zai', 'fake-zai-key-0123456789-abcdefghij');
+        const ref = await t.service.create({ ...t.input, provider: 'glm' });
+        const refused = expect(t.service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ message: 'the host is shutting down' });
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalled(), 10_000);
+        const attempt = path.dirname(t.clone);
+        await vi.waitFor(() => expect(existsSync(path.join(attempt, 'own-secrets'))).toBe(true));
+        return { ...t, ref, go, closed, refused, attempt };
+      }
+
+      it('CLI не стартует, подготовленное убрано к концу stopAll; новый запуск — отказ', async () => {
+        const t = await preparing();
+        const stopping = t.service.stopAll();
+        t.go();
+        await stopping;
+        expect(t.closed).toHaveBeenCalledTimes(1);
+        expect(await readdir(t.attempt)).toEqual(['clone']);
+        await t.refused;
+        expect(t.spawn).not.toHaveBeenCalled();
+        await expect(t.service.launch(t.ref, 'launch', { by: 'board' })).rejects.toMatchObject({ message: 'the host is shutting down' });
+        expect(t.spawn).not.toHaveBeenCalled();
+      });
+
+      it('подготовка зависла — stopAll не ждёт дольше предела; опоздавшая не стартует и убирает за собой', async () => {
+        const t = await preparing();
+        const from = Date.now();
+        await t.service.stopAll();
+        const took = Date.now() - from;
+        t.go();
+        await t.refused;
+        expect(t.spawn).not.toHaveBeenCalled();
+        expect(t.closed).toHaveBeenCalledTimes(1);
+        expect(await readdir(t.attempt)).toEqual(['clone']);
+        expect(took).toBeLessThan(OWN_STARTS_STOP_MS + 1_000);
+      });
+
+      it('подготовке отказал хранитель входа — копия входа, токен и секреты убраны', async () => {
+        const t = await preparing(true);
+        const stopping = t.service.stopAll();
+        t.go();
+        await stopping;
+        await t.refused;
+        expect(await readdir(t.attempt)).toEqual(['clone']);
+      });
+    });
+
+    describe('лента переживает удаление state (12.5б)', () => {
+      /** Запуск GLM с настоящей службой активности: «CLI» оставляет ленту в state и выходит. */
+      async function feedRun(script = 'exit 0') {
+        const roots = { claudeRoot: path.join(project, 'no-claude'), codexRoot: path.join(project, 'no-codex') };
+        let map: Awaited<ReturnType<typeof readMap>> | undefined;
+        const works = { ...fakeWorks(), onMail: () => () => {}, entry: () => (map === undefined ? undefined : { projectPath: project, map }) } as unknown as WorksService;
+        const activities: ActivityService[] = [];
+        const boot = async (): Promise<ActivityService> => {
+          const created = createActivityService(fakeHost(), works, roots);
+          activities.push(created);
+          await created.start();
+          return created;
+        };
+        const activity = await boot();
+        const prepare = async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => {
+          const state = path.join(await realpath(path.dirname(run.clonePath)), 'state');
+          const id = run.args[run.args.indexOf('--session-id') + 1]!;
+          const folder = path.join(state, 'claude', 'projects', '-copy');
+          await mkdir(folder, { recursive: true });
+          const at = new Date().toISOString();
+          await writeFile(path.join(folder, `${id}.jsonl`), [
+            { type: 'user', uuid: 'u-1', sessionId: id, timestamp: at, message: { role: 'user', content: 'Fix the bug' } },
+            { type: 'assistant', uuid: 'a-1', parentUuid: 'u-1', sessionId: id, timestamp: at,
+              message: { role: 'assistant', id: 'm-1', content: [{ type: 'text', text: 'Kept answer' }], usage: { input_tokens: 7, output_tokens: 5 } } },
+          ].map(row => `${JSON.stringify(row)}\n`).join(''));
+          return {
+            command: '/bin/sh', args: ['-c', script], env: { ...run.planEnv }, cwd: run.clonePath,
+            runService: 'dev.parley.own.bd-001-1', attempt: path.dirname(state), state,
+            proxy: { port: 1, refusals: () => [], close: async () => {} }, finish: async () => null,
+          };
+        };
+        const ready = { reaperReady: async () => true, probesBlock: async () => null };
+        const env = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } }, 'fixture', {
+          watchOwnRoot: activity.watchOwnRoot, addOwnFeed: activity.addOwnFeed, logFile: activity.logFile, ownLogIndex: activity.ownLogIndex,
+        });
+        await writeSecret('zai', 'fake-zai-key-0123456789-abcdefghij');
+        const ref = await env.service.create({ ...env.input, provider: 'glm' });
+        const refresh = async () => { map = await readMap(project, ref.workId); return map.sessions.find(row => row.id === ref.sessionId)!; };
+        const stopAll = async () => { await env.service.stopAll(); for (const one of activities) await one.stop(); };
+        return { ...env, ref, refresh, works, activity, boot, stopAll, kept: path.join(workPaths(project, ref.workId).ownFeed, ref.sessionId) };
+      }
+
+      it('state удалена — чат и расход читаются сразу и после перезапуска; удаление сессии уносит ленту', async () => {
+        const t = await feedRun();
+        try {
+          await t.service.launch(t.ref, 'launch', { by: 'board' });
+          // Доска: ждёт закрытия сессии, затем удаляет копию вместе со `state`.
+          await t.service.close(t.ref);
+          await rm(path.join(path.dirname(t.clone), 'state'), { recursive: true });
+          const session = await t.refresh();
+          const check = async (activity: ActivityService) => {
+            await vi.waitFor(() => expect(activity.logFile(t.ref)).not.toBeNull(), 10_000);
+            expect(activity.logFile(t.ref)!.startsWith(await realpath(t.kept))).toBe(true);
+            expect(activity.usageResolver().whole(session)).toMatchObject({ input: 7, output: 5 });
+            expect(await activity.usageResolver().slice(session, [{ from: '2000-01-01T00:00:00.000Z', to: null }])).toMatchObject({ input: 7, output: 5 });
+            const feed = createFeedService({ host: fakeHost(), works: t.works, activity, pty: createPtyManager(fakeHost()) } as unknown as Parameters<typeof createFeedService>[0],
+              { roots: () => [], ownRoots: () => activity.ownRoots() });
+            try { expect(JSON.stringify((await feed.snapshot(t.ref)).items)).toContain('Kept answer'); } finally { await feed.stop(); }
+          };
+          await check(t.activity);
+          await check(await t.boot());
+          await t.service.delete(t.ref);
+          await expect(stat(t.kept)).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally { await t.stopAll(); }
+      });
+
+      it('журнал перед выходом заменён ссылкой — итоговые метрики сессии не из чужого файла', async () => {
+        const t = await feedRun('while [ ! -e ../go ]; do sleep 0.1; done');
+        try {
+          await t.service.launch(t.ref, 'launch', { by: 'board' });
+          // Журнал подставного запуска записан до наблюдателя, а тот видит только новое: файл трогаем, пока не найдётся.
+          const log = path.join(path.dirname(t.clone), 'state', 'claude', 'projects', '-copy', `${(await t.refresh()).providerSessionId}.jsonl`);
+          await vi.waitFor(async () => {
+            await utimes(log, new Date(), new Date());
+            expect(t.activity.logFile(t.ref)).not.toBeNull();
+          }, { timeout: 15_000, interval: 1_000 });
+          const file = t.activity.logFile(t.ref)!;
+          const human = path.join(project, 'human.jsonl');
+          await writeFile(human, (await readFile(file, 'utf8')).replaceAll('"input_tokens":7', '"input_tokens":777'));
+          await rm(file);
+          await symlink(human, file);
+          await writeFile(path.join(path.dirname(t.clone), 'go'), '');
+          await vi.waitFor(async () => expect((await t.refresh()).lifecycle).toBe('sleeping'), 10_000);
+          expect((await t.refresh()).metrics).toBeNull();
+        } finally { await t.stopAll(); }
+      });
+
+      it('перенос не удался — предупреждение, итог запуска и закрытие сессии обычные', async () => {
+        const t = await feedRun();
+        try {
+          // На месте папки лент — файл: создать в ней ничего нельзя.
+          await writeFile(workPaths(project, t.ref.workId).ownFeed, '');
+          await t.service.launch(t.ref, 'launch', { by: 'board' });
+          await vi.waitFor(async () => expect((await t.refresh()).lifecycle).toBe('sleeping'), 10_000);
+          await t.service.close(t.ref);
+          const session = await t.refresh();
+          expect(session.lifecycle).toBe('closed');
+          expect(session.history).toContainEqual(expect.objectContaining({ event: 'sleeping', exitCode: 0 }));
+          expect(t.activity.ownRoots()).toEqual([]);
+        } finally { await t.stopAll(); }
+      });
+    });
+
+    describe('Codex (12.7)', () => {
+      const ready = { reaperReady: async () => true, probesBlock: async () => null };
+      const refusals: Array<{ at: string; target: string; reason: string }> = [];
+      /** Запуск с подставной подготовкой: «CLI» — сценарий оболочки; `ownTurn` — что видно в ленте. */
+      async function codexRun(script: string, options: { direct?: boolean; gate?: typeof ready; turn?: () => 'none' | 'ok' | 'failed' } = {}) {
+        refusals.length = 0;
+        const register = vi.fn(() => 'h'.repeat(64));
+        const prepare = vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => ({
+          command: '/bin/sh', args: ['-c', script], env: { ...run.planEnv }, cwd: run.clonePath,
+          runService: 'dev.parley.own.bd-001-1', attempt: path.dirname(run.clonePath), state: path.join(path.dirname(run.clonePath), 'state'),
+          proxy: { port: 1, refusals: () => refusals as never, close: async () => {} }, finish: async () => null,
+          ...(run.adapter.proxy.signIn === undefined ? {} : { signIn: run.adapter.proxy.signIn }),
+        }));
+        const watch = vi.fn(() => () => {});
+        const consents = { request: vi.fn() };
+        setEnv('PARLEY_CODEX_BIN', STUB);
+        const t = await setup('0.177.1', {
+          ...channel(register), codexHookCommand: async () => '/x/hook', consents: consents as never,
+          ownSandbox: { ...(options.gate === undefined ? { gate: ready } : { gate: options.gate }), prepare, codexTools: { direct: async () => options.direct ?? true } },
+        }, 'fixture', { watchOwnRoot: watch, ownTurn: options.turn ?? (() => 'ok') });
+        const ref = await t.service.create({ ...t.input, provider: 'codex' });
+        return { ...t, ref, register, prepare, watch, consents };
+      }
+
+      it('нет обёртки общей песочницы — запуск отклонён, а не идёт без неё', async () => {
+        const t = await codexRun('exit 0', { gate: { ...ready, probesBlock: async () => 'probe write-home failed' } });
+        try {
+          await expect(t.service.launch(t.ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('did not pass its check on this version of macOS') });
+          expect(t.spawn).not.toHaveBeenCalled();
+          expect(t.prepare).not.toHaveBeenCalled();
+        } finally { await t.service.stopAll(); }
+      });
+
+      it('аргументы адаптера — первыми и только в подготовку; хуков и вопроса о доверии нет; лента — с сессией', async () => {
+        const t = await codexRun('exit 0');
+        try {
+          await t.service.launch(t.ref, 'launch', { by: 'board' });
+          const call = t.prepare.mock.calls[0]![0];
+          expect(call.args.slice(0, codexOwnAdapter.args.length)).toEqual(codexOwnAdapter.args);
+          expect(call).toMatchObject({ hostPort: 4321, directTools: true });
+          expect(call.planEnv).not.toHaveProperty('PARLEY_HOOK_TOKEN');
+          expect(call.args.join('\n')).not.toContain('/x/hook');
+          expect(t.register).not.toHaveBeenCalled();
+          expect(t.consents.request).not.toHaveBeenCalled();
+          // В pty уходит только команда из подготовки.
+          expect(t.spawn.mock.calls.at(-1)![1].args).toEqual(['-c', 'exit 0']);
+          expect(t.watch).toHaveBeenCalledWith(path.join(path.dirname(t.clone), 'state', 'codex', 'sessions'), t.ref);
+        } finally { await t.service.stopAll(); }
+      });
+
+      it('CLI без ключа прямых инструментов — строка слоя про exec, признак уходит в засев', async () => {
+        const t = await codexRun('exit 0', { direct: false });
+        try {
+          await t.service.launch(t.ref, 'launch', { by: 'board' });
+          const call = t.prepare.mock.calls[0]![0];
+          expect(call.directTools).toBe(false);
+          expect(call.args.join('\n')).toContain('tools.mcp__parley__report');
+        } finally { await t.service.stopAll(); }
+      });
+
+      it.each([
+        ['код 0', 'exit 0', false, null],
+        ['код 0 и отказ домена входа', 'exit 0', true, null],
+        ['код 1 со строкой ошибки', 'echo "Error: broken"; exit 1', false, { kind: 'exited', code: 1, line: 'broken' }],
+        ['код 1 и отказ домена входа', 'echo "Error: broken"; exit 1', true, { kind: 'sign-in' }],
+      ] as const)('выход CLI: %s', async (_name, script, refused, fault) => {
+        const t = await codexRun(script);
+        try {
+          if (refused) refusals.push({ at: '', target: 'auth.openai.com:443', reason: 'domain' });
+          expect(t.service.ownRunFault(t.ref)).toBeNull();
+          await t.service.launch(t.ref, 'launch', { by: 'board' });
+          await vi.waitFor(async () => expect((await sessionsOf(t.work.work.id)).find(row => row.id === t.ref.sessionId)!.lifecycle).toBe('sleeping'), 10_000);
+          expect(t.service.ownRunFault(t.ref)).toEqual(fault);
+        } finally { await t.service.stopAll(); }
+      });
+
+      it('живой CLI: отказ домена входа — sign-in только вместе с ходом, который кончился ошибкой; нет хода две минуты — stalled', async () => {
+        let turn: 'none' | 'ok' | 'failed' = 'none';
+        const t = await codexRun('exec sleep 30', { turn: () => turn });
+        const now = Date.now();
+        try {
+          await t.service.launch(t.ref, 'launch', { by: 'board' });
+          refusals.push({ at: '', target: 'raw.githubusercontent.com:443', reason: 'domain' });
+          turn = 'failed';
+          expect(t.service.ownRunFault(t.ref)).toBeNull();
+          refusals.push({ at: '', target: 'auth.openai.com:443', reason: 'domain' });
+          turn = 'ok';
+          expect(t.service.ownRunFault(t.ref)).toBeNull();
+          turn = 'failed';
+          expect(t.service.ownRunFault(t.ref)).toEqual({ kind: 'sign-in' });
+          turn = 'none';
+          expect(t.service.ownRunFault(t.ref)).toBeNull();
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(now + OWN_FIRST_TURN_MS + 60_000);
+          expect(t.service.ownRunFault(t.ref)).toEqual({ kind: 'stalled' });
+          turn = 'ok';
+          expect(t.service.ownRunFault(t.ref)).toBeNull();
+          clock.mockRestore();
+          // Остановил хост: это не ошибка CLI.
+          await t.service.stop(t.ref);
+          expect(t.service.ownRunFault(t.ref)).toBeNull();
+        } finally { await t.service.stopAll(); }
+      });
+    });
+
+    it('сбой добивания после выхода — ownReapFailure с причиной, у другой сессии — null (12.6b)', async () => {
+      const prepare = vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => ({
+        // Метка не того формата: помощник не вызывается, итог добивания — отказ с причиной.
+        command: '/bin/sh', args: ['-c', 'exit 0'], env: { ...run.planEnv }, cwd: run.clonePath, runService: 'bad',
+        attempt: path.dirname(run.clonePath), state: path.join(path.dirname(run.clonePath), 'state'),
+        proxy: { port: 1, refusals: () => [], close: async () => {} }, finish: async () => null,
+      }));
+      const ready = { reaperReady: async () => true, probesBlock: async () => null };
+      const { service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { adapters: { claude: STUB_ADAPTER }, gate: ready, prepare } });
+      try {
+        const ref = await service.create(input);
+        expect(service.ownReapFailure(ref)).toBeNull();
+        await service.launch(ref, 'launch', { by: 'board' });
+        await vi.waitFor(() => expect(service.ownReapFailure(ref)).toBe('bad run service "bad"'));
+        expect(service.ownReapFailure({ ...ref, sessionId: 's-other' })).toBeNull();
+      } finally { await service.stopAll(); }
+    });
   });
 });

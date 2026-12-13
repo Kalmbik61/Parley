@@ -33,6 +33,8 @@ async function main(): Promise<number> {
     ...(probeVersions ? { probeVersion: probeCliVersion, probeCodexCatalog, probeQwenCatalog: probeQwenModels, probeKimiCatalog: probeKimiModels, probeOpencodeCatalog: probeOpencodeModels, probeOpencodeAuth: probeOpencodeAuthCount, cliUpdates: { fetchImpl: fetch, userHome: homedir() } } : {}),
     ...(limits === undefined ? {} : { limits }),
     ...(glmCheck === undefined ? {} : { glmCheck }),
+    // Пробы песочницы `own` на новой версии macOS — тоже проба на старте: E2E окна её отключает вместе с версиями CLI.
+    ...(probeVersions && process.platform === 'darwin' ? { ownSandboxCheck: {} } : {}),
     ...(startupWaitMs === undefined ? {} : { startupWaitMs }),
     ...(codexHookGraceMs === undefined ? {} : { codexHookGraceMs }),
   };

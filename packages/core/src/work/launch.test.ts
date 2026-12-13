@@ -3914,9 +3914,132 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     expect(JSON.parse(await readFile(path.join(foreignDir, '.claude.json'), 'utf8'))).toEqual(CLI_STATE);
   });
 
-  it('Codex в own не допускается', async () => {
-    const { workId, session } = await ownSession('codex');
+  it('GLM под общей песочницей: те же ограничения own, доверие и профиль человека не трогаются; без неё — отказ (12.5)', async () => {
+    const { workId, session, clone } = await ownSession('glm');
+    const options = { ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks' };
+    await expect(planLaunch(project, workId, session, { hookUrl: options.hookUrl })).rejects.toThrow('confinement-unavailable: unsupported autonomous provider');
+    const plan = await planLaunch(project, workId, session, options);
+    expect(plan.cwd).toBe(clone);
+    const at = (flag: string) => plan.args[plan.args.indexOf(flag) + 1];
+    expect(at('--setting-sources')).toBe('');
+    expect(at('--tools')).toBe('Read,Write,Edit,NotebookEdit,Bash,ToolSearch');
+    expect(plan.args.filter(arg => arg === '--strict-mcp-config')).toHaveLength(1);
+    const mcp = JSON.parse(await readFile(at('--mcp-config')!, 'utf8'));
+    expect(Object.keys(mcp.mcpServers)).toEqual(['parley']);
+    expect(mcp.mcpServers.parley.env.PARLEY_TOOL_PROFILE).toBe('own');
+    const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
+    expect(settings.sandbox).toEqual({ enabled: false });
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)']));
+  });
+
+  it('Claude по подписке под общей песочницей (12.11): режим одобрений даёт адаптер, настройки без командных хуков; без неё — план этапа 11', async () => {
+    const { workId, session } = await ownSession();
+    const hookUrl = 'http://127.0.0.1:9/hooks';
+    const old = await planLaunch(project, workId, session, { hookUrl });
+    expect(old.args.slice(old.args.indexOf('--permission-mode')).slice(0, 2)).toEqual(['--permission-mode', 'auto']);
+    const plan = await planLaunch(project, workId, session, { ownSandbox: true, hookUrl });
+    expect(plan.args).not.toContain('--permission-mode');
+    const at = (flag: string) => plan.args[plan.args.indexOf(flag) + 1];
+    expect(at('--setting-sources')).toBe('');
+    expect(at('--tools')).toBe('Read,Write,Edit,NotebookEdit,Bash,ToolSearch');
+    expect(plan.args.filter(arg => arg === '--strict-mcp-config')).toHaveLength(1);
+    const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
+    expect(settings.sandbox).toEqual({ enabled: false });
+    expect(JSON.stringify(settings.hooks)).not.toContain('"command"');
+    expect(Object.keys(plan.env).some(name => name.startsWith('ANTHROPIC_') || name.includes('OAUTH'))).toBe(false);
+  });
+
+  it('Codex в own — только под общей песочницей (12.7): без своей песочницы, доверия и настроек человека; сервер Parley обязателен', async () => {
+    const { workId, session, clone } = await ownSession('codex');
     await expect(planLaunch(project, workId, session)).rejects.toThrow('unsupported own-copy provider');
+    // Дом Codex человека с чужим сервером MCP: lean-сессия `own` его не читает.
+    const codexHome = path.join(home, 'codex-home');
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(path.join(codexHome, 'config.toml'), '[mcp_servers.foreign]\ncommand = "x"\n');
+    setEnv('CODEX_HOME', codexHome);
+    setEnv('PARLEY_UNRELATED', 'host-value');
+    session.lean = true;
+    const agent = { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) };
+    const options = { ownSandbox: true, agent, trust: { project, cwd: clone }, codexWriteApprovals: 'parley', hookUrl: 'http://127.0.0.1:9/hooks', codexHookCommand: '/x/hook' } as const;
+    const plan = await planLaunch(project, workId, session, options);
+    expect(plan.cwd).toBe(clone);
+    expect(plan.args[0]).toBe('--no-daemon');
+    // Флаг «без своей песочницы» план не несёт: его добавляет только запуск через обёртку общей песочницы.
+    expect(plan.args.join(' ')).not.toContain('dangerously');
+    const all = plan.args.join('\n');
+    for (const part of ['sandbox_mode', 'approval_policy', 'sandbox_workspace_write', 'trust_level', 'hooks.', 'foreign', '--setting-sources', 'host-value', codexHome]) expect(all, part).not.toContain(part);
+    const server = parseTomlAssignment(plan.args.find(arg => arg.startsWith('mcp_servers.parley='))!).value as Record<string, unknown> & { env: Record<string, string> };
+    expect(server).toMatchObject({ required: true, startup_timeout_sec: 15, default_tools_approval_mode: 'approve' });
+    expect(server.env).toMatchObject({ PARLEY_OWN_SANDBOX: '1', PARLEY_TOOL_PROFILE: 'own', PARLEY_AGENT_TOKEN: agent.token });
+    const layer = plan.args.find(arg => arg.startsWith('developer_instructions='))!;
+    expect(layer).toContain('Your Parley tools are report, check_inbox and wait_for');
+    expect(layer).not.toContain('get_map');
+    expect(layer).not.toContain('tools.mcp__parley__');
+
+    // Версия CLI без прямых инструментов: одна строка, как звать их из `exec`.
+    const deferred = await planLaunch(project, workId, session, { ...options, ownToolsDeferred: true });
+    const text = deferred.args.find(arg => arg.startsWith('developer_instructions='))!;
+    expect([...new Set(text.match(/tools\.mcp__parley__\w+/g))]).toEqual(['tools.mcp__parley__report', 'tools.mcp__parley__check_inbox', 'tools.mcp__parley__wait_for']);
+  });
+
+  it('Kimi в own — только под общей песочницей (12.8): один ход без окна, весь слой и бриф в --prompt, сервер Parley — файлом', async () => {
+    const { workId, session, clone } = await ownSession('kimi');
+    // Встроенных ролей Kimi не принимает; у агента `own` роль — его файл.
+    delete session.role;
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('confinement-unavailable');
+    setEnv('PARLEY_UNRELATED', 'host-value');
+    const agent = { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) };
+    const plan = await planLaunch(project, workId, session, { ownSandbox: true, agent, trust: { project, cwd: clone }, hookUrl: 'http://127.0.0.1:9/hooks' });
+    expect(plan.cwd).toBe(clone);
+    // Ни окна, ни сервера ACP, ни отложенного брифа; режим «без вопросов» у `-p` свой, `--auto` он не принимает.
+    expect(plan).not.toHaveProperty('kimiNative');
+    expect(plan).not.toHaveProperty('deferredPrompt');
+    expect(plan.args.filter(arg => arg.startsWith('-'))).toEqual(['--prompt']);
+    const prompt = plan.args[plan.args.indexOf('--prompt') + 1]!;
+    expect(prompt).toContain('Your Parley tools are report, check_inbox and wait_for');
+    // Бриф здесь записан до копии, с общими правилами; настоящий запрос к модели проверяет `kimi-live.test.ts` хоста.
+    expect(prompt.slice(0, prompt.indexOf('# Workspace'))).not.toContain('get_map');
+    const { mcpServers } = JSON.parse(plan.ownMcp!) as { mcpServers: Record<string, { env: Record<string, string> }> };
+    expect(Object.keys(mcpServers)).toEqual(['parley']);
+    expect(mcpServers['parley']).toMatchObject({ deferred: false, startupTimeoutMs: 30_000, toolTimeoutMs: 1_860_000 });
+    expect(mcpServers['parley']!.env).toMatchObject({ PARLEY_OWN_SANDBOX: '1', PARLEY_TOOL_PROFILE: 'own', PARLEY_AGENT_TOKEN: agent.token });
+    // Токен сервера — только в файле, не в аргументах процесса.
+    expect(plan.args.join('\n')).not.toContain(agent.token);
+    expect(plan.args.join('\n') + plan.ownMcp).not.toContain('host-value');
+  });
+
+  it('Qwen в own — только под общей песочницей (12.9): один ход без окна, слой — системным промптом, настройки запуска — текстом', async () => {
+    const { workId, session, clone } = await ownSession('qwen');
+    const admin = path.join(project, 'qwen-admin.json');
+    setEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', admin);
+    const agent = { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) };
+    const options = { ownSandbox: true as const, agent, trust: { project, cwd: clone }, hookUrl: 'http://127.0.0.1:9/hooks' };
+    await expect(planLaunch(project, workId, session, { hookUrl: options.hookUrl })).rejects.toThrow('confinement-unavailable: unsupported autonomous provider');
+    await expect(planLaunch(project, workId, session, { ownSandbox: true, agent })).rejects.toThrow('confinement-unavailable');
+    const plan = await planLaunch(project, workId, session, options);
+    expect(plan.cwd).toBe(clone);
+    expect(plan).not.toHaveProperty('deferredPrompt');
+    expect(plan.args.filter(arg => arg.startsWith('-'))).toEqual(['--session-id', '--approval-mode', '--append-system-prompt', '--prompt']);
+    expect(plan.args[plan.args.indexOf('--session-id') + 1]).toBe(plan.providerSessionId);
+    expect(plan.args[plan.args.indexOf('--approval-mode') + 1]).toBe('yolo');
+    expect(plan.args[plan.args.indexOf('--append-system-prompt') + 1]).toContain('Your Parley tools are report, check_inbox and wait_for');
+    expect(plan.env).not.toHaveProperty('QWEN_CODE_SYSTEM_SETTINGS_PATH');
+    const settings = JSON.parse(plan.ownMcp!) as { mcpServers: Record<string, { env: Record<string, string> }> };
+    expect(Object.keys(settings.mcpServers)).toEqual(['parley']);
+    expect(settings.mcpServers['parley']!.env).toMatchObject({ PARLEY_OWN_SANDBOX: '1', PARLEY_TOOL_PROFILE: 'own', PARLEY_AGENT_TOKEN: agent.token });
+    expect(plan.args.join('\n')).not.toContain(agent.token);
+    // Настройки администратора запуск вытеснил бы: отказ, а не молчаливая потеря.
+    await writeFile(admin, '{}');
+    await expect(planLaunch(project, workId, session, options)).rejects.toThrow(`while the system settings file ${admin} exists`);
+  });
+
+  it('обычный Kimi прежний: окно, отложенный бриф, без файла сервера own', async () => {
+    const { workId, sessionId } = await pending('kimi');
+    const plan = await planLaunch(project, workId, await sessionOf(workId, sessionId));
+    expect(plan.kimiNative).toBeDefined();
+    expect(plan.deferredPrompt).toBeDefined();
+    expect(plan).not.toHaveProperty('ownMcp');
+    expect(plan.args).not.toContain('--prompt');
   });
 
   it('копия движка (origin engine) остаётся прежней: без --tools и --setting-sources', async () => {

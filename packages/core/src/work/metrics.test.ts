@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { SESSION_1 as SESSION_1_NUMBERS, writeClaudeSessions } from '../../test/claude-sessions.js';
 import { PROVIDERS } from '../providers.js';
+import { indexSessionFile } from '../session-index.js';
 import { addSession, transitionSession } from './map.js';
 import { finishSession, linkProviderSession, readSessionMetrics, silenceMs, sleepSessions } from './metrics.js';
 import { createWork, readMap, updateMap, workVersion } from './store.js';
@@ -435,6 +436,23 @@ describe('finishSession', () => {
     const [session] = (await readMap(project, workId)).sessions;
     expect(session?.metrics?.durationMs).toBe(SESSION_1.durationMs);
     expect(session?.metrics?.tokens).toEqual(SESSION_1.tokens);
+  });
+
+  it('logIndexOf отвечает сам — файл по пути не открывается; прочесть не удалось — сон без метрик', async () => {
+    const file = path.join(FIXTURES, '-work-project-1', 'session-1.jsonl');
+    const logFileOf = () => file;
+    const held = await workWithActiveSession('session-1');
+    const own = { ...(await indexSessionFile(file, FIXTURES)), durationMs: 42 };
+    await finishSession(project, held, 's-01', 'sleeping', { claudeRoot, logFileOf, logIndexOf: async () => own });
+    expect((await readMap(project, held)).sessions[0]?.metrics?.durationMs).toBe(42);
+
+    const refused = await workWithActiveSession('session-1');
+    await finishSession(project, refused, 's-01', 'sleeping', { claudeRoot, logFileOf, logIndexOf: async () => null });
+    expect((await readMap(project, refused)).sessions[0]).toMatchObject({ lifecycle: 'sleeping', metrics: null });
+
+    const usual = await workWithActiveSession('session-1');
+    await finishSession(project, usual, 's-01', 'sleeping', { claudeRoot, logFileOf, logIndexOf: () => undefined });
+    expect((await readMap(project, usual)).sessions[0]?.metrics?.durationMs).toBe(SESSION_1.durationMs);
   });
 
   it('logFileOf не знает лога, и лога нет вовсе — прежний итог остаётся, не нули', async () => {

@@ -233,6 +233,22 @@ describe('служба тихих концовок — конец хода бе�
     expect(parleyLetters()).toHaveLength(1);
   });
 
+  it('запуск доски без комнаты и получателей: напоминание самой сессии после SILENT_TURN_MS', async () => {
+    await makeWork();
+    await updateMap(project, workId, (map) => {
+      // s-03 создана человеком: получателей у неё нет.
+      map.sessions[2]!.origin = 'board';
+    });
+    cached = await readMap(project, workId);
+    const service = boot();
+    fire('s-03', idleAt(END));
+    clock = END + SILENT_TURN_MS;
+    await service.checkTurns();
+    const sent = parleyLetters();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ from: PARLEY, to: ['s-03'], roomId: null, kind: 'note', text: nudgeText([]) });
+  });
+
   it('quietTurn, waitingFor и черновик человека — напоминания нет', async () => {
     const cases: Array<{ name: string; value: Partial<SessionLive['activity']>; hold: boolean; hasDraft: boolean }> = [
       { name: 'quietTurn', value: idleAt(END, { quietTurn: true }), hold: false, hasDraft: false },

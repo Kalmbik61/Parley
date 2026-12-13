@@ -1,9 +1,20 @@
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createKimiWire, projectKimiWire, proveKimiEmptyStartup } from './native-wire.js';
+
+/** Swaps a folder right before each host step on a file, as the agent of an own run could. */
+const step = vi.hoisted(() => ({ before: undefined as ((call: 'open' | 'realpath', file: string) => Promise<void>) | undefined }));
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => { await step.before?.('open', String(args[0])); return actual.open(...args); },
+    realpath: async (file: string) => { await step.before?.('realpath', file); return actual.realpath(file); },
+  };
+});
 
 const cwd = '/private/tmp/fixture';
 const sessionId = 'session_00000000-0000-4000-8000-000000000001';
@@ -15,7 +26,7 @@ beforeEach(async () => {
   file = path.join(home, 'sessions', `wd_fixture_${hash}`, sessionId, 'agents', 'main', 'wire.jsonl');
   await mkdir(path.dirname(file), { recursive: true });
 });
-afterEach(async () => { await rm(home, { recursive: true, force: true }); });
+afterEach(async () => { step.before = undefined; await rm(home, { recursive: true, force: true }); });
 
 it('reads only complete UTF-8 lines and refuses to replay a replacement', async () => {
   const row = Buffer.from(JSON.stringify({ type: 'turn.ended', agentId: 'main', label: '中' }) + '\n');
@@ -29,6 +40,25 @@ it('reads only complete UTF-8 lines and refuses to replay a replacement', async 
   await rename(file, file + '.old');
   await writeFile(file, header + row.toString());
   expect(await reader.read()).toEqual({ rows: [], limitation: 'replaced' });
+});
+
+it.skipIf(process.platform !== 'darwin')('own run: a folder that is a link only while the wire is opened is refused', async () => {
+  const real = await realpath(home);
+  const wire = path.join(real, path.relative(home, file));
+  const folder = path.dirname(wire);
+  const human = path.join(real, 'human');
+  await mkdir(human);
+  await writeFile(path.join(human, 'wire.jsonl'), header + '{"type":"turn.ended","agentId":"main","label":"human"}\n');
+  await writeFile(wire, header);
+  let linked = false;
+  step.before = async (call, at) => {
+    if (at !== wire || linked === (call === 'open')) return;
+    linked = !linked;
+    if (linked) { await rename(folder, path.join(real, 'aside')); await symlink(human, folder); }
+    else { await rm(folder); await rename(path.join(real, 'aside'), folder); }
+  };
+  const reader = await createKimiWire({ home: real, cwd, sessionId }, { exactHome: true });
+  expect(await reader.read()).toEqual({ rows: [], limitation: 'invalid' });
 });
 
 it('does not guess an ID or cwd from sibling wires and rejects a malformed path', async () => {

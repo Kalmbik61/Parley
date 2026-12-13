@@ -18,7 +18,9 @@ import {
   FEED_HOOK_EVENTS,
   HOOK_COMMAND,
   HOOK_EVENTS,
+  JOURNAL_HOOK_EVENTS,
   PACKET_BRIDGE_TIMEOUT_SEC,
+  feedHook,
   packetBridgeCommand,
   workSettings,
   workSettingsJson,
@@ -625,4 +627,43 @@ describe('все инструменты браузера разрешены за
 it('writes the audited sandbox block only for autonomous settings', () => {
   expect(workSettings().sandbox).toBeUndefined();
   expect(workSettings({ autonomous: true }).sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
+});
+
+describe('запуск общей песочницы: без командных хуков и строки статуса (Р8, задача 12.4)', () => {
+  const url = 'http://127.0.0.1:4321/hooks';
+  const shared = workSettings({ hookUrl: url, sharedSandbox: true, packetBridge: '"/x/bridge" "http://127.0.0.1:4321/packet" PARLEY_HOOK_TOKEN', own: { deny: ['Edit(//tmp/**)'] } });
+
+  it('ни одного командного хука и строки статуса; родная песочница CLI выключена — вложенная под общей не стартует', () => {
+    const commands = Object.values(shared.hooks).flatMap(groups => groups.flatMap(group => group.hooks)).filter(hook => hook.type === 'command');
+    expect(commands).toEqual([]);
+    expect(shared).not.toHaveProperty('statusLine');
+    expect(shared.sandbox).toEqual({ enabled: false });
+    expect(JSON.stringify(shared)).not.toContain('cat >>');
+  });
+
+  it('HTTP-хук на каждое событие ленты, в том числе все события журнала (вопрос, разрешение, конец хода, StopFailure)', () => {
+    expect(Object.keys(shared.hooks).sort()).toEqual([...FEED_HOOK_EVENTS].sort());
+    for (const event of JOURNAL_HOOK_EVENTS) {
+      expect(shared.hooks[event], event).toEqual([{ hooks: [feedHook(url, event, 'PARLEY_HOOK_TOKEN')] }]);
+    }
+  });
+
+  // Режим `dontAsk` (12.5): что не в `allow`, отклоняется, поэтому список закрыт и сверяется целиком.
+  it('правила own — второй рубеж: allow — ровно шесть инструментов own и три инструмента Parley, deny на месте', () => {
+    expect(shared.permissions).toEqual({
+      blockWritesOutsideWorkingDirectories: true,
+      allow: ['Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'ToolSearch', 'mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for'],
+      deny: ['Edit(//tmp/**)'],
+    });
+  });
+
+  it('без адреса приёмника хуков — отказ: хост не узнал бы ни о вопросе, ни о конце хода', () => {
+    expect(() => workSettings({ sharedSandbox: true })).toThrow('shared-sandbox-needs-hook-url');
+  });
+
+  it('без признака файл прежний (строка статуса и журнальные хуки на месте)', () => {
+    const plain = workSettings({ hookUrl: url });
+    expect(plain.statusLine).toBeDefined();
+    expect(JSON.stringify(plain)).toContain('cat >>');
+  });
 });

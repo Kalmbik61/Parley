@@ -12,7 +12,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { DEFAULT_CONFIG } from '../config.js';
-import { readSessionMetrics, silenceMs, sleepSessions, type MetricsRoots } from './metrics.js';
+import { measureFinal, silenceMs, sleepSessions, type FinishOptions, type MetricsRoots } from './metrics.js';
 import { transitionSession } from './map.js';
 import { isAlive } from './pid-alive.js';
 import { readMap, updateMap } from './store.js';
@@ -133,7 +133,7 @@ export async function checkSession(
   return { alive: Number.isNaN(diff) || diff <= START_TOLERANCE_MS };
 }
 
-export interface ReconcileOptions extends MetricsRoots {
+export interface ReconcileOptions extends MetricsRoots, Pick<FinishOptions, 'logIndexOf'> {
   now?: number;
   silenceThresholdMs?: number;
   /** Сколько ждать занятую базу (`busy_timeout`) при переводе мёртвых сессий в `sleeping` (кусок 1.4 хоста). */
@@ -147,11 +147,9 @@ export interface ReconcileOptions extends MetricsRoots {
 /** Время последней записи лога сессии; `null` — лога такого провайдера мы не читаем. */
 async function lastRecordOf(
   session: WorkSession,
-  roots: MetricsRoots & Pick<ReconcileOptions, 'logFileOf'>,
+  roots: MetricsRoots & Pick<ReconcileOptions, 'logFileOf' | 'logIndexOf'>,
 ): Promise<string | null> {
-  if (session.providerSessionId === null) return null;
-  const live = await readSessionMetrics(session.provider, session.providerSessionId, roots, roots.logFileOf?.(session) ?? null);
-  return live?.lastRecordAt ?? null;
+  return (await measureFinal(session, roots))?.lastRecordAt ?? null;
 }
 
 /**

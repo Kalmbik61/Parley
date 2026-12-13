@@ -30,7 +30,7 @@ const snap = (projectPath: string, items: Partial<BacklogRow>[]): BacklogSnapsho
 });
 const slot = (snapshot: BacklogSnapshot, live = true): BoardSlot => ({ snapshot, live });
 const call = vi.fn();
-const bridge = { call, on: vi.fn() } as unknown as ParleyBridge;
+const bridge = { call, on: vi.fn(() => () => {}) } as unknown as ParleyBridge;
 const column = (name: string): HTMLElement => screen.getByRole('region', { name });
 const today = (): string => new Date().toISOString().slice(0, 10);
 

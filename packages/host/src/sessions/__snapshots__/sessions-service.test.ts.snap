@@ -1,0 +1,472 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`сессия доски для агента own (задача 11.2 плана agents v2) > снимок запуска Claude по подписке этапа 11: команда, окружение, файл настроек (12.4) 1`] = `
+"{
+  "command": "<STUB>",
+  "cwd": true,
+  "killGroup": true,
+  "args": [
+    "--setting-sources",
+    "",
+    "--tools",
+    "Read,Write,Edit,NotebookEdit,Bash,ToolSearch",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "auto",
+    "--session-id",
+    "<UUID>",
+    "--mcp-config",
+    "<PROJECT>/.parley/works/<WORK>/mcp/s-01.json",
+    "--settings",
+    "<PROJECT>/.parley/works/<WORK>/settings/s-01.json",
+    "--append-system-prompt",
+    "You are inside Parley and work on your own in a separate copy of the project; nobody watches your terminal.\\nWork only in this copy, your current folder; use .parley-tmp inside it as your only temporary directory. Do not commit, do not touch git, do not write outside the copy.\\nYour Parley tools are report, check_inbox and wait_for; every other Parley tool is refused.\\nNever ask the human and never wait for an approval: any question stops the run. Decide within the task yourself, or call report with status failed and the reason.\\nWhen the work is done, call report with status done: Parley then collects the changes of this copy into a branch for review. Then end the turn.\\n\\nYour role in this workspace: Fixer (parley:fixer).\\nFix the bug.",
+    "# Workspace <WORK> — Own\\nBrief revision: <REV>\\n\\n## Your session: s-01 — b-001 · Fixer\\n\\nTask: Fix the bug\\n\\nCopy: a separate copy of the project at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; Parley captures this folder into a branch after report(done); do not commit, do not touch git, do not write outside this folder. Use .parley-tmp inside this copy as your only temporary directory; it and the root folders .omc, .omx, .claude, .codex and .agents are not captured. Folder: \`<PROJECT>/.parley/works/<WORK>/agent-copies/bd-001/1/clone\`.\\n\\n## Rules\\n\\nWork only in this copy. Your Parley tools are \`report\`, \`check_inbox\` and \`wait_for\`; others are refused. Do not ask the human: any question stops the run. When the work is done, call \`report\` with status done; Parley collects the changes of the copy into a branch.\\n"
+  ],
+  "env": {
+    "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "1860000",
+    "COLORTERM": "<inherited COLORTERM>",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "HARNAS_NATIVE_CONTEXT_REVISION": "<UUID>",
+    "HARNAS_SESSION_ID": "s-01",
+    "HARNAS_SKILL_NAVIGATOR": "0",
+    "HARNAS_WORK_DIR": "<PROJECT>/.parley/works/<WORK>",
+    "HOME": "<HOME>",
+    "LANG": "<inherited LANG>",
+    "LANGUAGE": "<inherited LANGUAGE>",
+    "LC_ALL": "<inherited LC_ALL>",
+    "LC_COLLATE": "<inherited LC_COLLATE>",
+    "LC_CTYPE": "<inherited LC_CTYPE>",
+    "LC_MESSAGES": "<inherited LC_MESSAGES>",
+    "LC_MONETARY": "<inherited LC_MONETARY>",
+    "LC_NUMERIC": "<inherited LC_NUMERIC>",
+    "LC_TIME": "<inherited LC_TIME>",
+    "LOGNAME": "<inherited LOGNAME>",
+    "PARLEY_HOOK_TOKEN": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+    "PARLEY_NATIVE_CONTEXT_REVISION": "<UUID>",
+    "PARLEY_SESSION_ID": "s-01",
+    "PARLEY_SKILL_NAVIGATOR": "<inherited PARLEY_SKILL_NAVIGATOR>",
+    "PARLEY_WORK_DIR": "<PROJECT>/.parley/works/<WORK>",
+    "PATH": "<PATH>",
+    "SHELL": "<inherited SHELL>",
+    "TERM": "<inherited TERM>",
+    "TERM_PROGRAM": "<inherited TERM_PROGRAM>",
+    "TERM_PROGRAM_VERSION": "<inherited TERM_PROGRAM_VERSION>",
+    "TMPDIR": "<PROJECT>/.parley/works/<WORK>/agent-copies/bd-001/1/clone/.parley-tmp",
+    "TZ": "<inherited TZ>",
+    "USER": "<inherited USER>",
+    "__CF_USER_TEXT_ENCODING": "<inherited __CF_USER_TEXT_ENCODING>"
+  },
+  "settings": {
+    "hooks": {
+      "UserPromptSubmit": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "Notification": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "PermissionRequest": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ],
+              "timeout": 3600
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "SubagentStart": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "SubagentStop": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true",
+              "timeout": 5
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "MessageDisplay": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ],
+              "timeout": 3600
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "PostToolUseFailure": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "PostToolBatch": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "StopFailure": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "cat >> \\"\${PARLEY_WORK_DIR:-$HARNAS_WORK_DIR}/events/\${PARLEY_SESSION_ID:-$HARNAS_SESSION_ID}.jsonl\\" || true"
+            },
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "PreCompact": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "PostCompact": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ],
+      "PostModelSwitch": [
+        {
+          "hooks": [
+            {
+              "type": "http",
+              "url": "http://127.0.0.1:4321/hooks",
+              "headers": {
+                "Authorization": "Bearer $PARLEY_HOOK_TOKEN",
+                "X-Parley-Session": "$PARLEY_SESSION_ID"
+              },
+              "allowedEnvVars": [
+                "PARLEY_HOOK_TOKEN",
+                "PARLEY_SESSION_ID"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "sandbox": {
+      "enabled": true,
+      "failIfUnavailable": true,
+      "allowUnsandboxedCommands": false,
+      "autoAllowBashIfSandboxed": true
+    },
+    "statusLine": {
+      "type": "command",
+      "command": "'<NODE>' '<REPO>/core/dist/work/statusline-bin.js'"
+    },
+    "permissions": {
+      "blockWritesOutsideWorkingDirectories": true,
+      "allow": [
+        "mcp__parley__report",
+        "mcp__parley__check_inbox",
+        "mcp__parley__wait_for"
+      ],
+      "deny": "<ownDenyRules(clone)>"
+    }
+  },
+  "mcp": {
+    "mcpServers": {
+      "parley": {
+        "type": "stdio",
+        "command": "<NODE>",
+        "args": [
+          "<REPO>/core/dist/mcp/server.js"
+        ],
+        "env": {
+          "PARLEY_WORK_DIR": "<PROJECT>/.parley/works/<WORK>",
+          "PARLEY_SESSION_ID": "s-01",
+          "PARLEY_SKILL_NAVIGATOR": "0",
+          "PARLEY_NATIVE_CONTEXT_REVISION": "<UUID>",
+          "PARLEY_TOOL_PROFILE": "own",
+          "PARLEY_RECIPE_TOOL": "off",
+          "HARNAS_WORK_DIR": "<PROJECT>/.parley/works/<WORK>",
+          "HARNAS_SESSION_ID": "s-01",
+          "HARNAS_SKILL_NAVIGATOR": "0",
+          "HARNAS_NATIVE_CONTEXT_REVISION": "<UUID>",
+          "HARNAS_TOOL_PROFILE": "own",
+          "HARNAS_RECIPE_TOOL": "off",
+          "PARLEY_AGENT_URL": "http://127.0.0.1:4321/agent/browser",
+          "PARLEY_AGENT_TOKEN": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    }
+  },
+  "denyInsideProject": [
+    "Edit(/<PROJECT>/.agents/**)",
+    "Edit(/<PROJECT>/.claude/**)",
+    "Edit(/<PROJECT>/.git/**)",
+    "Edit(/<PROJECT>/.parley/.gitignore)",
+    "Edit(/<PROJECT>/.parley/parley-md-receipt.json)",
+    "Edit(/<PROJECT>/.parley/skills-receipt.json)",
+    "Edit(/<PROJECT>/.parley/works/<WORK>/agent-copies/bd-001/engine.git/**)",
+    "Edit(/<PROJECT>/.parley/works/<WORK>/artifacts/**)",
+    "Edit(/<PROJECT>/.parley/works/<WORK>/briefs/**)",
+    "Edit(/<PROJECT>/.parley/works/<WORK>/mcp/**)",
+    "Edit(/<PROJECT>/PARLEY.md)",
+    "Edit(/<PROJECT>/README.md)"
+  ]
+}"
+`;

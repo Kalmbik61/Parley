@@ -14,6 +14,7 @@ import type { Params } from '@parley/protocol';
 import { createDispatchStore } from './board/dispatch-store.js';
 import { HostAlreadyRunning, SocketPathTooLong, startHost } from './host.js';
 import type { RunningHost } from './host.js';
+import { OWN_SANDBOX_DEFAULT_GATE } from './own-sandbox/run.js';
 import { hostPaths } from './paths.js';
 
 const require = createRequire(import.meta.url);
@@ -793,3 +794,59 @@ async function waitForFile(file: string, timeoutMs: number): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+describe('startHost: проверка песочницы own на новой версии macOS (12.2)', () => {
+  it('идёт в фоне один раз на версию; на той же версии второй старт раннер не зовёт', async () => {
+    const home = await tempTrackedHome();
+    const file = path.join(home, 'own-sandbox-check.json');
+    const run = vi.fn(async () => ({ rows: [], pass: true, failed: [], ms: 1 }));
+    const ownSandboxCheck = { file, macos: async () => '27.2.1 (26B131)', run };
+    const first = await startHost({ home, ownSandboxCheck });
+    hosts.push(first);
+    await vi.waitFor(() => expect(existsSync(file)).toBe(true));
+    await first.context.shutdown('test');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ macos: '27.2.1 (26B131)', state: 'ok' });
+
+    const second = await startHost({ home, ownSandboxCheck });
+    hosts.push(second);
+    await second.context.shutdown('test');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  // Допуск общей песочницы вне macOS кончается на платформе.
+  it.skipIf(process.platform !== 'darwin')('пока проверка идёт, own у Codex закрыт со словами «ещё проверяет»; кончилась — событие providers.changed и новый ответ (12.10)', async () => {
+    const home = await tempTrackedHome();
+    const previous = process.env['PARLEY_CODEX_BIN'];
+    process.env['PARLEY_CODEX_BIN'] = process.execPath;
+    try {
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      const host = await startHost({
+        home, probeVersion: async command => (command === 'codex' ? '0.177.1' : null),
+        ownSandbox: { gate: { ...OWN_SANDBOX_DEFAULT_GATE, reaperReady: async () => true } },
+        ownSandboxCheck: { run: async () => { await gate; return { rows: [], pass: true, failed: [], ms: 1 }; } },
+      });
+      hosts.push(host);
+      const client = connectRaw(host.paths.socket);
+      await waitConnected(client.socket);
+      await hello(client, (await readFile(host.paths.token, 'utf8')).trim());
+      let id = 100;
+      const own = async (): Promise<unknown> => {
+        const mine = ++id;
+        client.send({ id: mine, method: 'providers.list', params: {} });
+        for (;;) {
+          const message = await client.next();
+          if (message.id === mine) return (message.result as { providers: Array<{ id: string; agentModes?: { own: unknown } }> }).providers.find(row => row.id === 'codex')?.agentModes?.own;
+        }
+      };
+      expect(await own()).toEqual({ ok: false, reason: expect.stringContaining('still checking its sandbox') });
+      finish();
+      for (;;) if ((await client.next()).event === 'providers.changed') break;
+      await expect.poll(own).toEqual({ ok: true });
+      client.close();
+    } finally {
+      if (previous === undefined) delete process.env['PARLEY_CODEX_BIN']; else process.env['PARLEY_CODEX_BIN'] = previous;
+    }
+  });
+});

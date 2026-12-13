@@ -26,9 +26,10 @@
 import { hostText } from '../host-text.js';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, open, readdir, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { Readable } from 'node:stream';
 import {
   applyDecision,
   applyHookEvent,
@@ -60,6 +61,7 @@ import {
   forEachJsonlRecord,
   interruptedAt,
   isCodexThreadBinding,
+  isOwnSession,
   kimiArchiveDirectory,
   byFamily,
   isClaudeCode,
@@ -134,6 +136,8 @@ import {
   newGrokReplay, putGrokItems,
   readGrokFeed, stageGrokReplay, writeGrokFeed, type GrokContextStamp, type GrokFeedRun, type GrokJournalFold,
 } from './grok-feed.js';
+import { openOwnFeed } from '../own-sandbox/feed-root.js';
+import { ownFeedChunks } from '../own-sandbox/feed-reader.js';
 import { kimiInteraction, type KimiInteraction } from './kimi-interactions.js';
 import { stashClaudeRecord, stashCodexRecord, stashHookBody } from './stash.js';
 
@@ -251,6 +255,8 @@ export interface FeedServiceOptions {
   now?: () => number;
   /** Корни истории Claude Code, внутри которых читаются журналы; по умолчанию — `claudeProjectRoots()`. */
   roots?: () => readonly string[];
+  /** Корни лент запусков общей песочницы `own`: их пишет агент, файл читается только через `openOwnFeed`. */
+  ownRoots?: () => readonly string[];
   /** Чтение записей журнала (последних `maxBytes` байт); тесты подставляют счётчик. */
   readRecords?: (file: string, maxBytes?: number) => Promise<RawRecord[]>;
   /** OpenCode 2.x: where the session's server answers now (the supervisor's `get`); `undefined` — no server runs. */
@@ -593,17 +599,19 @@ function insideRoots(file: string, roots: readonly string[]): boolean {
 
 /**
  * Последние `window` записей файла по порядку: кольцевой буфер, файл целиком в память не ложится. С `maxBytes`
- * меньше файла читаются только его последние байты (первая, неполная строка отбрасывается).
+ * меньше файла читаются только его последние байты (первая, неполная строка отбрасывается). С `own` читается этот
+ * открытый файл, а не путь.
  */
 export async function readRecordsTail(
   file: string,
   window: number = SEED_RECORD_WINDOW,
   maxBytes: number = Number.POSITIVE_INFINITY,
+  own?: FileHandle,
 ): Promise<RawRecord[]> {
   const ring: RawRecord[] = [];
   let next = 0;
   let count = 0;
-  const { size } = await stat(file);
+  const { size } = await (own === undefined ? stat(file) : own.stat());
   const start = size > maxBytes ? size - maxBytes : 0;
   await forEachJsonlRecord(
     file,
@@ -613,7 +621,7 @@ export async function readRecordsTail(
       count += 1;
     },
     undefined,
-    { start },
+    { start, ...(own === undefined ? {} : { input: Readable.from(ownFeedChunks(own, start)) }) },
   );
   return count < window ? ring : [...ring.slice(next), ...ring.slice(0, next)];
 }
@@ -646,6 +654,10 @@ export function createFeedService(
   const codexHooks =
     options.codexHooks ?? (async (): Promise<boolean> => codexHooksWanted((await loadConfig()).config));
   const roots = options.roots ?? (() => claudeProjectRoots());
+  const readable = (file: string): boolean => path.isAbsolute(file) && insideRoots(file, roots());
+  /** Корень ленты запуска `own`, внутри которого лежит файл: такой файл читается только из дескриптора `openOwnFeed`. */
+  const ownRootOf = (file: string): string | undefined =>
+    path.isAbsolute(file) ? options.ownRoots?.().find((root) => insideRoots(file, [root])) : undefined;
   const readRecords = options.readRecords ?? ((file: string, bytes?: number) => readRecordsTail(file, SEED_RECORD_WINDOW, bytes));
   const seedTailBytes = options.seedTailBytes ?? SEED_TAIL_BYTES;
 
@@ -1618,9 +1630,10 @@ export function createFeedService(
       return (feed.seeding ??= seedGrok(feed).finally(() => { feed.seeding = undefined; }));
     }
     if (provider === 'kimi') {
-      const { kimiTerminal, kimiChatCheckpoint, kimiNativeBinding, providerSessionId } = sessionOf(feed.ref);
+      const session = sessionOf(feed.ref);
+      const { kimiTerminal, kimiChatCheckpoint, kimiNativeBinding, providerSessionId } = session;
       if (kimiNativeBinding !== undefined && providerSessionId !== null && KIMI_SESSION_ID.test(providerSessionId)) {
-        feed.seeding ??= seedKimiNative(feed, providerSessionId, kimiNativeBinding).finally(() => { feed.seeding = undefined; });
+        feed.seeding ??= seedKimiNative(feed, providerSessionId, kimiNativeBinding, isOwnSession(session)).finally(() => { feed.seeding = undefined; });
         return feed.seeding;
       }
       const archive = kimiTerminal?.archive ?? kimiChatCheckpoint?.archive;
@@ -2231,7 +2244,18 @@ export function createFeedService(
     file: string,
     maxBytes?: number,
   ): Promise<{ records: RawRecord[]; size: number } | null> {
-    if (!path.isAbsolute(file) || !insideRoots(file, roots())) return null;
+    const root = ownRootOf(file);
+    if (root !== undefined) {
+      const own = await openOwnFeed(root, file);
+      if (own === null) return null;
+      try {
+        const { size } = await own.stat();
+        return { records: await readRecordsTail(file, SEED_RECORD_WINDOW, maxBytes, own), size };
+      } finally {
+        await own.close();
+      }
+    }
+    if (!readable(file)) return null;
     let size: number;
     try {
       const info = await lstat(file);
@@ -2270,12 +2294,14 @@ export function createFeedService(
    * что у `readTranscript`. Первая, обрезанная строка хвоста отбрасывается, битые строки пропускаются.
    */
   async function readTail(file: string): Promise<RawRecord[] | null> {
-    if (!path.isAbsolute(file) || !insideRoots(file, roots())) return null;
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
+    const root = ownRootOf(file);
+    if (root === undefined && !readable(file)) return null;
+    let handle: FileHandle | undefined;
     try {
-      const info = await lstat(file);
-      if (!info.isFile()) return null;
-      handle = await open(file, 'r');
+      if (root !== undefined) handle = await openOwnFeed(root, file) ?? undefined;
+      const info = root === undefined ? await lstat(file) : await handle?.stat();
+      if (info === undefined || !info.isFile()) return null;
+      handle ??= await open(file, 'r');
       const length = Math.min(info.size, INTERRUPT_TAIL_BYTES);
       const offset = info.size - length;
       const buffer = Buffer.alloc(length);
@@ -3077,11 +3103,12 @@ export function createFeedService(
 
   type NativeBinding = NonNullable<WorkSession['kimiNativeBinding']>;
 
-  async function seedKimiNative(feed: SessionFeed, id: string, binding: NativeBinding): Promise<void> {
+  /** `own` — дом Kimi лежит в `state`, его пишет агент: ссылок в пути быть не может. */
+  async function seedKimiNative(feed: SessionFeed, id: string, binding: NativeBinding, own: boolean): Promise<void> {
     if (feed.live || feed.seeded) return;
     try {
       if (binding.legacyArchive !== undefined && binding.legacyProviderId === id) await readKimiArchive(feed, binding.legacyArchive, false);
-      const wire = await createKimiWire({ ...binding, sessionId: id }, { snapshot: true });
+      const wire = await createKimiWire({ ...binding, sessionId: id }, { snapshot: true, exactHome: own });
       for (;;) {
         const result = await wire.read();
         if (!feedCurrent(feed) || feed.live) return;

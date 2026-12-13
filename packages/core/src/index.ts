@@ -129,9 +129,13 @@ export {
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
   OWN_COPY_PROVIDERS,
+  OWN_SHARED_PROVIDERS,
   OWN_ENV_ALLOW,
   OWN_GIT_ENV,
   ownCopyBlock,
+  ownCopyKind,
+  ownCopyMinVersion,
+  ownProviderHost,
   ownCopyEnv,
   codexModelsFile,
   qwenModelsFile,
@@ -592,6 +596,11 @@ export {
   readSecret,
   secretHint,
   writeMcpSecret,
+  claudeTokenSavedAt,
+  ClaudeTokenError,
+  normalizeClaudeToken,
+  readClaudeToken,
+  writeClaudeToken,
   writeSecret,
 } from './secrets.js';
 export type { McpSecretId, SecretId } from './secrets.js';
@@ -731,6 +740,7 @@ export {
   FEED_HOOK_EVENTS,
   HOOK_COMMAND,
   HOOK_EVENTS,
+  JOURNAL_HOOK_EVENTS,
   OWN_PARLEY_TOOLS,
   PACKET_BRIDGE_TIMEOUT_SEC,
   packetBridgeCommand,
@@ -739,6 +749,46 @@ export {
   writeWorkSettings,
 } from './work/settings-file.js';
 export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
+export {
+  OWN_SANDBOX_PREFLIGHT_EXIT,
+  OWN_SANDBOX_PROFILE_VERSION,
+  OWN_SANDBOX_INPUT_FD,
+  OWN_SANDBOX_TTY_FROM_WRAPPER,
+  OWN_SANDBOX_TTY_WRAPPER,
+  ownSandboxPreflightMarker,
+  ownSandboxProfile,
+  ownSandboxRunService,
+  SANDBOX_EXEC,
+  writeOwnSandboxProfile,
+} from './work/own-sandbox.js';
+export type { OwnSandbox, OwnSandboxInput } from './work/own-sandbox.js';
+export {
+  OWN_SANDBOX_ADAPTERS,
+  OWN_SANDBOX_ENV,
+  ownProxyEnv,
+  claudeAddressAdapter,
+  claudeTokenAdapter,
+  ownSandboxAdapter,
+  ownSandboxEnv,
+  ownSandboxPath,
+  ownToolCacheEnv,
+} from './work/own-adapter.js';
+export type { OwnCliAdapter, OwnHeldLogin, OwnHeldToken, OwnInPlaceRenewal, OwnLinkedRenewal, OwnLoginAccount, OwnLoginFile, OwnSandboxEnvInput, OwnSeed, OwnSignalRoute, OwnStateLayout } from './work/own-adapter.js';
+export {
+  codexOwnAdapter,
+  OWN_CODEX_DEFERRED_TOOLS,
+  OWN_CODEX_DIRECT_TOOLS,
+  OWN_LOGIN_MARGIN_MINUTES,
+  ownCodexConfig,
+  ownCodexLogin,
+  ownCodexProjectArgs,
+  OwnLoginError,
+  OwnProjectFileError,
+} from './work/own-codex.js';
+export type { OwnLoginProblem } from './work/own-codex.js';
+export { kimiOwnAdapter, ownKimiAccount, ownKimiLogin } from './work/own-kimi.js';
+export { qwenOwnAdapter } from './work/own-qwen.js';
+export { OWN_SANDBOX_NO_CHANNEL } from './mcp/session-server.js';
 export type {
   HookCommand,
   HookEvent,
@@ -1143,5 +1193,5 @@ export {
   OWN_COPY_MAX_MINUTES, OWN_NOTHING_CHANGED, ownBranch, ownCaptureDetail, ownNeedReason,
 } from './work/board-dispatch.js';
 export type {
-  CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchTrigger, RunObservation, RunVerdict, StartGate,
+  CardText, DispatchReason, DispatchRow, DispatchState, DispatchTarget, DispatchText, DispatchTrigger, RunObservation, RunVerdict, StartGate,
 } from './work/board-dispatch.js';

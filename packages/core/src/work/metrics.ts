@@ -137,7 +137,10 @@ export async function readSessionMetrics(
   const file = await adapter.find(providerSessionId, knownFile);
   if (file === null) return null;
 
-  const index = await adapter.index(file, true);
+  return liveMetricsOf(await adapter.index(file, true));
+}
+
+function liveMetricsOf(index: SessionIndex): LiveSessionMetrics {
   return {
     metrics: metricsOf(index),
     lastRecordAt: index.endedAt,
@@ -230,6 +233,11 @@ export type FinalStatus = SessionResult | 'sleeping';
 export interface FinishOptions extends MetricsRoots, TransitionOptions {
   /** Лог сессии, который хост уже знает по индексу логов: итоговые метрики читаются без поиска по истории. */
   logFileOf?: (session: WorkSession) => string | null;
+  /**
+   * Журнал, который пишет агент в песочнице `own`: хост читает его сам, по проверенному дескриптору, а по пути его открывать
+   * нельзя. `undefined` — сессия обычная, `null` внутри обещания — прочесть не удалось.
+   */
+  logIndexOf?: (session: WorkSession) => Promise<SessionIndex | null> | undefined;
   /** Сколько ждать занятую базу (`busy_timeout`) при записи перехода (кусок 1.4 хоста: сверка живости работ). */
   lockTimeoutMs?: number;
 }
@@ -311,10 +319,14 @@ export async function sleepSessions(
 }
 
 /** Итоговые метрики сессии из лога провайдера; `null` — сессия не привязана к логу или лога нет. */
-async function measureFinal(session: WorkSession, options: FinishOptions): Promise<LiveSessionMetrics | null> {
-  return session.providerSessionId === null
-    ? null
-    : readSessionMetrics(session.provider, session.providerSessionId, options, options.logFileOf?.(session) ?? null);
+export async function measureFinal(
+  session: WorkSession,
+  options: MetricsRoots & Pick<FinishOptions, 'logFileOf' | 'logIndexOf'>,
+): Promise<LiveSessionMetrics | null> {
+  if (session.providerSessionId === null) return null;
+  const held = await options.logIndexOf?.(session);
+  if (held !== undefined) return held === null ? null : liveMetricsOf(held);
+  return readSessionMetrics(session.provider, session.providerSessionId, options, options.logFileOf?.(session) ?? null);
 }
 
 /** Пишет итоговые метрики в запись сессии; `seen` — сессия, какой она была при чтении лога. */

@@ -41,6 +41,15 @@ export class OutputBatcher {
     }, this.intervalMs);
   }
 
+  /** Отдаёт накопленное сразу: процесс вышел, а последние строки — обычно причина выхода — ещё ждут такта. */
+  drain(): void {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    const pending = this.buffer;
+    this.buffer = '';
+    if (pending.length > 0) this.flush(pending);
+  }
+
   dispose(): void {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;

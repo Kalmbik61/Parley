@@ -13,7 +13,7 @@
  */
 
 import { hostText } from '../host-text.js';
-import { ownCopyBlockText } from '../parley-agents/agent-modes.js';
+import { ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -105,11 +105,16 @@ import {
   claudeConfigDirFor,
   userClaudeConfigDir,
   userClaudeJsonPath,
+  readClaudeToken,
   readSecret,
   readParleyAgent,
   isOwnSession,
   ownCopyBlock,
+  ownCopyKind,
   ownCopyEnv,
+  OwnLoginError,
+  OwnProjectFileError,
+  ownSandboxAdapter,
   noteCreation,
   openEvents,
   planLaunch,
@@ -145,6 +150,7 @@ import {
   writeLettersAsync,
   type CodexWriteApprovals,
   type EffortLevel,
+  type OwnCliAdapter,
   type ParleyConfig,
   type LaunchPlan,
   type SpawnLimits,
@@ -159,6 +165,19 @@ import type { ProjectMcp } from '../consents/project-mcp.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import { serialized } from '../methods/custom-providers.js';
+import { createCodexToolsProbe, type CodexToolsProbe } from '../own-sandbox/codex-tools.js';
+import { cliErrorLine, OWN_FIRST_TURN_MS, OWN_OUTPUT_TAIL, type OwnRunFault } from '../own-sandbox/run-fault.js';
+import {
+  dropPreparedRun, OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, parleyCodeRoots, prepareOwnSandboxRun,
+  type OwnSandboxGate, type OwnSandboxRun, type OwnSandboxRunInput,
+} from '../own-sandbox/run.js';
+import { STATE_HOME_DIR } from '../agents-copy/own-copy.js';
+import { carryOwnFeed, KIMI_OWN_SESSIONS } from '../own-sandbox/feed-root.js';
+import type { HeldLogins } from '../own-sandbox/held-login.js';
+import { watchKimiRun, type KimiRunWatch } from '../own-sandbox/kimi-run.js';
+import { NO_TOOLS, qwenExitFault, qwenWaitFault } from '../own-sandbox/qwen-run.js';
+import type { FirstTurnGate } from '../hooks/first-turn-hold.js';
+import type { KimiWireEvent } from '../kimi/native-wire.js';
 import type { HookServer } from '../hooks/hook-server.js';
 import type { OpencodeBridge } from '../opencode/events.js';
 import type { OpencodeSupervisor } from '../opencode/server.js';
@@ -282,6 +301,8 @@ const START_WRITE_ATTEMPTS = 3;
 /** Сколько ждать файла форка, чтобы убрать копию транскрипта в папке цели, и как часто смотреть. */
 const FORK_WAIT_MS = 10 * 60_000;
 const FORK_POLL_MS = 1000;
+/** Сколько `stopAll()` ждёт уборку запусков `own`, которые ещё готовились: меньше срока одного шага выключения хоста (5 с). */
+export const OWN_STARTS_STOP_MS = 3_000;
 
 /** Сколько исходов замен агента помнит хост для повторов того же `requestId`. */
 const SWITCH_RESULTS_KEPT = 100;
@@ -371,6 +392,20 @@ export interface SessionsService {
   stop(ref: SessionRef, cause?: 'human'): Promise<void>;
   /** Насовсем: `closed` в карте и остановка PTY, если он жив. `by: 'human'` — закрыл человек (письмо сторожа). */
   close(ref: SessionRef, by?: 'human'): Promise<void>;
+  /**
+   * Общая песочница `own` (Р9, задача 12.6b): причина, если после последнего выхода процесса сессии помощник не добил
+   * процессы песочницы её запуска; `null` — добил или сессия не в общей песочнице. Новый запуск сбрасывает.
+   */
+  ownReapFailure(ref: SessionRef): string | null;
+  /**
+   * Чем кончился запуск Codex под общей песочницей помимо вопросов и лимита (задача 12.7): сервер не принял вход или CLI
+   * вышел сам с ошибкой, первый ход не начался. `null` — запуск идёт, вышел без ошибки или остановлен хостом.
+   */
+  ownRunFault(ref: SessionRef): OwnRunFault | null;
+  /** Последний запуск сессии шёл с токеном Claude из Настроек (12.11). */
+  ownTokenRun(ref: SessionRef): boolean;
+  /** Запуск Qwen под общей песочницей перед первым ходом (12.9): вернуть файл проекта; без инструментов ход не начинать. */
+  ownFirstTurn(ref: SessionRef): FirstTurnGate | undefined;
   /** `force` — грязный worktree отбрасывается вместе с сессией; без него — `conflict` (спека 8.3). */
   delete(ref: SessionRef, force?: boolean): Promise<void>;
   live(ref: SessionRef): boolean;
@@ -457,6 +492,17 @@ export interface SessionsTakeoverOptions {
  */
 export interface SessionsFeedOptions {
   freezeHistoryForSwitch?: (ref: SessionRef, outgoing: WorkSession, endedAt: string) => Promise<void>;
+  /**
+   * Общая песочница `own` (задача 12.4 плана этапа 12): реестр адаптеров CLI (по умолчанию пустой — `OWN_SANDBOX_ADAPTERS`),
+   * допуск (по умолчанию — «не готово» до подключения 12.2 и 12.6) и подготовка запуска; тесты подменяют.
+   */
+  ownSandbox?: {
+    adapters?: Readonly<Record<string, OwnCliAdapter>>;
+    gate?: OwnSandboxGate;
+    prepare?: (input: OwnSandboxRunInput) => Promise<OwnSandboxRun>;
+    /** Отдаёт ли этот Codex инструменты Parley модели сразу (`codex-tools.ts`). */
+    codexTools?: CodexToolsProbe;
+  };
   hooks?: Pick<HookServer, 'url' | 'register' | 'unregister'>;
   /**
    * The launch's first message the runner could not take as an argument (`LaunchPlan.deferredPrompt`, Qwen Code): the
@@ -521,6 +567,10 @@ export interface SessionsFeedOptions {
   grokJournal?: Pick<GrokJournalSessions, 'prepare'>;
   kimiNative?: KimiNativeSessions;
   kimiHasHistory?(ref: SessionRef): boolean;
+  /** Строка журнала Kimi живого запуска `own` — в ленту сессии (12.8). */
+  kimiOwnEvent?(ref: SessionRef, source: string, event: KimiWireEvent): void;
+  /** Входы, которые держит хост для запусков `own` (12.8). */
+  ownLogins?: HeldLogins;
   kimiSeedCheckpoint?(ref: SessionRef, archive: string): Promise<void>;
   /**
    * Потолок машины (спека ёмкости 2026-10-30, 4.2): `CapacityService` хоста. Тип структурный, как у `hooks` и `consents`:
@@ -775,6 +825,21 @@ export function createSessionsService(
   // бинаря) — за это время может подоспеть второй вызов на ту же сессию:
   // ручной `sessions.resume` одновременно с подъёмом той же сессии письмом.
   const launching = new Set<string>();
+  /** `stopAll()` позван: ни один процесс больше не стартует, и запуск, который уже готовится, тоже. */
+  let shuttingDown = false;
+  const refuseShuttingDown = (): void => {
+    if (shuttingDown) throw new HostError('conflict', hostText('hostShuttingDown'));
+  };
+  /** Запуски `own` от подготовки песочницы до процесса или уборки: pty у них ещё нет, а прокси, вход и токен уже есть. */
+  const ownStarts = new Set<Promise<void>>();
+  /** Ждёт их уборки, но не дольше `OWN_STARTS_STOP_MS`: опоздавший всё равно не запустит процесс и уберёт за собой сам. */
+  async function ownStartsEnded(): Promise<void> {
+    if (ownStarts.size === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), OWN_STARTS_STOP_MS); });
+    const ended = await Promise.race([Promise.all(ownStarts), limit]).finally(() => clearTimeout(timer));
+    if (ended === 'late') host.log.warn('own runs were still being prepared when the host stopped', { runs: ownStarts.size });
+  }
   /** Сессии, чью копию сейчас убирают: ключ → промис уборки. Запуск ждёт его до своих проверок. */
   const sweeping = new Map<string, Promise<unknown>>();
 
@@ -907,6 +972,108 @@ export function createSessionsService(
   const grokTransfers = new Map<string, { ticket: number; cancelled: boolean; done: Promise<void> }>();
   const grokTerminals = new Map<string, { ticket: number; native: NativeGrokTerminal }>();
   const grokHomes = new Map<string, NativeGrokTerminal>();
+  /** Запуски общей песочницы `own` по ключу сессии: прокси и разбор самопроверки после выхода (задача 12.4). */
+  const ownSandboxRuns = new Map<string, OwnSandboxRun>();
+  /**
+   * Ленты этих запусков: корень в `state` и наблюдение (`activity.watchOwnRoot`, семейства Claude и Codex). После записи
+   * итога выхода лента переносится в папку работы, и наблюдение снимается: доска удаляет `state` позже (Р4, 12.5б).
+   */
+  const ownFeeds = new Map<string, { root: string; unwatch?: () => void; kimiCwd?: string }>();
+  const releaseOwnFeed = (key: string): void => {
+    ownFeeds.get(key)?.unwatch?.();
+    ownFeeds.delete(key);
+  };
+  /** Сбой переноса итог запуска не меняет: лента — для чтения, ветка публикуется и без неё. */
+  const keepOwnFeed = async (ref: SessionRef, key: string): Promise<void> => {
+    const live = ownFeeds.get(key);
+    if (live === undefined) return;
+    try {
+      const kept = path.join(workPaths(ref.projectPath, ref.workId).ownFeed, ref.sessionId);
+      // Kimi читает ленту из дома CLI: `<дом>/sessions/…`.
+      const target = live.kimiCwd === undefined ? kept : path.join(kept, KIMI_OWN_SESSIONS);
+      const { files, skipped } = await carryOwnFeed(live.root, target);
+      if (files > 0 && live.kimiCwd !== undefined) await bindOwnKimi(ref, { cwd: live.kimiCwd, home: await realpath(kept) });
+      if (skipped > 0) host.log.warn('part of the own run transcript was not kept', { ref, files, skipped });
+      if (files > 0 && live.unwatch !== undefined) await activity.addOwnFeed(await realpath(target));
+    } catch (error) {
+      host.log.warn('the own run transcript was not kept', { ref, error: String(error) });
+    } finally {
+      releaseOwnFeed(key);
+    }
+  };
+  /** Подготовленное для запуска, который остановка хоста отменила: копия входа, токен и секреты на диске не остаются. */
+  const dropOwnPrepared = (ref: SessionRef, clone: string): Promise<void> => dropPreparedRun(clone).catch((error: unknown) => {
+    host.log.error('the prepared own run was not removed on shutdown', { ref, error: String(error) });
+  });
+  /** Сбой добивания последнего запуска общей песочницы по ключу сессии (`ownReapFailure`). */
+  const ownReapFailures = new Map<string, string>();
+  /** Запуски с токеном Claude из Настроек по ключу сессии (`ownTokenRun`). */
+  const ownTokenRuns = new Set<string>();
+  /** Запуск под общей песочницей: домен обновления входа, хвост вывода и итог выхода (`ownRunFault`). */
+  interface OwnRun {
+    proxy: OwnSandboxRun['proxy'];
+    signIn: string;
+    tail: string;
+    startedAt: number;
+    fault: OwnRunFault | null;
+    kimi?: KimiRunWatch;
+    /** Qwen (12.9): дошёл ли CLI до первого хода и есть ли к нему инструменты Parley. */
+    qwen?: { started: boolean; blocked: boolean; restoreProject?: () => Promise<void> };
+  }
+  const ownRuns = new Map<string, OwnRun>();
+  const ownCodexTool = feed.ownSandbox?.codexTools ?? createCodexToolsProbe({ warn: (text) => host.log.warn(text) });
+  pty.on('output', (ref, data) => {
+    const run = ownRuns.get(refKey(ref));
+    if (run !== undefined) run.tail = `${run.tail}${data}`.slice(-OWN_OUTPUT_TAIL);
+  });
+  /**
+   * Прокси отклонил обновление входа. Одного этого мало: на тот же домен могла пойти и команда агента. Вход не принят,
+   * когда вместе с отказом ход кончился ошибкой или CLI вышел с ненулевым кодом.
+   */
+  const signInRefused = (run: { proxy: OwnSandboxRun['proxy']; signIn: string }): boolean =>
+    run.proxy.refusals().some(({ target }) => target === `${run.signIn}:443`);
+
+  /** Разговор Kimi запуска `own`: по этой привязке ленту читает то же место, что у обычного Kimi. Прочее в записи не трогается. */
+  const bindOwnKimi = (ref: SessionRef, binding: KimiNativeBinding, id?: string): Promise<unknown> =>
+    updateMap(ref.projectPath, ref.workId, (map) => {
+      const current = map.sessions.find(item => item.id === ref.sessionId);
+      if (current?.provider !== 'kimi') return;
+      if (id !== undefined) current.providerSessionId = id;
+      if (current.providerSessionId !== null) current.kimiNativeBinding = binding;
+    }, { touch: false });
+  const watchOwnKimi = (ref: SessionRef, home: string, cwd: string): KimiRunWatch => watchKimiRun({
+    home, cwd,
+    async bound(id) {
+      // Запись старта сессии (`startSession`) идёт следом за процессом и id разговора не знает.
+      await starting.get(refKey(ref));
+      await bindOwnKimi(ref, { cwd, home }, id);
+    },
+    event(id, event) {
+      if (event.kind === 'working' || event.kind === 'prompt') activity.kimiActivity(ref, 'working');
+      if (event.kind === 'end') activity.kimiActivity(ref, 'ended');
+      feed.kimiOwnEvent?.(ref, id, event);
+    },
+  });
+  /**
+   * Kimi или Qwen вышел (у Kimi журнал дочитан), и только потом решается итог. Сдано (`report`) — сбоя нет, с каким бы кодом CLI ни вышел:
+   * он выходит сразу после ответа на `report`, раньше, чем доска успевает это увидеть. `code` — `null`, если остановил хост.
+   */
+  async function settleOneTurnRun(ref: SessionRef, run: OwnRun, code: number | null): Promise<void> {
+    await run.kimi?.finish();
+    if (code === null) return;
+    const reported = await readMap(ref.projectPath, ref.workId)
+      .then(map => map.sessions.find(item => item.id === ref.sessionId)?.result ?? null, () => null);
+    if (reported !== null) return;
+    if (run.kimi === undefined) {
+      run.fault = run.qwen?.blocked === true ? NO_TOOLS : qwenExitFault(code, run.tail, signInRefused(run));
+      return;
+    }
+    // Путь копии длинный и вытеснил бы с карточки саму причину: файлы в ней — относительно корня.
+    const copy = ownFeeds.get(refKey(ref))?.kimiCwd;
+    run.fault = run.kimi.fault() ?? (code === 0 ? { kind: 'unreported' }
+      : signInRefused(run) ? { kind: 'sign-in' }
+        : { kind: 'exited', code, line: cliErrorLine(copy === undefined ? run.tail : run.tail.replaceAll(`${copy}/`, '')) });
+  }
 
   // Прерванные посреди хода на старте хоста (спека 10) — до согласия человека.
   let interruptedRefs: SessionRef[] = [];
@@ -936,6 +1103,25 @@ export function createSessionsService(
     // Токен приёмника живёт, пока жив процесс: `SessionEnd` приходит до выхода, позже хуков нет.
     hooks?.unregister(ref);
     feed.agent?.unregister(ref);
+    // Общая песочница: прокси закрывается вместе с запуском; метка самопроверки — отказ запуска с причиной (Р10).
+    const sandboxRun = ownSandboxRuns.get(key);
+    const ownRun = ownRuns.get(key);
+    if (ownRun !== undefined && ownRun.kimi === undefined && ownRun.qwen === undefined && cause === undefined) {
+      ownRun.fault = exit.exitCode === 0 ? null
+        : signInRefused(ownRun) ? { kind: 'sign-in' } : { kind: 'exited', code: exit.exitCode, line: cliErrorLine(ownRun.tail) };
+    }
+    // До слушателей `stop`: захват спрашивает `ownReapFailure` сразу после остановки.
+    if (exit.reap !== undefined && !exit.reap.ok) ownReapFailures.set(key, exit.reap.error);
+    if (sandboxRun !== undefined) {
+      ownSandboxRuns.delete(key);
+      void sandboxRun.finish(exit).then((reason) => {
+        if (reason === null) return;
+        host.log.warn('own sandbox run refused', { ref, reason });
+        host.broadcast('host.notice', {
+          kind: 'launch-failed', ref, text: `session ${ref.sessionId}: ${reason}`, at: new Date().toISOString(),
+        });
+      }, (error: unknown) => host.log.warn('own sandbox run did not finish cleanly', { ref, error: String(error) }));
+    }
     const done = (starting.get(key) ?? Promise.resolve())
       .then(async () => {
         // OpenCode: the server goes with its TUI (spec 4.2, Stop) — the last poll, then the group; never left behind.
@@ -943,6 +1129,7 @@ export function createSessionsService(
         await opencode?.stop(ref).catch((error: unknown) => {
           host.log.error('opencode server did not stop with its session', { ref, error: String(error) });
         });
+        if (ownRun?.kimi !== undefined || ownRun?.qwen !== undefined) await settleOneTurnRun(ref, ownRun, cause === undefined ? exit.exitCode : null);
         try {
           await finishExited(
             ref.projectPath,
@@ -953,9 +1140,10 @@ export function createSessionsService(
               signal: exit.signal ?? undefined,
             },
             // Лог берётся из индекса логов хоста: поиск по всей истории на выходе процесса (и на выключении хоста) не нужен.
-            { logFileOf: () => activity.logFile(ref) },
+            { logFileOf: () => activity.logFile(ref), logIndexOf: activity.ownLogIndex },
           );
         } finally {
+          await keepOwnFeed(ref, key);
           if (issuedGitGrant === true) await checkGit(ref);
           else if (issuedGitGrant === undefined) {
             const map = await readMap(ref.projectPath, ref.workId);
@@ -1175,7 +1363,9 @@ export function createSessionsService(
     let overLimit: string | null = null;
     let processStarted = false;
     let agentChannel: { url: string; token: string } | undefined;
+    let ownStartEnded: (() => void) | undefined;
     try {
+      refuseShuttingDown();
       const map = await timer.step('readMap', () => readMap(ref.projectPath, ref.workId));
       const session = map.sessions.find((candidate) => candidate.id === ref.sessionId);
       if (session === undefined) {
@@ -1233,6 +1423,23 @@ export function createSessionsService(
         throw new HostError('conflict', 'The Grok ACP runtime is unavailable.');
       }
 
+      // Общая песочница (задачи 12.4, 12.5): у записи провайдера есть адаптер — запуск только под ней и только при готовом
+      // допуске; без адаптера — путь этапа 11 побайтно. Непригодная запись (подмена команды, адрес) отказывает раньше.
+      if (isOwnSession(session)) {
+        const block = ownCopyBlock(entry, await providerVersionOf(session.provider));
+        if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
+      }
+      // Claude по подписке: токен агентов подключён — общий путь, нет — путь этапа 11 (12.11). Прочим сессиям токен не читается.
+      const claudeToken = isOwnSession(session) && ownCopyKind(entry) === 'subscription' && await readClaudeToken() !== null;
+      const sandboxAdapter = isOwnSession(session) ? ownSandboxAdapter(entry, feed.ownSandbox?.adapters, claudeToken) : undefined;
+      if (sandboxAdapter !== undefined) {
+        const problem = await ownSandboxProblem(feed.ownSandbox?.gate ?? OWN_SANDBOX_DEFAULT_GATE);
+        if (problem !== null) {
+          host.log.warn('own sandbox is unavailable, the run is refused', { ref, reason: problem.reason });
+          throw new HostError('bad_request', ownSandboxText(problem));
+        }
+      }
+
       // Первый запуск после замены: роль могла остаться чужой для провайдера (карта 0.32.0, замена 0.35.0) или каталог
       // ролей сменился между заменой и запуском. Та же проверка, что в `runSwitch`; роль чинится в карте до плана запуска.
       // Потерю read-only молча не чинит (спека 2026-11-12, 2.6–2.7): отказ называет выход, карта не тронута.
@@ -1281,7 +1488,8 @@ export function createSessionsService(
       // Нет согласия — карточка и `held`; есть — ключи доверия считаются ниже, уже после создания worktree.
       let trusted = false;
       // Qwen Code has folder trust off by default (Q10): no consent screen to replace.
-      if (byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
+      // Codex под общей песочницей (12.7) доверяет только папке копии, из своего `config.toml`: спрашивать не о чем.
+      if (sandboxAdapter === undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })) {
         trusted = await timer.step('trust', () => isTrusted(ref.projectPath));
         if (!trusted && feed.consents !== undefined) {
           const by = options.by ?? 'human';
@@ -1506,6 +1714,9 @@ export function createSessionsService(
       }
 
       const { hookUrl, codexHookCommand, packetBridge } = await timer.step('hooks', async () => {
+        // Codex под общей песочницей хуков не получает (им нужно доверие человека): сигналы — терминал и журнал.
+        // Kimi в режиме `-p` хуков не зовёт: сигналы — его журнал (`kimi-run.ts`).
+        if (sandboxAdapter?.signals === 'codex-bridge' || sandboxAdapter?.signals === 'kimi-wire') return { hookUrl: undefined, codexHookCommand: undefined, packetBridge: undefined };
         const url = await feedHookUrl(session.provider);
         const codexCommand = url !== undefined && byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })
           ? await feed.codexHookCommand?.() : undefined;
@@ -1555,6 +1766,9 @@ export function createSessionsService(
       const codexApprovals = byFamily(session.provider, { claude: false, codex: true, qwen: false, opencode: false, neutral: false })
         ? await timer.step('approvals', () => codexApprovalsFor(ref, session.provider))
         : undefined;
+      const directTools = sandboxAdapter?.signals === 'codex-bridge'
+        ? await timer.step('codex-tools', async () => ownCodexTool.direct(await findRunnerBinary(entry.runner.command, process.env), await providerVersionOf(session.provider)))
+        : undefined;
       const plan = await timer.step('plan', () => planFn(ref.projectPath, ref.workId, session, {
         channel: false,
         ...(entry.family === 'grok' ? { grokAcp: true as const } : {}),
@@ -1563,6 +1777,8 @@ export function createSessionsService(
         ...(projectMcp === undefined ? {} : { projectMcp }),
         ...(roleCatalog === undefined ? {} : { roleCatalog }),
         ...(hookUrl === undefined ? {} : { hookUrl }),
+        ...(sandboxAdapter === undefined ? {} : { ownSandbox: true as const }),
+        ...(directTools === false ? { ownToolsDeferred: true as const } : {}),
         ...(codexHookCommand === undefined ? {} : { codexHookCommand }),
         ...(packetBridge === undefined ? {} : { packetBridge }),
         ...(agentChannel === undefined ? {} : { agent: agentChannel }),
@@ -1606,7 +1822,8 @@ export function createSessionsService(
       // Папка своего провайдера и аккаунта подписки готовится перед каждым запуском, и resume тоже (спека своих
       // провайдеров 6.2, К17–К18; спека подписок 5.3): посев, ссылки, доверие к cwd сессии и, только у провайдера с
       // адресом, подтверждение ключа. Сбой — отказ запуска, не падение хоста.
-      const record = managedRecord(entry);
+      // Под общей песочницей дом CLI — в `state` (засев адаптера), папка провайдера не нужна и не трогается (12.5).
+      const record = sandboxAdapter === undefined ? managedRecord(entry) : undefined;
       if (record !== undefined) {
         try {
           // Шаги своих провайдеров идут по одному: два запуска одного провайдера не пишут его файл состояния
@@ -1639,7 +1856,7 @@ export function createSessionsService(
       }
       // История своего провайдера и аккаунта пишется в `<папка>/projects` (создана `prepareCustomProviderDir`): индекс
       // логов встаёт на неё наблюдателем до старта процесса (спека 5.6). Сбой наблюдателя запуск не отказывает.
-      if (isManagedEntry(entry) && entry.runner.configDir !== undefined) {
+      if (sandboxAdapter === undefined && isManagedEntry(entry) && entry.runner.configDir !== undefined) {
         try {
           activity.watchClaudeRoot(path.join(entry.runner.configDir, 'projects'));
         } catch (error) {
@@ -1653,7 +1870,10 @@ export function createSessionsService(
       if (isOwnSession(session)) {
         const block = ownCopyBlock(entry, await providerVersionOf(session.provider));
         if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
-        env = ownCopyEnv(process.env, plan.env);
+        // Claude с адресом: поверх — адрес и ключ провайдера (12.5); окружение хоста в них не участвует.
+        env = ownCopyEnv(process.env, ownCopyKind(entry) === 'address'
+          ? Object.fromEntries(Object.entries(providerLaunchEnv(entry, {}, plan.env, secret)).filter((pair): pair is [string, string] => pair[1] !== undefined))
+          : plan.env);
       }
       // Свой токен приёмника на каждый запуск (решение А): с ним HTTP-хуки из файла настроек находят
       // сессию. Только при `hookUrl` — без него в файле настроек HTTP-хуков нет, и токен не нужен.
@@ -1668,6 +1888,8 @@ export function createSessionsService(
           plan.providerSessionId ?? session.providerSessionId,
           session.provider,
           plan.env['PARLEY_AGENT_REVISION'],
+          // Общая песочница: журнал событий за процесс CLI пишет хост (`hook-journal.ts`).
+          ...(sandboxAdapter === undefined ? [] : [{ journal: true as const }]),
         );
       }
       let kimiBinding: KimiNativeBinding | undefined;
@@ -1743,6 +1965,74 @@ export function createSessionsService(
         args = plan.args.map((arg) => (arg === OPENCODE_SERVER_URL_SLOT ? url : arg));
         env[OPENCODE_PASSWORD_ENV] = server.password;
       }
+      // Общая песочница (задача 12.4): окружение и токен хуков готовы — папка `state`, вход, секреты, прокси, профиль и
+      // команда с обёрткой терминала. Сбой — отказ запуска с причиной, CLI не стартует.
+      let sandboxRun: OwnSandboxRun | undefined;
+      ownTokenRuns.delete(key);
+      if (sandboxAdapter !== undefined) {
+        // Читается заново: удалённый или заменённый за время подготовки токен действует уже на этот запуск.
+        const token = sandboxAdapter.token === true ? await readClaudeToken() : undefined;
+        if (token === null) {
+          if (hookUrl !== undefined) hooks?.unregister(ref);
+          throw new HostError('bad_request', hostText('ownTokenGone'));
+        }
+        const ownStart = new Promise<void>((resolve) => { ownStartEnded = resolve; });
+        ownStarts.add(ownStart);
+        void ownStart.then(() => ownStarts.delete(ownStart));
+        try {
+          refuseShuttingDown();
+          // Без хуков (Codex, Kimi) порт хоста нужен всё равно: через него идёт канал MCP.
+          const receiver = hookUrl ?? (sandboxAdapter.signals === 'http-hooks' || sandboxAdapter.signals === 'qwen-hook' ? undefined : hooks?.url() ?? undefined);
+          const port = receiver === undefined ? NaN : Number(new URL(receiver).port);
+          if (!Number.isInteger(port) || port <= 0) throw new Error('the shared sandbox needs the host hook receiver');
+          // Канал MCP и хуки — на одном порту хоста: профиль пускает наружу только его и прокси.
+          if (agentChannel !== undefined && Number(new URL(agentChannel.url).port) !== port) throw new Error('the agent channel and the hook receiver use different ports');
+          const workDir = workPaths(ref.projectPath, ref.workId).dir;
+          sandboxRun = await timer.step('own-sandbox', () => (feed.ownSandbox?.prepare ?? prepareOwnSandboxRun)({
+            adapter: sandboxAdapter, clonePath: session.workspace!.path, projectPath: ref.projectPath, hostPort: port,
+            inherited: process.env,
+            planEnv: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+            cli: command, args: [...sandboxAdapter.args, ...args],
+            ...(directTools === undefined ? {} : { directTools }),
+            ...(plan.ownMcp === undefined ? {} : { mcp: plan.ownMcp }),
+            ...(token === undefined ? {} : { token }),
+            ...(feed.ownLogins === undefined ? {} : { logins: feed.ownLogins }),
+            // Файл настроек и конфиг MCP сессии, код Parley для сервера MCP: CLI читает их изнутри песочницы.
+            extraRead: [path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`), ...parleyCodeRoots()],
+          }));
+        } catch (error) {
+          if (hookUrl !== undefined) hooks?.unregister(ref);
+          if (shuttingDown) {
+            await dropOwnPrepared(ref, session.workspace!.path);
+            refuseShuttingDown();
+          }
+          host.log.warn('own sandbox could not prepare the run', { ref, error: (error as Error).message });
+          const refusal = new HostError('bad_request', error instanceof OwnProjectFileError ? ownProjectFileText(error)
+            : error instanceof OwnLoginError ? ownLoginProblemText(entry, sandboxAdapter, error.problem)
+              : hostText('ownPrepareFailed'));
+          throw error instanceof OwnProjectFileError ? Object.assign(refusal, { cause: error }) : refusal;
+        }
+        command = sandboxRun.command;
+        args = sandboxRun.args;
+        env = sandboxRun.env;
+        ownSandboxRuns.set(key, sandboxRun);
+        // Лента — из `state` этого запуска: у Claude, Codex и Qwen её читает индекс логов, у Kimi — `kimi-run.ts`.
+        const root = sandboxAdapter.feedRoot({ state: sandboxRun.state, home: path.join(sandboxRun.state, STATE_HOME_DIR) });
+        const family = providerFamily(entry);
+        ownFeeds.set(key, { root, ...(family === 'claude' ? { unwatch: activity.watchOwnRoot(root) } : family === 'codex' ? { unwatch: activity.watchOwnRoot(root, ref) }
+          : family === 'qwen' ? { unwatch: activity.watchOwnRoot(root, 'qwen') } : {}),
+          ...(sandboxAdapter.signals === 'kimi-wire' ? { kimiCwd: sandboxRun.cwd } : {}) });
+        ownRuns.delete(key);
+        if (sandboxRun.signIn !== undefined) {
+          ownRuns.set(key, {
+            proxy: sandboxRun.proxy, signIn: sandboxRun.signIn, tail: '', startedAt: Date.now(), fault: null,
+            ...(sandboxAdapter.signals === 'kimi-wire' ? { kimi: watchOwnKimi(ref, path.dirname(root), sandboxRun.cwd) } : {}),
+            ...(sandboxAdapter.signals === 'qwen-hook' ? { qwen: { started: false, blocked: false, ...(sandboxRun.restoreProject === undefined ? {} : { restoreProject: sandboxRun.restoreProject }) } } : {}),
+          });
+        }
+        ownReapFailures.delete(key);
+        if (token !== undefined) ownTokenRuns.add(key);
+      }
       // `provider` — процессу не нужен, а хосту нужен: у codex состояние берётся из потока его терминала,
       // и ввод идёт своим порядком (спека комнат, 3.6).
       let handle: PtyHandle;
@@ -1816,16 +2106,20 @@ export function createSessionsService(
               if (stoppedWhileStarting.has(key) || closing.has(key)) throw new HostError('conflict', 'Grok startup was stopped.');
               grokConversationId = id;
               feed.grokJournal?.prepare(ref, { home, cwd, sessionId: id });
+              refuseShuttingDown();
               const terminal = pty.start(ref, unixGrok.launch);
               grokHomes.set(key, unixGrok);
               return track(terminal);
             }
           }
+          refuseShuttingDown();
           const spawned = pty.start(ref, {
             ...(grokOpened === undefined ? {} : { process: grokOpened.process }),
             ...(kimiBinding === undefined ? {} : { kimiNative: true }),
             // Сессия `own`: остановка — всей группой процессов (`PtyLaunch.killGroup`).
             ...(isOwnSession(session) ? { killGroup: true as const } : {}),
+            // Общая песочница: после группы хост добивает процессы этого запуска по его метке (Р9, `own-reaper.ts`).
+            ...(sandboxRun === undefined ? {} : { ownSandboxRunService: sandboxRun.runService }),
             command,
             args,
             cwd: kimiBinding?.cwd ?? plan.cwd,
@@ -1843,6 +2137,14 @@ export function createSessionsService(
           await unixGrok.dispose().catch(() => {});
         }
         if (kimiBinding !== undefined) { feed.kimiNative?.abort(ref); kimiClaims.delete(key); }
+        if (sandboxRun !== undefined) {
+          ownSandboxRuns.delete(key);
+          void ownRuns.get(key)?.kimi?.finish();
+          ownRuns.delete(key);
+          releaseOwnFeed(key);
+          await sandboxRun.finish({ exitCode: -1 }).catch(() => null);
+          if (shuttingDown) await dropOwnPrepared(ref, session.workspace!.path);
+        }
         if (previousGitGrant === undefined) gitWriteGrants.delete(key);
         else gitWriteGrants.set(key, previousGitGrant);
         if (hookUrl !== undefined) hooks?.unregister(ref);
@@ -1949,6 +2251,7 @@ export function createSessionsService(
       if (switchingId !== undefined && !switches.has(key)) await dropSwitch(ref, switchingId);
       throw error;
     } finally {
+      ownStartEnded?.();
       // Процесс не стартовал — токен канала никому не нужен.
       if (agentChannel !== undefined && !processStarted) feed.agent?.unregister(ref);
       // Отмена освобождает только свой ожидающий слот: резервы других сессий и прошлых поколений остаются.
@@ -3244,6 +3547,34 @@ export function createSessionsService(
   return {
     grokSetOwner,
     checkWorktreeGit,
+    ownReapFailure: (ref) => ownReapFailures.get(refKey(ref)) ?? null,
+    ownTokenRun: (ref) => ownTokenRuns.has(refKey(ref)),
+    ownRunFault(ref) {
+      const run = ownRuns.get(refKey(ref));
+      if (run === undefined) return null;
+      if (run.fault !== null || pty.get(ref) === undefined) return run.fault;
+      if (run.kimi !== undefined) {
+        return run.kimi.fault() ?? (!run.kimi.started() && Date.now() - run.startedAt >= OWN_FIRST_TURN_MS ? { kind: 'stalled' } : null);
+      }
+      if (run.qwen !== undefined) {
+        return run.qwen.blocked ? NO_TOOLS : qwenWaitFault(run.tail)
+          ?? (!run.qwen.started && Date.now() - run.startedAt >= OWN_FIRST_TURN_MS ? { kind: 'stalled' } : null);
+      }
+      const turn = activity.ownTurn(ref);
+      if (turn === 'none') return Date.now() - run.startedAt >= OWN_FIRST_TURN_MS ? { kind: 'stalled' } : null;
+      return turn === 'failed' && signInRefused(run) ? { kind: 'sign-in' } : null;
+    },
+    ownFirstTurn(ref) {
+      const run = ownRuns.get(refKey(ref))?.qwen;
+      if (run === undefined) return undefined;
+      run.started = true;
+      return {
+        async before() {
+          await run.restoreProject?.().catch((error: unknown) => host.log.warn('the project settings file was not restored in the own copy', { ref, error: String(error) }));
+        },
+        blocked() { run.blocked = true; },
+      };
+    },
     kimiControl, setKimiControl: kimiControl, kimiBlocksChat, bindKimiNative, kimiBootstrap,
     kimiUnloadTurnEnd: kimiUnloadRecovery.turnEnd,
     create,
@@ -3272,6 +3603,7 @@ export function createSessionsService(
       }
     },
     async stopAll() {
+      shuttingDown = true;
       const transfers = [...grokTransfers.values()];
       for (const transfer of transfers) transfer.cancelled = true;
       const running = Promise.all(
@@ -3284,7 +3616,7 @@ export function createSessionsService(
           }),
         ),
       );
-      await Promise.all([running, feed.grok?.shutdown(), ...transfers.map(transfer => transfer.done)]);
+      await Promise.all([running, feed.grok?.shutdown(), ...transfers.map(transfer => transfer.done), ownStartsEnded()]);
     },
     async collectInterrupted() {
       interruptedRefs = await findInterrupted(works.snapshot().entries, (ref) =>

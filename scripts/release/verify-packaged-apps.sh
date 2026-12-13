@@ -65,6 +65,15 @@ check_app() {
   [ -s "$resources/whisper/ggml-silero-v6.2.0.bin" ] || fail "$app has no VAD model (Contents/Resources/whisper/ggml-silero-v6.2.0.bin)"
   [ -s "$resources/whisper/LICENSE" ] || fail "$app has no Contents/Resources/whisper/LICENSE"
   [ -f "$resources/host/dist/main.js" ] || fail "$app has no host entry (Contents/Resources/host/dist/main.js)"
+  # Помощник добивания общей песочницы own (задача 12.6): без него запуск own в песочнице отказывает. Бинарь
+  # универсальный (один `out/host` на оба приложения) и подписан: срез своей архитектуры и подпись проверяются.
+  local reaper="$resources/host/dist/bin/parley-own-reaper"
+  [ -x "$reaper" ] || fail "$app has no own sandbox reaper (Contents/Resources/host/dist/bin/parley-own-reaper)"
+  case " $(lipo -archs "$reaper") " in
+    *" $lipo_arch "*) ;;
+    *) fail "$app: parley-own-reaper has no $lipo_arch slice" ;;
+  esac
+  codesign --verify --strict "$reaper" || fail "$app: parley-own-reaper is not signed"
 
   # Нативные файлы node-pty — своей архитектуры: проверка по заголовку Mach-O, а не только по имени каталога.
   for native in pty.node spawn-helper; do

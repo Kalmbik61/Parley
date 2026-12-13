@@ -15,11 +15,13 @@ import {
 import type { BoardItem, DispatchRow, WorkMap } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { SessionLive } from '../activity/activity-service.js';
-import type { HostText } from '../host-text.js';
+import { HostError } from '../errors.js';
+import { hostText, storedHostText, type HostText } from '../host-text.js';
 import type { CreateSessionInput, CreatedSession, LaunchOutcome } from '../sessions/sessions-service.js';
-import { captureCopy, makeCopy, publishBranch, removeCopy } from '../agents-copy/own-copy.js';
+import { OWN_SECRETS_FILE, OwnCopyError, captureCopy, makeCopy, publishBranch, removeCopy } from '../agents-copy/own-copy.js';
 import { createDispatchStore, type DispatchStore } from './dispatch-store.js';
 import { createBoardDispatcher, type OwnCopyIo } from './dispatcher.js';
+import type { OwnRunFault } from '../own-sandbox/run-fault.js';
 import { wireSigns } from './signs.js';
 
 const exec = promisify(execFile);
@@ -79,21 +81,26 @@ async function world() {
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-function dispatcherOf(w: World, options: { ownCopy?: Partial<OwnCopyIo>; store?: DispatchStore } = {}) {
+function dispatcherOf(w: World, options: { ownCopy?: Partial<OwnCopyIo>; store?: DispatchStore; ownProvider?: (provider: string) => Promise<void> } = {}) {
   const events: string[] = [];
   const created: CreateSessionInput[] = [];
   const notices: string[] = [];
   const activity = new Map<string, SessionLive>();
+  /** Сбой добивания общей песочницы по id сессии (`SessionsService.ownReapFailure`). */
+  const reapFailures = new Map<string, string>();
+  /** Итог запуска Codex по id сессии (`SessionsService.ownRunFault`). */
+  const runFaults = new Map<string, OwnRunFault>();
+  const tokenRuns = new Set<string>();
   /** Выход процесса заглушки: `close` ждёт его, как `pty.stop` ждёт `exit`. */
   const hooks = { exit: null as Deferred | null, onCreate: (input: CreateSessionInput): void => { void input; } };
-  let next = 900;
   const sessions = {
     create: vi.fn(async (input: CreateSessionInput): Promise<CreatedSession> => {
       events.push('create');
       created.push(input);
       hooks.onCreate(input);
       const session = addSession(w.work, { provider: input.provider, label: input.label, task: input.task });
-      session.id = `s-${next++}`;
+      // Карта общая у экземпляров диспетчера: номер не повторяется и после «перезапуска».
+      session.id = `s-${899 + w.work.sessions.length}`;
       return { projectPath: input.projectPath, workId: input.workId!, sessionId: session.id };
     }),
     launch: vi.fn(async (ref: SessionRef): Promise<LaunchOutcome> => {
@@ -140,6 +147,10 @@ function dispatcherOf(w: World, options: { ownCopy?: Partial<OwnCopyIo>; store?:
     activityOf: (ref) => activity.get(ref.sessionId),
     notify: (notice: { cardId: string; text: HostText }) => notices.push(notice.text.english),
     ownAgent: async (role) => role === ROLE,
+    ...(options.ownProvider === undefined ? {} : { ownProvider: options.ownProvider }),
+    ownReapFailure: (ref) => reapFailures.get(ref.sessionId) ?? null,
+    ownRunFault: (ref) => runFaults.get(ref.sessionId) ?? null,
+    ownTokenRun: (ref) => tokenRuns.has(ref.sessionId),
     ownCopy: {
       remove: async (input) => {
         events.push(`remove ${path.relative(w.copies, input.path)}`);
@@ -149,7 +160,7 @@ function dispatcherOf(w: World, options: { ownCopy?: Partial<OwnCopyIo>; store?:
     },
     now: w.now,
   });
-  return { dispatcher, sessions, events, created, notices, activity, hooks };
+  return { dispatcher, sessions, events, created, notices, activity, hooks, reapFailures, runFaults, tokenRuns };
 }
 type Run = ReturnType<typeof dispatcherOf>;
 
@@ -217,6 +228,25 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(w.card().state).toBe('review');
   });
 
+  it('запись провайдера не годится режиму own (адрес, 12.5) — failed с причиной ещё до копии; сбой DNS — повтор', async () => {
+    for (const [error, state] of [
+      [new HostError('bad_request', 'its address must be https on port 443'), 'failed'], [new Error('getaddrinfo EAI_AGAIN'), 'waiting'],
+    ] as const) {
+      const w = await world();
+      const run = dispatcherOf(w, { ownProvider: async () => { throw error; } });
+      const inserted = await run.dispatcher.delegate({
+        cardProjectPath: w.projectPath, workProjectPath: w.projectPath, cardId: 'b-012', workId: WORK,
+        target: { kind: 'role', role: ROLE }, provider: 'glm', model: null, worktree: true, trigger: 'run', start: 'now',
+      });
+      await run.dispatcher.tick();
+      const row = w.store.get(inserted.id)!;
+      expect(row.state).toBe(state);
+      if (state === 'failed') expect(row).toMatchObject({ reason: 'start-failed', detail: 'its address must be https on port 443' });
+      expect(run.created).toEqual([]);
+      expect(await exists(w.copies)).toBe(false);
+    }
+  });
+
   it('без изменений — done «Nothing changed», ветки нет', async () => {
     const w = await world();
     const run = dispatcherOf(w);
@@ -225,6 +255,43 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     await run.dispatcher.tick();
     expect(w.store.get(row.id)).toMatchObject({ state: 'done', detail: 'Nothing changed', branch: null, filesChanged: 0 });
     expect(await w.git('branch', '--list', 'agent/*')).toBe('');
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
+  it.each([
+    [{ kind: 'sign-in' }, 'sign-in', '', 'sign'],
+    [{ kind: 'limit' }, 'limit', '', 'limit'],
+    [{ kind: 'limit', line: 'Retrying in 240s (attempt 3/10): busy' }, 'limit', 'the agent hit its usage limit: Retrying in 240s (attempt 3/10): busy', 'attempt 3/10'],
+    [{ kind: 'exited', code: 1, line: 'required MCP servers failed to initialize: parley' }, 'start-failed',
+      'the agent CLI stopped with exit code 1 before it handed in the work: required MCP servers failed to initialize: parley', 'exit code 1'],
+    [{ kind: 'exited', code: 7, line: null }, 'start-failed', 'the agent CLI stopped with exit code 7 before it handed in the work', 'exit code 7'],
+    [{ kind: 'stalled' }, 'start-failed', 'the agent CLI started but never began the work; it may be waiting on a screen Parley does not know', 'never began'],
+  ] as const satisfies ReadonlyArray<readonly [OwnRunFault, string, string, string]>)('итог запуска CLI %j — failed: %s без повтора, копия удалена, карточка в Backlog (12.7)', async (fault, reason, detail, notice) => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, ref } = await startOwn(w, run);
+    // CLI вышел сам: сессия уснула раньше, чем пришёл тик.
+    if (fault.kind === 'exited') transitionSession(w.work, ref.sessionId, 'sleeping');
+    run.runFaults.set(ref.sessionId, fault);
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason, detail, attempts: 1 });
+    expect(run.notices.at(-1)).toContain(notice);
+    expect(w.card().state).toBe('backlog');
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+    w.advance(60 * 60_000);
+    await run.dispatcher.tick();
+    expect(run.created).toHaveLength(1);
+  });
+
+  it('токен Claude не принят (12.11): failed: sign-in, на карточке — что сделать; вопрос того же запуска текст не меняет', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, ref } = await startOwn(w, run);
+    run.tokenRuns.add(ref.sessionId);
+    run.activity.set(ref.sessionId, blocked('sign-in'));
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: 'sign-in', detail: expect.stringContaining('claude setup-token') });
+    expect(run.notices.at(-1)).toContain('connect the new token in Settings');
     expect(await exists(path.join(w.copies, row.id))).toBe(false);
   });
 
@@ -515,5 +582,291 @@ describe('диспетчер: запись own (задача 11.4)', () => {
     expect(w.store.get(inserted.id)!.state).toBe('cancelled');
     expect(run.sessions.create).not.toHaveBeenCalled();
     expect(await exists(path.join(w.copies, inserted.id))).toBe(false);
+  });
+});
+
+describe('диспетчер: причина отказа для карточки (задача 12.10)', () => {
+  it('своя фраза хранится ключом, чужая строка — как есть, фраза без перевода ключа не получает', async () => {
+    const cases = [
+      [new HostError('bad_request', hostText('agentOwnSandboxReaper')), 'agentOwnSandboxReaper'],
+      [new OwnCopyError('no-commit', hostText('ownCopyNoCommit', { project: '/p' })), 'ownCopyNoCommit'],
+      [new OwnCopyError('bad-input', 'Invalid base'), null],
+      [new HostError('bad_request', 'Some Parley phrase'), null],
+    ] as const;
+    for (const [error, key] of cases) {
+      const w = await world();
+      const run = dispatcherOf(w, { ownCopy: { make: async () => { throw error; } } });
+      const row = await run.dispatcher.delegate({
+        cardProjectPath: w.projectPath, workProjectPath: w.projectPath, cardId: 'b-012', workId: WORK,
+        target: { kind: 'role', role: ROLE }, provider: 'claude', model: null, worktree: true, trigger: 'run', start: 'now',
+      });
+      await run.dispatcher.tick();
+      const after = w.store.get(row.id)!;
+      expect(after.detail).toBe(error.message);
+      expect(after.detailText?.key ?? null).toBe(key);
+    }
+  });
+
+  it('сбой захвата: своя фраза — ключом и значениями, перевод собирается из записи', async () => {
+    const w = await world();
+    const run = dispatcherOf(w, { ownCopy: { capture: async () => { throw new OwnCopyError('copy-replaced', hostText('ownCopyGone', { name: 'clone' })); } } });
+    const { row, ref } = await startOwn(w, run);
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    const failed = w.store.get(row.id)!;
+    expect(failed).toMatchObject({ state: 'failed', reason: 'capture-failed', detailText: { key: 'ownCopyGone', values: { name: 'clone' } } });
+    expect(storedHostText(failed.detailText)!.in('ru')).toBe('пропала папка копии clone');
+  });
+});
+
+describe('диспетчер: папка state и секреты общей песочницы (задача 12.4)', () => {
+  const stateOf = (clone: string) => path.join(path.dirname(clone), 'state');
+  /** Запись own, чей запуск шёл под общей песочницей: `state/home` с файлом CLI создаёт `prepareOwnSandboxRun`, не копия. */
+  async function startShared(w: World, run: Run) {
+    const started = await startOwn(w, run);
+    expect(await exists(stateOf(started.clone))).toBe(false);
+    await fs.mkdir(path.join(stateOf(started.clone), 'home'), { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(stateOf(started.clone), 'home', '.cli-state'), 'x\n');
+    return started;
+  }
+
+  it('state запуска удаляется после done', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, clone, ref } = await startShared(w, run);
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)!.state).toBe('done');
+    expect(await exists(stateOf(clone))).toBe(false);
+  });
+
+  it('state удаляется после failed (предел времени) и после cancelled', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const failed = await startShared(w, run);
+    w.advance(OWN_COPY_MAX_MINUTES * 60_000);
+    await run.dispatcher.tick();
+    expect(w.store.get(failed.row.id)!.state).toBe('failed');
+    expect(await exists(stateOf(failed.clone))).toBe(false);
+
+    const w2 = await world();
+    const run2 = dispatcherOf(w2);
+    const cancelled = await startShared(w2, run2);
+    delete w2.card().taken;
+    w2.card().state = 'backlog';
+    run2.dispatcher.cardChanged(w2.projectPath, 'b-012');
+    await vi.waitFor(() => expect(w2.store.get(cancelled.row.id)!.state).toBe('cancelled'));
+    await vi.waitFor(async () => expect(await exists(stateOf(cancelled.clone))).toBe(false));
+  });
+
+  it('после перезапуска хоста state завершённой записи удаляется (sweepCopies), живой — остаётся', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, clone } = await startShared(w, run);
+    await (dispatcherOf(w)).dispatcher.recover();
+    expect(await exists(stateOf(clone))).toBe(true);
+    w.store.update(row.id, { state: 'failed', reason: 'time-limit' });
+    await (dispatcherOf(w)).dispatcher.recover();
+    expect(await exists(stateOf(clone))).toBe(false);
+  });
+
+  it('после перезапуска хоста процессы прошлого добиваются до захвата и до удаления; пережили — копия не захватывается', async () => {
+    const w = await world();
+    const first = dispatcherOf(w, { ownCopy: { capture: async () => { throw new Error('busy'); } } });
+    const { row, clone, ref } = await startOwn(w, first);
+    reportDone(w, ref);
+    await first.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'capturing' });
+    first.dispatcher.stop();
+
+    const record = path.dirname(path.dirname(clone));
+    const reaped: string[] = [];
+    const second = dispatcherOf(w, { ownCopy: { reap: async dir => { reaped.push(dir); return '1 sandbox process(es) left'; }, capture: async () => { throw new Error('must not capture'); } } });
+    await second.dispatcher.recover();
+    expect(reaped).toEqual([record]);
+    await second.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: 'capture-failed', detail: expect.stringContaining('outlived the stop') });
+
+    // Запуски, начатые этим же хостом, восстановление не трогает.
+    const w2 = await world();
+    const own = dispatcherOf(w2, { ownCopy: { reap: async dir => { reaped.push(dir); return null; } } });
+    await startOwn(w2, own);
+    await own.dispatcher.recover();
+    expect(reaped).toEqual([record]);
+  });
+
+  it('отметка о выживших — у попытки: «Начать снова» доходит до ветки', async () => {
+    const w = await world();
+    const first = dispatcherOf(w, { ownCopy: { capture: async () => { throw new Error('busy'); } } });
+    const { row, ref } = await startOwn(w, first);
+    reportDone(w, ref);
+    await first.dispatcher.tick();
+    first.dispatcher.stop();
+
+    const second = dispatcherOf(w, { ownCopy: { reap: async () => 'the reaper timed out' } });
+    await second.dispatcher.recover();
+    await second.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'failed', reason: 'capture-failed', detail: expect.stringContaining('outlived the stop') });
+
+    await second.dispatcher.retry(row.id);
+    w.advance(60 * 60_000);
+    await second.dispatcher.tick();
+    const again = w.store.get(row.id)!;
+    expect(again).toMatchObject({ state: 'running', attempts: 2 });
+    await fs.writeFile(path.join(again.copyPath!, 'fix.txt'), 'fixed\n');
+    reportDone(w, { ...ref, sessionId: again.runRef!.split('/')[1]! });
+    await second.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', branch: 'agent/b-012-2' });
+  });
+
+  it('попытку с выжившими восстановление вернуло в очередь — новый старт берёт другую папку и доходит до ветки', async () => {
+    const w = await world();
+    const first = dispatcherOf(w);
+    const { row, ref } = await startOwn(w, first);
+    first.dispatcher.stop();
+    w.work.sessions = [];
+    w.store.update(row.id, { state: 'starting' });
+
+    const second = dispatcherOf(w, { ownCopy: { reap: async () => 'the reaper timed out' } });
+    await second.dispatcher.recover();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'waiting', attempts: 0 });
+    await second.dispatcher.tick();
+    w.advance(60 * 60_000);
+    await second.dispatcher.tick();
+    const again = w.store.get(row.id)!;
+    expect(again).toMatchObject({ state: 'running', attempts: 2 });
+    expect(again.copyPath).not.toBe(row.copyPath);
+    await fs.writeFile(path.join(again.copyPath!, 'fix.txt'), 'fixed\n');
+    reportDone(w, { ...ref, sessionId: again.runRef!.split('/')[1]! });
+    await second.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', branch: 'agent/b-012-2' });
+  });
+
+  it('незапущенная сессия прошлого хоста: сначала добиты остатки, потом подъём; поднятое не тронуто и доходит до ветки', async () => {
+    const w = await world();
+    const first = dispatcherOf(w);
+    // Прошлый хост упал между `create` и `launch`: сессия в карте ждёт, копия на диске.
+    first.sessions.launch.mockImplementationOnce(() => new Promise<never>(() => {}));
+    const inserted = await first.dispatcher.delegate({
+      cardProjectPath: w.projectPath, workProjectPath: w.projectPath, cardId: 'b-012', workId: WORK,
+      target: { kind: 'role', role: ROLE }, provider: 'claude', model: null, worktree: true, trigger: 'run', start: 'now',
+    });
+    void first.dispatcher.tick();
+    await vi.waitFor(() => expect(first.sessions.launch).toHaveBeenCalled());
+    first.dispatcher.stop();
+    expect(w.store.get(inserted.id)!.state).toBe('starting');
+
+    const order: string[] = [];
+    const second = dispatcherOf(w, { ownCopy: { reap: async () => { order.push(`reap, live: ${second.events.some(event => event.startsWith('launch'))}`); return null; } } });
+    await second.dispatcher.recover();
+    expect(order).toEqual(['reap, live: false']);
+    expect(second.events).toEqual([expect.stringMatching(/^launch /)]);
+    const row = w.store.get(inserted.id)!;
+    expect(row.state).toBe('running');
+    expect(await exists(row.copyPath!)).toBe(true);
+    // Поднятая запись — уже этого хоста.
+    await second.dispatcher.recover();
+    expect(order).toHaveLength(1);
+
+    await fs.writeFile(path.join(row.copyPath!, 'fix.txt'), 'fixed\n');
+    reportDone(w, { projectPath: w.projectPath, workId: WORK, sessionId: row.runRef!.split('/')[1]! });
+    await second.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', branch: 'agent/b-012-1' });
+  });
+
+  it('запись, которую восстановление вернуло в очередь: остатки добиты, папка копии удалена', async () => {
+    const w = await world();
+    const first = dispatcherOf(w);
+    const { row } = await startOwn(w, first);
+    first.dispatcher.stop();
+    w.work.sessions = [];
+    w.store.update(row.id, { state: 'starting' });
+    const reaped: string[] = [];
+    const second = dispatcherOf(w, { ownCopy: { reap: async dir => { reaped.push(dir); return null; } } });
+    await second.dispatcher.recover();
+    expect(w.store.get(row.id)!.state).toBe('waiting');
+    expect(reaped).toEqual([path.join(w.copies, row.id)]);
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
+  it('ветка с секретом из state не публикуется: failed сразу, причина на карточке, копия удалена', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, clone, ref } = await startShared(w, run);
+    const secret = 'sk-test-0123456789abcdefghijklmnop';
+    // Так хост кладёт секреты запуска: файл в папке попытки, рядом с копией и state (`prepareOwnSandboxRun`).
+    await fs.writeFile(path.join(path.dirname(clone), OWN_SECRETS_FILE), `${secret}\n`, { mode: 0o600 });
+    await fs.writeFile(path.join(stateOf(clone), 'home', 'auth.json'), JSON.stringify({ token: secret }));
+    await fs.mkdir(path.join(clone, 'src'));
+    await fs.writeFile(path.join(clone, 'src', 'leak.ts'), `export const token = '${secret}';\n`);
+    await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    const failed = w.store.get(row.id)!;
+    expect(failed).toMatchObject({ state: 'failed', reason: 'capture-failed' });
+    expect(failed.detail).toBe('The branch was not published: the changes contain a secret of this run (src/leak.ts).');
+    expect(failed.detail).not.toContain(secret);
+    expect(await w.git('branch', '--list', 'agent/*')).toBe('');
+    expect(await w.git('for-each-ref', 'refs/parley/')).toBe('');
+    expect(run.notices.at(-1)).toContain('contain a secret of this run');
+    expect(run.notices.join('\n')).not.toContain(secret);
+    expect(w.card().state).toBe('backlog');
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
+  it('корень копии подменён ссылкой наружу — failed сразу, причина на карточке, ветки нет, папка вне цела', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, clone, ref } = await startShared(w, run);
+    const outside = path.join(path.dirname(w.copies), 'humanhome');
+    await fs.mkdir(path.join(outside, '.ssh'), { recursive: true });
+    await fs.writeFile(path.join(outside, '.ssh', 'id_fixture'), 'PRIVATE FIXTURE KEY\n');
+    await fs.rename(clone, path.join(stateOf(clone), 'real-clone'));
+    await fs.symlink(outside, clone);
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({
+      state: 'failed', reason: 'capture-failed', detail: 'The copy was not captured: its folder clone was replaced by a link or a file.',
+    });
+    expect(run.notices.at(-1)).toContain('replaced by a link');
+    expect(await w.git('branch', '--list', 'agent/*')).toBe('');
+    expect(w.card().state).toBe('backlog');
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+    expect(await fs.readFile(path.join(outside, '.ssh', 'id_fixture'), 'utf8')).toBe('PRIVATE FIXTURE KEY\n');
+  });
+
+  it('процессы песочницы пережили остановку (12.6b): failed сразу, причина на карточке, захвата и ветки нет, копия удалена', async () => {
+    const w = await world();
+    const captured: string[] = [];
+    const run = dispatcherOf(w, { ownCopy: { capture: async (input) => { captured.push(input.clonePath); return captureCopy(input); } } });
+    const { row, clone, ref } = await startShared(w, run);
+    await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
+    // Итог добивания известен после выхода процесса: остановка в `close` его и записывает.
+    run.sessions.close.mockImplementationOnce(async (stopped: SessionRef) => {
+      run.events.push(`stop ${stopped.sessionId}`);
+      run.reapFailures.set(stopped.sessionId, '1 sandbox process(es) left after all passes');
+    });
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    const failed = w.store.get(row.id)!;
+    expect(failed).toMatchObject({ state: 'failed', reason: 'capture-failed', branch: null });
+    expect(failed.detail).toBe('processes of the sandbox outlived the stop; the copy was not captured');
+    expect(captured).toEqual([]);
+    expect(await w.git('branch', '--list', 'agent/*')).toBe('');
+    expect(await w.git('for-each-ref', 'refs/parley/')).toBe('');
+    expect(run.notices.at(-1)).toContain('outlived the stop');
+    expect(w.card().state).toBe('backlog');
+    expect(await exists(path.join(w.copies, row.id))).toBe(false);
+  });
+
+  it('без секрета в изменениях ветка публикуется как обычно', async () => {
+    const w = await world();
+    const run = dispatcherOf(w);
+    const { row, clone, ref } = await startShared(w, run);
+    await fs.writeFile(path.join(path.dirname(clone), OWN_SECRETS_FILE), 'sk-test-0123456789abcdefghijklmnop\n', { mode: 0o600 });
+    await fs.writeFile(path.join(clone, 'fix.txt'), 'fixed\n');
+    reportDone(w, ref);
+    await run.dispatcher.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'done', branch: 'agent/b-012-1', filesChanged: 1 });
   });
 });

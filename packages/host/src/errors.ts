@@ -12,7 +12,8 @@ export class HostError extends Error {
   readonly code: ErrorCode;
   readonly data?: Record<string, unknown>;
 
-  private readonly display?: HostText;
+  /** Собственный текст Parley; нет — сообщение дано строкой. */
+  readonly display?: HostText;
 
   constructor(code: ErrorCode, message: string | HostText, data?: Record<string, unknown>) {
     super(typeof message === 'string' ? message : message.english);

@@ -19,7 +19,7 @@ vi.mock('./board-actions.js', () => actions);
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('sonner', () => ({ toast }));
 
-let bridge = { call: vi.fn(), on: vi.fn() };
+let bridge = { call: vi.fn(), on: vi.fn(() => () => {}) };
 const snap = (path: string, items: Partial<BacklogRow>[]): BacklogSnapshot => ({
   projectPath: path, sharedProjectPath: path, version: 'v1', file: { relativePath: '.parley/backlog.md', exists: true }, rule: 'problems',
   diagnostics: [], suggestions: [],
@@ -35,7 +35,7 @@ const titleField = (): Element | null => document.querySelector('[data-card-fiel
 beforeEach(() => {
   Object.values(actions).forEach(fn => fn.mockClear());
   toast.mockClear();
-  bridge = { call: vi.fn(), on: vi.fn() };
+  bridge = { call: vi.fn(), on: vi.fn(() => () => {}) };
   focus.applyFocusTarget.mockClear();
   useWorksStore.setState({ entries: [] });
   useActivityStore.setState({ byRef: {} });

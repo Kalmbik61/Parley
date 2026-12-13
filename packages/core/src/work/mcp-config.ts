@@ -76,6 +76,8 @@ export interface McpConfigParams {
   agent?: AgentChannel;
   /** Id сессии в карте — переменная `PARLEY_SESSION_ID` (и прежняя `HARNAS_SESSION_ID`). */
   sessionId: string;
+  /** Codex: без этого сервера не начинать (`required`); только сессия `own` под общей песочницей. */
+  required?: true;
   /** Чем запускать сервер; по умолчанию node и скрипт сервера по абсолютному пути. */
   command?: string;
   /**
@@ -182,6 +184,11 @@ export const tomlString = (value: string): string =>
  */
 export const CODEX_MCP_STARTUP_TIMEOUT_SEC = 30;
 export const CODEX_MCP_TOOL_TIMEOUT_SEC = 30 * 60 + 60;
+/**
+ * Срок запуска сервера у сессии `own` (задача 12.7): там он обязателен, и Codex ждёт его до первого запроса модели. Не
+ * поднялся — CLI выходит с кодом 1 вместо запуска без `report`.
+ */
+export const OWN_CODEX_MCP_STARTUP_TIMEOUT_SEC = 15;
 
 /**
  * Через сколько миллисекунд Claude Code переводит долгий вызов MCP в фон (по умолчанию 120 с): `wait_for`
@@ -256,8 +263,8 @@ export function codexMcpOverride(params: McpConfigParams): string {
   const args = `[${launch.args.map(tomlString).join(',')}]`;
   return (
     `mcp_servers.${MCP_SERVER_NAME}={command=${tomlString(launch.command)},args=${args},env=${env},` +
-    `default_tools_approval_mode="approve",` +
-    `startup_timeout_sec=${CODEX_MCP_STARTUP_TIMEOUT_SEC},tool_timeout_sec=${CODEX_MCP_TOOL_TIMEOUT_SEC}}`
+    `default_tools_approval_mode="approve",${params.required === true ? 'required=true,' : ''}` +
+    `startup_timeout_sec=${params.required === true ? OWN_CODEX_MCP_STARTUP_TIMEOUT_SEC : CODEX_MCP_STARTUP_TIMEOUT_SEC},tool_timeout_sec=${CODEX_MCP_TOOL_TIMEOUT_SEC}}`
   );
 }
 

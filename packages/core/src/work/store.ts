@@ -59,6 +59,8 @@ export interface WorkPaths {
   context: string;
   /** Хуки Claude Code для сессий работы (`--settings`), один файл на работу. */
   settings: string;
+  /** Ленты завершённых запусков общей песочницы `own`: `<сессия>/…`, перенесены хостом до удаления `state` (Р4, задача 12.5б). */
+  ownFeed: string;
 }
 
 /** Раскладка работы на диске (спецификация, раздел 2) в каталоге состояния проекта (`stateDir`). */
@@ -75,6 +77,7 @@ export function workPaths(projectPath: string, workId: string): WorkPaths {
     limits: path.join(dir, LIMITS_DIR),
     context: path.join(dir, CONTEXT_DIR),
     settings: path.join(dir, 'settings.json'),
+    ownFeed: path.join(dir, 'own-feed'),
   };
 }
 
@@ -791,6 +794,7 @@ export async function deleteSessionFiles(
     contextFile(paths.dir, sessionId),
   ];
   await Promise.all(files.map((file) => rm(file, { force: true })));
+  await rm(path.join(paths.ownFeed, sessionId), { recursive: true, force: true });
   const archive = await kimiArchiveDirectory(projectPath, workId, sessionId);
   if (archive !== undefined) await rm(archive, { recursive: true, force: true });
 }

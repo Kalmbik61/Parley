@@ -19,8 +19,12 @@ import {
   isValidCustomProviderId,
   codexLogId,
   codexSource,
+  buildCodexIndex,
+  discoverCodexSessions,
   defaultCodexRoot,
   qwenSource,
+  buildQwenIndex,
+  discoverQwenSessions,
   defaultQwenRoot,
   isQwenTranscriptPath,
   qwenBindingHolds,
@@ -54,6 +58,7 @@ import {
   byFamily,
 } from '@parley/core';
 import type { HistoryLog } from '../feed/feed-history.js';
+import { createOwnFeedReader } from '../own-sandbox/feed-reader.js';
 import { hostPaths } from '../paths.js';
 import { readHostVersion } from '../version.js';
 import { LOG_INDEX_CACHE_FILE, loadLogIndexCache, saveLogIndexCache, type LogIndexCacheEntry } from './log-index-cache.js';
@@ -120,6 +125,29 @@ export interface LogIndex {
    */
   watchClaudeRoot(root: string): void;
   /**
+   * Следить за лентой запуска общей песочницы `own` (задача 12.5): корень внутри `state`, его пишет агент, поэтому файл
+   * читается только через `createOwnFeedReader`, а подагенты (их у сессии `own` нет) не ищутся. Ответ снимает наблюдение и забывает
+   * файлы корня: `state` удаляется вместе с копией.
+   */
+  watchOwnRoot(root: string, family?: 'claude' | 'codex' | 'qwen'): () => void;
+  /**
+   * Свежий индекс живой ленты запуска `own`, к которой привязана сессия; `null` — прочесть нельзя. `undefined` — сессия
+   * обычная, её журнал можно открывать по пути.
+   */
+  ownLogIndex(session: WorkSession): Promise<SessionIndex | null> | undefined;
+  /**
+   * Разговор запуска `own` у Codex: самый ранний корневой тред его ленты или `null`. Корень свой у каждого запуска, поэтому
+   * угадывать по папке и времени среди журналов человека не нужно.
+   */
+  ownCodexThread(root: string): SessionIndex | null;
+  /**
+   * Лента завершённого запуска общей песочницы, перенесённая хостом в папку работы (12.5б): файлы больше не меняются,
+   * поэтому читаются один раз, без наблюдателя. После перезапуска их находит `start()` (`LogIndexRoots.ownFeedRoots`).
+   */
+  addOwnFeed(root: string): Promise<void>;
+  /** Корни лент общей песочницы: живые запуски под наблюдением и перенесённые ленты завершённых. */
+  ownRoots(): string[];
+  /**
    * Перечитать один rollout-файл Codex и влить в индекс — как событие наблюдателя. На macOS `fs.watch` дозаписи
    * Codex не доставляет, поэтому `codex-log-poll.ts` зовёт это по опросу. Ошибку чтения (кроме «файла нет»)
    * не глотаем, а отдаём вызывающему: поллер ловит её сам и пробует на следующем проходе, как `onError` наблюдателя.
@@ -173,7 +201,11 @@ export interface LogIndexOptions {
 }
 
 /** Корни истории: к основным добавляются корни своих провайдеров (по умолчанию — найденные на диске). */
-export type LogIndexRoots = MetricsRoots & { customRoots?: () => string[] };
+export type LogIndexRoots = MetricsRoots & {
+  customRoots?: () => string[];
+  /** Перенесённые ленты запусков общей песочницы `own` (`ownFeedRoots`); без функции их нет. */
+  ownFeedRoots?: () => Promise<string[]>;
+};
 
 export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptions = {}): LogIndex {
   // Свои корни по умолчанию читаются с диска, только если основной корень не подменён (тесты и E2E уводят хост от истории человека).
@@ -185,12 +217,40 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   const claudeRoots = new Set<string>([mainRoot]);
   /** Наблюдатели корней, добавленных `watchClaudeRoot` после старта. */
   const extraWatchers: SessionWatcher[] = [];
+  const ownWatchers = new Map<string, SessionWatcher>();
+  /** Перенесённые ленты завершённых запусков `own`. */
+  const ownFeeds = new Set<string>();
+  const claudeRootOf = (file: string): string =>
+    [...claudeRoots, ...ownFeeds].find((known) => file.startsWith(known + path.sep)) ?? mainRoot;
+  /** Корни живых лент за всё время работы: чтение, начатое до снятия наблюдения, не станет чтением обычного файла. */
+  const ownLive = new Map<string, 'claude' | 'codex' | 'qwen'>();
+  const ownRootOf = (file: string): string | undefined => [...ownLive.keys()].find((root) => file.startsWith(root + path.sep));
+  const inOwnRoot = (file: string): boolean => ownRootOf(file) !== undefined;
+  /** Перенесённая лента завершённого запуска: чья она, видно по файлам — `rollout-*` пишет только Codex, `<папка>/chats/` — только Qwen. */
+  const ownFeedIndex = async (root: string, reuse?: IndexReuse): Promise<SessionIndex[]> =>
+    (await discoverCodexSessions(root)).some(({ file }) => path.basename(file).startsWith('rollout-'))
+      ? buildCodexIndex(root, building.signal, reuse)
+      : (await discoverQwenSessions(root)).length > 0 ? buildQwenIndex(root, building.signal, reuse)
+        : buildIndex(root, adapterV1, building.signal, reuse);
   let started = false;
   const timelineCacheSize = options.timelineCacheSize ?? USAGE_TIMELINE_CACHE_SIZE;
   const subagentTtlMs = options.subagentTtlMs ?? SUBAGENT_DISCOVERY_TTL_MS;
   const now = options.now ?? Date.now;
   // Один индексатор на наблюдатель и опрос Codex: живой лог дочитывается с места, а не читается целиком.
   const indexer = options.indexer ?? createSessionIndexer();
+  const ownReader = createOwnFeedReader(ownRootOf);
+  const ownIndexer = createSessionIndexer({ reader: ownReader });
+  /** Индекс файла живой ленты `own`; `null` — файла нет или читать его нельзя. */
+  const readOwn = async (root: string, file: string): Promise<SessionIndex | null> => {
+    const family = ownLive.get(root);
+    try {
+      return await (family === 'codex' ? ownIndexer.codex(file) : family === 'qwen' ? ownIndexer.qwen(file)
+        : ownIndexer.claude(file, root, { subagents: [] }));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  };
   /**
    * Записи по файлу в порядке перечитывания (Map помнит порядок вставки): из файлов с одним id побеждает перечитанный
    * последним — как раньше в списке `sessions`, где изменившийся файл уходил в конец.
@@ -227,9 +287,9 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   const isCodexRoot = (session: SessionIndex | undefined): session is SessionIndex => {
     if (session?.provider !== 'codex' || session.spawned === true || session.parentId !== undefined ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(session.id)) return false;
-    const relative = path.relative(codexRoot, session.file);
-    return !path.isAbsolute(relative) && !relative.startsWith('..') &&
-      /^rollout-.*\.jsonl$/.test(path.basename(relative));
+    const inside = [codexRoot, ...ownWatchers.keys(), ...ownFeeds].some((root) => session.file.startsWith(root + path.sep));
+    return inside &&
+      /^rollout-.*\.jsonl$/.test(path.basename(session.file));
   };
 
   const linkParent = (session: SessionIndex): void => {
@@ -367,7 +427,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
     if (running !== undefined) return running;
     const run = (async (): Promise<UsageTimeline> => {
       try {
-        const next = await extendUsageTimeline(timelines.get(file) ?? null, file, family, options.reader);
+        const next = await extendUsageTimeline(timelines.get(file) ?? null, file, family, inOwnRoot(file) ? ownReader : options.reader);
         timelines.delete(file);
         timelines.set(file, next);
         if (timelines.size > timelineCacheSize) timelines.delete(timelines.keys().next().value as string);
@@ -383,6 +443,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
   /** Подагенты Claude по главному файлу: `discoverSession` ходит по каталогам, поэтому раз в TTL. */
   const subagentCache = new Map<string, { at: number; subagents: DiscoveredSubagent[] }>();
   const subagentsOf = async (file: string, root: string): Promise<DiscoveredSubagent[]> => {
+    if (inOwnRoot(file)) return [];
     const cached = subagentCache.get(file);
     if (cached !== undefined && now() - cached.at < subagentTtlMs) return cached.subagents;
     const { subagents } = await discoverSession(file, root);
@@ -411,6 +472,12 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
 
   async function reindex(file: string): Promise<void> {
     if (stopped) return;
+    const ownRoot = ownRootOf(file);
+    if (ownRoot !== undefined) {
+      const own = await readOwn(ownRoot, file);
+      if (!stopped) applyChange(own === null ? { kind: 'removed', file } : { kind: 'updated', file, session: own });
+      return;
+    }
     let session: SessionIndex;
     try {
       // A Qwen transcript is never read as a Codex rollout.
@@ -468,6 +535,11 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
       const builtRoots = new Set<string>([mainRoot]);
       try {
         built = await buildAllSessions({ ...roots, qwenRoot, signal: building.signal, ...(reuse === undefined ? {} : { reuse }) });
+        // Перенесённые ленты `own`: без наблюдателей. Их список не прочитался — истории они не мешают.
+        for (const root of await (roots.ownFeedRoots?.() ?? Promise.resolve([])).catch(() => [])) {
+          ownFeeds.add(root);
+          built = [...built, ...(await ownFeedIndex(root, reuse))];
+        }
         // Корни своих провайдеров — только Claude-формат; Codex в общем списке уже один раз.
         // Цикл ловит и корни, появившиеся за время самой сборки: после последней проверки `await` нет.
         for (let pending = unbuiltRoots(builtRoots); pending.length > 0; pending = unbuiltRoots(builtRoots)) {
@@ -528,6 +600,44 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
         }),
       );
     },
+    watchOwnRoot(root, family = 'claude') {
+      if (stopped || ownWatchers.has(root)) return () => {};
+      ownLive.set(root, family);
+      const own = watchSessions((change) => {
+        // Список истории ещё строится: `start()` оставит запись, а не сотрёт её вместе с прежними.
+        if (!started && change.kind === 'updated') foregroundDuringBuild.add(change.file);
+        applyChange(change);
+      }, [{
+        ...(family === 'codex' ? codexSource(root, ownIndexer) : family === 'qwen' ? qwenSource(root, ownIndexer) : claudeSource(root, undefined, ownIndexer)),
+        index: (file) => readOwn(root, file),
+      }], { minIntervalMs: LIVE_REINDEX_MIN_INTERVAL_MS, onError: () => {} });
+      ownWatchers.set(root, own);
+      return () => {
+        if (ownWatchers.get(root) !== own) return;
+        own.close();
+        ownWatchers.delete(root);
+        for (const file of [...byFile.keys()]) if (file.startsWith(root + path.sep)) applyChange({ kind: 'removed', file });
+      };
+    },
+    ownLogIndex(session) {
+      const file = indexOf(session)?.file;
+      const root = file === undefined ? undefined : ownRootOf(file);
+      return file === undefined || root === undefined ? undefined : readOwn(root, file);
+    },
+    async addOwnFeed(root) {
+      if (stopped) return;
+      ownFeeds.add(root);
+      for (const session of await ownFeedIndex(root)) {
+        if (!started) foregroundDuringBuild.add(session.file);
+        applyChange({ kind: 'updated', file: session.file, session });
+      }
+    },
+    ownCodexThread(root) {
+      const threads = [...byFile.values()].filter((session) => session.file.startsWith(root + path.sep) && isCodexRoot(session));
+      threads.sort((a, b) => path.basename(a.file).localeCompare(path.basename(b.file)));
+      return threads[0] ?? null;
+    },
+    ownRoots: () => [...ownWatchers.keys(), ...ownFeeds],
     index: indexOf,
     historyLog({ provider, providerSessionId: id, qwenTranscript }) {
       if (id === null) return null;
@@ -608,7 +718,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
         return remember(key, withDescendants(own, descendants));
       }
       // Корень файла — тот из известных, внутри которого он лежит (у своего провайдера он свой).
-      const root = [...claudeRoots].find((known) => found.file.startsWith(known + path.sep)) ?? mainRoot;
+      const root = claudeRootOf(found.file);
       const subagents = await subagentsOf(found.file, root);
       const excluded = excludeIds === undefined || excludeIds.size === 0 ? '' : [...excludeIds].sort().join(',');
       const key = `claude\u0000${JSON.stringify(windows)}\u0000${excluded}\u0000${await signature([found.file, ...subagents.map((agent) => agent.file)])}`;
@@ -627,7 +737,7 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
     async idsIn(session, windows) {
       const found = indexOf(session);
       if (found === undefined || found.provider === 'codex' || found.provider === 'qwen') return undefined;
-      const root = [...claudeRoots].find((known) => found.file.startsWith(known + path.sep)) ?? mainRoot;
+      const root = claudeRootOf(found.file);
       const subagents = await subagentsOf(found.file, root);
       const parent = await timelineOf(found.file, 'claude');
       const children: SubagentTimeline[] = [];
@@ -664,6 +774,8 @@ export function createLogIndex(roots: LogIndexRoots = {}, options: LogIndexOptio
       watcher?.close();
       for (const extraWatcher of extraWatchers) extraWatcher.close();
       extraWatchers.length = 0;
+      for (const ownWatcher of ownWatchers.values()) ownWatcher.close();
+      ownWatchers.clear();
       listeners.clear();
     },
   };

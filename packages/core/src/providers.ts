@@ -885,14 +885,60 @@ export function agentRunEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * Провайдеры режима `own` (Р10 спеки agents v2, задача 11.2) — по id записи, а не по семейству: GLM, аккаунты подписки и
- * свои записи на CLI Claude не допускаются. Codex — после своей проверки границы записи.
+ * Провайдеры режима `own` на границе этапа 11 (Р10 спеки agents v2, задача 11.2) — по id записи, а не по семейству:
+ * аккаунты подписки и чужие записи на CLI Claude не допускаются. Claude с адресом (GLM, свой провайдер) — другой путь,
+ * общая песочница Parley (`ownCopyKind`, задача 12.5); Codex, Kimi и Qwen — тоже (`OWN_SHARED_PROVIDERS`, задачи 12.7–12.9).
  */
 export const OWN_COPY_PROVIDERS = ['claude'] as const;
-type OwnCopyProvider = (typeof OWN_COPY_PROVIDERS)[number];
 
-/** Версия CLI, на которой записана проверка границы записи (docs/audits/2026-12-11/own-copy-hardlink.md); ниже — отказ. */
-export const OWN_COPY_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.345' };
+/** Встроенные записи, у которых режим `own` идёт только под общей песочницей Parley (адаптер — `work/own-adapter.ts`). */
+export const OWN_SHARED_PROVIDERS = ['codex', 'kimi', 'qwen'] as const;
+
+/**
+ * Путь режима `own` у записи (Р5 и Р11 спеки общей песочницы, задача 12.5): `subscription` — Claude по подписке на границе
+ * этапа 11, `address` — CLI Claude со своим адресом и ключом (GLM и свой провайдер с адресом) под общей песочницей,
+ * `shared` — другой встроенный CLI под общей песочницей (Codex, 12.7; Kimi, 12.8; Qwen, 12.9), `null` — режима нет (аккаунт подписки и прочие).
+ * Решает запись, а не id: id своего провайдера произвольный.
+ */
+export function ownCopyKind(entry: ProviderEntry): 'subscription' | 'address' | 'shared' | null {
+  if ((OWN_COPY_PROVIDERS as readonly string[]).includes(entry.id)) return 'subscription';
+  if (entry.account !== undefined) return null;
+  if ((OWN_SHARED_PROVIDERS as readonly string[]).includes(entry.id)) return 'shared';
+  return entry.id === 'glm' || entry.custom !== undefined ? 'address' : null;
+}
+
+/** Запись, с которой сверяется провайдер `own`: встроенная из кода или построенная заново по записи своего провайдера. */
+function ownCopyBuiltin(entry: ProviderEntry): ProviderEntry | null {
+  const kind = ownCopyKind(entry);
+  if (kind === null) return null;
+  if (kind === 'subscription') return PROVIDERS.claude;
+  if (kind === 'shared') return PROVIDERS[entry.id as (typeof OWN_SHARED_PROVIDERS)[number]];
+  return entry.custom === undefined ? PROVIDERS.glm : customProviderEntry(entry.custom);
+}
+
+const OWN_HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
+
+/**
+ * Хост адреса провайдера для прокси общей песочницы (Р6, задача 12.5) или `null` — прокси такой адрес не пропустит: нужен
+ * `https` на порту 443 и полное доменное имя. IP в любой записи (парсер URL приводит её к обычной), `localhost`, имя без
+ * точки (местная сеть) — нет. Имя, которое ведёт в частную сеть, видно только после DNS: его проверяет хост.
+ */
+export function ownProviderHost(entry: ProviderEntry): string | null {
+  let url: URL;
+  try { url = new URL(entry.runner.env?.ANTHROPIC_BASE_URL ?? ''); } catch { return null; }
+  if (url.protocol !== 'https:' || url.port !== '') return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const labels = host.split('.');
+  // Последняя метка из цифр — запись IPv4; скобки IPv6 не проходят по знакам меток.
+  if (host.length > 253 || labels.length < 2 || !labels.every(label => OWN_HOST_LABEL.test(label))) return null;
+  return /^\d+$/.test(labels.at(-1)!) || labels.at(-1) === 'localhost' ? null : host;
+}
+
+/**
+ * Версия CLI, на которой записана проверка; ниже — отказ. Claude — граница записи (docs/audits/2026-12-11/own-copy-hardlink.md),
+ * Codex, Kimi и Qwen — адаптеры общей песочницы (docs/audits/2026-12-12/own-sandbox-12.7.md, own-sandbox-12.8.md, own-sandbox-12.9.md).
+ */
+export const OWN_COPY_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.345', codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' };
 
 /**
  * Встроенные инструменты Claude у сессии `own` — список `--tools` целиком: файловые, `Bash` и `ToolSearch`. Остальные
@@ -931,21 +977,27 @@ export function ownCopyEnv(inherited: NodeJS.ProcessEnv, planEnv: Readonly<Recor
   return { ...env, ...planEnv, ...OWN_GIT_ENV };
 }
 
-export type OwnCopyBlock = 'unsupported' | 'custom-command' | 'version-unknown' | 'version-old';
+export type OwnCopyBlock = 'unsupported' | 'custom-command' | 'address' | 'version-unknown' | 'version-old';
+
+/** Нижняя версия CLI режима `own` у записи: у Claude с адресом тот же CLI и та же граница, что у `claude`. */
+export const ownCopyMinVersion = (entry: ProviderEntry): string | null =>
+  OWN_COPY_MIN_VERSIONS[ownCopyKind(entry) === 'address' ? 'claude' : entry.id] ?? null;
 
 /**
- * Почему запись нельзя запускать в режиме `own`; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде:
- * команда, аргументы запуска и продолжения, окружение записи. Версия — не ниже `OWN_COPY_MIN_VERSIONS`.
+ * Почему запись нельзя запускать в режиме `own`; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде, у своего
+ * провайдера с адресом — построенная по его записи: команда, аргументы запуска и продолжения, окружение. У записи с
+ * адресом — ещё и сам адрес (`ownProviderHost`). Версия — не ниже `ownCopyMinVersion`.
  */
 export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnCopyBlock | null {
-  if (!(OWN_COPY_PROVIDERS as readonly string[]).includes(entry.id)) return 'unsupported';
-  const builtin = PROVIDERS[entry.id as OwnCopyProvider];
+  const builtin = ownCopyBuiltin(entry);
+  if (builtin === null) return 'unsupported';
   if (entry.family !== builtin.family || entry.runner.command !== builtin.runner.command
     || (['args', 'resumeArgs', 'env'] as const).some(key => JSON.stringify(entry.runner[key] ?? null) !== JSON.stringify(builtin.runner[key] ?? null))) {
     return 'custom-command';
   }
+  if (ownCopyKind(entry) === 'address' && ownProviderHost(entry) === null) return 'address';
   const have = version === null ? null : parseVersion(version);
-  const need = parseVersion(OWN_COPY_MIN_VERSIONS[entry.id] ?? '');
+  const need = parseVersion(ownCopyMinVersion(entry) ?? '');
   if (have === null || need === null) return 'version-unknown';
   for (let i = 0; i < 3; i += 1) {
     if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';

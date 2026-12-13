@@ -573,6 +573,22 @@ describe('PtyManager: изоляция слушателей', () => {
     expect(errors).toHaveLength(1);
   });
 
+  it('сбой добивания песочницы own — в журнале, выход и stop() доходят', async () => {
+    const { host, errors } = spyHost();
+    const manager = createPtyManager(host);
+    const sessionRef = ref();
+    const exits: ExitInfo[] = [];
+    manager.on('exit', (_ref, exit) => void exits.push(exit));
+    // Неверная метка: помощник не вызывается, итог — отказ.
+    manager.start(sessionRef, { ...launch(), ownSandboxRunService: 'bad' });
+    await waitFor(() => manager.snapshot(sessionRef).snapshot.includes('STUB READY'));
+
+    const exit = await manager.stop(sessionRef, { graceMs: 200 });
+    expect(exit.reap).toEqual({ ok: false, error: 'bad run service "bad"' });
+    expect(exits).toHaveLength(1);
+    expect(errors).toEqual(['добивание песочницы own не удалось']);
+  });
+
   it('бросивший слушатель старта не отменяет запуск', async () => {
     const { host, errors } = spyHost();
     const manager = createPtyManager(host);

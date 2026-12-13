@@ -216,6 +216,18 @@ it('есть годный провайдер — ни одной из двух �
   expect(screen.queryByText(F.providersFailed)).toBeNull();
 });
 
+it('own (12.10): проверка песочницы кончилась при открытой форме — провайдер доступен без перезапуска; у Qwen — строка об одном ходе', async () => {
+  const qwen = (own: object) => [row({ id: 'qwen', label: 'Qwen', agentModes: { own } })];
+  const { bridge } = setup(qwen({ ok: false, reason: 'Parley is still checking its sandbox.' }), 'own');
+  expect(await screen.findByText(F.noProviderCanRun)).toBeTruthy();
+  expect(screen.queryByText(S.board.dispatch.ownOneTurn)).toBeNull();
+  bridge.setHandler('providers.list', () => ({ providers: qwen({ ok: true }) }));
+  bridge.emit('providers.changed', { provider: 'codex' });
+  expect(await screen.findByText(S.board.dispatch.ownOneTurn)).toBeTruthy();
+  expect(screen.queryByText(F.noProviderCanRun)).toBeNull();
+  expect(screen.getByRole('combobox', { name: F.provider }).textContent).toContain('Qwen');
+});
+
 it('Session: активная работа по умолчанию, провайдер по agentModes, карточка и действие открытия доски', async () => {
   useWorksStore.setState({ entries: [
     makeWork('w-1', { projectPath: '/tmp/proj-a', status: 'archived' }),

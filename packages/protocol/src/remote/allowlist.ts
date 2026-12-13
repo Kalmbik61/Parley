@@ -149,6 +149,8 @@ export const REMOTE_FORBIDDEN: readonly string[] = [
   'changes.*',
   'providers.setKey',
   'providers.clearKey',
+  'providers.setAgentToken',
+  'providers.clearAgentToken',
   'providers.check',
   'providers.refreshLimits',
   // Обновление и проверка версий CLI запускают процессы и ходят в сеть от имени хоста: только на Маке.

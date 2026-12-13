@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { captureCopy, makeCopy, OwnCopyError, publishBranch, removeCopy, type GitRunner } from './own-copy.js';
+import { captureCopy, makeCopy, OWN_SECRETS_FILE, OwnCopyError, publishBranch, removeCopy, type GitRunner } from './own-copy.js';
 
 const exec = promisify(execFile);
 const dirs: string[] = [];
@@ -518,5 +518,193 @@ describe('removeCopy', () => {
   it('does nothing for a copy that is already gone', async () => {
     const f = await fixture();
     await expect(removeCopy({ root: f.root, path: path.join(f.root, 'agent-copies', 'bd-1', '1') })).resolves.toBeUndefined();
+  });
+});
+
+describe('publishBranch: секреты запуска (Р12, задача 12.4)', () => {
+  const SECRET = 'tok_0123456789abcdefghijklmnopqrstuv';
+  async function captured(f: Fixture, files: Record<string, string | Buffer>) {
+    const copy = await copyOf(f);
+    for (const [name, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(copy.clonePath, name)), { recursive: true });
+      await fs.writeFile(path.join(copy.clonePath, name), content);
+    }
+    const commit = (await captureCopy({ ...copy, message: 'Agent: secrets' })).commit!;
+    const secretsFile = path.join(path.dirname(copy.clonePath), OWN_SECRETS_FILE);
+    return { copy, commit, secretsFile, publish: (extra: { secretsFile?: string } = { secretsFile }) =>
+      publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit, branch: 'agent/b-9-1', recordId: 'bd-7', attempt: 1, ...extra }) };
+  }
+
+  it('makeCopy папку state не создаёт (её создаёт только запуск под общей песочницей); removeCopy убирает её с попыткой', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const state = path.join(path.dirname(copy.clonePath), 'state');
+    await expect(fs.stat(state)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await fs.readdir(path.dirname(copy.clonePath))).sort()).toEqual(['clone']);
+    await fs.mkdir(path.join(state, 'home'), { recursive: true });
+    await removeCopy({ root: f.root, path: path.dirname(copy.clonePath) });
+    await expect(fs.stat(state)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('секрет в тексте или в двоичном файле — отказ secret с путями, без самой строки; ветки и refs/parley нет', async () => {
+    const f = await fixture();
+    const run = await captured(f, { 'src/config.ts': `const key = "${SECRET}";\n`, 'blob.bin': Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(SECRET)]) });
+    await fs.writeFile(run.secretsFile, `short\n${SECRET}\n`, { mode: 0o600 });
+    const error = await run.publish().then(() => null, (reason: unknown) => reason as OwnCopyError);
+    expect(error).toBeInstanceOf(OwnCopyError);
+    expect(error!.code).toBe('secret');
+    expect(error!.message).toContain('blob.bin');
+    expect(error!.message).toContain('src/config.ts');
+    expect(error!.message).not.toContain(SECRET);
+    expect(await f.git(f.projectPath, 'for-each-ref', 'refs/heads/agent', 'refs/parley')).toBe('');
+  });
+
+  it('нет файла секретов, он пуст или совпадений нет — ветка публикуется', async () => {
+    const f = await fixture();
+    const run = await captured(f, { 'fix.txt': 'fixed\n' });
+    expect((await run.publish()).status).toBe('published');
+    await fs.writeFile(run.secretsFile, '', { mode: 0o600 });
+    expect((await run.publish()).status).toBe('published');
+    await fs.writeFile(run.secretsFile, `${SECRET}\n`, { mode: 0o600 });
+    expect((await run.publish()).status).toBe('published');
+  });
+
+  it('файл секретов — ссылка или с жёсткой ссылкой: отказ bad-input, а не молчаливый пропуск', async () => {
+    const f = await fixture();
+    const run = await captured(f, { 'fix.txt': 'fixed\n' });
+    await fs.writeFile(f.outside, `${SECRET}\n`);
+    await fs.symlink(f.outside, run.secretsFile);
+    await rejectsWith(run.publish(), 'bad-input');
+    await fs.rm(run.secretsFile);
+    await fs.link(f.outside, run.secretsFile);
+    await rejectsWith(run.publish(), 'bad-input');
+  });
+
+  describe('что ищется: только изменения захвата, их имена и цели ссылок (находка №7 проверки этапа 12)', () => {
+    const PEM_LINE = 'MIIFIXTUREfixtureFIXTUREfixture0123456789';
+
+    it('строка секрета в файле проекта, которого агент не менял (AUTHORS с адресом учётной записи), — публикуется', async () => {
+      const f = await fixture();
+      await fs.writeFile(path.join(f.projectPath, 'AUTHORS'), 'Someone <someone-account@example.com>\n');
+      await f.git(f.projectPath, 'add', 'AUTHORS');
+      await f.git(f.projectPath, 'commit', '-q', '-m', 'authors');
+      const run = await captured(f, { 'fix.txt': 'fixed\n' });
+      await fs.writeFile(run.secretsFile, 'someone-account@example.com\n', { mode: 0o600 });
+      expect((await run.publish()).status).toBe('published');
+    });
+
+    it('строка многострочного ключа (PEM) в изменённом файле — отказ', async () => {
+      const f = await fixture();
+      const run = await captured(f, { 'pem.txt': `-----BEGIN PRIVATE KEY-----\n${PEM_LINE}\n-----END PRIVATE KEY-----\n` });
+      await fs.writeFile(run.secretsFile, `${PEM_LINE}\n`, { mode: 0o600 });
+      await expect(run.publish()).rejects.toMatchObject({ code: 'secret', message: expect.stringContaining('pem.txt') });
+    });
+
+    it('секрет в имени файла — отказ', async () => {
+      const f = await fixture();
+      const run = await captured(f, { [`key-${SECRET}.txt`]: 'nothing\n' });
+      await fs.writeFile(run.secretsFile, `${SECRET}\n`, { mode: 0o600 });
+      const error = await run.publish().then(() => null, (reason: unknown) => reason as OwnCopyError);
+      expect(error).toMatchObject({ code: 'secret', message: expect.stringContaining('key-<secret>.txt') });
+      expect(error!.message).not.toContain(SECRET);
+    });
+
+    it('секрет в цели символической ссылки — отказ', async () => {
+      const f = await fixture();
+      const copy = await copyOf(f);
+      await fs.symlink(`/nowhere/${SECRET}`, path.join(copy.clonePath, 'leak-link'));
+      const commit = (await captureCopy({ ...copy, message: 'Agent: link' })).commit!;
+      const secretsFile = path.join(path.dirname(copy.clonePath), OWN_SECRETS_FILE);
+      await fs.writeFile(secretsFile, `${SECRET}\n`, { mode: 0o600 });
+      const error = await publishBranch({ projectPath: f.projectPath, gitDir: copy.gitDir, commit, branch: 'agent/b-9-1', recordId: 'bd-7', attempt: 1, secretsFile })
+        .then(() => null, (reason: unknown) => reason as OwnCopyError);
+      expect(error).toMatchObject({ code: 'secret', message: expect.stringContaining('leak-link') });
+      expect(error!.message).not.toContain(SECRET);
+    });
+  });
+});
+
+describe('подмена корня копии или state ссылкой (находка №2 проверки этапа 12)', () => {
+  /** Папка «человека» вне песочницы: агент её не читает, а ссылка вместо корня копии отдала бы её захвату. */
+  async function outsideDir(f: Fixture): Promise<string> {
+    const dir = path.join(f.dir, 'humanhome');
+    await fs.mkdir(path.join(dir, '.ssh'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.ssh', 'id_fixture'), 'PRIVATE FIXTURE KEY\n');
+    return dir;
+  }
+  /** Есть ли в хранилище объект с содержимым файла (`git hash-object` без записи + `cat-file -e`). */
+  const stored = async (f: Fixture, gitDir: string, file: string) => {
+    const blob = (await exec('git', ['hash-object', file], { env: f.env })).stdout.trim();
+    return exec('git', [`--git-dir=${gitDir}`, 'cat-file', '-e', blob], { env: f.env }).then(() => true, () => false);
+  };
+
+  it('ссылка вместо корня копии (mv clone state/x; ln -s <вне> clone) — отказ copy-replaced, файл вне не попал в хранилище', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const attempt = path.dirname(copy.clonePath);
+    const outside = await outsideDir(f);
+    await fs.mkdir(path.join(attempt, 'state'));
+    await fs.rename(copy.clonePath, path.join(attempt, 'state', 'real-clone'));
+    await fs.symlink(outside, copy.clonePath);
+    await rejectsWith(captureCopy({ ...copy, message: 'Agent: swap' }), 'copy-replaced');
+    expect(await stored(f, copy.gitDir, path.join(outside, '.ssh', 'id_fixture'))).toBe(false);
+  });
+
+  it('ссылка вместо state — отказ; файл вместо корня копии — отказ', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const attempt = path.dirname(copy.clonePath);
+    await fs.symlink(await outsideDir(f), path.join(attempt, 'state'));
+    await rejectsWith(captureCopy({ ...copy, message: 'Agent: swap' }), 'copy-replaced');
+
+    const g = await fixture();
+    const second = await copyOf(g);
+    await fs.rename(second.clonePath, `${second.clonePath}.moved`);
+    await fs.writeFile(second.clonePath, 'not a folder\n');
+    await rejectsWith(captureCopy({ ...second, message: 'Agent: swap' }), 'copy-replaced');
+  });
+
+  it('подмена во время захвата (после git add) — отказ, коммита нет', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const attempt = path.dirname(copy.clonePath);
+    await fs.mkdir(path.join(attempt, 'state'));
+    await fs.writeFile(path.join(copy.clonePath, 'fix.txt'), 'fixed\n');
+    const outside = await outsideDir(f);
+    let swapped = false;
+    const swapping: GitRunner = async (args, env) => {
+      const out = (await exec('git', args, { env: { ...process.env, ...env }, encoding: 'buffer' })).stdout;
+      if (!swapped && args.includes('add')) {
+        swapped = true;
+        await fs.rename(copy.clonePath, path.join(attempt, 'state', 'real-clone'));
+        await fs.symlink(outside, copy.clonePath);
+      }
+      return out;
+    };
+    await rejectsWith(captureCopy({ ...copy, message: 'Agent: swap' }, swapping), 'copy-replaced');
+    expect(swapped).toBe(true);
+    expect(await exec('git', [`--git-dir=${copy.gitDir}`, 'rev-list', '--all'], { env: f.env }).then(r => r.stdout.trim())).toBe(copy.base);
+  });
+
+  it('без подмены (state есть, state нет) — захват как прежде', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    await fs.writeFile(path.join(copy.clonePath, 'fix.txt'), 'fixed\n');
+    expect((await captureCopy({ ...copy, message: 'Agent: plain' })).commit).not.toBeNull();
+    await fs.mkdir(path.join(path.dirname(copy.clonePath), 'state', 'home'), { recursive: true });
+    expect((await captureCopy({ ...copy, message: 'Agent: plain' })).commit).not.toBeNull();
+  });
+
+  it('удаление попытки с корнем-ссылкой — ссылка удалена, папка вне цела', async () => {
+    const f = await fixture();
+    const copy = await copyOf(f);
+    const attempt = path.dirname(copy.clonePath);
+    const outside = await outsideDir(f);
+    await fs.rm(copy.clonePath, { recursive: true });
+    await fs.symlink(outside, copy.clonePath);
+    await fs.symlink(outside, path.join(attempt, 'state'));
+    await removeCopy({ root: f.root, path: path.dirname(attempt) });
+    await expect(fs.lstat(attempt)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(outside, '.ssh', 'id_fixture'), 'utf8')).toBe('PRIVATE FIXTURE KEY\n');
   });
 });

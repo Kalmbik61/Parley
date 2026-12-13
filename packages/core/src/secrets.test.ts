@@ -5,12 +5,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ClaudeTokenError,
   SecretFormatError,
+  claudeTokenSavedAt,
   clearSecret,
   listCustomSecretIds,
+  normalizeClaudeToken,
   normalizeSecret,
+  readClaudeToken,
   readSecret,
   secretHint,
+  writeClaudeToken,
   writeSecret,
 } from './index.js';
 
@@ -217,5 +222,37 @@ describe('параллельные записи секретов (финальн
     await utimes(lock, old, old);
     await writeSecret('zai', 'zai-key');
     expect(await readSecret('zai')).toBe('zai-key');
+  });
+});
+
+describe('токен claude setup-token (12.11)', () => {
+  const TOKEN = `sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`;
+
+  it('пробелы и переносы терминала убираются, длина не проверяется', () => {
+    expect(normalizeClaudeToken(`  ${TOKEN.slice(0, 40)}\r\n   ${TOKEN.slice(40)}\u200b\n`)).toBe(TOKEN);
+    const long = `sk-ant-oat01-${'a'.repeat(2000)}`;
+    expect(normalizeClaudeToken(long)).toBe(long);
+  });
+
+  it.each([['sk-ant-api03-fakefakefake', 'api-key'], ['', 'format'], ['sk-ant-oat', 'format'], ['export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-fake', 'format'], ['sk-ant-oat01-тест', 'format']])('%j — отказ %s, введённого в ошибке нет', async (raw, problem) => {
+    const error = await writeClaudeToken(raw).then(() => null, (reason: unknown) => reason as ClaudeTokenError);
+    expect(error).toBeInstanceOf(ClaudeTokenError);
+    expect(error!.problem).toBe(problem);
+    if (raw !== '') expect(error!.message).not.toContain(raw);
+    expect(await readClaudeToken()).toBeNull();
+  });
+
+  it('хранится рядом с ключами, 0600, с датой; замена меняет дату, удаление чужого не трогает', async () => {
+    await writeSecret('zai', 'fake-zai-key');
+    expect(await claudeTokenSavedAt()).toBeNull();
+    expect(await writeClaudeToken(TOKEN, new Date('2026-12-13T10:00:00Z'))).toBe('2026-12-13T10:00:00.000Z');
+    expect((await stat(file())).mode & 0o777).toBe(0o600);
+    expect(await readClaudeToken()).toBe(TOKEN);
+    await writeClaudeToken(`${TOKEN}x`, new Date('2026-12-14T10:00:00Z'));
+    expect(await claudeTokenSavedAt()).toBe('2026-12-14T10:00:00.000Z');
+    await clearSecret('claude-token');
+    expect(await readClaudeToken()).toBeNull();
+    expect(await claudeTokenSavedAt()).toBeNull();
+    expect(await readSecret('zai')).toBe('fake-zai-key');
   });
 });

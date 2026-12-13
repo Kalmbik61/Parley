@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -90,6 +90,34 @@ it('updates independent native agent cards in subscribed deltas across parent tu
     expect((await agents())[0]).not.toHaveProperty('result');
   } finally {
     await service.stop();
+  }
+});
+
+it.each([true, false])('Chat of an own run (own: %s) does not follow a link in the Kimi home it was bound to', async (own) => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-kimi-own-')));
+  const cwd = '/private/tmp/fixture';
+  const home = path.join(dir, 'state', 'kimi');
+  const human = path.join(dir, 'human', 'sessions', workspaceKey(cwd), source, 'agents', 'main');
+  const fake = fakeFeedDeps([{ ref: REF, provider: 'kimi', providerSessionId: source }]);
+  const entry = fake.deps.works.entry;
+  fake.deps.works.entry = (...args) => {
+    const work = entry(...args);
+    const session = work?.map.sessions[0];
+    if (session !== undefined) Object.assign(session, { kimiNativeBinding: { home, cwd } },
+      own ? { origin: 'board', workspace: { kind: 'clone', path: cwd, branch: 'agent/b-001-1', sha: 'a'.repeat(40) } } : {});
+    return work;
+  };
+  const service = createFeedService(fake.deps);
+  try {
+    await mkdir(human, { recursive: true });
+    await writeFile(path.join(human, 'wire.jsonl'), wire(spawn(first, 100)));
+    await mkdir(path.dirname(home));
+    await symlink(path.join(dir, 'human'), home);
+    // An ordinary session: the Kimi home of the human may be behind a link, and Chat reads it.
+    expect((await service.snapshot(REF)).items.filter(item => item.kind === 'agent')).toHaveLength(own ? 0 : 1);
+  } finally {
+    await service.stop();
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

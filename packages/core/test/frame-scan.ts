@@ -203,6 +203,97 @@ export const FRAME_EXCEPTIONS: readonly FrameException[] = [
     reason:
       'план реестра MCP (2026-12-04), T3.1/T6.2: обнаружение и план запуска только читают .claude.json (readJsonFile, O_RDONLY); переносить запись может только mcp.move (T4.2): он делает побайтную копию и отказывает при конфликте',
   },
+  {
+    file: 'packages/core/src/work/own-adapter.ts',
+    rule: 'запись в каталоги агентов',
+    line: "files: [{ to: path.join(CLAUDE_DIR, '.claude.json'), text: `${JSON.stringify(state, null, 2)}\\n` }],",
+    reason:
+      'план общей песочницы (2026-12-11), задача 12.5: засев только в state/claude попытки own (создаётся хостом заново, wx); файл человека не читается и не пишется',
+  },
+  {
+    file: 'packages/core/src/work/own-adapter.ts',
+    rule: 'ключ GLM вне окружения процесса',
+    line: "secretEnv: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],",
+    reason:
+      'план общей песочницы (2026-12-11), Р12, задача 12.5: только ИМЕНА переменных, значения которых хост ищет в ветке перед публикацией; сам ключ здесь не появляется',
+  },
+  {
+    file: 'packages/core/src/work/own-adapter.ts',
+    rule: 'API провайдеров',
+    line: "proxy: { domains: ['api.anthropic.com'], via: 'env' },",
+    reason:
+      'план общей песочницы (2026-12-11), Р6, задача 12.11: список доменов прокси, через который ходит сам CLI; Parley по этому адресу не обращается',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/run.ts',
+    rule: 'учётные данные агентов',
+    line: "at('.claude.json'), at('.claude', '.credentials.json'), at('.codex', 'auth.json'), at('.qwen', 'oauth_creds.json'),",
+    reason:
+      'план общей песочницы (2026-12-11), Р7, задача 12.4: список путей для запрета ЧТЕНИЯ в профиле sandbox-exec (ownReadDeny); файлы Parley не открывает, а агенту под профилем их не прочесть',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/run.ts',
+    rule: 'запись в каталоги агентов',
+    line: "at('.claude.json'), at('.claude', '.credentials.json'), at('.codex', 'auth.json'), at('.qwen', 'oauth_creds.json'),",
+    reason:
+      'план общей песочницы (2026-12-11), Р7, задача 12.4: список путей для запрета ЧТЕНИЯ в профиле sandbox-exec (ownReadDeny); файлы Parley не открывает, а агенту под профилем их не прочесть',
+  },
+  {
+    file: 'packages/core/src/work/own-codex.ts',
+    rule: 'YOLO-флаги',
+    line: "'--dangerously-bypass-approvals-and-sandbox',",
+    reason:
+      'план общей песочницы (2026-12-11), Р1, задача 12.7: родная песочница Codex под общей не стартует; флаг — аргумент адаптера общей песочницы и уходит только вместе с её обёрткой (без неё запуск own у Codex отклоняется), обычный Codex его не получает',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/probe-script.ts',
+    rule: 'учётные данные агентов',
+    line: "v=$(/usr/bin/security find-generic-password -s \"$a2\" -w \"$a1\" 2>/dev/null); c=$?",
+    reason:
+      'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/probes.ts',
+    rule: 'запись в каталоги агентов',
+    line: "'.claude/settings.json', '.claude.json', '.codex/config.toml', '.qwen/settings.json',",
+    reason:
+      'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/probes.ts',
+    rule: 'учётные данные агентов',
+    line: "'.git-credentials', '.npmrc', '.docker', 'Library/Keychains', '.parley', '.claude.json', '.claude/.credentials.json',",
+    reason:
+      'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/probes.ts',
+    rule: 'запись в каталоги агентов',
+    line: "'.git-credentials', '.npmrc', '.docker', 'Library/Keychains', '.parley', '.claude.json', '.claude/.credentials.json',",
+    reason:
+      'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/probes.ts',
+    rule: 'учётные данные агентов',
+    line: "'.codex/auth.json', '.qwen/oauth_creds.json', '.kimi-code/credentials', '.kimi-code/oauth', '.kimi-code/config.toml',",
+    reason:
+      'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/probes.ts',
+    rule: 'учётные данные агентов',
+    line: "'.claude.json', '.claude/.credentials.json', '.codex/auth.json', '.qwen/oauth_creds.json',",
+    reason:
+      'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
+  },
+  {
+    file: 'packages/host/src/own-sandbox/probes.ts',
+    rule: 'запись в каталоги агентов',
+    line: "'.claude.json', '.claude/.credentials.json', '.codex/auth.json', '.qwen/oauth_creds.json',",
+    reason:
+      'цель пробы отказа под sandbox-exec (12.2): Parley открывает путь только изнутри песочницы и ждёт отказа, содержимое не читает; связка ключей — временная фикстура, не связка человека',
+  },
 ];
 
 /** Снимает ли явное исключение эту находку: файл, правило и строка (после `trim`) совпадают. */
@@ -237,8 +328,19 @@ export interface PinnedUses {
   reads: readonly string[];
 }
 
-/** Свежий приватный HOME Grok: закреплены создание, запись, окружение и удаление. */
+/**
+ * Свежий приватный HOME Grok: закреплены создание, запись, окружение и удаление. Вход Codex (задача 12.7): путь собран из
+ * частей, и регэксп правила «учётные данные агентов» его не видит, поэтому закреплены все строки, где назван файл входа.
+ */
 export const PINNED_USES: readonly PinnedUses[] = [
+  {
+    file: 'packages/core/src/work/own-codex.ts',
+    name: 'auth.json',
+    declarations: [
+      "files: home => [{ from: path.join(home, '.codex', 'auth.json'), to: path.join(CODEX_DIR, 'auth.json'), prepare: ownCodexLogin }],",
+    ],
+    reads: ['* Копия `auth.json` для запуска `own`: вход через ChatGPT без refresh-токена. Поле остаётся пустой строкой: без него Codex'],
+  },
   {
     file: 'packages/host/src/grok/native-terminal.ts',
     name: 'temporaryHome',

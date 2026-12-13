@@ -513,7 +513,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   if (dispatch !== undefined) {
     const history: Handler<'agents.scheduleHistory'> = async (params, request) => ({
       ...await listRuns(params, request),
-      dispatches: dispatch.listSchedule(params.scheduleId, params.limit ?? AGENT_RUNS_KEEP).map((row) => dispatchViewOf(row)),
+      dispatches: dispatch.listSchedule(params.scheduleId, params.limit ?? AGENT_RUNS_KEEP).map((row) => dispatchViewOf(row, requestLocale(request))),
     });
     withRuns['agents.scheduleHistory'] = history as AnyHandler;
   }
@@ -550,7 +550,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       const aliveRunId = runs.alive(schedule.id) ? (runs.list({ scheduleId: schedule.id, limit: 200 }).find((run) => run.state === 'queued' || run.state === 'running')?.id ?? null) : null;
       const card = dispatch?.listSchedule(schedule.id, 1)[0];
       const aliveDispatchId = aliveCards.get(schedule.id);
-      return { ...schedule, ...(card && { lastDispatch: dispatchViewOf(card) }), ...(aliveDispatchId && { aliveDispatchId }), agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null || aliveDispatchId !== undefined, aliveRunId, lastRun: last === undefined ? null : runView(last, requestLocale(request)) };
+      return { ...schedule, ...(card && { lastDispatch: dispatchViewOf(card, requestLocale(request)) }), ...(aliveDispatchId && { aliveDispatchId }), agentName: names.get(schedule.agent) ?? null, running: aliveRunId !== null || aliveDispatchId !== undefined, aliveRunId, lastRun: last === undefined ? null : runView(last, requestLocale(request)) };
     });
     // Потраченное и обещанное отдельно: их сумму видит планировщик, а потраченное само не падает, когда ждущий запуск кончается рано.
     return { schedules: views, budget: { spentMinutes: runs.spentMinutes(at - RUN_SPENT_WINDOW_MS), reservedMinutes: runs.reservedMinutes(), limitMinutes: RUN_MINUTES_PER_DAY } };

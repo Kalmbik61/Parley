@@ -85,8 +85,12 @@ function reasonText(row: DispatchView): string {
   if (reason === null) return row.detail;
   if (reason === 'limit-alive' || reason === 'previous-run-open') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
   if (reason === 'reported-failed' || reason === 'capture-failed') return row.detail === '' ? S.board.dispatch.reason[reason] : `${S.board.dispatch.reason[reason]}: ${row.detail}`;
+  // Причину словами знает хост (12.10): она точнее общей фразы по коду и уже на языке окна.
+  if ((reason === 'start-failed' || reason === 'limit') && row.detail !== '') return row.detail;
   return S.board.dispatch.reason[reason];
 }
+/** Фраза перед следующим предложением: точка, если её ещё нет. */
+const sentence = (text: string): string => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 const isReason = (code: string): boolean => Object.prototype.hasOwnProperty.call(S.board.dispatch.reason, code);
 
@@ -155,7 +159,7 @@ export function dispatchLine(row: DispatchView, now: Date, map: WindowWorkMap | 
       if (agent) return withDetail(strings.agentWaiting, live.needDetail);
       if (row.reason === 'silent' && row.detail === 'workspace-unreadable') return S.board.dispatch.waitsFor(S.board.dispatch.workUnreadable);
       return row.reason === 'silent' ? S.board.dispatch.noActivity : S.board.dispatch.waitsFor(reasonText(row));
-    case 'returning': return S.board.dispatch.failed(`${reasonText(row)}. ${S.board.dispatch.returnFailed}`);
+    case 'returning': return S.board.dispatch.failed(`${sentence(reasonText(row))} ${S.board.dispatch.returnFailed}`);
     // Агент `own` сдал работу: хост собирает копию в ветку (задача 11.4); строку ветки показывает `BranchLine`.
     case 'capturing': return strings.capturing;
     case 'failed':

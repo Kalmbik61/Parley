@@ -1,9 +1,12 @@
 import { hostText } from '../host-text.js';
 import {
   CLI_INSTALL_TOOLS,
+  claudeTokenSavedAt,
+  ClaudeTokenError,
   clearSecret,
   syncApiKeyApproval,
   loadProviders,
+  ownCopyKind,
   providerCompatibilityError,
   providerReadiness,
   providerReadinessError,
@@ -13,6 +16,7 @@ import {
   secretHint,
   selectableModels,
   supportsEffort,
+  writeClaudeToken,
   writeSecret,
 } from '@parley/core';
 import type { KimiAuth } from '../providers/kimi-auth.js';
@@ -37,6 +41,7 @@ import { UPDATE_COMMANDS, type UpdateCommand } from '../providers/updates.js';
 import type { CliUpdateRunner } from '../providers/update-run.js';
 import type { CliInstaller } from '../providers/install-run.js';
 import { agentRunReason } from '../parley-agents/run-ready.js';
+import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxProblem } from '../own-sandbox/run.js';
 import { agentModesFor } from '../parley-agents/agent-modes.js';
 
 /**
@@ -118,6 +123,7 @@ export function createProvidersList(
   kimiAuth?: Pick<KimiAuth, 'current' | 'refreshIfStale'>,
   kimiCatalog?: Pick<import('../providers/kimi-catalog.js').KimiCatalog, 'refreshIfStale'>,
   installer?: Pick<CliInstaller, 'current'>,
+  ownSandbox: () => Promise<OwnSandboxProblem | null> = () => ownSandboxProblem(OWN_SANDBOX_DEFAULT_GATE),
 ): Handler<'providers.list'> {
   return async (_params, request) => {
     catalog?.refreshIfStale();
@@ -165,6 +171,8 @@ export function createProvidersList(
                 ? undefined
                 : await glmCheck.current(key);
         const custom = customInfo(entry, signedIn, auth);
+        // Нечитаемое хранилище не роняет список: токен виден как неподключённый.
+        const agentTokenAt = ownCopyKind(entry) === 'subscription' ? await claudeTokenSavedAt().catch(() => null) : undefined;
         // Причина обычной готовности тем же текстом, что у `sessionReady` в host.ts; решение о запуске агента — во втором проходе, с версией строки.
         const agentRunNotReady = readiness.needs !== null || readiness.error !== null
           ? providerReadinessError(entry, readiness) ?? `${entry.label} is not ready`
@@ -182,6 +190,7 @@ export function createProvidersList(
           argsOverridden: entry.argsOverridden === true,
           ...(check === undefined ? {} : { check }),
           ...(custom === undefined ? {} : { custom }),
+          ...(agentTokenAt === undefined ? {} : { agentToken: agentTokenAt === null ? null : { savedAt: agentTokenAt } }),
           ...(supportsNativeSignIn(entry) && auth !== undefined ? { nativeSignIn: { signingIn: auth.signingIn(entry.id) } } : {}),
           ...(entry.id === 'kimi' ? { kimiAuth: { signingIn: auth?.signingIn(entry.id) ?? false } } : {}),
           ...(entry.family === 'grok' ? {
@@ -200,6 +209,9 @@ export function createProvidersList(
     // Лимиты берутся последними и разом, уже после всех ожиданий: событие `providers.limitsChanged`,
     // пришедшее пока список собирался, окно получило раньше ответа, и ответ не должен вернуть ему
     // старое значение.
+    // Допуск общей песочницы один на весь список.
+    let sandboxProblem: ReturnType<typeof ownSandbox> | undefined;
+    const sandbox = () => sandboxProblem ??= ownSandbox();
     const snapshot = await Promise.all(
       providers.map(async ({ grokVersion, agentRunNotReady, ...item }) => {
         const entry = registry[item.id]!;
@@ -213,7 +225,7 @@ export function createProvidersList(
         // Флаг решает `agentRunReason` по готовности и версии, что у списка уже есть: ничего нового не ждёт. Список читает кэш входа,
         // а `agents.runNow` спрашивает вход заново, поэтому флаг может на миг отставать — окончательный ответ даёт `runNow`.
         const reason = agentRunReason(entry, agentRunNotReady, version);
-        const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, version: () => version, locale: requestLocale(request) });
+        const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, version: () => version, sandbox, locale: requestLocale(request) });
         return {
           ...item,
           version,
@@ -430,6 +442,33 @@ export function createProvidersClearKey(
 }
 
 export const providersClearKey = createProvidersClearKey();
+
+/**
+ * Токен `claude setup-token` для агентов `own` (12.11). Окну возвращается только время подключения; введённое не попадает ни в
+ * ответ, ни в ошибку.
+ */
+export const providersSetAgentToken: Handler<'providers.setAgentToken'> = async ({ provider, token }, request) => {
+  let savedAt: string;
+  try {
+    savedAt = await writeClaudeToken(token);
+  } catch (error) {
+    if (error instanceof ClaudeTokenError) return { ok: false, problem: error.problem };
+    throw new HostError('internal', hostText('agentTokenSaveFailed'));
+  }
+  request.host.broadcast('providers.changed', { provider });
+  return { ok: true, savedAt };
+};
+
+/** Удаляет токен у Parley. Сам токен у Anthropic продолжает действовать: отзывает его человек. Начатые запуски идут дальше. */
+export const providersClearAgentToken: Handler<'providers.clearAgentToken'> = async ({ provider }, request) => {
+  try {
+    await clearSecret('claude-token');
+  } catch {
+    throw new HostError('internal', hostText('agentTokenClearFailed'));
+  }
+  request.host.broadcast('providers.changed', { provider });
+  return { ok: true };
+};
 
 /**
  * Явная проверка сохранённого ключа (Check again в карточке GLM и сохранение ключа). Сначала локально —

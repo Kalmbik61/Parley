@@ -90,6 +90,8 @@ function makeApp(arch: Arch, options: AppOptions = {}): string {
   put(path.join(resources, 'whisper', 'ggml-silero-v6.2.0.bin'), 'vad\n');
   put(path.join(resources, 'whisper', 'LICENSE'), 'MIT\n');
   put(path.join(resources, 'host', 'dist', 'main.js'), '// host\n');
+  // Помощник добивания общей песочницы own (задача 12.6): один универсальный бинарь на оба приложения.
+  put(path.join(resources, 'host', 'dist', 'bin', 'parley-own-reaper'), '# ARCH:x86_64 arm64\n', 0o755);
   const prebuilds = path.join(
     resources,
     'host',
@@ -109,7 +111,8 @@ function makeApp(arch: Arch, options: AppOptions = {}): string {
 function makeFakeTools(): void {
   const tool = (name: string, body: string): void =>
     put(path.join(fakeBin, name), `#!/bin/sh\n${body}\n`, 0o755);
-  tool('codesign', 'exit 0');
+  // `FAKE_CODESIGN_FAIL` — часть пути, подпись которого «не проходит».
+  tool('codesign', 'case "$*" in *"${FAKE_CODESIGN_FAIL:-<none>}"*) exit 1 ;; esac\nexit 0');
   // plutil -extract KEY raw -o - FILE: поддельный Info.plist хранит KEY=значение, а InfoPlist.strings скопирован из сборки.
   tool('plutil', 'if [ "$2" = NSMicrophoneUsageDescription ]; then\n  grep -F "$2" "$6"\nelse\n  grep "^$2=" "$6" | cut -d= -f2-\nfi');
   // lipo -archs FILE: архитектура — в строке `# ARCH:…` файла.
@@ -388,6 +391,53 @@ describe.skipIf(process.platform === 'win32')('verify-packaged-apps.sh', () => {
     makeApp('x64');
     makeApp('arm64', { loadFails: true });
     expect(run().out).toContain('mac-arm64: node-pty does not load');
+  });
+
+  describe('помощник добивания общей песочницы own (parley-own-reaper, задача 12.6)', () => {
+    const reaperOf = (resources: string) => path.join(resources, 'host', 'dist', 'bin', 'parley-own-reaper');
+
+    it('нет помощника — отказ', () => {
+      makeApp('arm64');
+      rmSync(reaperOf(makeApp('x64')));
+
+      const { status, out } = run();
+
+      expect(status).toBe(1);
+      expect(out).toContain('mac/Parley.app has no own sandbox reaper (Contents/Resources/host/dist/bin/parley-own-reaper)');
+    });
+
+    it('помощник не исполняемый — отказ', () => {
+      makeApp('x64');
+      chmodSync(reaperOf(makeApp('arm64')), 0o644);
+
+      const { status, out } = run();
+
+      expect(status).toBe(1);
+      expect(out).toContain('mac-arm64/Parley.app has no own sandbox reaper');
+    });
+
+    it.each([
+      ['x64', 'arm64', 'mac', 'x86_64'],
+      ['arm64', 'x86_64', 'mac-arm64', 'arm64'],
+    ] as const)('помощник без среза своей архитектуры в приложении %s — отказ', (arch, only, out, lipo) => {
+      makeApp(arch === 'x64' ? 'arm64' : 'x64');
+      put(reaperOf(makeApp(arch)), `# ARCH:${only}\n`, 0o755);
+
+      const result = run();
+
+      expect(result.status).toBe(1);
+      expect(result.out).toContain(`${out}/Parley.app: parley-own-reaper has no ${lipo} slice`);
+    });
+
+    it('помощник не подписан — отказ', () => {
+      makeApp('arm64');
+      makeApp('x64');
+
+      const { status, out } = run({ FAKE_CODESIGN_FAIL: 'parley-own-reaper' });
+
+      expect(status).toBe(1);
+      expect(out).toContain('parley-own-reaper is not signed');
+    });
   });
 
   it('приложение x64 не собрано — отказ с путём', () => {
