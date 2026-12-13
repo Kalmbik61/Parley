@@ -86,7 +86,8 @@ You can save an agent (a name, instructions and a mode) in the **Agents** tab an
 work in a normal session, or work on a copy of your project and hand you a branch.
 
 - **On a timer:** run it every weekday at 9:00, every Monday, and so on, while Parley is open.
-- **From a board column:** dropping a card on **In progress** starts an agent; a second rule can review it.
+- **From a board column:** dropping a card on **In progress** starts an agent. A rule on **Review** adds a reviewer that
+  you start with one click.
 - **As a recipe:** a room of several agents that brings you a plan to accept before work starts.
 
 First schedule: **Agents → New agent → Commit watcher → Save**, then **Schedule** on its card, choose **Weekdays**, a project and a
