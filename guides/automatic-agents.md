@@ -55,8 +55,8 @@ Proposals made by your other sessions still wait under **Proposed by agents** fo
 | Provider | **Reads and reports** | **Works in a session** | **Works on its own** |
 |---|---|---|---|
 | Claude, GLM, your own providers that run through Claude Code (for example DeepSeek) | Yes | Yes | Yes |
-| Codex, Qwen Code, Kimi Code | No | Yes | Yes |
-| OpenCode, Grok Build | No | Yes | No |
+| Codex, Qwen Code, Kimi Code | Not yet | Yes | Yes |
+| OpenCode, Grok Build | Not yet | Yes | Not yet |
 
 - On a timer (at most once a day) and from the board, any provider in the table can run an agent that **Works in a session**.
 - **Works on its own** needs macOS. The one exception is a Claude subscription without a connected token.
