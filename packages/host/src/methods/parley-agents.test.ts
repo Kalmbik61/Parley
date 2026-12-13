@@ -13,6 +13,7 @@ import type { RequestInfo } from '../context.js';
 import { hostText, type HostText } from '../host-text.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
+import { createAgentRunReady } from '../parley-agents/run-ready.js';
 import { AGENT_RUNS_CONCURRENT, createAgentRuns, RUN_MINUTES_MAX, RUN_SPENT_WINDOW_MS } from '../parley-agents/runs.js';
 import type { RunInput } from '../parley-agents/runs.js';
 import { nextDue, PAUSE_REASONS, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
@@ -583,6 +584,9 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     const gate: { notReady: string | null } = { notReady: null };
     const registry: Record<string, ProviderEntry> = { claude: PROVIDERS.claude };
     const ready = vi.fn<(entry: ProviderEntry) => Promise<string | null>>(async () => gate.notReady);
+    const versions: Record<string, string> = { claude: '2.1.337', codex: '0.177.1', qwen: '0.29.6', kimi: '2.8.1' };
+    const version = vi.fn((command: string) => versions[command] ?? null);
+    const readsReady = createAgentRunReady({ ready, version, probe: async () => null });
     const scheduledProblem = vi.fn<() => Promise<HostText | null>>(async () => null);
     const providers = vi.fn(async () => registry);
     const rearm = vi.fn();
@@ -595,7 +599,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       notify: vi.fn(), changed: vi.fn(), now: () => clock.at,
     });
     const methods = createParleyAgentsHandlers(home, {
-      runs, providers, ready, projectKnown: (projectPath) => projectPath === PROJECT, activity: { db, dispatch },
+      runs, providers, ready: readsReady, projectKnown: (projectPath) => projectPath === PROJECT, activity: { db, dispatch },
       session: { readiness: async () => ({ ok: true }), scheduledProblem, dispatcher: { checkAgentRun: vi.fn(), checkWaiting: vi.fn(), delegate: vi.fn() } },
       schedules: { store, rearm, runNow: scheduler.runNow, now: () => clock.at },
     });
@@ -611,7 +615,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       scheduleId, agent: 'reviewer', expectedHash: scheduleId === null ? null : 'hash', projectPath: PROJECT, task: 'Check the diff',
       provider: 'claude', model: null, trigger: scheduleId === null ? 'manual' : 'schedule', maxMinutes: 10, ...over,
     });
-    return { clock, db, runs, store, dispatch, addWork, gate, registry, ready, providers, rearm, methods, run, fakes, execute, submitFor, scheduledProblem };
+    return { clock, db, runs, store, dispatch, addWork, gate, registry, ready, version, providers, rearm, methods, run, fakes, execute, submitFor, scheduledProblem };
   }
   const seed = async (stem = 'reviewer', text = reviewerText()) => {
     await mkdir(dir(), { recursive: true });
@@ -873,6 +877,41 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.fakes[0]?.request).toMatchObject({ agent: 'reviewer', projectPath: PROJECT, task: 'Saved task', provider: 'claude', model: 'opus' });
     expect(t.runs.list({ scheduleId: id })[0]).toMatchObject({ trigger: 'schedule', scheduleId: id, agentHash: before?.agentHash });
     expect(t.store.get(id)).toEqual(before);
+  });
+
+  it.each([
+    ['codex', 'gpt-6-astra'],
+    ['qwen', 'qwen3-coder-plus'],
+    ['kimi', 'kimi-k2.5'],
+  ] as const)('таймер Reads на %s проверяет версию, сохраняет модель и запускается по id без профиля Session', async (provider, model) => {
+    const t = setup();
+    await seed();
+    const entry = PROVIDERS[provider];
+    t.registry[provider] = entry;
+    t.scheduledProblem.mockResolvedValue(hostText('scheduledSessionClaudeTrust'));
+    const target = sched({ provider, model });
+    const unavailable = { code: 'bad_request', message: expect.stringContaining(`Update the ${entry.label} CLI`) };
+
+    t.version.mockReturnValueOnce('0.0.1');
+    await expect(t.run('agents.saveSchedule', target)).rejects.toMatchObject(unavailable);
+    expect(t.store.list()).toEqual([]);
+
+    const { id } = await t.run('agents.saveSchedule', target);
+    expect(t.store.get(id)).toMatchObject({ provider, model, state: 'active' });
+    await t.run('agents.setSchedule', { id, state: 'paused' });
+    t.version.mockReturnValueOnce('0.0.1');
+    await expect(t.run('agents.setSchedule', { id, state: 'active' })).rejects.toMatchObject(unavailable);
+    expect(t.store.get(id)).toMatchObject({ provider, model, state: 'paused' });
+    await t.run('agents.setSchedule', { id, state: 'active' });
+    const before = t.store.get(id);
+
+    const result = await t.run('agents.runScheduleNow', { id });
+    expect(result).toMatchObject({ kind: 'run', runId: expect.any(String) });
+    expect(t.runs.list({ scheduleId: id })).toMatchObject([{ scheduleId: id, trigger: 'schedule', provider, model }]);
+    expect(t.fakes[0]?.request).toMatchObject({ provider, model });
+    expect(t.store.get(id)).toEqual(before);
+    expect(t.ready).toHaveBeenCalledWith(entry);
+    expect(t.scheduledProblem).not.toHaveBeenCalled();
   });
 
   it('save и Resume таймера session требуют провайдера с правами для запуска без запросов', async () => {

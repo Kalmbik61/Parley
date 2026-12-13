@@ -64,13 +64,26 @@ afterEach(() => {
   useProvidersStore.setState({ providers: [] });
 });
 
-it('в строке расписания показаны значок сохранённого провайдера и модель', () => {
-  useProvidersStore.setState({ providers: [{ id: 'codex', label: 'Codex', available: true, version: null, limits: null }] });
-  setup([makeSchedule('s1', { provider: 'codex', model: 'gpt-model', lastRun: makeRun('r1', { provider: 'claude' }) })]);
+it.each([
+  ['codex', 'Codex'],
+  ['qwen', 'Qwen Code'],
+  ['kimi', 'Kimi Code'],
+])('строка Reads показывает сохранённый провайдер %s, его модель и подсказку по фокусу', async (provider, label) => {
+  useProvidersStore.setState({ providers: [{ id: provider, label, available: true, version: null, limits: null }] });
+  const { bridge } = setup([makeSchedule('s1', { provider, model: 'selected-model', lastRun: makeRun('r1', { provider: 'claude' }) })]);
   const row = within(screen.getByRole('rowheader', { name: /Night Watch/ }));
-  expect(row.getByRole('img', { name: 'Codex' })).toBeTruthy();
-  expect(row.getByText('gpt-model')).toBeTruthy();
-  expect(row.queryByText('Codex')).toBeNull();
+  const icon = row.getByRole('img', { name: label });
+  expect(icon.querySelector('img[data-agent-icon]')).toBeTruthy();
+  expect(row.getByText('selected-model')).toBeTruthy();
+  expect(row.queryByText(label)).toBeNull();
+  expect(icon.tabIndex).toBe(0);
+  act(() => icon.focus());
+  expect(document.activeElement).toBe(icon);
+  expect(screen.getByRole('tooltip').textContent).toBe(label);
+  act(() => runButton().focus());
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  await act(async () => { fireEvent.click(runButton()); });
+  expect(calls(bridge, 'agents.runScheduleNow').map(call => call.params)).toEqual([{ id: 's1' }]);
 });
 
 it('в заголовке блока — строка расхода из ответа хоста; без расхода строки нет', () => {

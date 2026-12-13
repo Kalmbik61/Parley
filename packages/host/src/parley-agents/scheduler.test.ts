@@ -518,16 +518,36 @@ describe('планировщик агентов: тик', () => {
     expect(t.submitted).toEqual([]);
   });
 
-  it('расписание, чей срок настал, запускается: очередь получает хеш и предел расписания, срок уходит вперёд', async () => {
+  it.each([
+    ['claude', 'haiku'],
+    ['codex', 'gpt-6-astra'],
+    ['qwen', 'qwen3-coder-plus'],
+    ['kimi', 'kimi-k2.5'],
+  ])('тик Reads на %s передаёт сохранённую цель в очередь и переносит срок', async (provider, model) => {
     const t = setup();
-    t.add({ everyMinutes: 30, maxMinutes: 7, model: 'haiku' });
+    const schedule = t.add({ everyMinutes: 30, maxMinutes: 7, provider, model });
     await t.scheduler.tick();
-    const [run] = runsOf(t);
-    expect(runsOf(t)).toHaveLength(1);
-    expect(run).toMatchObject({ scheduleId: 'sch-1', trigger: 'schedule', agent: 'watcher', agentHash: 'hash-1', maxMinutes: 7, provider: 'claude', model: 'haiku', projectPath: '/work/project', task: 'Check the build', state: 'running' });
-    expect(t.fakes[0]!.request).toMatchObject({ agent: 'watcher', expectedHash: 'hash-1', maxMinutes: 7 });
-    expect(t.store.get('sch-1')?.nextDueAt).toBe(nextDue({ every: 30 }, T0));
+    expect(t.ready.mock.calls).toEqual([[schedule, 'reads']]);
+    expect(runsOf(t)).toMatchObject([{ scheduleId: schedule.id, trigger: 'schedule', agent: 'watcher', agentHash: 'hash-1', maxMinutes: 7, provider, model, projectPath: '/work/project', task: 'Check the build', state: 'running' }]);
+    expect(t.fakes[0]!.request).toMatchObject({ agent: 'watcher', expectedHash: 'hash-1', maxMinutes: 7, provider, model });
+    expect(t.store.get(schedule.id)?.nextDueAt).toBe(nextDue({ every: 30 }, T0));
+    expect(t.cards.start).not.toHaveBeenCalled();
     expect(t.changed).toHaveBeenCalled();
+  });
+
+  it.each(['tick', 'click'])('Reads ставит таймер на паузу при недоступности провайдера (%s)', async action => {
+    const t = setup();
+    const schedule = t.add({ provider: 'kimi', model: 'kimi-k2.5' });
+    const text = 'Sign in to Kimi Code first';
+    t.ready.mockResolvedValue({ reason: 'target-unavailable', text });
+
+    if (action === 'tick') await t.scheduler.tick();
+    else await expect(t.scheduler.runNow(schedule.id)).rejects.toMatchObject({ code: 'conflict', message: text });
+
+    expect(t.ready.mock.calls).toEqual([[schedule, 'reads']]);
+    expect(t.store.get(schedule.id)).toMatchObject({ state: 'paused', pauseReason: 'target-unavailable', nextDueAt: schedule.nextDueAt });
+    expect(t.submitted).toEqual([]);
+    expect(t.cards.start).not.toHaveBeenCalled();
   });
 
   it('расписание, чей срок не настал, не трогается и файл агента не читается', async () => {

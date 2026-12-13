@@ -550,6 +550,7 @@ const en = {
         boardLimits: 'The board also limits each workspace to 6 start attempts an hour and 3 concurrent runs.',
         permissions: {
           reads: 'Saving lets the agent read and report with its configured tools. Requests for additional access are denied.',
+          sandboxedReads: 'On macOS, the CLI runs in Parley’s sandbox. The agent can read project data only through its configured read tools and can report what it finds.',
           session: 'Saving uses the scheduled session’s restricted permissions. Requests for additional access are denied.',
           claude: 'Claude can read and make permitted edits in the working folder. Without shell access, Claude cannot run git, gh, or tests. Requests for additional access are denied.',
           codex: 'Codex runs commands with the network disabled and writes confined to the working folder. Read-only roles stay read-only. Requests for additional access are denied.',
@@ -1347,6 +1348,7 @@ const ru = {
         boardLimits: 'Ограничения доски на работу: 6 попыток в час, 3 одновременных запуска.',
         permissions: {
           reads: 'Сохранение разрешает агенту читать и отчитываться настроенными инструментами. Запросы на дополнительные права отклоняются.',
+          sandboxedReads: 'На macOS CLI работает в песочнице Parley. Агент читает данные проекта только через выбранные инструменты чтения и может отчитаться о найденном.',
           session: 'Сессия по расписанию получает ограниченные права. Запросы на дополнительные права отклоняются.',
           claude: 'Claude может читать и вносить разрешённые правки в рабочей папке. Без доступа к оболочке Claude не может запускать git, gh и тесты. Запросы на дополнительные права отклоняются.',
           codex: 'Codex выполняет команды без доступа к сети и пишет только в рабочую папку. Роли с доступом только на чтение сохраняют это ограничение. Запросы на дополнительные права отклоняются.',

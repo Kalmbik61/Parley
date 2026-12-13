@@ -184,6 +184,34 @@ it('провайдеры без готовности agentModes.reads выклю
   expect(within(codex).getByText('Update Codex to 0.99 or newer.')).toBeTruthy();
 });
 
+it.each([
+  ['codex', 'Codex'],
+  ['qwen', 'Qwen Code'],
+  ['kimi', 'Kimi Code'],
+])('таймер Reads сохраняет провайдера %s и модель с пояснением песочницы', async (provider, label) => {
+  const selected = row({
+    id: provider, label, family: provider === 'kimi' ? null : provider,
+    agentModes: { reads: { ok: true } },
+    scheduledSession: { ok: false, reason: 'Session timers are unavailable.' },
+    models: [{ id: 'selected-model', label: 'Selected model' }],
+  });
+  const { bridge } = setup(null, [PROVIDERS[0]!, selected]);
+  await ready();
+  expect(screen.getByText(L.permissions.reads)).toBeTruthy();
+  await chooseOption(screen.getByRole('combobox', { name: R.provider }), label);
+  await chooseOption(screen.getByRole('combobox', { name: R.model }), 'Selected model');
+  task('Look');
+  const warning = screen.getByText(L.permissions.sandboxedReads);
+  expect(warning.parentElement).toBe(save().closest('[data-dialog-footer]'));
+  expect(warning.closest('.overflow-y-auto')).toBeNull();
+  expect(screen.queryByText(L.permissions.reads)).toBeNull();
+  expect(screen.queryByText(L.permissions.codex)).toBeNull();
+  fireEvent.click(save());
+  await waitFor(() => expect(saveCalls(bridge)[0]?.params).toMatchObject({
+    kind: 'timer', provider, model: 'selected-model',
+  }));
+});
+
 it('сохранение нового: saveSchedule с id null, агентом, проектом, задачей, провайдером, моделью и интервалом; список перечитан, форма закрыта', async () => {
   const { bridge, onClose } = setup();
   await ready();

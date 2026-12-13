@@ -83,8 +83,12 @@ export function ScheduleForm({ bridge, id, agent: initialAgent, columnRule, onCl
   }, { kind: mode, preferredProvider: selectedAgent?.provider, scheduleTimer: kind === 'timer' });
   const target = columnRule === undefined ? runTarget : { ...runTarget, projects: [columnRule.projectPath] };
   const providerFamily = target.providers?.find(provider => provider.id === target.provider)?.family;
-  const permissionProfile = mode === 'session' && target.providerReady && (providerFamily === 'claude' || providerFamily === 'codex')
-    ? providerFamily : mode;
+  let permissionProfile: keyof typeof F.permissions = mode;
+  if (mode === 'reads' && (target.provider === 'codex' || target.provider === 'qwen' || target.provider === 'kimi')) {
+    permissionProfile = 'sandboxedReads';
+  } else if (mode === 'session' && target.providerReady && (providerFamily === 'claude' || providerFamily === 'codex')) {
+    permissionProfile = providerFamily;
+  }
   const { workspace, workspaceField, creating } = useRunWorkspace(bridge, target.project, pending,
     initial?.workId == null ? undefined : { id: initial.workId, projectPath: initial.projectPath, title: initial.workId });
   const busy = pending || creating;
