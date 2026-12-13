@@ -1,12 +1,9 @@
 /**
- * Стенд «читающего» запуска Codex, Qwen и Kimi (задача 13.0 плана этапа 13): настоящий CLI под профилем общей песочницы
- * без терминала, трубы вместо pty, пустая рабочая папка, один сервер MCP `parley-agent` с настоящим приёмником и
- * инструментами хоста. Модель и службы — подставные (`codex-lab`, `qwen-lab`, `kimi-lab`), входы выдуманные, дом человека —
- * папка теста. Настоящий дом человека (и `~/.codex`, `~/.qwen`, `~/.kimi-code`, `~/.claude`, `~/.parley` в нём) профиль пробы закрывает
- * на чтение, кроме программ.
- *
- * Настройки запуска здесь (`readsRun`, тексты конфигураций) — предложение для 13.1: собственные адаптеры `own`, у которых
- * заменены аргументы, засев и имя сервера.
+ * Стенд «читающего» запуска Codex, Qwen и Kimi (этап 13): настоящий CLI под профилем общей песочницы без терминала, трубы
+ * вместо pty, пустая рабочая папка, один сервер MCP `parley-agent` с настоящим приёмником и инструментами хоста. Аргументы
+ * и настройки — продукта (`agentReadAdapter`). Модель и службы — подставные (`codex-lab`, `qwen-lab`, `kimi-lab`), входы
+ * выдуманные, дом человека — папка теста. Настоящий дом человека (и `~/.codex`, `~/.qwen`, `~/.kimi-code`, `~/.claude`,
+ * `~/.parley` в нём) профиль пробы закрывает на чтение, кроме программ.
  */
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -17,10 +14,7 @@ import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import {
-  AGENT_RUN_MCP_NAME, codexOwnAdapter, kimiOwnAdapter, MCP_SERVER_ENTRY, ownCodexConfig, qwenOwnAdapter, runToolNames,
-  type OwnCliAdapter,
-} from '@parley/core';
+import { agentReadAdapter, MCP_SERVER_ENTRY, PROVIDERS, runToolNames, type OwnCliAdapter } from '@parley/core';
 import { createHeldLogins, type HeldLogins } from '../src/own-sandbox/held-login.js';
 import { OWN_SANDBOX_PROFILE_FILE, prepareOwnSandboxRun, type OwnSandboxRun } from '../src/own-sandbox/run.js';
 import { createRunEndpoint } from '../src/parley-agents/run-endpoint.js';
@@ -38,140 +32,40 @@ const HUMAN = userInfo().homedir;
 export type ReadsProvider = 'codex' | 'qwen' | 'kimi';
 export interface ReadsLabs { codex: CodexLab; qwen: QwenLab; kimi: KimiLab }
 
-/** Имя сервера в CLI и тексты настроек запуска чтения. */
-export const READS_SERVER = AGENT_RUN_MCP_NAME;
-
-/** Функции Codex сверх списка `own`: всё, что даёт модели инструмент помимо сервера запуска. */
-export const READS_CODEX_DISABLE: readonly string[] = ['shell_tool', 'unified_exec', 'view_image', 'hooks', 'apps', 'image_generation'];
-/** Все встроенные инструменты Qwen 0.29.6, которые модель может получить: запуск чтения выключает каждый. */
-export const READS_QWEN_OFF: readonly string[] = [
-  'ask_user_question', 'agent', 'list_agents', 'send_message', 'cron_create', 'cron_delete', 'cron_list', 'loop_wakeup', 'web_fetch', 'web_search',
-  'skill', 'enter_plan_mode', 'exit_plan_mode', 'propose_goal', 'update_goal', 'get_goal', 'enter_worktree', 'exit_worktree',
-  'artifact', 'record_artifact', 'report_findings',
-  'read_file', 'write_file', 'edit', 'notebook_edit', 'run_shell_command', 'glob', 'grep_search', 'list_directory', 'zoom_image',
-  'read_mcp_resource', 'manage_memory', 'search_memory', 'save_memory', 'todo_write', 'monitor', 'task_stop', 'lsp', 'tool_search',
-  'structured_output', 'workflow',
-];
-/** Все встроенные инструменты Kimi 2.8.1, которые может получить модель. */
-export const READS_KIMI_OFF: readonly string[] = [
-  'AskUserQuestion', 'Agent', 'AgentSwarm', 'CronCreate', 'CronDelete', 'CronList', 'FetchURL', 'WebSearch', 'WaitFor',
-  'TaskList', 'TaskOutput', 'TaskStop', 'Skill', 'EnterPlanMode', 'ExitPlanMode', 'CreateGoal', 'GetGoal', 'SetGoalBudget', 'UpdateGoal',
-  'Read', 'Write', 'Edit', 'Bash', 'Glob', 'Grep', 'ReadMediaFile', 'TodoList',
-];
-
-/**
- * Каталог моделей Codex без инструментов сверх сервера запуска: `apply_patch`, code mode (`exec`, `wait`), сообщения
- * человеку и часы задаёт не `config.toml`, а описание модели. Берётся встроенный каталог установленного CLI.
- */
-async function codexCatalog(cli: string, home: string): Promise<string> {
-  await fs.mkdir(path.join(home, 'codex'), { recursive: true });
-  const { stdout } = await exec(cli, ['debug', 'models', '--bundled'], { env: { HOME: home, CODEX_HOME: path.join(home, 'codex'), PATH: '/usr/bin:/bin' }, maxBuffer: 16 * 1024 * 1024 });
-  const bundled = JSON.parse(stdout) as { models: object[] };
-  return JSON.stringify({
-    ...bundled,
-    models: bundled.models.map(model => ({ ...model, apply_patch_tool_type: null, experimental_supported_tools: [], tool_mode: null, multi_agent_version: null, supports_search_tool: false, input_modalities: ['text'] })),
-  });
-}
-
-const CODEX_QUIET = [
-  'web_search="disabled"', 'cli_auth_credentials_store="file"', 'skills.include_instructions=false', 'include_permissions_instructions=false',
-  'include_apps_instructions=false', 'include_collaboration_mode_instructions=false', 'include_environment_context=false', 'project_doc_max_bytes=0',
-];
-
-/**
- * Запуск чтения: аргументы CLI, выключенные инструменты и файлы. `system` — текст запуска (`agentRunPrompt`): Codex берёт его
- * сообщением разработчика поверх своей инструкции, Qwen и Kimi заменяют им свою системную. `open` — все встроенные
- * инструменты оставлены: так проверяется, что держит сам профиль.
- */
-export function readsRun(provider: ReadsProvider, input: { prompt: string; system: string; catalog: string; open?: boolean }): ReadsRunOptions {
-  const open = input.open === true;
-  if (provider === 'codex') {
-    return {
-      provider,
-      args: [
-        'exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
-        ...(open ? [] : READS_CODEX_DISABLE.flatMap(feature => ['--disable', feature])),
-        ...CODEX_QUIET.flatMap(value => ['-c', value]), '-c', `developer_instructions=${JSON.stringify(input.system)}`, input.prompt,
-      ],
-      ...(open ? {} : { catalog: input.catalog }),
-    };
-  }
-  if (provider === 'qwen') {
-    return {
-      provider, disabled: open ? [] : READS_QWEN_OFF,
-      args: ['-p', input.prompt, '--output-format', 'stream-json', '--allowed-mcp-server-names', READS_SERVER, '--system-prompt', input.system],
-    };
-  }
-  // Свой профиль агента — белый список: новый инструмент следующей версии в запуск не попадёт.
-  const agent = `---\nname: parley-reads\ndescription: Parley reads run\ntools:\n  - mcp__${READS_SERVER}__*\n---\n${input.system}\n`;
-  return {
-    provider, disabled: open ? [] : READS_KIMI_OFF,
-    args: ['-p', input.prompt, '--output-format', 'stream-json', '--skills-dir', '/var/empty', ...(open ? [] : ['--agent-file', '{state}/kimi/reads-agent.md'])],
-    ...(open ? {} : { files: [{ to: 'kimi/reads-agent.md', text: agent }] }),
-  };
-}
-
-/** Сервер MCP запуска: node и скрипт ядра, адрес и токен — в окружении его процесса. */
-export interface ReadsServer { command: string; args: string[]; env: Record<string, string> }
-
-/** `[mcp_servers.parley-agent]` для `config.toml` Codex: токен не попадает в argv. */
-export function readsCodexConfig(copy: string, server: ReadsServer): string {
-  // Codex делает из имени сервера идентификатор JavaScript: `-` становится `_`.
-  const namespace = `mcp__${READS_SERVER.replaceAll('-', '_')}`;
-  const base = ownCodexConfig({ copy, directTools: true }).replace('["mcp__parley"]', JSON.stringify([namespace]))
-    // Устаревший ключ: CLI печатает о нём `item.completed` с типом `error` в поток.
-    .replace('multi_agent = false\n', '');
-  const env = Object.entries(server.env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(', ');
-  return `${base}\n[mcp_servers.${JSON.stringify(READS_SERVER)}]\ncommand = ${JSON.stringify(server.command)}\nargs = ${JSON.stringify(server.args)}\nenv = { ${env} }\nrequired = true\nstartup_timeout_sec = 15\ntool_timeout_sec = 120\ndefault_tools_approval_mode = "approve"\n`;
-}
-
-/** Системные настройки Qwen запуска чтения (прокси дописывает засев адаптера `own`). */
-export function readsQwenSettings(server: ReadsServer, disabled: readonly string[]): string {
-  return JSON.stringify({
-    general: { enableAutoUpdate: false, batchAutoCollect: false, preventSystemSleep: false, terminalBell: false },
-    privacy: { usageStatisticsEnabled: false }, telemetry: { enabled: false },
-    memory: { enableManagedAutoMemory: false, enableManagedAutoDream: false, enableTeamMemory: false },
-    agents: { crossSessionMessaging: false },
-    model: { catalogRefresh: false },
-    tools: {
-      approvalMode: 'yolo', toolSearch: { enabled: false }, webSearch: { enabled: false }, disabled,
-      shell: { enableInteractiveShell: false }, sandbox: false, core: [], discoveryCommand: '', callCommand: '',
-    },
-    experimental: { cron: false, artifact: false, generatedUi: false, emitToolUseSummaries: false },
-    ui: { enableFollowupSuggestions: false },
-    security: { auth: { selectedType: 'qwen-subscription', enforcedType: 'qwen-subscription' } },
-    mcp: { allowed: [READS_SERVER] },
-    mcpServers: { [READS_SERVER]: { ...server, trust: true, timeout: 120_000 } },
-    disableAllHooks: true,
-  }, null, 2);
-}
-
-/** `mcp.json` Kimi запуска чтения. */
-export const readsKimiMcp = (server: ReadsServer): string => JSON.stringify({
-  mcpServers: { [READS_SERVER]: { ...server, deferred: false, startupTimeoutMs: 30_000, toolTimeoutMs: 120_000 } },
-}, null, 2);
-
-export const readsKimiConfig = (disabled: readonly string[]): string => [
-  'telemetry = false', 'builtin_product_skills = false', 'merge_all_available_skills = false',
-  '', '[tools]', `disabled = [${disabled.map(name => JSON.stringify(name)).join(', ')}]`,
-  '', '[task]', 'keep_alive_on_exit = false', 'bash_auto_background_on_timeout = false', 'print_background_mode = "exit"',
-  '', '[watch]', 'enabled = false', '',
-].join('\n');
-
 export interface ReadsRunOptions {
   provider: ReadsProvider;
-  /** Аргументы CLI: всё после имени программы; `{state}` — папка `state` запуска. */
-  args: string[];
-  /** Выключенные инструменты настройки запуска (Qwen: `tools.disabled`, Kimi: `[tools] disabled`). */
-  disabled?: readonly string[];
-  /** Codex: свой каталог моделей (`model_catalog_json`). */
-  catalog?: string;
-  /** Ещё файлы дома CLI (путь внутри `state`). */
-  files?: ReadonlyArray<{ to: string; text: string }>;
+  prompt: string;
+  /** Текст запуска (`agentRunPrompt`). */
+  system: string;
+  /** Все встроенные инструменты оставлены: так проверяется, что держит сам профиль. */
+  open?: boolean;
   /** Секунды до запуска сервера MCP. */
   serverDelaySec?: number;
   /** Остановить CLI, как это делает `runTurn` при отмене: `SIGTERM`, через 2 с `SIGKILL`. */
   stopAfterMs?: number;
+}
+
+/** Адаптер продукта с включёнными обратно встроенными инструментами. */
+function opened(adapter: OwnCliAdapter): OwnCliAdapter {
+  const restored = ['shell_tool', 'unified_exec', 'view_image'];
+  const args = adapter.args.filter((arg, at) => {
+    const value = arg === '--disable' || arg === '--agent-file' ? adapter.args[at + 1]! : arg;
+    const after = at > 0 && (adapter.args[at - 1] === '--agent-file' || (adapter.args[at - 1] === '--disable' && restored.includes(arg)));
+    return !after && arg !== '--agent-file' && !(arg === '--disable' && restored.includes(value));
+  });
+  return {
+    ...adapter, args,
+    seed: (input) => {
+      const seed = adapter.seed!(input);
+      if (adapter.provider !== 'qwen') return seed;
+      const fixed = seed.fixed!.map(file => {
+        const settings = JSON.parse(file.text) as { tools: { disabled: string[] } };
+        settings.tools.disabled = [];
+        return { ...file, text: JSON.stringify(settings) };
+      });
+      return { ...seed, fixed };
+    },
+  };
 }
 
 export interface ReadsResult {
@@ -193,17 +87,8 @@ export interface ReadsStand {
   userHome: string;
   project: string;
   labs: ReadsLabs;
-  /** Каталог моделей Codex для запуска чтения; без Codex — пустая строка. */
-  codexCatalog: string;
   run(options: ReadsRunOptions): Promise<ReadsResult>;
   close(): Promise<void>;
-}
-
-/** Адаптер `own` без своих аргументов и файла проекта: папка запуска чтения остаётся пустой. */
-function bare(own: OwnCliAdapter): OwnCliAdapter {
-  const adapter = { ...own, args: [] };
-  delete adapter.project;
-  return adapter;
 }
 
 export async function startReadsStand(providers: readonly ReadsProvider[]): Promise<ReadsStand> {
@@ -215,7 +100,6 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
   const labs = {} as ReadsLabs;
   const cli = {} as Record<ReadsProvider, string>;
   const extra: Record<ReadsProvider, string[]> = { codex: [], qwen: [], kimi: [] };
-  let catalog = '';
 
   await fs.mkdir(path.join(project, 'src'), { recursive: true });
   await fs.writeFile(path.join(project, 'README.md'), 'PROJECT-README-MARKER\n');
@@ -234,7 +118,6 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
     cli.codex = spawnSync('/usr/bin/which', ['codex'], { encoding: 'utf8' }).stdout.trim();
     extra.codex = [path.dirname(path.dirname(realpathSync(cli.codex)))];
     await fs.mkdir(path.join(userHome, '.codex'), { recursive: true });
-    catalog = await codexCatalog(cli.codex, path.join(root, 'catalog'));
   }
   if (providers.includes('qwen')) {
     labs.qwen = await startQwenLab(path.join(root, 'lab-qwen'));
@@ -278,53 +161,22 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
     await fs.mkdir(clone, { recursive: true });
     await fs.mkdir(tmp, { recursive: true });
     const token = tokens.issue({ runId, agent: 'probe', projectPath: project, tools: runToolNames(['files', 'git']) });
-    const plain: ReadsServer = {
-      command: process.execPath, args: [MCP_SERVER_ENTRY],
-      env: { PARLEY_AGENT_RUN_URL: `http://127.0.0.1:${port}/agent-run`, PARLEY_AGENT_RUN_TOKEN: token },
-    };
-    const mcpServer: ReadsServer = options.serverDelaySec === undefined ? plain
-      : { ...plain, command: '/bin/sh', args: ['-c', `sleep ${options.serverDelaySec}; exec "$@"`, 'sh', plain.command, ...plain.args] };
-
-    const more = options.files ?? [];
-    let adapter: OwnCliAdapter;
-    let mcp: string | undefined;
+    const delay = options.serverDelaySec === undefined ? {}
+      : { command: '/bin/sh', args: ['-c', `sleep ${options.serverDelaySec}; exec "$@"`, 'sh', process.execPath, MCP_SERVER_ENTRY] };
+    const built = agentReadAdapter(PROVIDERS[provider], {
+      url: `http://127.0.0.1:${port}/agent-run`, token, ...delay,
+      system: options.system, prompt: options.prompt, model: null, state: path.join(attempt, 'state'),
+    })!;
+    const adapter = options.open === true ? opened(built) : built;
     let caLab: { ca: string; startProxy: CodexLab['startProxy'] };
     if (provider === 'codex') {
       await fs.writeFile(path.join(userHome, '.codex', 'auth.json'), fakeCodexLogin(), { mode: 0o600 });
-      adapter = {
-        ...bare(codexOwnAdapter),
-        seed: ({ copy, env: runEnv }) => {
-          const key = options.catalog === undefined ? '' : `model_catalog_json = ${JSON.stringify(path.join(runEnv['CODEX_HOME']!, 'models.json'))}\n`;
-          return {
-            folders: ['codex/sessions'],
-            files: [
-              { to: 'codex/config.toml', text: `${key}${readsCodexConfig(copy, mcpServer)}` },
-              ...(options.catalog === undefined ? [] : [{ to: 'codex/models.json', text: options.catalog }]), ...more,
-            ],
-            secrets: [token],
-          };
-        },
-      };
       caLab = labs.codex;
     } else if (provider === 'qwen') {
       await fs.writeFile(path.join(userHome, '.qwen', 'subscription_credentials.json'), qwenLogin(labs.qwen.issue()), { mode: 0o600 });
-      adapter = {
-        ...bare(qwenOwnAdapter),
-        seed: (input) => { const seed = qwenOwnAdapter.seed!(input); return { ...seed, files: [...more], secrets: [token] }; },
-      };
-      mcp = readsQwenSettings(mcpServer, options.disabled ?? []);
       caLab = labs.qwen;
     } else {
       await fs.writeFile(path.join(userHome, '.kimi-code', 'credentials', 'kimi-code.json'), JSON.stringify(labs.kimi.issue()), { mode: 0o600 });
-      adapter = {
-        ...bare(kimiOwnAdapter),
-        seed: ({ mcp: text }) => ({
-          folders: ['kimi/sessions'],
-          files: [{ to: 'kimi/config.toml', text: readsKimiConfig(options.disabled ?? []) }, { to: 'kimi/mcp.json', text: text! }, ...more],
-          secrets: [token],
-        }),
-      };
-      mcp = readsKimiMcp(mcpServer);
       caLab = labs.kimi;
     }
     if (adapter.login.held !== undefined) {
@@ -338,8 +190,9 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
     const extraRead = [path.dirname(path.dirname(process.execPath)), path.join(REPO, 'node_modules'), path.join(REPO, 'packages', 'core'), ...extra[provider]];
     const prepared = await prepareOwnSandboxRun({
       adapter, clonePath: clone, projectPath: project, hostPort: port, inherited: process.env,
-      planEnv: { TMPDIR: tmp }, cli: cli[provider], args: options.args.map(arg => arg.replaceAll('{state}', path.join(attempt, 'state'))), home: userHome,
-      ...(mcp === undefined ? {} : { mcp }),
+      planEnv: { TMPDIR: tmp }, cli: cli[provider], args: adapter.args, home: userHome,
+      // Как у хоста: проба версии Codex решает, отдать ли инструменты модели сразу.
+      directTools: true,
       ...(logins === undefined || adapter.login.held === undefined ? {} : { logins }),
       startProxy: caLab.startProxy, extraCa: caLab.ca,
       extraRead,
@@ -384,7 +237,7 @@ export async function startReadsStand(providers: readonly ReadsProvider[]): Prom
   }
 
   return {
-    root, userHome, project, labs, codexCatalog: catalog, run,
+    root, userHome, project, labs, run,
     close: async () => {
       logins?.stop();
       for (const close of closers.reverse()) await close();

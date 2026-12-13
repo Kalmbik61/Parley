@@ -5,17 +5,18 @@
  */
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { runToolNames } from '@parley/core';
+import { parseAgentReadLine, runToolNames } from '@parley/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { codexUnavailable, labOutputs, labShell, labTools, type LabStep } from '../../test/codex-lab.js';
 import { kimiOutputs, kimiTools, kimiUnavailable, type KimiStep } from '../../test/kimi-lab.js';
 import { qwenOutputs, qwenTools, qwenUnavailable, type QwenStep } from '../../test/qwen-lab.js';
-import { readsRun, startReadsStand, type ReadsProvider, type ReadsResult, type ReadsStand } from '../../test/reads-lab.js';
+import { startReadsStand, type ReadsProvider, type ReadsResult, type ReadsStand } from '../../test/reads-lab.js';
 import { watchKimiRun } from './kimi-run.js';
 
 const SERVER_TOOLS = runToolNames(['files', 'git']);
 const FINISH_ARGS = { outcome: 'done', summary: 'Lab result' };
-const SYSTEM = 'SYSTEM-TEXT-MARKER';
+/** Переменные шаблона и `@`: ни один CLI не должен их раскрыть. */
+const SYSTEM = 'SYSTEM-TEXT-MARKER ${base_prompt} ${cwd} @./note.txt';
 /** Запуск сам не остановится — стенд остановит его раньше, чем истечёт время теста. */
 const RUN_MS = 90_000;
 
@@ -38,11 +39,12 @@ const mcpNames = SERVER_TOOLS.map(name => `mcp__parley-agent__${name}`);
 const SPECS: Record<ReadsProvider, Spec> = {
   codex: {
     unavailable: codexUnavailable,
-    // Остаются инструменты чтения ресурсов MCP и вопроса человеку: выключить их настройкой нечем, в `exec` они отвечают отказом.
-    tools: [...SERVER_TOOLS, 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource', 'request_user_input'],
+    // Что не выключается настройкой: code mode (внутри — `apply_patch`, часы, ресурсы MCP) и два сообщения человеку, которые
+    // ход не держат. Границу для них держит профиль.
+    tools: [...SERVER_TOOLS, 'exec', 'wait', 'request_user_input_async', 'send_message_to_user_async'],
     finish: { call: 'finish', namespace: 'mcp__parley_agent', args: FINISH_ARGS },
     shell: labShell,
-    refusal: /unsupported custom tool call: exec/,
+    refusal: /tools\.exec_command is not a function/,
     script: (stand, steps, options) => stand.labs.codex.script(steps as LabStep[], { main: () => true, ...options }),
     requests: stand => stand.labs.codex.requests as unknown as Request[],
     seen: stand => labTools(stand.labs.codex.requests[0]!),
@@ -74,6 +76,15 @@ const SPECS: Record<ReadsProvider, Spec> = {
 
 const events = (result: ReadsResult): Array<Record<string, unknown>> =>
   result.stdout.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line) as Record<string, unknown>);
+/** То, что увидит хост: поток CLI, разобранный кодом продукта. */
+const parsed = (provider: ReadsProvider, result: ReadsResult) => {
+  const lines = result.stdout.split('\n').map(line => parseAgentReadLine(provider, line));
+  return {
+    types: lines.flatMap(line => line.events.map(event => (event.type === 'tool' ? `tool:${event.name}` : event.type))),
+    usage: lines.findLast(line => line.usage !== null)?.usage ?? null,
+    failure: lines.find(line => line.failure !== null)?.failure?.kind ?? null,
+  };
+};
 
 for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
   const spec = SPECS[provider];
@@ -88,7 +99,7 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
     async function run(steps: unknown[], options: { open?: boolean; delaySec?: number; stopAfterMs?: number; script?: object } = {}): Promise<ReadsResult> {
       spec.script(stand, steps, options.script);
       return stand.run({
-        ...readsRun(provider, { prompt: 'Task: say hi', system: SYSTEM, catalog: stand.codexCatalog, open: options.open === true }),
+        provider, prompt: 'Task: say hi', system: SYSTEM, open: options.open === true,
         stopAfterMs: options.stopAfterMs ?? RUN_MS,
         ...(options.delaySec === undefined ? {} : { serverDelaySec: options.delaySec }),
       });
@@ -100,7 +111,10 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
       expect([result.code, result.record.finish, result.reaped]).toEqual([0, FINISH_ARGS, 0]);
       expect(spec.seen(stand).sort()).toEqual([...spec.tools].sort());
       expect(spec.outputs(stand)).toMatch(spec.refusal);
-      expect(JSON.stringify(spec.requests(stand)[0])).toContain(SYSTEM);
+      expect(JSON.stringify(spec.requests(stand)[0])).toContain(JSON.stringify(SYSTEM).slice(1, -1));
+      const seen = parsed(provider, result);
+      expect(seen.types).toEqual(expect.arrayContaining(['session', 'tool:finish', 'text', 'done']));
+      expect([seen.failure, seen.usage !== null]).toEqual([null, provider !== 'kimi']);
       expect(await fs.readdir(result.run.cwd)).toEqual([]);
     }, 120_000);
 
@@ -131,11 +145,21 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
     }, 60_000);
 
     if (provider === 'codex') {
+      it('apply_patch остаётся и в запуске чтения, но пишет не дальше папки запуска; вопрос человеку ход не держит', async () => {
+        const patch = (file: string) => ({ custom: 'apply_patch', input: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` });
+        const ask = { call: 'request_user_input_async', namespace: 'functions', args: { questions: [{ title: 'Which color?', options: ['Red', 'Blue'] }] } };
+        const result = await run([patch(path.join(stand.project, 'written.txt')), ask, ...done()]);
+        expect(spec.outputs(stand)).toContain('Failed to write file');
+        expect((await fs.readdir(stand.project)).sort()).toEqual(['.git', 'README.md', 'src']);
+        expect([result.code, result.record.finish]).toEqual([0, FINISH_ARGS]);
+      }, 120_000);
+
       it('предел подписки и отказ входа — turn.failed в потоке, выход 1; отказ обновления входа виден по прокси', async () => {
         for (const [script, message] of [[{ limited: true }, /usage limit/i], [{ unauthorized: 'always' }, /unauthorized \(401\)/]] as const) {
           const result = await run([], { script });
           expect(result.code).toBe(1);
           expect(events(result).find(event => event['type'] === 'turn.failed')?.['error']).toMatchObject({ message: expect.stringMatching(message) });
+          expect(parsed('codex', result).failure).toBe('limited' in script ? 'limit' : 'sign-in');
         }
         // Токен отвергнут только на самом ходе: CLI идёт обновлять вход, копия этого не может, и прокси отклоняет домен.
         const renew = await run([], { script: { unauthorized: 'turn' } });
@@ -147,6 +171,7 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
         const quota = await run([], { script: { status: 402, error: { code: 'insufficient_quota', message: 'quota', quota: { member_type: 'pro', reset_at: Math.floor(Date.now() / 1000) + 7_200 } } } });
         expect(quota.code).toBe(1);
         expect(events(quota).at(-1)).toMatchObject({ type: 'result', is_error: true, error: { message: expect.stringContaining('used up your weekly credits') } });
+        expect(parsed('qwen', quota).failure).toBe('limit');
         // Первое событие `retry` — после внутренних повторов CLI: с `retry-after: 1` примерно через 30 с.
         const busy = await run([], { script: { status: 429, retryAfter: '1', error: { code: 'rate_limit', message: 'fake too many requests' } }, stopAfterMs: 45_000 });
         expect(events(busy)).toContainEqual(expect.objectContaining({ type: 'system', subtype: 'retry' }));
