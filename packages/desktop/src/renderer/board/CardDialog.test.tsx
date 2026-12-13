@@ -160,6 +160,8 @@ describe('Result in Review', () => {
     useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods } });
   };
 
+  beforeEach(() => useDispatchStore.setState({ rows: new Map([['/p', []]]) }));
+
   it('shows the whole report, author, time and text-only artifacts before the ticket details', () => {
     useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [author] }),
       makeWork('w-01', { projectPath: '/q', sessions: [{ ...author, summary: 'Report from another project' }] })] });
@@ -235,6 +237,52 @@ describe('Result in Review', () => {
     expect(await within(resultPanel()).findByText('src/fix.ts')).toBeTruthy();
     expect(within(resultPanel()).getByText('+fixed behavior')).toBeTruthy();
     expect(within(resultPanel()).getByText(C.truncated)).toBeTruthy();
+  });
+
+  it('loads changes from the archived author’s exact project and clears them when that work disappears', async () => {
+    const repo = makeWork('w-01', { projectPath: '/p', sessions: [{ ...author, summary: 'Main checkout report' }] });
+    const linkedRef = { ...ref, projectPath: '/p/wt' };
+    const linked = makeWork('w-01', { projectPath: linkedRef.projectPath, status: 'archived', sessions: [author] });
+    useWorksStore.setState({ entries: [repo, linked] });
+    useDispatchStore.setState({ rows: new Map() });
+    support('changes.project');
+    bridge.call.mockResolvedValue({ files: [{ path: 'linked.ts' }], patch: '+linked change' });
+    render(<CardDialog bridge={bridge} card={reviewCard()} target={null} onClose={vi.fn()} />);
+
+    const panel = within(resultPanel());
+    expect(panel.queryByText('Main checkout report')).toBeNull();
+    expect(panel.queryByRole('button', { name: C.loadChanges })).toBeNull();
+    act(() => putDispatch({ state: 'done', runRef: 'w-01/s-01', workProjectPath: linkedRef.projectPath }));
+    expect(panel.getByText(/Implemented the fix/)).toBeTruthy();
+    expect(bridge.call).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole('button', { name: C.loadChanges }));
+    expect(bridge.call.mock.calls).toEqual([['changes.project', { ref: linkedRef, patch: true }]]);
+    expect(await panel.findByText('+linked change')).toBeTruthy();
+
+    act(() => useWorksStore.setState({ entries: [repo] }));
+    expect(panel.getByText(C.noTarget)).toBeTruthy();
+    expect(panel.getByText(C.unavailable)).toBeTruthy();
+    expect(panel.queryByRole('button', { name: C.loadChanges })).toBeNull();
+    expect(panel.queryByText('+linked change')).toBeNull();
+    expect(panel.queryByText('Main checkout report')).toBeNull();
+  });
+
+  it.each(['work ID mismatch', 'multiple exact dispatches'])('shows an unavailable result for %s', contradiction => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [author] })] });
+    putDispatch({ state: 'done', runRef: 'w-01/s-01', workId: contradiction === 'work ID mismatch' ? 'w-02' : 'w-01' });
+    if (contradiction === 'multiple exact dispatches') {
+      const rows = useDispatchStore.getState().rows.get('/p')!;
+      useDispatchStore.setState({ rows: new Map([['/p', [...rows, { ...rows[0]!, id: 'bd9', workProjectPath: '/p/wt' }]]]) });
+    }
+    support('changes.project');
+    render(<CardDialog bridge={bridge} card={reviewCard()} target={null} onClose={vi.fn()} />);
+
+    const panel = within(resultPanel());
+    expect(panel.getByText(C.noTarget)).toBeTruthy();
+    expect(panel.getByText(C.unavailable)).toBeTruthy();
+    expect(panel.queryByText(/Implemented the fix/)).toBeNull();
+    expect(panel.queryByRole('button', { name: C.loadChanges })).toBeNull();
+    expect(bridge.call).not.toHaveBeenCalled();
   });
 
   it('loads a closed session’s worktree on demand and still shows its report for an empty diff', async () => {

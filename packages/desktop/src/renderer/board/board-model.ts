@@ -3,7 +3,7 @@
  * копией и разбор `taken` — здесь; стор и подписки — в `board-store.ts`.
  */
 import type { Room, WindowWorkEntry, WorkSession } from '@parley/core';
-import { backlogState, parseTaken } from '@parley/core/board-card';
+import { backlogState, parseTaken, type TakenRef } from '@parley/core/board-card';
 import type { BacklogSnapshot, BacklogState, DispatchView, SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { sessionRowLabel } from '../lib/participant.js';
@@ -131,8 +131,11 @@ export function reviewCount(projects: readonly BoardProject[]): number {
 export function resolveTaken(taken: string | undefined, project: BoardProject, entries: readonly WindowWorkEntry[]): TakenTarget | null {
   if (taken === undefined || project.inbox) return null;
   const ref = parseTaken(taken);
-  if (!ref) return null;
-  const works = entries.filter(entry => project.paths.includes(entry.projectPath) && entry.map.work.id === ref.workId);
+  return ref === null ? null : resolveTakenInPaths(ref, project.paths, entries);
+}
+
+function resolveTakenInPaths(ref: TakenRef, paths: readonly string[], entries: readonly WindowWorkEntry[]): TakenTarget | null {
+  const works = entries.filter(entry => paths.includes(entry.projectPath) && entry.map.work.id === ref.workId);
   if (works.length !== 1) return null;
   const entry = works[0]!;
   if (ref.kind === 'session') {
@@ -148,11 +151,11 @@ export type ReviewChangesSource =
   | { kind: 'worktree' | 'project'; ref: SessionRef };
 
 /** The map contains the latest report, without a durable link from a board submission to that report. */
-export function reviewReport(session: WorkSession | undefined): WorkSession | null {
+function reviewReport(session: WorkSession | undefined): WorkSession | null {
   return session?.summarySource === 'agent' && (session.summary?.trim() || session.artifacts.length > 0) ? session : null;
 }
 
-export function reviewAuthor(target: TakenTarget | null): WorkSession | undefined {
+function reviewAuthor(target: TakenTarget | null): WorkSession | undefined {
   if (target === null) return undefined;
   if (target.kind === 'session') return target.session;
   const { entry: { map }, room } = target;
@@ -171,8 +174,22 @@ export function missingReviewReport(target: TakenTarget | null): string {
   return target === null ? text.noTarget : target.kind === 'room' ? text.noRoomReport : text.noReport;
 }
 
-export function cardReviewResult(card: BoardCard, target: TakenTarget | null, entries: readonly WindowWorkEntry[], rows: readonly DispatchView[]) {
+export function cardReviewResult(card: BoardCard, entries: readonly WindowWorkEntry[], rows: readonly DispatchView[] | undefined) {
+  // Wait for the first dispatch list before trusting the path-based fallback.
+  if (rows === undefined) return { target: null, author: null, reviewer: null, source: null };
   const matchesCard = (row: DispatchView): boolean => row.cardProjectPath === card.project.key && row.cardId === card.item.id;
+  const taken = card.item.taken;
+  const runs = rows.filter(row => matchesCard(row) && row.trigger !== 'rule:review' && row.runRef === taken);
+  const run = runs.length === 1 ? runs[0] : undefined;
+  let target: TakenTarget | null = null;
+  if (runs.length === 0) {
+    target = resolveTaken(taken, card.project, entries);
+  } else if (run !== undefined && taken !== undefined && !card.project.inbox) {
+    // An archived work can outlive its board slot. The dispatch still identifies its exact path.
+    const ref = parseTaken(taken);
+    if (ref !== null && ref.workId === run.workId) target = resolveTakenInPaths(ref, [run.workProjectPath], entries);
+  }
+
   const reviewAt = Date.parse(card.item.review ?? '');
   const reviewers = rows.filter(row => matchesCard(row) && row.trigger === 'rule:review' && row.runRef !== card.item.taken
     && Date.parse(row.createdAt) >= reviewAt);
@@ -192,10 +209,7 @@ export function cardReviewResult(card: BoardCard, target: TakenTarget | null, en
   if (target?.kind === 'session') {
     const { entry: { projectPath, map }, session } = target;
     const ref = { projectPath, workId: map.work.id, sessionId: session.id };
-    const runs = rows.filter(row => matchesCard(row) && row.trigger !== 'rule:review'
-      && row.workProjectPath === projectPath && row.workId === ref.workId && row.runRef === card.item.taken);
-    const run = runs.length === 1 ? runs[0] : undefined;
-    const isCopy = runs.some(row => row.filesChanged != null || row.branch != null)
+    const isCopy = run?.filesChanged != null || run?.branch != null
       || session.workspace?.kind === 'clone';
     if (isCopy) {
       if (run?.state === 'done') source = { kind: 'capture', rowId: run.id };
@@ -203,7 +217,7 @@ export function cardReviewResult(card: BoardCard, target: TakenTarget | null, en
       source = { kind: session.worktree === null ? 'project' : 'worktree', ref };
     }
   }
-  return { author: reviewReport(reviewAuthor(target)), reviewer, source };
+  return { target, author: reviewReport(reviewAuthor(target)), reviewer, source };
 }
 
 export function cardKey(card: Pick<BoardCard, 'project' | 'item' | 'index'>): string {

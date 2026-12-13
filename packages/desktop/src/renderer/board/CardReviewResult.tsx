@@ -11,9 +11,10 @@ import { openTab } from '../layout/tree.js';
 import { hostMethods, useHostSupports } from '../lib/capabilities.js';
 import { useHostStore } from '../store/host.js';
 import { Button } from '../ui/button.js';
-import { cardReviewResult, missingReviewReport, resolveTaken, reviewReportLabel } from './board-model.js';
+import { cardReviewResult, missingReviewReport, reviewReportLabel } from './board-model.js';
 import type { BoardCard, ReviewChangesSource } from './board-model.js';
 import type { BoardBridge } from './board-store.js';
+import { useDispatchStore } from './dispatch-store.js';
 
 const C = S.board.reviewResult;
 
@@ -126,8 +127,8 @@ function Changes({ bridge, source, onClose }: { bridge: BoardBridge; source: Rev
 export function CardReviewResult({ bridge, card, entries, rows, onClose }: {
   bridge: BoardBridge; card: BoardCard; entries: readonly WindowWorkEntry[]; rows: readonly DispatchView[]; onClose(): void;
 }): JSX.Element {
-  const target = resolveTaken(card.item.taken, card.project, entries);
-  const { author, reviewer, source } = cardReviewResult(card, target, entries, rows);
+  const waitingForRows = useDispatchStore(state => state.supported && !state.rows.has(card.project.projectPath));
+  const { target, author, reviewer, source } = cardReviewResult(card, entries, waitingForRows ? undefined : rows);
   return (
     <section className="flex min-w-0 flex-col gap-2.5 rounded-md border border-border bg-card p-3" data-board-review-result="">
       <h3 className="text-sm font-semibold">{C.title}</h3>

@@ -16,7 +16,7 @@ import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-targe
 import { dndId, type DragSourceData } from '../layout/dnd.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { moveCard, returnCard, startColumnRule } from './board-actions.js';
-import { cardKey, missingReviewReport, resolveTaken, reviewAuthor, reviewReport, reviewReportLabel } from './board-model.js';
+import { cardKey, cardReviewResult, missingReviewReport, resolveTaken, reviewReportLabel } from './board-model.js';
 import type { BoardCard } from './board-model.js';
 import { useBoardStore } from './board-store.js';
 import type { BoardBridge } from './board-store.js';
@@ -94,7 +94,7 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
   const returnFailed = retryRow !== null && retryRow.reason === 'return-failed' && state === 'in-progress' ? retryRow : null;
   const assignAgent = dispatchRows?.some(row => row.cardId === item.id) !== true;
   const taken = resolveTaken(item.taken, project, entries);
-  const result = state === 'review' ? reviewReport(reviewAuthor(taken)) : null;
+  const review = state === 'review' ? cardReviewResult(card, entries, dispatchSupported ? dispatchRows : []) : null;
   // Цель пропала посреди Return…: поле уходит вместе с ней, Accept и Return… возвращаются на карточку.
   if (returning && taken === null) { setReturning(false); setNote(''); }
   const gone = target === null || target.gone;
@@ -234,11 +234,11 @@ export function BoardCardView({ bridge, card, target, onOpen, rule }: BoardCardV
           <Button type="button" size="sm" variant="outline" data-card-action="back-visible" onClick={toBacklog}>{S.board.backToBacklog}</Button>
         </div>
       )}
-      {state === 'review' && (
+      {review !== null && (
         <div className="flex min-w-0 flex-col items-start gap-1 rounded-md bg-muted/50 px-2 py-1.5 text-xs">
-          {result !== null && <p className="max-w-full truncate text-muted-foreground">{reviewReportLabel(result, taken?.kind ?? 'session')}</p>}
+          {review.author !== null && <p className="max-w-full truncate text-muted-foreground">{reviewReportLabel(review.author, review.target?.kind ?? 'session')}</p>}
           <p className="line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]">
-            {result === null ? missingReviewReport(taken) : result.summary?.trim() || S.board.reviewResult.artifacts}
+            {review.author === null ? missingReviewReport(review.target) : review.author.summary?.trim() || S.board.reviewResult.artifacts}
           </p>
           <button type="button" className="text-primary underline underline-offset-2" onClick={() => onOpen(card)}>
             {S.board.reviewResult.open}

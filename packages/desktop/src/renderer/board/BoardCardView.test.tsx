@@ -225,6 +225,31 @@ describe('BoardCardView · диспетчер', () => {
 
   const mira = { stem: 'mira', name: 'Mira North', color: 'teal', mode: 'session' } as const;
 
+  it.each(['active', 'archived'] as const)('uses the exact Review author dispatch when the linked work is %s', status => {
+    const repo = makeWork('w-01', { projectPath: '/p', sessions: [
+      makeSession('s-01', 'Main', { summarySource: 'agent', summary: 'Main checkout report' }),
+    ] });
+    const linked = makeWork('w-01', { projectPath: '/p/wt', status, sessions: [
+      makeSession('s-01', 'Author', { lifecycle: 'closed', summarySource: 'agent', summary: 'Linked checkout report' }),
+    ] });
+    useWorksStore.setState({ entries: [repo, linked] });
+    const taken = 'w-01/s-01';
+    const card = make('review', { taken });
+    if (status === 'active') card.project = { ...card.project, paths: ['/p', '/p/wt'] };
+    useDispatchStore.setState({ supported: true });
+    render(<ul><BoardCardView bridge={bridge} card={card} target={null} onOpen={vi.fn()} /></ul>);
+
+    expect(screen.queryByText('Main checkout report')).toBeNull();
+    act(() => put([record({ state: 'done', runRef: taken, workProjectPath: '/p/wt' }),
+      record({ id: 'bd8', state: 'done', trigger: 'rule:review', runRef: taken })]));
+    expect(screen.getByText('Linked checkout report')).toBeTruthy();
+
+    act(() => useWorksStore.setState({ entries: [repo] }));
+    expect(screen.getByText(S.board.reviewResult.noTarget)).toBeTruthy();
+    expect(screen.queryByText('Main checkout report')).toBeNull();
+    expect(screen.queryByText('Linked checkout report')).toBeNull();
+  });
+
   it('показывает ошибку текущего запуска правила под карточкой Review', () => {
     const review = '2026-12-01T00:00:00.000Z';
     put([record({ trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Provider unavailable', createdAt: review })]);
