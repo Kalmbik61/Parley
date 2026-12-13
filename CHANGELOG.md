@@ -6,6 +6,10 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Reading agents run on Codex, Qwen Code and Kimi Code too.** On macOS, an agent in the **Reads and reports** mode can now use Codex 0.177.1, Kimi Code 2.8.1 or Qwen Code 0.29.6 or newer with your subscription sign-in in that CLI. Parley runs the CLI in its own sandbox: the agent reads the project only through the Files and Git history tools you ticked, the CLI cannot read your home folder apart from developer tools and the run's own files, and it reaches only the provider's addresses. Codex and Kimi Code have no turn limit, so the 10-minute limit of a run stops them.
+
 ### Changed
 
 - **Describing an agent in words creates it.** After **Write the agent**, a small terminal of the session that writes it opens under the form, and you can answer its questions there. You can leave the tab: the list shows a **Writing an agent…** card. When the session reports done, the agent is saved and appears in the list and the session closes; before, a proposal opened in the form for you to check, and Parley stopped waiting after 10 minutes. Pick the mode of the new agent next to the provider.

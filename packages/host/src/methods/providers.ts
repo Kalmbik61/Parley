@@ -40,7 +40,6 @@ import type { CliUpdates } from '../providers/updates.js';
 import { UPDATE_COMMANDS, type UpdateCommand } from '../providers/updates.js';
 import type { CliUpdateRunner } from '../providers/update-run.js';
 import type { CliInstaller } from '../providers/install-run.js';
-import { agentRunReason } from '../parley-agents/run-ready.js';
 import { OWN_SANDBOX_DEFAULT_GATE, ownSandboxProblem, type OwnSandboxProblem } from '../own-sandbox/run.js';
 import { agentModesFor } from '../parley-agents/agent-modes.js';
 
@@ -222,15 +221,14 @@ export function createProvidersList(
         const update = updates === undefined ? undefined : await updates.current(command, version);
         // `cli` — состояние для строки «всегда видно» (спека Qwen, §4.4); тоже только из кэша.
         const cli = (await updates?.status?.(command, version)) ?? undefined;
-        // Флаг решает `agentRunReason` по готовности и версии, что у списка уже есть: ничего нового не ждёт. Список читает кэш входа,
+        // `agentRuns` — тот же ответ, что `agentModes.reads`, по готовности и версии, что у списка уже есть. Список читает кэш входа,
         // а `agents.runNow` спрашивает вход заново, поэтому флаг может на миг отставать — окончательный ответ даёт `runNow`.
-        const reason = agentRunReason(entry, agentRunNotReady, version);
         const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, version: () => version, sandbox, locale: requestLocale(request) });
         return {
           ...item,
           version,
-          agentRuns: reason === null,
-          ...(reason === null ? {} : { agentRunsReason: reason }),
+          agentRuns: agentModes.reads.ok,
+          ...(agentModes.reads.ok ? {} : { agentRunsReason: agentModes.reads.reason }),
           agentModes,
           limits: limits?.get(item.id) ?? null,
           ...(update === undefined ? {} : { update }),

@@ -1,8 +1,9 @@
 /**
  * Готовность провайдера к автономному запуску агента (план агентов, задача 3.4). Одна функция решает и допуск запуска
- * (`RunExecutorDeps.ready`, `agents.runNow`), и флаг `agentRuns` в `providers.list`: окно и исполнитель не могут разойтись.
+ * (`RunExecutorDeps.ready`, `agents.runNow`), и ответ `agentModes.reads` в `providers.list`: окно и исполнитель не могут
+ * разойтись. Песочницу Codex, Kimi и Qwen сверх неё спрашивают `agent-modes.ts` и исполнитель (`admit`).
  *
- * Порядок от дешёвого к дорогому (`agentRunReason` — чистое решение, им пользуются `createAgentRunReady` и `providers.list`):
+ * Порядок от дешёвого к дорогому (`agentRunReason` — чистое решение, им пользуются `createAgentRunReady` и `agent-modes.ts`):
  * 1) `unsupported` и `custom-command` из `agentRunBlock` — от версии не зависят, отвечают сразу: ни готовности, ни пробы;
  * 2) обычная готовность провайдера (ключ, вход, CLI на месте), её причина как есть;
  * 3) версия: из кэша, а пока кэш пуст — одна проба, как у `providers.list`; неизвестная или старая версия — отказ.
@@ -25,7 +26,7 @@ export interface AgentRunReadyDeps {
 export function agentRunBlockText(entry: ProviderEntry, block: AgentRunBlock): string {
   switch (block) {
     case 'unsupported':
-      return `${entry.label} cannot run agents without a person yet. Choose a Claude provider.`;
+      return `${entry.label} cannot run agents without a person yet. Choose another provider.`;
     case 'custom-command':
       return `${entry.label} runs a custom command instead of the built-in CLI, so Parley will not run it without a person. Use the built-in provider.`;
     case 'version-unknown':

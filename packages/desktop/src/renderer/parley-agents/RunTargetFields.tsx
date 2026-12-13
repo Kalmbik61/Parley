@@ -108,8 +108,9 @@ export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, o
     projects, providers, providersFailed, kind,
     setProject,
     setProvider: (value) => { setProviderState(value); setModel(null); },
+    // Выбор модели закрепляет провайдера: сменится умолчание — модель прошлого не уедет к новому.
     setModel: (value) => {
-      if (schedulingTarget) setProviderState(effectiveProvider);
+      setProviderState(effectiveProvider);
       setModel(value);
     },
   };
