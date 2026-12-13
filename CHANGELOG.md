@@ -4,11 +4,17 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
-## 0.44.1
+## Unreleased
 
 ### Added
 
 - **Reading agents run on Codex, Qwen Code and Kimi Code too.** On macOS, an agent in the **Reads and reports** mode can now use Codex 0.177.1, Kimi Code 2.8.1 or Qwen Code 0.29.6 or newer with your subscription sign-in in that CLI. Parley runs the CLI in its own sandbox: the agent reads the project only through the Files and Git history tools you ticked, the CLI cannot read your home folder apart from developer tools and the run's own files, and it reaches only the provider's addresses. Codex and Kimi Code have no turn limit, so the 10-minute limit of a run stops them.
+
+### Fixed
+
+- **An agent can be saved without a description.** Saving a new agent, a saved one or a proposed one with **Description (optional)** left empty showed a raw validation error; Parley now takes the first line of the instructions.
+
+## 0.44.1
 
 ### Changed
 
@@ -16,7 +22,6 @@ All notable changes to Parley are documented in this file.
 
 ### Fixed
 
-- **An agent can be saved without a description.** Saving a new agent, a saved one or a proposed one with **Description (optional)** left empty showed a raw validation error; Parley now takes the first line of the instructions.
 - **Workspaces load again after the update to 0.44.0 when the database had no agent tables.** On some installs the tables for agent runs and schedules were missing from `parley.db`. The update then stopped halfway, the window showed "Workspace updates are unavailable", and no work could be opened. Parley now creates the missing tables during the update; works and messages are not affected.
 
 ## 0.44.0
